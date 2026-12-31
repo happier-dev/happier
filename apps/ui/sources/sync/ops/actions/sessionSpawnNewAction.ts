@@ -3,7 +3,11 @@ import { RPC_ERROR_CODES, readRpcErrorCode } from '@happier-dev/protocol/rpcErro
 import { deriveScopedStartSessionIdV1, deriveSessionCreationTagV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { SessionLookupByTagsResponseV2Schema, V2SessionByIdNotFoundSchema, V2SessionByIdResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
 import { buildSessionSpawnInitialInputLocalIdV1 } from '@happier-dev/protocol/sessions/messages/spawnedFirstTurn';
-import { SessionPendingPreparedFirstWaitingV1Schema } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
+import {
+    SessionPendingPreparedFirstResendRequiredV1Schema,
+    SessionPendingPreparedFirstWaitingV1Schema,
+    type SessionPendingPreparedFirstResendRequiredV1,
+} from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
 import { SessionMessageV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import { normalizeSessionCreationOrganizationPlacementV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { isSessionStartOutcomeUnknownV1, SessionSpawnNewResultV1Schema, SessionSpawnNewMachineActionResultV1Schema, readSessionSpawnNewActionResultV1,
@@ -65,7 +69,12 @@ type CrewRowStartInput = Pick<StrictSessionSpawnNewInput, 'creationKey' | 'useOw
     & Required<Pick<StrictSessionSpawnNewInput, 'crewRowId' | 'manager'>>;
 
 export type SessionSpawnNewActionResult =
-    | Readonly<{ ok: true; result: SessionSpawnNewResultV1 }>
+    | Readonly<{
+        ok: true;
+        result: SessionSpawnNewResultV1;
+        /** The exact Home receipt can outlive the spawn result's initial admission. */
+        preparedFirstResendRequired?: SessionPendingPreparedFirstResendRequiredV1;
+    }>
     | Extract<ActionExecuteResult, Readonly<{ ok: false }>>;
 
 /** Session existence is presentation proof, never native readiness or input acceptance. */
@@ -176,7 +185,7 @@ function qualifySessionSpawnNewActionResult(
     if (route.machineId !== undefined && committed.executionTarget.machineId !== route.machineId) return { ok: false,
         errorCode: 'action_operation_result_unavailable', error: 'action_operation_result_unavailable' };
     const result = { ...committed, executionTarget: { ...committed.executionTarget, serverId: route.serverId } };
-    if (action.ok) return { ok: true, result };
+    if (action.ok) return { ...action, result };
     return { ...action, details: { ...(typeof action.details === 'object' ? action.details : {}), source: result } };
 }
 
@@ -561,6 +570,8 @@ async function readPreparedFirstReceipt(account: LazyActionAccountContext, sessi
     const waiting = 'waiting' in body ? SessionPendingPreparedFirstWaitingV1Schema.parse(body.waiting) : null;
     return {
         waiting,
+        resendRequired: 'preparedFirstResendRequired' in body
+            ? SessionPendingPreparedFirstResendRequiredV1Schema.parse(body.preparedFirstResendRequired) : null,
         admitted: 'preparedFirstInput' in body && body.preparedFirstInput === true,
         withdrawn: 'preparedFirstWithdrawn' in body && body.preparedFirstWithdrawn === true,
     };
@@ -629,12 +640,16 @@ async function reconcileManualSessionCreation(
         }
         account.assertCurrent();
         if (!isSourceCurrent()) return null;
-        return { ok: true, result: SessionSpawnNewResultV1Schema.parse({
-            type: 'success', disposition: 'rejoined', sessionId,
-            executionTarget: input.executionTarget,
-            organizationPlacement: normalizeSessionCreationOrganizationPlacementV1(input.organizationPlacement),
-            initialInput, ...(waiting ? { waiting } : {}),
-        }) };
+        return {
+            ok: true,
+            result: SessionSpawnNewResultV1Schema.parse({
+                type: 'success', disposition: 'rejoined', sessionId,
+                executionTarget: input.executionTarget,
+                organizationPlacement: normalizeSessionCreationOrganizationPlacementV1(input.organizationPlacement),
+                initialInput, ...(waiting ? { waiting } : {}),
+            }),
+            ...(prepared?.resendRequired ? { preparedFirstResendRequired: prepared.resendRequired } : {}),
+        };
     } catch {
         return null;
     } finally {

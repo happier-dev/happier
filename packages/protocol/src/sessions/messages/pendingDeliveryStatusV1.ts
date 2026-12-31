@@ -1,3 +1,4 @@
+import { SESSION_PENDING_PREPARED_FIRST_RESEND_REQUIRED_REASONS_V1 } from '../pending/preparedFirstWaitingV1.js';
 import { SPAWN_SESSION_ERROR_DETAIL_KINDS, readSpawnSessionRefusalCode, type SpawnSessionErrorDetail, type SpawnSessionErrorDetailKind } from '../spawnSession.js';
 import { SessionSpawnChildExitV1Schema, SessionSpawnLaunchErrorV1Schema } from '../creation/sessionSpawnLaunchErrorV1.js';
 import { SessionRuntimeFailureCauseV1Schema, SessionRuntimeIssueV1Schema, type SessionRuntimeIssueV1 } from '../control/runtimeIssueV1.js';
@@ -148,7 +149,7 @@ export type PendingDeliveryResolvedReasonV1 = (typeof PENDING_DELIVERY_RESOLVED_
 export type PendingDeliveryArchivedUncertaintyReasonV1 = 'dismissed_uncertain' | 'resent_as_new';
 
 export const PENDING_DELIVERY_HIDDEN_DISCARDED_REASONS_V1 = ['resent_as_new', 'session_input_muted',
-  ...PENDING_DELIVERY_RESOLVED_REASONS_V1] as const;
+  ...SESSION_PENDING_PREPARED_FIRST_RESEND_REQUIRED_REASONS_V1, ...PENDING_DELIVERY_RESOLVED_REASONS_V1] as const;
 const pendingDeliveryHiddenDiscardedReasonsV1 = new Set<string>(PENDING_DELIVERY_HIDDEN_DISCARDED_REASONS_V1);
 
 export type PendingDeliveryStatusTransitionTargetV1 =

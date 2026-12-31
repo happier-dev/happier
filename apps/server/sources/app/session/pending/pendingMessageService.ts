@@ -41,8 +41,11 @@ import {
     readOwnPreparedFirstInputReceipt,
     readPreparedFirstInputLocalId,
     readPreparedFirstInputReceipt,
+    readPreparedFirstResendReason,
+    readPreparedFirstResendRequired,
+    readWaitingPreparedFirstInputTarget,
 } from './preparedFirstPendingInput';
-import type { SessionPendingPreparedFirstWaitingV1 } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
+import type { SessionPendingPreparedFirstResendRequiredV1, SessionPendingPreparedFirstWaitingV1 } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
 import { publishSessionArchiveTransition } from '@/app/session/archive/publishSessionArchiveTransition';
 import { transitionSessionArchiveStateInTx } from '@/app/session/archive/transitionSessionArchiveStateInTx';
 import { isRetainedPendingContextForPublisherInTx, placeInputAdmissionReceipt } from './retainedPendingContext';
@@ -634,6 +637,7 @@ async function projectPendingSessionMessageRows(sessionId: string, actorAccountI
 export type ListPendingMessagesResult =
     | { ok: true; pending: PendingMessageRow[]; targetPendingState?: TargetPendingState;
         preparedFirstInput?: true; preparedFirstWithdrawn?: true; waiting?: SessionPendingPreparedFirstWaitingV1;
+        preparedFirstResendRequired?: SessionPendingPreparedFirstResendRequiredV1;
         /** Main-route custody read: the statuses are current at least through this version. */
         pendingVersion?: number }
     | { ok: false; error: PendingSessionAccessError | "forbidden" | "invalid-params" | "internal" };
@@ -798,20 +802,66 @@ export async function listPendingMessages(
         }
         if (decision.access.level !== 'owner') return { ok: false, error: 'forbidden' };
         try {
-            const row = await db.sessionPendingMessage.findUnique({
+            const requestId = params.activationRequestId;
+            const readRow = (reader: Pick<Tx, 'sessionPendingMessage'>) => reader.sessionPendingMessage.findUnique({
                 where: {
-                    sessionId_localId: { sessionId, localId: params.activationRequestId },
+                    sessionId_localId: { sessionId, localId: requestId },
                     targetExecutionRunId: null,
                     ...visibility,
                 },
                 select: { ...PENDING_MESSAGE_ROW_SELECT, session: { select: {
                     pendingActivationRequestId: true, pendingActivationStatus: true, pendingActivationRequestedAt: true,
-                    active: true, archivedAt: true,
+                    active: true, archivedAt: true, publisherGeneration: true, seq: true,
                 } } },
             });
+            type ExactRow = NonNullable<Awaited<ReturnType<typeof readRow>>>;
+            const readResendReason = async (reader: Pick<Tx, 'machine' | 'account'>, row: ExactRow | null) => {
+                if (!row || row.session.pendingActivationStatus !== 'waiting'
+                    || row.session.pendingActivationRequestId !== requestId || !row.session.pendingActivationRequestedAt
+                    || !isPristinePreparedBirth(row.session) || row.session.archivedAt) return undefined;
+                const target = readWaitingPreparedFirstInputTarget(row, actorUserId);
+                if (target?.sessionId !== sessionId || target.accountId !== actorUserId) return undefined;
+                return readPreparedFirstResendReason(reader, target, row.createdAt);
+            };
+            let row = await readRow(db);
+            if (await readResendReason(db, row)) {
+                const settled = await inTx(async tx => {
+                    await acquireSessionAccountCursorLocksInTx(tx, [sessionId]);
+                    const current = await readRow(tx);
+                    const reason = await readResendReason(tx, current);
+                    if (!current || !reason) return { row: current };
+                    await tx.sessionPendingMessage.update({
+                        where: {
+                            sessionId_localId: { sessionId, localId: requestId }, targetExecutionRunId: null,
+                            status: 'queued', deliveryState: null, providerAction: null,
+                        },
+                        data: {
+                            ...pendingDeliveryStatusToPersistence({ status: 'discarded', reason }),
+                            discardedAt: new Date(),
+                        },
+                        select: { id: true },
+                    });
+                    await reconcilePendingActivationAuthorizationForRemovedRequestInTx({ tx, sessionId, requestId });
+                    const state = await applyPendingSessionStateChange({
+                        tx, sessionId, ...pendingQueueCountChange(null, readPendingDeliveryStatus(current), { status: 'discarded', reason }),
+                    });
+                    afterTx(tx, () => {
+                        void emitPendingChanged({
+                            sessionId, changedByAccountId: actorUserId,
+                            ...state, recipientCursors: resolveSessionAccountChangePublications(state.recipientCursors),
+                        });
+                    });
+                    return { reason };
+                });
+                if (settled.reason) {
+                    return { ok: true, pending: [], preparedFirstInput: true,
+                        ...(params.authentication.verifiedPresentAccountCredential ? { preparedFirstResendRequired: settled.reason } : {}) };
+                }
+                row = settled.row ?? null;
+            }
             // Normal publication moves the immutable receipt into the exact transcript row.
             const receiptRow = row ?? await db.sessionMessage.findUnique({
-                where: { sessionId_localId: { sessionId, localId: params.activationRequestId },
+                where: { sessionId_localId: { sessionId, localId: requestId },
                     targetExecutionRunId: null, sidechainId: null, messageRole: 'user' },
                 select: { inputAdmissionReceipt: true, authorAccountId: true },
             });
@@ -819,6 +869,9 @@ export async function listPendingMessages(
                 ? { preparedFirstInput: true as const,
                     ...(isCancelledPreparedFirstInput(row) ? { preparedFirstWithdrawn: true as const } : {}) }
                 : {};
+            const resend = params.authentication.verifiedPresentAccountCredential && prepared.preparedFirstInput
+                ? readPreparedFirstResendRequired(row) : undefined;
+            if (resend) return { ok: true, pending: [], ...prepared, preparedFirstResendRequired: resend };
             const requestedAt = row?.session.pendingActivationRequestedAt;
             if (!row || row.session.pendingActivationStatus !== 'waiting'
                 || row.session.pendingActivationRequestId !== params.activationRequestId) {
@@ -2491,6 +2544,8 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
                     position,
                     authorAccountId: deriveSessionMessageAuthorAccountIdV1({ messageRole, inputAdmissionReceipt }),
                     inputAdmissionReceipt,
+                    // Compare with Account encryption transitions on the Home clock after the Account lock.
+                    ...(preparedFirstAdmission ? { createdAt: new Date() } : {}),
                     ...(retainedRequester ? { requesterBootstrap: retainedRequester } : {}),
                     ...(requestEqualityEvidenceV1 ? { requestEqualityEvidenceV1 } : {}),
                 },
@@ -4870,7 +4925,8 @@ async function deletePendingMessageInTx(tx: Tx, {
         if (preparedBirthOwnerAccountId !== preparedReceipt.actorAccountId
             || existing.authorAccountId !== preparedBirthOwnerAccountId) return current('delivery_unknown');
         if (isCancelledPreparedFirstInput(existing)) return current('removed');
-        if (isOrdinaryPendingMutationFenced(existing) || existing.status !== 'queued' || alreadyDelivered) {
+        const resendRequired = readPreparedFirstResendRequired(existing);
+        if (isOrdinaryPendingMutationFenced(existing) || (!resendRequired && existing.status !== 'queued') || alreadyDelivered) {
             return current('delivery_unknown');
         }
         const birth = await tx.session.findUnique({
@@ -4879,7 +4935,7 @@ async function deletePendingMessageInTx(tx: Tx, {
                 publisherGeneration: true, seq: true, pendingCount: true },
         });
         if (!birth || birth.accountId !== preparedBirthOwnerAccountId || !isPristinePreparedBirth(birth)
-            || birth.pendingCount !== 1 || readPreparedFirstInputLocalId(birth.tag) !== localId) return current('delivery_unknown');
+            || birth.pendingCount !== (resendRequired ? 0 : 1) || readPreparedFirstInputLocalId(birth.tag) !== localId) return current('delivery_unknown');
 
         const archivedAt = birth.archivedAt ?? new Date();
         const removed = await tx.sessionPendingMessage.updateMany({ where: {
@@ -6525,7 +6581,9 @@ export async function restorePendingMessage(params: {
                 select: { status: true, deliveryState: true, deliveryBlockedReason: true, discardedReason: true, replyProgress: true,
                     targetExecutionRunId: true, requestedAction: true, deliveryFailure: true, inputAdmissionReceipt: true },
             });
-            if (isCancelledPreparedFirstInput(existing)) return { ok: false, error: 'delivery-settlement-conflict' } as const;
+            if (isCancelledPreparedFirstInput(existing) || readPreparedFirstResendRequired(existing)) {
+                return { ok: false, error: 'delivery-settlement-conflict' } as const;
+            }
             if (!existing || isPendingDeliveryRetainedResolutionV1(existing)) return { ok: false, error: "not-found" } as const;
             if (existing.replyProgress !== null && existing.status === 'discarded' && !readEndedPersonalWait(existing.replyProgress)) {
                 return { ok: false, error: 'delivery-settlement-conflict' } as const;

@@ -55,11 +55,13 @@ function PreparedBotStartInChat({ sessionId, account, draftId }: WaitingChat & R
     const draft = useNewSessionDraftPresentation(presented ? (draftAccount?.scope ?? null) : null, draftId);
     const requestId = draft?.launchUserAttemptId ?? null;
     const receipt = usePreparedBotStartReceipt(presented ? account.scope : null, requestId, false);
-    const waiting = receipt.start?.sessionId === sessionId ? receipt.start.waiting : null;
+    const start = receipt.start?.sessionId === sessionId ? receipt.start : null;
+    const waiting = start?.waiting;
+    const resendRequired = start?.resendRequired;
     const presence = useMachinePresenceSummary(account.scope.serverId, waiting?.machineId ?? null, account, sameWaitingComputer);
     const withdrawing = React.useRef(false);
 
-    if (!waiting || !requestId || !draftAccount) return null;
+    if ((!waiting && !resendRequired) || !requestId || !draftAccount) return null;
     const source = draftAccount.scope;
     const withdraw = async () => {
         if (withdrawing.current || !draftAccount.isCurrent()) return;
@@ -80,7 +82,8 @@ function PreparedBotStartInChat({ sessionId, account, draftId }: WaitingChat & R
     return <BotDraftStartNotice start={{
         computerName: presence.sentenceName ?? getMachineSentenceName(null),
         ...(presence.presenceOnline === false ? { offline: true } : {}),
-        waiting: { machineId: waiting.machineId, withdraw: () => { void withdraw(); } },
+        ...(waiting ? { waiting: { machineId: waiting.machineId, withdraw: () => { void withdraw(); } } } : {}),
+        ...(resendRequired ? { resendRequired: { reason: resendRequired, withdraw: () => { void withdraw(); } } } : {}),
         computers: [],
     }} />;
 }

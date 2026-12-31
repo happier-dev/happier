@@ -1,4 +1,5 @@
 import type { ActionInputHints } from '@happier-dev/protocol/actions/actionInputHintsRuntime';
+import type { SessionPendingPreparedFirstResendRequiredV1 } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
 
 /**
  * What the person types before a need can be given: a program's own settings, a connection's address. A key isn't typed
@@ -71,6 +72,8 @@ export type BotDraftStartModel = Readonly<{
   startsWhenOn?: true;
   /** The first message is sent and the Home holds it for this computer. `withdraw` takes it back into the draft. */
   waiting?: Readonly<{ machineId: string; withdraw: () => void }>;
+  /** The Home ended the wait. Take back the retained message before sending again. */
+  resendRequired?: Readonly<{ reason: SessionPendingPreparedFirstResendRequiredV1; withdraw: () => void }>;
   /** Why the last start was refused, in words. The draft and its first message are still there. */
   refusal?: Readonly<{
     reason: string;

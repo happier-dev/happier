@@ -12,8 +12,11 @@ import { installationRecipientFixture, installationXWingPublicKeyFixture } from 
 import { sessionPendingRoutes } from '@/app/api/routes/session/pendingRoutes';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { auth } from '@/app/auth/auth';
+import { createAccountSignInInTx, revokeAccountSignInInTx } from '@/app/auth/accountSignIns';
+import { revokeMachineInTx } from '@/app/machines/machineMutations';
 import { createSessionPublisherPresence } from '@/app/presence/sessionPublisherPresence';
 import { materializeNextPendingMessage, resolveAcceptedPendingDelivery, settlePendingInputAdmission } from '@/app/session/pending/pendingMessageService';
+import { accessPendingRequesterBootstrap } from '@/app/session/pending/pendingRequesterBootstrap';
 import { restoreSessionTagRejoinInTx } from '@/app/session/create/restoreSessionTagRejoinInTx';
 import { inTx } from '@/storage/inTx';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
@@ -34,15 +37,27 @@ describe('prepared first input through Session Pending', () => {
 
     afterAll(async () => { if (harness) await harness.close(); });
 
-    it.each([['plain', 'withdraw'], ['e2ee', 'withdraw'], ['plain', 'publish']] as const)(
+    it.each([
+        ['plain', 'withdraw'],
+        ['e2ee', 'withdraw'],
+        ['plain', 'publish'],
+        ['plain', 'remove computer'],
+        ['plain', 'replace computer'],
+        ['plain', 'switch encryption'],
+        ['e2ee', 'switch encryption'],
+        ['plain', 'sign out computer'],
+    ] as const)(
         'retains the exact prepared first input when %s Accounts %s it', async (mode, action) => {
         const owner = await db.account.create({ data: { encryptionMode: mode } });
+        const signInId = action === 'sign out computer' ? await inTx(tx => createAccountSignInInTx(tx, {
+            accountId: owner.id, kind: 'terminal',
+        })) : null;
         const installation = tweetnacl.sign.keyPair();
         const installationId = randomUUID();
         const creationKey = randomUUID();
         const homeId = await getOrCreateServerIdentityId();
         const machine = await db.machine.create({ data: {
-            id: randomUUID(), accountId: owner.id, installationId, installationPublicKey: new Uint8Array(installation.publicKey),
+            id: randomUUID(), accountId: owner.id, signInId, installationId, installationPublicKey: new Uint8Array(installation.publicKey),
             installationXWingPublicKey: installationXWingPublicKeyFixture(installation.publicKey),
             active: false,
             metadata: mode === 'plain' ? encodePlainMachineStoredContent({ host: 'fixture', platform: 'linux',
@@ -109,6 +124,56 @@ describe('prepared first input through Session Pending', () => {
             const retained = await db.sessionPendingMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId: session.id, localId } } });
             expect(retained).toMatchObject({ content, authorAccountId: owner.id, inputAdmissionReceipt: { admittedTarget: { machineId: machine.id } } });
             expect(retained.inputAdmissionReceipt).not.toHaveProperty('verifiedPresentUser');
+            if (signInId) {
+                expect(await inTx(tx => revokeAccountSignInInTx(tx, owner.id, signInId))).toBe(true);
+                expect((await readAdmission()).json()).toMatchObject({
+                    preparedFirstInput: true, waiting: { machineId: machine.id }, pending: [{ localId }],
+                });
+                expect((await readAdmission()).json()).not.toHaveProperty('preparedFirstResendRequired');
+            }
+            if (action === 'remove computer' || action === 'replace computer' || action === 'switch encryption') {
+                if (action === 'remove computer') {
+                    expect(await inTx(tx => revokeMachineInTx(tx, { accountId: owner.id, machineId: machine.id })))
+                        .toMatchObject({ ok: true });
+                } else if (action === 'replace computer') {
+                    const successor = await db.machine.create({ data: {
+                        id: randomUUID(), accountId: owner.id, installationId: randomUUID(),
+                        metadata: machine.metadata, active: false,
+                    } });
+                    await db.machine.update({ where: { id: machine.id }, data: { replacedByMachineId: successor.id } });
+                } else {
+                    await db.account.update({ where: { id: owner.id }, data: {
+                        encryptionMode: mode === 'plain' ? 'e2ee' : 'plain',
+                        encryptionModeUpdatedAt: new Date(retained.createdAt.getTime() + 1),
+                    } });
+                }
+                const terminal = await readAdmission();
+                const reason = action === 'switch encryption' ? 'account_encryption_changed' : 'computer_unavailable';
+                expect(terminal.statusCode, terminal.body).toBe(200);
+                expect(terminal.json()).toEqual({ preparedFirstInput: true, preparedFirstResendRequired: reason, pending: [] });
+                expect(await db.sessionPendingMessage.findUniqueOrThrow({ where: {
+                    sessionId_localId: { sessionId: session.id, localId },
+                } })).toMatchObject({ content, requesterBootstrap: null });
+                expect(await db.session.findUniqueOrThrow({ where: { id: session.id } })).toMatchObject({
+                    pendingCount: 0, pendingActivationRequestId: null,
+                });
+                expect(await accessPendingRequesterBootstrap({
+                    custodianAccountId: owner.id, machineId: machine.id, installationId,
+                    request: { v: 1, operation: 'list', sessionId: session.id },
+                })).toEqual({ v: 1, ok: true, bootstraps: [] });
+                const genericHistory = await app.inject({ method: 'GET',
+                    url: `/v2/sessions/${session.id}/pending?includeDiscarded=1`, headers });
+                expect(genericHistory.statusCode).toBe(200);
+                expect(genericHistory.json()).toMatchObject({ pending: [] });
+                const staleRestore = await app.inject({ method: 'POST',
+                    url: `/v2/sessions/${session.id}/pending/${localId}/restore`, headers });
+                expect(staleRestore.statusCode).toBe(409);
+                expect(staleRestore.json()).toEqual({ error: 'delivery-settlement-conflict' });
+                if (action === 'replace computer') {
+                    await db.machine.update({ where: { id: machine.id }, data: { replacedByMachineId: null } });
+                }
+                expect((await readAdmission()).json()).toEqual(terminal.json());
+            }
             if (action === 'publish') {
                 const binding = { accountId: owner.id, sessionId: session.id, machineId: machine.id };
                 const publisher = await createSessionPublisherPresence().registerPublisher({

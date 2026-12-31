@@ -21,7 +21,12 @@ import { asProtocolZod } from "../../plugins/actions/internalProtocolZodAdapter.
 import { ExternalActionMachineRpcExecutionV1Schema } from '../../actions/externalActionApi.js';
 import { SessionMessageReplyAdmissionV1Schema } from './sessionMessageReplyV1.js';
 
-export { SessionPendingPreparedFirstWaitingV1Schema, type SessionPendingPreparedFirstWaitingV1 } from '../pending/preparedFirstWaitingV1.js';
+export {
+  SessionPendingPreparedFirstResendRequiredV1Schema,
+  SessionPendingPreparedFirstWaitingV1Schema,
+  type SessionPendingPreparedFirstResendRequiredV1,
+  type SessionPendingPreparedFirstWaitingV1,
+} from '../pending/preparedFirstWaitingV1.js';
 
 export const SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1 =
   'session-pending-enqueue-by-machine-v1' as const;

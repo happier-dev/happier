@@ -1,6 +1,7 @@
 import * as React from 'react';
 
 import { Modal } from '@/modal';
+import { subscribeAccountEncryptionModeCacheInvalidation } from '@/sync/api/account/apiAccountEncryptionMode';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { deletePendingMessageV2 } from '@/sync/engine/pending/pendingQueueV2';
 import { captureLazyActionAccountContext, type LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
@@ -35,6 +36,7 @@ export function usePreparedBotStartReceipt(scope: ServerAccountScope | null, req
         const cancellation = new AbortController();
         const signal = cancellation.signal;
         let sessionId: string | undefined;
+        let waitingMachineId: string | undefined;
         let lastReady: ReadyReceipt | null = null;
         let reading: Promise<ReceiptRead> | null = null;
         let followingRead: Promise<ReceiptRead> | null = null;
@@ -48,9 +50,10 @@ export function usePreparedBotStartReceipt(scope: ServerAccountScope | null, req
                 sessionId = found?.sessionId;
                 const receipt: ReadyReceipt = {
                     kind: 'ready',
-                    start: found?.admitted && !found.archived ? found : null,
+                    start: found && !found.withdrawn && (found.resendRequired || found.admitted && !found.archived) ? found : null,
                     withdrawn: found?.withdrawn === true,
                 };
+                waitingMachineId = receipt.start?.waiting?.machineId;
                 lastReady = receipt;
                 setObservation({ key, receipt });
                 return receipt;
@@ -79,14 +82,24 @@ export function usePreparedBotStartReceipt(scope: ServerAccountScope | null, req
             refresh,
         };
         const release = subscribeHomeAccountChange(event => {
-            if (sessionId && event.entityIds?.length && !event.entityIds.includes(sessionId)) return;
-            if (!event.changeKinds || event.changeKinds.includes('session')) void refresh();
+            const { changeKinds, entityIds } = event;
+            if ((!changeKinds || changeKinds.includes('session'))
+                && (!sessionId || !entityIds?.length || entityIds.includes(sessionId))) {
+                void refresh();
+            } else if (changeKinds?.includes('machine') && (waitingMachineId
+                ? !entityIds?.length || entityIds.includes(waitingMachineId) : reading && !lastReady)) {
+                void refresh();
+            }
         }, { serverIds: [serverId], reconnect: 'refresh' });
+        const releaseEncryption = subscribeAccountEncryptionModeCacheInvalidation(event => {
+            if ((waitingMachineId || reading && !lastReady) && event.reason !== 'scope-reset') void refresh();
+        }, serverId);
         void read();
         return () => {
             readerRef.current = null;
             cancellation.abort();
             release();
+            releaseEncryption();
         };
     }, [accountId, creating, key, requestId, serverId]);
 

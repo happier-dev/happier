@@ -4448,7 +4448,7 @@ describe('multi-Home Session creation composition', () => {
         } finally { await hook.unmount(); }
     });
 
-    it.each(['removed', 'read_delayed', 'read_failed', 'failed', 'already_delivered', 'delivery_unknown', 'opens'] as const)('hands off a prepared Bot first turn through the Home (%s)', async outcome => {
+    it.each(['removed', 'read_delayed', 'read_failed', 'failed', 'already_delivered', 'delivery_unknown', 'opens', 'computer_unavailable', 'lost_acknowledgement'] as const)('hands off a prepared Bot first turn through the Home (%s)', async outcome => {
         const { BotTemplateReleaseV1Schema, projectBotTemplateArtifactHeaderV1 } = await import('@happier-dev/protocol/bots/templates/botTemplateV1');
         const { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } = await import('@happier-dev/protocol/profiles/v2/schema');
         const { PROMPT_LIBRARY_ROWS_ROUTE_V1 } = await import('@happier-dev/protocol/prompts/library/promptLibraryRowsV1');
@@ -4494,9 +4494,10 @@ describe('multi-Home Session creation composition', () => {
         const withdrawal = createDeferred<void>();
         const initialRead = createDeferred<void>();
         const delaysRead = outcome === 'read_delayed' || outcome === 'read_failed';
-        const removes = outcome === 'removed' || outcome === 'read_delayed';
+        const removes = outcome === 'removed' || outcome === 'read_delayed' || outcome === 'computer_unavailable';
         const delivered = outcome === 'already_delivered' || outcome === 'delivery_unknown';
         let pendingReads = 0;
+        let admittedComputerUnavailable = false;
         const preparedBirths: string[] = [];
         const replacementTurns: unknown[] = [];
         const admitted: Array<ReturnType<typeof SessionPendingTemplateOnboardingRequestV1Schema.parse>['request']> = [];
@@ -4577,6 +4578,10 @@ describe('multi-Home Session creation composition', () => {
             if (pathname.endsWith('/pending/template-onboarding')) {
                 const { request } = SessionPendingTemplateOnboardingRequestV1Schema.parse(JSON.parse(String(init?.body)));
                 admitted.push(request);
+                if (outcome === 'lost_acknowledgement') {
+                    admittedComputerUnavailable = true;
+                    return new Response(null, { status: 502 });
+                }
                 return Response.json({ v: 1, result: { status: 'accepted', localId: request.localId },
                     ...(request.preparedFirstMessage ? { waiting: { machineId: request.targetMachineId } } : {}) });
             }
@@ -4592,7 +4597,8 @@ describe('multi-Home Session creation composition', () => {
                 if (withdrawalSettled && delivered) {
                     return Response.json({ pending: [], preparedFirstInput: true });
                 }
-                return Response.json({ pending: [], preparedFirstInput: true, waiting: { machineId: oldMachine } });
+                return Response.json({ pending: [], preparedFirstInput: true,
+                    ...(admittedComputerUnavailable ? { preparedFirstResendRequired: 'computer_unavailable' } : { waiting: { machineId: oldMachine } }) });
             }
             if (pathname.endsWith('/withdraw')) {
                 withdrawRequests.push(pathname);
@@ -4682,8 +4688,33 @@ describe('multi-Home Session creation composition', () => {
             if (delaysRead) {
                 await vi.waitFor(() => expect(pendingReads).toBeGreaterThan(0));
                 expect(readStart()?.waiting).toBeUndefined();
-            } else {
+            } else if (outcome !== 'lost_acknowledgement') {
                 await vi.waitFor(() => expect(readStart()?.waiting?.machineId).toBe(oldMachine));
+            }
+            if (outcome === 'computer_unavailable') {
+                const { publishHomeAccountChangeWake } = await import('@/sync/runtime/orchestration/homeAccountChange');
+                const publishMachineChange = (machineId: string) => publishHomeAccountChangeWake(scope.serverId, {
+                    t: 'account-change', changeKinds: ['machine'], entityIds: [machineId],
+                }, 'socket');
+                const readsBeforeUnrelatedMachine = pendingReads;
+                await act(async () => {
+                    publishMachineChange(newMachine);
+                    await flushHookEffects();
+                });
+                expect(pendingReads).toBe(readsBeforeUnrelatedMachine);
+                admittedComputerUnavailable = true;
+                await act(async () => { publishMachineChange(oldMachine); });
+            }
+            if (outcome === 'computer_unavailable' || outcome === 'lost_acknowledgement') {
+                await vi.waitFor(() => expect(screen.getTextContent()).toContain(
+                    'session.pendingMessages.deliveryBlockedReasons.sessionNotStarted'));
+                expect(readDraft()).toMatchObject({ input: firstText, launchUserAttemptId: expect.any(String) });
+                expect(routeBoundary.replace).not.toHaveBeenCalled();
+                expect(receiver.requests).toHaveLength(0);
+                if (outcome === 'lost_acknowledgement') {
+                    expect(withdrawRequests).toEqual([]);
+                    return;
+                }
             }
             await vi.waitFor(() => expect(readStart()?.computers.find(({ key }) => key === newMachine)).toBeDefined());
             await screen.pressByTestIdAsync(outcome === 'delivery_unknown' ? 'bot-draft-start-withdraw' : `bot-draft-start-use-${newMachine}`);
@@ -4705,8 +4736,18 @@ describe('multi-Home Session creation composition', () => {
             expect(receiver.requests).toHaveLength(0);
             expect(replacementTurns).toEqual([]);
             const readsBeforeWithdrawal = pendingReads;
+            const withdrawnAttemptId = readDraft()?.launchUserAttemptId;
             await act(async () => { withdrawal.resolve(); });
             if (removes) {
+                if (outcome === 'computer_unavailable') {
+                    await vi.waitFor(() => expect(readDraft()).toMatchObject({
+                        input: firstText, selectedMachineId: newMachine,
+                    }));
+                    expect(readDraft()?.launchUserAttemptId).toBeUndefined();
+                    expect(composerText(screen.root.findByType(AgentInput))).toBe(firstText);
+                    expect(receiver.requests).toHaveLength(0);
+                    await screen.pressByTestIdAsync('new-session-composer-send');
+                }
                 await vi.waitFor(() => expect(sessionSpawnCalls()).toMatchObject([
                     { input: { executionTarget: { machineId: newMachine } } },
                 ]));
@@ -4719,6 +4760,11 @@ describe('multi-Home Session creation composition', () => {
                 expect(withdrawRequests).toHaveLength(1);
                 expect(preparedBirths).toHaveLength(1);
                 expect(admitted).toHaveLength(1);
+                if (outcome === 'computer_unavailable') {
+                    if (!withdrawnAttemptId) throw new Error('Expected the withdrawn draft attempt');
+                    const { buildManualSessionCreationKey } = await import('@/sync/domains/session/spawn/manualSessionSpawnOperation');
+                    expect(sessionSpawnCalls()[0]?.input.creationKey).not.toBe(buildManualSessionCreationKey(withdrawnAttemptId));
+                }
             } else {
                 await vi.waitFor(() => expect(modalBoundary.alert).toHaveBeenCalledWith(
                     'common.error', 'session.pendingMessages.errors.updateFailed'));

@@ -667,6 +667,8 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
             return sendJsonWithHttpEntityTag(request, reply, { pending: pendingJson,
                 ...('preparedFirstInput' in res && res.preparedFirstInput ? { preparedFirstInput: res.preparedFirstInput } : {}),
                 ...('preparedFirstWithdrawn' in res && res.preparedFirstWithdrawn ? { preparedFirstWithdrawn: res.preparedFirstWithdrawn } : {}),
+                ...('preparedFirstResendRequired' in res && res.preparedFirstResendRequired
+                    ? { preparedFirstResendRequired: res.preparedFirstResendRequired } : {}),
                 ...('waiting' in res && res.waiting ? { waiting: res.waiting } : {}),
                 ...(!request.params.runId && typeof res.pendingVersion === "number" ? { pendingVersion: res.pendingVersion } : {}),
                 ...(request.params.runId ? {

@@ -317,7 +317,7 @@ export function useNewSessionLaunchRecovery(params: NewSessionRecoveryParams): b
                     if (!isStillActive() || account.accountId !== executionScope.accountId) return;
                     if (recoversTemplateFirstTurn) {
                         const found = await findManualPreparedBotStart(account, requestId);
-                        if (!found || found.archived) return;
+                        if (!found || found.archived || found.resendRequired) return;
                         sessionId = found.sessionId;
                         preparedFirstInput = found.admitted;
                     } else {

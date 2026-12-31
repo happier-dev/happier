@@ -332,7 +332,7 @@ import type { SessionModelPicker } from '@/components/sessions/modelPicker/Sessi
 import { findModelOptionForEffectiveModelId, resolveCanonicalModelOptionId, supportsFreeformModelSelectionForSession } from '@/sync/domains/models/modelOptions';
 import { notifyComposerPresentationTargetChanged } from '@/components/sessions/presentation/sessionComposerPresentationTargets';
 import { useAtmosphereComposerText, useAtmosphereSendSignal } from '@/components/atmosphere/atmosphereStage';
-import { readCapturedNewSessionFirstTurnText } from '@/components/sessions/new/modules/newSessionDraftLifecycle';
+import { readCapturedNewSessionFirstTurnText, releaseNewSessionDraftLaunchAttempt } from '@/components/sessions/new/modules/newSessionDraftLifecycle';
 import { useNewSessionActionOperationReconciliation, usePreparedBotStartReceipt } from '@/components/sessions/new/hooks/screenModel/useNewSessionActionOperationReconciliation';
 import { useNewSessionLaunchRecoveryProvided } from '@/components/sessions/new/navigation/newSessionEntry';
 import { resolveSessionSpawnNewOperationFailureMessage } from '@/sync/ops/actions/sessionSpawnNewAction';
@@ -5285,12 +5285,19 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const preparedBot = usePreparedBotStartReceipt(temporaryComputerTargetScope,
         isBotDraft && persistedDraft?.botTemplate ? launchUserAttemptId : null, isCreatingLocally);
     const botWaiting = preparedBot.start?.waiting;
+    const botResendRequired = preparedBot.start?.resendRequired;
     const holdsBotStart = isBotDraft && Boolean(persistedDraft?.botTemplate) && Boolean(launchUserAttemptId)
         && (!preparedBot.resolved || preparedBot.start !== null || preparedBot.withdrawn);
     preservePreparedBotAttemptRef.current = holdsBotStart;
+    const releasePreparedBotAttempt = React.useCallback(() => {
+        if (draftScope && draftId && launchUserAttemptId) {
+            releaseNewSessionDraftLaunchAttempt({ scope: draftScope, draftId, launchUserAttemptId });
+        }
+        onLaunchUserAttemptIdChange(null);
+    }, [draftId, draftScope, launchUserAttemptId, onLaunchUserAttemptIdChange]);
     React.useEffect(() => {
-        if (preparedBot.withdrawn) onLaunchUserAttemptIdChange(null);
-    }, [onLaunchUserAttemptIdChange, preparedBot.withdrawn]);
+        if (preparedBot.withdrawn) releasePreparedBotAttempt();
+    }, [preparedBot.withdrawn, releasePreparedBotAttempt]);
     const botWithdrawalRef = React.useRef(false);
     const [retargetedBot, setRetargetedBot] = React.useState<{ serverId: string; machineId: string; composer: string } | null>(null);
     const withdrawBotStart = async (start = preparedBot.start) => {
@@ -5298,7 +5305,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         botWithdrawalRef.current = true;
         try {
             const removed = await preparedBot.withdraw(start);
-            if (removed) onLaunchUserAttemptIdChange(null);
+            if (removed) releasePreparedBotAttempt();
             return removed;
         } finally {
             botWithdrawalRef.current = false;
@@ -5322,7 +5329,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
                 if (!removed || !newSessionComposerDocument.isCurrent()) return;
             }
             commit();
-            if (receipt.start && submittedComposer) setRetargetedBot({ ...next, composer: submittedComposer });
+            if (receipt.start && !receipt.start.resendRequired && submittedComposer) setRetargetedBot({ ...next, composer: submittedComposer });
         }).catch(error => captureExceptionIfEnabled(error, { tags: { area: 'new_session', action: 'replace_prepared_bot_computer' } }));
     };
     const {
@@ -5485,7 +5492,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
     releaseFailedCreationThenRef.current = releaseFailedCreationThen;
     const selectedComputerOffline = selectedMachineReachability !== 'unknown' && !selectedMachineOnline && !selectedMachineStartsOnSend;
     const botDraftOffline = isBotDraft && selectedMachineId !== null && selectedComputerOffline;
-    const botDraftStartNotice = isBotDraft && (botDraftOffline || botCanPrepareFirstTurn || Boolean(botStartRefusal) || Boolean(botWaiting));
+    const botDraftStartNotice = isBotDraft
+        && (botDraftOffline || botCanPrepareFirstTurn || Boolean(botStartRefusal) || Boolean(botWaiting || botResendRequired));
     const botStartComputers = useBotDraftComputerChoices({
         account: newSessionLayoutPresented && newSessionRouteIsFocused && botDraftStartNotice
             && (!persistedDraft?.botTemplate || templateDraft.requiredSoftware !== undefined) ? temporaryComputerTargetBinding ?? null : null,
@@ -6670,6 +6678,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
                     ...(botDraftOffline ? { offline: true as const } : {}),
                     ...(botCanPrepareFirstTurn ? { startsWhenOn: true as const } : {}),
                     ...(botWaiting ? { waiting: { machineId: botWaiting.machineId, withdraw: () => { void withdrawBotStart(); } } } : {}),
+                    ...(botResendRequired ? { resendRequired: { reason: botResendRequired, withdraw: () => { void withdrawBotStart(); } } } : {}),
                     ...(botStartRefusal ? { refusal: botStartRefusal } : {}),
                     computers: botStartComputers,
                 } } : {}),

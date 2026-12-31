@@ -6,6 +6,7 @@ import { SessionLookupByTagsResponseV2Schema } from '@happier-dev/protocol/sessi
 import { deriveSessionCreationTagV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { buildSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { act } from 'react-test-renderer';
+import type { Socket } from 'socket.io-client';
 import { expect, it, vi } from 'vitest';
 
 import { TokenStorage } from '@/auth/storage/tokenStorage';
@@ -15,6 +16,8 @@ import { renderScreen } from '@/dev/testkit';
 import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
 import { createPlainSessionByIdResponseFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { configureConnectedServerSocketBoundary, deliverServerSocketUpdate } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { CurtainProbe, startTestLaunchCurtain } from '@/dev/testkit/harness/launchCurtainHarness';
 import type { SessionRouteHydrationState } from '@/sync/domains/session/sessionRouteHydrationState';
 import { getActiveServerSnapshot, upsertServerProfile } from '@/sync/domains/server/serverProfiles';
@@ -44,10 +47,20 @@ vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).creat
 
 let withdrawalOutcome: 'delivery_unknown' | 'failed' | 'removed' | null;
 let withdrawalAttempted = false;
+let encryptionChanged = false;
+const homeSockets = new Map<string | undefined, Socket>();
 const withdrawPending = vi.fn();
 const readPreparedFirst = vi.fn();
 const runtime = installSessionPaneRuntimeTestHarness({
     additionalRequestOrigins: [backgroundUrl],
+    configureSocket(socket, serverUrl) {
+        configureConnectedServerSocketBoundary(socket);
+        if (typeof socket.auth === 'object' && socket.auth.clientPurpose === 'sync') homeSockets.set(serverUrl, socket);
+    },
+    accountCurrentness: () => {
+        const version = encryptionChanged ? 2 : 1;
+        return createPlainAccountEncryptionCurrentnessFixture({ version, updatedAt: version });
+    },
     async request(url, init) {
         const { pathname, searchParams } = new URL(String(url));
         if (pathname === '/v2/sessions/lookup-by-tags' && withdrawalOutcome) {
@@ -60,6 +73,9 @@ const runtime = installSessionPaneRuntimeTestHarness({
         }
         if (pathname === `/v2/sessions/${botSessionId}/pending` && searchParams.has('activationRequestId')) {
             readPreparedFirst(searchParams.get('activationRequestId'));
+            if (encryptionChanged && !withdrawalAttempted) {
+                return Response.json({ preparedFirstInput: true, preparedFirstResendRequired: 'account_encryption_changed' });
+            }
             return Response.json({ preparedFirstInput: true,
                 ...(!withdrawalAttempted || withdrawalOutcome === 'failed' ? { waiting: { machineId: 'offline-studio' } } : {}) });
         }
@@ -237,16 +253,17 @@ it('keeps the retained Goose composer available until the Home confirms the Regi
 });
 
 
-it.each(['delivery_unknown', 'failed', 'removed'] as const)('shows a prepared Bot’s first message in its own chat and takes it back only when Home returns %s', async outcome => {
+it.each(['delivery_unknown', 'failed', 'removed', 'account_encryption_changed'] as const)('recovers the prepared Bot’s first message from its own chat (%s)', async outcome => {
     const scope = runtime.accountScope;
     if (!scope) throw new Error('Expected the mounted Account');
     const { serverId, accountId } = scope;
     const draftId = '2f34fec9-9031-4a81-ac40-4f20bc67ee12';
     const address = { kind: 'newSession' as const, draftId };
-    const text = 'Find the open review comments';
+    const text = 'Find the open review comments.\nPreserve the second line.';
     const otherId = 'different-chat';
     const replace = vi.fn();
-    withdrawalOutcome = outcome;
+    const removes = outcome === 'removed' || outcome === 'account_encryption_changed';
+    withdrawalOutcome = outcome === 'account_encryption_changed' ? 'removed' : outcome;
     withdrawalAttempted = false;
     alert.mockClear();
     readPreparedFirst.mockClear();
@@ -276,9 +293,27 @@ it.each(['delivery_unknown', 'failed', 'removed'] as const)('shows a prepared Bo
         await screen.update(tree(botSessionId));
         await waitForHomeGovernance(() => expect(screen.findByTestId('bot-draft-start')).not.toBeNull());
 
+        if (outcome === 'account_encryption_changed') {
+            const socket = homeSockets.get(getActiveServerSnapshot().serverUrl);
+            if (!socket) throw new Error('Expected the addressed Home socket');
+            await act(async () => deliverServerSocketUpdate(socket, {
+                id: 'initial-account-currentness', seq: 10, createdAt: 1,
+                body: { t: 'update-account', id: accountId, encryptionCurrentness: createPlainAccountEncryptionCurrentnessFixture() },
+            }));
+            encryptionChanged = true;
+            await act(async () => deliverServerSocketUpdate(socket, {
+                id: 'migrated-account-currentness', seq: 11, createdAt: 1,
+                body: { t: 'update-account', id: accountId,
+                    encryptionCurrentness: createPlainAccountEncryptionCurrentnessFixture({ version: 2, updatedAt: 2 }) },
+            }));
+            await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(
+                t('session.pendingMessages.deliveryBlockedReasons.sessionNotStarted')));
+            expect(replace).not.toHaveBeenCalled();
+        }
+
         await screen.pressByTestIdAsync('bot-draft-start-withdraw');
         await waitForHomeGovernance(() => expect(withdrawPending).toHaveBeenCalledWith('POST'));
-        if (outcome === 'removed') {
+        if (removes) {
             await waitForHomeGovernance(() => expect(replace).toHaveBeenCalledWith({
                 pathname: '/new', params: { draftId, draftServerId: serverId, draftAccountId: accountId },
             }));
@@ -293,11 +328,12 @@ it.each(['delivery_unknown', 'failed', 'removed'] as const)('shows a prepared Bo
             expect(replace).not.toHaveBeenCalled();
         }
         const retained = getSessionDraftSnapshot(scope, address);
-        expect(retained?.localSupplement.launchUserAttemptId).toBe(outcome === 'removed' ? undefined : botAttemptId);
+        expect(retained?.localSupplement.launchUserAttemptId).toBe(removes ? undefined : botAttemptId);
         expect(retained && getSessionDraftDocumentFieldValue(retained.document, { kind: 'composer', field: 'text' }))
             .toBe(text);
     } finally {
         await screen.unmount();
         withdrawalOutcome = null;
+        encryptionChanged = false;
     }
 });

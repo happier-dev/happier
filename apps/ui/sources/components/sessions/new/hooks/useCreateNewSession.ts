@@ -3693,7 +3693,7 @@ export function useCreateNewSession(params: Readonly<{
                 }
 
                 if (actionResult.result.type === 'success') {
-                    if (opts?.botTemplatePreparedFirstInput && (actionResult.result.waiting
+                    if (opts?.botTemplatePreparedFirstInput && (actionResult.preparedFirstResendRequired || actionResult.result.waiting
                         || actionResult.result.initialInput.status === 'outcomeUnknown'
                         || actionResult.result.initialInput.status === 'rejected')) {
                         // The source draft keeps the text and creation key so the Home can return it on withdrawal.

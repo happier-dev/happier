@@ -1,7 +1,13 @@
 import { SessionCreationTagV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { buildSessionSpawnInitialInputLocalIdV1 } from '@happier-dev/protocol/sessions/messages/spawnedFirstTurn';
-import type { SessionPendingPreparedFirstWaitingV1 } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
+import {
+    SessionPendingPreparedFirstResendRequiredV1Schema,
+    type SessionPendingPreparedFirstResendRequiredV1,
+    type SessionPendingPreparedFirstWaitingV1,
+} from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
 
+import { classifyMachineAvailabilityState } from '@/app/machines/machineStateGuards';
+import type { SessionInputMachineTargetV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { readStoredSessionInputAdmissionReceipt } from '@/app/session/messages/storedSessionInputAdmissionReceipt';
 import type { Tx } from '@/storage/inTx';
 
@@ -16,6 +22,41 @@ export function readPreparedFirstInputReceipt(value: unknown) {
         && receipt.preparedFirstMessageState !== undefined && receipt.admittedTarget !== undefined
         ? receipt
         : undefined;
+}
+
+export function readPreparedFirstResendRequired(row: Readonly<{
+    status: string;
+    discardedReason: string | null;
+    inputAdmissionReceipt: unknown;
+}> | null | undefined): SessionPendingPreparedFirstResendRequiredV1 | undefined {
+    if (row?.status !== 'discarded') return undefined;
+    const parsed = SessionPendingPreparedFirstResendRequiredV1Schema.safeParse(row.discardedReason);
+    if (parsed.success && readPreparedFirstInputReceipt(row.inputAdmissionReceipt)?.preparedFirstMessageState === 'retained') {
+        return parsed.data;
+    }
+}
+
+export async function readPreparedFirstResendReason(
+    reader: Pick<Tx, 'machine' | 'account'>,
+    target: SessionInputMachineTargetV1,
+    admittedAt: Date,
+): Promise<SessionPendingPreparedFirstResendRequiredV1 | undefined> {
+    const [machine, account] = await Promise.all([
+        reader.machine.findUnique({
+            where: { id: target.machineId, accountId: target.accountId },
+            select: { installationId: true, revokedAt: true, replacedByMachineId: true },
+        }),
+        reader.account.findUnique({
+            where: { id: target.accountId },
+            select: { encryptionModeUpdatedAt: true },
+        }),
+    ]);
+    // Signing out or going offline leaves the admitted installation intact.
+    if (classifyMachineAvailabilityState(machine) !== 'available' || machine?.installationId !== target.installationId) {
+        return 'computer_unavailable';
+    }
+    // Existing Sessions keep their own envelope mode when the Account changes mode.
+    if (account && account.encryptionModeUpdatedAt > admittedAt) return 'account_encryption_changed';
 }
 
 export function isCancelledPreparedFirstInput(row: Readonly<{
@@ -36,17 +77,23 @@ export function readOwnPreparedFirstInputReceipt(row: Readonly<{
     return receipt?.actorAccountId === accountId ? receipt : undefined;
 }
 
-export function projectWaitingPreparedFirstInput(row: Readonly<{
+type PreparedFirstPendingRow = Readonly<{
     status: string;
     deliveryState: string | null;
     providerAction: string | null;
     inputAdmissionReceipt: unknown;
     authorAccountId: string | null;
-}>, accountId: string): SessionPendingPreparedFirstWaitingV1 | undefined {
+}>;
+
+export function readWaitingPreparedFirstInputTarget(row: PreparedFirstPendingRow, accountId: string): SessionInputMachineTargetV1 | undefined {
     if (row.status !== 'queued' || row.deliveryState !== null || row.providerAction !== null) return undefined;
     const receipt = readOwnPreparedFirstInputReceipt(row, accountId);
-    return receipt?.preparedFirstMessageState === 'retained' && receipt.admittedTarget
-        ? { machineId: receipt.admittedTarget.machineId } : undefined;
+    return receipt?.preparedFirstMessageState === 'retained' ? receipt.admittedTarget : undefined;
+}
+
+export function projectWaitingPreparedFirstInput(row: PreparedFirstPendingRow, accountId: string): SessionPendingPreparedFirstWaitingV1 | undefined {
+    const target = readWaitingPreparedFirstInputTarget(row, accountId);
+    return target ? { machineId: target.machineId } : undefined;
 }
 
 export async function hasCancelledPreparedFirstInputInTx(tx: Tx, session: Readonly<{ id: string; tag: string }>): Promise<boolean> {
