@@ -64,6 +64,7 @@ const existingVersion = lazyZodSchema(() => z.strictObject({
   name: z.optional(z.string()),
   invocations: z.optional(z.array(WorkflowAcceptedInvocationAddressV1Schema)),
 }));
+export const WorkflowExperimentConfirmationStatusV1Schema = z.enum(['held', 'did_not_hold', 'not_known']);
 const wordCondition = z.strictObject({ id: z.string(), words: z.string() });
 export const WorkflowExperimentKeepDecisionV1Schema = lazyZodSchema(() => z.discriminatedUnion('status', [
   z.strictObject({ status: z.literal('none') }),
@@ -71,6 +72,21 @@ export const WorkflowExperimentKeepDecisionV1Schema = lazyZodSchema(() => z.disc
     invocation: WorkflowAcceptedInvocationAddressV1Schema }),
 ]));
 type WorkflowExperimentKeepDecisionV1 = z.infer<typeof WorkflowExperimentKeepDecisionV1Schema>;
+
+/** Older results have the keep and the matching confirmation on separate rows. */
+export function readWorkflowExperimentKeepDecisionV1(result: unknown, confirmation: unknown) {
+  if (!isObject(result)) return undefined;
+  const decision = WorkflowExperimentKeepDecisionV1Schema.safeParse(result.keptVersion).data;
+  if (decision?.status !== 'kept') return decision;
+  const saved = WorkflowExperimentConfirmationStatusV1Schema.safeParse(result.confirmationStatus).data;
+  if (saved !== undefined) return { ...decision, confirmationStatus: saved };
+  if (!isObject(confirmation)) return { ...decision, confirmationStatus: undefined };
+  const chosen = WorkflowRevisionAddressedReadingV1Schema.safeParse(confirmation.chosen).data;
+  const confirmationStatus = chosen?.source.revision === decision.revision
+    && sameStrictJsonValue(chosen.source.invocation, decision.invocation)
+    ? WorkflowExperimentConfirmationStatusV1Schema.safeParse(confirmation.status).data : undefined;
+  return { ...decision, confirmationStatus };
+}
 
 const checkRequest = lazyZodSchema(() => z.strictObject({
   revision: WorkflowCommittedRevisionV1Schema, conditions: z.array(wordCondition),
@@ -156,6 +172,7 @@ type MeasuredCondition = Extract<ExperimentCondition, { kind: 'measure' }>;
 
 const workspaceVersion = lazyZodSchema(() => z.strictObject({
   readings: readingsSchema, round: z.optional(count), verdict: WorkflowGoalVerdictV1Schema,
+  confirmationStatus: z.optional(WorkflowExperimentConfirmationStatusV1Schema),
   reportInvocation: z.optional(WorkflowAcceptedInvocationAddressV1Schema),
 }));
 const build = z.strictObject({ idea: z.string(), change: z.string(), lesson, report: z.optional(StrictJsonValueSchema) });
@@ -252,7 +269,8 @@ export const WorkflowExperimentInputV1Schema = lazyZodSchema(() => z.discriminat
   z.strictObject({ phase: z.literal('compare_index'), index: count, revision: WorkflowCommittedRevisionV1Schema }),
   z.strictObject({ phase: z.literal('finish'), mode: z.string(), outcome: z.optional(StrictJsonValueSchema),
     baselineReason: z.optional(z.string()), visitors: z.optional(StrictJsonValueSchema), report: z.optional(StrictJsonValueSchema),
-    keptVersion: z.optional(WorkflowExperimentKeepDecisionV1Schema), confirmationCommand: z.optional(z.nullable(z.string())), confirmationReason: z.optional(z.string()) }),
+    keptVersion: z.optional(WorkflowExperimentKeepDecisionV1Schema),
+    confirmationStatus: z.optional(WorkflowExperimentConfirmationStatusV1Schema), confirmationCommand: z.optional(z.nullable(z.string())), confirmationReason: z.optional(z.string()) }),
   z.strictObject({ phase: z.literal('sample'),
     reading1: z.optional(WorkflowRevisionAddressedReadingV1Schema), reading2: z.optional(WorkflowRevisionAddressedReadingV1Schema),
     reading3: z.optional(WorkflowRevisionAddressedReadingV1Schema), reading4: z.optional(WorkflowRevisionAddressedReadingV1Schema) }),
@@ -416,11 +434,19 @@ export async function executeWorkflowExperimentV1(
     if (failure) return failure;
     const conditions = input.conditions ?? [];
     const incumbent = retained && version(conditions, retained);
-    const previousEvaluation = input.priorOutcomes?.filter(row => isObject(row)
-      && row.blockId === 'evaluate' && row.lifecycle === 'completed').at(-1);
-    const lessons = lessonsSchema.safeParse(isObject(previousEvaluation) ? previousEvaluation.result : undefined).data;
+    const outcome = (blockId: string) => {
+      const row = input.priorOutcomes?.filter(row => isObject(row)
+        && row.blockId === blockId && row.lifecycle === 'completed').at(-1);
+      return isObject(row) ? row.result : undefined;
+    };
+    const previousKeep = readWorkflowExperimentKeepDecisionV1(outcome('experiment-result'), outcome('confirm'));
+    const revision = primaryReading(conditions, retained ?? [])?.source.revision;
+    const previousStatus = previousKeep?.status === 'kept' && previousKeep.revision === revision
+      ? previousKeep.confirmationStatus : undefined;
+    const lessons = lessonsSchema.safeParse(outcome('evaluate')).data;
     const retainedIncumbent = incumbent && retained
-      ? { readings: retained, verdict: evaluateWorkflowGoalV1({ ...incumbent, conditions }) } : undefined;
+      ? { readings: retained, verdict: evaluateWorkflowGoalV1({ ...incumbent, conditions }),
+          ...(previousStatus === undefined ? {} : { confirmationStatus: previousStatus }) } : undefined;
     return { hasValue: true, ...(retainedIncumbent || lessons ? { starting: {
       ...(lessons ?? { recentLessons: [], olderLessons: '' }),
       ...(retainedIncumbent ? { incumbent: retainedIncumbent } : {}),
@@ -672,6 +698,7 @@ export async function executeWorkflowExperimentV1(
       ? { status: 'kept', revision: kept.source.revision, invocation: kept.source.invocation }
       : { status: 'none' };
     return { status, keptVersion, measurementSource, ...(report ? { report } : {}),
+      ...(keptVersion.status === 'kept' && explicitlyChosen ? { confirmationStatus: status } : {}),
       command: ran ? input.selection.command : null, ...(resetReason ? { reason: resetReason } : {}),
       chosen: chosen ?? null, reading: primaryReading(conditions, observed) ?? null,
       chosenReadings: incumbent.readings, readings: observed, comparison };

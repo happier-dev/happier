@@ -1,3 +1,4 @@
+import { DEPLOYMENT_VERSION_ALLOCATION_CHANGED_REASON_V1 } from '@happier-dev/protocol/deployments/deploymentVersionRefusalsV1';
 import type { WorkflowRunOwnerCancelResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import type { WorkflowProgressEnvelopeV1, WorkflowRunInvocationIndexV1, WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { recordWorkflowVisitorRoundsV1, WorkflowVisitorRoundRecordV1Schema, type WorkflowVisitorRoundRecordV1 } from '@happier-dev/protocol/workflows/workflowVisitorReleaseV1';
@@ -87,7 +88,9 @@ export function readExperimentVisitorRows(run: WorkflowRunSummaryV1, rows: reado
     const step = now === undefined ? undefined : STAGES[now];
     const stage = ended || step === 'decided' ? undefined : step ?? recorded.stage;
     const { question, wait } = readQuestion(last?.steps, recorded.question);
-    const restore = readRestore(run, rows, rounds.some(({ steps }) => ran(steps.get('visitor-switch'))), stop) ?? recorded.restore;
+    const goBack = rounds.map(({ steps }) => steps.get('visitor-restore')).filter(ran).at(-1);
+    const restore = readRestore(run, rows, rounds.some(({ steps }) => ran(steps.get('visitor-switch'))), stop)
+        ?? (goBack?.index.lifecycle === 'failed' ? restoreRefusal(text(object(goBack.progress.result)?.reason) ?? goBack.progress.reason?.code) : recorded.restore);
     const { place, unnamedPlaceId } = readPlace(rounds.map(({ steps }) => steps), recorded.rounds.flatMap((round) => 'split' in round ? [round.split.environmentId] : [])[0]);
     const makes = last !== undefined && (stage === 'making' || stage === 'checking' || stage === 'publishing') && !recorded.rounds.some(({ round }) => round === last.round);
     return {
@@ -165,6 +168,13 @@ function readQuestion(steps: Steps | undefined, question: ExperimentVisitorRecor
     return { question, wait: { blockId, address: { runId: row.index.runId, invocationRecordId: row.index.id }, contentRevision: row.index.contentRevision } };
 }
 
+function restoreRefusal(code: string | undefined, canRetry = false): ExperimentVisitorRecord['restore'] {
+    return {
+        state: code === DEPLOYMENT_VERSION_ALLOCATION_CHANGED_REASON_V1 && !canRetry ? 'superseded' : 'unconfirmed',
+        ...(code === undefined ? {} : { code }),
+    };
+}
+
 /** Stopping is over only once the site said so: a Run that keeps the address of its Stop was never told. */
 function readRestore(run: WorkflowRunSummaryV1, rows: readonly Row[], shown: boolean, stop: ExperimentVisitorStop | undefined): ExperimentVisitorRecord['restore'] {
     const cancelled = run.state === 'cancelled';
@@ -174,9 +184,9 @@ function readRestore(run: WorkflowRunSummaryV1, rows: readonly Row[], shown: boo
     const refusal = answer && answer.status !== 'confirmed' ? object(answer.result) : undefined;
     const code = text(object(refusal?.details)?.reason) ?? text(refusal?.error);
     if (cancelled) {
-        if (run.availability.cancel) return { state: 'unconfirmed', ...(code === undefined ? {} : { code }) };
+        if (run.availability.cancel) return restoreRefusal(code, true);
         if (answer === undefined || answer.status === 'confirmed') return undefined;
-        return code === 'deployment_version_allocation_changed' ? { state: 'superseded' } : { state: 'unconfirmed', ...(code === undefined ? {} : { code }) };
+        return restoreRefusal(code);
     }
     return !ENDED.has(run.state) && rows.some(({ index }) => index.lifecycle === 'cancel_requested') ? { state: 'asked' } : undefined;
 }

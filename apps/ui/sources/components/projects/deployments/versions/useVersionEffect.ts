@@ -8,11 +8,11 @@ import type { DeploymentVersionEffectResult, DeploymentVersionRefusal } from './
 /** The line a person reads after a press that didn't go through at once. */
 export type VersionEffectNote = Readonly<{ tone: 'waits' | 'refused'; text: string; approvalId?: string }>;
 
-function describeRefusal(reason: DeploymentVersionRefusal, environment: string): string {
+function describeRefusal(reason: DeploymentVersionRefusal, environment?: string): string {
     switch (reason) {
-        case 'noRight': return `${t('visitorVersions.noRight', { environment })} ${t('visitorVersions.noRightNothing')}`;
-        case 'testRunning': return t('visitorVersions.testDecides', { environment });
-        case 'stepCheckAway': return t('visitorVersions.stepCheckAway', { environment });
+        case 'noRight': return environment === undefined ? t('visitorVersions.failed') : `${t('visitorVersions.noRight', { environment })} ${t('visitorVersions.noRightNothing')}`;
+        case 'testRunning': return environment === undefined ? t('visitorVersions.failed') : t('visitorVersions.testDecides', { environment });
+        case 'stepCheckAway': return environment === undefined ? t('visitorVersions.failed') : t('visitorVersions.stepCheckAway', { environment });
         case 'writesPending': return t('visitorVersions.writesPending');
         case 'numbersAway': return t('visitorVersions.numbersAway');
         case 'unavailable': return t('visitorVersions.unavailable');
@@ -20,7 +20,7 @@ function describeRefusal(reason: DeploymentVersionRefusal, environment: string):
 }
 
 /** The same words for a change that was asked for somewhere else, from the Home's own answer. */
-export function describeVersionFailure(code: string, environmentName: string): string {
+export function describeVersionFailure(code: string, environmentName?: string): string {
     const reason = readDeploymentVersionRefusal(code);
     return reason ? describeRefusal(reason, environmentName) : t('visitorVersions.failed');
 }

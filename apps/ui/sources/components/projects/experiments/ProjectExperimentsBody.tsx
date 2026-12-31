@@ -4,7 +4,7 @@ import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workf
 import { isManagedWorkspaceRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
-import { describeExperimentHeadline, describeExperimentStage, describeExperimentVisitorRound } from '@/components/experiments/experimentCopy';
+import { describeExperimentConfirmation, describeExperimentHeadline, describeExperimentStage, describeExperimentVisitorRound } from '@/components/experiments/experimentCopy';
 import type { ExperimentVersion } from '@/components/experiments/experimentStartDraft';
 import { readKeptExperimentVersion } from '@/components/experiments/experimentViewFromRun';
 import { createExperimentRoute } from '@/components/experiments/experimentRoute';
@@ -152,7 +152,8 @@ function readProjectExperimentVersions(
         const commit = commits.get(kept.revision);
         const shortSha = commit?.shortSha ?? kept.revision.slice(0, 7);
         const name = kept.name ?? (commit?.subject.trim() || shortSha);
-        measured.set(kept.revision, { id: kept.revision, name, detail: line(isToday(kept.revision), kept.value, shortSha), invocations: kept.invocations });
+        const confirmation = kept.confirmationStatus && kept.confirmationStatus !== 'held' ? describeExperimentConfirmation(kept.confirmationStatus, false) : undefined;
+        measured.set(kept.revision, { id: kept.revision, name, detail: line(isToday(kept.revision), kept.value, shortSha, confirmation), invocations: kept.invocations });
     }
     return [...measured.values(), ...entries.filter(({ sha }) => !measured.has(sha)).map(({ sha, shortSha, subject, timestamp }) => ({
         // Two commits can have the same words: the Run's own name says which one it was.

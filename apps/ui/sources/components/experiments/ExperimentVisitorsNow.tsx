@@ -82,7 +82,10 @@ function BackLine(props: Readonly<{ now: Extract<ExperimentVisitorNow, { kind: '
         case 'not_needed': return <ExperimentNowLine icon={stopped} title={t('experiments.endStopped')} line={t('experimentVisitors.back.nobody')} />;
         case 'superseded': return <ExperimentNowLine icon={<Icon name="minus-circle" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />} title={t('experimentVisitors.back.released')} line={t('experimentVisitors.back.releasedLine')} />;
         case 'unconfirmed': return (
-            <ExperimentNowLine testID="experiment-visitor-unconfirmed" icon={<Icon name="warning-circle" size={ICON_SIZE.sm} color={theme.colors.state.warning.foreground} />} title={t('experimentVisitors.back.unknown')} line={now.place === undefined ? undefined : [t('experimentVisitors.back.unknownLine', { place: now.place }), ...(now.code === undefined ? [] : [describeVersionFailure(now.code, now.place)])].join(' ')}>
+            <ExperimentNowLine testID="experiment-visitor-unconfirmed" icon={<Icon name="warning-circle" size={ICON_SIZE.sm} color={theme.colors.state.warning.foreground} />} title={t('experimentVisitors.back.unknown')} line={[
+                ...(now.place === undefined ? [] : [t('experimentVisitors.back.unknownLine', { place: now.place })]),
+                ...(now.code === undefined ? [] : [describeVersionFailure(now.code, now.place)]),
+            ].join(' ') || undefined}>
                 <ExperimentVisitorDots state="unknown" />
                 <View style={styles.buttons}>
                     {props.onTryAgain ? <RoundButton testID="experiment-visitor-try-again" size="small" title={t('experimentVisitors.back.tryAgain')} onPress={props.onTryAgain} /> : null}

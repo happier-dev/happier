@@ -52,7 +52,7 @@ export function ExperimentNow(props: Readonly<{ view: ExperimentView; beside?: b
             const again = fell.readings.find((entry) => entry.label === 'again');
             return (
                 <ExperimentNowLine icon={<Icon name="warning-circle" size={ICON_SIZE.sm} color={theme.colors.state.danger.textForeground} />} title={t('experiments.fellTitle')}
-                    line={[broke ? `${t('experiments.brokeName', { name: broke.name })}.` : first && again ? t('experiments.fellLine', { name: fell.name, value: view.measure.format(again.value), first: view.measure.format(first.value) }) : null,
+                    line={[broke ? `${t('experiments.brokeName', { name: broke.name })}.` : first && again ? t('experiments.fellLine', { name: fell.name, value: view.measure.format(again.value), first: view.measure.format(first.value) }) : describeExperimentConfirmation('did_not_hold', view.confirmedByOwnCheck === true),
                         // The person chose it: it stays, whatever measuring it again said.
                         best === fell ? t('experiments.chosenTally', { name: fell.name }) : best && best.value !== null ? t('experiments.fellBest', { name: best.name, value: view.measure.format(best.value) }) : t('experiments.endStays')].filter(Boolean).join(' ')} />
             );

@@ -219,12 +219,26 @@ describe('Experiment choice', () => {
       { results: { 'confirm-measure-evidence': fresh.readings[0] } },
     ] });
     expect(confirmed).toMatchObject({ status: 'did_not_hold', keptVersion: { status: 'kept', revision: chosen.revision,
-      invocation: chosen.readings[0]!.source.invocation },
+      invocation: chosen.readings[0]!.source.invocation }, confirmationStatus: 'did_not_hold',
       comparison: { candidates: [{ absolute: { conditions: [{ conditionId: 'speed', status: 'not_met' }] } }] },
     });
     const retained = JSON.parse(JSON.stringify(confirmed));
-    await expect(experiment({ phase: 'finish', mode: 'compare',
-      keptVersion: retained.keptVersion })).resolves.toMatchObject({ keptVersion: retained.keptVersion });
+    const final = await experiment({ phase: 'finish', mode: 'compare',
+      keptVersion: retained.keptVersion, confirmationStatus: retained.confirmationStatus });
+    expect(final).toMatchObject({ keptVersion: retained.keptVersion, confirmationStatus: 'did_not_hold' });
+
+    const starting = await experiment({ phase: 'read_baseline', conditions: [speed],
+      baseline: [{ results: { 'baseline-evidence': comparisonVersion(0, 3.4).readings[0] } }],
+      retained: [{ results: { 'retained-evidence': chosen.readings[0] } }],
+      priorOutcomes: [
+        { blockId: 'confirm', lifecycle: 'completed', result: retained },
+        { blockId: 'experiment-result', lifecycle: 'completed', result: final },
+      ],
+    });
+    const rule = await experiment({ phase: 'rule', objective: 'Speed up the home page', conditions: [speed],
+      goodEnough: null, aimFor: '', measurement: './measure', confirmation: '', confirmationReset: '', repeats: 1,
+      misses: 0, strikes: 3, boldness: 'careful', round: 0, starting: starting.starting });
+    expect(rule).toMatchObject({ previous: { incumbent: { confirmationStatus: 'did_not_hold', readings: chosen.readings } } });
   });
 
   it('does not attach another revision’s condition verdict to the chosen revision', async () => {
@@ -234,7 +248,7 @@ describe('Experiment choice', () => {
     await expect(experiment({ phase: 'confirm', selection, measurements: [
       { results: { 'confirm-measure-evidence': other.readings[0] } },
     ] })).resolves.toMatchObject({ status: 'not_known',
-      keptVersion: { status: 'kept', revision: chosen.revision },
+      keptVersion: { status: 'kept', revision: chosen.revision }, confirmationStatus: 'not_known',
       readings: other.readings, comparison: { candidates: [] },
     });
   });

@@ -543,6 +543,10 @@ describe('experiment Run page evidence', () => {
     it('keeps the explicitly chosen version visible when measuring again gives no answer', async () => {
         const view = await compare(speed, [3.4, 2, 1.8], null, revisions[1]);
         expect(view).toMatchObject({ bestId: 'compare-trials:1', chosen: true, confirmed: 'not_known', reached: false });
+        expect(view.tries[0]).toMatchObject({ outcome: 'unresolved', reason: 'No answer' });
+        expect(describeExperimentHeadline(view)).toEqual({
+            sentence: t('experiments.endNotKnown'), tally: t('experiments.chosenTally', { name: 'Tuned' }),
+        });
         expect(view.tries[0]?.readings.map(({ label }) => label)).toEqual(['before', 'with']);
     });
 

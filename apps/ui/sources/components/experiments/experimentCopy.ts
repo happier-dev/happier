@@ -63,7 +63,7 @@ export const EXPERIMENT_VISITOR_WORDS: ExperimentVisitorWords = {
     outcome: (outcome) => t(`experimentVisitors.outcome.${outcome}`), short: (kind) => t(`experimentVisitors.short.${kind}`), said: (kind) => t(`experimentVisitors.said.${kind}`),
     numbers: (numbers) => t('experimentVisitors.question.numbers', numbers), few: (numbers) => t('experimentVisitors.said.few', numbers),
     before: () => t('experiments.before'),
-    refused: (code, place) => place === undefined ? t('visitorVersions.failed') : describeVersionFailure(code, place),
+    refused: describeVersionFailure,
 };
 
 /** Where an experiment with visitors is, in the few words beside a name: its round, or that it waits for an answer. */
@@ -120,6 +120,9 @@ export function describeExperimentHeadline(view: ExperimentView): Readonly<{ sen
     const best = readExperimentBestValue(view);
     const before = view.before.value;
     const bestName = view.tries.find((item) => item.id === view.bestId)?.name ?? null;
+    if (view.chosen && view.end !== null && bestName !== null && view.confirmed && view.confirmed !== 'held') {
+        return { sentence: describeExperimentConfirmation(view.confirmed, false), tally: t('experiments.chosenTally', { name: bestName }) };
+    }
     const visitorFailure = view.visitors !== undefined && view.end === 'failed';
     if (!visitorFailure && before === null && (view.end !== null || view.before.problem !== undefined)) {
         return { sentence: t('experiments.headlineUnmeasured'), tally: t('experiments.tallyUnmeasured', { count: view.tries.length }) };

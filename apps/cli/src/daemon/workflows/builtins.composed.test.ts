@@ -2534,11 +2534,28 @@ describe('built-ins through accepted materialization and native leaf adapters', 
           { revision: kept, invocations: [...chosen.readings.map(({ source }) => source.invocation), chosen.build!.address] },
         ];
         await start({ runId: keepId, source, inputs: { ...inputs, mode: 'compare', keepVersion: kept, versions }, roleOverrides }, firstBirth);
-        sampleQueue.push({ revision: kept, value: 3 });
+        sampleQueue.push({ revision: kept, value: 13 });
         await h.store.commitFrontier({ nextBlockOrdinal: 0 });
         const keptEarlier = await h.runRetained(keepId);
         expect(keptEarlier).toMatchObject({ state: 'succeeded' });
         await expectReturned(0, keepId, kept);
+        const reopened = await open(keepId);
+        expect(reopened.result).toMatchObject({ keptVersion: { status: 'kept', revision: kept },
+          confirmationStatus: 'did_not_hold' });
+        expect((await project(reopened.run)).keptVersion).toMatchObject({ confirmationStatus: 'did_not_hold' });
+
+        const snapshot = h.openRetainedSnapshot(keepId);
+        const replay = prepareWorkflowRunStartV1({ definition: snapshot.authoredDefinition, acceptedContext: snapshot,
+          replay: { runId: keepId, intent: 'another_round' } });
+        await start({ runId: newId, source: replay.source, inputs: replay.inputs }, firstBirth);
+        sampleQueue.push({ revision: today, value: 14 }, { revision: kept, value: 8 }, { revision: kept, value: 8 });
+        await h.store.commitFrontier({ nextBlockOrdinal: 0 });
+        const continued = await h.runRetained(newId);
+        expect(continued).toMatchObject({ state: 'succeeded' });
+        const continuedRun = (await open(newId)).run;
+        expect((await project(continuedRun)).retainedBaseline).toMatchObject({
+          confirmationStatus: 'did_not_hold', readings: [{ reading: { value: 8 }, source: { revision: kept } }],
+        });
         expect(await open(priorId)).toEqual(original);
         return;
       }
@@ -2668,7 +2685,8 @@ describe('built-ins through accepted materialization and native leaf adapters', 
       expect(h.openRetainedSnapshot(againId).inputs[WORKFLOW_PREVIOUS_ROUND_CONTEXT_INPUT_V1]).toBeNull();
     }
   // Plays up to three whole experiments with real Git worktrees: 32 to 53 seconds on a busy computer.
-  }, 90_000);
+    // Three whole rounds with restarts: 50 s on a free computer, up to 100 s on a busy one.
+  }, 240_000);
 
   it('refuses a visitor experiment without permission to publish before making versions', async () => {
     const environment = createDeploymentEnvironmentHeaderV1({ id: 'visitor-env', serverId: 'home', projectSourceId: 'visitor-source' });
@@ -2838,6 +2856,17 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     if (restore) {
       expect(lastRecord).toMatchObject({ restore: { state: restore } });
       expect(finished.finalOutput).toMatchObject({ restore: { state: restore } });
+      if (stopFailure) {
+        const summary = await h.executeAction(WORKFLOW_RUN_GET_ACTION_ID_V1, { runId, includeUsage: false },
+          { surface: 'ui', serverId: 'home', authority: 'present_user', callerPermissionMode: 'default' });
+        if (!summary.ok) throw new Error(JSON.stringify(summary));
+        const { run } = WorkflowRunGetResultV1Schema.parse(summary.result);
+        const rows = await Promise.all(h.store.list().filter(row => row.runId === runId)
+          .map(row => h.store.readInvocationBindingRow(row.recordId)));
+        expect(projectExperimentRun(run, rows.flatMap(row => row ? [row] : [])).visitors?.restore)
+          .toMatchObject({ state: stopFailure === 'allocation_changed' ? 'superseded' : 'unconfirmed',
+            code: stopFailure === 'allocation_changed' ? 'deployment_version_allocation_changed' : 'deployment_unavailable' });
+      }
     } else {
       expect(lastRecord).not.toHaveProperty('restore');
     }

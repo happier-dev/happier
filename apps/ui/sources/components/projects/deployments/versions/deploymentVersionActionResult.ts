@@ -6,6 +6,8 @@ import type { DeploymentVersionEffectResult, DeploymentVersionRefusal } from './
 /** The answers of the Home that have words of their own on a site's page. */
 const REFUSALS: Readonly<Record<string, DeploymentVersionRefusal>> = {
     deployment_access_denied: 'noRight',
+    [DEPLOYMENT_VERSION_TEST_RUNNING_REASON_V1]: 'testRunning',
+    [DEPLOYMENT_VERSION_STEP_CHECK_UNAVAILABLE_REASON_V1]: 'stepCheckAway',
     // The Home reads what was counted so far before it starts anew; without it nothing is changed.
     hosted_analytics_writes_pending: 'writesPending',
     analytics_store_unavailable: 'numbersAway',
@@ -31,13 +33,13 @@ export async function settleDeploymentVersionActionResult(result: ActionExecuteR
     }
     const code = result.errorCode;
     switch (code) {
-        case 'deployment_conflict':
-            switch (readRecord(result.details).reason) {
-                case DEPLOYMENT_VERSION_TEST_RUNNING_REASON_V1: return { status: 'refused', reason: 'testRunning', code, failure: result };
-                case DEPLOYMENT_VERSION_STEP_CHECK_UNAVAILABLE_REASON_V1: return { status: 'refused', reason: 'stepCheckAway', code, failure: result };
-            }
+        case 'deployment_conflict': {
+            const detail = readRecord(result.details).reason;
+            const reason = typeof detail === 'string' ? readDeploymentVersionRefusal(detail) : undefined;
+            if (reason) return { status: 'refused', reason, code, failure: result };
             await refresh();
             return { status: 'changedMeanwhile', code, failure: result };
+        }
         case 'counted_filter_requires_plaintext':
             return { status: 'refused', reason: 'countedFilterRequiresPlaintext', code, failure: result };
         default: {

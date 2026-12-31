@@ -166,7 +166,7 @@ export function ExperimentPage(props: Readonly<{
         </View>
         : view.bestId === null ? null
         : view.confirmed === 'held' ? bestReview ? <ExperimentReviewButton action={bestReview} size="normal" style={grow} /> : null
-        : props.onKeep ? <RoundButton testID="experiment-keep" size="normal" style={grow} title={t('experiments.keep')} onPress={props.onKeep} /> : null;
+        : props.onKeep && !view.chosen ? <RoundButton testID="experiment-keep" size="normal" style={grow} title={t('experiments.keep')} onPress={props.onKeep} /> : null;
 
     const runAgain = view.visitors && view.end === 'failed' ? props.onRunAgain : undefined;
     const ending = ended === null && more === null && !runAgain ? null : (

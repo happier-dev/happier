@@ -375,7 +375,7 @@ describe('an experiment read from the rows its visitors’ rounds leave behind',
         ['while Stop is on its way', 'running', true, { pending: true }, { state: 'asked' }],
         ['while the site is asked once more', 'cancelled', true, { pending: true }, { state: 'asked', again: true }],
         ['once the site confirmed the write', 'cancelled', false, { pending: false, answer: { actionId: 'deployment.version.stop', status: 'confirmed', result: { environmentId: 'site', key: 'signup', revision: 14 } } }, null],
-        ['when somebody else changed the site since', 'cancelled', false, { pending: false, answer: { actionId: 'stop', status: 'refused', result: { ok: false, error: 'deployment_conflict', details: { reason: 'deployment_version_allocation_changed' } } } }, { state: 'superseded' }],
+        ['when somebody else changed the site since', 'cancelled', false, { pending: false, answer: { actionId: 'stop', status: 'refused', result: { ok: false, error: 'deployment_conflict', details: { reason: 'deployment_version_allocation_changed' } } } }, { state: 'superseded', code: 'deployment_version_allocation_changed' }],
         ['with the reason when it isn’t confirmed', 'cancelled', true, { pending: false, answer: { actionId: 'stop', status: 'unconfirmed', result: { ok: false, error: 'deployment_access_denied' } } }, { state: 'unconfirmed', code: 'deployment_access_denied' }],
         ['also when the page is opened again', 'cancelled', true, undefined, { state: 'unconfirmed' }],
     ] as const)('says what Stop did to the visitors %s', async (_when, state, cancel, stop, back) => {

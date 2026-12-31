@@ -411,7 +411,7 @@ it.each([false, true])('opens New at once and offers the Project’s versions wh
         const picker = () => screen.root.findAll(node => typeof node.props.onCommit === 'function' && Array.isArray(node.props.candidates))[0]!.props as MultiSelectFieldProps;
         const offers = () => picker().candidates;
         expect(offers()).toHaveLength(50);
-        expect(offers()[0]).toMatchObject({ id: kept, title: 'Quicker checkout', subtitle: `1 s · ${kept.slice(0, 7)}` });
+        expect(offers()[0]).toMatchObject({ id: kept, title: 'Quicker checkout', subtitle: `1 s · ${kept.slice(0, 7)} · ${t('experiments.endNotKnown')}` });
         expect(picker().selectedIds).toEqual([today]);
         await act(async () => { void picker().onCommit([kept, today, original, picked]); });
         await screen.pressByTestIdAsync(`experiment-start-version:${original}`);
@@ -490,7 +490,9 @@ async function retainedComparison(
     const confirmed = await evaluate({ phase: 'confirm', selection: selected.selection });
     if (!confirmed || !('keptVersion' in confirmed) || confirmed.keptVersion?.status !== 'kept') throw new Error('Expected the previous comparison to keep a version');
     record('evaluate-compared', StrictJsonValueSchema.parse(JSON.parse(JSON.stringify(compared))));
-    record('experiment-result', await evaluate({ phase: 'finish', mode: 'compare', keptVersion: confirmed.keptVersion }));
+    record('confirm', confirmed);
+    record('experiment-result', await evaluate({ phase: 'finish', mode: 'compare', keptVersion: confirmed.keptVersion,
+        confirmationStatus: 'confirmationStatus' in confirmed ? confirmed.confirmationStatus : undefined }));
     return { invocation: versions[1]!.invocations[0]!, rows: rows.map(({ index, progress }) => ({
         index, envelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
             mode: 'plain', binding: { v: 1, purpose: 'invocation_progress', accountId: run.ownerAccountId, runId: run.id,

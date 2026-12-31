@@ -13,7 +13,7 @@ import {
     type WorkflowGoalConditionVerdictV1,
     type WorkflowGoalVerdictV1,
 } from '@happier-dev/protocol/workflows/workflowGoalConditionsV1';
-import { WorkflowExperimentKeepDecisionV1Schema } from '@happier-dev/protocol/workflows/workflowExperimentV1';
+import { readWorkflowExperimentKeepDecisionV1, WorkflowExperimentConfirmationStatusV1Schema } from '@happier-dev/protocol/workflows/workflowExperimentV1';
 import { WorkflowRevisionAddressedReadingV1Schema, type WorkflowAddressedReadingV1, type WorkflowRevisionAddressedReadingV1 } from '@happier-dev/protocol/workflows/workflowReadingV1';
 import type { ExperimentVisitorRecord } from './experimentVisitorRecord';
 import { readExperimentVisitorRows, type ExperimentVisitorStop, type ExperimentVisitorWait } from './experimentVisitorRows';
@@ -94,9 +94,9 @@ export type ExperimentRun = Readonly<{
     triesBeganAtMs?: number;
     baseline?: ExperimentStep;
     baselineReadings: readonly ExperimentReading[];
-    retainedBaseline?: Readonly<{ step: ExperimentStep; readings: readonly ExperimentReading[] }>;
+    retainedBaseline?: Readonly<{ step: ExperimentStep; readings: readonly ExperimentReading[]; confirmationStatus?: ExperimentConfirmation['status'] }>;
     attempts: readonly ExperimentAttempt[];
-    keptVersion: { status: 'pending' } | { status: 'kept'; revision: string } | { status: 'none' };
+    keptVersion: { status: 'pending' } | { status: 'kept'; revision: string; confirmationStatus?: ExperimentConfirmation['status'] } | { status: 'none' };
     best?: ExperimentBest;
     confirmation?: ExperimentConfirmation;
     endReason?: ExperimentEndReason;
@@ -246,7 +246,7 @@ function readConfirmation(row: CurrentInvocation | undefined, rows: CurrentInvoc
     });
     if (!step) return undefined;
     const result = settledResult(row);
-    const status = result?.status;
+    const status = WorkflowExperimentConfirmationStatusV1Schema.safeParse(result?.status).data ?? 'not_known';
     const measurementSource = result?.measurementSource;
     const chosen = WorkflowRevisionAddressedReadingV1Schema.safeParse(result?.chosen).data;
     const reading = WorkflowRevisionAddressedReadingV1Schema.safeParse(result?.reading).data;
@@ -254,7 +254,7 @@ function readConfirmation(row: CurrentInvocation | undefined, rows: CurrentInvoc
     const revision = chosen?.source.revision ?? chosenReadings[0]?.source.revision;
     return {
         ...step,
-        status: status === 'held' || status === 'did_not_hold' ? status : 'not_known',
+        status,
         measurementSource: measurementSource === 'independent' || measurementSource === 'agreed' ? measurementSource : undefined,
         chosen,
         reading: reading ?? opened[0],
@@ -297,6 +297,7 @@ function hasCompleteUsage(frame: CurrentInvocation | undefined, rows: readonly C
 export function projectExperimentRun(run: WorkflowRunSummaryV1, invocations: readonly ExperimentInvocation[], stop?: ExperimentVisitorStop): ExperimentRun {
     let rule: CurrentInvocation | undefined;
     let baseline: CurrentInvocation | undefined;
+    let readBaseline: CurrentInvocation | undefined;
     let confirmation: CurrentInvocation | undefined;
     let finalResult: CurrentInvocation | undefined;
     let root: CurrentInvocation | undefined;
@@ -323,6 +324,7 @@ export function projectExperimentRun(run: WorkflowRunSummaryV1, invocations: rea
                 baselineRows.push(row);
             }
             if (blockId === 'baseline-rule' || blockId === 'compare-rule') rule = newest(rule, row);
+            if (blockId === 'read-baseline') readBaseline = newest(readBaseline, row);
             if (blockId === 'confirm') confirmation = newest(confirmation, row);
             if (blockId === 'experiment-result') finalResult = newest(finalResult, row);
             if (blockId === 'confirm-measure') confirmationRows.push(row);
@@ -402,8 +404,10 @@ export function projectExperimentRun(run: WorkflowRunSummaryV1, invocations: rea
 
     const baselineReadings = baselineRows.length > 0 ? orderedReports(baselineRows)
         : comparedVersions.get(0)?.readings ?? [];
-    const decision = WorkflowExperimentKeepDecisionV1Schema.safeParse(settledResult(finalResult)?.keptVersion).data;
+    const decision = readWorkflowExperimentKeepDecisionV1(settledResult(finalResult), settledResult(confirmation));
     const retained = readStep(retainedRows.find(row => row.index.lifecycle === 'failed') ?? retainedRows[0]);
+    const starting = jsonObject(settledResult(readBaseline)?.starting);
+    const previousConfirmation = WorkflowExperimentConfirmationStatusV1Schema.safeParse(jsonObject(starting?.incumbent)?.confirmationStatus).data;
     return {
         mode,
         runId: run.id,
@@ -413,10 +417,12 @@ export function projectExperimentRun(run: WorkflowRunSummaryV1, invocations: rea
         ...(loop?.progress.invocationPath.blockId === 'trials' ? { triesBeganAtMs: Date.parse(loop.index.createdAt) } : {}),
         baseline: readStep(baseline ?? baselineRows[0]),
         baselineReadings,
-        ...(retained ? { retainedBaseline: { step: retained, readings: orderedReports(retainedRows) } } : {}),
+        ...(retained ? { retainedBaseline: { step: retained, readings: orderedReports(retainedRows),
+            ...(previousConfirmation === undefined ? {} : { confirmationStatus: previousConfirmation }) } } : {}),
         attempts,
         keptVersion: decision?.status === 'kept'
-            ? { status: 'kept', revision: decision.revision }
+            ? { status: 'kept', revision: decision.revision,
+                ...(decision.confirmationStatus === undefined ? {} : { confirmationStatus: decision.confirmationStatus }) }
             : (decision ?? { status: 'pending' }),
         best: decision?.status === 'kept' ? decision.invocation : undefined,
         confirmation: readConfirmation(confirmation, confirmationRows),
