@@ -34,6 +34,7 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 import { invalidateMachinePresets } from '@/sync/engine/machines/machinePresetsResource';
 import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
 import { cloudComputerSizeFacts, type CloudComputerFunding } from '@/components/settings/machines/managed/cloudComputerPresentation';
+import type { CloudComputerOffer } from '@/sync/api/machines/cloudComputerOfferApi';
 import { useCloudComputerOffer } from '@/components/settings/machines/managed/useCloudComputerOffer';
 import { useRunningCloudComputers } from '@/components/settings/machines/managed/useRunningCloudComputers';
 import { MachineSizeColumns, MachineSizeFact } from '@/components/machines/summary/MachineSummaryStrip';
@@ -182,17 +183,22 @@ export function useManagedMachineConfigurator(input: Readonly<{
     }, [binding, serverId, initialConfiguration, onUse, choosesPreset, choosePreset, onConfigure, startsSession, input.allowPrewarm, hostPresents, presentInHost, hostScope, workflowName, renderWorkflowEndEffect]);
 }
 
-/** Mounted only by an open creation-capable picker; Account opt-out precedes every preset read. */
-export function ManagedMachineSelectionOffers(props: OffersProps) {
-    const { binding, resolution } = useServerCredentialAccountScopeBinding(props.serverId);
-    const differentAccount = binding !== null && props.expectedAccountId !== undefined && binding.accountId !== props.expectedAccountId;
+function useManagedMachineSelectionBinding(serverId: string | null, expectedAccountId?: string) {
+    const { binding, resolution } = useServerCredentialAccountScopeBinding(serverId);
+    const differentAccount = binding !== null && expectedAccountId !== undefined && binding.accountId !== expectedAccountId;
     const { settings } = useManagedMachineCreationPreference(differentAccount ? null : binding, resolution);
     const creationEnabled = differentAccount ? false : settings;
+    return { binding: creationEnabled === true && binding?.isCurrent() ? binding : null, creationEnabled };
+}
+
+/** Mounted only by an open creation-capable picker; Account opt-out precedes every preset read. */
+export function ManagedMachineSelectionOffers(props: OffersProps) {
+    const { binding, creationEnabled } = useManagedMachineSelectionBinding(props.serverId, props.expectedAccountId);
     React.useEffect(() => {
         if (creationEnabled !== true) props.onOffers(props.serverId, [], {
             state: creationEnabled === false ? 'unavailable' : 'pending', rowCount: 0 });
     }, [creationEnabled, props.serverId, props.onOffers]);
-    if (!binding?.isCurrent() || creationEnabled !== true) return null;
+    if (!binding) return null;
     return <CurrentManagedMachineSelectionOffers {...props} binding={binding} key={JSON.stringify([props.serverId, binding.accountId, binding.revision])} />;
 }
 
@@ -262,6 +268,104 @@ export function useManagedMachineSelectionOffers(input: Readonly<{
     }) : [], [homeId, binding, presets, serverId, names, unavailable, teamNames, configure, phone]);
 }
 
+function useCloudComputerPresetChoice(input: Pick<OffersProps, 'serverId' | 'onChoosePreset' | 'onUse' | 'onConfigure'> & Readonly<{
+    binding: ServerCredentialAccountScopeBinding | null;
+    homeId: string | null | undefined;
+    offer: CloudComputerOffer | null;
+    requestApproval: NonNullable<Parameters<typeof useMachinePresets>[1]>;
+    configureFreshPreset?: (funding: CloudComputerFunding) => void;
+}>) {
+    const { serverId, binding, homeId, offer } = input;
+    const making = React.useRef(false);
+    const mounted = React.useRef(true);
+    React.useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+    const make = async (binding: ServerCredentialAccountScopeBinding, funding: CloudComputerFunding): Promise<OpenedManagedMachinePresetV1 | null> => {
+        const source = offer?.sources.find(candidate => candidate.team?.id === funding.teamId);
+        if (!homeId || !source) return null;
+        // The preset outlives today's list of sources, so a Team's always carries its name.
+        const result = await createMachinePresetCollectionClient(binding.scope, homeId).saveDraft({ id: randomUUID(),
+            owner: { kind: 'account', accountId: binding.accountId }, draft: { name: cloudComputerName(source), funding } },
+            { onApprovalPending: approval => input.requestApproval(approval, serverId) });
+        invalidateMachinePresets(serverId);
+        if (result.kind === 'approval_pending') return null;
+        if (result.kind === 'succeeded' && result.value.kind === 'saved') return result.value.preset;
+        throw new Error(result.kind === 'failed' ? result.code : 'preset_not_saved');
+    };
+    const choose = useEventCallback(async (funding: CloudComputerFunding, existing: OpenedManagedMachinePresetV1 | null, poolId?: string) => {
+        if (making.current || !binding?.isCurrent()) return;
+        if (!existing && poolId === undefined && input.configureFreshPreset) {
+            input.configureFreshPreset(funding);
+            return;
+        }
+        making.current = true;
+        try {
+            // Creating the first encrypted Preset requires a key too. Leave the actual rental proof to Start.
+            if (offer?.encrypted && !existing) {
+                const [{ captureActionAccountTransport }, { hasActiveTerminalRecoveryKey }] = await Promise.all([
+                    import('@/sync/ops/actions/actionAccountContext'),
+                    import('@/auth/terminal/resolveProvisioningMaterial'),
+                ]);
+                const account = await captureActionAccountTransport(binding.scope);
+                try {
+                    if (!mounted.current || !binding.isCurrent()) return;
+                    if (!hasActiveTerminalRecoveryKey(account.credentials)) {
+                        Modal.alert(t('common.error'), t('machineSignIn.needsRecoveryKeyDevice'));
+                        return;
+                    }
+                } finally {
+                    account.dispose();
+                }
+            }
+            const preset = existing ?? await make(binding, funding);
+            // The picker was closed, or the Account changed, while the preset was made: nothing is chosen any more.
+            if (!preset || !mounted.current || !binding.isCurrent()) return;
+            input.onConfigure?.();
+            if (input.onChoosePreset) { input.onChoosePreset(preset); return; }
+            const plainBrokerOffer = funding.teamId !== undefined && offer?.providers?.some(({ signedTerms, sizes }) =>
+                signedTerms?.entry.settings.rentalTeamId === funding.teamId && sizes?.includes(funding.size));
+            input.onUse?.(createManagedMachineSelectionDraft({ deferredAuthorPreset: true,
+                selection: { kind: 'preset', homeId: preset.homeId, id: preset.id, revision: preset.revision, ...(poolId ? { poolId } : {}) },
+                presetContentOverride: { content: preset.recipientProjection.content },
+                presetOrigin: { ...managedMachinePresetOrigin(preset, true, plainBrokerOffer), name: preset.name } }));
+        } catch {
+            if (mounted.current) Modal.alert(t('common.error'), t('cloudComputers.makeFailed'));
+        } finally { making.current = false; }
+    });
+    return React.useCallback((funding: CloudComputerFunding, preset: OpenedManagedMachinePresetV1 | null, poolId?: string) => {
+        fireAndForget(choose(funding, preset, poolId), { tag: 'ManagedMachineSelectionOffers.cloudComputer' });
+    }, [choose]);
+}
+
+const NO_PRESET_HOMES: readonly string[] = Object.freeze([]);
+
+/** The same Home offer and preset choice as the picker, for a plain personal schedule. */
+export function usePersonalPlainCloudComputerOffer(serverId: string | null, onChoosePreset: ManagedPresetChoice) {
+    const { binding } = useManagedMachineSelectionBinding(serverId);
+    const { offer } = useCloudComputerOffer(binding);
+    const currentServerId = binding?.scope.serverId ?? '';
+    const homeId = binding ? getServerProfileById(currentServerId)?.serverIdentityId : null;
+    const plainOffer = offer?.encrypted === false ? offer : null;
+    const serverIds = React.useMemo(() => plainOffer && homeId ? [currentServerId] : NO_PRESET_HOMES,
+        [plainOffer, homeId, currentServerId]);
+    const approval = useActionApprovalContinuation({
+        serverId: currentServerId, scopeKey: JSON.stringify([currentServerId, binding?.accountId, binding?.revision]),
+        onExecuted: () => invalidateMachinePresets(currentServerId),
+    });
+    const presets = useMachinePresets(serverIds, approval.requestApproval);
+    const choose = useCloudComputerPresetChoice({ serverId: currentServerId, binding, homeId, offer: plainOffer,
+        onChoosePreset, requestApproval: approval.requestApproval });
+    const availablePresets = presets.presetsByServerId[currentServerId];
+    const select = React.useMemo(() => {
+        if (!binding?.isCurrent() || !homeId || !plainOffer || !availablePresets) return null;
+        return buildCloudComputerOffers({
+            homeId, accountId: binding.accountId, offer: plainOffer, presets: availablePresets, personalOnly: true,
+            homeName: resolveHomeDisplayLabel(getServerProfileById(currentServerId), currentServerId),
+            projectTeamId: null, nowMs: Date.now(), onChoose: choose,
+        }).find(row => !row.disabled && row.onSelect)?.onSelect ?? null;
+    }, [binding, homeId, plainOffer, availablePresets, currentServerId, choose]);
+    return { plain: plainOffer !== null, select };
+}
+
 /**
  * The cloud computers this Home provides, as offers of the same picker. Choosing one is the whole choice: the Account's
  * preset for that source of hours is made the first time and used again after that, and the start is its ordinary one.
@@ -288,64 +392,7 @@ function useCloudComputerSelectionOffers(input: OffersProps & Readonly<{
     // One source needs no order; with several the entries wait for the Project's Team instead of moving under the pointer.
     const project = useWorkProjectTeam(input.project, binding.scope, (offer?.sources.length ?? 0) > 1);
     const loading = offerLoading || project.loading;
-    const making = React.useRef(false);
-    const mounted = React.useRef(true);
-    React.useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
-    const make = async (funding: CloudComputerFunding): Promise<OpenedManagedMachinePresetV1 | null> => {
-        const source = offer?.sources.find(candidate => candidate.team?.id === funding.teamId);
-        if (!homeId || !source) return null;
-        // The preset outlives today's list of sources, so a Team's always carries its name.
-        const result = await createMachinePresetCollectionClient(binding.scope, homeId).saveDraft({ id: randomUUID(),
-            owner: { kind: 'account', accountId: binding.accountId }, draft: { name: cloudComputerName(source), funding } },
-            { onApprovalPending: approval => input.requestApproval(approval, serverId) });
-        invalidateMachinePresets(serverId);
-        if (result.kind === 'approval_pending') return null;
-        if (result.kind === 'succeeded' && result.value.kind === 'saved') return result.value.preset;
-        throw new Error(result.kind === 'failed' ? result.code : 'preset_not_saved');
-    };
-    const choose = useEventCallback(async (funding: CloudComputerFunding, existing: OpenedManagedMachinePresetV1 | null, poolId?: string) => {
-        if (making.current || !binding.isCurrent()) return;
-        if (!existing && poolId === undefined && input.configureFreshPreset) {
-            input.configureFreshPreset(funding);
-            return;
-        }
-        making.current = true;
-        try {
-            // Creating the first encrypted Preset requires a key too. Leave the actual rental proof to Start.
-            if (offer?.encrypted && !existing) {
-                const [{ captureActionAccountTransport }, { hasActiveTerminalRecoveryKey }] = await Promise.all([
-                    import('@/sync/ops/actions/actionAccountContext'),
-                    import('@/auth/terminal/resolveProvisioningMaterial'),
-                ]);
-                const account = await captureActionAccountTransport(binding.scope);
-                try {
-                    if (!mounted.current || !binding.isCurrent()) return;
-                    if (!hasActiveTerminalRecoveryKey(account.credentials)) {
-                        Modal.alert(t('common.error'), t('machineSignIn.needsRecoveryKeyDevice'));
-                        return;
-                    }
-                } finally {
-                    account.dispose();
-                }
-            }
-            const preset = existing ?? await make(funding);
-            // The picker was closed, or the Account changed, while the preset was made: nothing is chosen any more.
-            if (!preset || !mounted.current || !binding.isCurrent()) return;
-            input.onConfigure?.();
-            if (input.onChoosePreset) { input.onChoosePreset(preset); return; }
-            const plainBrokerOffer = funding.teamId !== undefined && offer?.providers?.some(({ signedTerms, sizes }) =>
-                signedTerms?.entry.settings.rentalTeamId === funding.teamId && sizes?.includes(funding.size));
-            input.onUse?.(createManagedMachineSelectionDraft({ deferredAuthorPreset: true,
-                selection: { kind: 'preset', homeId: preset.homeId, id: preset.id, revision: preset.revision, ...(poolId ? { poolId } : {}) },
-                presetContentOverride: { content: preset.recipientProjection.content },
-                presetOrigin: { ...managedMachinePresetOrigin(preset, true, plainBrokerOffer), name: preset.name } }));
-        } catch {
-            if (mounted.current) Modal.alert(t('common.error'), t('cloudComputers.makeFailed'));
-        } finally { making.current = false; }
-    });
-    const choosePreset = React.useCallback((funding: CloudComputerFunding, preset: OpenedManagedMachinePresetV1 | null, poolId?: string) => {
-        fireAndForget(choose(funding, preset, poolId), { tag: 'ManagedMachineSelectionOffers.cloudComputer' });
-    }, [choose]);
+    const choosePreset = useCloudComputerPresetChoice({ ...input, offer });
     const read = loading ? 'pending' as const : failed ? 'failed' as const : null;
     const offers = React.useMemo(() => !homeId ? NO_CLOUD_OFFERS : read ? [buildCloudComputerReadRow(homeId, read, retry)] : buildCloudComputerOffers({ homeId, offer: choosesPreset && offer?.encrypted ? null : offer, separatesFreshPreset, compact: phone, presets: presets ?? [],
         homeName: resolveHomeDisplayLabel(getServerProfileById(serverId), serverId), accountId: binding.accountId,

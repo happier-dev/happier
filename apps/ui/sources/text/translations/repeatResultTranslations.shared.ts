@@ -34,6 +34,10 @@ export type RepeatResultCopy = Readonly<{
     worksOn: (params: Readonly<{ computer: string }>) => string;
     worksOnBody: string;
     onlyWhile: (params: Readonly<{ computer: string }>) => string;
+    /** A cloud computer is woken for the work and paid by the hour; `price` is null while nobody told it. */
+    wakesItself: string;
+    useCloud: (params: Readonly<{ price: string | null }>) => string;
+    useComputer: (params: Readonly<{ computer: string }>) => string;
     readsSame: string;
     account: (params: Readonly<{ agent: string }>) => string;
     paidBy: (params: Readonly<{ agent: string }>) => string;

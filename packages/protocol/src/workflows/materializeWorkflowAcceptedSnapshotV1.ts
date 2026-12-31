@@ -1085,15 +1085,6 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
     } : input.effects.readWorkflowDefinition,
   });
   if (!forest.ok) return forest;
-  if (originIsReportAddress) {
-    const destinations = deriveWorkflowDestinationsV1({ definition: root,
-      children: Object.fromEntries([...forest.definitions].filter(([key]) => key !== '$root')),
-      inputs: input.context.inputs, originSessionId: input.context.origin?.originSessionId,
-    });
-    const staysInScope = selectedSessionId === undefined ? isReportOnlyWorkflowV1(destinations)
-      : isExactSelectedSessionWorkflowV1(destinations, selectedSessionId);
-    if (!staysInScope) return { ok: false, error: { code: 'session_trigger_project_mismatch' } };
-  }
   if (purpose === 'run') {
     try {
       input = { ...input, context: { ...input.context, inputs: await resolveWorkflowContextInputsV1({ definition: root,
@@ -1103,6 +1094,15 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
       if (error instanceof WorkflowInputErrorV1) return invalidInput(error.issues[0]?.blockId, error.issues);
       throw error;
     }
+  }
+  if (originIsReportAddress) {
+    const destinations = deriveWorkflowDestinationsV1({ definition: root,
+      children: Object.fromEntries([...forest.definitions].filter(([key]) => key !== '$root')),
+      inputs: input.context.inputs, originSessionId: input.context.origin?.originSessionId,
+    });
+    const staysInScope = selectedSessionId === undefined ? isReportOnlyWorkflowV1(destinations)
+      : isExactSelectedSessionWorkflowV1(destinations, selectedSessionId);
+    if (!staysInScope) return { ok: false, error: { code: 'session_trigger_project_mismatch' } };
   }
   const runtimeRoot = replay?.reviewScope === 'new_commits'
     ? (await import('./builtins/reviewAndConverge.js')).bindReviewWorkflowPreparedScopeV1(root)

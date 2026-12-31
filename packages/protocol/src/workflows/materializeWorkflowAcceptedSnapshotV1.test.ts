@@ -1171,6 +1171,20 @@ describe('materializeWorkflowAcceptedSnapshotV1', () => {
     expect(resolveTargetAvailability).not.toHaveBeenCalled();
   });
 
+  it('refuses report-only admission after resolving a Session Action input binding', async () => {
+    const actionId = ActionIdSchema.parse('session.message.send');
+    const actionDef = { version: 1 as const, inputs: [{ name: 'route', valueType: 'json' as const, required: true,
+      inputType: { hostType: 'session' as const } }], blocks: [{ kind: 'action' as const, id: 'send', actionId,
+      input: { sessionId: { kind: 'input' as const, name: 'route', path: ['id'] }, message: { kind: 'literal' as const, value: 'hello' } } }] };
+    const result = await materialize({ definition: actionDef, context: { ...context, inputs: { route: { id: 's1' } },
+      origin: { kind: 'direct', originSessionId: 'origin' } }, admission: { kind: 'trigger', workDepth: 0, reportOnly: true,
+        admitLeaf: async () => ({ ok: true as const, stamped: { workDepth: 1 } }) }, effects: {
+      resolveTargetAvailability: available,
+      readActionContract: async () => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(actionId))),
+    } });
+    expect(result).toMatchObject({ ok: false, error: { code: 'session_trigger_project_mismatch' } });
+  });
+
   it('retains lexical workspace intent separately from flattened leaf defaults', async () => {
     const workspace = { kind: 'new_worktree', source: { kind: 'workflow' } };
     const result = await materialize({ definition: { ...definition, defaults: { agentTarget, workspace }, blocks: [

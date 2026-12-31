@@ -6,6 +6,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { SessionAuthoringFieldSelectTrigger } from '@/components/sessions/authoring/controls/SessionAuthoringFieldSelectTrigger';
 import { OutcomeRow } from '@/components/sessions/new/placement/SessionIsolationOutcomeLine';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
@@ -57,6 +58,8 @@ export type RepeatResultViewProps = Readonly<{
     /** Where the conversation itself works; null while this device doesn't know it, and then nothing else is offered. */
     chatProject: WorkflowProjectTargetV1 | null;
     machineName: string | null;
+    /** One can also be made on a cloud computer: only where this Home would really do it. `chosen`: it is; `other` is the computer to go back to. */
+    cloud?: Readonly<{ price: string | null; chosen: boolean; other: string; onSwitch: () => void }> | null;
     /** Its next ones wait while that computer is off. */
     machineWaits: boolean;
     facts: readonly RepeatResultFact[];
@@ -155,8 +158,7 @@ export function RepeatResultView(props: RepeatResultViewProps & CustomModalInjec
                         pending={pending !== null} />
                     <RunsIn {...props} />
                     <RunsOn {...props} />
-                    {props.machineName && props.machineWaits ? <View style={styles.onlyWhile}><OutcomeRow testID="repeat-result.only-while" glyph="laptop" link={null}
-                        text={t('repeatResult.onlyWhile', { computer: props.machineName })} /></View> : null}
+                    <WhenItCanStart {...props} phone={phone} />
                 </ItemGroup>
             </PageRowDensityProvider></ListPresentationProvider>
             <RepeatResultOptions sources={props.sources} testID="repeat-result" facts={props.facts} more={props.limit} moreSummary={props.limitText ?? null} />
@@ -198,6 +200,17 @@ function RunsOn({ form, chatProject, machineName, onChange }: RepeatResultViewPr
             </BesideField>} />;
 }
 
+/** When the chosen computer can do it, and the other kind of computer beside it. */
+function WhenItCanStart({ cloud, machineName, machineWaits, phone }: RepeatResultViewProps & Readonly<{ phone: boolean }>) {
+    if (!cloud?.chosen && !(machineName && machineWaits)) return null;
+    return <View style={[styles.onlyWhile, cloud && !phone ? styles.beside : null]}>
+        {cloud?.chosen ? <OutcomeRow testID="repeat-result.wakes" glyph="cloud" link={null} text={t('repeatResult.wakesItself')} />
+            : <OutcomeRow testID="repeat-result.only-while" glyph="laptop" link={null} text={t('repeatResult.onlyWhile', { computer: machineName ?? '' })} />}
+        {cloud ? <View style={phone ? styles.switchBelow : styles.switchBeside}><TextLinkButton testID="repeat-result.switch" presentation="inline" emphasis="semiBold" tone="strong" size="meta" onPress={cloud.onSwitch}
+            label={cloud.chosen ? t('repeatResult.useComputer', { computer: cloud.other }) : t('repeatResult.useCloud', { price: cloud.price })} /></View> : null}
+    </View>;
+}
+
 /** Nobody else gets what these windows make: it stands beside their answer. */
 export function OnlyYou() {
     const { theme } = useUnistyles();
@@ -231,6 +244,10 @@ const styles = StyleSheet.create((theme) => ({
     words: { flex: 1, minWidth: 0 },
     // It belongs to the row above it, not to Options below.
     onlyWhile: { paddingBottom: theme.space.s20 },
+    beside: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'flex-end', justifyContent: 'space-between', columnGap: theme.space.s12 },
+    switchBeside: { marginLeft: 'auto' },
+    // Under the words, not under their mark.
+    switchBelow: { alignSelf: 'flex-start', marginLeft: 22, marginTop: theme.space.s8 },
     only: { flexDirection: 'row', alignItems: 'center', gap: 7 },
     line: { flexDirection: 'row', alignItems: 'flex-start', gap: theme.space.s12, minHeight: 28, marginTop: theme.space.s16 },
     lineAction: { marginTop: -7, marginRight: -theme.space.s12 },

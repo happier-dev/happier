@@ -6,6 +6,7 @@ import type { WorkflowTriggerListRequestV1 } from '@happier-dev/protocol/workflo
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { artifactViewRoute } from '@/components/artifacts/artifactViewRoute';
 import { useReturnedResults, type ReturnedResultRow } from '@/components/results/useReturnedResults';
+import { usePersonalPlainCloudComputerOffer } from '@/components/sessions/new/components/machineSelection/ManagedMachineSelectionOffers';
 import { useConversationName } from '@/components/sessions/presentation/useConversationName';
 import { isTerminalWorkflowRunState } from '@/components/work/status/resolveWorkStatusTone';
 import { resolveWorkflowProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
@@ -35,7 +36,9 @@ import {
     createRepeatResultForm,
     findRepeatResultSchedules,
     followRepeatResultSchedule,
+    readRepeatCloudReport,
     readRepeatResultForm,
+    repeatSupportsCloudReport,
     readRepeatResultPeriod,
     readRepeatResultRunOutcome,
     type RepeatResultForm,
@@ -126,12 +129,26 @@ function RepeatResultForm(props: SheetProps & CustomModalInjectedProps & Readonl
     const [form, setForm] = React.useState<RepeatResultForm>(() => ({ ...(existing ? readRepeatResultForm(existing) : null)
         ?? createRepeatResultForm({ result: row, session: readSession(), timezone: readDeviceTimeZone() ?? 'UTC' }), enabled: true }));
     const chatProject = useRepeatChatProject(row.serverId, sessionId);
-    const { facts, machineName, machineWaits } = useRepeatResultFacts(row.serverId, sessionId, form.project);
+    const { facts, chatMachineName, machineName, machineWaits } = useRepeatResultFacts(row.serverId, sessionId, form.project);
     const { sources, prompt } = useRepeatResultOrigin(row, readSession);
     // Words read after the window opened fill an empty field; they never replace what stands there.
     React.useEffect(() => { if (prompt) setForm(current => current.then.kind !== 'sendPrompt' || current.then.prompt ? current : { ...current, then: { ...current.then, prompt } }); }, [prompt]);
     const [pending, setPending] = React.useState<'save' | 'off' | null>(null);
     const [status, setStatus] = React.useState<string | null>(null);
+    const cloudReport = React.useMemo(() => readRepeatCloudReport(form, row, sessionId), [form, row, sessionId]);
+    const change = (next: RepeatResultForm) => {
+        setStatus(null);
+        setForm(cloudReport?.chosen && next.project === form.project && !repeatSupportsCloudReport(next, sessionId)
+            ? { ...next, project: null } : next);
+    };
+    const offer = usePersonalPlainCloudComputerOffer(!waiting && cloudReport && chatMachineName && (machineWaits || cloudReport.chosen)
+        ? row.serverId : null, preset => {
+        if (cloudReport) change(cloudReport.select({ homeId: preset.homeId, presetId: preset.id }));
+    });
+    const cloud = chatMachineName && cloudReport && offer.plain && (cloudReport.chosen || offer.select) ? {
+        price: null, chosen: cloudReport.chosen, other: chatMachineName,
+        onSwitch: () => { if (cloudReport.chosen) change(cloudReport.useChat()); else offer.select?.(); },
+    } : undefined;
     const result = React.useMemo(() => describeRepeatResultCard(row, Date.now()), [row]);
 
     const definition = React.useMemo(() => buildTriggerDefinition({ when: form.when, enabled: true, sessionId: null }), [form.when]);
@@ -181,7 +198,7 @@ function RepeatResultForm(props: SheetProps & CustomModalInjectedProps & Readonl
         onOpen: (path) => { onClose(); router.push(path as never); } });
     const missingPrompt = form.then.kind === 'sendPrompt' && form.then.prompt.trim() === '';
     return <RepeatResultView {...props} serverId={row.serverId} step={step} onStep={setStep} result={result} form={form} dates={dates} datesProblem={datesProblem}
-        onChange={(next) => { setStatus(null); setForm(next); }}
+        onChange={change} cloud={cloud}
         onChangeWhen={(when) => { setStatus(null); setForm(current => followRepeatResultSchedule(current, when)); }}
         trial={trial.trial} onMakeNow={waiting ? null : trial.make} sources={sources} sessionTitle={sessionTitle} chatProject={chatProject} machineName={machineName} machineWaits={machineWaits}
         facts={facts} pending={pending} problem={status} status={missingPrompt && step !== 'on' ? t('repeatResult.needsPrompt') : null}

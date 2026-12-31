@@ -33,7 +33,7 @@ export type RepeatResultFact = Readonly<{
 }>;
 
 /** Where the next one is made and what pays for it: the place chosen for it, else the chat's own as it is now. */
-export function useRepeatResultFacts(serverId: string, sessionId: string, project: RepeatResultForm['project']): Readonly<{ facts: readonly RepeatResultFact[]; machineName: string | null; machineWaits: boolean }> {
+export function useRepeatResultFacts(serverId: string, sessionId: string, project: RepeatResultForm['project']): Readonly<{ facts: readonly RepeatResultFact[]; chatMachineName: string | null; machineName: string | null; machineWaits: boolean }> {
     const { theme } = useUnistyles();
     const session = useSession(sessionId, serverId);
     const { name: chatMachineName, waits: chatMachineWaits } = useSessionComputer(sessionId, serverId);
@@ -48,7 +48,7 @@ export function useRepeatResultFacts(serverId: string, sessionId: string, projec
     const agentId = session ? readSessionPresentationAgentId(session) : null;
     const facts = React.useMemo((): RepeatResultFact[] => describeRepeatResultFacts({ machineName, machineWaits, agent, agentId, color: theme.colors.text.secondary }),
         [agent, agentId, machineName, machineWaits, theme]);
-    return { facts, machineName, machineWaits };
+    return { facts, chatMachineName, machineName, machineWaits };
 }
 
 const isTurnedOnByHand = (machine: Machine | null): boolean => machine !== null && !machine.managedMachineRef;

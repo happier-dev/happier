@@ -10,7 +10,7 @@ import {
     type WorkflowTriggerUpdateRequestV1,
 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import type { WorkflowProjectTargetV1, WorkflowRunsOnTargetV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
-import type { WorkflowDefinitionV1, WorkflowInputDefinition } from '@happier-dev/protocol/workflows/workflowV1';
+import { WorkflowStepReportFileV1Schema, type WorkflowDefinitionV1, type WorkflowInputDefinition } from '@happier-dev/protocol/workflows/workflowV1';
 import type { Message } from '@happier-dev/session-core/messages';
 
 import { presentReturnedResult, readReturnedArtifactReference } from '../../results/returnedResult';
@@ -29,6 +29,7 @@ import {
     type TriggerWhenValue,
 } from '../triggers/sessionTriggerForm';
 import { buildSimpleScheduleCron } from '../triggers/triggerSchedule';
+import { workflowCloudProject, type WorkflowPresetPlacement } from '@/sync/domains/workflows/workflowProjectTarget';
 
 export type RepeatResultSession = Readonly<{
     serverId: string;
@@ -83,6 +84,35 @@ function readPromptStep(definition: WorkflowDefinitionV1) {
     return step?.kind === 'step' && step.inputMode !== 'none' ? step : null;
 }
 
+export function repeatSupportsCloudReport(form: RepeatResultForm, sessionId: string): form is RepeatPromptForm {
+    if (form.then.kind !== 'sendPrompt') return false;
+    const { runsIn } = form.then;
+    return runsIn === undefined || runsIn.kind === 'newSession' || (runsIn.kind === 'session' && runsIn.sessionId === sessionId);
+}
+
+export function readRepeatCloudReport(form: RepeatResultForm, result: RepeatResultSubject, sessionId: string) {
+    if (!repeatSupportsCloudReport(form, sessionId)) return null;
+    const source = form.then.sourceDefinition ?? buildRepeatPromptDefinition(form.then.prompt, form.when.schedule?.repeat === 'monthlyWeekday');
+    const step = readPromptStep(source);
+    if (!step) return null;
+    const placement = form.project?.sessionPlacement;
+    const chosen = placement?.kind === 'preset' && step.reportFile !== undefined;
+    const { artifact, returnedVersion } = result;
+    const declared = artifact.bodyVersion === returnedVersion ? WorkflowStepReportFileV1Schema.safeParse({
+        name: artifact.provenance?.source?.path, mimeType: artifact.header?.mime,
+    }).data : undefined;
+    const reportFile = step.reportFile ?? declared;
+    if (!reportFile) return null;
+    return {
+        chosen,
+        select: (preset: Pick<WorkflowPresetPlacement, 'homeId' | 'presetId'>): RepeatResultForm => ({
+            ...form, project: workflowCloudProject({ kind: 'preset', ...preset }),
+            then: { ...form.then, runsIn: { kind: 'newSession' }, sourceDefinition: { ...source, blocks: [{ ...step, reportFile }] } },
+        }),
+        useChat: (): RepeatResultForm => ({ ...form, project: null, then: { ...form.then, runsIn: undefined } }),
+    };
+}
+
 export function readRepeatResultDelivery(then: RepeatResultForm['then']): Readonly<{ returnsReport: boolean | undefined }> {
     if (then.kind === 'runWorkflow') return { returnsReport: undefined };
     return { returnsReport: then.kind === 'sendPrompt' };
@@ -105,11 +135,13 @@ function buildRepeatResultTarget(form: RepeatResultForm, sessionId: string) {
     const source = form.then.sourceDefinition ?? buildRepeatPromptDefinition(form.then.prompt, form.when.schedule?.repeat === 'monthlyWeekday');
     const step = readPromptStep(source);
     if (!step) return null;
+    const { reportFile, ...ordinaryStep } = step;
+    const nextStep = form.project?.sessionPlacement?.kind === 'preset' && reportFile ? { ...ordinaryStep, reportFile } : ordinaryStep;
     const conversation = { kind: 'origin_session' } as const;
     return buildTriggerTarget({ ...form.then, runsIn: inOrigin ? undefined : runsIn, sourceDefinition: {
         ...source,
         ...(inOrigin ? { defaults: { ...source.defaults, conversation } } : {}),
-        blocks: [inOrigin && step.execution?.conversation ? { ...step, execution: { ...step.execution, conversation } } : step],
+        blocks: [inOrigin && step.execution?.conversation ? { ...nextStep, execution: { ...step.execution, conversation } } : nextStep],
     } });
 }
 
