@@ -34,6 +34,7 @@ import { DisclosureCaret } from '@/components/ui/lists/DisclosureCaret';
 import { formatRelativeTime } from '@/utils/time/formatShortRelativeTime';
 import { useMachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { t } from '@/text';
+import { tBotTemplateUpdate } from './botTemplateUpdateCopy';
 import { BotTemplateHeader } from './BotTemplateHeader';
 import { BotTemplatePinnedFooter } from './BotTemplatePageLayout';
 import { BotTemplateFilePreview } from './BotTemplatePreview';
@@ -186,11 +187,11 @@ export function BotTemplateUpdateForm({ review, update, ready, setup, isCurrent 
                     onPress: () => { void update.stop(); } }]} /> : undefined} />
         {update.errorCode ? <BotTemplateOpenFailure refusal={update.refusal ?? null} diagnosticCode={update.errorCode} retry={update.reload} /> : null}
         <UpdateOutcome update={update} review={review} />
-        {review.offer !== 'available' ? <SurfaceStateCard kind="empty" title={t(review.offer === 'current'
+        {review.offer !== 'available' ? <SurfaceStateCard kind="empty" title={tBotTemplateUpdate(review.offer === 'current'
             ? 'botTemplateRecipient.currentVersion' : review.offer === 'skipped'
                 ? 'botTemplateRecipient.skippedVersion' : 'botTemplateRecipient.stoppedFollowing')} /> : null}
         {/* The author's note, with the one promise that holds for every choice below said once above it (lab r2 update-whatsnew). */}
-        <ItemGroup title={t('botTemplateRecipient.updatesTitle')} description={choosing ? t('botTemplateRecipient.updatePromise') : undefined}
+        <ItemGroup title={t('botTemplateRecipient.updatesTitle')} description={choosing ? tBotTemplateUpdate('botTemplateRecipient.updatePromise') : undefined}
             surface={review.upstream.release.changelog ? undefined : 'none'}>
             {review.upstream.release.changelog
                 ? <SectionContentRow><AuthorNote author={author} releasedAtMs={review.upstream.release.releasedAtMs}
@@ -199,7 +200,7 @@ export function BotTemplateUpdateForm({ review, update, ready, setup, isCurrent 
         {review.offer === 'available' && !finished ? <>
             {/* One row says it; a section title repeating the row's label would say it twice. */}
             <ItemGroup>
-                <SegmentedChoiceItem title={t('botTemplateRecipient.updateIdentity')} value={takeIdentity ? 'theirs' : 'mine'}
+                <SegmentedChoiceItem title={tBotTemplateUpdate('botTemplateRecipient.updateIdentity')} value={takeIdentity ? 'theirs' : 'mine'}
                     options={textOptions(false)} disabled={busy} testIDPrefix="bot-template-update:identity"
                     onChange={next => setTakeIdentity(next === 'theirs')} />
             </ItemGroup>
@@ -210,7 +211,7 @@ export function BotTemplateUpdateForm({ review, update, ready, setup, isCurrent 
                     subtitle={offered.firstTask || t('common.none')} subtitleLines={0} mode="info" showChevron={false} />
             </ItemGroup> : null}
             {templateFacts.map(fact => <ItemGroup key={fact.title} title={fact.title}
-                description={t('botTemplateRecipient.updateSetupSuggestions')}>
+                description={tBotTemplateUpdate('botTemplateRecipient.updateSetupSuggestions')}>
                 <Item title={t('botTemplateRecipient.acceptedVersion', { version: review.instance.acceptedVersion })}
                     subtitle={fact.previous || t('common.none')} subtitleLines={0} mode="info" showChevron={false} />
                 <Item title={t('botTemplateRecipient.availableVersion', { version: review.upstream.release.version })}
@@ -223,7 +224,7 @@ export function BotTemplateUpdateForm({ review, update, ready, setup, isCurrent 
                 <TextConflictChoices comparison={role.comparison} choices={instructions} onChange={setInstructions}
                     testID="bot-template-update:instructions" disabled={busy} />
                 <TakenChanges comparison={role.comparison} />
-                <Disclosure testID="bot-template-update:preview-disclosure" title={t('botTemplateRecipient.resultPreview')}>
+                <Disclosure testID="bot-template-update:preview-disclosure" title={tBotTemplateUpdate('botTemplateRecipient.resultPreview')}>
                     <SectionContentRow><EditedPreview source={preview} edited={edited} control={editor} disabled={busy} /></SectionContentRow>
                 </Disclosure>
             </ItemGroup>
@@ -245,9 +246,9 @@ export function BotTemplateUpdateForm({ review, update, ready, setup, isCurrent 
         ? <Text variant="meta" style={styles.alert} accessibilityRole="alert">{t('botTemplateRecipient.setupIncomplete')}</Text>
         : <Text variant="meta" style={styles.alert} testID="bot-template-update:consequence">
             {t('botTemplates.updateConsequence', { name: botIdentity.name, version: review.upstream.release.version })}</Text>}>
-        <RoundButton title={t('botTemplateRecipient.skipVersion')} testID="bot-template-update:skip" display="secondary" disabled={busy}
+        <RoundButton title={tBotTemplateUpdate('botTemplateRecipient.skipVersion')} testID="bot-template-update:skip" display="secondary" disabled={busy}
             onPress={() => { void update.skip(review.upstream.release.version); }} />
-        <RoundButton title={t('botTemplateRecipient.update')} testID="bot-template-update:apply"
+        <RoundButton title={tBotTemplateUpdate('botTemplateRecipient.update')} testID="bot-template-update:apply"
             disabled={busy || !ready || setup?.ready === false || Boolean(update.errorCode)} loading={update.mutation.kind === 'applying'} onPress={apply} />
     </BotTemplatePinnedFooter> : null}
     </View></AuthorNameContext.Provider>;
@@ -276,7 +277,7 @@ function StartFieldChanges({ fields }: Readonly<{ fields: BotTemplateUpdateDiffR
 function textOptions(both: boolean) {
     return [{ id: 'mine' as const, label: t('capabilities.skillDetail.instructions.keepMine') },
         { id: 'theirs' as const, label: t('capabilities.skillDetail.instructions.takeTheirs') },
-        ...(both ? [{ id: 'both' as const, label: t('botTemplateRecipient.both') }] : [])];
+        ...(both ? [{ id: 'both' as const, label: tBotTemplateUpdate('botTemplateRecipient.both') }] : [])];
 }
 
 const CHOICE_CONSEQUENCE = { mine: 'botTemplateRecipient.keepMineConsequence', theirs: 'botTemplateRecipient.takeTheirsConsequence',
@@ -293,10 +294,10 @@ function TextConflictChoices(props: Readonly<{ comparison: ThreeWayTextCompariso
                 <DiffViewer mode="text" face="prose" oldText={segment.base} newText={segment.theirs} filePath="instructions.md"
                     prose={{ by: author, kept: choice === 'mine' ? 'old' : null }} testID={`${props.testID}:${segment.index}:theirs`} />
                 <DiffViewer mode="text" face="prose" oldText={segment.base} newText={segment.mine} filePath="instructions.md"
-                    prose={{ by: t('botTemplateRecipient.you'), kept: choice === 'theirs' ? 'old' : null }} testID={`${props.testID}:${segment.index}:mine`} />
+                    prose={{ by: tBotTemplateUpdate('botTemplateRecipient.you'), kept: choice === 'theirs' ? 'old' : null }} testID={`${props.testID}:${segment.index}:mine`} />
             </SectionContentRow>
             {/* Beside the choice, what it does to this line; the section or file name above already says which document. */}
-            <SegmentedChoiceItem title={t(CHOICE_CONSEQUENCE[choice])} value={choice}
+            <SegmentedChoiceItem title={tBotTemplateUpdate(CHOICE_CONSEQUENCE[choice])} value={choice}
                 options={textOptions(true)} disabled={props.disabled} testIDPrefix={`${props.testID}:${segment.index}`}
                 onChange={next => props.onChange({ ...props.choices, [segment.index]: next })} />
         </React.Fragment>;
@@ -322,7 +323,7 @@ function EditedPreview(props: Readonly<{ source: string; edited: React.RefObject
     }, [props.edited, props.source]);
     return <>
         {editing ? <FieldTextInput multiline growWithText presentation="document" value={value} editable={!props.disabled}
-            accessibilityLabel={t('botTemplateRecipient.resultPreview')} testID="bot-template-update:preview"
+            accessibilityLabel={tBotTemplateUpdate('botTemplateRecipient.resultPreview')} testID="bot-template-update:preview"
             onChangeText={markdown => { setValue(markdown); props.edited.current = { source: props.source, markdown }; }} />
             : <MarkdownView testID="bot-template-update:preview-read" markdown={value} selectable />}
         <View style={styles.previewAction}>
@@ -383,7 +384,7 @@ function UpdateSkillFile(props: Readonly<{ file: SkillUpdateFileV1; choice?: Thr
         <SectionContentRow>{binary ? <>
             {file.theirs ? <><Text variant="meta" style={styles.side}>{author}</Text>
                 <BotTemplateFilePreview file={file.theirs} testID={`${props.testID}:theirs`} /></> : null}
-            {file.mine ? <><Text variant="meta" style={styles.side}>{t('botTemplateRecipient.you')}</Text>
+            {file.mine ? <><Text variant="meta" style={styles.side}>{tBotTemplateUpdate('botTemplateRecipient.you')}</Text>
                 <BotTemplateFilePreview file={file.mine} testID={`${props.testID}:mine`} /></> : null}
         </>
             : <DiffViewer mode="text" face="prose" oldText={file.mine ? readSkillText(file.mine.contentBase64) : ''}
@@ -395,22 +396,22 @@ function UpdateSkillFile(props: Readonly<{ file: SkillUpdateFileV1; choice?: Thr
 
 function UpdateOutcome({ update, review }: Readonly<{ update: UpdateControls; review: BotTemplateUpdateDiffResultV1 }>) {
     const { mutation } = update;
-    if (mutation.kind === 'updated') return <ItemGroup title={t('botTemplateRecipient.updated')}>
+    if (mutation.kind === 'updated') return <ItemGroup title={tBotTemplateUpdate('botTemplateRecipient.updated')}>
         <Item title={t('botTemplateRecipient.acceptedVersion', { version: mutation.result.acceptedVersion })} mode="info" showChevron={false} />
-        <ResultRows resources={mutation.result.applied} review={review} outcome={t('botTemplateRecipient.appliedChanges')} />
-        <ResultRows resources={mutation.result.kept} review={review} outcome={t('botTemplateRecipient.keptChanges')} />
+        <ResultRows resources={mutation.result.applied} review={review} outcome={tBotTemplateUpdate('botTemplateRecipient.appliedChanges')} />
+        <ResultRows resources={mutation.result.kept} review={review} outcome={tBotTemplateUpdate('botTemplateRecipient.keptChanges')} />
     </ItemGroup>;
     if (mutation.kind === 'skipped' || mutation.kind === 'stopped') return <SectionContentRow>
-        <Text style={styles.ink}>{t(mutation.kind === 'skipped' ? 'botTemplateRecipient.skippedVersion' : 'botTemplateRecipient.stoppedFollowing')}</Text>
+        <Text style={styles.ink}>{tBotTemplateUpdate(mutation.kind === 'skipped' ? 'botTemplateRecipient.skippedVersion' : 'botTemplateRecipient.stoppedFollowing')}</Text>
     </SectionContentRow>;
     if (mutation.kind !== 'failed') return null;
     const partial = BotTemplateUpdateFailureDetailsV1Schema.safeParse(mutation.result.details);
     return <>
-        <SurfaceStateCard kind="error" title={t('botTemplateRecipient.updateFailed')} diagnosticCode={mutation.result.errorCode}
-            action={{ label: t('botTemplateRecipient.reviewAgain'), onPress: update.reload }} />
+        <SurfaceStateCard kind="error" title={tBotTemplateUpdate('botTemplateRecipient.updateFailed')} diagnosticCode={mutation.result.errorCode}
+            action={{ label: tBotTemplateUpdate('botTemplateRecipient.reviewAgain'), onPress: update.reload }} />
         {partial.success ? <ItemGroup>
-            <ResultRows resources={partial.data.applied} review={review} outcome={t('botTemplateRecipient.appliedChanges')} />
-            <ResultRows resources={partial.data.remaining} review={review} outcome={t('botTemplateRecipient.remainingChanges')} />
+            <ResultRows resources={partial.data.applied} review={review} outcome={tBotTemplateUpdate('botTemplateRecipient.appliedChanges')} />
+            <ResultRows resources={partial.data.remaining} review={review} outcome={tBotTemplateUpdate('botTemplateRecipient.remainingChanges')} />
         </ItemGroup> : null}
     </>;
 }
@@ -420,7 +421,7 @@ function ResultRows(props: Readonly<{ resources: readonly string[]; review: BotT
         const skill = resource.startsWith('skill:') ? props.review.skills.find(skill => skill.key === resource.slice(6)) : null;
         const mcp = resource.startsWith('mcp:') ? props.review.needs.mcpServers.find(need => need.key === resource.slice(4)) : null;
         const title = resource === 'role' ? props.review.startsAs.role.name : resource === 'preset' ? props.review.startsAs.preset.name : resource === 'identity'
-            ? t('botTemplateRecipient.updateIdentity') : resource === 'software' ? t('botTemplates.kindSoftware')
+            ? tBotTemplateUpdate('botTemplateRecipient.updateIdentity') : resource === 'software' ? t('botTemplates.kindSoftware')
                 : resource === 'accounts' ? t('botTemplates.kindAccount') : skill?.title ?? mcp?.name ?? t('botTemplateRecipient.needs');
         return <Item key={resource} title={title} detail={props.outcome} mode="info" showChevron={false} />;
     })}</>;
@@ -450,7 +451,7 @@ function TakenChanges({ comparison }: Readonly<{ comparison: ThreeWayTextCompari
             <DiffViewer mode="text" face="prose" oldText={segment.base} newText={segment.theirs} filePath="instructions.md"
                 prose={{ by: author }} testID={`bot-template-update:taken:${segment.index}:theirs`} />
             <DiffViewer mode="text" face="prose" oldText={segment.theirs} newText={segment.base} filePath="instructions.md"
-                prose={{ by: t('botTemplateRecipient.you'), kept: 'old', before: true }} testID={`bot-template-update:taken:${segment.index}:mine`} />
+                prose={{ by: tBotTemplateUpdate('botTemplateRecipient.you'), kept: 'old', before: true }} testID={`bot-template-update:taken:${segment.index}:mine`} />
         </SectionContentRow>)}
     </Disclosure>;
 }

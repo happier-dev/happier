@@ -36,7 +36,7 @@ import { createInboxItemRoute } from '@/components/inbox/inboxItemFocus';
 import { resolveApprovalHomeServerId } from '@/components/approvals/approvalHomeServerId';
 import { buildBotTemplateRecipientRoute } from '@/components/sessions/bots/templates/botTemplateRecipientDestination';
 import { buildBotTemplateDraftAddress } from '@/components/sessions/bots/templates/botTemplateEditorDestination';
-import { BOT_TEMPLATE_ARTIFACT_KIND_V1, resolveBotTemplateArtifactReleaseSourceV2 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
+import { BOT_TEMPLATE_ARTIFACT_KIND_V1, resolveBotTemplateArtifactReleaseSourceV2 } from '@happier-dev/protocol/bots/templates/botTemplateAddressV1';
 import { artifactViewRoute, reviewViewRoute } from './artifactViewRoute';
 import { readArtifactTable } from './artifactTable';
 import { isArtifactTableDocument, resolveArtifactCodeLanguage } from './artifactCodeLanguage';

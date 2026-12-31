@@ -1366,7 +1366,6 @@ const botTemplateRecipientTranslations = {
       connectAfterCreation: "Привяжите разговор после создания бота.",
       suggestedAutomations: "Рекомендуемые автоматизации",
       automationStartsOff: "Включите её в «Инфо › Автоматизации», когда бот станет вашим.",
-      updateSetupSuggestions: "Обновляет ссылку на шаблон. Привязанные разговоры и настройки автоматизаций останутся как есть.",
       memoryUpkeep: "Еженедельное обновление памяти",
       usesMemoryUpkeepDefault: "Запускается согласно настройке аккаунта для обновления памяти в новых ботах.",
       workedExample: "Пример",

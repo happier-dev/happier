@@ -1359,7 +1359,6 @@ const botTemplateRecipientTranslations = {
       connectAfterCreation: "Verknüpfe eine Unterhaltung, sobald der Bot erstellt ist.",
       suggestedAutomations: "Vorgeschlagene Automatisierungen",
       automationStartsOff: "Schalte sie unter Info › Automatisierungen ein, sobald der Bot dir gehört.",
-      updateSetupSuggestions: "Aktualisiert den Verweis auf die Vorlage. Bestehende Verknüpfungen und Automatisierungseinstellungen bleiben, wie du sie hinterlassen hast.",
       memoryUpkeep: "Wöchentliche Pflege der Erinnerungen",
       usesMemoryUpkeepDefault: "Startet nach deiner Kontoeinstellung für die Pflege der Erinnerungen in neuen Bots.",
       workedExample: "Beispiel",

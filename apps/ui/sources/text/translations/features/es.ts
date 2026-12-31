@@ -1361,7 +1361,6 @@ const botTemplateRecipientTranslations = {
       connectAfterCreation: "Vincula una conversación después de crear el bot.",
       suggestedAutomations: "Automatizaciones sugeridas",
       automationStartsOff: "Actívala en Info › Automatizaciones cuando sea tuyo.",
-      updateSetupSuggestions: "Actualiza la referencia de la plantilla. Los vínculos con conversaciones y los ajustes de automatizaciones se quedan como los dejaste.",
       memoryUpkeep: "Mantenimiento semanal de la memoria",
       usesMemoryUpkeepDefault: "Empieza según el ajuste de tu cuenta para el mantenimiento de memoria en bots nuevos.",
       workedExample: "Ejemplo práctico",

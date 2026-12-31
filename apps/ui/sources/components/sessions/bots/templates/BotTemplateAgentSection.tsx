@@ -11,7 +11,7 @@ import { RolesRailDetail } from '@/components/roles/rail/RolesRailDetail';
 import { ExpandableItem } from '@/components/ui/lists/ExpandableItem';
 import { Modal } from '@/modal';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
-import { readBotTemplateRole } from './openBotTemplate';
+import { readBotTemplateRole } from './botTemplateDraftActions';
 import { type useBotTemplateEditor, useBotTemplateEditorValue } from './useBotTemplateEditor';
 import type { BotTemplateEditorBuffer, BotTemplateSave } from './botTemplateEditorBuffer';
 

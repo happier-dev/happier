@@ -1383,7 +1383,6 @@ const botTemplateRecipientTranslations = {
       connectAfterCreation: "Relie une conversation une fois le Bot créé.",
       suggestedAutomations: "Automatisations suggérées",
       automationStartsOff: "Active-la dans Infos › Automatisations dès que le Bot est à toi.",
-      updateSetupSuggestions: "Met à jour la référence du modèle. Les conversations reliées et les réglages d’automatisation restent tels que tu les as laissés.",
       memoryUpkeep: "Entretien hebdomadaire de la mémoire",
       usesMemoryUpkeepDefault: "Démarre selon le réglage de ton compte pour l’entretien de la mémoire des nouveaux Bots.",
       workedExample: "Exemple concret",

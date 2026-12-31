@@ -1,6 +1,6 @@
-import type { BotTemplateSetupSelectionsV1 } from '@happier-dev/protocol/bots/templates/botTemplateActionsV1';
+import type { BotTemplateSetupSelectionsV1 } from '@happier-dev/protocol/bots/templates/templateSetupSelectionsV1';
 import type { ArtifactRevisionV1 } from '@happier-dev/protocol/artifacts/artifactRevisionV1';
-import type { BotTemplateReleaseSourceV2 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
+import type { BotTemplateReleaseSourceV2 } from '@happier-dev/protocol/bots/templates/botTemplateAddressV1';
 import type { ComposerAttachmentAuthorValueV1, PortableComposerAttachmentV1 } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
 import type { SessionDirectoryIntentV1 } from '@happier-dev/protocol/sessions/creation/sessionDirectoryIntentV1';
 import type { SessionModelSelectionV2 } from '@happier-dev/protocol/providers/selection/v2';

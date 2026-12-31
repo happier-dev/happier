@@ -49,7 +49,7 @@ import { readUiBotTemplateAuthorDraft, readUiBotTemplatePet } from '@/sync/ops/a
 import { BotTemplateMemorySection, BotTemplateSkillsSection } from './BotTemplateCandidateSections';
 import { BotTemplateNeedsSection } from './BotTemplateNeedsSection';
 import { BotTemplateAgentSection } from './BotTemplateAgentSection';
-import { requestBotTemplateDraft } from './openBotTemplate';
+import { requestBotTemplateDraft } from './botTemplateDraftActions';
 import { describeBotTemplateOpenRefusal } from './botTemplateOpenRefusal';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { showBotTemplateDraftCopy } from './botTemplateDraftDestination';

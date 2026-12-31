@@ -186,6 +186,16 @@ describe('W56-C root preload graph detachment and targeted admission reuse cost 
         expect(reachable.has('sources/updates/useUpdatesSummary.ts')).toBe(false);
         expect(reachable.has('sources/updates/buildMachineUpdateGroups.ts')).toBe(false);
         expect(reachable.has('PKG:@happier-dev/protocol/bots/templates/botTemplateActionsV1')).toBe(false);
+        expect(reachable.has('PKG:@happier-dev/protocol/bots/templates/botTemplateV1')).toBe(false);
+        expect(reachable.has('sources/components/sessions/bots/templates/botTemplateDraftActions.ts')).toBe(false);
+        expect(reachable.has('sources/components/sessions/bots/templates/botTemplateUpdateCopy.ts')).toBe(false);
+        expect(reachable.has('sources/components/sessions/bots/templates/BotSetupInConversationBody.tsx')).toBe(false);
+    });
+
+    it('keeps Bot template setup out of the shared transcript footer until an eligible conversation shows it', () => {
+        const reachable = walkReachable(['sources/components/sessions/transcript/ChatListFrameSlots.tsx']);
+        expect(reachable.has('sources/components/sessions/bots/templates/BotTemplateFinishSetup.tsx')).toBe(false);
+        expect(reachable.has('sources/components/sessions/bots/templates/BotSetupInConversationBody.tsx')).toBe(false);
     });
 
     it('reuses already-admitted target-scoped snapshots on point queries instead of re-admitting each point', () => {

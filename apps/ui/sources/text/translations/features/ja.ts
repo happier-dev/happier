@@ -1356,7 +1356,6 @@ const botTemplateRecipientTranslations = {
       connectAfterCreation: "ボットを作成してから会話をリンクします。",
       suggestedAutomations: "おすすめの自動化",
       automationStartsOff: "追加したら「情報 › 自動化」でオンにできます。",
-      updateSetupSuggestions: "テンプレートの参照先を更新します。リンク済みの会話と自動化の設定はそのまま残ります。",
       memoryUpkeep: "週次のメモリー整理",
       usesMemoryUpkeepDefault: "新しいボットのメモリー整理に関するアカウント設定に従って開始します。",
       workedExample: "実例",

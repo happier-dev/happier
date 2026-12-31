@@ -40,8 +40,8 @@ import { PluginUiNewSessionActionDefaultV1Schema, PluginUiNewSessionCreationRevi
 import { readSessionInstructionsAuthoringDraft } from '@/sync/domains/state/sessionInstructionsDraft';
 import { ManagedMachineAcquisitionDraftReadSchema, ManagedMachineSelectionDraftReadSchema } from '@/sync/domains/state/newSessionManagedMachineDraft';
 import { WorkSuggestionDraftSourceSchema } from '@/sync/ops/sessionDrafts/workSuggestionDraftSource';
-import { BotTemplateReleaseSourceV2Schema } from '@happier-dev/protocol/bots/templates/botTemplateV1';
-import { BotTemplateSetupSelectionsV1Schema } from '@happier-dev/protocol/bots/templates/botTemplateActionsV1';
+import { BotTemplateReleaseSourceV2Schema } from '@happier-dev/protocol/bots/templates/botTemplateAddressV1';
+import { BotTemplateSetupSelectionsV1Schema } from '@happier-dev/protocol/bots/templates/templateSetupSelectionsV1';
 import { ArtifactRevisionV1Schema } from '@happier-dev/protocol/artifacts/artifactRevisionV1';
 import { getSessionDraftAuthoringFieldValues, getSessionDraftDocumentField } from '@/sync/ops/sessionDrafts/sessionDraftDocumentFields';
 

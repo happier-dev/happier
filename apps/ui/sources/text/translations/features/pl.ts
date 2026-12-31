@@ -1356,7 +1356,6 @@ const botTemplateRecipientTranslations = {
       connectAfterCreation: "Połącz rozmowę po utworzeniu bota.",
       suggestedAutomations: "Sugerowane automatyzacje",
       automationStartsOff: "Włącz ją w Informacje › Automatyzacje, gdy bot będzie już Twój.",
-      updateSetupSuggestions: "Aktualizuje odwołanie do szablonu. Połączone rozmowy i ustawienia automatyzacji zostają bez zmian.",
       memoryUpkeep: "Cotygodniowe porządkowanie pamięci",
       usesMemoryUpkeepDefault: "Uruchamia się zgodnie z ustawieniem konta dotyczącym porządkowania pamięci w nowych botach.",
       workedExample: "Przykład",

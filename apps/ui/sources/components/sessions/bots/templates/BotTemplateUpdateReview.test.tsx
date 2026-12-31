@@ -19,6 +19,7 @@ import { createCurrentUiContextVoiceToolPort } from '@/components/appShell/curre
 import { registerCurrentUiContextActionPort } from '@/components/appShell/currentUiContext/currentUiContextActionRuntime';
 import { captureActiveServerAccountScopeLifetime, retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
+import { tBotTemplateUpdate } from './botTemplateUpdateCopy';
 import { BotTemplateUpdateForm } from './BotTemplateUpdateReview';
 import { BotTemplateConnectionsSetup, EMPTY_BOT_TEMPLATE_SETUP, getBotTemplateSetupReadiness } from './BotTemplateSetup';
 
@@ -90,7 +91,7 @@ describe('template update review', () => {
         expect(changedWords('bot-template-update:instructions:0:theirs.changed')).toBe('Author');
         expect(changedWords('bot-template-update:instructions:0:mine.changed')).toBe('Mine');
         expect(text).toContain('Ana');
-        expect(text).toContain('botTemplateRecipient.you');
+        expect(text).toContain(tBotTemplateUpdate('botTemplateRecipient.you'));
         // The author's changes to lines the recipient never edited stay folded until opened, then show only those lines.
         expect(text).not.toContain('New section');
         await screen.pressByTestIdAsync('bot-template-update:taken');
@@ -400,13 +401,13 @@ describe('template update review', () => {
             kind: 'failed', result: { ok: false, errorCode: 'revision_conflict', error: 'revision_conflict',
                 details: { applied: ['skill:herbs'], remaining: ['role'], resourceIds: ['skill-herbs'] } } } }} />);
         expect(screen.findByTestId('bot-template-update:apply')).not.toBeNull();
-        expect(screen.getTextContent()).toContain('botTemplateRecipient.updateFailed');
-        expect(screen.getTextContent()).toContain('botTemplateRecipient.remainingChanges');
-        expect(screen.getTextContent()).toContain('botTemplateRecipient.appliedChanges');
-        expect(screen.getTextContent()).not.toContain('botTemplateRecipient.updated');
+        expect(screen.getTextContent()).toContain(tBotTemplateUpdate('botTemplateRecipient.updateFailed'));
+        expect(screen.getTextContent()).toContain(tBotTemplateUpdate('botTemplateRecipient.remainingChanges'));
+        expect(screen.getTextContent()).toContain(tBotTemplateUpdate('botTemplateRecipient.appliedChanges'));
+        expect(screen.getTextContent()).not.toContain(tBotTemplateUpdate('botTemplateRecipient.updated'));
         await screen.update(<BotTemplateUpdateForm review={review} ready update={{ ...controls,
             mutation: { kind: 'updated', result: { acceptedVersion: '1.1.0', applied: ['role'], kept: ['skill:herbs'], resourceIds: [] } } }} />);
-        expect(screen.getTextContent()).toContain('botTemplateRecipient.updated');
+        expect(screen.getTextContent()).toContain(tBotTemplateUpdate('botTemplateRecipient.updated'));
         expect(screen.findByTestId('bot-template-update:apply')).toBeNull();
         await screen.unmount();
     });

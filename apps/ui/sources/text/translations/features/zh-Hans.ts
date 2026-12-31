@@ -1348,7 +1348,6 @@ const botTemplateRecipientTranslations = {
       connectAfterCreation: "创建机器人后再关联对话。",
       suggestedAutomations: "推荐的自动化",
       automationStartsOff: "归你所有后，在“信息 › 自动化”中开启。",
-      updateSetupSuggestions: "更新模板引用。已关联的对话和自动化设置保持原样。",
       memoryUpkeep: "每周记忆整理",
       usesMemoryUpkeepDefault: "是否开启取决于你的账户中新机器人的记忆整理设置。",
       workedExample: "完整示例",

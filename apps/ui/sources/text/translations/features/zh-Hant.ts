@@ -1369,7 +1369,6 @@ const botTemplateRecipientTranslations = {
       connectAfterCreation: "建立機器人後再連結對話。",
       suggestedAutomations: "建議的自動化",
       automationStartsOff: "歸你所有後，在「資訊 › 自動化」中開啟。",
-      updateSetupSuggestions: "更新範本參照。已連結的對話和自動化設定維持原樣。",
       memoryUpkeep: "每週記憶整理",
       usesMemoryUpkeepDefault: "是否開啟取決於你帳戶中新機器人的記憶整理設定。",
       workedExample: "完整範例",

@@ -3,7 +3,7 @@ import { BotTemplateActionInputSchemasV1 } from '@happier-dev/protocol/bots/temp
 import { createEmptyCustomProfile } from '@/sync/domains/profiles/profileMutations';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
-import { copyBotTemplateDraft, requestBotTemplateDraft } from './openBotTemplate';
+import { copyBotTemplateDraft, requestBotTemplateDraft } from './botTemplateDraftActions';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
