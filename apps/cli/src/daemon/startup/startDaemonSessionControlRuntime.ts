@@ -24,7 +24,6 @@ import { cancelSessionInput } from '@/session/services/cancelSessionInput';
 import type { HostExternalSessionActionHandler } from '@/session/actions/externalSessions/hostExternalSessionActionTransport';
 import { mergeSessionTeamCredentialBindingIntents } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 import { SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION } from '@happier-dev/protocol/sessions/control/contract';
-import { rejectUnavailableSessionInputV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { stageObservedExit } from '@/daemon/sessions/stageObservedExit';
 import { createDaemonLocalSessionControl, observeExactStopExit } from '../sessions/createDaemonLocalSessionControl';
 import type { DaemonStartupControl } from '../controlServer';
@@ -53,6 +52,7 @@ import { SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1, SESSION_MESSAGE_SEND_A
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { resolveLocalServiceActionCredentials } from '@/daemon/local/services/credentialAdmission';
 import { createDaemonSessionAccountActionAuthorizationPreparer, readDaemonSessionAccountCatalogOperation } from './createDaemonSessionAccountActionAuthorizationPreparer';
+import { admitRunnerSessionInput } from './admitRunnerSessionInput';
 import { resolveGroupRequiredModelIds } from '../connectedServices/runtimeRegistry/resolveGroupRequiredModelIds';
 import { refreshTrackedSessionsRuntimeSnapshot, resolveRespawnSessionOptionsWithRuntimeSnapshot } from '@/daemon/sessions/runtimeSnapshot/respawn';
 import { buildChildExitBeforeWebhookFailure } from '@/daemon/spawn/childStderrDiagnostic';
@@ -18084,9 +18084,7 @@ export async function startDaemonSessionControlRuntime(
                 : admissionRequest.sessionId === sessionId
                   && 'targetMachineId' in admissionRequest && admissionRequest.targetMachineId === params.machineId;
               const admission = sourceMatches
-                ? (await params.getApiMachineForSessions()?.enqueueSessionPendingByMachine(
-                    admissionRequest, context.signal ? { signal: context.signal } : undefined,
-                  )) ?? rejectUnavailableSessionInputV1('session.input.daemon_control_machine_client')
+                ? await admitRunnerSessionInput(params.getApiMachineForSessions(), admissionRequest, context.signal)
                 : { status: 'rejected' as const, code: 'session_input_source_authority_mismatch' as const };
               return {
                 ok: true as const,

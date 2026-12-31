@@ -111,7 +111,16 @@ import { decodeBase64, encodeBase64, encrypt } from '@/api/encryption';
 import { ApiMachineClient } from '@/api/apiMachine';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
+import type { AgentState } from '@/api/types';
+import { AgentStateRequestStore } from '@/agent/permissions/agentStateRequestStore';
+import { registerSessionQuestionAnswerDelivery } from '@/agent/permissions/sessionQuestionAnswerDelivery';
+import { pendingRequestOccurrenceKey } from '@happier-dev/session-core/pending';
+import { deriveQuestionReplyLocalId } from '@/session/services/sessionMessageReply';
+import { createAccountScopedCryptoMaterialSnapshotV1, convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol';
+import type { SessionInputEnqueueResultV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1, SessionPendingMachineAdmissionRequestV1Schema,
+    type SessionPendingMachineAdmissionRequestV1 } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
+import { createApiSessionSocketStub, resolveApiSessionSocketDefaultAck } from '@/testkit/backends/apiSessionSocketHarness';
 import { artifactReadResponse } from '@/testkit/http/artifactHome';
 import { MachineMetadataSchema, type Update } from '@/api/types';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
@@ -11505,6 +11514,212 @@ describe('startDaemonSessionControlRuntime', () => {
         vi.mocked(logger.warn).mockClear();
     });
 
+    it.each(['reconnect', 'cancel', 'auth refused', 'deadline expired'] as const)('settles a kept question answer when the Machine is offline (%s)', async outcome => {
+        const sessionId = 'c'.repeat(25);
+        const machineId = 'machine-wake-answer';
+        const requestId = 'kept-question';
+        const turnId = 'waiting-turn';
+        const createdAt = 123;
+        const localId = deriveQuestionReplyLocalId({
+            sessionId, requestSessionId: sessionId, requestLocalId: requestId,
+            questionOccurrenceKey: pendingRequestOccurrenceKey({ sessionId, requestId, turnId, requestCreatedAt: createdAt }),
+        });
+        const { sendSessionMessage } = await vi.importActual<typeof import('@/session/services/sendSessionMessage')>(
+            '@/session/services/sendSessionMessage',
+        );
+        const previousSend = sendSessionMessageMock.getMockImplementation();
+        sendSessionMessageMock.mockImplementation(sendSessionMessage);
+        onTestFinished(() => {
+            if (previousSend) sendSessionMessageMock.mockImplementation(previousSend);
+            else sendSessionMessageMock.mockReset();
+        });
+        const secret = new Uint8Array(32).fill(7);
+        const credentials = { token: 'token-wake-answer', encryption: { type: 'legacy' as const, secret } };
+        const material = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material: credentials.encryption });
+        const currentness = {
+            mode: 'e2ee', version: 1, signingKeyFingerprint: null, updatedAt: 1,
+            contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(material.contentPublicKeyFingerprint),
+            recipientEnvelopeReadiness: { status: 'available' },
+        };
+        const metadata = createTestMetadata({ machineId, path: '/workspace' });
+        fetchSessionByIdMock.mockResolvedValue(createSessionRecordFixture({
+            id: sessionId, active: true, machineId, metadataVersion: 1, encryptionMode: 'e2ee',
+            metadata: encodeBase64(encrypt(secret, 'legacy', metadata)), dataEncryptionKey: null,
+        }));
+        const homeIdentity = vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+            const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url);
+            if (url.pathname === '/v1/features' || url.pathname === '/v1/features/authenticated') {
+                return Response.json(FeaturesResponseSchema.parse({ features: {} }));
+            }
+            throw new Error(`Unexpected Home fetch: ${url.pathname}`);
+        });
+        onTestFinished(() => { homeIdentity.mockRestore(); });
+        const http = vi.spyOn(axios, 'get').mockImplementation(async url => {
+            if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: currentness };
+            if (url.endsWith('/delivery-mutes')) return { status: 200, data: { scopes: [] } };
+            if (url.endsWith('/v1/auth/ping')) return { status: 200, data: {} };
+            if (url.endsWith('/v2/changes')) return { status: 200, data: { changes: [], nextCursor: 0 } };
+            throw new Error(`Unexpected Home read: ${url}`);
+        });
+        onTestFinished(() => { http.mockRestore(); });
+
+        const admitted: SessionPendingMachineAdmissionRequestV1[] = [];
+        const machineSocket = createApiSessionSocketStub({
+            emitWithAck: (event, payload) => {
+                if (event !== SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1) return resolveApiSessionSocketDefaultAck(event, payload);
+                const request = SessionPendingMachineAdmissionRequestV1Schema.parse(payload);
+                admitted.push(request);
+                return { v: 1, result: { status: 'accepted', localId: request.localId } };
+            },
+        });
+        machineSocket.connect.mockImplementation(() => machineSocket);
+        socketIoBoundary.io.mockImplementation((_url, options) => {
+            const auth = options?.auth;
+            return (auth && typeof auth === 'object' && 'clientType' in auth && auth.clientType === 'machine-scoped'
+                ? machineSocket : createApiSessionSocketStub()) as never;
+        });
+        onTestFinished(() => {
+            if (socketIoBoundary.actualIo) socketIoBoundary.io.mockImplementation(socketIoBoundary.actualIo);
+        });
+
+        const machine = new ApiMachineClient(credentials.token, {
+            id: machineId, encryptionMode: 'e2ee', encryptionKey: secret, encryptionVariant: 'legacy',
+            metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0,
+        });
+        onTestFinished(async () => { await machine.shutdown(); });
+        machine.connect();
+        await vi.waitFor(() => expect(machineSocket.connect).toHaveBeenCalled(), { timeout: 5000 });
+
+        const runtime = await startDaemonSessionControlRuntime({
+            machineId, credentials, api: {} as never, connectedServicesMaterializationBaseDir: '/tmp/connected-services',
+            getConnectedServiceRefreshCoordinator: () => null, getConnectedServiceQuotasCoordinator: () => null,
+            trackedSessionsByKey: new Map(), spawnAwaiterByKey: new Map(), spawnResultResolverByKey: new Map(),
+            spawnWebhookTimeoutByKey: new Map(), getApiMachineForSessions: () => machine,
+            spawnResourceCleanupByKey: new Map(), sessionAttachCleanupByKey: new Map(),
+            connectedServicesRestartRequestedSessions: new Set(), beforeShutdown: vi.fn(),
+            onHappySessionWebhook: vi.fn(), requestShutdown: vi.fn(), processEnv: {},
+        });
+        onTestFinished(async () => { await runtime.stopControlServer(); });
+        const dispatch = vi.mocked(startDaemonControlServer).mock.calls.at(-1)?.[0].agentRuntimeDaemonServices?.dispatch;
+        if (!dispatch) throw new Error('The daemon did not register the runner service');
+        const binding = createAgentSessionRunnerFactoryBinding({
+            v: 1, pluginId: 'plugin.runner', pluginVersion: '1.0.0', agentId: 'claude', localAgentId: 'claude',
+            sourceCustody: { kind: 'managed', immutableGenerationId: 'generation-composer-attachment', installSource: 'localPath' },
+            locator: { module: './runtime.mjs', export: 'createRuntime', runtimeApiVersion: 1 },
+            normalizedModulePath: '/immutable/runtime.mjs', loadMode: 'immutable-js',
+        });
+        const controller = new AbortController();
+        if (outcome === 'deadline expired') {
+            const previousTimeout = process.env.HAPPIER_SESSION_MESSAGE_ADMISSION_TIMEOUT_MS;
+            process.env.HAPPIER_SESSION_MESSAGE_ADMISSION_TIMEOUT_MS = '250';
+            onTestFinished(() => {
+                if (previousTimeout === undefined) delete process.env.HAPPIER_SESSION_MESSAGE_ADMISSION_TIMEOUT_MS;
+                else process.env.HAPPIER_SESSION_MESSAGE_ADMISSION_TIMEOUT_MS = previousTimeout;
+            });
+        }
+        const enteredWait = Promise.withResolvers<void>();
+        // Observe the real Machine subscription. Stop at this boundary or at an early daemon reply.
+        const observe = machine.onConnectionStateChange.bind(machine);
+        const subscription = vi.spyOn(machine, 'onConnectionStateChange').mockImplementation(listener => {
+            const unsubscribe = observe(listener);
+            enteredWait.resolve();
+            return unsubscribe;
+        });
+        onTestFinished(() => { controller.abort(); subscription.mockRestore(); });
+        const daemonReply = Promise.withResolvers<SessionInputEnqueueResultV1>();
+        let state: AgentState = { requests: {}, completedRequests: {} };
+        const store = new AgentStateRequestStore({ logPrefix: '[Wake answer]', session: {
+            sessionId, getAgentStateSnapshot: () => state,
+            updateAgentState: updater => { state = updater(state); },
+            updateAgentStateRequestSettlement: async updater => { state = updater(state); },
+        } });
+        onTestFinished(() => { store.dispose(); });
+        registerSessionQuestionAnswerDelivery({
+            store, sessionId, targetMachineId: machineId, serverUrl: configuration.serverUrl, readCredentials: async () => credentials,
+            readAdmittedCause: async () => undefined, signal: controller.signal,
+            exactSessionMaterial: { sessionId, material: { mode: 'e2ee', dataEncryptionKey: secret } },
+            machineAdmissionTransport: async (request, options) => {
+                try {
+                    const response = await dispatch(AgentRuntimeDaemonServiceRequestV1Schema.parse({
+                        v: 1, context: { token: 'a'.repeat(43), sessionId },
+                        operation: { kind: 'session.input.admit', requestId: 'wake-answer', request },
+                    }), {
+                        sessionId, retainedAgent: binding,
+                        runner: { pid: 23124, processStartTimeMs: 1, processCommandHash: 'a'.repeat(64), snapshotIdentity: 'snapshot:wake-answer' },
+                        isCurrent: async () => true,
+                        invocationContext: { cwd: '/workspace', environment: {}, providerBindingActive: false },
+                        signal: options?.signal,
+                    });
+                    if (!response.ok || response.result.kind !== 'session.input.admission' || response.result.status !== 'resolved') {
+                        throw new Error(`Unexpected daemon response: ${JSON.stringify(response)}`);
+                    }
+                    daemonReply.resolve(response.result.admission);
+                    return response.result.admission;
+                } catch (error) {
+                    daemonReply.reject(error);
+                    throw error;
+                }
+            },
+        });
+        await store.publishRequestAndWait({
+            requestId, turnId, createdAt, toolName: 'AskUserQuestion', kind: 'user_action',
+            toolInput: { questions: [{ id: 'release', question: 'Continue?', selection: 'single',
+                required: true, options: [{ id: 'yes', label: 'Yes' }] }] },
+            questionV1: { mode: 'wait', lasting: false },
+            responseTarget: { kind: 'session_question_answer', sessionId },
+        });
+        await expect(store.completeRequest({
+            requestId, status: 'approved', decision: 'approved', structuredAnswersV1: { release: ['yes'] },
+        })).resolves.toBe(true);
+        expect(state.completedRequests?.[requestId]?.responseTarget).toMatchObject({ kind: 'session_question_answer' });
+        let observed: 'waiting' | SessionInputEnqueueResultV1 | undefined;
+        const waitingOrReply = Promise.race([enteredWait.promise.then(() => 'waiting' as const), daemonReply.promise]);
+        let dispatchError: unknown;
+        void waitingOrReply.then(result => { observed = result; }, error => { dispatchError = error; });
+        await vi.waitFor(() => {
+            if (dispatchError) throw dispatchError;
+            const failed = vi.mocked(logger.debug).mock.calls.find(
+                ([message]) => typeof message === 'string' && message.startsWith('[Wake answer] Response target handler failed'),
+            );
+            if (failed?.[1]) throw failed[1];
+            expect(observed).toBeDefined();
+        }, { timeout: 5000 });
+        expect(observed).toBe('waiting');
+        expect(admitted).toEqual([]);
+
+        if (outcome === 'cancel') {
+            controller.abort();
+            await expect(daemonReply.promise).resolves.toEqual({ status: 'rejected', code: 'session_input_cancelled' });
+        }
+        if (outcome === 'auth refused') {
+            machineSocket.trigger('connect_error', Object.assign(new Error('invalid token'), {
+                data: { statusCode: 401, error: 'invalid-token' },
+            }));
+            await expect(daemonReply.promise).resolves.toEqual({ status: 'rejected', code: 'session_input_unauthorized' });
+            expect(admitted).toEqual([]);
+            return;
+        }
+        if (outcome === 'deadline expired') {
+            await expect(daemonReply.promise).resolves.toMatchObject({
+                status: 'rejected', code: 'session_input_target_unavailable',
+                failureCause: { phase: 'session.message.machine_admission_disconnected' },
+            });
+        }
+
+        machineSocket.connected = true;
+        machineSocket.trigger('connect');
+        if (outcome !== 'reconnect') {
+            await vi.waitFor(() => expect(machine.homeReadConnection.read().phase).toBe('online'));
+            expect(admitted).toEqual([]);
+            return;
+        }
+
+        await expect(daemonReply.promise).resolves.toEqual({ status: 'accepted', localId });
+        await vi.waitFor(() => expect(state.completedRequests?.[requestId]?.responseTarget).toBeUndefined());
+        store.replayCompletedResponseTargets();
+        expect(admitted).toMatchObject([{ localId, sessionId, content: { t: 'encrypted' } }]);
+    });
+
     it('resolves Composer attachments through the current daemon registry using the stable admission identity', async () => {
         const sessionId = 'session-composer-attachment-dispatch';
         const binding = createAgentSessionRunnerFactoryBinding({
@@ -11597,6 +11812,7 @@ describe('startDaemonSessionControlRuntime', () => {
             spawnResultResolverByKey: new Map(),
             spawnWebhookTimeoutByKey: new Map(),
             getApiMachineForSessions: () => ({
+                homeReadConnection: { read: () => ({ phase: 'online' }) },
                 enqueueSessionPendingByMachine,
                 registerLocalServicesRoutes: vi.fn(),
                 registerMachineAccessLossReceiver: () => {},

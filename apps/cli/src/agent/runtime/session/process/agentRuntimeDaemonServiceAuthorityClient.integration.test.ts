@@ -756,7 +756,26 @@ describe('current Agent runtime daemon service authority client', () => {
       status: 'rejected',
       code: 'session_input_cancelled',
     });
-    expect(fetchMock).toHaveBeenCalledTimes(3);
+    fetchMock.mockImplementationOnce(async (_url: string, init?: RequestInit) => {
+      const signal = init?.signal;
+      if (!signal) throw new Error('The caller deadline did not reach the control request');
+      await new Promise<void>((_resolve, reject) => {
+        if (signal.aborted) reject(signal.reason);
+        else signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+      });
+      throw new Error('The held response should abort');
+    });
+    await expect(admitCurrentRunnerSessionInput({
+      authority,
+      requestId: 'admission-timed-out',
+      request,
+      timeoutMs: 100,
+    })).resolves.toEqual({
+      status: 'outcomeUnknown',
+      localId: 'local-1',
+      code: 'machine_admission_daemon_response_unknown',
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(4);
   });
 
   it('preserves daemon-settled service errors while only the pre-service invocation miss enables safe reprepare', async () => {
