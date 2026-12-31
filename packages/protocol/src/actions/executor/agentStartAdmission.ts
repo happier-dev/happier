@@ -396,7 +396,7 @@ export async function prepareSessionStartActionInvocationV1(
         }
     };
     let pendingRoster: ReturnType<typeof beginRoster> | undefined;
-    const { input: prepared, defaults } = await prepare(input, context, documents, async managed => {
+    const { input: prepared, defaults: resolvedDefaults } = await prepare(input, context, documents, async managed => {
         if (!input.projectContext || input.profileId || input.roleId || input.crewId || input.crewRowId
             || input.keepRunningAsBot || input.discussionParticipant || documents?.row) return undefined;
         const { value: presetId, source } = resolveManagedSessionDefaults({ ...managed, agentTargetKey: '' }).startAsPresetId;
@@ -414,6 +414,11 @@ export async function prepareSessionStartActionInvocationV1(
     });
     const roster = await pendingRoster;
     if (roster && !roster.ok) throw roster.error;
+    const preset = context.admittedWorkflowStepStart === 'session.spawn_new' ? context.admittedWorkflowSessionPreset : undefined;
+    const defaults = preset && preset.profileId === prepared.profileId && resolvedDefaults.startProvenance
+        ? { ...resolvedDefaults, startProvenance: { ...resolvedDefaults.startProvenance,
+            profileId: preset.profileId, profileRevision: preset.revision } }
+        : resolvedDefaults;
     return { input: prepared, defaults, context: { ...openedContext, sessionCreationDefaults: defaults,
         ...(roster ? { admittedSessionRolesV1: roster.snapshot } : {}),
     } };

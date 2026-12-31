@@ -1,4 +1,5 @@
 import type { PrepareExecutionRunWorkspaceTarget } from './executionRunTypes';
+import { readOpenedLaunchProfileRevisionV1 } from '@happier-dev/protocol/profiles/launchProfileRevisionV1';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createSessionStartFolderMissingFailure } from '@happier-dev/protocol/sessions/creation/sessionCreationTargetPreparationV1';
 import { ensureSessionDirectory } from '@/daemon/startup/ensureSessionDirectory';
@@ -576,6 +577,8 @@ async function startAdmittedExecutionRunInWorkspace(
   reviewChoicesReceipt?: string,
   admittedAuthorization?: ExternalActionExecutionAuthorizationV1,
 ): Promise<ExecutionRunStartResult> {
+  const { launchProfileId } = args.params;
+  let launchProfileRevision = args.params.launchProfileRevision;
   const task = readExecutionRunBackgroundTaskIdV1(args.params);
   const callerPermissionCeiling = args.params.causalPermissionAuthority?.admittedPermissionCeiling;
   // Bounded starts dispatch their first input directly, outside Session Pending admission.
@@ -667,13 +670,13 @@ async function startAdmittedExecutionRunInWorkspace(
         omitUnavailableOptionalProfileEntries: true,
       })).blocks
       : [];
-    const { launchProfileId } = args.params;
     const presetSource = launchProfileId && !args.broughtPreset && args.params.admittedRunPromptBehaviorOverrides === undefined
       ? await readRequesterOperation()
       : undefined;
     const presets = presetSource && await readExecutionRunPresets(Object.assign(async () => presetSource.readSnapshot(),
       { readOperationContext: () => presetSource }), args.params.signal);
     const preset = args.broughtPreset ?? presets?.visibleProfiles.find(profile => profile.id === launchProfileId);
+    launchProfileRevision ??= preset && !args.broughtPreset ? readOpenedLaunchProfileRevisionV1(preset) : undefined;
     if (args.resolveAttachedQuietInterval && args.params.tellLeadWhenQuietAfterMs === undefined
       && receivesAttachedHelperQuietReport(args.params, resolveRetainedLaunchOrigin(args.params))) {
       const turn = args.params.actionRequestAttributionV1;
@@ -1146,7 +1149,7 @@ async function startAdmittedExecutionRunInWorkspace(
       depth,
       intent: args.params.intent,
       ...(args.params.roleId ? { roleId: args.params.roleId } : {}),
-      ...(args.params.launchProfileId ? { launchProfileId: args.params.launchProfileId } : {}),
+      ...(launchProfileId ? { launchProfileId, ...(launchProfileRevision ? { launchProfileRevision } : {}) } : {}),
       ...(profileId ? { profileId } : {}),
       ...(args.params.profileSourceCustody
         ? { profileSourceCustody: args.params.profileSourceCustody }

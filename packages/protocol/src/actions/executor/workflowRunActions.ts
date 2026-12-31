@@ -759,6 +759,8 @@ function qualifyAcceptedRunSubject(accepted: WorkflowRunAcceptedContentV1, runOw
 }
 
 function projectAcceptedContext(accepted: WorkflowRunAcceptedContentV1, runOwnerAccountId: string) {
+  const { materializedLeaves } = accepted;
+  const omitStartProvenance = ({ profileRevision: _revision, ...selection }: typeof materializedLeaves[number]['selection']) => selection;
   const projectedSubject = qualifyAcceptedRunSubject(accepted, runOwnerAccountId);
   return WorkflowRunAcceptedContextV1Schema.parse({
     startedBy: accepted.startedBy,
@@ -771,7 +773,12 @@ function projectAcceptedContext(accepted: WorkflowRunAcceptedContentV1, runOwner
     executionTarget: accepted.executionTarget,
     workspaceTarget: accepted.workspaceTarget,
     ...(accepted.roleOverrides === undefined ? {} : { roleOverrides: accepted.roleOverrides }),
-    materializedLeaves: accepted.materializedLeaves,
+    materializedLeaves: materializedLeaves.map(leaf => ({ ...leaf, selection: omitStartProvenance(leaf.selection),
+      ...(leaf.engineBindings ? { engineBindings: { ...leaf.engineBindings,
+        selections: leaf.engineBindings.selections.map(choice => ({ ...choice, selection: omitStartProvenance(choice.selection) })) } } : {}),
+      ...(leaf.participantBindings ? { participantBindings: { ...leaf.participantBindings,
+        selections: leaf.participantBindings.selections.map(choice => ({ ...choice, selection: omitStartProvenance(choice.selection) })) } } : {}),
+    })),
     frozenChildren: accepted.frozenChildren,
     ...(projectedSubject === undefined ? {} : { subject: projectedSubject }),
     ...('origin' in accepted ? { origin: projectAcceptedOrigin(accepted.origin) } : {}),

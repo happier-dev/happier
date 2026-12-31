@@ -720,6 +720,8 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
       ? await reserveDiscussionParticipant(startupContext, projectDiscussionModelParticipantLaunchV1(authoredSpawnInput))
       : undefined;
     const actionAdmission = { context: { ...(discussionReservation?.context ?? startupContext),
+      ...(selection.profileId && authoredSelection.profileId === selection.profileId && authoredSelection.profileRevision
+        ? { admittedWorkflowSessionPreset: { profileId: selection.profileId, revision: authoredSelection.profileRevision } } : {}),
       ...(deps.projectWorkspace ? { workflowSessionProjectWorkspace: deps.projectWorkspace } : {}),
       ...(inheritsTriggerProfile ? { approvalProfileTeamOrGroupDerived: true } : {}),
       ...(approvalProfileId === undefined && startedBy !== 'agent' && !inheritsTriggerProfile

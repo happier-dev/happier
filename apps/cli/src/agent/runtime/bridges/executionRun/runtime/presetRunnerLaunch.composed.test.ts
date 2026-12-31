@@ -16,6 +16,7 @@ import { AGENT_CLI_MISSING_PREVIEW } from '@/packagedRuntime/managedTools/agentC
 import { artifactListResponse } from '@/testkit/http/artifactHome';
 import { OTHER_DEVICE_HEADER, withAdmittedSessionRun } from '../testkit/admittedSessionRun.composed';
 import { readPresetHomeAnswers } from '../testkit/presetHome';
+import { readRetainedExecutionRunRecord } from '@/daemon/executionRunRegistry';
 
 const presetId = '0a131fe9-995f-4c61-98f6-d410e49645e9';
 
@@ -54,6 +55,7 @@ exec "${process.execPath}" "${vendor}" "$@"
         const presetName = `preset-${agentId}`;
         const defaultProgram = executable(defaultName);
         const presetProgram = program === 'missing' ? join(directory, 'missing-codex') : executable(presetName);
+        let presetRevision = 2;
         await withAdmittedSessionRun({
             directOwner: true,
             parentActive: true,
@@ -66,9 +68,10 @@ exec "${process.execPath}" "${vendor}" "$@"
             registerArtifactHome(home) {
                 home.addHook('preValidation', async (request, reply) => request.url.startsWith('/v1/artifacts?')
                     && request.url.includes('launch-profile') ? reply.send(artifactListResponse(request.url, [])) : undefined);
-                for (const [path, answer] of Object.entries(readPresetHomeAnswers(presetId,
-                    program === 'not_installed' ? [{ name: 'PATH', value: directory }] : [{ name: overrideKey, value: presetProgram }]))) {
-                    home.get(path, async () => answer);
+                const variables = program === 'not_installed' ? [{ name: 'PATH', value: directory }]
+                    : [{ name: overrideKey, value: presetProgram }];
+                for (const path of Object.keys(readPresetHomeAnswers(presetId, variables))) {
+                    home.get(path, async () => readPresetHomeAnswers(presetId, variables, undefined, presetRevision)[path]);
                 }
             },
             async run({ session, bridge, requesterWorkAttributionV1, serverHttpBaseUrl, credentials }) {
@@ -98,7 +101,7 @@ exec "${process.execPath}" "${vendor}" "$@"
                         modelSelection: null, connectedServices: null,
                         retentionPolicy: keep ? 'resumable' : 'ephemeral',
                         runClass: keep ? 'long_lived' : 'bounded', ioMode: keep ? 'streaming' : 'request_response',
-                        notifyParentOnCompletion: report, ...(launchProfileId ? { launchProfileId } : {}),
+                        notifyParentOnCompletion: report, ...(launchProfileId ? { launchProfileId, launchProfileRevision: { record: 99 } } : {}),
                     };
                     const response = await rpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE_OR_START_PROVIDER_SAFE_V1,
                         { runId: null, resume: false, start: input }, person);
@@ -112,7 +115,7 @@ exec "${process.execPath}" "${vendor}" "$@"
                     const run = await read(runId);
                     if (agentId === 'codex' && !kept) {
                         expect(run, JSON.stringify(run)).toMatchObject({
-                            status: 'failed', error: { code: 'invalid_output', message: 'Preset Run answered' },
+                            status: 'succeeded',
                         });
                     } else {
                         expect(run?.status, JSON.stringify(run)).toMatch(/^(failed|succeeded)$/);
@@ -186,6 +189,16 @@ exec "${process.execPath}" "${vendor}" "$@"
                         await waitForAnswer(runId);
                     }
                     expect(await readFile(marker, 'utf8')).toBe(`${defaultName}\n${presetName}\n`);
+                    if (agentId === 'codex' && !kept) {
+                        presetRevision = 3;
+                        const second = await start(presetId);
+                        await waitForAnswer(second);
+                        for (const [id, record] of [[runId, 2], [second, 3]] as const) {
+                            await vi.waitFor(async () => expect(await readRetainedExecutionRunRecord(id)).toMatchObject({
+                                state: { launchProfileId: presetId, launchProfileRevision: { record } },
+                            }));
+                        }
+                    }
                 } finally {
                     unsubscribe();
                     if (kept) await bridge.stop(runId);

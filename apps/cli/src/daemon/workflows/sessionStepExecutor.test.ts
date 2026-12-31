@@ -5552,7 +5552,7 @@ describe('workflow Session step executor', () => {
     }]);
   });
 
-  it('launches the admitted effective Role model and profile with the frozen Team credential choice', async () => {
+  it.each([2, 3])('launches the admitted Role model, Preset revision %i and frozen Team credential choice', async (profileRecordRevision) => {
     const launches = installSessionCreationTransport();
     const agentTarget = { kind: 'agent' as const,
       identity: { pluginId: 'happier.agent.claude', localId: 'claude' } };
@@ -5581,7 +5581,8 @@ describe('workflow Session step executor', () => {
         authorization: { principal: { kind: 'host' } } }, admission: { kind: 'user' },
       roleSelection: { settingsOverrides: { builder: { roleId: 'builder',
         engine: { agentTargetKey: 'agent:happier.agent.claude/claude', modelId: 'role-model', effort: 'high' } } } },
-      effects: { resolveTargetAvailability: async () => true, readLaunchProfile: async () => profile } });
+      effects: { resolveTargetAvailability: async () => true,
+        readLaunchProfile: async () => ({ ...profile, profileRecordRevision }) } });
     expect(accepted.ok).toBe(true);
     if (!accepted.ok) return;
     const selected = resolveWorkflowAcceptedStepSelectionV1(accepted.snapshot.materializedLeaves[0]!,
@@ -5603,6 +5604,10 @@ describe('workflow Session step executor', () => {
         reasoning_effort: expect.objectContaining({ value: 'high' }),
       }) }), teamCredentialBindings: offered.launch.teamCredentialBindings,
     })]);
+    expect(spawnedSessionBirthMetadata.get('new-session')).toMatchObject({
+      profileId: 'role-profile', work: { sessionStartProvenanceV1: { profileId: profile.id,
+        profileRevision: { record: profileRecordRevision } } },
+    });
   });
 
   it('rebases a frozen model launch onto a real generated worktree before Session spawn', async () => {

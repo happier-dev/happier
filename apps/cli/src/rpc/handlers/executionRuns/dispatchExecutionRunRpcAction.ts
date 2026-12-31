@@ -40,6 +40,7 @@ import { isActionEnabledByActionsSettings } from '@happier-dev/protocol/actions/
 import { ExecutionRunEnsureOrStartRequestSchema, ExecutionRunEnsureRequestSchema, ExecutionRunActionRequestSchema, ExecutionRunSendRequestSchema } from '@happier-dev/protocol/execution/runs/index';
 import { ExecutionRunCancelTurnRequestSchema } from '@happier-dev/protocol/execution/runs/cancelTurn';
 import { ExecutionRunGetRequestSchema, ExecutionRunListRequestSchema, isExecutionRunActive, readExecutionRunStartRunCreation, withExecutionRunStartFailureDetails, ExecutionRunTransportErrorCodeSchema, type ExecutionRunStartFailureDetailsV1 } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { LaunchProfileRevisionV1Schema } from '@happier-dev/protocol/profiles/launchProfileRevisionV1';
 import { ExecutionRunAuthoredLaunchOriginSchema, ExecutionRunStartAdmissionRequestSchema, isExecutionRunDraftLaunchOriginV1, readExecutionRunBackgroundTaskIdV1 } from '@happier-dev/protocol/execution/runs/startRequest';
 import { canSaveOwnTokenReview, canUseLocalRuntimeReviewAccount, carriesNonLocalRequesterAuthority, projectRpcRequesterWorkAttribution, readAdmittedActionRequesterAccountId, withoutSessionOwnerReceipt } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { resolveHostRequesterAgentExecutionIdentity, selectHostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
@@ -996,6 +997,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
         workflowOwnsRunFailure,
         nativeSandbox,
         codingPromptBehaviorOverrides,
+        launchProfileRevision,
         ...runStartRequest
       } = parsed.data;
       const requester = sessionId === null
@@ -1161,8 +1163,11 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
         : requestId && runStartRequest.poolWorkerStart?.startOrigin === 'automatic'
           ? JSON.stringify(['pool-worker-start', hostHomeId, runAdmission.admittedAccountId, sessionId, callingRunId, requestId])
           : undefined;
+      const admittedPresetRevision = actionId === EXECUTION_RUN_START_ACTION_ID_V1 && runStartRequest.launchProfileId && actionOptions
+        ? LaunchProfileRevisionV1Schema.safeParse(launchProfileRevision).data : undefined;
       const started = await params.manager.start({
         ...runStartRequest,
+        ...(admittedPresetRevision ? { launchProfileRevision: admittedPresetRevision } : {}),
         ...(restrictedStart?.inheritsSessionAgent && runStartRequest.childSelection === 'agentDefault' ? { childSelection: undefined } : {}),
         ...(lentDefault && backendTarget ? {
           childSelection: undefined,

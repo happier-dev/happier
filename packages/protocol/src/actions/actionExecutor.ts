@@ -4786,6 +4786,12 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     }
     const admittedRunStart = options?.approvalReplay === true || Boolean(readAdmittedAgentStartV1(actionId, ctx, readRecord(parsed.data)));
     const carriesRunPreset = options?.approvalReplay === true || admittedRunStart && ctx.actionCaller?.kind !== 'workflowRun';
+    // A Run revision belongs to an admitted start. Loose input schemas also accept older or unknown wire fields.
+    if (isCrewRowRunActionV1(actionId) && !existingAdmission && !carriesRunPreset && !ctx.startedCrewRunRow
+      && ctx.admittedWorkflowStepStart !== EXECUTION_RUN_START_ACTION_ID_V1) {
+      const { launchProfileRevision: _authoredRevision, ...authored } = readRecord(parsed.data);
+      if (_authoredRevision !== undefined) parsed = { success: true as const, data: authored };
+    }
     // A Crew row's start already took its Preset's choices when the row was opened.
     if (!existingAdmission && !ctx.startedCrewRunRow && hasUnresolvedRunPresetV1(actionId, readRecord(parsed.data), carriesRunPreset)) {
       // A Workflow's start depth admits the Action's placement. First dispatch still opens its authored Preset.

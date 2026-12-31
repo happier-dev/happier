@@ -109,6 +109,7 @@ export type ExecutionRunManagerStartParams = Readonly<{
   intent: ExecutionRunIntent;
   roleId?: string;
   launchProfileId?: string;
+  launchProfileRevision?: import('@happier-dev/protocol/profiles/launchProfileRevisionV1').LaunchProfileRevisionV1;
   /** Host-resolved prompt choices. An empty object means the Preset supplied no overrides. */
   admittedRunPromptBehaviorOverrides?: import('@happier-dev/protocol/prompts/codingPromptBehaviorV1').CodingPromptBehaviorOverridesV1;
   /** Assignment projected by the existing Crew start admission. */
@@ -324,6 +325,7 @@ export type ExecutionRunState = Readonly<{
   intent: ExecutionRunManagerStartParams['intent'];
   roleId?: string;
   launchProfileId?: string;
+  launchProfileRevision?: ExecutionRunManagerStartParams['launchProfileRevision'];
   profileId?: string | null;
   profileSourceCustody?: import('@happier-dev/protocol').PluginSourceCustodyV1 | null;
   backendTarget: BackendTargetRefV1;

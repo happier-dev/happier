@@ -13,6 +13,7 @@ import { ExecutionRunStatusSchema, ExecutionRunInputTurnV1Schema, ExecutionRunEr
 import { PluginSourceCustodyV1Schema } from '@happier-dev/protocol/plugins/runtime/sourceCustody';
 import { PortableRuntimeDescriptorV1Schema } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor';
 import { PersonalSessionModelRefSchema } from '@happier-dev/protocol/providers/selection/v2';
+import { LaunchProfileRevisionV1Schema } from '@happier-dev/protocol/profiles/launchProfileRevisionV1';
 import { RunSecretReferenceOverlayV1Schema } from '@happier-dev/protocol/profiles/secretReferenceOverlayV1';
 import { SessionCapabilitySelectionV1Schema } from '@happier-dev/protocol/reach/sessionCapabilitySelectionV1';
 import { TeamCredentialProviderModelSelectionV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
@@ -59,6 +60,7 @@ const RetainedRunStateSchema = z.strictObject({
   sessionId: z.nullable(z.string().check(z.minLength(1))), depth: z.number().check(z.int(), z.nonnegative()),
   nativeRequester: z.optional(z.nullable(ExecutionRunNativeRequesterIdentitySchema)),
   intent: ExecutionRunIntentSchema, roleId: z.optional(z.string()), launchProfileId: z.optional(z.string()),
+  launchProfileRevision: z.optional(LaunchProfileRevisionV1Schema),
   profileId: z.optional(z.nullable(z.string())), profileSourceCustody: z.optional(z.nullable(PluginSourceCustodyV1Schema)),
   backendTarget: BackendTargetRefSchema, backendId: z.string().check(z.minLength(1)), instructions: z.string(),
   authoredInstructions: z.optional(z.string()),

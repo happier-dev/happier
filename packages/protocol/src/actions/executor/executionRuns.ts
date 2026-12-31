@@ -35,6 +35,7 @@ import { resolveInheritedApprovalProfileIdV1 } from '../approvalProfiles.js';
 import { readInitiatingActionCallerV1 } from '../invocationAuthority.js';
 import { actionStartTargetUnavailableV1, captureRowPresetSecretBindingsV1, limitAgentStartToCallerV1, openCrewRunStartV1, openPersonAgentStartV1, resolveWorkflowAgentDefaultV1, stampAgentStartSelectionV1 } from './agentStartAdmission.js';
 import { refuseAgentStartWhenNotReadyV1 } from './agents/agentBackendReadiness.js';
+import { readOpenedLaunchProfileRevisionV1 } from '../../profiles/launchProfileRevisionV1.js';
 import { prepareSessionStartV1, projectSessionStartPresetV1 } from '../../sessions/creation/resolveSessionStartV1.js';
 import { narrowInheritedExecutionRunPermissionMode } from '../../execution/runs/intentPolicyMatrix.js';
 import { defaultExecutionRunPermissionMode, executionRunPermissionModeFromSessionModeV1, executionRunPermissionIntentV1 } from '../executionRunActionPermissionMode.js';
@@ -107,6 +108,7 @@ async function selectRunPresetV1(
   const sessionConfigOptionOverrides = fields?.configuration && authored.sessionConfigOptionOverrides === undefined && authored.configOptions === undefined
     ? buildSessionConfigOptionOverridesFromServerStart(fields.configuration) : null;
   return { ok: true as const, role, fields, connectedServices,
+    launchProfileRevision: preset && readOpenedLaunchProfileRevisionV1(preset),
     secrets,
     options: {
       ...(sessionConfigOptionOverrides ? { sessionConfigOptionOverrides } : {}),
@@ -167,7 +169,9 @@ export async function prepareCrewRunStartV1(actionId: Parameters<typeof openCrew
     SecretReferenceOverlayV1Schema.safeParse(input.secretReferenceOverlay).data, context);
   if (!captured.ok) return { ...captured, effectAttempted: false };
   const secrets = projectRunPresetSecretsV1(captured.context.admittedPresetSecretBindingsV1);
-  return { ...opened, input: { ...opened.input, ...secrets, launchProfileId: preset.id } };
+  const launchProfileRevision = readOpenedLaunchProfileRevisionV1(preset);
+  return { ...opened, input: { ...opened.input, ...secrets, launchProfileId: preset.id,
+    ...(launchProfileRevision ? { launchProfileRevision } : {}) } };
 }
 
 /** Resolve an authored Preset under the requester before authorization records the start's input. */
@@ -233,6 +237,7 @@ async function prepareExecutionRunPresetV1(
   const admitted = ExecutionRunStartActionRequestSchema.safeParse({
     ...authored,
     launchProfileId: presetId,
+    ...(selected.launchProfileRevision ? { launchProfileRevision: selected.launchProfileRevision } : {}),
     permissionMode: authored.permissionMode ?? narrowInheritedExecutionRunPermissionMode(
       authored.intent, selected.permissionMode ?? defaultExecutionRunPermissionMode(authored.intent),
     ),
@@ -315,6 +320,7 @@ async function prepareIntentRunPresetV1(intent: 'delegate' | 'voice_agent', inpu
   if (!selected.ok) return selected;
   const { fields } = selected;
   return { ok: true as const, input: { ...input,
+    ...(selected.launchProfileRevision ? { launchProfileRevision: selected.launchProfileRevision } : {}),
     ...(keys.length === 0 && fields ? { backendTargetKeys: [buildBackendTargetKeyV2(fields.agentTarget)] } : {}),
     ...(selected.role ? { roleId: selected.role.roleId } : {}),
     permissionMode: selected.permissionMode ?? defaultExecutionRunPermissionMode(intent),

@@ -1159,6 +1159,7 @@ export function createWorkflowDetachedExecutionRunStepExecutor(
             selection,
             permissionMode,
           }),
+          ...(params.execution.profileRevision ? { launchProfileRevision: params.execution.profileRevision } : {}),
           ...(structuredInput ? { structuredInput } : {}),
         },
         startContext,

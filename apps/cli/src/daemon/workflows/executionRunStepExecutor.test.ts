@@ -33,6 +33,7 @@ import { bindApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalPro
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import { decideApprovalRequestTransition } from '@happier-dev/protocol/approvals/approvalRequestTransition';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { createWorkflowRunActionOwner } from '@/session/actions/workflowRunActions';
 import { createWorkflowRunStorageTestkit } from './workflowRunStorage.testkit';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -40,6 +41,7 @@ import { createRpcCallError, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcEr
 import * as permissionPrivilege from '@happier-dev/protocol/actions/permissionPrivilege';
 
 import {
+  materializeWorkflowAcceptedSnapshotV1,
   openWorkflowAcceptedSnapshotStoredEnvelopeV1,
   parseWorkflowStoredContentEnvelopeV1,
   WorkflowRunStartRequestV1Schema,
@@ -2570,6 +2572,45 @@ describe('workflow detached Execution Run step executor', () => {
     expect(await start({ modelSelection: { v: 1, updatedAt: 1, ref: { agentTargetKey: buildBackendTargetKeyV2(CLAUDE_TARGET), providerConnectionId: 'mine', modelId: 'model-a' } } }))
       .toMatchObject({ kind: 'failed', code: 'placement_cannot_use_provider' });
     expect(starts).toHaveLength(3);
+  });
+
+  it('starts Workflow steps with the Preset revision opened by each admission', async () => {
+    const params = baseParams();
+    const profileId = 'chosen-profile';
+    const target = { kind: 'detached_run' as const };
+    const definition = WorkflowDefinitionV1Schema.parse({
+      version: 1, defaults: { agentTarget: CLAUDE_TARGET, profileId },
+      blocks: [{ ...params.step, execution: { conversation: { kind: 'fresh' } } }],
+    });
+    let localInputId = '';
+    const starts: unknown[] = [];
+    const actionExecutor = createActionExecutor({
+      executionRunStart: async (_sessionId, request) => {
+        localInputId = String(request.localInputId);
+        starts.push({ id: request.launchProfileId, revision: request.launchProfileRevision });
+        return { runId: 'native', callId: 'call', sidechainId: 'side' };
+      },
+      executionRunCheckProtocolV2: async () => ({ ok: true, exactMachineId: params.workspace.machineId }),
+      executionRunGet: async () => completedRun('native', localInputId, { done: true }),
+    });
+    const execute = createWorkflowDetachedExecutionRunStepExecutor({ actionExecutor, workDepth: 0,
+      buildActionContext: execution => ({ ...buildWorkflowActionContext(execution), serverId: 'home', runtimeAccountId: 'owner' }),
+      resolveSharedRunConversation: async () => null, resolveProducerConversation: async () => null });
+    for (const profileRecordRevision of [2, 3]) {
+      const accepted = await materializeWorkflowAcceptedSnapshotV1({
+        definition, admission: { kind: 'user' },
+        context: { source: { kind: 'inline' }, inputs: {}, machineId: params.workspace.machineId,
+          executionTarget: target, workspaceTarget: { project: params.workspace }, authorization: { principal: { kind: 'host' } } },
+        effects: { resolveTargetAvailability: async () => true,
+          readLaunchProfile: async id => id === profileId
+            ? { ...LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id, name: 'Saved', createdAt: 1, updatedAt: 1 }), profileRecordRevision } : null },
+      });
+      if (!accepted.ok) throw new Error(JSON.stringify(accepted));
+      const leaf = accepted.snapshot.materializedLeaves[0]!;
+      const result = await execute(baseParams({ execution: { ...leaf.selection, conversation: { kind: 'fresh' } } }));
+      expect(result, JSON.stringify(result)).toMatchObject({ kind: 'completed', result: { done: true } });
+    }
+    expect(starts).toEqual([{ id: profileId, revision: { record: 2 } }, { id: profileId, revision: { record: 3 } }]);
   });
 
   it('starts the step of a Workflow another person ran with what the Workflow bound to it', async () => {

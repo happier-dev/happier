@@ -8,6 +8,7 @@ import { BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 } from '../bots/templates/botTemp
 import { ArtifactRevisionV1Schema } from '../artifacts/artifactRevisionV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
+import { isBuiltInAiLaunchProfileV1, type AiLaunchProfile } from './read.js';
 import type { AiLaunchProfileSourceV1 } from './read.js';
 
 export const ProfileRowRevisionV1Schema = lazyZodSchema(() => z.number().check(z.int(), z.nonnegative(), z.maximum(Number.MAX_SAFE_INTEGER)));
@@ -32,6 +33,12 @@ export function readLaunchProfileRevisionV1(
     ...(profile.profileRecordRevision === undefined ? {} : { record: profile.profileRecordRevision }),
     ...(profile.revision === undefined ? {} : { artifact: profile.revision }),
   };
+}
+
+/** A restricted launch projection can carry the Preset ID without its source revision. */
+export function readOpenedLaunchProfileRevisionV1(profile: AiLaunchProfile): LaunchProfileRevisionV1 | undefined {
+  if (profile.profileRecordRevision === undefined && profile.revision === undefined && !isBuiltInAiLaunchProfileV1(profile)) return;
+  return readLaunchProfileRevisionV1(profile);
 }
 
 // The resolved start contributes these fields. The participant slot already owns

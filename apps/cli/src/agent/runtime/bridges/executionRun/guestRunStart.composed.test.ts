@@ -174,6 +174,7 @@ it.each([
   { member: 'with a Preset', withPreset: true, actionId: EXECUTION_RUN_START_ACTION_ID_V1 },
   { member: 'without a Preset', withPreset: false, actionId: EXECUTION_RUN_START_ACTION_ID_V1 },
   { member: 'through delegation', withPreset: false, actionId: SUBAGENTS_DELEGATE_START_ACTION_ID_V1 },
+  { member: 'through delegation with a Preset', withPreset: true, actionId: SUBAGENTS_DELEGATE_START_ACTION_ID_V1 },
 ])('runs the guest lead’s named Crew member $member with the requester’s configured ACP command', { timeout: 120_000 },
   async ({ withPreset, actionId }) => {
     const rowId = 'inspect';
@@ -213,6 +214,7 @@ it.each([
           supportsConfigOptions: 'unknown', promptImageSupport: 'no' } }] });
     };
     let installedCatalog: ReturnType<typeof makeCatalog>;
+    let guestPresetRevision = 2;
     await runRequesterAttributionCase('protected child', false, {
       parentRuntime: true, nativeParentTurn: true, computerOwnerAccountId, agentNativeHome: true,
       runtimePluginIds: ['happier.agent.custom-acp'], parentMetadata: { ...crew, machineId: 'admitted-machine' },
@@ -229,7 +231,7 @@ it.each([
       acceptsHomeRequest: request => request.headers.authorization === `Bearer ${ownerToken}`
         && (request.url === ACP_CATALOG_ROWS_ROUTE_V1 || request.url.startsWith('/v1/account/encryption') || request.url === '/v2/account/settings'),
       registerHomeRoutes(home) {
-        registerOwnPresets(presetId, 'CREW_TEST_VALUE')(home);
+        registerOwnPresets(presetId, 'CREW_TEST_VALUE', undefined, accountId => accountId === 'bob' ? guestPresetRevision : 99)(home);
         home.addHook('preValidation', async (request, reply) => {
           if (request.url === ACP_CATALOG_ROWS_ROUTE_V1 && request.headers.authorization === `Bearer ${ownerToken}`) {
             return reply.send({ status: 'present', revision: 1, content: { t: 'plain', v: installedCatalog } });
@@ -247,11 +249,12 @@ it.each([
           retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response' };
         const delegate = actionId === SUBAGENTS_DELEGATE_START_ACTION_ID_V1;
         try {
-          const started = await fixture.rpc.invokeLocal(SESSION_RPC_METHODS.SESSION_AGENT_TOOL_CALL_V1, {
+          const start = () => fixture.rpc.invokeLocal(SESSION_RPC_METHODS.SESSION_AGENT_TOOL_CALL_V1, {
             toolName: 'action_execute', toolCallId: crypto.randomUUID(),
             args: { actionId, input: delegate ? { ...runInput, backendTargetKeys: [buildBackendTargetKeyV2(backendTarget)] }
               : { ...runInput, intent: 'delegate', backendTarget } },
           });
+          const started = await start();
           expect(started, JSON.stringify({ started, home: fixture.readHomeBoundary(), daemon: fixture.daemonObservations }))
             .toMatchObject({ ok: true, result: delegate ? { results: [{ ok: true, result: { runId: expect.any(String) } }] }
               : { runId: expect.any(String) } });
@@ -266,13 +269,27 @@ it.each([
             status: 'succeeded',
             launch: { actionRequestAttributionV1: { requester: { accountId } },
               launchOrigin: { kind: 'session', sessionId, crewRowId: rowId } },
-            ...(withPreset ? { launchProfileId: presetId } : {}),
+            ...(withPreset ? { launchProfileId: presetId, launchProfileRevision: { record: 2 } } : {}),
           } });
           const prompts = (await readFile(join(fixture.directory, 'crew-prompts.jsonl'), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
           expect(prompts).toEqual([{
             accountId, presetValue: withPreset ? `${accountId}-value` : null, prompt: expect.any(Array),
           }]);
           expect(JSON.stringify(prompts[0].prompt)).toContain(instructions);
+          if (withPreset) {
+            guestPresetRevision = 3;
+            const next = await start();
+            expect(next).toMatchObject({ ok: true, result: delegate ? { results: [{ ok: true, result: { runId: expect.any(String) } }] }
+              : { runId: expect.any(String) } });
+            const nextPayload = (next as { result: unknown }).result;
+            const nextRunId = ExecutionRunStartResponseSchema.parse(delegate ? (nextPayload as { results: [{ result: unknown }] }).results[0].result : nextPayload).runId;
+            await vi.waitFor(async () => expect(await readRetainedExecutionRunRecord(nextRunId)).toMatchObject({
+              state: { status: 'succeeded', launchProfileId: presetId, launchProfileRevision: { record: 3 } },
+            }), { timeout: 20_000 });
+            expect(await readRetainedExecutionRunRecord(runId)).toMatchObject({
+              state: { launchProfileRevision: { record: 2 } },
+            });
+          }
         } finally {
           vi.stubEnv(REQUESTER_SESSION_CREDENTIAL_FILE_ENV, credentialFile);
         }

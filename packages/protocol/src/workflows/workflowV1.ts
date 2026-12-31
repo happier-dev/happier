@@ -15,6 +15,7 @@ import { StrictJsonValueSchema, type JsonValue } from '../json/strictJsonValue.j
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
 import { PluginUiOpenResourceIntentV1Schema } from '../plugins/contributions/ui/resourceLinks.js';
 import { InteractionTransientChoiceV1Schema } from '../plugins/interactions/transientV1.js';
+import { LaunchProfileRevisionV1Schema } from '../profiles/launchProfileRevisionV1.js';
 import { SessionModelSelectionSchema } from '../providers/selection/v2.js';
 import {
   SessionAuthoringSelectionFieldsV1,
@@ -268,6 +269,7 @@ export type WorkflowStepExecutionSelection = z.infer<typeof WorkflowStepExecutio
 export const WorkflowAcceptedStepExecutionSelectionV1Schema = lazyZodSchema(() => z.extend(z.omit(WorkflowStepExecutionSelectionSchema, { settings: true }), {
   workspaceWrites: z.optional(z.literal('deny')),
   helperQuietReport: z.optional(AcceptedHelperQuietReportV1Schema),
+  profileRevision: z.optional(LaunchProfileRevisionV1Schema),
   sessionMessageCollect: z.optional(AcceptedSessionMessageCollectV1Schema),
 }));
 export type WorkflowAcceptedStepExecutionSelectionV1 = z.infer<typeof WorkflowAcceptedStepExecutionSelectionV1Schema>;
