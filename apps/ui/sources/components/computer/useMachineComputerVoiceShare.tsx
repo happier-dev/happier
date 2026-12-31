@@ -202,7 +202,7 @@ export function useMachineComputerVoiceShare(input: Readonly<{
                 sourceId, accountLifetime: readServerAccountScopeOwnerLifetime(accountLifetime), signal: lifetime.signal,
                 allowUse: availableAccess === 'use',
                 onShared: next => subscribeToComputerSourceRetirement({ ...scope, serverId: accountLifetime.scope.serverId },
-                    next.sourceId, next.signal, reason => feature.retireComputerShare(next, reason)),
+                    next.sourceId, next.signal, reason => registered.retireComputerShare(next, reason)),
             });
             const review = reviewShare(availableAccess === 'use' ? defaultAccess : availableAccess);
             const disclosure = review.disclosure;
