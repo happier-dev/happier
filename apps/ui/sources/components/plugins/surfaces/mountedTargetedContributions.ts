@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { subscribeHomeCredentialChange } from '@/sync/runtime/orchestration/homeAccountChange';
+import { subscribeHomeAccountChange, subscribeHomeCredentialChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { useMountedClientActionDemand } from '@/components/appShell/plugins/mountedClientActionDemand';
 import { readPluginUiClientExecutableProjectionFacts, type PluginUiClientExecutableProjectionSource } from '../reactNative/clientExecutableProjection';
@@ -702,8 +702,10 @@ export function useMountedTargetedContributions(params: Readonly<{
             // Refreshes keep the last complete answer; only a cold mount needs
             // an Account-only publication while Machine hydration continues.
             }, targetPublication.current || reacquireOccurrence ? undefined : result => publish(result, false))
-                .catch((error: unknown) => ({ supported: false as const, reason: 'unavailable' as const,
-                    code: isPluginError(error) ? error.code : 'plugin_targeted_contributions_unavailable' }))
+                .catch((error: unknown) => {
+                    if (!isPluginError(error)) throw error;
+                    return { supported: false as const, reason: 'unavailable' as const, code: error.code };
+                })
             : machinePluginUiTargetedContributionsRead(machineId, {
                 serverId: serverId || null, pluginId, accountLifetime, signal: abort.signal,
             });
@@ -772,6 +774,15 @@ export function useMountedTargetedContributions(params: Readonly<{
     const { machineReachable } = params;
     const machineConnection = React.useRef({ scope: projectionScope, reachable: machineReachable });
     const failureReason = currentState.failure?.reason;
+    const failedColdAccountRead = accountOrigin !== undefined && failureReason === 'error'
+        && currentState.targetedContributions === null;
+    React.useEffect(() => {
+        if (!failedColdAccountRead || !accountLifetime) return;
+        return subscribeHomeAccountChange(event => {
+            if (event.source === 'connected' && !event.firstConnect) refreshAccount();
+        }, { serverIds: [accountLifetime.scope.serverId], reconnect: 'refresh' });
+    }, [accountLifetime, failedColdAccountRead]);
+
     const unsettledMachineRead = loaded.requestKey === targetKey && loaded.accountLifetime === accountLifetime
         && (currentState.phase === 'loading' || (failureReason !== undefined && failureReason !== 'not-supported'));
     React.useLayoutEffect(() => {

@@ -4963,6 +4963,14 @@ function PluginSurfaceHostMount(props: Readonly<(
     // only narrows its deliberately opaque projection carrier before handing
     // the already-admitted arm to the shared physical renderer dispatcher.
     if (!isUiSurfaceRendererKind(renderer.kind)) return null;
+    // A presented Account React Native surface needs the Account publication
+    // before it can interpret the source inventory. Hidden layouts pause that
+    // read and keep updating the physical renderer's presentation props.
+    if (renderer.kind === 'reactNative' && accountExecutionOrigin && layoutPresented
+        && mountedTargetSnapshotRequired && !targetedContributions) {
+        return <PluginSurfacePresentation lifetime={controller}
+            notice={(retained) => retained ? null : renderMountedTargetProjectionFallback()} />;
+    }
     const rendererHost = (
         <UiSurfaceRendererHost
             kind={renderer.kind}

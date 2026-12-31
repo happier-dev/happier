@@ -17175,6 +17175,7 @@ describe('mounted plugin surface context (§3.2, §3.3, UI-D11/D12/D13)', () => 
             const initial = readRenderContext();
             expect(initial.signal.aborted).toBe(false);
             expect(initial.surface.target).toEqual({ kind: 'app' });
+            expect(initial.surface.targetedContributions?.points).toEqual([]);
             expect(initial.surface.targetedContributions?.target.occurrenceId).toBe(initialPublication.placement.occurrenceId);
             expect(initialPublication.placement.hostSupplies).toEqual([]);
             expect(executionSelection?.selection.storedTarget?.machineId).toBe('machine_1');
