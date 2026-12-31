@@ -1361,12 +1361,12 @@ describe('buildAccountEncryptionMigrationStorageDirectives', () => {
             .toMatchObject({ ok: true, content });
     });
 
-    it('opens a saved prompt when switching encryption off and writes an Account-made copy when switching it back on', async () => {
+    it.each(['prompt_doc.v2', 'markdown'] as const)('converts an ID-bound prompt saved as %s in both directions', async kind => {
         const accountEncryption = await Encryption.create(new Uint8Array(32).fill(7));
         const id = '33333333-3333-4333-8333-333333333333';
         const dataKey = new Uint8Array(32).fill(13);
         const artifact = new ArtifactEncryption(dataKey);
-        const header = { v: 1, kind: 'prompt_doc.v2', title: 'Saved prompt' };
+        const header = { v: 1, kind, title: 'Saved prompt' };
         const body = JSON.stringify({ v: 1, markdown: 'Saved prompt', createdAtMs: 1, updatedAtMs: 1 });
         const row = { id, ownership: { kind: 'ordinary' as const }, publicAudience: 'none' as const, dataKeyPurpose: 'artifact' as const,
             headerVersion: 1, bodyVersion: 1, revisions: [], header: await artifact.encryptHeader(header), body: await artifact.encryptBody({ body }),
@@ -1385,8 +1385,10 @@ describe('buildAccountEncryptionMigrationStorageDirectives', () => {
             sessionSourceCredentials: tokenOnlyCredentials, sessionTargetCredentials: legacyCredentials });
         if (encrypted.artifacts.action !== 'migrate') throw new Error('Missing encrypted Artifact');
         const sealed = encrypted.artifacts.items[0]!;
-        expect(readEncryptedDataKeyEnvelopeV1Base64Tag(sealed.dataEncryptionKey)).toBe(ENCRYPTED_DATA_KEY_SELF_TAG);
-        const key = await accountEncryption.decryptEncryptionKey(sealed.dataEncryptionKey, { dataKeyPurpose: 'library-item', artifactId: id });
+        expect(readEncryptedDataKeyEnvelopeV1Base64Tag(sealed.dataEncryptionKey))
+            .toBe(kind === 'prompt_doc.v2' ? ENCRYPTED_DATA_KEY_SELF_TAG : ENCRYPTED_DATA_KEY_OTHER_TAG);
+        const key = await accountEncryption.decryptEncryptionKey(sealed.dataEncryptionKey, kind === 'prompt_doc.v2'
+            ? { dataKeyPurpose: 'library-item', artifactId: id } : { dataKeyPurpose: 'artifact' });
         expect(await accountEncryption.decryptEncryptionKey(sealed.dataEncryptionKey,
             { dataKeyPurpose: 'library-item', artifactId: 'another-prompt' })).toBeNull();
         if (!key) throw new Error('Missing the saved prompt key');

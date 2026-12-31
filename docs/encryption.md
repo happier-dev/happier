@@ -93,6 +93,10 @@ Older Reviews and archives sealed for
 `artifact` still open but carry no authorship, so such a Review's key isn't lent
 to another person's computer and such an archive has to be published again.
 
+When a CLI write renews a key it opened from an earlier recovery key, an
+opened ID-bound library copy keeps its binding even if the kind changed.
+Reading authorship still uses the kind in the opened header.
+
 After a Recovery Key replacement, a marked Artifact without an own key copy
 or a marked Saved Secret that the current key does not recognize waits if its
 predecessor keys cannot be read. The failed history read is retryable, and

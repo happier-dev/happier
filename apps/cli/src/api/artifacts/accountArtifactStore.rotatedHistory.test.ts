@@ -547,6 +547,32 @@ describe('accountArtifactStore writes to an Artifact encrypted before a recovery
     });
   });
 
+  it('renews a changed own prompt as an ID-bound copy after recovery-key replacement', async () => {
+    await withTempDir('artifact-kind-change-renewal-', async home => {
+      const f = await retained(home);
+      f.boundary.currentness = f.account.originalCurrentness;
+      const previous = await f.originalStore.read(f.artifactId);
+      if (!previous) throw new Error('Expected the retained prompt');
+      const changedHeader = { ...header, kind: 'markdown' };
+      await expect(f.originalStore.update({ artifactId: f.artifactId, expectedRevision: previous.revision,
+        header: changedHeader, body: 'Changed', savedBy })).resolves.toMatchObject({ ok: true });
+
+      f.boundary.currentness = f.account.currentness;
+      const current = await f.pairedStore.read(f.artifactId);
+      if (!current) throw new Error('Expected the changed prompt');
+      await expect(f.pairedStore.update({ artifactId: f.artifactId, expectedRevision: current.revision,
+        header: changedHeader, body: 'Edited after recovery', savedBy })).resolves.toMatchObject({ ok: true });
+
+      const row = f.artifacts.rows.get(f.artifactId)!;
+      await expect(f.openAs(f.restored, row.dataEncryptionKey, ARTIFACT_LIBRARY_ITEM_OWN_KEY_PURPOSE_V1, f.artifactId))
+        .resolves.not.toBeNull();
+      await expect(f.openAs(f.restored, row.dataEncryptionKey, 'artifact', f.artifactId)).resolves.toBeNull();
+      const secondDevice = f.store(f.withoutOriginal);
+      await expect(secondDevice.read(f.artifactId, { prepareRecipients: false }))
+        .resolves.toMatchObject({ body: 'Edited after recovery' });
+    });
+  });
+
   it('reads a Review\'s verdict texts without saving the owner\'s key copy again, which a new verdict text still does', async () => {
     await withTempDir('rotated-review-verdict-', async home => {
       const reviewHeader = { kind: REVIEW_ARTIFACT_KIND_V1, v: 1, reviewId: 'review-1', title: 'Before' };

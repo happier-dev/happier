@@ -1454,9 +1454,11 @@ export function createAccountArtifactStore(params: Readonly<{
         purpose: 'artifact-provenance', dataKey: provenance.dataKey, randomBytes: getRandomBytes })).encryptedDataKey : undefined;
       const header = openForSealing(opened, null, stored)?.header ?? {};
       const purpose = resolveArtifactDataKeyPurposeV1(header.kind);
-      const ownKeyPurpose = resolveArtifactLibraryItemOwnKeyPurposeV1(header);
+      const ownKeyPurpose = opened.ownCopyPurpose === 'library-item'
+        ? 'library-item'
+        : resolveArtifactLibraryItemOwnKeyPurposeV1(header);
       const selfBinding = ownKeyPurpose ? { purpose: ownKeyPurpose, artifactId: stored.id } : { purpose };
-      const authoredBy = readAuthoredBy(opened, header);
+      const authoredBy = opened.ownCopyPurpose === 'library-item' ? 'account' : readAuthoredBy(opened, header);
       const dataEncryptionKey = await refreshOwnResourceKeyCopyV1({
         purpose, dataKey, openedDataEncryptionKey: stored.dataEncryptionKey,
         ownRecipient, randomBytes: getRandomBytes, ...(options?.signal ? { signal: options.signal } : {}),
