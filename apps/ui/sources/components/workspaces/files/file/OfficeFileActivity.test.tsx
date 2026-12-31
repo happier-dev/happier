@@ -64,6 +64,7 @@ beforeEach(async () => {
 });
 afterEach(async () => { standardCleanup(); await fixture?.dispose(); });
 
+type HeaderProps = React.ComponentProps<typeof FilePageHeader>;
 const sheet = { phase: 'working', open: () => {}, close: () => {}, sent: () => {}, finish: () => {} } as const;
 
 /** A phone's File page with the message sent and the capsule floating over it. */
@@ -71,7 +72,7 @@ function phone(file: string, active = true, docked = true) {
     return <PhoneAskSheetProvider value={sheet}><PhoneComposerDockContext.Provider value={docked && 'composer'}>
         <SurfaceStateSizeProvider size="phone"><PageBottomBarSeatProvider>
             <OfficeFileActivity scope={fixture.scope} sessionId={fixture.session.id} path={file} active={active} edition={edition}>
-                {(activity, notice) => <FilePageHeader {...{ fileName: 'prices.xlsx', filePath: file, summaryFacts: ['8.16 KB'], activityFact: activity, notice } as React.ComponentProps<typeof FilePageHeader>} />}
+                {(activity, notice) => <FilePageHeader {...{ fileName: 'prices.xlsx', filePath: file, summaryFacts: ['8.16 KB'], activityFact: activity, notice } satisfies Partial<HeaderProps> as Partial<HeaderProps> as HeaderProps} />}
             </OfficeFileActivity>
             <PhoneWorkingCapsule sessionId={fixture.session.id} serverId={fixture.scope.serverId} onView={() => {}} />
         </PageBottomBarSeatProvider></SurfaceStateSizeProvider>

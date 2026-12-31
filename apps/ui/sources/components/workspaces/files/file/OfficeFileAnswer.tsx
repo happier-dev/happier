@@ -8,6 +8,7 @@ import { useShallow } from 'zustand/react/shallow';
 import { buildActivityPreviewText } from '@/activity/attention/buildActivityPreviewText';
 import { readInboxReadySessionMessage } from '@/activity/presentation/buildInboxReadySessionResult';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { isTargetActionRequest } from '@/components/approvals/ApprovalInlineDecision';
 import type { PluginSurfaceOpenableContentBinding } from '@/components/plugins/surfaces/pluginSurfaceOpenableContent';
 import { describeSessionLastTurnFailure } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { AgentMarkGlyph } from '@/components/sessions/runs/ExecutionRunAgentMark';
@@ -146,7 +147,7 @@ export function useOfficeFileAnswer({ sessionId, serverId, accountServerId, path
         return waits(facts.question);
     }
     if (failed) {
-        const reason = readFailedApprovalReason('kind' in failed ? { family: 'target_action', request: failed } : { family: 'built_in', request: failed });
+        const reason = readFailedApprovalReason(isTargetActionRequest(failed) ? { family: 'target_action', request: failed } : { family: 'built_in', request: failed });
         return { waiting: false, line: <OfficeFileLine testID="office-file-refused" mark={<Icon name="warning-circle" size={16} color={theme.colors.state.warning.textForeground} />}
             words={reason ?? t('approvals.failureNoReason')} onClose={() => followRequest(null)}
             onOpen={() => router.pushRetainingCurrent(buildScopedSessionRouteHref({ sessionId, serverId }))} /> };
