@@ -1177,15 +1177,18 @@ describe('WorkflowEditorHostScreen saved-entry intents', () => {
             if (!response) throw new Error('unexpected_automation_request');
             return { status: response.status, body: await response.json() };
         } });
-        const schedule = (n: number, workflowDefinitionId: string, change: object) => {
+        const { AutomationDefinitionDetailSchema } = await import('@happier-dev/protocol/automations/automationApiV3');
+        const schedule = (n: number, workflowDefinitionId: string) => {
             const id = `00000000-0000-4000-8000-0000000004${n}0`, triggerId = `00000000-0000-4000-8000-0000000004${n}1`;
             const row = createWorkflowAutomationDetailFixture({ id, revision: 1, triggerId, workflowDefinitionId });
             const recipe = row.executionRecipe;
             if (recipe?.v !== 2 || recipe.workflow.t !== 'plain') throw new Error('Expected the plain saved recipe');
-            automation.rows.set(id, { ...row, executionRecipe: { ...recipe, workflow: { t: 'plain', v: {
-                ...AutomationStoredWorkflowDefinitionV2Schema.parse(recipe.workflow.v),
-                workflowTarget: { workflowDefinitionId, owner: { kind: 'account', accountId: 'account-a' } },
-            } } }, ...change } as typeof row);
+            automation.rows.set(id, AutomationDefinitionDetailSchema.parse({
+                ...row, executionRecipe: { ...recipe, workflow: { t: 'plain', v: {
+                    ...AutomationStoredWorkflowDefinitionV2Schema.parse(recipe.workflow.v),
+                    workflowTarget: { workflowDefinitionId, owner: { kind: 'account', accountId: 'account-a' } },
+                } } },
+            }));
             return triggerId;
         };
         const work = { tasks: [], status: 'ready', workflowRuns: [], managedRuns: { runs: [] } } as unknown as React.ComponentProps<typeof DiscussionWorkGroups>['work'];
@@ -1204,7 +1207,7 @@ describe('WorkflowEditorHostScreen saved-entry intents', () => {
         const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
         const changed = () => act(async () => { publishHomeAccountChange(serverId, undefined, { changeKinds: ['artifact', 'automation'] }); });
         const daily = await save('Daily summary', discussionId);
-        schedule(1, daily.definitionId, {});
+        schedule(1, daily.definitionId);
         await changed();
         const one = await open(discussionId);
         await waitForHomeGovernance(() => expect(one.screen.findByTestId(`discussion-details-method-${daily.definitionId}`)).not.toBeNull());
@@ -1212,10 +1215,13 @@ describe('WorkflowEditorHostScreen saved-entry intents', () => {
 
         const manual = await save('Launch checklist', discussionId);
         const held = await save('Monthly report', discussionId);
-        const timer = schedule(2, held.definitionId, {});
-        automation.rows.set('00000000-0000-4000-8000-000000000420', { ...automation.rows.get('00000000-0000-4000-8000-000000000420')!,
-            scheduleHolds: [{ triggerId: timer, reason: 'machine_access_ended' }] } as never);
-        schedule(3, elsewhere.definitionId, {});
+        const timer = schedule(2, held.definitionId);
+        const heldAutomationId = '00000000-0000-4000-8000-000000000420';
+        automation.rows.set(heldAutomationId, AutomationDefinitionDetailSchema.parse({
+            ...automation.rows.get(heldAutomationId),
+            scheduleHolds: [{ triggerId: timer, reason: 'machine_access_ended' }],
+        }));
+        schedule(3, elsewhere.definitionId);
         await changed();
         const several = await open(discussionId);
         const lineOf = (id: string) => several.screen.findByTestId(`discussion-details-method-${id}`)?.props;

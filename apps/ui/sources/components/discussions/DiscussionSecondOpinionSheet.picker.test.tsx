@@ -1365,7 +1365,7 @@ it.each([
     failureCause: { phase: 'external_action.session_birth.publish', errorClass: 'Error', errorCode: 'grant_invalid', httpStatus: 409 } },
     () => `${t('session.startFailure.sessionCreated')} ${t('session.startFailure.reviewerChooseAgain')}`, false],
   ['team_credential_access_removed', { ok: false, errorCode: 'team_credential_access_removed', error: 'team_credential_access_removed',
-    failureCause: { phase: 'external_action.session_birth.publish', errorClass: 'Error', errorCode: 'team_credential_access_removed' } },
+    failureCause: { phase: 'external_action.session_birth.publish', errorClass: 'Error', errorCode: 'team_credential_access_removed', httpStatus: null } },
     () => [t('session.startFailure.teamCredentialSessionCreated'), t('session.startFailure.teamCredentialBinding.access_removed'),
       t('session.startFailure.reviewerChooseAgain')].join(' '), false],
 ] as const)('words the refusal of a reviewer that could not start (%s) and leads to its repair', async (errorCode, failure, words, signIn) => {
@@ -1374,8 +1374,10 @@ it.each([
   const serverId = boundary.serverIds[1]!;
   storage.setState({ machineListByServerId: { ...storage.getState().machineListByServerId, [serverId]: [createMachineFixture({ id: 'review-machine',
     metadata: { ...createMachineFixture().metadata!, displayName: 'Review computer' } })] } });
-  const outcome = { kind: 'succeeded' as const, value: { status: 'pending' as const, stage: 'invite' as const, errorCode, ...(failure ? { failure } : {}), grantedAccountIds: [] } };
-  const screen = await renderScreen(<SecondOpinionNotice serverId={serverId} working={false} result={{ operation: 'second_opinion', outcome }}
+  const screen = await renderScreen(<SecondOpinionNotice serverId={serverId} working={false} result={{
+    operation: 'second_opinion',
+    outcome: { kind: 'succeeded', value: { status: 'pending', stage: 'invite', errorCode, ...(failure ? { failure } : {}), grantedAccountIds: [] } },
+  }}
     reviewers={[{ kind: 'agent', choice: { kind: 'preset', presetId: 'builtin:work', presetName: 'Code' },
       placement: { executionTarget: { serverId, machineId: 'review-machine' }, directory: { kind: 'managed' } } }]} />);
   const card = screen.findByType(SurfaceStateCard).props;

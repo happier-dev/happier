@@ -381,7 +381,8 @@ describe('Discussion Composer installed-plugin contributions', () => {
 
     // The App knows another computer's control before the chosen computer has answered for its own.
     it.each([true, false])('settles when the chosen computer comes online beside one that offers the control (declares it: %s)', async selectedDeclares => {
-        const { buildDeferredDaemonProjectionSections, DaemonContributionRegistryProjectionDescribeRequestSchema } = await import('@happier-dev/protocol/daemon/contributionRegistryProjection');
+        const { buildDeferredDaemonProjectionSections, DAEMON_PROJECTION_SECTION_STALE_CODE,
+            DaemonContributionRegistryProjectionDescribeRequestSchema } = await import('@happier-dev/protocol/daemon/contributionRegistryProjection');
         const { AppShellPluginUiProjectionProvider, useAppShellPluginUiProjection } = await import('@/components/appShell/plugins/AppShellPluginUiProjection');
         const { PLUGIN_COMPOSER_PROJECTION_SECTIONS } = await import('@/sync/domains/machines/administration/usePluginExecutionOriginProjectionDemand');
         const { PLUGIN_UI_SECTIONS } = await import('@/sync/domains/plugins/ui/projectionSections');
@@ -394,7 +395,8 @@ describe('Discussion Composer installed-plugin contributions', () => {
             } });
             return [machineId, buildDeferredDaemonProjectionSections({ protocolVersion: 1, projectionDigest: String(index + 1).repeat(64),
                 projection: machineId === SELECTED_MACHINE && !selectedDeclares
-                    ? PluginProjectionV2Schema.parse({ ...projection, familiesById: {}, contributionIntrospection: undefined }) : projection })];
+                    ? PluginProjectionV2Schema.parse({ ...projection, familiesById: {}, contributionIntrospection: undefined }) : projection },
+            { bindingOverlay: true })];
         }));
         network.setRpcAckResponder(async request => {
             const catalog = catalogs[request.targetId];
@@ -403,8 +405,20 @@ describe('Discussion Composer installed-plugin contributions', () => {
             }
             requestedMachines.push(request.targetId);
             const question = DaemonContributionRegistryProjectionDescribeRequestSchema.parse(request.payload);
-            return { ok: true, result: question.sectionRead ? catalog.read(question.sectionRead.digest,
-                question.sectionRead.offset, question.sectionRead.includeDigests) : catalog.manifest };
+            if (question.selection !== undefined || question.deferredSections !== true || question.sectionBindingOverlay !== true) {
+                throw new Error('Expected shared Composer discovery with section bindings');
+            }
+            const { sectionRead, knownProjectionDigest, sectionDemand } = question;
+            if (sectionRead) {
+                const body = catalog.read(sectionRead.digest, sectionRead.offset, sectionRead.includeDigests);
+                return body
+                    ? { ok: true, result: body }
+                    : { ok: false, error: 'Projection section is no longer available', errorCode: DAEMON_PROJECTION_SECTION_STALE_CODE };
+            }
+            const { projectionDigest } = catalog.manifest;
+            return { ok: true, result: knownProjectionDigest === projectionDigest
+                ? { protocolVersion: 1, unchanged: true, projectionDigest }
+                : catalog.describe(sectionDemand) };
         });
         const row = (id: string, active: boolean) => plainMachine({ id, active, activeAt: Date.now() });
         await act(async () => storage.getState().applyMachines([row(OTHER_MACHINE, true), row(SELECTED_MACHINE, false)], true, { sourceServerId: serverId }));
