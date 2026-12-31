@@ -31,7 +31,7 @@ import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { decodeEncryptedDataKeyEnvelopeV1Base64, openEncryptedDataKeyEnvelopeV1, readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_SELF_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { createXWingDraft11Recipient, deriveAccountXWingDraft11PublicKey, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
-import { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { prepareExternalActionResponseV2, projectExternalActionEncryptionBindingV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
@@ -45,7 +45,8 @@ import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/feature
 import { getServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { createWorkflowAutomationHttpBoundary } from '@/dev/testkit/harness/workflowAutomationHttpBoundary';
 import { createSessionCreateOrLoad } from '@/sync/domains/session/hostedSystemSession';
-import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
+import { ACCOUNT_RECOVERY_HISTORY_PATH_V1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
+import { createRotatedRecoveryAccountFixture } from '@/dev/testkit/fixtures/rotatedRecoveryAccount';
 import { SESSION_LAUNCH_HEADER_V1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { projectAutomationSessionLifecycleLaunchProfileId } from '@happier-dev/protocol/automations/automationSessionLifecycle';
 import { resolveAccountContentSecretKey } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -209,17 +210,17 @@ it.each([
     const stored = await TokenStorage.getCredentialsForServerUrl('https://browser-birth.test', { serverId });
     if (!stored) throw new Error('Missing credentials');
     const secret = new Uint8Array(32).fill(17);
-    const locator = new Uint8Array(32).fill(29);
+    const rotated = recoveryKey === 'replaced' ? await createRotatedRecoveryAccountFixture({
+        homeId: 'srv_birth', accountId: 'recipient', previousSecret: new Uint8Array(32).fill(29), currentSecret: secret,
+    }) : undefined;
     const credentials = { token: stored.token, secret: encodeBase64(secret, 'base64url'),
-        ...(recoveryKey === 'replaced' ? { recoveryLocator: encodeBase64(locator, 'base64url') } : {}) };
-    const currentRecipient = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(deriveAccountContentRootV2(secret)));
-    const locatorFingerprint = computeAccountEncryptionMigrateKeyFingerprintV1(locator);
+        ...(rotated ? { recoveryLocator: rotated.recoveryLocator, legacyContentKey: rotated.legacyContentKey } : {}) };
     homes.answer(serverId, 'GET /v1/account/encryption/currentness', { body: {
         ...createAccountEncryptionCurrentnessFixtureForCredentials(credentials),
+        ...rotated?.currentness,
         ...(recoveryKey !== 'unenrolled' ? { pqEnrollmentAvailable: true, accountScopedWriteV2At: 12 } : {}),
-        ...(recoveryKey === 'replaced' ? { signingKeyFingerprint: locatorFingerprint, contentKeyFingerprint: locatorFingerprint,
-            rotatedContentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(currentRecipient.publicKey) } : {}),
     } });
+    if (rotated) homes.answer(serverId, `POST ${ACCOUNT_RECOVERY_HISTORY_PATH_V1}`, { body: rotated.historyResponse });
     await homes.switchAccount(serverId, 'recipient', credentials);
     homes.answer(serverId, 'POST /v1/machines/read-batch', { select: async raw => {
         const response = createMachineReadBatchResponseFixture(raw, id => {
