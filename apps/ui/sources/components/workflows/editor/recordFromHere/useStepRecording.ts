@@ -5,14 +5,12 @@ import { walkWorkflowBlocks, type WorkflowBlock } from '@happier-dev/protocol/wo
 import { resolveWorkflowProjectTargetMachineV1, type WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
-import type { BrowserStreamedSurfaceRuntime, BrowserViewerInputEvent } from '@/components/browser/adapters/BrowserStreamedTarget';
+import type { BrowserPagePress, BrowserStreamedSurfaceRuntime, BrowserViewerInputEvent } from '@/components/browser/adapters/BrowserStreamedTarget';
 import { useBrowserStreamedSurfaceRuntime } from '@/components/browser/streamed/useBrowserStreamedSurfaceRuntime';
 import { useReviewTestTrials } from '@/components/reviews/keepTest/useReviewTestTrials';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { randomUUID } from '@/platform/randomUUID';
-import { browserPickerPointInCss } from '@/sync/domains/browser/context/elementPickerAnnotationBridge';
 import { applyBrowserControlEvent, createBrowserControlState } from '@/sync/domains/browser/control/reducer';
-import type { PageEditorPress } from '@/sync/domains/browser/pageEdits/types';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
@@ -44,7 +42,7 @@ export type StepRecording = Readonly<{
     trials: ReturnType<typeof useReviewTestTrials>;
     recorded: StepRecorderState;
     runtime: BrowserStreamedSurfaceRuntime | null;
-    onPagePress: PageEditorPress;
+    onPagePress: BrowserPagePress;
     recorder: StepRecorder | null;
     restart: () => void;
     /** The live picture has its page. */
@@ -128,14 +126,15 @@ export function useStepRecording(params: Readonly<{
             } } : {}),
         } };
     }, [input, recorder, streamed]);
-    const press = useEventCallback((point: Readonly<{ x: number; y: number }>) => {
-        const viewport = input?.viewport;
-        if (!viewport || !recorder) return;
-        const css = browserPickerPointInCss(point, viewport.deviceScaleFactor);
+    const press = useEventCallback((...[point, picture]: Parameters<BrowserPagePress>) => {
+        if (!recorder) return;
+        // A page nobody gave a size is pictured at its own.
+        const scale = (input?.viewport?.width ?? picture.width) / picture.width;
         // A phone's keyboard comes up when the press landed in a field.
-        void recorder.tap(css).then(() => input.sendInput?.({ kind: 'editableProbe', x: share(css.x, viewport.width), y: share(css.y, viewport.height) }));
+        void recorder.tap({ x: point.x * scale, y: point.y * scale })
+            .then(() => input?.sendInput?.({ kind: 'editableProbe', x: share(point.x, picture.width), y: share(point.y, picture.height) }));
     });
-    const onPagePress = React.useMemo((): PageEditorPress => Object.assign((point: Readonly<{ x: number; y: number }>) => press(point), { writing: true as const }), [press]);
+    const onPagePress = React.useMemo((): BrowserPagePress => Object.assign((...pressed: Parameters<BrowserPagePress>) => press(...pressed), { writing: true as const }), [press]);
 
     const close = useEventCallback(() => fireAndForget(executeFrontDoor('browser.view.close', {
         kind: 'closeView', commandId: `record_from_here:${page.viewId}:close`, ...page,

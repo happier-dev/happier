@@ -297,13 +297,17 @@ export type BrowserStreamedPageRect = Readonly<{
     pageSize: Readonly<{ width: number; height: number }> | null;
 }>;
 
+/** A press in pixels of the picture, with that picture's size. The encoder may make it smaller than the page. */
+export type BrowserPagePress = ((point: Readonly<{ x: number; y: number }>, picture: Readonly<{ width: number; height: number }>) => void)
+    & Pick<PageEditorPress, 'writing' | 'pointer'>;
+
 function BrowserStreamInput(props: Readonly<{
     input: NonNullable<BrowserStreamedSurfaceRuntime['input']>;
     viewport: Readonly<{ width: number; height: number }>;
     content: BrowserStreamedPageRect;
     /** On a phone a tap also asks whether it landed in a field, so the keyboard can follow it. */
     probeEditable: boolean;
-    onPagePress?: PageEditorPress;
+    onPagePress?: BrowserPagePress;
     controls: RemoteViewerStageControls;
     keyboard?: RemoteViewerKeyboard;
     onRemoteActionsChange?: (actions: RemoteViewerHostActions | null) => void;
@@ -338,7 +342,7 @@ function BrowserStreamInput(props: Readonly<{
         if (onPagePress && input.kind === 'tap') {
             const point = mapLiveStreamPointToContent(input);
             const size = content.pageSize ?? props.input.viewport;
-            if (point && size) onPagePress({ x: point.x * size.width, y: point.y * size.height });
+            if (point && size) onPagePress({ x: point.x * size.width, y: point.y * size.height }, { width: size.width, height: size.height });
             return;
         }
         const action = !controlling || (input.kind === 'pointer' && input.phase === 'cancel') ? input : actions.prepareGesture(input);
@@ -449,7 +453,7 @@ export function BrowserStreamedTarget(props: Readonly<{
      */
     onPageRectChange?: (rect: BrowserStreamedPageRect | null) => void;
     /** Takes presses in picture pixels while the page editor is picking. */
-    onPagePress?: PageEditorPress;
+    onPagePress?: BrowserPagePress;
     /** The page editor is open: the page fits this viewer before its first press. */
     takesPage?: boolean;
     /** The page's host for the page's own dialogs ("localhost:5173 says"). */

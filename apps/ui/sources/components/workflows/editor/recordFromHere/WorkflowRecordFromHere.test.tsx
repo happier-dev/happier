@@ -13,7 +13,10 @@ import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEdito
 import { DEFINITION, literal } from './recordFromHere.testHelpers';
 import { simulatePage } from './simulatedPage.testHelpers';
 
-const machine = vi.hoisted(() => ({ calls: [] as { actionId: string; input: Record<string, unknown> }[],
+const machine = vi.hoisted(() => ({
+  /** The size somebody gave the page. A test without one leaves the page at its own, and the computer names none. */
+  appliedSize: null as { width: number; height: number; deviceScaleFactor: number } | null,
+  calls: [] as { actionId: string; input: Record<string, unknown> }[],
   answer: async (_actionId: string, _input: Record<string, unknown>): Promise<unknown> => undefined }));
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
@@ -38,7 +41,7 @@ vi.mock('@/components/browser/streamed/useBrowserStreamedSurfaceRuntime', () => 
         target: { kind: 'externalUrl', targetId: 'app-under-test', url: 'http://localhost:5173/' }, adapterCapabilities: buildBrowserAdapterCapabilities({ adapterKind: 'chromiumSidecar', supportedRenderEngines: ['streamedSurface'], supportedTargetKinds: ['externalUrl'] } as never) });
     }, [browserSessionId, enabled, onBrowserEvent]);
     return !enabled || !view ? null : { machineName: 'NLDW4', playerState: { phase: 'playing', activeRenderer: 'image', lastFrameUrl: 'data:image/png;base64,AA==', lastFrameAtMs: 1 },
-      input: { sourceId: 'source', streamId: 'stream', send: () => {}, viewport: { width: 1280, height: 800, deviceScaleFactor: 1 } } };
+      input: { sourceId: 'source', streamId: 'stream', send: () => {}, ...(machine.appliedSize ? { viewport: machine.appliedSize } : {}) } };
   },
 }));
 
@@ -87,7 +90,7 @@ function invocations(runId: string) {
 }
 
 beforeEach(() => {
-  machine.calls = []; runs.clear(); stopsAt = null; refuses = false; browser = simulatePage();
+  machine.calls = []; machine.appliedSize = null; runs.clear(); stopsAt = null; refuses = false; browser = simulatePage();
   machine.answer = async (actionId, input) => {
     const runId = String(input.runId);
     switch (actionId) {
@@ -120,7 +123,7 @@ async function record(compact = false) {
   const onChange = vi.fn((next: WorkflowEditorDraft) => { store.set(next); });
   const screen = await renderScreen(<WorkflowRecordFromHere draftStore={store} blockId="second" project={PROJECT} lifetime={lifetime} compact={compact} topInsetPx={0}
     onChange={onChange} onCancel={onCancel} onKept={onKept} leaveRef={{ current: null }} testID="rec" />);
-  const press = (x: number) => act(async () => { await screen.root.findByType(BrowserStreamedTarget).props.onPagePress!({ x, y: 5 }); });
+  const press = (x: number, picture = { width: 780, height: 493 }) => act(async () => { await screen.root.findByType(BrowserStreamedTarget).props.onPagePress!({ x, y: 5 }, picture); });
   return { screen, store, onKept, onCancel, onChange, press };
 }
 const closed = () => machine.calls.filter(({ actionId }) => actionId === 'browser.view.close');
@@ -145,6 +148,15 @@ it('runs the steps up to the chosen one, records a click and a check, and adds t
   await screen.unmount();
   const page = runs.values().next().value!.blocks[1] as Extract<WorkflowBlock, { kind: 'action' }>;
   expect(closed().map(({ input }) => literal(input.viewId as string))).toEqual([page.input.viewId]);
+});
+
+it('finds what was pressed when the picture is smaller than the size the page was given', async () => {
+  machine.appliedSize = { width: 1280, height: 800, deviceScaleFactor: 3 };
+  const { screen, press } = await record();
+  await vi.waitFor(() => expect(screen.findHostByTestId('rec-hint')).not.toBeNull());
+  await press(5, { width: 640, height: 400 });
+  await vi.waitFor(() => expect(screen.getTextContent()).toContain('Click “Save”'));
+  await screen.unmount();
 });
 
 it('names the step the prefix stopped at, records nothing, and can try again', async () => {

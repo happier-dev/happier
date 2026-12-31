@@ -108,7 +108,7 @@ it.each([false, true])('picks a press from the displayed page while scroll still
       screen.findHostByTestId('edit-press-input-capture')!.props.onKeyDown({ key, preventDefault: vi.fn(), stopPropagation: vi.fn() });
     });
     expect([layerBefore.props.onClipboardShortcut, layerBefore.props.onFileDrop]).toEqual([undefined, undefined]);
-    expect(pick.mock.calls).toEqual([[{ x: 320, y: 400 }]]);
+    expect(pick.mock.calls).toEqual([[{ x: 320, y: 400 }, { width: 1280, height: 800 }]]);
     expect(send).not.toHaveBeenCalled();
     expect(sendInput).not.toHaveBeenCalled();
 
