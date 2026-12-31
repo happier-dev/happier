@@ -7,11 +7,12 @@ import { WorkflowTriggerSetV1Schema, type WorkflowTriggerSetV1 } from '@happier-
 import { createMorningBriefFixture } from '@/components/dev/workflows/morningBriefFixture';
 import { createSessionFixture, createToolCallMessageFixture, flushHookEffects, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
-import { createMachineFixture, createMachineMetadataFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createHydratedPlainMachineFixture, createMachineFixture, createMachineMetadataFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 import type { TranscriptJumpTarget } from '@/components/sessions/transcript/viewport/jump/transcriptJumpTargetTypes';
 import { createPlainSessionByIdResponseFixture, createPlainSessionCurrentProjectionRecordFixture, createSessionOwnerViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { configureConnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 
@@ -19,6 +20,7 @@ type Call = Readonly<{ actionId: string; input: Record<string, unknown> }>;
 /** The Home behind the Workflow Actions. */
 const home = vi.hoisted(() => ({ calls: [] as Call[], answer: (_call: Call): unknown => { throw new Error('unanswered'); } }));
 const routerPush = vi.hoisted(() => vi.fn());
+const chooseRecipient = vi.hoisted(() => vi.fn());
 
 vi.mock('socket.io-client', async (importOriginal) => (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
@@ -36,6 +38,9 @@ vi.mock('@/sync/domains/workflows/callWorkflowAction', async (importOriginal) =>
     },
 }));
 
+// The Channels plugin's own recipient window, which runs outside this App's code.
+vi.mock('@/components/plugins/actions/presentNotificationDestinationSelection', () => ({ presentNotificationDestinationSelection: chooseRecipient }));
+
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
 await import('@/sync/syncEngine');
@@ -46,7 +51,7 @@ const { publishAppliedActiveServerSnapshot } = await import('@/sync/runtime/orch
 const { Modal, ModalProvider } = await import('@/modal');
 const { showMorningBriefSheet } = await import('./MorningBriefSheet');
 const { MorningBriefView } = await import('./MorningBriefView');
-const { writeMorningBriefText } = await import('./MorningBriefSendSheet');
+const { showMorningBriefSendSheet, writeMorningBriefText } = await import('./MorningBriefSendSheet');
 const { HomeMorningBrief } = await import('@/components/hub/HomeMorningBrief');
 const { presentReadyHome } = await import('@/components/hub/homeArrival');
 const { WorkflowRunMorningBrief } = await import('./WorkflowRunMorningBrief');
@@ -231,6 +236,43 @@ describe('Which leads?', () => {
     it('is the brief that is on when an older one is off', () => {
         expect(findMorningBrief([savedBrief({ id: 'older', enabled: false }), savedBrief({ id: 'newer' })])?.set.automationId).toBe('newer');
         expect(findMorningBrief([])).toBeNull();
+    });
+});
+
+describe('Send a copy', () => {
+    it.each([
+        { name: 'says from which account it goes and whose that is', readable: true },
+        { name: 'can still be sent from a connection the person can’t read', readable: false },
+    ])('$name', async ({ readable }) => {
+        const channelId = 'test.mail/mail';
+        const connection = { connectionId: 'studio', revision: 1, providerPluginId: 'test.mail', selectedMachineId: 'desk-computer', selectedTransport: 'socket',
+            accountName: 'Studio Mail', ownerName: 'Morgan', authorityEpoch: 1, enabled: true, deletionState: 'none',
+            attention: { historyGap: null, providerReadiness: null, ingressConflict: null, pollFailure: null, bestEffortBeforeDurableAdmission: false,
+                oldTransportStopUnconfirmed: false, acceptedPossibleLoss: false,
+                outwardDelivery: { retryDue: false, notDelivered: false, partial: false, outcomeUnknown: false, archiveRecovery: false } } };
+        home.answer = ({ actionId }) => {
+            if (actionId === 'action.options.resolve') return { actionId: null, fieldPath: null, optionsSourceId: 'notifications.channels.available', options: [{ value: channelId, label: 'Mail' }] };
+            if (actionId === 'action.invoke' && readable) return { connections: [connection] };
+            throw new Error(`no answer for ${actionId}`);
+        };
+        chooseRecipient.mockResolvedValue({ kind: 'notificationDestination', channel: { channelId,
+            destination: { connectionId: 'studio', endpoint: { kind: 'direct', audience: 'direct', id: 'sam', label: 'Sam Rivera' } } } });
+        await publishMachineInventoryForTest({ serverId, accountId: 'nora' }, [createHydratedPlainMachineFixture({ id: 'desk-computer', accountId: 'nora', machine: { activeAt: Date.now() } })]);
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const screen = await renderScreen(<ModalProvider><></></ModalProvider>);
+        await act(async () => { showMorningBriefSendSheet({ brief: createMorningBriefFixture(AT), lifetime: captureActiveServerAccountScopeLifetime()! }); });
+        await waitForHomeGovernance(() => expect(home.calls.some(call => call.actionId === 'action.options.resolve')).toBe(true));
+        await screen.pressByTestIdAsync('morning-brief-send.to');
+        await waitForHomeGovernance(() => expect(screen.findByTestId(`morning-brief-send.to:${channelId}`)).toBeTruthy());
+        await screen.pressByTestIdAsync(`morning-brief-send.to:${channelId}`);
+        await waitForHomeGovernance(() => expect(home.calls.some(call => call.actionId === 'action.invoke')).toBe(true));
+        await waitForHomeGovernance(() => {
+            const row = screen.getTextContent(screen.findByTestId('morning-brief-send.to')!);
+            expect(row).toContain('Sam Rivera');
+            if (readable) expect(row).toContain('From Studio Mail, Morgan’s account');
+            else expect(row).not.toContain('From');
+        });
+        expect(screen.findByTestId('morning-brief-send.send')!.props.disabled).toBeFalsy();
     });
 });
 

@@ -8,7 +8,7 @@ type Words = Readonly<{
     open: string; away: string; quiet: string; nothing: string; since: string; nothingWaits: string; answered: string;
     leftOutBody: string; missing: string; partly: string;
     doing: string; changed: string; helpers: string; runs: string; questions: string; results: string;
-    failed: string; send: string; sendTitle: string; sendBody: string; sentText: string; sendFailed: string;
+    failed: string; send: string; sendTitle: string; sendBody: string; sentText: string; sendFailed: string; sendFrom: string;
     needsYou: Forms; news: Forms; leftOut: Forms;
 }>;
 
@@ -25,6 +25,7 @@ const words = {
         doing: 'what it is doing', changed: 'what changed', helpers: 'its helpers', runs: 'its Runs', questions: 'its questions', results: 'its documents and files',
         failed: 'The brief couldn’t be opened', send: 'Send a copy…', sendTitle: 'Send this brief', sendBody: 'To one place, once. Exactly this text is sent.', sentText: 'What is sent',
         sendFailed: 'It wasn’t delivered. You can try again.',
+        sendFrom: 'From {account}',
         needsYou: { one: '{count} needs you', other: '{count} need you' }, news: { other: '{count} new since {time}' },
         leftOut: { one: 'Left out: something from {count} lead', other: 'Left out: something from {count} leads' },
     },
@@ -39,6 +40,7 @@ const words = {
         doing: 'was sie gerade macht', changed: 'was sich geändert hat', helpers: 'ihre Helfer', runs: 'ihre Läufe', questions: 'ihre Fragen', results: 'ihre Dokumente und Dateien',
         failed: 'Der Überblick ließ sich nicht öffnen', send: 'Kopie senden…', sendTitle: 'Diesen Überblick senden', sendBody: 'An einen Ort, einmal. Genau dieser Text wird gesendet.', sentText: 'Was gesendet wird',
         sendFailed: 'Er kam nicht an. Du kannst es noch einmal versuchen.',
+        sendFrom: 'Von {account}',
         needsYou: { one: '{count} Sache braucht dich', other: '{count} Sachen brauchen dich' }, news: { other: '{count} neu seit {time}' },
         leftOut: { one: 'Weggelassen: etwas von {count} Leitung', other: 'Weggelassen: etwas von {count} Leitungen' },
     },
@@ -53,6 +55,7 @@ const words = {
         doing: 'ce qu’il fait', changed: 'ce qui a changé', helpers: 'ses assistants', runs: 'ses exécutions', questions: 'ses questions', results: 'ses documents et fichiers',
         failed: 'Impossible d’ouvrir le point', send: 'Envoyer une copie…', sendTitle: 'Envoyer ce point', sendBody: 'À un seul endroit, une fois. Exactement ce texte est envoyé.', sentText: 'Ce qui est envoyé',
         sendFailed: 'Il n’est pas arrivé. Vous pouvez réessayer.',
+        sendFrom: 'Depuis {account}',
         needsYou: { one: '{count} chose vous attend', other: '{count} choses vous attendent' }, news: { one: '{count} nouveauté depuis {time}', other: '{count} nouveautés depuis {time}' },
         leftOut: { one: 'Laissé de côté : une partie de {count} responsable', other: 'Laissé de côté : une partie de {count} responsables' },
     },
@@ -67,6 +70,7 @@ const words = {
         doing: 'qué está haciendo', changed: 'qué ha cambiado', helpers: 'sus ayudantes', runs: 'sus ejecuciones', questions: 'sus preguntas', results: 'sus documentos y archivos',
         failed: 'No se pudo abrir el resumen', send: 'Enviar una copia…', sendTitle: 'Enviar este resumen', sendBody: 'A un solo sitio, una vez. Se envía exactamente este texto.', sentText: 'Lo que se envía',
         sendFailed: 'No llegó. Puedes intentarlo de nuevo.',
+        sendFrom: 'Desde {account}',
         needsYou: { one: '{count} cosa te espera', other: '{count} cosas te esperan' }, news: { one: '{count} novedad desde {time}', other: '{count} novedades desde {time}' },
         leftOut: { one: 'Fuera: algo de {count} líder', other: 'Fuera: algo de {count} líderes' },
     },
@@ -81,6 +85,7 @@ const words = {
         doing: 'cosa sta facendo', changed: 'cosa è cambiato', helpers: 'i suoi aiutanti', runs: 'le sue esecuzioni', questions: 'le sue domande', results: 'i suoi documenti e file',
         failed: 'Impossibile aprire il riepilogo', send: 'Invia una copia…', sendTitle: 'Invia questo riepilogo', sendBody: 'In un solo posto, una volta. Viene inviato esattamente questo testo.', sentText: 'Cosa viene inviato',
         sendFailed: 'Non è arrivato. Puoi riprovare.',
+        sendFrom: 'Da {account}',
         needsYou: { one: '{count} cosa ti aspetta', other: '{count} cose ti aspettano' }, news: { one: '{count} novità da {time}', other: '{count} novità da {time}' },
         leftOut: { one: 'Lasciato fuori: qualcosa di {count} responsabile', other: 'Lasciato fuori: qualcosa di {count} responsabili' },
     },
@@ -95,6 +100,7 @@ const words = {
         doing: 'o que está a fazer', changed: 'o que mudou', helpers: 'os seus ajudantes', runs: 'as suas execuções', questions: 'as suas perguntas', results: 'os seus documentos e ficheiros',
         failed: 'Não foi possível abrir o resumo', send: 'Enviar uma cópia…', sendTitle: 'Enviar este resumo', sendBody: 'Para um só sítio, uma vez. É enviado exatamente este texto.', sentText: 'O que é enviado',
         sendFailed: 'Não chegou. Pode tentar de novo.',
+        sendFrom: 'De {account}',
         needsYou: { one: '{count} coisa espera por si', other: '{count} coisas esperam por si' }, news: { one: '{count} novidade desde {time}', other: '{count} novidades desde {time}' },
         leftOut: { one: 'De fora: algo de {count} líder', other: 'De fora: algo de {count} líderes' },
     },
@@ -109,6 +115,7 @@ const words = {
         doing: 'co robi', changed: 'co się zmieniło', helpers: 'pomocnicy', runs: 'uruchomienia', questions: 'pytania', results: 'dokumenty i pliki',
         failed: 'Nie udało się otworzyć przeglądu', send: 'Wyślij kopię…', sendTitle: 'Wyślij ten przegląd', sendBody: 'W jedno miejsce, raz. Wysyłany jest dokładnie ten tekst.', sentText: 'Co zostanie wysłane',
         sendFailed: 'Nie dotarł. Możesz spróbować ponownie.',
+        sendFrom: 'Z: {account}',
         needsYou: { one: '{count} sprawa czeka na ciebie', few: '{count} sprawy czekają na ciebie', many: '{count} spraw czeka na ciebie', other: '{count} sprawy czekają na ciebie' },
         news: { one: '{count} nowość od: {time}', few: '{count} nowości od: {time}', many: '{count} nowości od: {time}', other: '{count} nowości od: {time}' },
         leftOut: { one: 'Pominięto: coś od {count} lidera', other: 'Pominięto: coś od {count} liderów' },
@@ -124,6 +131,7 @@ const words = {
         doing: 'чем занимается', changed: 'что изменилось', helpers: 'помощники', runs: 'запуски', questions: 'вопросы', results: 'документы и файлы',
         failed: 'Не удалось открыть сводку', send: 'Отправить копию…', sendTitle: 'Отправить эту сводку', sendBody: 'В одно место, один раз. Отправляется именно этот текст.', sentText: 'Что будет отправлено',
         sendFailed: 'Сводка не доставлена. Можно попробовать ещё раз.',
+        sendFrom: 'От: {account}',
         needsYou: { one: '{count} дело ждёт вас', few: '{count} дела ждут вас', many: '{count} дел ждут вас', other: '{count} дела ждут вас' },
         news: { one: '{count} новость с момента: {time}', few: '{count} новости с момента: {time}', many: '{count} новостей с момента: {time}', other: '{count} новости с момента: {time}' },
         leftOut: { one: 'Пропущено: что-то от {count} руководителя', other: 'Пропущено: что-то от {count} руководителей' },
@@ -139,6 +147,7 @@ const words = {
         doing: 'què està fent', changed: 'què ha canviat', helpers: 'els seus ajudants', runs: 'les seves execucions', questions: 'les seves preguntes', results: 'els seus documents i fitxers',
         failed: 'No s’ha pogut obrir el resum', send: 'Envia’n una còpia…', sendTitle: 'Envia aquest resum', sendBody: 'A un sol lloc, un cop. S’envia exactament aquest text.', sentText: 'El que s’envia',
         sendFailed: 'No ha arribat. Ho pots tornar a provar.',
+        sendFrom: 'Des de {account}',
         needsYou: { one: '{count} cosa t’espera', other: '{count} coses t’esperen' }, news: { one: '{count} novetat des de {time}', other: '{count} novetats des de {time}' },
         leftOut: { one: 'Fora: alguna cosa de {count} líder', other: 'Fora: alguna cosa de {count} líders' },
     },
@@ -153,6 +162,7 @@ const words = {
         doing: '今していること', changed: '変わったこと', helpers: 'ヘルパー', runs: '実行', questions: '質問', results: 'ドキュメントとファイル',
         failed: 'まとめを開けませんでした', send: 'コピーを送る…', sendTitle: 'このまとめを送る', sendBody: '1か所に、1回だけ。この文章がそのまま送られます。', sentText: '送る内容',
         sendFailed: '届きませんでした。もう一度試せます。',
+        sendFrom: '送信元：{account}',
         needsYou: { other: '{count}件があなたを待っています' }, news: { other: '{time}以降の新着{count}件' }, leftOut: { other: '省いたもの：リード{count}件の一部' },
     },
     'zh-Hans': {
@@ -166,6 +176,7 @@ const words = {
         doing: '正在做的事', changed: '变化', helpers: '助手', runs: '运行', questions: '问题', results: '文档和文件',
         failed: '无法打开简报', send: '发送副本…', sendTitle: '发送这份简报', sendBody: '只发到一处，只发一次。发送的就是这段文字。', sentText: '发送的内容',
         sendFailed: '没有送达。你可以再试一次。',
+        sendFrom: '发送自：{account}',
         needsYou: { other: '{count} 件事等你处理' }, news: { other: '自{time}起有 {count} 条新内容' }, leftOut: { other: '已略去：{count} 位负责人的部分内容' },
     },
     'zh-Hant': {
@@ -179,6 +190,7 @@ const words = {
         doing: '正在做的事', changed: '變化', helpers: '助手', runs: '執行', questions: '問題', results: '文件和檔案',
         failed: '無法開啟簡報', send: '傳送副本…', sendTitle: '傳送這份簡報', sendBody: '只傳到一處，只傳一次。傳送的就是這段文字。', sentText: '傳送的內容',
         sendFailed: '沒有送達。你可以再試一次。',
+        sendFrom: '傳送自：{account}',
         needsYou: { other: '{count} 件事等你處理' }, news: { other: '自{time}起有 {count} 則新內容' }, leftOut: { other: '已略去：{count} 位負責人的部分內容' },
     },
 } satisfies Readonly<Record<SupportedLanguage, Words>>;
@@ -196,5 +208,6 @@ export function morningBriefTranslations(language: SupportedLanguage) {
         leftOut: fillCount(language, w.leftOut), leftOutBody: w.leftOutBody, missing: what(w.missing), partly: what(w.partly),
         reads: { awareness: w.doing, recap: w.changed, helpers: w.helpers, runs: w.runs, decisions: w.questions, results: w.results },
         failed: w.failed, send: w.send, sendTitle: w.sendTitle, sendBody: w.sendBody, sentText: w.sentText, sendFailed: w.sendFailed,
+        sendFrom: fillTranslation<{ account: string }>(w.sendFrom),
     } };
 }

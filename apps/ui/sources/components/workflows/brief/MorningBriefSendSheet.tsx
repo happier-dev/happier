@@ -16,7 +16,7 @@ import { Text } from '@/components/ui/text/Text';
 import { resolveWorkflowProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
 import type { NotificationSendTo } from '@/components/workflows/triggers/sessionTriggerForm';
 import { SendToSelect } from '@/components/workflows/triggers/TriggerPopover';
-import { useNotifyMeChannelOptions } from '@/components/workflows/triggers/useTriggerThenOptions';
+import { useNotifyMeChannelOptions, type SendToOption } from '@/components/workflows/triggers/useTriggerThenOptions';
 import { Modal } from '@/modal';
 import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
 import { useFlowSheetGutterPx } from '@/modal/components/card/ModalCardFrame';
@@ -55,11 +55,28 @@ export function showMorningBriefSendSheet(props: SendProps): void {
         chrome: { kind: 'card', header: 'question', phonePresentation: 'sheet', scrollHost: 'bounded', bodyScroll: 'auto', dimensions: { size: 'md' }, testID: TEST_ID } });
 }
 
+/** The account a copy leaves from and whose it is; nothing for a connection this person can't read. */
+function describeSender({ label, accountName, ownerName }: SendToOption): string | undefined {
+    const account = accountName ?? label;
+    if (ownerName) return t('morningBrief.sendFrom', { account: t('waysToHelp.theirs', { account, owner: ownerName }) });
+    return accountName ? t('morningBrief.sendFrom', { account }) : undefined;
+}
+
+/** Who gets the copy, and from which account it comes. */
+export function MorningBriefSendTo({ options, to, onChange, failure }: Readonly<{ options: readonly SendToOption[]; to: NotificationSendTo | null;
+    onChange: (to: NotificationSendTo | null) => void }> & Pick<React.ComponentProps<typeof SendToSelect>, 'failure'>) {
+    const chosen = options.find(option => option.value === to?.channelId);
+    return <SendToSelect testID={`${TEST_ID}.to`} options={options} selected={to ? [to] : []} machineId={null}
+        description={chosen && describeSender(chosen)} failure={failure}
+        // One place: choosing another takes its turn.
+        onChange={next => onChange(next.at(-1) ?? null)} />;
+}
+
 /** One copy to one place: the person sees who gets it and every word of it, and Send is their approval of exactly that. */
 function MorningBriefSendSheet({ brief, lifetime, setChrome, onClose }: SendProps & CustomModalInjectedProps) {
     const gutter = useFlowSheetGutterPx();
-    const channels = useNotifyMeChannelOptions(true, lifetime);
     const [to, setTo] = React.useState<NotificationSendTo | null>(null);
+    const channels = useNotifyMeChannelOptions(true, lifetime, to);
     const [message, setMessage] = React.useState(() => writeMorningBriefText(brief, Date.now()));
     const [pending, setPending] = React.useState(false);
     const [problem, setProblem] = React.useState<string | null>(null);
@@ -92,9 +109,7 @@ function MorningBriefSendSheet({ brief, lifetime, setChrome, onClose }: SendProp
     return <ListPresentationProvider value="page" pageInsets="contained">
         <View style={[styles.body, { paddingHorizontal: gutter }]}>
             <ItemGroup surface="none" constrainToContentWidth={false}>
-                <SendToSelect testID={`${TEST_ID}.to`} options={options} selected={to ? [to] : []} machineId={null}
-                    // One place: choosing another takes its turn.
-                    onChange={next => { setProblem(null); setTo(next.at(-1) ?? null); }}
+                <MorningBriefSendTo options={options} to={to} onChange={next => { setProblem(null); setTo(next); }}
                     failure={channels.result?.kind === 'failed' ? { message: resolveWorkflowProblemPresentation(channels.result.error).message, retry: channels.retry } : null} />
             </ItemGroup>
             <SurfaceCard padding="none" style={styles.paper}>
