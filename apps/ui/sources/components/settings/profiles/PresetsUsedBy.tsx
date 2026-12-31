@@ -46,7 +46,7 @@ export function PresetsUsedBy({ startsAs, scope, testID }: Readonly<{ startsAs: 
 /** One preset by its kind and where its sessions start. */
 function PresetRow({ preset, testID, onOpen }: Readonly<{ preset: LaunchProfileV2; testID: string; onOpen?: () => void }>) {
     const { placement, checkout } = preset;
-    const target = typeof placement === 'object' && 'fixed' in placement ? placement.fixed : null;
+    const target = placement && typeof placement === 'object' && 'fixed' in placement ? placement.fixed : null;
     const machine = useServerScopedMachineLabel(target?.serverId, target?.machineId);
     const directory = resolveLaunchProfilePlacementDirectoryIntentV1(placement);
     return <Item testID={testID} title={getProfileDisplayName(projectAiLaunchProfileForLegacyUi(preset))}
