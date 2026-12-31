@@ -9,7 +9,7 @@ import { MainScreenHeader } from '@/components/navigation/shell/MainScreenHeader
 import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/CorePluginUiPresentationScope';
 import { readServiceCheckRouteParams } from '@/components/projects/deployments/deploymentNavigation';
 import { formatServiceCheckMoment } from '@/components/projects/deployments/formatServiceCheckMoment';
-import { metricCheckByline, MetricCheckActionsContext, metricCheckListFacts, metricCheckListRows, metricCheckPausedUntil, metricCheckState, metricCheckTitle, type MetricCheckListRow } from '@/components/projects/deployments/metricCheckRows';
+import { metricCheckByline, MetricCheckActionsContext, metricCheckListFacts, metricCheckListRows, metricCheckPausedUntil, metricCheckReadingLimits, metricCheckState, metricCheckTitle, type MetricCheckListRow } from '@/components/projects/deployments/metricCheckRows';
 import { ServiceCheckBars, type ServiceCheckBarCell } from '@/components/projects/deployments/ServiceCheckBars';
 import { SERVICE_CHECK_ROW_BARS, serviceCheckStatusWord } from '@/components/projects/deployments/serviceCheckPresentation';
 import { useMetricCheckNow, useMetricCheckRowActions } from '@/components/projects/deployments/useMetricCheckRowActions';
@@ -164,7 +164,9 @@ export function NumberCheckDetail(props: Readonly<{
     const [shown, setShown] = React.useState(RESULTS_FIRST);
     const [factsWidth, setFactsWidth] = React.useState<number | null>(null);
     const title = metricCheckTitle(metric);
-    const limit = metric.limits.kind === 'available' ? metric.limits.value[0] ?? null : null;
+    const last = readings.at(-1);
+    const compared = metricCheckReadingLimits(metric, last);
+    const limit = compared.kind === 'available' ? compared.value[0] ?? null : null;
     const sided = limit && limit.direction !== 'either' ? { side: limit.direction, limit: formatCheckNumber(limit.value) } : null;
     const facts = React.useMemo(() => readNumberCheckFacts(readings.slice(-NUMBER_CHECK_LOOKS), limit), [readings, limit]);
     const listed = metricCheckListFacts(row);
@@ -175,12 +177,12 @@ export function NumberCheckDetail(props: Readonly<{
     const unitText = metric.unit.kind === 'available' ? metric.unit.value : null;
     const numberText = (value: number) => [formatCheckNumber(value), unitText].filter(Boolean).join(' ');
     /** What one look found, in the words its row in Monitoring uses. */
-    const word = (state: MetricCheckRow['state']) => metricCheckState({ ...metric, state })?.label ?? serviceCheckStatusWord('up');
-    const wordAt = new Map(readings.map(reading => [reading.at, word({ kind: reading.state })]));
+    const word = (state: MetricCheckRow['state'], reading?: MetricCheckReading) =>
+        metricCheckState({ ...metric, state }, reading)?.label ?? serviceCheckStatusWord('up');
+    const wordAt = new Map(readings.map(reading => [reading.at, word({ kind: reading.state }, reading)]));
     const cell = (bar: (typeof bars)[number]): ServiceCheckBarCell => ({ key: bar.key, tone: bar.tone,
         label: bar.observedAt === null ? t('projects.deployments.healthNotChecked') : formatServiceCheckMoment(bar.observedAt, nowMs),
         ...(bar.observedAt === null ? {} : { valueLabel: wordAt.get(bar.observedAt) }) });
-    const last = readings.at(-1);
     const { kind } = metric.state;
     const past = kind === 'crossed' || kind === 'crossed_second_limit';
     const unread = kind === 'source_not_reachable';
@@ -199,7 +201,7 @@ export function NumberCheckDetail(props: Readonly<{
     // Until older looks are read, the first bar is only the first one shown.
     const firstBar = !looks.loaded ? '' : last === undefined ? t('viewChecks.noneYet')
         : readings.length >= NUMBER_CHECK_LOOKS ? t('viewChecks.checksAgo', { count: NUMBER_CHECK_LOOKS }) : looks.complete && since ? t('viewChecks.firstLook', { date: since }) : since ?? '';
-    const lastBar = waiting ? t(`${m}.waiting`) : !looks.loaded ? '' : word(last ? { kind: last.state } : metric.state);
+    const lastBar = waiting ? t(`${m}.waiting`) : !looks.loaded ? '' : word(last ? { kind: last.state } : metric.state, last);
     const strip = [
         { key: 'latest', label: title, value: listed.valueText ?? '—', ...(sided ? { detail: t('viewChecks.latestLimit', sided) } : facts.sealed ? { detail: t(`${n}.notHere`) } : {}) },
         { key: 'average', label: t(`${m}.average`), value: facts.counted.average === null ? '—' : numberText(facts.counted.average),
@@ -238,7 +240,7 @@ export function NumberCheckDetail(props: Readonly<{
             title={(paused ? pausedUntil : null) ?? word(metric.state)} description={t(paused ? 'viewChecks.pausedLine' : 'viewChecks.stoppedForGood')}
             action={goOn ? { testID: 'number-check.go-on', label: t(paused ? 'viewChecks.goOnNow' : `${n}.startAgain`), loading: rowActions.busy, onPress: () => goOn() } : null} /> : null}
         {past && last ? <PageNotice testID="number-check.past" iconName="warning-circle" tone={kind === 'crossed_second_limit' ? 'danger' : 'warning'}
-            title={sided ? t('viewChecks.pastOn', { ...sided, day: formatWithCachedDateTimeFormatter(last.at, undefined, { weekday: 'long' }) }) : word(metric.state)}
+            title={sided ? t('viewChecks.pastOn', { ...sided, day: formatWithCachedDateTimeFormatter(last.at, undefined, { weekday: 'long' }) }) : word(metric.state, last)}
             description={sided ? t('viewChecks.messageWords', sided) : metricCheckByline(row)} />
             : unread ? <PageNotice testID="number-check.unread" iconName="warning-circle" tone="warning" title={word(metric.state)} description={metricCheckByline(row)} /> : null}
         <ItemGroup surface="none" testID="number-check.recent"><View style={styles.bars}>
@@ -267,7 +269,7 @@ export function NumberCheckDetail(props: Readonly<{
         </ItemGroup> : null}
         {readings.length > 0 ? <ItemGroup title={t('projects.deployments.services.recentResults')} description={t('projects.deployments.services.recentResultsBody')} testID="number-check.results">
             {[...readings].reverse().slice(0, shown).map((reading, index, page) => {
-                const state = metricCheckState({ ...metric, state: { kind: reading.state } });
+                const state = metricCheckState({ ...metric, state: { kind: reading.state } }, reading);
                 return <Item key={reading.at} testID={`number-check.result.${reading.at}`} mode="info" wrapDetail subtitle={lookedAt(reading.at)} {...(index === page.length - 1 ? { showDivider: false } : {})}
                     title={<InlineStatus tone={state?.tone === 'warning' || state?.tone === 'danger' ? state.tone : 'secondary'} label={state?.label ?? serviceCheckStatusWord('up')} />}
                     detail={reading.value.kind === 'available' ? numberText(reading.value.value) : undefined} />;

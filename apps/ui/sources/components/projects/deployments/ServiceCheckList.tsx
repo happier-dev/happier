@@ -381,7 +381,7 @@ function ServiceCheckListBody(
         />
       ),
       bylineLead: (row, layout) =>
-        layout?.fieldColumns !== true && (row.kind === 'metricCheck' ? metricCheckSpeaks(row.metric)
+        layout?.fieldColumns !== true && (row.kind === 'metricCheck' ? metricCheckSpeaks(row)
           : checkStateSpeaks(row, factsOf(row), staleOf(row))) && (inCard || !staleOf(row))
           ? state(row)
           : null,
@@ -447,7 +447,7 @@ function ServiceCheckListBody(
         const facts = factsOf(row);
         const { title, status, valueText, ruleText } = facts;
         if (row.kind === 'metricCheck') {
-          return [title, valueText, metricCheckState(row.metric)?.label, metricCheckByline(row)].filter(Boolean).join(', ');
+          return [title, valueText, metricCheckState(row.metric, row.readings.at(-1))?.label, metricCheckByline(row)].filter(Boolean).join(', ');
         }
         const result = !serviceCheckEnabled(row) ? [t(`${k}.paused`)]
           : staleOf(row) ? [checkStaleStateLabel(facts)]
@@ -686,7 +686,7 @@ const CheckState = React.memo(function CheckState(
     </Text>
   );
   if (props.row.kind === 'metricCheck') {
-    const said = metricCheckState(props.row.metric);
+    const said = metricCheckState(props.row.metric, props.row.readings.at(-1));
     return !said ? null : said.tone === null ? quiet(said.label)
       : <Status tone={said.tone} label={said.label} presentation="inline" />;
   }
@@ -721,7 +721,7 @@ function checkBylineEmpty(row: ServiceCheckRow, facts: ServiceCheckListFacts, st
 }
 
 /** A state with a tone stands before the line on a phone; a quiet one (not looked yet, not shown here) runs in it. */
-const metricCheckSpeaks = (metric: MetricCheckListRow['metric']): boolean => Boolean(metricCheckState(metric)?.tone);
+const metricCheckSpeaks = (row: MetricCheckListRow): boolean => Boolean(metricCheckState(row.metric, row.readings.at(-1))?.tone);
 
 /**
  * Line 2 of a check of a number: its limit and how often it looks, else since when it is past it, until when it is
@@ -736,8 +736,8 @@ const MetricCheckByline = React.memo(function MetricCheckByline(
   const meta = { ...Typography.variant('meta'), color: theme.colors.text.secondary, flexShrink: 1 } as const;
   const now = useMetricCheckNow(row.metric).words;
   const words = metricCheckByline(row, now);
-  const speaks = metricCheckSpeaks(row.metric);
-  const quietState = speaks ? null : metricCheckState(row.metric)?.label;
+  const speaks = metricCheckSpeaks(row);
+  const quietState = speaks ? null : metricCheckState(row.metric, row.readings.at(-1))?.label;
   // Why one of the person's own needs them stands in its tone, as a failing address says it.
   const tone = !row.metric.canChange ? null : facts.lastTone === 'danger' ? theme.colors.state.danger.textForeground
     : facts.lastTone === 'warning' ? theme.colors.state.warning.textForeground : null;
@@ -750,7 +750,7 @@ const MetricCheckByline = React.memo(function MetricCheckByline(
   // Nobody looks at a paused or stopped one: it says so and what it would look for, not its old looks.
   if (now && row.readings.length === 0) return line(words);
   if (metricCheckRests(row.metric)) return line([quietState, words].filter(Boolean).join(' · '));
-  const fineAlone = row.metric.state.kind === 'fine' && row.metric.canChange && row.readings.length > 0;
+  const fineAlone = row.metric.state.kind === 'fine' && quietState === null && row.metric.canChange && row.readings.length > 0;
   return (
     <View style={{ gap: theme.space.s4, minWidth: 0, flexShrink: 1 }}>
       {row.readings.length > 0 ? (

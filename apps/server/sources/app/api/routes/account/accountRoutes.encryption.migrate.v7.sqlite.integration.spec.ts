@@ -1579,6 +1579,7 @@ describe("account encryption migration .7 SQLite matrix", () => {
         const oldestCheckId = randomUUID();
         const newestCheckId = randomUUID();
         const triggerId = randomUUID();
+        const machineTriggerId = randomUUID();
         const observationTemplate = (templateVersion: number) => JSON.stringify({ kind: "observationOnly", templateVersion });
         const check = retainFinished ? await db.automation.create({ data: {
             accountId, name: "Hosted check", targetType: null, templateVersion: 1, templateCiphertext: observationTemplate(1),
@@ -1587,16 +1588,65 @@ describe("account encryption migration .7 SQLite matrix", () => {
         const failed = { at: 2000, period, outcome: "failed", reason: "private failure detail" };
         const crossed = { at: 3000, period, outcome: "crossed", value: 19, limits: [5, 10] };
         const measuredPayload = { sealed: "retained-observation-state", reading: crossed };
-        if (check) {
+        const scriptReadings = [
+            { at: 1000, outcome: "good" as const, value: 29, limits: [24] },
+            { at: 2000, outcome: "crossed" as const, value: 19, limits: [24] },
+        ];
+        const scriptReadingHistory = [
+            { runId: newestId, reading: scriptReadings[1]! },
+            { runId: oldestId, reading: scriptReadings[0]! },
+        ];
+        const createTeamReader = async () => {
+            const reader = await createRecipient("e2ee", 39);
+            const sourceOwner = await db.account.create({ data: { encryptionMode: "plain" } });
+            const team = await db.team.create({ data: { name: "Number Check readers" } });
+            const artifact = await db.artifact.create({ data: { id: randomUUID(), accountId: sourceOwner.id,
+                header: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ kind: "workflow-definition.v1" })),
+                body: privacyKit.decodeBase64(encodePlainArtifactStoredContent({})),
+                dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER),
+            } });
+            await db.artifactGrant.create({ data: { principalKind: "team", artifactId: artifact.id,
+                teamId: team.id, accessLevel: "view", createdByAccountId: sourceOwner.id } });
+            await db.teamMembership.createMany({ data: [accountId, reader.id].map(memberId => ({
+                teamId: team.id, accountId: memberId, role: "member",
+            })) });
+            const readerAccount = await db.account.findUniqueOrThrow({ where: { id: reader.id } });
+            const { contentKeyFingerprint } = deriveAccountEncryptionMigrationKeyFingerprints(readerAccount);
+            if (!contentKeyFingerprint) throw new Error("Missing the Team reader's content key fingerprint");
+            const encryption: AvailableAutomationAccountEncryptionV1 = { kind: "available",
+                witness: { mode: "e2ee", version: reader.seq, contentKeyFingerprint },
+                material: createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: "e2ee",
+                    material: { type: "legacy", secret: reader.recoverySecret, contentRoot: deriveAccountContentRootV2(reader.recoverySecret) } }),
+            };
+            return { accountId: reader.id, encryption, sourceArtifactId: artifact.id, visibleTeamId: team.id };
+        };
+        const teamReader = check ? await createTeamReader() : null;
+        if (check && teamReader) {
             for (const [id, checkId, createdAt] of [
                 [oldestId, oldestCheckId, new Date(1000)], [newestId, newestCheckId, new Date(2000)],
             ] as const) {
                 await db.automationRun.create({ data: {
-                    id, accountId, originKind: "direct", causeKind: null,
+                    id, accountId, linkedAccountId: accountId, automationId: check.id, originKind: "automation",
+                    sourceArtifactId: teamReader.sourceArtifactId, visibleTeamId: teamReader.visibleTeamId,
+                    triggerId: machineTriggerId, causeKind: "trigger", causeTriggerKind: "schedule", causeTriggerRevision: 1,
+                    causeOccurredAt: createdAt, causeScheduledFor: createdAt,
+                    occurrenceKey: deriveAutomationOccurrenceKeyV1({
+                        triggerId: machineTriggerId, evidence: { v: 1, kind: "schedule", scheduledFor: createdAt.getTime() },
+                    }),
                     state: "succeeded", workflowCustodyState: "settled", startedAt: createdAt,
                     createdAt, finishedAt: createdAt, scheduledAt: createdAt, dueAt: createdAt, revision: 3, originDeliveryAckRevision: 3,
                     workflowAcceptedSnapshotEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
                         mode: "plain", binding: { v: 1, purpose: "accepted_snapshot", accountId, runId: id }, acceptedSnapshot: snapshot,
+                    })),
+                } });
+                const recordId = randomUUID();
+                await db.workflowRunInvocation.create({ data: {
+                    id: recordId, runId: id, sequence: 0n, memberOrdinal: 0n, attempt: 0n, lifecycle: "completed",
+                    contentEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+                        mode: "plain", binding: { ...binding, runId: id, recordId },
+                        progress: { kind: "happier.workflow-progress.v1", blockKind: "root", attempt: "0",
+                            invocationPath: { blockId: "$root", scope: [] }, logicalInvocationRecordId: recordId,
+                            checkReading: scriptReadings[id === oldestId ? 0 : 1] },
                     })),
                 } });
                 await db.automationRun.create({ data: {
@@ -1669,13 +1719,16 @@ describe("account encryption migration .7 SQLite matrix", () => {
         const headers = { "x-test-user-id": accountId, ...currentCompatibilityHeaders() };
         try {
             registerWorkflowRunStorageRoutes(app);
-            const readCheckHistory = async () => {
-                const result = await app.inject({ method: "POST", url: WORKFLOW_RUN_STORAGE_HTTP_PATH, headers,
-                    payload: { operation: "readings", triggerIds: [triggerId] } });
+            const readCheckHistory = async (id = triggerId, readerAccountId = accountId) => {
+                const result = await app.inject({ method: "POST", url: WORKFLOW_RUN_STORAGE_HTTP_PATH,
+                    headers: { ...headers, "x-test-user-id": readerAccountId },
+                    payload: { operation: "readings", triggerIds: [id] } });
                 expect(result.statusCode, result.body).toBe(200);
-                return WorkflowRunReadingsResultV1Schema.parse(result.json()).readingsByTriggerId[triggerId];
+                return WorkflowRunReadingsResultV1Schema.parse(result.json()).readingsByTriggerId[id];
             };
-            if (check) {
+            if (check && teamReader) {
+                expect(await readCheckHistory(machineTriggerId)).toEqual(scriptReadingHistory);
+                expect(await readCheckHistory(machineTriggerId, teamReader.accountId)).toEqual(scriptReadingHistory);
                 expect(await readCheckHistory()).toEqual([{ runId: newestCheckId, reading: crossed }, { runId: oldestCheckId, reading: crossed }]);
             }
             for (const toMode of ["e2ee", "plain"] as const) {
@@ -1868,6 +1921,25 @@ describe("account encryption migration .7 SQLite matrix", () => {
                     if (firstSwitch) {
                         expect(parseWorkflowStoredContentEnvelopeV1(newest.workflowAcceptedSnapshotEnvelope)?.t).toBe("encrypted");
                         expect(newest.originDeliveryAckRevision).toBe(newest.revision);
+                        if (!teamReader) throw new Error("Missing the Team reader fixture");
+                        for (const reader of [{ accountId, encryption: null }, teamReader]) {
+                            const scriptHistory = await readCheckHistory(machineTriggerId, reader.accountId);
+                            const [convertedReading, retainedReading] = scriptHistory ?? [];
+                            expect.soft(retainedReading, reader.accountId).toEqual(scriptReadingHistory[1]);
+                            expect(convertedReading?.runId).toBe(newestId);
+                            if (!convertedReading || 'reading' in convertedReading) throw new Error("Missing converted script progress");
+                            const { keyCensus: census, rootProgress } = convertedReading;
+                            const encryption = reader.encryption ?? encryptionFor(census.ownerAccountCurrentness);
+                            const key = await resolveWorkflowRunDataKeyV1({ encryption, census });
+                            if (key.kind !== "available") throw new Error(key.kind);
+                            const index = rootProgress.index;
+                            const looked = openWorkflowProgressSnapshotV1({ ...key.encryption.runCrypto,
+                                binding: { ...binding, runId: newestId, recordId: index.id },
+                                envelope: parseWorkflowStoredContentEnvelopeV1(rootProgress.contentEnvelope),
+                            });
+                            expect.soft(looked.kind === "available" ? looked.content.checkReading : null, reader.accountId)
+                                .toEqual(scriptReadings[1]);
+                        }
                         const retained = { at: crossed.at, period, outcome: crossed.outcome };
                         const stored = await db.automationRunEvent.findMany({
                             where: { runId: { in: [oldestCheckId, newestCheckId] }, type: { in: [hostedAlertObservationEvent, hostedAlertReadingEvent] } },

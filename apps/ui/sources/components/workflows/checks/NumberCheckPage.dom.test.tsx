@@ -4,6 +4,8 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
 
+import type { MetricCheckReading, MetricCheckRow } from '@/components/workflows/checks/monitoringMetricChecks';
+
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.mock('react-native', async () => {
     const { getVitestNodeBuiltin } = await import('@/dev/vitestNodeBuiltins');
@@ -26,12 +28,16 @@ function onAComputer() {
     window.dispatchEvent(new Event('resize'));
 }
 
-async function openPage(scene: string) {
+function openPage(scene: string) {
+    return renderPage(<ViewCheckSpecimen scene={scene} name="Orders" />);
+}
+
+async function renderPage(content: React.ReactElement) {
     const container = document.createElement('div');
     document.body.append(container);
     const root = createRoot(container);
     // The phone's header loads its Account button on demand, and that one reads who is signed in.
-    await act(async () => root.render(<InjectedAuthProvider credentials={null}><ViewCheckSpecimen scene={scene} name="Orders" /></InjectedAuthProvider>));
+    await act(async () => root.render(<InjectedAuthProvider credentials={null}>{content}</InjectedAuthProvider>));
     close = async () => { await act(async () => root.unmount()); container.remove(); };
     const find = (id: string) => container.querySelector<HTMLElement>(`[data-testid="${id}"]`);
     const shown = (id: string) => vi.waitFor(async () => { await act(async () => {}); expect(find(id), id).not.toBeNull(); }, { timeout: 15_000 });
@@ -130,6 +136,46 @@ it('says of an encrypted Account’s check that its numbers stay unread here, ne
     expect(page.text('number-check.limit')).toContain('Number not shown here');
     // Its looks still count, and so do the times it told.
     expect(page.text('number-check.happened')).toMatch(/^21 days since /u);
+});
+
+it('shows retained outcomes and times without revealing an authored limit in its summary', async () => {
+    const { metricCheckListRows } = await import('@/components/projects/deployments/metricCheckRows');
+    const { formatServiceCheckMoment } = await import('@/components/projects/deployments/formatServiceCheckMoment');
+    const { NumberCheckDetail } = await import('@/components/workflows/checks/NumberCheckPage');
+    const firstAt = new Date(2026, 11, 30, 12, 7).getTime();
+    const latestAt = new Date(2026, 11, 30, 12, 12).getTime();
+    const nowMs = new Date(2026, 11, 30, 12, 20).getTime();
+    const unavailable = { kind: 'unavailable' } as const;
+    const metric: MetricCheckRow = {
+        key: 'orders', automationId: 'orders-check', triggerId: 'daily', name: 'Orders', projectId: null,
+        sourceKind: 'workflow_metric', looker: 'computer', destination: { kind: 'workflow_trigger' },
+        lastValue: unavailable, unit: unavailable, limits: { kind: 'available', value: [{ value: 50, direction: 'below' }] },
+        lastReadingAt: null, state: unavailable, canChange: true, setUpBy: null,
+        trigger: { kind: 'schedule', schedule: { kind: 'once', scheduledAt: firstAt } },
+    };
+    const readings: readonly MetricCheckReading[] = [
+        { runId: 'first', at: firstAt, value: unavailable, state: 'fine' },
+        { runId: 'latest', at: latestAt, value: unavailable, state: 'crossed' },
+    ];
+    const [row] = metricCheckListRows({ serverId: 'home', accountId: 'viewer' }, [metric], new Map([[metric.key, readings]]));
+    const page = await renderPage(<NumberCheckDetail row={row!}
+        looks={{ loaded: true, complete: true, reading: false, failed: false, read: async () => {} }}
+        record={null} change={null} sealed={false} viewTitle={null} looker={null}
+        channelOptions={null} onOpenView={null} onOpenWorkflow={() => {}} nowMs={nowMs} />);
+
+    const latest = page.text(`number-check.result.${latestAt}`);
+    expect(latest).toContain('Past the limit');
+    expect(latest).toContain(formatServiceCheckMoment(latestAt, nowMs));
+    const first = page.text(`number-check.result.${firstAt}`);
+    expect(first).toContain('Passing');
+    expect(first).toContain(formatServiceCheckMoment(firstAt, nowMs));
+    expect(page.text('number-check.state')).toMatch(/Past the limit.+checked /u);
+    for (const section of ['past', 'header', 'facts', 'results']) {
+        const summary = page.text(`number-check.${section}`);
+        expect(summary).not.toBeNull();
+        expect(summary).not.toMatch(/\b50\b/u);
+    }
+    expect(page.text('number-check.limit')).toContain('Number not shown here');
 });
 
 it('looks when it is asked, says so in the button’s place, and shows the new result where the last one stood', async () => {

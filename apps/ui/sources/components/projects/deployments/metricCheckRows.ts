@@ -10,7 +10,7 @@ import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFo
 import { findLast } from '@/utils/findLast';
 
 import { formatServiceCheckMoment } from './formatServiceCheckMoment';
-import { SERVICE_CHECK_ROW_BARS, type ServiceCheckListFacts, type ServiceCheckStatus } from './serviceCheckPresentation';
+import { SERVICE_CHECK_ROW_BARS, serviceCheckStatusWord, type ServiceCheckListFacts, type ServiceCheckStatus } from './serviceCheckPresentation';
 
 const n = 'projects.deployments.monitoring.metric' as const;
 
@@ -81,23 +81,31 @@ function limitText(limit: MetricCheckLimit): string {
   return text.replaceAll(' ', '\u00A0');
 }
 
+/** The limit a read-only history surface can show with this reading. */
+export function metricCheckReadingLimits(
+  { limits }: Pick<MetricCheckRow, 'limits'>, reading?: MetricCheckReading,
+): MetricCheckRow['limits'] {
+  return reading?.value.kind === 'unavailable' ? { kind: 'unavailable' } : limits;
+}
+
 /** The limit a crossed check is past, not always the first one. */
-function crossedLimit({ limits, state }: MetricCheckRow): MetricCheckLimit | undefined {
+function crossedLimit({ state }: MetricCheckRow, limits: MetricCheckRow['limits']): MetricCheckLimit | undefined {
   return limits.kind !== 'available' ? undefined
     : (state.kind === 'crossed_second_limit' ? limits.value[1] : undefined) ?? limits.value[0];
 }
 /** "Below 50" says it is past its limit and which; a limit on both sides can't say which one. */
-function pastLimitText(metric: MetricCheckRow): string | null {
-  const limit = crossedLimit(metric);
+function pastLimitText(metric: MetricCheckRow, limits: MetricCheckRow['limits']): string | null {
+  const limit = crossedLimit(metric, limits);
   return limit && limit.direction !== 'either' ? limitText(limit) : null;
 }
 
-/** The state in words, with its tone; a check that is fine says nothing. */
-export function metricCheckState(metric: MetricCheckRow): Readonly<{ tone: 'warning' | 'danger' | null; label: string }> | null {
+/** The state in words, with its tone. A passing result without a measurement still has a status. */
+export function metricCheckState(metric: MetricCheckRow, reading?: MetricCheckReading): Readonly<{ tone: 'warning' | 'danger' | null; label: string }> | null {
+  const limits = metricCheckReadingLimits(metric, reading);
   switch (metric.state.kind) {
-    case 'fine': return null;
-    case 'crossed': return { tone: 'warning', label: pastLimitText(metric) ?? t(`${n}.pastLimit`) };
-    case 'crossed_second_limit': return { tone: 'danger', label: pastLimitText(metric) ?? t(`${n}.pastSecond`) };
+    case 'fine': return reading?.value.kind === 'unavailable' ? { tone: null, label: serviceCheckStatusWord('up') } : null;
+    case 'crossed': return { tone: 'warning', label: pastLimitText(metric, limits) ?? t(`${n}.pastLimit`) };
+    case 'crossed_second_limit': return { tone: 'danger', label: pastLimitText(metric, limits) ?? t(`${n}.pastSecond`) };
     case 'source_not_reachable': return { tone: 'warning', label: t(`${n}.cantRead`) };
     case 'not_enough_data': return { tone: null, label: t(`${n}.tooFew`) };
     case 'not_looked_yet': return { tone: null, label: t('projects.deployments.monitoring.waiting') };
@@ -152,10 +160,12 @@ function daysWithinLimit(readings: readonly MetricCheckReading[], nowMs = Date.n
 export function metricCheckByline(row: MetricCheckListRow, now: string | null = null): string {
   const { metric } = row;
   const { state, lastReadingAt } = metric;
-  // The state beside it already names the limit it is past, and one that can't be read isn't about its limit.
-  const limit = state.kind === 'source_not_reachable' || (isCrossed(state.kind) && pastLimitText(metric)) ? undefined : crossedLimit(metric);
+  const latest = row.readings.at(-1);
+  const limits = metricCheckReadingLimits(metric, latest);
+  // A crossed state names the recorded limit when the reading carries one.
+  const limit = state.kind === 'source_not_reachable' || (isCrossed(state.kind) && pastLimitText(metric, limits)) ? undefined : crossedLimit(metric, limits);
   if (now) return [limit ? limitText(limit) : null, now].filter(Boolean).join(' · ');
-  const reason = state.kind === 'source_not_reachable' ? row.readings.at(-1)?.reason : undefined;
+  const reason = state.kind === 'source_not_reachable' ? latest?.reason : undefined;
   const since = isCrossed(state.kind) ? crossedSince(row.readings) : null;
   const readAt = lastReadingAt === null ? null : formatServiceCheckMoment(lastReadingAt);
   const parts = [
@@ -164,7 +174,8 @@ export function metricCheckByline(row: MetricCheckListRow, now: string | null = 
     state.kind === 'unavailable' && !limit && metric.sourceKind !== 'list' ? t(`${n}.notHereWhy`) : null,
     limit ? limitText(limit) : null,
     since !== null ? t(`${n}.since`, { time: formatServiceCheckMoment(since) })
-      : isCrossed(state.kind) && readAt ? t('projects.deployments.monitoring.checkedAt', { time: readAt }) : null,
+      : (isCrossed(state.kind) || (state.kind === 'fine' && latest?.value.kind === 'unavailable')) && readAt
+        ? t('projects.deployments.monitoring.checkedAt', { time: readAt }) : null,
     state.kind === 'fine' || metricCheckRests(metric) || (state.kind === 'unavailable' && (limit || metric.sourceKind === 'list')) || state.kind === 'not_looked_yet' || state.kind === 'not_enough_data' ? formatTriggerSummary(metric.trigger) : null,
     metric.canChange ? null
       : metric.setUpBy ? t('projects.deployments.monitoring.setUpBy', { name: metric.setUpBy }) : t(`${n}.somebodyElse`),
@@ -178,6 +189,7 @@ export function metricCheckListFacts(row: MetricCheckListRow): ServiceCheckListF
   const { lastValue, unit } = metric;
   const window = row.readings.slice(-SERVICE_CHECK_ROW_BARS);
   const status = STATUS[metric.state.kind];
+  const limits = metricCheckReadingLimits(metric, row.readings.at(-1));
   const crossed = isCrossed(metric.state.kind);
   const unread = metric.state.kind === 'source_not_reachable';
   return {
@@ -197,7 +209,7 @@ export function metricCheckListFacts(row: MetricCheckListRow): ServiceCheckListF
     valueText: unread ? '—' : lastValue.kind === 'available'
       ? [formatCheckNumber(lastValue.value), unit.kind === 'available' ? unit.value : null].filter(Boolean).join(' ') : null,
     valueLabel: null,
-    ruleText: metric.limits.kind === 'available' && metric.limits.value[0] ? limitText(metric.limits.value[0]) : null,
+    ruleText: limits.kind === 'available' && limits.value[0] ? limitText(limits.value[0]) : null,
     uptimePercent: daysWithinLimit(row.readings), failingSince: null, causeText: null, observationDisclosure: null, observerMachineId: null,
   };
 }

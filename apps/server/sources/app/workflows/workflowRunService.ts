@@ -2735,18 +2735,19 @@ export async function readWorkflowRunReadings(input: Readonly<{
         const candidates = hasMore ? rows.slice(0, CHECK_READING_LOOKS_PER_TRIGGER) : rows;
         const machineCandidates = candidates.filter(row => row.readingJson === null && row.recordId !== null);
         const roots = new Map<string, InvocationRow>();
-        const facts: Array<Prisma.AutomationRunGetPayload<{ select: typeof workflowRunAccessFactsSelect & { id: true } }>> = [];
+        const readingAccessFacts = { id: true, ...workflowRunAccessFactsSelect, workflowAcceptedSnapshotEnvelope: true } as const;
+        const facts: Array<Prisma.AutomationRunGetPayload<{ select: typeof readingAccessFacts }>> = [];
         for (const chunk of portableQueryChunks({ values: machineCandidates, bindingsPerValue: 1, fixedBindings: 2 })) {
             facts.push(...await tx.automationRun.findMany({
                 where: { id: { in: chunk.map(row => row.runId) } },
-                select: { id: true, ...workflowRunAccessFactsSelect },
+                select: readingAccessFacts,
             }));
             const rows = await tx.workflowRunInvocation.findMany({
                 where: { id: { in: chunk.flatMap(row => row.recordId ? [row.recordId] : []) } }, select: invocationSelect,
             });
             for (const row of rows) roots.set(row.runId, row);
         }
-        const readKeys = createWorkflowRunKeyProjectionReader(accountId, "caller", authentication);
+        const readKeys = createWorkflowRunKeyProjectionReader(accountId, "caller", authentication, true);
         const keys = await withWorkflowRunAccess(() => readKeys(tx, facts));
         const grouped = new Map<string, WorkflowRunReadingEntryV1[]>();
         for (const candidate of candidates) {
