@@ -11292,7 +11292,7 @@ describe('PluginSurfacePlacementHost', () => {
         } finally { await screen.unmount(); }
     });
 
-    it('gives a kept page its current address while the Home is offline', async () => {
+    it.each(['Home', 'computer'] as const)('gives a kept page its current address while the %s is offline', async (away) => {
         const { PluginSurfacePlacementHost } = await import('./PluginSurfaceHost');
         const { storage } = await import('@/sync/domains/state/storage');
         const { invalidateAccountEncryptionModeCache } = await import('@/sync/api/account/apiAccountEncryptionMode');
@@ -11316,7 +11316,12 @@ describe('PluginSurfacePlacementHost', () => {
             return offline && path === '/v1/account/encryption/currentness'
                 ? Response.json({ error: 'unavailable' }, { status: 503 }) : undefined;
         }, { serverIdentityId: 'srv_server_1', requestOwnsReachabilityProbes: true });
-        const changeHome = async (next: 'offline' | 'online') => {
+        const change = async (next: 'offline' | 'online') => {
+            if (away === 'computer') {
+                pluginSurfaceConnectivity.machineOnlineById.set('machine_1', next === 'online');
+                applyPluginSurfaceConnectivity();
+                return;
+            }
             offline = next === 'offline';
             await act(async () => {
                 await invalidateAllServerReachabilitySupervisors();
@@ -11334,13 +11339,15 @@ describe('PluginSurfacePlacementHost', () => {
             placement={generatedReactNativePlacement({ occurrenceId: 'browser-kept-address-generation-44' })}
             resourceBrowserTarget={target} machineId="machine_1" serverId="server_1"
             pluginUiProjection={projection} platform="web" subPath={subPath} />;
-        const waiting = () => screen.findAll(node => typeof node.props.testID === 'string'
-            && node.props.testID.startsWith('plugin-surface-unavailable-diagnostic-account_encryption_mode')).length > 0;
+        const waiting = () => away === 'computer'
+            ? (reactNativeSurfaceProps.at(-1) as { interactionEnabled: boolean }).interactionEnabled === false
+            : screen.findAll(node => typeof node.props.testID === 'string'
+                && node.props.testID.startsWith('plugin-surface-unavailable-diagnostic-account_encryption_mode')).length > 0;
         const screen = await renderScreen(renderPage('notes/a'));
         try {
             await vi.waitFor(() => expect(screen.findByTestId('kept-page:notes/a')).not.toBeNull());
             const admitted = context!;
-            await changeHome('offline');
+            await change('offline');
             await vi.waitFor(() => expect(waiting()).toBe(true));
 
             await screen.update(renderPage('notes/b'));
@@ -11351,7 +11358,7 @@ describe('PluginSurfacePlacementHost', () => {
             expect(context!.hostApi).toBe(admitted.hostApi);
             expect(context!.surface).toBe(admitted.surface);
 
-            await changeHome('online');
+            await change('online');
             await vi.waitFor(() => expect(waiting()).toBe(false));
             expect(screen.findByTestId('kept-page:notes/b')).not.toBeNull();
             expect(mounts).toEqual(['mount']);

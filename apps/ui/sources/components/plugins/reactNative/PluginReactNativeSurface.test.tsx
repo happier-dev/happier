@@ -773,7 +773,7 @@ describe('PluginReactNativeSurface', () => {
             expect(screen.findByTestId('plugin-native-private-generation:generation-a')).toBeTruthy();
 
             await screen.update(element({
-                renderContext: renderContext('offline-successor-view'),
+                renderContext: renderContext('interactive-view'),
                 generation: 'generation-b',
                 interactionEnabled: false,
                 presentationActive: true,
@@ -790,7 +790,7 @@ describe('PluginReactNativeSurface', () => {
             expect(spinnerStrip().props.style.animationName).toBe('happierActivitySpinnerFilmstrip');
 
             await screen.update(element({
-                renderContext: renderContext('offline-successor-view'),
+                renderContext: renderContext('interactive-view'),
                 generation: 'generation-b',
                 interactionEnabled: false,
                 presentationActive: false,
@@ -800,7 +800,7 @@ describe('PluginReactNativeSurface', () => {
             expect(screen.findByTestId('plugin-native-private-generation:generation-b')).toBeNull();
 
             await screen.update(element({
-                renderContext: renderContext('offline-successor-view'),
+                renderContext: renderContext('interactive-view'),
                 generation: 'generation-b',
                 interactionEnabled: false,
                 presentationActive: true,
@@ -808,12 +808,25 @@ describe('PluginReactNativeSurface', () => {
             expect(spinnerStrip().props.style.animationName).toBe('happierActivitySpinnerFilmstrip');
             expect(screen.findByTestId('plugin-native-private-generation:generation-a')).toBeTruthy();
             expect(module.renderSurface).toHaveBeenCalledTimes(1);
+
+            // A new address reaches the retained page without the successor's bindings.
+            await screen.update(element({
+                renderContext: renderContext('offline-successor-view'),
+                generation: 'generation-b',
+                interactionEnabled: false,
+                presentationActive: true,
+            }));
+            expect(module.renderSurface).toHaveBeenLastCalledWith(
+                expect.objectContaining({ subPath: 'offline-successor-view' }),
+            );
+            expect(screen.findByTestId('plugin-native-private-generation:generation-a')).toBeTruthy();
+            expect(screen.findByTestId('plugin-native-private-generation:generation-b')).toBeNull();
         } finally {
             adapter.dispose();
         }
     });
 
-    it('follows the current theme while an offline snapshot retains the last interactive context', async () => {
+    it('follows the current theme and address while an offline snapshot retains the last interactive context', async () => {
         const { PluginReactNativeSurface } = await import('./PluginReactNativeSurface');
         const lightSurface = createPluginSurfaceContextFixture({
             target: { kind: 'session', sessionId: 'session-1' },
@@ -837,6 +850,7 @@ describe('PluginReactNativeSurface', () => {
             signal: new AbortController().signal,
             subPath,
         });
+        const interactive = renderContext(lightSurface, 'interactive-view');
         const seen: RenderContext[] = [];
         const module: PluginReactNativeSurfaceModule = {
             renderSurface: vi.fn((context: RenderContext) => {
@@ -856,7 +870,7 @@ describe('PluginReactNativeSurface', () => {
 
         try {
             const screen = await renderScreen(element({
-                renderContext: renderContext(lightSurface, 'interactive-view'),
+                renderContext: interactive,
                 interactionEnabled: true,
             }));
             await screen.update(element({
@@ -865,9 +879,12 @@ describe('PluginReactNativeSurface', () => {
             }));
 
             // The mounted tree stays the last interactive generation (same
-            // subPath), but how it is painted is a current host fact.
+            // signal and Host API), but how it is painted and which address it
+            // shows are current host facts.
             const retained = seen[seen.length - 1]!;
-            expect(retained.subPath).toBe('interactive-view');
+            expect(retained.signal).toBe(interactive.signal);
+            expect(retained.hostApi).toBe(interactive.hostApi);
+            expect(retained.subPath).toBe('offline-successor-view');
             expect(retained.surface.colorScheme).toBe('dark');
             expect(retained.surface.theme).toBe(darkSurface.theme);
         } finally {
