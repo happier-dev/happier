@@ -65,7 +65,6 @@ type SessionAgentPickerDetailContentParams = Readonly<{
         onToggle: () => void;
     }>;
     providerProjection?: NewSessionEngineOptionDetailProps['providerProjection'];
-    allowAutomaticModel?: boolean;
     modelDiscovery?: NewSessionEngineOptionDetailProps['modelDiscovery'];
     /** The host's own projection is the Account's catalog; without one, having no computer decides it. */
     accountCatalog?: boolean;
@@ -122,7 +121,6 @@ function SessionAgentPickerDetailContent(params: SessionAgentPickerDetailContent
             includeProviderConnectedAccounts={params.includeProviderConnectedAccounts}
             refreshProbe={params.refreshProbe}
             modelDiscovery={params.modelDiscovery}
-            allowAutomaticModel={params.allowAutomaticModel}
             modelSummary={params.modelSummary}
             modelRoutingHint={params.agentCatalogEntry.connectedAccounts.length > 0 ? (
                 <SessionModelRoutingHint

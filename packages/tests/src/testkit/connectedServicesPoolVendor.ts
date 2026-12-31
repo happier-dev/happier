@@ -114,7 +114,7 @@ export async function startConnectedServicesPoolVendor(tls: { key: Buffer; cert:
   const exhaustedApiKeys = new Set<string>();
   const modelGates = new Map<string, { matchesInput: (input: string) => boolean; arrived: () => void; released: Promise<void> }[]>();
   const quotaResets = new Map<string, number>();
-  const turns: Array<{ account: string; input: string; status: number; conversation?: string }> = [];
+  const turns: Array<{ account: string; input: string; status: number; model?: string; conversation?: string }> = [];
   const requests: Array<{ path: string; account: string | undefined; status: number }> = [];
   const server = createServer(tls, (request, response) => {
     response.once('finish', () => {
@@ -158,7 +158,7 @@ export async function startConnectedServicesPoolVendor(tls: { key: Buffer; cert:
       const exhausted = exhaustedApiKeys.has(account);
       const status = exhausted && claude ? 400 : limited || exhausted ? 429 : 200;
       if (usesTools) turns.push({
-        account, input, status, ...(claude ? { conversation: claudeConversation(body, request) } : {}),
+        account, input, status, ...(typeof body.model === 'string' ? { model: body.model } : {}), ...(claude ? { conversation: claudeConversation(body, request) } : {}),
       });
       if (exhausted && claude) return json(response, 400, {
         type: 'error', error: { type: 'invalid_request_error', message: 'Your credit balance is too low to access the Anthropic API.' },

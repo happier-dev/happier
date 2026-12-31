@@ -76,7 +76,7 @@ import { ExternalActionRequestEnvelopeV1Schema, projectExternalActionResponseEnv
 import { authoringMemoryDefaults, projectAuthoringMemory } from '@/sync/store/domains/authoringMemory';
 import { buildRememberedEngineSelectionScopeKeyForTargetKey } from '@/sync/domains/session/authoring/rememberedEngineSelections';
 import { SHARED_SAVED_SECRET_ACTION_PATHS_V1, SharedHostedCredentialListInputV1Schema, SharedSavedSecretCreateInputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
-import { SessionSpawnNewHomeActionInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import { SessionSpawnNewHomeActionInputV2Schema, SessionSpawnNewInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { RPC_ERROR_CODES, RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { RpcError } from '@happier-dev/protocol/rpcErrors';
 import { resolveActiveSuggestionsHandler } from '@/components/autocomplete/useActiveSuggestions';
@@ -202,13 +202,20 @@ describe('New Session selected credential launch gate', () => {
         const purposeValue = { v: 1 as const, bindings: [] };
         const acpRecord = { v: 1 as const, definitions: [] };
         let secretMaterialReads = 0;
-        let spawnRequests = 0;
+        const launches: Array<ReturnType<typeof SessionSpawnNewHomeActionInputV2Schema.parse> | ReturnType<typeof SessionSpawnNewInputV2Schema.parse>> = [];
         const presets: Array<ReturnType<typeof createEmptyCustomProfile>> = [];
         mountedConnection = await restoreServerAccountForTest({ serverUrl: `https://${accountId}.test`, accountId,
             request: (input, init) => {
                 const path = new URL(String(input)).pathname;
                 if (path === '/v1/account/saved-secrets/resources/materials') secretMaterialReads++;
-                if (path === '/v1/actions/session.spawn_new') spawnRequests++;
+                if (path === '/v1/actions/session.spawn_new') {
+                    const envelope = ExternalActionRequestEnvelopeV1Schema.parse(JSON.parse(String(init?.body)));
+                    launches.push(SessionSpawnNewHomeActionInputV2Schema.parse(envelope.input));
+                    return Promise.resolve(Response.json(projectExternalActionResponseEnvelopeV1({
+                        v: 1, actionId: 'session.spawn_new', requestId: envelope.requestId,
+                        execution: { ok: false, errorCode: 'spawn_failed', error: 'spawn_failed' },
+                    })));
+                }
                 const presetRows = createProfileCatalogHttpResponse(path, { profiles: presets, profileEnabledById: {} });
                 if (presetRows) return Promise.resolve(presetRows);
                 if (path === '/v1/features') return Promise.resolve(Response.json(features));
@@ -246,6 +253,10 @@ describe('New Session selected credential launch gate', () => {
                     service: typeof purpose.service === 'string' ? { pluginId: codex.identity.pluginId, localId: purpose.service } : purpose.service })),
             } } });
         rpc.mockImplementation(async ({ method, payload }: { method: string; payload?: { method?: string } }) => {
+            if (method === RPC_METHODS.SESSION_SPAWN_NEW) {
+                launches.push(SessionSpawnNewInputV2Schema.parse(payload));
+                return { type: 'error', errorCode: 'spawn_failed', error: 'spawn_failed' };
+            }
             if (method.includes('contributionRegistryProjection.describe')) return { protocolVersion: 1, projection };
             if (method === 'capabilities.detect') return { protocolVersion: 1, results: { 'cli.codex': {
                 ok: true, checkedAt: Date.now(), data: nativeFacts('signedIn'),
@@ -342,25 +353,13 @@ describe('New Session selected credential launch gate', () => {
             const send = 'new-session-composer-send';
             await vi.waitFor(() => {
                 expect(screen.tree.findHostByTestId(send)?.props.accessibilityState?.disabled).toBe(false);
-                expect(screen.getTextContent()).toContain(t('session.startFailure.modelSelectionRequired'));
             });
-            // A phone wraps the sentence instead of cutting off what is missing.
-            expect(screen.findByTestId('agent-input-connection-status-text')?.props).toMatchObject({ numberOfLines: undefined });
             await screen.pressByTestIdAsync(send);
-            const option = await vi.waitFor(() => {
-                const model = screen.findAll(node => typeof node.props.testID === 'string'
-                    && node.props.testID.startsWith('model-picker-overlay-option:')
-                    && node.props.testID.includes('gpt-6-luna'))[0];
-                expect(model).toBeTruthy();
-                return model!.props.testID;
-            });
-            expect(spawnRequests).toBe(0);
-            expect(screen.getTextContent()).not.toContain(t('agentInput.model.useCliSettings'));
-            await screen.pressByTestIdAsync(option);
-            await vi.waitFor(() => {
-                expect(screen.getTextContent()).not.toContain(t('session.startFailure.modelSelectionRequired'));
-                expect(screen.tree.findHostByTestId(send)?.props.accessibilityState?.disabled).toBe(false);
-            });
+            await vi.waitFor(() => expect(launches).toHaveLength(1));
+            await flushHookEffects();
+            expect(launches).toHaveLength(1);
+            expect(launches[0]?.modelSelection).toBeUndefined();
+            expect(launches[0]?.configuration?.model.value ?? 'default').toBe('default');
             return;
         }
         const materialReadsBeforeComposer = secretMaterialReads;

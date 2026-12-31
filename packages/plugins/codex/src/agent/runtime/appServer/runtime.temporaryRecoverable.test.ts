@@ -1365,6 +1365,16 @@ describe('Codex app-server temporary recoverable turn failures', () => {
       status: { httpStatus: 404 },
     },
     {
+      version: '0.177.3 ChatGPT model entitlement',
+      providerErrorCode: 'model_not_supported',
+      providerErrorMessage: 'Model is not supported with this ChatGPT account.',
+      error: {
+        message: '{"error":{"code":"model_not_supported","message":"Model is not supported with this ChatGPT account."}}',
+        codexErrorInfo: 'other', additionalDetails: null, misalignment: null,
+      },
+      status: {},
+    },
+    {
       version: '0.174.0 message-free',
       error: { message: 'model_not_found', codexErrorInfo: 'modelNotFound', additionalDetails: null, misalignment: null },
       status: {},
@@ -1374,7 +1384,7 @@ describe('Codex app-server temporary recoverable turn failures', () => {
       error: { message: 'PRIVATE_FIXTURE_BODY', codexErrorInfo: 'modelNotFound', additionalDetails: null, misalignment: null },
       status: {},
     },
-  ])('settles the native $version model refusal as Choose model', async ({ error, status }) => {
+  ])('settles the native $version model refusal as Choose model', async ({ error, status, providerErrorCode = 'model_not_found', providerErrorMessage }) => {
     const logger = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() };
     const runtime = createRuntime({ ctx: { logger } });
     const events: CodexAppServerEvent[] = [];
@@ -1387,10 +1397,10 @@ describe('Codex app-server temporary recoverable turn failures', () => {
       expect(events).toContainEqual(expect.objectContaining({ kind: 'turn-failed', issue: expect.objectContaining({
         code: 'provider_model_not_found',
         failureCause: { code: 'provider_model_not_found', phase: 'turn', failureReason: 'model_selection_required',
-          providerErrorCode: 'model_not_found', ...status, retryable: false },
+          providerErrorCode, ...status, ...(providerErrorMessage ? { providerErrorMessage } : {}), retryable: false },
       }) }));
       expect(logger.warn).toHaveBeenCalledWith('Codex app-server turn failed', expect.objectContaining({
-        failureReason: 'model_selection_required', providerErrorCode: 'model_not_found', ...status,
+        failureReason: 'model_selection_required', providerErrorCode, ...status,
       }));
       expect(JSON.stringify({ events, diagnostics: [...logger.debug.mock.calls, ...logger.warn.mock.calls] })).not.toContain('PRIVATE_');
     } finally { await runtime.dispose(); }
@@ -4407,7 +4417,7 @@ describe('Codex app-server temporary recoverable turn failures', () => {
         'utf8',
       );
       const runtime = createRuntime({
-        initialModelId: 'gpt-5.4',
+        ...(resumeId ? {} : { initialModelId: 'gpt-5.4' }),
         processEnv: {
           CODEX_HOME: codexHome,
           HAPPIER_CONNECTED_SERVICE_SELECTIONS_JSON: JSON.stringify([{
@@ -4440,6 +4450,11 @@ describe('Codex app-server temporary recoverable turn failures', () => {
       });
 
       await startCodexAppServerRuntime(runtime, { resumeId });
+      if (resumeId) {
+        const resume = clientState.requests.find(({ method }) => method === 'thread/resume');
+        expect(resume?.params).toMatchObject({ threadId: resumeId });
+        expect(resume?.params).not.toHaveProperty('model');
+      }
 
       expect(clientState.requests).toContainEqual({
         method: 'account/login/start',
@@ -5192,22 +5207,7 @@ describe('Codex app-server temporary recoverable turn failures', () => {
     }
   });
 
-  it('requires a selected model before starting a ChatGPT Connected Account session', async () => {
-    const runtime = createRuntime({
-      connectedAccountService: { pluginId: 'happier.agent.codex', localId: 'openai-codex' },
-    });
-    try {
-      await expect(startCodexAppServerRuntime(runtime)).rejects.toMatchObject({
-        code: 'agent_startup_model_reconciliation_failed',
-        details: { failureCause: { phase: 'client_start', failureReason: 'model_selection_required', retryable: false } },
-      });
-      expect(clientState.requests.some(({ method }) => method === 'thread/start')).toBe(false);
-    } finally {
-      await runtime.dispose();
-    }
-  });
-
-  it('refuses the inherited CLI default before dispatch after switching to a ChatGPT account', async () => {
+  it('continues with the inherited CLI model after switching to a ChatGPT account', async () => {
     const codexHome = await mkdtemp(join(tmpdir(), 'happier-codex-chatgpt-model-switch-'));
     const runtime = asConnectedServiceAuthRuntime(createRuntime({ processEnv: { CODEX_HOME: codexHome } }));
     try {
@@ -5229,22 +5229,12 @@ describe('Codex app-server temporary recoverable turn failures', () => {
         },
       })).resolves.toMatchObject({ ok: true });
 
-      const input = { v: 1 as const, text: 'retain this input' };
-      await expect.soft(runtime.send(input)).resolves.toMatchObject({
-        status: 'rejected',
-        diagnosticCode: 'model_selection_required',
-        retryable: false,
-        failureCause: { phase: 'turn_start', failureReason: 'model_selection_required' },
-      });
-      expect(clientState.requests.filter(({ method }) => method === 'turn/start')).toHaveLength(1);
-
-      await runtime.updateConfig({ modelId: 'gpt-5.4' });
-      await expect(runtime.send(input)).resolves.toMatchObject({ status: 'accepted' });
+      await expect(runtime.send({ v: 1, text: 'continue after switching' })).resolves.toMatchObject({ status: 'accepted' });
       expect(clientState.requests.filter(({ method }) => method === 'turn/start').at(-1)?.params)
-        .toMatchObject({ model: 'gpt-5.4' });
-      const retryCompletion = waitForCodexAppServerRuntimeTurnCompletion(runtime);
+        .toMatchObject({ model: 'native-cli-default', input: expect.arrayContaining([expect.objectContaining({ text: 'continue after switching' })]) });
+      const continued = waitForCodexAppServerRuntimeTurnCompletion(runtime);
       emitNotification('turn/completed', completedTurn('turn-2'));
-      await retryCompletion;
+      await continued;
     } finally {
       await runtime.dispose();
       await rm(codexHome, { recursive: true, force: true });

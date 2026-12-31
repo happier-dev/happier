@@ -43,7 +43,7 @@ import { isFirstPartyHappierMcpBridgeServerName, normalizeCodexMcpServerName } f
 import { CODEX_OPENAI_API_KEY_SERVICE_ID } from '../../connectedAccountKeys.js';
 import { readRecord, trimStringValue } from '../wire/fields.js';
 import { readCodexSpendLimitCode } from '@happier-dev/plugin-sdk/agents/runtime';
-import { readCodexAppServerErrorPayload, readCodexUpstreamDiagnosticCode, type CodexAppServerErrorPayload } from './errorPayload.js';
+import { isCodexModelUnavailableCode, readCodexAppServerErrorPayload, readCodexUpstreamDiagnosticCode, type CodexAppServerErrorPayload } from './errorPayload.js';
 import { readCodexAppServerPrimaryFailure } from '../startupFailure.js';
 export { readCodexAppServerPrimaryFailure } from '../startupFailure.js';
 
@@ -221,7 +221,7 @@ class CodexAppServerTurnFailure extends Error {
       this.providerErrorCode = options.providerErrorCode;
     if (this.providerError)
       this.code = this.providerError.code;
-    else if (options.providerErrorCode === 'model_not_found')
+    else if (isCodexModelUnavailableCode(options.providerErrorCode))
       this.code = 'provider_model_not_found';
     else if (options.nativeAuthenticationRequired)
       this.code = 'provider_endpoint_auth_required';
@@ -765,7 +765,7 @@ export function createCodexAppServerTurnFailure(
     httpStatus: payload?.httpStatus,
   };
   const upstreamDiagnosticCode = upstreamEvidence.code ?? upstreamEvidence.type;
-  const modelUnavailable = upstreamDiagnosticCode === 'model_not_found';
+  const modelUnavailable = isCodexModelUnavailableCode(upstreamDiagnosticCode);
   const rawCode = readRecord(params.value)?.code;
   const providerCode = ProviderErrorCodeV1Schema.safeParse(rawCode);
   const authContext = params.authContext ?? {

@@ -456,13 +456,7 @@ import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaq
 import { machineFleetPageHref, machinePageHref } from '@/components/machines/page/machinePageHref';
 import type { AgentCloudControllerProps } from '@/agents/registry/agentCloudDeclarationPresentation';
 import { buildCloudEnvironmentSelection, readCloudCredential, readCloudEnvironmentCredentialRef, readCloudEnvironmentDefaults, readCloudEnvironmentFields, readCloudPayerLabel, translateAgentCloudLabel } from '@/agents/registry/agentCloudDeclarationPresentation';
-import { resolveAgentUiBehavior, resolveConfiguredAgentRuntimeKindFromUiBehavior } from '@/agents/registry/registryUiBehavior';
-import { useAgentUiSettings } from '@/agents/catalog/useAgentUiSettings';
-import { areSameAgentRoutingIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
-import {
-    OPENAI_CODEX_CONNECTED_ACCOUNT_SERVICE,
-    requiresExplicitCodexChatGptModel,
-} from '@happier-dev/plugins-codex/connected-account-service';
+import { resolveAgentUiBehavior } from '@/agents/registry/registryUiBehavior';
 import { AgentIcon } from '@/agents/registry/AgentIcon';
 import { getPermissionModeLabelForAgentType } from '@/sync/domains/permissions/permissionModeOptions';
 import { useNewSessionCrewStatusBadge } from '@/components/sessions/new/startAs/useNewSessionCrewStatusBadge';
@@ -554,8 +548,6 @@ function resolvePersistedWindowsLaunchOverrideForMachine(
 /** One frozen empty projection record, so an absent projection keeps a stable identity. */
 const EMPTY_PLUGIN_PROJECTION_RECORD = Object.freeze({}) as Readonly<Record<string, never>>;
 const EMPTY_ROUTE_SOURCES: readonly never[] = [];
-const CODEX_CHATGPT_SERVICE_KEY = buildQualifiedPluginContributionKey(OPENAI_CODEX_CONNECTED_ACCOUNT_SERVICE);
-
 const EMPTY_CATALOG_CONNECTED_SERVICES: ConnectedServiceBindingsV2 = { v: 2, bindingsByServiceId: {} };
 const EMPTY_PLACEMENT_MACHINES: Machine[] = [];
 const EMPTY_DESTINATION_SERVER_IDS: readonly string[] = [];
@@ -2613,21 +2605,6 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const connectedAccountDefaultsStatus = hostBoundMachineId !== null
         ? 'ready' as const
         : discoveredConnectedAccountDefaultsStatus;
-    const chatGptBinding = connectedServicesBindingsPayload?.bindingsByServiceId[CODEX_CHATGPT_SERVICE_KEY];
-    const codexOnMachine = !cloudSelected && selectedPluginSettingsAgentId !== null
-        && areSameAgentRoutingIdentityV1(selectedPluginSettingsAgentId, 'codex');
-    const codexSettings = useAgentUiSettings({
-        agentIds: codexOnMachine ? ['codex'] : [], machineId: selectedMachineId,
-        accountScope: selectedAgentSettingsLifetime?.scope, domain: 'runtime',
-    });
-    const usesChatGptAccount = codexOnMachine && chatGptBinding?.source === 'connected'
-        && resolveConfiguredAgentRuntimeKindFromUiBehavior({
-            agentId: 'codex', settings: codexSettings, pluginSettings: effectiveAgentPluginSettings,
-            machineId: selectedMachineId, accountScope: selectedAgentSettingsLifetime?.scope,
-        }) !== 'acp';
-    const allowAutomaticModel = !requiresExplicitCodexChatGptModel({ usesChatGptAccount, hasExplicitModel: false });
-    const authoredModelId = (modelSelectionForAuthoring?.ref.modelId ?? modelMode).trim();
-    const modelSelectionRequired = !allowAutomaticModel && (!authoredModelId || authoredModelId === 'default');
     const cloudAccountDeclaration = cloudAccountPurpose === undefined ? undefined
         : connectedServicesAgent?.connectedAccounts?.find(declaration => declaration.purpose === cloudAccountPurpose);
     const cloudAccountServiceKey = cloudAccountDeclaration && buildQualifiedPluginContributionKey(cloudAccountDeclaration.service);
@@ -2765,7 +2742,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         preflightModelsTargetKey,
         preflightSessionModes,
         unavailableConfiguredDefaultModel,
-        modelOptions: offeredModelOptions,
+        modelOptions,
         modelOptionsProbeState,
         selectedModelDiscovery,
         connectedServicesForProviderProjection,
@@ -2817,10 +2794,6 @@ export function useNewSessionScreenModel(input?: Readonly<{
         favoriteConnectedAccountModels: connectedFavoriteModels,
         ...(pickerModelSelection ? { currentSelection: pickerModelSelection } : {}),
     });
-
-    const modelOptions = React.useMemo(() => allowAutomaticModel
-        ? offeredModelOptions : offeredModelOptions.filter(option => option.value !== 'default'),
-    [allowAutomaticModel, offeredModelOptions]);
 
     React.useEffect(() => {
         if (!teamCredentialModelRequirement.ready || connectedAccountSelected || modelIsManagedDefault || modelOptionsProbeState.phase !== 'idle' || modelOptionsProbeState.failed
@@ -3216,7 +3189,6 @@ export function useNewSessionScreenModel(input?: Readonly<{
             includeProviderConnectedAccounts: !readsAccountModelCatalog,
             sourceBrowse: !hostCatalog && providersFeatureEnabled ? { machineId: modelMachineId, serverId: capabilityServerId } : undefined,
             nativeModels: hostCatalog?.nativeModels ?? modelOptions,
-            allowAutomatic: allowAutomaticModel,
             providerGroups: projection?.groups ?? [],
             hiddenNativeModelKeys,
             providerProjectionAuthoritative: hostCatalog !== undefined ? hostCatalog.providerProjection !== null : providerModelProjection.status === 'success',
@@ -3234,7 +3206,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
             canEnterCustomNativeValue: supportsFreeformModelSelectionForSession(selectedUiAgentType, null),
             onSelect: selectCreationModel,
         };
-    }, [allowAutomaticModel, modelCatalogConnectedServices, providersFeatureEnabled, capabilityServerId, modelMachineId, readsAccountModelCatalog, creationProfile, hiddenNativeModelKeys, modelOptions,
+    }, [modelCatalogConnectedServices, providersFeatureEnabled, capabilityServerId, modelMachineId, readsAccountModelCatalog, creationProfile, hiddenNativeModelKeys, modelOptions,
         modelOptionsProbeState, pickerModelSelection, providerModelProjection.shownData, providerModelProjection.error,
         providerModelProjection.pendingApproval, providerModelProjection.refresh, providerModelProjection.refreshFailures, providerModelProjection.status,
         providerModelProjection.combinedProjectionRequested,
@@ -4056,7 +4028,6 @@ export function useNewSessionScreenModel(input?: Readonly<{
         selectedConnectedServices: cloudModelDescriptor ? connectedServicesBindingsPayload : modelCatalogConnectedServices,
         selectedRuntimeDescriptor: cloudModelDescriptor,
         selectedModelDiscovery,
-        allowSelectedAutomaticModel: allowAutomaticModel,
     });
 
     const cloudCode: CloudCodePickerProps | undefined = managedMachineSelection || managedPlacementPreset
@@ -5657,7 +5628,6 @@ export function useNewSessionScreenModel(input?: Readonly<{
         // user can switch back or remove the chip.
         { ready: !sourceContextState.serverMismatch, reason: t('session.sourceContext.serverMismatch') },
         { ready: !temporaryComputerLaunchActive, reason: t('newSession.startingSession') },
-        { ready: !modelSelectionRequired, reason: t('session.startFailure.modelSelectionRequired'), asksForModel: true },
     ]);
     const canCreate = createAdmission.canCreate;
     const checkoutSubmission = submissionCheckout ? {
@@ -5671,13 +5641,12 @@ export function useNewSessionScreenModel(input?: Readonly<{
     // With no computer on the Home, Send opens "Which Machine should join?"; the message stays in the composer.
     const requestMachineForSend = createAdmission.asksForMachine ? onOpenAddMachine : undefined;
     const awaitsAgent = createAdmission.awaitsAgent === true;
-    const asksForModel = createAdmission.asksForModel === true;
     const taskComposer = scopedPersistedDraft?.taskComposer === true;
     const subscribeTaskText = React.useCallback((listener: () => void) =>
         taskComposer ? promptStore.subscribe(listener) : () => {}, [promptStore, taskComposer]);
     const readRequiredTaskText = React.useCallback(() => !taskComposer || promptStore.getHasText(), [promptStore, taskComposer]);
     const hasRequiredTaskText = React.useSyncExternalStore(subscribeTaskText, readRequiredTaskText, readRequiredTaskText);
-    const canSend = !holdsBotStart && hasRequiredTaskText && (canCreate || requestMachineForSend !== undefined || awaitsAgent || asksForModel);
+    const canSend = !holdsBotStart && hasRequiredTaskText && (canCreate || requestMachineForSend !== undefined || awaitsAgent);
     React.useEffect(() => {
         if (!retargetedBot || !canSend || launchUserAttemptId || targetServerId !== retargetedBot.serverId
             || selectedMachineId !== retargetedBot.machineId) return;
@@ -5696,8 +5665,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
             return;
         }
         if (awaitsAgent) return setHeldSubmission({ options });
-        if (asksForModel) openRequiredModelPicker();
-        else if (requestMachineForSend) requestMachineForSend();
+        if (requestMachineForSend) requestMachineForSend();
         else return templateDraft.requestSend(
             async leaveRequiredNeedsOpen => {
                 const creationOptions = {
@@ -5715,18 +5683,15 @@ export function useNewSessionScreenModel(input?: Readonly<{
             () => options?.onAfterCreatedSettled?.({ status: 'rejected' }),
         );
         options?.onAfterCreatedSettled?.({ status: 'rejected' });
-    }, [asksForModel, awaitsAgent, botCanAttemptOfflinePreparation, handleCreateSession, holdsBotStart,
-        openRequiredModelPicker, promptStore, readBotFirstTurnPreparation, requestMachineForSend, templateDraft.requestSend]);
+    }, [awaitsAgent, botCanAttemptOfflinePreparation, handleCreateSession, holdsBotStart,
+        promptStore, readBotFirstTurnPreparation, requestMachineForSend, templateDraft.requestSend]);
     React.useEffect(() => {
         // The Agent is known now: the existing creation owner consumes this press once, or the line above the card says why not.
         if (!heldSubmission || awaitsAgent || (!canCreate && createAdmission.disabledReason === null)) return;
         setHeldSubmission(null);
         if (canCreate) void submitSession(heldSubmission.options);
-        else {
-            if (asksForModel) openRequiredModelPicker();
-            heldSubmission.options?.onAfterCreatedSettled?.({ status: 'rejected' });
-        }
-    }, [asksForModel, awaitsAgent, canCreate, createAdmission.disabledReason, heldSubmission, openRequiredModelPicker, submitSession]);
+        else heldSubmission.options?.onAfterCreatedSettled?.({ status: 'rejected' });
+    }, [awaitsAgent, canCreate, createAdmission.disabledReason, heldSubmission, submitSession]);
     React.useEffect(() => {
         // Selection commits before the existing creation owner consumes this press once.
         if (!managedMachineSubmission || managedMachineSubmission.draft !== managedMachineSelection) return;
@@ -6024,12 +5989,9 @@ export function useNewSessionScreenModel(input?: Readonly<{
                     machineName: composerMachineName,
                     requesterMachine: requesterDisclosure,
                 }), wrapText: true }
-                : startFailureLine ?? (asksForModel ? {
-                    text: t('session.startFailure.modelSelectionRequired'), wrapText: true,
-                    action: { label: t('session.providerBinding.chooseModelAction'), onPress: openRequiredModelPicker },
-                } : null) ?? teamModelBlockLine ?? credentialDefaultsBlockLine ?? (teamCredentialModelRequirement.ready && !awaitsDefaultAgent ? agentStartBlock : null),
+                : startFailureLine ?? teamModelBlockLine ?? credentialDefaultsBlockLine ?? (teamCredentialModelRequirement.ready && !awaitsDefaultAgent ? agentStartBlock : null),
             requesterDisclosure }),
-        [asksForModel, openRequiredModelPicker, isCreating, heldSubmission, awaitsDefaultAgent, temporaryComputerLaunchActive, launchPresentation, startingText, managedCreationStopping, createAdmission.disabledReason, launchPreparationFailure,
+        [isCreating, heldSubmission, awaitsDefaultAgent, temporaryComputerLaunchActive, launchPresentation, startingText, managedCreationStopping, createAdmission.disabledReason, launchPreparationFailure,
             agentLaunchRefusal, startFailureLine, selectedMachineId, composerMachineName, agentStartBlock, credentialDefaultsBlockLine,
             teamCredentialModelRequirement.ready, teamCredentialModelRequirement.providerErrorCode, agentLabel, requestComposerPicker, requesterDisclosure],
     );

@@ -158,7 +158,7 @@ async function openNativePoolFixture(
       ...group, activeConnectedAccountId: first, memberConnectedAccountIds: [first, second], preTurnProbeMode: 'never',
     });
     const serviceId = buildQualifiedPluginContributionKey(service);
-    const spawn = (binding: 'pool' | 'profile' = 'pool', selection?: SessionModelSelection) => spawnSession(backend, {
+    const spawn = (binding: 'pool' | 'profile' = 'pool', selection?: SessionModelSelection | null) => spawnSession(backend, {
       [serviceId]: {
         source: 'connected',
         ...(binding === 'pool' ? { selection: 'group', groupId: group.groupId } : { selection: 'profile', profileId: first }),
@@ -183,7 +183,7 @@ async function openNativePoolFixture(
   async function spawnSession(backend: 'claude' | 'codex' | 'opencode' | 'pi', bindingsByServiceId: Record<string, {
     source: 'connected';
   } & ({ selection: 'group'; groupId: string } | { selection: 'profile'; profileId: string })> = {},
-    apiKey = false, selection?: SessionModelSelection, person = owner) {
+    apiKey = false, selection?: SessionModelSelection | null, person = owner) {
     const identity = BUNDLED_AGENT_CONTRIBUTION_IDENTITIES[backend];
     const execute = person === owner ? owner.execute : person.executeAsPerson;
     const result = await joinSessionStart({ executeAsPerson: execute }, machine.target.serverId,
@@ -194,7 +194,7 @@ async function openNativePoolFixture(
         permissionMode: person !== owner ? 'read-only' : backend === 'opencode' ? 'default' : 'yolo',
         approvalProfileId: null,
         connectedServices: { v: 2, bindingsByServiceId },
-        ...(selection ? { modelSelection: selection } : backend === 'codex' ? { modelSelection: { v: 1, updatedAt: Date.now(), ref: {
+        ...(selection ? { modelSelection: selection } : selection === undefined && backend === 'codex' ? { modelSelection: { v: 1, updatedAt: Date.now(), ref: {
           agentTargetKey: `agent:${buildQualifiedPluginContributionKey(identity)}`, providerConnectionId: null, modelId: apiKey ? 'gpt-5.4' : 'gpt-6.2-sol',
         } } } : {}),
       }));
@@ -566,6 +566,27 @@ describe.skipIf(process.platform !== 'linux' || !tlsDir)('boxed native account p
     await answer(second, 'Answer the other Claude request.', claude.second);
     expect(vendor.turns).toContainEqual(expect.objectContaining({ account: claude.first, status: 429 }));
     expect((await fetchQualifiedConnectedAccountGroup(claude.group)).activeConnectedAccountId).toBe(claude.second);
+  });
+
+  it('uses the ChatGPT account default for a scheduled launch and after stopping', { timeout: 300_000 }, async () => {
+    const { owner, vendor, setupPool, answer, getSession } = box;
+    const pool = await setupPool('codex', 'codex-default');
+
+    const sessionId = await pool.spawn('profile', null);
+    onTestFinished(async () => { await owner.execute(SESSION_STOP_ACTION_ID_V1, { sessionId }); });
+    const first = 'Start the scheduled Session with the account default.';
+    await answer(sessionId, first, pool.first);
+    const acceptedModels = (prompt: string) => vendor.turns
+      .filter(turn => turn.account === pool.first && turn.input.includes(prompt) && turn.status === 200)
+      .map(turn => turn.model);
+    const models = acceptedModels(first);
+    expect(models).toEqual([expect.stringMatching(/^[^\s]+$/)]);
+
+    expect(await owner.execute(SESSION_STOP_ACTION_ID_V1, { sessionId })).toMatchObject({ ok: true });
+    await waitForApi(async () => !(await getSession(sessionId)).active, { context: 'Session stopped before reopening' });
+    const reopened = 'Continue the stopped Session with the account default.';
+    await answer(sessionId, reopened, pool.first);
+    expect(acceptedModels(reopened)).toEqual(models);
   });
 
   it('sends a named model through Home to a stopped Session', { timeout: 300_000 }, async () => {

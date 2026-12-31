@@ -1,6 +1,5 @@
 import { agentSessionMcpStreamableHttp, normalizeAcpPermissionIntent } from '@happier-dev/plugin-sdk/agents/runtime';
 import { CODEX_OPENAI_CONNECTED_ACCOUNT_SERVICE_KEY } from '../../../constants.js';
-import { requiresExplicitCodexChatGptModel } from '../../../connectedAccounts/service.js';
 import { createCodexManagedHooks } from './managedHooks.js';
 import { projectSessionRuntimeFailureCause, SESSION_CAPABILITY_NOTICE_SIDECAR_KEY, SESSION_RUNTIME_ISSUE_PREVIEW_MAX_LENGTH, type SessionCapabilityNoticeV1, type AgentPermissionIntentV1 } from '@happier-dev/plugin-sdk/sessions';
 import { AGENT_UNSUPPORTED_CONTENT_TEXT } from '@happier-dev/plugin-sdk/sessions/file-stores';
@@ -793,7 +792,7 @@ function buildCodexAppServerTurnFailureIssue(
 ): CodexAppServerRuntimeIssue {
   const failureCause = readCodexAppServerFailureCause(error);
   const failureDiagnostic = readCodexAppServerTurnFailureDiagnostic(error);
-  const modelUnavailable = failureDiagnostic.providerErrorCode === 'model_not_found';
+  const modelUnavailable = failureCause.code === 'provider_model_not_found';
   const refusedModelId = modelUnavailable ? readCodexAppServerRefusedModelId(error) : null;
   const authenticationRequired = failureDiagnostic.failureReason === 'authentication_required';
   const usageLimit = failureDiagnostic.failureReason === 'usage_limit';
@@ -1269,23 +1268,6 @@ export function createCodexAppServerRuntime(
   let appliedChatGptAccessTokens: Readonly<{ accessToken: string; accountId: string }> | null = null;
   let clientHasExternalAuthTokens = false;
   let latestConnectedServiceRuntimeIdentity: CodexConnectedServiceRuntimeIdentity | null = null;
-  const assertConnectedAccountModelSelection = (
-    explicit: boolean,
-    phase: 'client_start' | 'turn_start',
-  ): void => {
-    if (!requiresExplicitCodexChatGptModel({
-      usesChatGptAccount: Boolean(params.connectedAccountService || activeChatGptAuthTokensRefreshSelection
-        || clientHasExternalAuthTokens || latestConnectedServiceRuntimeIdentity),
-      hasExplicitModel: explicit,
-    })) return;
-    const code = phase === 'client_start' ? 'agent_startup_model_reconciliation_failed' : 'model_selection_required';
-    throw new PluginError({
-      code,
-      message: 'Choose a model for the selected ChatGPT account.',
-      retryable: false,
-      details: { failureCause: { code, phase, failureReason: 'model_selection_required', retryable: false } },
-    });
-  };
   let publishedProvisionalProviderAccountUsageRecordId: string | null = null;
   const pendingProviderPrompts = new Set<PendingProviderPrompt>();
   const runtimeSubscribers = new Set<(event: CodexAppServerEvent) => void>();
@@ -3885,7 +3867,6 @@ export function createCodexAppServerRuntime(
         text: prompt,
         ...(input.structuredInput === undefined ? {} : { structuredInput: input.structuredInput }),
       });
-      const explicitModel = hasExplicitModelSelection;
       const requestParams: Record<string, unknown> = {
         ...buildCodexAppServerPermissionParams({
           policy,
@@ -3938,7 +3919,6 @@ export function createCodexAppServerRuntime(
       };
       const dispatchTurnStart = async (params: Record<string, unknown>) => {
         await captureRequestAccount();
-        assertConnectedAccountModelSelection(explicitModel, 'turn_start');
         activeTurn.nativePermissionPolicyKey = serializeCodexAppServerPolicy(requestedPolicy);
         activeTurn.nativeApprovalPolicyAtStart = trimStringValue(policy?.approvalPolicy) ?? undefined;
         if (policy) {
@@ -4034,10 +4014,6 @@ export function createCodexAppServerRuntime(
       const failure = !turnStartDispatched || readCodexAppServerStartRejection(classifiedFailure)
         ? classifiedFailure : error instanceof Error ? error : new Error(String(error));
       failPendingTurn(failure, classifiedFailure);
-      if (!turnStartDispatched && isPluginError(error) && error.code === 'model_selection_required') {
-        return { status: 'rejected', diagnosticCode: error.code, diagnostic: error.message,
-          retryable: false, failureCause: readCodexAppServerFailureCause(classifiedFailure) };
-      }
       if (readCodexAppServerStartRejection(failure)) {
         // Quota evidence can defer settlement. Finish attempted lifecycle while
         // native admission still buffers it, before the host can dispose us.
@@ -5015,10 +4991,7 @@ export function createCodexAppServerRuntime(
   });
   publishSteerAvailability();
 
-  codexAppServerRuntimeStarters.set(runtime, async (options) => {
-    assertConnectedAccountModelSelection(hasExplicitModelSelection, 'client_start');
-    return await openSession(options);
-  });
+  codexAppServerRuntimeStarters.set(runtime, openSession);
   codexAppServerRuntimeCompletionWaiters.set(runtime, () => backgroundCompletion ?? waitForTurnCompletion());
   return runtime;
 }

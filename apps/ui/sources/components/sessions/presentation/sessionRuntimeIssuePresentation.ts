@@ -1183,7 +1183,12 @@ export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null |
         ? issue.failureCause?.failureReason : null;
     const rejectedTurnModel = issue?.failureCause?.phase === 'turn'
         && issue.failureCause.failureReason === 'model_selection_invalid';
-    const turnModelUnavailable = presentCloudModelUnavailable(issue?.code, context?.session) ?? (rejectedTurnModel
+    const accountModelRefusal = issue?.code === 'provider_model_not_found'
+        && issue.failureCause?.phase === 'turn'
+        && issue.failureCause.providerErrorCode === 'model_not_supported'
+        ? t('session.runtimeFailure.cloudModelUnavailable', { agent: resolveAgentCatalogTitle('codex') })
+        : null;
+    const turnModelUnavailable = presentCloudModelUnavailable(issue?.code, context?.session) ?? accountModelRefusal ?? (rejectedTurnModel
         ? t(issue.failureCause.providerErrorCode === 'provider.no-route'
             ? 'session.runtimeFailure.openCodeRouteUnavailable' : 'session.startFailure.modelUnavailable')
         : null);

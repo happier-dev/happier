@@ -545,7 +545,7 @@ export async function writeFakeCodexAppServerScript(params: Readonly<{
     '    write(JSON.stringify({ id: msg.id, result: { turn: projectTurn(turnId, turnId, "inProgress", "notLoaded") } }) + "\\n");',
     '    if (refuseModelForPrompt && promptText.includes(refuseModelForPrompt)) {',
     '      setTimeout(() => {',
-    '        const error = { message: "Private model lookup detail", codexErrorInfo: "modelNotFound", additionalDetails: null, misalignment: null };',
+    '        const error = { message: "{\\"error\\":{\\"code\\":\\"model_not_supported\\",\\"message\\":\\"Model is not supported with this ChatGPT account.\\"}}", codexErrorInfo: "other", additionalDetails: null, misalignment: null };',
     '        write(JSON.stringify({ method: "error", params: { threadId, turnId, willRetry: false, error } }) + "\\n");',
     '        write(JSON.stringify({ method: "turn/completed", params: { threadId, turn: { ...projectTurn(turnId, turnId, "failed", "summary"), error } } }) + "\\n");',
     '        activeTurn = null;',

@@ -65,9 +65,9 @@ it('retains the native Codex model refusal in Home and offers Choose model', asy
   }, { timeoutMs: 45_000, context: 'Home publishes the failed native Codex turn' });
   expect(issue).toMatchObject({
     code: 'provider_model_not_found',
-    failureCause: { phase: 'turn', failureReason: 'model_selection_required', providerErrorCode: 'model_not_found' },
+    failureCause: { phase: 'turn', failureReason: 'model_selection_required', providerErrorCode: 'model_not_supported' },
   });
   const presentation = presentUiProviderRuntimeIssue(issue);
-  expect(presentation).toMatchObject({ recoveryAction: 'choose_model', unexplained: false });
-  expect(JSON.stringify({ issue, presentation })).not.toContain('Private model lookup detail');
+  expect(presentation).toMatchObject({ recoveryAction: 'choose_model', unexplained: false,
+    transcriptSummary: "Codex doesn't offer this model for your account. Choose another one." });
 });
