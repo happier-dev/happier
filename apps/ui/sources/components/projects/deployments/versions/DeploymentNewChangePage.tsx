@@ -13,6 +13,7 @@ import { t } from '@/text';
 import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 
 import { deploymentInsightsPath } from '../deploymentInsightsNavigation';
+import { deploymentEnvironmentRoute } from '../deploymentNavigation';
 import { useDeploymentPlatformTargets } from '../DeploymentPlatformTargetSheet';
 import { useDeploymentProject } from '../useDeploymentProject';
 import { useDeploymentCollection, useDeploymentEnvironmentRecord } from '../useDeploymentReads';
@@ -85,7 +86,7 @@ function NewChangePage({ lifetime, projectSourceId, environmentId, kind, first, 
     const target = platform && targets.status === 'ready'
         ? targets.targets.find((candidate) => candidate.pluginId === platform.pluginId && candidate.targetId === platform.localId && candidate.targetKind === link?.targetKind) : undefined;
     // Until the address has been read, nothing is said about it.
-    const reach = pages.address === null && pages.status === 'loading' ? 'yes' : pageCanChange({ address: pages.address, runtimeTarget: target ?? null });
+    const reach = pages.address === null && pages.status === 'loading' ? 'yes' : pageCanChange({ address: pages.address, runtimeTarget: target ?? null, released: Boolean(link?.activeDeploymentId) });
     const designs = React.useMemo(() => ({ lifetime, projectSourceId }), [lifetime, projectSourceId]);
     const navigateToSession = useNavigateToSession();
     const openEditor = useOpenPageEditor(lifetime);
@@ -129,7 +130,8 @@ function NewChangePage({ lifetime, projectSourceId, environmentId, kind, first, 
     }
     return <NewChangeView kind={kind} first={first} asked={asked} pages={pages} outOfReach={reach === 'yes' ? null : reach} ready={ready} values={values} designs={designs} pictures={pictures} onPagesInView={setInView}
         places={places} placeId={environmentId} onPlace={(id) => open(deploymentInsightsPath({ id, projectSourceId }, 'newFlag'))}
-        onBack={toList} onChangePage={(pageAddress) => void changePage(pageAddress)} onStartReady={(entry) => void start(entry)}
+        onBack={toList} onChangePage={(pageAddress) => void changePage(pageAddress)}
+        {...(environment.environment.capabilities.manage ? { onOpenDomains: () => router.pushRetainingCurrent(deploymentEnvironmentRoute({ serverId, projectSourceId, environmentId, tab: 'domains' })) } : {})} onStartReady={(entry) => void start(entry)}
         onOpenValue={(entry) => open(deploymentInsightsPath(address, 'flags', entry.change.key))} onBuildDesign={(designId) => void buildDesign(designId)}
         onTurnOnInsights={() => open(deploymentInsightsPath(address, 'enable'))} renderComposer={renderComposer} />;
 }

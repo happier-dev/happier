@@ -15,6 +15,7 @@ import { useDeploymentEnvironmentRecord } from '../useDeploymentReads';
 
 export type DeploymentPage = Readonly<{ path: string; title: string | null; visitorsPerWeek: number }>;
 export type DeploymentPages = Readonly<{
+    /** `loading` also while the address is still being read. */
     status: 'loading' | 'ready' | 'notCounted' | 'failed';
     address: string | null;
     pages: readonly DeploymentPage[];
@@ -47,7 +48,7 @@ export function useDeploymentPages(lifetime: ServerAccountScopeLifetime | null, 
     const { controller } = useDeploymentProject(lifetime, environmentId ? projectSourceId : null, demand);
     const { snapshot } = useDeploymentEnvironmentRecord(controller, environmentId, demand);
     const detail = snapshot.value;
-    const { address: liveAddress } = useDeploymentLiveAddress(controller, environmentId,
+    const { address: liveAddress, reading } = useDeploymentLiveAddress(controller, environmentId,
         detail?.runtimeTargetLink?.activeDeploymentId ?? null, demand);
     const address = liveAddress?.url ?? null;
 
@@ -87,7 +88,7 @@ export function useDeploymentPages(lifetime: ServerAccountScopeLifetime | null, 
     }, [presented, lifetime, reads]);
 
     if (snapshot.status === 'unavailable' || (detail && !detail.content)) return { address, status: 'failed', pages: EMPTY_PAGES };
-    if (!detail) return { address, status: 'loading', pages: EMPTY_PAGES };
+    if (!detail || reading) return { address, status: 'loading', pages: EMPTY_PAGES };
     if (!reads) return { address, status: 'notCounted', pages: EMPTY_PAGES };
     if (result?.reads !== reads) return { address, status: 'loading', pages: EMPTY_PAGES };
     return { address, status: result.status, pages: result.pages };

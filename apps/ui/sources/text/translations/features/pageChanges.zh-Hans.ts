@@ -18,6 +18,7 @@ export const pageChanges = createPageChangesTranslations({
     valueBodyReady: "网站已经在取一些值，改一个就行，不用发版。",
     notInApp: "应用里不行。它显示的是上次发版的内容，从这里改不了。",
     noAddress: "Happier 还不知道这个网站的地址，在这里发布一次后就知道了。",
+    noDomain: "Happier 还没有这个网站的地址，可在“域名”中添加。",
     whichPage: "哪个页面要变得更好？",
     whichPageEdit: "你想改哪个页面？",
     searchPage: "搜索，或输入地址",

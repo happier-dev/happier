@@ -5,11 +5,11 @@ import { useDeploymentEnvironmentDomains, useReceiptRead } from './useDeployment
 
 /**
  * The address the version an Environment runs now is reached at, read from its receipt and, where the platform reports
- * none, from its Domains. `none`: both are read and there is no address to wait for.
+ * none, from its Domains. `none`: both are read and there is no address to wait for. `reading`: one of them is still being read.
  */
 export function useDeploymentLiveAddress(controller: DeploymentReadControllerV1 | null, environmentId: string | null,
   activeDeploymentId: string | null, demand: DeploymentReadDemandV1,
-): Readonly<{ address: DeploymentLiveAddress | null; none: boolean }> {
+): Readonly<{ address: DeploymentLiveAddress | null; none: boolean; reading: boolean }> {
   const serving = useReceiptRead(controller, activeDeploymentId ? environmentId : null, activeDeploymentId, demand);
   const value = serving.snapshot.value;
   const active = value?.content ? value : null;
@@ -19,5 +19,7 @@ export function useDeploymentLiveAddress(controller: DeploymentReadControllerV1 
   const none = !address?.url && active !== null && needsDomains
     && (domains.result.status === 'empty' || domains.result.status === 'ready')
     && !deploymentAddressExpected(active, domains.result.items, true);
-  return { address, none };
+  const unread = ({ value: read, status }: Readonly<{ value: unknown; status: string }>) => read === null && status !== 'unavailable';
+  const reading = !address?.url && activeDeploymentId !== null && (unread(serving.snapshot) || needsDomains && unread(domains.snapshot));
+  return { address, none, reading };
 }

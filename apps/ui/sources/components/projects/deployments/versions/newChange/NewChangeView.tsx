@@ -26,8 +26,8 @@ import { StartQuestion, type StartWay } from './StartQuestion';
 import { BALANCED } from './StartScenes';
 import type { VersionsChoice, VersionsReach } from './VersionsChip';
 
-/** Why the page itself can't be changed from here; null when it can. */
-export type PageOutOfReach = 'app' | 'noAddress' | null;
+/** Why the page itself can't be changed from here; null when it can. `noAddress`: before the first release; `noDomain`: released, yet at no address Happier knows. */
+export type PageOutOfReach = 'app' | 'noAddress' | 'noDomain' | null;
 type NewChangeStep = 'ask' | 'pageForVersions' | 'pageToChange' | 'say' | 'have' | 'value';
 export type NewChangeSay = Pick<VisitorChangeDraftInput, 'purpose' | 'page' | 'versions' | 'drawWith' | 'reach' | 'wish'>;
 /** What stands around the composer for this question. */
@@ -42,7 +42,7 @@ const PICTURED_PAGES = 6;
 const COLUMN_PX = { ask: 1016, pageForVersions: 820, pageToChange: 820, have: 820, value: 820, say: 700 } as const;
 
 /** One question after the other, until it is clear what to change and how. Nothing is saved on the way. */
-export const NewChangeView = React.memo(function NewChangeView({ kind, pages, outOfReach, ready, values, designs: designInput, pictures = NO_PICTURES, onPagesInView, places, placeId, onPlace, onBack, onChangePage, onStartReady, onOpenValue, onBuildDesign, onTurnOnInsights, renderComposer, first = false, initialStep = 'ask', initialPath = null, asked = null }: Readonly<{
+export const NewChangeView = React.memo(function NewChangeView({ kind, pages, outOfReach, ready, values, designs: designInput, pictures = NO_PICTURES, onPagesInView, places, placeId, onPlace, onBack, onChangePage, onOpenDomains, onStartReady, onOpenValue, onBuildDesign, onTurnOnInsights, renderComposer, first = false, initialStep = 'ask', initialPath = null, asked = null }: Readonly<{
     kind: 'test' | 'flag';
     pages: DeploymentPages;
     outOfReach: PageOutOfReach;
@@ -61,6 +61,8 @@ export const NewChangeView = React.memo(function NewChangeView({ kind, pages, ou
     onBack: () => void;
     /** Opens the live page in Happier's Browser, ready to be changed. */
     onChangePage?: (address: string) => void;
+    /** Leads to where this website gets an address; absent for somebody who may not add one. */
+    onOpenDomains?: () => void;
     onStartReady: (entry: ReadyChange) => void;
     onOpenValue: (entry: ReadyChange) => void;
     onBuildDesign: (designId: string) => void;
@@ -108,9 +110,10 @@ export const NewChangeView = React.memo(function NewChangeView({ kind, pages, ou
     }), [drawWith, flag, page, reach, told, versions, wish]);
     const versionsChoice = React.useMemo((): VersionsChoice | null => flag ? null : { versions, onVersions: setVersions, drawWith, onDrawWith: setDrawWith, reach, onReach: setReach }, [drawWith, flag, reach, versions]);
 
-    const unreachable = outOfReach === 'app' ? t('pageChanges.notInApp') : outOfReach === 'noAddress' ? t('pageChanges.noAddress') : null;
+    const unreachable = outOfReach === 'app' ? t('pageChanges.notInApp') : outOfReach === 'noAddress' ? t('pageChanges.noAddress') : outOfReach === 'noDomain' ? t('pageChanges.noDomain') : null;
+    const elsewhere: Pick<StartWay, 'onPress' | 'notYet'> = outOfReach === 'noDomain' && onOpenDomains ? { onPress: onOpenDomains, notYet: true } : {};
     const edit: readonly StartWay[] = onChangePage ? [{ id: 'self', scene: 'edit', title: t('pageChanges.editTitle'), body: unreachable ?? t(flag ? 'pageChanges.editFlagBody' : 'pageChanges.editBody'),
-        ...(unreachable === null ? { onPress: () => setStep('pageToChange') } : {}) }] : [];
+        ...(unreachable === null ? { onPress: () => setStep('pageToChange') } : elsewhere) }] : [];
     const waiting = ready.length + designs.length;
     const ways: readonly StartWay[] = flag ? [
         { id: 'agent', scene: 'build', title: t('pageChanges.buildTitle'), body: t('pageChanges.buildBody'), onPress: () => setStep('say') },
@@ -119,7 +122,7 @@ export const NewChangeView = React.memo(function NewChangeView({ kind, pages, ou
             ...(values.length > 0 ? { ready: t('pageChanges.ready', { count: values.length }) } : {}) },
     ] : [
         { id: 'agent', scene: 'versions', title: t('pageChanges.versionsTitle'), body: unreachable ?? t('pageChanges.versionsBody'),
-            ...(outOfReach === null ? { onPress: () => setStep('pageForVersions') } : {}) },
+            ...(unreachable === null ? { onPress: () => setStep('pageForVersions') } : elsewhere) },
         ...edit,
         { id: 'have', scene: 'have', title: t('pageChanges.haveTitle'), body: t('pageChanges.haveBody'), onPress: () => setStep('have'),
             ...(waiting > 0 ? { ready: t('pageChanges.ready', { count: waiting }) } : {}) },

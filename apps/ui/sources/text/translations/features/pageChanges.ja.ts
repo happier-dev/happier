@@ -18,6 +18,7 @@ export const pageChanges = createPageChangesTranslations({
     valueBodyReady: "サイトはすでにいくつかの値を読んでいます。リリースなしで変えられます。",
     notInApp: "アプリではできません。最後のリリースの内容が表示されるため、ここからは変えられません。",
     noAddress: "このサイトのアドレスがまだわかりません。ここから一度リリースするとわかります。",
+    noDomain: "このサイトのアドレスがまだありません。「ドメイン」で追加できます。",
     whichPage: "どのページを良くしますか？",
     whichPageEdit: "どのページを変えますか？",
     searchPage: "検索、またはアドレスを入力",

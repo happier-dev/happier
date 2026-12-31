@@ -18,6 +18,7 @@ export const pageChanges = createPageChangesTranslations({
     valueBodyReady: "El teu lloc ja en demana alguns. Canvia’n un, sense desplegar.",
     notInApp: "En una app no. Mostra el que va portar l’última versió, així que no es pot canviar des d’aquí.",
     noAddress: "Happier encara no sap l’adreça d’aquest lloc. La sabrà després del primer desplegament aquí.",
+    noDomain: "Happier encara no té cap adreça per a aquest lloc. S’afegeix a «Dominis».",
     whichPage: "Quina pàgina ha de millorar?",
     whichPageEdit: "Quina pàgina vols canviar?",
     searchPage: "Cerca o escriu una adreça",

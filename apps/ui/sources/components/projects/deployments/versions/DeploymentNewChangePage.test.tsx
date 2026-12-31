@@ -1,9 +1,9 @@
 import * as React from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
-import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol/v1';
-import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
+import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol/v1';
+import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1, createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
 import { DEPLOYMENT_VERSION_LIST_HTTP_PATH_V1 } from '@happier-dev/protocol';
-import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
+import { createDeploymentEnvironmentHeaderV1, createDeploymentReceiptHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { act, standardCleanup } from '@/dev/testkit';
@@ -18,6 +18,9 @@ vi.mock('@legendapp/list/react-native', async () => (await import('@/dev/testkit
 const modal = await vi.hoisted(async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ renderCustomModals: true }));
 vi.mock('@/modal', () => modal.module);
 
+const router = await vi.hoisted(async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock());
+vi.mock('expo-router', () => router.module);
+
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
 
@@ -26,10 +29,13 @@ const { DeploymentInsights } = await import('../DeploymentInsights');
 
 afterEach(async () => {
     standardCleanup();
+    router.spies.push.mockClear();
     await homes.reset();
 });
 
-async function openPage(lens: 'tests' | 'flags' | 'newTest' | 'newFlag', deploy: boolean, items: readonly unknown[] = [], key?: string, counted = false) {
+async function openPage(lens: 'tests' | 'flags' | 'newTest' | 'newFlag', deploy: boolean, items: readonly unknown[] = [], key?: string, counted = false,
+    /** Released to a server; `gate` holds its receipt back. */
+    released: Readonly<{ manage: boolean; gate?: Promise<void> }> | null = null) {
     const serverIdentityId = `srv_${'d'.repeat(32)}`;
     const serverId = await homes.addHome({
         serverIdentityId, currentAccount: true, name: 'Shop Home',
@@ -37,14 +43,23 @@ async function openPage(lens: 'tests' | 'flags' | 'newTest' | 'newFlag', deploy:
     });
     const account = await captureLazyActionAccountContext(serverId);
     const owned = createDeploymentEnvironmentHeaderV1({ id: 'production', serverId: serverIdentityId, projectSourceId: 'site',
-        owner: { kind: 'account', accountId: 'shop-owner' }, createdByAccountId: 'shop-owner', contentArtifactId: 'art-production', ...(counted ? { telemetryPlacement: 'hosted' } : {}) });
-    const environment = { ...owned, capabilities: { ...owned.capabilities, deploy } };
+        owner: { kind: 'account', accountId: 'shop-owner' }, createdByAccountId: 'shop-owner', contentArtifactId: 'art-production', ...(counted ? { telemetryPlacement: 'hosted' } : {}),
+        ...(released ? { runtimeTargetLinkId: 'target-link' } : {}) });
+    const environment = { ...owned, capabilities: { ...owned.capabilities, deploy, ...(released ? { manage: released.manage } : {}) } };
     await account.createArtifactDocument({
         artifactId: environment.contentArtifactId,
         header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: 'Production' },
         body: JSON.stringify(createDeploymentEnvironmentDetailV1({ environment }).content),
     });
-    homes.answer(serverId, '/v1/deployments/environments/production', { body: { ok: true, environment, targetLinks: [] } });
+    homes.answer(serverId, '/v1/deployments/environments/production', { body: { ok: true, environment,
+        targetLinks: released ? [createDeploymentTargetLinkHeaderV1({ environmentId: 'production', activeDeploymentId: 'deployment-a' })] : [] } });
+    if (released) {
+        const { content } = createDeploymentReceiptDetailV1();
+        const deployment = createDeploymentReceiptHeaderV1({ environmentId: 'production', contentArtifactId: 'art-receipt' });
+        await account.createArtifactDocument({ artifactId: 'art-receipt', header: { kind: DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, title: 'Release', steps: content.steps }, body: JSON.stringify(content) });
+        homes.answer(serverId, '/v1/deployments/receipts/deployment-a', { body: { ok: true, deployment, cancellable: false }, ...(released.gate ? { respondAfter: released.gate } : {}) });
+        homes.answer(serverId, '/v1/deployments/environments/production/domains', { body: { ok: true, environmentId: 'production', revision: environment.revision, domains: [], nextCursor: null } });
+    }
     homes.answer(serverId, DEPLOYMENT_VERSION_LIST_HTTP_PATH_V1, { select: () => ({ body: { items } }) });
     const queries: string[] = [];
     homes.answer(serverId, `POST ${HOSTED_ANALYTICS_QUERY_PATH_V1}`, { select: raw => {
@@ -65,7 +80,7 @@ async function openPage(lens: 'tests' | 'flags' | 'newTest' | 'newFlag', deploy:
         );
     }
     const screen = await renderScreenWithHappierUi(<InjectedAuthProvider credentials={null}><modal.module.ModalProvider><Page /></modal.module.ModalProvider></InjectedAuthProvider>);
-    return { screen, queries, close: async () => { await screen.unmount(); account.dispose(); } };
+    return { screen, serverId: account.accountLifetime.scope.serverId, queries, close: async () => { await screen.unmount(); account.dispose(); } };
 }
 
 it('asks how to start from the New button of an Environment without any tests, and goes back to the list', async () => {
@@ -94,6 +109,67 @@ it('begins the first flag right on the empty page, and says when no computer hol
         await screen.pressByTestIdAsync('new-change.back');
         await waitForHomeGovernance(() => expect(screen.findByTestId('new-change.ask')).not.toBeNull());
     } finally {
+        await close();
+    }
+});
+
+async function layOut(screen: Awaited<ReturnType<typeof openPage>>['screen']) {
+    await act(async () => {
+        for (const node of screen.root.findAll((candidate) => typeof candidate.props.onLayout === 'function')) node.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 904, height: 420 } } });
+    });
+}
+
+it.each([['newTest', 'agent'], ['newTest', 'self'], ['newFlag', 'self']] as const)('leads from %s to Domains when a released website has no address (%s)', async (lens, card) => {
+    const { screen, serverId, close } = await openPage(lens, true, [], undefined, false, { manage: true });
+    try {
+        await waitForHomeGovernance(() => expect(screen.findByTestId('new-change.ask')).not.toBeNull());
+        await layOut(screen);
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('pageChanges.noDomain')));
+        expect(screen.getTextContent()).not.toContain(t('pageChanges.noAddress'));
+        await screen.pressByTestIdAsync(`new-change.${card}`);
+        expect(router.spies.push.mock.calls.at(-1)?.[0]).toMatchObject({ pathname: '/deployments/[projectSourceId]',
+            params: { projectSourceId: 'site', serverId, deploymentEnvironment: 'production', deploymentTab: 'domains' } });
+    } finally {
+        await close();
+    }
+});
+
+it('only says that the address is missing to somebody who may not change Domains', async () => {
+    const { screen, close } = await openPage('newTest', true, [], undefined, false, { manage: false });
+    try {
+        await waitForHomeGovernance(() => expect(screen.findByTestId('new-change.ask')).not.toBeNull());
+        await layOut(screen);
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('pageChanges.noDomain')));
+        expect(screen.findByTestId('new-change.agent')?.props.accessibilityRole).not.toBe('button');
+        expect(screen.findByTestId('new-change.self')?.props.accessibilityRole).not.toBe('button');
+    } finally {
+        await close();
+    }
+});
+
+it('still points to the first release while there was none', async () => {
+    const { screen, close } = await openPage('newTest', true);
+    try {
+        await waitForHomeGovernance(() => expect(screen.findByTestId('new-change.ask')).not.toBeNull());
+        await layOut(screen);
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('pageChanges.noAddress')));
+        expect(screen.findByTestId('new-change.agent')?.props.accessibilityRole).not.toBe('button');
+    } finally {
+        await close();
+    }
+});
+
+it('says nothing about the address while the release is still being read', async () => {
+    let answer = () => {};
+    const { screen, close } = await openPage('newTest', true, [], undefined, false, { manage: true, gate: new Promise<void>((resolve) => { answer = resolve; }) });
+    try {
+        await waitForHomeGovernance(() => expect(screen.findByTestId('new-change.ask')).not.toBeNull());
+        await layOut(screen);
+        expect(screen.getTextContent()).toContain(t('pageChanges.versionsBody'));
+        answer();
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('pageChanges.noDomain')));
+    } finally {
+        answer();
         await close();
     }
 });
