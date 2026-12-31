@@ -44,4 +44,15 @@ describe('useNewSessionRetainedCopyLookup', () => {
         expect(rpc).not.toHaveBeenCalled();
         await hook.unmount();
     });
+
+    it('turns a failed preview into not known without affecting the start model', async () => {
+        rpc.mockRejectedValue(new Error('offline'));
+        const hook = await renderHook(() => useNewSessionRetainedCopyLookup({ machineId: 'machine-a', binding: binding(),
+            sourceWorkspace: workspace, enabled: true }));
+        await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
+        expect(rpc).toHaveBeenCalledTimes(1);
+        await hook.rerender();
+        expect(hook.getCurrent()).toEqual({ kind: 'not_known' });
+        await hook.unmount();
+    });
 });
