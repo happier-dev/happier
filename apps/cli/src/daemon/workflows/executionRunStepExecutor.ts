@@ -10,7 +10,7 @@ import { readTeamCredentialProviderModelSelection } from '@happier-dev/protocol/
 import { deriveWorkflowSessionInputLocalIdV2 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { ExecutionRunStartFailureDetailsV1Schema, ExecutionRunStartResponseSchema, readExecutionRunStartRunCreation } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { ExecutionRunResumeHandleProviderSessionV1Schema } from '@happier-dev/protocol/execution/runs/startRequest';
-import { ActionApprovalRequestCreatedResultSchema, isActionExecuteFailure, isActionOutcomeUnknownErrorCodeV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionApprovalRequestCreatedResultSchema, isActionExecuteFailure, isActionOutcomeUnknownErrorCodeV1, isActionRefusedBeforeEffectV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { HappierStructuredInputV1Schema } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import { ArtifactActionOutputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { projectRoleInstructionStackV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
@@ -317,10 +317,8 @@ function classifyActionFailure(
       nativeErrorReason: failureCause && !('kind' in failureCause) ? failureCause.nativeErrorReason : undefined,
     });
   }
-  if (start && result.errorCode === 'session_not_selected') {
-    return { kind: 'failed', code: result.errorCode, ...diagnostic };
-  }
-  if ((start && runCreation !== 'noRunCreated') || isActionOutcomeUnknownErrorCodeV1(result.errorCode)) {
+  if ((start && runCreation !== 'noRunCreated' && !isActionRefusedBeforeEffectV1(result))
+    || isActionOutcomeUnknownErrorCodeV1(result.errorCode)) {
     return { kind: 'outcome_uncertain', code: result.errorCode, ...diagnostic };
   }
   if (start && result.errorCode === 'invalid_parameters') {

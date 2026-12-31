@@ -4957,9 +4957,8 @@ async function executeActionBlock(
     } else if (phase.kind !== 'awaiting') {
       completed = phase;
       noRunsLaunched = phase.kind === 'failed' && 'noRunsLaunched' in phase && phase.noRunsLaunched === true;
-      // A failure that did not start a child can still have attempted the effect.
-      // Retain the producer's positive pre-effect refusal with the failed leaf.
-      if (noRunsLaunched && !invoked.ok && invoked.effectAttempted === false) {
+      // For a top-level failure, completion only marks noRunsLaunched when the effect was refused.
+      if (noRunsLaunched && !invoked.ok) {
         refusalBeforeEffect = { ok: false, errorCode: invoked.errorCode, error: invoked.error, effectAttempted: false };
       }
     }
@@ -5752,8 +5751,8 @@ async function executeActionBlock(
       errorCode: completed.errorCode,
       resultValue: completed.kind === 'failed' ? result : undefined,
     });
-    // Only the native start owner's explicit non-creation evidence proves failure. Otherwise
-    // declaring Actions need persisted correspondence and terminal observation.
+    // Declaring Actions need evidence of a refusal or non-creation, or
+    // persisted correspondence and terminal observation.
     const collectable = completed.kind === 'failed'
       && (!frozen.actionContract.completion || noRunsLaunched || completionState !== undefined);
     const reviewFailure = actionId === REVIEW_SETTLE_ROUND_ACTION_ID_V1 && isWorkflowJsonObject(result) ? result : undefined;

@@ -370,6 +370,14 @@ export function isActionOutcomeUnknownErrorCodeV1(code: unknown): boolean {
     || code === 'project_account_row_outcome_unknown' || code === 'project_account_row_acknowledgement_invalid';
 }
 
+/** Positive evidence that an Action was refused before its effect. */
+export function isActionRefusedBeforeEffectV1(failure: Pick<ActionExecuteFailure, 'effectAttempted' | 'errorCode'>): boolean {
+  if (failure.errorCode === 'action_failed' || isActionOutcomeUnknownErrorCodeV1(failure.errorCode)) return false;
+  if (failure.effectAttempted !== undefined) return failure.effectAttempted === false;
+  // Session selection precedes dispatch. Some producers omit the no-effect flag.
+  return failure.errorCode === 'session_not_selected';
+}
+
 /**
  * The one approval outcome-unknown projection. An effect may have happened, so the result never
  * claims a no-effect fact; the producer's cause, details and requestId survive, and its own code

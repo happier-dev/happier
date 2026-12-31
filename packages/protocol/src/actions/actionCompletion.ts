@@ -14,7 +14,7 @@ import { validateExecutionRunProfileResult } from '../execution/runs/resultContr
 import { normalizePluginJsonSchema } from '../plugins/actions/protocolComposableSchema.js';
 import { PluginJsonSchemaV2Schema } from '../plugins/contributions/jsonSchema.js';
 import { zodSchemaToJsonSchemaObject } from './actionInputJsonSchema.js';
-import { isActionOutcomeUnknownErrorCodeV1, readActionErrorCodeV1, type ActionExecuteResult, type ActionFailureCauseV1 } from './actionExecutionResult.js';
+import { isActionOutcomeUnknownErrorCodeV1, isActionRefusedBeforeEffectV1, readActionErrorCodeV1, type ActionExecuteResult, type ActionFailureCauseV1 } from './actionExecutionResult.js';
 import { readActionFailureEnvelope } from './executor/actionFailureEnvelope.js';
 import type { ExecutionRunGetResponse } from '../execution/runs/responseSchemas.js';
 import { ExecutionRunUsageV1Schema, type ExecutionRunUsageV1 } from '../execution/runs/runPrimitives.js';
@@ -363,10 +363,7 @@ export function prepareActionCompletionV1(
   | Readonly<{ kind: 'awaiting'; state: ActionCompletionStateV1 }> {
   if (!executed.ok) {
     const details = StrictJsonValueSchema.safeParse(executed.details);
-    const noEffectAttempted = declaration !== undefined
-      && executed.effectAttempted === false
-      && executed.errorCode !== 'action_failed'
-      && !isActionOutcomeUnknownErrorCodeV1(executed.errorCode);
+    const noEffectAttempted = declaration !== undefined && isActionRefusedBeforeEffectV1(executed);
     return { kind: 'failed', errorCode: executed.errorCode, error: executed.error, ...(details.success ? { value: details.data } : {}),
       ...(executed.failureCause === undefined ? {} : { failureCause: executed.failureCause }),
       ...(noEffectAttempted ? { noRunsLaunched: true as const } : {}) };

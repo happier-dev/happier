@@ -782,6 +782,49 @@ describe('workflow Action leaves', () => {
     });
     expect(store.list().find((row) => row.blockId === leaf.id)?.result).toBeUndefined();
   });
+  it.each([
+    { target: 'unselected', reason: 'session_not_selected', lifecycle: 'failed', state: 'interrupted' },
+    { target: 'disappeared', reason: 'session_not_found', lifecycle: 'failed', state: 'interrupted' },
+    { target: 'reply lost', reason: 'outcome_uncertain', lifecycle: 'outcome_uncertain', state: 'outcome_uncertain' },
+  ] as const)('settles a Delegate Action when its Session is $target', async ({ target, reason, lifecycle, state }) => {
+    const sessionId = 'c222222222222222222222222';
+    const leaf: WorkflowActionLeafV1 = { kind: 'action', id: 'check', actionId: 'subagents.delegate.start', input: {
+      instructions: { kind: 'literal', value: 'Check the changes' },
+      backendTargetKeys: { kind: 'literal', value: [buildBackendTargetKeyV2({
+        kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' },
+      })] },
+      ...(target === 'unselected' ? {} : { sessionId: { kind: 'literal', value: sessionId } }),
+    } };
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const start = vi.fn(async () => target === 'disappeared'
+      // The selected Session vanished before the CLI could dispatch Start.
+      ? { ok: false, code: 'session_not_found', details: withExecutionRunStartFailureDetails(undefined, 'noRunCreated') }
+      // The transport reached the Session host but lost the reply.
+      : { ok: false, errorCode: 'native_response_lost', error: 'native_response_lost' });
+    const coordinator = createWorkflowCoordinator({
+      store,
+      executeStep: async () => { throw new Error('An Action step does not use the Delegate step executor'); },
+      resolveWorkspace: async () => ({ ok: true, workspace }),
+      action: {
+        executor: createTestActionExecutor({
+          executionRunStart: start,
+          resolveSessionReference: async ({ sessionId: selectedId }) => selectedId
+            ? { kind: 'unique', address: { serverId: 'home', sessionId: selectedId } } : { kind: 'none' },
+        }),
+        buildContext: async ({ runId, authorization }) => ({
+          surface: 'cli', authority: 'account_automation', actionCaller: { kind: 'workflowRun', runId, authorization },
+        }),
+        observeRun: async () => { throw new Error('A failed start has no helper to observe'); },
+      },
+    });
+    const run = { runId: 'delegate-action-failure', definition: definition([leaf]), inputs: {}, executionTarget,
+      authorization, materializedLeaves: [frozen(leaf)] };
+
+    await expect(coordinator.run(run)).resolves.toMatchObject({ state, reason });
+    expect(store.list().find(row => row.blockId === leaf.id)).toMatchObject({ lifecycle, reason });
+    expect(start).toHaveBeenCalledTimes(target === 'unselected' ? 0 : 1);
+  });
+
   it('collects definitive pre-invoke Action failures without preventing a successful sibling', async () => {
     let effects = 0;
     const leaf: WorkflowActionLeafV1 = { ...goal, input: { sessionId: { kind: 'item', field: 'value', path: ['sessionId'] },
