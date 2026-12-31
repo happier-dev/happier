@@ -1074,6 +1074,7 @@ async function startAdmittedExecutionRunInWorkspace(
   };
   try {
     await args.admitStart?.(runId);
+    await args.params.workflowObservationSink?.beforeInputAdmission?.();
   } catch (error) {
     throw markExecutionRunStartFailure(error, 'noRunCreated');
   }

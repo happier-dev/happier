@@ -22,6 +22,7 @@ import { getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifet
 import { accountSettingsWriteAuthorityFromStorage, readAccountSettingsV2Raw, replaceAccountSettingsV2RawForOwnerCutover } from '@/settings/accountSettings/updateAccountSettingsV2WithRetry';
 import { normalizeCliAccountSettingsHistoryAfterTransfer } from '@/settings/accountSettings/accountSettingsHistoryNormalization';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/hydrateSavedSecretCatalog';
+import { readHomeGatewayPageError } from '@/api/client/httpStatusError';
 import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
 import { readWithCommandHomeWait } from '@/api/client/silentHomeWait';
 import { runConnectedAccountBindingStage } from '@/daemon/connectedServices/purposeBindings/bindingDiagnostics';
@@ -79,6 +80,10 @@ export function createCliConnectedAccountCatalogStore(input: Readonly<{
     if (body === undefined) { await verifyCurrent(); assertCurrent(); }
     if (response.status < 200 || response.status >= 300 && response.status !== 409) {
       const rollback = readHomeDomainConfirmedRollbackV1(response.status, response.data);
+      if (body === undefined && !rollback) {
+        const gatewayError = readHomeGatewayPageError(response.status, response.data);
+        if (gatewayError) throw gatewayError;
+      }
       throw Object.assign(new Error('Connected Account transport unavailable'), { code:
         rollback?.code ?? (body !== undefined && response.status >= 500 ? 'outcome_unknown'
           : response.status === 401 ? 'unauthorized' : response.status === 403 ? 'forbidden'

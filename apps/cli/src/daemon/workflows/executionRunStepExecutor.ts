@@ -23,6 +23,8 @@ type ExecutionRunResumeHandleProviderSessionV1 = Extract<
 >;
 import { shouldRepeatHomeExchange } from '@/api/client/classifyServerEndpointError';
 import { SavedHttpHomeUnavailableError } from '@/api/client/savedHttpHomeAnswer';
+import { DEFAULT_MANAGED_CONNECTION_POLICY } from '@happier-dev/connection-supervisor';
+import { retryHomeOperation } from '@/api/client/retryHomeOperation';
 import { areExecutionRunBackendTargetsEqual } from '@/agent/runtime/bridges/executionRun/backendTargets';
 import { readExecutionRunWorkflowObservationSink, type ExecutionRunWorkflowInputImage, type ExecutionRunWorkflowObservation } from '@/agent/runtime/bridges/executionRun/executionRunWorkflowObservation';
 import { deriveExecutionRunIdFromActionRequestId } from '@/agent/runtime/bridges/executionRun/startExecutionRun';
@@ -683,6 +685,57 @@ function workflowExecutionRunStartContext(
   };
 }
 
+async function startWorkflowRun(
+  deps: WorkflowDetachedExecutionRunStepExecutorDeps,
+  params: Parameters<WorkflowStepExecutor>[0],
+  context: ReturnType<typeof workflowExecutionRunStartContext>,
+  input: ReturnType<typeof buildNativeAgentRunStartInput>,
+  instructions: string,
+) {
+  const sink = readExecutionRunWorkflowObservationSink(context.executionRunWorkflowObservationSink);
+  let checkpoint: Promise<void> | undefined;
+  let waitingForHome = false;
+  const beforeInputAdmission = () => checkpoint ??= (async () => {
+    assertWorkflowAdmissionSignal(params.signal);
+    await params.beforeInputAdmission(instructions);
+    assertWorkflowAdmissionSignal(params.signal);
+  })();
+  const dispatch = async () => {
+    assertWorkflowAdmissionSignal(params.signal);
+    waitingForHome = false;
+    const started = await deps.actionExecutor.execute('execution.run.start', input, {
+      ...context,
+      ...(sink ? { executionRunWorkflowObservationSink: { ...sink, beforeInputAdmission } } : {}),
+    });
+    await checkpoint;
+    if (started.ok) {
+      // A retained approval or a rejoined Run passes no new publication. A stopped step ends its late Run below.
+      if (!params.signal?.aborted) await beforeInputAdmission();
+      return started;
+    }
+    assertWorkflowAdmissionSignal(params.signal);
+    if (!checkpoint && readExecutionRunStartRunCreation(started.details) === 'noRunCreated'
+      && !isActionOutcomeUnknownErrorCodeV1(started.errorCode) && started.failureCause?.phase === 'session.home.read') {
+      const { errorCode, httpStatus } = started.failureCause;
+      const transport = { code: errorCode, status: httpStatus };
+      if (params.signal && shouldRepeatHomeExchange(transport)) {
+        waitingForHome = true;
+        throw transport;
+      }
+    }
+    return started;
+  };
+  try {
+    return await (params.signal ? retryHomeOperation({
+      signal: params.signal, pollIntervalMs: DEFAULT_MANAGED_CONNECTION_POLICY.backoffMinMs,
+      shouldRetry: () => waitingForHome,
+    }, dispatch) : dispatch());
+  } catch (error) {
+    assertWorkflowAdmissionSignal(params.signal);
+    throw error;
+  }
+}
+
 type DetachedRunPreparationParams = Omit<Parameters<WorkflowStepPreparer>[0], 'producerBinding'>
   & Pick<Parameters<WorkflowStepExecutor>[0], 'tools'> & Readonly<{ producerBinding?: WorkflowProducerBinding }>;
 
@@ -1104,11 +1157,9 @@ export function createWorkflowDetachedExecutionRunStepExecutor(
         }
         const instructions = renderWorkflowRunStartInstructions(params.input, roleInstructions);
         if (instructions === null) return { kind: 'failed', code: 'workflow_input_too_large' };
-        await params.beforeInputAdmission(instructions);
-        assertWorkflowAdmissionSignal(params.signal);
         const startContext = workflowExecutionRunStartContext(context, localInputId, deps.workDepth, params.role);
-        const started = await deps.actionExecutor.execute(
-          'execution.run.start',
+        const started = await startWorkflowRun(
+          deps, params, startContext,
           {
             ...buildNativeAgentRunStartInput({
               executionParams: params,
@@ -1121,7 +1172,7 @@ export function createWorkflowDetachedExecutionRunStepExecutor(
             resumeHandle: providerResumeIdentity,
             ...(structuredInput ? { structuredInput } : {}),
           },
-          startContext,
+          instructions,
         );
         if (!started.ok) return classifyActionFailure(started, { kind: 'start', id: startContext.actionRequestId, workflowRunId: params.runId, signal: params.signal });
         if (await retainApproval('execution.run.start', started.result, undefined, providerResumeIdentity)) return { kind: 'needs_attention', code: 'approval_required' };
@@ -1143,13 +1194,11 @@ export function createWorkflowDetachedExecutionRunStepExecutor(
       if (check?.kind === 'empty') return { kind: 'completed', result: '' };
       const instructions = renderWorkflowRunStartInstructions(params.input, roleInstructions, check?.instruction);
       if (instructions === null) return { kind: 'failed', code: 'workflow_input_too_large' };
-      await params.beforeInputAdmission(instructions);
-      assertWorkflowAdmissionSignal(params.signal);
       const startContext = workflowExecutionRunStartContext(
         check ? { ...context, reviewVerification: check.scope } : context, localInputId, deps.workDepth, params.role,
       );
-      const started = await deps.actionExecutor.execute(
-        'execution.run.start',
+      const started = await startWorkflowRun(
+        deps, params, startContext,
         {
           ...buildNativeAgentRunStartInput({
             executionParams: params,
@@ -1162,7 +1211,7 @@ export function createWorkflowDetachedExecutionRunStepExecutor(
           ...(params.execution.profileRevision ? { launchProfileRevision: params.execution.profileRevision } : {}),
           ...(structuredInput ? { structuredInput } : {}),
         },
-        startContext,
+        instructions,
       );
       if (!started.ok) return classifyActionFailure(started, { kind: 'start', id: startContext.actionRequestId, workflowRunId: params.runId, signal: params.signal });
       if (await retainApproval('execution.run.start', started.result)) return { kind: 'needs_attention', code: 'approval_required' };

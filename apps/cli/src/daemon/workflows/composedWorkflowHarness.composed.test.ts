@@ -12,6 +12,7 @@ import { createBrowserDaemonControlBroker } from '@/daemon/browser/control/broke
 import { createBrowserDaemonControlRoutes } from '@/daemon/browser/control/routes';
 import { createBrowserDaemonFeatureGate } from '@/daemon/browser/featureGate';
 import { createBrowserRequestRulesOwner } from '@/daemon/browser/sidecar/requestRulesOwner';
+import { CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1, emptyConnectedAccountCatalogRecordV1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 import { WORKFLOW_RUN_STORAGE_HTTP_PATH } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { createWorkflowRunStorageClient } from './workflowRunStorageClient';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
@@ -538,13 +539,16 @@ type LeafOutcome = 'completed' | 'failed' | 'needs_attention';
 
 /** bce7392465a8's installed Machine recipe keeps native launch/requester owners
  * real; only Home HTTP and the native Agent implementation are boundaries. */
-async function installedNativeWorkflowFixture() {
+async function installedNativeWorkflowFixture(
+  readAdditionalHttpResponse?: Parameters<typeof createInstalledProjectAgentLaunchFixture>[0]['readAdditionalHttpResponse'],
+) {
   const homeServerIdentityId = 'srv_0123456789abcdefghijklmnopqrstuv';
   const credentials: StoredCredentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'requester',
     session: 'workflow-native' })).toString('base64url')}.signature`, encryption: null };
   const installed = await createInstalledProjectAgentLaunchFixture({ prepareProject: false, preserveLaunchEnvironment: true,
     serverId: 'server-1', serverUrl: `https://workflow-native-${randomUUID()}.test`,
     homeServerIdentityId, accountActionCredentials: credentials,
+    ...(readAdditionalHttpResponse ? { readAdditionalHttpResponse } : {}),
     agentIsolationEnabled: false, agentIsolation: { read: () => ({ enabled: false, status: { kind: 'disabled' }, workspaceRoots: [] }) } });
   const { f, rpc } = installed;
   const daemonHttp = createServer((request, response) => {
@@ -2616,12 +2620,47 @@ it.each(['before-native-admission', 'active', 'allowed'] as const)('persists a d
 
 it.each([
   'computer stops', 'Home disconnects', 'Home returns before Stop', 'Home withdraws access', 'Workflow record is deleted',
+  'first input waits for Home', 'second input waits for Home', 'computer restarts while the second input waits for Home',
+  'person stops while the second input waits for Home', 'connection is refused during second launch',
+  'purpose Account is missing at second launch', 'purpose sign-in has ended at second launch',
+  'purpose access has been withdrawn at second launch', 'purpose access is withdrawn during second launch wait',
 ] as const)('settles a detached Workflow step when the %s', async interruption => {
   const homeDisconnects = interruption === 'Home disconnects' || interruption === 'Home returns before Stop';
   const homeWithdrawsAccess = interruption === 'Home withdraws access';
   const workflowRecordIsDeleted = interruption === 'Workflow record is deleted';
   const homeRefuses = homeWithdrawsAccess || workflowRecordIsDeleted;
-  const native = await installedNativeWorkflowFixture();
+  const refusalStatus = interruption === 'purpose Account is missing at second launch' ? 404
+    : interruption === 'purpose sign-in has ended at second launch' ? 401
+    : interruption === 'purpose access has been withdrawn at second launch'
+      || interruption === 'purpose access is withdrawn during second launch wait' ? 403 : undefined;
+  const withdrawalDuringWait = interruption === 'purpose access is withdrawn during second launch wait';
+  const refusedConnection = interruption === 'connection is refused during second launch';
+  const launchOutage = interruption.endsWith('waits for Home') || refusedConnection || refusalStatus !== undefined;
+  const inputsBeforeOutage = interruption === 'first input waits for Home' ? 0 : 1;
+  const delivered: string[] = [];
+  const rejectedCatalogRead = Promise.withResolvers<void>();
+  let catalogOnline = !launchOutage;
+  let gatewayReplies = 0;
+  let refusalReplies = 0;
+  const native = await installedNativeWorkflowFixture(launchOutage ? async url => {
+    const purposePath = CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1 + '/purposes';
+    if (new URL(url).pathname !== purposePath) return undefined;
+    if (delivered.length >= inputsBeforeOutage) {
+      if (refusalStatus !== undefined && (!withdrawalDuringWait || catalogOnline)) {
+        refusalReplies++;
+        const error = refusalStatus === 401 ? 'unauthorized' : refusalStatus === 403 ? 'forbidden' : 'account_not_found';
+        return { status: refusalStatus, data: { error } };
+      }
+      if (!catalogOnline) {
+        gatewayReplies++;
+        rejectedCatalogRead.resolve();
+        if (refusedConnection) throw Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' });
+        return { status: 503, data: 'Gateway unavailable' };
+      }
+    }
+    return { status: 200, data: { status: 'present', revision: 1,
+      content: { t: 'plain', v: emptyConnectedAccountCatalogRecordV1('purposes') } } };
+  } : undefined);
   const { directory, machineId, accountId, credentials, rpcContext } = native;
   const pluginId = 'acme.workflow-background-restart';
   const runId = randomUUID();
@@ -2632,7 +2671,6 @@ it.each([
   })) };
   const acceptedEnvelope = await sealDirectAccepted({ runId, definition, directory, machineId, accountId });
   const kit = createWorkflowRunStorageTestkit({ runId, machineId, accountId, state: 'claimed', origin: { kind: 'direct' }, acceptedEnvelope });
-  const delivered: string[] = [];
   let homeUnavailableAt = 0;
   let homePhase: 'online' | 'unavailable' | 'refused' = 'online';
   const attempts = { firstUnavailableOperation: '', refused: false };
@@ -2700,6 +2738,8 @@ it.each([
   } };
   const plugin = definePlugin({ id: pluginId, version: '1.0.0', entrypoints: { daemon: './daemon.mjs' }, agents: {
     default: { declaration: { title: 'Workflow background fixture', runtime: { kind: 'custom' }, primary: 'sessions',
+      ...(launchOutage ? { connectedAccounts: [{ purpose: 'primary',
+        service: { pluginId: 'happier.agent.claude', localId: 'claude-subscription' } }] } : {}),
       capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true, workspaceWrites: 'deny', executionRunContext: { versions: [1] } } } },
       factory: async () => agentRuntime,
       sessionRunnerFactory: { module: './agent.mjs', export: 'createRuntime', runtimeApiVersion: 1 } },
@@ -2741,10 +2781,68 @@ it.each([
   const first = coordinate(native.executor)({ ...claim, signal: abort.signal });
   void first.catch(() => undefined);
   try {
+    if (launchOutage) {
+      const expectLaunchRefusal = async () => {
+        await expect(first).resolves.toMatchObject({ state: 'interrupted' });
+        const background = rowFor(kit, 'background')!;
+        expect(background.lifecycle).toBe('failed');
+        expect(openRowProgress(kit, background).reason?.code).toBe('connected_services_default_unavailable');
+        expect(refusalReplies).toBe(1);
+        expect(delivered).toHaveLength(1);
+      };
+      if (refusalStatus !== undefined && !withdrawalDuringWait) {
+        await expectLaunchRefusal();
+        expect(gatewayReplies).toBe(0);
+        return;
+      }
+      await Promise.race([rejectedCatalogRead.promise, first.then(result => {
+        throw new Error('Workflow settled without a catalog read: ' + result.state + ': '
+          + kit.rows().map(({ index }) => openRowProgress(kit, index).reason?.code).join(','));
+      })]);
+      const row = rowFor(kit, inputsBeforeOutage === 0 ? 'before' : 'background')!;
+      expect(row).toMatchObject({ lifecycle: 'pending' });
+      expect(delivered).toHaveLength(inputsBeforeOutage);
+      if (interruption === 'person stops while the second input waits for Home') {
+        await expect(kit.execute({ operation: 'cancel', runId, expectedRevision: kit.run().revision }))
+          .resolves.toMatchObject({ intent: 'cancel_requested' });
+        abort.abort(WORKFLOW_CANCEL_REQUESTED_ABORT_REASON);
+        await expect(first).resolves.toMatchObject({ state: 'cancelled' });
+        expect(delivered).toHaveLength(inputsBeforeOutage);
+        return;
+      }
+      if (interruption === 'computer restarts while the second input waits for Home') {
+        abort.abort(new WorkflowRuntimeInterruption());
+        await expect(first).rejects.toBeInstanceOf(WorkflowRuntimeInterruption);
+        await native.shutdown();
+        catalogOnline = true;
+        const resumed = coordinate(native.restart().executor)({ ...claim, attempt: 2, expectedRevision: kit.run().revision });
+        void resumed.catch(() => undefined);
+        await Promise.race([backgroundStarted.promise, resumed.then(result => { throw new Error('Reclaim settled early: ' + result.state); })]);
+        backgroundTurn.finish?.();
+        await expect(resumed).resolves.toMatchObject({ state: 'succeeded' });
+        expect(delivered).toHaveLength(3);
+        expect(new Set(delivered).size).toBe(3);
+        return;
+      }
+      vi.setSystemTime(Date.now() + 120_000);
+      catalogOnline = true;
+      if (withdrawalDuringWait) {
+        await expectLaunchRefusal();
+        expect(gatewayReplies).toBeGreaterThan(0);
+        return;
+      }
+    }
     await Promise.race([backgroundStarted.promise, first.then(result => {
       const reasons = kit.rows().map(({ index }) => openRowProgress(kit, index).reason?.code);
       throw new Error(`Workflow settled before the background input: ${result.state}: ${reasons.join(',')}`);
     })]);
+    if (launchOutage) {
+      backgroundTurn.finish?.();
+      await expect(first).resolves.toMatchObject({ state: 'succeeded' });
+      expect(delivered).toHaveLength(3);
+      expect(new Set(delivered).size).toBe(3);
+      return;
+    }
     if (homeDisconnects || homeRefuses) {
       // The Agent has begun the turn. Its first progress write to Home
       // fails before the provider reports completion.

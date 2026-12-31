@@ -12,6 +12,7 @@ import { DIRECT_SHARED_SIGN_IN_WAIT_CODES_V1 } from '@happier-dev/protocol/teams
 import type { SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
 import type { SessionTeamCredentialBindingIntentListV1, SessionTeamCredentialBindingIntentV1 } from '@happier-dev/protocol/teams';
 
+import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
 import { readStoredCredentials, type StoredCredentials } from '@/persistence';
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { runWithAccountEncryptionCurrentnessAttempt } from '@/api/client/accountEncryptionCurrentnessObservation';
@@ -165,8 +166,9 @@ export class ConnectedServicesDefaultUnavailableError extends Error {
   constructor(readonly reason: Extract<SpawnConnectedServicesDefaultDisposition, { kind: 'unavailable' }>['reason'] | TeamCredentialLaunchFailureCode,
     readonly phase: TeamCredentialLaunchFailurePhase = 'purpose_binding',
     readonly catalogReason?: ConnectedAccountCatalogUnavailableReasonV1,
-    failureCause?: ReturnType<typeof createTeamCredentialLaunchFailureCause>) {
-    super(reason);
+    failureCause?: ReturnType<typeof createTeamCredentialLaunchFailureCause>,
+    cause?: unknown) {
+    super(reason, { cause });
     this.code = reason === 'connected_services_team_default_requires_current_resource'
       ? 'resource_unavailable'
       : reason === 'connected_services_default_settings_invalid' || reason === 'connected_account_purpose_catalog_unavailable'
@@ -175,17 +177,23 @@ export class ConnectedServicesDefaultUnavailableError extends Error {
     this.details = reason === 'connected_services_default_settings_invalid' || reason === 'connected_account_purpose_catalog_unavailable'
       ? { v: 1, source: 'account_default', reason, phase: 'purpose_binding', ...(catalogReason ? { catalogReason } : {}) }
       : { v: 1, source: 'team_credential' };
+    const transport = classifyServerEndpointError(cause, { allowMessageHeuristics: false });
+    const actionCause = transport.statusCode !== undefined || transport.transportCode !== undefined
+      ? { phase: 'session.home.read' as const, errorClass: 'Error' as const,
+          httpStatus: transport.statusCode ?? null, errorCode: transport.transportCode ?? null }
+      : undefined;
     this.failureCause = failureCause ?? (this.code === 'connected_services_default_unavailable'
       ? { code: reason, phase: 'authentication', failureReason: 'unknown',
+          ...(actionCause ? { actionCause } : {}),
           ...(this.details.source === 'account_default' ? { connectedServicesDefault: this.details } : {}) }
       : createTeamCredentialLaunchFailureCause(this.code, phase));
   }
 }
 
-function requireReadyPurposeCatalog(catalog: ConnectedAccountCatalogSnapshotV1) {
+function requireReadyPurposeCatalog(catalog: ConnectedAccountCatalogSnapshotV1, cause?: unknown) {
   if (catalog.status !== 'ready' || catalog.record.key !== 'purposes') {
     throw new ConnectedServicesDefaultUnavailableError('connected_account_purpose_catalog_unavailable', 'purpose_binding',
-      catalog.status === 'unavailable' ? catalog.reason : undefined);
+      catalog.status === 'unavailable' ? catalog.reason : undefined, undefined, cause);
   }
   return catalog;
 }
@@ -196,7 +204,8 @@ export async function requireSessionSpawnConnectedServicesPurposeCatalog(params:
   operationContext: SavedSecretOperationContextV1;
   signal?: AbortSignal;
 }>) {
-  return requireReadyPurposeCatalog(await refreshConnectedAccountCatalogForAdmission({ ...params, key: 'purposes' }));
+  const { catalog, failure } = await refreshConnectedAccountCatalogForAdmission({ ...params, key: 'purposes' });
+  return requireReadyPurposeCatalog(catalog, failure);
 }
 
 type SessionSpawnConnectedServicesDefaultAccount = Readonly<{
@@ -258,7 +267,7 @@ export async function withSessionSpawnConnectedServicesDefaultContext<T>(
         : isAccountSettingsContentInvalidError(error)
           ? new ConnectedServicesDefaultUnavailableError('connected_services_default_settings_invalid')
           : new ConnectedServicesDefaultUnavailableError('connected_account_purpose_catalog_unavailable', 'purpose_binding',
-              readConnectedAccountCatalogUnavailableReason(error, params.signal));
+              readConnectedAccountCatalogUnavailableReason(error, params.signal), undefined, error);
       if (!onUnavailable) throw unavailable;
       return await onUnavailable(unavailable);
     }

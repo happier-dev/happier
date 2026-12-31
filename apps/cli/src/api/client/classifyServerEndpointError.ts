@@ -18,6 +18,7 @@ export type ServerEndpointErrorClassification = Readonly<{
   retryable: boolean;
   statusCode?: number;
   retryAfterMs?: number;
+  transportCode?: string;
 }>;
 
 type ServerEndpointErrorOptions = Readonly<{
@@ -258,10 +259,10 @@ function classifyServerEndpointErrorAtCause(
     };
   }
   if (code === 'ETIMEDOUT' || code === 'ECONNABORTED') {
-    return { kind: 'timeout', retryable: true, retryAfterMs: readRetryAfterMs(error) };
+    return { kind: 'timeout', retryable: true, retryAfterMs: readRetryAfterMs(error), transportCode: code };
   }
   if (isNetworkConnectionErrorCode(code)) {
-    return { kind: 'network', retryable: true, retryAfterMs: readRetryAfterMs(error) };
+    return { kind: 'network', retryable: true, retryAfterMs: readRetryAfterMs(error), transportCode: code };
   }
   if (options.allowMessageHeuristics !== false) {
     const message = readErrorMessage(error);

@@ -82,6 +82,33 @@ it.each([
   }
 });
 
+it.each([502, 503, 504])('preserves a %i gateway response during purpose admission', async status => {
+  const credentials = { token: 'purpose-gateway-account', encryption: null };
+  const server = createServer((request, response) => {
+    if (request.url === '/v1/account/encryption/currentness') {
+      response.setHeader('content-type', 'application/json');
+      response.end(JSON.stringify({ mode: 'plain', version: 1, settingsVersion: 7,
+        signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 }));
+    } else {
+      response.statusCode = status;
+      response.end('Gateway unavailable');
+    }
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  try {
+    await runWithServerHttpBaseUrl(base, async () => {
+      setActiveAccountSettingsSnapshot({ source: 'network', scopeKey: resolveAccountSettingsScopeKey(credentials),
+        settings: accountSettingsParse({}), rawSettings: {}, settingsVersion: 7, loadedAtMs: 1, settingsSecretsReadKeys: [] });
+      await expect(createCliConnectedAccountCatalogStore({ credentials }).readAdmittedCatalog('purposes'))
+        .rejects.toMatchObject({ response: { status } });
+    });
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+  }
+});
+
 it('receives the purpose row while Home is still answering the opening mode question', async () => {
   const openingMode = deferred();
   const rowDelivery = deferred();

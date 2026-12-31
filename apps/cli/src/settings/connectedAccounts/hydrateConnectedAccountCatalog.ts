@@ -114,11 +114,12 @@ function readStartedCatalog(observation: CatalogObservation) {
   return observation.catalog;
 }
 
-/** Session admission activates a missing catalog and leaves source maintenance to the transfer owner. */
+/** Launch needs the catalog disposition and the cause of an unsuccessful read. */
 export async function refreshConnectedAccountCatalogForAdmission(
   input: ConnectedAccountCatalogRefreshInput & Readonly<{ operationContext: SavedSecretOperationContextV1 }>,
-): Promise<ConnectedAccountCatalogSnapshotV1> {
-  return readStartedCatalog(await refreshConnectedAccountCatalog({ ...input, readMode: 'admitted' }, true));
+): Promise<CatalogObservation> {
+  const observation = await refreshConnectedAccountCatalog({ ...input, readMode: 'admitted' }, true);
+  return { ...observation, catalog: readStartedCatalog(observation) };
 }
 
 export async function readActiveConnectedAccountCatalogForStart(input: ConnectedAccountCatalogRefreshInput): Promise<ConnectedAccountCatalogSnapshotV1> {

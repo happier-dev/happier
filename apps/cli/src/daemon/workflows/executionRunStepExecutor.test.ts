@@ -205,6 +205,73 @@ function baseParams(overrides: Record<string, unknown> = {}) {
 }
 
 describe('workflow detached Execution Run step executor', () => {
+  it.each([
+    { name: 'gateway unavailable', status: 503, recover: true },
+    { name: 'connection refused', networkCode: 'ECONNREFUSED', recover: true },
+    { name: 'timed out', networkCode: 'ETIMEDOUT', recover: true },
+    { name: 'daemon interruption during the wait', status: 503, stop: true },
+    { name: 'sign-in required', status: 401 },
+    { name: 'access withdrawn', status: 403 },
+    { name: 'account missing', status: 404 },
+    { name: 'access withdrawn during the wait', status: 503, recover: true, withdrawn: true },
+  ])('settles native launch when Home is $name', async scenario => {
+    vi.useFakeTimers();
+    try {
+      const quit = new AbortController();
+      const checkpoint = vi.fn(async () => {});
+      const started = Promise.withResolvers<void>();
+      const inputAdmission = vi.fn();
+      let unavailable = true;
+      let localInputId = '';
+      const execute = createWorkflowDetachedExecutionRunStepExecutor({
+        workDepth: 0, buildActionContext, resolveSharedRunConversation: async () => null,
+        resolveProducerConversation: async () => null,
+        actionExecutor: { execute: async (actionId, input, context) => {
+          if (actionId === 'execution.run.get') {
+            return { ok: true, result: completedRun('native-run', localInputId, { answer: 'done' }) };
+          }
+          if (actionId !== 'execution.run.start') throw new Error(`Unexpected action ${actionId}`);
+          started.resolve();
+          if (unavailable || scenario.withdrawn) {
+            return { ok: false, errorCode: 'connected_services_default_unavailable', error: 'Connected Account unavailable',
+              details: withExecutionRunStartFailureDetails(undefined, 'noRunCreated'), failureCause: { phase: 'session.home.read', errorClass: 'Error',
+                httpStatus: unavailable ? scenario.status ?? null : 403, errorCode: scenario.networkCode ?? null } };
+          }
+          await readExecutionRunWorkflowObservationSink(context?.executionRunWorkflowObservationSink)?.beforeInputAdmission?.();
+          localInputId = String(requireActionInput(input).localInputId);
+          inputAdmission();
+          return { ok: true, result: { runId: 'native-run', callId: 'call-native-run', sidechainId: 'sidechain-native-run' } };
+        } },
+      });
+      const result = execute(baseParams({ signal: quit.signal, beforeInputAdmission: checkpoint }));
+      const settled = vi.fn();
+      void result.then(settled, settled);
+      await started.promise;
+      if (scenario.stop || scenario.recover) {
+        await vi.advanceTimersByTimeAsync(120_000);
+        expect(settled).toHaveBeenCalledTimes(0);
+        expect(inputAdmission).toHaveBeenCalledTimes(0);
+        expect(checkpoint).toHaveBeenCalledTimes(0);
+      }
+      if (scenario.stop) {
+        const reason = new WorkflowRuntimeInterruption();
+        quit.abort(reason);
+        await expect(result).rejects.toBeInstanceOf(WorkflowRuntimeInterruption);
+      } else {
+        unavailable = false;
+        if (scenario.recover) await vi.advanceTimersByTimeAsync(10_000);
+        if (scenario.recover && !scenario.withdrawn) {
+          await expect(result).resolves.toMatchObject({ kind: 'completed', result: { answer: 'done' } });
+        } else {
+          await expect(result).resolves.toMatchObject({ code: 'connected_services_default_unavailable' });
+        }
+      }
+      expect(inputAdmission).toHaveBeenCalledTimes(scenario.recover && !scenario.withdrawn ? 1 : 0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it.each(['inline', 'inline with External / Restricted', 'inline with an Account Ask', 'run again unchanged', 'run again with recorded targets', 'run again', 'run again with Action',
     'saved reference', 'combined start'] as const)(
     'executes the stored Workflow after its owner answers a start request (%s)', async source => {
@@ -1520,6 +1587,7 @@ describe('workflow detached Execution Run step executor', () => {
           localInputId = String(requireActionInput(value).localInputId);
           const sink = readExecutionRunWorkflowObservationSink(context?.executionRunWorkflowObservationSink);
           if (!sink) throw new Error('Missing production Workflow observation binding');
+          await sink.beforeInputAdmission?.();
           await sink.commit({ kind: 'project_setup', runId: 'native', localInputId,
             operation: { version: 1, operationId: 'original-startup', revision: 2, actionId: 'execution.run.start',
               scope: { accountId: 'requester', machineId: 'machine-1' }, state: 'running', title: 'Run',
@@ -1702,12 +1770,14 @@ describe('workflow detached Execution Run step executor', () => {
       beforeInputAdmission: async () => { if (closed) throw pauseWon; },
     });
     const execute = createWorkflowDetachedExecutionRunStepExecutor({
-      actionExecutor: { execute: async (actionId) => {
-        effects.push(actionId);
+      actionExecutor: { execute: async (actionId, _input, context) => {
         if (actionId === 'execution.run.send') {
+          effects.push(actionId);
           closed = true;
           return { ok: false, errorCode: 'execution_run_not_found', error: 'gone' };
         }
+        await readExecutionRunWorkflowObservationSink(context?.executionRunWorkflowObservationSink)?.beforeInputAdmission?.();
+        effects.push(actionId);
         throw new Error('fallback must not start');
       } },
       workDepth: 0, buildActionContext,
@@ -1735,7 +1805,11 @@ describe('workflow detached Execution Run step executor', () => {
     }, params);
     closed = true;
     const gate = createWorkflowDetachedExecutionRunStepExecutor({
-      actionExecutor: { execute: async (actionId) => { effects.push(actionId); throw new Error('input must not start'); } },
+      actionExecutor: { execute: async (actionId, _input, context) => {
+        await readExecutionRunWorkflowObservationSink(context?.executionRunWorkflowObservationSink)?.beforeInputAdmission?.();
+        effects.push(actionId);
+        throw new Error('input must not start');
+      } },
       workDepth: 0, buildActionContext, resolveSharedRunConversation: async () => null, resolveProducerConversation: async () => null,
     });
     await expect(gate({ ...params, preparedStep: prepared })).rejects.toBe(pauseWon);
@@ -2073,7 +2147,8 @@ describe('workflow detached Execution Run step executor', () => {
   ] as const)('preserves Workflow model selection ($source, frozen=$retained, legacy target=$targetKey)', async ({ retained, source, targetKey }) => {
     let localInputId = '';
     // Native daemon transport is the boundary; the Action executor remains real.
-    const executionRunStart = vi.fn<NonNullable<ActionExecutorDeps['executionRunStart']>>(async (_sessionId, value: unknown) => {
+    const executionRunStart = vi.fn<NonNullable<ActionExecutorDeps['executionRunStart']>>(async (_sessionId, value, options) => {
+      await readExecutionRunWorkflowObservationSink(options?.workflowObservationSink)?.beforeInputAdmission?.();
       localInputId = String(requireActionInput(value).localInputId);
       return { runId: 'run-profile', callId: 'call-profile', sidechainId: 'sidechain-profile' };
     });
