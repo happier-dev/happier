@@ -984,6 +984,50 @@ describe('multi-Home Session creation composition', () => {
         } finally { await hook.unmount(); }
     });
 
+    it('associates the Review round when a seeded composer sends after choosing a place', async () => {
+        const coreHttp = await createDraftSurfaceCoreHttpBoundary();
+        sessionHttpBoundary = url => coreHttp(new URL(url).pathname);
+        ({ homeA, homeAScopeId, homeAToken } = await arrangeFocusedHomeA('review-handover', { applyConnectionManager: true }));
+        const { openSessionAuthoringSeed } = await import('@/sync/ops/actions/openSessionAuthoringSeed');
+        const { reviewHandoverRecord } = await import('@/components/reviews/handover/reviewHandover');
+        const { deriveSessionRecordAssociationKeyV1 } = await import('@happier-dev/protocol/sessions/listing/recordHistory');
+        const { setNewSessionPickerReturnParams } = await import('../navigation/setNewSessionPickerReturnParams');
+        const scope = { serverId: homeAScopeId, accountId: 'account-a' };
+        const record = reviewHandoverRecord('review-to-continue', 2);
+        const prompt = 'Follow up on the Review findings';
+        const open = { seed: { prompt }, recordAssociation: record, scope, isCurrent: () => true };
+        const opened = await openSessionAuthoringSeed(open);
+        if (opened.kind !== 'opened') throw new Error(`The authoring Action did not open the draft: ${JSON.stringify(opened)}`);
+        const route = routeBoundary.push.mock.calls.at(-1)?.[0] as { params: Record<string, string> };
+        routeBoundary.params = route.params;
+        const hook = await renderProductionCreateCaller({ activeServerId: homeAScopeId, targetServerId: homeAScopeId, draftId: opened.draftId });
+        try {
+            expect(sessionSpawnCalls()).toEqual([]);
+            const directory = '/reviewed/checkout';
+            const target = { serverId: homeAScopeId, machineId: 'machine-b' };
+            setNewSessionPickerReturnParams({
+                navigation: { getState: () => ({ index: 1, routes: [
+                    { key: 'composer', name: '(app)/new/index' }, { key: 'picker', name: '(app)/new/pick/machine' },
+                ] }), dispatch: event => { routeBoundary.params = { ...routeBoundary.params, ...event.payload.params }; } },
+                router: { replace: routeBoundary.replace }, currentParams: routeBoundary.params,
+                routeParams: { machineId: target.machineId, spawnServerId: target.serverId, directoryKind: 'path', directory },
+                authoringExecutionTarget: { kind: 'machine', target },
+            });
+            await hook.rerender();
+            await vi.waitFor(() => {
+                const model = hook.getCurrent();
+                expect(model.variant === 'wizard' ? model.wizardProps.machine : model.simpleProps)
+                    .toMatchObject({ selectedMachineId: target.machineId, selectedPath: directory });
+            });
+            await act(async () => { await readProductionCreateAction(hook.getCurrent())(); });
+            expect(sessionSpawnCalls()).toHaveLength(1);
+            expect(sessionSpawnCalls()[0]?.input).toMatchObject({
+                executionTarget: target, directory: { kind: 'path', path: directory }, initialInput: { text: prompt },
+                recordAssociationKey: deriveSessionRecordAssociationKeyV1({ accountId: scope.accountId, record }),
+            });
+        } finally { await hook.unmount(); }
+    });
+
     it('offers a controller copy for an attached SSH Project through Where', async () => {
         const coreHttp = await createDraftSurfaceCoreHttpBoundary();
         sessionHttpBoundary = url => coreHttp(new URL(url).pathname);

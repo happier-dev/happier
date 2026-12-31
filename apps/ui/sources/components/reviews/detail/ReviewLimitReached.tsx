@@ -9,6 +9,7 @@ import { Text } from '@/components/ui/text/Text';
 import { shadowLevelStyle } from '@/shadowElevation';
 import { t } from '@/text';
 
+import { ReviewHandedOver } from '../handover/ReviewHandedOver';
 import type { ReviewRoundThread } from './reviewRoundThreads';
 
 /** One way on from the last round. A way that can't be taken isn't offered. */
@@ -19,10 +20,13 @@ const DOT_PX = 10;
 const DONE_PX = 20;
 
 /** The rounds are used up: what each one found and what is gone since, then the ways on from here. */
-export function ReviewLimitReached(props: Readonly<{ threads: readonly ReviewRoundThread[]; rounds: readonly number[]; waysOn: readonly ReviewWayOn[]; onOpen: (rowId: string) => void }>) {
+export function ReviewLimitReached(props: Readonly<{ threads: readonly ReviewRoundThread[]; rounds: readonly number[]; waysOn: readonly ReviewWayOn[]; onOpen: (rowId: string) => void;
+  /** Where somebody can have been given it: who, and in whose place the ways on stand until then. */
+  handedOver?: Omit<React.ComponentProps<typeof ReviewHandedOver>, 'children'> | null }>) {
+  const ways = props.waysOn.length > 0 ? <View style={styles.ways}>{props.waysOn.map(way => <WayOn key={way.id} way={way} />)}</View> : null;
   return <View testID="review-detail:limit" style={styles.stack}>
     <ReviewRoundThreads threads={props.threads} rounds={props.rounds} onOpen={props.onOpen} />
-    {props.waysOn.length > 0 ? <View style={styles.ways}>{props.waysOn.map(way => <WayOn key={way.id} way={way} />)}</View> : null}
+    {props.handedOver ? <ReviewHandedOver {...props.handedOver}>{ways}</ReviewHandedOver> : ways}
   </View>;
 }
 

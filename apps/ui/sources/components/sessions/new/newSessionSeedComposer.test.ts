@@ -25,6 +25,7 @@ import {
     writeNewSessionDraft,
 } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 
+import { peekTempData, type NewSessionData } from '@/utils/sessions/tempDataStore';
 import { t } from '@/text';
 import { readPluginNewSessionSeedV1, seedAndOpenNewSession } from './newSessionSeedComposer';
 import { clearAllNewSessionAttachmentDrafts, readNewSessionAttachmentDrafts } from './attachments/newSessionAttachmentDraftStore';
@@ -181,6 +182,46 @@ describe('seedAndOpenNewSession', () => {
             createDraftId: () => newDraftId,
         })).toMatchObject({ kind: 'opened', draftId: newDraftId });
         expect(readNewSessionDraftFromRepository({ scope, draftId: newDraftId })?.input).toBe('');
+    });
+
+    it('reopens the existing Task draft with its Review handover association', async () => {
+        const task = taskComposerSeed('deployment');
+        const handoff = {
+            pluginId: TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, scope,
+            isCurrent: () => true, navigateToNewSession: vi.fn(),
+        };
+        const beforeReload = seedAndOpenNewSession({
+            ...handoff,
+            seed: { ...task, taskComposer: 'instructions', prompt: 'Keep my edited instructions.' },
+            createDraftId: () => draftId,
+        });
+        expect(beforeReload).toMatchObject({ kind: 'opened', draftId });
+        await flushSessionDraftLocally({ scope });
+        resetSessionDraftRepositoryForTests();
+        await prepareLocalSessionDraftScope(scope);
+
+        const otherDraftId = '00000000-0000-4000-8000-000000000043';
+        const record = { kind: 'reviewHandover', id: 'deployment-review:1' } as const;
+        const reopen = {
+            ...handoff,
+            seed: {
+                ...task,
+                taskComposer: 'question',
+                checkoutIntent: 'ask',
+                placement: { kind: 'exactTarget', serverId: scope.serverId, machineId: 'new-default' },
+            } as const,
+            recordAssociation: record,
+            createDraftId: () => otherDraftId,
+        };
+        const result = seedAndOpenNewSession(reopen);
+        expect(result).toMatchObject({ kind: 'opened', draftId });
+        expect(readNewSessionDraftFromRepository({ scope, draftId })?.input).toBe('Keep my edited instructions.');
+        expect(listNewSessionDraftProjections(scope).map(draft => draft.draftId)).not.toContain(otherDraftId);
+        if (result.kind !== 'opened') throw new Error('Expected the existing Task draft to reopen');
+        expect(handoff.navigateToNewSession).toHaveBeenLastCalledWith({ dataId: result.dataId, draftId });
+        expect(result.dataId && peekTempData<NewSessionData>(result.dataId)).toMatchObject({
+            recordAssociation: { draftId, scope, record },
+        });
     });
 
     it('keeps caller-authored text in its own draft and skips discarded Task drafts', () => {

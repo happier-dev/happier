@@ -21,6 +21,8 @@ import { projectSessionSpawnNewActionResultV1, projectSessionSpawnNewRefusalFail
 import type { ReviewArtifactV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { decodeLegacyReviewStartInput, ReviewStartInputSchema } from '@happier-dev/protocol/reviews/reviewStart';
 import { WorkflowRunGetResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { formatCodeCommitShortOid } from '@/components/projects/files/code/codeEntryHistoryPresentation';
+import { reviewHandoverRecord, type ReviewHandover } from '../handover/reviewHandover';
 import { readSessionComposerMessageAdmission } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { SESSION_INPUT_PENDING_CODE } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedSessionSendMessage';
 import { isReviewFindingFoundAgainReplyV1, projectReviewFindingRoundStatusV1, readReviewFindingRevisedBodyV1, reviewFindingFoundAgainReasonV1,
@@ -57,6 +59,7 @@ import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServe
 import { filterVisibleMachines } from '@/sync/domains/machines/resolveServerScopedMachines';
 import { getStorage } from '@/sync/domains/state/storageStore';
 import { openSessionAuthoringAction } from '@/sync/ops/actions/sessionAuthoringActions';
+import { openSessionAuthoringSeed } from '@/sync/ops/actions/openSessionAuthoringSeed';
 import { reserveClipboardTextFromUi } from '@/utils/ui/clipboard';
 import { buildReviewFindingTaskDraft, isOpenReviewFinding, projectReviewFindingRoots, projectReviewFindingThreadComments } from './reviewFindingRoots';
 import type { FindingReviewers } from '../detail/useFindingReviewers';
@@ -119,6 +122,10 @@ function findingAttribution(roundReviewerCount: number, reviewers: readonly Read
     return roundReviewerCount > 1 && reviewers.length > 0 ? { label: formatReviewerSet(reviewers.map(reviewer => reviewer.label)),
         backendIds: reviewers.map(reviewer => reviewer.backendId).filter(Boolean) } : null;
 }
+
+type ReviewHandoverSubject = Readonly<{
+    title: string; round: ReviewArtifactV1['rounds'][number]; rounds: ReviewArtifactV1['rounds']; firstWorkflowRunId: string | null;
+}>;
 
 type AnsweringRun = NonNullable<ReviewFindingAskContext['endedRun']>;
 const NO_ENDED_RUNS: ReadonlyMap<string, AnsweringRun> = new Map();
@@ -885,10 +892,9 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
         })) ?? false, [followUpExecution.execute, followUpExecution.executeValue, followUpExecution.isCurrent, roundCapture, withPreparedApply]);
 
     const openingHandover = React.useRef(false);
-    const openHandoverDraft = React.useCallback(async ({ title, round, rounds, firstWorkflowRunId }: Readonly<{
-        title: string; round: ReviewArtifactV1['rounds'][number]; rounds: ReviewArtifactV1['rounds']; firstWorkflowRunId: string | null;
-    }>) => {
-        if (openingHandover.current || !canActRef.current || !reviewId || !scope || !accountLifetime?.isCurrent()) return;
+    const withHandover = React.useCallback(async ({ title, round, rounds, firstWorkflowRunId }: ReviewHandoverSubject, canGive: () => boolean,
+        consume: (handover: ReviewHandover, lifetime: ServerAccountScopeLifetime) => unknown) => {
+        if (openingHandover.current || !canGive() || !reviewId || !scope || !accountLifetime) return;
         openingHandover.current = true;
         setError(null);
         try {
@@ -896,10 +902,13 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
             const [comments, firstRun] = await Promise.all([
                 followUpExecution.executeValue('reviews.comments.list', { reviewId, allPages: true }),
                 firstWorkflowRunId ? followUpExecution.execute(WORKFLOW_RUN_GET_ACTION_ID_V1,
-                    { runId: firstWorkflowRunId, includeUsage: false }) : null,
+                    { runId: firstWorkflowRunId, includeUsage: false }).catch(() => null) : null,
             ]);
+            if (!canGive() || !followUpExecution.isCurrent()) return;
             const accepted = firstRun?.ok ? WorkflowRunGetResultV1Schema.safeParse(firstRun.result).data : undefined;
-            const ask = ReviewStartInputSchema.safeParse(decodeLegacyReviewStartInput(accepted?.acceptedContext.inputs.reviewInput)).data?.instructions;
+            const originalRequest = ReviewStartInputSchema.safeParse(
+                decodeLegacyReviewStartInput(accepted?.acceptedContext.inputs.reviewInput),
+            ).data?.instructions;
             const { items } = ReviewCommentListResponseV1Schema.parse(comments);
             const { rows, unavailableFindings } = projectReviewFindingRoots(reviewId, items, round.ordinal);
             const roundContext = { ...round, reviewId, roundOrdinal: round.ordinal };
@@ -907,8 +916,7 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
                 appearance: projectReviewFindingRoundStatusV1(comment, roundContext, rounds),
                 decision: readReviewFindingDecision(comment.reviewTriageStatus, comment.state),
                 fixed: isReviewFindingFixedV1(comment.state),
-            }))
-                .map(({ finding, comment }) => `- ${finding.title}${finding.filePath ? ` (${finding.filePath})` : ''}: ${readReviewFindingRevisedBodyV1(comment) ?? finding.summary}`);
+            }));
             const checks = round.reviewerOutcomes?.flatMap(reviewer => [
                 `- ${reviewer.displayName ?? reviewer.reviewerId}: ${reviewer.outcome}`,
                 ...(reviewer.tryIt?.steps.map(step => {
@@ -922,28 +930,41 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
             const inPlaceCapture = source?.kind === 'workingTree' || source?.kind === 'session' ? capture : undefined;
             const prompt = [
                 `Continue the work from this saved Review: ${title}`,
-                ask && ask !== title ? `Original request:\n${ask}` : null,
                 `Review round ${round.ordinal}: ${round.state}${round.summary ? `\n${round.summary}` : ''}`,
                 source?.kind === 'branch' ? `Reviewed branch: ${source.head}` : null,
                 inPlaceCapture ? `Use the current branch in ${inPlaceCapture.input.cwd}.` : null,
                 round.reviewedHead ? `Reviewed commit: ${round.reviewedHead}` : null,
                 checks.length ? `Recorded checks:\n${checks.join('\n')}` : null,
-                openFindings.length ? `Open findings:\n${openFindings.join('\n')}` : null,
+                openFindings.length ? `Open findings:\n${openFindings.map(({ finding, comment }) =>
+                    `- ${finding.title}${finding.filePath ? ` (${finding.filePath})` : ''}: ${readReviewFindingRevisedBodyV1(comment) ?? finding.summary}`).join('\n')}` : null,
                 unavailableFindings.length ? 'Some saved findings could not be opened.' : null,
             ].filter(Boolean).join('\n\n');
             const placement = inPlaceCapture ? {
                 ...buildProjectNewSessionSeed({ serverId: scope.serverId, machineId: inPlaceCapture.target.machineId, rootPath: inPlaceCapture.input.cwd }),
                 checkoutIntent: 'reuseWorkspace' as const,
             } : reviewedPlacementSeed(scope, undefined, capture);
-            const seed = { ...placement, prompt };
-            await openSessionAuthoringAction({ seed }, accountLifetime,
-                { executeAction: followUpExecution.execute, isCurrent: followUpExecution.isCurrent });
+            const directoryHint = !placement.placement && capture?.input.cwd
+                ? { kind: 'currentTarget' as const, directory: capture.input.cwd } : undefined;
+            await consume({ seed: { ...placement, placement: placement.placement ?? directoryHint, prompt }, openTitles: openFindings.map(({ finding }) => finding.title),
+                branch: source?.kind === 'branch' ? formatCodeCommitShortOid(source.head) : null,
+                ...(originalRequest ? { originalRequest } : {}) }, accountLifetime);
         } catch (error) {
-            if (followUpExecution.isCurrent()) recordFailure(error);
+            if (canGive() && followUpExecution.isCurrent()) recordFailure(error);
         } finally {
             openingHandover.current = false;
         }
     }, [accountLifetime, followUpExecution.execute, followUpExecution.executeValue, followUpExecution.isCurrent, recordFailure, reviewId, scope]);
+    const openHandoverDraft = React.useCallback((subject: ReviewHandoverSubject, canGive: () => boolean) => {
+        if (!reviewId) return;
+        return withHandover(subject, canGive, ({ seed, originalRequest }, lifetime) => {
+            const prompt = originalRequest && originalRequest !== subject.title
+                ? `${seed.prompt}\n\nOriginal request:\n${originalRequest}` : seed.prompt;
+            return openSessionAuthoringSeed({
+                seed: { ...seed, prompt }, scope: lifetime.scope, accountLifetime: lifetime, isCurrent: canGive,
+                recordAssociation: reviewHandoverRecord(reviewId, subject.round.ordinal),
+            });
+        });
+    }, [reviewId, withHandover]);
 
     const questions = React.useMemo(() => members.flatMap(member => member.questions
         .filter(question => question.status !== 'superseded').map(question => ({ member, question }))), [members]);
@@ -1099,6 +1120,7 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
     return {
         rows: rowViews,
         openHandoverDraft,
+        withHandover,
         openedConversation,
         unavailableFindings,
         questions,

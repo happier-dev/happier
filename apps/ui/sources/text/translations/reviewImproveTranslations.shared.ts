@@ -43,7 +43,24 @@ export type ReviewImproveCopy = Readonly<{
     leaveOpenLine: string;
     openWorker: Name;
     handOver: string;
+    /** The same hand over, written in New session. */
+    handOverInComposer: string;
+    /** Who goes on with it: the window, and who has it since. */
+    giveTitle: string;
+    giveSubtitle: Count;
+    /** Somebody who reviewed it, and in how many rounds. */
+    giveKnows: Count;
+    giveStarts: string;
+    giveMessage: (params: { count: number; titles: string }) => string;
+    giveMessageLabel: string;
+    giveTo: Name;
+    giveBranch: (params: { branch: string; round: number }) => string;
+    giveFolder: (params: { folder: string | null; round: number }) => string;
+    hasIt: Name;
+    hasItLine: (params: { round: number; name: string }) => string;
     /** Why Hand over can't be pressed: whether a fix is running could not be read. */
+    giveOffline: string;
+    holderUnknown: string;
     handOverWaits: string;
 }>;
 

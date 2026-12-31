@@ -110,6 +110,7 @@ import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { useSessionRunControlAccess } from '@/components/sessions/shell/sessionViewStableSession';
 import { useMachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { useReviewCompare } from './useReviewCompare';
+import { readSessionPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
 import { useReviewNewRound } from './useReviewNewRound';
 import type { ReviewRoundChoice } from './ReviewRoundPicker';
 import { projectTryItExpectations, testersOf, type TryItSelection } from '../tryIt/tryItReport';
@@ -140,6 +141,8 @@ import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workf
 import { useSessionSelector, useWorkflowRun } from '@/sync/store/hooks';
 import { readSessionAgentLabel } from '@/components/sessions/companion/summary/useSessionSummaryModel';
 import { useReviewImproveRun } from './useReviewImproveRun';
+import { ReviewHandedOver, useReviewHandoverHistory } from '../handover/ReviewHandedOver';
+import type { ReviewHandoverAttempt } from '../handover/reviewHandover';
 import { ReviewLimitReached, ReviewRoundThreads, type ReviewWayOn } from './ReviewLimitReached';
 import { isOpenReviewFinding } from '../finding/reviewFindingRoots';
 import { projectReviewRoundThreads } from './reviewRoundThreads';
@@ -827,6 +830,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   const workerSessionId = detail.data?.review.sourceSessionId ?? '';
   const workerName = useSessionSelector(workerSessionId, scope?.serverId, session => session ? readSessionAgentLabel(session) : null)
     ?? t('newSession.wizardSection.agent');
+  const workerAgentId = useSessionSelector(workerSessionId, scope?.serverId, session => session ? readSessionPresentationAgentId(session) : null);
   const decide = React.useCallback((target: ReviewFindingDecisionTarget, decision: 'accept' | 'reject' | 'defer') =>
     comments.decide(target.comment.id, decision), [comments.decide]);
   const keepQuestion = React.useCallback((target: ReviewFindingDecisionTarget, body: string, clientMutationId?: string) =>
@@ -956,11 +960,58 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   const failedSignInRoute = round?.state === 'failed' ? signInRoutes.values().next().value : null;
   const changeStoppedEngine = newRound.changeEngine && stoppedEngines.length > 0 ? () => { void newRound.changeEngine?.(stoppedEngines); } : null;
   const firstRound = record?.rounds[0];
-  const handOver = !embedded && canEdit && scope && binding && record && round && round.ordinal === lastOrdinal
+  const handOver = presented && !embedded && canEdit && scope && binding && record && round && round.ordinal === lastOrdinal
     && round.state !== 'running' && !improveRunRead.running
-    ? () => findings.openHandoverDraft({ title: record.title, round, rounds: record.rounds,
-      firstWorkflowRunId: firstRound ? reviewRoundWorkflowRunId(firstRound, detail.data?.review.workflowRunId) : null })
+    ? { title: record.title, round, rounds: record.rounds,
+      firstWorkflowRunId: firstRound ? reviewRoundWorkflowRunId(firstRound, detail.data?.review.workflowRunId) : null }
     : undefined;
+  const handoverHistory = useReviewHandoverHistory(handOver ? scope : null, record?.reviewId ?? null, handOver?.round.ordinal ?? null);
+  const handoverAttempt = React.useRef<ReviewHandoverAttempt | null>(null);
+  const handoverPresentation = React.useMemo(() => ({ selectionKey, presented }), [selectionKey, presented]);
+  const handoverAuthority = React.useRef<Readonly<{
+    presentation: typeof handoverPresentation;
+    history: typeof handoverHistory;
+    canGive: boolean;
+  }> | null>(null);
+  const canHandOver = Boolean(handOver);
+  const canGiveNow = handoverHistory.canGive && !improveRunRead.unknown;
+  React.useLayoutEffect(() => {
+    handoverAuthority.current = canHandOver ? { presentation: handoverPresentation, history: handoverHistory, canGive: canGiveNow } : null;
+    return () => { handoverAuthority.current = null; };
+  }, [canGiveNow, canHandOver, handoverHistory, handoverPresentation]);
+  const readHandover = () => {
+    const current = handoverAuthority.current;
+    return current?.presentation === handoverPresentation && binding?.isCurrent() === true ? current : null;
+  };
+  const canGive = () => readHandover()?.canGive === true;
+  // Where the round ended with work left, the page says who has it now.
+  const handedOver = handOver && scope && improve && reviewImproveLeftWork(improve)
+    ? { scope, history: handoverHistory, round: handOver.round.ordinal, worker: workerName } : null;
+  const handoverMenu = handOver && scope ? {
+    id: 'hand-over', testID: 'review-detail:hand-over',
+    title: handoverHistory.sessionId ? t('runs.openSession')
+      : handoverHistory.failed ? t('common.retry') : t('reviewImprove.handOverInComposer'),
+    disabled: !handoverHistory.sessionId && (handoverHistory.loading || (!handoverHistory.failed && !canGiveNow)),
+    loading: !handoverHistory.sessionId && handoverHistory.loading,
+    onSelect: () => {
+      const current = readHandover();
+      if (!current) return;
+      const { history } = current;
+      if (history.sessionId) {
+        router.push(buildScopedSessionRouteHref({ sessionId: history.sessionId, serverId: scope.serverId }) as never);
+      } else if (history.failed) {
+        if (!history.loading) history.retry();
+      } else if (current.canGive) {
+        return findings.openHandoverDraft(handOver, canGive);
+      }
+    },
+  } satisfies PageHeaderMenuAction : null;
+  const giveAway = handOver && record ? () => findings.withHandover(handOver, canGive, async (handover, lifetime) => {
+    const { openReviewHandover } = await import('../handover/ReviewHandoverWindow');
+    if (!canGive()) return;
+    openReviewHandover({ lifetime, handover, reviewId: record.reviewId, roundOrdinal: handOver.round.ordinal, rounds: handOver.rounds,
+      workerAgentId, canGive, attempt: handoverAttempt });
+  }) : undefined;
   const findingsFailurePresentation = findings.failure ? presentActionExecutionFailure(findings.failure) : null;
   const retryApply = findings.implement.retryInSession;
   const { dismissHomeUnreachable } = findings;
@@ -1439,8 +1490,8 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
       line: t('reviewImprove.anotherRoundLine', { name: workerName, count: limitReached }), busy: newRound.continuing,
       onPress: () => newRound.continueOnce(continuationSourceRunId, continuationMachineId).then(readCorrectionAgain),
     }] : []),
-    ...(handOver ? [{ id: 'give', testID: 'review-detail:improve-hand-over', icon: 'arrow-right' as const, title: t('reviewImprove.giveAway'), line: t('reviewImprove.giveAwayLine'),
-      disabled: improveRunRead.unknown, onPress: handOver }] : []),
+    ...(giveAway ? [{ id: 'give', testID: 'review-detail:improve-hand-over', icon: 'arrow-right' as const, title: t('reviewImprove.giveAway'), line: t('reviewImprove.giveAwayLine'),
+      disabled: improveRunRead.unknown, onPress: giveAway }] : []),
     ...(openWorker ? [{ id: 'mine', testID: 'review-detail:improve-worker', icon: 'hand' as const, title: t('reviewImprove.takeOver'),
       line: t('reviewImprove.takeOverLine', { name: workerName }), onPress: openWorker }] : []),
     ...(canEdit && !homeUnreachable && openThreadIds ? [{ id: 'leave', testID: 'review-detail:leave-open', icon: 'check' as const, title: t('reviewImprove.leaveOpen', { count: limitReached }),
@@ -1756,8 +1807,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
         disabled: stopAction.disabled, loading: stopAction.loading, onSelect: async () => { await stopAction.onPress(); } }] : []),
         ...(newRoundAction && primaryAction !== newRoundAction ? [{ id: 'new-round', testID: 'review-detail:new-round',
         title: newRoundAction.title, onSelect: newRoundAction.onPress }] : []),
-        ...(handOver && !limitReached ? [{ id: 'hand-over', testID: 'review-detail:hand-over',
-          title: t('reviewImprove.handOver'), disabled: improveRunRead.unknown, onSelect: handOver }] : []),
+        ...(handoverMenu ? [handoverMenu] : []),
         ...(canEditPeople ? [{ id: 'edit-reviewers', testID: 'review-detail:edit-reviewers', title: t('reviewWalkthrough.detail.people'),
           disabled: !humanActions.ready, onSelect: () => setPeopleOpen(true) }] : []),
         { id: 'copy-fix-prompt', testID: 'review-detail:copy-fix-prompt', title: t('reviewWalkthrough.detail.copyFixPrompt'),
@@ -1824,13 +1874,13 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
       menu={headerMenu}
       detailPending={personPending}
       glance={glance!}
-      glanceAction={limitReached !== null && roundThreads ? <ReviewLimitReached {...roundThreads} waysOn={waysOn} onOpen={openComment} /> : improve ? <>
+      glanceAction={limitReached !== null && roundThreads ? <ReviewLimitReached {...roundThreads} waysOn={waysOn} handedOver={handedOver} onOpen={openComment} /> : improve ? <>
         {improve === 'working' && roundThreads ? <ReviewRoundThreads {...roundThreads} nextRound={lastOrdinal + 1} onOpen={openComment} /> : null}
         <View style={styles.failedActions}>
         {openWorker ? <TextLinkButton size="meta" testID="review-detail:improve-worker"
           label={t('reviewImprove.openWorker', { name: workerName })} onPress={openWorker} /> : null}
-        {handOver && reviewImproveLeftWork(improve) ? <TextLinkButton size="meta" testID="review-detail:improve-hand-over" disabled={improveRunRead.unknown}
-          label={t('reviewImprove.handOver')} onPress={() => { void handOver(); }} /> : null}
+        {giveAway && handedOver ? <ReviewHandedOver {...handedOver}><TextLinkButton size="meta" testID="review-detail:improve-hand-over" disabled={improveRunRead.unknown}
+          label={t('reviewImprove.handOver')} onPress={() => { void giveAway(); }} /></ReviewHandedOver> : null}
         </View>
       </> : round?.state === 'failed' ? <View style={styles.failedActions}>
         {failedSignInRoute ? <ReviewerSignInLink testID="review-detail:failed-sign-in" route={failedSignInRoute} /> : null}

@@ -50,6 +50,8 @@ import type { UiActionSentRequest } from '@/sync/api/externalActionAccountTransp
 import { getPromptLibraryCatalogValue } from '@/sync/store/settings/promptLibraryCatalogSnapshot';
 import { readCurrentPromptLibraryCatalogValue } from '@/sync/engine/settings/promptLibraryCatalogEngine';
 import { resolveEffectiveWindowsRemoteSessionLaunchMode } from '@/sync/domains/session/spawn/windowsRemoteSessionLaunchMode';
+import { resolveSessionRecordAssociationKey } from '@/sync/domains/session/listing/recordHistory';
+import type { SessionRecordRefV1 } from '@happier-dev/protocol/sessions/listing/recordHistory';
 import { getAgentCore, isBundledAgentId, type AgentId } from '@/agents/catalog/catalog';
 import { resolveBackendTargetKeyV2 } from '@/agents/backendCatalog/backendTargetKeyV2';
 import { buildLastUsedBackendTargetSettings } from '@/agents/backendCatalog/buildLastUsedBackendTargetSettings';
@@ -599,6 +601,7 @@ export function useCreateNewSession(params: Readonly<{
 
     selectedMachineId: string | null;
     botDraftConfigurationKey?: string;
+    recordAssociation?: SessionRecordRefV1;
     executeBotTemplateStart?: (leaveRequiredNeedsOpen?: true, personWillSendFirstInput?: true,
         preparedFirstInput?: SessionSpawnNewInitialInputV1) => SessionSpawnNewActionExecutor;
     /** The authored folder; with `directoryKind: 'managed'` it is only remembered, never launched in. */
@@ -1178,6 +1181,10 @@ export function useCreateNewSession(params: Readonly<{
         let submittedInstructionsPrepared = false;
         const submittedDraftScope = current.draftScope;
         const submittedDraftId = current.draftId;
+        const submittedRecord = current.recordAssociation;
+        const resolveRecordAssociationKey = embeddedHost?.resolveRecordAssociationKey
+            ?? (submittedRecord ? (scope: ServerAccountScope, signal: AbortSignal) =>
+                resolveSessionRecordAssociationKey({ scope, record: submittedRecord, signal }) : undefined);
         const submittedPostCreateAction = submittedDraftScope && submittedDraftId
             ? readNewSessionDraftFromRepository({ scope: submittedDraftScope, draftId: submittedDraftId })?.postCreateAction
             : undefined;
@@ -1635,8 +1642,8 @@ export function useCreateNewSession(params: Readonly<{
                                 promptStack: submittedPromptStack, prompt: opts.inputTextOverride ?? '',
                                 displayText: opts.inputTextOverride ?? '' },
                             creationKey: buildManualSessionCreationKey(acquisition.requestId),
-                            ...(embeddedHost?.resolveRecordAssociationKey ? {
-                                recordAssociationKey: await embeddedHost.resolveRecordAssociationKey(scope, cancellation.signal),
+                            ...(resolveRecordAssociationKey ? {
+                                recordAssociationKey: await resolveRecordAssociationKey(scope, cancellation.signal),
                             } : {}),
                             permissionMode: parsePermissionIntentAlias(submitted.permissionMode) ?? 'default',
                             configurationUpdatedAtMs,
@@ -3176,8 +3183,8 @@ export function useCreateNewSession(params: Readonly<{
                         authoredConnectedServices: current.authoredConnectedServices,
                         selectedDirectoryPath: effectiveSelectedPath,
                         creationKey: buildManualSessionCreationKey(launchAttempt.attemptId),
-                        ...(embeddedHost?.resolveRecordAssociationKey ? {
-                            recordAssociationKey: await embeddedHost.resolveRecordAssociationKey(executionAccountScope, sourceDraftCancellation.signal),
+                        ...(resolveRecordAssociationKey ? {
+                            recordAssociationKey: await resolveRecordAssociationKey(executionAccountScope, sourceDraftCancellation.signal),
                         } : {}),
                         permissionMode: spawnPermissionMode,
                         configurationUpdatedAtMs: spawnPermissionModeUpdatedAt,

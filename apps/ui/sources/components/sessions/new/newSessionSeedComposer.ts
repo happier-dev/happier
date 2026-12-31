@@ -9,10 +9,12 @@ import type { BrowserBridgeTabReferenceV1 } from '@happier-dev/protocol/actions/
 import { buildSessionInputForgeEvidenceAttachmentValuesV1, SESSION_INPUT_FORGE_EVIDENCE_ATTACHMENT_IDENTITY_V1 }
     from '@happier-dev/protocol/sessions/messages/sessionInputForgeEvidenceAttachmentV1';
 import { pluginSkillIdV1 } from '@happier-dev/protocol/prompts/library/skills/skillLibraryItemV1';
+import type { SessionRecordRefV1 } from '@happier-dev/protocol/sessions/listing/recordHistory';
 import { internalTaskAddressFromRefV1, TriageEntryRefV1Schema } from '@happier-dev/protocol/tasks/entryRefV1';
 import { TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1 } from '@happier-dev/triage-protocol/v1';
 
 import { randomUUID } from '@/platform/randomUUID';
+import { storeTempData, type NewSessionData } from '@/utils/sessions/tempDataStore';
 import { t } from '@/text';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
@@ -131,6 +133,8 @@ export function seedAndOpenNewSession(params: Readonly<{
     /** The template release a first-party surface makes this Bot draft from; never part of the public seed. */
     botTemplate?: NewSessionDraftBotTemplateV1;
     workSuggestion?: NewSessionDraft['workSuggestion'];
+    /** Host-owned reference for Send, outside the public seed and the saved draft. */
+    recordAssociation?: SessionRecordRefV1;
     /** Host-owned prepared media, never plugin-authored seed data or a window event payload. */
     media?: ComposerDraftAppendContent | AdmittedComposerDraftItems;
     /** Host-authored Instructions before Send, separate from the first message. */
@@ -189,8 +193,11 @@ export function seedAndOpenNewSession(params: Readonly<{
             ? { worktree: checkoutSettlement.worktree, placement: seed.placement }
             : {};
         try {
+            const dataId = params.recordAssociation ? storeTempData({
+                recordAssociation: { draftId, scope: params.scope, record: params.recordAssociation },
+            } satisfies NewSessionData) : null;
             params.navigateToNewSession({
-                dataId: null,
+                dataId,
                 draftId,
                 ...(worktree === undefined ? {} : { worktree }),
                 // Embedded entry points apply fallback placement only when the navigation entry has none.
@@ -198,13 +205,13 @@ export function seedAndOpenNewSession(params: Readonly<{
                     spawnServerId: placement.serverId, machineId: placement.machineId,
                 }),
             });
+            return { kind: 'opened', dataId, draftId };
         } catch {
             // The durable draft remains owned by its identity. A later retry or a
             // remount can still recover the exact seed without a destructive
             // render-time handoff.
             return { kind: 'unavailable', reason: 'navigation_unavailable' };
         }
-        return { kind: 'opened', dataId: null, draftId };
     };
     if (taskDraftId !== undefined || (params.reuseDraftId && readNewSessionDraftFromRepository({ scope: params.scope, draftId }))) return openDraft();
 

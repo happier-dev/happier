@@ -689,6 +689,9 @@ describe('New Task participant selection through the App Host API', () => {
         const { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } = await import('@happier-dev/protocol/storage/artifactStoredContent');
         const { useServerCredentialAccountScopeBindings } = await import('@/sync/domains/scope/useServerCredentialAccountScopes');
         const { Modal } = await import('@/modal');
+        const { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES } = await import('@happier-dev/agents/agent-ids');
+        const { resolveBackendTargetKeyV2 } = await import('@/agents/backendCatalog/backendTargetKeyV2');
+        const { presentTaskParticipantSelection } = await import('@/components/sessions/authoring/presentTaskParticipantSelection');
         onTestFinished(await installRealActionExecutorModuleLoader());
 
         const crewId = 'delivery';
@@ -736,6 +739,12 @@ describe('New Task participant selection through the App Host API', () => {
             hostAction: { action: 'session.spawn_new', projection: 'taskParticipant' },
             people: [{ id: 'connector-kim', label: 'Kim' }],
         } };
+        const renderPicker = async (index: number) => {
+            const modal = show.mock.calls[index]?.[0];
+            if (!modal) throw new Error('Expected the App picker modal');
+            const screen = await renderScreen(React.createElement(modal.component, { ...modal.props, onClose: modal.onRequestClose }));
+            return { screen, dismiss: modal.onRequestClose };
+        };
         const open = async (payload: typeof selectionRequest.payload & {
             includeAccountPeople?: true; discussionAccountIds?: string[] | null; discussionHasCollectiveGrant?: true;
         } = selectionRequest.payload) => {
@@ -745,10 +754,7 @@ describe('New Task participant selection through the App Host API', () => {
                 vi.waitFor(() => expect(show.mock.calls).toHaveLength(count + 1)),
                 pending.then(settlement => { throw new Error(`The picker settled before opening: ${JSON.stringify(settlement)}`); }),
             ]);
-            const modal = show.mock.calls[count]?.[0];
-            if (!modal) throw new Error('Expected the App picker modal');
-            const screen = await renderScreen(React.createElement(modal.component, { ...modal.props, onClose: modal.onRequestClose }));
-            return { pending, screen, dismiss: modal.onRequestClose };
+            return { pending, ...await renderPicker(count) };
         };
 
         const wholeCrew = await open();
@@ -775,6 +781,37 @@ describe('New Task participant selection through the App Host API', () => {
         await expect(dismissed.pending).resolves.toEqual({ kind: 'cancelled' });
 
         const accountPicker = { ...selectionRequest.payload, includeAccountPeople: true as const };
+        const agentTarget = { kind: 'agent', identity: BUNDLED_AGENT_CONTRIBUTION_IDENTITIES.claude } as const;
+        const agentRowId = 'task-participant-agent:' + resolveBackendTargetKeyV2(agentTarget);
+        const outsidePersonRowId = 'task-participant-person:outside-discussion';
+        const selfRowId = 'task-participant-person:' + ownerAccountId;
+        const openDirect = async (options: Parameters<typeof presentTaskParticipantSelection>[1]) => {
+            const count = show.mock.calls.length;
+            const { result } = presentTaskParticipantSelection(lifetime, options);
+            return { result, ...await renderPicker(count) };
+        };
+
+        const agents = await openDirect({ ...accountPicker, only: 'agents' });
+        await vi.waitFor(() => expect(agents.screen.findByTestId(agentRowId)).not.toBeNull());
+        expect(agents.screen.findByTestId(wholeCrewId)).toBeNull();
+        expect(agents.screen.findByTestId(outsidePersonRowId)).toBeNull();
+        expect(agents.screen.findByTestId(selfRowId)).toBeNull();
+        expect(agents.screen.findByTestId('task-participant-none')).toBeNull();
+        await agents.screen.pressByTestIdAsync(agentRowId);
+        await expect(agents.result).resolves.toMatchObject({ kind: 'taskParticipant', choice: { kind: 'agent', agentTarget } });
+        await agents.screen.unmount();
+
+        const personOnly = { ...accountPicker, anotherPersonOnly: true };
+        const others = await openDirect(personOnly);
+        await vi.waitFor(() => expect(others.screen.findByTestId(outsidePersonRowId)).not.toBeNull());
+        expect(others.screen.findByTestId(selfRowId)).toBeNull();
+        expect(others.screen.findByTestId(wholeCrewId)).toBeNull();
+        expect(others.screen.findByTestId(agentRowId)).toBeNull();
+        expect(others.screen.findByTestId('task-participant-none')).toBeNull();
+        await others.screen.pressByTestIdAsync(outsidePersonRowId);
+        await expect(others.result).resolves.toEqual({ kind: 'taskParticipant', choice: { kind: 'person', id: 'outside-discussion', label: 'Kim' } });
+        await others.screen.unmount();
+
         const hint = {
             self: t('session.collaboration.discussion.controls.taskParticipantSelf'),
             inside: t('session.collaboration.discussion.controls.taskParticipantAsk'),

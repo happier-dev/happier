@@ -52,7 +52,8 @@ function CrewLineup({ crew, agentIds, roles }: Readonly<{
     })}</View>;
 }
 
-function TaskParticipantPickerBody({ accountLifetime, people, includeAccountPeople, discussionAccountIds, discussionHasCollectiveGrant, choose, close }: TaskPeople & Readonly<{
+function TaskParticipantPickerBody({ accountLifetime, people, includeAccountPeople, discussionAccountIds, discussionHasCollectiveGrant, only, choose, close }: TaskPeople & Readonly<{
+    only?: 'agents' | 'anotherPerson';
     accountLifetime: ServerAccountScopeLifetime;
     close(): void;
     choose(choice: TaskParticipantResult['choice']): void;
@@ -62,7 +63,7 @@ function TaskParticipantPickerBody({ accountLifetime, people, includeAccountPeop
     const [query, setQuery] = React.useState('');
     const current = accountLifetime.isCurrent();
     const directory = usePluginUiPeopleDirectory({ scope, enabled: current && includeAccountPeople === true, query });
-    const { api, ready } = useScopedCrewActions(accountLifetime, current);
+    const { api, ready } = useScopedCrewActions(accountLifetime, current && only === undefined);
     const { items, cursor, failure, pending, more, refresh } = useCrewCollection(api, ready);
     const roles = useRoleCatalog(serverId, accountLifetime);
     const presets = useHomeAiLaunchProfileCatalog(scope);
@@ -97,7 +98,9 @@ function TaskParticipantPickerBody({ accountLifetime, people, includeAccountPeop
         if (!includeAccountPeople) return people.map(({ id, label }) => toOption(id, label));
         const discussionPeople = discussionAccountIds == null ? null : new Set(discussionAccountIds);
         // Oneself first.
-        const options: SelectionListOption[] = [...directory.people].sort((a, b) => Number(b.accountId === scope.accountId) - Number(a.accountId === scope.accountId))
+        const options: SelectionListOption[] = directory.people
+            .filter(person => only !== 'anotherPerson' || person.accountId !== scope.accountId)
+            .sort((a, b) => Number(b.accountId === scope.accountId) - Number(a.accountId === scope.accountId))
             .map(person => person.accountId === scope.accountId
                 ? { ...toOption(person.accountId, t('shareSheet.you'), t('session.collaboration.discussion.controls.taskParticipantSelf')), searchText: person.name }
                 : { ...toOption(person.accountId, person.name, discussionAccountIds === null ? undefined
@@ -114,20 +117,26 @@ function TaskParticipantPickerBody({ accountLifetime, people, includeAccountPeop
             options.push({ id: 'people:loading', label: t('common.loading'), command: true, disabled: true });
         }
         return options;
-    }, [choose, directory, discussionAccountIds, discussionHasCollectiveGrant, includeAccountPeople, people, scope.accountId]);
+    }, [choose, directory, discussionAccountIds, discussionHasCollectiveGrant, includeAccountPeople, only, people, scope.accountId]);
     const crewState: SelectionListOption | undefined = failure ? {
         id: 'crews:retry', label: t('common.retry'), subtitle: t('crews.loadFailed'), onSelect: cursor ? more : refresh,
     } : cursor ? {
         id: 'crews:more', label: t(pending ? 'common.loading' : 'crews.more'), disabled: pending, onSelect: more,
     } : pending && ready ? { id: 'crews:loading', label: t('common.loading'), disabled: true } : undefined;
-    const sections: readonly SelectionListSectionDescriptor[] = [
+    const agentSection: SelectionListSectionDescriptor = {
+        id: 'task-agents', kind: 'static', title: t('agentInput.chipPicker.agentsTitle'), options: agentOptions,
+    };
+    const peopleSection: SelectionListSectionDescriptor = {
+        id: 'task-people', kind: 'static',
+        title: t('session.collaboration.discussion.controls.whoFilterPeople'), options: peopleOptions,
+        // The directory has searched already: what it found counts as found.
+        filterOptions: includeAccountPeople ? () => peopleOptions : undefined,
+    };
+    const sections: readonly SelectionListSectionDescriptor[] = only === 'agents' ? [agentSection] : only === 'anotherPerson' ? [peopleSection] : [
         { id: 'task-crews', kind: 'static', title: t('crews.title'),
             options: crewState ? [...crewOptions, crewState] : crewOptions },
-        { id: 'task-agents', kind: 'static', title: t('agentInput.chipPicker.agentsTitle'), options: agentOptions },
-        { id: 'task-people', kind: 'static',
-            title: t('session.collaboration.discussion.controls.whoFilterPeople'), options: peopleOptions,
-            // The directory has searched already: what it found counts as found.
-            filterOptions: includeAccountPeople ? () => peopleOptions : undefined },
+        agentSection,
+        peopleSection,
         { id: 'task-none', kind: 'static', options: [
             { id: 'who:none', testID: 'task-participant-none', command: true, label: t('session.collaboration.discussion.controls.taskParticipantNone'),
                 onSelect: () => choose(null) },
@@ -153,7 +162,13 @@ const styles = StyleSheet.create(theme => ({
 }));
 
 /** Opens only the shared Who list. Task creation and start remain with their Action owners. */
-export function presentTaskParticipantSelection(accountLifetime: ServerAccountScopeLifetime, { people, includeAccountPeople, discussionAccountIds, discussionHasCollectiveGrant }: TaskPeople, anchor?: PopoverAnchor) {
+export function presentTaskParticipantSelection(accountLifetime: ServerAccountScopeLifetime,
+    { people, includeAccountPeople, discussionAccountIds, discussionHasCollectiveGrant, only, anotherPersonOnly }: TaskPeople & Readonly<{
+        /** Where nothing records a person or a Crew yet. */
+        only?: 'agents';
+        anotherPersonOnly?: boolean;
+    }>, anchor?: PopoverAnchor) {
+    const mode = anotherPersonOnly ? 'anotherPerson' : only;
     const deferred = createDeferredOnce<TaskParticipantSettlement>();
     let modalId = '';
     let closed = false;
@@ -166,7 +181,7 @@ export function presentTaskParticipantSelection(accountLifetime: ServerAccountSc
     const close = () => settle({ kind: 'cancelled' });
     modalId = Modal.show({
         component: TaskParticipantPickerBody,
-        props: { accountLifetime, people, includeAccountPeople, discussionAccountIds, discussionHasCollectiveGrant, choose: choice => settle({ kind: 'taskParticipant', choice }), close },
+        props: { accountLifetime, people, includeAccountPeople, discussionAccountIds, discussionHasCollectiveGrant, only: mode, choose: choice => settle({ kind: 'taskParticipant', choice }), close },
         chrome: {
             ...createAnchoredPickerChrome({ anchor, testID: 'task-participant-picker', title: t('session.collaboration.discussion.controls.taskParticipantTitle') }),
             // At its button the search leads; the sheet on a phone says what is being chosen.

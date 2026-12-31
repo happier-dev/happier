@@ -715,7 +715,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const preservePreparedBotAttemptRef = React.useRef(false);
     const managedDraftTouchedRef = React.useRef(false);
     const markPlacementChosen = React.useCallback(() => { managedDraftTouchedRef.current = true; }, []);
-    const { params: routeParams, tempSessionData } = useNewSessionTargetRequest(
+    const { params: routeParams, tempSessionData, recordAssociation } = useNewSessionTargetRequest(
         typeof hostSuggestedPrompt === 'string'
             ? {
                 ...requestedRouteParams,
@@ -5400,6 +5400,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
         },
         onStartAnother: input?.onStartAnother,
         authoringOrigin: persistedDraft?.authoringOrigin,
+        recordAssociation: recordAssociation?.draftId === draftId && areServerAccountScopesEqual(recordAssociation.scope, draftScope)
+            ? recordAssociation.record : undefined,
         spaceMembership: organizationPlacementState.spaceMembership,
         targetAccountScope: temporaryComputerTargetScope,
         flushComposerInput: newSessionComposerDocument.flushComposerInput,
