@@ -2028,7 +2028,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             const { prepareBorrowedInitialReviewModelV1 } = await import('@happier-dev/protocol/actions/executor/review/engineRunSelection');
             const picked = await prepareBorrowedInitialReviewModelV1(input, {
                 allowAttached: custody.accessClass === 'restricted' || fullAttachedReview,
-                selectBorrowedModel: selection => {
+                selectBorrowedModel: async selection => {
                     const model = readRecord(selection.modelSelection);
                     if (fullAttachedReview && (selection.teamCredentialModel || model.providerConnectionId || model.source === 'team_resource')) {
                         return { defaultsByAgentTargetKey: {} };
