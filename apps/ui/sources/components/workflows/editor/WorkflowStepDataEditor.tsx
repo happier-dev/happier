@@ -525,7 +525,7 @@ export function WorkflowFieldSelect(props: Readonly<{
     );
 }
 
-function WorkflowLiteralInput(props: Readonly<{
+export function WorkflowLiteralInput(props: Readonly<{
     rowId: string;
     value: JsonValue;
     displayLabel?: string | null;

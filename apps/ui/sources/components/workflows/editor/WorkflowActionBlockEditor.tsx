@@ -23,6 +23,7 @@ import type { AuthoringComposerScope } from '@/components/sessions/authoring/Sco
 import { useInputFieldOptions } from '@/components/sessions/actions/useInputFieldOptions';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/actions';
 import { DATABASE_STATEMENT_RUN_ACTION_ID_V1, isDatabaseActionIdV1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+import { PROJECT_SCRIPT_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import { DatabaseConnectionTargetV1Schema } from '@happier-dev/protocol/databases/databaseTargetIdentityV1';
 import { isAutoCompletedFixedInputField } from '@happier-dev/protocol/inputs/inputFieldRuntime';
 import type { EffectiveActionInputField } from '@happier-dev/protocol/actions/actionInputHintsRuntime';
@@ -60,6 +61,7 @@ import { formatNotificationSendTo, useNotificationSendToChoice } from '../trigge
 import { choosesWorkflowSeriesView, WORKFLOW_SERIES_VIEW_FIELDS, WorkflowSeriesViewField } from './WorkflowSeriesViewField';
 import { WorkflowDataViewValue } from './WorkflowDataViewValue';
 import { WorkflowDatabaseTargetValue } from './WorkflowDatabaseTargetValue';
+import { readProjectScriptName, WorkflowProjectScriptValue } from './WorkflowProjectScriptValue';
 
 const NO_ROWS: readonly ActionFieldRow[] = Object.freeze([]);
 const NO_OPEN_GROUPS: ReadonlySet<string> = new Set();
@@ -453,6 +455,7 @@ export function WorkflowActionBlockEditor(props: Readonly<{
                 const optionalGroup = row.required ? undefined : row.nestedFields;
                 const fieldId = `${rowPrefix}-field-${row.key}`;
                 const choosesSavedView = readsSavedView && row.key === 'artifactId';
+                const choosesScript = block.actionId === PROJECT_SCRIPT_RUN_ACTION_ID_V1 && row.key === 'selection';
                 const literalOnly = isWorkflowActionLiteralFieldV1(block.actionId, row.key);
                 const databaseTarget = isDatabaseTargetField(row);
                 const digestInput = readBoardDigestNamedInput(block.actionId, row.key);
@@ -485,6 +488,10 @@ export function WorkflowActionBlockEditor(props: Readonly<{
                     if (choosesSavedView) return (value: unknown, onChange: (next: unknown) => void) => (
                         <WorkflowDataViewValue artifactId={typeof value === 'string' && value !== '' ? value : null}
                             picker={{ testID: `${fieldId}-literal`, access: 'readable', onChange }} />
+                    );
+                    if (choosesScript) return (value: unknown) => (
+                        <WorkflowProjectScriptValue value={value} checkout={block.input.workspace} composerScope={props.composerScope}
+                            onChange={patchLiterals} testID={fieldId} />
                     );
                     const hint = row.hint;
                     const fields = row.nestedFields ?? (hint === null || hint.widget === 'json' ? undefined : [
@@ -536,6 +543,7 @@ export function WorkflowActionBlockEditor(props: Readonly<{
                         formatLiteral={(value) => {
                             if (fixedConnection) return <WorkflowDatabaseTargetValue value={value} machineId={catalogScope.machineId} />;
                             if (choosesSavedView && typeof value === 'string') return <WorkflowDataViewValue artifactId={value} />;
+                            if (choosesScript) return readProjectScriptName(value);
                             if (digestInput !== null) return <BoardDigestInputText name={digestInput} input={literalInput} />;
                             // A declared execution value reads in words even where the spec's
                             // static option label is the wire value (`read_only`).
