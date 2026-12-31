@@ -8,10 +8,30 @@ import { deriveSessionInputActionRequestAttributionV1 } from '@happier-dev/proto
 import { sealSessionStoredContent } from '@/session/transport/encryption/sessionStoredContentCodec';
 import { UserMessageSchema } from '@/api/types';
 import { deriveSessionMessageReplyReturnLocalIdV1, type SessionMessageReplyProgressV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
+import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { bindPeerSessionReturn } from './sendSessionMessage';
 import { projectSessionMessageReplyOutcome, readSessionMessageReplyCapability, recoverSessionMessageRepliesForMachine,
   type DiscussionReplyReturnPublisher } from './sessionMessageReply';
 
 afterEach(() => vi.restoreAllMocks());
+
+it.each(['with an older and a data-key sign-in', 'after the Account replaced its recovery key'])('recognizes its own question on another computer %s', (form) => {
+  const secret = new Uint8Array(32).fill(5);
+  const contentRoot = new Uint8Array(32).fill(7);
+  const machineKey = deriveAccountMachineKeyFromRecoverySecret(secret);
+  const rotated = (legacyContentKey?: Uint8Array) => ({ type: 'rotatedContent' as const, contentRoot, recoveryLocator: new Uint8Array(32).fill(8),
+    ...(legacyContentKey ? { legacyContentKey } : {}) });
+  const [asking, checking] = form === 'after the Account replaced its recovery key' ? [rotated(), rotated(machineKey)] as const
+    : [{ type: 'legacy' as const, secret }, { type: 'dataKey' as const, machineKey, publicKey: new Uint8Array(32) }] as const;
+  const kept = structuredClone([asking, checking]);
+  const source = { sourceSessionId: 'asking', sourceTurnId: 'turn', via: 'action' as const };
+  const mark = bindPeerSessionReturn({ token: 'token', encryption: asking }, 'colleague', 'question', source);
+  expect(mark).toEqual(expect.any(String));
+  const check = { token: 'other computer', encryption: checking };
+  expect(bindPeerSessionReturn(check, 'colleague', 'question', source)).toBe(mark);
+  expect(bindPeerSessionReturn(check, 'colleague', 'question', { ...source, sourceSessionId: 'other' })).not.toBe(mark);
+  expect([asking, checking]).toEqual(kept);
+});
 
 function readPlainReplySource(url: string, sessionId: string) {
   if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: {

@@ -7,7 +7,6 @@ import { isPendingDeliveryProviderEffectPossibleV1, projectPendingDeliveryFailur
 import { ActionFailureCauseV1Schema, createActionExecuteFailureError, parseActionExecuteFailure, projectActionFailureCauseV1, readActionErrorCodeV1,
   type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createHmac, randomUUID } from 'node:crypto';
-import { resolveAccountContentSecretKey } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { isApiTokenGrantRestrictedV1, isModelRefGrantedByConstraintsV1, type CallerInputConstraintsV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { isOriginalSessionInputExternalActionCustody } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import { projectUsageSessionMessageTimingV1 } from '@happier-dev/protocol/usage/usageWorkEvidence';
@@ -92,7 +91,7 @@ import {
   waitForTranscriptEncryptedMessageByLocalId,
   type TranscriptMessageLookupResult,
 } from '@/api/session/transcriptMessageLookup';
-import { isMachineCliSignIn, type StoredCredentials } from '@/persistence';
+import { isMachineCliSignIn, readAccountE2eeCustody, type StoredCredentials } from '@/persistence';
 import { normalizeSpawnSessionErrorDetail, readSpawnSessionRefusalCode, SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/spawnSession';
 import { fetchServerFeaturesSnapshot, readServerIdentityIdFromFeaturesSnapshot, type CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -1815,10 +1814,12 @@ async function resolveOwnAccountPendingWakeTarget(params: Readonly<{
 export const PEER_SESSION_RETURN_BINDING_META_KEY = 'happierPeerSessionReturnBindingV1';
 
 export function bindPeerSessionReturn(credentials: StoredCredentials, sessionId: string, localId: string, source: SessionInputSourceSessionV1) {
-  if (!credentials.encryption) return undefined;
+  const keys = resolveAccountProofKeys(credentials, readAccountE2eeCustody(credentials));
+  const accountKey = keys.contentRoot ?? keys.contentKey;
+  if (!accountKey) return undefined;
   // The receiving Account can open the message but cannot derive its
   // requester's Account key or use the tag to discover the source Session.
-  const key = resolveAccountContentSecretKey(credentials.encryption);
+  const key = new Uint8Array(accountKey);
   try {
     return createHmac('sha256', key).update(JSON.stringify([
       PEER_SESSION_RETURN_BINDING_META_KEY, sessionId, localId, source.sourceSessionId,
@@ -2236,7 +2237,7 @@ export async function sendSessionMessage(
     : undefined;
   if (peerReturnSource && !peerReturnBinding
     && (accountEncryptionCurrentness?.mode !== 'plain' || sessionTarget.mode === 'e2ee')) {
-    return { ok: false, code: 'admission_rejected', admissionResult: { status: 'rejected', code: 'encryption_material_unavailable' } };
+    return { ok: false, code: 'encryption_material_unavailable' };
   }
   const baseMeta = {
     ...callerMeta,

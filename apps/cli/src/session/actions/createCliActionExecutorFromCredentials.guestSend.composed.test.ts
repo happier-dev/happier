@@ -950,9 +950,7 @@ it.each([
       });
       if (!hasAccountKey && (accountMode === 'e2ee' || mode === 'e2ee')) {
         const result = await sendReturn();
-        expect.soft(result).toMatchObject(accountMode === 'e2ee'
-          ? { ok: false, admissionResult: { status: 'rejected', code: 'encryption_material_unavailable' } }
-          : { ok: false, code: 'encryption_material_unavailable' });
+        expect.soft(result).toMatchObject({ ok: false, code: 'encryption_material_unavailable' });
         expect(waiting).toEqual([]);
         return;
       }
