@@ -8,6 +8,7 @@ import { encodeAnalyticsViewArtifact } from '@happier-dev/database-protocol/v1';
 import { ACP_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { ANALYTICS_VIEW_ACTION_IDS, ANALYTICS_VIEWS_PLUGIN_ID } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
 import { WORKFLOW_ANOMALY_BACKTEST_ACTION_ID_V1, WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import type { AutomationSharedChartCheckV1 } from '@happier-dev/protocol/automations/automationApiV3';
 import { MachineAgentInventoryItemSchema } from '@happier-dev/protocol/capabilities/machineAgentInventory';
 import { PluginProjectedActionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
@@ -561,7 +562,7 @@ it('carries the statement preview reason from the Workflow Action to the caller'
     }
 });
 
-const SAMS_CHECK: AutomationSharedChartCheckV1 = { checkRef: { automationId: 'sams-check', triggerId: '5c1d5b1e-8f0e-4a53-9f0c-9a4f6a0f7f11' },
+const SAMS_CHECK: AutomationSharedChartCheckV1 = { checkRef: { automationId: 'sams-check', triggerId: AutomationTriggerIdSchema.parse('5c1d5b1e-8f0e-4a53-9f0c-9a4f6a0f7f11') },
     chartRef: { artifactId: ARTIFACT, revision: { headerVersion: 1, bodyVersion: 1 } }, checkOwner: { accountId: 'sam', displayName: 'Sam' } };
 const SAMS = `shared-check.${SAMS_CHECK.checkRef.triggerId}`;
 

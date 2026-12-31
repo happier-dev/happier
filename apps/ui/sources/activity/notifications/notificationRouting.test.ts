@@ -3,6 +3,7 @@ import { buildActivityNotificationContent } from '../../../../cli/src/notificati
 
 import { isUnsafeNotificationServerUrl, parseNotificationTap } from './notificationRouting';
 import { buildGuardStopWarningPushDataV1, machineVitalsNotificationIdV1, MachineVitalsNotificationV1Schema, MachineVitalsPushRoutingDataV1Schema } from '@happier-dev/protocol/activity/webhookPayload';
+import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { PUSH_NOTIFICATION_ACTION_IDS } from '@happier-dev/protocol/push/pushNotificationActions';
 import {
     ENCRYPTED_PUSH_CONTENT_DATA_FIELD_V1,
@@ -60,7 +61,7 @@ describe('activity remote alert taps', () => {
         const home = await serverProfiles.upsertServerProfile({ serverUrl: 'https://check-home.example.test', name: 'Check Home' });
         const { data } = buildActivityNotificationContent({
             topic: 'notify_me', message: 'A new reading', open: { kind: 'data_view', artifactId: 'chart', revision: 1 },
-            numberCheck: { automationId: 'automation-one', triggerId: 'trigger-one' },
+            numberCheck: { automationId: 'automation-one', triggerId: AutomationTriggerIdSchema.parse('trigger-one') },
         }, { readyIncludeMessageText: false });
         expect(parseNotificationTap({
             response: tapResponse({ ...data, serverId: home.id, accountId: 'owner' }),

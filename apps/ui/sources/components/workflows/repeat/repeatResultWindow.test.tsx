@@ -17,7 +17,7 @@ import type { Message } from '@happier-dev/session-core/messages';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 
 const viewport = vi.hoisted(() => ({ width: 1440, height: 900, scale: 1, fontScale: 1 }));
-type Call = Readonly<{ actionId: string; input: Record<string, unknown>; sessionId?: string }>;
+type Call = Readonly<{ actionId: string; input: Record<string, unknown>; sessionId?: string | null }>;
 /** The Home behind the one Workflow Action dispatch, and the scheduler's own dates. */
 const server = vi.hoisted(() => ({ calls: [] as Call[], readRunsOverHttp: false, answer: (_call: Call): unknown => { throw new Error('unanswered'); } }));
 
@@ -33,7 +33,9 @@ vi.mock('@/components/ui/popover/Popover', async (importOriginal) => (await impo
 vi.mock('@/sync/domains/workflows/callWorkflowAction', async (importOriginal) => {
     const real = await importOriginal<typeof import('@/sync/domains/workflows/callWorkflowAction')>();
     const callWorkflowAction: typeof real.callWorkflowAction = async args => {
-        const call = { actionId: args.actionId, input: args.input as Record<string, unknown>, sessionId: args.context?.defaultSessionId };
+        if (!args.input || typeof args.input !== 'object' || Array.isArray(args.input)) throw new Error('Expected a Workflow input object');
+        const input: Record<string, unknown> = Object.fromEntries(Object.entries(args.input));
+        const call = { actionId: args.actionId, input, sessionId: args.context?.defaultSessionId };
         server.calls.push(call);
         if (server.readRunsOverHttp && args.actionId === 'workflow.run.get') return real.callWorkflowAction(args);
         return args.parseResult(server.answer(call));
@@ -129,7 +131,7 @@ beforeEach(async () => {
     getStorage().setState({
         profileScope: { serverId, accountId: 'nora' }, settingsScope: { serverId, accountId: 'nora' },
         artifacts: { report: ARTIFACT },
-        sessions: { [SESSION]: { ...session, sessionTurns: { v: 1, turns: [TURN] } as never } },
+        sessions: { [SESSION]: { ...session, sessionTurns: { v: 1, sessionId: SESSION, updatedAt: TURN.updatedAt, turns: [TURN] } } },
     });
     getStorage().getState().applyMessages(SESSION, [{ id: 'asked', localId: null, seq: 4, createdAt: 10, role: 'user', isSidechain: false, content: { type: 'text', text: PROMPT } },
         { id: 'saved', localId: null, seq: 5, createdAt: 20, role: 'agent', isSidechain: false, content: [{ type: 'tool-call', id: 'call', name: SAVED.tool.name,
@@ -493,7 +495,7 @@ describe('the ways into it', () => {
         const runId = 'c0af8351-0f52-43bd-8777-1ddc0660b040';
         const now = Date.parse('2026-03-02T12:00:00Z');
         const session = getStorage().getState().sessions[SESSION]!;
-        getStorage().setState({ sessions: { [SESSION]: { ...session, sessionTurns: { v: 1, turns: [{
+        getStorage().setState({ sessions: { [SESSION]: { ...session, sessionTurns: { v: 1, sessionId: SESSION, updatedAt: TURN.updatedAt, turns: [{
             ...TURN, workflowInvocation: { runId, invocationRecordId: 'made-month' },
         }] } } } });
         const header = { ...HEADER, returned: { v: 1, at: now, by: { kind: 'workflow_run', id: runId, sessionId: SESSION } } };

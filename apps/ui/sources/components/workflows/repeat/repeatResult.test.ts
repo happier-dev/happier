@@ -75,6 +75,7 @@ describe('repeating a returned result', () => {
             const form = { ...initial, then };
             const write = buildRepeatResultWrite(form, row, sessionId);
             if (write?.kind !== 'add') throw new Error('test needs a new repeat');
+            if ('observationOnly' in write.request) throw new Error('Expected a Repeat with a Workflow target');
             expect(write.request.lifetimeSession?.onComplete?.kind).toBe(
                 choice === 'doAction' || choice === 'notifyMe' ? undefined : 'originating_session');
             expect(write.request.executionTarget?.kind ?? 'session').toBe(choice === 'backgroundRun' ? 'detached_run' : 'session');

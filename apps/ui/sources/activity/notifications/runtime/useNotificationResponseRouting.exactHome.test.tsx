@@ -8,6 +8,7 @@ import { buildActivityNotificationContent } from '../../../../../cli/src/notific
 import { buildGuardStopWarningPushDataV1 } from '@happier-dev/protocol/activity/webhookPayload';
 import { ActivityRemoteAlertSchema } from '@happier-dev/protocol/push/activityRemoteAlert';
 import { MachineRemoteAlertV1Schema } from '@happier-dev/protocol/push/machineRemoteAlert';
+import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { PUSH_NOTIFICATION_ACTION_IDS } from '@happier-dev/protocol/push/pushNotificationActions';
 import { MMKV } from 'react-native-mmkv';
 
@@ -897,7 +898,7 @@ describe('useNotificationResponseRouting exact-Home permission dispatch', () => 
         const crossing = 1_798_675_200_000;
         const { data } = buildActivityNotificationContent({
             topic: 'notify_me', message: 'A new reading', open: { kind: 'data_view', artifactId: 'chart', revision: 1 },
-            numberCheck: { automationId: 'orders-check', triggerId: 'daily' }, crossing,
+            numberCheck: { automationId: 'orders-check', triggerId: AutomationTriggerIdSchema.parse('daily') }, crossing,
         }, { readyIncludeMessageText: false, previewBehavior: 'status_only' });
         const { clear, sealed } = splitPushDataForEncryptionV1({
             ...data, serverUrl: homeA.serverUrl, homeServerIdentityId, accountId, registrationId: 'check-phone',

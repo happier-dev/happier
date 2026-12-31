@@ -766,14 +766,17 @@ describe('workflow coordinator', () => {
       range: { kind: 'metric_series_range' as const, granularity: 'day' as const, seasonality: 'none' as const, previewDays: 30 as const },
       filters: { kind: 'object' as const, fields: { country: { kind: 'literal' as const, value: 'NL' } } },
     };
-    const source = { kind: 'action' as const, id: 'series',
-      ...(addressed ? { actionId: ACTION_INVOKE_ACTION_ID_V1, report: { kind: 'reading' as const }, input: {
-        action: { kind: 'literal' as const, value: chartAction },
-        requiredReadOnly: { kind: 'literal' as const, value: true },
-        input: { kind: 'object' as const, fields: { ...directInput,
-          filters: { kind: 'literal' as const, value: { country: 'NL' } },
-        } },
-      } } : { actionId: sourceActionId, input: directInput }),
+    type ActionBlock = Extract<WorkflowDefinitionV1['blocks'][number], { kind: 'action' }>;
+    const addressedInput = {
+      action: { kind: 'literal', value: chartAction },
+      requiredReadOnly: { kind: 'literal', value: true },
+      input: { kind: 'object', fields: { ...directInput,
+        filters: { kind: 'literal', value: { country: 'NL' } },
+      } },
+    } satisfies ActionBlock['input'];
+    const source: ActionBlock = { kind: 'action', id: 'series',
+      ...(addressed ? { actionId: ACTION_INVOKE_ACTION_ID_V1, report: { kind: 'reading' }, input: addressedInput }
+        : { actionId: sourceActionId, input: directInput }),
     };
     const condition = { kind: 'threshold' as const, series: { kind: 'result' as const,
       producer: { blockId: source.id, scope: { kind: 'current' as const } }, path: addressed ? [WORKFLOW_READING_RESULT_FIELD_V1] : [] },
@@ -784,11 +787,10 @@ describe('workflow coordinator', () => {
     ]);
     expect(selectWorkflowMetricCheckNow(authored)).toEqual({ source, condition });
     if (addressed) {
-      const { input } = source;
       const notice = authored.blocks[1]!;
-      const { requiredReadOnly: _, ...withoutReadOnly } = input;
+      const { requiredReadOnly: _, ...withoutReadOnly } = addressedInput;
       expect(selectWorkflowMetricCheckNow(definition([{ ...source, input: withoutReadOnly }, notice]))).toBeUndefined();
-      expect(selectWorkflowMetricCheckNow(definition([{ ...source, input: { ...input,
+      expect(selectWorkflowMetricCheckNow(definition([{ ...source, input: { ...addressedInput,
         input: { kind: 'object', fields: { viewRef: directInput.viewRef } },
       } }, notice]))).toBeUndefined();
     }

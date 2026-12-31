@@ -119,10 +119,10 @@ describe('placeAnswerResults', () => {
         expect(readRepeatResultRunOutcome('original-run', [], session)).toMatchObject({
             turnIds: ['original'], saved: [{ artifactId, bodyVersion: 1 }],
         });
-        expect(readRepeatMadeRunIds(session)).toEqual(['original-run']);
+        expect(readRepeatMadeRunIds(session, [])).toEqual(['original-run']);
         const pending = { ...session, messages: session.messages.filter(message => message.id !== receipt.id) };
         expect(readRepeatResultRunOutcome('original-run', [], pending).saved).toEqual([]);
-        expect(readRepeatMadeRunIds(pending)).toEqual([]);
+        expect(readRepeatMadeRunIds(pending, [])).toEqual([]);
     });
 
     it('shows the newest version of an entry once, and keeps an entry from an earlier answer out', () => {

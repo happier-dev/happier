@@ -6,6 +6,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 
 import { encodeAnalyticsViewArtifact } from '@happier-dev/database-protocol/v1';
 import { AutomationDefinitionDetailSchema } from '@happier-dev/protocol/automations/automationApiV3';
+import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import type { SharedChartCheckConsentNoticeSourceV1, SharedChartCheckNoticeSourceV1, SharedChartCheckRecipientV1 } from '@happier-dev/protocol/automations/sharedChartCheckConsentV1';
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
 
@@ -16,6 +17,8 @@ import { createProviderSettingsAccountHarness } from '@/dev/testkit/harness/prov
 import { createSharedChartCheckHttpBoundary } from '@/dev/testkit/harness/sharedChartCheckHttpBoundary';
 import { createWorkflowAutomationDetailFixture, createWorkflowAutomationHttpBoundary } from '@/dev/testkit/harness/workflowAutomationHttpBoundary';
 
+import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
+
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.mock('react-native', async () => {
     const { getVitestNodeBuiltin } = await import('@/dev/vitestNodeBuiltins');
@@ -24,7 +27,7 @@ vi.mock('react-native', async () => {
 });
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('@/utils/web/radixCjs', async () => (await import('@/dev/testkit/mocks/radixCjs')).createRadixCjsRealModule());
-const CHECK = { automationId: 'orders-check', triggerId: 'c0aecc53-6cca-4a2d-b103-f3d0947abedf' };
+const CHECK = { automationId: 'orders-check', triggerId: AutomationTriggerIdSchema.parse('c0aecc53-6cca-4a2d-b103-f3d0947abedf') };
 const router = await vi.hoisted(async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({
     params: () => ({ automation: 'orders-check', trigger: 'c0aecc53-6cca-4a2d-b103-f3d0947abedf' }) }));
 vi.mock('expo-router', () => router.module);
@@ -75,9 +78,9 @@ async function restoreCheck(recipients: readonly SharedChartCheckRecipientV1[], 
             avatar: null, bio: null, status: 'none', publicKey: null })) } }) },
     } });
     const { scope } = captureActiveServerAccountScopeLifetime()!;
-    const chart = { ...encodeAnalyticsViewArtifact({ title: 'Orders', source: { kind: 'database-query', savedQuery: { ownerAccountId: scope.accountId, rowId: 'orders', revision: 1 } },
+    const chart: DecryptedArtifact = { ...encodeAnalyticsViewArtifact({ title: 'Orders', source: { kind: 'database-query', savedQuery: { ownerAccountId: scope.accountId, rowId: 'orders', revision: 1 } },
         presentation: { kind: 'chart', series: { periodColumn: 'day', measureColumn: 'orders', granularity: 'day' } } }), id: ARTIFACT, sourceServerId: scope.serverId, title: 'Orders',
-        isDecrypted: true, ownerAccountId: scope.accountId, access: 'owner' as const, storageMode: 'plain' as const, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
+        isDecrypted: true, ownerAccountId: scope.accountId, access: 'owner', storageMode: 'plain', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
     const rows = [chart, ...notices.map((source, index) => createAccountNoticeArtifactFixture({ id: `notice-${index}`, sourceServerId: scope.serverId, ownerAccountId: scope.accountId, storageMode: 'plain',
         header: { title: source.topic, source, type: source.topic === 'shared_chart_check_consent' && source.event === 'asked' ? 'decision' : 'update', page: undefined } }))];
     for (const row of rows) account.home.artifacts(scope.serverId).replaceStoredRow(createPlainArtifactHttpFixture(JSON.parse(JSON.stringify(row)), scope.accountId));

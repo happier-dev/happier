@@ -23,6 +23,7 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { bindHeldWorkflowRun } from '@/persistence';
 import { RpcError, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { DaemonContributionRegistryProjectionDescribeResponseSchema, resolveRoleSelectionV1, materializeWorkflowAcceptedSnapshotV1, admitAgentStartV1, DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, WorkflowActionFailureV1Schema, API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol';
+import type { ReadWorkflowFixedReadConnectedAccountV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
 import { createCredentialedWorkflowMaterializationHostV1, createRestrictedWorkflowMaterializationHostV1, createWorkflowMaterializationHostV1, projectWorkflowConversationRoleSelection, type WorkflowMaterializationHostDeps } from './workflowMaterializationHost';
 import { resolveWorkflowStepSelectionV1 } from '@happier-dev/protocol/workflows/workflowStepSelectionV1';
 import { resetInMemoryAccountSettingsContextForTests } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
@@ -105,7 +106,7 @@ describe('exact-machine workflow materialization effects', () => {
       instance: { v: 1, instance: { source: { pluginId: service.pluginId, localId: 'sentry-issues' },
         sourceInstanceId: '2f1c9c4e-8c1f-4a53-9c2a-4c9a7b1d3e05' },
       binding: { purpose: 'sentry-account-use', account }, localInstanceKey: 'sentry-org', configuration: { v: 1, token: 'config' } },
-      page: { kind: 'initial', limit: 3 } } });
+      page: { kind: 'initial', limit: 3 } } } satisfies Parameters<ReadWorkflowFixedReadConnectedAccountV1>[0]);
     const http = vi.spyOn(axios, 'get').mockImplementation(async (raw, config) => {
       const url = new URL(raw);
       expect(url.origin).toBe('http://127.0.0.1:41371');

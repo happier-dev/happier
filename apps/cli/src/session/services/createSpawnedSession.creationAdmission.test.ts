@@ -1152,13 +1152,13 @@ describe('canonical Session creation admission', () => {
   });
 
   it.each([
-    { bot: true, upkeep: undefined, installed: true, refused: false },
+    { bot: true, upkeep: undefined, skip: false, installed: true, refused: false },
     { bot: true, upkeep: undefined, skip: true, installed: false, refused: false },
-    { bot: true, upkeep: true, installed: true, refused: false },
-    { bot: true, upkeep: false, installed: false, refused: false },
-    { bot: false, upkeep: true, installed: false, refused: false },
-    { bot: true, upkeep: true, installed: true, refused: true },
-  ])('installs canonical weekly upkeep only at ordinary Bot birth ($bot/$upkeep/$skip/$refused)', async ({ bot, upkeep, skip, installed, refused }: { bot: boolean; upkeep: boolean | undefined; skip?: true; installed: boolean; refused: boolean }) => {
+    { bot: true, upkeep: true, skip: false, installed: true, refused: false },
+    { bot: true, upkeep: false, skip: false, installed: false, refused: false },
+    { bot: false, upkeep: true, skip: false, installed: false, refused: false },
+    { bot: true, upkeep: true, skip: false, installed: true, refused: true },
+  ])('installs canonical weekly upkeep only at ordinary Bot birth ($bot/$upkeep/$skip/$refused)', async ({ bot, upkeep, skip, installed, refused }) => {
     const custodyHome = await mkdtemp(join(tmpdir(), 'initial-trigger-custody-'));
     onTestFinished(() => rm(custodyHome, { recursive: true, force: true }));
     const attribution = { serverId: 'home-a', accountId: 'guest', machineId: 'machine-1', installationId: 'installation' };

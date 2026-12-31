@@ -430,7 +430,8 @@ it.each(['plain', 'e2ee'] as const)('signs Check now for the saved %s Account gr
         expect(job).toEqual({ press: { request: expect.objectContaining({ requester, entries: [],
             actionId: HOSTED_DATA_VIEW_DELIVER_ACTION_ID_V1, schedulePermission: brokerDelivery.permission }), signature: expect.any(String) },
             input: brokerDelivery.input });
-        const signer = saved.enrollment.permission.privateAnalytics?.signingPublicKey;
+        const { permission } = saved.enrollment;
+        const signer = 'privateAnalytics' in permission ? permission.privateAnalytics?.signingPublicKey : undefined;
         if (!signer) throw new Error('Expected a private Analytics grant signer');
         expect(await verifyBrokerOwnerSignatureV1(signer, job.press.signature, createBrokerPressSigningInputV1(job.press.request))).toBe(true);
         await expect(prepareHostedCheckPress(binding.broker, request)).resolves.toMatchObject({ press: { request: {
@@ -490,18 +491,17 @@ it.each(['plain', 'e2ee'] as const)('signs Check now for the saved %s Account gr
             const { createUiWorkflowAction } = await import('@/sync/ops/actions/workflowActionDeps');
             // Approval replay supplies this host-only context before the App starts the ordinary Account effect.
             const execute = createUiWorkflowAction({ account });
-            const args = { actionId: WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID,
+            result = await execute({
+                actionId: WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID,
                 input: { automationId, checkTriggerId: address.triggerId, idempotencyKey: request.idempotencyKey },
-                context: { surface: 'ui' as const, authority: 'present_user' as const, serverId, runtimeAccountId: accountId,
-                    approvedActionReplay: { hostedCheckNow: true as const, origin: {
-                        surface: 'agent' as const, authority: 'account_automation' as const, accountId,
-                        caller: { kind: 'session' as const,
-                            sessionId: requester.sessionId, starterDepth: 0, turnDepth: 0 },
+                context: { surface: 'ui', authority: 'present_user', serverId, runtimeAccountId: accountId,
+                    approvedActionReplay: { hostedCheckNow: true, origin: {
+                        surface: 'agent', authority: 'account_automation', accountId,
+                        caller: { kind: 'session', sessionId: requester.sessionId, starterDepth: 0, turnDepth: 0 },
                     } },
                 },
                 signal,
-            };
-            result = await execute(args);
+            });
         }
         expect(submissions).toHaveLength(1);
         expect(submissions[0]?.authority).toBeNull();

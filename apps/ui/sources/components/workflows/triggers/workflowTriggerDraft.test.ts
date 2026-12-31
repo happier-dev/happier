@@ -5,7 +5,7 @@ import { WorkflowDraftTriggerSnapshotV1Schema } from '@happier-dev/protocol/acti
 import { DEPLOYMENT_RECEIPT_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
 import { HOME_VIEW_CHECK_REACHED_EVENT_REF_V1 } from '@happier-dev/protocol/dataViews/homeViewCheckV1';
 import type { WorkflowTriggerProjectV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
-import type { AutomationTriggerDefinitionInput } from '@happier-dev/protocol/automations/automationTriggerDefinition';
+import { AutomationHomeViewCheckDefinitionTriggerInputSchema, type AutomationTriggerDefinitionInput } from '@happier-dev/protocol/automations/automationTriggerDefinition';
 
 import {
     EMPTY_WORKFLOW_TRIGGER_DRAFT,
@@ -112,16 +112,19 @@ describe('workflow trigger draft', () => {
     });
 
     it('keeps a Home check locator in pending Event intent', () => {
-        const homeViewCheck = { automationId: 'home-check', triggerId: 'home-trigger', viewId: 'home-view', viewRevision: 1 };
-        const trigger = {
-            kind: 'pluginEvent' as const,
+        const homeViewCheck = {
+            automationId: 'home-check', triggerId: 'home-trigger',
+            viewId: 'home-view', viewRevision: 1,
+        };
+        const trigger = AutomationHomeViewCheckDefinitionTriggerInputSchema.parse({
+            kind: 'pluginEvent',
             enabled: true,
             eventRef: HOME_VIEW_CHECK_REACHED_EVENT_REF_V1,
-            sourceSelectorId: 'home-view-check',
+            sourceSelectorId: '00000000-0000-4000-8000-000000000001',
             sourceContractVersion: 1,
-            observationTransport: { kind: 'checkpointedPull' as const },
+            observationTransport: { kind: 'checkpointedPull' },
             homeViewCheck,
-        };
+        });
         const draft = editWorkflowTriggerDraft(EMPTY_WORKFLOW_TRIGGER_DRAFT, { kind: 'add', clientId: 'home-check', trigger });
         const intended = projectWorkflowTriggerEvents(null, draft).intendedTriggers;
         expect(intended.map(item => WorkflowIntendedTriggerV1Schema.parse(item))).toEqual([{

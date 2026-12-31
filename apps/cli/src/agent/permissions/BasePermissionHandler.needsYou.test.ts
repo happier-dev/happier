@@ -184,7 +184,7 @@ describe('needs-you at the registered question owner', () => {
         expect(loaded.requests?.[id]).toBeUndefined();
         expect(loaded.completedRequests?.[id]).toMatchObject({ status: 'approved', answerConsentOutcome });
         const reopened = reducer(createReducer(), transcript, loaded);
-        expect(reopened.messages.filter(row => row.tool?.permission?.id === id)).toMatchObject([{ tool: {
+        expect(reopened.messages.filter(row => row.kind === 'tool-call' && row.tool.permission?.id === id)).toMatchObject([{ tool: {
             permission: { id, status: 'approved', questionAnswer: { answerConsentOutcome } },
         } }]);
     });
@@ -222,7 +222,7 @@ describe('needs-you at the registered question owner', () => {
         const messages = () => reducer(createReducer(), transcript).messages;
         expect(transcript).toHaveLength(1);
         const recipientRows = messages();
-        const source = recipientRows.find(row => row.tool?.permission?.id === requestId);
+        const source = recipientRows.find(row => row.kind === 'tool-call' && row.tool.permission?.id === requestId);
         expect(source).toBeDefined();
         expect(listPendingRequests(facts, recipientRows)).toMatchObject([{ ...shown, messageId: source!.id }]);
         const ownerState = AgentStateSchema.parse(session.state);
@@ -234,7 +234,7 @@ describe('needs-you at the registered question owner', () => {
         expect(requestsWithoutSource[0]).not.toHaveProperty('messageId');
 
         const ownerRows = reducer(ownerView, transcript, ownerState).messages
-            .filter(row => row.tool?.permission?.id === requestId);
+            .filter(row => row.kind === 'tool-call' && row.tool.permission?.id === requestId);
         expect(ownerRows).toHaveLength(1);
         expect(listPendingRequests(ownerFacts, ownerRows)).toMatchObject([{ ...shown, messageId: ownerRows[0]!.id }]);
         expect(listPendingRequests({ ...facts, active: false }, messages())).toEqual([]);

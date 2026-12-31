@@ -359,7 +359,10 @@ describe("workflowExecute server SQL budgets (sqlite)", () => {
         await createTrustedMachineInstallation({ accountId: account.id, machineId, installationId, keyPair });
         const accountCurrentness = deriveAutomationAccountCurrentnessWitness(
             await db.account.findUniqueOrThrow({ where: { id: account.id }, select: automationAccountCurrentnessSelect }),
-        )!;
+        );
+        if (accountCurrentness?.mode !== "plain" || accountCurrentness.contentKeyFingerprint !== null) {
+            throw new Error("Expected an Account without a content key");
+        }
         const definition = {
             version: 1,
             inputs: [],
@@ -390,7 +393,10 @@ describe("workflowExecute server SQL budgets (sqlite)", () => {
             const project = { machineId, directory: "/repo", checkoutRootPath: "/repo" };
             const runs = createWorkflowAccountRunActionOwner({
                 resolveAccountId: async () => account.id,
-                resolveEncryption: async () => ({ kind: "available", witness: accountCurrentness }),
+                resolveEncryption: async () => ({
+                    kind: "available",
+                    witness: { mode: "plain", version: accountCurrentness.version, contentKeyFingerprint: null },
+                }),
                 definitions: { get: async () => { throw new Error("Expected the inline Workflow"); } },
                 normalizeAbsolutePath: path => path.startsWith("/") ? path : null,
                 randomBytes: () => { throw new Error("Plain content has no Account key"); },

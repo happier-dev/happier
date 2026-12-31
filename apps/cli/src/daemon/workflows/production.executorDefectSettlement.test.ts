@@ -284,7 +284,7 @@ describe('Workflow code/finish production execution and deterministic executor d
     });
     const context = buildWorkflowActionContext({
       runId: 'daily-brief', automationId: 'morning', automationCause, visibleTeamId: null,
-      authorization: { principal: { kind: 'host' } },
+      authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'read-only' },
     });
     expect(context.sessionListAccess).toBeUndefined();
     for (const underSessionId of ['project-one-lead', 'project-two-lead']) {
@@ -298,7 +298,7 @@ describe('Workflow code/finish production execution and deterministic executor d
       .resolves.toMatchObject({ ok: false, errorCode: 'unsupported_action' });
     const teamContext = buildWorkflowActionContext({
       runId: 'team-brief', automationId: 'morning', automationCause, visibleTeamId: 'team',
-      authorization: { principal: { kind: 'host' } },
+      authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'read-only' },
     });
     await expect(executor.execute('session.list', { underSessionId: 'other-lead', view: 'awareness' }, teamContext))
       .resolves.toMatchObject({ ok: false, errorCode: 'unsupported_action' });

@@ -71,6 +71,7 @@ it('reopens the exact Bot memory, replaces its sentence in place and tells the A
         },
         sessionStateFieldSet: async input => {
             expect(input.sessionId).toBe(source.sessionId);
+            if (input.fieldId !== 'intent.context') throw new Error('Expected to write the Session context');
             expect(input.expectedMetadataRevision).toBe(metadataRevision);
             metadata = writeSessionContextIntentV1ToMetadata(metadata, SessionContextIntentV1Schema.parse(input.value));
             metadataRevision++;
@@ -117,10 +118,10 @@ it('reopens the exact Bot memory, replaces its sentence in place and tells the A
     const request = { id: 'question-1', turnId: 'turn-1', createdAt: 2 };
     let retention: unknown;
     expect(await sendQuestionAnswer({
-        answer: async ({ id, turnId, requestCreatedAt, answers, answerDetails }) => {
+        answer: async ({ id, turnId, requestCreatedAt, answers }) => {
             requireActionSuccess(await executor.execute(SESSION_USER_ACTION_ANSWER_ACTION_ID_V1, {
                 sessionId: source.sessionId, requestId: id, turnId, requestCreatedAt,
-                answers: buildSessionUserActionAnswerItems(answers ?? {}, answerDetails),
+                answers: buildSessionUserActionAnswerItems(answers ?? {}),
             }, { serverId: scope.serverId, surface: 'ui' }));
         },
         request, requestKey: request.id, payload: answer, onAccepted: () => {},

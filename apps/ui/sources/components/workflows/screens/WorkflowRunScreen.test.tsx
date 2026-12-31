@@ -5065,7 +5065,7 @@ describe('WorkflowRunScreen', () => {
         };
 
         await openChanged();
-        const review = modals.find(modal => modal.type === 'custom' && modal.visible
+        const review = modals.find(modal => modal.type === 'custom' && 'visible' in modal && modal.visible === true
             && modal.chrome?.testID === 'workflow-run-again-inputs-modal');
         if (review?.type !== 'custom' || !review.onRequestClose) throw new Error('Expected the shared Run review');
         await act(async () => { review.onRequestClose?.(); });
@@ -5096,7 +5096,7 @@ describe('WorkflowRunScreen', () => {
         const definition = createWorkflowDefinitionFixture({
             inputs: [{ name: 'brief', valueType: 'string', required: true }],
             blocks: [
-                { kind: 'step', id: 'read-file',
+                { kind: 'step', id: 'read-file', input: [], result: { kind: 'text' },
                     document: { text: fileToken, references: [{
                         kind: MENTION_KIND_V1.file, ref: buildMentionRefForKindV1(MENTION_KIND_V1.file, fileLabel), token: fileToken,
                     }], attachments: [] } },

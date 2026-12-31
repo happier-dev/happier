@@ -258,7 +258,7 @@ describe('createCliInboxReadAction inbox.get read cost', () => {
   it.each([2, 20])('reads %s chosen leads and omits the answer to a shared older secret question', async (count) => {
     const ids = ['project-a-lead', 'project-b-bot', ...Array.from({ length: count - 2 }, (_, index) => `lead-${index}`)];
     const credentials = { token: 'requester-token', encryption: null };
-    const store = createAccountArtifactStore({ credentials });
+    const store = createAccountArtifactStore({ credentials, getAccountEncryptionMode: async () => 'plain' });
     const read = createCliInboxReadAction({ store, credentials, accountId: 'owner', serverId: 'home' });
     const legacyQuestion = {
       tool: 'AskUserQuestion', kind: 'user_action', status: 'approved', createdAt: 11, turnId: 'turn-answered', completedAt: 12,
@@ -393,7 +393,7 @@ describe('createCliInboxReadAction inbox.get read cost', () => {
     const credentials = { token: 'requester-token', encryption: null };
     const executor = createActionExecutor({
       ...createUnavailableActionTransportDeps(),
-      appShellAction: createCliInboxReadAction({ store: createAccountArtifactStore({ credentials }), credentials,
+      appShellAction: createCliInboxReadAction({ store: createAccountArtifactStore({ credentials, getAccountEncryptionMode: async () => 'plain' }), credentials,
         accountId: 'owner', serverId: 'home' }),
       clientActionExecute: async () => { throw new Error('Inbox must work without the App'); },
     });
