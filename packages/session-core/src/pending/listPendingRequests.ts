@@ -42,6 +42,8 @@ export type SessionPendingRequest = Readonly<{
     revisesPlanRequestId?: string;
     /** Producer stamp on a transcript permission row, distinct from its publication time. */
     requestCreatedAt?: number;
+    /** The row timestamp is publication time only and cannot identify the request occurrence. */
+    createdAtIsTranscriptOnly?: true;
     nativeChoices?: NativePermissionChoicesV1;
     nativeChoiceAvailability?: readonly NativePermissionChoiceAvailabilityV1[];
     permissionOwnerLabel?: string;
@@ -73,7 +75,8 @@ export function findSessionStatusPendingRequestIndex(
     return requests.findIndex(request => request.id === selector.requestId
         && (selector.turnId === undefined || request.turnId === selector.turnId
             || (selector.requestCreatedAt === undefined && request.turnId == null))
-        && (selector.requestCreatedAt === undefined || request.createdAt === selector.requestCreatedAt)
+        && (selector.requestCreatedAt === undefined
+            || (request.createdAtIsTranscriptOnly !== true && request.createdAt === selector.requestCreatedAt))
         && (kind === undefined || request.kind === kind));
 }
 
@@ -184,13 +187,14 @@ function mergePendingRequestMetadata(
     preferred: SessionPendingRequest,
     secondary: SessionPendingRequest,
 ): SessionPendingRequest {
-    const { requestCreatedAt, revisesPlanRequestId: transcriptRevision, ...transcript } = preferred;
+    const { requestCreatedAt, createdAtIsTranscriptOnly, revisesPlanRequestId: transcriptRevision, ...transcript } = preferred;
     // When AgentState names the occurrence, it also owns the plan's chain identity.
     const revisesPlanRequestId = secondary.createdAt === null
         ? secondary.revisesPlanRequestId ?? transcriptRevision : secondary.revisesPlanRequestId;
     return {
         ...transcript,
         ...(secondary.createdAt === null && requestCreatedAt !== undefined ? { requestCreatedAt } : {}),
+        ...(secondary.createdAt === null && createdAtIsTranscriptOnly === true ? { createdAtIsTranscriptOnly: true } : {}),
         ...(secondary.inSidechain ? { inSidechain: true } : {}),
         ...(secondary.deferred ? { deferred: true } : {}),
         ...(revisesPlanRequestId ? { revisesPlanRequestId } : {}),
@@ -638,9 +642,8 @@ export function listPendingRequests(
 
     for (const request of pendingTranscriptRequests) {
         // A transcript row's time cannot identify the occurrence held by the Agent.
-        const transcriptOnlyQuestion = facts.agentState === null
-            && resolvePendingRequestAttentionReasonV1(request) === 'user_action_required';
-        pending.set(request.id, transcriptOnlyQuestion ? { ...request, createdAt: null } : request);
+        const transcriptOnlyRequest = facts.agentState === null;
+        pending.set(request.id, transcriptOnlyRequest ? { ...request, createdAtIsTranscriptOnly: true } : request);
     }
 
     for (const request of pendingAgentStateRequests) {

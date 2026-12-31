@@ -213,6 +213,17 @@ describe('pending request facts adapter', () => {
             expect(messageReads).toBe(0);
         });
 
+    it('shows a fresh guest permission when its transcript row is newer than the projected observation', () => {
+        const session = createSessionFixture({ id: 'fresh-guest-permission', active: true, metadata: null, agentState: null,
+            pendingPermissionRequestCount: 1, pendingUserActionRequestCount: 0, pendingRequestObservedAt: 500 });
+        const message: Message = { id: 'fresh-permission-row', kind: 'tool-call', localId: null, createdAt: 1_000, children: [],
+            tool: { id: 'fresh-permission', name: 'Bash', state: 'running', input: {}, createdAt: 1_000,
+                startedAt: 1_000, completedAt: null, description: null,
+                permission: { id: 'fresh-permission', status: 'pending' } } };
+        expect(listPendingSessionRequests(session, [message]).map(request => request.id)).toEqual(['fresh-permission']);
+        expect(listPendingSessionRequests(session, [message])[0]).toMatchObject({ createdAt: 1_000, createdAtIsTranscriptOnly: true });
+    });
+
         it('walks the stored transcript once when the aggregate was folded against other completions', () => {
             const completedRequests = { 'stored-permission': { tool: 'Bash', kind: 'permission', createdAt: 1_000, completedAt: 1_100, status: 'approved' } };
             const session = createSessionFixture({ id: 'stored-stale-aggregate', active: true, metadata: null,

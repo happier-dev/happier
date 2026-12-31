@@ -41,6 +41,7 @@ import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRec
 import { readSessionRecordingVisibility } from '@/sync/store/sessionRecordingVisibility';
 import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
 import { buildSessionPermissionChoiceActionAnswer } from '@/sync/ops/sessionPermissionChoices';
+import { pendingRequestOccurrenceFacts } from '@happier-dev/session-core/pending';
 import { getFeatureBuildPolicyDecision } from '@/sync/domains/features/featureBuildPolicy';
 import { resolveLocalFeaturePolicyEnabled, type FeatureLocalPolicySettings } from '@/sync/domains/features/featureLocalPolicy';
 import { useServerFeaturesMainSelectionSnapshot } from '@/sync/domains/features/featureDecisionRuntime';
@@ -1205,7 +1206,8 @@ export function ActivitySurfacesRuntime(): React.ReactElement | null {
                         const candidate = sourceOverview.candidates.find(item => item.activityInstanceKey === identity.activityInstanceKey);
                         if (!candidate) return null;
                         const request = readLiveActivityAskRequest(candidate);
-                        if (request?.id !== requestId || (requestCreatedAt !== undefined && request.createdAt !== requestCreatedAt)) return null;
+                        if (request?.id !== requestId || (requestCreatedAt !== undefined
+                            && pendingRequestOccurrenceFacts(request).requestCreatedAt !== requestCreatedAt)) return null;
                         const permission = request.kind === 'permission';
                         return {
                             kind: permission ? 'permission' : 'question',

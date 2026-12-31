@@ -19,6 +19,23 @@ it.each([
     expect(describeQuestionResponseFailure(refused)).toBe(t('tools.askUserQuestion.offlineRetry'));
 });
 
+it('omits a transcript row time from the answer occurrence', async () => {
+    const { sendQuestionAnswer } = await import('./sendQuestionAnswer');
+    let received: Record<string, unknown> | undefined;
+    const result = await sendQuestionAnswer({
+        answer: async input => {
+            received = input;
+        },
+        request: { id: 'question-1', turnId: 'turn-1', createdAt: 1234, createdAtIsTranscriptOnly: true },
+        requestKey: 'question-1',
+        payload: { answers: { choice: ['yes'] }, answerDetails: {} },
+        onAccepted: () => {},
+    });
+    expect(result).toBe('sent');
+    expect(received).toMatchObject({ id: 'question-1', turnId: 'turn-1', answers: { choice: ['yes'] } });
+    expect(received).not.toHaveProperty('requestCreatedAt');
+});
+
 it('reopens the exact Bot memory, replaces its sentence in place and tells the Agent once', async () => {
     const { SESSION_USER_ACTION_ANSWER_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/actionIds');
     const { SessionContextIntentV1Schema, writeSessionContextIntentV1ToMetadata } =

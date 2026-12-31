@@ -12,6 +12,7 @@ import { buildSessionPermissionChoiceActionAnswer, getSessionPermissionChoiceKin
 import { createWorkflowRunDetailActions } from '@/sync/domains/workflows/workflowRunDetailActions';
 import type { WorkflowActionExecute } from '@/sync/domains/workflows/callWorkflowAction';
 import { readWorkflowPlanResult } from '@/sync/domains/workflows/workflowPlanReview';
+import { pendingRequestOccurrenceFacts } from '@happier-dev/session-core/pending';
 
 import type { HomeWidgetSubject, HomeWidgetTemplateData } from './homeWidgetData';
 
@@ -80,7 +81,7 @@ export function projectHomeWidgetActivitySubjects(
             return ([['allowOnce', allow], ['deny', deny]] as const).flatMap(([kind, choice]) => choice
                 ? [createHomeWidgetActionOffer(id, {
                     kind, scope, sessionId, actionId: 'session.permission.respond',
-                    payload: { sessionId, requestId: request.id, requestCreatedAt: request.createdAt,
+                    payload: { sessionId, requestId: request.id, ...pendingRequestOccurrenceFacts(request),
                         ...(request.turnId ? { turnId: request.turnId } : {}),
                         ...buildSessionPermissionChoiceActionAnswer(choice) },
                 })] : []);

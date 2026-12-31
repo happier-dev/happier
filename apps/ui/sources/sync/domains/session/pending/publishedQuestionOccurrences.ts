@@ -63,7 +63,7 @@ export function readPublishedQuestionForAnswer(
 ): SessionPendingRequest | undefined {
     return readPublishedQuestions(readRegisteredStorageState(), lifetime.scope, sessionId, lifetime)?.requests.find(request =>
         request.id === occurrence.requestId && request.turnId === occurrence.turnId
-        && (request.createdAt === null || request.createdAt === occurrence.requestCreatedAt)
+        && (request.createdAtIsTranscriptOnly === true || request.createdAt === null || request.createdAt === occurrence.requestCreatedAt)
         && resolvePendingRequestAttentionReasonV1(request) === 'user_action_required');
 }
 

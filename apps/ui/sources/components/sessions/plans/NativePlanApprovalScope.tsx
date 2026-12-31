@@ -46,7 +46,7 @@ function OfferedPlanScope({ request, input, answersWithCard = false, children }:
     const source = useOptionalSessionTranscriptSource();
     const existing = useScopedNativePlanApproval(request?.id);
     if (!source || !request || existing) return <>{children}</>;
-    const createdAt = request.requestCreatedAt ?? request.createdAt;
+    const createdAt = request.requestCreatedAt ?? pendingRequestOccurrenceFacts(request).requestCreatedAt;
     const key = pendingRequestOccurrenceKey({
         sessionId: source.sessionId, serverId: source.serverId, requestId: request.id,
         turnId: request.turnId, requestCreatedAt: createdAt,
@@ -66,11 +66,13 @@ function NativePlanApprovalProvider({ request, input, answersWithCard, children 
     const expected = { ...address, ...pendingRequestOccurrenceFacts({
         turnId: request.turnId ?? captured?.turnId,
         createdAt: request.createdAt ?? captured?.requestCreatedAt ?? captured?.createdAt,
+        requestCreatedAt: request.requestCreatedAt,
+        ...(request.createdAtIsTranscriptOnly === true ? { createdAtIsTranscriptOnly: true as const } : {}),
     }) };
-    function matchesOffer(row: Readonly<{ tool: string; turnId?: string; createdAt?: number | null; requestCreatedAt?: number }>) {
+    function matchesOffer(row: Readonly<{ tool: string; turnId?: string; createdAt?: number | null; requestCreatedAt?: number; createdAtIsTranscriptOnly?: true }>) {
         return normalizeToolNameForView(row.tool) === 'ExitPlanMode'
             && matchesPendingRequestOccurrence(expected, {
-                ...address, ...pendingRequestOccurrenceFacts({ ...row, createdAt: row.requestCreatedAt ?? row.createdAt }),
+                ...address, ...pendingRequestOccurrenceFacts(row),
             });
     }
     const matching = active && matchesOffer(active) ? active : null;
@@ -85,7 +87,9 @@ function NativePlanApprovalProvider({ request, input, answersWithCard, children 
     const occurrence = {
         id: request.id,
         turnId: request.turnId ?? seen?.turnId,
-        createdAt: request.createdAt ?? seen?.requestCreatedAt ?? seen?.createdAt,
+        createdAt: pendingRequestOccurrenceFacts(request).requestCreatedAt
+            ?? seen?.requestCreatedAt
+            ?? (seen?.createdAtIsTranscriptOnly === true ? null : seen?.createdAt),
         revisesPlanRequestId: matching?.revisesPlanRequestId ?? completion?.revisesPlanRequestId
             ?? request.revisesPlanRequestId ?? captured?.revisesPlanRequestId,
     };
@@ -113,7 +117,7 @@ function findReplacement(
     let replacement: Readonly<{ id: string; createdAt: number }> | null = null;
     for (const candidate of [...pending.permissionRequests, ...pending.userActionRequests]) {
         if (candidate.id === prior.id || candidate.inSidechain || normalizeToolNameForView(candidate.tool) !== 'ExitPlanMode') continue;
-        const createdAt = candidate.requestCreatedAt ?? candidate.createdAt;
+        const createdAt = pendingRequestOccurrenceFacts(candidate).requestCreatedAt;
         if (createdAt == null || createdAt <= (prior.createdAt ?? 0)) continue;
         if (candidate.revisesPlanRequestId !== root) continue;
         if (replacement === null || createdAt > replacement.createdAt) replacement = { id: candidate.id, createdAt };

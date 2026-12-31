@@ -10,10 +10,18 @@ export type PendingRequestOccurrenceFacts = Readonly<{
     requestCreatedAt?: number | null;
 }>;
 
-export function pendingRequestOccurrenceFacts(request?: Readonly<{ turnId?: string; createdAt?: number | null }> | null): PendingRequestOccurrenceFacts {
+export function pendingRequestOccurrenceFacts(request?: Readonly<{
+    turnId?: string;
+    createdAt?: number | null;
+    requestCreatedAt?: number | null;
+    createdAtIsTranscriptOnly?: true;
+}> | null): Readonly<{ turnId?: string; requestCreatedAt?: number }> {
     return {
         ...(request?.turnId ? { turnId: request.turnId } : {}),
-        ...(request?.createdAt != null ? { requestCreatedAt: request.createdAt } : {}),
+        ...(request?.requestCreatedAt != null
+            ? { requestCreatedAt: request.requestCreatedAt }
+            : request?.createdAtIsTranscriptOnly !== true && request?.createdAt != null
+                ? { requestCreatedAt: request.createdAt } : {}),
     };
 }
 

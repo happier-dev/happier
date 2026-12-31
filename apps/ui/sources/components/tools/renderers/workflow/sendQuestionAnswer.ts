@@ -15,6 +15,7 @@ import { t } from '@/text';
 import type { buildQuestionFormAnswers } from './questionAnswers';
 import type { GroupedQuestionResult } from './QuestionSendGroup';
 import type { QuestionFormRequest } from './useQuestionForm';
+import { pendingRequestOccurrenceFacts } from '@happier-dev/session-core/pending';
 
 function readQuestionResponseFailure(error: unknown) {
     return readPermissionActionDisposition(error) === 'awaitingApproval'
@@ -41,13 +42,14 @@ export function readQuestionSendFailure(
 }
 
 export function sessionQuestionAnswerKey(address: SessionAddress, accountId: string, request: QuestionFormRequest): string {
+    const occurrence = pendingRequestOccurrenceFacts(request);
     return permissionAnswerRequestKey({
         originId: `session:${address.sessionId}`,
         serverId: address.serverId,
         accountId,
         permissionId: request.id,
         turnId: request.turnId,
-        requestCreatedAt: request.createdAt,
+        requestCreatedAt: occurrence.requestCreatedAt,
     });
 }
 
@@ -70,6 +72,7 @@ export async function sendQuestionAnswer(input: Readonly<{
     reportFailure?: (error: unknown) => void;
 }>): Promise<GroupedQuestionResult> {
     const { request, payload } = input;
+    const occurrence = pendingRequestOccurrenceFacts(request);
     let outcome: Awaited<ReturnType<SessionTranscriptActions['answerUserAction']>>;
     try {
         outcome = await input.answer({
@@ -78,7 +81,7 @@ export async function sendQuestionAnswer(input: Readonly<{
             ...questionHandoverClaim(request),
             ...(input.liveQuestionAnswer ? { liveQuestionAnswer: true as const } : {}),
             ...(request.turnId ? { turnId: request.turnId } : {}),
-            ...(request.createdAt === null ? {} : { requestCreatedAt: request.createdAt }),
+            ...(occurrence.requestCreatedAt === undefined ? {} : { requestCreatedAt: occurrence.requestCreatedAt }),
             ...(Object.keys(payload.answerDetails).length > 0 ? { answerDetails: payload.answerDetails } : {}),
         });
     } catch (error) {

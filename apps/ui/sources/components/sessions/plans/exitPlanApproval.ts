@@ -51,7 +51,7 @@ export function readExitPlanInput(input: unknown): ExitPlanInput {
 const NO_TASKS: readonly PlanOutputTaskV1[] = [];
 
 type SendAnswer = () => Promise<'waiting' | void>;
-export type NativePlanRequest = Readonly<{ id: string; turnId?: string; createdAt?: number | null; revisesPlanRequestId?: string }>;
+export type NativePlanRequest = Readonly<{ id: string; turnId?: string; createdAt?: number | null; requestCreatedAt?: number | null; createdAtIsTranscriptOnly?: true; revisesPlanRequestId?: string }>;
 
 export type ExitPlanApproval = Readonly<{
     start: (send: SendAnswer) => Promise<boolean>;
@@ -86,7 +86,11 @@ async function approvalCanReleaseTakes(
     if (!readRequestOutcome) return true;
     try {
         // A bare conflict can also mean another response is applying. Either observed state keeps its Takes.
-        await readRequestOutcome(request.id, { turnId: request.turnId, requestCreatedAt: request.createdAt });
+        const requestCreatedAt = pendingRequestOccurrenceFacts(request).requestCreatedAt;
+        await readRequestOutcome(request.id, {
+            turnId: request.turnId,
+            ...(requestCreatedAt === undefined ? {} : { requestCreatedAt }),
+        });
         return false;
     } catch (readError) {
         return readActionErrorCodeV1(readError) === 'permission_request_not_found'
@@ -110,7 +114,7 @@ export function useExitPlanApproval(
     });
     const occurrence = {
         sessionId: source.sessionId, serverId: source.serverId, requestId: request.id,
-        turnId: request.turnId, requestCreatedAt: request.createdAt,
+        turnId: request.turnId, ...pendingRequestOccurrenceFacts(request),
     };
     const offerKey = pendingRequestOccurrenceKey(occurrence);
     const taskTitles = React.useMemo(() => (tasks ?? NO_TASKS).map(task => task.title), [tasks]);

@@ -7824,7 +7824,8 @@ export function useSessionComposerController({
             const tool = { toolName: request.tool, toolInput: request.arguments, metadata: ownerMetadata };
             const label = formatPermissionRequestDisplayHeadline(tool) ?? resolveRequestToolLabel(tool) ?? request.tool;
             return [{ requestId: request.id, turnId, label, choice,
-                ...(request.createdAt != null ? { requestCreatedAt: request.createdAt } : {}) }];
+                ...(pendingRequestOccurrenceFacts(request).requestCreatedAt === undefined
+                    ? {} : { requestCreatedAt: pendingRequestOccurrenceFacts(request).requestCreatedAt }) }];
         });
         return targets.length > 0 ? targets : NO_PERMISSION_REDIRECT_TARGETS;
     }, [canRedirectPermission, ownerMetadata, unansweredPermissionRequests, sessionAccountScope, sessionAgentId]);

@@ -81,7 +81,11 @@ export const SessionActionConfirmationPromptCard = React.memo(function SessionAc
         () => buildPresentation(props.request, source.sessionId),
         [props.request, source.sessionId],
     );
-    const answerRequest = { id: props.request.id, turnId: presentation?.turnId ?? props.request.turnId, createdAt: props.request.createdAt ?? undefined };
+    const answerRequest = {
+        id: props.request.id,
+        turnId: presentation?.turnId ?? props.request.turnId,
+        createdAt: pendingRequestOccurrenceFacts(props.request).requestCreatedAt,
+    };
     const waitingAnswer = source.useWaitingAnswer?.(answerRequest) ?? null;
     const retainedAnswer = useTranscriptRetainedAnswer(source, answerRequest);
     const unsentAnswer = !waitingAnswer && retainedAnswer?.state === 'notSent' ? retainedAnswer.answer : null;
@@ -101,7 +105,7 @@ export const SessionActionConfirmationPromptCard = React.memo(function SessionAc
         setIsDeciding(true);
         try {
             const turnId = presentation?.turnId ?? props.request.turnId;
-            const requestCreatedAt = props.request.createdAt ?? undefined;
+            const requestCreatedAt = pendingRequestOccurrenceFacts(props.request).requestCreatedAt;
             if (decision === 'approve') {
                 if (!presentation?.isCurrentTarget) return;
                 await actions.respondToPermission({ id: props.request.id, approved: true, decision: 'approved', turnId, requestCreatedAt });

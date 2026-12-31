@@ -576,7 +576,8 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
     const cardPermission = tool.permission;
     const recordedInput = React.useMemo(() => {
         if (cardPermission?.requestCreatedAt == null) return undefined;
-        return [activeMatchingRequest, completedRequest].find(candidate => candidate && candidate.createdAt === cardPermission.requestCreatedAt
+        return [activeMatchingRequest, completedRequest].find(candidate => candidate
+            && pendingRequestOccurrenceFacts(candidate).requestCreatedAt === cardPermission.requestCreatedAt
             && candidate.turnId === cardPermission.turnId)?.arguments;
     }, [activeMatchingRequest, cardPermission?.requestCreatedAt, cardPermission?.turnId, completedRequest]);
     const agentId = resolveAgentIdFromSessionMetadata(ownerMetadata);
@@ -667,10 +668,12 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
     const requestRow = toolCallId && approvedPermission && tool.startedAt == null && tool.id === toolCallId
         ? { id: toolCallId, turnId: transcriptTurnId, createdAt: tool.createdAt } : undefined;
     const knownOccurrence = request ?? requestRow;
+    const knownOccurrenceCreatedAt = pendingRequestOccurrenceFacts(knownOccurrence).requestCreatedAt;
     const matchedCompletion = toolCallId && completedRequest?.status === 'approved'
         && (transcriptTurnId === undefined || transcriptTurnId === completedRequest.turnId)
-        && (!knownOccurrence || (knownOccurrence.createdAt === (completedRequest.createdAt ?? null)
-            && (knownOccurrence.turnId === undefined || knownOccurrence.turnId === completedRequest.turnId)))
+        && (!knownOccurrence || (knownOccurrenceCreatedAt === undefined
+            || knownOccurrenceCreatedAt === (completedRequest.createdAt ?? null))
+            && (knownOccurrence.turnId === undefined || knownOccurrence.turnId === completedRequest.turnId))
         ? completedRequest : null;
     const tellLeadRequest = request ?? (matchedCompletion && toolCallId
         ? { id: toolCallId, turnId: matchedCompletion.turnId, createdAt: matchedCompletion.createdAt ?? null }
@@ -723,7 +726,7 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
     const containsSecret = questions.some(question => question.isSecret);
     const answerRequest = !containsSecret && toolCallId
         ? { id: toolCallId, turnId: transcriptTurnId ?? request?.turnId,
-            createdAt: tool.permission?.requestCreatedAt ?? request?.createdAt } : null;
+            createdAt: tool.permission?.requestCreatedAt ?? pendingRequestOccurrenceFacts(request).requestCreatedAt } : null;
     const waitingAnswerState = source.useWaitingAnswer?.(isRunning ? answerRequest : null) ?? null;
     const requestEnded = tool.permission?.status === 'canceled' || withdrawn;
     const terminalAnswer = useTranscriptRetainedAnswer(source,
@@ -1013,7 +1016,8 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
             return () => actions.answerUserAction({ id: toolCallId, decision: 'reject',
                 ...questionHandoverClaim(decline),
                 ...(decline.turnId ? { turnId: decline.turnId } : {}),
-                ...(decline.createdAt === null ? {} : { requestCreatedAt: decline.createdAt }) });
+                ...(pendingRequestOccurrenceFacts(decline).requestCreatedAt === undefined
+                    ? {} : { requestCreatedAt: pendingRequestOccurrenceFacts(decline).requestCreatedAt }) });
         })();
         if (!respond) return;
         updateForm(current => ({ ...current, busy: true }));
@@ -1033,13 +1037,14 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
     }, [sessionId, toolCallId, actions, executionRun, canInteract, source, answerRequestKey, request, formRequest, isEditor, updateForm, grouped, groupedQuestionId, settleGroupedQuestion, requestAccountId]);
 
     // A Bot asks again only when the person comes back to it: its question can wait, where another one is dismissed.
+    const laterCreatedAt = pendingRequestOccurrenceFacts(request).requestCreatedAt;
     const canPutOff = standsAlone && !grouped && !presentedQuestion?.request.deferred && request?.source === SESSION_NEEDS_YOU_RAISE_ACTION_ID_V1
-        && request.createdAt !== null && !givenAway && activeMatchingRequest?.currentHandler?.kind === 'person' && readSessionBotV1(ownerMetadata?.bot) !== null;
+        && laterCreatedAt != null && !givenAway && activeMatchingRequest?.currentHandler?.kind === 'person' && readSessionBotV1(ownerMetadata?.bot) !== null;
     const handleLater = async () => {
-        if (!canInteract || !isEditor() || !actions || !request || request.createdAt === null) return;
+        if (!canInteract || !isEditor() || !actions || !request || laterCreatedAt == null) return;
         updateForm(current => ({ ...current, busy: true }));
         try {
-            await actions.answerUserAction({ id: request.id, disposition: 'later', requestCreatedAt: request.createdAt,
+            await actions.answerUserAction({ id: request.id, disposition: 'later', requestCreatedAt: laterCreatedAt,
                 ...(request.turnId ? { turnId: request.turnId } : {}) });
             setTakenUp(false);
         } catch (error) {

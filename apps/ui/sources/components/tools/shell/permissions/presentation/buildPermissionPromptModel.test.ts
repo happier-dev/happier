@@ -71,5 +71,16 @@ describe('buildPermissionPromptModel', () => {
 
         const model = buildPermissionPromptModel({ request, metadata: null, nowMs: 4_567 });
         expect(model.tool.createdAt).toBe(4_567);
+        expect(model.tool.permission).not.toHaveProperty('requestCreatedAt');
+    });
+
+    it('keeps a transcript row time for display while omitting it from the answer occurrence', () => {
+        const request: PendingPermissionRequest = {
+            id: 'transcript-only', tool: 'edit', kind: 'permission', arguments: {}, createdAt: 1_234,
+            createdAtIsTranscriptOnly: true,
+        };
+        const model = buildPermissionPromptModel({ request, metadata: null, nowMs: 9_999 });
+        expect(model.tool.createdAt).toBe(1_234);
+        expect(model.tool.permission).not.toHaveProperty('requestCreatedAt');
     });
 });

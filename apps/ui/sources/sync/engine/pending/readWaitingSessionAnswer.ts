@@ -6,7 +6,7 @@ import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope
 
 import { isPendingOutboxProjectionVisible } from './pendingOutboxProjectionIdentity';
 
-export type SessionAnswerRequest = Readonly<{ id: string; turnId?: string; createdAt?: number | null }>;
+export type SessionAnswerRequest = Readonly<{ id: string; turnId?: string; createdAt?: number | null; requestCreatedAt?: number | null; createdAtIsTranscriptOnly?: true }>;
 export type RetainedSessionAnswer = Readonly<{
     state: 'waiting' | 'notSent';
     answer: PendingNativeAnswerContent;
@@ -19,10 +19,14 @@ export function matchesRetainedSessionAnswer(message: PendingMessage, request: S
         // A handover that came too late answered nothing, so its own row says so.
         return !('disposition' in answer) && 'discardedReason' in message && message.discardedReason === 'permission_request_not_found'
             && request.turnId === answer.turnId
+            && request.createdAtIsTranscriptOnly !== true
             && request.createdAt != null && request.createdAt === answer.requestCreatedAt;
     }
     return (request.turnId === undefined || answer.turnId === request.turnId)
-        && (request.createdAt == null || answer.requestCreatedAt === undefined || answer.requestCreatedAt === request.createdAt);
+        && (request.createdAtIsTranscriptOnly === true
+            || request.createdAt == null
+            || answer.requestCreatedAt === undefined
+            || answer.requestCreatedAt === request.createdAt);
 }
 
 /** Match the local receipt before reading the durable queue's refusal for it. */
@@ -69,7 +73,7 @@ type KeptMessage<Kept = NonNullable<PendingMessage['pendingNativeAnswer']>> = Pe
 
 function listKept(
     messages: readonly PendingMessage[] | undefined,
-    request: Readonly<{ id: string; turnId?: string; createdAt?: number | null }> | null,
+    request: SessionAnswerRequest | null,
     scope?: ServerAccountScope | null,
 ): readonly KeptMessage[] {
     if (!request) return [];

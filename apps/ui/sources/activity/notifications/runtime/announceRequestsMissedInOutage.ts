@@ -2,6 +2,7 @@ import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope
 import type { SessionListRenderableSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import { readPendingNavigationDetailsBySessionId } from '@/sync/ops/sessionPendingNavigationDetails';
 import { notifyActivityAgentRequest } from './activityLocalNotificationBus';
+import { pendingRequestOccurrenceFacts } from '@happier-dev/session-core/pending';
 
 type Row = Pick<SessionListRenderableSession, 'agentStateVersion' | 'hasPendingPermissionRequests' | 'hasPendingUserActionRequests'>;
 type Rows = Readonly<Record<string, Row>>;
@@ -35,7 +36,7 @@ export async function announceRequestsMissedInOutage(input: Readonly<{
                 address: { serverId: scope.serverId, sessionId }, requestId: request.id, requestKind: request.kind,
                 toolName: request.tool, toolArgs: request.arguments,
                 ...(request.turnId ? { turnId: request.turnId } : {}),
-                ...(request.createdAt == null ? {} : { requestCreatedAt: request.createdAt }),
+                ...pendingRequestOccurrenceFacts(request),
             });
         }
     }

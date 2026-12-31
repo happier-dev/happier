@@ -168,12 +168,12 @@ export function readSessionQuestionHandoverRoute(params: SessionRouteServerScope
 export function readSessionQuestionHandoverClaim(
     route: SessionQuestionHandoverRoute | null,
     address: Readonly<{ serverId?: string | null; sessionId?: string | null }>,
-    request: Readonly<{ id: string; turnId?: string; createdAt: number | null }> | undefined,
+    request: Readonly<{ id: string; turnId?: string; createdAt: number | null; createdAtIsTranscriptOnly?: true }> | undefined,
 ): Readonly<{ createdAt: number; handoverLocalId: string }> | undefined {
     // Shared readers can identify the pending question by its transcript ID and turn.
     // The asking computer checks the claimed timestamp even when the shared form does not have it.
     return route && route.sessionId === address.sessionId && areServerProfileIdentifiersEquivalent(route.serverId, address.serverId)
         && request?.id === route.requestId && request.turnId === route.turnId
-        && (request.createdAt === null || request.createdAt === route.requestCreatedAt)
+        && (request.createdAtIsTranscriptOnly === true || request.createdAt === null || request.createdAt === route.requestCreatedAt)
         ? { createdAt: route.requestCreatedAt, handoverLocalId: route.handoverLocalId } : undefined;
 }
