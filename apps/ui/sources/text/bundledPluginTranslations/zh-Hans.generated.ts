@@ -5687,6 +5687,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.documentPreviews.typing.saveCopy": "保存副本",
   "plugins.documentPreviews.typing.savedBy": "{name} 保存的内容",
   "plugins.documentPreviews.typing.savedCopy": "已保存为 {name}",
+  "plugins.documentPreviews.typing.savedCopyTop": "已保存为项目顶层文件夹中的 {name}",
   "plugins.documentPreviews.typing.somebodySaved": "别人保存的内容",
   "plugins.documentPreviews.typing.tapPlace": "点按你想更改的内容。",
   "plugins.documentPreviews.typing.totalBecomes": "总计将变为 {value}。",

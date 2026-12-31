@@ -5687,6 +5687,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.documentPreviews.typing.saveCopy": "Desa una còpia",
   "plugins.documentPreviews.typing.savedBy": "{name} ha desat això",
   "plugins.documentPreviews.typing.savedCopy": "S’ha desat com a {name}",
+  "plugins.documentPreviews.typing.savedCopyTop": "S’ha desat com a {name} a la carpeta principal del projecte",
   "plugins.documentPreviews.typing.somebodySaved": "El que ha desat algú",
   "plugins.documentPreviews.typing.tapPlace": "Toca el que vols canviar.",
   "plugins.documentPreviews.typing.totalBecomes": "El total passa a ser {value}.",

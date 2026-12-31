@@ -2,7 +2,7 @@
 // Type-only projection of Protocol-owned Action DTO declarations.
 
 import type { PluginJsonValueV2 } from '../../identity.js';
-import type { ActionDtoShape_0b407b549a3822d0, ActionDtoShape_27b2f7d3619e116c, ActionDtoShape_2fc6475cae02a67b, ActionDtoShape_3500d0b9d0ddde5d, ActionDtoShape_3cb81a16e86d58a5, ActionDtoShape_4c55d92e8b27db8a, ActionDtoShape_5228407ad52f3d2a, ActionDtoShape_57e2be8e9f18bb9f, ActionDtoShape_704d4b90b8d35bae, ActionDtoShape_901c8b63664846f2, ActionDtoShape_b0ff97e09b112702, ActionDtoShape_e0f1aade99028fea, ActionDtoShape_e1f335a6ed747447, ActionDtoShape_efd0bc42bd921845 } from './pluginActionDtoShapes.generated.js';
+import type { ActionDtoShape_0b407b549a3822d0, ActionDtoShape_27b2f7d3619e116c, ActionDtoShape_2fc6475cae02a67b, ActionDtoShape_3cb81a16e86d58a5, ActionDtoShape_4f78acfcb45b6820, ActionDtoShape_5228407ad52f3d2a, ActionDtoShape_57e2be8e9f18bb9f, ActionDtoShape_704d4b90b8d35bae, ActionDtoShape_901c8b63664846f2, ActionDtoShape_ae1e5cae32a39319, ActionDtoShape_b0ff97e09b112702, ActionDtoShape_e0f1aade99028fea, ActionDtoShape_e1f335a6ed747447, ActionDtoShape_efd0bc42bd921845 } from './pluginActionDtoShapes.generated.js';
 
 export type ComposerIngressActionInputById = {
     readonly "composer.transaction.apply": {
@@ -11,7 +11,7 @@ export type ComposerIngressActionInputById = {
             operations: ({
                 kind: 'attachment.add';
                 attachmentLocalId: string;
-                value: ActionDtoShape_4c55d92e8b27db8a;
+                value: ActionDtoShape_ae1e5cae32a39319;
                 content?: ActionDtoShape_5228407ad52f3d2a;
                 mentionAt?: ActionDtoShape_b0ff97e09b112702;
             } | ActionDtoShape_efd0bc42bd921845 | {
@@ -19,7 +19,7 @@ export type ComposerIngressActionInputById = {
                 instanceId: string;
                 update: {
                     value: unknown;
-                    presentation?: ActionDtoShape_3500d0b9d0ddde5d;
+                    presentation?: ActionDtoShape_4f78acfcb45b6820;
                 };
             } | ActionDtoShape_3cb81a16e86d58a5 | ActionDtoShape_57e2be8e9f18bb9f | ActionDtoShape_901c8b63664846f2 | {
                 kind: 'text.clear';

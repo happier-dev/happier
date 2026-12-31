@@ -5687,6 +5687,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.documentPreviews.typing.saveCopy": "Enregistrer une copie",
   "plugins.documentPreviews.typing.savedBy": "{name} a enregistré ceci",
   "plugins.documentPreviews.typing.savedCopy": "Enregistré sous {name}",
+  "plugins.documentPreviews.typing.savedCopyTop": "Enregistré sous {name} dans le dossier principal du projet",
   "plugins.documentPreviews.typing.somebodySaved": "Enregistré par quelqu’un",
   "plugins.documentPreviews.typing.tapPlace": "Touchez ce que vous voulez modifier.",
   "plugins.documentPreviews.typing.totalBecomes": "Le total devient {value}.",

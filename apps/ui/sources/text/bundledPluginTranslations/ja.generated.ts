@@ -5687,6 +5687,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.documentPreviews.typing.saveCopy": "コピーを保存",
   "plugins.documentPreviews.typing.savedBy": "{name}さんが保存",
   "plugins.documentPreviews.typing.savedCopy": "{name} として保存しました",
+  "plugins.documentPreviews.typing.savedCopyTop": "プロジェクトの一番上のフォルダーに {name} として保存しました",
   "plugins.documentPreviews.typing.somebodySaved": "ほかの人が保存した内容",
   "plugins.documentPreviews.typing.tapPlace": "変更したいところをタップしてください。",
   "plugins.documentPreviews.typing.totalBecomes": "合計は {value} になります。",
