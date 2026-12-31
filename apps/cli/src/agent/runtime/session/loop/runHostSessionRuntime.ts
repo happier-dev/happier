@@ -531,7 +531,6 @@ function createScopedMachineAdmissionTransport(
   const admitSessionInput = bridge?.admitSessionInput;
   if (!admitSessionInput) return undefined;
   return async (request, options) => await admitSessionInput({
-    sessionId: request.sessionId,
     request,
     ...(options?.signal ? { signal: options.signal } : {}),
   });

@@ -14,6 +14,7 @@ import { registerSessionListingRoutes } from './registerSessionListingRoutes';
 import { registerSessionFollowRoutes } from './registerSessionFollowRoutes';
 import { registerAccountEncryptionRoutes } from '../account/registerAccountEncryptionRoutes';
 import { randomUUID } from 'node:crypto';
+import { join } from 'node:path';
 import tweetnacl from 'tweetnacl';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { sessionPendingRoutes } from './pendingRoutes';
@@ -44,7 +45,9 @@ import { SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1, SessionPendingEnqueueByMac
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol';
 import { decodeBase64 } from 'privacy-kit';
 import { machinesRoutes } from '../machines/machinesRoutes';
-import { machineUpdateHandler } from '@/app/api/socket/machineUpdateHandler';
+import { machineUpdateHandler, registerSessionPendingEnqueueHandler } from '@/app/api/socket/machineUpdateHandler';
+import { admitMachineSocket } from '@/app/api/socket/machineSocketAdmission';
+import { createMaterializedEphemeralRunnerFixture } from '@/app/ephemeralRunner/materializedRunner.testkit';
 import { MACHINE_UPDATE_OPERATION_PROTOCOL_CAPABILITIES_EVENT_V1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
 import { auth } from '@/app/auth/auth';
 import { SESSION_TRANSCRIPT_MAX_PAGE_ROWS_V1 } from '@happier-dev/protocol/sessions/messages/sessionTranscriptPageLimits';
@@ -84,21 +87,27 @@ describe('original Session input reply custody', () => {
         { scenario: 'different key at delivery', encryptionMode: 'e2ee', nested: false },
         { scenario: 'readable successor', encryptionMode: 'e2ee', nested: false },
         { scenario: 'plain Account', encryptionMode: 'e2ee', nested: false },
+        { scenario: 'shared Runner E2EE', encryptionMode: 'e2ee', nested: false },
+        { scenario: 'shared Runner plain', encryptionMode: 'plain', nested: false },
+        { scenario: 'scoped Runner plain', encryptionMode: 'plain', nested: false },
     ] as const)('returns a Run result through Home ($scenario)', async ({ scenario, encryptionMode, nested }) => {
         const { ExecutionRunHostBridge } = await import('../../../../../../cli/src/agent/runtime/bridges/executionRun/ExecutionRunHostBridge');
         const { finishExecutionRun } = await import('../../../../../../cli/src/agent/runtime/bridges/executionRun/finishExecutionRun');
         const { retainExecutionRunState, readPendingExecutionRunWorkerUpdates, readRetainedExecutionRunRecord,
             isExecutionRunTerminalDeliveredToParent } = await import('../../../../../../cli/src/daemon/executionRunRegistry');
-        const { configuration } = await import('../../../../../../cli/src/configuration');
+        const cliConfiguration = await import('../../../../../../cli/src/configuration');
         const { encryptSessionPayload, openSessionStoredContent, sealSessionStoredContent } = await import('../../../../../../cli/src/session/transport/encryption/sessionStoredContentCodec');
         const keys = tweetnacl.box.keyPair();
+        const sharedRunner = scenario === 'shared Runner E2EE' || scenario === 'shared Runner plain';
+        const scopedRunner = scenario === 'scoped Runner plain';
         const accountMode = scenario === 'plain Account' ? 'plain' : encryptionMode;
         const account = await db.account.create({ data: {
             encryptionMode: accountMode,
             ...createSignedAccountContentBinding(keys.publicKey),
         } });
         const outsider = await db.account.create({ data: { encryptionMode: accountMode } });
-        const [originMachine, successorMachine, foreignMachine] = await Promise.all([account.id, account.id, outsider.id].map(accountId =>
+        const runner = scopedRunner ? await createMaterializedEphemeralRunnerFixture({ accountId: account.id }) : null;
+        const [standardOriginMachine, successorMachine, foreignMachine] = await Promise.all([account.id, account.id, outsider.id].map(accountId =>
             db.machine.create({ data: { id: randomUUID(), installationId: randomUUID(), accountId,
                 metadata: accountMode === 'e2ee' ? 'encrypted-machine-metadata'
                     : encodePlainMachineStoredContent({ host: 'host', platform: 'linux', happyCliVersion: 'test',
@@ -106,14 +115,20 @@ describe('original Session input reply custody', () => {
                 ...(accountMode === 'plain' ? { dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER) } : {}),
                 operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1] } },
                 operationProtocolCapabilitiesRevision: 1 } })));
+        const originMachine = runner ? await db.machine.update({ where: { id: runner.machineId }, data: {
+            operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1] } },
+            operationProtocolCapabilitiesRevision: 1,
+        } }) : standardOriginMachine;
         const envelope = (key: Uint8Array) => Buffer.from(sealEncryptedDataKeyEnvelopeV1({
             purpose: 'session', suite: 'legacy', dataKey: key, recipientPublicKey: keys.publicKey, randomBytes: tweetnacl.randomBytes,
         }));
-        const makeSession = async (machine: typeof originMachine, mode: 'plain' | 'e2ee' = encryptionMode) => {
+        const makeSession = async (machine: typeof originMachine, mode: 'plain' | 'e2ee' = encryptionMode, existingSessionId?: string) => {
             const ctx = { encryptionKey: tweetnacl.randomBytes(32), encryptionVariant: 'dataKey' as const };
             const metadata = { machineId: machine.id, path: '/test' };
-            const session = await db.session.create({ data: { accountId: machine.accountId, tag: randomUUID(), encryptionMode: mode,
-                metadata: mode === 'plain' ? JSON.stringify(metadata) : encryptSessionPayload({ ctx, payload: metadata }),
+            const storedMetadata = mode === 'plain' ? JSON.stringify(metadata) : encryptSessionPayload({ ctx, payload: metadata });
+            const session = existingSessionId
+                ? await db.session.update({ where: { id: existingSessionId }, data: { encryptionMode: mode, metadata: storedMetadata } })
+                : await db.session.create({ data: { accountId: machine.accountId, tag: randomUUID(), encryptionMode: mode, metadata: storedMetadata,
                 // Run-step Sessions can retain their encrypted tuple after an Account switches mode.
                 ...(scenario === 'plain Account' ? { originKind: 'run_step', originRunId: randomUUID() } : {}),
             } });
@@ -135,14 +150,15 @@ describe('original Session input reply custody', () => {
                 }
             }
             const binding = { accountId: machine.accountId, machineId: machine.id, sessionId: session.id };
-            await db.accessKey.create({ data: { ...binding, data: 'fixture-key' } });
+            if (!existingSessionId) await db.accessKey.create({ data: { ...binding, data: 'fixture-key' } });
             const presence = await createSessionPublisherPresence().registerPublisher({ socket: {}, binding,
                 completeActivitySnapshot: { state: 'idle', activeCount: 0 } });
             if (presence.status !== 'registered') throw new Error(JSON.stringify(presence));
             return { session, publisherAuthority: { ...binding, committedFence: presence.committedFence }, ctx };
         };
         const [origin, successor, foreign] = await Promise.all([
-            makeSession(originMachine), makeSession(successorMachine, scenario === 'readable successor' ? 'plain' : encryptionMode),
+            makeSession(originMachine, encryptionMode, runner?.sessionId),
+            makeSession(sharedRunner ? originMachine : successorMachine, scenario === 'readable successor' ? 'plain' : encryptionMode),
             makeSession(foreignMachine),
         ]);
         const serveSuccessorKey = async (key: Uint8Array) => {
@@ -154,10 +170,23 @@ describe('original Session input reply custody', () => {
             } });
         };
         const token = await auth.createToken(account.id, undefined, { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
-        const socketFor = (machine: typeof originMachine) => {
+        const socketFor = async (machine: typeof originMachine, scoped = false) => {
+            const credential = scoped && runner ? await auth.verifyToken(runner.token) : null;
+            const principal = credential?.ephemeralSessionRunnerPrincipal;
+            if (scoped && !principal) throw new Error('Missing verified scoped Runner credential');
+            const machineToken = principal && runner ? runner.token : token;
+            let installationId = machine.installationId;
+            if (principal && runner && credential) {
+                const authenticated = await admitMachineSocket({ accountId: account.id, credential, machineId: machine.id,
+                    runner: principal, socketAuth: { installationId: runner.installationId, installationPublicKey: runner.installationPublicKey,
+                        installationProof: runner.installationProof } });
+                if (!authenticated.ok) throw new Error(JSON.stringify(authenticated));
+                installationId = authenticated.installationId;
+            }
             const socket = Object.assign(createAuthenticatedFakeSocket({ data: { clientType: 'machine-scoped',
-                machineId: machine.id, verifiedMachineInstallationId: machine.installationId } }), { handshake: { auth: { token } } });
-            machineUpdateHandler(account.id, socket as never, {
+                machineId: machine.id, verifiedMachineInstallationId: installationId } }), { handshake: { auth: { token: machineToken } } });
+            if (principal) registerSessionPendingEnqueueHandler(account.id, socket as never, 1, { runnerPrincipal: principal });
+            else machineUpdateHandler(account.id, socket as never, {
                 operationSocketBatchLimits: { ok: true, limits: { maxItems: 200, maxSerializedBytes: 524288 } },
             });
             return (request: SessionPendingMachineAdmissionRequestV1) => new Promise<SessionInputEnqueueResultV1>((resolve, reject) => {
@@ -165,9 +194,9 @@ describe('original Session input reply custody', () => {
                     resolve(SessionInputEnqueueResultV1Schema.parse(response.result)))).catch(reject);
             });
         };
-        const admit = socketFor(originMachine);
-        const remoteAdmit = socketFor(successorMachine);
-        const home = configuration.happyHomeDir;
+        const admit = await socketFor(originMachine, scopedRunner);
+        const remoteAdmit = await socketFor(successorMachine);
+        let home = cliConfiguration.configuration.happyHomeDir;
         const backendTarget = { kind: 'builtInAgent', agentId: 'codex' } as const;
         const starter = { runId: randomUUID(), callId: randomUUID(), sidechainId: randomUUID(), sessionId: origin.session.id,
             depth: 0, intent: 'delegate', backendTarget, backendId: 'codex', instructions: 'Assess the proposed change.',
@@ -180,16 +209,96 @@ describe('original Session input reply custody', () => {
         const answer = 'The migration tested successfully with the existing Account.';
         const observed: Array<{ request: SessionPendingEnqueueByMachineRequestV1; result: SessionInputEnqueueResultV1 }> = [];
         let online = true;
+        const homeAdmission = async (raw: SessionPendingMachineAdmissionRequestV1) => {
+            if (!online) throw new Error('Run host is offline');
+            const request = SessionPendingMachineAdmissionRequestV1Schema.parse(raw);
+            const result = await admit(request);
+            if ('operation' in request) return result;
+            observed.push({ request, result });
+            if (observed.length === 1 && result.status === 'accepted') {
+                online = false;
+                return { status: 'outcomeUnknown' as const, localId: request.localId, code: 'session_input_outcome_unknown' };
+            }
+            return result;
+        };
+        const ownerCredentials = {
+            token, encryption: encryptionMode === 'plain' ? null : { type: 'dataKey' as const, publicKey: keys.publicKey, machineKey: keys.secretKey },
+            ...(scenario === 'plain Account' ? { accountE2eeCustody: 'historical' as const } : {}),
+        };
+        let machineAdmission = homeAdmission;
+        const runnerRefusals: string[] = [];
+        const bindRunner = async () => {
+            const controlServer = await import('../../../../../../cli/src/daemon/controlServer');
+            const { createInstalledProjectAgentDaemonFixture } = await import('../../../../../../cli/src/daemon/testkit/installedProjectAgentDaemonFixture');
+            const { createRunnerAgentSessionRuntimeSource } = await import('../../../../../../cli/src/agent/runtime/session/process/runnerAgentSessionRuntimeSource');
+            const { createAgentRuntimeDaemonServiceAuthorityPath, publishAgentRuntimeDaemonServiceAuthority } =
+                await import('../../../../../../cli/src/daemon/agentRuntime/sessionBridgeAuthorization');
+            const { AGENT_RUNTIME_DAEMON_SERVICES_PATH, AgentRuntimeDaemonServiceRequestV1Schema } =
+                await import('../../../../../../cli/src/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol');
+            const { hashProcessCommand, writeSessionMarker } = await import('../../../../../../cli/src/daemon/sessionRegistry');
+            const processIdentity = await import('../../../../../../cli/src/daemon/processIdentity');
+            const daemonHttp = await import('../../../../../../cli/src/daemon/controlHttp');
+            let control: Parameters<typeof controlServer.startDaemonControlServer>[0] | null = null;
+            const listener = vi.spyOn(controlServer, 'startDaemonControlServer').mockImplementation(async options => {
+                control = options;
+                return { port: 43129, stop: async () => {} };
+            });
+            onTestFinished(() => listener.mockRestore());
+            let command = '';
+            const processStartTimeMs = (await processIdentity.readProcessIdentityByPid(process.pid))?.processStartTimeMs;
+            if (processStartTimeMs === undefined) throw new Error('Missing test process birth');
+            const fixture = await createInstalledProjectAgentDaemonFixture(() => control, undefined, true, undefined, undefined, {
+                ordinaryAccountSession: true, ordinaryAccountSessionId: origin.session.id,
+                credentials: ownerCredentials, accountActionCredentials: ownerCredentials, externalActionAccountId: account.id,
+                getApiMachineForSessions: () => ({ enqueueSessionPendingByMachine: homeAdmission,
+                    registerLocalServicesRoutes: () => {}, registerMachineAccessLossReceiver: () => () => {} }) as never,
+                runnerIdentity: directory => {
+                    command = `${process.execPath} ${join(directory, '.runner-snapshots', 'handover-runner', 'index.mjs')}`;
+                    return { pid: process.pid, processStartTimeMs, processCommandHash: hashProcessCommand(command),
+                        snapshotIdentity: 'snapshot:handover-runner' };
+                },
+            });
+            const census = vi.spyOn(processIdentity, 'readProcessIdentityByPid').mockResolvedValue({
+                pid: process.pid, processStartTimeMs, command, executablePath: process.execPath,
+            });
+            onTestFinished(() => census.mockRestore());
+            home = fixture.f.directory;
+            const publicReleaseRing = cliConfiguration.configuration.publicReleaseRing;
+            const happyHomeDir = fixture.f.directory;
+            const path = await createAgentRuntimeDaemonServiceAuthorityPath({ happyHomeDir, publicReleaseRing });
+            await publishAgentRuntimeDaemonServiceAuthority({ happyHomeDir, publicReleaseRing, path, sessionId: origin.session.id,
+                runner: fixture.runner, retainedAgent: fixture.retainedAgent, httpPort: 43129 });
+            fixture.tracked.agentRuntimeDaemonServiceAuthorityFilePath = path;
+            await writeSessionMarker({ trackingKey: fixture.tracked.trackingKey, pid: fixture.runner.pid, happySessionId: origin.session.id,
+                startedBy: 'daemon', processStartTimeMs: fixture.runner.processStartTimeMs, processCommandHash: fixture.runner.processCommandHash,
+                agentRuntimeDaemonServiceAuthorityFilePath: path });
+            const readDaemon = daemonHttp.readDaemonControlHttpResponse;
+            const transport = vi.spyOn(daemonHttp, 'readDaemonControlHttpResponse').mockImplementation(async input => {
+                if (input.path !== AGENT_RUNTIME_DAEMON_SERVICES_PATH) return readDaemon(input);
+                const request = AgentRuntimeDaemonServiceRequestV1Schema.parse(input.body);
+                expect(request.context.sessionId).toBe(origin.session.id);
+                const response = await fixture.dispatch(request.operation, request.context.executionRunSnapshotId, input.signal);
+                return { ok: true, status: 200, body: JSON.stringify(response) };
+            });
+            onTestFinished(() => transport.mockRestore());
+            const runtime = await createRunnerAgentSessionRuntimeSource({ happyHomeDir, publicReleaseRing,
+                authorityFilePath: path, expectedSessionId: origin.session.id });
+            const admitFromRunner = runtime?.daemonTurnContributionsBridge?.admitSessionInput;
+            if (!admitFromRunner) throw new Error('Missing admitted Runner source');
+            onTestFinished(() => runtime?.retire?.());
+            machineAdmission = async request => {
+                const result = await admitFromRunner({ request });
+                if (result.status === 'rejected' || result.status === 'outcomeUnknown') runnerRefusals.push(result.code);
+                return result;
+            };
+        }
         const originStopped = scenario === 'source stopped' || scenario === 'both stopped' || scenario === 'ended starter';
         const bridge = () => new ExecutionRunHostBridge({
             parentProvider: 'codex', cwd: home, happyHomeDir: home, machineId: originMachine.id, runtimeAccountId: account.id,
             sendAcp: async () => {},
             sessionInteractionHost: {
                 machineId: originMachine.id,
-                readOwnerAccountCredentials: async () => ({
-                    token, encryption: encryptionMode === 'plain' ? null : { type: 'dataKey', publicKey: keys.publicKey, machineKey: keys.secretKey },
-                    ...(scenario === 'plain Account' ? { accountE2eeCustody: 'historical' as const } : {}),
-                }),
+                readOwnerAccountCredentials: async () => ownerCredentials,
                 permissionHandler: { handleToolCall: async () => { throw new Error('Returning a Run never grants tool permission'); } },
                 session: {
                     sessionId: origin.session.id, getMetadataSnapshot: () => null, updateMetadata() {}, updateAgentState() {},
@@ -199,18 +308,7 @@ describe('original Session input reply custody', () => {
                     readWhetherPersonStoppedSinceInput: async (_signal, scope) => originStopped && !scope?.sidechainId,
                     getStoredContentEncryptionContext: () => encryptionMode === 'e2ee'
                         ? { mode: 'e2ee', ctx: origin.ctx } : { mode: 'plain', ctx: null },
-                    getMachineAdmissionTransport: () => async raw => {
-                        if (!online) throw new Error('Run host is offline');
-                        const request = SessionPendingMachineAdmissionRequestV1Schema.parse(raw);
-                        const result = await admit(request);
-                        if ('operation' in request) return result;
-                        observed.push({ request, result });
-                        if (observed.length === 1 && result.status === 'accepted') {
-                            online = false;
-                            return { status: 'outcomeUnknown', localId: request.localId, code: 'session_input_outcome_unknown' };
-                        }
-                        return result;
-                    },
+                    getMachineAdmissionTransport: () => request => machineAdmission(SessionPendingMachineAdmissionRequestV1Schema.parse(request)),
                 },
             },
         });
@@ -222,7 +320,7 @@ describe('original Session input reply custody', () => {
             sessionPendingRoutes(app);
         }, async app => {
             const headers = { 'x-test-user-id': account.id };
-            const http = vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
+            const readHome = async (url: string, config?: Parameters<typeof axios.get>[1]) => {
                 const requestUrl = new URL(url);
                 for (const [key, value] of Object.entries(config?.params ?? {})) requestUrl.searchParams.set(key, String(value));
                 const version = axios.AxiosHeaders.from(config?.headers).get(ACCOUNT_STORED_CONTENT_COMPATIBILITY_HTTP_HEADER);
@@ -234,8 +332,13 @@ describe('original Session input reply custody', () => {
                         result as ConstructorParameters<typeof axios.AxiosError>[4]);
                 }
                 return result;
-            });
+            };
+            const http = vi.spyOn(axios, 'get').mockImplementation(readHome);
             onTestFinished(() => http.mockRestore());
+            if (sharedRunner || scopedRunner) {
+                await bindRunner();
+                http.mockImplementation(readHome);
+            }
             await retainExecutionRunState(run);
             const first = bridge();
             onTestFinished(() => first.dispose());
@@ -264,7 +367,7 @@ describe('original Session input reply custody', () => {
             }
             // The test replaces the host at the checkpoint with the same Run, without an explicit Stop.
             running.delete(run.runId);
-            await first.dispose();
+            if (!sharedRunner && !scopedRunner) await first.dispose();
             expect(await readRetainedExecutionRunRecord(run.runId)).toMatchObject({
                 ...(!nested && { resultRecipientSessionId: successor.session.id }), state: { status: 'running' },
             });
@@ -275,8 +378,11 @@ describe('original Session input reply custody', () => {
             });
             if (nested) await finish(starter, 'The starter ended before its helper.');
             await finish(run, answer);
-            const reopened = bridge();
+            const reopened = sharedRunner || scopedRunner ? first : bridge();
             onTestFinished(() => reopened.dispose());
+            const { logger } = await import('../../../../../../cli/src/ui/logger');
+            const warnings = vi.spyOn(logger, 'warn');
+            onTestFinished(() => warnings.mockRestore());
             const input = { signal: new AbortController().signal };
             if (nested) expect(await choose(reopened, successor.session.id)).toMatchObject({ ok: true });
             if (scenario === 'different key at delivery') {
@@ -314,7 +420,9 @@ describe('original Session input reply custody', () => {
             } else {
                 expect(await reopened.prepareWorkerUpdates(origin.session.id, input)).toEqual([]);
             }
-            expect(observed.map(item => item.result.status)).toEqual(['accepted']);
+            expect(observed.map(item => item.result.status), JSON.stringify(runnerRefusals)).toEqual(['accepted']);
+            expect(warnings).toHaveBeenCalledWith('[EXECUTION RUN] Could not return result to the successor Session',
+                { runId: run.runId, code: 'session_input_outcome_unknown' });
             const request = observed[0]!.request;
             const pendingFromOrigin = async () => (await readPendingExecutionRunWorkerUpdates()).filter(item => item.sessionId === origin.session.id);
             expect(await pendingFromOrigin()).toHaveLength(1);
@@ -399,13 +507,24 @@ describe('original Session input reply custody', () => {
                 });
             }
             online = true;
-            expect(await choose(reopened, origin.session.id, successor.session.id)).toMatchObject({ ok: false, errorCode: 'ineligible_state' });
+            if (sharedRunner || scopedRunner) {
+                const { startedWorkReturn: _handover, ...ordinaryInput } = request;
+                expect(await machineAdmission(ordinaryInput)).toEqual({ status: 'rejected', code: 'session_input_source_authority_mismatch' });
+                expect(await machineAdmission({ ...request, startedWorkReturn: { ...request.startedWorkReturn, sourceSessionId: foreign.session.id } }))
+                    .toEqual({ status: 'rejected', code: 'session_input_source_authority_mismatch' });
+                expect(await machineAdmission({ v: 1, operation: 'check_run_handover_return', sessionId: request.sessionId,
+                    localId: request.localId, startedWorkReturn: request.startedWorkReturn }))
+                    .toEqual({ status: 'alreadyAccepted', localId: request.localId });
+            }
+            // The scoped Runner fixture exposes the successor through Account Session detail.
+            const rejectedRecipient = scopedRunner ? successor.session.id : origin.session.id;
+            expect(await choose(reopened, rejectedRecipient, successor.session.id)).toMatchObject({ ok: false, errorCode: 'ineligible_state' });
             expect(await reopened.prepareWorkerUpdates(origin.session.id, input)).toEqual([]);
             expect(observed.map(item => item.result.status)).toEqual(['accepted', 'alreadyAccepted']);
             expect(await pendingFromOrigin()).toEqual([]);
-            expect(await choose(reopened, origin.session.id, successor.session.id)).toMatchObject({ ok: false, errorCode: 'ineligible_state' });
+            expect(await choose(reopened, rejectedRecipient, successor.session.id)).toMatchObject({ ok: false, errorCode: 'ineligible_state' });
         });
-    });
+    }, 120_000);
 
     it.each(['queued', 'retired before dispatch'] as const)('keeps the typed runtime configuration cause with the retryable Pending input (%s)', async (state) => {
         const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });

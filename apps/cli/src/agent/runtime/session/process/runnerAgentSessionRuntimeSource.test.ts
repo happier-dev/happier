@@ -2575,7 +2575,7 @@ describe('runner Agent session runtime source', () => {
             }));
     });
 
-    it('forwards exact Session machine admission only after the runner claims the same Session authority', async () => {
+    it('forwards Session input under the claimed Runner authority', async () => {
         mocks.admitSessionInput.mockResolvedValue({
             status: 'accepted',
             localId: 'local-1',
@@ -2601,34 +2601,18 @@ describe('runner Agent session runtime source', () => {
             requestedAction: { v: 1 as const, kind: 'enqueue' as const },
         };
 
-        await expect(source!.daemonTurnContributionsBridge!.admitSessionInput?.({
-            sessionId: 'session-1',
-            request,
-            signal,
-        })).rejects.toMatchObject({
+        await expect(source!.daemonTurnContributionsBridge!.admitSessionInput?.({ request, signal })).rejects.toMatchObject({
             code: 'RUNNER_AGENT_SESSION_RUNTIME_SOURCE_MISSING',
         });
 
         await source!.prepareForSession?.({ sessionId: 'session-1', signal });
-        await expect(source!.daemonTurnContributionsBridge!.admitSessionInput?.({
-            sessionId: 'session-1',
-            request,
-            signal,
-        })).resolves.toEqual({ status: 'accepted', localId: 'local-1' });
+        await expect(source!.daemonTurnContributionsBridge!.admitSessionInput?.({ request, signal })).resolves.toEqual({ status: 'accepted', localId: 'local-1' });
         expect(mocks.admitSessionInput).toHaveBeenCalledWith(expect.objectContaining({
             authority: expect.objectContaining({ sessionId: 'session-1' }),
             request,
             signal,
         }));
 
-        await expect(source!.daemonTurnContributionsBridge!.admitSessionInput?.({
-            sessionId: 'session-wrong',
-            request: { ...request, sessionId: 'session-wrong' },
-            signal,
-        })).resolves.toEqual({
-            status: 'rejected',
-            code: 'session_input_source_authority_mismatch',
-        });
         expect(mocks.admitSessionInput).toHaveBeenCalledOnce();
     });
 

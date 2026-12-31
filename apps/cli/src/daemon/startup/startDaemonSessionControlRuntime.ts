@@ -18018,25 +18018,18 @@ export async function startDaemonSessionControlRuntime(
             }
             if (request.operation.kind === 'session.input.admit') {
               const admissionRequest = request.operation.request;
-              const admission =
-                admissionRequest.sessionId !== sessionId
-                  ? {
-                      status: 'rejected' as const,
-                      code: 'session_input_source_authority_mismatch' as const,
-                    }
-                  : !('targetMachineId' in admissionRequest) || admissionRequest.targetMachineId !== params.machineId
-                    ? {
-                        status: 'rejected' as const,
-                        code: 'session_input_source_authority_mismatch' as const,
-                      }
-                    : ((await params
-                        .getApiMachineForSessions()
-                        ?.enqueueSessionPendingByMachine(
-                          admissionRequest,
-                          context.signal
-                            ? { signal: context.signal }
-                            : undefined,
-                        )) ?? rejectUnavailableSessionInputV1('session.input.daemon_control_machine_client'));
+              // A Run handover is sent under the origin's capability. Home admits the recipient.
+              const handover = admissionRequest.v === 1 && admissionRequest.startedWorkReturn?.kind === 'execution_run_handover'
+                ? admissionRequest.startedWorkReturn : undefined;
+              const sourceMatches = handover
+                ? handover.sourceSessionId === sessionId
+                : admissionRequest.sessionId === sessionId
+                  && 'targetMachineId' in admissionRequest && admissionRequest.targetMachineId === params.machineId;
+              const admission = sourceMatches
+                ? (await params.getApiMachineForSessions()?.enqueueSessionPendingByMachine(
+                    admissionRequest, context.signal ? { signal: context.signal } : undefined,
+                  )) ?? rejectUnavailableSessionInputV1('session.input.daemon_control_machine_client')
+                : { status: 'rejected' as const, code: 'session_input_source_authority_mismatch' as const };
               return {
                 ok: true as const,
                 result: {

@@ -54,7 +54,6 @@ export type DaemonAgentRuntimeTurnContributionsBridge = Readonly<{
         signal?: AbortSignal;
     }>): Promise<SessionBrokerApplicationFailureEvidence | null>;
     admitSessionInput?(params: Readonly<{
-        sessionId: string;
         request: MachinePendingEnqueueRequest;
         signal?: AbortSignal;
     }>): Promise<SessionInputEnqueueResultV1>;

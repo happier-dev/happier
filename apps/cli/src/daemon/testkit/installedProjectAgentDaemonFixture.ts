@@ -68,7 +68,7 @@ export async function createInstalledProjectAgentDaemonFixture(readControl: () =
       installedSignIn?: (installationId: string) => StoredCredentials | Promise<StoredCredentials>;
       getOrCreateSession?: Parameters<typeof startDaemonSessionControlRuntime>[0]['api']['getOrCreateSession'];
       /** Authored runtime options, such as the Machine origin a daemon-placed Action needs. */
-      pluginRuntimeOptions?: Parameters<typeof createAuthoredAdmittedPluginRuntimeFixture>[0]['runtimeOptions']; ordinaryAccountSession?: boolean; retainIncompleteRequesterCustody?: boolean;
+      pluginRuntimeOptions?: Parameters<typeof createAuthoredAdmittedPluginRuntimeFixture>[0]['runtimeOptions']; ordinaryAccountSession?: boolean; ordinaryAccountSessionId?: string; retainIncompleteRequesterCustody?: boolean;
       /** Process-census boundary authors the runner before tracked authority is constructed. */
       runnerIdentity?: (happyHomeDir: string) => InstalledProjectAgentDaemonFixtureOwners['runner'];
     }): Promise<InstalledProjectAgentDaemonFixture> {
@@ -145,7 +145,8 @@ export async function createInstalledProjectAgentDaemonFixture(readControl: () =
   const runner = requesterOptions?.runnerIdentity?.(f.directory)
     ?? { pid: process.pid, processStartTimeMs: 1, processCommandHash: 'a'.repeat(64),
       snapshotIdentity: `path:${resolve(fileURLToPath(new URL('../../../', import.meta.url)))}` };
-  const sessionId = requesterOptions?.ordinaryAccountSession ? 'ordinary-native-owner' : 'project-session';
+  const sessionId = requesterOptions?.ordinaryAccountSession
+    ? requesterOptions.ordinaryAccountSessionId ?? 'ordinary-native-owner' : 'project-session';
   const tracked: TrackedSession = { trackingKey: legacyPidSessionTrackingKey(process.pid), pid: process.pid, sessionRunnerPid: process.pid, startedBy: 'daemon', happySessionId: sessionId,
     ...(requesterOptions?.reattachedFromDiskMarker ? { reattachedFromDiskMarker: true } : {}),
     ...(requesterOptions?.ordinaryAccountSession ? {} : { requesterWorkAttributionV1: f.bootstrap.attribution }),

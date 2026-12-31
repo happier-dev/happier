@@ -6040,7 +6040,6 @@ describe('runHostSessionRuntime', () => {
     >;
     type MachineAdmissionRequest = Parameters<MachineAdmissionTransport>[0];
     const admitSessionInput = vi.fn(async (params: Readonly<{
-      sessionId: string;
       request: MachineAdmissionRequest;
       signal?: AbortSignal;
     }>) => ({
@@ -6174,7 +6173,6 @@ describe('runHostSessionRuntime', () => {
     await expect(capturedMachineAdmissionTransport(machineRequest, { signal }))
       .resolves.toEqual({ status: 'accepted', localId: 'local-1' });
     expect(admitSessionInput).toHaveBeenCalledWith({
-      sessionId: 'session-1',
       request: machineRequest,
       signal,
     });

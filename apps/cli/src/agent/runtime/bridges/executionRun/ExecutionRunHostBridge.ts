@@ -4594,8 +4594,14 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     const host = this.sessionInteractionHost;
     const binding = host?.session.getServerBinding?.();
     const machineAdmissionTransport = host?.session.getMachineAdmissionTransport?.();
-    if (host?.session.sessionId !== input.sessionId || !binding || !machineAdmissionTransport
-      || this.takenWorkerUpdateWakes.has(input.localId)) return true;
+    if (this.takenWorkerUpdateWakes.has(input.localId)) return true;
+    const warnUnavailable = (code: string) => {
+      logger.warn('[EXECUTION RUN] Could not return result to the successor Session', { runId: input.update.workerId, code });
+    };
+    if (host?.session.sessionId !== input.sessionId || !binding || !machineAdmissionTransport) {
+      warnUnavailable('session_input_target_unavailable');
+      return true;
+    }
 
     this.takenWorkerUpdateWakes.add(input.localId);
     const signal = this.reportPublicationShutdown.signal;
@@ -4605,7 +4611,14 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       if (!current) return false;
       const sourceContent = host.session.getStoredContentEncryptionContext?.();
       const credentials = await host.readOwnerAccountCredentials?.();
-      if (!sourceContent || !credentials || !this.runtimeAccountId || readAccountIdFromToken(credentials.token) !== this.runtimeAccountId) return true;
+      if (!sourceContent || !credentials) {
+        warnUnavailable('content_unavailable');
+        return true;
+      }
+      if (!this.runtimeAccountId || readAccountIdFromToken(credentials.token) !== this.runtimeAccountId) {
+        warnUnavailable('session_input_source_authority_mismatch');
+        return true;
+      }
 
       const source = { sourceSessionId: input.sessionId, runId: input.update.workerId, terminalEventId: current.terminalEventId };
       const localId = deriveStartedExecutionRunHandoverLocalIdV1(source);
@@ -4628,13 +4641,17 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
           ...(input.finishedAtMs === undefined ? {} : { finishedAtMs: input.finishedAtMs }),
         } } },
       }));
-      if (result.admissionResult?.status === 'accepted' || result.admissionResult?.status === 'alreadyAccepted') {
+      const admissionResult = result.admissionResult;
+      if (admissionResult?.status === 'accepted' || admissionResult?.status === 'alreadyAccepted') {
         this.projectWorkerUpdate(input).acknowledgeAccepted();
         await this.workerUpdateAcknowledgements;
+      } else if (admissionResult?.status === 'rejected' || admissionResult?.status === 'outcomeUnknown') {
+        warnUnavailable(admissionResult.code);
+      } else if (!result.ok) {
+        warnUnavailable(result.code);
       }
     } catch (error) {
-      logger.warn('[EXECUTION RUN] Could not return result to the successor Session', { runId: input.update.workerId,
-        error: readExecutionRunErrorCode(error) });
+      warnUnavailable(readExecutionRunErrorCode(error) ?? 'session_input_outcome_unknown');
     } finally {
       this.takenWorkerUpdateWakes.delete(input.localId);
     }

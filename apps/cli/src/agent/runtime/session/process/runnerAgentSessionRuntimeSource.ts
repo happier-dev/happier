@@ -1369,15 +1369,6 @@ export async function createRunnerAgentSessionRuntimeSource(input: Readonly<{
                     });
                 },
                 async admitSessionInput(params) {
-                    if (
-                        params.sessionId !== expectedAuthority.sessionId
-                        || params.request.sessionId !== expectedAuthority.sessionId
-                    ) {
-                        return {
-                            status: 'rejected',
-                            code: 'session_input_source_authority_mismatch',
-                        };
-                    }
                     return await admitCurrentRunnerSessionInput({
                         authority: expectedAuthority,
                         requestId: randomUUID(),
