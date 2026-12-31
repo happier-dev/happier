@@ -11,6 +11,21 @@ export function isExhaustedPoolRetryEvent(event: AgentEvent): boolean {
     return isUsageLimitRetryEvent(event) && Boolean(event.groupId) && event.reason === 'no_eligible_member';
 }
 
+/** What a computer writes beside its typed wait events when a pool has no other account to move to. */
+const NO_OTHER_POOL_ACCOUNT_MESSAGE = 'No other account in this pool can be used right now. Waiting for one to become available.';
+
+/** Every row a computer writes about one wait for a usage limit: the limit's reset, the pool with nothing left, the retry. */
+export function isUsageLimitWaitEvent(event: AgentEvent): boolean {
+    return event.type === 'agent-quota-wait' || isExhaustedPoolRetryEvent(event)
+        || (event.type === 'message' && event.message === NO_OTHER_POOL_ACCOUNT_MESSAGE);
+}
+
+/** The wait before this row is over: it was cancelled or given up, the limit is back, or another account took over. */
+export function endsUsageLimitWait(event: AgentEvent): boolean {
+    return classifyVisitorTranscriptEvent(event) === 'settled'
+        || (event.type === 'connected-service-runtime-auth-recovery' && event.status !== 'retry_scheduled');
+}
+
 /** The notice that a used-up limit is tried again later. */
 export function isUsageLimitRetryEvent(event: AgentEvent): event is Extract<AgentEvent, { type: 'connected-service-runtime-auth-recovery' }> {
     return event.type === 'connected-service-runtime-auth-recovery' && event.status === 'retry_scheduled'

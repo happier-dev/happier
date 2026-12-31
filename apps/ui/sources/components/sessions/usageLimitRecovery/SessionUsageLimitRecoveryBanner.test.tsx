@@ -231,10 +231,10 @@ describe('overload recovery countdown', () => {
             secondaryActions={secondaryActions.map(action => ({ ...action, key: action.kind, onPress: checkNow }))} />);
         expect(screen.getTextContent()).toContain(formatMoment(resetAtMs, now));
         await screen.pressByTestIdAsync('session-usageLimit-recovery-cancel');
-        await screen.pressByTestIdAsync('session-usageLimit-recovery-switch-account');
         await screen.pressByTestIdAsync('session-usageLimit-recovery-checkNow');
         expect(cancel).toHaveBeenCalledOnce();
-        expect(switchAccount).toHaveBeenCalledOnce();
+        // The whole pool is used up, so there is no account to switch to.
+        expect(screen.findByTestId('session-usageLimit-recovery-switch-account')).toBeNull();
         expect(checkNow).toHaveBeenCalledOnce();
     });
 

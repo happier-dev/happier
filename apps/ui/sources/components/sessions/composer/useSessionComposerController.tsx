@@ -8103,7 +8103,8 @@ export function useSessionComposerController({
                 lead={{ address: { serverId: sessionRouteServerId ?? '', sessionId }, agentId: agentInputAgentType,
                     limited: usageLimitRecoveryPresentation !== null, interruptedAtMs: session.lastRuntimeIssue?.occurredAt ?? null }}
                 nowMs={usageLimitRecoveryNowMs}
-                resetAtMs={visibleUsageLimitRecoveryPresentation?.banner.resetAtMs ?? null}
+                resetAtMs={visibleUsageLimitRecoveryPresentation?.banner.resetAtMs
+                    ?? visibleUsageLimitRecoveryPresentation?.banner.exhaustedPool?.nextCheckAtMs ?? null}
                 onResultShown={setUsageLimitResultShown}
                 onChooseOther={connectedServicesAuthRecoveryChip && !usageLimitRecoveryGuest
                     ? () => { requestComposerActionChipOpen(connectedServicesAuthRecoveryChip.key); } : undefined}
@@ -8133,6 +8134,7 @@ export function useSessionComposerController({
                         temporaryThrottle={visibleUsageLimitRecoveryPresentation.banner.temporaryThrottle}
                         quotaRetryAtMs={visibleUsageLimitRecoveryPresentation.banner.quotaRetryAtMs}
                         resetAtMs={visibleUsageLimitRecoveryPresentation.banner.resetAtMs}
+                        exhaustedPool={visibleUsageLimitRecoveryPresentation.banner.exhaustedPool}
                         surfaceFocus={surfaceFocusSignal}
                         testID={visibleUsageLimitRecoveryPresentation.banner.testID}
                         actionTestID={visibleUsageLimitRecoveryPresentation.banner.actionTestID}

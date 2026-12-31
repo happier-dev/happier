@@ -4276,7 +4276,8 @@ describe('SessionView (direct sessions)', () => {
       lastRuntimeIssue,
     };
     const screen = await renderSessionViewAndSettle({ routeServerId: 'server-route-1' });
-    expect(screen.findByTestId('session-usageLimit-recovery-switch-account')).toBeTruthy();
+    // While the pool waits, none of its accounts is free to switch to.
+    expect(Boolean(screen.findByTestId('session-usageLimit-recovery-switch-account'))).toBe(exhaustedCredit);
     if (exhaustedCredit) {
       expect(screen.getTextContent()).toContain('session.runtimeFailure.providerCreditExhausted');
       expect(screen.getTextContent()).toContain('session.runtimeFailure.providerCreditRecovery');

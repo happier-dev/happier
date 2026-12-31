@@ -24,6 +24,8 @@ type Props = React.ComponentProps<typeof WarningActionBanner> & Readonly<{
     quotaRetryAtMs?: number | null;
     /** The limit's reset from its presentation; null says the provider gave none, absent says nothing. */
     resetAtMs?: number | null;
+    /** Present while a pool waits with no account left, so there is none to switch to. */
+    exhaustedPool?: SessionUsageLimitRecoveryBannerPresentation['exhaustedPool'];
     /** The surface's focus, followed by subscription; the countdown ticks only while focused. Absent means focused. */
     surfaceFocus?: Readonly<{ get: () => boolean; subscribe: (listener: () => void) => () => void }>;
     runtimeIssue?: SessionRuntimeIssueV1 | null;
@@ -45,7 +47,7 @@ type Props = React.ComponentProps<typeof WarningActionBanner> & Readonly<{
 }>;
 
 // The clock subscription belongs to this leaf; a tick never rerenders SessionView or its transcript.
-export function SessionUsageLimitRecoveryBanner({ temporaryThrottle, quotaRetryAtMs = null, resetAtMs, surfaceFocus = ALWAYS_FOCUSED, runtimeIssue, onUseAnotherAccount, onSwitchAccountNow, onManagePool, hasPinnedPool, accountRecoveryIsPrimary, waiting, deliveryRecovery, deciding, accountLabel, ...props }: Props) {
+export function SessionUsageLimitRecoveryBanner({ temporaryThrottle, quotaRetryAtMs = null, resetAtMs, exhaustedPool, surfaceFocus = ALWAYS_FOCUSED, runtimeIssue, onUseAnotherAccount, onSwitchAccountNow, onManagePool, hasPinnedPool, accountRecoveryIsPrimary, waiting, deliveryRecovery, deciding, accountLabel, ...props }: Props) {
     const issue = presentSessionRuntimeIssue(runtimeIssue);
     // The title owns the limit; a cause line only adds a localized cause, never the runtime's generic preview.
     const localizedCause = !temporaryThrottle && runtimeIssue && runtimeIssue.failureCause?.code !== 'usage_limit'
@@ -54,7 +56,7 @@ export function SessionUsageLimitRecoveryBanner({ temporaryThrottle, quotaRetryA
         ?? (hasPinnedPool || onManagePool || deliveryRecovery === 'choose_account'
             ? t('session.pendingActivation.actions.chooseAccount') : null);
     const usageLimit = runtimeIssue?.usageLimit;
-    const switchPool = usageLimit?.recoverability === 'switch_account' && usageLimit.connectedService?.groupId && !hasPinnedPool && !onManagePool
+    const switchPool = usageLimit?.recoverability === 'switch_account' && usageLimit.connectedService?.groupId && !hasPinnedPool && !onManagePool && !exhaustedPool
         ? onSwitchAccountNow : undefined;
     const disclosure = useCoreDisclosureToggleBinding();
     const [detailsOpen, setDetailsOpen] = React.useState(false);
@@ -119,9 +121,11 @@ export function SessionUsageLimitRecoveryBanner({ temporaryThrottle, quotaRetryA
     const recoveryActions = callerActions.filter(action => action.key !== 'hide' && action !== cancelAction && action !== manageKeyAction);
     // Beside a pool switch the wait is the other way on; a second switch would only repeat the first.
     const waitAction = recoveryActions.find(action => action.key === 'enable');
-    const recoveryAction = waitAction ?? accountAction ?? (onManagePool ? undefined : recoveryActions[0]);
     const immediateAction = waiting ? recoveryActions.find(action =>
         action.key === 'check_now' || action.key === 'retry_temporary_throttle') : undefined;
+    // No account of the pool is free, so checking comes first and one from elsewhere is the quiet way on.
+    const quietAccountAction = exhaustedPool && immediateAction && accountAction ? { ...accountAction, variant: 'quiet' as const } : null;
+    const recoveryAction = waitAction ?? (quietAccountAction ? immediateAction : accountAction) ?? (onManagePool ? undefined : recoveryActions[0]);
     // The wait for a reset is already the person's choice, so what they may still want is the other account, or to check
     // now: ending the wait steps back beside it, and the card stays while the wait does.
     const waitsForReset = waiting && !temporaryThrottle;
@@ -130,6 +134,7 @@ export function SessionUsageLimitRecoveryBanner({ temporaryThrottle, quotaRetryA
         testID: props.actionTestID, disabled: props.disabled, onPress: props.onActionPress, variant: 'quiet' as const,
     } : null;
     const secondaryActions = [...(waitsForReset ? [] : callerActions.filter(action => action.key === 'hide')),
+        ...(quietAccountAction ? [quietAccountAction] : []),
         ...(immediateAction && immediateAction !== recoveryAction ? [{ ...immediateAction, variant: 'quiet' as const }] : []),
         ...(quietPrimary ? [quietPrimary] : []),
         ...(cancelAction ? [{ ...cancelAction, variant: 'quiet' as const }] : []),

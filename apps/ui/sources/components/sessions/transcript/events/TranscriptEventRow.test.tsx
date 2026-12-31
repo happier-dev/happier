@@ -149,7 +149,7 @@ describe('TranscriptEventRow', () => {
         expect(screen.findByTestId('transcript-event-connected-service-runtime-auth-recovery')).toBeTruthy();
     });
     it.each([
-        { reason: 'usage_limit_recovery_cancelled', text: 'Stopped waiting for the usage limit to reset' },
+        { reason: 'usage_limit_recovery_cancelled', text: 'Stopped waiting.' },
         { reason: 'sign_in_recovery_cancelled', text: 'Stopped trying to restore the Agent’s sign-in' },
         // Written before the cause was kept: true after a limit and after a sign-in.
         { reason: 'runtime_auth_recovery_cancelled', text: 'Provider recovery stopped; it will not retry automatically' },

@@ -22,7 +22,8 @@ import { useDemoMessages } from '@/hooks/session/useDemoMessages';
  * transcript failure rows (model not found, Team refusal, Team reconnect, Team model reset, usage limit, Agent sign-in),
  * an Agent Action refused before any Ask, the receipt of an approved Action whose run failed,
  * the quota card, and the Terminal tool card title. Every frame mounts the real owner with fixture data.
- * `?only=transcript|quota|limit` renders one section; `limit` is one chat that met its limit, with the card for each kind of wait.
+ * `?only=transcript|quota|limit|pool` renders one section; `limit` is one chat that met its limit, with the card for each kind of wait,
+ * and `pool` one whose accounts are all used up, with every row the computer writes about that wait.
  */
 function runtimeRow(
   nowMs: number,
@@ -310,15 +311,36 @@ function buildQuotaIssue(nowMs: number) {
   });
 }
 
-function buildLimitIssue(nowMs: number, kind: 'reset' | 'credit' | 'key cap') {
+function buildLimitIssue(nowMs: number, kind: 'reset' | 'no reset' | 'credit' | 'key cap') {
   return SessionRuntimeIssueV1Schema.parse({
     v: 1, scope: 'primary_session', status: 'failed', code: 'usage_limit', source: 'usage_limit',
     occurredAt: nowMs - 60_000, agentId: 'claude',
     ...(kind === 'credit' ? { failureCause: { phase: 'turn', failureReason: 'usage_limit', httpStatus: 400, providerErrorCode: 'billing_error' } } : {}),
     usageLimit: { v: 1, quotaScope: 'account', retryAfterMs: null, ...(kind === 'reset'
       ? { recoverability: 'wait', resetAtMs: nowMs + 3 * 3_600_000 }
+      : kind === 'no reset' ? { recoverability: 'wait', resetAtMs: null }
       : { recoverability: 'manual', resetAtMs: null, recoveryDecision: 'manual_intervention' }) },
   });
+}
+
+/** The refused account resets later than the pool tries again. */
+function buildUsedUpPool(nowMs: number) {
+  const serviceId = 'happier.agent.claude/claude-subscription';
+  const retryAtMs = nowMs + 3 * 3_600_000;
+  const issue = SessionRuntimeIssueV1Schema.parse({ ...buildLimitIssue(nowMs, 'reset'), usageLimit: {
+    v: 1, quotaScope: 'account', retryAfterMs: null, resetAtMs: retryAtMs + 11 * 60_000, recoverability: 'switch_account',
+    connectedService: { serviceId, profileId: 'work', groupId: 'team' } } });
+  const event = (id: string, value: Record<string, unknown>) =>
+    ({ kind: 'agent-event', id, localId: null, createdAt: nowMs - 60_000, event: value }) as Message;
+  return { issue, retryAtMs, transcript: [
+    userRow(nowMs, 'pool-ask', 3 * 60_000, 'Tidy the checkout tests and push the branch.'),
+    runtimeRow(nowMs, 'pool-line', 60_000, 'Usage limit reached', issue),
+    event('pool-quota', { type: 'agent-quota-wait', serviceId, resetAtMs: retryAtMs, reason: 'connected_service_group_quota_exhausted' }),
+    event('pool-no-other', { type: 'message', message: 'No other account in this pool can be used right now. Waiting for one to become available.' }),
+    event('pool-retry', { type: 'connected-service-runtime-auth-recovery', status: 'retry_scheduled', serviceId, profileId: 'work', groupId: 'team',
+      reason: 'no_eligible_member', nextRetryAtMs: retryAtMs, diagnostic: { code: 'recovery_retry_scheduled', failurePhase: 'runtime_auth_recovery',
+        source: 'runtime_auth_recovery', retryable: true, diagnostics: { runtimeFailureKind: 'usage_limit' }, suggestedActions: ['retry'] } }),
+  ] };
 }
 
 function buildLimitedTranscript(nowMs: number): Message[] {
@@ -339,6 +361,7 @@ type SessionStatesFixture = Readonly<{
   transcript: Message[];
   quotaIssue: ReturnType<typeof buildQuotaIssue>;
   limited: Message[];
+  pool: ReturnType<typeof buildUsedUpPool>;
 }>;
 
 let cachedSessionStatesFixture: SessionStatesFixture | null = null;
@@ -351,12 +374,13 @@ function getSessionStatesFixture(): SessionStatesFixture {
     transcript: buildTranscript(nowMs),
     quotaIssue: buildQuotaIssue(nowMs),
     limited: buildLimitedTranscript(nowMs),
+    pool: buildUsedUpPool(nowMs),
   };
   return cachedSessionStatesFixture;
 }
 
 function QuotaFrame(props: Readonly<{ mode: 'ask' | 'auto_wait'; nowMs: number; quotaIssue: SessionStatesFixture['quotaIssue'];
-  wait?: 'waiting' | 'cancelled'; onlyAccount?: boolean }>) {
+  wait?: 'waiting' | 'cancelled'; onlyAccount?: boolean; poolRetryAtMs?: number }>) {
   const resetAtMs = props.quotaIssue.usageLimit?.resetAtMs ?? null;
   const presentation = buildSessionUsageLimitRecoveryPresentation({
     featureEnabled: true,
@@ -364,7 +388,9 @@ function QuotaFrame(props: Readonly<{ mode: 'ask' | 'auto_wait'; nowMs: number; 
     latestTurnStatus: 'failed',
     recoveryState: props.wait ? { status: props.wait, issueFingerprint: buildUsageLimitIssueFingerprint(props.quotaIssue),
       armedAtMs: props.nowMs, runtimeAuthRecoveryAttemptId: 'attempt', resetAtMs,
-      nextCheckAtMs: props.wait === 'waiting' ? resetAtMs : null, attemptCount: 0 } : null,
+      nextCheckAtMs: props.wait === 'waiting' ? props.poolRetryAtMs ?? resetAtMs : null, attemptCount: 0,
+      ...(props.poolRetryAtMs === undefined ? {} : { lastProbeError: 'no_eligible_member', selectedAuth: { kind: 'group' as const,
+        serviceId: 'happier.agent.claude/claude-subscription', groupId: 'team', profileId: 'work' } }) } : null,
     machineReachable: true,
     checkNowSupported: true,
     nowMs: props.nowMs,
@@ -384,6 +410,8 @@ function QuotaFrame(props: Readonly<{ mode: 'ask' | 'auto_wait'; nowMs: number; 
       accountRecoveryIsPrimary={banner.mode === 'switch_account_now'}
       temporaryThrottle={banner.temporaryThrottle}
       resetAtMs={banner.resetAtMs}
+      exhaustedPool={banner.exhaustedPool}
+      onSwitchAccountNow={() => {}}
       testID={banner.testID}
       actionTestID={banner.actionTestID}
       title={banner.title}
@@ -412,6 +440,8 @@ export default function SessionStatesDevScreen() {
   const messagesById = source.useMessagesById();
   const limitedSource = useDemoMessages(fixture.limited);
   const limitedById = limitedSource.useMessagesById();
+  const poolSource = useDemoMessages(fixture.pool.transcript);
+  const poolById = poolSource.useMessagesById();
   return (
     <ScrollView style={styles.page} contentContainerStyle={styles.content}>
       {only === null || only === 'transcript' ? (
@@ -451,6 +481,19 @@ export default function SessionStatesDevScreen() {
           <QuotaFrame mode="ask" nowMs={fixture.nowMs} quotaIssue={buildLimitIssue(fixture.nowMs, 'credit')} wait="waiting" onlyAccount />
           <QuotaFrame mode="ask" nowMs={fixture.nowMs} quotaIssue={buildLimitIssue(fixture.nowMs, 'credit')} wait="waiting" />
           <QuotaFrame mode="ask" nowMs={fixture.nowMs} quotaIssue={buildLimitIssue(fixture.nowMs, 'key cap')} onlyAccount />
+          <QuotaFrame mode="ask" nowMs={fixture.nowMs} quotaIssue={buildLimitIssue(fixture.nowMs, 'no reset')} onlyAccount />
+        </View>
+      ) : null}
+      {only === null || only === 'pool' ? (
+        <View style={styles.section}>
+          <SessionTranscriptSourceProvider source={poolSource}>
+            {filterVisibleTranscriptMessageIds(fixture.pool.transcript.map(message => message.id), poolById).map(id => poolById[id]
+              ? <MessageView key={id} message={poolById[id]} metadata={null} sessionId={poolSource.sessionId}
+                getMessageById={(messageId: string): Message | null => poolById[messageId] ?? null} />
+              : null)}
+          </SessionTranscriptSourceProvider>
+          <QuotaFrame mode="auto_wait" nowMs={fixture.nowMs} quotaIssue={fixture.pool.issue} wait="waiting" poolRetryAtMs={fixture.pool.retryAtMs} />
+          <QuotaFrame mode="auto_wait" nowMs={fixture.nowMs} quotaIssue={fixture.pool.issue} wait="waiting" poolRetryAtMs={fixture.pool.retryAtMs} onlyAccount />
         </View>
       ) : null}
     </ScrollView>

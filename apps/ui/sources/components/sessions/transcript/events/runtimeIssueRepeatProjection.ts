@@ -17,7 +17,8 @@ import {
 } from './runtimeIssueMessage';
 import { createSpokenTurnRepeatReader } from './spokenTurnRepeat';
 import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
-import { filterVisitorTranscriptMessageIds, isExhaustedPoolRetryEvent, isUsageLimitRetryEvent } from './visitorTranscriptRows';
+import { isUsageLimitedRuntimeIssue } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
+import { endsUsageLimitWait, filterVisitorTranscriptMessageIds, isExhaustedPoolRetryEvent, isUsageLimitRetryEvent, isUsageLimitWaitEvent } from './visitorTranscriptRows';
 import type { PendingMessage } from '@/sync/domains/state/storageTypes';
 import { pendingDeliveryWaitsForOwnerInEmbed } from '@/components/sessions/pending/pendingMessageVisualState';
 
@@ -84,6 +85,26 @@ function isUsageLimitRetryToldElsewhere(message: Message | undefined): boolean {
   return message?.kind === 'agent-event' && isUsageLimitRetryEvent(message.event) && !isExhaustedPoolRetryEvent(message.event);
 }
 
+/**
+ * One wait for a limit is one line, however many rows the computer wrote about it: the refused message's own line, or
+ * the latest wait where nothing was refused. The card above the composer says the rest. Returns the row that line replaces.
+ */
+function createUsageLimitLineReader() {
+  let line: Readonly<{ id: string; refused: boolean }> | null = null;
+  return (id: string, message: Message | undefined): string | null => {
+    if (!message) return null;
+    const refused = isUsageLimitedRuntimeIssue(readTextRuntimeIssue(message));
+    if (refused || (message.kind === 'agent-event' && isUsageLimitWaitEvent(message.event))) {
+      if (line?.refused && !refused) return id;
+      const replaced = line && !line.refused ? line.id : null;
+      line = { id, refused };
+      return replaced;
+    }
+    if (message.kind !== 'agent-event' || endsUsageLimitWait(message.event)) line = null;
+    return null;
+  };
+}
+
 function createRuntimeIssueRowReader() {
   const questionsByRecoveryId = new Map<string, string>();
   const questionsByAccount = new Map<string, string>();
@@ -131,12 +152,16 @@ function collectHiddenTranscriptRows(
   let runLength = 0;
   const readSpokenTurnRepeat = createSpokenTurnRepeatReader();
   const readRuntimeIssueRow = createRuntimeIssueRowReader();
+  const readUsageLimitLine = createUsageLimitLineReader();
   for (const messageId of visibleMessageIdsOldestFirst) {
     const message = messagesById[messageId];
     if (!embed && isUsageLimitRetryToldElsewhere(message)) {
       (hidden ??= new Set()).add(messageId);
       continue;
     }
+    const replacedLimitLine = embed ? null : readUsageLimitLine(messageId, message);
+    if (replacedLimitLine !== null) (hidden ??= new Set()).add(replacedLimitLine);
+    if (replacedLimitLine === messageId) continue;
     if (isWithdrawnAssistantRow(message) || isPersonWroteNotice(message)
       || isWorkflowRunNoticeRepresentedByStart(message, workflowRunStarts, messagesById)) {
       (hidden ??= new Set()).add(messageId);
@@ -201,6 +226,7 @@ function resolveTranscriptVisibilityProjection(
   let runLength = 0;
   const readSpokenTurnRepeat = createSpokenTurnRepeatReader();
   const readRuntimeIssueRow = createRuntimeIssueRowReader();
+  const readUsageLimitLine = createUsageLimitLineReader();
 
   for (let index = 0; index < candidateIds.length; index += 1) {
     const messageId = candidateIds[index]!;
@@ -213,6 +239,9 @@ function resolveTranscriptVisibilityProjection(
       (hidden ??= new Set()).add(messageId);
       continue;
     }
+    const replacedLimitLine = embed ? null : readUsageLimitLine(messageId, message);
+    if (replacedLimitLine !== null) (hidden ??= new Set()).add(replacedLimitLine);
+    if (replacedLimitLine === messageId) continue;
     if (isWithdrawnAssistantRow(message) || isPersonWroteNotice(message)
       || isWorkflowRunNoticeRepresentedByStart(message, workflowRunStarts, messagesById)) {
       (hidden ??= new Set()).add(messageId);

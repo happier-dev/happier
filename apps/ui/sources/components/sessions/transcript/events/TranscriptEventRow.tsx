@@ -26,8 +26,7 @@ import { TechnicalDetailsDisclosure } from '@/components/ui/lists/TechnicalDetai
 import { FindHighlightedText } from '@/components/ui/text/FindHighlightedText';
 import type { FindTextRange } from '@happier-dev/plugin-ui/presentation';
 import { TranscriptSeparatorRow } from '@/components/sessions/transcript/separators/TranscriptSeparatorRow';
-import { isUsageLimitedRuntimeIssue, presentSessionAuthSwitchFailure, presentSessionRuntimeIssue } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
-import { useRuntimeIssueCoveredByVisibleUsageLimitCard } from '@/components/sessions/usageLimitRecovery/sessionUsageLimitRecoveryPresentation';
+import { presentSessionAuthSwitchFailure, presentSessionRuntimeIssue } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { resolveConnectedServiceUxDiagnosticPresentation } from '@/components/sessions/connectedServices/diagnostics/connectedServiceUxDiagnostics';
 import {
     isTerminalComposerDraftBlockedEvent,
@@ -930,7 +929,7 @@ function TranscriptEventRowContent(props: TranscriptEventRowProps & Readonly<{ c
 /**
  * A failed turn or rejected input in the transcript: the app's one inline failure notice (A2, `SurfaceStateCard`
  * line) on the transcript's row rhythm. The cause reads as its sentence, the typed raw cause sits behind its
- * Details, and a recovery the row's owner offers (a refused Team credential, a missing sign-in) stands under the
+ * Details at the sentence's end, and a recovery the row's owner offers (a refused Team credential, a missing sign-in) stands under the
  * sentence's words.
  */
 export function TranscriptFailureNotice(props: Readonly<{
@@ -940,13 +939,9 @@ export function TranscriptFailureNotice(props: Readonly<{
     /** The row's stored words when `text` stands in for them. */
     agentText?: string | null;
     recovery?: React.ReactNode;
-    quotaSummaryCanMoveToCard?: boolean;
     vendorLink?: Readonly<{ url: string; label: string; serverId?: string }>;
     tone?: 'warning';
 }>) {
-    const quotaSummaryIsOnCard = useRuntimeIssueCoveredByVisibleUsageLimitCard(
-        props.quotaSummaryCanMoveToCard && isUsageLimitedRuntimeIssue(props.issue) ? props.issue : null,
-    );
     // The issue itself carries only a general line; an Agent's own reason for not starting is in the row.
     const preview = props.issue?.sanitizedPreview;
     const agentText = preview && props.agentText?.endsWith(preview) ? null : props.agentText;
@@ -956,21 +951,26 @@ export function TranscriptFailureNotice(props: Readonly<{
     const openUrlAction = action
         ? readSessionEventOpenUrlActionV1({ [SESSION_EVENT_ACTION_SIDECAR_KEY]: action })
         : null;
+    const line = (
+        <HappierBodyEdgeContext.Provider value>
+            <SurfaceStateCard
+                testID="transcript-event-runtime-issue"
+                size="line"
+                kind={props.tone ?? "error"}
+                title={props.text}
+                titleContent={props.findSourceRanges?.length
+                    ? <FindHighlightedText text={props.text} ranges={props.findSourceRanges} selectable /> : undefined}
+            />
+        </HappierBodyEdgeContext.Provider>
+    );
     return (
         <View style={styles.container}>
-            {quotaSummaryIsOnCard ? null : <HappierBodyEdgeContext.Provider value>
-                <SurfaceStateCard
-                    testID="transcript-event-runtime-issue"
-                    size="line"
-                    kind={props.tone ?? "error"}
-                    title={props.text}
-                    titleContent={props.findSourceRanges?.length
-                        ? <FindHighlightedText text={props.text} ranges={props.findSourceRanges} selectable /> : undefined}
-                />
-            </HappierBodyEdgeContext.Provider>}
-            {technicalLines.length ? <View style={styles.failureRecovery}><TechnicalDetailsDisclosure
+            {technicalLines.length ? <TechnicalDetailsDisclosure
                 testID="transcript-event-runtime-issue-details-toggle"
-                title={t('approvals.technicalDetails')} lines={technicalLines} /></View> : null}
+                title={t('approvals.technicalDetails')}
+                lines={technicalLines}
+                line={line}
+            /> : line}
             {openUrlAction ? <View style={styles.failureRecovery}><TranscriptOpenUrlAction action={openUrlAction} /></View> : null}
             {props.vendorLink ? <View style={styles.failureRecovery}><TranscriptOpenUrlAction
                 action={{ kind: 'open_url', url: props.vendorLink.url }} label={props.vendorLink.label} serverId={props.vendorLink.serverId}

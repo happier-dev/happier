@@ -203,16 +203,8 @@ describe('MessageView runtime failure rows', () => {
                 const notice = 'transcript-event-runtime-issue';
                 expect(screen.findByTestId(notice)).not.toBeNull();
                 const sameFailure = await renderScreen(withCard(failureIdentity(issue)), source);
-                if (connectedThrottle) {
-                    expect(sameFailure.findByTestId(notice)).not.toBeNull();
-                } else {
-                    expect(sameFailure.findByTestId(notice)).toBeNull();
-                    const groupedFailures = await renderScreen(
-                        <TranscriptRuntimeIssueRepeatCountsContext.Provider value={{ [failure.id]: 2 }}>
-                            {withCard(failureIdentity(issue))}
-                        </TranscriptRuntimeIssueRepeatCountsContext.Provider>, source);
-                    expect(groupedFailures.findByTestId(notice)).not.toBeNull();
-                }
+                // The card offers the ways on; the chat keeps its one line, which the details belong to.
+                expect(sameFailure.findByTestId(notice)).not.toBeNull();
                 expect(sameFailure.findByTestId('transcript-event-runtime-issue-details-toggle')).not.toBeNull();
                 expect(sameFailure.findByTestId('transcript-turn-failure-retry')).toBeNull();
                 expect(sameFailure.findByTestId('transcript-turn-failure-edit')).toBeNull();

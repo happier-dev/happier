@@ -21804,12 +21804,12 @@ const enMessage = {
     'Account switch replaced by a newer switch',
   agentStateSharingDegraded: 'Agent state sharing partially applied',
   agentQuotaWait: ({ time }: { time: string }) =>
-    `Waiting for agent quota to reset at ${time}`,
-  agentQuotaRecovered: 'Agent quota recovered',
+    `Waiting for the usage limit to reset at ${time}`,
+  agentQuotaRecovered: "Usage limit reset",
   connectedServiceRuntimeAuthRecoveryRecovered:
     'Agent authentication recovered',
   connectedServiceRuntimeAuthRecoveryCancelled: "Stopped trying to restore the Agent’s sign-in",
-  connectedServiceRuntimeAuthRecoveryUsageLimitWaitStopped: "Stopped waiting for the usage limit to reset",
+  connectedServiceRuntimeAuthRecoveryUsageLimitWaitStopped: "Stopped waiting.",
   connectedServiceRuntimeAuthRecoveryUsageLimitWaitOver: "The wait for the usage limit is over, continuing",
   connectedServiceRuntimeAuthRecoveryWorkingAgain: "The Agent is working again",
   connectedServiceRuntimeAuthRecoveryStopped: 'Provider recovery stopped; it will not retry automatically',
