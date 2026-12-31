@@ -183,15 +183,18 @@ publication remain on their respective release entries. The protected
 `release.yml` nodes. npm uses `release.yml` as its top-level publisher.
 
 The release owner runs the hosted alpha check after the exact source passes
-D412 migration consolidation. Dispatch canonical `tests.yml` on `v0.3`
-with `select_jobs_explicitly=true` and `run_release_contracts=true`. Pass the
-successful exact-SHA run ID to `nightly-alpha.yml` as `ci_run_id`. If
+D412 migration consolidation. Dispatch canonical `tests.yml` on the source
+branch with its default inputs. Pass the successful exact-SHA run ID to
+`nightly-alpha.yml` as `ci_run_id`. If
 `v0.3` advances before dispatch, obtain CI for the new SHA. Resume with
 `resume_run_id` and CI for the admitted origin SHA.
 
-The alpha rehearsal uses a fresh `nightly-alpha.yml` dispatch with
-`rehearsal=true` and `workflow_control_sha` set to the reviewed `v0.3` commit.
-It requires the same source admission and exact-SHA CI. The run summary links
+Dispatch the alpha rehearsal with `rehearsal=true` and `workflow_control_sha`
+set to the reviewed `v0.3` commit. The starting status is saved after source
+admission and before the CI gate. To resume an interrupted rehearsal, dispatch
+again with `rehearsal=true` and the completed rehearsal's `resume_run_id`.
+The build still requires successful exact-SHA CI for the origin's source.
+The run summary links
 the unsigned CLI, HStack, server, Runner, and web builds and the Docker webapp,
 SQLite helper, and voice bridge build. Release verification and finalization
 are skipped. The Docker relay, dev-box, and Homebrew builders still require

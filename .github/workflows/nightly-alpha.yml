@@ -14,7 +14,7 @@ on:
         default: ""
         type: string
       resume_run_id:
-        description: Resume — prior nightly run ID whose verified immutable candidates may be reused
+        description: Resume — prior nightly run ID in the same rehearsal mode
         required: false
         default: ""
         type: string
@@ -130,6 +130,7 @@ jobs:
           origin_run_id: ${{ inputs.resume_run_id }}
           expected_workflow: .github/workflows/nightly-alpha.yml
           expected_channel: alpha
+          expected_rehearsal: ${{ inputs.rehearsal }}
           verification_profile: integrated
       - name: Admit exact alpha source or report current rolling tags
         id: prepare
@@ -148,7 +149,7 @@ jobs:
         run: node scripts/pipeline/release/release-alpha.mjs prepare
       # A cancelled run never reaches its final status. This one lets it be resumed without publishing twice.
       - name: Save the starting release status
-        if: ${{ steps.prepare.outputs.release_needed == 'true' && steps.prepare.outputs.rehearsal == 'false' }}
+        if: ${{ steps.prepare.outputs.release_needed == 'true' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: happier-release-status-alpha
@@ -180,6 +181,7 @@ jobs:
       resume_run_id: ${{ inputs.resume_run_id }}
       resume_workflow: .github/workflows/nightly-alpha.yml
       resume_channel: alpha
+      resume_rehearsal: ${{ inputs.rehearsal }}
       validation_profile: stable
       source_sha: ${{ needs.resolve_resume.outputs.source_sha }}
       source_branch: ${{ inputs.source_ref }}

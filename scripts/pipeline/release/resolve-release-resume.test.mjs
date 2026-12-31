@@ -167,13 +167,29 @@ test('new dev recovery requires scoped status and preserves completed delivery a
 });
 
 test('alpha resume accepts its current scoped status and historical unscoped status only on its own workflow', () => {
-  const input = { originRun: originRun({ path: '.github/workflows/nightly-alpha.yml', head_branch: 'v0.3' }),
+  const input = { originRun: originRun({ path: '.github/workflows/nightly-alpha.yml', head_branch: 'v0.3', display_title: 'NIGHTLY — Alpha Releases' }),
     expected: { ...expected, workflowPath: '.github/workflows/nightly-alpha.yml', channel: 'alpha' } };
   assert.equal(inspectReleaseResumeOrigin({ ...input, artifacts: [statusArtifact({ name: 'happier-release-status-alpha' })] }).artifactId, 1234);
   assert.equal(inspectReleaseResumeOrigin({ ...input, artifacts: [statusArtifact()] }).artifactId, 1234);
   assert.throws(() => inspectReleaseResumeOrigin({ ...input, artifacts: [statusArtifact(), statusArtifact({ id: 2, name: 'happier-release-status-alpha' })] }), /ambiguous/u);
   assert.throws(() => inspectReleaseResumeOrigin({ ...input, expected: { ...input.expected, workflowPath: '.github/workflows/release.yml' },
     artifacts: [statusArtifact({ name: 'happier-release-status-alpha' })] }), /workflow path/u);
+});
+
+test('a completed alpha origin can be inspected only in its own mode', () => {
+  const artifacts = [statusArtifact({ name: 'happier-release-status-alpha' })];
+  const workflowPath = '.github/workflows/nightly-alpha.yml';
+  for (const rehearsal of [false, true]) {
+    const run = originRun({ path: workflowPath, head_branch: 'v0.3', conclusion: 'cancelled',
+      display_title: rehearsal ? 'Alpha rehearsal' : 'NIGHTLY — Alpha Releases' });
+    const input = { originRun: run, artifacts, expected: { ...expected, workflowPath, channel: 'alpha', rehearsal } };
+    assert.equal(inspectReleaseResumeOrigin(input).artifactId, artifacts[0].id);
+    assert.throws(() => inspectReleaseResumeOrigin({ ...input, expected: { ...input.expected, rehearsal: !rehearsal } }), /rehearsal mode/u);
+  }
+  assert.throws(() => inspectReleaseResumeOrigin({
+    originRun: originRun({ path: workflowPath, display_title: undefined }), artifacts,
+    expected: { ...expected, workflowPath, channel: 'alpha' },
+  }), /rehearsal mode/u);
 });
 
 for (const channel of ['dev', 'alpha']) test(`${channel} nightly replays real source and complete policy proof across chained resumes`, () => {
@@ -185,7 +201,8 @@ for (const channel of ['dev', 'alpha']) test(`${channel} nightly replays real so
     CLI_CANDIDATE_RESULT: 'success', CLI_CANDIDATE_VERSION: `0.3.0-${channel}.73`,
     RUNNER_CANDIDATE_RESULT: 'success', RUNNER_CANDIDATE_VERSION: `0.3.0-${channel}.73`,
     SOURCE_PLATFORM_RESULT: 'success', SOURCE_MYSQL_RESULT: 'skipped', SOURCE_TRUST_ROOTS_RESULT: 'success' };
-  const input = { originRun: originRun({ path: workflowPath }), artifacts: [statusArtifact()], downloadedDigest: DIGEST,
+  const input = { originRun: originRun({ path: workflowPath, ...(channel === 'alpha' && { display_title: 'NIGHTLY — Alpha Releases' }) }),
+    artifacts: [statusArtifact()], downloadedDigest: DIGEST,
     status: projectReleaseStatus('nightly', env), expected: { repository: REPOSITORY, workflowPath, channel, sourceSha: SOURCE_SHA, verificationPolicy: policy } };
   const first = resolveReleaseResume(input);
   assert.equal(first.verifiedVersions.cli, env.CLI_CANDIDATE_VERSION);

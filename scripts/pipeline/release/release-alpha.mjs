@@ -68,7 +68,6 @@ export function resolveAlphaSource({ branch, controlSha, resumeSha = '', cwd = p
 async function prepareAlpha(env) {
   parsePublicSdkReleaseApproval(env.PUBLIC_SDK_RELEASE_APPROVAL);
   const rehearsal = env.REHEARSAL === 'true';
-  if (rehearsal && env.RESUME_RUN_ID) throw new Error('[release] alpha rehearsal requires a fresh run');
   const sourceSha = resolveAlphaSource({ branch: env.SOURCE_REF, controlSha: env.CONTROL_SHA, resumeSha: env.RESUME_SOURCE_SHA });
   if (!shaPattern.test(sourceSha)) throw new Error('[release] alpha source SHA is invalid');
   const read = createGitHubCommand(env);
@@ -280,7 +279,7 @@ export async function main([phase], env = process.env) {
   const values = phase === 'prepare' ? await prepareAlpha(env)
     : phase === 'candidates' ? await runCandidates(requestFromEnvironment(env), env) : null;
   if (!values) throw new Error('[release] alpha phase must be prepare, candidates or finalize');
-  if (phase === 'prepare' && values.release_needed && !values.rehearsal) await recordAlphaStart(values, env);
+  if (phase === 'prepare' && values.release_needed) await recordAlphaStart(values, env);
   await appendFile(env.GITHUB_OUTPUT, Object.entries(values).map(([name, value]) =>
     `${name}=${typeof value === 'object' ? JSON.stringify(value) : value}\n`).join(''));
 }

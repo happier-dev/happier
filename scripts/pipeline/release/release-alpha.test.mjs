@@ -4,6 +4,7 @@ import { generateKeyPairSync } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { checkNightlyReleasePriority } from './nightly-release-priority.mjs';
 import { RELEASE_PRODUCTS } from './release-graph.mjs';
@@ -161,16 +162,21 @@ if (args[0] === 'run' && args[1] === 'download') {
 } else { process.stderr.write('unexpected gh ' + line); process.exit(2); }
 `;
 
-test('an alpha run cancelled after its first publication resumes with that version and publishes nothing twice', { skip: process.platform === 'win32' }, async (t) => {
-  const { recordAlphaStart } = await import('./release-alpha.mjs');
+for (const rehearsal of [false, true]) test(rehearsal
+  ? 'a cancelled rehearsal reattaches to an unsigned build without scheduling publication'
+  : 'an alpha run cancelled after its first publication resumes with that version and publishes nothing twice',
+{ skip: process.platform === 'win32' }, async (t) => {
+  const { main, recordAlphaStart } = await import('./release-alpha.mjs');
   const { resolveReleaseResume } = await import('./resolve-release-resume.mjs');
-  const { executeHostedProduct } = await import('./run-release-operation.mjs');
+  const { executeHostedProduct, projectNodeDispatch } = await import('./run-release-operation.mjs');
   const dir = await mkdtemp(join(tmpdir(), 'happier-alpha-cancelled-'));
   const cwd = process.cwd();
   t.after(async () => { process.chdir(cwd); await rm(dir, { recursive: true, force: true }); });
   const git = (...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.test', ...args], { cwd: dir, encoding: 'utf8' }).trim();
   await mkdir(join(dir, 'apps/cli'), { recursive: true });
   await writeFile(join(dir, 'apps/cli/package.json'), JSON.stringify({ version: '0.3.0' }));
+  await mkdir(join(dir, 'apps/server'), { recursive: true });
+  await writeFile(join(dir, 'apps/server/package.json'), JSON.stringify({ version: '0.2.0' }));
   git('init', '-q', '-b', 'v0.3');
   git('add', '.');
   git('commit', '-qm', 'source');
@@ -181,42 +187,85 @@ test('an alpha run cancelled after its first publication resumes with that versi
   const version = '0.3.0-alpha.218';
   const risks = { cliUpgrade: false, sessionContinuity: false, relayUpgrade: false };
 
+  const prepareEnv = {
+    GITHUB_REPOSITORY: slug, WORKFLOW_REPOSITORY: slug, GITHUB_REF: 'refs/heads/v0.3',
+    GITHUB_WORKFLOW_REF: `${slug}/.github/workflows/nightly-alpha.yml@refs/heads/v0.3`,
+    GITHUB_EVENT_NAME: 'workflow_dispatch', GITHUB_ACTOR: 'release-admin', GITHUB_TRIGGERING_ACTOR: 'release-admin',
+    CONTROL_SHA: sourceSha, SOURCE_REF: 'v0.3', GITHUB_RUN_ID: '61', REHEARSAL: 'true', RUNNER_TEMP: dir,
+    GITHUB_OUTPUT: join(dir, 'output'), GITHUB_STEP_SUMMARY: join(dir, 'summary'),
+  };
   // The run is cancelled while it waits, so this record from its start is all that it leaves.
-  await recordAlphaStart({ source_sha: sourceSha, verification_risks: risks }, { GITHUB_RUN_ID: '61', RUNNER_TEMP: dir });
+  if (rehearsal) {
+    process.chdir(dir);
+    await main(['prepare'], prepareEnv);
+  } else {
+    await recordAlphaStart({ source_sha: sourceSha, verification_risks: risks }, { GITHUB_RUN_ID: '61', RUNNER_TEMP: dir });
+  }
   const digest = `sha256:${'b'.repeat(64)}`;
   const full = { full_name: slug };
   const resumed = resolveReleaseResume({
     originRun: { id: 61, run_number: 1, path: '.github/workflows/nightly-alpha.yml', event: 'workflow_dispatch', status: 'completed',
       conclusion: 'cancelled', head_sha: controlSha, head_branch: 'v0.3', html_url: `https://github.com/${slug}/actions/runs/61`,
-      repository: full, head_repository: full },
+      display_title: rehearsal ? 'Alpha rehearsal' : 'NIGHTLY — Alpha Releases', repository: full, head_repository: full },
     artifacts: [{ id: 5, name: 'happier-release-status-alpha', expired: false, digest, workflow_run: { id: 61, head_sha: controlSha } }],
     downloadedDigest: digest, status: JSON.parse(await readFile(join(dir, 'release-status.json'), 'utf8')),
-    expected: { repository: slug, workflowPath: '.github/workflows/nightly-alpha.yml', channel: 'alpha' },
+    expected: { repository: slug, workflowPath: '.github/workflows/nightly-alpha.yml', channel: 'alpha', rehearsal },
   });
   assert.equal(resumed.sourceSha, sourceSha);
   assert.deepEqual(resumed.verificationRisks, risks);
+  if (rehearsal) {
+    await main(['prepare'], { ...prepareEnv, CONTROL_SHA: 'd'.repeat(40), GITHUB_RUN_ID: '62',
+      RESUME_RUN_ID: '61', RESUME_SOURCE_SHA: resumed.sourceSha,
+      RESUME_VERIFICATION_RISKS: JSON.stringify(resumed.verificationRisks) });
+    const status = JSON.parse(await readFile(join(dir, 'release-status.json'), 'utf8'));
+    assert.equal(status.sourceSha, sourceSha);
+    assert.equal(String(status.run.id), '62');
+  }
 
   t.mock.method(globalThis, 'fetch', async (url) => Response.json(String(url).endsWith('/installation')
     ? { id: 7 } : { token: 'app-token-for-test', expires_at: '2999-01-01T00:00:00Z' }));
   await writeFile(join(dir, 'gh'), ghStub, { mode: 0o700 });
-  await writeFile(join(dir, 'fixture.json'), JSON.stringify({
-    identity: { sourceSha, version, environment: 'alpha', controlSha, parentRunId: '61' },
-    prior: ['build', 'sign-darwin', 'publish'].map((phase, index) => ({ id: 900 + index, status: 'completed', conclusion: 'success',
-      head_sha: controlSha, display_title: `RELEASE node (61, cli-graph/cli:${phase}, ${sourceSha}, ${version})`, event: 'workflow_dispatch',
-      path: '.github/workflows/release.yml', actor: { login: 'happier-release-bot[bot]' }, repository: full, head_repository: full })),
-  }));
   const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
   process.chdir(dir);
-  const results = await executeHostedProduct({
+  const request = {
     product: 'cli', phase: 'candidate', selected: true, dryRun: false, environment: 'alpha', repository: slug,
     sourceSha: resumed.sourceSha, plannedSourceSha: resumed.sourceSha, validatedSourceSha: resumed.sourceSha,
     ciResult: 'success', sourceContractsResult: 'success', mutagenResult: 'success',
     risks: [], gates: { mysql: 'skipped', platform: 'skipped', trustRoots: 'success' },
-    controlSha: 'd'.repeat(40), controlRef: 'v0.3', parentRunId: '62', resumeRunId: '61', resumeVersion: resumed.versions.cli,
-  }, { ...process.env, PATH: dir + delimiter + process.env.PATH, GH_FIXTURE: join(dir, 'fixture.json'), GH_EFFECTS: join(dir, 'effects'),
-    RELEASE_BOT_APP_ID: '1', RELEASE_BOT_PRIVATE_KEY: privateKey.export({ type: 'pkcs8', format: 'pem' }) });
-  assert.equal(results['cli:publish'].run.id, 902);
-  assert.deepEqual((await readFile(join(dir, 'effects'), 'utf8')).trim().split('\n'), [`cli-graph/cli:verify ${version}`]);
+    controlSha: 'd'.repeat(40), controlRef: 'v0.3', parentRunId: '62', resumeRunId: '61', resumeVersion: resumed.versions.cli, rehearsal,
+  };
+  // Earlier real runs wrote this legacy shape. A rehearsal uses the live child admission writer.
+  let identity = { sourceSha, version, environment: 'alpha', controlSha, parentRunId: '61' };
+  if (rehearsal) {
+    const child = fileURLToPath(new URL('./run-release-operation.mjs', import.meta.url));
+    const inputs = projectNodeDispatch({ id: 'cli:build' }, {
+      ...request, controlSha, parentRunId: '61', resumeRunId: '', version, baseVersion: '0.3.0',
+    });
+    const checkpoint = join(dir, 'identity.json');
+    execFileSync(process.execPath, [child, '--admit-node'], { env: {
+      ...prepareEnv, CONTROL_SHA: controlSha, CLI_WORKFLOW_INPUTS: JSON.stringify(inputs), CLI_REQUEST_FILE: checkpoint,
+      WORKFLOW_REF: `${slug}/.github/workflows/release.yml@refs/heads/v0.3`,
+      GITHUB_ACTOR: 'happier-release-bot[bot]', GITHUB_TRIGGERING_ACTOR: 'happier-release-bot[bot]',
+    } });
+    identity = JSON.parse(await readFile(checkpoint, 'utf8'));
+  }
+  await writeFile(join(dir, 'fixture.json'), JSON.stringify({
+    identity,
+    prior: (rehearsal ? ['build'] : ['build', 'sign-darwin', 'publish']).map((phase, index) => ({ id: 900 + index, status: 'completed', conclusion: 'success',
+      head_sha: controlSha, display_title: `RELEASE node (61, cli-graph/cli:${phase}, ${sourceSha}, ${version})`, event: 'workflow_dispatch',
+      path: '.github/workflows/release.yml', actor: { login: 'happier-release-bot[bot]' }, repository: full, head_repository: full })),
+  }));
+  const env = { ...process.env, PATH: dir + delimiter + process.env.PATH, GH_FIXTURE: join(dir, 'fixture.json'), GH_EFFECTS: join(dir, 'effects'),
+    RELEASE_BOT_APP_ID: '1', RELEASE_BOT_PRIVATE_KEY: privateKey.export({ type: 'pkcs8', format: 'pem' }) };
+  const results = await executeHostedProduct(request, env);
+  if (rehearsal) {
+    assert.equal(results['cli:build'].run.id, 900);
+    await assert.rejects(() => executeHostedProduct({ ...request, rehearsal: false }, env), /node checkpoint/u);
+    await assert.rejects(() => readFile(join(dir, 'effects'), 'utf8'), { code: 'ENOENT' });
+  } else {
+    assert.equal(results['cli:publish'].run.id, 902);
+    assert.deepEqual((await readFile(join(dir, 'effects'), 'utf8')).trim().split('\n'), [`cli-graph/cli:verify ${version}`]);
+  }
 });
 
 test('npm and Docker publish a candidate branch from that branch', { skip: process.platform === 'win32' }, async (t) => {
@@ -281,13 +330,25 @@ test('a second interruption keeps the versions and deliveries the first resume a
 
 test('the alpha workflow saves the starting record before any candidate can be published', async () => {
   const { parse } = await import('yaml');
-  const { jobs } = parse(await readFile(new URL('../../../.github/workflows/nightly-alpha.yml', import.meta.url), 'utf8'), { merge: true });
+  const workflow = async (name) => parse(
+    await readFile(new URL(`../../../.github/workflows/${name}.yml`, import.meta.url), 'utf8'), { merge: true });
+  const { jobs } = await workflow('nightly-alpha');
+  const source = await workflow('release-source-validation');
+  const resolve = jobs.resolve_resume.steps.find(step => step.id === 'resolve');
+  const resolveSource = source.jobs.source_plan.steps.find(step => step.id === 'source_resume');
   const start = jobs.resolve_resume.steps.at(-1);
   const end = jobs.finalize.steps.at(-1);
   assert.equal(start.with.name, end.with.name);
   assert.equal(start.with.path, end.with.path);
   assert.equal(end.with.overwrite, true);
-  assert.match(start.if, /release_needed == 'true' && steps\.prepare\.outputs\.rehearsal == 'false'/u);
+  const { evaluate } = await import('../../release/releaseConditionsTestkit.mjs');
+  for (const rehearsal of [false, true]) {
+    const resume_rehearsal = evaluate(jobs.verify_source_ci.with.resume_rehearsal, { rehearsal });
+    assert.equal(evaluate(resolve.with.expected_rehearsal, { rehearsal }), rehearsal);
+    assert.equal(evaluate(resolveSource.with.expected_rehearsal, { resume_rehearsal }), rehearsal);
+    assert.equal(evaluate(start.if, {}, {}, {}, { prepare: { outputs: { release_needed: 'true', rehearsal: String(rehearsal) } } }), true);
+  }
+  assert.equal(evaluate(start.if, {}, {}, {}, { prepare: { outputs: { release_needed: 'false' } } }), false);
   assert.ok(jobs.candidates.needs.includes('resolve_resume'));
 });
 
@@ -306,7 +367,7 @@ test('refused SDKs are named in the alpha status and stay named when the run is 
   const full = { full_name: slug };
   const resumed = resolveReleaseResume({ status, downloadedDigest: digest,
     originRun: { id: 61, run_number: 1, path: '.github/workflows/nightly-alpha.yml', event: 'workflow_dispatch', status: 'completed',
-      conclusion: 'failure', head_sha: sourceSha, head_branch: 'v0.3', html_url: url, repository: full, head_repository: full },
+      conclusion: 'failure', head_sha: sourceSha, head_branch: 'v0.3', html_url: url, display_title: 'NIGHTLY — Alpha Releases', repository: full, head_repository: full },
     artifacts: [{ id: 5, name: 'happier-release-status-alpha', expired: false, digest, workflow_run: { id: 61, head_sha: sourceSha } }],
     expected: { repository: slug, workflowPath: '.github/workflows/nightly-alpha.yml', channel: 'alpha' } });
   assert.equal(resumed.completed.npm, true, 'the packages that were published are not published again');
