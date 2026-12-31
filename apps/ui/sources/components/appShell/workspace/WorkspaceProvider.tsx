@@ -203,13 +203,6 @@ export function WorkspaceProvider(props: Readonly<{
     const ownsHref = React.useCallback((href: string) => canHostRoutes
         && resolveDestinationRefFromHref(renderCatalog, href) !== null, [canHostRoutes, renderCatalog]);
     const ownsRoute = ownsHref(routeHref);
-    // Read the same canonical address as the retained host. A body at the old address cannot release the new one.
-    const launchHref = routeDestination && props.waitForLaunchBody ? hrefForDestinationRef(props.catalog, routeDestination) : null;
-    // The phone's dedicated Home is presented by Expo, outside the retained workspace catalog.
-    const standaloneHome = routeHref.split(/[?#]/, 1)[0] === PHONE_HOME_ROUTE;
-    const launchPathname = standaloneHome ? PHONE_HOME_ROUTE : launchHref?.split(/[?#]/, 1)[0];
-    const launchBodyMounted = useLaunchDestinationBodyMounted(launchPathname === '/' ? undefined : launchPathname);
-    useLaunchCurtainHold(props.waitForLaunchBody === true && (ownsRoute || standaloneHome) && !launchBodyMounted);
     const hostsMobileWeb = phone && Platform.OS === 'web' && (ownsRoute || newSessionOverlay);
     const hostsRoute = props.enabled || hostsMobileWeb || (entry && ownsRoute);
     const phoneTransport = phone && !hostsMobileWeb;
@@ -495,6 +488,24 @@ export function WorkspaceProvider(props: Readonly<{
             admittedWindowLocation: null as Readonly<{ href: string; backTarget: DestinationRef }> | null };
         return mounted;
     }, [isCurrentUiOwner, scopeKey, phoneTransport, navigationRef, Boolean(props.appWindow), props.appWindow?.chrome]);
+    const routePathname = routeHref.split(/[?#]/, 1)[0];
+    // The phone's dedicated Home is presented by Expo, outside the retained workspace catalog.
+    const standaloneHome = routePathname === PHONE_HOME_ROUTE;
+    const launchHref = routeDestination && props.waitForLaunchBody ? hrefForDestinationRef(props.catalog, routeDestination) : null;
+    let launchPathname = standaloneHome ? PHONE_HOME_ROUTE : launchHref?.split(/[?#]/, 1)[0];
+    // Cold phone admission can retain the Session body or select its projected Details page at the same URL.
+    // Wait for the projected page only once the adapter has actually admitted it.
+    if (launchHref && hostsMobileWeb && runtime.initialized && !inputPending && phoneTabHref) {
+        const projectedPathname = phoneTabHref.split(/[?#]/, 1)[0];
+        if (projectedPathname !== routePathname) {
+            const { entries, index } = runtime.adapter.history;
+            const target = entries[index]?.target;
+            const admittedPathname = target && hrefForDestinationRef(props.catalog, target)?.split(/[?#]/, 1)[0];
+            if (admittedPathname === projectedPathname) launchPathname = admittedPathname;
+        }
+    }
+    const launchBodyMounted = useLaunchDestinationBodyMounted(launchPathname === '/' ? undefined : launchPathname);
+    useLaunchCurtainHold(props.waitForLaunchBody === true && (ownsRoute || standaloneHome) && !launchBodyMounted);
     const eligible = (inputPending ? displayDestination : routeDestination) !== null;
     const appWindowRef = React.useRef(props.appWindow);
     appWindowRef.current = props.appWindow;
