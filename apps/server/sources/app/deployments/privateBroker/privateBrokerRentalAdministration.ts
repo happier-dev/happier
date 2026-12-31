@@ -115,9 +115,8 @@ export function createBrokerRentalAdministration(store: Store, settings: BrokerR
     async function proveRentalEntryGroups(header: BrokerEntryHeaderV1, candidate: BrokerPinnedEntryRow,
         fetch: Invocation['fetch'], signal: AbortSignal) {
         const versions = await listBrokerRentalEntryVersions(store.pool, header);
-        // A replacement may change the signed terms for future Starts. Only a key
-        // change under the same signed terms can move an existing rental.
-        const rentals = await listStandingBrokerRentals(store.pool, versions.map(row => row.entry_digest), header.settings.rental);
+        // New terms apply to later Starts. A standing rental keeps its own recorded choices and needs the key that still reaches it.
+        const rentals = await listStandingBrokerRentals(store.pool, versions.map(row => row.entry_digest));
         const proven = new Set<string>();
         const unanswered = new Set<string>();
         for (const { entry_digest, provider, native_result } of rentals) {

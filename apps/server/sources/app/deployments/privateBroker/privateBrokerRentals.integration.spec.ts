@@ -1971,7 +1971,10 @@ it.each([
         await storage.database.query('UPDATE broker_rental SET native_result = NULL, installation = NULL WHERE managed_id = $1', [recovering.managedId]);
         await storage.database.query('UPDATE broker_operation SET result = NULL WHERE operation_id = (SELECT start_operation_id FROM broker_rental WHERE managed_id = $1)',
             [recovering.managedId]);
-        const newestKey = await prepareRentalKey({ ...rotationScope, entryVersion: 3 }, rotationOwner, 'key-of-rental-account-b3', nextKey.digest);
+        // The administrator paused the provider and changed its limits before replacing the key.
+        const pausedScope = { ...rotationScope, settings: { rental: { ...rotationScope.settings.rental, provider: {
+            ...rotationScope.settings.rental.provider, state: 'paused' as const, machinesAtOnce: 1, standardHourUsd: 2, monthlySpendUsd: 5 } } } };
+        const newestKey = await prepareRentalKey({ ...pausedScope, entryVersion: 3 }, rotationOwner, 'key-of-rental-account-b3', nextKey.digest);
         failedInspectionKey = 'Bearer key-of-rental-account-b3';
         try {
             const refused = await sendRoutedJob(newestKey.payload);

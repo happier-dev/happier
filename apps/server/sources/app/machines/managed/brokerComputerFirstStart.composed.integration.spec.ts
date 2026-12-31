@@ -247,7 +247,7 @@ describe('a Broker-made computer\'s first start', () => {
         contentRoot: Uint8Array;
         /** The daemon takes its Run. Reaching the coordinator is the first step starting. */
         run(): Promise<Readonly<{ directory?: unknown; result: unknown; accounts?: unknown }>>;
-    }>) => Promise<void>, stepAccounts: readonly QualifiedConnectedAccountRef[] = [], mode: 'legacy' | 'schedule' | 'schedule-delete' | 'schedule-spending-skip' | 'manual' | 'manual-renew' | 'manual-input-wake' | 'manual-start-interrupted' | 'manual-pending-deadline' | 'manual-pending-pause-reply' | 'manual-pending-unused' | 'manual-chosen-stop' | 'manual-idle-stop' | 'manual-delete' | 'manual-long' | 'manual-early' | 'manual-lost' | 'manual-lost-computer' | 'manual-lost-computer-expired' | 'manual-refused' | 'manual-ordinary' | 'manual-wake-absent' | 'manual-wake-unconfirmed' | 'manual-wake-interrupted' | 'manual-review-wake-reply' | 'manual-review-stale-stop' | 'manual-review-start-reply' | 'manual-review-fallback' | 'manual-review-provider-archived-get' | 'manual-terms' | 'manual-ssh-restart' = 'legacy', accountMode: 'e2ee' | 'plain' = 'e2ee') {
+    }>) => Promise<void>, stepAccounts: readonly QualifiedConnectedAccountRef[] = [], mode: 'legacy' | 'schedule' | 'schedule-delete' | 'schedule-spending-skip' | 'manual' | 'manual-renew' | 'manual-input-wake' | 'manual-gone-running' | 'manual-gone-parked' | 'manual-start-interrupted' | 'manual-pending-deadline' | 'manual-pending-pause-reply' | 'manual-pending-unused' | 'manual-chosen-stop' | 'manual-idle-stop' | 'manual-delete' | 'manual-long' | 'manual-early' | 'manual-lost' | 'manual-lost-computer' | 'manual-lost-computer-expired' | 'manual-refused' | 'manual-ordinary' | 'manual-wake-absent' | 'manual-wake-unconfirmed' | 'manual-wake-interrupted' | 'manual-review-wake-reply' | 'manual-review-stale-stop' | 'manual-review-start-reply' | 'manual-review-fallback' | 'manual-review-provider-archived-get' | 'manual-terms' | 'manual-ssh-restart' = 'legacy', accountMode: 'e2ee' | 'plain' = 'e2ee') {
         await withConfiguredDaemonTestHome({ prefix: 'happier-broker-creation-setup-guest-' }, async () => {
             const homeId = `srv_${'r'.repeat(32)}`;
             const harness = await createLightSqliteHarness({
@@ -686,6 +686,7 @@ describe('a Broker-made computer\'s first start', () => {
                             web.sandboxes.delete(sandbox[0]);
                         },
                         loseProviderConnection: () => { web.state.isDown = true; },
+                        readProviderCalls: () => web.calls.length,
                         readProviderPauses: () => web.calls.filter(call => call.startsWith('POST /api/v1/sandboxes/') && call.endsWith('/stop')).length,
                         readProviderWakes: () => web.calls.filter(call => call.startsWith('POST /api/v1/sandboxes/') && call.endsWith('/resume')).length,
                     };
@@ -706,7 +707,7 @@ describe('a Broker-made computer\'s first start', () => {
                 };
                 async function proveManualAppStart() {
                     const { key, origin, receiptPublicKey, enrolledEntries, store, providerResourceIds, editTerms,
-                        loseProviderComputer, loseProviderConnection, readProviderPauses, readProviderWakes } = await prepareBrokerProviders();
+                        loseProviderComputer, loseProviderConnection, readProviderCalls, readProviderPauses, readProviderWakes } = await prepareBrokerProviders();
                     const homeHost = 'home.example.test';
                     const homeOrigin = docker ? await (async () => {
                         const tls = await createEphemeralTlsServerFixture({ additionalDnsNames: [homeHost] });
@@ -1360,7 +1361,7 @@ describe('a Broker-made computer\'s first start', () => {
                                 'SELECT managed_id, entry_digest FROM broker_rental WHERE managed_id IN ($1, $2)',
                                 [pressedManagedId, nextRental.managedId]);
                             expect(new Map(bindings.rows.map(row => [row.managed_id, row.entry_digest]))).toEqual(new Map([
-                                [pressedManagedId, enrolledEntries[1].broker.entryDigest], [nextRental.managedId, nextDigest],
+                                [pressedManagedId, nextDigest], [nextRental.managedId, nextDigest],
                             ]));
                             expect(readNativeState(pressedManagedId)).toBe('ready');
                             expect([await currentHolds(), providerResourceIds().length]).toEqual([2, 2]);
@@ -1476,6 +1477,24 @@ describe('a Broker-made computer\'s first start', () => {
                             const hold = await db.hostedSandboxLease.findUniqueOrThrow({ where: { id: lease.id } });
                             expect(hold.status).toBe(gone ? 'settled' : 'reserved');
                             expect(await currentHolds()).toBe(gone ? 0 : 1);
+                        } else if (mode === 'manual-gone-running' || mode === 'manual-gone-parked') {
+                            const { read, press } = await rentalControls(secondAccount, pressedManagedId);
+                            if (mode === 'manual-gone-parked') {
+                                expect(await press(MANAGED_POWER_SET_ACTION_ID_V1, 'stop')).toMatchObject({ ok: true });
+                                expect(await sweep()).toEqual([]);
+                                const { deleteAt } = (await read()).machine.hostedLifecycle!;
+                                advance(deleteAt! + 1);
+                            } else {
+                                loseProviderComputer(pressedManagedId);
+                                advance(lease.expiresAt.getTime() + 1);
+                            }
+                            expect(await sweep()).toEqual([]);
+                            expect((await read()).machine.allocation).toBe('confirmed-absent');
+                            expect(await db.hostedSandboxLease.findUniqueOrThrow({ where: { id: lease.id } })).toMatchObject({ status: 'settled' });
+                            expect([await currentHolds(), providerResourceIds().length, slotsFreed]).toEqual([0, 0, 1]);
+                            const calls = readProviderCalls();
+                            expect(await sweep()).toEqual([]);
+                            expect([readProviderCalls(), slotsFreed]).toEqual([calls, 1]);
                         } else if (mode === 'manual-input-wake') {
                             const { read, press } = await rentalControls(secondAccount, pressedManagedId);
                             expect(await press(MANAGED_POWER_SET_ACTION_ID_V1, 'stop')).toMatchObject({ ok: true });
@@ -2170,6 +2189,12 @@ describe('a Broker-made computer\'s first start', () => {
 
     it.each(['manual-wake-absent', 'manual-wake-unconfirmed'] as const)('reports a signed App Wake immediately (%s)', async mode => {
         await onBrokerGuest(async () => {}, [], mode);
+    }, 120_000);
+
+    it.each([
+        ['manual-gone-running', 'plain'], ['manual-gone-parked', 'plain'], ['manual-gone-running', 'e2ee'], ['manual-gone-parked', 'e2ee'],
+    ] as const)('settles a rental once when its computer is gone at the end (%s, %s)', async (mode, accountMode) => {
+        await onBrokerGuest(async () => {}, [], mode, accountMode);
     }, 120_000);
 
     it('holds a rental message from an unattended client and signs one Wake from the App Send', async () => {

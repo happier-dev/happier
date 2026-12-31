@@ -259,7 +259,7 @@ export async function reportHostedPresetProviderAbsence(row: StoredManagedMachin
         return machine.allocation === 'confirmed-absent';
     }
     const snapshot = ManagedMachinePresetStoredContentV1Schema.safeParse(readStoredOpaquePresetLaunch(row.launch).content);
-    if (!snapshot.success || snapshot.data.t !== 'encrypted') return false;
+    if (!snapshot.success) return false;
     const target = { homeId: row.homeId, managedId: row.id };
     const alreadyDeleting = row.desired === 'delete' && row.desiredWhen === 'now';
     const requestId = alreadyDeleting ? readManagedCurrentRequestId(row) : 'hosted-account-erasure-' + row.id;
