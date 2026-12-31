@@ -1797,6 +1797,39 @@ describe("pendingMessageService (shared sessions)", () => {
         expect(await read()).toMatchObject({ ok: true, answer: { localId: first } });
     });
 
+    it("withdraws an unclaimed kept answer without delivering it on resume", async () => {
+        const owner = await createAccount("withdraw-kept-answer");
+        const session = await createSession(owner.id);
+        const publisher = await createCurrentPendingPublisher({ accountId: owner.id, sessionId: session.id, installationId: randomUUID() });
+        const target = readStoredSessionMachineBinding(await db.session.findUniqueOrThrow({ where: { id: session.id },
+            select: { id: true, accountId: true, archivedAt: true, runtimeMachineTarget: true } }));
+        const kept = randomUUID().replaceAll("-", "");
+        const claimed = randomUUID().replaceAll("-", "");
+        for (const [position, localId] of [kept, claimed].entries()) {
+            await db.sessionPendingMessage.create({ data: {
+                sessionId: session.id, localId, authorAccountId: owner.id, position,
+                requestedAction: { v: 3, kind: "respond_to_agent" }, content: { t: "encrypted", c: "native-answer-cipher" },
+                inputAdmissionReceipt: { v: 1, kind: "native_answer", method: "session.user_action.answer", target,
+                    authorization: { kind: "session.permission.respond", sessionId: session.id,
+                        actor: { kind: "accountUser", accountId: owner.id, relationship: "owner" } } },
+                ...(localId === claimed ? { deliveryState: "delivering" } : {}),
+            } });
+        }
+        await withAuthenticatedTestApp(sessionPendingRoutes, async app => {
+            const withdraw = (localId: string) => app.inject({ method: "POST",
+                url: `/v2/sessions/${session.id}/pending/${localId}/withdraw`,
+                headers: { "x-test-user-id": owner.id }, payload: {} });
+            const withdrawn = await withdraw(kept);
+            expect(withdrawn.statusCode).toBe(200);
+            expect(withdrawn.json()).toMatchObject({ ok: true, outcome: "removed" });
+            expect((await withdraw(claimed)).json()).toMatchObject({ ok: true, outcome: "delivery_unknown" });
+        });
+        expect(await listPendingMessages({ actorUserId: owner.id, sessionId: session.id, includeNativeAnswers: true, includeDiscarded: true }))
+            .toMatchObject({ ok: true, pending: [{ localId: claimed }] });
+        expect(await inTx(tx => readPendingNativeAnswerForPublisherInTx(tx, { authority: publisher, waitingLocalIds: [claimed] })))
+            .toEqual({ ok: true, answer: null });
+    });
+
     it("keeps the typed cause of a refused answer for the person who gave it", async () => {
         const owner = await createAccount("refused-answer");
         const session = await createSession(owner.id);

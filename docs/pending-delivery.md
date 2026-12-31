@@ -165,9 +165,9 @@ runner names it in `waitingLocalIds` and Home hands out the next one. Answers to
 the same request keep their order. An older Home refuses that field, and its later
 answers wait behind the first.
 
-An explicit Session Stop or Archive ends the kept answers and withdraws their
-wake, also when the runner is already gone (`retireAnswersOfStoppedSession`). This
-differs from a message on purpose: an answer belongs to one question, which Stop
+A Session Stop through Home or an Archive ends the kept answers and withdraws
+their wake, also when the runner is already gone (`retireAnswersOfStoppedSession`).
+This differs from a message on purpose: an answer belongs to one question, which Stop
 ends, while a message stands by itself and stays in Pending. A
 lost process doesn't: its answer stays queued until the Session is resumed. In
 the app the answer itself resumes it, once it is kept, where the person's message
@@ -177,7 +177,9 @@ an answer from a phone notice in the background or from an agent: it stays queue
 The restarted Agent closes its old question, so a kept answer to it goes to the
 Session once, as a message that names the question, also when the Agent
 asks the same again; that new question stays open. A kept permission ends with
-`permission_request_not_found` and acts on nothing.
+`permission_request_not_found` and acts on nothing. When you stop the Session on
+its own computer, kept answers stay visible and waiting, and you can dismiss them
+or resume the Session.
 
 While no runner holds the Session, Home accepts a new answer unless the Session
 is archived or its last turn was cancelled, and starts nothing for it. Once the

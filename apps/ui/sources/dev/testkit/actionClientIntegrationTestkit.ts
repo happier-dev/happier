@@ -620,6 +620,50 @@ export async function connectUiActionClient(params: Readonly<{ serverUrl: string
                         const { active, presence, latestTurnStatus } = session;
                         return { state, stop: shouldShowAbortButtonForSessionState(state, actionRequiredReason), active, presence, latestTurnStatus, followEnded };
                     },
+                    readPending: async () => {
+                        const accountLifetime = captureActiveServerAccountScopeLifetime();
+                        if (!accountLifetime) throw new Error('The opened Session has no signed-in Account');
+                        await sync.fetchPendingMessages(sessionId, undefined, undefined, { reason: 'session_open', accountLifetime });
+                    },
+                    keptAnswerId: async (request: Readonly<{ id: string; turnId?: string; createdAt: number }>) => {
+                        const { readWaitingSessionAnswerMessage } = await import('@/sync/engine/pending/readWaitingSessionAnswer');
+                        const queue = storage.getState().sessionPending[sessionId]?.messages;
+                        return readWaitingSessionAnswerMessage(queue, request, getActiveServerAccountScope())?.localId ?? null;
+                    },
+                    /** The real question card on the reopened App's transcript. */
+                    renderKeptAnswer: async (request: Readonly<{ id: string; turnId?: string; createdAt: number }>) => {
+                        const [
+                            { createElement }, { renderScreen }, { AppPaneProvider }, { InjectedAuthProvider },
+                            { AppSessionTranscriptSourceProvider }, { SessionViewerSourceAccountScopeProvider }, { AskUserQuestionView },
+                        ] = await Promise.all([
+                            import('react'), import('./render/renderScreen'), import('@/components/appShell/panes/AppPaneProvider'),
+                            import('@/auth/context/AuthContext'),
+                            import('@/components/sessions/transcript/source/appSessionTranscriptSource'),
+                            import('@/components/sessions/viewer/SessionViewerSourceAccountScope'),
+                            import('@/components/tools/renderers/workflow/AskUserQuestionView'),
+                        ]);
+                        const state = storage.getState();
+                        const session = state.sessions[sessionId];
+                        if (!session) throw new Error('The opened Session left the App');
+                        const messagesById = state.sessionMessages[sessionId]?.messagesById ?? {};
+                        const tool = Object.values(messagesById).find(message => message.kind === 'tool-call'
+                            && (message.tool.permission?.id === request.id || message.tool.id === request.id));
+                        if (tool?.kind !== 'tool-call') throw new Error('The reopened transcript has no question for the kept answer');
+                        const card = createElement(AskUserQuestionView, {
+                            tool: tool.tool, messageId: tool.id, sessionId, serverId, metadata: session.metadata, messages: tool.children,
+                        });
+                        const page = createElement(SessionViewerSourceAccountScopeProvider, {
+                            accountLifetime: captureActiveServerAccountScopeLifetime(),
+                            children: createElement(AppSessionTranscriptSourceProvider, { sessionId, serverId, children: card }),
+                        });
+                        const app = createElement(AppPaneProvider, { children: page });
+                        const screen = await renderScreen(createElement(InjectedAuthProvider, { credentials: params.credentials, children: app }));
+                        try {
+                            return { text: screen.getTextContent(), waiting: screen.findHostByTestId('ask-user-question.answer-waiting') !== null };
+                        } finally {
+                            await screen.unmount();
+                        }
+                    },
                     /** The chosen answer shown on the exact question's settled transcript card. */
                     settledQuestion: async (request: Readonly<{ id: string; createdAt: number }>) => {
                         const { resolveRecordedAskUserQuestionSubtitle } = await import('@/components/tools/renderers/workflow/askUserQuestionContent');

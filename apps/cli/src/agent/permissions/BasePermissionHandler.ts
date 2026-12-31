@@ -69,7 +69,7 @@ import { HAPPIER_ACTION_REQUEST_SOURCE, isAgentStructuredQuestionRequest, isDura
 import { admitManagerQuestionAnswer, isQuestionHandoverSession, readQuestionManagerMove, resolveInitialQuestionHandler, resolveOfflineQuestionHandler } from './sessionQuestionManager';
 import { normalizeStructuredQuestionPermissionAnswers, readStructuredQuestionPermissionQuestions } from './structuredQuestionAnswers';
 import { admitPermissionResponseMode, nativePermissionResult, projectNativePermissionChoiceAvailability, resolveMediatedNativePermissionChoice, resolveNativePermissionChoice, resolvePlainNativePermissionChoice } from './nativePermissionChoice';
-import { AgentStateRequestStore, isQuestionClosedByRestart } from './agentStateRequestStore';
+import { AgentStateRequestStore, FOREGROUND_TURN_STOPPED_REASON, isQuestionClosedForKeptAnswer } from './agentStateRequestStore';
 import { markPermissionRefusalByPerson } from './markPermissionRefusalByPerson';
 import type {
     AgentStateRequestResponseTarget,
@@ -4032,8 +4032,8 @@ export abstract class BasePermissionHandler {
             pendingNativeOnly: true,
         });
         let outcome = await give();
-        // The restarting Agent can close its old question while the first try is on its way to it.
-        if (outcome.status === 'not_found' && isQuestionAnswer && isQuestionClosedByRestart(
+        // Stopping or restarting the Agent can close its question during the first attempt.
+        if (outcome.status === 'not_found' && isQuestionAnswer && isQuestionClosedForKeptAnswer(
             this.session.getAgentStateSnapshot?.()?.completedRequests?.[parsed.data.id])) outcome = await give();
         if (outcome.status === 'resolved') return 'applied';
         if (outcome.status === 'waiting') return 'waiting';
@@ -4129,17 +4129,18 @@ export abstract class BasePermissionHandler {
                         if (response.approved === false) return { status: 'resolved' };
                         if (response.approved !== true) return { status: 'not_found' };
                         const form = { toolName: completed.tool, toolInput: completed.arguments, questionV1: completed.questionV1 };
-                        if (isQuestionClosedByRestart(completed) && asksForSecret(form)) return { status: 'not_found' };
+                        const closedForKeptAnswer = isQuestionClosedForKeptAnswer(completed);
+                        if (closedForKeptAnswer && asksForSecret(form)) return { status: 'not_found' };
                         const answered = normalizeStructuredQuestionPermissionAnswers({
                             ...form,
                             answers: response.answers ?? {},
                             ...(response.answerDetails === undefined ? {} : { answerDetails: response.answerDetails }),
                         });
-                        if (isQuestionClosedByRestart(completed)) {
+                        if (closedForKeptAnswer) {
                             if (!answered) return { status: 'invalid', cause: QUESTION_ANSWER_MISMATCH };
                             // No Agent waits for it any more, so the person's words go to the Session as a message.
                             return await this.requestStore.completeRequest({
-                                requestId: response.id, questionClosedByRestart: { createdAt: completed.createdAt },
+                                requestId: response.id, closedQuestionOccurrence: { createdAt: completed.createdAt },
                                 status: 'approved', decision: 'approved', structuredAnswersV1: answered.answers,
                                 ...(answered.answerDetails === undefined ? {} : { answerDetails: answered.answerDetails }),
                                 ...(options.answeredBy ? { answeredBy: options.answeredBy } : {}),
@@ -5215,7 +5216,7 @@ export abstract class BasePermissionHandler {
      */
     reset(options?: Readonly<{ scope: 'foreground' | 'agent_restart' }>): Promise<void> {
         // Stop withdraws foreground prompts while shared Run/policy owners stay alive.
-        if (options?.scope === 'foreground') return this.cancelPendingRequests('Foreground turn stopped', options.scope);
+        if (options?.scope === 'foreground') return this.cancelPendingRequests(FOREGROUND_TURN_STOPPED_REASON, options.scope);
         if (this.resetPromise) {
             logger.debug(`${this.getLogPrefix()} Reset already in progress, awaiting active cleanup`);
             return this.resetPromise;

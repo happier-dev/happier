@@ -50,6 +50,8 @@ import {
 import type { SessionPendingPreparedFirstResendRequiredV1, SessionPendingPreparedFirstWaitingV1 } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
 import { publishSessionArchiveTransition } from '@/app/session/archive/publishSessionArchiveTransition';
 import { transitionSessionArchiveStateInTx } from '@/app/session/archive/transitionSessionArchiveStateInTx';
+import { withdrawRetainedPendingNativeAnswerInTx } from "./retainedPendingNativeAnswer";
+import type { RemainingNativeRequestCountsV1 } from '@happier-dev/protocol/sessions/personal/viewer';
 import { isRetainedPendingContextForPublisherInTx, placeInputAdmissionReceipt } from './retainedPendingContext';
 import { SessionRuntimeIssueV1Schema, type SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { projectSessionRuntimeIssueMetadataV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueMetadataV1';
@@ -899,7 +901,7 @@ export async function listPendingMessages(
         }
     }
     const queuedWhere = { sessionId, targetExecutionRunId, status: "queued" as const, ...visibility };
-    const discardedWhere = { ...buildVisiblePendingDiscardedWhere(sessionId, targetExecutionRunId), ...visibility };
+    const discardedWhere = { ...buildVisiblePendingDiscardedWhere(sessionId, targetExecutionRunId, params.includeNativeAnswers), ...visibility };
 
     try {
         if (targetExecutionRunId !== null) {
@@ -4829,7 +4831,7 @@ export async function updatePendingMessage(params: {
 }
 
 export type DeletePendingMessageResult =
-    | { ok: true; outcome?: PendingMessageWithdrawOutcomeV1; pendingVersion: number; pendingCount: number; pendingBlockedCount: number; recipientCursors: RecipientCursor[]; meaningfulActivityAt?: Date }
+    | { ok: true; outcome?: PendingMessageWithdrawOutcomeV1; remainingNativeRequestCountsV1?: RemainingNativeRequestCountsV1; pendingVersion: number; pendingCount: number; pendingBlockedCount: number; recipientCursors: RecipientCursor[]; meaningfulActivityAt?: Date }
     | { ok: false; error: PendingSessionAccessError | "forbidden" | "invalid-params" | "delivery-settlement-conflict" | "internal" };
 
 export async function deletePendingMessage(params: {
@@ -4871,7 +4873,8 @@ export async function deletePendingMessage(params: {
             await acquireSessionAccountCursorLocksInTx(tx, [sessionId], [],
                 retirementCandidate ? { includeLifecyclePublications: true } : undefined);
             return deletePendingMessageInTx(tx, { sessionId, localId, targetExecutionRunId, withdraw: params.withdraw === true,
-                withdrawReason: params.withdrawReason, preparedBirthOwnerAccountId: retirementCandidate ? actorUserId : undefined });
+                withdrawReason: params.withdrawReason, nativeAnswerAuthorAccountId: actorUserId,
+                preparedBirthOwnerAccountId: retirementCandidate ? actorUserId : undefined });
         }));
     } catch {
         return { ok: false, error: "internal" };
@@ -5035,7 +5038,7 @@ async function markWithdrawnTranscriptInputInTx(tx: Tx, input: Readonly<{ sessio
 }
 
 async function deletePendingMessageInTx(tx: Tx, {
-    sessionId, localId, targetExecutionRunId, withdraw, withdrawReason, requiredAuthorAccountId, preparedBirthOwnerAccountId,
+    sessionId, localId, targetExecutionRunId, withdraw, withdrawReason, requiredAuthorAccountId, preparedBirthOwnerAccountId, nativeAnswerAuthorAccountId,
 }: Readonly<{
     sessionId: string;
     localId: string;
@@ -5044,6 +5047,7 @@ async function deletePendingMessageInTx(tx: Tx, {
     withdrawReason?: SessionPendingWithdrawReasonV1;
     requiredAuthorAccountId?: string;
     preparedBirthOwnerAccountId?: string;
+    nativeAnswerAuthorAccountId?: string;
 }>): Promise<PendingPublicationFields<DeletePendingMessageResult>> {
     const author = requiredAuthorAccountId === undefined ? {} : { authorAccountId: requiredAuthorAccountId };
     const existing = await tx.sessionPendingMessage.findUnique({
@@ -5051,6 +5055,10 @@ async function deletePendingMessageInTx(tx: Tx, {
         select: { status: true, deliveryState: true, deliveryBlockedReason: true, discardedReason: true, providerAction: true,
             replyProgress: true, deliveryFailure: true, inputAdmissionReceipt: true, authorAccountId: true },
     });
+    if (!existing && withdraw && withdrawReason === undefined && targetExecutionRunId === null && nativeAnswerAuthorAccountId !== undefined) {
+        const removedAnswer = await withdrawRetainedPendingNativeAnswerInTx(tx, { sessionId, localId, authorAccountId: nativeAnswerAuthorAccountId });
+        if (removedAnswer) return removedAnswer;
+    }
     if (requiredAuthorAccountId !== undefined && !existing) {
         return { ok: true, ...(await readCurrentPendingMutationState(tx, sessionId)), outcome: 'delivery_unknown' } as const;
     }

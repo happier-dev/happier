@@ -8,6 +8,7 @@ import { installPersonFirstUseAnswerBoundary, connectUiPersonActionClient } from
 import {
   SESSION_MESSAGE_SEND_ACTION_ID_V1,
   SESSION_OPEN_ACTION_ID_V1,
+  SESSION_PENDING_WITHDRAW_ACTION_ID_V1,
   SESSION_PERMISSION_RESPOND_ACTION_ID_V1,
   SESSION_SPAWN_NEW_ACTION_ID_V1,
   SESSION_STATUS_GET_ACTION_ID_V1,
@@ -19,6 +20,7 @@ import {
   CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
 } from '@happier-dev/protocol';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/rpc/socketTransport';
+import { SessionPendingWithdrawResultV1Schema } from '@happier-dev/protocol/sessions/control/pendingWithdrawV1';
 import { SessionStatusResultSchema } from '@happier-dev/protocol/sessions/control/contract';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import {
@@ -249,15 +251,17 @@ describe.each(['e2ee', 'plain'] as const)('native replies on a %s Account', acco
     return createdAt;
   }
 
-  async function answerJourney(answer: AnswerCase, delivery: 'awake' | 'recover' | 'inactive' | 'stop' | 'restart' | 'lost' | 'before-vendor' | 'after-vendor') {
+  async function answerJourney(answer: AnswerCase, delivery: 'awake' | 'recover' | 'inactive' | 'stop' | 'local-stop' | 'local-stop-withdraw' | 'restart' | 'lost' | 'before-vendor' | 'after-vendor') {
     const fixture = home!;
     const { sessionId, prompt } = await startOpenRequest(answer).catch((cause: unknown) => {
       throw new Error('Could not start the fixture Session', { cause });
     });
+    const locallyStopped = delivery === 'local-stop' || delivery === 'local-stop-withdraw';
+    const resumes = delivery === 'restart' || delivery === 'local-stop';
     const cut = delivery === 'before-vendor' || delivery === 'after-vendor';
     const sleepDaemon = delivery !== 'awake' && !cut;
     // Read as a message after a restart, these words make the native provider ask its question again.
-    const residue = `${delivery === 'restart' ? 'open question again: ' : ''}answer-survives-${answer.kind}-${randomUUID()}`;
+    const residue = `${resumes ? 'open question again: ' : ''}answer-survives-${answer.kind}-${randomUUID()}`;
     const queuedPrompt = delivery === 'recover' ? `ordinary compose waits for native answer ${randomUUID()}` : undefined;
     const ui = await connectOwnerApp().catch((cause: unknown) => {
       throw new Error('Could not connect the answering App', { cause });
@@ -433,12 +437,17 @@ describe.each(['e2ee', 'plain'] as const)('native replies on a %s Account', acco
       page = undefined;
       await ui.close();
       uiClosed = true;
-      if (delivery === 'stop') {
+      if (locallyStopped) {
         const { httpPort, controlToken } = machine.daemon.state;
         const stopped = await daemonControlPostJson<{ status: string }>({
           port: httpPort, controlToken, path: '/stop-session', body: { sessionId },
         });
         expect(stopped).toMatchObject({ status: 200, data: { status: 'stopped' } });
+      }
+      if (delivery === 'stop') {
+        // Home can reach the machine over its control socket while the Session cannot take the kept answer.
+        interruptDelivery = (direction, packet) => direction === 'fromGuest' && packet.startsWith('40')
+          && packet.includes('"clientType":"session-scoped"') && packet.includes(`"sessionId":${JSON.stringify(sessionId)}`);
       }
       if (delivery === 'restart' || delivery === 'lost') {
         const runnerPid = await readTrackedRunnerPid({ daemon: machine.daemon.state, sessionId });
@@ -452,7 +461,7 @@ describe.each(['e2ee', 'plain'] as const)('native replies on a %s Account', acco
         released = true;
       }
 
-      if (delivery === 'stop' || delivery === 'restart' || delivery === 'lost') {
+      if (delivery === 'stop' || locallyStopped || resumes || delivery === 'lost') {
         const reopened = await connectOwnerApp();
         let reopenFailed = false;
         try {
@@ -463,11 +472,24 @@ describe.each(['e2ee', 'plain'] as const)('native replies on a %s Account', acco
           const kept = { status: 'queued', deliveryState: null, discardedReason: null, envelope };
           const ended = { ...kept, status: 'discarded', discardedReason: 'permission_request_not_found' };
           if (delivery === 'stop') {
+            await waitFor(() => reopened.isMachineControlReady(machine.target.machineId), {
+              timeoutMs: 60_000, context: 'the App can Stop the Session through Home',
+            });
+            expect(await readRetainedAnswer(sessionId)).toEqual([kept]);
+            const stopped = await reopened.executeConfirmed(SESSION_STOP_ACTION_ID_V1, { sessionId }, {
+              ...actionContext, serverId: reopened.serverId, actionRequestId: randomUUID(),
+            });
+            expect(stopped, JSON.stringify(stopped)).toMatchObject({ ok: true, result: { sessionId, stopped: true } });
             await waitFor(async () => (await readRetainedAnswer(sessionId)).some(row => row.status === 'discarded'), {
               timeoutMs: 60_000,
               context: 'the ended answer is settled automatically',
             });
             expect(await readRetainedAnswer(sessionId)).toEqual([ended]);
+          } else if (locallyStopped) {
+            await waitFor(async () => (await fetchSessionV2(fixture.server.baseUrl, owner.auth.token, sessionId)).active === false, {
+              timeoutMs: 60_000, context: 'Home learns that the Session stopped on its own computer',
+            });
+            expect(await readRetainedAnswer(sessionId)).toEqual([kept]);
           } else {
             await waitFor(async () => (await fetchSessionV2(fixture.server.baseUrl, owner.auth.token, sessionId)).latestTurnStatus === 'failed', {
               timeoutMs: 60_000, intervalMs: 250,
@@ -502,11 +524,45 @@ describe.each(['e2ee', 'plain'] as const)('native replies on a %s Account', acco
             expect(await readRetainedAnswer(sessionId)).toEqual([ended]);
             expect((await nativeHistory()).some(entry => entry.event === 'prompt' && entry.text?.includes(residue))).toBe(false);
           }
-          if (delivery === 'restart') {
+          if (locallyStopped) {
+            const stoppedPage = await reopened.openSession(sessionId);
+            try {
+              const answeredRequest = { id: request.requestId, turnId: request.turnId, createdAt: requestCreatedAt };
+              await Promise.all([stoppedPage.readAgain(), stoppedPage.readPending()]);
+              const waiting = () => stoppedPage.keptAnswerId(answeredRequest);
+              await waitFor(async () => (await waiting()) !== null, {
+                timeoutMs: 60_000, context: 'the reopened App reads the kept answer while the Session is stopped',
+              });
+              const localId = await waiting();
+              const rendered = await stoppedPage.renderKeptAnswer(answeredRequest);
+              expect.soft(rendered.waiting, JSON.stringify(rendered)).toBe(true);
+              expect.soft(rendered.text).toContain(residue);
+              if (!localId) throw new Error('The kept answer lost its Home receipt');
+              if (delivery === 'local-stop-withdraw') {
+                const withdrawn = await reopened.executeConfirmed(SESSION_PENDING_WITHDRAW_ACTION_ID_V1, {
+                  sessionId, localId,
+                }, { ...actionContext, serverId: reopened.serverId, actionRequestId: randomUUID() });
+                expect(withdrawn, JSON.stringify(withdrawn)).toMatchObject({ ok: true });
+                if (!withdrawn.ok) throw new Error(`Withdraw refused: ${withdrawn.errorCode}`);
+                expect(SessionPendingWithdrawResultV1Schema.parse(withdrawn.result)).toEqual({ outcome: 'removed' });
+                await waitFor(async () => (await waiting()) === null, {
+                  timeoutMs: 60_000, context: 'the App removes the withdrawn answer while the Session remains stopped',
+                });
+                expect(await readRetainedAnswer(sessionId)).toEqual([{ ...ended, discardedReason: 'cancelled' }]);
+                expect((await stoppedPage.renderKeptAnswer(answeredRequest)).waiting).toBe(false);
+                expect(await stoppedPage.status()).toMatchObject({ active: false });
+              }
+            } finally { stoppedPage.close(); }
+          }
+          if (resumes) {
             const resumed = await reopened.executeConfirmed(SESSION_OPEN_ACTION_ID_V1, { sessionId, intent: 'resume' }, {
               ...actionContext, serverId: reopened.serverId, actionRequestId: randomUUID(),
             });
             expect(resumed, JSON.stringify(resumed)).toMatchObject({ ok: true });
+            await waitFor(async () => (await readRetainedAnswer(sessionId)).some(row => row.status === 'discarded'), {
+              timeoutMs: 60_000, context: 'the resumed runner settles the kept answer at Home',
+            });
+            expect(await readRetainedAnswer(sessionId)).toEqual([{ ...ended, discardedReason: 'native_answer_applied' }]);
             const arrived = async () => (await nativeHistory()).filter(entry => entry.event === 'prompt' && entry.text?.includes(residue));
             await waitFor(async () => (await arrived()).length > 0, {
               timeoutMs: 60_000,
@@ -522,7 +578,6 @@ describe.each(['e2ee', 'plain'] as const)('native replies on a %s Account', acco
             const open = (await requests(reopened)).filter(item => item.kind === requestKind);
             expect(open).toHaveLength(1);
             expect(open[0]!.requestId).not.toBe(request.requestId);
-            expect(await readRetainedAnswer(sessionId)).toEqual([{ ...ended, discardedReason: 'native_answer_applied' }]);
             // The kept words answered the old question only; the new one waits for its own answer.
             const repliesAfterRestart = async () => (await nativeHistory()).filter(entry =>
               entry.event === 'request response' && entry.port === message.port);
@@ -614,7 +669,7 @@ describe.each(['e2ee', 'plain'] as const)('native replies on a %s Account', acco
       }
       throw error;
     } finally {
-      if (cut) interruptDelivery = undefined;
+      if (cut || delivery === 'stop') interruptDelivery = undefined;
       const cleanupFailures: unknown[] = [];
       if (!released) {
         try { gate?.release(); } catch (error) { cleanupFailures.push(error); }
@@ -933,7 +988,15 @@ describe.each(['e2ee', 'plain'] as const)('native replies on a %s Account', acco
     await answerJourney(answer, 'inactive');
   }, 420_000);
 
-  it('keeps the Session stopped after a previously accepted answer and reconnect', async () => {
+  it('resumes a locally stopped Session with its kept answer once', async () => {
+    await answerJourney(answers[2], 'local-stop');
+  }, 300_000);
+
+  it('lets the person withdraw a kept answer while the locally stopped Session stays stopped', async () => {
+    await answerJourney(answers[2], 'local-stop-withdraw');
+  }, 180_000);
+
+  it('keeps the Session stopped and ends its kept answer when the person Stops through Home', async () => {
     await answerJourney(answers[0], 'stop');
   }, 180_000);
 

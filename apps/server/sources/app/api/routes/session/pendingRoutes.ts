@@ -1124,6 +1124,7 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
                 sessionId,
                 changedByAccountId: request.userId,
                 pendingCount: res.pendingCount,
+                remainingNativeRequestCountsV1: res.remainingNativeRequestCountsV1,
                 pendingBlockedCount: res.pendingBlockedCount,
                 pendingVersion: res.pendingVersion,
                 ...(request.params.runId ? { recipient: { kind: "execution_run" as const, runId: request.params.runId } } : {}),

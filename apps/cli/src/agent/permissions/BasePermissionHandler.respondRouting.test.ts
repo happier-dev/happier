@@ -291,13 +291,10 @@ describe('BasePermissionHandler permission-response routing (gap 28/29)', () => 
     } finally { store.dispose(); }
   });
 
-  it.each([
-    { stop: 'while its process ran', question: 'permission_request_not_found', words: 0 },
-    // Nobody was there to withdraw the question, and its turn stays failed.
-    { stop: 'after its process was lost', question: 'applied', words: 1 },
-  ] as const)('ends a permission answer that arrives after a Stop $stop, and shows what a question answer does', async ({ stop, question, words }) => {
+  it.each(['a local Stop', 'process loss'] as const)('delivers only the kept question answer after %s', async (endedBy) => {
+    const stoppedLocally = endedBy === 'a local Stop';
     const session = new FakeSession();
-    session.turns = [['asked', stop === 'while its process ran' ? 'cancelled' : 'failed']];
+    session.turns = [['asked', stoppedLocally ? 'cancelled' : 'failed']];
     const ended = new ProviderEnforcedPermissionHandler(session as never, { logPrefix: '[Stopped Session]' });
     const input = { questions: [{ id: 'color', question: 'Color?', options: [{ id: 'Blue', label: 'Blue' }] }] };
     const waiters = [ended.handleToolCall('question', 'AskUserQuestion', input, { turnId: 'asked' }),
@@ -306,11 +303,11 @@ describe('BasePermissionHandler permission-response routing (gap 28/29)', () => 
     await vi.waitFor(() => expect(Object.keys(session.agentState.requests)).toEqual(['question', 'permission']));
     const createdAt = { question: session.agentState.requests.question.createdAt, permission: session.agentState.requests.permission.createdAt };
     const left = structuredClone(session.agentState);
-    if (stop === 'while its process ran') await ended.reset({ scope: 'foreground' });
+    if (stoppedLocally) await ended.reset({ scope: 'foreground' });
 
     const resumed = new FakeSession();
     resumed.turns = session.turns;
-    resumed.agentState = stop === 'while its process ran' ? structuredClone(session.agentState) : left;
+    resumed.agentState = stoppedLocally ? structuredClone(session.agentState) : left;
     const handler = new ProviderEnforcedPermissionHandler(resumed as never, { logPrefix: '[Resumed after Stop]' });
     const reply = vi.fn(async (_dispatch: Readonly<{ requestId: string }>) => true);
     resumed.getAgentStateRequestStore()!.registerResponseTargetHandler('session_question_answer', reply);
@@ -319,8 +316,8 @@ describe('BasePermissionHandler permission-response routing (gap 28/29)', () => 
         requestCreatedAt: createdAt.permission, approved: true, decision: 'approved' })).resolves.toBe('permission_request_not_found');
       expect(resumed.agentState.completedRequests.permission?.status).not.toBe('approved');
       await expect(keptAnswer(resumed, RPC_METHODS.SESSION_USER_ACTION_ANSWER, { id: 'question', turnId: 'asked',
-        requestCreatedAt: createdAt.question, approved: true, answers: { color: ['Blue'] } })).resolves.toBe(question);
-      expect(reply).toHaveBeenCalledTimes(words);
+        requestCreatedAt: createdAt.question, approved: true, answers: { color: ['Blue'] } })).resolves.toBe('applied');
+      expect(reply).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ requestId: 'question' }));
     } finally {
       await handler.reset();
       await ended.reset();

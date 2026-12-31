@@ -68,6 +68,8 @@ function askingComputer(facts: Readonly<Record<string, unknown>> = {}, isSecret 
             return applyKept(received, received.content.v);
         },
         restart: () => handler.cancelByPlugin('agent', 'agent_runtime_replaced'),
+        stop: () => handler.reset({ scope: 'foreground' }),
+        reopen: () => new ProviderEnforcedPermissionHandler(session as never, { logPrefix: '[Resumed question]' }),
         holder: () => session.agentState.requests?.question?.currentHandler,
         settled: () => session.agentState.completedRequests?.question,
     };
@@ -154,6 +156,20 @@ describe('giving a waiting question away', () => {
         expect(computer.settled()).toMatchObject({
             status: 'approved', answeredBy: { kind: 'person', accountId: 'sam' }, structuredAnswersV1: answers,
             responseTarget: { kind: 'session_question_answer' },
+        });
+    });
+
+    it('sends the exact kept answer to the Session after Stop closed its question', async () => {
+        const computer = askingComputer({}, false, 'occurrence');
+        await computer.stop();
+        expect(computer.settled()).toMatchObject({ status: 'canceled', reason: 'Foreground turn stopped' });
+        computer.reopen();
+
+        await expect(computer.kept('alex', { ...answer(), requestCreatedAt: 99 })).resolves.toBe('permission_request_not_found');
+        await expect(computer.kept('alex', answer())).resolves.toBe('applied');
+        await expect(computer.kept('alex', answer())).resolves.toBe('applied');
+        expect(computer.settled()).toMatchObject({ status: 'approved', structuredAnswersV1: answers,
+            responseTarget: { kind: 'session_question_answer', sessionId: 'asker', sourceTurnId: occurrence.turnId },
         });
     });
 
