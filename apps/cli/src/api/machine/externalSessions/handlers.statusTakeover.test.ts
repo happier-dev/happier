@@ -56,6 +56,7 @@ vi.mock('@/configuration', () => ({
     happyHomeDir: '/tmp/happier-test-home',
     logsDir: privateLogsDir,
     publicReleaseRing: 'stable',
+    organizationPolicy: { status: 'absent' },
     isDaemonProcess: false,
   },
 }));
