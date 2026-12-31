@@ -57,10 +57,10 @@ function isUnknown(code: string | undefined): boolean {
 }
 
 function writeFailure(failure: UiScmActionFailure, dispatched: boolean): AppMapWriteResult {
-    const codes = [failure.errorCode, failure.actionErrorCode];
-    if (isScmActionNotRun(failure) || codes.includes('approval_required') || codes.some(isActionApprovalDeclinedErrorCode)) return { kind: 'not_run' };
+    const { errorCode } = failure;
+    if (isScmActionNotRun(failure) || errorCode === 'approval_required' || isActionApprovalDeclinedErrorCode(errorCode)) return { kind: 'not_run' };
     const message = failureMessage(failure);
-    return dispatched && failure.effectAttempted !== false && codes.some(isUnknown)
+    return dispatched && failure.effectAttempted !== false && isUnknown(errorCode)
         ? { kind: 'unknown', message } : { kind: 'refused', message };
 }
 
@@ -85,10 +85,12 @@ async function openWriter(lifetime: ServerAccountScopeLifetime, scope: Workspace
     if (commit) ways.push('commit');
     if (!ways.length) return null;
 
+    const { hostingProvider } = snapshot;
+    const hostedName = hostingProvider && 'nameWithOwner' in hostingProvider && typeof hostingProvider.nameWithOwner === 'string' ? hostingProvider.nameWithOwner : '';
     const target = workspaceFileSystemTargetFromScope(scope);
     const pending: Partial<Record<AppMapWriteWay, Pending>> = {};
     return {
-        repository: snapshot.hostingProvider?.nameWithOwner || leafFolderName(rootPath) || 'app',
+        repository: hostedName || leafFolderName(rootPath) || 'app',
         visibility: 'unknown',
         ways,
         branch: commit?.branch ?? pullRequest!.branch,

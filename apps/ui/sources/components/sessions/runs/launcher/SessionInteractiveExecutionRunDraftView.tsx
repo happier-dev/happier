@@ -390,7 +390,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
     const startingPlace = useDiscussionWorkflowProject(placeLifetime, choosingReviewWorkspace).target;
     const startingWorkspace = React.useMemo(() => startingPlace && isWorkflowProjectTarget(startingPlace)
         ? { machineId: startingPlace.machineId, cwd: startingPlace.directory } : undefined, [startingPlace]);
-    const workspace = chosenWorkspace ?? props.workspace ?? startingWorkspace;
+    const workspace: typeof props.workspace = chosenWorkspace ?? props.workspace ?? startingWorkspace;
     const selectingReviewInput = props.reviewSelectionProjection !== undefined;
     const choosingDetachedWorkspace = props.sessionId === null && !props.comparisonReview && !selectingReviewInput;
     const choosingReviewSelectionWorkspace = choosingReviewWorkspace && selectingReviewInput;
