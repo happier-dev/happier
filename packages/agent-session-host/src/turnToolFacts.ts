@@ -329,8 +329,30 @@ type TestRunCallEvidence = Readonly<{
 
 type TestRunOutcome = Readonly<{ invocationKey: string; failed: boolean }>;
 
+/** Only exact retries or a whole suite covering positional selectors can clear a prior failure. */
+export function testInvocationCovers(passingKey: string, failedKey: string): boolean {
+    if (passingKey === failedKey) return true;
+    if (passingKey.endsWith('\u0000go test ./...')) {
+        const packagePrefix = passingKey.slice(0, -3);
+        return failedKey.startsWith(packagePrefix)
+            && /^[\w-]+(?:\/[\w-]+)*$/.test(failedKey.slice(packagePrefix.length));
+    }
+    if (!/\u0000(?:vitest run|jest|pytest|(?:npm|pnpm|yarn|bun) (?:run )?test)$/.test(passingKey)
+        || !failedKey.startsWith(`${passingKey} `)) return false;
+    const selectors = maskShellArguments(failedKey.slice(passingKey.length + 1)).replace(/\u0000/g, '').trim();
+    // An option can change the suite's configuration, project or root even after a file selector.
+    return selectors.split(/\s+/).every(selector => /^[\w./\\:\u0002][\w./\\:\u0002-]*$/.test(selector));
+}
+
 function isTestRunFollowUp(line: string): boolean {
     return /^git (?:status\b|diff --stat(?:\s|$))/.test(line);
+}
+
+function isConditionalTestRunFollowUp(words: readonly string[]): boolean {
+    const executable = readShellExecutable(words[0]);
+    return isTestRunFollowUp(words.join(' ')) || executable === 'tsc'
+        || (executable === 'git' && words[1] === 'push')
+        || readPullRequestCommand(words)?.action === 'opened';
 }
 
 function canShareTestOutput(line: string): boolean {
@@ -380,16 +402,20 @@ export function readTestRunCallEvidence(input: unknown): TestRunCallEvidence | n
     if (firstRunner < 0) return null;
     const ownsOutput = (firstWithSuccess === 0 && candidates.every(Boolean))
         || firstRunner === readOutputOwner(parts, /^cd\s/);
+    const lastRunner = candidates.map(candidate => candidate !== undefined).lastIndexOf(true);
+    const conditionalFollowUps = firstWithSuccess === 0
+        && parts.slice(lastRunner + 1).every(({ words }) => isConditionalTestRunFollowUp(words));
     const sharesOutput = parts.every(({ words }, index) => {
         if (parts[index - 1]?.followedBy?.startsWith('|')) {
             return candidates[index - 1] !== undefined && /^tail(?: (?:-n )?-?\d+)?$/.test(words.join(' '));
         }
         return candidates[index] !== undefined || canShareTestOutput(words.join(' '))
+            || (conditionalFollowUps && index > lastRunner)
             || (index > firstRunner && /^git commit(?:\s|$)/.test(words.join(' ')));
     });
     if (!ownsOutput && !sharesOutput) return null;
-    const lastRunner = candidates.map(candidate => candidate !== undefined).lastIndexOf(true);
-    const order = firstWithSuccess === 0 && parts.every(({ words }, index) => candidates[index] || words[0] === 'cd')
+    const order = firstWithSuccess === 0 && parts.every(({ words }, index) =>
+        candidates[index] || words[0] === 'cd' || (conditionalFollowUps && index > lastRunner))
         ? 'conditional'
         : parts.every(({ words, followedBy }, index) => index < firstRunner
             ? words[0] === 'cd' && followedBy === '&&'

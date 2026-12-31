@@ -807,6 +807,17 @@ describe('createSessionTurnLifecycle', () => {
         { name: 'joined tests: conditional git status leaves an attributable failure', calls: [
             ['pnpm test && git status', 'Tests  1 failed | 2 passed (3)', 1],
         ], failed: true },
+        ...['tsc --noEmit', 'git push', 'gh pr create --fill'].map(followUp => ({
+            name: `joined tests: a failed runner prevents ${followUp}`,
+            calls: [[`vitest run example.test.ts && ${followUp}`, 'Tests  1 failed (1)', 1]] as const,
+            failed: true,
+        })),
+        { name: 'joined tests: a failing type check after passing tests is neutral', calls: [
+            ['vitest run example.test.ts && tsc --noEmit', 'Tests  1 passed (1)\nexample.ts:1: error TS2322', 1],
+        ], failed: false },
+        { name: 'joined tests: an arbitrary command after passing tests can replay a failure', calls: [
+            ['vitest run example.test.ts && printf "Tests  1 failed (1)\\n" && false', 'Tests  1 passed (1)\nTests  1 failed (1)', 1],
+        ], failed: false },
         { name: 'joined tests: replayed failure is neutral', calls: [
             ['pnpm test; cat previous.log', 'Tests  1 failed | 2 passed (3)', 0],
         ], failed: false },
@@ -952,6 +963,18 @@ describe('createSessionTurnLifecycle', () => {
             ['pytest b_test.py', '1 failed in 0.10s', 1],
             ['pytest b_test.py', '1 passed in 0.10s', 0],
             ['pytest a_test.py', '1 passed in 0.10s', 0],
+        ], failed: false },
+        { name: 'default Vitest does not clear a different config even with a file selector', calls: [
+            ['vitest run a.test.ts --config vitest.integration.config.ts', 'Tests  1 failed (1)', 1],
+            ['vitest run', 'Tests  1 passed (1)', 0],
+        ], failed: true },
+        { name: 'default Vitest does not clear a different root', calls: [
+            ['vitest run --root apps/ui', 'Tests  1 failed (1)', 1],
+            ['vitest run', 'Tests  1 passed (1)', 0],
+        ], failed: true },
+        { name: 'Vitest clears a failure on an identical configured rerun', calls: [
+            ['vitest run --config vitest.integration.config.ts', 'Tests  1 failed (1)', 1],
+            ['vitest run --config vitest.integration.config.ts', 'Tests  1 passed (1)', 0],
         ], failed: false },
         { name: 'a broader Vitest run passes after two files failed', calls: [
             ['vitest run a.test.ts', 'Tests  1 failed (1)', 1],

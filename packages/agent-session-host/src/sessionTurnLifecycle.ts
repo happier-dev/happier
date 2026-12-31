@@ -10,7 +10,7 @@ import type { RuntimeRollbackBoundaryObservation } from './runtimeTurnOperations
 import {
     readTestRunCallEvidence, readToolCallPullRequestEvidence,
     resolvePullRequestCallResult, resolveTestRunCallResults,
-    projectPullRequestFacts, type PullRequestObservation,
+    projectPullRequestFacts, testInvocationCovers, type PullRequestObservation,
 } from './turnToolFacts.js';
 
 export type SessionTurnLifecycleMutationPort = Readonly<{
@@ -145,14 +145,8 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
     const pendingPullRequestCalls = new Map<string, NonNullable<ReturnType<typeof readToolCallPullRequestEvidence>>>();
     const failedTestCommands = new Set<string>();
     const pendingTestRunCalls = new Map<string, NonNullable<ReturnType<typeof readTestRunCallEvidence>>>();
-    const readCoveredTestFailures = (invocationKey: string) => {
-        const goPackagePrefix = invocationKey.endsWith('\u0000go test ./...') ? invocationKey.slice(0, -3) : undefined;
-        const wholeSuite = /\u0000(?:vitest run|jest|pytest|(?:npm|pnpm|yarn|bun) (?:run )?test)$/.test(invocationKey);
-        return [...failedTestCommands].filter(key =>
-            key === invocationKey || (wholeSuite && key.startsWith(`${invocationKey} `))
-            || (goPackagePrefix !== undefined && key.startsWith(goPackagePrefix)
-                && /^[\w-]+(?:\/[\w-]+)*(?: |$)/.test(key.slice(goPackagePrefix.length))));
-    };
+    const readCoveredTestFailures = (invocationKey: string) =>
+        [...failedTestCommands].filter(key => testInvocationCovers(invocationKey, key));
     const readAutomationLifecycleFacts = (turnEnded: boolean) => {
         const metadata = params.session.getMetadataSnapshot?.();
         const facts = {
