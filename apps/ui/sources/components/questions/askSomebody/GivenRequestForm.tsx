@@ -18,6 +18,7 @@ import { useSessionContentDemand } from '@/sync/domains/session/useSessionConten
 import type { DiscussionRepository } from '@/sync/ops/discussions/discussionRepository';
 import { sync } from '@/sync/sync';
 import { t } from '@/text';
+import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import { AskedQuestionCard } from './AskedQuestionCard';
 import { AskedFoot } from './AskedFoot';
@@ -126,9 +127,14 @@ function useGivenQuestion(lifetime: ServerAccountScopeLifetime | null, route: Se
     const [settled, setSettled] = React.useState(false);
     const [given, setGiven] = React.useState<Given>(NOT_YET);
     useSessionContentDemand(React.useMemo(() => serverId ? [{ sessionId, serverId }] : [], [serverId, sessionId]),
-        { tag: 'askSomebody.given', hydrate: 'unsettled', onSettled: React.useCallback(() => setSettled(true), []) });
+        { tag: 'askSomebody.given', hydrate: 'unsettled' });
     React.useEffect(() => {
-        if (serverId) sync.onSessionOpenRequested(sessionId, serverId);
+        if (!serverId) return;
+        let current = true;
+        // The question stands in the chat's messages, which can only be read once the Session itself is here.
+        fireAndForget(sync.ensureSessionVisibleForMessageRoute(sessionId, { serverId, awaitMessageHydration: true })
+            .finally(() => { if (current) setSettled(true); }), { tag: 'askSomebody.given.open' });
+        return () => { current = false; };
     }, [serverId, sessionId]);
     React.useEffect(() => {
         if (!lifetime) return;
