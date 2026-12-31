@@ -19,6 +19,7 @@ import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
 import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { configureConnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createAccountEncryptionCurrentnessFixtureForCredentials, createE2eeAccountScopedStorageFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { GITLAB_CONNECTED_ACCOUNT_SERVICE } from '@happier-dev/plugin-sdk/connected-accounts';
 import { encodeBase64 } from '@/encryption/base64';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createProviderSettingsHarness, installBundledProviderDeclarationsRpcBoundary, type ProviderSettingsHarness } from '@/dev/testkit/harness/providerSettingsHarness';
@@ -157,6 +158,16 @@ await prepareAuthenticationInventory(packaged, { manifest: CLOUDFLARE_MANIFEST,
     projectPath: 'packages/plugins/deploy-cloudflare',
     entryPath: 'packages/plugins/deploy-cloudflare/src/connectedAccounts/portableAuthentication.ts',
     packageName: '@happier-dev/plugins-deploy-cloudflare' });
+const { PLUGIN_MANIFEST: GITLAB_MANIFEST_SOURCE } = await import('../../../../../../../packages/plugins/scm-gitlab/src/manifest');
+const GITLAB_MANIFEST = PluginPortableReleaseManifestV1Schema.parse(GITLAB_MANIFEST_SOURCE);
+const gitlab = GITLAB_CONNECTED_ACCOUNT_SERVICE;
+const gitlabDeployment = 'https://gitlab-fixture.test/school';
+const gitlabDescriptor = GITLAB_MANIFEST.contributes.connectedAccountDescriptors?.find(row => row.id === gitlab.localId);
+if (!gitlabDescriptor?.authentication.account) throw new Error('GitLab Account authentication declaration missing');
+await prepareAuthenticationInventory(packaged, { manifest: GITLAB_MANIFEST,
+    target: gitlabDescriptor.authentication.account,
+    projectPath: 'packages/plugins/scm-gitlab', entryPath: 'packages/plugins/scm-gitlab/src/accountRuntime.ts',
+    packageName: '@happier-dev/plugins-scm-gitlab' });
 const { PLUGIN_MANIFEST: OPENROUTER_MANIFEST_SOURCE } = await import('../../../../../../../packages/plugins/openrouter/src/manifest');
 const OPENROUTER_MANIFEST = PluginPortableReleaseManifestV1Schema.parse(OPENROUTER_MANIFEST_SOURCE);
 const openRouter = { pluginId: OPENROUTER_MANIFEST.id, localId: 'openrouter-api-key' };
@@ -236,7 +247,8 @@ function PortableSetup(props: Readonly<{ credentials: NonNullable<Awaited<Return
     const [chrome, setChromeState] = React.useState<CustomModalChromeConfig | null>(null);
     const setChrome = React.useCallback((next: CustomModalChromeConfig | null) =>
         setChromeState(current => mergeChromeConfig(current, next)), []);
-    const onSheetResult = React.useCallback(() => {}, []);
+    const { onConnected } = props;
+    const onSheetResult = React.useCallback(() => onConnected?.(), [onConnected]);
     const sheetRequest = React.useMemo<ConnectSheetAccountRequest>(() => ({ ...(props.connectFrame ? {} : { service: selectedService }),
         intent: props.reconnectAccountId ? 'reconnect' : props.linkExistingAccount ? 'link' : 'add',
         ...(props.reconnectAccountId ? { account: { service: selectedService, accountId: props.reconnectAccountId } } : {}),
@@ -336,7 +348,7 @@ async function restorePortableFixture(requestedService = service, homeClient = f
         : machinePresence ? [createPlainMachineRowFixture({ id: 'offline-controller', accountId,
             machine: createMachineFixture({ id: 'offline-controller', active: false, activeAt: 0 }) })] : [];
     connection = await restoreServerAccountForTest({ serverUrl, serverIdentityId, accountId, credentials,
-        additionalRequestOrigins: ['https://dash.cloudflare.com', 'https://api.cloudflare.com', 'https://console.neon.tech', 'https://api.supabase.com', 'https://api.vercel.com', 'https://ai-gateway.vercel.sh', 'https://openrouter.ai'],
+        additionalRequestOrigins: ['https://dash.cloudflare.com', 'https://api.cloudflare.com', 'https://console.neon.tech', 'https://api.supabase.com', 'https://api.vercel.com', 'https://ai-gateway.vercel.sh', 'https://openrouter.ai', new URL(gitlabDeployment).origin],
         configureSocket: socket => {
             configureConnectedServerSocketBoundary(socket);
             vi.spyOn(socket, 'emitWithAck').mockImplementation(async (event: string, payload: SocketRpcRequestPayload) => {
@@ -367,6 +379,9 @@ async function restorePortableFixture(requestedService = service, homeClient = f
             if (request.origin !== serverUrl) {
                 vendorRequests.push(request.href);
                 vendorCredentialMatches.push(new Headers(init?.headers).get('authorization') === 'Bearer portable-cloudflare-token-fixture');
+                if (request.origin === new URL(gitlabDeployment).origin && connectedAccountsHome) {
+                    return connectedAccountsHome.request(request, init);
+                }
                 if (request.origin === 'https://ai-gateway.vercel.sh') {
                     expect(request.pathname).toBe('/v1/credits');
                     expect(request.searchParams.get('teamId')).toBe('team_fixture');
@@ -714,6 +729,124 @@ describe('browser sign-in with a shared Home', () => {
         if (child?.connected) child.disconnect();
         await exited;
     });
+
+    it.each([
+        { accountMode: 'plain', index: 2, unavailable: false },
+        { accountMode: 'e2ee', index: 3, unavailable: false },
+        { accountMode: 'plain', index: 4, unavailable: true },
+    ] as const)('adds self-managed GitLab from a $accountMode Account with a signed-out account (transport unavailable: $unavailable)', ({ accountMode, index, unavailable }) => withPortableSheetBrowser(async () => {
+        const { accountId, token } = home.accounts[index]!;
+        const transactionRequests: string[] = [];
+        let rejectNextGitLabRequest = unavailable;
+        let finishGitLabRequest!: () => void;
+        const gitLabRequestPending = new Promise<void>(resolve => { finishGitLabRequest = resolve; });
+        const fixture = await restorePortableFixture(gitlab, false, undefined, 'online', undefined, 503,
+            undefined, undefined, undefined, undefined, false, 200, accountId, accountMode,
+            { token, request: async (input, init) => {
+                const request = new URL(String(input));
+                if (request.origin === new URL(gitlabDeployment).origin) {
+                    expect(request.href).toBe(`${gitlabDeployment}/api/v4/user`);
+                    expect(new Headers(init?.headers).get('authorization')).toBe('Bearer new-gitlab-fixture-key');
+                    if (rejectNextGitLabRequest) {
+                        rejectNextGitLabRequest = false;
+                        await gitLabRequestPending;
+                        throw new TypeError('Fixture browser could not reach GitLab');
+                    }
+                    return Response.json({ id: 22, username: 'new-gitlab-user' });
+                }
+                const response = await nativeFetch(home.baseUrl + request.pathname + request.search, init);
+                if (request.pathname.startsWith('/v2/connect/connected-account-attempt-transactions')) {
+                    const result = await response.clone().json();
+                    transactionRequests.push(`${init?.method ?? 'GET'} ${response.status} ${result.scope?.phase ?? ''}`);
+                }
+                return response;
+            } });
+        const mode = 'self-hosted-personal-access-token';
+        const existing = { service: gitlab, accountId: 'old-gitlab-account' };
+        const headers = { authorization: `Bearer ${token}`, 'content-type': 'application/json' };
+        const storage = accountMode === 'e2ee' ? createE2eeAccountScopedStorageFixture(fixture.credentials) : null;
+        const seal = (kind: 'credential' | 'configuration', payload: unknown) => {
+            const content = { kind, payload, randomBytes: (size: number) => crypto.getRandomValues(new Uint8Array(size)) };
+            return storage
+                ? sealQualifiedConnectedAccountContentEnvelope({ ...content, accountMode: 'e2ee', material: storage.material, writePolicy: storage.writePolicy })
+                : sealQualifiedConnectedAccountContentEnvelope({ ...content, accountMode: 'plain' });
+        };
+        const seeded = await nativeFetch(home.baseUrl + '/v4/connect/qualified/credential', { method: 'POST', headers,
+            body: JSON.stringify({
+                ref: existing, authenticationModeId: mode, expectedCredentialRevision: null,
+                content: seal('credential', { v: 1, values: { token: 'old-gitlab-fixture-key' }, secretRefs: {} }),
+                metadata: { providerIdentity: { accountId: '11' } },
+                initialConfiguration: {
+                    expectedConfigurationRevision: null,
+                    replacementContentEnvelope: seal('configuration', { v: 1, values: { baseUrl: gitlabDeployment }, secretRefs: {} }),
+                },
+            }) });
+        expect(seeded.status, await seeded.clone().text()).toBe(200);
+        const { credentialRevision, configurationRevision } = await seeded.json();
+        const signedOut = await nativeFetch(home.baseUrl + '/v4/connect/qualified/credential/health', { method: 'PATCH', headers,
+            body: JSON.stringify({ ref: existing, expectedCredentialRevision: credentialRevision,
+                expectedConfigurationRevision: configurationRevision, health: { v: 1, status: 'needs_reauth', reconnectRequired: true } }),
+        });
+        expect(signedOut.status, await signedOut.text()).toBe(200);
+        const { encodeQualifiedConnectedAccountV4StructuredQueryValue } = await import('@happier-dev/protocol/connect/qualifiedConnectedAccountsV4QueryCodec');
+        const { QualifiedConnectedAccountListResponseV4Schema, QualifiedConnectedAccountServiceRefSchema } = await import('@happier-dev/protocol/connect/qualified-connected-account-projections');
+        const inventoryUrl = new URL('/v4/connect/qualified/accounts', home.baseUrl);
+        inventoryUrl.searchParams.set('service', encodeQualifiedConnectedAccountV4StructuredQueryValue(QualifiedConnectedAccountServiceRefSchema, gitlab));
+        const getAccounts = async () => {
+            const response = await nativeFetch(inventoryUrl, { headers });
+            expect(response.status).toBe(200);
+            return QualifiedConnectedAccountListResponseV4Schema.parse(await response.json()).accounts;
+        };
+        const initialAccounts = await getAccounts();
+        expect(initialAccounts).toMatchObject([{ ref: existing, status: 'needs_reauth' }]);
+        await publishPortableProfile(fixture.serverId, initialAccounts, accountId);
+
+        const onConnected = vi.fn();
+        const screen = await renderScreen(<PortableSetup credentials={fixture.credentials} service={gitlab} connectSheet
+            initialTarget={{ serverIdentityId: fixture.serverIdentityId, machineId: 'online-controller-a' }}
+            onCancel={() => {}} onConnected={onConnected} />);
+        try {
+            const method = `connected-service-setup:method:${mode}`;
+            const submit = 'connected-account-manual:submit';
+            const address = 'connected-account-configuration:baseUrl';
+            await vi.waitFor(() => expect(screen.findHostByTestId(method) ?? screen.findHostByTestId(address),
+                screen.getTextContent()).not.toBeNull(), { timeout: 10_000 });
+            if (screen.findHostByTestId(method)) await screen.pressByTestIdAsync(method);
+            await vi.waitFor(() => expect(screen.findHostByTestId(address),
+                screen.getTextContent()).not.toBeNull(), { timeout: 10_000 });
+            await act(async () => {
+                screen.changeTextByTestId(address, gitlabDeployment);
+                screen.changeTextByTestId('connected-account-manual:name', 'New GitLab');
+                screen.changeTextByTestId('connected-account-manual:token', 'new-gitlab-fixture-key');
+            });
+            await vi.waitFor(() => expect(screen.findHostByTestId(submit)?.props.disabled, screen.getTextContent()).toBe(false));
+            await screen.pressByTestIdAsync(submit);
+            await vi.waitFor(() => expect(fixture.vendorRequests, `${transactionRequests.join(', ')}\n${screen.getTextContent()}`)
+                .toEqual([`${gitlabDeployment}/api/v4/user`]), { timeout: 10_000 });
+            expect(transactionRequests).toEqual(expect.arrayContaining(['POST 200 configurationRequired', 'PATCH 200 awaitingManual']));
+            if (unavailable) {
+                const retry = 'connected-account:error:retry';
+                expect(await getAccounts()).toEqual(initialAccounts);
+                await act(async () => { finishGitLabRequest(); });
+                await vi.waitFor(() => expect(screen.findHostByTestId(retry), `${transactionRequests.join(', ')}\n${screen.getTextContent()}`)
+                    .not.toBeNull(), { timeout: 10_000 });
+                expect(onConnected).not.toHaveBeenCalled();
+                expect(await getAccounts()).toEqual(initialAccounts);
+                await screen.pressByTestIdAsync(retry);
+            }
+            await vi.waitFor(() => expect(onConnected, `${transactionRequests.join(', ')}\n${screen.getTextContent()}`).toHaveBeenCalledOnce(), { timeout: 10_000 });
+            expect(await getAccounts(), `${transactionRequests.join(', ')}\nVendor requests: ${fixture.vendorRequests.join(', ')}\n${screen.getTextContent()}`).toEqual(expect.arrayContaining([
+                    expect.objectContaining({ ref: existing, status: 'needs_reauth' }),
+                    expect.objectContaining({ ref: { service: gitlab, accountId: expect.not.stringMatching(/^old-gitlab-account$/) },
+                        status: 'connected', configurationReady: true }),
+            ]));
+            expect(fixture.vendorRequests).toEqual(Array.from({ length: unavailable ? 2 : 1 }, () => `${gitlabDeployment}/api/v4/user`));
+            expect(fixture.machineRpcMethods.some(method => method.endsWith(CONNECTED_ACCOUNT_AUTHENTICATION_COMMAND_RPC_METHOD))).toBe(false);
+        } finally {
+            finishGitLabRequest();
+            await screen.unmount();
+        }
+    }));
 
     it('reconnects a browser-issued OpenRouter key only for its saved provider account', () => withPortableSheetBrowser(async () => {
         const { accountId, token } = home.accounts[0]!;
