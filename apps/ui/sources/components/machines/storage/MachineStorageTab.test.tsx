@@ -968,6 +968,99 @@ describe('MachineStorageTab', () => {
             expect(screen.getTextContent()).toContain(formatStorageDay(future));
         });
 
+        const cleanedByHappier = { source: pi, label: 'Pi', ...files, ...allowed, canKeep: true, olderThanDays: 30 };
+        const openKeepSheet = async () => {
+            const shown = modal.current!.spies.show.mock.calls.at(-1)?.[0] as { component: React.ComponentType<Record<string, unknown>>; props: Record<string, unknown> };
+            const setChrome = vi.fn();
+            const sheet = await renderScreen(<shown.component {...shown.props} onClose={vi.fn()} setChrome={setChrome} />);
+            return { sheet, setChrome };
+        };
+
+        it('says Happier moves an overdue log to Trash where the date is its own, and that a linked one stays', async () => {
+            const past = new Date(2020, 6, 12).getTime();
+            const { screen } = await mountLogs({
+                sources: [cleanedByHappier],
+                rows: [logRow('overdue', pi, 'caution', 'not_rebuildable', { leavesAtMs: past }),
+                    logRow('linked', pi, 'forbidden', 'facts_unavailable', { leavesAtMs: past, linkedSessionId: 'happier-1' })],
+            });
+            await seen(() => expect(screen.findByTestId('local-history-session-linked')).not.toBeNull());
+            const text = screen.getTextContent();
+            expect.soft(text.split(t('machineStorage.localHistory.leavesNextStart'))).toHaveLength(2);
+            expect.soft(text).not.toContain(t('machineStorage.localHistory.leavesNextCleanup'));
+            expect.soft(text).toContain(t('machineStorage.localHistory.staysLinked'));
+            expect(screen.findByTestId('local-history-session-linked-keep')).toBeNull();
+        });
+
+        it('promises a period only where the Agent has one, and none where Happier alone cleans up', async () => {
+            const claude = { agentId: 'claude', sourceKey: 'native' };
+            const leavesAtMs = Date.now() + 3 * 86400_000;
+            const kept: unknown[] = [];
+            const { screen } = await mountLogs({
+                sources: [cleanedByHappier, { source: claude, label: 'Claude Code', ...files, ...allowed, canKeep: true,
+                    retention: { currentDays: 30, never: false, defaultDays: 30, minDays: 1, presets: [30], neverDays: 36500, writable: true } }],
+                rows: [logRow('pi-log', pi, 'caution', 'not_rebuildable', { leavesAtMs }), logRow('claude-log', claude, 'caution', 'not_rebuildable', { leavesAtMs })],
+                answer: rpc => {
+                    if (rpc.method !== LOCAL_HISTORY_ACTION.keep) return undefined;
+                    kept.push(rpc.payload?.items);
+                    return { changed: 1 };
+                },
+            });
+            for (const id of ['pi-log', 'claude-log']) {
+                await seen(() => expect(screen.findByTestId(`local-history-session-${id}-collect`)).not.toBeNull());
+                await act(async () => { screen.pressByTestId(`local-history-session-${id}-collect`); });
+            }
+            await seen(() => expect(screen.findByTestId('machine-storage-pile-keep')).not.toBeNull());
+            await act(async () => { screen.pressByTestId('machine-storage-pile-keep'); });
+            const { sheet } = await openKeepSheet();
+            const keepButton = () => sheet.findByTestId('keep-stack-keep')!;
+            const period = t('machineStorage.localHistory.keepCard', { days: '30 days' });
+            await seen(() => expect(sheet.getTextContent()).toContain('pi-log'));
+            expect.soft(sheet.getTextContent()).not.toContain(period);
+            expect.soft(keepButton().props.accessibilityHint).toBe(t('machineStorage.localHistory.keepOpenEndedHint'));
+            await sheet.pressByTestIdAsync('keep-stack-keep');
+            await seen(() => expect(kept).toEqual([[{ source: pi, remoteSessionId: 'pi-log' }]]));
+            expect.soft(sheet.getTextContent()).toContain(period);
+            expect(keepButton().props.accessibilityHint).toBe(t('machineStorage.localHistory.keepHint'));
+        });
+
+        it.each([
+            { cleanup: 'on', source: cleanedByHappier },
+            { cleanup: 'off again', source: { ...cleanedByHappier, canKeep: false, olderThanDays: null } },
+        ])('lets go a log kept without a date while the cleanup is $cleanup', async ({ source }) => {
+            const letGo: unknown[] = [];
+            let kept = true;
+            const { screen, calls } = await mountLogs({
+                sources: [source], rows: [],
+                answer: rpc => {
+                    if (rpc.method === LOCAL_HISTORY_ACTION.list) return { nextCursor: null, totalCount: 1, rows: [kept
+                        ? logRow('kept', pi, 'forbidden', 'always_kept', { kept: true }) : logRow('kept', pi, 'caution', 'not_rebuildable')] };
+                    if (rpc.method !== LOCAL_HISTORY_ACTION.letGo) return undefined;
+                    letGo.push(rpc.payload?.items);
+                    kept = false;
+                    return { changed: 1 };
+                },
+            });
+            await seen(() => expect(screen.getTextContent()).toContain(t('machineStorage.localHistory.staysKept')));
+            await screen.pressByTestIdAsync('local-history-session-kept-keep');
+            const first = await openKeepSheet();
+            const trashNote = t('machineStorage.localHistory.letGoToTrash', { days: '30 days' });
+            expect.soft(first.sheet.getTextContent().includes(trashNote)).toBe(source.olderThanDays !== null);
+            expect.soft(first.sheet.getTextContent()).not.toContain(t('machineStorage.localHistory.keepTitle', { count: 1 }));
+            // Keep leaves it as it is: there is no further period to ask the computer for.
+            await first.sheet.pressByTestIdAsync('keep-stack-keep');
+            await seen(() => expect(first.sheet.findByTestId('keep-or-let-go-all-set')).not.toBeNull());
+            await first.sheet.unmount();
+            expect(calls.filter(rpc => rpc.method === LOCAL_HISTORY_ACTION.keep)).toHaveLength(0);
+
+            await screen.pressByTestIdAsync('local-history-session-kept-keep');
+            const { sheet } = await openKeepSheet();
+            await sheet.pressByTestIdAsync('keep-stack-let-go');
+            await seen(() => expect(letGo).toEqual([[{ source: pi, remoteSessionId: 'kept' }]]));
+            await sheet.unmount();
+            await seen(() => expect(screen.findByTestId('local-history-session-kept-keep')).toBeNull());
+            expect(screen.findByTestId('local-history-session-kept-collect')).not.toBeNull();
+        });
+
         it('says on a phone what clearing an item frees, under its size', async () => {
             const row = (freesBytes: number) => <StorageItemRow testID="item" title="tidy-fixtures" evidence="tidy-fixtures" bytes={2 * GB} atLeast={false}
                 largest={2 * GB} freesBytes={freesBytes} chip={null} compact showDivider={false} />;

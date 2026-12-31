@@ -54,6 +54,7 @@ export const localHistory = {
     keptReviewFrom: ({ date }: { date: string }) => `Review kept sessions from ${date}`,
     keptUntil: ({ date }: { date: string }) => `Kept · ${date}`,
     leavesNextCleanup: 'Leaves at the Agent’s next cleanup',
+    leavesNextStart: 'Moves to Trash when Happier next starts',
     leavesOn: ({ date }: { date: string }) => `Leaves ${date}`,
     stays: 'Stays',
     inUse: 'In use',
@@ -107,10 +108,13 @@ export const localHistory = {
     databaseDeleteActivityUnavailable: 'Happier couldn’t verify whether this session or its child sessions are active. Try again.',
     keep: 'Keep longer',
     keepHint: 'Keep the log for another retention period.',
+    keepOpenEndedHint: 'Keep the log until you let it go.',
     letGoHint: 'Let the current removal date stand.',
+    letGoToTrash: ({ days }: { days: string }) => `If you let it go, Happier’s cleanup moves it to Trash once it’s older than ${days}.`,
     keepNever: 'Never remove logs',
     keepFinished: 'Your choices are saved.',
     keepTitle: ({ count }: { count: number }, formatNumber: FormatNumber) => count === 1 ? '1 session leaves this machine' : `${formatNumber(count)} sessions leave this machine`,
+    keptTitle: 'Kept on this machine',
     keepCard: ({ days }: { days: string }) => `Keep for ${days}`,
 };
 

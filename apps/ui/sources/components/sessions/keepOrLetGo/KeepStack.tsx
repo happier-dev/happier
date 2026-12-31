@@ -45,6 +45,8 @@ export type KeepStackItem = Readonly<{
     rowMeta?: string | null;
     /** This item's own Keep words (a source whose items keep for different lengths). */
     keepLabel?: string;
+    /** What this item's Keep does, where the items of one source differ; falls back to the stack's `keepHint`. */
+    keepHint?: string;
     /** The Agent that ran the session, drawn as its mark beside the title. */
     agentId?: string | null;
 }>;
@@ -694,7 +696,7 @@ export function KeepStack(props: KeepStackProps) {
                     letGoLabel={t('keepOrLetGo.letGo')}
                     onKeep={keep}
                     onLetGo={letGo}
-                    keepHint={props.keepHint}
+                    keepHint={top.keepHint ?? props.keepHint}
                     letGoHint={props.letGoHint}
                 />
             ) : null}

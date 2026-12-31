@@ -37,7 +37,7 @@ import { t } from '@/text';
 import { AgentRetentionRow, type AgentCleanupResult } from './AgentRetentionRow';
 import { StorageDueReadNotice, StorageKeptReviewDate, type MachineStorageHistory } from './StorageAgentSessionsBlock';
 import { localHistoryRowKey, showLocalHistoryKeepSheet } from './LocalHistoryKeepSheet';
-import { describeLocalHistoryStay, formatLocalHistoryCount, localHistorySourceKey, presentLocalHistorySources, readLocalHistorySourceKey, type LocalHistorySourceStatus } from './localHistoryPresentation';
+import { describeLocalHistoryStay, formatLocalHistoryCount, isLocalHistoryKeptOpenEnded, localHistorySourceKey, presentLocalHistorySources, readLocalHistoryLeavesAt, readLocalHistorySourceKey, type LocalHistorySourceStatus } from './localHistoryPresentation';
 import { StorageCollectToggle, useStorageCollect, type StorageCollectController } from './StorageCollectToggle';
 import { StoragePileDock } from './StoragePileDock';
 import { StoragePageHead } from './StoragePageHead';
@@ -280,7 +280,7 @@ export function StorageAgentSessionsPage(props: Readonly<{
                                     namesAgent={sources.some(other => other !== source && other.source.agentId === row.source.agentId)}
                                     source={source} serverId={props.serverId} compact={layout.compact}
                                     disabled={!target.enabled} showDivider={index < rows.length - 1 || Boolean(list.value?.nextCursor || cursorHistory.length)}
-                                    onKeep={source?.canKeep && row.leavesAtMs !== null && !(ticks && row.item?.collectable && removable(row)) ? () => showLocalHistoryKeepSheet({
+                                    onKeep={isLocalHistoryKeptOpenEnded(row) || (source?.canKeep && readLocalHistoryLeavesAt(row, source) !== null && !(ticks && row.item?.collectable && removable(row))) ? () => showLocalHistoryKeepSheet({
                                         rows: [row], sources, target, beginDueReview: due.beginReview, onChanged: refreshInventory,
                                     }) : undefined} />;
                             })}
@@ -384,6 +384,7 @@ function AgentSessionRow(props: Readonly<{
     compact: boolean;
     disabled: boolean;
     showDivider: boolean;
+    /** Opens Keep or let go; a log kept without a date has only Let go left to choose. */
     onKeep?: () => void;
 }>) {
     const router = useRouter();
@@ -391,19 +392,20 @@ function AgentSessionRow(props: Readonly<{
     const title = row.title || row.remoteSessionId;
     const activity = formatStorageDay(row.updatedAtMs);
     const size = row.sizeBytes === null ? '–' : formatMachineBytes(row.sizeBytes, 'storage');
-    const leaves = describeLocalHistoryStay(row, props.removable, props.compact);
+    const leaves = describeLocalHistoryStay(row, source, props.removable, props.compact);
     const inUse = row.item?.verdict === 'forbidden' && row.item.reason.code === 'in_use';
     const onOpenLinked = row.linkedSessionId ? () => {
         router.push(buildScopedSessionRouteHref({ sessionId: row.linkedSessionId!, serverId: props.serverId }));
     } : undefined;
+    const leavesAtMs = readLocalHistoryLeavesAt(row, source);
     const leavesInk = row.kept ? styles.kept
-        : row.leavesAtMs !== null && row.leavesAtMs - Date.now() < LEAVES_SOON_MS ? styles.leavesSoon
-            : row.leavesAtMs === null ? styles.stays : null;
+        : leavesAtMs === null ? styles.stays
+            : leavesAtMs - Date.now() < LEAVES_SOON_MS ? styles.leavesSoon : null;
     const links = leaves || props.onKeep ? (
         <View style={props.compact ? styles.compactLine : [styles.links, styles.leaves]}>
             {leaves && inUse ? <InlineStatus tone="success" label={leaves} />
                 : leaves ? <Text style={[styles.meta, props.compact ? null : styles.stay, leavesInk]}>{leaves}</Text> : null}
-            {props.onKeep ? <View><TextLinkButton testID={`local-history-session-${row.remoteSessionId}-keep`} size="meta" label={t('machineStorage.localHistory.keep')} onPress={props.onKeep} disabled={props.disabled} /></View> : null}
+            {props.onKeep ? <View><TextLinkButton testID={`local-history-session-${row.remoteSessionId}-keep`} size="meta" label={t(isLocalHistoryKeptOpenEnded(row) ? 'keepOrLetGo.letGo' : 'machineStorage.localHistory.keep')} onPress={props.onKeep} disabled={props.disabled} /></View> : null}
         </View>
     ) : null;
     const linked = onOpenLinked && !props.compact ? (

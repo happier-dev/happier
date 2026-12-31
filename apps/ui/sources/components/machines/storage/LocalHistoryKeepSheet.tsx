@@ -16,8 +16,10 @@ import { normalizeExternalSessionTranscriptMessages } from '@/sync/runtime/exter
 import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
-import { formatStorageDay } from './storageCategoryText';
-import { describeNeverRetention, formatLocalHistoryDays, localHistoryFailureMessage, localHistorySourceKey, readNeverRetentionChoice, type LocalHistorySourceStatus } from './localHistoryPresentation';
+import {
+    describeLocalHistoryLeaving, describeNeverRetention, describeOpenEndedLetGo, formatLocalHistoryDays, isLocalHistoryKeptOpenEnded, localHistoryFailureMessage,
+    localHistorySourceKey, readLocalHistoryKeepDays, readNeverRetentionChoice, type LocalHistorySourceStatus,
+} from './localHistoryPresentation';
 
 export function localHistoryRowKey(row: LocalHistorySessionRowV1): string {
     return JSON.stringify([localHistorySourceKey(row.source), row.remoteSessionId]);
@@ -96,16 +98,18 @@ function LocalHistoryKeepSheet(props: SheetProps & CustomModalInjectedProps) {
         reads.current.set(id, pending);
         return pending;
     }, [key, rows]);
+    const openEnded = props.rows.every(isLocalHistoryKeptOpenEnded);
     const items = React.useMemo(() => props.rows.map(row => {
         const sourceKey = localHistorySourceKey(row.source);
         const source = sources.get(sourceKey);
-        const days = source?.retention?.currentDays ?? source?.retention?.defaultDays ?? source?.olderThanDays;
+        const days = readLocalHistoryKeepDays(row, source);
         return {
             id: localHistoryRowKey(row),
             title: row.title || row.remoteSessionId,
             subtitle: row.project ?? source?.label ?? null,
-            meta: row.leavesAtMs === null ? null : t('machineStorage.localHistory.leavesOn', { date: formatStorageDay(row.leavesAtMs) }),
-            keepLabel: days == null ? undefined : t('machineStorage.localHistory.keepCard', { days: formatLocalHistoryDays(days) }),
+            meta: row.leavesAtMs === null ? describeOpenEndedLetGo(row, source) : describeLocalHistoryLeaving(row, row.leavesAtMs, source),
+            keepLabel: days === null ? undefined : t('machineStorage.localHistory.keepCard', { days: formatLocalHistoryDays(days) }),
+            keepHint: t(days === null ? 'machineStorage.localHistory.keepOpenEndedHint' : 'machineStorage.localHistory.keepHint'),
         };
     }), [props.rows, sources]);
 
@@ -126,7 +130,8 @@ function LocalHistoryKeepSheet(props: SheetProps & CustomModalInjectedProps) {
     async function decide(items: readonly KeepStackItem[], choice: 'keep' | 'letGo') {
         const selected = items.flatMap(item => {
             const row = rows.get(item.id);
-            return row && (choice === 'keep' || row.kept)
+            // Kept without a date is already what Keep would make it.
+            return row && (choice === 'keep' ? !isLocalHistoryKeptOpenEnded(row) : row.kept)
                 ? [{ source: row.source, remoteSessionId: row.remoteSessionId }] : [];
         });
         if (selected.length === 0) return { ok: true as const };
@@ -170,14 +175,14 @@ function LocalHistoryKeepSheet(props: SheetProps & CustomModalInjectedProps) {
 
     return (
         <KeepOrLetGoFrame testID="local-history-keep-sheet" setChrome={props.setChrome}
-            title={done ? undefined : t('machineStorage.localHistory.keepTitle', { count: items.length })}
+            title={done ? undefined : openEnded ? t('machineStorage.localHistory.keptTitle') : t('machineStorage.localHistory.keepTitle', { count: items.length })}
             progress={done ? undefined : { decided, total: items.length }}>
             {done ? <KeepOrLetGoAllSet summary={t('machineStorage.localHistory.keepFinished')} onDone={props.onClose} />
                 : <KeepStack items={items} onKeep={item => decide([item], 'keep')} onLetGo={items => decide(items, 'letGo')}
                     renderPreview={item => <LocalHistoryKeepTail id={item.id} read={readTail} />}
                     renderDeckFooter={renderRetentionChoice}
-                    onComplete={() => { finish(); setDone(true); }} onProgress={setDecided} keepHint={t('machineStorage.localHistory.keepHint')}
-                    letGoHint={t('machineStorage.localHistory.letGoHint')} testID="local-history-keep-stack" />}
+                    onComplete={() => { finish(); setDone(true); }} onProgress={setDecided}
+                    letGoHint={openEnded ? undefined : t('machineStorage.localHistory.letGoHint')} testID="local-history-keep-stack" />}
         </KeepOrLetGoFrame>
     );
 }
