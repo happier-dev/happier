@@ -1,5 +1,6 @@
 import type { ReadableApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfiles';
 import assert from 'node:assert/strict';
+import { selectWorkflowStepSignInGrantsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { AUTHORING_MEMORY_ROUTE_V1, AuthoringMemoryReadResponseV1Schema } from '@happier-dev/protocol/account/authoringMemory';
@@ -4445,12 +4446,19 @@ describe('workflow Session step executor', () => {
         heldRunMachineTransport: { machineId: workspace.machineId, invoke: (method, request) => readiness.callMachineRpc({ method, request }) },
         callMachineAction: request => readiness.callMachineRpc(request), readWorkflowDefinition: async () => null });
       const materialization = host({ ...workspace, roleSelection: async () => { throw new Error('unexpected origin read'); } });
-      if (scenario === 'profile' || scenario === 'account' || scenario === 'role') {
-        await expect(materialization).rejects.toMatchObject({ code: scenario === 'account' ? 'connected_account_not_lendable'
-          : scenario === 'role' ? 'role_target_unavailable' : 'target_unavailable' });
+      if (scenario === 'profile' || scenario === 'role') {
+        await expect(materialization).rejects.toMatchObject({ code: scenario === 'role' ? 'role_target_unavailable' : 'target_unavailable' });
         return;
       }
       const { roleSelection, effects } = await materialization;
+      if (scenario === 'account') {
+        // Preparing keeps the choice. The step that uses it refuses an account that wasn't lent, so a step with its own account still runs.
+        const { defaultConnectedServices } = roleSelection as { defaultConnectedServices?: Parameters<typeof selectWorkflowStepSignInGrantsV1>[1] };
+        expect(defaultConnectedServices).toEqual(credentials.heldWorkflowRun?.birth.originSelection?.connectedServices);
+        expect(selectWorkflowStepSignInGrantsV1(credentials.heldWorkflowRun?.birth.signIns, defaultConnectedServices))
+          .toMatchObject({ ok: false, code: 'connected_account_not_lendable' });
+        return;
+      }
       const agentTarget = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } };
       const accepted = await materializeWorkflowAcceptedSnapshotV1({
         definition: { version: 1, defaults: scenario === 'explicit' ? { agentTarget } : { roleId: 'builder' },
