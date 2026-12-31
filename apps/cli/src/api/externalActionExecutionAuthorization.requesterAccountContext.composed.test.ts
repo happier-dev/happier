@@ -2749,7 +2749,6 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
   /** What the person's Account key confirmed for their computers; nothing for a computer it never confirmed. */
   ownComputerSeals?: Partial<Record<'alice-machine' | 'alice-controller', 'full' | 'restricted'>>;
   accountEnrolled?: boolean;
-  pendingContentRoot?: Awaited<ReturnType<typeof createPendingMachineContentRootState>>;
   switchedRequesterFingerprint?: string;
   rotatedRequesterFingerprint?: string;
   requesterAccountScopedWriteV2At?: number | null;
