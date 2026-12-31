@@ -47,6 +47,7 @@ vi.mock('@/api/session/external/takeover/resolveExternalTakeoverSpawnOptions', a
 }));
 vi.mock('@/plugins/runtime/reload/runtimeLease', () => ({
     acquireAuthoritativePluginRuntimeRegistryLease: mocks.acquireRuntimeRegistryLease,
+    acquireExecutableAuthoritativePluginRuntimeRegistryLease: mocks.acquireRuntimeRegistryLease,
 }));
 vi.mock('@/session/metadata/updateSessionMetadataWithRetry', () => ({
     updateSessionMetadataWithRetry: mocks.updateSessionMetadataWithRetry,

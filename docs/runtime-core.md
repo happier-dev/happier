@@ -4415,6 +4415,10 @@ Native Resume preserves the inspection's result when termination of the probe's
 own process is unconfirmed. The local log records cleanup separately and retains
 typed inspection errors without the native response content.
 
+In 0.3 development, External Session source and Follow execution join the
+daemon plugin runtime's startup restoration before leasing an executable
+occurrence. Declaration-only reads remain available during restoration.
+
 Current development source retains content-free failure diagnostics at the
 existing owners. External Session follow identity admission returns a private
 typed sub-reason and logs one local file record, including closed provider

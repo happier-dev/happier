@@ -21,7 +21,7 @@ import { isCanonicalAbsolutePathInsideRoot } from '@/utils/path/expandHomeDirPat
 import { createAgentExternalSessionsExecutionSurface } from '@/agent/runtime/registry/agentExternalSessionsExecutionSurface';
 import { readCurrentExternalSessionAgentIdentity } from '@/api/session/external/linking/qualifiedLinkIdentityRegistry';
 import type { ExternalSessionFollowResource } from '@/api/session/external/leases/createExternalSessionFollowLeaseManager';
-import { acquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
+import { acquireExecutableAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
 import type {
     OccurrenceBoundExternalSessionCandidateLifecycle,
 } from '@/plugins/runtime/lifecycle/contributions/targetAgents';
@@ -71,7 +71,7 @@ async function resolveExternalSessionSurfaceOpsAfterDemand(
 }
 
 export async function resolveExternalSessionSurfaceOps(agentId: ExternalSessionsAgentId): Promise<ExternalSessionExecutionSurface> {
-    const runtimeRegistryLease = await acquireAuthoritativePluginRuntimeRegistryLease();
+    const runtimeRegistryLease = await acquireExecutableAuthoritativePluginRuntimeRegistryLease();
     try {
         await activateAgentRuntimeContributionOnDemand(runtimeRegistryLease.registry, agentId);
         return await resolveExternalSessionSurfaceOpsAfterDemand(agentId, runtimeRegistryLease.registry);
@@ -118,6 +118,7 @@ export async function resolveExternalSessionSourceSurface(
     source: ExternalSessionsSource,
     options: Readonly<{
         activeServerDir?: string | null;
+        signal?: AbortSignal;
         cloudRead?: ExternalSessionCloudReadScope;
         recordedNativeSource?: true;
         retainedNativeMaterialization?: Readonly<{
@@ -147,7 +148,7 @@ export async function resolveExternalSessionSourceSurface(
     }>
     | Extract<ResolvedExternalSessionSourceProjection, { ok: false }>
 > {
-    const runtimeRegistryLease = await acquireAuthoritativePluginRuntimeRegistryLease();
+    const runtimeRegistryLease = await acquireExecutableAuthoritativePluginRuntimeRegistryLease({ signal: options.signal });
     try {
         const projected = resolveExternalSessionSourceFromAgentProjection(
             runtimeRegistryLease.registry.contributes,
@@ -242,13 +243,14 @@ export async function resolveOccurrenceBoundExternalSessionFollowSurface(
     agentId: ExternalSessionsAgentId,
     linkGeneration: string,
     recordedNativeSource?: true,
+    signal?: AbortSignal,
 ): Promise<Readonly<{
     providerOps: ExternalSessionExecutionSurface;
     resource: ExternalSessionFollowResource;
     sourceCustody: PluginSourceCustodyV1;
     occurrenceId: PluginRuntimeOccurrenceId;
 }>> {
-    const runtimeRegistryLease = await acquireAuthoritativePluginRuntimeRegistryLease();
+    const runtimeRegistryLease = await acquireExecutableAuthoritativePluginRuntimeRegistryLease({ signal });
     try {
         await activateAgentRuntimeContributionOnDemand(runtimeRegistryLease.registry, agentId);
         const runtimeLease = runtimeRegistryLease.registry.agentRuntimesByAgentId.get(agentId);

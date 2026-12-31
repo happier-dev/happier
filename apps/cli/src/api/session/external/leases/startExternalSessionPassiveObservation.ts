@@ -381,6 +381,7 @@ export function startExternalSessionPassiveObservation(params: Readonly<{
                         loaded.session.agentId,
                         loaded.session.linkGeneration,
                         loaded.session.recordedNativeSource,
+                        signal,
                     );
                 const observation = admission ? admission.observation : await resolveExternalSessionObservationLinkInput({
                     linked: loaded.session,
