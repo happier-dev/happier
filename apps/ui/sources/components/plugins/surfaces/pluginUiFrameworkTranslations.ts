@@ -401,6 +401,7 @@ export function resolvePluginUiFrameworkTranslations(): Readonly<Record<string, 
         'happier.plugin-ui.sessionCard.untitled': t('session.untitled'),
         'happier.plugin-ui.sessionCard.reading': t('common.loading'),
         'happier.plugin-ui.sessionCard.missing': t('errors.sessionNotFound'),
+        'happier.plugin-ui.sessionCard.missingReason': t('artifacts.notFoundReason'),
         'happier.plugin-ui.sessionCard.unavailable': t('common.unavailable'),
         // A hosted Review uses the same copy as the app's Review, including its count grammar.
         'happier.plugin-ui.review.heading': t('detailsSurface.review.title'),

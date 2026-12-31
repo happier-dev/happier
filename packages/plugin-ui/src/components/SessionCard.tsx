@@ -43,7 +43,7 @@ export type SessionCardProps = Readonly<{
   lead?: string;
   /** Your sentence for the Session's state. Omitted, the host's own word; `null` shows no status. */
   status?: SessionCardStatus | null;
-  /** Opens the Session: the card's own button. */
+  /** Opens the Session: the card's own button. A Session that is gone, or not shared with this Account, offers none. */
   onOpen: () => void;
   openBusy?: boolean;
   openDisabled?: boolean;
@@ -131,6 +131,11 @@ export function SessionCard(props: SessionCardProps): ReactElement {
           };
   const brand = state?.agent?.brand;
   const openLabel = `${translate('happier.plugin-ui.action.open', 'Open')} ${title}`;
+  // The Home answers a Session that is gone and one not shared with this Account alike, and neither can be opened.
+  const missing = read.status === 'missing';
+  const notice = missing
+    ? <Text variant="meta" tone="secondary" value={translate('happier.plugin-ui.sessionCard.missingReason', 'It may have been deleted, or it isn’t shared with you.')} />
+    : props.notice;
   return (
     <WidgetFrame
       frameStyle="card"
@@ -150,8 +155,8 @@ export function SessionCard(props: SessionCardProps): ReactElement {
           })}
       title={title}
       accessibilityLabel={title}
-      {...(props.onPress === undefined ? {} : { onOpen: props.onPress })}
-      {...(props.notice === undefined || props.notice === null ? {} : { facts: props.notice })}
+      {...(props.onPress === undefined || missing ? {} : { onOpen: props.onPress })}
+      {...(notice === undefined || notice === null ? {} : { facts: notice })}
       {...(status === null
         ? where === undefined ? {} : { source: where }
         : {
@@ -177,7 +182,7 @@ export function SessionCard(props: SessionCardProps): ReactElement {
               </View>
             ),
           })}
-      accessory={
+      {...(missing ? {} : { accessory: (
         <Button
           title={translate('happier.plugin-ui.sessionCard.open', 'Open session')}
           variant="secondary"
@@ -187,7 +192,7 @@ export function SessionCard(props: SessionCardProps): ReactElement {
           disabled={props.openDisabled === true}
           onPress={props.onOpen}
         />
-      }
+      ) })}
     >
       {props.children}
     </WidgetFrame>
