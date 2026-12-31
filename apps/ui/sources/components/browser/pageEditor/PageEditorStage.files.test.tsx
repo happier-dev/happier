@@ -59,7 +59,7 @@ async function composer() {
     function Page() {
         const say = usePageEditorSay({ lifetime, draftIdentity, readBrowser: () => browser, newSession });
         pick = say.files?.addWebFiles;
-        return <PageEditorStage screen={usePageEditorScreen(page.useEditor())} say={{ agentId: 'codex', agentName: 'Codex', files: say.files, stop: null, openSession: null,
+        return <PageEditorStage screen={usePageEditorScreen(page.useEditor())} say={{ agentId: 'codex', agentName: 'Codex', files: say.files, stop: null, buildInCode: () => {},
             send: async (text) => { try { await say.session!.say(text, null); return true; } catch (error) { refusals.push(error as PageEditorSessionError); return false; } } }} />;
     }
     const screen = await renderScreen(<Page />);

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { readProductFilterRouteParam, removeProductFilter } from './productAnalytics/productAnalyticsModel';
-import { buildDeploymentTestProductHref, deploymentFlagEnvironmentId, deploymentInsightsPath, readDeploymentInsightsPath, telemetryTabForInsights } from './deploymentInsightsNavigation';
+import { buildDeploymentTestProductHref, deploymentFlagEnvironmentId, deploymentInsightsPath, isDeploymentVersionInsightsLocation, readDeploymentInsightsPath, telemetryTabForInsights } from './deploymentInsightsNavigation';
 
 describe('Insights navigation', () => {
     const environment = { id: 'preview-1', projectSourceId: 'my-project' };
@@ -59,6 +59,7 @@ describe('Insights navigation', () => {
         }
         expect(readDeploymentInsightsPath('environment/project-1/environment-1/newTest')).toEqual({ kind: 'environment', projectSourceId: 'project-1', environmentId: 'environment-1', lens: 'newTest' });
         expect(readDeploymentInsightsPath('environment/project-1/environment-1/newFlag')).toEqual({ kind: 'environment', projectSourceId: 'project-1', environmentId: 'environment-1', lens: 'newFlag' });
+        for (const lens of ['newTest', 'newFlag'] as const) expect(isDeploymentVersionInsightsLocation(readDeploymentInsightsPath(deploymentInsightsPath(environment, lens)))).toBe(true);
         expect(readDeploymentInsightsPath('environment/my-project/preview-1/flags/%ZZ')).toEqual({ kind: 'index' });
     });
 });

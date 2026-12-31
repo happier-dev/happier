@@ -2,7 +2,7 @@ import * as React from 'react';
 
 import { buildApprovalHref } from '@/components/approvals/approvalNavigation';
 import { useActionApprovalContinuation } from '@/components/approvals/useActionApprovalContinuation';
-import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { useLocalSearchParams, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useOpenPageEditor } from '@/components/browser/pageEditor/openPageEditor';
@@ -16,6 +16,7 @@ import { useDeploymentPlatformTargets } from '../DeploymentPlatformTargetSheet';
 import { useDeploymentProject } from '../useDeploymentProject';
 import { useDeploymentCollection, useDeploymentEnvironmentRecord } from '../useDeploymentReads';
 import type { PagePictures } from './newChange/PageChoice';
+import { NEW_FLAG_START_PARAM, readNewFlagStart, type NewFlagStart } from './newChange/newFlagStart';
 import { NewChangeView, type NewChangeAround, type NewChangeSay } from './newChange/NewChangeView';
 import { pageCanChange } from './newChange/pageCanChange';
 import { askedValues, readyChanges, type ReadyChange } from './newChange/ReadyChoices';
@@ -34,7 +35,9 @@ const NO_PAGES: readonly string[] = [];
 
 /** New test and New flag for one Environment: one question after the other, then the agent, the page or what is there already. */
 export function DeploymentNewChangePage(props: Props) {
-    return <DeploymentVersionPictures lifetime={props.lifetime} projectSourceId={props.projectSourceId}><NewChangePage {...props} /></DeploymentVersionPictures>;
+    const params = useLocalSearchParams<Record<string, string | string[] | undefined>>();
+    const asked = props.kind === 'flag' ? readNewFlagStart(props.lifetime, params[NEW_FLAG_START_PARAM]) : null;
+    return <DeploymentVersionPictures lifetime={props.lifetime} projectSourceId={props.projectSourceId}><NewChangePage key={asked ? String(params[NEW_FLAG_START_PARAM]) : 'ask'} {...props} asked={asked} /></DeploymentVersionPictures>;
 }
 
 type Props = Readonly<{
@@ -47,7 +50,7 @@ type Props = Readonly<{
     open: (subPath: string) => void;
 }>;
 
-function NewChangePage({ lifetime, projectSourceId, environmentId, kind, first, open }: Props) {
+function NewChangePage({ lifetime, projectSourceId, environmentId, kind, first, open, asked }: Props & Readonly<{ asked: NewFlagStart | null }>) {
     const { serverId, accountId } = lifetime.scope;
     const router = useRouter();
     const presented = useLayoutPresentationActive();
@@ -118,7 +121,7 @@ function NewChangePage({ lifetime, projectSourceId, environmentId, kind, first, 
         return <SurfaceStateCard testID="new-change.noRight" kind="denied" title={t('visitorVersions.noRight', { environment: closedEnvironments.find((candidate) => candidate.environmentId === environmentId)?.environmentName ?? environment.content?.name ?? environmentId })}
             action={{ label: t(kind === 'test' ? 'visitorVersions.tests' : 'visitorVersions.flags'), onPress: toList }} />;
     }
-    return <NewChangeView kind={kind} first={first} pages={pages} outOfReach={reach === 'yes' ? null : reach} ready={ready} values={values} designs={designs} pictures={pictures} onPagesInView={setInView}
+    return <NewChangeView kind={kind} first={first} asked={asked} pages={pages} outOfReach={reach === 'yes' ? null : reach} ready={ready} values={values} designs={designs} pictures={pictures} onPagesInView={setInView}
         places={places} placeId={environmentId} onPlace={(id) => open(deploymentInsightsPath({ id, projectSourceId }, 'newFlag'))}
         onBack={toList} onChangePage={(pageAddress) => void changePage(pageAddress)} onStartReady={(entry) => void start(entry)}
         onOpenValue={(entry) => open(deploymentInsightsPath(address, 'flags', entry.change.key))} onBuildDesign={(designId) => void buildDesign(designId)}

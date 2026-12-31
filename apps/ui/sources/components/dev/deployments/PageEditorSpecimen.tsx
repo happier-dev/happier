@@ -73,6 +73,7 @@ export function PageEditorSpecimen({ state }: Readonly<{ state: PageEditorSpecim
     const [stores] = React.useState(() => ({ selected: store<PageEditorRect>(), hover: store<PageEditorPart>() }));
     const [selected, setSelected] = React.useState<PageEditorPart | null>(null);
     const [tries, setTries] = React.useState(0);
+    const [putAway, setPutAway] = React.useState<string | null>(null);
     const [told, setTold] = React.useState(false);
     // What is counted belongs to the page as it is pressed, today's or the tested one, not to a version of this draft.
     const [shown, setShown] = React.useState<PageEditorSelection>('today');
@@ -95,8 +96,8 @@ export function PageEditorSpecimen({ state }: Readonly<{ state: PageEditorSpecim
         publishState: state === 'live' || state === 'publish-again' || state === 'publish-named' ? { audience: state === 'live' ? 'everybody' : state === 'publish-again' ? 'share' : null, share: state === 'publish-again' ? 50 : null, named: state === 'publish-named' ? ['Jo Park', 'Testers'] : [], revision: 3, key: 'warm-teapot', changedSince: false } : 'never',
         save: async () => ({ kind: 'ok' }), reopen: async () => ({ kind: 'ok' }), publish: async () => ({ kind: 'ok' }), turnOff: async () => ({ kind: 'ok' }), tryEvent: async () => ({ kind: 'ok' }), say: async () => ({ sessionId: 'session-1' }),
         agentTurn: state === 'working' ? { ...AGENT, state: 'working', currentStep: null, answer: null } : state === 'answer' ? { ...AGENT, state: 'done', currentStep: null, answer: 'The page now speaks to people who give it as a present: the headline, a warmer button, and a mug from €60 on.' }
-            : state === 'needs-code' ? { ...AGENT, turnId: 'turn-2', state: 'needsCode', currentStep: null, answer: null } : null,
-        picture: async () => null,
+            : state === 'needs-code' && putAway === null ? { ...AGENT, turnId: 'turn-2', state: 'needsCode', currentStep: null, answer: 'A page with an address of its own is new for your shop. I build it, it goes online with a release, and first only you two see it. I haven’t begun.', wish: 'A page of its own for the summer teapots, under /shop/summer.', pageAddress: 'https://littlekiln.example/shop/teapot' } : null,
+        putAwayTurn: setPutAway, picture: async () => null,
     };
     const screen = usePageEditorScreen(editor, { tab: state === 'changes' ? 'changes' : state.startsWith('code') ? 'code' : 'change', open: state === 'changes' || state.startsWith('code') || state.startsWith('part'), ...(round ? { wish: t('pageEditor.anotherRoundWish') } : {}) });
     const first: PartName | null = state === 'part' || state === 'count-already' || state === 'answer' ? 'button' : state === 'part-text' ? 'link' : state === 'count-new' || state === 'count-tried' || state === 'count-unchecked' ? 'link' : state === 'count-form' ? 'form' : null;
@@ -120,7 +121,7 @@ export function PageEditorSpecimen({ state }: Readonly<{ state: PageEditorSpecim
     });
     const staged = useAttachmentDraftManager({ enabled: true, maxFileBytes: 20_000_000 });
     const files = { attachments: staged.agentInputAttachments, filePickerRef: staged.filePickerRef, addPicked: staged.addPickedAttachments, addWebFiles: staged.addWebFiles, pasteImage: staged.pasteClipboardImage };
-    const say = counting ? null : { agentId: 'claude', agentName: 'Claude', files, send: async () => true, stop: () => {}, openSession: () => {} };
+    const say = counting ? null : { agentId: 'claude', agentName: 'Claude', files, send: async () => true, stop: () => {}, buildInCode: () => {} };
     const counted = (pressed: PageEditorPart) => pressed.kind === 'button' ? { name: 'basket_added', perWeek: 382 } : null;
     const panel = (
         counting ? <PageEventPanel screen={screen} path="/shop/teapot" site="littlekiln.example" onCheckAddress={() => {}} phone={phone} counted={counted}

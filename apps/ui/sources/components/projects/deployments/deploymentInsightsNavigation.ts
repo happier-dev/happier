@@ -17,11 +17,11 @@ export type DeploymentInsightsLocation =
 
 type EnvironmentAddress = Readonly<{ id: string; projectSourceId: string }>;
 export type DeploymentVersionInsightsLocation = Extract<DeploymentInsightsLocation, { kind: 'environment' }> & {
-    lens: 'tests' | 'flags';
+    lens: 'tests' | 'flags' | NewLens;
 };
 
 export function isDeploymentVersionInsightsLocation(location: DeploymentInsightsLocation): location is DeploymentVersionInsightsLocation {
-    return location.kind === 'environment' && (location.lens === 'tests' || location.lens === 'flags');
+    return location.kind === 'environment' && (location.lens === 'tests' || location.lens === 'flags' || location.lens === 'newTest' || location.lens === 'newFlag');
 }
 
 export function deploymentInsightsPath(environment: EnvironmentAddress, lens: DeploymentInsightsLens): string;

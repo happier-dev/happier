@@ -18,6 +18,7 @@ import { SentenceLine, SentenceMenu } from '../SentenceMenu';
 import { searchPages } from './pageAddress';
 import { PageChoice, type PagePictures } from './PageChoice';
 import type { VersionDrawer, VisitorChangeDraftInput } from './useVisitorChangeDraft';
+import type { NewFlagStart } from './newFlagStart';
 import { ReadyTests, ValueChoice, type ReadyChange } from './ReadyChoices';
 import { useFinishedDesigns, type FinishedDesign } from './useFinishedDesigns';
 import { SayWhat } from './SayWhat';
@@ -41,7 +42,7 @@ const PICTURED_PAGES = 6;
 const COLUMN_PX = { ask: 1016, pageForVersions: 820, pageToChange: 820, have: 820, value: 820, say: 700 } as const;
 
 /** One question after the other, until it is clear what to change and how. Nothing is saved on the way. */
-export const NewChangeView = React.memo(function NewChangeView({ kind, pages, outOfReach, ready, values, designs: designInput, pictures = NO_PICTURES, onPagesInView, places, placeId, onPlace, onBack, onChangePage, onStartReady, onOpenValue, onBuildDesign, onTurnOnInsights, renderComposer, first = false, initialStep = 'ask', initialPath = null }: Readonly<{
+export const NewChangeView = React.memo(function NewChangeView({ kind, pages, outOfReach, ready, values, designs: designInput, pictures = NO_PICTURES, onPagesInView, places, placeId, onPlace, onBack, onChangePage, onStartReady, onOpenValue, onBuildDesign, onTurnOnInsights, renderComposer, first = false, initialStep = 'ask', initialPath = null, asked = null }: Readonly<{
     kind: 'test' | 'flag';
     pages: DeploymentPages;
     outOfReach: PageOutOfReach;
@@ -69,13 +70,16 @@ export const NewChangeView = React.memo(function NewChangeView({ kind, pages, ou
     first?: boolean;
     initialStep?: NewChangeStep;
     initialPath?: string | null;
+    /** A flag described elsewhere: an agent builds these words for this page. */
+    asked?: NewFlagStart | null;
 }>) {
     const flag = kind === 'flag';
-    const [step, setStep] = React.useState<NewChangeStep>(initialStep);
+    const [step, setStep] = React.useState<NewChangeStep>(asked ? 'say' : initialStep);
+    const [told, setTold] = React.useState(asked);
     const source = 'lifetime' in designInput ? designInput : null;
     const listed = useFinishedDesigns(flag ? null : source?.lifetime ?? null, source?.projectSourceId ?? null, !flag && step === 'have');
     const designs = 'lifetime' in designInput ? listed : designInput;
-    const [path, setPath] = React.useState<string | null>(initialPath);
+    const [path, setPath] = React.useState<string | null>(asked ? new URL(asked.pageAddress).pathname : initialPath);
     const [versions, setVersions] = React.useState(DEFAULT_VERSIONS);
     const [drawWith, setDrawWith] = React.useState<VersionDrawer | null>(null);
     const [reach, setReach] = React.useState<VersionsReach>('agent');
@@ -83,7 +87,7 @@ export const NewChangeView = React.memo(function NewChangeView({ kind, pages, ou
     // What was typed stays while somebody goes back and forth.
     const [search, setSearch] = React.useState('');
     const [value, setValue] = React.useState('');
-    const toAsk = () => { setStep('ask'); setPath(null); setWish(null); };
+    const toAsk = () => { setStep('ask'); setPath(null); setWish(null); setTold(null); };
     const phone = useDeviceType() === 'phone';
     // The first Back returns to the list, every later one to the question before it.
     const backWords = step === 'ask' ? t(flag ? 'visitorVersions.flags' : 'visitorVersions.tests')
@@ -91,14 +95,17 @@ export const NewChangeView = React.memo(function NewChangeView({ kind, pages, ou
     const back = usePageBackControl('new-change.back', step === 'ask' ? onBack
         : step === 'say' && !flag ? () => setStep('pageForVersions') : step === 'say' && wish !== null ? () => { setWish(null); setStep('value'); } : toAsk, backWords);
     const page = React.useMemo(() => {
-        if (path === null || pages.address === null) return null;
+        // The page it was told for is known before the Environment's own address has been read.
+        const toldAddress = told && new URL(told.pageAddress).pathname === path ? told.pageAddress : null;
+        const address = toldAddress ?? (path === null || pages.address === null ? null : new URL(path, pages.address).href);
+        if (path === null || address === null) return null;
         const counted = pages.pages.find((candidate) => candidate.path === path);
-        return { address: new URL(path, pages.address).href, path, title: counted?.title ?? null, visitorsPerWeek: counted?.visitorsPerWeek ?? null };
-    }, [pages, path]);
+        return { address, path, title: counted?.title ?? null, visitorsPerWeek: counted?.visitorsPerWeek ?? null };
+    }, [pages, path, told]);
     const say = React.useMemo((): NewChangeSay => ({
         purpose: !flag ? 'versions' : wish === null ? 'flag' : 'value', page: page && { address: page.address, path: page.path, title: page.title },
-        versions: flag ? null : versions, drawWith: flag ? null : drawWith, ...(flag ? {} : { reach }), ...(wish === null ? {} : { wish }),
-    }), [drawWith, flag, page, reach, versions, wish]);
+        versions: flag ? null : versions, drawWith: flag ? null : drawWith, ...(flag ? {} : { reach }), ...(wish === null ? told ? { wish: told.wish } : {} : { wish }),
+    }), [drawWith, flag, page, reach, told, versions, wish]);
     const versionsChoice = React.useMemo((): VersionsChoice | null => flag ? null : { versions, onVersions: setVersions, drawWith, onDrawWith: setDrawWith, reach, onReach: setReach }, [drawWith, flag, reach, versions]);
 
     const unreachable = outOfReach === 'app' ? t('pageChanges.notInApp') : outOfReach === 'noAddress' ? t('pageChanges.noAddress') : null;
@@ -157,7 +164,7 @@ export const NewChangeView = React.memo(function NewChangeView({ kind, pages, ou
                             : step === 'have' ? <ReadyTests ready={ready} designs={designs} onStart={onStartReady} onBuild={onBuildDesign} />
                             : step === 'value' ? <ValueChoice values={values} wish={value} onWish={setValue} onOpen={onOpenValue} onAsk={(asked) => { setWish(asked); setStep('say'); }} />
                             : step === 'say' ? (
-                                <SayWhat host={pages.address === null ? null : new URL(pages.address).host} page={page} picture={page ? pictures[page.path] : undefined}
+                                <SayWhat host={page ? new URL(page.address).host : null} page={page} picture={page ? pictures[page.path] : undefined}
                                     onAnotherPage={() => setStep('pageForVersions')}>{renderComposer(say, around)}</SayWhat>
                             ) : <PageChoice pages={pages} pictures={pictures} typed={search} onTyped={setSearch} onChoose={choose}
                                 {...(onChangePage && pages.address !== null ? { onPoint: () => onChangePage(new URL(pages.address!).href) } : {})} onTurnOnInsights={onTurnOnInsights} />}

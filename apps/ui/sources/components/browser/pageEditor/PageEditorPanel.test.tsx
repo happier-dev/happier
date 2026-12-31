@@ -3,6 +3,7 @@ import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { act, renderScreen, standardCleanup } from '@/dev/testkit';
+import type { PageEditorAgentTurn } from '@/sync/domains/browser/pageEdits/types';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
@@ -10,6 +11,7 @@ vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks
 const { PageEditorPanel } = await import('./PageEditorPanel');
 const { PageEditorFoot } = await import('./PageEditorFoot');
 const { usePageEditorScreen } = await import('./pageEditorScreen');
+const { PageEditorSay } = await import('./PageEditorStage');
 const { createTestPage, pagePart } = await import('./pageEditorTestEditor.testHelpers');
 
 afterEach(standardCleanup);
@@ -21,6 +23,26 @@ function open(page: ReturnType<typeof createTestPage>, phone = false) {
     }
     return renderScreen(<Panel />);
 }
+describe('a wish that needs the app’s code', () => {
+    const turn: PageEditorAgentTurn = { sessionId: 'session-1', agentId: 'claude', turnId: 'turn-1', state: 'needsCode', currentStep: null,
+        answer: 'I haven’t begun.', wish: 'A page of its own for summer.', pageAddress: 'https://shop.example.com/newsletter' };
+    it.each([['build', [turn]], ['leave', []]] as const)('%s puts the answer away, and only building goes on to the code', async (press, built) => {
+        const page = createTestPage();
+        const onward: PageEditorAgentTurn[] = [];
+        function Say() {
+            const [away, setAway] = React.useState<string | null>(null);
+            const screen = usePageEditorScreen({ ...page.useEditor(), agentTurn: away === turn.turnId ? null : turn, putAwayTurn: setAway });
+            return <PageEditorSay screen={screen} say={{ agentId: 'claude', agentName: 'Claude', files: null, send: async () => true, stop: null, buildInCode: (asked) => { onward.push(asked); } }} />;
+        }
+        const screen = await renderScreen(<Say />);
+        expect(screen.getTextContent()).toContain('I haven’t begun.');
+        await screen.pressByTestIdAsync(`page-editor.needs-code.${press}`);
+        expect(screen.findByTestId('page-editor.needs-code')).toBeNull();
+        expect(onward).toEqual(built);
+        expect(screen.findByTestId('page-editor.composer')).not.toBeNull();
+    });
+});
+
 const payloads = (page: ReturnType<typeof createTestPage>) => page.entries().map((entry) => entry.payload);
 
 describe('changing a pressed part by hand', () => {

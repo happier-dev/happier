@@ -76,6 +76,10 @@ it('continues the Session identified by the composer receipt and retires its fee
             submit: async () => ({ kind: 'sent', sessionId }),
         });
         expect(reopened.getSnapshot()).toMatchObject(closed);
+        reopened.putAwayTurn(`${sessionId}-turn`);
+        expect(reopened.getSnapshot()).toBeNull();
+        expect(createPageEditorSessionBinding({ lifetime, draftKey, readPageAddress: () => pageAddress,
+            submit: async () => ({ kind: 'sent', sessionId }) }).getSnapshot()).toBeNull();
 
         const nextTurnId = 'another-turn';
         storage.getState().applySessions([{ ...working, latestTurnId: nextTurnId,

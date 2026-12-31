@@ -94,6 +94,8 @@ const DRAFTING: Selection = Object.freeze({ environmentId: null, deploymentId: n
 const LOCAL_ENVIRONMENT_DRAFT = 'local';
 const DeploymentVersionsPage = React.lazy(() => import('./versions/DeploymentVersionsPage')
   .then(module => ({ default: module.DeploymentVersionsPage })));
+const DeploymentNewChangePage = React.lazy(() => import('./versions/DeploymentNewChangePage')
+  .then(module => ({ default: module.DeploymentNewChangePage })));
 type TestInsightsLocation = DeploymentVersionInsightsLocation;
 
 
@@ -169,8 +171,11 @@ function ProjectDeploymentTestInsights({ lifetime, demand, location }: Readonly<
   }, [router, serverId, projectSourceId, environmentId]);
   return (
     <React.Suspense fallback={<PageLoadingRows testID="project-deployments.loading" header />}>
-      <DeploymentVersionsPage lifetime={lifetime} demand={demand} projectSourceId={projectSourceId}
-        environmentId={environmentId} lens={lens} changeKey={location.key} round={location.round} open={open} />
+      {lens === 'newTest' || lens === 'newFlag'
+        ? <DeploymentNewChangePage key={lens} lifetime={lifetime} projectSourceId={projectSourceId} environmentId={environmentId}
+            kind={lens === 'newTest' ? 'test' : 'flag'} open={open} />
+        : <DeploymentVersionsPage lifetime={lifetime} demand={demand} projectSourceId={projectSourceId}
+            environmentId={environmentId} lens={lens} changeKey={location.key} round={location.round} open={open} />}
     </React.Suspense>
   );
 }

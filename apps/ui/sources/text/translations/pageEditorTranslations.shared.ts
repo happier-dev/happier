@@ -102,7 +102,8 @@ export type PageEditorCopy = Readonly<{
     working: string;
     undoAll: string;
     needsCode: string;
-    openSession: string;
+    leaveIt: string;
+    buildInCode: string;
     publishTitle: string;
     publishBody: string;
     sameAsNow: string;

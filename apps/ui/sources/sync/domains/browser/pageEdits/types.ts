@@ -217,5 +217,6 @@ export type PageEditor = Readonly<{
     tryEvent: (entryId: string) => Promise<PageEditorOperationResult>;
     say: (text: string) => Promise<Readonly<{ sessionId: string }>>;
     agentTurn: PageEditorAgentTurn | null;
+    putAwayTurn: (turnId: string) => void;
     picture: (versionId: PageEditorSelection) => Promise<string | null>;
 }>;

@@ -3,6 +3,7 @@ import { Platform, Pressable, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { IconButton } from '@/components/ui/buttons/IconButton';
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { PrimaryCircleIconButton } from '@/components/ui/buttons/PrimaryCircleIconButton';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
@@ -23,7 +24,7 @@ import { AttachmentFilePicker } from '@/components/sessions/attachments/Attachme
 import { openAttachmentFilePickerFiles, openAttachmentFilePickerImages, takeAttachmentPhoto } from '@/components/sessions/attachments/attachmentFilePickerActions';
 import { shadowLevelStyle } from '@/shadowElevation';
 import { isSamePart } from '@/sync/domains/browser/pageEdits/draft';
-import type { PageEditorPart, PageEditorPartStore, PageEditorRect, PageEditorRectStore } from '@/sync/domains/browser/pageEdits/types';
+import type { PageEditorAgentTurn, PageEditorPart, PageEditorPartStore, PageEditorRect, PageEditorRectStore } from '@/sync/domains/browser/pageEdits/types';
 import { t } from '@/text';
 
 import { eventTries, partTitle, partWords, type PageEditorScreen } from './pageEditorScreen';
@@ -44,7 +45,8 @@ export type PageEditorSayControl = Readonly<{
     /** The files that go with the words; absent where this Home takes none. */
     files: PageEditorSayFiles | null;
     stop: (() => void) | null;
-    openSession: (() => void) | null;
+    /** On to New flag, with this page and what the agent would build already there. */
+    buildInCode: (turn: PageEditorAgentTurn) => void;
 }>;
 
 /** Over the live page: which part is meant, and a place to say in words what should be different. */
@@ -146,18 +148,31 @@ function PartOutline({ rect, label, count = false, done = false, beside = false,
 
 /** What came back stands beside the page until it is put away: the page shows it, the card says it. */
 function PageEditorAnswer({ screen, say, phone }: Readonly<{ screen: PageEditorScreen; say: PageEditorSayControl; phone: boolean }>) {
-    const { theme } = useUnistyles();
-    const turn = screen.editor.agentTurn;
-    const [closed, setClosed] = React.useState<string | null>(null);
-    if (!turn || turn.state === 'working' || closed === turn.turnId || !(turn.answer || turn.state === 'needsCode')) return null;
-    const changed = screen.editor.draft.entries.some((entry) => entry.by.kind === 'agent' && entry.by.turnId === turn.turnId);
+    const { agentTurn: turn, draft, putAwayTurn, change } = screen.editor;
+    if (!turn || turn.state === 'working') return null;
+    if (turn.state === 'needsCode') return <PageEditorNeedsCode turn={turn} phone={phone} onLeave={() => putAwayTurn(turn.turnId)} onBuild={() => { putAwayTurn(turn.turnId); say.buildInCode(turn); }} />;
+    if (!turn.answer) return null;
+    const changed = draft.entries.some((entry) => entry.by.kind === 'agent' && entry.by.turnId === turn.turnId);
     return (
         <View testID="page-editor.answer" style={[phone ? styles.framed : styles.card, styles.answer]}>
             <AgentMarkGlyph agentId={turn.agentId} size={16} />
-            <Text variant="body" style={styles.answerWords}>{turn.answer ?? t('pageEditor.needsCode')}</Text>
-            {changed ? <View style={styles.link}><TextLinkButton testID="page-editor.undo-turn" label={t('pageEditor.undoAll')} size="meta" onPress={() => screen.editor.change({ kind: 'undoAgentTurn', turnId: turn.turnId })} /></View>
-                : turn.state === 'needsCode' && say.openSession ? <View style={styles.link}><TextLinkButton testID="page-editor.open-session" label={t('pageEditor.openSession')} size="meta" onPress={say.openSession} /></View> : null}
-            <IconButton testID="page-editor.answer.close" variant="plain" size={28} iconName="x" iconSize={16} accessibilityLabel={t('common.close')} onPress={() => setClosed(turn.turnId)} />
+            <Text variant="body" style={styles.answerWords}>{turn.answer}</Text>
+            {changed ? <View style={styles.link}><TextLinkButton testID="page-editor.undo-turn" label={t('pageEditor.undoAll')} size="meta" onPress={() => change({ kind: 'undoAgentTurn', turnId: turn.turnId })} /></View> : null}
+            <IconButton testID="page-editor.answer.close" variant="plain" size={28} iconName="x" iconSize={16} accessibilityLabel={t('common.close')} onPress={() => putAwayTurn(turn.turnId)} />
+        </View>
+    );
+}
+
+/** The page can't do it: the agent says why and has not begun, and the person decides whether it is built in the code. */
+function PageEditorNeedsCode({ turn, phone, onLeave, onBuild }: Readonly<{ turn: PageEditorAgentTurn; phone: boolean; onLeave: () => void; onBuild: () => void }>) {
+    return (
+        <View testID="page-editor.needs-code" accessibilityLiveRegion="polite" style={[phone ? styles.framed : styles.card, styles.answer, styles.needsCode]}>
+            <AgentMarkGlyph agentId={turn.agentId} size={16} />
+            <Text variant="body" style={[styles.answerWords, styles.needsCodeWords]}><Text variant="body" emphasis="semiBold">{t('pageEditor.needsCode')}</Text>{turn.answer ? ` ${turn.answer}` : ''}</Text>
+            <View style={styles.needsCodeButtons}>
+                <RoundButton testID="page-editor.needs-code.leave" size="small" display="ghost" title={t('pageEditor.leaveIt')} onPress={onLeave} />
+                <RoundButton testID="page-editor.needs-code.build" size="small" display="secondary" title={t('pageEditor.buildInCode')} onPress={onBuild} />
+            </View>
         </View>
     );
 }
@@ -255,6 +270,9 @@ const styles = StyleSheet.create((theme) => ({
     card: { width: '100%', maxWidth: 620, borderWidth: 1, borderColor: theme.colors.border.strong, ...shadowLevelStyle(theme.colors.shadowLevels[5]) },
     answer: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s10, paddingLeft: theme.space.s16, paddingRight: theme.space.s8, paddingVertical: theme.space.s8, minHeight: 48, borderRadius: 14, backgroundColor: theme.colors.edge.cardFill },
     answerWords: { flex: 1, color: theme.colors.text.primary },
+    needsCode: { flexWrap: 'wrap', alignItems: 'flex-start', paddingTop: 13, paddingRight: theme.space.s12, paddingBottom: theme.space.s10 },
+    needsCodeWords: { flexBasis: '80%', lineHeight: 19 },
+    needsCodeButtons: { flexDirection: 'row', justifyContent: 'flex-end', gap: theme.space.s6, width: '100%' },
     link: { justifyContent: 'center' },
     framed: { borderWidth: 1, borderColor: theme.colors.border.default },
     composer: { backgroundColor: theme.colors.edge.cardFill, gap: theme.space.s4, paddingHorizontal: theme.space.s10, paddingTop: theme.space.s12, paddingBottom: theme.space.s10, borderRadius: 14 },

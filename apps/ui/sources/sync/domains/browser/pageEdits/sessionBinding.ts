@@ -15,6 +15,8 @@ export type PreparePageEditorDraft = (signal: AbortSignal) => Promise<Omit<PageE
 
 export type PageEditorSessionBinding = Readonly<{
     getSnapshot: () => PageEditorAgentTurn | null;
+    /** What that turn said was read. It stays away when the editor opens again. */
+    putAwayTurn: (turnId: string) => void;
     subscribe: (listener: () => void) => () => void;
     say: (text: string, part: PageEditorPart | null, prepareDraft?: PreparePageEditorDraft) => Promise<Readonly<{ sessionId: string }>>;
 }>;
@@ -32,7 +34,7 @@ export type PageEditorSessionSubmission = Readonly<{ kind: 'sent'; sessionId: st
         /** New Session has said why in a window of its own. */
         personTold?: true }>;
 
-type EditorSessionReceipt = Readonly<{ sessionId: string; pageAddress: string }>;
+type EditorSessionReceipt = Readonly<{ sessionId: string; pageAddress: string; putAwayTurnId?: string }>;
 const editorSessions = new WeakMap<ServerAccountScopeLifetime, Map<string, EditorSessionReceipt>>();
 
 /** Hold the editor's exact Session across sends and read its pushed state on the same Home and Account. */
@@ -57,6 +59,7 @@ export function createPageEditorSessionBinding(input: Readonly<{
     const previousReceipt = draftKey ? editorSessions.get(account)?.get(draftKey) : undefined;
     let sessionId = previousReceipt?.sessionId ?? null;
     let editorPageAddress = previousReceipt?.pageAddress ?? null;
+    let putAwayTurnId = previousReceipt?.putAwayTurnId ?? null;
     let tail: Promise<unknown> = Promise.resolve();
     let snapshot: PageEditorAgentTurn | null = null;
     let previousSession: ReturnType<typeof selectHomeQualifiedSession> = null;
@@ -65,7 +68,7 @@ export function createPageEditorSessionBinding(input: Readonly<{
     const listeners = new Set<() => void>();
     let stopObserving: (() => void) | undefined;
 
-    function getSnapshot() {
+    function readTurn() {
         if (!sessionId || !lifetime.isCurrent() || !areServerAccountScopesEqual(getActiveServerAccountScope(), scope)) return null;
         const state = storage.getState();
         const session = selectHomeQualifiedSession(state, sessionId, scope.serverId, scope.serverId);
@@ -84,6 +87,11 @@ export function createPageEditorSessionBinding(input: Readonly<{
         return snapshot;
     }
 
+    function getSnapshot() {
+        const turn = readTurn();
+        return turn && turn.turnId === putAwayTurnId ? null : turn;
+    }
+
     const notify = () => listeners.forEach(listener => listener());
 
     function observeSession() {
@@ -95,6 +103,13 @@ export function createPageEditorSessionBinding(input: Readonly<{
 
     return {
         getSnapshot,
+        putAwayTurn(turnId) {
+            putAwayTurnId = turnId;
+            const receipts = editorSessions.get(account);
+            const receipt = draftKey ? receipts?.get(draftKey) : undefined;
+            if (draftKey && receipt) receipts?.set(draftKey, { ...receipt, putAwayTurnId: turnId });
+            notify();
+        },
         getSessionId: () => sessionId,
         subscribe(listener) {
             listeners.add(listener);

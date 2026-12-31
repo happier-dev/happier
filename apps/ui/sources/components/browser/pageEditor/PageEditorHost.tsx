@@ -6,6 +6,7 @@ import { buildApprovalHref } from '@/components/approvals/approvalNavigation';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { deploymentEnvironmentRoute } from '@/components/projects/deployments/deploymentNavigation';
 import { buildDeploymentInsightsHref, deploymentInsightsPath } from '@/components/projects/deployments/deploymentInsightsNavigation';
+import { buildNewFlagStartHref } from '@/components/projects/deployments/versions/newChange/newFlagStart';
 import { openTestStart } from '@/components/projects/deployments/versions/openTestStart';
 import { useDeploymentChanges, useDeploymentVersionActions } from '@/components/projects/deployments/versions/useDeploymentVersions';
 import { useClaimPhoneBottomForPageBar } from '@/components/navigation/mobile/chrome/PageBarFoldedChrome';
@@ -14,7 +15,6 @@ import { useSideChatLauncherAway } from '@/components/sessions/sideChat/sideChat
 import { useChromeSafeAreaInsets } from '@/components/ui/layout/useChromeSafeAreaInsets';
 import { useNativeBackLayerBackHandler } from '@/components/ui/overlays/NativeBackLayerBoundary';
 import { useRetainedPresentationSlotVisible } from '@/components/ui/presentation/retainedPresentationSlots';
-import { useNavigateToSession } from '@/hooks/session/useNavigateToSession';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { Modal } from '@/modal';
 import { PageEditorSessionError } from '@/sync/domains/browser/pageEdits/sessionBinding';
@@ -182,8 +182,8 @@ function OverPage({ active, screen, lifetime, compact }: Editing) {
 type Words = Pick<Editing, 'active' | 'screen' | 'lifetime'>;
 
 function useSay({ active, lifetime }: Words): PageEditorSayControl | null {
-    const { editor, mode, agent, files, stop } = active;
-    const navigateToSession = useNavigateToSession();
+    const { editor, request, mode, agent, files, stop } = active;
+    const router = useRouter();
     const sessionId = editor.agentTurn?.sessionId;
     if (mode !== 'change') return null;
     return {
@@ -196,7 +196,7 @@ function useSay({ active, lifetime }: Words): PageEditorSayControl | null {
             }
         },
         stop: stop && sessionId ? () => { void stop().catch(() => {}); } : null,
-        openSession: sessionId ? () => void navigateToSession(sessionId, { serverId: lifetime.scope.serverId }) : null,
+        buildInCode: ({ wish, pageAddress }) => router.pushRetainingCurrent(buildNewFlagStartHref(lifetime, request, { pageAddress: pageAddress ?? request.address, wish: wish ?? '' })),
     };
 }
 

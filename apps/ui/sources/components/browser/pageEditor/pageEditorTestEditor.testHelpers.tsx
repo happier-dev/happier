@@ -33,7 +33,7 @@ export function createTestPage(entries: readonly PageEditorEntry[] = [], listed:
             change: (command) => source.change(command, { kind: 'person' }), takeOutBlocked: () => {}, canUndo: snapshot.canUndo, canRedo: snapshot.canRedo, showToday: source.showToday,
             preview: {}, blocked: null, where: 'thisPage', setWhere: () => {}, whereChoices: [], publishState: 'never',
             save: async () => ({ kind: 'ok' }), reopen: async () => ({ kind: 'ok' }), publish: async (input) => { published.push(input); return { kind: 'ok' }; }, turnOff: async () => ({ kind: 'ok' }), tryEvent: async () => ({ kind: 'ok' }),
-            say: async () => ({ sessionId: 'session-1' }), agentTurn: null, picture: async () => null,
+            say: async () => ({ sessionId: 'session-1' }), agentTurn: null, putAwayTurn: () => {}, picture: async () => null,
         };
     };
     return { useEditor, press: (next: PageEditorPart) => { part = next; tell(); }, undo: () => source.change({ kind: 'undoLast' }, { kind: 'person' }), entries: () => source.getSnapshot().draft.entries };

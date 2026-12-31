@@ -268,6 +268,8 @@ export function usePageEditor(view: PageEditorBinding | null): PageEditor {
         return session.say(text, selection.getSnapshot(), prepareDraft);
     });
 
+    const putAwayTurn = useEventCallback((turnId: string) => session?.putAwayTurn(turnId));
+
     return {
         availability, openManaged, pick, selectedPart, clearSelection, deviceShown,
         writing: writingIn === selection, writeOnPage,
@@ -276,6 +278,6 @@ export function usePageEditor(view: PageEditorBinding | null): PageEditor {
         versions: countVersions ?? snapshot.versions, activeVersionId, draft: snapshot.draft,
         change, takeOutBlocked, addVersion, selectVersion, showToday, canUndo: snapshot.canUndo, canRedo: snapshot.canRedo,
         ...previewSnapshot, ...record, whereChoices,
-        tryEvent, picture, say, agentTurn,
+        tryEvent, picture, say, agentTurn, putAwayTurn,
     };
 }
