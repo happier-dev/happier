@@ -9,6 +9,7 @@ import type { Server, Socket } from 'socket.io';
 import tweetnacl from 'tweetnacl';
 import { afterAll, beforeAll, describe, expect, it, vi, beforeEach } from 'vitest';
 import { AutomationTriggerIdSchema, encodePlainMachineStoredContent, SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1 } from '@happier-dev/protocol';
+import { MACHINE_UPDATE_OPERATION_PROTOCOL_CAPABILITIES_EVENT_V1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
 import { prepareManagedOpaquePresetReportV1 } from '@happier-dev/cli-common/machines/managed/presetAcquire';
 import { ACTION_OPERATION_RPC_METHODS_V2 } from '@happier-dev/protocol/actions/operations/v1';
 import { MANAGED_SERVER_ENROLLMENT_IDENTITY_V1 } from '@happier-dev/protocol/machines/managed/enrollmentIdentityV1';
@@ -410,6 +411,8 @@ describe.skipIf(process.platform === 'win32')('a Home-created computer\'s own se
                         Reflect.set(client, 'socket', createApiSessionSocketStub({ connected: true, emitWithAck: (event, payload) => {
                             if (event === SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1)
                                 return new Promise(resolve => { void getSocketHandler(homeSocket, event)(payload, resolve); });
+                            if (event === MACHINE_UPDATE_OPERATION_PROTOCOL_CAPABILITIES_EVENT_V1)
+                                return { v: 1, result: 'success', revision: stored.operationProtocolCapabilitiesRevision ?? 0 };
                             const field = event === 'machine-update-metadata' ? 'metadata' : event === 'machine-update-state' ? 'daemonState' : null;
                             if (!field) return resolveApiSessionSocketDefaultAck(event, payload);
                             if (!payload || typeof payload !== 'object') throw new Error('Invalid Machine write');
@@ -501,7 +504,7 @@ describe.skipIf(process.platform === 'win32')('a Home-created computer\'s own se
                                 ended.worked = await readFile(marker, 'utf8').catch(() => 'nothing set up');
                                 return { state: 'succeeded' };
                             },
-                            finishOwnCreationSetup: finishSetup });
+                            finishOwnCreationSetup: (requestId, signal) => finishSetup(requestId, signal).then(({ failure }) => failure) });
                         return ended;
                     };
                     const runNextScheduled = async () => {
@@ -516,7 +519,7 @@ describe.skipIf(process.platform === 'win32')('a Home-created computer\'s own se
                         let sessionId: string | undefined;
                         await executeClaimedRun({ machineId, heartbeatMs: 60_000, leaseDurationMs: 120_000, signal: new AbortController().signal,
                             claimed, claimClient, resolveAutomationAccountEncryption: async () => ({ kind: 'available', witness }),
-                            finishOwnCreationSetup: finishSetup,
+                            finishOwnCreationSetup: (requestId, signal) => finishSetup(requestId, signal).then(({ failure }) => failure),
                             // The Agent process is the boundary. Its Session is created through the real Home route.
                             coordinateWorkflowRun: async () => {
                                 expect(await readFile(marker, 'utf8')).toBe('setup\n');
