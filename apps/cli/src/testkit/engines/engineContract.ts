@@ -14,7 +14,7 @@ import { reloadConfiguration } from '@/configuration';
 import { observeWorkflowDetachedExecutionRunInput } from '@/daemon/workflows/stepExecution';
 import { removeTempDir } from '@/testkit/fs/tempDir';
 import { logger } from '@/ui/logger';
-import { canSteer, createRunParentSession, openCloudSession, openSession, startRun, withFailingClose, type BusyChoice, type CloudHome, type EngineConversation } from './host';
+import { canSteer, createRunParentSession, openCloudSession, openSession, readAnswer, startRun, withFailingClose, type BusyChoice, type CloudHome, type EngineConversation } from './host';
 import { getHappierTempRoot } from '@happier-dev/cli-common/tempDirs';
 import type { ConversationRecording, VendorRecording } from './recordings/fill';
 import twoThoughts from './recordings/opencode-two-thoughts.json';
@@ -819,12 +819,17 @@ export const describeEngine = (agent: string, withEngine: WithSimulatedEngine, r
       await conversation.answer('approved');
       expect(await allowed).toBe('allowed');
       const denied = vendor.askForTool(TOOL);
+      const { requestId, nativeChoice } = await readAnswer(() => ({ requests: conversation.pendingAsks }), 'denied');
+      const offeredDecision = conversation.pendingAsks[requestId]?.nativeChoices?.choices
+        .find(choice => choice.id === nativeChoice?.choiceId)?.decision;
       await conversation.answer('denied');
       expect(await denied).toBe('refused');
-      // Refusing one tool leaves the turn to the vendor.
-      await vendor.say('Then I leave it.');
+      // Some vendors offer an abort in place of a tool-only denial.
+      if (offeredDecision !== 'abort') await vendor.say('Then I leave it.');
       await vendor.finishTurn();
-      expect(await conversation.outcome()).toEqual(COMPLETED);
+      expect(await conversation.outcome()).toEqual(
+        offeredDecision === 'abort' ? { ...COMPLETED, status: 'cancelled' } : COMPLETED,
+      );
     });
 
     scenario('settles after the vendor ends a refused tool turn', async ({ vendor }, conversation) => {

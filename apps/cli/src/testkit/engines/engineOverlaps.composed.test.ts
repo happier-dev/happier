@@ -1,3 +1,4 @@
+import { describeToolPermissionRefusalV1 } from '@happier-dev/protocol/actions/actionRefusalDiagnostic';
 import { executionRunPermissionIntentV1 } from '@happier-dev/protocol/actions/executionRunActionPermissionMode';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { SessionTranscriptObservationInputSchema } from '@happier-dev/protocol/sessions/messages/transcriptObservationV1';
@@ -63,6 +64,7 @@ async function withConversation(
     run: (conversation: Conversation) => Promise<void>,
     bounded = false,
     permissionMode?: RunPermissionMode,
+    workflowRunId?: string,
 ) {
     let streamed = '';
     const conversation = surface === 'Session'
@@ -70,6 +72,7 @@ async function withConversation(
         : await startRun(engine, first, {
             ...(bounded ? { bounded: true } : {}),
             ...(permissionMode ? { permissionMode } : {}),
+            ...(workflowRunId ? { workflowRunId, withoutApprovalTarget: true } : {}),
             ...(surface === 'Run in a Session' ? { attached: createRunParentSession(engine) } : {}),
             observeMessage(message) {
                 if (message.type === 'model-output') streamed += message.textDelta ?? '';
@@ -484,9 +487,9 @@ describe.each(surfaces)('%s', surface => {
                         await conversation.stop();
                         await vi.waitFor(() => expect(conversation.readWorking()).toBe(false), waiting, { timeout: 15_000 });
                         await prompts(vendor, first);
-                    } else if (choice === 'add to turn' && surface === 'Session') {
+                    } else if (choice === 'add to turn' && surface === 'Session' && agent === 'Codex') {
+                        // Codex owns this turn, so Home keeps the message queued until it can send it normally.
                         await conversation.send(second, choice);
-                        // The Agent takes nothing into a turn it started itself: the message goes back to Home's queue and is sent afterwards.
                         await vi.waitFor(() => expect(conversation.readRefusals!()).toEqual(['conditional_steer_unavailable']), waiting, { timeout: 15_000 });
                         expect(vendor.steers).toEqual([]);
                         await finish();
@@ -496,6 +499,12 @@ describe.each(surfaces)('%s', surface => {
                         const send = conversation.send(second, choice);
                         void send.catch(() => undefined);
                         if (surface === 'Run in a Session') await send;
+                        if (choice === 'add to turn' && surface === 'Session') {
+                            // Claude takes a new prompt while its background report is still open.
+                            await send;
+                            await prompts(vendor, first, second);
+                            expect(vendor.steers).toEqual([]);
+                        }
                         if (choice !== 'stop and send') await finish();
                         await send;
                         await prompts(vendor, first, second);
@@ -554,7 +563,7 @@ const ownTurnModes = [
     ['default', false],
 ] as const;
 
-describe.each(['background Run', 'Run in a Session'] as const)('%s permission modes', surface => {
+describe.each(['Workflow Run without an approval target', 'Run in a Session'] as const)('%s permission modes', surface => {
     const command = 'touch sample';
 
     async function exercise(
@@ -565,7 +574,7 @@ describe.each(['background Run', 'Run in a Session'] as const)('%s permission mo
         requestReportCommand: () => Promise<boolean>,
         sharedEditor?: true,
     ) {
-        // Only a Run in a Session has a person who can answer.
+        // A Workflow supplies no approval target here. The Session has a person who can answer.
         const asks = surface === 'Run in a Session' && mode === 'default';
         const run = async (conversation: ReportConversation & { readOpenAsks(): number; answer?: QueuedSessionRunConversation['answer'] }) => {
             const { vendor } = engine;
@@ -584,18 +593,24 @@ describe.each(['background Run', 'Run in a Session'] as const)('%s permission mo
             expect(conversation.readOpenAsks()).toBe(0);
             await finish();
             if (codexWithNoAnswer) await vi.waitFor(() => {
-                expect(conversation.readTurn()?.error?.message).toContain('Nobody could be asked to approve this Run’s tool request.');
+                expect(conversation.readTurn()?.error).toMatchObject({
+                    refusedTool: { reasonCode: 'execution_run_interaction_unavailable' },
+                });
             }, waiting);
         };
         return surface === 'Run in a Session'
             ? withQueuedSessionRun(engine, run, { permissionMode: mode, sharedEditor })
-            : withConversation(surface, engine, run, false, mode);
+            : withConversation('background Run', engine, run, false, mode, 'autonomous-report-workflow');
     }
 
     it.each(ownTurnModes)('Claude uses %s for the Agent’s own command', { timeout: 60_000 }, (mode, allowed) =>
         withClaudeEngine(engine => exercise(engine, 'Claude', mode, allowed, async () => {
             const answer = await engine.vendor.readToolApproval('Bash', { command });
-            if (mode === 'default' && surface === 'background Run') expect(answer.message).toBe('Nobody could be asked to approve this Run’s tool request.');
+            if (mode === 'default' && surface !== 'Run in a Session') {
+                expect(answer).toMatchObject({
+                    behavior: 'deny', message: describeToolPermissionRefusalV1('execution_run_interaction_unavailable'),
+                });
+            }
             return answer.behavior === 'allow';
         })),
     );

@@ -1109,7 +1109,7 @@ it.each(['Cancel', 'deadline', 'answer'] as const)(
     }, {
       execution: { kind: 'detached_run', runId, localInputId },
       workflowRunId, terminalParent: false, cancellationRequested: scenario === 'Cancel',
-      ...(scenario === 'deadline' ? { deadlineMs: nowMs } : {}),
+      ...(scenario === 'deadline' ? { observationDeadline: { kind: 'at', expiresAt: new Date(nowMs).toISOString() } } : {}),
     });
     if (scenario !== 'answer') {
       expect(observation).toMatchObject(scenario === 'Cancel'
