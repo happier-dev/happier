@@ -12,20 +12,20 @@ type Arrivals = Readonly<{ line: string; action: string; onAdd: () => void;
     /** What happens without it. The offer then stands as a card over a card walk; on its own it is one quiet line. */
     hint?: string }>;
 
-export function OneByOneArrivals({ line, action, onAdd, hint }: Arrivals) {
+export function OneByOneArrivals({ line, action, onAdd, hint, testID = 'one-by-one.arrived', actionTestID = 'one-by-one.add-arrived' }: Arrivals & Readonly<{ testID?: string; actionTestID?: string }>) {
     if (hint) return (
-        <View testID="one-by-one.arrived" accessibilityLiveRegion="polite" style={styles.arrivedCard}>
+        <View testID={testID} accessibilityLiveRegion="polite" style={styles.arrivedCard}>
             <View style={styles.arrivedWords}>
                 <Text variant="body" emphasis="semiBold">{line}</Text>
                 <Text variant="body" style={styles.hint}>{hint}</Text>
             </View>
-            <RoundButton testID="one-by-one.add-arrived" size="small" display="secondary" title={action} onPress={onAdd} />
+            <RoundButton testID={actionTestID} size="small" display="secondary" title={action} onPress={onAdd} />
         </View>
     );
     return (
-        <View testID="one-by-one.arrived" accessibilityLiveRegion="polite" style={styles.arrived}>
+        <View testID={testID} accessibilityLiveRegion="polite" style={styles.arrived}>
             <Text variant="meta" style={styles.arrivedLine}>{line}</Text>
-            <TextLinkButton testID="one-by-one.add-arrived" size="meta" tone="strong" label={action} onPress={onAdd} />
+            <TextLinkButton testID={actionTestID} size="meta" tone="strong" label={action} onPress={onAdd} />
         </View>
     );
 }

@@ -5,6 +5,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
+import { InlineDetailsDisclosure } from '@/components/ui/lists/TechnicalDetailsDisclosure';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text, TextInput } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
@@ -13,7 +14,7 @@ import { resolveWorkspaceDisplayNameFromPath } from '@/sync/domains/workspaces/r
 import { t } from '@/text';
 
 import type { ReviewLeaveKindParts } from './ReviewLeaveKind';
-import type { ReviewWalkRow } from './ReviewOneByOne';
+import type { ReviewWalkNewerRound, ReviewWalkRow } from './ReviewOneByOne';
 import { ReviewWalkNarrowContext } from './ReviewWalkFrame';
 import type { useWalkMessage } from './useWalkMessage';
 
@@ -72,6 +73,8 @@ export function ReviewWalkSendCard(props: Readonly<{
     onOpen: (rowId: string) => void;
     /** What stays as it is can stay so in the next Review too. */
     leaveKind?: ReviewLeaveKindParts;
+    /** A newer round is here, so it says which one these are from. */
+    newer?: ReviewWalkNewerRound;
 }>) {
     const { message, rows } = props;
     const { theme } = useUnistyles();
@@ -94,7 +97,8 @@ export function ReviewWalkSendCard(props: Readonly<{
     const listed = rows.length > LISTED_FINDINGS + 1 ? rows.slice(0, LISTED_FINDINGS) : rows;
     return <ScrollView ref={scroll} testID="review-one:last" style={styles.scroll} contentContainerStyle={narrow ? styles.sendNarrow : styles.send}>
         <View style={narrow ? null : styles.side}>
-            <CardWords title={t('reviewOneByOne.sendTitle', { count: rows.length })} line={t('reviewOneByOne.oneMessage')} />
+            {props.newer ? <CardWords title={t('reviewOneByOne.newerRound', { round: props.newer.round })} line={t('reviewOneByOne.fromRound', { count: rows.length, round: props.newer.from })} />
+                : <CardWords title={t('reviewOneByOne.sendTitle', { count: rows.length })} line={t('reviewOneByOne.oneMessage')} />}
             <View style={styles.fan}>{rows.slice(0, 3).map((row, index, fan) => <View key={row.rowId}
                 style={[styles.small, fan.length > 2 ? styles.smallOfThree : null, fan.length > 1 ? FAN[fan.length > 2 ? 3 : 2][index] : null]}><HappierPressable testID={`review-one:chosen:${row.rowId}`} accessibilityRole="button"
                 accessibilityLabel={row.finding.title} onPress={() => props.onOpen(row.rowId)} style={styles.smallPress}>
@@ -119,6 +123,9 @@ export function ReviewWalkSendCard(props: Readonly<{
                         <FindingLine row={row} />
                     </View>)}
                     {rows.length > listed.length ? <Text variant="body" style={styles.quiet}>{t('reviewOneByOne.andMore', { count: rows.length - listed.length })}</Text> : null}
+                    {message.failed ? null : <InlineDetailsDisclosure testID="review-one:whole-message" title={t('reviewOneByOne.wholeMessage')}>
+                        <Text testID="review-one:message-text" variant="body" selectable style={[styles.quiet, styles.wholeMessage]}>{message.text}</Text>
+                    </InlineDetailsDisclosure>}
                 </View>
                 <View style={styles.add}>
                     {message.failed ? <SurfaceStateCard testID="review-one:message-failed" kind="error" size="line" title={t('reviewOneByOne.messageFailed')}
@@ -181,6 +188,7 @@ const styles = StyleSheet.create((theme) => ({
     listed: { flexDirection: 'row', gap: theme.space.s6 },
     number: { minWidth: 16, fontVariant: ['tabular-nums'] },
     place: { ...Typography.mono(), color: theme.colors.text.secondary },
+    wholeMessage: { paddingTop: theme.space.s4 },
     add: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border.divider },
     addInput: { ...Typography.variant('reading'), color: theme.colors.text.primary, minHeight: 42, paddingHorizontal: theme.space.s14, paddingVertical: theme.space.s10, ...(Platform.OS === 'web' ? { fieldSizing: 'content' } : null) },
     rest: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'center', gap: theme.space.s8, marginTop: theme.space.s14 },

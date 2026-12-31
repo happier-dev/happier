@@ -1,4 +1,5 @@
 type Count = (params: { count: number }) => string;
+type Round = (params: { round: number }) => string;
 
 /** A Review's findings decided one at a time, and the one message that asks for the chosen fixes. */
 export type ReviewOneByOneCopy = Readonly<{
@@ -31,6 +32,16 @@ export type ReviewOneByOneCopy = Readonly<{
     andMore: Count;
     addSomething: string;
     messageFailed: string;
+    /** Opens the exact text that is sent. */
+    wholeMessage: string;
+    /** A newer round settled while this one is gone through. */
+    newerRound: Round;
+    newerHint: Round;
+    lookAtIt: string;
+    lookAtRound: Round;
+    /** Which round the chosen findings are from. */
+    fromRound: (params: { count: number; round: number }) => string;
+    sendAllTheSame: Count;
     fixesIn: (params: { folder: string }) => string;
     fixesAnywhere: string;
     elsewhere: string;

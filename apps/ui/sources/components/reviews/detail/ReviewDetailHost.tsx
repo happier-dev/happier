@@ -146,7 +146,7 @@ import { useReviewImproveRun } from './useReviewImproveRun';
 import { ReviewHandedOver, useReviewHandoverHistory } from '../handover/ReviewHandedOver';
 import type { ReviewHandoverAttempt } from '../handover/reviewHandover';
 import { ReviewLimitReached, ReviewRoundThreads, type ReviewWayOn } from './ReviewLimitReached';
-import { countOpenReviewFindings, isOpenReviewFinding } from '../finding/reviewFindingRoots';
+import { countOpenReviewFindings, isOpenReviewFinding, reviewFindingNeedsDecision } from '../finding/reviewFindingRoots';
 import { presentReviewFindingsError } from '../finding/reviewFindingsError';
 import { projectReviewRoundThreads } from './reviewRoundThreads';
 import { projectReviewImproveGlance, projectReviewImproveState, reviewImproveLeftWork } from './reviewImprove';
@@ -327,7 +327,8 @@ function reviewersDoneOf(reviewers: readonly ReviewRoundReviewer[] | undefined) 
 /** The row and page show the person's own decision alongside the opened round's findings. */
 function reviewFindingFixedWords(row: DetailFindingRow, comment: ReviewCommentV1 | undefined): string | undefined {
   if (hasCheckedFindingFix(row)) return t('reviewWalkthrough.detail.fixedChecked');
-  if (!row.fixed) return undefined;
+  // What a later round found again isn't fixed: the row says where it stands, and its history keeps the Fixed.
+  if (!row.fixed || row.foundAgain) return undefined;
   // The originating round may name the implementation commit as history.
   if (row.isFindingOriginRound && row.fixCommit) {
     return t('reviewWalkthrough.detail.fixedIn', { sha: formatCodeCommitShortOid(row.fixCommit) });
@@ -1404,9 +1405,9 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   // are the Review's.
   const roundCounts = React.useMemo((): ReviewRoundCounts | null => {
     if (comments.status === 'loaded' && !comments.cursor && findings.unavailableFindings.length === 0) {
-      const undecided = findings.rows.filter(row => row.decision === 'undecided' && !row.fixed);
-      return { total: findings.rows.length, needsDecision: undecided.length,
-        blockersToDecide: undecided.filter(row => row.finding.severity === 'blocker').length };
+      const toDecide = findings.rows.filter(row => reviewFindingNeedsDecision(row));
+      return { total: findings.rows.length, needsDecision: toDecide.length,
+        blockersToDecide: toDecide.filter(row => row.finding.severity === 'blocker').length };
     }
     return review && record?.rounds.length === 1
       ? { total: review.counts.total, needsDecision: review.counts.needsDecision, blockersToDecide: review.counts.blockingCount ?? 0 } : null;
@@ -1587,6 +1588,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
       return { followUp: row.followUp ?? opened?.followUp ?? null, askContext: row.askContext ?? opened?.askContext ?? null };
     };
     const acceptedRowIds = findings.implement.eligible().map(row => row.rowId);
+    const newerRound = record.rounds.filter(item => item.ordinal > selectedRound && (item.state === 'completed' || item.state === 'partial')).at(-1)?.ordinal;
     return <>
       <ReviewOneByOne key={selectionKey} title={walkTitle} round={lastOrdinal > 1 ? t('reviewWalkthrough.detail.round', { round: selectedRound }) : undefined}
         rows={findings.rows} onShow={setOpenFinding} offline={homeUnreachable} notice={homeUnreachable || readFailure || findingsApprovalNotice ? <>{homeNotice}{findingsApprovalNotice}</> : null}
@@ -1598,6 +1600,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
         findingFacts={rowId => { const row = findingById.get(rowId); return row ? findingFacts(row) : []; }}
         acceptedRowIds={acceptedRowIds} prepare={prepareWalkMessage} send={sendWalkMessage}
         draftLifetime={detail.lifetime} draftKey={selectionKey}
+        newer={newerRound === undefined ? undefined : { from: selectedRound, round: newerRound, onLook: () => { void viewCommands.invoke('review.detail.round', { ordinal: newerRound }); } }}
         sendBlocked={findings.implement.busy || findings.implement.decisionsPending || retryApply !== null} sending={findings.implement.busy}
         renderAsk={rowId => {
           const row = findingById.get(rowId);

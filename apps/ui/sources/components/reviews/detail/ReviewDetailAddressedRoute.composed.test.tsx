@@ -5,7 +5,10 @@ import { deriveWorkflowSessionInputLocalIdV2 } from '@happier-dev/protocol/sessi
 import { actionSpecToActionDefinitionV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { deriveActionRequestPendingLocalId, PendingLocalIdSchema } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
-import { deriveReviewCommentStructuralMutationV1, ReviewCommentCommitMutationRequestV1Schema, ReviewCommentPrepareMutationRequestV1Schema } from '@happier-dev/protocol/reviews/comments/mutation';
+import { applyReviewCommentPreparedSensitiveMutationV1, deriveReviewCommentStructuralMutationV1, projectReviewCommentStructuralMutationV1, ReviewCommentCommitMutationRequestV1Schema, ReviewCommentPrepareMutationRequestV1Schema } from '@happier-dev/protocol/reviews/comments/mutation';
+import { buildReviewTriageTransitionRequestV1 } from '@happier-dev/protocol/reviews/comments/triageTransition';
+import { openStoredReviewCommentV1, sealReviewCommentSensitiveEnvelopeV1 } from '@happier-dev/protocol/reviews/comments/content';
+import type { ReviewCommentTransitionRequestV1, ReviewCommentV1 } from '@happier-dev/protocol/reviews/comments/v1';
 import type { ReviewArtifactBodyV1, ReviewArtifactV1, ReviewRoundComparisonCaptureV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { buildReviewStepsWorkflowV1 } from '@happier-dev/protocol/workflows/builtins/reviewAndConverge';
 import { ReviewStartInputSchema } from '@happier-dev/protocol/reviews/reviewStart';
@@ -17,7 +20,7 @@ import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowFinalResultSt
 import { deriveReviewContinuationRunIdV1 } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
 import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 
-import { createDeferred } from '@/dev/testkit';
+import { collectNodeText, createDeferred } from '@/dev/testkit';
 import { chooseReviewRound } from '@/dev/testkit/harness/chooseReviewRound';
 import { buildReviewCommentFixture, storePlainReviewCommentFixture } from '@/dev/testkit/fixtures/reviewComments';
 import { createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
@@ -783,6 +786,13 @@ it.each([
                     expect(screen.findHostByTestId('review-one:chosen:second-finding')).not.toBeNull();
                 });
             }
+            // The card opens the very text that goes out, with what was just added.
+            await waitForHomeGovernance(() => expect(screen.findHostByTestId('review-one:whole-message')).not.toBeNull());
+            await screen.pressByTestIdAsync('review-one:whole-message');
+            const read = () => collectNodeText(screen.findHostByTestId('review-one:message-text')!).join('');
+            await waitForHomeGovernance(() => expect(read()).toContain(editedText));
+            const shownText = read();
+            expect(shownText).toContain('first-finding');
             if (kind === 'newHere') {
                 confirming = true;
                 await screen.pressByTestIdAsync('review-one:send');
@@ -797,7 +807,7 @@ it.each([
                 const posts = () => homes.requestsFor(pendingPath).filter(request => request.method === 'POST');
                 await waitForHomeGovernance(() => {
                     expect(posts()).toHaveLength(1);
-                    expect(JSON.stringify(posts()[0]?.input)).toContain(editedText);
+                    expect(JSON.stringify(posts()[0]?.input)).toContain(JSON.stringify(shownText));
                 });
                 if (loseReply) {
                     await waitForHomeGovernance(() => expect(screen.findHostByTestId('review-detail:implement-retry')).not.toBeNull());
@@ -895,6 +905,34 @@ it('keeps a walk in its selected round when the Home publishes a newer-round fin
     } finally {
         await connection.dispose();
     }
+});
+
+it.each([
+    { decision: 'defer', needsPerson: true },
+    { decision: 'needs_refinement', needsPerson: true },
+    { decision: 'accept', needsPerson: false },
+] as const)('says in the head what the Reviews list says of a last finding set to $decision', async ({ decision, needsPerson }) => {
+    const id = `head-${decision}`;
+    const home = await addReviewHome(id, 'alice', 'Review the work', true, Promise.resolve(), undefined, undefined,
+        { reviewerIds: ['first'], reviewerOutcomes: [{ reviewerId: 'first', outcome: 'completed' }] }, false, { findings: 1 });
+    homes.artifacts(home.serverId).replaceStoredRow(home.artifact);
+    homes.answer(home.serverId, '/v1/account/encryption/currentness', { body: createPlainAccountEncryptionCurrentnessFixture() });
+    const finding = buildReviewCommentFixture({ id: 'last-finding', reviewId: id, accountId: home.accountId, roundOrdinal: 1, findingIdentity: 'a'.repeat(64),
+        reviewTriageStatus: decision, finding: { id: 'last-finding', title: 'Validate the input', summary: 'Accepts invalid text', severity: 'high', category: 'correctness' } });
+    homes.answer(home.serverId, 'GET /v1/reviews/comments', { body: { items: [storePlainReviewCommentFixture(finding)], cursor: null } });
+    const connection = await restoreServerAccountForTest({ serverUrl: home.serverUrl, accountId: home.accountId, credentials: { token: home.token },
+        request: createSessionReadBatchFetchBoundary(homes.request) });
+    try {
+        navigator.params = { id, serverId: home.serverId };
+        const screen = await renderScreenWithHappierUi(<ModalProvider><ReviewDetailRoute /></ModalProvider>);
+        try {
+            const toDecide = t('reviewWalkthrough.detail.glanceToDecide', { count: 1 });
+            const allDecided = t('reviewWalkthrough.detail.glanceAllDecided');
+            await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Validate the input'));
+            await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(needsPerson ? toDecide : allDecided));
+            expect(screen.getTextContent()).not.toContain(needsPerson ? allDecided : toDecide);
+        } finally { await screen.unmount(); }
+    } finally { await connection.dispose(); }
 });
 
 it('replaces an open findings walk with the missing Review state after deletion', async () => {
@@ -1170,13 +1208,35 @@ const IMPROVE_RUN = '22222222-2222-4222-8222-222222222222';
 const IMPROVE_CONTINUATION = deriveReviewContinuationRunIdV1(IMPROVE_RUN);
 const LIMIT = { kind: 'exhausted', rounds: 4 };
 
+/** The person chose Fix it and then marked it fixed, stored as the Home's own mutation makes it. A later round adds only its appearance. */
+function markFixedByPerson(comment: ReviewCommentV1, userId: string, at: number): ReviewCommentV1 {
+    let current = comment;
+    for (const requestOf of [
+        (): ReviewCommentTransitionRequestV1 => buildReviewTriageTransitionRequestV1({ comment: current, decision: 'accept', clientMutationId: 'accept' }),
+        (): ReviewCommentTransitionRequestV1 => ({ commentId: current.id, reviewId: current.reviewId, toState: 'resolved', expectedState: current.state,
+            expectedServerRevision: current.serverRevision, reason: 'Marked fixed', clientMutationId: 'fixed' }),
+    ]) {
+        const input = requestOf();
+        const { structural } = storePlainReviewCommentFixture(current);
+        const mutation = projectReviewCommentStructuralMutationV1('reviews.comments.transition', input);
+        const prepared = deriveReviewCommentStructuralMutationV1({ mutation, accountId: userId, actor: { kind: 'user', userId }, current: [structural],
+            runtime: { now: () => at, createId: prefix => `${prefix}-${input.clientMutationId}` } }).records[0]!;
+        const sensitive = applyReviewCommentPreparedSensitiveMutationV1({ mutation, input, prepared, previous: current });
+        const opened = openStoredReviewCommentV1({ mode: 'plain', stored: { v: 1, structural: prepared.structural,
+            sensitiveEnvelope: sealReviewCommentSensitiveEnvelopeV1({ mode: 'plain', structural: prepared.structural, sensitive }) } });
+        if (opened.status !== 'available') throw new Error('Review finding could not be opened');
+        current = opened.comment;
+    }
+    return current;
+}
+
 /** A Review that fixes and reviews again, opened after its round settled; `runs` answers each exact Run as the Home does. */
 async function openImproveReview(id: string, runs: Readonly<Record<string, ImproveRun | 'unreachable'>>, viewer: 'starter' | 'colleague' = 'starter',
     reviewerOutcomes: ReviewArtifactBodyV1['rounds'][number]['reviewerOutcomes'] = [],
     computerOnline = true, roundCount = 1, activeHome?: { serverId: string; accountId: string },
     initialHistory?: Parameters<typeof homes.answer>[2], workerSessionId?: string,
-    /** The person marked the only finding fixed at this time; the last round found it again. */
-    personFixedAt?: number) {
+    /** The person marked the only finding fixed at this time; the last round found it again, unless it says nothing about it. */
+    personFixedAt?: number, lastRoundFindsIt = true) {
     const machineId = 'improve-machine';
     const accountId = `${id}-home`;
     const home = await addReviewHome(id, accountId, 'Review the totals', activeHome === undefined, Promise.resolve(), computerOnline ? undefined : {
@@ -1207,9 +1267,8 @@ async function openImproveReview(id: string, runs: Readonly<Record<string, Impro
         ] }),
         finding: { id: 'rounding', title: 'Totals round twice', summary: 'Each line is rounded first.', severity: 'high', category: 'correctness' },
     });
-    if (personFixedAt !== undefined) currentFinding = { ...currentFinding, state: 'resolved', serverRevision: 2, transitions: [currentFinding.transitions[0]!,
-        { transitionId: 'fixed', fromState: 'open', toState: 'resolved', transitionedAt: personFixedAt, serverRevision: 2,
-            transitionedBy: { kind: 'user', userId: home.accountId } }] };
+    if (personFixedAt !== undefined) currentFinding = markFixedByPerson({ ...currentFinding, serverRevision: 1, reviewTriageStatus: undefined,
+        transitions: [currentFinding.transitions[0]!], ...(lastRoundFindsIt ? {} : { appearances: [appearance(1)] }) }, home.accountId, personFixedAt);
     const addressedFinding = buildReviewCommentFixture({
         id: 'addressed-finding', reviewId: id, accountId: home.accountId, roundOrdinal: 1, findingIdentity: 'b'.repeat(64), reviewTriageStatus: 'accept',
         appearances: [{ roundOrdinal: 1, reviewerId: 'step-1-reviewer-1', runId: 'reviewer-run-first' }],
@@ -1450,6 +1509,33 @@ it.each([
         await page.screen.pressByTestIdAsync('review-detail:reopen-primary');
         await waitForHomeGovernance(() => expect(homes.requestsFor('/v1/reviews/comments/mutations/prepare')
             .some(request => JSON.stringify(request.input).includes('"toState":"open"'))).toBe(true));
+    } finally { await page.close(); }
+});
+
+it.each([
+    { case: 'found again by the last round', personFixedAt: 5, lastRoundFindsIt: true, fixed: false, stillThere: true },
+    { case: 'fixed after the last round', personFixedAt: 20, lastRoundFindsIt: true, fixed: true, stillThere: true },
+    { case: 'not mentioned by the last round', personFixedAt: 5, lastRoundFindsIt: false, fixed: true, stillThere: false },
+])('shows on its row what a finding marked fixed is now: $case', async ({ personFixedAt, lastRoundFindsIt, fixed, stillThere }) => {
+    const id = `fixed-row-${personFixedAt}-${lastRoundFindsIt}`;
+    const page = await openImproveReview(id, { [IMPROVE_RUN]: { state: 'succeeded', outcome: NOTHING_CONFIRMED } },
+        'starter', [], true, 2, undefined, undefined, undefined, personFixedAt, lastRoundFindsIt);
+    const said = (testID: string) => collectNodeText(page.screen.findHostByTestId(testID)!).join('');
+    try {
+        const decision = 'review-finding-decision:open-finding';
+        await waitForHomeGovernance(() => expect(page.screen.findHostByTestId(decision)).not.toBeNull());
+        expect(said(decision)).toBe(fixed ? t('reviewWalkthrough.detail.fixed') : t('session.reviewFindings.status.accept'));
+        expect(page.screen.getTextContent().includes(t('reviewWalkthrough.detail.stillThere'))).toBe(stillThere);
+        expect(page.screen.getTextContent().includes(t('reviewImprove.fixedFoundAgain', { count: 1 }))).toBe(!fixed);
+        if (fixed) return;
+        // Opened, it still can be opened again, and its history keeps that it was marked fixed.
+        await page.screen.pressByTestIdAsync('review-finding-toggle:open-finding');
+        await waitForHomeGovernance(() => expect(page.screen.findHostByTestId('review-finding-reopen:open-finding')).not.toBeNull());
+        const history = 'review-finding-decision-history:open-finding';
+        await waitForHomeGovernance(() => expect(page.screen.findHostByTestId(history)).not.toBeNull());
+        expect(page.screen.getTextContent()).not.toContain(t('reviewWalkthrough.detail.findingFixed'));
+        await page.screen.pressByTestIdAsync(history);
+        await waitForHomeGovernance(() => expect(page.screen.getTextContent()).toContain(t('reviewWalkthrough.detail.findingFixed')));
     } finally { await page.close(); }
 });
 

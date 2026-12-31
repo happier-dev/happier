@@ -176,7 +176,7 @@ export const ReviewFindingRow = React.memo(function ReviewFindingRow(props: Read
     const decisionControl = onReopen ? (
         // The opened row's control takes the place of its state word, so it says both.
         <View style={styles.pageControls}>
-            <Text style={styles.note}>{props.resolution}</Text>
+            <Text style={styles.note}>{props.resolution ?? (props.decision === null ? null : reviewFindingDecisionLabel(props.decision))}</Text>
             <TextLinkButton testID={`review-finding-reopen:${rowId}`} label={t('files.reviewComments.durable.reopen')}
                 size="meta" onPress={() => onReopen(rowId)} />
         </View>

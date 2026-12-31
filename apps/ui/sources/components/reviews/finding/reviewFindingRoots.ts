@@ -1,6 +1,6 @@
 import type { ReviewCommentV1 } from '@happier-dev/protocol/reviews/comments/v1';
 import { projectReviewFindingRoundStatusV1, readReviewFindingFoundAgainReasonV1, reviewCommentFindingScopeV1, reviewFindingFoundAgainReasonV1, type ReviewFindingRoundStatusV1 } from '@happier-dev/protocol/reviews/comments/findingIdentity';
-import { isReviewFindingFixedV1, readReviewFindingDecisionV1, type ReviewFindingDecisionV1 } from '@happier-dev/protocol/reviews/reviewTriageStatus';
+import { isReviewFindingFixedV1, readReviewFindingDecisionV1, reviewTriageNeedsDecisionV1, type ReviewFindingDecisionV1 } from '@happier-dev/protocol/reviews/reviewTriageStatus';
 import { sortReviewFindingRows } from '@/components/sessions/reviews/findings/reviewFindingsMerge';
 
 export function isOpenReviewFinding(finding: Readonly<{
@@ -11,6 +11,11 @@ export function isOpenReviewFinding(finding: Readonly<{
     foundAgain?: boolean;
 }>): boolean {
     return finding.appearance !== 'looks_addressed' && finding.decision !== 'reject' && (!finding.fixed || finding.foundAgain === true);
+}
+
+/** The shared rule for a finding on the page: put off until later, or with an open question, it still needs a person. */
+export function reviewFindingNeedsDecision(finding: Readonly<{ decision: ReviewFindingDecisionV1 | 'undecided'; fixed?: boolean }>): boolean {
+    return reviewTriageNeedsDecisionV1(finding.decision === 'undecided' ? undefined : finding.decision, finding.fixed ? 'resolved' : undefined);
 }
 
 /**

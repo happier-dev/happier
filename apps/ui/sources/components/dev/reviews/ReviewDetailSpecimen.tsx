@@ -3,6 +3,7 @@ import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useListMultiSelectionController } from '@happier-dev/plugin-ui/components';
 
+import { buildReviewFindingsFixInstructionsV1, renderReviewFindingsForVerifyV1 } from '@happier-dev/protocol/reviews/reviewFindingsApplyInputV1';
 import type { ReviewFinding } from '@happier-dev/protocol/reviews/ReviewFinding';
 import type { ReviewArtifactV1, ReviewRoundQualityV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { Stack } from '@/components/appShell/workspace/destinationRoute';
@@ -844,8 +845,10 @@ function ReviewSummaryScene({ state }: Readonly<{ state: 'summary' | 'summary-cl
 }
 
 const SMALL_REMARKS: ReadonlySet<string> = new Set(['f4', 'f5', 'f6']);
-const walkMessage = (count: number) => `Fix the ${count} review findings attached here. Check first that each one is still there, and leave everything else as it is.`;
+/** As the Review's own apply Action writes it. */
+const walkMessage = (ids: readonly string[]) => `${buildReviewFindingsFixInstructionsV1(false)}\n\n${renderReviewFindingsForVerifyV1(FIXTURES.flatMap(({ finding }) => ids.includes(finding.id) ? [finding] : []))}`;
 /** `one`: the walk from its first card. `one-small`: only small remarks are left. `one-send`: everything decided. `one-arrived`: a finding came while it was open.
+ * `one-newer`: a second round settled during the walk. `one-newer-end`: the same on the last card.
  * `one-offline`: its Home stopped answering on a finding whose body only repeats its title. */
 /** Its last finding is still open: Ignore leads to the last card, with what stays as it is. */
 const LEAVE_KIND_SCENES: readonly string[] = ['one-stay', 'one-keep', 'one-kept', 'one-keep-refused', 'one-keep-off'];
@@ -867,7 +870,7 @@ function ReviewLeaveKindSpecimen({ scene, children }: Readonly<{ scene: string; 
 
 function ReviewWalkScene({ scene }: Readonly<{ scene: string }>) {
   const [decisions, setDecisions] = React.useState<Readonly<Record<string, ReviewFindingDecision | 'undecided'>>>(() => Object.fromEntries(
-    FIXTURES.map(({ finding, decision }) => [finding.id, scene === 'one-send' || LEAVE_KIND_SCENES.includes(scene) ? decision === 'undecided' ? finding.id !== 'f4' ? 'accept' : scene === 'one-send' ? 'reject' : 'undecided' : decision
+    FIXTURES.map(({ finding, decision }) => [finding.id, scene === 'one-send' || scene === 'one-newer-end' || LEAVE_KIND_SCENES.includes(scene) ? decision === 'undecided' ? finding.id !== 'f4' ? 'accept' : scene === 'one-send' || scene === 'one-newer-end' ? 'reject' : 'undecided' : decision
       : scene === 'one-small' && !SMALL_REMARKS.has(finding.id) ? 'accept' : 'undecided'])));
   const [arrived, setArrived] = React.useState(false);
   React.useEffect(() => { if (scene === 'one-arrived') setArrived(true); }, [scene]);
@@ -884,6 +887,7 @@ function ReviewWalkScene({ scene }: Readonly<{ scene: string }>) {
   // A phone's bar names the walk, as on the Review's own page; on a computer the walk draws its head itself.
   const phone = useDeviceType() === 'phone';
   return <NavigationTitleChromeProvider showsTitle={phone}><Stack.Screen options={{ headerShown: phone }} /><ReviewOneByOne title="Fix settings modal remount" rows={rows} onShow={() => undefined} askable={() => true} talking={() => false}
+    round={scene.startsWith('one-newer') ? t('reviewWalkthrough.detail.round', { round: 1 }) : undefined} newer={scene.startsWith('one-newer') ? { from: 1, round: 2, onLook: () => undefined } : undefined}
     offline={offline} notice={offline ? <SurfaceFreshnessLine glyph="cloud-slash" presentation="inline" reason={t('sidebarFooter.homeUnreachableLine', { home: 'Studio' })}
       action={{ label: t('common.retry'), onPress: () => undefined }} /> : null}
     findingFacts={id => id === 'f3' ? [t('reviewWalkthrough.detail.preExisting')] : []}
@@ -903,5 +907,5 @@ function ReviewWalkScene({ scene }: Readonly<{ scene: string }>) {
     onDecide={(id, decision) => decide([id], decision)} onDecideMany={async (ids, decision) => { decide(ids, decision); return { failed: [] }; }}
     onUndo={async id => { decide([id], 'undecided'); return true; }} onOpenFinding={() => undefined} onDone={() => undefined}
     acceptedRowIds={rows.filter(row => row.decision === 'accept').map(row => row.rowId)} sendBlocked={false} sending={false}
-    prepare={async ids => ({ text: walkMessage(ids.length), folder })} send={async () => false} /></NavigationTitleChromeProvider>;
+    prepare={async ids => ({ text: walkMessage(ids), folder })} send={async () => false} /></NavigationTitleChromeProvider>;
 }

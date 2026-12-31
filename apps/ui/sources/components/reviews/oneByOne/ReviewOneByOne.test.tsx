@@ -132,11 +132,12 @@ async function openReview(reviewId: string, withSecondRound = false,
     return Response.json({}, { status: 404 });
   } });
   fixture = open;
+  let secondRound = withSecondRound ? 'completed' : null as 'running' | 'failed' | 'completed' | null;
   const artifactOf = (reviewId: string) => ({ id: reviewId, sourceServerId: open.scope.serverId, title: 'Checkout for Norway', isDecrypted: true,
     header: { kind: 'review.v1', v: 1, reviewId, title: 'Checkout for Norway' },
     body: JSON.stringify({ v: 1, rounds: [
       { ordinal: 1, state: 'completed', startedAt: 1, finishedAt: 2, reviewerIds: [], runs: [] },
-      ...(withSecondRound ? [{ ordinal: 2, state: 'completed', startedAt: 3, finishedAt: 4, reviewerIds: [], runs: [] }] : []),
+      ...(secondRound ? [{ ordinal: 2, state: secondRound, startedAt: 3, finishedAt: secondRound === 'running' ? null : 4, reviewerIds: [], runs: [] }] : []),
     ] }),
     ownerAccountId: 'alice', access: 'owner', storageMode: 'plain', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 } satisfies DecryptedArtifact);
   const artifact = artifactOf(reviewId);
@@ -175,10 +176,25 @@ async function openReview(reviewId: string, withSecondRound = false,
   const dropHome = () => { answers = false; };
   const reread = async () => act(async () => publishHomeAccountChange(open.scope.serverId, undefined, { changeKinds: ['artifact'], artifactKinds: ['review.v1'] }));
   let show: (id: string) => void = () => {};
+  let showRounds: () => void = () => {};
+  /** Reviewers read the work once more while the walk is open; what they found comes with the round. */
+  const pushSecondRound = async (state: NonNullable<typeof secondRound>) => {
+    secondRound = state;
+    if (state === 'completed') {
+      const id = 'round-two';
+      stored.set(id, storePlainReviewCommentFixture(buildReviewCommentFixture({ id, threadId: id, reviewId, accountId: 'alice', state: 'open', roundOrdinal: 2,
+        findingIdentity: 'c'.repeat(64), finding: { id, title: 'The total forgets the discount', summary: 'New in round two', severity: 'high', category: 'correctness', filePath: 'src/shop.ts' } })));
+      await act(async () => publishHomeAccountChange(open.scope.serverId, [reviewId], { changeKinds: ['artifact'], artifactKinds: ['review.v1'], feedPageConsumed: true,
+        reviewCommentChanges: [{ reviewId, commentId: id, serverRevision: 1, state: 'open' }] }));
+    }
+    await act(async () => showRounds());
+  };
   function Page(props: { oneByOne: boolean; focus?: string }) {
     const [id, setId] = React.useState(reviewId);
     show = setId;
-    const shown = React.useMemo(() => id === reviewId ? artifact : artifactOf(id), [id]);
+    const [rounds, setRounds] = React.useState(0);
+    showRounds = () => setRounds(current => current + 1);
+    const shown = React.useMemo(() => id === reviewId && rounds === 0 ? artifact : { ...artifactOf(id), bodyVersion: 1 + rounds, seq: 1 + rounds }, [id, rounds]);
     return <ReviewDetailHost artifact={shown} bodyState="ready" onRetry={() => {}} roundOrdinal={1} oneByOne={props.oneByOne} focusThreadId={props.focus} />;
   }
   /** The Home stores the next answer, and the connection breaks before its reply is back. */
@@ -202,7 +218,7 @@ async function openReview(reviewId: string, withSecondRound = false,
     open.artifacts.replaceStoredRow({ ...open.artifacts.read('instructions')!, ownerAccountId: 'bob' });
     open.artifacts.seedAccountGrant('instructions', 'alice', 'view');
   };
-  return { haveProject, instructions, takeInstructionsAway, mutations: () => saves, showOther: async (id: string) => act(async () => show(id)), reread, loseNextReply, refuse, decision, pushChangesFromAnotherPerson, setHomeAnswers, dropHome, render: (oneByOne: boolean, focus?: string) => open.render(<Page oneByOne={oneByOne} focus={focus} />),
+  return { pushSecondRound, haveProject, instructions, takeInstructionsAway, mutations: () => saves, showOther: async (id: string) => act(async () => show(id)), reread, loseNextReply, refuse, decision, pushChangesFromAnotherPerson, setHomeAnswers, dropHome, render: (oneByOne: boolean, focus?: string) => open.render(<Page oneByOne={oneByOne} focus={focus} />),
     refuseSaves: (next: boolean) => { refusesSaves = next; }, loseReads: (count: number) => { losesReads = count; reads = 0; }, reads: () => reads };
 }
 
@@ -323,6 +339,66 @@ it('can keep walking when the current finding is fixed elsewhere, and only adds 
   await screen.pressByTestIdAsync('review-one:later');
   await vi.waitFor(() => expect(screen.findHostByTestId('review-one:done')).not.toBeNull());
   expect(screen.findHostByTestId('review-one:send')).toBeNull();
+  await screen.unmount();
+});
+
+it('offers a round that settles during the walk, says at the end which round the message is about, and opens it only when asked', async () => {
+  const review = await openReview('walk-newer-round', false, FINDINGS.slice(0, 2));
+  const screen = await review.render(true);
+  await vi.waitFor(() => expect(screen.findHostByTestId('review-one:card:blocker-one')).not.toBeNull());
+  for (const state of ['running', 'failed'] as const) {
+    await review.pushSecondRound(state);
+    // With several rounds the walk names its own.
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('reviewWalkthrough.detail.round', { round: 1 })));
+    expect(screen.findHostByTestId('review-one:newer')).toBeNull();
+  }
+  await screen.pressByTestIdAsync('review-one:accept');
+  await vi.waitFor(() => expect(screen.findHostByTestId('review-one:card:blocker-two')).not.toBeNull());
+  await review.pushSecondRound('completed');
+  await vi.waitFor(() => expect(screen.findHostByTestId('review-one:newer')).not.toBeNull());
+  // The open card stays, with the answers given before it.
+  expect(screen.findHostByTestId('review-one:card:blocker-two')).not.toBeNull();
+  expect(screen.getTextContent()).toContain(t('reviewOneByOne.newerRound', { round: 2 }));
+  expect(screen.getTextContent()).toContain(t('reviewOneByOne.newerHint', { round: 1 }));
+  await screen.pressByTestIdAsync('review-one:reject');
+  // The last card offers it as an answer, and the message can go out all the same.
+  await vi.waitFor(() => expect(screen.findHostByTestId('review-one:look-newer')).not.toBeNull());
+  expect(screen.findHostByTestId('review-one:newer')).toBeNull();
+  expect(screen.getTextContent()).toContain(t('reviewOneByOne.fromRound', { count: 1, round: 1 }));
+  expect(screen.getTextContent()).toContain(t('reviewOneByOne.sendAllTheSame', { count: 1 }));
+  expect(screen.findHostByTestId('review-one:chosen:round-two')).toBeNull();
+  await screen.pressByTestIdAsync('review-one:look-newer');
+  // The new round starts with its own findings, undecided, and offers nothing newer.
+  await vi.waitFor(() => expect(screen.findHostByTestId('review-one:card:round-two')).not.toBeNull());
+  expect(screen.findHostByTestId('review-one:undo')).toBeNull();
+  expect(screen.findHostByTestId('review-one:newer')).toBeNull();
+  expect(review.decision('round-two')).toBeUndefined();
+  expect(['blocker-one', 'blocker-two'].map(review.decision)).toEqual(['accept', 'reject']);
+  await screen.unmount();
+});
+
+it('ends a walk with what was put off, not with everything decided', async () => {
+  const review = await openReview('walk-later-end', false, FINDINGS.slice(2, 3));
+  const screen = await review.render(true);
+  await vi.waitFor(() => expect(screen.findHostByTestId('review-one:card:should-one')).not.toBeNull());
+  await screen.pressByTestIdAsync('review-one:defer');
+  await vi.waitFor(() => expect(screen.findHostByTestId('review-one:done')).not.toBeNull());
+  await vi.waitFor(() => expect(review.decision('should-one')).toBe('defer'));
+  expect(screen.getTextContent()).toContain(t('reviewOneByOne.later', { count: 1 }));
+  expect(screen.getTextContent()).not.toContain(t('reviewOneByOne.allDecided'));
+  await screen.unmount();
+});
+
+it('leads to the newer round when nothing of the older one is to be fixed', async () => {
+  const review = await openReview('walk-newer-nothing', false, FINDINGS.slice(0, 1));
+  const screen = await review.render(true);
+  await vi.waitFor(() => expect(screen.findHostByTestId('review-one:card:blocker-one')).not.toBeNull());
+  await screen.pressByTestIdAsync('review-one:reject');
+  await vi.waitFor(() => expect(screen.findHostByTestId('review-one:done')).not.toBeNull());
+  await review.pushSecondRound('completed');
+  await vi.waitFor(() => expect(screen.findHostByTestId('review-one:look-newer')).not.toBeNull());
+  expect(screen.findHostByTestId('review-one:send')).toBeNull();
+  expect(screen.findHostByTestId('review-one:done')).toBeNull();
   await screen.unmount();
 });
 

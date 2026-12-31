@@ -116,10 +116,12 @@ function WalkAnswers(props: Readonly<{ answers: readonly ReviewWalkAnswer[]; nar
     const { theme } = useUnistyles();
     const hasKeyboard = useHardwareKeyboard();
     const four = props.answers.length === 4;
+    // Two on a phone share the width by their words, so the longer one is read whole.
+    const byWords = props.narrow && props.answers.length === 2;
     return <RoundButtonSizeScope size={props.narrow ? 'answerTouch' : 'answer'} presentation="uniform">
         <View style={[styles.answers, props.narrow || props.answers.length > 1 ? null : styles.oneAnswer]}>{props.answers.map((answer, index) => {
             const filled = answer.primary === true || answer.selected === true;
-            return <View key={answer.id} style={[styles.answer, { flexGrow: four ? FOUR_ANSWERS[index] : 1 }]}>
+            return <View key={answer.id} style={[styles.answer, byWords ? styles.answerByWords : null, { flexGrow: four ? FOUR_ANSWERS[index] : 1 }]}>
                 <RoundButton testID={`review-one:${answer.id}`} display={filled ? 'default' : 'secondary'} title={answer.label}
                     selected={answer.selected} disabled={answer.disabled} loading={answer.busy} onPress={() => { void answer.onPress(); }}
                     trailing={answer.letter && hasKeyboard ? <Text variant="micro" style={[styles.letter, filled ? { color: theme.colors.button.primary.tint } : null]}>{answer.letter.toUpperCase()}</Text> : undefined} />
@@ -193,6 +195,7 @@ const styles = StyleSheet.create((theme) => ({
     answers: { flexDirection: 'row', gap: theme.space.s8 },
     oneAnswer: { width: '100%', maxWidth: 300, alignSelf: 'center' },
     answer: { flexBasis: 0, flexShrink: 1, minWidth: 0 },
+    answerByWords: { flexBasis: 'auto' },
     letter: { opacity: 0.55, marginLeft: theme.space.s4 },
     scroll: { flex: 1 },
     halves: { flex: 1, flexDirection: 'row' },
