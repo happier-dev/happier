@@ -2,7 +2,6 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import type { AnchoredDiscussionThreadProps } from '@happier-dev/plugin-ui/components';
-import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation';
 import type { TriageEntryRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
 import type { DiscussionOpenedSummaryV1 } from '@happier-dev/protocol/discussions/actions';
 
@@ -15,7 +14,7 @@ import {
   type ServerCredentialAccountScopeBinding,
 } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { t } from '@/text';
-import { DiscussionDetailsView, type DiscussionMessagesMeasured } from './DiscussionDetailsView';
+import { DiscussionDetailsView } from './DiscussionDetailsView';
 import { DiscussionInlineCreateComposer } from './DiscussionInlineCreateComposer';
 import { discussionFailureLabel } from './discussionFailureLabel';
 import { useDiscussionDraftSessionMentionLabel } from './useDiscussionDraft';
@@ -163,9 +162,9 @@ function ItemDiscussionThreadContent(
           title={discussionFailureLabel(lookup.errorCode)}
         />
       ) : lookup.kind === 'found' ? (
-        <ItemThreadFrame key={lookup.discussionId} testID={`${testID}.timeline`}>{onMessagesMeasured => (
+        <View key={lookup.discussionId} testID={`${testID}.timeline`} style={styles.timeline}>
           <DiscussionDetailsView
-            onMessagesMeasured={onMessagesMeasured}
+            itemThread
             target={{
               kind: 'discussion',
               address: { serverId: binding.scope.serverId },
@@ -175,8 +174,8 @@ function ItemDiscussionThreadContent(
             {...(onPosted === undefined ? {} : { onMessagePosted: onPosted })}
             composerPresentation={composerPresentation}
             active
-          />)}
-        </ItemThreadFrame>
+          />
+        </View>
       ) : props.readOnly === true ? (
         <Text
           testID={`${testID}.empty`}
@@ -198,25 +197,6 @@ function ItemDiscussionThreadContent(
       )}
     </View>
   );
-}
-
-/** A thread stands on the page as tall as its messages and composer are, up to one reading block; then it scrolls within. */
-function ItemThreadFrame(props: Readonly<{
-  testID: string;
-  children: (onMessagesMeasured: (measured: DiscussionMessagesMeasured) => void) => React.ReactNode;
-}>) {
-  const [height, setHeight] = React.useState<number>(HAPPIER_PAGE_METRICS.readingClipHeightPx);
-  const shown = React.useRef(height);
-  const known = React.useRef<{ contentPx?: number; aroundPx?: number }>({});
-  const measured = React.useCallback(({ contentPx, roomPx }: DiscussionMessagesMeasured) => {
-    if (contentPx !== undefined) known.current.contentPx = contentPx;
-    // What isn't messages (the composer and its lines) keeps its height whatever the frame's is.
-    if (roomPx !== undefined) known.current.aroundPx = Math.max(0, shown.current - roomPx);
-    if (known.current.contentPx === undefined || known.current.aroundPx === undefined) return;
-    shown.current = Math.min(HAPPIER_PAGE_METRICS.readingClipHeightPx, Math.ceil(known.current.contentPx + known.current.aroundPx));
-    setHeight(shown.current);
-  }, []);
-  return <View testID={props.testID} style={[styles.timeline, { height }]}>{props.children(measured)}</View>;
 }
 
 /**

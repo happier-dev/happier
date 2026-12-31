@@ -111,6 +111,112 @@ const { PresentedDetailNavigationProvider, usePresentedDetailNavigationChrome } 
 const { TranscriptListShell } = await import('@/components/sessions/transcript/viewport/shell/TranscriptListShell');
 const { Modal } = await import('@/modal');
 
+async function preparePagedItemDiscussion() {
+    const { DISCUSSION_DEFAULT_PAGE_SIZE_V1: pageSize } = await import('@happier-dev/protocol/discussions/api');
+    const { serverId, serverUrl, client, fixture } = await prepareDiscussionHome(undefined, { signedInActions: true });
+    const discussionId = 'committed-thread';
+    const anchor = { kind: 'task' as const, entry: { source: { pluginId: 'happier.triage', localId: 'internal' },
+        kindId: 'task', collisionScope: 'personal', entryId: 'paged-task' } };
+    expect((await client.create({ creationLocalId: 'paged-item', messageLocalId: 'root', title: 'Paged Task',
+        content: { v: 1, parts: [{ t: 'text', text: 'Root comment' }] } })).kind).toBe('succeeded');
+    const count = 300;
+    const root = fixture.messages[0]!;
+    fixture.messages.push(...Array.from({ length: count - 1 }, (_, index) => {
+        const seq = index + 2;
+        return { ...root, id: `comment-${seq}`, seq, localId: `local-${seq}`,
+            content: { t: 'plain' as const, v: { v: 1 as const, parts: [{ t: 'text' as const, text: `Comment ${seq}` }] } } };
+    }));
+    const discussion = fixture.stored()!.discussion;
+    const latest = fixture.messages.at(-1)!;
+    Object.assign(discussion, { anchor, messageSeq: count, unreadCount: count, latestMessage: {
+        ...discussion.latestMessage, id: latest.id, seq: count, localId: latest.localId,
+    } });
+    const path = `/v1/discussions/${discussionId}/messages`;
+    const pages: { beforeSeq: number | null; messageId: string | null }[] = [];
+    homes.answer(serverId, `GET ${path}`, { select: (_input, request) => {
+        const query = new URL(request.url, serverUrl).searchParams;
+        const messageId = query.get('messageId');
+        const beforeSeq = query.has('beforeSeq') ? Number(query.get('beforeSeq')) : null;
+        const afterSeq = query.has('afterSeq') ? Number(query.get('afterSeq')) : null;
+        pages.push({ beforeSeq, messageId });
+        const messages = messageId !== null ? fixture.messages.filter(row => row.id === messageId)
+            : afterSeq !== null ? fixture.messages.filter(row => row.seq > afterSeq).slice(0, pageSize)
+                : fixture.messages.filter(row => beforeSeq === null || row.seq < beforeSeq).slice(-pageSize);
+        return { body: { messages, hasMoreOlder: (messages[0]?.seq ?? 1) > 1, messageSeq: count } };
+    } });
+    return { serverId, discussionId, anchor, count, pageSize, pages };
+}
+
+it('puts a head on each Item comment and keeps the ordinary Discussion grouped', async () => {
+    const { ItemDiscussionThread } = await import('./ItemDiscussionThread');
+    const { anchor, serverId, discussionId, count, pageSize } = await preparePagedItemDiscussion();
+    const first = `comment-${count - pageSize + 1}`;
+    const second = `comment-${count - pageSize + 2}`;
+    const hasHead = (screen: Awaited<ReturnType<typeof renderScreen>>, id: string) => {
+        expect(screen.findHostByTestId(`session-discussion-message-group-start-${id}`)).not.toBeNull();
+        expect(screen.findHostByTestId(`session-discussion-message-face-person-${id}`)).not.toBeNull();
+        expect(screen.findHostByTestId(`session-discussion-message-actor-${id}`)).not.toBeNull();
+        expect(screen.findHostByTestId(`session-discussion-message-timestamp-${id}`)).not.toBeNull();
+    };
+    const screen = await renderScreen(<AppPaneProvider><ItemDiscussionThread serverId={serverId} anchor={anchor.entry} /></AppPaneProvider>);
+    await vi.waitFor(() => hasHead(screen, first));
+    hasHead(screen, second);
+    await screen.unmount();
+    const ordinary = await renderScreen(<AppPaneProvider>
+        <DiscussionDetailsView target={{ kind: 'discussion', address: { serverId }, discussionId }} active />
+    </AppPaneProvider>);
+    await vi.waitFor(() => hasHead(ordinary, first));
+    expect(ordinary.findHostByTestId(`session-discussion-message-group-continuation-${second}`)).not.toBeNull();
+    expect(ordinary.findHostByTestId(`session-discussion-message-actor-${second}`)).toBeNull();
+    await ordinary.unmount();
+});
+
+it('lays the Item comments and composer out in the page and loads one older page per press', async () => {
+    const { StyleSheet } = await import('react-native');
+    const { LegendList } = await import('@legendapp/list/react-native');
+    const { ItemDiscussionThread } = await import('./ItemDiscussionThread');
+    const { anchor, serverId, count, pageSize, pages } = await preparePagedItemDiscussion();
+    const screen = await renderScreen(<AppPaneProvider><ItemDiscussionThread serverId={serverId} anchor={anchor.entry} /></AppPaneProvider>);
+    const first = count - pageSize + 1;
+    const older = 'transcript.olderLoad.continue.action';
+    await vi.waitFor(() => expect(screen.findByTestId(older)).not.toBeNull());
+    expect(StyleSheet.flatten(screen.findHostByTestId('item-discussion-thread.timeline')?.props.style)?.height).toBeUndefined();
+    expect(screen.findHostByTestId('agent-content-layer')).toBeNull();
+    expect(screen.findAllByType(LegendList)).toHaveLength(0);
+    expect(screen.findByType(DiscussionComposer)).not.toBeNull();
+    for (let seq = first; seq <= count; seq++) {
+        expect(screen.findHostByTestId(`session-discussion-message-group-start-comment-${seq}`)).not.toBeNull();
+    }
+    expect(pages).toEqual([{ beforeSeq: null, messageId: null }]);
+    await screen.pressByTestIdAsync(older);
+    await vi.waitFor(() => expect(screen.findHostByTestId(`session-discussion-message-group-start-comment-${first - pageSize}`)).not.toBeNull());
+    await flushHookEffects();
+    expect(pages).toEqual([{ beforeSeq: null, messageId: null }, { beforeSeq: first, messageId: null }]);
+    await screen.unmount();
+});
+
+it('fetches an older linked Item comment directly and reveals it in the page', async () => {
+    const { PluginUiScrollActivityProvider } = await import('@happier-dev/plugin-ui/advanced');
+    const { createNearViewportTracker } = await import('@/components/widgets/nearViewport');
+    const pageTop = 800;
+    const tracker = {
+        ...createNearViewportTracker({ initialViewportHeight: 0, quantum: 40 }),
+        measureSpan: async () => ({ top: pageTop }),
+        scrollToOffset: vi.fn(),
+    };
+    const { serverId, discussionId, pages } = await preparePagedItemDiscussion();
+    const messageId = 'comment-22';
+    const itemPresentation = { itemThread: true };
+    const screen = await renderScreen(<AppPaneProvider><PluginUiScrollActivityProvider tracker={tracker}>
+        <DiscussionDetailsView {...itemPresentation} active
+            target={{ kind: 'discussion', address: { serverId }, discussionId, messageId }} />
+    </PluginUiScrollActivityProvider></AppPaneProvider>);
+    await vi.waitFor(() => expect(tracker.scrollToOffset).toHaveBeenCalledExactlyOnceWith(pageTop));
+    expect(screen.findHostByTestId(`session-discussion-message-group-start-${messageId}`)).not.toBeNull();
+    expect(pages).toEqual([{ beforeSeq: null, messageId: null }, { beforeSeq: null, messageId }]);
+    await screen.unmount();
+});
+
 it.each(['gallery', 'failed preview'] as const)('saves the committed Item PNG from the %s', async surface => {
     const { serverId, client, fixture } = await prepareDiscussionHome(undefined, { signedInActions: true });
     const { decodeBase64, encodeBase64 } = await import('@happier-dev/protocol/crypto/base64');

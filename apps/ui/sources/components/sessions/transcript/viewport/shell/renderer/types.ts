@@ -330,6 +330,8 @@ export type TranscriptListRendererProps<TItem> = Readonly<{
 }>;
 
 export type TranscriptListShellProps<TItem> = TranscriptListRendererProps<TItem> & Readonly<{
+    /** Position the transcript in the existing page viewport. */
+    page?: Readonly<{ active: boolean; revealKey?: string }>;
     olderLoadOverlay?: React.ReactNode;
     catchUpOverlay?: React.ReactNode;
     /**

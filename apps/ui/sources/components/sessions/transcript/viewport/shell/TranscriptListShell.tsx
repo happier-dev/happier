@@ -1,5 +1,12 @@
 import * as React from 'react';
 import { Platform, View } from 'react-native';
+import {
+    PageCollectionVirtualizer, useOptionalPluginUiScrollActivityTracker,
+    type CollectionVirtualizerRequest, type PageCollectionGeometry,
+} from '@happier-dev/plugin-ui/advanced';
+import type { CollectionVirtualizerHandle } from '@happier-dev/plugin-ui/components';
+import { PAGE_ROW_TOUCH_MIN_HEIGHT_PX } from '@/components/ui/lists/pageRowMetrics';
+import { createNearViewportTracker } from '@/components/widgets/nearViewport';
 import { measureWindowBounds, type WindowBounds } from '@/components/ui/treeDragDrop';
 import { RetainedPresentationViewportContext, useOptionalRetainedPresentationSlotsStore } from '@/components/ui/presentation/retainedPresentationSlots';
 
@@ -23,6 +30,44 @@ export type {
 } from './renderer/types';
 
 const TRANSCRIPT_LIST_SHELL_STYLE = { flex: 1, minHeight: 0 } as const;
+
+const pageGeometry: PageCollectionGeometry = {
+    width: null,
+    headerHeight: 0,
+    defaultRowHeight: PAGE_ROW_TOUCH_MIN_HEIGHT_PX,
+    rowHeight: () => PAGE_ROW_TOUCH_MIN_HEIGHT_PX,
+};
+const untrackedPage = createNearViewportTracker({ initialViewportHeight: 0, quantum: PAGE_ROW_TOUCH_MIN_HEIGHT_PX });
+const noSeparators = { highlight() {}, unhighlight() {}, updateProps() {} };
+
+function TranscriptPagePlacement<TItem>({
+    data, keyExtractor, renderItem, header, footer, extraData, page,
+}: TranscriptListShellProps<TItem>) {
+    const tracker = useOptionalPluginUiScrollActivityTracker() ?? untrackedPage;
+    const revealedKey = React.useRef<string | undefined>(undefined);
+    const revealKey = page?.revealKey;
+    React.useLayoutEffect(() => {
+        if (revealKey === undefined) revealedKey.current = undefined;
+    }, [revealKey]);
+    const onHandle = React.useCallback((handle: CollectionVirtualizerHandle | null) => {
+        if (!handle?.revealReady || revealKey === undefined || revealedKey.current === revealKey) return;
+        const index = data.findIndex((item, index) => keyExtractor(item, index) === revealKey);
+        if (index < 0) return;
+        revealedKey.current = revealKey;
+        handle.reveal({ index, key: revealKey });
+    }, [data, keyExtractor, revealKey]);
+    const request = React.useMemo<CollectionVirtualizerRequest<TItem>>(() => ({
+        kind: 'flat', role: 'group', items: data, keyForItem: keyExtractor, onHandle,
+        renderItem: (item, index) => renderItem({ item, index, separators: noSeparators }),
+        endContent: footer,
+        extraData,
+    }), [data, extraData, footer, keyExtractor, onHandle, renderItem]);
+    return <>
+        {header}
+        <PageCollectionVirtualizer request={request} geometry={pageGeometry} tracker={tracker}
+            tabStopKey={null} active={page?.active} />
+    </>;
+}
 
 function TranscriptJumpToBottom(props: Readonly<{
     avoidTranscriptCorner: boolean;
@@ -105,15 +150,15 @@ function TranscriptListShellInner<TItem>(
     return (
         <MarkdownCodeBlockWrapStateProvider>
             <RetainedPresentationViewportContext.Provider value={retainedViewport}>
-            <View ref={viewportRef} collapsable={false} style={TRANSCRIPT_LIST_SHELL_STYLE}>
-                <Renderer
+            <View ref={viewportRef} collapsable={false} style={props.page ? undefined : TRANSCRIPT_LIST_SHELL_STYLE}>
+                {props.page ? <TranscriptPagePlacement {...props} /> : <Renderer
                     ref={commitRendererRef}
                     {...props}
                     onScroll={onScroll}
                     onLayout={onLayout}
                     onRevealNativeItem={props.onRevealNativeItem ?? revealNativeItem}
                     {...(conversation ? { onRendererAtEndChange } : {})}
-                />
+                />}
                 {props.olderLoadOverlay ?? null}
                 {props.catchUpOverlay ?? null}
                 {jumpToBottom ? <TranscriptJumpToBottom button={jumpToBottom}

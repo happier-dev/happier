@@ -377,7 +377,7 @@ export const DiscussionWorkflowRoundRow = React.memo(function DiscussionWorkflow
   rows: readonly Readonly<{ message: Readonly<{ id: string }> }>[];
   /** The message this Discussion was opened at. A reply folded in this round opens it once. */
   linkedMessageId?: string;
-  onVisibleMessageIdsChange: (key: string, messageIds: readonly string[] | null) => void;
+  onVisibleMessageIdsChange?: (key: string, messageIds: readonly string[] | null) => void;
   resolveSessionLabel: (sessionId: string) => string | null;
 }>) {
   const viewable = useTranscriptRowContentDemand();
@@ -399,8 +399,8 @@ export const DiscussionWorkflowRoundRow = React.memo(function DiscussionWorkflow
   const displayedMessageIds = React.useMemo(() => expanded ? messageIds
     : digestMessageId && messageIds.includes(digestMessageId) ? [digestMessageId] : [], [digestMessageId, expanded, messageIds]);
   React.useEffect(() => {
-    props.onVisibleMessageIdsChange(roundKey, viewable ? displayedMessageIds : []);
-    return () => props.onVisibleMessageIdsChange(roundKey, null);
+    props.onVisibleMessageIdsChange?.(roundKey, viewable ? displayedMessageIds : []);
+    return () => props.onVisibleMessageIdsChange?.(roundKey, null);
   }, [displayedMessageIds, props.onVisibleMessageIdsChange, roundKey, viewable]);
   const names = props.round.sitOut.map(id => props.resolveSessionLabel(id) ?? t('session.collaboration.discussion.participants.session')).join(', ');
   return <View testID={`discussion-workflow-round:${props.round.runId}:${props.round.index}`}>
