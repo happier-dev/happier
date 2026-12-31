@@ -228,7 +228,10 @@ export function OfficePage({ context, file, loadAdapter, watchFile, makeTrackedC
             size: formatHappierDataBytes(failed.sizeBytes!, { kind: 'storage', locale }),
             limit: formatHappierDataBytes(HARD_OPENABLE_CONTENT_MAX_BYTES_V1, { kind: 'storage', locale }),
         }) : copy(password || unsupported ? 'handoff' : 'retryOrMenu')}
-        onRetry={tooLarge || password || unsupported ? undefined : () => { void office.checkReview(); }} /> : null;
+        onRetry={tooLarge || password || unsupported ? undefined : () => { void office.checkReview(); }} />
+        // Neither the viewer nor the simple view shows this file, and nothing reads it any more.
+        : viewer.status === 'failed' && content.status === 'ready' && !content.preview ? <ErrorState kind="unavailable" accessibilitySemantics="status"
+            testID="office-viewer-failed" title={copy('unavailable')} description={copy('retryOrMenu')} onRetry={office.startViewer} /> : null;
     return <div className="office-page" data-testid="office-page" data-format={file.format} data-theme={colorScheme} data-viewer={viewer.status}>
         <OfficeTypingNotice state={typed} />
         {ready && (parts && parts.labels.length > 0 || localTyping) ? <div className="office-top">
@@ -259,7 +262,7 @@ export function OfficePage({ context, file, loadAdapter, watchFile, makeTrackedC
             {typed && typing && pointed && fieldInPlace ? <OfficeTypingInPlace key={editingKey}
                 typing={typing} state={typed} rect={pointed.look?.rect ?? around(pointed.rects)} look={pointed.look} onField={office.followField} /> : null}
         </div>
-        {viewer.status === 'failed' ? <div className="office-note"><ErrorState layout="line" kind="unavailable" accessibilitySemantics="status" testID="office-viewer-failed"
+        {viewer.status === 'failed' && !failure ? <div className="office-note"><ErrorState layout="line" kind="unavailable" accessibilitySemantics="status" testID="office-viewer-failed"
             title={copy(viewer.code === 'office_viewer_slow' ? 'officePage.viewerSlow' : 'officePage.quickView')} onRetry={office.startViewer} /></div>
             : fontSubstitutions.length > 0 ? <p className="office-note" data-testid="office-missing-fonts">{file.format === 'docx' ? <OfficeGlyph name="info" size={16} /> : null}<span>{fontSubstitutions.length === 1
                 ? copy('officePage.fontShown', { font: fontSubstitutions[0]!.wanted, shown: fontSubstitutions[0]!.shown })

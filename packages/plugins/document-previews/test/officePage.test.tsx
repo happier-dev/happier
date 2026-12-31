@@ -1073,6 +1073,34 @@ it.each([['office_viewer_slow', 'took too long to load'], ['worker_unavailable',
         expect(container.querySelector('.office-note')).toBeNull();
     });
 
+it('says that the file can’t be shown when neither the viewer nor the simple view opens it, and Retry opens it', async () => {
+    const page = await setup();
+    window.matchMedia = vi.fn(() => ({ matches: false, addEventListener() {}, removeEventListener() {} }) as MediaQueryList);
+    page.loadAdapter.mockRejectedValueOnce(new TypeError('Failed to fetch dynamically imported module'));
+    page.read.mockResolvedValue({ status: 'ready', revision: 'rev1',
+        content: { kind: 'base64', base64: Buffer.from(zipSync({ 'word/document.xml': strToU8('<w:document/>') })).toString('base64') } });
+    const container = document.body.appendChild(document.createElement('div'));
+    const root = createRoot(container);
+    mounted.push(root);
+    await act(async () => root.render(officeSurface({ file, loadAdapter: page.loadAdapter })({
+        surface: createSurfaceContextFixture({ colorScheme: 'light' }),
+        plugin: { id: 'com.acme.fixture', version: '1' },
+        signal: new AbortController().signal,
+        hostApi: { ...page.options.host,
+            async readResource() { throw new Error('Unexpected Resource read'); },
+            async watchContext() { return { async dispose() {} }; },
+        } as RenderContext['hostApi'],
+    })));
+    await settle(() => expect(container.querySelector('.office-page')?.getAttribute('data-viewer')).toBe('failed'));
+    expect(container.querySelector('[data-testid="document-preview-loading"]')).toBeNull();
+    expect(container.querySelector('.office-note')).toBeNull();
+    const failed = container.querySelector('[data-testid="office-viewer-failed"]');
+    expect(failed?.textContent).toContain('Preview unavailable');
+    await act(async () => { [...container.querySelectorAll<HTMLElement>('[role=button], button')].find(button => button.textContent === 'Retry')!.click(); });
+    await settle(() => expect(container.querySelector('.office-page')?.getAttribute('data-viewer')).toBe('ready'));
+    expect(container.querySelector('[data-testid="office-viewer-failed"]')).toBeNull();
+});
+
 it.each(['access_denied', 'tooLarge', 'office_password'] as const)('surfaces %s before starting the adapter', async code => {
     const page = await setup();
     if (code === 'access_denied') page.read.mockResolvedValueOnce({ status: 'unavailable', errorCode: code });
