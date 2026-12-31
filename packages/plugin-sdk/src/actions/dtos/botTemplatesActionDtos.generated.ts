@@ -87,6 +87,9 @@ export type BotTemplatesActionInputById = {
             }[];
             roleSourceId?: string | undefined;
         };
+    } | {
+        sourceSessionRef: ActionDtoShape_b380b9a7967adb10;
+        messageIds: string[];
     };
     readonly "template.release": {
         draftArtifactId: string;
