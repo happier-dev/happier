@@ -7104,8 +7104,10 @@ Spending admission matches these digests against the owner's Usage. Existing
 Tasks without this history still open.
 
 Task resource reads project legacy raw Account ciphertext and wrapped Account
-ciphertext through the same wire envelope. Revisioned PUTs preserve each row's
-stored representation in the existing KV transaction.
+ciphertext through the same wire envelope. A pre-switch edit of a raw private
+Task keeps its raw storage format. After the Account switches, a revisioned edit
+stores the admitted tagged ciphertext in a JSON envelope on the existing row.
+Plan edits and rewrites of Tasks affected by a deletion use the same writer.
 
 In unreleased 0.3, Plan Adopt and positive ExitPlan approval can pass a
 structured Task graph to `tasks.internal.create`. The Task owner validates the
