@@ -1,6 +1,6 @@
 import { createScopedWorkProofsV1 } from '@happier-dev/protocol/crypto/accountKeyProofV1';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
-import type { ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
+import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 import { retainVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
@@ -459,7 +459,7 @@ describe('listExecutionRuns', () => {
                 }),
                 isCurrent, ...(key ? { scopedWorkProof: { request, proofs: createScopedWorkProofsV1(request, [key]) } } : {}),
             });
-            const runtimeAccountContext: ActionExecutorContext = {
+            const runtimeAccountContext: RpcActionExecutorContext = {
                 surface: 'cli', externalActionTarget: target, externalActionExecutionAuthorization: authorization,
                 verifiedExternalActionRequester: { authorization, isCurrent },
             };

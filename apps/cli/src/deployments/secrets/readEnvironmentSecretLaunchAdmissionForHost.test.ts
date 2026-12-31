@@ -661,7 +661,7 @@ describe('installed Environment secret launch reader', () => {
             throw new Error('Unexpected requester bootstrap read');
         });
         const channel = await createRequesterCurrentnessSocketHarness();
-        const prepared = await fixture.prepare().catch(async error => { await channel.close(); throw error; });
+        const prepared = await fixture.prepare().catch(async (error: unknown) => { await channel.close(); throw error; });
         const boundary = vi.spyOn(axios, 'request').mockImplementation(async config => {
             expect(config.url).toBe(`${fixture.serverHttpBaseUrl}/v1/deployments/environments/environment/secret-launch-admission`);
             const { proof, ...body } = EnvironmentSecretLaunchAdmissionInputV1Schema.parse(config.data);
