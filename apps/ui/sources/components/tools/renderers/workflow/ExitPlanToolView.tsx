@@ -415,7 +415,7 @@ function useNativePlanCardModel({ tool, sessionId, messageId, interaction, execu
         },
         // Tasks that were never saved don't come from a plan that was replaced.
         tasks: taskSave && tasks && (!overtaken || taskSave.state.kind === 'saved')
-            ? <OfferedPlanTasks save={taskSave} titles={tasks.map(task => task.title)} fromEarlierPlan={overtaken} /> : null,
+            ? <OfferedPlanTasks save={taskSave} titles={tasks.map(task => task.title)} fromEarlierPlan={overtaken && state.kind !== 'started'} /> : null,
         saved: hasDecision ? savedPlanTasks(taskSave) : undefined,
         settlementNotice: approval?.retryTaskLinks ? <PlanTasksNotSent {...approval.retryTaskLinks} /> : null,
         supplement: <>

@@ -697,6 +697,23 @@ it.each([
     expect(collectHostText(screen.tree)).toContain('replacement-request');
 });
 
+it('says that the plan started, and keeps the saved Tasks, when another page started it in the same moment', async () => {
+    const { screen, readTasks, respondToPermission, publishApproved } = await renderPlan({ graph: tasks });
+    respondToPermission.mockImplementationOnce(async () => {
+        throw Object.assign(new Error('Request ended'), { code: 'permission_request_not_found' });
+    });
+    await screen.pressByTestIdAsync('plan-card-start');
+    expect(respondToPermission).toHaveBeenCalledTimes(1);
+    // Two Tasks and their job, saved once by this page's own press.
+    expect(readTasks()).toHaveLength(3);
+    await act(async () => publishApproved());
+    expect(readTasks()).toHaveLength(3);
+    const shown = collectHostText(screen.tree);
+    expect(shown).toContain('session.planOutput.startedByYou');
+    expect(shown).toContain('session.planOutput.tasksSaved');
+    expect(shown).not.toContain('session.planOutput.savedFromEarlier');
+});
+
 it('asks once: the plan card holds Start, decline and Edit, and no permission row stands beside it', async () => {
     const { screen, respondToPermission } = await renderPlan({ graph: tasks, offered: true });
     await waitForHomeGovernance(() => expect(collectHostText(screen.tree)).toContain(tasks[0]!.title));
