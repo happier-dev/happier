@@ -103,7 +103,7 @@ function createRestrictedSessionBackendApi(params: Readonly<{
     getOrCreateSession: async () => {
       throw new EphemeralRunnerMaterializedSessionRequiredError();
     },
-    sessionSyncClient: (session, options = {}) => {
+    sessionSyncClient: (session, options) => {
       if (session.id !== params.principal.sessionId) {
         throw new Error('ephemeral_runner_session_client_scope_mismatch');
       }
