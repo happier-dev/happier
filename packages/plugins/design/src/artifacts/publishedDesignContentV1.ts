@@ -17,6 +17,7 @@ import { resolveDesignRenderScene } from '../render/resolveDesignRenderScene.js'
 import { readDeclaredDesignTokens } from '../sources/extractDesignEvidence.js';
 import { frameIdsUnder } from '../ui/editor/designWorkProjection.js';
 
+export { decodeDesignWorkContent };
 export { DesignPreviewV1Schema } from './designWorkV1.js';
 
 export const PublishedDesignSystemV1Schema = DesignSystemV1Schema.safeExtend({ provenance: z.tuple([]) })

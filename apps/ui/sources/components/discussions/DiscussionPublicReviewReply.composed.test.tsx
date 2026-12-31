@@ -32,6 +32,8 @@ installDisconnectedServerSocketBoundary();
 await loadSyncSingletonForTests();
 const { DiscussionDetailsView } = await import('./DiscussionDetailsView');
 const { useDiscussionPost } = await import('./useDiscussionPost');
+const { offerGuestPassOn } = await import('./DiscussionGuestPassOn');
+const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
 const { useDiscussionDraft } = await import('./useDiscussionDraft');
 const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
 const { SurfaceStateSizeProvider } = await import('@/components/ui/surfaces/surfaceStateSize');
@@ -225,4 +227,54 @@ it('shows the words the guest marked and leads to them in the Document it names'
     await vi.waitFor(() => expect(screen.getTextContent()).toContain('Shared page'));
     await screen.pressByTestIdAsync('session-discussion-anchor');
     expect(routerPush).toHaveBeenLastCalledWith('/artifacts/shared-page?serverId=srv_public_review_document');
+});
+
+const passOnDraft = (serverId: string) => ({ source: { v: 1 as const, discussion: { v: 1 as const, serverId, discussionId: 'link-review' }, messageId: 'guest-words' },
+    contentVersion: 'b'.repeat(43), guestName: 'Lea', words: 'These three I’d take again.', localId: 'pass-on-1',
+    question: null, marks: [], pictures: { kind: 'ready' as const, pictures: [] } });
+
+async function openWithPassOn(name: string, namedReaders: readonly Readonly<{ accountId: string; name: string }>[]) {
+    const review = await openReview(name, undefined);
+    homes.answer(review.serverId, `/v1/discussions/${discussionId}/participants`, { body: DiscussionParticipantsListResponseV1Schema.parse({
+        discussionId, ownerAccountId: 'alice', access: 'owner', grants: [], participants: [], audiencePreview: { reviewedAudience: 'a'.repeat(43),
+            homeReadable: false, namedReaders, hasUnnamedReaders: false, includesFutureTeamMembers: false } }) });
+    // The Discussion page names its Home by the identity the Home signed in with, not by the saved profile's id.
+    const homeId = `srv_public_review_${name}`;
+    offerGuestPassOn({ ...review.scope, serverId: homeId }, discussionId, { draft: passOnDraft(homeId), review: { artifactId: 'photos', title: 'photos' } });
+    const screen = await renderScreen(<AppPaneProvider><SurfaceStateSizeProvider size="pane"><DiscussionDetailsView
+        target={{ kind: 'discussion', address: { serverId: review.serverId }, discussionId }} active standaloneSurface={false} /></SurfaceStateSizeProvider></AppPaneProvider>);
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('session.collaboration.discussion.reviewedAudience.visibleTo', { who: 'Sam' })));
+    const posts = () => homes.requestsFor(`/v1/discussions/${discussionId}/messages`).filter(request => request.method === 'POST');
+    return { review, screen, posts };
+}
+
+it('shows a guest’s words and who would read them, and posts them only on Pass it on', async () => {
+    const { review, screen, posts } = await openWithPassOn('pass-on', [{ accountId: 'alice', name: 'Alice' }, { accountId: 'sam', name: 'Sam' }]);
+    expect(screen.getTextContent()).toContain('These three I’d take again.');
+    expect(posts()).toEqual([]);
+    await screen.pressByTestIdAsync('discussion-guest-pass-on-send');
+    await vi.waitFor(() => expect(screen.findHostByTestId('discussion-guest-pass-on')).toBeNull());
+    expect(posts()).toHaveLength(1);
+    const posted = review.thread.messages.at(-1)!;
+    expect(posted).toMatchObject({ localId: 'pass-on-1', content: { t: 'plain', v: {
+        parts: [{ t: 'text', text: 'These three I’d take again.' }], forwardedGuest: { name: 'Lea' } } } });
+    await vi.waitFor(() => expect(screen.findHostByTestId(`session-discussion-message-passed-on-${posted.id}`)).not.toBeNull());
+});
+
+it('sends nothing when the person keeps a guest’s words', async () => {
+    const { screen, posts } = await openWithPassOn('keep', [{ accountId: 'sam', name: 'Sam' }]);
+    await screen.pressByTestIdAsync('discussion-guest-pass-on-keep');
+    expect(screen.findHostByTestId('discussion-guest-pass-on')).toBeNull();
+    expect(screen.findHostByTestId('discussion-guest-pass-on-kept')).not.toBeNull();
+    expect(posts()).toEqual([]);
+});
+
+it('offers Pass on for a guest’s words in the review, and for no other message there', async () => {
+    const review = await openReview('offer', link);
+    const screen = await renderScreen(<AppPaneProvider><SurfaceStateSizeProvider size="pane"><DiscussionDetailsView
+        target={{ kind: 'discussion', address: { serverId: review.serverId }, discussionId }} active standaloneSurface={false} /></SurfaceStateSizeProvider></AppPaneProvider>);
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain('The date is wrong.'));
+    const offered = screen.findAllByType(DropdownMenu).filter(node => (node.props.items as readonly { id: string }[]).some(item => item.id === 'passOn'))
+        .map(node => node.props.testID as string);
+    expect(offered).toEqual(['session-discussion-message-menu-guest-comment']);
 });

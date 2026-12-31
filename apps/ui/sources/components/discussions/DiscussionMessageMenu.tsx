@@ -10,7 +10,7 @@ import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { t } from '@/text';
 import { MESSAGE_REACTORS_ACTION } from '@/components/sessions/transcript/reactions/messageReactorPresentation';
 
-export type DiscussionMessageMenuItemId = 'reply' | 'react' | 'reactions' | 'send' | 'saveDecision' | 'select';
+export type DiscussionMessageMenuItemId = 'reply' | 'react' | 'reactions' | 'send' | 'passOn' | 'saveDecision' | 'select';
 
 /**
  * A Discussion message's one ⋯ (CR5): everything a message offers beyond Reply waits here, so a row
@@ -25,7 +25,9 @@ export function DiscussionMessageMenu(
     saveDecision: boolean;
     /** "Send to <Session>" for an answer that can go to the Session this Discussion is about; absent otherwise. */
     sendLabel?: string | null;
-    /** Whether the message can be chosen for the transcript's selection. */
+    /** A guest's words from a public review can go into one of the person's own Discussions; absent for every other message. */
+  passOn?: React.ComponentProps<typeof DropdownMenu>['items'][number]['submenu'];
+  /** Whether the message can be chosen for the transcript's selection. */
     select: boolean;
     /** A phone row keeps no Reply button beside the message, so Reply leads its ⋯. */
     reply?: boolean;
@@ -82,6 +84,17 @@ export function DiscussionMessageMenu(
             },
           ]
         : []),
+      ...(props.passOn
+        ? [
+            {
+              id: 'passOn',
+              testID: `session-discussion-message-menu-${props.messageId}:passOn`,
+              title: t('session.collaboration.discussion.passOn.action'),
+              icon: <Icon name="arrow-elbow-up-right" size={ICON_SIZE.xs} color={iconColor} />,
+              submenu: props.passOn,
+            },
+          ]
+        : []),
       ...(props.saveDecision
         ? [
             {
@@ -109,7 +122,7 @@ export function DiscussionMessageMenu(
           ]
         : []),
     ],
-    [iconColor, props.messageId, props.react, props.reactions, props.reply, props.saveDecision, props.select, props.sendLabel],
+    [iconColor, props.messageId, props.passOn, props.react, props.reactions, props.reply, props.saveDecision, props.select, props.sendLabel],
   );
   const { onOpenChange, onSelect } = props;
   const select = React.useCallback(

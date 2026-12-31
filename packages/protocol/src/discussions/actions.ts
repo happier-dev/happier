@@ -1,4 +1,5 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
+import { SessionMutationEqualityBase64UrlSha256V1Schema } from '../sessions/mutations/sessionMutationEqualityV1.js';
 import { DiscussionCommentItemModeV1Schema } from './artifactCommentRecipientsV1.js';
 import { DiscussionAttachmentReadInputV1Schema, DiscussionAttachmentReadRequestV1Schema, DiscussionAttachmentReadResultV1Schema, DiscussionAttachmentRemovedV1Schema, DiscussionAttachmentSourcesV1Schema, type DiscussionAttachmentSourceV1 } from './attachments.js';
 export { DiscussionAttachmentReadInputV1Schema, DiscussionAttachmentReadResultV1Schema } from './attachments.js';
@@ -216,6 +217,7 @@ export const DiscussionPostInputV1Schema = lazyZodSchema(() => z.strictObject({
   attachmentSources: z.optional(DiscussionAttachmentSourcesV1Schema),
   localId: DiscussionActionLocalIdSchema,
   reviewedAudience: DiscussionPostRequestV1Schema.shape.reviewedAudience,
+  guestPassOnSource: DiscussionPostRequestV1Schema.shape.guestPassOnSource,
   content: DiscussionMessageContentV1Schema,
   mentionedAccountIds: z.optional(DiscussionMessageWriteV1Schema.shape.mentionedAccountIds),
   mentionedSessionIds: DiscussionMessageWriteV1Schema.shape.mentionedSessionIds,
@@ -335,6 +337,7 @@ const createDiscussionOpenedMessageV1Schema = () => z.strictObject({
   messageRef: DiscussionMessageRefV1Schema,
   /** `null` when this viewer could not open the row; never a plaintext guess. */
   content: z.nullable(DiscussionMessageContentV1Schema),
+  guestPassOnContentVersion: z.optional(SessionMutationEqualityBase64UrlSha256V1Schema),
   reactions: z.optional(z.array(OpenedDiscussionMessageReactionV1Schema)),
 }).check(
   z.superRefine(refineDiscussionAccountActor),

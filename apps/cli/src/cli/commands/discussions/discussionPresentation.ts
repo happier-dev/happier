@@ -1,7 +1,7 @@
 import { definitionList, ok } from '@happier-dev/cli-common/output';
 import { DiscussionCreateResultV1Schema, DiscussionDetailsResultV1Schema, DiscussionListResultV1Schema, DiscussionPostResultV1Schema, DiscussionReadResultV1Schema, DiscussionReadStateResultV1Schema } from '@happier-dev/protocol/discussions/actions';
 import type { DiscussionMessageContentV1, DiscussionOpenedMessageV1, DiscussionOpenedSummaryV1 } from '@happier-dev/protocol';
-import { readDiscussionMessageExpressionV1, readDiscussionMessagePartsV1 } from '@happier-dev/protocol/discussions/content';
+import { normalizeDiscussionForwardedGuestDisplayNameV1, readDiscussionForwardedGuestFromMessageV1, readDiscussionMessageExpressionV1, readDiscussionMessagePartsV1 } from '@happier-dev/protocol/discussions/content';
 import { formatExpressionFallbackV1 } from '@happier-dev/protocol/expressions/expressionRefV1';
 import { formatSessionInputMentionMarkerV1 } from '@happier-dev/protocol/sessions/messages/sessionInputReferenceProjectionV1';
 import { classifyAccountActorLabelV1 } from '@happier-dev/protocol/account/accountDisplayProfileV1';
@@ -128,6 +128,12 @@ export function formatDiscussionMessageForHuman(
   const content = message.content === null
     ? '[content unavailable]'
     : renderContent(message.content, mentionLabels).split('\n').map(line => terminalText(line)).join('\n');
+  const guest = readDiscussionForwardedGuestFromMessageV1(message);
+  if (guest) {
+    const name = normalizeDiscussionForwardedGuestDisplayNameV1(guest.name === null ? null : terminalText(guest.name));
+    const label = name === null ? 'Unverified guest' : `${name} (unverified guest)`;
+    return `${message.seq}. ${author}: ${label}: ${content}`;
+  }
   return `${message.seq}. ${author}: ${content}`;
 }
 

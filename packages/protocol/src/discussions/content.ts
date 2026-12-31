@@ -226,11 +226,40 @@ export function hasCanonicalDiscussionPublicReviewPinsV1(review: DiscussionPubli
   return review.pins === undefined || readDiscussionPublicReviewPinsV1(review).length === review.pins.length;
 }
 
+const DiscussionForwardedGuestV1Schema = lazyZodSchema(() => z.strictObject({
+  name: z.nullable(DiscussionPublicReviewDisplayV1Schema.shape.name),
+  question: z.optional(z.string().check(z.minLength(1))),
+}));
+type DiscussionForwardedGuestV1 = z.infer<typeof DiscussionForwardedGuestV1Schema>;
+
+/** Also used by Workflow readers of Discussion rows materialized as JSON. */
+export function readDiscussionForwardedGuestV1(content: unknown): DiscussionForwardedGuestV1 | null {
+  if (!content || typeof content !== 'object' || !('v' in content) || content.v !== 1
+    || 'kind' in content || 'externalSource' in content || 'publicReview' in content || !('forwardedGuest' in content)) return null;
+  return DiscussionForwardedGuestV1Schema.safeParse(content.forwardedGuest).data ?? null;
+}
+
+export function readDiscussionForwardedGuestFromMessageV1(message: Readonly<{
+  authorAccountId?: unknown;
+  producerV1?: unknown;
+  content?: unknown;
+}>): DiscussionForwardedGuestV1 | null {
+  return typeof message.authorAccountId === 'string' && message.producerV1 === null
+    ? readDiscussionForwardedGuestV1(message.content) : null;
+}
+
+/** Present the unverified name on one line; callers escape it for their output format. */
+export function normalizeDiscussionForwardedGuestDisplayNameV1(name: string | null): string | null {
+  return name?.replace(/[\p{Cc}\p{Bidi_Control}]/gu, ' ').replace(/\s+/gu, ' ').trim() || null;
+}
+
 export const DiscussionTextMessageContentV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   parts: z.array(DiscussionMessagePartV1Schema).check(z.minLength(1)),
   externalSource: z.optional(DiscussionExternalSourceV1Schema),
   publicReview: z.optional(DiscussionPublicReviewDisplayV1Schema),
+  /** Display attribution inside a private post. The guest has no Account identity. */
+  forwardedGuest: z.optional(DiscussionForwardedGuestV1Schema),
 }).check(z.superRefine((value, context) => {
   let hasMeaningfulPart = false;
   for (let index = 0; index < value.parts.length; index += 1) {

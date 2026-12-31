@@ -17,6 +17,7 @@ import { DiscussionCreateResultV1Schema, DiscussionDetailsResultV1Schema, Discus
 import { CanvasEditProposeInputV1Schema, prepareCanvasDiscussionMutationV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
 import { CoordinationMessageRefV1Schema } from '@happier-dev/protocol/discussions/messageRefs';
 import { emptyItemSharesV1, setItemShareAudiencesV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
+import { computeSessionMutationEqualityPlainDigestV1, serializeCanonicalJsonForSessionMutationEqualityV1 } from '@happier-dev/protocol/sessions/mutations/sessionMutationEqualityV1';
 import { deriveDiscussionIdV1 } from '@happier-dev/protocol/discussions/sealedIdentityV1';
 import { createDiscussionActionAdapter, createDiscussionClient, createDiscussionStoredContentCodec, readDiscussionAttentionPage, readDiscussionExactMessages } from './discussionActions';
 import { createArtifactAccessApi } from '@/sync/api/artifacts/apiArtifacts';
@@ -199,6 +200,20 @@ it('seals and opens an E2EE post with the held envelope and keeps the cold summa
     expect(calls.splice(0)).toEqual([`POST /v1/discussions/${createdId}/messages?slotNotice=1`]);
     expect(await send('cold', false)).toMatchObject({ message: { content, seq: 3 } });
     expect(calls).toEqual([`GET /v1/discussions/${createdId}`, `POST /v1/discussions/${createdId}/messages?slotNotice=1`]);
+});
+
+it.each(['plain', 'e2ee'] as const)('opens a guest comment with the exact source version (%s)', async mode => {
+    const transport = http(mode);
+    const execute = await adapter(mode, transport);
+    const guestContent = { ...content, publicReview: { name: 'Lea' } };
+    await execute({ actionId: 'discussion.create', input: { ...input, firstMessage: { ...input.firstMessage, content: guestContent } }, context });
+    const row = transport.messages[0]!;
+    const read = () => execute({ actionId: 'discussion.read', input: { discussionId: row.discussionId }, context });
+    const sourceVersion = computeSessionMutationEqualityPlainDigestV1(serializeCanonicalJsonForSessionMutationEqualityV1(row.content));
+    expect(await read()).toMatchObject({ messages: [{ id: row.id, content: guestContent, guestPassOnContentVersion: sourceVersion }] });
+    transport.messages[0] = { ...row, localId: null, authorAccountId: null, accountActor: null,
+        producerV1: { v: 1, kind: 'public_share_guest', shareId: 'review-share' } };
+    expect(await read()).toMatchObject({ messages: [{ id: row.id, content: guestContent, guestPassOnContentVersion: sourceVersion }] });
 });
 
 describe('Discussion key-opening demand', () => {

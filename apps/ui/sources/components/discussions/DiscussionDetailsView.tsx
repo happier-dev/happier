@@ -69,6 +69,8 @@ import { DiscussionMessageContent, DiscussionReturnedEditions } from './Discussi
 import { AskedRequestForm } from '@/components/questions/askSomebody/AskedRequestForm';
 import type { AskedRequest } from '@/components/questions/askSomebody/askedRequest';
 import { discussionAskedReplies, readOpenedAskedRequest } from '@/sync/domains/discussions/discussionAskedRequests';
+import type { DiscussionAudiencePreviewV1 } from '@happier-dev/protocol/discussions/participants';
+import type { PopoverRenderProps } from '@/components/ui/popover';
 import { ReplyQuote } from '@/components/ui/text/ReplyQuote';
 import { useTranscriptMarkdownTextStyle } from '@/components/sessions/transcript/transcriptMarkdownTypography';
 import type { DocPassageRefV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationV1';
@@ -88,6 +90,7 @@ import { DetailsTabHeader, type DetailsTabHeaderMetaFact } from '@/components/ap
 import { artifactViewRoute } from '@/components/artifacts/artifactBrowserModel';
 import { getStorage, selectSessionDisplayNameSource, useActiveServerAccountScope, useSessionDisplayNameProjections, useDiscussionRequesterApprovals, type SessionDisplayNameSource } from '@/sync/domains/state/storage';
 import { ApprovalRequesterThreadCard } from '@/components/approvals/ApprovalRequesterThreadCard';
+import { DiscussionGuestPassOnCard, GuestFace, GuestMark, GuestPassOnDestinations, offerGuestPassOn } from './DiscussionGuestPassOn';
 import { DiscussionWaitingApprovalCard, DiscussionWaitingApprovalNotice } from './DiscussionWaitingApprovalCard';
 import { DiscussionParticipantRequestLine } from '@/components/discussions/DiscussionParticipantRequestLine';
 import { useDestinationPageTitle } from '@/components/appShell/workspace/DestinationInstanceHost';
@@ -138,7 +141,7 @@ import { registerDiscussionHumanPresence } from '@/sync/domains/session/humanPre
 import { useSetting } from '@/sync/domains/state/storage';
 import { appendSessionDraftText } from '@/components/sessions/composer/sessionDraftAppendAction';
 import type { DiscussionRepository, DiscussionRepositoryMutation } from '@/sync/ops/discussions/discussionRepository';
-import { describeDiscussionGuestReply, useDiscussionGuestComposer } from './discussionGuestReply';
+import { captureDiscussionGuestPassOn, describeDiscussionGuestReply, prepareDiscussionGuestPassOn, useDiscussionGuestComposer, type DiscussionGuestPassOnDraft } from './discussionGuestReply';
 import { useDiscussionPost } from './useDiscussionPost';
 import { useDiscussionComposerSnapshot } from '@/sync/ops/discussions/useDiscussionRepositorySnapshot';
 import type { PaneScopeState } from '@/components/appShell/panes/model/appPaneReducer';
@@ -180,7 +183,7 @@ import { useDiscussionCrewGroups } from './useDiscussionCrewGroups';
 import { DiscussionWorkGroups } from './DiscussionWorkGroups';
 import { DiscussionMadeTaskLine, DiscussionTaskResult } from './DiscussionTaskResult';
 import { useDiscussionRunChips } from '@/components/discussions/useDiscussionRunChips';
-import { answeredWithoutLaterDiscussionMessages, buildDiscussionTimelineItems, placeDiscussionCrewInvitations, placeDiscussionMadeTasks, projectDiscussionWorkflowRounds, resolveReadableVisibleDiscussionSeqs, resolveDiscussionMessageAuthorLabel, resolveDiscussionMessageSpeakerLabel, readDiscussionExternalSource, readDiscussionPublicGuest, readDiscussionQuotedAnswer, resolveDiscussionOutwardReply, resolveDiscussionReplyAttributionLine, resolveDiscussionReplyOutcome, resolveDiscussionReplyPresentation, resolveDiscussionWorkflowAttribution, readDiscussionWorkflowResultDetail, startsDiscussionMessageGroup, type DiscussionTimelineItem, placeDiscussionRequesterApprovals } from '@/components/discussions/discussionTimelineProjection';
+import { answeredWithoutLaterDiscussionMessages, buildDiscussionTimelineItems, placeDiscussionCrewInvitations, placeDiscussionMadeTasks, projectDiscussionWorkflowRounds, resolveReadableVisibleDiscussionSeqs, resolveDiscussionMessageAuthorLabel, resolveDiscussionMessageSpeakerLabel, readDiscussionExternalSource, readDiscussionForwardedGuest, readDiscussionPublicGuest, readDiscussionQuotedAnswer, resolveDiscussionOutwardReply, resolveDiscussionReplyAttributionLine, resolveDiscussionReplyOutcome, resolveDiscussionReplyPresentation, resolveDiscussionWorkflowAttribution, readDiscussionWorkflowResultDetail, startsDiscussionMessageGroup, type DiscussionTimelineItem, placeDiscussionRequesterApprovals } from '@/components/discussions/discussionTimelineProjection';
 import { DiscussionWorkflowInvocationRetry, DiscussionWorkflowResult } from '@/components/discussions/DiscussionWorkflowResult';
 import { formatWorkflowRunDisplayName, resolveWorkflowRunDisplayName } from '@/components/workflows/presentation/workflowRunDisplayName';
 import { useShareViewerProfile } from '@/components/sharing/useShareViewerProfile';
@@ -293,6 +296,7 @@ const styles = StyleSheet.create((theme) => ({
     newBodySent: { justifyContent: 'flex-end' },
 }));
 const VIEWABILITY = Object.freeze({ itemVisiblePercentThreshold: 1 });
+const NO_MENU_ITEMS: readonly never[] = Object.freeze([]);
 const NO_MESSAGE_IDS: readonly string[] = Object.freeze([]);
 const NO_DOCUMENT: DiscussionComposerValue = { text: '', mentions: [] };
 const NO_CONTEXT_ITEMS: readonly ReturnType<typeof createDiscussionPassageBadge>[] = Object.freeze([]);
@@ -994,6 +998,15 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
     const anchorDocIds = React.useMemo(() => anchorDocId ? [anchorDocId] : [], [anchorDocId]);
     const anchorDocTitle = useArtifactTitleProjections(props.scope, anchorDocIds, props.active, undefined, props.accountLifetime)[0] ?? null;
     const embeddedItemThread = props.composerPresentation?.panelPresentation === 'document';
+    const reviewedDocTitle = anchorDocTitle ?? t('artifacts.untitled');
+    // A guest's words go from their review into another Discussion, which opens with them waiting for this person's yes.
+    const passOnGuest = React.useCallback((draft: DiscussionGuestPassOnDraft, destinationId: string) => {
+        if (reviewedDocId) offerGuestPassOn(props.scope, destinationId, { draft, review: { artifactId: reviewedDocId, title: reviewedDocTitle } });
+    }, [props.scope, reviewedDocId, reviewedDocTitle]);
+    const postGuestPassOn = React.useCallback(async (draft: DiscussionGuestPassOnDraft, audience: DiscussionAudiencePreviewV1) => {
+        const prepared = prepareDiscussionGuestPassOn(draft, { serverId: props.scope.serverId, discussion: discussion!, audience });
+        return prepared.ok ? repository.passOnGuestComment(prepared) : { ok: false as const, errorCode: prepared.error };
+    }, [discussion, props.scope.serverId, repository]);
     const discussionAddress = React.useMemo(() => discussionId ? ({ serverId: props.target.address.serverId, discussionId }) : null, [props.target.address.serverId, discussionId]);
     const work = useDiscussionWork({ discussion: discussionAddress, accountLifetime: props.accountLifetime,
         enabled: !drafting && props.active && !accessRevoked,
@@ -2070,11 +2083,13 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
             onOpenMessage={openQuotedMessage}
             onOpenPassage={openQuotedPassage}
             onOpenGuestPassage={reviewedDocId ? openGuestPassage : undefined}
+            onPassOnGuest={reviewedDocId ? passOnGuest : undefined}
             quotedTaskTitle={quotedTask?.title}
             quotedTaskCanOpen={Boolean(quotedTask?.href)}
             onOpenTaskSource={openTaskSource}
             resolveTaskSource={item.message.content && readDiscussionMessagePartsV1(item.message.content, 'preview').some(part => part.t === 'triage_entry')
                 ? taskSources.resolve : undefined}
+            passedOnByLabel={readDiscussionForwardedGuest(item.message) ? resolveDiscussionMessageAuthorLabel(item.message, viewer) : null}
             onReply={discussion.archivedAt === null && discussion.capabilities.postMessages
                 && (publicReviewLink || !readDiscussionPublicGuest(item.message)) ? replyToMessage : undefined}
             speakerLabel={resolveDiscussionMessageSpeakerLabel(item.message, {
@@ -2196,6 +2211,10 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
                 onReview={reviewWaiting}
             />} />
     </View> : null;
+    const guestPassOnCard = discussionId && discussion?.capabilities.postMessages ? <View style={[threadColumn, items.length > 0 ? styles.threadTextLine : null]}>
+        <DiscussionGuestPassOnCard scope={props.scope} discussionId={discussionId} repository={repository} post={postGuestPassOn}
+            outset={items.length > 0 ? THREAD_ROW_SELECTION_EDGE_PX + SPEAKER_FACE_PX + theme.space.s10 : 0} />
+    </View> : null;
     renderTimelineItemRef.current = ({ item }) => {
         if (item.kind === 'workflow_run' || item.kind === 'workflow_run_end') {
             const runProps = { run: item.run, metadata: managedRuns.metadataByRunId?.[item.run.id],
@@ -2307,7 +2326,7 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
                         /></View> : null}</View> : null,
                     // While the messages are still on their way the header and composer stay and the thread shows
                     // its loading rows (lab T2-ST "Loading"), never an empty claim it hasn't checked.
-                        <>{waitingApprovalCard}{items.length === 0 ? thread.status === 'loading'
+                        <>{waitingApprovalCard}{guestPassOnCard}{items.length === 0 ? thread.status === 'loading'
                         ? <View testID="session-discussion-loading" style={[styles.loadingRows, threadColumn]}><SkeletonRows rows={4} /></View>
                         : <SurfaceStateCard testID="session-discussion-empty" kind="empty" title={t('session.collaboration.discussion.emptyActive')} /> : null}
                         {/* The composer floats over the thread on a phone; the last message scrolls clear of it. */}
@@ -2498,6 +2517,10 @@ const DiscussionMessageRow = React.memo((props: Readonly<{
     resolveTaskSource?: ReturnType<typeof useDiscussionTaskSources>['resolve'];
     /** Choose this message as what the next post answers; absent where nobody can post. */
     onReply?: (messageId: string) => void;
+    /** In a public review, for the person who shared it: a guest's words go into another Discussion of theirs. */
+    onPassOnGuest?: (draft: DiscussionGuestPassOnDraft, discussionId: string) => void;
+    /** Who passed a guest's words on; the row itself speaks for the guest. */
+    passedOnByLabel?: string | null;
     startsGroup: boolean;
     repeatsPassage: boolean;
     selectedPassage?: DocPassageRefV1;
@@ -2594,9 +2617,17 @@ const DiscussionMessageRow = React.memo((props: Readonly<{
         textStyle={[styles.messageText, transcriptTextStyle]} profile="transcript" />;
     const actions = props.selectable && notice === null;
     const guestComment = readDiscussionPublicGuest(message) !== null;
+    const forwardedGuest = readDiscussionForwardedGuest(message);
+    const { onPassOnGuest, viewerAccountId: viewerId, serverId: viewerServerId } = props;
+    const passOn = React.useMemo(() => {
+        const draft = onPassOnGuest && isCommittedDisplayMessage(message) ? captureDiscussionGuestPassOn(message, props.parentMessage) : null;
+        return draft && onPassOnGuest ? { items: NO_MENU_ITEMS, title: t('session.collaboration.discussion.passOn.action'),
+            renderContent: (layout: PopoverRenderProps) => <GuestPassOnDestinations account={{ serverId: viewerServerId, accountId: viewerId }} draft={draft}
+                onChoose={discussionId => { layout.requestClose('selection'); onPassOnGuest(draft, discussionId); }} /> } : undefined;
+    }, [message, onPassOnGuest, props.parentMessage, viewerId, viewerServerId]);
     const reactable = notice === null && (actions || guestComment) && isCommittedDisplayMessage(message)
         && props.onMutateReaction !== undefined;
-    const hasRowActions = actions || reactable || (props.onReply !== undefined && guestComment);
+    const hasRowActions = actions || passOn !== undefined || reactable || (props.onReply !== undefined && guestComment);
     const toggleSelection = selection.toggle;
     // A phone reserves no action column (UI refinements 21:36Z): the body takes the row's width, the ⋯ ends the
     // speaker line and holds Reply, and a long press opens it. Wider layouts keep Reply + ⋯ revealed on hover.
@@ -2626,7 +2657,7 @@ const DiscussionMessageRow = React.memo((props: Readonly<{
         else toggleSelection();
     }, [message.id, onReply, toggleSelection]);
     const messageMenu = <View ref={decisionAnchorRef} collapsable={false}>
-        <DiscussionMessageMenu messageId={message.id} speakerLabel={speaker} select={actions}
+        <DiscussionMessageMenu messageId={message.id} speakerLabel={speaker} select={actions} passOn={passOn}
             sendLabel={props.renderReplySend && (!props.replySendShown || props.replyReturned) && !sendRequested ? props.replySendLabel : null}
             saveDecision={decisionSource !== null && !decisionSaved} reply={phoneActions && onReply !== undefined}
             react={phoneActions && reactable} reactions={reactionPills.length > 0}
@@ -2642,7 +2673,8 @@ const DiscussionMessageRow = React.memo((props: Readonly<{
         {...(hasRowActions ? hover.hoverProps : null)}
         {...(phoneActions ? { onLongPress: () => setMenuOpen(true) } : {})}
         face={props.startsGroup
-                ? <DiscussionSpeakerFace message={message} serverId={props.serverId} viewerAccountId={props.viewerAccountId}
+                ? forwardedGuest ? <GuestFace name={forwardedGuest.name} size={SPEAKER_FACE_PX} testID={`session-discussion-message-face-guest-${message.id}`} />
+                : <DiscussionSpeakerFace message={message} serverId={props.serverId} viewerAccountId={props.viewerAccountId}
                     agentId={props.agentId} agentMachineId={props.agentMachineId} size={SPEAKER_FACE_PX} markSize={ICON_SIZE.md}
                     testID={(kind) => `session-discussion-message-face-${kind}-${message.id}`} />
                 : null}
@@ -2654,11 +2686,15 @@ const DiscussionMessageRow = React.memo((props: Readonly<{
                 {/* A guest without a name already reads "Guest". */}
                 {readDiscussionPublicGuest(message)?.name ? <Text testID={`session-discussion-message-guest-${message.id}`} style={[styles.meta, styles.attributionFact]}>
                     {t('teams.role.guest')}</Text> : null}
+                {forwardedGuest?.name ? <GuestMark testID={`session-discussion-message-guest-${message.id}`} /> : null}
                 {external ? <Text testID={`session-discussion-message-external-${message.id}`} style={[styles.meta, styles.outcomeText]} numberOfLines={1}>
                     {t('session.collaboration.discussion.viaExternal', { conversation: external.conversationDisplayName })}</Text> : null}
                 {pendingMutation && isTransientMutationStatus(pendingMutation)
                     ? <Text testID={`session-discussion-message-status-${message.localId}`} accessibilityLiveRegion="polite" style={styles.timestamp}>{props.pendingMutationLabel}</Text>
                     : message.createdAt > 0 ? <DiscussionMessageTimestamp messageId={message.id} createdAt={message.createdAt} enabled={props.clockEnabled} /> : null}
+                {forwardedGuest ? <Text testID={`session-discussion-message-passed-on-${message.id}`} style={[styles.meta, styles.attributionFact]} numberOfLines={1}>
+                    {`· ${message.authorAccountId === props.viewerAccountId || !props.passedOnByLabel ? t('session.collaboration.discussion.passOn.byYou')
+                        : t('session.collaboration.discussion.passOn.by', { name: props.passedOnByLabel })}`}</Text> : null}
                 {phoneActions ? <View style={styles.attributionMenu}>{messageMenu}</View> : null}
         </View> : null}
         trailing={hasRowActions && !phoneActions && (actions || !selection.isSelectionMode) ? <RowActionRevealSlot revealed={selectRevealed || decisionOpen || menuOpen || quickReactOpen || reactPickerOpen || reactorsTab !== null} style={styles.selectAffordance} testID={`session-discussion-select-slot-${message.id}`}>
@@ -2684,7 +2720,7 @@ const DiscussionMessageRow = React.memo((props: Readonly<{
                         <Icon name="check" size={ICON_SIZE.xs} color={theme.colors.state.success.foreground} />
                     </View> : null}
                     {/* The decision sheet anchors to the ⋯ it was chosen from. */}
-                    {actions ? messageMenu : null}
+                    {actions || passOn ? messageMenu : null}
                 </View>}
         </RowActionRevealSlot> : null}
     >
@@ -2702,6 +2738,8 @@ const DiscussionMessageRow = React.memo((props: Readonly<{
                     ].filter(Boolean).join(' · ')}
                 </Text>}
             </View> : <>
+            {forwardedGuest?.question ? <ReplyQuote kind="message" source={{ state: 'available', text: forwardedGuest.question,
+                label: message.authorAccountId === props.viewerAccountId || !props.passedOnByLabel ? t('session.collaboration.pane.you') : props.passedOnByLabel }} /> : null}
             {props.repeatsPassage ? null : passage || message.replyTarget?.kind === 'doc_passage'
                         ? <ArtifactPassageQuote testID={`discussion-reply-quote-${message.id}`} passage={passage} onOpen={props.onOpenPassage} />
                         : guestQuote ? <ReplyQuote testID={`discussion-reply-quote-${message.id}`} kind="doc_passage"

@@ -10,7 +10,7 @@ import { deriveDiscussionFollowInputLocalIdV1, type SessionFollowDiscussionPendi
 import { hasDirectDiscussionAnswerObligation, resolveFollowDeliveryV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
 import { renderSessionInputContextPromptV1, type DiscussionPromptAuthorV1,
   type DiscussionPromptContextEntryV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
-import { readDiscussionMessageExpressionV1, readDiscussionMessagePartsV1, type DiscussionMessageContentV1 } from '@happier-dev/protocol/discussions/content';
+import { normalizeDiscussionForwardedGuestDisplayNameV1, readDiscussionForwardedGuestFromMessageV1, readDiscussionMessageExpressionV1, readDiscussionMessagePartsV1, type DiscussionMessageContentV1 } from '@happier-dev/protocol/discussions/content';
 import { formatExpressionFallbackV1 } from '@happier-dev/protocol/expressions/expressionRefV1';
 import { formatDiscussionTriageEntry } from '@/discussions/formatDiscussionTriageEntry';
 import { DiscussionParticipantsListResponseV1Schema } from '@happier-dev/protocol/discussions/participants';
@@ -177,13 +177,14 @@ export function createDiscussionFollowInputIntake(input: Readonly<{
         if (!root.content) return false;
         const text = readDiscussionPromptText(root.content, promptParticipant);
         const author = root.producerV1;
-        if (author && author.kind !== 'agent') {
-          // Workflow output or a public link guest is neither a signed-in person nor a Session.
-          // Keep its admitted producer facts in the existing metadata arm.
+        const guest = readDiscussionForwardedGuestFromMessageV1(root);
+        if (guest || (author && author.kind !== 'agent')) {
+          // Keep the posting Account and the outside speaker separate in the admitted context.
           discussionContext.push({ kind: 'host_reference_metadata', text: JSON.stringify({
-            messageRef: root.messageRef, authorAccountId: root.authorAccountId, producerV1: author,
-            // The name a guest typed on the link; it proves nothing about who they are.
-            ...('publicReview' in root.content && root.content.publicReview ? { guestName: root.content.publicReview.name } : {}), text,
+            messageRef: root.messageRef, authorAccountId: root.authorAccountId, ...(author ? { producerV1: author } : {}),
+            ...('publicReview' in root.content && root.content.publicReview ? { guestName: root.content.publicReview.name } : {}),
+            ...(guest ? { forwardedGuest: { ...guest, name: normalizeDiscussionForwardedGuestDisplayNameV1(guest.name), unverified: true } } : {}),
+            text,
           }) });
         } else {
           const displayName = !author && root.accountActor

@@ -9,7 +9,8 @@ import { WorkflowSessionCaptureRequestV1Schema, WorkflowSessionCaptureResultV1Sc
 import { WorkflowSessionCaptureSourcesV1Schema } from './workflowSessionCaptureSourcesV1.js';
 import { WorkflowDefinitionCaptureProvenanceV1Schema } from './workflowDefinitionV1.js';
 import { AuthoredExecutableParticipantSelectionV1Schema } from '../discussions/executableParticipants.js';
-import { readDiscussionAttachmentPayloadsV1 } from '../discussions/content.js';
+import { normalizeDiscussionForwardedGuestDisplayNameV1, readDiscussionAttachmentPayloadsV1,
+  readDiscussionForwardedGuestFromMessageV1 } from '../discussions/content.js';
 
 /** Closed, read-only capture operands. Source text is always read under the caller's authority. */
 export const WorkflowDefinitionCaptureRequestV1Schema = lazyZodSchema(() => z.strictObject({
@@ -117,9 +118,14 @@ export function captureWorkflowDiscussionV1(request: WorkflowDefinitionCaptureRe
     const participant = choice?.participant ?? (message.producerV1?.kind === 'agent'
       ? { kind: 'session' as const, session: { serverId: request.discussion.serverId, sessionId: message.producerV1.sessionId } } : undefined);
     const dependsOnMessageIds = role === 'exclude' ? [] : choice?.dependsOnMessageIds ?? (parent ? [parent] : []);
-    const text = message.content && 'parts' in message.content
-      ? message.content.parts.filter(part => part.t === 'text').map(part => part.text).join('') : '';
     if (!message.content) throw Object.assign(new Error('capture_source_unavailable'), { code: 'content_unavailable' });
+    const body = 'parts' in message.content
+      ? message.content.parts.filter(part => part.t === 'text').map(part => part.text).join('') : '';
+    const guest = readDiscussionForwardedGuestFromMessageV1(message);
+    // Workflow prompt compaction retains the tail of long inputs.
+    const text = guest ? `${body}\n${JSON.stringify({ forwardedGuest: {
+      name: normalizeDiscussionForwardedGuestDisplayNameV1(guest.name), unverified: true,
+    } })}` : body;
     if (role !== 'exclude' && (!('parts' in message.content)
       || readDiscussionAttachmentPayloadsV1(message.content).length > 0
       || (role === 'input' && !perRun && message.content.parts.some(part => part.t === 'reference' || part.t === 'triage_entry')))) {

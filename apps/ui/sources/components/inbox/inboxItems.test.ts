@@ -472,7 +472,7 @@ describe('one Inbox row projection', () => {
         const message = DiscussionOpenedMessageV1Schema.parse({ ...committed,
             content: committed.content.t === 'plain' ? committed.content.v : null,
             messageRef: createDiscussionMessageRefV1({ serverId: 'home-b', discussionId: 'thread' }, committed) });
-        const source = (opened = message, discussion = summary, type: 'mention' | 'decision' = 'mention') => ({ scope,
+        const source = (opened = message, discussion = summary, type: 'mention' | 'decision' | 'update' = 'mention') => ({ scope,
             entries: [{ discussion, occurrences: [{ message: opened, type }] }] });
         const before = buildInboxItems({ ...emptyInput, discussions: source() });
         const mention = before.find(item => item.view === 'mentions');
@@ -481,6 +481,13 @@ describe('one Inbox row projection', () => {
             author: resolveAccountActorPresentation({ ...committed.accountActor!, serverId: scope.serverId }, scope),
             discussion: { messageRef: message.messageRef, anchor: summary.anchor } });
         expect(mention?.pageRoute).toBe('/discussions/thread?serverId=home-b&messageId=actual-mention');
+        const forwarded = DiscussionOpenedMessageV1Schema.parse({ ...message, mentionedAccountIds: [], content: {
+            v: 1, parts: [{ t: 'text', text: 'Try the later train.' }], forwardedGuest: { name: 'Lea' },
+        } });
+        const guestRows = buildInboxItems({ ...emptyInput, discussions: source(forwarded, summary, 'update') }, before);
+        expect(guestRows[0]?.author).toEqual({ name: 'Lea' });
+        expect(guestRows[0]?.excerpt).toContain(t('teams.role.guest'));
+        expect(guestRows[0]?.excerpt).toContain('Try the later train.');
         const namedDocSource = { ...source(), docDisplayNames: new Map([['plan-doc', 'Release guide']]) };
         const namedDoc = buildInboxItems({ ...emptyInput, discussions: namedDocSource }, before);
         expect(namedDoc[0]).toMatchObject({ title: 'Release guide', source: { displayName: 'Release guide' } });

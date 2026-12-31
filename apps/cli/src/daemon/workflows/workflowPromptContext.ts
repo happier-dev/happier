@@ -2,6 +2,7 @@ import { renderDiscussionContextBlockV1, renderSessionInputContextPromptV1, type
 import type { WorkflowValueReference } from '@happier-dev/protocol/workflows';
 import { WORKFLOW_DISCUSSION_ROUND_PROJECT_ACTION_ID_V1 } from '@happier-dev/protocol/workflows/workflowEffectActionIdsV1';
 import { MAX_AUTOMATION_MATERIALIZED_INPUT_UTF8_BYTES } from '@happier-dev/protocol/automations/automationStoredContentEnvelopeV1';
+import { normalizeDiscussionForwardedGuestDisplayNameV1, readDiscussionForwardedGuestFromMessageV1 } from '@happier-dev/protocol/discussions/content';
 import { isWorkflowJsonObject, type WorkflowJsonValue } from './workflowValues';
 
 export type WorkflowPromptContext = {
@@ -32,10 +33,16 @@ function projectDiscussionMessages(
   return messages.map(message => {
     const row = isWorkflowJsonObject(message) ? message : {};
     const producer = isWorkflowJsonObject(row.producerV1) ? row.producerV1 : undefined;
-    return { reference, ...(token ? { token } : {}),
-      author: producer?.kind === 'public_share_guest' ? { kind: 'person', displayName: 'Public link guest' } : { kind: producer ? 'agent_session' : 'person',
+    const guest = readDiscussionForwardedGuestFromMessageV1(row);
+    const guestName = guest ? normalizeDiscussionForwardedGuestDisplayNameV1(guest.name) : null;
+    const author: DiscussionPromptAuthorV1 = guest
+      ? { kind: 'person', displayName: guestName === null ? 'Unverified guest' : `${guestName} (unverified guest)` }
+      : producer?.kind === 'public_share_guest' ? { kind: 'person', displayName: 'Public link guest' } : {
+        kind: producer ? 'agent_session' : 'person',
         ...(typeof row.authorAccountId === 'string' ? { accountId: row.authorAccountId } : {}),
-        ...(typeof producer?.sessionId === 'string' ? { sessionId: producer.sessionId } : {}) },
+        ...(typeof producer?.sessionId === 'string' ? { sessionId: producer.sessionId } : {}),
+      };
+    return { reference, ...(token ? { token } : {}), author,
       source: { discussion, messageId: row.id ?? null, throughSeq: throughSeq ?? null, readAction: 'discussion.read' },
       value: message };
   });

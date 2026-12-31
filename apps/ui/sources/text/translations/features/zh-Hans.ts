@@ -18538,6 +18538,12 @@ const sessionCollaborationTranslations: Pick<Record<'en'|'ca'|'de'|'es'|'fr'|'it
         listUnavailable: "讨论不可用。", featureUnavailable: "此 Home 未启用讨论。", bindingUnavailable: "请重新登录此 Home 以查看讨论。", scopeMismatch: "这些讨论属于此 Home 上的其他账户。", modeMismatch: "内容与会话的加密模式不匹配。请重试，或请会话管理员检查访问权限。",  title: "讨论", newDiscussion: "新讨论", create: '创建讨论', titlePlaceholder: '讨论标题', messagePlaceholder: '写下消息…', active: '进行中', activeDisclosure: '显示进行中的讨论', archived: '已归档', archivedDisclosure: '显示已归档的讨论', emptyActive: '还没有进行中的讨论。', emptyArchived: '没有已归档的讨论。', loading: '正在加载讨论…', loadError: '无法加载讨论。', retry: '重试', checking: '正在检查更新…', deliveryUnknown: '尚未确认。可以放心重试，不会重复。', locked: '你可以阅读此讨论，但不能发布消息。', offline: '你当前离线。重新连接后即可继续。', unavailable: '此讨论不可用。', unreadCount: ({ count }, formatNumber: FormatNumber) => `${formatNumber(count)} 条未读`, unreadMentionCount: ({ count }, formatNumber: FormatNumber) => `${formatNumber(count)} 条未读提及`,
         mentioned: '有人提到了你', unreadConversations: '未读讨论', messageCount: ({ count }, formatNumber: FormatNumber) => `${formatNumber(count)} 条消息`, heldDraft: { title: '你正在写的内容。只有你有。', copyAndClose: '复制并关闭' },
         viaAgent: '由 Agent 发送', externalSender: 'Happier 之外的人', viaExternal: ({ conversation }) => `来自 ${conversation}`, guestReply: ({ name }) => `${name} 会通过公开链接看到你的名称和回复。`, guestReplyEveryone: '所有拥有链接的人都会看到你的名称和回复。', guestReplyClosed: '公开链接已关闭，访客无法再看到回复。',
+        passOn: {
+            action: '转发到讨论…', wroteOn: '评论了',
+            keep: '自己保留', send: '转发', sending: '正在转发…',
+            kept: ({ name }) => `你没有转发${name}的回复。它仍保留在`,
+            byYou: '由你转发', by: ({ name }) => `由${name}转发`, nowhere: '你没有可以发言的讨论', picture: '标记的照片',
+        },
         reviewedAudience: {
             visibleTo: ({ who }) => `${who} 可以看到`, onlyYou: '只有你可以看到',
             more: ({ count }) => `另外 ${count} 人`, others: '其他有访问权限的人',

@@ -29,7 +29,7 @@ import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import type { DiscussionOpenedMessageV1 } from '@happier-dev/protocol/discussions/actions';
 import type { DiscussionAnchorV1 } from '@happier-dev/protocol/discussions/replyTargets';
 import { resolveAccountActorPresentation } from '@/sync/domains/account/accountActorPresentation';
-import { readDiscussionMessagePreview } from '@/components/discussions/discussionTimelineProjection';
+import { readDiscussionForwardedGuest, readDiscussionMessagePreview } from '@/components/discussions/discussionTimelineProjection';
 import { isInboxSessionStatusOnly, readInboxSessionTitle } from './sessionAttention/inboxSessionPrivacy';
 import { readWorkflowRunWorkStatusFacts } from '@/components/work/status/workflowWorkStatusFacts';
 import { resolveExecutionRunTitle } from '@/components/sessions/runs/resolveExecutionRunTitle';
@@ -550,6 +550,7 @@ export function buildInboxItems(input: InboxItemsInput, previous: readonly Inbox
         for (const { discussion, message, type, newMessageCount, askedRequest } of admittedInboxDiscussionOccurrences(input.discussions)) {
             const title = (discussion.anchor?.kind === 'doc'
                 ? input.discussions.docDisplayNames?.get(discussion.anchor.doc.ref.artifactId) : null) || discussion.title;
+            const guest = readDiscussionForwardedGuest(message);
             const producerName = message.producerV1?.kind === 'agent'
                 ? input.discussions.sessionDisplayNames?.get(message.producerV1.sessionId) : null;
             const focus = { kind: 'discussion', serverId: scope.serverId, id: discussion.id, messageId: message.id } as const;
@@ -572,7 +573,7 @@ export function buildInboxItems(input: InboxItemsInput, previous: readonly Inbox
                 createdAt: message.createdAt, read: discussion.lastReadSeq !== null && message.seq <= discussion.lastReadSeq,
                 focus, pageRoute: resolveInboxItemPageRoute(focus, { discussionAnchor: discussion.anchor }),
                 source: { kind: 'discussion', id: discussion.id, serverId: scope.serverId, displayName: title },
-                author: message.producerV1 ? producerName ? { name: producerName } : null
+                author: guest ? { name: guest.name ?? t('teams.role.guest') } : message.producerV1 ? producerName ? { name: producerName } : null
                     : message.accountActor && message.accountActor.accountId === message.authorAccountId
                         ? resolveAccountActorPresentation({ ...message.accountActor, serverId: scope.serverId }, scope) : null,
                 excerpt: readDiscussionMessagePreview(message.content, {

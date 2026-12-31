@@ -4,6 +4,7 @@ import { DiscussionMessageV1Schema } from '@happier-dev/protocol/discussions/mod
 import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
 import { createDiscussionMessageRefV1 } from '@happier-dev/protocol/discussions/messageRefs';
 
+import { t } from '@/text';
 import { prepareDiscussionSelectionHandoff, projectWorkflowRunPublishedAnswerIds } from '@/components/discussions/prepareDiscussionSelectionHandoff';
 
 const message = (input: Readonly<{
@@ -42,6 +43,28 @@ describe('prepareDiscussionSelectionHandoff', () => {
         });
         expect(result).toMatchObject({ text: '**Jordan from Acme:**\n\nPlease check the invoice',
             source: { messageIds: ['email'] } });
+    });
+
+    it('keeps the unverified guest with their selected text even in an unlabelled handoff', () => {
+        const selected = message({ id: 'guest', seq: 1, authorAccountId: 'poster', content: {
+            v: 1, parts: [{ t: 'text', text: 'Try the later train.' }],
+            forwardedGuest: { name: 'Lea [QA](https://example.test/) **Ops**' },
+        } });
+        const options = {
+            serverId: 'home-a', discussionId: 'discussion-a', selectedMessageIds: [selected.id], messages: [selected],
+            resolveAccountLabel: () => 'Dana',
+            roleLabels: { user: 'User', assistant: 'Assistant' }, agentAttributionLabel: 'Via Agent',
+        };
+        const result = prepareDiscussionSelectionHandoff({ ...options, format: 'plain' });
+        expect(result?.text).toContain('Lea');
+        expect(result?.text).toContain(t('teams.role.guest'));
+        const markdown = prepareDiscussionSelectionHandoff({ ...options, format: 'markdown_labeled' });
+        expect(markdown?.text).not.toContain('[QA](https://example.test/)');
+        expect(markdown?.entries[0]?.label).toContain('Lea [QA](https://example.test/) **Ops**');
+        expect(result?.text).toContain('Try the later train.');
+        expect(result?.text).not.toContain('Dana');
+        expect(result?.entries[0]).not.toHaveProperty('authorAccountId');
+        expect(result?.source.messageIds).toEqual(['guest']);
     });
 
     it('copies an attachment summary with committed provenance without leaking a private locator', () => {

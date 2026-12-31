@@ -55,6 +55,12 @@ participants: { title: "Participants", loading: "Checking who’s here…", here
         messageCount: ({ count }: { count: number }, formatNumber: FormatNumber) => count === 1 ? '1 message' : `${formatNumber(count)} messages`,
         heldDraft: { title: 'What you were writing. Only you have it.', copyAndClose: 'Copy and close' },
         viaAgent: 'Via Agent', externalSender: 'Someone outside Happier', viaExternal: ({ conversation }: { conversation: string }) => `Via ${conversation}`, guestReply: ({ name }: { name: string }) => `${name} will see your name and your reply through the public link.`, guestReplyEveryone: 'Everyone with the link will see your name and your reply.', guestReplyClosed: 'The public link is closed. Guests no longer see replies.',
+        passOn: {
+            action: 'Pass on…', wroteOn: 'wrote on',
+            keep: 'Keep it', send: 'Pass it on', sending: 'Passing it on…',
+            kept: ({ name }: { name: string }) => `You kept ${name}’s answer to yourself. It stays with`,
+            byYou: 'passed on by you', by: ({ name }: { name: string }) => `passed on by ${name}`, nowhere: 'You have no Discussion you can post in', picture: 'The photo they marked',
+        },
         reviewedAudience: {
             visibleTo: ({ who }: { who: string }) => `Visible to ${who}`, onlyYou: 'Visible to only you',
             more: ({ count }: { count: number }) => `${count} more`, others: 'other people with access',

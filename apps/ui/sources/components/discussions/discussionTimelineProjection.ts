@@ -3,6 +3,9 @@ import {
   type DiscussionExternalSourceV1,
   DiscussionSelectionSourceV1Schema,
   isDiscussionDocEditProposalContentV1,
+  normalizeDiscussionForwardedGuestDisplayNameV1,
+  readDiscussionForwardedGuestFromMessageV1,
+  readDiscussionForwardedGuestV1,
   readDiscussionMentionedParticipantIdsV1,
   readDiscussionMessageExpressionV1,
   readDiscussionMessagePartsV1,
@@ -346,6 +349,11 @@ export function readDiscussionMessagePreview(
     const title = t('artifacts.browser.proposal.title');
     return text ? `${title} · ${text}` : title;
   }
+  // The list and Inbox already supply the speaker separately.
+  if (readDiscussionForwardedGuestV1(content)?.name) {
+    const guest = t('teams.role.guest');
+    return text ? `${guest} · ${text}` : guest;
+  }
   return text || null;
 }
 
@@ -401,15 +409,24 @@ export function readDiscussionPublicGuest(
   return { name: content && 'publicReview' in content && content.publicReview ? content.publicReview.name : null };
 }
 
+/** The name the guest gave, independent from the Account that posted the copy. */
+export function readDiscussionForwardedGuest(
+  message: DiscussionExternalSourceCarrier & Partial<Pick<DiscussionOpenedMessageV1, 'authorAccountId' | 'producerV1'>>,
+): { name: string | null; question?: string } | null {
+  const guest = readDiscussionForwardedGuestFromMessageV1(message);
+  return guest ? { ...guest, name: normalizeDiscussionForwardedGuestDisplayNameV1(guest.name) } : null;
+}
+
 export type DiscussionMessageSpeakerKind = 'person' | 'agent' | 'workflow' | 'external';
 
 /** The kind of speaker a message shows: a member, an Agent's Session, a Workflow Run, or someone outside Happier. */
 export function resolveDiscussionMessageSpeakerKind(
-  message: DiscussionExternalSourceCarrier & Partial<Pick<DiscussionOpenedMessageV1, 'producerV1'>>,
+  message: DiscussionExternalSourceCarrier & Partial<Pick<DiscussionOpenedMessageV1, 'authorAccountId' | 'producerV1'>>,
 ): DiscussionMessageSpeakerKind {
   if (message.producerV1?.kind === 'agent') return 'agent';
   if (message.producerV1?.kind === 'workflow') return 'workflow';
-  return readDiscussionExternalSource(message) || readDiscussionPublicGuest(message) ? 'external' : 'person';
+  return readDiscussionExternalSource(message) || readDiscussionPublicGuest(message) || readDiscussionForwardedGuestFromMessageV1(message)
+    ? 'external' : 'person';
 }
 
 /**
@@ -472,7 +489,7 @@ export function resolveDiscussionMessageSpeakerLabel(
   if (producer?.kind === 'workflow') {
     return labels.workflowRun(producer.runId) ?? t('workflows.run.untitled');
   }
-  const guest = readDiscussionPublicGuest(message);
+  const guest = readDiscussionForwardedGuest(message) ?? readDiscussionPublicGuest(message);
   if (guest) return guest.name ?? t('teams.role.guest');
   const external = readDiscussionExternalSource(message);
   if (external) return external.senderDisplayName ?? t('session.collaboration.discussion.externalSender');
@@ -672,6 +689,8 @@ export function startsDiscussionMessageGroup(
   };
   return (
     !previous ||
+    readDiscussionForwardedGuestFromMessageV1(message) !== null ||
+    readDiscussionForwardedGuestFromMessageV1(previous) !== null ||
     externalSpeaker(previous) !== externalSpeaker(message) ||
     readStampedOutcome(message) !== null ||
     message.authorAccountId === null ||

@@ -14,6 +14,8 @@ import type {
 } from '@happier-dev/protocol/discussions/actions';
 import type {
     DiscussionMessageContentV1} from '@happier-dev/protocol/discussions/content';
+import type { DiscussionGuestPassOnSourceV1 } from '@happier-dev/protocol/discussions/equality';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import {
     clearObservedDiscussionDraft, flushSessionDraft, getSessionDraftSnapshot, saveSessionDraftsForSend,
@@ -40,6 +42,14 @@ import { isDemoUnavailable } from '@/sync/runtime/demoUnavailable';
 import { retainDeep } from '@/sync/domains/state/structuralSharing';
 import { discussionAskedReplies, isOwnDiscussionPost, readOpenedAskedRequest } from '@/sync/domains/discussions/discussionAskedRequests';
 
+export type DiscussionGuestPassOnSubmission = Readonly<{
+    ok: true;
+    serverId: string;
+    source: DiscussionGuestPassOnSourceV1;
+    request: Readonly<{ discussionId: string; localId: string; reviewedAudience: string;
+        content: DiscussionMessageContentV1; attachmentSources?: readonly PreparedAttachmentSource[] }>;
+}>;
+
 export type DiscussionRepositoryClient = Readonly<Pick<ReturnType<typeof createDiscussionClient>,
     'participants' | 'setParticipantPolicy' | 'invite' | 'inviteExecutableParticipant' | 'removeParticipant' | 'leave' | 'transferOwner' | 'listGrants' | 'setGrant' | 'removeGrant' | 'getSettings' | 'setSettings' | 'mutateReaction'> & {
     readBatch: ReturnType<typeof createDiscussionClient>['readBatch'];
@@ -49,7 +59,7 @@ export type DiscussionRepositoryClient = Readonly<Pick<ReturnType<typeof createD
     get(discussionId: string, signal?: AbortSignal): Promise<DiscussionClientOutcome<DiscussionDetailsResultV1>>;
     read: ReturnType<typeof createDiscussionClient>['read'];
     create(input: Readonly<{ creationLocalId: string; messageLocalId: string; title: string; expectedItemEncryptionMode?: DiscussionCreateInputV1['expectedItemEncryptionMode']; content: DiscussionMessageContentV1; mentionedAccountIds?: readonly string[]; mentionedSessionIds?: readonly string[]; anchor?: DiscussionAnchorV1; participants?: readonly NonNullable<DiscussionCreateInputV1['participants']>[number][]; onResolvedParticipants?: (participants: readonly DiscussionInitialParticipantV1[]) => void; replyTarget?: DiscussionReplyTargetV1; attachmentSources?: readonly PreparedAttachmentSource[] }>, signal?: AbortSignal): Promise<DiscussionClientOutcome<DiscussionCreateResultV1>>;
-    post(input: Readonly<{ discussionId: string; localId: string; reviewedAudience?: string; content: DiscussionMessageContentV1; mentionedAccountIds?: readonly string[]; mentionedSessionIds?: readonly string[]; replyTarget?: DiscussionReplyTargetV1; publicReviewLink?: DiscussionPublicReviewLinkV1 | null; attachmentSources?: readonly PreparedAttachmentSource[] }>, signal?: AbortSignal, keyContext?: DiscussionMutationKeyContext, recoverCrew?: 'addressed' | readonly string[]): Promise<DiscussionPostOutcome>;
+    post(input: Readonly<{ discussionId: string; localId: string; reviewedAudience?: string; guestPassOnSource?: DiscussionGuestPassOnSourceV1; content: DiscussionMessageContentV1; mentionedAccountIds?: readonly string[]; mentionedSessionIds?: readonly string[]; replyTarget?: DiscussionReplyTargetV1; publicReviewLink?: DiscussionPublicReviewLinkV1 | null; attachmentSources?: readonly PreparedAttachmentSource[] }>, signal?: AbortSignal, keyContext?: DiscussionMutationKeyContext, recoverCrew?: 'addressed' | readonly string[]): Promise<DiscussionPostOutcome>;
     rename(discussionId: string, title: string, signal?: AbortSignal, keyContext?: DiscussionMutationKeyContext): Promise<DiscussionClientOutcome<DiscussionDetailsResultV1>>;
     archive(discussionId: string, signal?: AbortSignal): Promise<DiscussionClientOutcome<DiscussionDetailsResultV1>>;
     restore(discussionId: string, signal?: AbortSignal): Promise<DiscussionClientOutcome<DiscussionDetailsResultV1>>;
@@ -2463,6 +2473,19 @@ export function createDiscussionRepository(options: Readonly<{
         post(input: Omit<PostIntent, 'kind'>, signal?: AbortSignal, options?: Readonly<{ waitForObservation: boolean }>):
             Promise<DiscussionRepositoryMutationOutcome<DiscussionPostResultV1>> {
             return executePost({ kind: 'post', ...input }, signal, options?.waitForObservation);
+        },
+        async passOnGuestComment(prepared: DiscussionGuestPassOnSubmission): Promise<{ ok: true } | { ok: false; errorCode: string }> {
+            if (!areServerProfileIdentifiersEquivalent(options.scope.serverId, prepared.serverId)) {
+                return { ok: false, errorCode: 'discussion_guest_pass_on_different_home' };
+            }
+            const { request, source } = prepared;
+            const operation = captureOperation(request.discussionId);
+            const outcome = await client.post({ ...request, guestPassOnSource: source }, undefined, readMutationKeyContext(request.discussionId));
+            if (!isCurrentOperation(operation)) return { ok: false, errorCode: 'discussion_read_denied' };
+            if (outcome.kind === 'failed') return { ok: false, errorCode: outcome.errorCode };
+            if (outcome.kind !== 'succeeded') return { ok: false, errorCode: 'outcome_unknown' };
+            completePost(request, outcome.value);
+            return { ok: true };
         },
         /** A short answer that never stood in the composer: no draft to keep; the same `localId` asks for the same post again. */
         async reply(input: Pick<PostIntent, 'discussionId' | 'localId' | 'content' | 'replyTarget'>, signal?: AbortSignal): Promise<DiscussionRepositoryMutationOutcome<DiscussionPostResultV1>> {

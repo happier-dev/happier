@@ -7,13 +7,13 @@ import { ResultRow, ResultSheet } from '@/components/results/ReturnedResults';
 import { createTaskReturnEditionApproval } from '@/sync/ops/discussions/returnTaskEdition';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { SurfaceCard } from '@/components/ui/cards/SurfaceCard';
-import { SURFACE_CARD_RADIUS_PX } from '@/components/ui/cards/surfaceCardMetrics';
 import { StatusPill } from '@/components/ui/status/StatusPill';
 import { Icon, ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
 import { describeDiscussionAudience, useDiscussionReviewedAudience } from './discussionAudience';
 import { ParticipantAgentMark } from './DiscussionParticipantsPopover';
+import { DiscussionDraftFrame } from './DiscussionDraftFrame';
 import { DiscussionTaskEyebrow, DiscussionTaskResultWords } from './DiscussionTaskResult';
 import { useDiscussionTitles, useHomeDiscussionRepository } from './useDiscussionTitles';
 
@@ -89,16 +89,14 @@ export function DiscussionTaskReturnDraft(props: ReviewProps & Readonly<{
     footer: (facts: React.ReactElement) => React.ReactElement;
 }>) {
     const { agent, testID } = props;
-    return <View testID={props.cardTestID} style={[styles.frame, { marginLeft: -props.outset }]}>
-        <View pointerEvents="none" style={styles.ground} />
-        <View style={styles.head}>
+    return <DiscussionDraftFrame testID={props.cardTestID} outset={props.outset} head={<>
             <ParticipantAgentMark agentId={agent.id} machineId={agent.machineId} serverId={props.serverId} size={ICON_SIZE.md} />
             <Text variant="label" emphasis="semiBold" numberOfLines={1} style={styles.name}>{agent.name}</Text>
             <StatusPill variant="neutral" hideDot labelVariant="phrase" label={t('session.collaboration.discussion.work.draft')} />
-        </View>
+        </>}>
         <SurfaceCard style={styles.result}><DraftResult testID={testID} draft={props.draft} review={props.review} /></SurfaceCard>
         {props.footer(<DiscussionTaskReturnFacts testID={testID} review={props.review} inThread={{ readersChanged: props.readersChanged }} />)}
-    </View>;
+    </DiscussionDraftFrame>;
 }
 
 function DraftResult({ draft, review, testID }: ReviewProps) {
@@ -148,12 +146,6 @@ function Fact(props: Readonly<{ testID: string; icon: IconName; text: string }>)
 const styles = StyleSheet.create((theme) => ({
     review: { gap: theme.space.s8 },
     facts: { gap: theme.space.s4, flexShrink: 1 },
-    frame: { gap: theme.space.s10, marginTop: theme.space.s12, padding: theme.space.s12, borderRadius: SURFACE_CARD_RADIUS_PX + theme.space.s4,
-        borderWidth: 1.5, borderStyle: 'dashed', borderColor: theme.colors.border.default },
-    // Half in the page: lighter than an inset, so the result's own card leads.
-    ground: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, borderRadius: SURFACE_CARD_RADIUS_PX + theme.space.s2,
-        backgroundColor: theme.colors.surface.inset, opacity: 0.6 },
-    head: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 },
     name: { flexShrink: 1 },
     result: { gap: theme.space.s8 },
     fact: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s6, flexShrink: 1 },

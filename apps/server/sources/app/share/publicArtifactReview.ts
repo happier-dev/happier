@@ -32,6 +32,7 @@ import type { SessionAccessAuthentication } from '@/app/session/access/sessionAc
 import type { Tx } from '@/storage/inTx';
 
 import { ownedArtifactReviewShareWhere } from './ownedArtifactReviewShare';
+import { reviewCommentAuthor } from './publicArtifactReviewSource';
 
 export const OWNED_ARTIFACT_REVIEW_SHARE_SELECT = {
     id: true,
@@ -164,10 +165,6 @@ const reviewMessageSelect = {
     id: true, seq: true, createdAt: true, content: true, replyTargetV1: true,
     publicReviewGuestHash: true,
 } as const;
-
-function reviewCommentAuthor(row: Pick<Prisma.DiscussionMessageGetPayload<{ select: typeof reviewMessageSelect }>, 'publicReviewGuestHash'>): 'guest' | 'owner' {
-    return row.publicReviewGuestHash === null ? 'owner' : 'guest';
-}
 
 function projectReviewComment(row: Prisma.DiscussionMessageGetPayload<{ select: typeof reviewMessageSelect }>, guestHash?: string): PublicShareReviewCommentV1 {
     const reply = row.replyTargetV1 as { kind?: unknown; messageId?: unknown } | null;

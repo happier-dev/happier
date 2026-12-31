@@ -10,7 +10,7 @@ import {
 } from '@/sync/domains/session/agentActivity';
 import type { SessionSubagent } from '@/sync/domains/session/subagents/types';
 
-import { answeredWithoutLaterDiscussionMessages, buildDiscussionTimelineItems, projectDiscussionWorkflowRounds, placeDiscussionCrewInvitations, placeDiscussionMadeTasks, placeDiscussionRequesterApprovals, projectDiscussionMessageReferences, projectDiscussionMessageLabels, readDiscussionMessagePreview, resolveDiscussionMessageAuthorLabel, resolveDiscussionMessageSpeakerLabel, resolveDiscussionMessageSpeakerKind, resolveDiscussionOutwardReply, resolveDiscussionReplyAttributionLine, resolveDiscussionReplyOutcome, resolveDiscussionWorkflowAttribution, readDiscussionWorkflowResultDetail, resolveDiscussionReplyPresentation, startsDiscussionMessageGroup } from '@/components/discussions/discussionTimelineProjection';
+import { answeredWithoutLaterDiscussionMessages, buildDiscussionTimelineItems, projectDiscussionWorkflowRounds, placeDiscussionCrewInvitations, placeDiscussionMadeTasks, placeDiscussionRequesterApprovals, projectDiscussionMessageReferences, projectDiscussionMessageLabels, readDiscussionForwardedGuest, readDiscussionMessagePreview, resolveDiscussionMessageAuthorLabel, resolveDiscussionMessageSpeakerLabel, resolveDiscussionMessageSpeakerKind, resolveDiscussionOutwardReply, resolveDiscussionReplyAttributionLine, resolveDiscussionReplyOutcome, resolveDiscussionWorkflowAttribution, readDiscussionWorkflowResultDetail, resolveDiscussionReplyPresentation, startsDiscussionMessageGroup } from '@/components/discussions/discussionTimelineProjection';
 import { t } from '@/text';
 import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 
@@ -237,6 +237,33 @@ describe('resolveDiscussionMessageSpeakerLabel', () => {
         expect(resolveDiscussionMessageSpeakerLabel({ ...message, content: { v: 1, parts: [{ t: 'text', text: 'Yes.' }] } }, labels))
             .toBe('Session participant');
     });
+});
+
+it('attributes a passed-on answer to its unverified guest in the timeline and preview', () => {
+    const poster = {
+        authorAccountId: 'owner', accountActor: {
+            v: 1 as const, accountId: 'owner',
+            profile: { name: 'Dana', firstName: null, lastName: null, username: null, avatarUrl: null },
+        }, producerV1: null, createdAt: 1,
+    };
+    const previous = { ...poster, content: DiscussionMessageContentV1Schema.parse({ v: 1, parts: [{ t: 'text', text: 'My message' }] }) };
+    const forwarded = { ...poster, content: DiscussionMessageContentV1Schema.parse({
+        v: 1, parts: [{ t: 'text', text: '**Their answer**' }],
+        forwardedGuest: { name: ' Lea*[QA]\u202e\nGuest ', question: 'What did you see?' },
+    }) };
+    const labels = { session: () => null, workflowRun: () => null };
+    expect(resolveDiscussionMessageSpeakerLabel(forwarded, labels)).toBe('Lea*[QA] Guest');
+    expect(resolveDiscussionMessageAuthorLabel(forwarded)).toBe('Dana');
+    expect(resolveDiscussionMessageSpeakerKind(forwarded)).toBe('external');
+    expect(startsDiscussionMessageGroup(forwarded, previous)).toBe(true);
+    expect(startsDiscussionMessageGroup(previous, forwarded)).toBe(true);
+    expect(startsDiscussionMessageGroup(forwarded, forwarded)).toBe(true);
+    expect(readDiscussionForwardedGuest(forwarded)).toEqual({ name: 'Lea*[QA] Guest', question: 'What did you see?' });
+    expect(readDiscussionForwardedGuest(previous)).toBeNull();
+    expect(readDiscussionForwardedGuest({ ...forwarded, authorAccountId: null })).toBeNull();
+    expect(readDiscussionForwardedGuest({ ...forwarded, producerV1: { v: 1, kind: 'public_share_guest', shareId: 'public' } })).toBeNull();
+    expect(readDiscussionMessagePreview(forwarded.content, labels)).toContain(t('teams.role.guest'));
+    expect(readDiscussionMessagePreview(forwarded.content, labels)).toContain('Their answer');
 });
 
 describe('public link guest', () => {

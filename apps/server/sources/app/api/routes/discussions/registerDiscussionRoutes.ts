@@ -74,6 +74,8 @@ export function statusForDiscussionFailure(error: DiscussionFailureCode): Discus
         case "discussion_archived":
         case "discussion_idempotency_conflict":
         case "discussion_audience_changed":
+        case "discussion_guest_comment_changed":
+        case "discussion_guest_comment_deleted":
         case "discussion_task_share_required":
         case "discussion_task_thread_exists":
         case "discussion_owner_transfer_required":

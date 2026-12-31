@@ -1,4 +1,5 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
+import { DiscussionGuestPassOnSourceV1Schema } from './equality.js';
 import { z } from '../zodRuntimePolicy.js';
 import { SessionInputSourceSessionV1Schema } from '../sessions/messages/sessionInputAdmission.js';
 import { SessionDataKeyEnvelopeBytesV1Schema } from '../sessions/encryption/sessionDataKeyEnvelopes.js';
@@ -291,8 +292,12 @@ const DiscussionTaskKeyWriteV1Schema = lazyZodSchema(() => z.strictObject({
   promotion: z.optional(TaskResourcePromotionV1Schema),
 }));
 
-export const DiscussionPostRequestV1Schema = lazyZodSchema(() => z.safeExtend(DiscussionMessageWriteV1Schema, {
+const DiscussionReviewedMessageWriteV1Schema = lazyZodSchema(() => z.safeExtend(DiscussionMessageWriteV1Schema, {
   reviewedAudience: z.optional(DiscussionReviewedAudienceV1Schema),
+}));
+
+export const DiscussionPostRequestV1Schema = lazyZodSchema(() => z.safeExtend(DiscussionReviewedMessageWriteV1Schema, {
+  guestPassOnSource: z.optional(DiscussionGuestPassOnSourceV1Schema),
 }));
 export type DiscussionPostRequestV1 = z.infer<typeof DiscussionPostRequestV1Schema>;
 
@@ -301,7 +306,7 @@ export const DiscussionCreateRequestV1Schema = lazyZodSchema(() => z.strictObjec
   replayOnly: z.optional(z.literal(true)),
   creationEqualityEvidenceV1: z.optional(SessionMutationEqualityEvidenceV1Schema),
   titleContent: StrictSessionStoredMessageContentEnvelopeSchema,
-  firstMessage: DiscussionPostRequestV1Schema,
+  firstMessage: DiscussionReviewedMessageWriteV1Schema,
   anchor: z.optional(DiscussionAnchorV1Schema),
   participants: z.optional(DiscussionInitialParticipantsV1Schema),
   dataEncryptionKey: z.optional(SessionDataKeyEnvelopeBytesV1Schema),
@@ -492,6 +497,7 @@ export type DiscussionPostMutationRequestBodyInputV1 = Readonly<{
   kind: 'post';
   localId: string;
   reviewedAudience?: string;
+  guestPassOnSource?: DiscussionPostRequestV1['guestPassOnSource'];
   requestEqualityEvidenceV1?: DiscussionE2eeEqualityEvidenceV1;
   content: StrictSessionStoredMessageContentEnvelope;
   authoredContent: DiscussionMessageContentV1;
@@ -567,6 +573,7 @@ export function buildDiscussionMutationRequestBodyV1(
     return DiscussionPostRequestV1Schema.parse({
       localId: input.localId,
       ...(input.reviewedAudience === undefined ? {} : { reviewedAudience: input.reviewedAudience }),
+      ...(input.guestPassOnSource === undefined ? {} : { guestPassOnSource: input.guestPassOnSource }),
       ...(input.requestEqualityEvidenceV1
         ? { requestEqualityEvidenceV1: input.requestEqualityEvidenceV1 }
         : {}),

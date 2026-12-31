@@ -18598,6 +18598,12 @@ const sessionCollaborationTranslations: Pick<Record<'en'|'ca'|'de'|'es'|'fr'|'it
         listUnavailable: "ディスカッションを利用できません。", featureUnavailable: "この Home ではディスカッションが有効になっていません。", bindingUnavailable: "ディスカッションを表示するには、この Home に再度サインインしてください。", scopeMismatch: "これらのディスカッションは、この Home の別のアカウントに属しています。", modeMismatch: "内容がセッションの暗号化モードと一致しません。再試行するか、セッション管理者にアクセスの確認を依頼してください。",  title: "ディスカッション", newDiscussion: "新しいディスカッション", create: 'ディスカッションを作成', titlePlaceholder: 'ディスカッションのタイトル', messagePlaceholder: 'メッセージを書く…', active: '進行中', activeDisclosure: '進行中のディスカッションを表示', archived: 'アーカイブ済み', archivedDisclosure: 'アーカイブ済みのディスカッションを表示', emptyActive: '進行中のディスカッションはまだありません。', emptyArchived: 'アーカイブ済みのディスカッションはありません。', loading: 'ディスカッションを読み込み中…', loadError: 'ディスカッションを読み込めませんでした。', retry: 'もう一度試す', checking: '更新を確認中…', deliveryUnknown: 'まだ確認できていません。もう一度試しても重複しません。', locked: 'このディスカッションは読めますが、投稿はできません。', offline: 'オフラインです。再接続して続けてください。', unavailable: 'このディスカッションは利用できません。', unreadCount: ({ count }, formatNumber: FormatNumber) => `未読${formatNumber(count)}件`, unreadMentionCount: ({ count }, formatNumber: FormatNumber) => `未読のメンション${formatNumber(count)}件`,
         mentioned: 'あなたがメンションされました', unreadConversations: '未読のディスカッション', messageCount: ({ count }, formatNumber: FormatNumber) => `${formatNumber(count)}件のメッセージ`, heldDraft: { title: '書きかけの内容です。持っているのはあなただけです。', copyAndClose: 'コピーして閉じる' },
         viaAgent: 'Agent経由', externalSender: 'Happier 外の人', viaExternal: ({ conversation }) => `${conversation} 経由`, guestReply: ({ name }) => `${name}さんは公開リンクからあなたの名前と返信を見られます。`, guestReplyEveryone: 'リンクを知っている全員があなたの名前と返信を見られます。', guestReplyClosed: '公開リンクは閉じられています。ゲストは返信を見られません。',
+        passOn: {
+            action: 'ディスカッションに伝える…', wroteOn: 'さんのコメント先:',
+            keep: '伝えない', send: '伝える', sending: '伝えています…',
+            kept: ({ name }) => `${name}さんの返信は伝えませんでした。元の場所に残っています:`,
+            byYou: 'あなたが伝えました', by: ({ name }) => `${name}さんが伝えました`, nowhere: '投稿できるディスカッションがありません', picture: '印の付いた写真',
+        },
         reviewedAudience: {
             visibleTo: ({ who }) => `${who} が見られます`, onlyYou: '見られるのはあなただけです',
             more: ({ count }) => `ほか ${count} 人`, others: 'アクセス権のあるほかの人',

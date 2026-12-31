@@ -2,6 +2,8 @@ import {
   SESSION_DISCUSSION_MUTATION_EQUALITY_HKDF_LABEL_V1 as DISCUSSION_MUTATION_EQUALITY_HKDF_LABEL_V1,
   serializeCanonicalJsonForSessionMutationEqualityV1,
   deriveSessionMutationEqualityTagV1,
+  computeSessionMutationEqualityPlainDigestV1,
+  SessionMutationEqualityBase64UrlSha256V1Schema,
 } from '../sessions/mutations/sessionMutationEqualityV1.js';
 import {
   DiscussionMessageContentV1Schema,
@@ -14,7 +16,27 @@ import { DiscussionInitialParticipantsV1Schema, type DiscussionInitialParticipan
 import { sameStrictJsonValue } from '../json/strictJsonValue.js';
 import { DiscussionAttachmentBindingsV1Schema, type DiscussionAttachmentBindingV1 } from './attachments.js';
 
+import { lazyZodSchema } from '../lazyZodSchema.js';
+import { z } from '../zodRuntimePolicy.js';
+import { DiscussionIdSchema, DiscussionMessageIdSchema } from './references.js';
+import type { DiscussionMessageV1 } from './models.js';
+
 export { DISCUSSION_MUTATION_EQUALITY_HKDF_LABEL_V1 };
+
+export const DiscussionGuestPassOnSourceV1Schema = lazyZodSchema(() => z.strictObject({
+  discussionId: DiscussionIdSchema,
+  messageId: DiscussionMessageIdSchema,
+  contentVersion: SessionMutationEqualityBase64UrlSha256V1Schema,
+  answered: z.optional(z.strictObject({
+    messageId: DiscussionMessageIdSchema,
+    contentVersion: SessionMutationEqualityBase64UrlSha256V1Schema,
+  })),
+}));
+export type DiscussionGuestPassOnSourceV1 = z.infer<typeof DiscussionGuestPassOnSourceV1Schema>;
+
+export function computeDiscussionGuestPassOnContentVersionV1(content: DiscussionMessageV1['content']): string {
+  return computeSessionMutationEqualityPlainDigestV1(serializeCanonicalJsonForSessionMutationEqualityV1(content));
+}
 
 /**
  * Independent Discussion DEKs separate resources. A fixed resource namespace
@@ -39,6 +61,7 @@ export type DiscussionPostEqualityIntentV1 = Readonly<{
   mentionedSessionIds?: readonly string[];
   replyTarget?: DiscussionReplyTargetV1;
   attachments?: readonly DiscussionAttachmentBindingV1[];
+  guestPassOnSource?: DiscussionGuestPassOnSourceV1;
 }>;
 
 export type DiscussionCreateEqualityIntentV1 = Readonly<{
@@ -106,6 +129,7 @@ export function serializeDiscussionMutationEqualityIntentV1(
     v: 1,
     kind: 'post',
     content,
+    ...(params.guestPassOnSource === undefined ? {} : { guestPassOnSource: DiscussionGuestPassOnSourceV1Schema.parse(params.guestPassOnSource) }),
     ...normalizeAttachments(params.attachments),
     mentionedAccountIds: normalizeMentionedIds(params.mentionedAccountIds),
     ...(params.mentionedSessionIds?.length ? { mentionedSessionIds: normalizeMentionedIds(params.mentionedSessionIds) } : {}),

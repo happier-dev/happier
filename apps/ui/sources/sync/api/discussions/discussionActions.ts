@@ -33,7 +33,7 @@ import { admitCreatedDiscussionRecipientsV1, admitDiscussionRecipientsV1, derive
 import { runResourceRecipientKeyPreparationV1, sealResourceRecipientKeyEnvelopesV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { DISCUSSION_ACTION_OUTPUT_SCHEMAS_V1, DiscussionCreateInputV1Schema, DiscussionCreateResultV1Schema, DiscussionDetailsResultV1Schema, DiscussionListResultV1Schema, DiscussionOpenedMessageV1Schema, DiscussionOpenedSummaryV1Schema, DiscussionPostInputV1Schema, DiscussionPostResultV1Schema, DiscussionReadInputV1Schema, DiscussionReadResultV1Schema, DiscussionReadStateResultV1Schema, DiscussionRenameInputV1Schema, type DiscussionActionInputV1ById } from '@happier-dev/protocol/discussions/actions';
 import { DiscussionMessageContentV1Schema, DiscussionMessageContentV1StoredSchema, DiscussionTitleV1Schema, type DiscussionTitleV1, readDiscussionMentionedParticipantIdsV1, readDiscussionAttachmentReferencesV1, isDiscussionArtifactEditProposalContentV1 } from '@happier-dev/protocol/discussions/content';
-import { deriveDiscussionMutationEqualityTagV1, serializeDiscussionMutationEqualityIntentV1 } from '@happier-dev/protocol/discussions/equality';
+import { computeDiscussionGuestPassOnContentVersionV1, deriveDiscussionMutationEqualityTagV1, serializeDiscussionMutationEqualityIntentV1 } from '@happier-dev/protocol/discussions/equality';
 import { buildDiscussionMessageReactionsPathV1, DiscussionMessageReactionMutationResponseV1Schema, MessageReactionMutationV1Schema,
     type MessageReactionChangeV1, type OpenedDiscussionMessageReactionV1 } from '@happier-dev/protocol/expressions/reactionsV1';
 import { createDiscussionMessageRefV1 } from '@happier-dev/protocol/discussions/messageRefs';
@@ -424,7 +424,10 @@ async function openMessage(serverId: string, key: ResourceDataKey | null, row: D
             : Promise.resolve(undefined),
     ]);
     const content = opened.status === 'ready' ? DiscussionMessageContentV1StoredSchema.safeParse(opened.value) : null;
+    const canCaptureForPassOn = content?.success && (row.producerV1?.kind === 'public_share_guest'
+        || (row.producerV1 === null && row.authorAccountId !== null && row.localId !== null));
     return DiscussionOpenedMessageV1Schema.parse({ ...message, content: content?.success ? content.data : null,
+        ...(canCaptureForPassOn ? { guestPassOnContentVersion: computeDiscussionGuestPassOnContentVersionV1(row.content) } : {}),
         ...(openedReactions !== undefined ? { reactions: openedReactions } : {}),
         messageRef: createDiscussionMessageRefV1({ serverId, discussionId: row.discussionId }, row) });
 }
@@ -691,9 +694,10 @@ export function createDiscussionActionAdapter(options: MutationAdapterOptions): 
                 const mentionedAccountIds = args.mentionedAccountIds ?? attention.mentionedAccountIds;
                 const mentionedSessionIds = args.mentionedSessionIds ?? attention.mentionedSessionIds;
                 body = buildDiscussionMutationRequestBodyV1({ kind: 'post', localId: args.localId ?? randomUUID(), content: sealed.content,
-                    authoredContent: content, reviewedAudience: args.reviewedAudience,
+                    authoredContent: content, reviewedAudience: args.reviewedAudience, guestPassOnSource: args.guestPassOnSource,
                     mentionedAccountIds, mentionedSessionIds, replyTarget: args.replyTarget,
-                    requestEqualityEvidenceV1: equality(key, serializeDiscussionMutationEqualityIntentV1({ kind: 'post', content, ...bindings, mentionedAccountIds, mentionedSessionIds, replyTarget: args.replyTarget })) });
+                    requestEqualityEvidenceV1: equality(key, serializeDiscussionMutationEqualityIntentV1({ kind: 'post', content, ...bindings, mentionedAccountIds, mentionedSessionIds, replyTarget: args.replyTarget,
+                        guestPassOnSource: args.guestPassOnSource })) });
                 const references = readDiscussionAttachmentReferencesV1(content);
                 // A reopened committed ask already owns its files. The Post
                 // owner still verifies the exact equality tag and bindings;
@@ -1407,7 +1411,7 @@ export function createDiscussionClient(options: Readonly<{ scope: ServerAccountS
         }
         return run(input.replyTarget ? 'discussion.reply' : 'discussion.post', {
             discussionId: input.discussionId, localId: input.localId, content: input.content,
-            reviewedAudience: input.reviewedAudience,
+            reviewedAudience: input.reviewedAudience, guestPassOnSource: input.guestPassOnSource,
             mentionedAccountIds: input.mentionedAccountIds === undefined ? undefined : [...input.mentionedAccountIds],
             mentionedSessionIds: input.mentionedSessionIds === undefined ? undefined : [...input.mentionedSessionIds], replyTarget: input.replyTarget,
         }, signal, undefined, input.attachmentSources, undefined, mutationKeyContext);

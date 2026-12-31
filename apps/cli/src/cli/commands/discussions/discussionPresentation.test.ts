@@ -73,6 +73,17 @@ describe('Discussion human presentation', () => {
     expect(output).toBe('1. Alice Chen: Ready now\nSee [Folder: project]');
   });
 
+  it('names the unverified guest beside the person who passed on their words', () => {
+    const output = formatDiscussionMessageForHuman(message({ content: {
+      v: 1, parts: [{ t: 'text', text: 'Try the later train.' }],
+      forwardedGuest: { name: 'Le\u001b[31ma\n\u202e' },
+    } }));
+    expect(output).toContain('Alice Chen');
+    expect(output).toMatch(/Lea.*guest/i);
+    expect(output).toContain('Try the later train.');
+    expect(output).not.toMatch(/[\u001b\n\u202e]/);
+  });
+
   it('renders the kind of a shared entry without reading or revealing its private presentation', () => {
     expect(formatDiscussionMessageForHuman(message({ content: { v: 1, parts: [{ t: 'triage_entry', entry: {
       source: { pluginId: 'happier.triage', localId: 'internal' }, kindId: 'task', collisionScope: 'account:author', entryId: 'task-42',

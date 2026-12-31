@@ -25,6 +25,7 @@ import { getActivePrismaRuntime, getDbProviderFromEnv } from '@/storage/prisma';
 import { deleteDiscussionMessageReactionsInTx } from '@/app/expressions/deleteMessageReactions';
 import { acquireArtifactPublicationLocksInTx, resolveArtifactPublicationAdmissionIntent } from '@/app/artifacts/artifactAccessService';
 import { beforeAccountChangePublication } from '@/app/changes/markAccountChanged';
+import { admitGuestReviewPassOnSourceInTx } from '@/app/share/publicArtifactReviewSource';
 import { acquireDiscussionMutationAccountsInTx, prepareDiscussionMutationAccounts, isDiscussionCredentialCurrentInTx, resolveDiscussionContextInTx, filterAccountsWithCurrentDiscussionReadAccessInTx, discussionContextStorageAdapter, newDiscussionContextStorageAdapter, type DiscussionContext } from './access';
 import { fenceSessionAccountCursorAudienceInTx, readSessionAccountCursorAudienceInTx } from '@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx';
 import { admitDiscussionDocSourceInTx, discussionArtifactSource, readDiscussionDocSourceAuthorityAccountIdsInTx, resolveDiscussionDocSourcesInTx, resolveDiscussionReplyTargetInTx, validateDiscussionDocContentSource } from './docPassages';
@@ -97,7 +98,8 @@ function messageIntent(mode: StorageMode, request: DiscussionPostRequestV1): Int
     return { ...base, docEditProposal, canvasComment, plainAttachmentReferences: readDiscussionAttachmentReferencesV1(content.data),
         mentionedAccountIds: [...new Set([...ids, ...mentions.mentionedAccountIds])], evidence: { kind: 'plainDigest', digest: computeSessionMutationEqualityPlainDigestV1(
         serializeDiscussionMutationEqualityIntentV1({ kind: 'post', content: content.data, mentionedAccountIds: ids, mentionedSessionIds: sessionIds,
-            attachments: request.attachments, ...(request.replyTarget ? { replyTarget: request.replyTarget } : {}) }),
+            attachments: request.attachments, guestPassOnSource: request.guestPassOnSource,
+            ...(request.replyTarget ? { replyTarget: request.replyTarget } : {}) }),
     ) } };
 }
 
@@ -968,6 +970,12 @@ export async function postPreparedDiscussionMessageInTx(tx: Tx, input: ExactDisc
     if (context.access.level === 'view') return discussionFailure('discussion_publication_read_only');
     if (discussion.archivedAt) return discussionFailure('discussion_archived');
     if (context.plainReplyBlockedByItemMode) return discussionFailure('discussion_encryption_mode_mismatch');
+    const { guestPassOnSource, reviewedAudience } = parsed.data;
+    if (guestPassOnSource && (discussion.publicReviewArtifactId !== null || producer || intent.replyTarget
+        || intent.mentionedAccountIds.length || intent.mentionedSessionIds.length || intent.docEditProposal || intent.canvasComment)) {
+        return discussionFailure('discussion_post_denied');
+    }
+    if (guestPassOnSource && reviewedAudience === undefined) return discussionFailure('discussion_audience_changed');
     if (!await admitDiscussionAttachmentsInTx(tx, { ownerAccountId: context.ownerAccountId, mode: context.storageMode,
         request: parsed.data, plainReferences: intent.plainAttachmentReferences,
         prepared: input.preparedAttachments })) return discussionFailure('discussion_invalid_content');
@@ -983,7 +991,8 @@ export async function postPreparedDiscussionMessageInTx(tx: Tx, input: ExactDisc
     const addressed = await admitAddressedParticipantsInTx(tx, { ...input, authentication, producer, parentProducerV1,
         mentionedSessionIds: intent.mentionedSessionIds,
         workflowQuestion: isDiscussionWorkflowQuestionLocalId(intent.localId),
-        informationalReturn: returnProgress !== null || input.workflowReturn !== undefined || input.draftReview?.taskReturn === true,
+        informationalReturn: guestPassOnSource !== undefined || returnProgress !== null
+            || input.workflowReturn !== undefined || input.draftReview?.taskReturn === true,
         canvasComment: intent.canvasComment,
         sourceAdapter: postSourceAdapter, existingDiscussion: context, post: { intent, discussion } });
     if (!addressed.ok) return addressed;
@@ -996,9 +1005,15 @@ export async function postPreparedDiscussionMessageInTx(tx: Tx, input: ExactDisc
             ids.sort();
         }
     }
-    if (parsed.data.reviewedAudience !== undefined && !await allowsReviewedDiscussionAudienceInTx(tx, context, discussion,
-        input.actorAccountId, parsed.data.reviewedAudience, addressed.value.addressedSessionIds)) {
+    if (reviewedAudience !== undefined && !await allowsReviewedDiscussionAudienceInTx(tx, context, discussion,
+        input.actorAccountId, reviewedAudience, addressed.value.addressedSessionIds)) {
         return discussionFailure('discussion_audience_changed');
+    }
+    if (guestPassOnSource) {
+        const source = await admitGuestReviewPassOnSourceInTx(tx, {
+            actorAccountId: input.actorAccountId, authentication, source: guestPassOnSource,
+        });
+        if (!source.ok) return source;
     }
     const at = new Date();
     const anchor = DiscussionAnchorV1Schema.safeParse(discussion.anchorV1);
