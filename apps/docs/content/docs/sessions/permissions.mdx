@@ -214,6 +214,8 @@ uses next.
 
 Codex can run via **App Server** (default, resumable), **ACP** (optional, resumable), or **MCP** (fresh sessions only). Permissions remain the primary control: Happier maps your selected permission intent to the closest native approval and sandbox policy for the active Codex backend. If model selection is not shown in the app for your Codex session, you can still set it via the CLI when supported.
 
+In 0.3 development, for a Session owner's Default turn on Codex App Server, commands inside the native workspace sandbox can run without approval. Codex asks before granting an escape. With the native sandbox off, commands still require approval.
+
 ### Devin (experimental)
 
 Devin sessions and execution runs use the installed, machine-authenticated Devin CLI through `devin acp`. **Default** follows Devin's CLI settings. **Read only** uses `ask`, **Auto** uses `smart`, **YOLO** uses `bypass`, and **Plan** uses `plan`.

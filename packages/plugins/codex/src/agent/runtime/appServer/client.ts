@@ -74,6 +74,7 @@ export type CodexAppServerClient = Readonly<{
 
 export type DisposableCodexAppServerClient = CodexAppServerClient & Readonly<{
     onNativeEvent: (observer: (method: string, params: unknown, receivedAtMs: number) => void) => () => void;
+    readConfigWarningSummaries?: () => readonly string[];
     launchDetails?: Readonly<{
         executablePath: string;
         codexHome: string | null;
@@ -81,6 +82,7 @@ export type DisposableCodexAppServerClient = CodexAppServerClient & Readonly<{
     }>;
     allowsAutoReview?: () => Promise<boolean>;
     requiresManualCommandApproval?: () => Promise<boolean>;
+    allowsOnRequestApproval?: () => Promise<boolean>;
     readRuntimeSqliteHome?: (options?: CodexAppServerRequestOptions) => Promise<string | undefined>;
     launchFeatures: Readonly<{
         realtimeConversationAdvertised?: boolean;
@@ -319,8 +321,13 @@ function wrapNativeCodexAppServerClient(
     };
     const exitListeners = new Set<(result: Readonly<{ exitCode: number | null; signal: string | null }>) => void>();
     let settledExit: Readonly<{ exitCode: number | null; signal: string | null }> | null = null;
+    const configWarningSummaries: string[] = [];
 
     const notificationSubscription = handle.client.onNotification(async (message) => {
+        if (message.method === 'configWarning') {
+            const summary = readRecord(message.params)?.summary;
+            if (typeof summary === 'string' && summary.trim()) configWarningSummaries.push(summary);
+        }
         if (message.method === 'mcpServer/startupStatus/updated' && message.params && typeof message.params === 'object') {
             const notification = message.params as Readonly<Record<string, unknown>>;
             const status = notification.status;
@@ -353,8 +360,8 @@ function wrapNativeCodexAppServerClient(
         for (const listener of [...exitListeners]) listener(settledExit);
     });
 
-    const noRequirements = { autoReviewAllowed: true, requiresManualCommandApproval: false };
-    const unknownRequirements = { autoReviewAllowed: false, requiresManualCommandApproval: true };
+    const noRequirements = { autoReviewAllowed: true, requiresManualCommandApproval: false, onRequestApprovalAllowed: true };
+    const unknownRequirements = { autoReviewAllowed: false, requiresManualCommandApproval: true, onRequestApprovalAllowed: false };
     let approvalRequirements: Promise<typeof noRequirements> | undefined;
     const readApprovalRequirements = () => {
         const method = 'configRequirements/read';
@@ -372,6 +379,7 @@ function wrapNativeCodexAppServerClient(
             return {
                 autoReviewAllowed: reviewers === null || (Array.isArray(reviewers) && reviewers.includes('auto_review')),
                 requiresManualCommandApproval: Array.isArray(policies) && !policies.includes('never'),
+                onRequestApprovalAllowed: policies == null || policies.includes('on-request'),
             };
         }).catch(error => {
             if (isCodexAppServerDefinitiveMethodNotFoundError(error, method)) {
@@ -391,6 +399,12 @@ function wrapNativeCodexAppServerClient(
         },
         async requiresManualCommandApproval() {
             return (await readApprovalRequirements()).requiresManualCommandApproval;
+        },
+        async allowsOnRequestApproval() {
+            return (await readApprovalRequirements()).onRequestApprovalAllowed;
+        },
+        readConfigWarningSummaries() {
+            return [...configWarningSummaries];
         },
         onNativeEvent(observer) {
             nativeEventObservers.get(observer)?.();

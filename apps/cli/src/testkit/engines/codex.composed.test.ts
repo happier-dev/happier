@@ -104,13 +104,154 @@ it('uses the owner’s changed permission for later Codex command requests in th
   } finally { await session.dispose(); }
 }, undefined, undefined, false, { nativeVersion: '0.177.3' }));
 
+it.each([
+  { source: 'present Session owner', nativeSandbox: 'on', limited: false, approvalPolicy: 'on-request' },
+  { source: 'present Session owner with sandbox off', nativeSandbox: 'off', limited: false, approvalPolicy: 'untrusted' },
+  { source: 'caller with a Default ceiling', nativeSandbox: 'on', limited: true, approvalPolicy: 'untrusted' },
+] as const)('starts Default for $source with $approvalPolicy', testCase => withCodexEngine(async engine => {
+  const session = await openSession({
+    ...engine,
+    nativePendingPresentOwner: true,
+    nativeSandbox: testCase.nativeSandbox,
+    ...(testCase.limited ? { callerInputConstraints: { models: null, permissionModes: ['default'] } } : {}),
+  }, 'Inspect and edit a project file.');
+  try {
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    const [turn] = engine.vendor.permissionRequests('turn/start');
+    expect(turn).toMatchObject({ approvalPolicy: testCase.approvalPolicy, approvalsReviewer: 'user' });
+    expect(turn?.sandboxPolicy).toMatchObject({
+      type: testCase.nativeSandbox === 'off' ? 'dangerFullAccess' : 'workspaceWrite',
+    });
+    const approval = engine.vendor.requestCommandApproval({
+      ...commandRelayRecording.approval, reason: 'Write outside the native workspace sandbox?',
+    });
+    await vi.waitFor(() => expect(session.openAsks).toBe(1));
+    await session.answer('denied');
+    expect(await approval).toBe('decline');
+    await engine.vendor.finishTurn();
+    expect((await session.outcome()).status).toBe('completed');
+  } finally { await session.dispose(); }
+}, undefined, undefined, false, { nativeVersion: '0.177.3' }));
+
+it('restores the Codex thread to untrusted after an owner Default turn', () => withCodexEngine(async engine => {
+  const session = await openSession({ ...engine, nativePendingPresentOwner: true }, 'Owner Default work.');
+  try {
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    const [first] = engine.vendor.permissionRequests('turn/start');
+    expect(first).toMatchObject({ approvalPolicy: 'on-request', approvalsReviewer: 'user' });
+    await vi.waitFor(() => expect(engine.vendor.permissionRequests('thread/settings/update')).toEqual([
+      { threadId: first?.threadId, approvalPolicy: 'untrusted' },
+      { threadId: first?.threadId, approvalPolicy: 'untrusted' },
+    ]));
+    await engine.vendor.finishTurn();
+    await session.updateConfiguration({ permissionMode: 'default' });
+    await session.send('Second owner Default work.', 'default');
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(2));
+    expect(engine.vendor.permissionRequests('turn/start').at(-1)).toMatchObject({ approvalPolicy: 'on-request' });
+    await engine.vendor.finishTurn();
+    await vi.waitFor(() => expect(engine.vendor.permissionRequests('thread/settings/update')).toHaveLength(3));
+    expect((await session.outcome()).status).toBe('completed');
+    await session.choosePermission('read-only');
+    const goal = await engine.vendor.startGoalTurn('another person');
+    expect(goal.approvalPolicy).toBe('untrusted');
+    expect(engine.vendor.permissionRequests('thread/settings/update')).toHaveLength(3);
+    await goal.finish();
+    await session.send('Read-only App message.', 'read-only');
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(3));
+    expect(engine.vendor.permissionRequests('turn/start').at(-1)).toMatchObject({ approvalPolicy: 'never' });
+    await engine.vendor.finishTurn();
+    expect((await session.outcome()).status).toBe('completed');
+  } finally { await session.dispose(); }
+}, undefined, undefined, false, { nativeVersion: '0.177.3' }));
+
+it("starts a self-directed Goal turn with the thread's stored untrusted policy", () => withCodexEngine(async engine => {
+  const session = await openSession({ ...engine, nativePendingPresentOwner: true }, 'Owner Default work.');
+  try {
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    await engine.vendor.finishTurn();
+    expect((await session.outcome()).status).toBe('completed');
+    const goal = await engine.vendor.startGoalTurn('the owner');
+    expect(goal.approvalPolicy).toBe('untrusted');
+    expect(engine.vendor.permissionRequests('turn/start')).toHaveLength(1);
+    await goal.finish();
+  } finally { await session.dispose(); }
+}, undefined, undefined, false, { nativeVersion: '0.177.3' }));
+
+it('keeps Default untrusted when Codex managed policies exclude on-request', () => withCodexEngine(async engine => {
+  const session = await openSession({ ...engine, nativePendingPresentOwner: true }, 'Managed policy work.');
+  try {
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    expect(engine.vendor.permissionRequests('turn/start').at(-1)).toMatchObject({ approvalPolicy: 'untrusted' });
+    await engine.vendor.finishTurn();
+    expect((await session.outcome()).status).toBe('completed');
+  } finally { await session.dispose(); }
+}, undefined, undefined, false, {
+  nativeVersion: '0.177.3',
+  configRequirements: { allowedApprovalsReviewers: ['user'], allowedApprovalPolicies: ['untrusted'] },
+}));
+
+it('keeps the first owner Default turn and self-directed Goal turns untrusted when the reset fails', () => withCodexEngine(async engine => {
+  const session = await openSession({ ...engine, nativePendingPresentOwner: true }, 'Reset failure work.');
+  try {
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    expect(engine.vendor.permissionRequests('turn/start').at(-1)).toMatchObject({ approvalPolicy: 'untrusted' });
+    await engine.vendor.finishTurn();
+    expect((await session.outcome()).status).toBe('completed');
+    await session.send('Second owner Default turn.', 'default');
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(2));
+    expect(engine.vendor.permissionRequests('turn/start').at(-1)).toMatchObject({ approvalPolicy: 'untrusted' });
+    expect(engine.vendor.permissionRequests('thread/settings/update')).toHaveLength(1);
+    await engine.vendor.finishTurn();
+    expect((await session.outcome()).status).toBe('completed');
+    const goal = await engine.vendor.startGoalTurn('the owner');
+    expect(goal.approvalPolicy).toBe('untrusted');
+    await goal.finish();
+  } finally { await session.dispose(); }
+}, undefined, undefined, false, {
+  nativeVersion: '0.177.3',
+  threadSettingsUpdateFailure: { code: -32000, message: 'settings update refused' },
+}));
+
+it('resets the thread when an on-request turn/start is refused', () => withCodexEngine(async engine => {
+  const session = await openSession({ ...engine, nativePendingPresentOwner: true }, 'Refused start.');
+  try {
+    await vi.waitFor(() => expect(engine.vendor.permissionRequests('turn/start')).toHaveLength(1));
+    await vi.waitFor(() => expect(engine.vendor.permissionRequests('thread/settings/update')).toHaveLength(2));
+    expect(engine.vendor.permissionRequests('turn/start').at(-1)).toMatchObject({ approvalPolicy: 'on-request' });
+  } finally { await session.dispose(); }
+}, undefined, undefined, false, {
+  nativeVersion: '0.177.3',
+  turnStartFailure: { code: -32000, message: 'turn refused' },
+}));
+
+it.each([
+  ["Codex's Linux sandbox uses bubblewrap and needs access to create user namespaces.", true],
+  ["Codex's Linux sandbox uses bubblewrap, which is not supported on WSL1 because WSL1 cannot create the required user namespaces. Use WSL2 for sandboxed shell commands.", true],
+  ['could not find bubblewrap', false],
+] as const)('uses untrusted after a known native sandbox warning only (%s)', (summary, shouldTighten) => withCodexEngine(async engine => {
+  const session = await openSession({ ...engine, nativePendingPresentOwner: true }, 'Sandbox warning work.');
+  try {
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    const first = engine.vendor.permissionRequests('turn/start').at(-1);
+    expect(first).toMatchObject({ approvalPolicy: shouldTighten ? 'untrusted' : 'on-request' });
+    await engine.vendor.finishTurn();
+    await session.send('Second turn after warning.');
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(2));
+    expect(engine.vendor.permissionRequests('turn/start').at(-1)).toMatchObject({
+      approvalPolicy: shouldTighten ? 'untrusted' : 'on-request',
+    });
+    await engine.vendor.finishTurn();
+    expect((await session.outcome()).status).toBe('completed');
+  } finally { await session.dispose(); }
+}, undefined, undefined, false, { nativeVersion: '0.177.3', initializeConfigWarning: summary }));
+
 it('changes the Codex reviewer during an owner turn and keeps an open question with the person', () => withCodexEngine(async engine => {
   const session = await openSession({ ...engine, nativePendingPresentOwner: true }, 'Revise the draft.');
   const updates = () => engine.vendor.permissionRequests('turn/settings/update');
   try {
     await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
     const [start] = engine.vendor.permissionRequests('turn/start');
-    expect(start).toMatchObject({ approvalPolicy: 'untrusted', approvalsReviewer: 'user' });
+    expect(start).toMatchObject({ approvalPolicy: 'on-request', approvalsReviewer: 'user' });
     const first = engine.vendor.requestCommandApproval(commandRelayRecording.approval);
     await vi.waitFor(() => expect(session.openAsks).toBe(1));
 
@@ -132,6 +273,32 @@ it('changes the Codex reviewer during an owner turn and keeps an open question w
     ]));
     expect(engine.vendor.prompts).toHaveLength(1);
     expect(engine.vendor.stops).toBe(0);
+    await engine.vendor.finishTurn();
+    expect((await session.outcome()).status).toBe('completed');
+  } finally { await session.dispose(); }
+}, undefined, undefined, false, { nativeVersion: '0.177.3' }));
+
+it('does not send a live Auto reviewer switch after an untrusted Codex turn starts', () => withCodexEngine(async engine => {
+  let constrainInput = true;
+  const session = await openSession({
+    ...engine,
+    nativePendingPresentOwner: true,
+    get callerInputConstraints() {
+      return constrainInput ? { models: null, permissionModes: ['default'] } : undefined;
+    },
+  }, 'Revise the draft.');
+  try {
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    const [start] = engine.vendor.permissionRequests('turn/start');
+    expect(start).toMatchObject({ approvalPolicy: 'untrusted', approvalsReviewer: 'user' });
+    const approval = engine.vendor.requestCommandApproval(commandRelayRecording.approval);
+    await vi.waitFor(() => expect(session.openAsks).toBe(1));
+
+    constrainInput = false;
+    await session.choosePermission('safe-yolo');
+    expect(engine.vendor.permissionRequests('turn/settings/update')).toEqual([]);
+    await session.answer('denied');
+    expect(await approval).toBe('decline');
     await engine.vendor.finishTurn();
     expect((await session.outcome()).status).toBe('completed');
   } finally { await session.dispose(); }
@@ -212,7 +379,7 @@ it.each(['targetUnavailable', 'methodNotFound', 'rejected'] as const)(
 it.each(['accepted', 'uncertain'] as const)('keeps a Codex turn limited after an %s limited steer followed by an owner steer', delivery => withCodexEngine(async engine => {
   let constrainInput = false;
   const withSender = {
-    ...engine, nativePendingPresentOwner: true as const,
+    ...engine, nativePendingPresentOwner: true as const, nativeSandbox: 'off' as const,
     get callerInputConstraints() {
       return constrainInput ? { models: null, permissionModes: ['default'] } : undefined;
     },
@@ -2548,7 +2715,7 @@ it.each([
   const sessions = engine.runtime.sessions;
   if (!sessions) throw new Error('Expected the Codex App Server Session runtime');
   const session = await openSession({
-    ...engine,
+    ...engine, nativePendingPresentOwner: true,
     ...(mode === 'plan' ? { acpSessionModeId: 'plan' } : {}),
     runtime: { ...engine.runtime, sessions: { ...sessions, open(request, context) {
       if (!request.configuration) throw new Error('Expected the host Session configuration');
@@ -2560,6 +2727,10 @@ it.each([
     const [thread] = engine.vendor.permissionRequests('thread/start');
     const sandbox = nativeSandbox === 'off' ? 'danger-full-access' : mode === 'read-only' ? ':read-only' : 'workspace-write';
     expect(thread?.permissions ?? thread?.sandbox).toBe(sandbox);
+    expect(engine.vendor.permissionRequests('turn/start')[0]).toMatchObject({
+      approvalPolicy: nativeSandbox === 'on' ? 'never' : 'untrusted',
+      approvalsReviewer: 'user',
+    });
     const read = engine.vendor.askForTool({ name: 'Bash', input: { command: 'ls' } });
     await expect(read).resolves.toBe('allowed');
     const write = engine.vendor.askForTool({ name: 'Bash', input: { command: 'touch sample' } });

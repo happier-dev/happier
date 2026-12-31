@@ -97,6 +97,7 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
   failRead(): void;
   failResume(message: string, code?: number, data?: unknown): void;
   emitNotification(method: string, params: Record<string, unknown>): void;
+  startGoalTurn(threadId: string): Readonly<{ approvalPolicy: string; turnId: string }>;
   requestNativeTool(params: Record<string, unknown>): Promise<Record<string, unknown>>;
   failNextRevert(outcome: 'methodNotFound' | 'applied' | 'notApplied'): void;
   openConfiguredSession(providerSessionId?: string, mcpServers?: AgentSessionOpenRequest['mcpServers']): Promise<AgentSessionRuntime>;
@@ -139,8 +140,10 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
     allowedApprovalPolicies?: readonly string[] | null;
   }>;
   initializeFailure?: Readonly<{ code: number; message: string }>;
+  initializeConfigWarning?: string;
   loginStartFailure?: Readonly<{ code: number; message: string }>;
   reviewerUpdateFailure?: 'targetUnavailable' | 'methodNotFound' | 'rejected';
+  threadSettingsUpdateFailure?: Readonly<{ code: number; message: string }>;
   threadStartFailure?: Readonly<{ code: number; message: string }>;
   threadOpenFailure?: (params: Readonly<Record<string, unknown>>) => Readonly<{ code: number; message: string }> | undefined;
   threadInjectFailure?: Readonly<{ code: number; message: string }>;
@@ -219,6 +222,7 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
   const server = createServer();
   const ws = new WebSocketServer({ server });
   const requests: Array<{ method: string; params: Record<string, unknown> }> = [];
+  let storedApprovalPolicy = 'untrusted';
   const endpoints: string[] = [];
   const nativeLaunches: (readonly string[])[] = [];
   const nativeProcessExits: string[] = [];
@@ -296,6 +300,9 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
       const turnId = message.method === 'turn/start'
         ? options.turnIdForStart?.(turnStartOccurrence) ?? `provider-turn-${turnStartOccurrence}` : 'fixture-turn';
       if (message.method === 'initialize') {
+        if (options.initializeConfigWarning) {
+          emitNotification('configWarning', { summary: options.initializeConfigWarning, details: null });
+        }
         result = { userAgent: `happier_cli/${options.nativeVersion ?? '0.162.1'} (fixture)`, codexHome: root };
         error = options.initializeFailure;
       } else if (message.method === 'configRequirements/read') {
@@ -337,6 +344,10 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
         }
       } else if (message.method === 'thread/inject_items') {
         error = options.threadInjectFailure;
+      } else if (message.method === 'thread/settings/update') {
+        error = options.threadSettingsUpdateFailure;
+        if (!error && typeof params.approvalPolicy === 'string') storedApprovalPolicy = params.approvalPolicy;
+        result = {};
       } else if (message.method === 'turn/settings/update') {
         if (options.reviewerUpdateFailure === 'methodNotFound') {
           error = { code: -32601, message: 'Method not found: turn/settings/update' };
@@ -359,6 +370,7 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
           }
         }
         if (!options.turnStartFailure && !error) {
+          if (typeof params.approvalPolicy === 'string') storedApprovalPolicy = params.approvalPolicy;
           const turn = { id: turnId, status: 'inProgress' };
           if (!options.turnStartsOnNotification) turns.push(turn);
           materialized = true;
@@ -613,7 +625,12 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
   } as unknown as ExecService;
   const releaseFixtureOsBoundary = retainFixtureOsBoundary();
   try {
-    await fixtureOs.run({ home: root, temporaryDirectory }, run, { runtime, requests, exec: nativeExec, launchEnvironment: configuredLaunchEnvironment, directory: root, endpoints, nativeLaunches, nativeProcessExits, emitNotification, requestNativeTool,
+    await fixtureOs.run({ home: root, temporaryDirectory }, run, { runtime, requests, exec: nativeExec, launchEnvironment: configuredLaunchEnvironment, directory: root, endpoints, nativeLaunches, nativeProcessExits, emitNotification, startGoalTurn: (threadId) => {
+        const turnId = `goal-turn-${turnStartOccurrence}`;
+        const approvalPolicy = storedApprovalPolicy;
+        emitNotification('turn/started', { threadId, turn: { id: turnId, status: 'inProgress' } });
+        return { approvalPolicy, turnId };
+      }, requestNativeTool,
       failNextRevert: (outcome) => { revertFailure = outcome; },
       failRead: () => { rejectRead = true; }, failResume: (message, code = -32000, data) => { resumeFailure = { code, message, ...(data === undefined ? {} : { data }) }; }, async openConfiguredSession(providerSessionId, mcpServers = options.mcpServers) {
       // Exec and host SDK services are genuine external boundaries; native/runtime/client logic stays real.

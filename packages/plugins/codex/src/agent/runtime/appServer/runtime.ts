@@ -328,8 +328,10 @@ type PendingTurn = {
   }>;
   cancellation?: Promise<void>;
   nativePermissionPolicyKey: string | null;
+  nativeApprovalPolicyAtStart?: string;
   approvalsReviewer?: 'user' | 'auto_review' | 'live_auto_review';
   blocksLiveAutoReview?: true;
+  ownerDefaultApproval?: true;
   deferredTerminalNotification: Readonly<{
     method: 'turn/completed' | 'turn/interrupted';
     params: unknown;
@@ -963,6 +965,15 @@ function createCodexRuntimeEvent(
   } as CodexAppServerEvent;
 }
 
+const CODEX_NATIVE_SANDBOX_UNAVAILABLE_WARNINGS = new Set([
+  "Codex's Linux sandbox uses bubblewrap and needs access to create user namespaces.",
+  "Codex's Linux sandbox uses bubblewrap, which is not supported on WSL1 because WSL1 cannot create the required user namespaces. Use WSL2 for sandboxed shell commands.",
+]);
+
+function isCodexNativeSandboxUnavailableWarning(summary: string): boolean {
+  return CODEX_NATIVE_SANDBOX_UNAVAILABLE_WARNINGS.has(summary);
+}
+
 export function createCodexAppServerRuntime(
   params: CodexAppServerRuntimeParams,
 ): CodexAppServerRuntime {
@@ -1218,6 +1229,9 @@ export function createCodexAppServerRuntime(
   let hasServiceTierOverride = false;
   let permissionSupport: CodexAppServerPermissionSupport = 'unknown';
   let nativeWorkspaceAccess: Readonly<Record<string, unknown>> | undefined;
+  let nativeSandboxUnavailable = false;
+  let ownerDefaultThreadResetUnavailable = false;
+  let ownerDefaultThreadResetPrepared = false;
   let publishedThreadId: string | null = null;
   // Realtime acceptance can publish an identity without persisting a native-resumable rollout.
   let nativeReadyThreadId: string | null = null;
@@ -2902,6 +2916,9 @@ export function createCodexAppServerRuntime(
       nextClient.registerNotificationHandler(method, (notificationParams) => {
         const notice = readRecord(notificationParams);
         const message = trimStringValue(method === 'configWarning' ? notice?.summary : notice?.message);
+        if (method === 'configWarning' && message && isCodexNativeSandboxUnavailableWarning(message)) {
+          nativeSandboxUnavailable = true;
+        }
         if (message) publishNotice(notificationParams, { type: 'message', message: redactBugReportSensitiveText(message) }, method !== 'warning');
       });
     }
@@ -3153,6 +3170,9 @@ export function createCodexAppServerRuntime(
         }
         collaborationModeSelectionCache.clear();
         clientHasExternalAuthTokens = false;
+        if (createdClient.readConfigWarningSummaries?.().some(isCodexNativeSandboxUnavailableWarning)) {
+          nativeSandboxUnavailable = true;
+        }
         attachClientHandlers(createdClient);
         const deliverSkills = async (): Promise<void> => {
           if (!currentSkills || params.appServerTransport === 'daemonProxy') return;
@@ -3778,7 +3798,32 @@ export function createCodexAppServerRuntime(
       const requestedPermissionMode = currentPermissionMode;
       const requestedPolicy = resolveCurrentPolicy();
       activeTurn.approvalsReviewer = requestedPolicy?.approvalsReviewer;
-      const policy = await resolveCodexAppServerApprovalReviewer(requestedPolicy, appServerClient);
+      const ownerDefaultApprovalCandidate = options?.followsSessionPolicy === true && requestedPermissionMode === 'default'
+        && requestedModeId !== 'plan' && (requestedModeId !== null || modesSnapshot.currentModeId !== 'plan')
+        && requestedPolicy?.approvalPolicy === 'untrusted' && requestedPolicy.sandbox === 'workspace-write'
+        && !nativeSandboxUnavailable && !ownerDefaultThreadResetUnavailable;
+      const allowsOnRequestApproval = ownerDefaultApprovalCandidate
+        ? await appServerClient.allowsOnRequestApproval?.() ?? true
+        : false;
+      let ownerDefaultApproval = ownerDefaultApprovalCandidate && allowsOnRequestApproval;
+      const resetOwnerDefaultThread = async (): Promise<void> => {
+        try {
+          await appServerClient.request('thread/settings/update', {
+            threadId: activeTurn.threadId, approvalPolicy: 'untrusted',
+          });
+          ownerDefaultThreadResetPrepared = true;
+        } catch {
+          ownerDefaultThreadResetPrepared = false;
+          ownerDefaultThreadResetUnavailable = true;
+        }
+      };
+      if (ownerDefaultApproval && !ownerDefaultThreadResetPrepared) {
+        await resetOwnerDefaultThread();
+        if (ownerDefaultThreadResetUnavailable) ownerDefaultApproval = false;
+      }
+      const policy = ownerDefaultApproval
+        ? { ...requestedPolicy, approvalPolicy: 'on-request' as const }
+        : await resolveCodexAppServerApprovalReviewer(requestedPolicy, appServerClient);
       // A turn's sandbox replaces the one the thread started with, so it carries the person's own Codex settings.
       if (policy?.sandbox === 'workspace-write' && !nativeWorkspaceAccess) {
         nativeWorkspaceAccess = await appServerClient.request('config/read', { cwd: params.directory, includeLayers: false })
@@ -3848,7 +3893,9 @@ export function createCodexAppServerRuntime(
         await captureRequestAccount();
         assertConnectedAccountModelSelection(explicitModel, 'turn_start');
         activeTurn.nativePermissionPolicyKey = serializeCodexAppServerPolicy(requestedPolicy);
+        activeTurn.nativeApprovalPolicyAtStart = trimStringValue(policy?.approvalPolicy) ?? undefined;
         activeTurn.approvalsReviewer = policy?.approvalsReviewer;
+        if (ownerDefaultApproval) activeTurn.ownerDefaultApproval = true;
         if (requestedModeId === 'plan' || requestedPermissionMode === 'plan' || requestedPermissionMode === 'read-only'
           || policy?.sandbox === 'read-only' || typeof policy?.approvalPolicy !== 'string' || policy.approvalPolicy === 'never') {
           activeTurn.blocksLiveAutoReview = true;
@@ -3859,11 +3906,20 @@ export function createCodexAppServerRuntime(
           .then(value => ({ value, agentTurnId: readTurnId(value) }));
         // An owned native turn is acceptance evidence when the start response is lost.
         // A terminal receipt alone cannot claim the turn.
-        const started = await Promise.race([
-          response,
-          activeTurn.agentTurnIdObservation.promise.then(async (agentTurnId) => agentTurnId ? { agentTurnId } : await response),
-        ]);
+        let started: { value: unknown; agentTurnId: string | null } | { agentTurnId: string };
+        try {
+          started = await Promise.race([
+            response,
+            activeTurn.agentTurnIdObservation.promise.then(async (agentTurnId) => agentTurnId ? { agentTurnId } : await response),
+          ]);
+        } catch (error) {
+          if (ownerDefaultApproval) await resetOwnerDefaultThread();
+          throw error;
+        }
         if (!('value' in started)) responseWait.abort();
+        if (ownerDefaultApproval) {
+          await resetOwnerDefaultThread();
+        }
         return started;
       };
       const requestTurnStart = async (params: Record<string, unknown>) => {
@@ -3979,6 +4035,7 @@ export function createCodexAppServerRuntime(
     const agentTurnId = await waitForActiveProviderTurnId(activeTurn);
     if (!agentTurnId || pendingTurn !== activeTurn) return;
     const auto = wantsAuto && !activeTurn.blocksLiveAutoReview;
+    if (auto && activeTurn.nativeApprovalPolicyAtStart !== 'on-request') return;
     const approvalsReviewer = auto
       ? (await resolveCodexAppServerApprovalReviewer(policy, appServerClient))?.approvalsReviewer
       : 'user';
@@ -4035,7 +4092,9 @@ export function createCodexAppServerRuntime(
       ...(input.structuredInput === undefined ? {} : { structuredInput: input.structuredInput }),
     });
     if (!options?.followsSessionPolicy) {
-      if (activeTurn.approvalsReviewer === 'live_auto_review') throw new CodexSteerRequiresOwnTurnError();
+      if (activeTurn.ownerDefaultApproval || activeTurn.approvalsReviewer === 'live_auto_review') {
+        throw new CodexSteerRequiresOwnTurnError();
+      }
       activeTurn.blocksLiveAutoReview = true;
     }
     const pendingProviderPrompt = trackPendingProviderPrompt(options, activeTurn);

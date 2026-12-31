@@ -2546,9 +2546,12 @@ export function createNativeAgentSessionOperations(params: Readonly<{
                             : undefined,
                     );
                     meta?.onBeforeProviderSend?.();
-                    result = await session.send(meta?.[nativePendingVerifiedPresentWriter] === 'owner'
-                        ? { ...request, verifiedPresentOwner: true }
-                        : request);
+                    const sendRequest = meta?.[nativePendingVerifiedPresentWriter] === 'owner'
+                        ? { ...request, verifiedPresentOwner: true as const }
+                        : request;
+                    result = correlation.followsSessionPolicy
+                        ? await session.send(sendRequest, { followsSessionPolicy: true })
+                        : await session.send(sendRequest);
                     host.logger.infoFile('[NativeAgentSession] Turn phase', {
                         phase: 'send_returned', sessionId: expectedSessionId,
                         turnId: correlation.turnId, localId: correlation.inputId, status: result.status,

@@ -743,11 +743,27 @@ describe('createCodexAppServerClient', () => {
             });
             try {
                 await expect(client.requiresManualCommandApproval?.()).resolves.toBe(firstReply !== 'method missing');
+                await expect(client.allowsOnRequestApproval?.()).resolves.toBe(firstReply === 'method missing');
                 await expect(client.requiresManualCommandApproval?.()).resolves.toBe(false);
                 expect(reads).toBe(firstReply === 'method missing' ? 1 : 2);
             } finally { await client.dispose(); }
         },
     );
+
+    it.each([
+        ['absent', { allowedApprovalsReviewers: ['user'] }],
+        ['contains on-request', { allowedApprovalsReviewers: ['user'], allowedApprovalPolicies: ['on-request', 'untrusted'] }],
+        ['excludes on-request', { allowedApprovalsReviewers: ['user'], allowedApprovalPolicies: ['untrusted'] }],
+    ] as const)('reads the managed on-request policy when it is %s', async (_label, requirements) => {
+        const capture = createCapturingExec({ async request(method) {
+            if (method === 'configRequirements/read') return { requirements };
+            return {};
+        } });
+        const client = await createCodexNativeAppServerClient({ exec: capture.exec, processEnv: {}, transport: { kind: 'daemonProxy' } });
+        try {
+            await expect(client.allowsOnRequestApproval?.()).resolves.toBe(_label !== 'excludes on-request');
+        } finally { await client.dispose(); }
+    });
 
     it.each([true, false])('reads the daemon’s own SQLite store when native config exposes it (%s)', async configured => {
         const sqliteHome = join(osBoundary.home, 'native-store');
