@@ -349,6 +349,8 @@ resolveServerFeaturesSnapshot?: () =>
       let executionContext = context;
       let executeAdmittedSessionCollectorRead: Parameters<NonNullable<typeof externalActionContributedInvoker>>[2];
       let admittedBackupSetup: Pick<Parameters<typeof invokeHostAdmittedSignedReviewedChildV1>[0], 'child' | 'receivingAdmission'> | undefined;
+      // This computer's own Home admission of a start another computer reviewed.
+      let receivedStartAdmission: NonNullable<typeof context>['machineAdmission'];
       let observedServerIdentityId: string | null = null;
       if (context?.externalActionExecutionAuthorization) {
         const actionSignal = context.signal;
@@ -408,6 +410,7 @@ resolveServerFeaturesSnapshot?: () =>
               ? { reviewedChild: movePacket.externalActionExecution.reviewedChild } : {}),
             ...(childFamily === 'stop' ? { target: context.externalActionTarget } : {}),
             ...(context.signal ? { signal: context.signal } : {}) });
+        if (admittedMoveChild && childFamily === 'creation') receivedStartAdmission = context.machineAdmission;
         if (setupChild && movePacket && !admittedMoveChild) {
           return actionStartTargetUnavailableV1(context, 'credentialed_factory', 'target_binding_mismatch');
         }
@@ -577,13 +580,14 @@ resolveServerFeaturesSnapshot?: () =>
           ? {
               machineAdmission: {
                 actorAccountId: requesterAccountContext.authorization.binding.accountId,
-                custodianAccountId: requesterAccountContext.authorization.binding.custodianAccountId,
+                custodianAccountId: (receivedStartAdmission ?? requesterAccountContext.authorization.binding).custodianAccountId,
               },
+              // The signed request names the computer that asked. A Session received from there runs on this one.
               attribution: {
                 serverId: params.serverId,
                 accountId: requesterAccountContext.authorization.binding.accountId,
-                machineId: requesterAccountContext.authorization.binding.machineId,
-                installationId: requesterAccountContext.authorization.binding.installationId,
+                machineId: (receivedStartAdmission ?? requesterAccountContext.authorization.binding).machineId,
+                installationId: (receivedStartAdmission ?? requesterAccountContext.authorization.binding).installationId,
               },
               homeServerIdentityId: requesterAccountContext.authorization.binding.serverIdentityId,
               serverHttpBaseUrl: requesterAccountContext.serverHttpBaseUrl,

@@ -655,8 +655,11 @@ it.each([
       // Stop at input validation after Account selection, before any native effect.
       environmentVariables: { 'INVALID=KEY': 'fixture' } });
     if (state === 'unavailable') {
-      if (sameAccount) await expect(resume).resolves.toMatchObject({ type: 'error', errorCode: 'DAEMON_RPC_UNAVAILABLE' });
-      else await expect(resume).rejects.toMatchObject({ code: 'requester_session_not_current' });
+      // The whole answer: a refusal's name and fixed words, nothing read from the other Account's record.
+      await expect(resume).resolves.toEqual({ type: 'error', errorCode: 'DAEMON_RPC_UNAVAILABLE',
+        errorMessage: 'Requester Account runtime unavailable',
+        errorDetail: { kind: 'launch_error', code: 'requester_session_custody_unavailable', message: 'Requester Session access could not be restored',
+          failureCause: { phase: 'client_start', failureReason: 'unknown', code: 'requester_session_custody_record_read_failed' } } });
       expect(h.tracked.requesterSessionRuntimeContext).toBeUndefined();
       return;
     }

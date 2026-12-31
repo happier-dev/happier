@@ -27,6 +27,9 @@ import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { HostAgentIsolationLaunchSnapshot } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import * as installationStore from '@/daemon/identity/store';
 import * as persistence from '@/persistence';
+import type { TrackedSessionMap } from '@/daemon/sessions/sessionTrackingKey';
+import type { StoredCredentials } from '@/persistence';
+import type { SpawnSessionOptions } from '@/session/shared/spawnSessionContract';
 import type { MachineActionDirectTargetTransport } from '@/session/actions/cliActionDeps/types';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
@@ -59,6 +62,11 @@ const unmounted = (owner: string) => new Proxy(() => {}, {
   apply: () => { throw new Error(`${owner} is outside this path`); },
 }) as never;
 
+// The physical control listener belongs to the installed daemon process.
+vi.mock('@/daemon/controlServer', () => ({
+  startDaemonControlServer: async () => ({ port: 44322, stop: async () => {} }),
+}));
+
 let homeDatabase: LightSqliteHarness;
 beforeAll(async () => {
   homeDatabase = await createLightSqliteHarness({ tempDirPrefix: 'review-home-',
@@ -76,6 +84,44 @@ afterEach(async () => {
   vi.unstubAllEnvs();
 });
 
+/** The daemon of the computer the reviewer runs on, up to its Agent's launch: no plugins are applied here. */
+async function startReviewerDaemon(input: Readonly<{
+  happyHomeDir: string; serverId: string; serverHttpBaseUrl: string; homeServerIdentityId: string; machineId: string; accountId: string;
+  credentials: StoredCredentials; installation: Awaited<ReturnType<typeof installationStore.readOrCreateInstallationIdentity>>;
+}>) {
+  const { writeFile, mkdir } = await import('node:fs/promises');
+  const { join } = await import('node:path');
+  const { createRequesterSessionControlRuntimeFixture } = await import('@/daemon/testkit/requesterSessionControlRuntimeFixture');
+  const { ConnectedServiceRuntimeRegistry } = await import('@/daemon/connectedServices/runtimeRegistry/registry');
+  const { createRequesterSessionRuntimeContextResolver, resolveRequesterSessionBootstrapFromCustody } = await import('./requesterSessionCredentials');
+  const trackedSessions: TrackedSessionMap = new Map();
+  const daemonHome = join(input.happyHomeDir, 'reviewer-daemon');
+  const activeServerDir = join(daemonHome, 'servers', input.serverId);
+  await mkdir(activeServerDir, { recursive: true });
+  const daemon = await createRequesterSessionControlRuntimeFixture({
+    happyHomeDir: daemonHome, activeServerDir, serverId: input.serverId, serverHttpBaseUrl: input.serverHttpBaseUrl,
+    machineId: input.machineId, custodianAccountId: input.accountId, credentials: { ...input.credentials, credentialProvenance: 'stored_session' },
+    connectedServicesMaterializationBaseDir: join(daemonHome, 'connected-services'), registry: new ConnectedServiceRuntimeRegistry(),
+    trackedSessions, getRequester: () => null, processEnv: { ...process.env },
+    beforeStartup: async () => {
+      await writeFile(join(daemonHome, 'installation-identity.json'), JSON.stringify(input.installation));
+      await writeFile(join(activeServerDir, 'access.key'), JSON.stringify(persistence.encodeStoredCredentials(input.credentials)), { mode: 0o600 });
+    },
+    // The person's own start keeps no private copy of a sign-in; the real store says so.
+    resolveRequesterSessionRuntimeContext: createRequesterSessionRuntimeContextResolver({ trackedSessions,
+      getCreateRuntime: () => async () => { throw new Error('No private sign-in was kept for this start'); },
+      recoverBootstrap: ({ sessionId, attribution, signal }) => resolveRequesterSessionBootstrapFromCustody({
+        happyHomeDir: daemonHome, serverId: input.serverId, sessionId, serverHttpBaseUrl: input.serverHttpBaseUrl, signal,
+        ...(attribution ? { expectedAttribution: attribution } : {}),
+        machineAdmissionBoundary: { machineId: input.machineId, daemonToken: input.credentials.token, readInstallation: () => input.installation,
+          getObservedServerIdentityId: () => input.homeServerIdentityId, isHomeCurrent: () => true } }) }),
+    resolveQualifiedConnectedAccountV4Support: () => 'advertised',
+    startup: { resolveSessionSpawnDirectTargetTransport: () => undefined,
+      resolveCurrentMachineExecutionOriginContext: async () => ({ machineId: input.machineId, serverIdentityId: input.homeServerIdentityId }) },
+  });
+  return { runtime: daemon.runtime, close: daemon.dispose };
+}
+
 it.each([
   { choice: 'Code', failure: null }, { choice: 'Code', failure: null, computer: 'other' }, { choice: 'Claude Preset', failure: null },
   { choice: 'Claude Preset', failure: null, computer: 'other' },
@@ -87,6 +133,8 @@ it.each([
   { choice: 'Code', failure: 'requester_cleanup', computer: 'colleague' },
   { choice: 'Code', failure: 'other_account', computer: 'other' },
   { choice: 'Code', failure: 'machine_forbidden', computer: 'other' },
+  // The asking conversation has ended; Home no longer confirms its request.
+  { choice: 'Code', failure: 'asking_ended', computer: 'other' },
   // One computer that knows its Home under a local name.
   { choice: 'Code', failure: null, profile: 'local' },
   { choice: 'Code', failure: 'offline' }, { choice: 'Code', failure: 'home_birth' },
@@ -155,10 +203,11 @@ it.each([
   const slot = 'reviewed-slot';
   const accountId = admittedGuest ? `guest-fixture-account${guestSuffix}` : noMachineGrant ? 'forbidden-fixture-account' : remoteChoice ? `${remoteChoice}-fixture-account` : failure === 'other_account' ? 'second-fixture-account' : profile ? 'local-fixture-account' : 'fixture-account';
   const otherAccountId = 'other-fixture-account';
-  const tokenBody = Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url');
+  const tokenBody = Buffer.from(JSON.stringify({ sub: accountId, ...(composedDelivery
+    ? { tokenEpoch: 1, provenance: { v: 1, kind: 'account', authority: 'present_user' } } : {}) })).toString('base64url');
   const credentials = { token: `fixture.${tokenBody}.signature`, encryption: null };
   const installedAccountId = noMachineGrant ? otherAccountId : computer === 'colleague' ? 'owner' : accountId;
-  const installedCredentials = { ...credentials, token: `fixture.${Buffer.from(JSON.stringify({ sub: installedAccountId })).toString('base64url')}.signature` };
+  const installedCredentials = composedDelivery ? credentials : { ...credentials, token: `fixture.${Buffer.from(JSON.stringify({ sub: installedAccountId })).toString('base64url')}.signature` };
   const sourceKeys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(52));
   const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(computer ? 53 : 52));
   const installation = { version: 1 as const, installationId: targetInstallation, createdAt: 1,
@@ -248,6 +297,7 @@ it.each([
   let reviewerBootstrap: import('./requesterSessionCredentials').AdmittedRequesterSessionBootstrap | undefined;
   let releaseSource: (() => Promise<void>) | undefined;
   let closeHome: (() => Promise<void>) | undefined;
+  let closeReviewerDaemon: (() => Promise<void>) | undefined;
   try {
     const homeRoutes = distinctProfiles ? await (async () => {
       const app = createAuthenticatedTestApp();
@@ -301,12 +351,15 @@ it.each([
     const machine = { ...machineSnapshot, kind: 'persistent', active: true, activeAt: Date.now(), installationId: installation.installationId,
       operationProtocolCapabilities: { ...machineSnapshot.operationProtocolCapabilities, ...(admittedGuest ? isolationCapability : {}) },
       storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
+      ...(composedDelivery ? { metadata: encodePlainMachineStoredContent({ host: 'Test Machine', platform: process.platform, happyCliVersion: 'test',
+        homeDir: happyHomeDir, happyHomeDir }), metadataVersion: 1, daemonState: encodePlainMachineStoredContent({ status: 'running' }), daemonStateVersion: 1 } : {}),
       access: { custodian: { accountId: target.custodianAccountId, displayName: 'Installed owner' }, role: target.role,
         resourceMode: 'plain', accessState: 'ready' }, ...machineRowKeysFixture(keys, installation.installationId) };
     const launchRequests: unknown[] = [];
     const receiverResults: unknown[] = [];
     const homeAdmissionRefusals: unknown[] = [];
     let preflightResult: unknown;
+    let spawnResult: unknown;
     let foreignStatus: number | undefined;
     const projections: unknown[] = [];
     const localMethods: string[] = [];
@@ -341,6 +394,15 @@ it.each([
         return result;
       }).finally(() => { if (directory) inLocalPreparation = false; });
     } };
+    let reviewerDaemon: Awaited<ReturnType<typeof startReviewerDaemon>> | null = null;
+    const openReviewerOnHome = async () => {
+      const running = await db.session.update({ where: { id: reviewerSession }, data: { active: true,
+        metadata: JSON.stringify({ machineId: targetMachine, path: happyHomeDir }) } });
+      expect(running).toMatchObject({ active: true, originDiscussionId: discussionId });
+      if (bornSession) bornSession = { ...bornSession, active: true, workDepth: 1 };
+      await db.accessKey.upsert({ where: { accountId_machineId_sessionId: { accountId, machineId: targetMachine, sessionId: reviewerSession } },
+        create: { accountId, machineId: targetMachine, sessionId: reviewerSession, data: 'plain-fixture' }, update: {} });
+    };
     const spawnLifecycleHandler = createSpawnNewSessionLifecycleActionHandler({ serverId: receiverServerId,
       // The launched process is the boundary: it reports that its Agent opened.
       stopSession: async () => true,
@@ -348,6 +410,7 @@ it.each([
       spawnSession: async options => {
         launchRequests.push(options);
         reviewerBootstrap = options.requesterSessionBootstrap;
+        if (reviewerDaemon) spawnResult = await reviewerDaemon.runtime.spawnSession(options);
         if (failure === 'requester_cleanup') {
           if (!reviewerBootstrap || !options.sessionCreationTag || !options.verifyRequesterMachineAdmissionCurrent) {
             throw new Error('Missing requester birth custody');
@@ -364,14 +427,7 @@ it.each([
           const { projectDaemonSpawnUnavailable } = await import('@/session/shared/spawnSessionContract');
           return projectDaemonSpawnUnavailable('requester_session_custody_unavailable', 'Requester Session custody unavailable');
         }
-        if (composedDelivery || admittedGuest) {
-          const running = await db.session.update({ where: { id: reviewerSession }, data: { active: true,
-            metadata: JSON.stringify({ machineId: targetMachine, path: happyHomeDir }) } });
-          expect(running).toMatchObject({ active: true, originDiscussionId: discussionId });
-          if (bornSession) bornSession = { ...bornSession, active: true, workDepth: 1 };
-          await db.accessKey.upsert({ where: { accountId_machineId_sessionId: { accountId, machineId: targetMachine, sessionId: reviewerSession } },
-            create: { accountId, machineId: targetMachine, sessionId: reviewerSession, data: 'plain-fixture' }, update: {} });
-        }
+        if (admittedGuest || composedDelivery) await openReviewerOnHome();
         return { type: 'success', sessionId: reviewerSession,
           sessionCreationOutcome: { disposition: 'created', organizationPlacement: { folderId: null, tagIds: [] } } };
     } });
@@ -396,7 +452,7 @@ it.each([
     const createExternal = createDaemonExternalActionExecution({
       params: { machineId: targetMachine, serverId: receiverServerId, serverBaseUrl: url, credentials: installedCredentials,
         getApiMachineForSessions: () => new Proxy({ getMachineEncryptionMode: () => 'plain' as const, invokeLocalMachineAction: localTransport.invoke, ...operations },
-          { get: (own, key) => key === 'then' ? undefined : key in own ? Reflect.get(own, key) 
+          { get: (own, key) => key === 'then' ? undefined : key in own ? Reflect.get(own, key)
             // Its other owners are built with the executor and stay unused here.
             : String(key).startsWith('create') ? () => unmounted(`apiMachine.${String(key)}`) : unmounted(`apiMachine.${String(key)}`) }) as never,
         resolveSessionSpawnDirectTargetTransport: () => launchTransport,
@@ -571,7 +627,8 @@ it.each([
       if (path === '/v1/account/profile') return answer({ id: accountId });
       if (path === '/v2/account/settings') return answer({ content: { t: 'plain', v: {} }, version: 1 });
       if (path === '/v1/account/encryption') return answer({ mode: 'plain', updatedAt: 1 });
-      if (path.endsWith('/execution-authorization/verify')) return answer({ ok: true });
+      if (path.endsWith('/execution-authorization/verify')) return failure === 'asking_ended'
+        ? { status: 401, data: { error: 'invalid_token' } } : answer({ ok: true });
       if (path === '/v1/account/encryption/currentness') return answer(currentness);
       if (path === `/v1/machines/${targetMachine}`) return answer({ machine });
       if (path === `/v1/machines/${targetMachine}/admission/verify`) return answer({ v: 1, ok: true });
@@ -646,6 +703,10 @@ it.each([
     vi.spyOn(axios, 'post').mockImplementation((path: string, body: unknown) => respond('POST', path, body));
     vi.spyOn(axios, 'put').mockImplementation((path: string, body: unknown) => respond('PUT', path, body));
     vi.spyOn(axios, 'request').mockImplementation(request => respond(request.method?.toUpperCase() ?? 'GET', request.url!, request.data));
+    // The other computer's own daemon admits the start and begins its launch.
+    reviewerDaemon = composedDelivery ? await startReviewerDaemon({ happyHomeDir, serverId: receiverServerId, serverHttpBaseUrl: url,
+      homeServerIdentityId: home, machineId: targetMachine, accountId, credentials: installedCredentials, installation }) : null;
+    closeReviewerDaemon = reviewerDaemon?.close;
     admitted = await requesterAccountOwner.admitRequesterAccountActionContext({ authorization: root,
       credentials, serverId, serverIdentityId: home, serverHttpBaseUrl: url, isCurrent: async () => true });
     if (!admitted) throw new Error('Missing fixture requester custody');
@@ -841,9 +902,16 @@ it.each([
     const outcome = result.ok && result.result && typeof result.result === 'object'
       ? { status: Reflect.get(result.result, 'status'), execution: Reflect.get(result.result, 'execution'),
         action: Reflect.get(result.result, 'actionExecutionStatus'), keys: Object.keys(result.result) } : result;
+    if (failure === 'asking_ended') {
+      expect(outcome, JSON.stringify({ outcome, paths })).not.toMatchObject({ status: 'executed' });
+      expect(methods).toEqual([]);
+      expect(launchRequests).toEqual([]);
+      expect(bornSession).toBeUndefined();
+      return;
+    }
     if (!noMachineGrant) expect(methods, JSON.stringify({ outcome, paths, receiverResults, homeAdmissionRefusals, warnings: warnings.mock.calls.map(([message, details]) => ({ message, details })),
       targetRefusals: diagnostic.mock.calls.filter(([message]) => message === '[MachineRPC] exact target refused').map(([, details]) => details) })).toContain(`${targetMachine}:${RPC_METHODS.SESSION_SPAWN_NEW}`);
-    const failureContext = JSON.stringify({ outcome, paths, methods, localMethods, receiverResults, homeAdmissionRefusals, projections, localPreflightResult, birthError,
+    const failureContext = JSON.stringify({ outcome, paths, methods, localMethods, receiverResults, spawnResult, homeAdmissionRefusals, projections, localPreflightResult, birthError,
       filesystemRefusals: warnings.mock.calls.filter(([message]) => message === '[Filesystem] Effect admission refused') });
     if (distinctProfiles && !noMachineGrant) {
       expect(preflightResult, failureContext).toBeDefined();
@@ -938,6 +1006,24 @@ it.each([
       replyTarget: { kind: 'message', messageId: quoteId },
     });
     if (composedDelivery) {
+      // Admitted there: the launch began and asked for what this fixture leaves out, a Preset's Account settings or the plugins.
+      expect(spawnResult, failureContext).toMatchObject({ errorDetail: choice === 'Claude Preset' ? { code: 'profile_launch_unavailable' }
+        : { failureCause: { actionCause: { phase: 'session.launch.plugin_runtime' } } } });
+      const launched = paths.length;
+      // This computer starts only its own person's Session: a start admitted for another Account or another computer stays refused.
+      const started = launchRequests[0] as SpawnSessionOptions;
+      const admittedHere = { serverId: receiverServerId, accountId, machineId: targetMachine, installationId: targetInstallation };
+      expect(started.requesterWorkAttributionV1).toEqual(admittedHere);
+      for (const [changed, code] of [
+        [{ accountId: otherAccountId }, null],
+        [{ machineId: sourceMachine, installationId: sourceInstallation.installationId }, 'requester_session_custody_machine_mismatch'],
+      ] as const) {
+        const refused = await reviewerDaemon!.runtime.spawnSession({ ...started, requesterWorkAttributionV1: { ...admittedHere, ...changed } })
+          .catch((error: unknown) => ({ thrown: error }));
+        expect(refused, JSON.stringify(refused)).toMatchObject(code ? { type: 'error', errorDetail: {
+          code: 'requester_session_custody_unavailable', failureCause: { code } } } : { thrown: { code: 'requester_session_not_current' } });
+      }
+      expect(paths.slice(launched).filter(path => /POST .*(sessions|access-keys)/.test(path))).toEqual([]);
       const authentication = createPresentUserSessionAccessAuthentication();
       const deliver = async (sessionId: string, machineId: string, localServerId: string, messageId: string) => {
         const observed = await inTx(tx => observePendingSessionFollowForDestinationInTx(tx, {
@@ -1026,6 +1112,7 @@ it.each([
   } finally {
     await releaseSource?.();
     await reviewerBootstrap?.dispose();
+    await closeReviewerDaemon?.();
     await closeHome?.();
     await admitted?.dispose();
     await rm(happyHomeDir, { recursive: true, force: true });

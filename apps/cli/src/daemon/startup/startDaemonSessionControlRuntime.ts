@@ -4957,10 +4957,20 @@ export async function startDaemonSessionControlRuntime(
           return requesterRuntimeUnavailable('requester_session_custody_runtime_unavailable');
         }
       }
+      let recoveryRefusal: unknown;
       const recovered = !options.requesterSessionBootstrap && existingSessionId && requesterRuntimeAccess
         ? await captureRequesterCurrentnessRefusal(() => resolveSessionAccountContext(existingSessionId,
-            options.requesterWorkAttributionV1, shutdownCancellationDomains.daemonWorkSignal))
+            options.requesterWorkAttributionV1, shutdownCancellationDomains.daemonWorkSignal).catch((error: unknown) => {
+              recoveryRefusal = error;
+              return null;
+            }))
         : null;
+      if (recoveryRefusal !== undefined) {
+        // The custody owner's own reason goes to the person; without one the refusal stays as thrown.
+        const reason = readRequesterSessionCustodyRefusalCode(recovered?.branch);
+        if (!reason || !isPluginError(recoveryRefusal) || recoveryRefusal.code !== 'requester_session_not_current') throw recoveryRefusal;
+        return requesterRuntimeUnavailable(reason);
+      }
       const requesterRuntime = options.requesterSessionBootstrap
         ? suppliedRequesterRuntime ?? await params.createRequesterSessionRuntimeContext?.(options.requesterSessionBootstrap) ?? null
         : recovered?.value ?? null;
