@@ -184,7 +184,7 @@ const RequesterAccountContextPurposeV1Schema = lazyZodSchema(() => z.union([
   }), request: z.union([WorkspaceSyncPrepareBetweenRequestV1Schema, OpenProjectInputV1Schema]) }),
 ]));
 // Name the extension's member schemas so declaration emit can reference them.
-import { SessionStartProvenanceV1Schema } from './sessionStartProvenanceV1.js';
+import { AdmittedSessionBirthSettingsV1Schema, SessionStartProvenanceV1Schema, SessionStartSettingsV1Schema } from './sessionStartProvenanceV1.js';
 import { MultiProviderPoolV1Schema } from '../../connect/multiProviderPoolV1.js';
 
 type ExternalActionRequesterInvocationV1Shape = {
@@ -206,12 +206,14 @@ type ExternalActionRequesterInvocationV1Shape = {
   defaultSessionId: z.ZodMiniOptional<z.ZodMiniString>;
   admittedPresetSecretBindingsV1: z.ZodMiniOptional<typeof AdmittedPresetSecretBindingsV1Schema>;
   admittedSessionRolesV1: z.ZodMiniOptional<typeof SessionRolesV1Schema>;
+  admittedSessionBirthSettings: z.ZodMiniOptional<typeof AdmittedSessionBirthSettingsV1Schema>;
   sessionCreationDefaults: z.ZodMiniOptional<z.ZodMiniObject<{
     context: typeof ManagedSessionDefaultsContextV1Schema;
     quietReport: z.ZodMiniOptional<typeof HelperQuietReportDecisionV1Schema>;
     sessionMessageCollect: z.ZodMiniOptional<z.ZodMiniNullable<typeof SessionMessageCollectDecisionV1Schema>>;
     defaultPermissionMode: typeof SessionSpawnNewInputV2Schema.shape.permissionMode;
     startProvenance: z.ZodMiniOptional<typeof SessionStartProvenanceV1Schema>;
+    startSettingsApplied: z.ZodMiniOptional<typeof SessionStartSettingsV1Schema>;
     multiProviderPool: z.ZodMiniOptional<z.ZodMiniNullable<typeof MultiProviderPoolV1Schema>>;
     unavailableDefaults: z.ZodMiniOptional<z.ZodMiniArray<typeof ActionExecuteFailureSchema>>;
     managedPresetAcquisition: z.ZodMiniOptional<typeof ManagedAcquireInputV1Schema>;
@@ -279,6 +281,7 @@ export const ExternalActionRequesterInvocationV1Schema: ReturnType<typeof z.exte
   defaultSessionId: z.optional(z.string().check(z.trim(), z.minLength(1))),
   admittedPresetSecretBindingsV1: z.optional(AdmittedPresetSecretBindingsV1Schema),
   admittedSessionRolesV1: z.optional(SessionRolesV1Schema),
+  admittedSessionBirthSettings: z.optional(AdmittedSessionBirthSettingsV1Schema),
   /** Creation-owner selection bound to this request by the existing private admission box. */
   sessionCreationDefaults: z.optional(z.strictObject({
     context: ManagedSessionDefaultsContextV1Schema,
@@ -286,6 +289,7 @@ export const ExternalActionRequesterInvocationV1Schema: ReturnType<typeof z.exte
     sessionMessageCollect: z.optional(z.nullable(SessionMessageCollectDecisionV1Schema)),
     defaultPermissionMode: SessionSpawnNewInputV2Schema.shape.permissionMode,
     startProvenance: z.optional(SessionStartProvenanceV1Schema),
+    startSettingsApplied: z.optional(SessionStartSettingsV1Schema),
     multiProviderPool: z.optional(z.nullable(MultiProviderPoolV1Schema)),
     unavailableDefaults: z.optional(z.array(ActionExecuteFailureSchema)),
     managedPresetAcquisition: z.optional(ManagedAcquireInputV1Schema),
@@ -369,6 +373,7 @@ export function projectExternalActionRequesterInvocationContextV1(
     ...(context.callerInputConstraints !== undefined ? { callerInputConstraints: context.callerInputConstraints } : {}),
     ...(workspaceWrites !== undefined ? { workspaceWrites } : {}),
     ...(context.defaultSessionId != null ? { defaultSessionId: context.defaultSessionId } : {}),
+    ...(context.admittedSessionBirthSettings ? { admittedSessionBirthSettings: context.admittedSessionBirthSettings } : {}),
     ...(context.sessionCreationDefaults ? { sessionCreationDefaults: context.sessionCreationDefaults } : {}),
     ...(context.admittedPresetSecretBindingsV1 ? { admittedPresetSecretBindingsV1: context.admittedPresetSecretBindingsV1 } : {}),
     ...(context.admittedSessionRolesV1 ? { admittedSessionRolesV1: context.admittedSessionRolesV1 } : {}),

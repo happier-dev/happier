@@ -30,6 +30,7 @@ import { SessionDraftStartAsV1Schema } from './authoredAgentChoiceV1.js';
 import { SessionIdentityAdditionsV1Schema } from '../identity/sessionBotV1.js';
 import { SessionPromptStackV1Schema } from '../context/sessionContextV1.js';
 import { SessionPlacementSelectionV1Schema } from '../creation/sessionPlacementSelectionV1.js';
+import { LeveledSettingChoicesV1Schema } from '../../teams/leveledSettingChoicesV1.js';
 
 type SessionAuthoringJsonPrimitive = null | string | number | boolean;
 export interface SessionAuthoringJsonObject {
@@ -171,6 +172,12 @@ export const SESSION_AUTHORING_FIELD_CATALOG = defineSessionAuthoringFields({
   memoryEnabled: {
     schema: z.optional(z.nullable(z.boolean())),
     description: 'Explicit creation-time Session memory choice; omission keeps the creation default.',
+    storageClass: 'template', draftStorage: 'sync', contexts: ['newSession'],
+    defaultSurface: 'hidden', defaultEditabilityByContext: { newSession: 'editable' },
+  },
+  startSettings: {
+    schema: z.optional(LeveledSettingChoicesV1Schema),
+    description: 'Choices explicitly authored for this Session start.',
     storageClass: 'template', draftStorage: 'sync', contexts: ['newSession'],
     defaultSurface: 'hidden', defaultEditabilityByContext: { newSession: 'editable' },
   },

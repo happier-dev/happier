@@ -112,11 +112,12 @@ afterEach(() => {
 
 it.each([
     { source: 'binding', target: 'host', explicit: undefined, expected: undefined, collect: null },
+    { source: 'binding', target: 'host', explicit: undefined, expected: undefined, collect: 7, requestCollect: 5 },
     { source: 'selection', target: 'host', explicit: undefined, expected: undefined, collect: undefined },
     { source: 'selection', target: 'guest', explicit: undefined, expected: 'off', collect: 7, unreadableTeam: true },
     { source: 'selection', target: 'guest', explicit: 'on', expected: 'on', collect: undefined },
     { source: 'selection', target: 'guest', explicit: 'on', expected: 'on', collect: 3, fixedTeam: true },
-] as const)('commits the browser Bot Team model and Codex sandbox ($source/$target/$explicit)', async ({ source, target, explicit, expected, collect, ...options }) => {
+] as const)('commits the browser Bot Team model and Codex sandbox ($source/$target/$explicit, start Collect=$requestCollect)', async ({ source, target, explicit, expected, collect, ...options }) => {
     const serverId = await addHomeWithoutRoleOverrides({ name: 'Birth Home', serverUrl: 'https://browser-birth.test',
         serverIdentityId: 'srv_birth', accountId: 'recipient', currentAccount: true, accountEncryptionMode: 'plain' });
     answerBirthMachineRead(serverId, target === 'guest' ? { environment: 'managed-guest', provisionerId: 'happier.machine.lima/lima' } : undefined);
@@ -137,6 +138,7 @@ it.each([
             options: { reasoning_effort: { value: 'minimal', updatedAtMs: 0 } },
             ...(explicit ? { nativeSandbox: explicit } : {}) },
         ...(source === 'binding' ? { teamCredentialBindings: [binding] } : { modelSelection: selection }),
+        ...('requestCollect' in options ? { startSettings: { sessionMessageCollect: { afterMinutes: options.requestCollect } } } : {}),
     });
     const boundary = createSessionMetadataHttpBoundary(() => ({}));
     let birthRequest: unknown;
@@ -174,10 +176,16 @@ it.each([
         expect(birthRequest).toHaveProperty('teamCredentialBindings', [binding]);
         expect(birthRequest).toHaveProperty('ownerMetadata.v.system.sessionCreationCorrespondenceV1.recipe.modelSelection', selection);
         expect(birthRequest).toHaveProperty('ownerMetadata.v.runtime.modelSelectionIntentV2', selection);
-        const afterMinutes = 'unreadableTeam' in options ? null : collect === undefined ? 2 : collect;
+        const afterMinutes = 'requestCollect' in options ? options.requestCollect
+            : 'unreadableTeam' in options ? null : collect === undefined ? 2 : collect;
         expect(birthRequest).toHaveProperty('ownerMetadata.v.runtime.sessionMessageCollect', {
             afterMinutes, ...('fixedTeam' in options ? { fixedAtBirth: true } : {}),
         });
+        if ('requestCollect' in options) {
+            expect(birthRequest).toHaveProperty('ownerMetadata.v.work.sessionStartSettingsV1.sessionMessageCollect', {
+                value: { afterMinutes }, source: 'request',
+            });
+        }
         expect(birthRequest).toHaveProperty('ownerMetadata.v.runtime.acpConfigOptionOverridesV1.overrides.reasoning_effort.value', 'minimal');
         if (expected) {
             expect(birthRequest).toHaveProperty('ownerMetadata.v.runtime.nativeSandbox', expected);

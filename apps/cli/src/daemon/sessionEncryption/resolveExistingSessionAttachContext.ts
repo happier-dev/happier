@@ -370,9 +370,14 @@ export async function buildExistingSessionAttachContext(params: Readonly<{
     : undefined;
   const existingSessionWorkspacePath = ownerMetadata?.workspace?.path?.trim() || null;
   const lastObservedMessageSeq = resolveLastObservedMessageSeq(params.rawSession);
+  // The signed Home read carries the owner's plain runtime projection for this restricted runner.
+  const quietInterval = params.restrictedRuntimeAdmission && mode === 'plain' && ownerMetadataEnvelope?.t === 'plain'
+    ? ownerMetadataEnvelope.v.runtime?.tellLeadWhenQuietAfterMs : undefined;
+  const snapshotMetadata = ownerLocalRuntimeMetadata ? metadataRecord : authorityMetadataRecord;
   const snapshot = buildAttachSnapshot({
     rawSession: params.rawSession,
-    metadataRecord: ownerLocalRuntimeMetadata ? metadataRecord : authorityMetadataRecord,
+    metadataRecord: snapshotMetadata && quietInterval !== undefined
+      ? { ...snapshotMetadata, tellLeadWhenQuietAfterMs: quietInterval } : snapshotMetadata,
     mode,
     sessionCrypto,
     restrictedRuntimeAdmission: params.restrictedRuntimeAdmission,

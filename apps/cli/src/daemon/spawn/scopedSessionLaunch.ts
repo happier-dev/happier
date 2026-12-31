@@ -37,7 +37,9 @@ export type ScopedSessionRequester = Readonly<{
   homeServerIdentityId: string;
   /** Kept so this Machine can run the Session again: the signed start, the start values, and references to its picks. */
   start?: Pick<ExternalActionExecutionAuthorizationV1, 'v' | 'token' | 'binding'>;
-  startValues?: Omit<RestrictedSessionStartValuesV1, 'creationSetup'>;
+  startValues?: Omit<RestrictedSessionStartValuesV1, 'creationSetup' | 'tellLeadWhenQuietAfterMs'>;
+  /** The effective interval from this Session's admission, carried again when it reopens. */
+  tellLeadWhenQuietAfterMs?: SpawnSessionOptions['tellLeadWhenQuietAfterMs'];
   /** The person's Role choice. Only the start supplies Role text. */
   role?: SessionRolesV1;
   /** Names the encrypted Session's key, which the Machine doesn't keep. */
@@ -78,7 +80,7 @@ export function readScopedConnectedAccountChoices(connectedServices: Parameters<
 type ScopedLaunchInput = Readonly<{
   token: string;
   options: Pick<SpawnSessionOptions, 'spawnActionContext' | 'scopedSessionReopen' | 'secretReferenceOverlay' | 'teamCredentialBindings'
-    | 'connectedServices' | 'initialSessionRolesV1' | keyof SessionStartLimits>;
+    | 'connectedServices' | 'initialSessionRolesV1' | 'tellLeadWhenQuietAfterMs' | keyof SessionStartLimits>;
 }>;
 
 /** The signed start this launch runs on, when it is one for this installation. */
@@ -97,27 +99,26 @@ export function readScopedSessionRequester(input: ScopedLaunchInput): ScopedSess
   const { v, token, binding } = authorization;
   const { serverIdentityId, accountId, machineId, installationId } = binding;
   const supplied = readAdmittedSessionStartValues(authorization);
+  const { creationSetup: _creationSetup, tellLeadWhenQuietAfterMs: movedInterval, ...retainedValues } = supplied ?? {};
+  const carrier = readRestrictedSessionBirthCarrier(authorization);
   // Without that person's sign-in the start brings only the Role it runs as, which is kept below.
-  let startValues = supplied && (readRestrictedSessionBirthCarrier(authorization)?.birth.credentials
-    ? supplied : { ...supplied, roles: undefined });
-  if (startValues?.creationSetup) {
-    // Initial setup is consumed by first start and has no use on reopening.
-    const { creationSetup: _creationSetup, ...retainedValues } = startValues;
-    startValues = retainedValues;
-  }
+  const startValues = supplied && (carrier?.birth.credentials ? retainedValues : { ...retainedValues, roles: undefined });
+  const tellLeadWhenQuietAfterMs = binding.movesSession && movedInterval !== undefined
+    ? movedInterval : options.tellLeadWhenQuietAfterMs;
   const sessionKeyDigest = readRestrictedSessionKeyDigest(authorization);
-  const guestWorkKey = readRestrictedSessionBirthCarrier(authorization)?.guestWorkKey;
+  const guestWorkKey = carrier?.guestWorkKey;
   const connected = ConnectedServicesBindingsIngressSchema.safeParse(options.connectedServices);
   const startConnectedAccounts = guestWorkKey && connected.success
     ? readRestrictedSpawnConnectedServiceSelectionV1({ connectedServices: connected.data })?.map(({ credential }) => credential)
     : undefined;
   const { secretReferenceOverlay, teamCredentialBindings, allowedTools, unlistedTools, nativeSandbox, approvalProfileId,
-    approvalProfileTeamOrGroupDerived, sessionMessageCollect, tellLeadWhenQuietAfterMs } = options;
+    approvalProfileTeamOrGroupDerived, sessionMessageCollect } = options;
   // A Role that may not write stays that way.
   const workspaceWrites = readSessionWorkspaceWritesV1({ workspaceWrites: options.workspaceWrites,
     ...(options.initialSessionRolesV1 ? { work: { sessionRolesV1: options.initialSessionRolesV1 } } : {}) });
   return { attribution: { serverId: serverIdentityId, accountId, machineId, installationId }, homeServerIdentityId: serverIdentityId,
     ...(sessionKeyDigest ? { sessionKeyDigest } : {}),
+    ...(tellLeadWhenQuietAfterMs === undefined ? {} : { tellLeadWhenQuietAfterMs }),
     ...(guestWorkKey ? { guestWorkKey, startConnectedAccounts } : {}),
     // A started Review has its own owner, which starts it again.
     ...(binding.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 ? { start: { v, token, binding }, ...(startValues ? { startValues } : {}),

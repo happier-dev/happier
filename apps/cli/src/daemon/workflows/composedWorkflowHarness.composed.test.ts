@@ -1131,6 +1131,9 @@ it.each([
     const metadata = buildCommittedLaunchMetadata({ options, directory, accountSettings: {} });
     if (authoredQuiet) expect(metadata).toMatchObject({
       lastNotifiedManagerSessionId: sessionId, tellLeadWhenQuietAfterMs: null,
+      work: { sessionStartSettingsV1: {
+        coordinationHelperQuietReport: { value: { afterMinutes: null }, source: 'step' },
+      } },
     });
     const sessionMetadata = { ...metadata, machineId, permissionMode: 'default',
       runtimeDescriptorV1: { v: 1, agentId: 'claude', agent: {} } };

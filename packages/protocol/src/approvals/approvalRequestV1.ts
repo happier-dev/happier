@@ -1,7 +1,8 @@
 import { isDiscussionTaskReturnLocalId } from '../discussions/content.js';
 import { ApprovedLaunchProfileV1Schema, readNestedSessionStartKindV1, readStartLaunchProfileIdV1 } from '../profiles/launchProfileRevisionV1.js';
 import { AdmittedPresetSecretBindingsV1Schema } from '../profiles/secretReferenceOverlayV1.js';
-import { isWorkspaceSyncRelationshipWriteActionId } from '../actions/actionIds.js';
+import { isWorkspaceSyncRelationshipWriteActionId, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '../actions/actionIds.js';
+import { AdmittedSessionBirthSettingsV1Schema } from '../sessions/creation/sessionStartProvenanceV1.js';
 import { readInitiatingActionCallerV1 } from '../actions/invocationAuthority.js';
 import * as zMini from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
@@ -925,6 +926,9 @@ function validateApprovalRequestLifecycle(
     && !(value.v === 2 && value.launchProfile)) {
     ctx.addIssue({ code: "custom", path: ['admittedPresetSecretBindingsV1'], message: 'Admitted Preset bindings require a Session start.' });
   }
+  if (value.v === 2 && value.admittedSessionBirthSettings !== undefined && value.actionId !== SESSION_SPAWN_NEW_ACTION_ID_V1) {
+    ctx.addIssue({ code: 'custom', path: ['admittedSessionBirthSettings'], message: 'Admitted birth settings require a Session start.' });
+  }
   if (value.v === 2 && value.admittedSessionRolesV1 !== undefined && !readSessionStartOperandV1(value.actionId, value.actionArgs)) {
     ctx.addIssue({ code: 'custom', path: ['admittedSessionRolesV1'], message: 'Admitted Session roles require a Session start.' });
   }
@@ -1031,6 +1035,7 @@ export const ApprovalRequestV2Schema: z.ZodMiniObject<{
   launchProfile: z.ZodMiniOptional<typeof ApprovedLaunchProfileV1Schema>;
   admittedPresetSecretBindingsV1: z.ZodMiniOptional<typeof AdmittedPresetSecretBindingsV1Schema>;
   admittedSessionRolesV1: z.ZodMiniOptional<typeof SessionRolesV1Schema>;
+  admittedSessionBirthSettings: z.ZodMiniOptional<typeof AdmittedSessionBirthSettingsV1Schema>;
   startedCrewRunRow: z.ZodMiniOptional<typeof StartedCrewRowV1Schema>;
   startedCrewRunRole: z.ZodMiniOptional<typeof ResolvedRoleV1Schema>;
   handoffTargetReplacementApproval: z.ZodMiniOptional<typeof HandoffTargetReplacementApprovalV1Schema>;
@@ -1084,6 +1089,7 @@ export const ApprovalRequestV2Schema: z.ZodMiniObject<{
   sessionCreationDirectoryApproval: zMini.optional(SessionCreationDirectoryApprovalV1Schema),
   admittedPresetSecretBindingsV1: zMini.optional(AdmittedPresetSecretBindingsV1Schema),
   admittedSessionRolesV1: zMini.optional(SessionRolesV1Schema),
+  admittedSessionBirthSettings: z.optional(AdmittedSessionBirthSettingsV1Schema),
   startedCrewRunRow: zMini.optional(StartedCrewRowV1Schema),
   startedCrewRunRole: zMini.optional(ResolvedRoleV1Schema),
   handoffTargetReplacementApproval: zMini.optional(HandoffTargetReplacementApprovalV1Schema),

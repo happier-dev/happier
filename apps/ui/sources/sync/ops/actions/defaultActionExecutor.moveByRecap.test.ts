@@ -107,7 +107,8 @@ describe("an encrypted Session moves to another person's computer", () => {
 
   async function world(options: Readonly<{ onBens?: boolean; fromGraces?: boolean; withoutFolder?: boolean; folderThere?: boolean; cancels?: boolean; readRefused?: boolean;
     sessionMode?: 'plain' | 'e2ee'; alreadyPlaced?: boolean; answerDuringStop?: boolean; guestCanOnlyUse?: boolean; restricted?: boolean; presetSource?: 'named' | 'crew';
-    launchRefusal?: Extract<SessionSpawnNewResultV1, { type: 'error' }>; conflictingTranscriptLinks?: boolean }> = {}) {
+    launchRefusal?: Extract<SessionSpawnNewResultV1, { type: 'error' }>; conflictingTranscriptLinks?: boolean;
+    quietInterval?: number | null }> = {}) {
     // Only the native dialog is replaced: it asks once before the first use of somebody else's computer.
     vi.spyOn(Modal, 'alertAsync').mockImplementation(async (_title, _message, buttons) => {
       steps.push('question');
@@ -149,7 +150,8 @@ describe("an encrypted Session moves to another person's computer", () => {
       }),
     } : options.presetSource === 'named' ? { profileId: presetId } : {};
     const openedMetadata = { ...admittedPreset, path: '/home/ada/app', host: 'ada.local', homeDir: '/home/ada', machineId: runsOn,
-      flavor: 'codex', permissionMode: 'default' as const, permissionModeUpdatedAt: 1, ...(options.withoutFolder ? { sessionDirectoryV1: { v: 1 as const, kind: 'managed' as const } } : {}) };
+      flavor: 'codex', permissionMode: 'default' as const, permissionModeUpdatedAt: 1,
+      ...(options.quietInterval === undefined ? {} : { tellLeadWhenQuietAfterMs: options.quietInterval }), ...(options.withoutFolder ? { sessionDirectoryV1: { v: 1 as const, kind: 'managed' as const } } : {}) };
     const linkedTranscript = {
       v: 1, agentId: 'codex', machineId: runsOn, remoteSessionId: 'native-conversation',
       source: { kind: 'codexHome', home: 'user' },
@@ -316,14 +318,17 @@ describe("an encrypted Session moves to another person's computer", () => {
         ...(options.withoutFolder ? {} : { targetPath: '/home/ben/app' }) }, context) };
   }
 
-  it.each([['in a folder', false], ['without a folder', true]] as const)('and is accepted there with its own id and key (%s)', async (_name, withoutFolder) => {
-    const { started, dataKey, move } = await world({ withoutFolder });
+  it.each([
+    ['in a folder', false, 180_000], ['without a folder', true, null],
+  ] as const)('and is accepted there with its own id and key (%s)', async (_name, withoutFolder, quietInterval) => {
+    const { started, dataKey, move } = await world({ withoutFolder, quietInterval });
     const result = await move();
     expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { status: { status: 'completed' } } });
     // Home confirms the source before the App stops it.
     expect(steps).toEqual([...(withoutFolder ? [] : ['folder']), 'question', 'sign', 'stop', 'start']);
     expect(started[0]?.birth.sessionId).toBe(SESSION);
     expect(decodeBase64(started[0]!.birth.sessionDataKey)).toEqual(dataKey);
+    expect(started[0]?.box.startValues?.tellLeadWhenQuietAfterMs).toBe(quietInterval);
     expect(started[0]?.input).toMatchObject({ directory: withoutFolder ? { kind: 'managed' } : { kind: 'path', path: '/home/ben/app' } });
   });
 

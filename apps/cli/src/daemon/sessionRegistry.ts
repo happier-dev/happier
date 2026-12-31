@@ -22,7 +22,7 @@ import { ExternalSessionsAgentIdSchema, ExternalSessionsSourceSchema } from '@ha
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { SecretReferenceOverlayV1Schema } from '@happier-dev/protocol/profiles/secretReferenceOverlayV1';
 import { SessionRolesV1Schema, type SessionRolesV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
-import { RetainedRestrictedSessionStartValuesV1Schema } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
+import { RestrictedSessionStartValuesV1Schema, RetainedRestrictedSessionStartValuesV1Schema } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import { ApprovalProfileIdV1Schema, READ_ONLY_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/approvalProfileIdV1';
 import { SessionMessageCollectBirthV1Schema } from '@happier-dev/protocol/teams/leveledSettingsV1';
 import { SessionTeamCredentialBindingIntentsV1Schema, replaceProviderModelCredentialBinding } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
@@ -102,6 +102,7 @@ const ScopedSessionRequesterSchema = lazyZodSchema(() => z.strictObject({
   // The start the Home signed for this person and this installation.
   start: z.optional(ExternalActionExecutionAuthorizationV1Schema),
   startValues: z.optional(RetainedRestrictedSessionStartValuesV1Schema),
+  tellLeadWhenQuietAfterMs: RestrictedSessionStartValuesV1Schema.shape.tellLeadWhenQuietAfterMs,
   // The Role the start chose, with its text and notes. A change while the Session runs removes it.
   role: z.optional(SessionRolesV1Schema),
   // Which key the person's device sealed for the Session; not the key.

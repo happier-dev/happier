@@ -81,6 +81,10 @@ const ownerStartProvenanceReadSchema = createStoredReadSchema(
   SessionOwnerMetadataV1Schema.shape.work._zod.def.innerType.shape.sessionStartProvenanceV1,
 );
 
+const ownerStartSettingsReadSchema = createStoredReadSchema(
+  SessionOwnerMetadataV1Schema.shape.work._zod.def.innerType.shape.sessionStartSettingsV1,
+);
+
 function readMetadataView(value: unknown): SessionOwnerMetadataViewRead {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
     ? Object.freeze({ kind: 'available' as const, metadata: value as Metadata })
@@ -127,5 +131,10 @@ export function readSessionOwnerMetadataViewPreferences(
 
 export function readSessionOwnerMetadataStartProvenance(metadata: unknown) {
   const parsed = ownerStartProvenanceReadSchema.safeParse(readOwnerWorkField(metadata, 'sessionStartProvenanceV1'));
+  return parsed.success ? parsed.data ?? null : null;
+}
+
+export function readSessionOwnerMetadataStartSettings(metadata: unknown) {
+  const parsed = ownerStartSettingsReadSchema.safeParse(readOwnerWorkField(metadata, 'sessionStartSettingsV1'));
   return parsed.success ? parsed.data ?? null : null;
 }

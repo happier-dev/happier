@@ -186,7 +186,8 @@ export function settleApprovalRequestReplayInputs(request: ApprovalRequest, exec
   const executionOriginV1 = settleApprovalExecutionOriginReplayInputsV1(request.executionOriginV1);
   const automaticChecks = request.automaticChecks;
   const humanDecision = automaticChecks?.humanDecision;
-  const { admittedSessionRolesV1: _sessionRoles, startedCrewRunRow: _crewRow, startedCrewRunRole: _crewRole, ...receiptSubject } = settled;
+  const { admittedSessionRolesV1: _sessionRoles, startedCrewRunRow: _crewRow, startedCrewRunRole: _crewRole,
+    admittedSessionBirthSettings: _birthSettings, ...receiptSubject } = settled;
   return { ...receiptSubject, requestInputDigest, executionOriginV1,
     ...(request.launchProfile ? { launchProfile: projectApprovedLaunchProfileReceiptV1(request.launchProfile) } : {}),
     ...(Object.keys(settledReceiptV1).length ? { settledReceiptV1 } : {}),

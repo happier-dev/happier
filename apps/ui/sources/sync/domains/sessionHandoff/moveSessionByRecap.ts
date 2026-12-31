@@ -6,7 +6,7 @@ import { HandoffWorkspaceOutcomeV1Schema, type HandoffWorkspaceActionV1 } from '
 import { resolveSessionHandoffSourceMachine } from '@happier-dev/protocol/sessions/control/handoff/resolveSourceMachine';
 import type { SessionHandoffActionResultV1 } from '@happier-dev/protocol/sessions/control/handoff/handoffSchemas';
 import { readSessionDirectoryKind } from '@happier-dev/protocol/sessions/metadata/directory';
-import { projectCopiedSessionStart, projectSessionStartRecap } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
+import { projectCopiedSessionStart, projectSessionStartRecap, RestrictedSessionStartValuesV1Schema } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import type { SessionSentSecretsV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import type { SessionSpawnNewInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import type { MachineAccessRoleV1 } from '@happier-dev/protocol/machines/machineAccessV1';
@@ -321,10 +321,13 @@ export async function moveSessionByRecap(input: Readonly<{
             const startInput = handoff && targetPath
                 ? { ...moved, start: { ...moved.start, directory: { kind: 'path' as const, path: targetPath } } } : moved;
             const current = readSessionOwnerMetadataView(session);
+            const { data: tellLeadWhenQuietAfterMs } = RestrictedSessionStartValuesV1Schema.shape.tellLeadWhenQuietAfterMs
+                .safeParse(current?.tellLeadWhenQuietAfterMs);
             const recap = projectSessionStartRecap({ maxSeedChars,
                 sessionRollbackRangesV1: current?.sessionRollbackRangesV1, forkV1: current?.forkV1 });
             let started = await input.startThere(startInput, { movesSession: {
                 sessionId: session.id, sourceMachineId, dataKey, recap,
+                ...(tellLeadWhenQuietAfterMs === undefined ? {} : { tellLeadWhenQuietAfterMs }),
                 onSecretsSent: secrets => { sentSecrets = secrets; },
                 leave: leftAtSeq === undefined ? leave : async () => leftAtSeq,
                 ...(handoff ? { handoff } : {}),

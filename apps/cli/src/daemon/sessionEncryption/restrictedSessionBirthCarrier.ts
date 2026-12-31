@@ -28,7 +28,8 @@ type OpenedRestrictedSessionStart = Readonly<{
   /** This computer started the Session itself, as a step of an encrypted guest's Run it holds the key of. */
   workflowStep?: Readonly<WorkflowStepOrigin & {
     recipientFingerprint: string;
-    sealOwnerMetadata?(dataKey: Uint8Array, profile: SessionStartApprovalProfile):
+    sealOwnerMetadata?(dataKey: Uint8Array, selected: SessionStartApprovalProfile
+      & Pick<SessionOwnerMetadataV1, 'work'> & Pick<NonNullable<SessionOwnerMetadataV1['runtime']>, 'sessionMessageCollect'>):
       RestrictedSessionBirthV1['ownerMetadata'];
     publish(sessionId: string): Promise<void>;
   }> | undefined;
@@ -56,6 +57,11 @@ export function readRestrictedSessionBirthCarrier(authorization: ExternalActionE
 
 export function readRestrictedSessionWorkflowStep(authorization: ExternalActionExecutionAuthorizationV1): WorkflowStepOrigin | undefined {
   return admittedStarts.get(authorization)?.workflowStep;
+}
+
+export function readAdmittedSessionStartSettings(authorization: ExternalActionExecutionAuthorizationV1 | undefined) {
+  const start = authorization && admittedStarts.get(authorization);
+  return start?.startValues?.sessionStartSettings;
 }
 
 export function readAdmittedSessionStartValues(authorization: ExternalActionExecutionAuthorizationV1): RestrictedSessionStartValuesV1 | undefined {

@@ -14,6 +14,7 @@ import {
     type SessionSpawnNewHomeActionInputV2,
 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { canCloudAgentFollowPermissionV1, parseAgentPermissionIntentV1Alias } from '@happier-dev/protocol/runtime/permissionIntentV1';
+import { CLOUD_SESSION_START_SETTINGS_UNSUPPORTED } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { buildSessionSpawnInitialInputLocalIdV1 } from '@happier-dev/protocol/sessions/messages/spawnedFirstTurn';
 import { hasSessionInputContentV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAuthoringV1';
 import type { SessionSpawnNewHomeActionSuccessV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
@@ -79,6 +80,10 @@ export async function commitAdmittedHomeCloudStart(params: Readonly<{
     const existing = await db.session.findUnique({
         where: { accountId_tag: { accountId: requester.accountId, tag: identity.sessionCreationTag } }, select: { id: true },
     });
+    if (!existing && Object.keys(input.startSettings ?? {}).some(id => id !== SESSION_MESSAGE_COLLECT_SETTING_ID)) {
+        throw new PluginError({ code: CLOUD_SESSION_START_SETTINGS_UNSUPPORTED, effectAttempted: false,
+            message: 'One-start work settings are unavailable for Cloud Sessions.' });
+    }
     if (!existing && input.initialTriggers?.definitions.length
         && (!requester.authentication.verifiedPresentAccountCredential || origin)) {
         throw new PluginError({ code: 'present_user_required', effectAttempted: false });
@@ -88,7 +93,7 @@ export async function commitAdmittedHomeCloudStart(params: Readonly<{
         || !retained.ownerEnvelope.v.runtime?.cloudBrokerStartOperationId)) {
         throw new PluginError({ code: 'broker_operation_unavailable', effectAttempted: false });
     }
-    const sessionMessageCollect = existing ? undefined : await resolveFreshSessionCollect();
+    const sessionBirthSettings = existing ? undefined : await resolveFreshSessionCollect();
     const scope = { kind: 'creation' as const, creationKey: identity.creationKey };
     if (!input.deferInitialInput) {
         await retireUnboundHomeSessionInputPictures({
@@ -122,7 +127,7 @@ export async function commitAdmittedHomeCloudStart(params: Readonly<{
             preparedSessionId: brokerProof?.requester.sessionId ?? undefined,
             brokerStart: brokerProof && { operationId: brokerProof.operationId, expiresAt: brokerProof.expiresAt,
                 localId: buildSessionSpawnInitialInputLocalIdV1(identity) },
-            accountSettings: params.accountSettings ?? undefined, sessionMessageCollect,
+            accountSettings: params.accountSettings ?? undefined, ...sessionBirthSettings,
             birth: {
                 ...encryptionPolicy,
                 accountId: requester.accountId, tag: identity.sessionCreationTag, accountEncryptionMode: params.accountEncryptionMode,
@@ -160,15 +165,21 @@ export async function commitAdmittedHomeCloudStart(params: Readonly<{
         const settings = accountEncryptionMode === 'plain'
             ? projectStoredAccountLeveledSettingsV1(accountSettings ?? undefined)
             : input.sessionMessageCollect && { [SESSION_MESSAGE_COLLECT_SETTING_ID]: input.sessionMessageCollect };
-        const choice = resolveSessionBirthSettingsV1({
+        const requested = input.startSettings?.[SESSION_MESSAGE_COLLECT_SETTING_ID];
+        const decision = resolveSessionBirthSettingsV1({
             homeDefaults: home.defaults,
+            nearer: [{ source: 'request', settings: input.startSettings }],
             memberDefaults: { settings },
             readFailures: {
                 home: home.failure,
                 member: accountEncryptionMode === 'plain' && accountSettings === null ? defaultsUnavailable : undefined,
             },
-        }).sessionMessageCollect;
-        return projectSessionMessageCollectBirthV1(choice);
+        }, {}, requested ? { record: { admitted: {} } } : undefined);
+        const collectRecord = decision.startSettingsApplied?.[SESSION_MESSAGE_COLLECT_SETTING_ID];
+        return {
+            sessionMessageCollect: projectSessionMessageCollectBirthV1(decision.sessionMessageCollect),
+            ...(collectRecord ? { startSettingsApplied: { [SESSION_MESSAGE_COLLECT_SETTING_ID]: collectRecord } } : {}),
+        };
     }
 
     async function prepareNewSession() {

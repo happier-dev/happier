@@ -377,6 +377,9 @@ export async function commitDaemonLaunchSession(input: Readonly<{
     const creationOutcome = { disposition: birth.created ? 'created' as const : 'rejoined' as const,
       organizationPlacement: birth.organizationPlacement };
     const { secretReferenceOverlay: _selectedGrants, ...launchOptions } = admittedOptions;
+    const storedQuietInterval = existingSessionId === undefined ? undefined : snapshot.metadata.tellLeadWhenQuietAfterMs;
+    const quietInterval = storedQuietInterval === undefined ? requester?.tellLeadWhenQuietAfterMs : storedQuietInterval;
+    if (quietInterval !== undefined) launchOptions.tellLeadWhenQuietAfterMs = quietInterval;
     if ((requester?.guestWorkKey || mayUsePreviouslyLentAccounts) && connectedServices.data) {
       // Only a later pick gives Automatic a meaning here. Resolve it to the loan for this launch.
       const bindingsByServiceId = Object.fromEntries(Object.entries(connectedServices.data.bindingsByServiceId)
@@ -418,6 +421,7 @@ export async function commitDaemonLaunchSession(input: Readonly<{
         snapshot: { ...snapshot, sessionCreationOutcome: creationOutcome,
           ...(grants.teamModel ? { acceptedTeamCredentialBinding: grants.teamModel.binding } : {}),
           metadata: { ...keepSessionStartLimits(launchMetadata(reopenIdentity ?? birthIdentity), snapshot.metadata),
+            ...(quietInterval === undefined ? {} : { tellLeadWhenQuietAfterMs: quietInterval }),
             ...('replaySeedV1' in attach ? { replaySeedV1: attach.replaySeedV1 } : copied ? { replaySeedV1: copied } : {}) } },
       },
       options: { ...launchOptions, existingSessionId: birth.sessionId,
@@ -685,6 +689,7 @@ export function withoutFreshSessionCreationFields(options: SpawnSessionOptions):
     preparedFinalSessionId: _preparedFinalSessionId,
     initialTitle: _initialTitle,
     startProvenance: _startProvenance,
+    startSettingsApplied: _startSettingsApplied,
     authoringOrigin: _authoringOrigin,
     identity: _initialIdentity,
     memoryEnabled: _initialMemoryEnabled,

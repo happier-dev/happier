@@ -228,6 +228,28 @@ describe('Session spawn first-dispatch placement origin', () => {
         expect(outgoing[0]?.params).toMatchObject({ organizationPlacement: { folderId: 'section-a', tagIds: ['tag-a'] } });
     });
 
+    it.each([true, false])('sends a start-scoped choice only when authored (%s)', async authored => {
+        await fetchAndApplyMachines({
+            credentials: { token }, encryption: null, machineDataKeys: new Map(),
+            request: async () => Response.json([{
+                ...createPlainMachineRowFixture({ id: 'machine-a', accountId: 'alice' }),
+                operationProtocolCapabilities: { sessionSpawn: { protocolVersions: [1] } },
+                operationProtocolCapabilitiesRevision: 1,
+            }]),
+            applyMachines: (machines, replace) => getStorage().getState().applyMachines(machines, replace, { sourceServerId: serverId }),
+            replace: true,
+        });
+        const startSettings = { coordinationHelperQuietReport: { afterMinutes: 3 } };
+        const result = await createDefaultActionExecutor().execute('session.spawn_new', {
+            ...buildSpawnInput(serverId), ...(authored ? { startSettings } : { startSettings: {} }),
+        }, { surface: 'ui', serverId });
+
+        expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { type: 'success' } });
+        expect(outgoing).toHaveLength(1);
+        if (authored) expect(outgoing[0]?.params).toHaveProperty('startSettings', startSettings);
+        else expect(outgoing[0]?.params).not.toHaveProperty('startSettings');
+    });
+
     it('returns a typed update requirement before dispatching a Saved Secret overlay to a V1 daemon', async () => {
         await fetchAndApplyMachines({
             credentials: { token }, encryption: null, machineDataKeys: new Map(),

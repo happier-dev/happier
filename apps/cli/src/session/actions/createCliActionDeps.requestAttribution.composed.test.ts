@@ -848,6 +848,100 @@ describe('CLI input requester through protected custody and danger approval', ()
       });
     });
 
+  it('keeps the approved quiet interval after the Account default changes', async () => {
+    const startSettings = { coordinationHelperQuietReport: { afterMinutes: 4 } };
+    let defaultMinutes = 3;
+    let settingsVersion = 1;
+    const { credentials: accountCredentials, spawned } = installHomeBoundary('plain');
+    const credentials = { ...accountCredentials, credentialProvenance: 'stored_session' as const };
+    installBirthMachine();
+    const readHome = vi.mocked(axios.get).getMockImplementation()!;
+    vi.mocked(axios.get).mockImplementation(async (url, options) => {
+      const path = new URL(String(url)).pathname;
+      if (path === '/v1/account/encryption/currentness') return { status: 200,
+        data: createAccountEncryptionCurrentnessFixture({ mode: 'plain', settingsVersion }) };
+      if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+      if (path === '/v2/account/settings') return { status: 200, data: { version: settingsVersion,
+        content: { t: 'plain', v: { coordinationHelperQuietReport: { afterMinutes: defaultMinutes } } } } };
+      if (path === '/v1/account/entity-rows/connected-accounts/purposes') return { status: 200, data: { status: 'present', revision: 1,
+        content: { t: 'plain', v: { key: 'purposes', value: { v: 1, bindings: [] } } } } };
+      return await readHome(url, options);
+    });
+    vi.spyOn(axios, 'request').mockImplementation(async ({ method, url }) => {
+      const path = new URL(String(url)).pathname;
+      if (method === 'POST' && path === '/v1/home/governance/get') return { status: 200, data: { homeDefaults: null } };
+      if (method === 'GET' && path === AUTOMATION_ACTION_INDEX_HTTP_PATH_V1) {
+        return { status: 200, data: ActionAutomationIndexV1Schema.parse({ v: 1, rows: [] }) };
+      }
+      throw new Error(`Unexpected Home Action: ${method} ${url}`);
+    });
+    const refresh = () => bootstrapAccountSettingsContext({ credentials, mode: 'blocking', refresh: 'force', allowCacheFallback: false });
+    expect((await refresh()).settings.coordinationHelperQuietReport).toEqual({ afterMinutes: 3 });
+
+    const births: ReturnType<typeof spawned>[] = [];
+    const deps = createCliActionDeps({ token, credentials, sessionId, mode: 'plain', ctx: null, serverId, serverIdentityId: serverId,
+      sessionSpawnDirectTargetTransport: { machineId, prepare: async () => preparedTarget,
+        readMachineMetadataSnapshot: () => ({ status: 'ready', metadataVersion: 1, metadata: {} }),
+        spawnedSession: {
+          spawn: async options => {
+            const request = SpawnDaemonSessionRequestSchema.parse(options);
+            births.push(spawned({ ...pickDefinedSpawnSessionOptions(request), directory: request.directory }));
+            return { type: 'success', sessionId,
+              sessionCreationOutcome: { disposition: 'created', organizationPlacement: { folderId: null, tagIds: [] } } };
+          },
+          resolveSpawnSessionByNonce: async () => ({ status: 'not_found' }),
+        },
+      },
+    });
+    let approval: ApprovalRequest | null = null;
+    const artifactId = 'quiet-choice';
+    const executor = createActionExecutor({
+      ...deps,
+      approvalsCreate: async ({ request }) => { approval = ApprovalRequestV2Schema.parse(request); return { artifactId }; },
+      approvalsGet: async () => approval,
+      approvalsUpdate: async ({ request }) => {
+        if (!approval) throw new Error('Missing Approval');
+        const result = decideApprovalRequestTransition(approval, request);
+        if (!result.ok) return result;
+        approval = ApprovalRequestV2Schema.parse(request);
+        return { ok: true };
+      },
+      isApprovalExecutionOriginCurrent: createDaemonApprovalExecutionOriginCurrentnessFromCredentials({
+        credentials, machineId, serverId, serverApiUrl: resolveServerHttpBaseUrl(),
+        resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: serverId, machineId }),
+      }),
+    });
+    const target = { serverId, machineId };
+    const proposed = await executor.execute('session.spawn_new', {
+      creationKey: 'approved-quiet-start', executionTarget: target, startSettings, manager: { sessionId },
+      directory: { kind: 'path', path: '/workspace' },
+      agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+      connectedServices: { v: 2, bindingsByServiceId: {} }, memoryEnabled: false,
+    }, {
+      surface: 'voice', authority: 'account_automation', actionCaller: { kind: 'host' }, ...target,
+      serverIdentityId: serverId, runtimeAccountId: accountId,
+      actionsSettings: { v: 1, actions: { 'session.spawn_new': { approvalRequiredSurfaces: ['voice'] } } },
+    });
+    expect(proposed, JSON.stringify(proposed)).toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId } });
+    expect(approval).toMatchObject({ status: 'open', actionArgs: { startSettings } });
+    expect(births).toEqual([]);
+
+    defaultMinutes = 8;
+    settingsVersion = 2;
+    expect((await refresh()).settings.coordinationHelperQuietReport).toEqual({ afterMinutes: 8 });
+    const decision = await executor.execute('approval.request.decide', { artifactId, decision: 'approve' }, {
+      surface: 'ui', authority: 'present_user', serverId, serverIdentityId: serverId, runtimeAccountId: accountId,
+    });
+    expect(decision, JSON.stringify(decision)).toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true } } });
+    expect(births).toHaveLength(1);
+    expect(createSessionOwnerMetadataV1({ metadata: births[0] })).toMatchObject({
+      ok: true, ownerMetadata: {
+        runtime: { tellLeadWhenQuietAfterMs: 240_000 },
+        work: { sessionStartSettingsV1: { coordinationHelperQuietReport: { value: startSettings.coordinationHelperQuietReport, source: 'request' } } },
+      },
+    });
+  });
+
   // A fork starts without a message: what the guest's Agent sends there next is its first input.
   it.each(['session.spawn_new', 'session.input.handoff', 'session.message.send'] as const)('keeps the guest\u2019s limits in a Session their Agent starts, until the owner types there (%s)', async actionId => {
     const { credentials, accept, accepted, acceptedLocalIds, spawned } = installHomeBoundary('e2ee');

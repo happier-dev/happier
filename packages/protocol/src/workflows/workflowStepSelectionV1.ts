@@ -21,7 +21,7 @@ export { WorkflowStepSelectionV1Schema, type WorkflowStepSelectionV1 } from './w
 
 export type WorkflowResolvedStepSelectionV1 = Omit<WorkflowStepSelectionV1, 'roleId' | 'engine' | 'participant' | 'executionTarget' | 'connectedServices' | 'settings'>
   & Readonly<{ connectedServices?: ConnectedServiceBindingsV2 | null }>
-  & Pick<WorkflowAcceptedStepExecutionSelectionV1, 'workspaceWrites' | 'helperQuietReport' | 'sessionMessageCollect' | 'profileRevision'>;
+  & Pick<WorkflowAcceptedStepExecutionSelectionV1, 'workspaceWrites' | 'helperQuietReport' | 'sessionMessageCollect' | 'profileRevision' | 'startSettingsApplied'>;
 
 /** Host context for the default engine; bindings stay in the existing leaf selection. */
 export type WorkflowRoleSelectionContextV1 = Omit<ResolveRoleSelectionV1Input, 'roleId'> & Readonly<{

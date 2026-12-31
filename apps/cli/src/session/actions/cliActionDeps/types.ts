@@ -413,6 +413,7 @@ export type CliActionDepsParams = Readonly<{
       quietReport?: NonNullable<NonNullable<ActionExecutorContext['sessionCreationDefaults']>['quietReport']>;
       /** The accepted Workflow's receiving Session setting, including legacy omission. */
       sessionMessageCollect?: NonNullable<ActionExecutorContext['sessionCreationDefaults']>['sessionMessageCollect'];
+      startSettingsApplied?: NonNullable<ActionExecutorContext['sessionCreationDefaults']>['startSettingsApplied'];
       /** The original startup operation's admitted requester owns attached Automation credentials. */
       workflowRequesterCustody?: CliActionDepsParams['workflowRequesterCustody'];
       /** The original startup owner retains exact launch-retirement evidence. */

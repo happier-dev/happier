@@ -1374,6 +1374,9 @@ export type ActionExecutorContext = Readonly<{
   /** A person's local lead-memory reader for their scoped Crew start. */
   readCrewLeadMemory?: (signal?: AbortSignal) => Promise<import('../../sessions/context/sessionContextV1.js').SessionBirthMemoryV1>;
 
+  /** Private work settings from this Session start's durable admission. */
+  admittedSessionBirthSettings?: import('../../sessions/creation/sessionStartProvenanceV1.js').AdmittedSessionBirthSettingsV1;
+
   /** One creation-owner context load, retained within this invocation only. */
   sessionCreationDefaults?: Readonly<{
     context: import('../../teams/managedDefaults.js').ManagedSessionDefaultsContext;
@@ -1382,6 +1385,7 @@ export type ActionExecutorContext = Readonly<{
     /** Null records a start previously admitted without a Collect decision. */
     sessionMessageCollect?: import('../../teams/managedDefaults.js').SessionMessageCollectDecisionV1 | null;
     defaultPermissionMode?: SessionSpawnNewInputV2['permissionMode'];
+    startSettingsApplied?: import('../../sessions/creation/sessionStartProvenanceV1.js').SessionStartSettingsV1;
     startProvenance?: import('../../sessions/creation/sessionStartProvenanceV1.js').SessionStartProvenanceV1;
     multiProviderPool?: import('../../connect/multiProviderPoolV1.js').MultiProviderPoolV1 | null;
     unavailableDefaults?: readonly ActionExecuteFailure[];

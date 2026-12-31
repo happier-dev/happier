@@ -3,11 +3,12 @@ import { ProviderDefaultModelSelectionsByAgentTargetKeyV1Schema } from '../../pr
 import type { ActiveConnectedAccountPoolMemberV4, QualifiedConnectedAccountGroupRef } from '../../connect/qualifiedConnectedAccountsV4.js';
 import { createSharedPoolRunSignInRefusalV1, packWorkflowStartContentV1, resolveSharedPoolStartModelV1, type WorkflowRunSignInsV1 } from '../../workflows/workflowRunSignInsV1.js';
 import { z } from '../../zodRuntimePolicy.js';
+import { AdmittedSessionBirthSettingsV1Schema, type SessionStartSettingsV1 } from './sessionStartProvenanceV1.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { projectSessionApprovalProfilePolicyV1, SessionApprovalProfilePolicyV1Schema, type ApprovalProfileV1, type SessionApprovalProfilePolicyV1 } from '../../actions/approvalProfileActionRowV1.js';
-import { SessionMessageCollectBirthV1Schema } from '../../teams/leveledSettingsV1.js';
+import { HELPER_QUIET_REPORT_SETTING_ID, SessionMessageCollectBirthV1Schema, type LeveledSettingChoicesV1 } from '../../teams/leveledSettingsV1.js';
 import type { ActionExecuteFailure } from '../../actions/actionExecutionResult.js';
-import type { SessionSentSecretsV1 } from '../metadata/sessionMetadataSchemasV1.js';
+import { SessionOwnerMetadataV1Schema, type SessionSentSecretsV1 } from '../metadata/sessionMetadataSchemasV1.js';
 import { parseSavedSecretRefV1 } from '../../account/settings/savedSecretReferenceV1.js';
 import type { AcpCatalogDefinitionV1 } from '../../acp/catalog/catalogSchemasV1.js';
 import { listSelectedProviderSessionGrantsV1, SelectedProviderConnectionWithoutCredentialsV1Schema, type selectProviderConnectionForActionV1 } from '../../providers/connections/selectedConnectionV1.js';
@@ -260,6 +261,7 @@ const RestrictedSessionStartValuesObjectV1Schema = lazyZodSchema(() => z.strictO
   defaultsByAgentTargetKey: z.optional(SessionHelperConnectedAccountDefaultsV1Schema),
   providerDefaultModelSelectionsByAgentTargetKeyV1: z.optional(ProviderDefaultModelSelectionsByAgentTargetKeyV1Schema),
   sessionMessageCollect: z.optional(SessionMessageCollectBirthV1Schema),
+  sessionStartSettings: z.optional(AdmittedSessionBirthSettingsV1Schema),
   provider: z.optional(SelectedProviderConnectionWithoutCredentialsV1Schema),
   /** The tool servers this start would use. */
   mcp: z.optional(RestrictedStartToolServersV1Schema),
@@ -290,6 +292,8 @@ const RestrictedSessionStartValuesObjectV1Schema = lazyZodSchema(() => z.strictO
   discussion: z.optional(HeldDiscussionV1Schema),
   /** Setup for the newly rented computer, carried only inside the sealed first start. */
   creationSetup: z.optional(ManagedMachineForegroundCreationSetupV1Schema),
+  /** The already-effective quiet report interval of the same encrypted Session being moved. */
+  tellLeadWhenQuietAfterMs: SessionOwnerMetadataV1Schema.shape.runtime._zod.def.innerType.shape.tellLeadWhenQuietAfterMs,
   /** For a Session that moves here, or copies another one's conversation: what its person's own computer would know when it writes the Agent's recap. */
   recap: z.optional(z.strictObject({
     maxSeedChars: z.optional(HappierReplayWritableMaxSeedCharsSchema),
@@ -320,12 +324,22 @@ const helperLoanEvaluationError = 'Helper account choices require evaluation for
 export const RestrictedSessionStartValuesV1Schema = lazyZodSchema(() => RestrictedSessionStartValuesObjectV1Schema.check(
   z.refine(helperLoanTargetsWereEvaluated, helperLoanEvaluationError),
 ));
-export type RetainedRestrictedSessionStartValuesV1 = Omit<RestrictedSessionStartValuesV1, 'creationSetup'>;
+export type RetainedRestrictedSessionStartValuesV1 = Omit<RestrictedSessionStartValuesV1, 'creationSetup' | 'tellLeadWhenQuietAfterMs'>;
 export const RetainedRestrictedSessionStartValuesV1Schema: z.ZodMiniType<RetainedRestrictedSessionStartValuesV1> =
-  lazyZodSchema(() => z.omit(RestrictedSessionStartValuesObjectV1Schema, { creationSetup: true })
+  lazyZodSchema(() => z.omit(RestrictedSessionStartValuesObjectV1Schema, { creationSetup: true, tellLeadWhenQuietAfterMs: true })
     .check(z.refine(helperLoanTargetsWereEvaluated, helperLoanEvaluationError)));
 
 export type RestrictedSessionStartValuesV1 = Readonly<z.infer<typeof RestrictedSessionStartValuesV1Schema>>;
+
+/** The receiver can settle inherited quiet policy for an opaque Session. Its owner envelope cannot record that choice yet. */
+export function projectSealedSessionStartSettingsV1(
+  applied: SessionStartSettingsV1 | undefined, authored: LeveledSettingChoicesV1 | undefined,
+): SessionStartSettingsV1 | undefined {
+  if (!applied || Object.keys(applied).length === 0) return undefined;
+  if (authored?.[HELPER_QUIET_REPORT_SETTING_ID]) return applied;
+  const { [HELPER_QUIET_REPORT_SETTING_ID]: _quiet, ...record } = applied;
+  return Object.keys(record).length > 0 ? record : undefined;
+}
 
 export type RestrictedRunStartContentV1 = Readonly<Pick<RestrictedSessionStartValuesV1, 'skills' | 'skillsIncomplete' | 'prompts' | 'mcp'> & {
   startSkills?: StartSkillV1[] | undefined;
@@ -392,8 +406,10 @@ export function projectCopiedSessionStart(source: RecapSource & Readonly<{
 }
 
 /** A readable start carries one Role and tool-server names, with no sealed handoff data. */
-export const ReadableRestrictedSessionStartValuesV1Schema = lazyZodSchema(() => RestrictedSessionStartValuesV1Schema.check(
-  z.refine(values => values.recap === undefined, 'A readable start carries no handoff recap'),
+export const ReadableRestrictedSessionStartValuesV1Schema = lazyZodSchema(() => z.strictObject({
+  ...RestrictedSessionStartValuesV1Schema.shape,
+}).check(
+  z.refine(values => values.recap === undefined && values.tellLeadWhenQuietAfterMs === undefined, 'A readable start carries no sealed handoff data'),
   z.refine(values => values.agentStartWorkDepth === undefined, 'A readable start carries no scoped Agent depth'),
   z.refine(values => values.creationSetup === undefined, 'A readable start carries no private creation setup'),
   z.refine(values => values.discussion === undefined, 'A readable start carries no Discussion key'),
@@ -403,6 +419,8 @@ export const ReadableRestrictedSessionStartValuesV1Schema = lazyZodSchema(() => 
   z.refine(values => !values.mcp?.servers.some(server => server.entry !== undefined), 'A readable start carries only tool-server names'),
   z.refine(values => !values.roles || listRequesterRoleIdsV1(values.roles).length <= 1, 'Such a start brings only the Role it starts with'),
 ));
+
+export type ReadableRestrictedSessionStartValuesV1 = z.infer<typeof ReadableRestrictedSessionStartValuesV1Schema>;
 
 export type PreparedRestrictedSessionStartV1 = Readonly<{
   ok: true;

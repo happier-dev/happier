@@ -190,6 +190,7 @@ export type CreateSpawnedSessionParams = Readonly<import('@happier-dev/protocol'
   /** Run the Agent inside one of the person's managed targets (admitted by the Action approval owner). */
   managedTargetPlacement?: import('@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2').SessionManagedTargetPlacementV1;
   startProvenance?: import('@happier-dev/protocol/sessions/creation/sessionStartProvenanceV1').SessionStartProvenanceV1;
+  startSettingsApplied?: import('@happier-dev/protocol/sessions/creation/sessionStartProvenanceV1').SessionStartSettingsV1;
   authoringOrigin?: import('@happier-dev/protocol/plugins/ui').PluginUiNewSessionSeedOriginV1;
   organizationPlacement?: SessionOrganizationPlacementV1;
   initialAccess?: import('@happier-dev/protocol').SessionInitialAccessDraftV1;
@@ -690,6 +691,7 @@ async function dispatchCommittedSpawn(args: Readonly<{
   const {
     placementOrigin: _creationOwnedPlacementOrigin,
     startProvenance: _creationOwnedStartProvenance,
+    startSettingsApplied: _creationOwnedStartSettingsApplied,
     authoringOrigin: _creationOwnedAuthoringOrigin,
     initialAccess: _creationOwnedInitialAccess,
     initialTriggers: _creationOwnedInitialTriggers,
@@ -1172,6 +1174,7 @@ async function createSpawnedSessionInTransportScope(
     ...(params.manager !== undefined ? { manager: params.manager } : {}),
     ...(params.initialSessionRolesV1 !== undefined ? { initialSessionRolesV1: params.initialSessionRolesV1 } : {}),
     ...(params.resumeOnly !== true && params.startProvenance ? { startProvenance: params.startProvenance } : {}),
+    ...(params.resumeOnly !== true && params.startSettingsApplied ? { startSettingsApplied: params.startSettingsApplied } : {}),
     ...(params.authoringOrigin !== undefined ? { authoringOrigin: params.authoringOrigin } : {}),
     ...(params.primaryTeamId !== undefined ? { primaryTeamId: params.primaryTeamId } : {}),
     ...(params.teamCredentialBindings !== undefined ? { teamCredentialBindings: params.teamCredentialBindings } : {}),

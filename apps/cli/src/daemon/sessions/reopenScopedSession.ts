@@ -279,7 +279,7 @@ async function reopen(host: ScopedReopenHost, stopped: StoppedScopedSession, rea
   // The home its Agent ran in comes again with this start. Until then the Agent's program is looked up as at the first start.
   const { HOME: _home, USERPROFILE: _profile, ...keptEnvironment } = environmentVariables ?? {};
   // The kept start values hold the Preset this Session started on. One the start didn't name itself was its Crew row's.
-  const { limits } = requester;
+  const { limits, tellLeadWhenQuietAfterMs } = requester;
   const followedApprovalProfile = respawn.approvalProfile;
   const keptMode = restored.permissionMode ?? 'default';
   const keptPresetId = requester.startValues?.launchProfile?.id;
@@ -292,6 +292,7 @@ async function reopen(host: ScopedReopenHost, stopped: StoppedScopedSession, rea
       sessionMessageCollect: limits.sessionMessageCollect, tellLeadWhenQuietAfterMs: limits.tellLeadWhenQuietAfterMs } : {}),
     ...(followedApprovalProfile !== undefined ? { approvalProfileId: followedApprovalProfile?.id ?? null } : {}),
     ...(role ? { initialSessionRolesV1: role } : {}),
+    ...(tellLeadWhenQuietAfterMs === undefined ? {} : { tellLeadWhenQuietAfterMs }),
     ...(resume ? { resume } : {}),
     spawnNonce: `scoped-reopen:${sessionId}:${request.requestId}:${request.requestedAt}`,
     approvedNewDirectoryCreation: false,

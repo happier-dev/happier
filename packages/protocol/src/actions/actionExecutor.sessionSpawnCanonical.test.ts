@@ -20,12 +20,14 @@ import { allowsApiTokenContentDelegation } from '../auth/accountApiTokenCredenti
 import { doesExternalActionConsumeRequesterAccountContentV1, PUBLIC_ACTION_INPUT_SCHEMAS, readExternalActionRequesterAccountContentDemandV1 } from './actionSpecs.js';
 import { admitSessionSpawnNewActionInputV2, SessionSpawnNewActionInputV2Schema, SessionSpawnNewMachineActionInputV2Schema } from '../sessions/creation/sessionSpawnNewInputV2.js';
 import { ApprovalRequestV2Schema, type ApprovalRequest, type ApprovalRequestV2 } from '../approvals/approvalRequestV1.js';
+import { ApprovalRequestPublicReadSchema } from '../approvals/approvalRequestPublicRead.js';
+import { projectApprovalRequestForPublicRead } from './actionApprovalPresentation.js';
 import { decideApprovalRequestTransition } from '../approvals/approvalRequestTransition.js';
 import { createBlockingApprovalCoordinator } from './blockingApprovalCoordinator.js';
 import { invokeHostReviewedChildV1, readHostAdmittedReviewedChildV1, readHostAdmittedReviewedRootV1,
   readHostReviewedChildRootV1 } from './executor/deploymentRoleChild.js';
 import { projectNativeJsonValueForTransport } from '../json/strictJsonValue.js';
-import { buildManagedSessionDefaultsContext } from '../teams/managedDefaults.js';
+import { buildManagedSessionDefaultsContext, resolveSessionBirthSettingsV1 } from '../teams/managedDefaults.js';
 import { bindApprovalProfileV1 } from './approvalProfileArtifactV1.js';
 import { ProfileRecordV1Schema } from '../profiles/profileRecordV1.js';
 import { createProfileOperations } from '../profiles/profileOperations.js';
@@ -2682,7 +2684,7 @@ describe('session.spawn_new canonical execution', () => {
     ]);
   });
 
-  it('starts with the original Preset permission and prompt choices after directory approval', async () => {
+  it('keeps the original Preset and both work intervals after directory approval', async () => {
     const profileId = 'project-preset';
     const target = canonicalInput.agentTarget;
     const key = buildBackendTargetKeyV2(target);
@@ -2705,23 +2707,32 @@ describe('session.spawn_new canonical execution', () => {
     }) });
     const directoryApproval = { v: 1 as const, executionTarget: canonicalInput.executionTarget, directory: canonicalInput.directory.path };
     let stored: ApprovalRequest | null = null;
+    let settings = { coordinationHelperQuietReport: { afterMinutes: 7 }, sessionMessageCollect: { afterMinutes: 5 } };
+    const workAtBirth: unknown[] = [];
     const births: Parameters<NonNullable<ActionExecutorDeps['sessionSpawnNew']>>[0][] = [];
     const executor = createActionExecutor({
       profileActionExecute,
       prepareSessionSpawnNewInput: async (input, _context, documents) => {
-        const projected = projectSessionSpawnStartV1(input, { documents, managed: {},
+        const projected = projectSessionSpawnStartV1(input, { documents, managed: { memberDefaults: { settings } },
           routingFor: candidate => candidate === key ? { target, key } : undefined });
         if (!projected.ok) throw new Error(projected.refusal.code);
         return { input: { ...projected.input, executionTarget: canonicalInput.executionTarget },
-          defaults: { context: buildManagedSessionDefaultsContext({}), authoredChoices: {} } };
+          defaults: { context: buildManagedSessionDefaultsContext({}), authoredChoices: {},
+            quietReport: projected.quietReport, sessionMessageCollect: projected.sessionMessageCollect,
+            startSettingsApplied: projected.startSettingsApplied } };
       },
       sessionSpawnNewDirectoryApprovalPreflight: async () => ({ type: 'approval_required', approval: directoryApproval }),
-      approvalsCreate: async ({ request }) => { stored = request; return { artifactId: 'approved-project' }; },
+      approvalsCreate: async ({ request }) => { stored = ApprovalRequestV2Schema.parse(request); return { artifactId: 'approved-project' }; },
       approvalsGet: async () => stored,
       approvalsUpdate: async ({ request }) => { stored = request; return { ok: true }; },
       isApprovalExecutionOriginCurrent: async () => true,
       sessionSpawnNew: async input => {
         births.push(input);
+        const admitted = input.context?.admittedSessionBirthSettings;
+        const result = resolveSessionBirthSettingsV1({ memberDefaults: { settings } }, admitted ?? {}, {
+          record: { admitted: admitted?.startSettingsApplied },
+        });
+        workAtBirth.push(result.startSettingsApplied);
         return { type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted' };
       },
     });
@@ -2732,11 +2743,20 @@ describe('session.spawn_new canonical execution', () => {
       profileId, permissionMode: 'read-only', codingPromptBehaviorOverrides: { sessionTitleUpdates: 'disabled' },
     } });
     expect(births).toEqual([]);
+    // Whoever may only look at the question doesn't see the person's own settings.
+    const publicRead = projectApprovalRequestForPublicRead(ApprovalRequestV2Schema.parse(JSON.parse(JSON.stringify(stored))));
+    expect(publicRead).not.toHaveProperty('admittedSessionBirthSettings');
+    expect(ApprovalRequestPublicReadSchema.safeParse(publicRead).success).toBe(true);
 
     row = { record: record('initial', 'default'), revision: 2 };
+    settings = { coordinationHelperQuietReport: { afterMinutes: 17 }, sessionMessageCollect: { afterMinutes: 15 } };
     await expect(executor.execute('approval.request.decide', { artifactId: 'approved-project', decision: 'approve' }, context))
       .resolves.toMatchObject({ ok: true });
     expect(opens).toHaveBeenCalledTimes(1);
+    expect(workAtBirth).toEqual([{
+      coordinationHelperQuietReport: { value: { afterMinutes: 7 }, source: 'member' },
+      sessionMessageCollect: { value: { afterMinutes: 5 }, source: 'member' },
+    }]);
     expect(births).toEqual([expect.objectContaining({
       profileId, permissionMode: 'read-only', codingPromptBehaviorOverrides: { sessionTitleUpdates: 'disabled' },
     })]);

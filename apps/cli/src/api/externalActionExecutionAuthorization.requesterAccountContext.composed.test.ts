@@ -4100,6 +4100,30 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     expect(events).toEqual([]);
   });
 
+  it('carries a one-off quiet-report choice on a signed plain Restricted Session start', async () => {
+    const actionId = 'session.spawn_new' as const;
+    const target = await home('plain', [], { originalOwnAction: actionId, restrictedSessionBirth: true, publishedMachineContent: true });
+    const machineId = 'alice-machine';
+    const placement = { serverId: homeIdentityId, machineId };
+    const executor = createCliActionExecutorFromCredentials({
+      credentials: { token: token(), encryption: null, credentialProvenance: 'stored_session' },
+      externalActionClient: true, machineId, serverId: homeIdentityId, serverApiUrl: target.url, serverIdentityId: homeIdentityId,
+      actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1({ v: 1 }) },
+    });
+    const result = await executor.execute(actionId, { creationKey: 'plain-requester-quiet-report', executionTarget: placement,
+      sessionPlacement: { kind: 'machine', target: placement }, directory: { kind: 'managed' }, permissionMode: 'default',
+      agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+      startSettings: { coordinationHelperQuietReport: { afterMinutes: null } } },
+    { surface: 'cli', authority: 'present_user', actionRequestId: 'request-1' });
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { type: 'success', sessionId: 'created-session' } });
+    const delivered = ExternalActionExecutionAuthorizationRequestV1Schema.parse(target.readReceived());
+    expect(delivered.executionAuthorization?.binding).toMatchObject({ accountId: 'bob', custodianAccountId: 'alice' });
+    expect(delivered.envelope).toMatchObject({ v: 1, startValues: { sessionStartSettings: {
+      startSettingsApplied: { coordinationHelperQuietReport: { value: { afterMinutes: null }, source: 'request' } },
+      quietReport: { value: { afterMinutes: null }, source: 'request' },
+    } } });
+  });
+
   it('applies the person\'s own rules first when their start carries no sign-in and their Account has no encryption', async () => {
     const events: string[] = [];
     const actionId = 'session.spawn_new' as const;
@@ -4572,6 +4596,7 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     { selection: 'exact Before-Action selection with the requester’s Collect choice', triggerSelection: [beforeAction], teamPick: undefined, collect: true },
     { selection: 'choices of an Agent in its own input', triggerSelection: [beforeAction], teamPick: undefined, agentChoices: true },
     { selection: 'empty Before-Action selection', triggerSelection: [], teamPick: undefined },
+    { selection: 'a one-off quiet-report choice', triggerSelection: [], teamPick: undefined, withStartSettings: true },
     { selection: 'Bot with explicit memory On', triggerSelection: [beforeAction], teamPick: undefined, memoryEnabled: true },
     { selection: 'ordinary Session with Memory enabled in Settings', triggerSelection: [beforeAction], teamPick: undefined, ordinaryMemory: true },
     { selection: 'chosen Role', triggerSelection: [beforeAction], teamPick: undefined, roleId: 'reviewer' },
@@ -4684,6 +4709,7 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
         ? { kind: 'managed' } : { kind: 'path', path: '/tmp' },
       permissionMode: 'default', agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
       ...('ordinaryMemory' in row ? {} : { identity: { bot: { kind: 'bot' } } }),
+      ...('withStartSettings' in row ? { startSettings: { coordinationHelperQuietReport: { afterMinutes: null } } } : {}),
       ...('memoryEnabled' in row ? { memoryEnabled: row.memoryEnabled } : {}),
       // Only the Agent there knows its options, so one it doesn't have and no Agent mode refuse nothing here.
       configuration: { mode: { value: null, updatedAtMs: 0 }, model: { value: null, updatedAtMs: 0 },
@@ -4730,6 +4756,9 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     }
     expect(result, JSON.stringify({ result, requestPaths })).toMatchObject({ ok: true, result: { type: 'success', sessionId: 'created-session' } });
     expect(sealedStart?.ownerMetadata).toMatchObject({ work: { memoryEnabled: 'memoryEnabled' in row || 'ordinaryMemory' in row } });
+    if ('withStartSettings' in row) expect(sealedStart?.ownerMetadata).toMatchObject({ work: {
+      sessionStartSettingsV1: { coordinationHelperQuietReport: { value: { afterMinutes: null }, source: 'request' } },
+    } });
     // This person's Agent there follows their own Off and Ask choices from its first turn.
     expect(sentChoices).toMatchObject({ settings: { actions: { 'session.archive': { disabledSurfaces: ['agent'] },
       'session.message.send': { approvalRequiredSurfaces: ['agent'] } } } });

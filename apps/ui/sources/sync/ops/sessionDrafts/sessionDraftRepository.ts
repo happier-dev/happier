@@ -1004,6 +1004,8 @@ function hasNewSessionAuthoredContent(document: unknown): boolean {
     if (typeof primaryTeamId === 'string' && primaryTeamId.trim()) return true;
     const access = value('access');
     if (access && typeof access === 'object' && 'grants' in access && isNonEmptyArray(access.grants)) return true;
+    const startSettings = value('startSettings');
+    if (isRecord(startSettings) && Object.keys(startSettings).length > 0) return true;
     const identity = value('initialSessionFacts');
     if (identity && typeof identity === 'object' && ('bot' in identity || 'createdAsBot' in identity)) return true;
     const promptStack = value('promptStack');

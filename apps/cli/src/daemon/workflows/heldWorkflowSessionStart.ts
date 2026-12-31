@@ -406,14 +406,23 @@ export async function prepareHeldWorkflowSessionStart(input: Readonly<{
           : !brought && (omissions?.includes('mcp_server') || toolListUnreadable) ? { mcp: { servers: [], unreadable: true } } : {}),
       },
       workflowStep: { runId, workDepth: input.workDepth, recipientFingerprint: recipient.bindingFingerprint,
-        sealOwnerMetadata: (dataKey, profile) => {
-          if (profile.approvalProfileId === undefined) return birth.ownerMetadata;
+        sealOwnerMetadata: (dataKey, selected) => {
+          const startSettings = selected.work?.sessionStartSettingsV1;
+          const profileChanged = selected.approvalProfileId !== undefined;
+          if (!profileChanged && !startSettings && !selected.sessionMessageCollect) return birth.ownerMetadata;
           const key = decodeBase64(heldWorkflowRun.birth.runDataKey);
           try {
             return sealWorkflowStepSessionOwnerFactsV1({ runDataKey: key, sessionId, dataKey, randomBytes,
-              ownerMetadata: { ...owner.ownerMetadata, runtime: { ...owner.ownerMetadata.runtime,
-                approvalProfileId: profile.approvalProfileId,
-                approvalProfileTeamOrGroupDerived: profile.approvalProfileTeamOrGroupDerived } } });
+              ownerMetadata: {
+                ...owner.ownerMetadata,
+                ...(startSettings ? { work: { ...owner.ownerMetadata.work, sessionStartSettingsV1: startSettings } } : {}),
+                runtime: {
+                  ...owner.ownerMetadata.runtime,
+                  ...(profileChanged ? { approvalProfileId: selected.approvalProfileId,
+                    approvalProfileTeamOrGroupDerived: selected.approvalProfileTeamOrGroupDerived } : {}),
+                  ...(selected.sessionMessageCollect ? { sessionMessageCollect: selected.sessionMessageCollect } : {}),
+                },
+              } });
           } finally {
             key.fill(0);
           }

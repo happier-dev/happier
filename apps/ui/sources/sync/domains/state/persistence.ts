@@ -192,6 +192,7 @@ export interface NewSessionDraft {
     continuedSession?: SessionAuthoringValueV1['continuedSession'];
     sessionPlacement?: SessionAuthoringValueV1['sessionPlacement'];
     memoryEnabled?: boolean;
+    startSettings?: SessionAuthoringValueV1['startSettings'];
     /** One-Session "run directly this time" override; device-local (see newSessionDraftLocalState). */
     isolationOverride?: 'directly';
     promptStack?: SessionPromptStackV1;

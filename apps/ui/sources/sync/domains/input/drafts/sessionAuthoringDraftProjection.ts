@@ -123,6 +123,7 @@ export function projectNewSessionDraftSyncedAuthoringFields(params: Readonly<{
         initialSessionFacts: draft.initialSessionFacts ?? null,
         ...(draft.continuedSession === undefined ? {} : { continuedSession: draft.continuedSession }),
         memoryEnabled: draft.memoryEnabled ?? null,
+        ...(draft.startSettings === undefined ? {} : { startSettings: draft.startSettings }),
         promptStack: draft.promptStack ?? null,
         executionTarget,
         ...(draft.sessionPlacement === undefined ? {} : { sessionPlacement: draft.sessionPlacement }),

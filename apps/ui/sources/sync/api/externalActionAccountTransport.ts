@@ -38,7 +38,7 @@ import { ActionInvokeInputSchema } from '@happier-dev/protocol/actions/actionInv
 import { isMachineTerminalStreamActionIdV1, isSessionShellTargetV1 } from '@happier-dev/protocol/actions/specs/machineTerminalActionIdsV1';
 import { readRequesterProviderMachineActionRoleV1 } from '@happier-dev/protocol/providers/providerActionsV1';
 import { projectApiTokenSessionSpawnAdmissionV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
-import { SessionSpawnNewMachineActionInputV2Schema, admitSessionSpawnNewTargetedAuthoringInputV2, projectPresentSessionSpawnFirstInputCreationTagV1, projectSessionSpawnHomeV2, type SessionSpawnNewActionAuthoringInputV2, type SessionSpawnNewHomeActionInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import { SessionSpawnNewMachineActionInputV2Schema, admitSessionSpawnNewTargetedAuthoringInputV2, projectPresentSessionSpawnFirstInputCreationTagV1, projectSessionSpawnHomeV2, readAuthoredSessionStartSettingsV1, type SessionSpawnNewActionAuthoringInputV2, type SessionSpawnNewHomeActionInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { SessionSpawnNewHomeActionSuccessV1Schema, SessionSpawnNewResultV1Schema, type SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { SessionMessageSendResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
@@ -152,7 +152,7 @@ import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCreden
 import { parseTokenPayload } from '@/utils/auth/parseToken';
 import { isLegacyHomeAccountToken } from '@/auth/context/credentialAuthority';
 import { waitForAccountEncryptionObservation } from '@happier-dev/sync-client';
-import { listRestrictedStartProviderSessionGrantsV1, prepareRestrictedRunStartContentV1, prepareRestrictedSessionStartV1, type RestrictedStartLaunchProfileV1, type RestrictedSessionStartValuesV1, type PreparedRestrictedSessionStartV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
+import { listRestrictedStartProviderSessionGrantsV1, prepareRestrictedRunStartContentV1, prepareRestrictedSessionStartV1, projectSealedSessionStartSettingsV1, type RestrictedStartLaunchProfileV1, type RestrictedSessionStartValuesV1, type PreparedRestrictedSessionStartV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import { deriveScopedStartSessionIdV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { readUiStartProjectKey, readUiStartSkillRules } from '@/sync/ops/actions/readUiStartSkillRules';
 import { mergeSessionBirthMemoryV1, readSessionMemoryEnabledV1 } from '@happier-dev/protocol/sessions/context/sessionContextV1';
@@ -511,7 +511,7 @@ function isEncryptedSessionHere(account: LazyActionAccountContext, sessionId: st
 
 function projectActionMachine(source: (Pick<MachinePublishedRowV1, 'id' | 'kind' | 'active' | 'revokedAt' | 'replacedByMachineId'
     | 'installationId' | 'dataEncryptionKey' | 'runnerContentKeyBinding' | 'access' | 'installationPublicKey'>
-    & Partial<Pick<MachinePublishedRowV1, 'managedMachineRef' | 'accessClass'>>) | null | undefined) {
+    & Partial<Pick<MachinePublishedRowV1, 'managedMachineRef' | 'accessClass' | 'operationProtocolCapabilities'>>) | null | undefined) {
     const projection = ExternalActionMachineBootstrapV1Schema.safeParse(source && {
         id: source.id, kind: source.kind, active: source.active, revokedAt: source.revokedAt,
         managedMachineRef: source.managedMachineRef,
@@ -520,6 +520,7 @@ function projectActionMachine(source: (Pick<MachinePublishedRowV1, 'id' | 'kind'
         ...(source.access ? { access: source.access } : {}),
     });
     return projection.success ? { ...projection.data, accessClass: source?.accessClass,
+        operationProtocolCapabilities: source?.operationProtocolCapabilities,
         installationPublicKey: readMachineInstallationPublicKey(source?.installationPublicKey) } : null;
 }
 
@@ -914,6 +915,7 @@ export type MovedSessionStart = Readonly<{
     sessionId: string;
     dataKey: Uint8Array | null;
     recap: NonNullable<RestrictedSessionStartValuesV1['recap']>;
+    tellLeadWhenQuietAfterMs?: RestrictedSessionStartValuesV1['tellLeadWhenQuietAfterMs'];
     /** The source the App will stop when Home confirms it still holds the Session. */
     sourceMachineId: string;
     leave(): Promise<ActionExecuteFailure | number>;
@@ -1519,6 +1521,9 @@ export async function executeAccountHomeCloudAction(params: AccountHomeCloudActi
         let input = projectNativeJsonValueForTransport(params.input);
         let brokerPress: BrokerJobV1['press'] | undefined;
         if (params.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1) {
+            const startSettings = readAuthoredSessionStartSettingsV1(params.input.startSettings);
+            const startInput = { ...params.input, startSettings };
+            input = projectNativeJsonValueForTransport(startInput);
             const creationKey = resolveSessionSpawnCreationKeyV1(params.input.creationKey, requestId);
             const creationTag = creationKey && deriveSessionCreationTagV1({
                 callerCreationNamespace: JSON.stringify(['cloud-session', account.serverIdentityId, account.accountId]), creationKey,
@@ -1541,7 +1546,7 @@ export async function executeAccountHomeCloudAction(params: AccountHomeCloudActi
                 return await settleStartRefusal({ ...failure('broker_signer_unavailable'), effectAttempted: false });
             }
             const accountMode = await account.resolveAccountMode(signal);
-            let plannedStart = params.input;
+            let plannedStart = startInput;
             if (!retry && !prerequisite?.priorStart) {
                 const { sessionMessageCollect: _callerChoice, ...freshStart } = plannedStart;
                 plannedStart = freshStart;
@@ -1550,8 +1555,9 @@ export async function executeAccountHomeCloudAction(params: AccountHomeCloudActi
                     // Home layers this Account choice with the governance it owns.
                     const choice = resolveSessionBirthSettingsV1({
                         memberDefaults: { settings: projectStoredAccountLeveledSettingsV1(raw) },
+                        nearer: [{ source: 'request', settings: freshStart.startSettings }],
                     }).sessionMessageCollect;
-                    if (choice.status === 'available' && choice.source === 'member') {
+                    if (choice.status === 'available' && (choice.source === 'request' || choice.source === 'member')) {
                         plannedStart = { ...plannedStart, sessionMessageCollect: choice.value };
                     }
                 }
@@ -2158,24 +2164,32 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         params.signal?.throwIfAborted();
         if (!prepared.ok) return prepared;
         const recap = encryptedRestrictedSpawn ? (params.movesSession ?? params.copiesSession)?.recap : undefined;
-        restrictedStartValues = recap || crewBirthMemory ? { ...prepared.startValues,
+        const movedQuietInterval = encryptedRestrictedSpawn
+            ? params.movesSession?.tellLeadWhenQuietAfterMs : undefined;
+        restrictedStartValues = recap || crewBirthMemory || movedQuietInterval !== undefined ? { ...prepared.startValues,
             ...(recap ? { recap } : {}), ...(crewBirthMemory ? { crewLeadMemoryEnabled: crewBirthMemory.memoryEnabled } : {}),
+            ...(movedQuietInterval === undefined ? {} : { tellLeadWhenQuietAfterMs: movedQuietInterval }),
         } : prepared.startValues;
-        const capturedCollect = params.copiesSession ? undefined : spawnDefaults?.sessionMessageCollect;
-        if (!params.movesSession && capturedCollect !== null) {
-            if (capturedCollect === undefined) {
+        if (!params.movesSession) {
+            const captured = params.copiesSession ? undefined : spawnDefaults;
+            const admitted = params.copiesSession ? undefined : params.invocation?.admittedSessionBirthSettings ?? captured;
+            if (admitted?.sessionMessageCollect === undefined || admitted?.quietReport === undefined) {
                 requesterRawSettings = (await readExternalActionRequesterSettingsSnapshot(account, params.signal)).raw;
             }
             const preset = prepared.startValues?.launchProfile;
-            scopedSessionMessageCollect = projectSessionMessageCollectBirthV1(capturedCollect ?? resolveSessionBirthSettingsV1({
-                ...(params.copiesSession ? {} : spawnDefaults?.context),
+            const decisions = resolveSessionBirthSettingsV1({
+                ...captured?.context,
                 ...(requesterRawSettings && { memberDefaults: { settings: projectStoredAccountLeveledSettingsV1(requesterRawSettings) } }),
-                ...(!params.copiesSession && preset && 'settings' in preset
-                    ? { nearer: [{ source: 'preset', settings: preset.settings }] } : {}),
-            }).sessionMessageCollect);
-            if (!encryptedRestrictedSpawn) {
-                restrictedStartValues = { ...restrictedStartValues, sessionMessageCollect: scopedSessionMessageCollect };
-            }
+                nearer: [
+                    { source: 'preset', settings: !params.copiesSession && preset && 'settings' in preset ? preset.settings : undefined },
+                    { source: 'request', settings: spawnInput.startSettings },
+                ],
+            }, admitted ?? {}, { record: { admitted: admitted?.startSettingsApplied } });
+            scopedSessionMessageCollect = projectSessionMessageCollectBirthV1(decisions.sessionMessageCollect);
+            restrictedStartValues = { ...restrictedStartValues,
+                ...(!encryptedRestrictedSpawn ? { sessionMessageCollect: scopedSessionMessageCollect } : {}),
+                sessionStartSettings: { ...decisions, startSettingsApplied: decisions.startSettingsApplied ?? {} },
+            };
         }
         if (encryptedRestrictedSpawn && params.restrictedStartWorkDepth !== undefined) {
             restrictedStartValues = { ...restrictedStartValues, agentStartWorkDepth: params.restrictedStartWorkDepth };
@@ -3073,6 +3087,9 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                         ...spawnInput, ...crewBirthMemory, directory: spawnInput.directory, initialSessionRolesV1: params.invocation?.admittedSessionRolesV1,
                         sessionMessageCollect: scopedSessionMessageCollect,
                         ...(requesterSettings ? { accountSettings: requesterSettings } : {}),
+                        startSettingsApplied: projectSealedSessionStartSettingsV1(
+                            restrictedStartValues?.sessionStartSettings?.startSettingsApplied, spawnInput.startSettings,
+                        ),
                     }),
                         // Every pool is one account by now. The person's own devices read here which accounts to lend again.
                         ...(spawnInput.connectedServices ? { connectedServices: spawnInput.connectedServices } : {}),

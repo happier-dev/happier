@@ -396,6 +396,7 @@ export function buildNewSessionAuthoringDraft(params: NewSessionAuthoringDraftPa
             initialSessionFacts: SessionIdentityAdditionsV1Schema.parse(params.initialSessionFacts),
         }),
         ...(params.memoryEnabled === undefined ? {} : { memoryEnabled: params.memoryEnabled }),
+        ...(params.startSettings === undefined ? {} : { startSettings: params.startSettings }),
         ...(params.isolationOverride === undefined ? {} : { isolationOverride: params.isolationOverride }),
         ...(params.sessionPlacement === undefined ? {} : { sessionPlacement: params.sessionPlacement }),
         ...(params.promptStack === undefined ? {} : { promptStack: SessionPromptStackV1IngressSchema.parse(params.promptStack) }),
@@ -459,6 +460,7 @@ type ResolvedNewSessionAuthoringDraftInputs = Readonly<{
     sessionName?: SessionAuthoringDraft['sessionName'];
     initialSessionFacts?: SessionAuthoringDraft['initialSessionFacts'];
     memoryEnabled?: SessionAuthoringDraft['memoryEnabled'];
+    startSettings?: SessionAuthoringDraft['startSettings'];
     isolationOverride?: SessionAuthoringDraft['isolationOverride'];
     sessionPlacement?: SessionAuthoringDraft['sessionPlacement'];
     promptStack?: SessionAuthoringDraft['promptStack'];
@@ -509,6 +511,7 @@ export function buildNewSessionAuthoringDraftFromResolvedInputs(
         sessionName: params.sessionName,
         initialSessionFacts: params.initialSessionFacts,
         memoryEnabled: params.memoryEnabled,
+        startSettings: params.startSettings,
         isolationOverride: params.isolationOverride,
         sessionPlacement: params.sessionPlacement,
         providerEnvironment: params.providerEnvironment,
@@ -602,6 +605,7 @@ function buildNewSessionAuthoringDraftFromSource(source: NewSessionAuthoringDraf
         sessionName: source.source.sessionName,
         initialSessionFacts: source.source.initialSessionFacts,
         memoryEnabled: source.source.memoryEnabled,
+        startSettings: source.source.startSettings,
         isolationOverride: source.source.isolationOverride,
         sessionPlacement: source.source.sessionPlacement,
         promptStack: source.source.promptStack,
@@ -1427,6 +1431,7 @@ type SessionSpawnNewInputFromAuthoringParams = Readonly<
 function resolveSessionAuthoringCreationInput(params: SessionSpawnNewInputFromAuthoringParams) {
     const creationKey = SessionCreationKeyV1Schema.parse(params.creationKey);
     const normalizedInitialMessage = params.initialMessage?.trimEnd();
+    const startSettings = params.draft.startSettings;
     const structuredInput = params.initialStructuredInput
         ? RawIngressStructuredInputV1Schema.parse(params.initialStructuredInput)
         : null;
@@ -1446,6 +1451,7 @@ function resolveSessionAuthoringCreationInput(params: SessionSpawnNewInputFromAu
         ...(params.sideChatUiRouteV1 ? { sideChatUiRouteV1: params.sideChatUiRouteV1 } : {}),
         ...(params.draft.access?.grants.length ? { initialAccess: params.draft.access } : {}),
         ...(params.draft.initialTriggers?.length ? { initialTriggers: params.draft.initialTriggers } : {}),
+        ...(startSettings && Object.keys(startSettings).length > 0 ? { startSettings } : {}),
     };
 }
 
@@ -1486,7 +1492,7 @@ export function buildHomeCloudSessionSpawnFromAuthoringDraft(
         organizationPlacement, agentModeId, modelSelection, checkoutCreationDraft, multiProviderPoolId,
         transcriptStorage, capabilitySelection, approvalProfileId, ...otherAuthoring
     } = resolveSessionAuthoringSpawnInput(params);
-    const { creationKey, initialInput, initialTriggers, ...otherCreation } = resolveSessionAuthoringCreationInput(params);
+    const { creationKey, initialInput, initialTriggers, startSettings, ...otherCreation } = resolveSessionAuthoringCreationInput(params);
     if (sessionPlacement || checkoutCreationDraft || multiProviderPoolId || approvalProfileId
         || resolveNewSessionTranscriptStorageV1(transcriptStorage, agentTarget) === 'direct' || !areSessionCapabilitySelectionsEquivalentV1(capabilitySelection, undefined)
         || draft.automation?.enabled || draft.isolationOverride || Object.keys(draft.environmentVariables ?? {}).length
@@ -1498,6 +1504,7 @@ export function buildHomeCloudSessionSpawnFromAuthoringDraft(
     const input = SessionSpawnNewHomeActionInputV2Schema.safeParse({
         sessionPlacement: { kind: 'home' },
         directory, agentTarget, configuration, permissionMode, connectedServices, title, creationKey,
+        ...(startSettings === undefined ? {} : { startSettings }),
         initialInput: initialInput ?? (params.hasInitialPictures ? { text: '' } : undefined),
         ...(organizationPlacement.folderId || organizationPlacement.tagIds.length ? { organizationPlacement: {
             sectionId: organizationPlacement.folderId, tagIds: organizationPlacement.tagIds,
@@ -1631,6 +1638,7 @@ export function buildNewSessionTempDataFromAuthoringDraft(params: Readonly<{
         ...(params.draft.sessionName === undefined ? {} : { sessionName: params.draft.sessionName }),
         ...(params.draft.initialSessionFacts === undefined ? {} : { initialSessionFacts: params.draft.initialSessionFacts }),
         ...(params.draft.memoryEnabled === undefined ? {} : { memoryEnabled: params.draft.memoryEnabled }),
+        ...(params.draft.startSettings === undefined ? {} : { startSettings: params.draft.startSettings }),
         ...(params.draft.isolationOverride === undefined ? {} : { isolationOverride: params.draft.isolationOverride }),
         ...(params.draft.promptStack === undefined ? {} : { promptStack: params.draft.promptStack }),
         ...(params.draft.sessionPlacement === undefined ? {} : { sessionPlacement: params.draft.sessionPlacement }),
@@ -1724,6 +1732,7 @@ export function buildPersistedNewSessionDraftFromAuthoringDraft(params: Readonly
         ...(params.draft.sessionName === undefined ? {} : { sessionName: params.draft.sessionName }),
         ...(params.draft.initialSessionFacts === undefined ? {} : { initialSessionFacts: params.draft.initialSessionFacts }),
         ...(params.draft.memoryEnabled === undefined ? {} : { memoryEnabled: params.draft.memoryEnabled }),
+        ...(params.draft.startSettings === undefined ? {} : { startSettings: params.draft.startSettings }),
         ...(params.draft.isolationOverride === undefined ? {} : { isolationOverride: params.draft.isolationOverride }),
         ...(params.draft.sessionPlacement === undefined ? {} : { sessionPlacement: params.draft.sessionPlacement }),
         ...(params.draft.promptStack === undefined ? {} : { promptStack: params.draft.promptStack }),

@@ -523,7 +523,9 @@ describe('commitDaemonLaunchSession', () => {
         const discussion = startSecret && { participant: { discussionId: 'their-discussion', participantSlotId: 'reviewer-slot' },
           launch: { kind: 'sealed' as const, agentIdentity: { pluginId: 'happier.agent.claude', localId: 'claude' }, launch: encodeBase64(randomBytes(32)), tag: `${'a'.repeat(42)}A` },
           held: { discussionId: 'their-discussion', dataKey: encodeBase64(randomBytes(32)) } };
-        const startValues = copies ? { recap: { copies: { sessionId: sourceId, upToSeqInclusive: 2,
+        const movedQuietInterval = 180_000;
+        const startValues = fixture === 'Session that moves here' && mode === 'e2ee'
+          ? { tellLeadWhenQuietAfterMs: movedQuietInterval } : copies ? { recap: { copies: { sessionId: sourceId, upToSeqInclusive: 2,
           sessionKeyDigest: fixture === 'copy of a conversation its start doesn\u2019t belong to' ? 'c'.repeat(64) : digestScopedSessionKey(sourceId, sourceKey) } } } : startSecret ? { roles: { changes: { status: 'ready' as const, overrides: {} }, leftOut: [], own: { status: 'ready' as const, entries: [{ roleId: 'helper',
           role: { name: 'Helper', instructions: [{ kind: 'inline' as const, id: 'intro', scope: 'session' as const, text: 'private-role-text' }], runsAs: { kind: 'session' as const },
             workspaceWrites: 'deny' as const, secondOpinion: 'off' as const, enabled: true } }] } }, secretEnvironmentNames: Object.keys(startSecret), skills: chosenSkills, skillsIncomplete: true as const, project: true as const, discussion: discussion!.held } : undefined;
@@ -684,7 +686,8 @@ describe('commitDaemonLaunchSession', () => {
           const agentState = { controlledByUser: false };
           bornSession = createSessionRecordFixture({ id: sessionId, seq: 2, encryptionMode: mode, metadataLayoutVersion: 1, share: null,
             ...(encryptedBirth ? { metadata: sealed(metadata), ownerMetadata: encryptedBirth.ownerMetadata, agentState: sealed(agentState) }
-              : { metadata: JSON.stringify(metadata), ownerMetadata: { t: 'plain', v: { v: 1 } },
+              : { metadata: JSON.stringify(metadata), ownerMetadata: { t: 'plain', v: { v: 1,
+                  runtime: { tellLeadWhenQuietAfterMs: movedQuietInterval } } },
                 agentState: JSON.stringify(agentState) }) });
         }
         const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body, config) => {
@@ -805,6 +808,7 @@ describe('commitDaemonLaunchSession', () => {
           const rejectsAutomations = fixture === 'admitted Automation' || fixture === 'Preset Automation draft';
           const plainDefaultSignIn = mode === 'plain' && fixture === 'exact grant' && machine === 'signed Restricted';
           const defaultBinding = { source: 'native' } as const;
+          const quietInterval = mode === 'e2ee' && fixture === 'exact grant' && !unsignedFull ? 120_000 : undefined;
           const start = () => commitDaemonLaunchSession({
             api: { getOrCreateSession: async () => { throw new Error('Unexpected Account creator'); } },
             credentials: { token, encryption: null }, directory: '/repo',
@@ -828,6 +832,7 @@ describe('commitDaemonLaunchSession', () => {
               ...(fixture === 'nothing picked' ? {}
                 : { secretReferenceOverlay: { v: 1 as const, bindings: { PROVIDER_KEY: { ref: formatSharedSavedSecretRefV1(resourceId), revision: 7 } } } }),
               ...startLimits, initialSessionRolesV1: startRole,
+              ...(quietInterval !== undefined ? { tellLeadWhenQuietAfterMs: quietInterval } : {}),
               ...(fixture === 'Team model whose key never came' ? { modelSelection: { v: 2, updatedAt: 1, ref: { source: 'team_resource', teamId: 'team',
                 resourceId: 'team-model', expectedResourceRevision: 1, deliveryMode: 'direct', agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'team-model' } } } : {}),
               ...(connected ? { connectedServices: { v: 2, bindingsByServiceId: {
@@ -936,6 +941,7 @@ describe('commitDaemonLaunchSession', () => {
             expect(result.session).toMatchObject({ sessionId, created: false, restrictedEnvironment: { PROVIDER_KEY: 'selected-launch-value' } });
             // Its Agent reads the messages before its person's next one. What a message says there is something that was said.
             const settings = await runnerSettings(result.session.attachPayload);
+            expect(settings.tellLeadWhenQuietAfterMs).toBe(movedQuietInterval);
             const { providerPrompt } = buildProviderPromptWithReplaySeed({ metadata: settings, userText: 'Go on', allowSeed: true });
             expect(providerPrompt).toContain('Write the release notes');
             expect(providerPrompt.indexOf(said)).toBeGreaterThan(providerPrompt.search(/history/iu));
@@ -1169,8 +1175,9 @@ describe('commitDaemonLaunchSession', () => {
             if (sessionDataKey && !connected && !unsignedFull) {
               const ownKey = sessionDataKey;
               // The Home says a message waits. Only one the person's device sealed for this Session starts its Agent again.
-              const requester = readScopedSessionRequester({ token, options: { spawnActionContext: { externalActionExecutionAuthorization: authorization },
-                secretReferenceOverlay: { v: 1, bindings: { PROVIDER_KEY: { ref: formatSharedSavedSecretRefV1(resourceId), revision: 7 } } }, ...startLimits, initialSessionRolesV1: startRole } });
+              expect(settings.tellLeadWhenQuietAfterMs).toBe(quietInterval);
+              const requester = readScopedSessionRequester({ token, options: { ...result.session.options,
+                secretReferenceOverlay: { v: 1, bindings: { PROVIDER_KEY: { ref: formatSharedSavedSecretRefV1(resourceId), revision: 7 } } } } });
               if (!requester) throw new Error('Expected the kept start');
               expect(JSON.stringify(requester)).not.toContain('typed-into-the-preset');
               expect(JSON.stringify(requester)).not.toContain(startSkill.files[0]!.contentBase64);
@@ -1220,7 +1227,11 @@ describe('commitDaemonLaunchSession', () => {
                 if (reopened?.ok) expect((await runnerSettings(reopened.session.attachPayload)).work?.sessionRolesV1).toEqual(startRole);
                 expect(reopened).toMatchObject({ ok: true, session: { sessionId, created: false,
                   restrictedEnvironment: { PROVIDER_KEY: 'selected-launch-value', ...startSecret }, restrictedStartSkills: broughtSkills } });
-                if (reopened?.ok) expect(await runnerSettings(reopened.session.attachPayload)).toMatchObject(startLimits);
+                if (reopened?.ok) {
+                  const reopenedSettings = await runnerSettings(reopened.session.attachPayload);
+                  expect(reopenedSettings).toMatchObject(startLimits);
+                  expect(reopenedSettings.tellLeadWhenQuietAfterMs).toBe(quietInterval);
+                }
                 if (chooseAutomatic) {
                   expect(reopened).toMatchObject({ ok: true, session: { options: {
                     connectedServices: { v: 2, bindingsByServiceId: {

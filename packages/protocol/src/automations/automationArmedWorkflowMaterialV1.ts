@@ -56,7 +56,7 @@ import { AutomationArmingGrantV1Schema, AutomationKeptStartGrantRequestV1Schema,
   type AutomationScheduledBrokerRentalArmV1, type AccountArmedWorkflowGrantV1, type AutomationArmingGrantV1, type AutomationKeptStartGrantRequestV1, type AutomationKeptStartMaterialV1, type HostedRestrictedRunDeliveryV2, type MachineAutomationRunSecretGrantV1 } from './automationApiV3.js';
 import { openAutomationRunTriggerEvidenceForInstallationV1, sealAutomationKeptConversationRecipientV1,
   type AutomationTriggerInstallationOccurrenceV1 } from './automationEventTriggerEvidence.js';
-import { AutomationStoredWorkflowDefinitionV2ReadSchema } from './automationWorkflowRecipeSchemaV2.js';
+import { AutomationStoredWorkflowDefinitionV2ReadSchema, type AutomationStoredWorkflowDefinitionV2 } from './automationWorkflowRecipeSchemaV2.js';
 import {
   AutomationKeptStartEncryptedPartAV1Schema, AutomationKeptStartPlainPartAV1Schema, AutomationKeptStartPartBV1Schema,
   armedWorkflowDataKeySchema as dataKeySchema, armedWorkflowRunKeyCensusSchema as runKeyCensusProjectionSchema,
@@ -905,6 +905,9 @@ const selectedResourceSchema = lazyZodSchema(() => z.strictObject({
   content: MachineSessionSecretGrantContentV1Schema,
 }).check(z.refine(({ content }) => content.kind !== 'savedSecret' || isAutomationArmingSecretAllowedV1(content.value))));
 
+const scopedClaimWorkflowDefinitionSchema: z.ZodMiniType<AutomationStoredWorkflowDefinitionV2> =
+  AutomationStoredWorkflowDefinitionV2ReadSchema;
+
 const scopedClaimPlaintextSchema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   stepApprovalAccountMlDsa65Pk: z.optional(z.string()),
@@ -916,7 +919,7 @@ const scopedClaimPlaintextSchema = lazyZodSchema(() => z.strictObject({
   runId: z.string().check(z.minLength(1)),
   automationRunId: z.string().check(z.minLength(1)),
   accountCurrentness: AutomationAccountCurrentnessWitnessV1Schema,
-  definition: AutomationStoredWorkflowDefinitionV2ReadSchema,
+  definition: scopedClaimWorkflowDefinitionSchema,
   workflowCopy: z.optional(ArmedWorkflowCopyV1Schema),
   roles: z.optional(RequesterRolesV1Schema),
   /** The accounts the steps' Agents sign in with, read by the person's own computer when the Run is due. No saved start holds one. */

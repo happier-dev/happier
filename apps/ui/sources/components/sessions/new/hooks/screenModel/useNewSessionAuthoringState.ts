@@ -75,6 +75,8 @@ export function useNewSessionAuthoringState(params: Readonly<{
     getInstructionsPromptStack?: () => SessionAuthoringDraft['promptStack'];
     initialSessionFacts?: SessionAuthoringDraft['initialSessionFacts'];
     memoryEnabled?: SessionAuthoringDraft['memoryEnabled'];
+    startSettingsDraftKey?: string;
+    initialStartSettings?: SessionAuthoringDraft['startSettings'];
     isolationOverride?: SessionAuthoringDraft['isolationOverride'];
     sessionPlacement?: SessionAuthoringDraft['sessionPlacement'];
     agentEnvironment?: Readonly<{
@@ -131,6 +133,8 @@ export function useNewSessionAuthoringState(params: Readonly<{
 }>): Readonly<{
     authoringContext: ReturnType<typeof buildNewSessionAuthoringContext>;
     currentAuthoringDraft: SessionAuthoringDraft;
+    startSettings: SessionAuthoringDraft['startSettings'];
+    setStartSettings: (value: NonNullable<SessionAuthoringDraft['startSettings']>) => void;
     /**
      * Rebuilds the authoring draft from live input at the moment it is called.
      *
@@ -152,6 +156,16 @@ export function useNewSessionAuthoringState(params: Readonly<{
 }> {
     const { binding } = useServerCredentialAccountScopeBinding(params.targetServerId);
     const scope = binding?.isCurrent() ? binding.scope : null;
+    const [startSettingsEdit, setStartSettingsEdit] = React.useState<Readonly<{
+        key: string | undefined;
+        value: NonNullable<SessionAuthoringDraft['startSettings']>;
+    }> | null>(null);
+    const startSettings = startSettingsEdit && startSettingsEdit.key === params.startSettingsDraftKey
+        ? startSettingsEdit.value
+        : params.initialStartSettings;
+    const setStartSettings = React.useCallback((value: NonNullable<SessionAuthoringDraft['startSettings']>) => {
+        setStartSettingsEdit({ key: params.startSettingsDraftKey, value });
+    }, [params.startSettingsDraftKey]);
     const initiallyFrozenByActivation = params.draftScope !== null
         && params.draftScope !== undefined
         && params.temporaryComputerActivationRef != null;
@@ -190,6 +204,7 @@ export function useNewSessionAuthoringState(params: Readonly<{
         promptStack: params.getInstructionsPromptStack?.(),
         initialSessionFacts: params.initialSessionFacts,
         memoryEnabled: params.memoryEnabled,
+        startSettings,
         isolationOverride: params.isolationOverride,
         sessionPlacement: agentEnvironment ? agentEnvironment.placement : params.sessionPlacement,
         providerEnvironment: agentEnvironment?.providerEnvironment,
@@ -246,6 +261,7 @@ export function useNewSessionAuthoringState(params: Readonly<{
         params.getInstructionsPromptStack,
         params.initialSessionFacts,
         params.memoryEnabled,
+        startSettings,
         params.isolationOverride,
         params.sessionPlacement,
         params.acpSessionModeId,
@@ -492,6 +508,8 @@ export function useNewSessionAuthoringState(params: Readonly<{
     return {
         authoringContext,
         currentAuthoringDraft,
+        startSettings,
+        setStartSettings,
         buildCurrentAuthoringDraft,
         effectiveAutomationDraft,
         canCreate,

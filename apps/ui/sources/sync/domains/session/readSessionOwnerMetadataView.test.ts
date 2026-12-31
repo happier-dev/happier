@@ -9,6 +9,7 @@ import { createSessionOwnerMetadataV1, projectSessionOwnerCompatibilityViewV1, p
 
 import {
     readSessionOwnerMetadataStartProvenance,
+    readSessionOwnerMetadataStartSettings,
     readSessionOwnerMetadataView,
     readSessionOwnerMetadataViewPreferences,
     resolveSessionOwnerMetadataViewRead,
@@ -47,6 +48,23 @@ describe('readSessionOwnerMetadataViewPreferences', () => {
             { metadataLayoutVersion: 1, metadata, ownerMetadataView: null },
             { metadataLayoutVersion: 2, metadata, ownerMetadataView: metadata },
         ]) expect(readSessionOwnerMetadataViewPreferences(readSessionOwnerMetadataView(session))).toBeNull();
+    });
+});
+
+describe('readSessionOwnerMetadataStartSettings', () => {
+    it('shows the saved owner facts and has no fallback for older or unreadable Sessions', () => {
+        const sessionStartSettingsV1 = { coordinationHelperQuietReport: { value: { afterMinutes: 7 }, source: 'member' } };
+        const created = createSessionOwnerMetadataV1({ metadata: { ...METADATA, work: { sessionStartSettingsV1 } } });
+        if (!created.ok) throw new Error('Expected valid owner metadata');
+        const ownerView = readSessionOwnerMetadataView({ metadataLayoutVersion: 1, metadata: METADATA,
+            ownerMetadataView: projectSessionOwnerCompatibilityViewV1({
+                sharedMetadata: { v: 1 }, ownerMetadata: created.ownerMetadata,
+            }) });
+        expect(readSessionOwnerMetadataStartSettings(ownerView)).toEqual(sessionStartSettingsV1);
+        expect(readSessionOwnerMetadataStartSettings(METADATA)).toBeNull();
+        expect(readSessionOwnerMetadataStartSettings(readSessionOwnerMetadataView({
+            metadataLayoutVersion: 1, metadata: { ...METADATA, work: { sessionStartSettingsV1 } }, ownerMetadataView: null,
+        }))).toBeNull();
     });
 });
 

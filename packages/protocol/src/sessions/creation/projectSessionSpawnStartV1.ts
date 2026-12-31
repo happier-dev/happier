@@ -102,6 +102,7 @@ export function prepareSessionSpawnStartV1(input: SessionSpawnNewActionAuthoring
   const place = input.discussionPlacementFallback;
   const prepared = prepareSessionStartV1({
     composer: {
+      settings: input.startSettings,
       target: authoredTarget,
       modelSelection: input.modelSelection ?? (input.modelSelectionInput !== undefined
         || input.configuration && (input.configuration.model.value !== null || input.configuration.model.selectionSource === 'explicit')

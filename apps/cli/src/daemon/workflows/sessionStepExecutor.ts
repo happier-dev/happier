@@ -222,6 +222,7 @@ export type WorkflowSessionStartup = (input: Readonly<{
   actionAdmission?: Readonly<{ input: SessionSpawnNewActionInputV2; context: ActionExecutorContext;
     quietReport?: NonNullable<CliActionDepsParams['sessionSpawnBirthContext']>['quietReport'];
     sessionMessageCollect?: NonNullable<CliActionDepsParams['sessionSpawnBirthContext']>['sessionMessageCollect'];
+    startSettingsApplied?: NonNullable<CliActionDepsParams['sessionSpawnBirthContext']>['startSettingsApplied'];
     /** Portable definitions retain explicit native authentication as null. */
     connectedServices?: null;
     sessionPlacement?: import('@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1').SessionPlacementSelectionV1;
@@ -739,9 +740,10 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
       request: { ...creationRequest, ...(discussionReservation ? { discussionParticipantLaunch: discussionReservation.launch } : {}) },
       authorization: startupAuthorization!, actionAdmission: {
         ...actionAdmission,
-        ...(request.manager && selection.helperQuietReport ? { quietReport: 'status' in selection.helperQuietReport
+        ...(selection.helperQuietReport ? { quietReport: 'status' in selection.helperQuietReport
           ? selection.helperQuietReport : { status: 'available', ...selection.helperQuietReport } } : {}),
         sessionMessageCollect: selection.sessionMessageCollect ?? null,
+        startSettingsApplied: selection.startSettingsApplied,
       },
       ...(deps.runStartupScope ? { runStartupScope: deps.runStartupScope } : {}),
       stepAccountSettingsScope,

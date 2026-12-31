@@ -2320,7 +2320,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
         { name: 'closes the Home Session after the Cursor connection is removed', branch: 'cancel_removed' },
         { name: 'starts Cursor via normal Home startup', branch: 'startup' },
         { name: 'reads Cursor usage as the sender when another person observes completion', branch: 'usage_sender' },
-        { name: 'uses the saved Memory preference when starting a Cloud Session', branch: 'saved_memory' },
+        { name: 'retains saved Account work choices and Memory when starting a Cloud Session', branch: 'saved_memory' },
         { name: 'publishes a typed Cursor refusal on the admitted Pending input', branch: 'refusal' },
         { name: 'dispatches the next Home input after Cursor loses a send receipt', branch: 'unknown' },
         { name: 'goes on with a new message after Cursor loses the first receipt and its publisher closes', branch: 'lost_first' },
@@ -2563,7 +2563,9 @@ describe('External Home-domain reads on an encrypted Account', () => {
         if (branch === 'saved_memory') {
             await db.account.update({ where: { id: owner.id }, data: {
                 settings: storePlainAccountSettingsDbValue({
-                    accountId: owner.id, content: { t: 'plain', v: { memoryUseInNewSessions: true } },
+                    accountId: owner.id, content: { t: 'plain', v: {
+                        memoryUseInNewSessions: true, coordinationAutonomousCheckIn: { afterTurns: 23 }, sessionMessageCollect: { afterMinutes: 9 },
+                    } },
                 }),
             } });
         }
@@ -3016,6 +3018,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
             const draftUpload = pictures || branch === 'pictures_send_as_new' ? await upload(draftTarget, startHeaders) : null;
             const startInput = {
                 ...(draftUpload ? { creationKey, homePictureUploadIds: [draftUpload] } : {}),
+                ...(branch === 'saved_memory' ? { creationKey } : {}),
                 agentTarget,
                 directory: { kind: 'managed' }, sessionPlacement: { kind: 'home' },
                 configuration: {
@@ -3273,9 +3276,21 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 onTestFinished(async () => { await db.$executeRawUnsafe('DROP TRIGGER IF EXISTS reject_cloud_publication'); });
             }
             const consentedDraft = encryptedPictures ? await upload(draftTarget, startHeaders) : null;
+            if (branch === 'saved_memory') {
+                const refused = await invoke(SESSION_SPAWN_NEW_ACTION_ID_V1, {
+                    ...startInput, startSettings: { coordinationHelperQuietReport: { afterMinutes: 3 } },
+                }, startHeaders, targetApp);
+                expect(refused.json(), refused.body).toMatchObject({
+                    execution: { ok: false, errorCode: 'cloud_start_settings_unsupported',
+                        error: 'One-start work settings are unavailable for Cloud Sessions.', effectAttempted: false },
+                });
+            }
+            const withCollectChoice = branch === 'saved_memory' ? {
+                ...startInput, startSettings: { sessionMessageCollect: { afterMinutes: 5 } },
+            } : startInput;
             const started = await invoke(SESSION_SPAWN_NEW_ACTION_ID_V1,
                 consentedDraft ? { ...startInput, creationKey, homePictureUploadIds: [consentedDraft] }
-                    : branch === 'saved_default' || branch === 'saved_yolo' || branch === 'empty_default' ? unnamedInput : startInput,
+                    : branch === 'saved_default' || branch === 'saved_yolo' || branch === 'empty_default' ? unnamedInput : withCollectChoice,
                 branch === 'default' || branch === 'empty_default' ? await program(['default'])
                     : branch === 'model_start' ? await modelToken(selectedModelId) : startHeaders, targetApp);
             expect(started.statusCode, started.body).toBe(200);
@@ -3287,7 +3302,28 @@ describe('External Home-domain reads on an encrypted Account', () => {
             if (branch === 'saved_memory' || branch === 'filed') {
                 const { ownerEnvelope } = await readAdmittedHomeCloudOwnerMetadata({ sessionId, ownerAccountId: owner.id });
                 expect(ownerEnvelope.v).toMatchObject({ work: { memoryEnabled: branch === 'saved_memory' } });
-                if (branch === 'saved_memory') return;
+                if (branch === 'saved_memory') {
+                    expect(ownerEnvelope.v.runtime?.sessionMessageCollect).toMatchObject({ afterMinutes: 5 });
+                    const readStartSettings = async () => (await readAdmittedHomeCloudOwnerMetadata({
+                        sessionId, ownerAccountId: owner.id,
+                    })).ownerEnvelope.v.work?.sessionStartSettingsV1;
+                    expect(await readStartSettings()).toEqual({
+                        sessionMessageCollect: { source: 'request', value: { afterMinutes: 5 } },
+                    });
+                    await db.account.update({ where: { id: owner.id }, data: {
+                        settings: storePlainAccountSettingsDbValue({
+                            accountId: owner.id, content: { t: 'plain', v: { coordinationAutonomousCheckIn: { afterTurns: 2 } } },
+                        }),
+                    } });
+                    const replay = await invoke(SESSION_SPAWN_NEW_ACTION_ID_V1, {
+                        ...startInput, startSettings: { coordinationHelperQuietReport: { afterMinutes: 5 } },
+                    }, startHeaders, targetApp);
+                    expect(replay.json(), replay.body).toMatchObject({ execution: { ok: true, result: { disposition: 'rejoined', sessionId } } });
+                    expect(await readStartSettings()).toEqual({
+                        sessionMessageCollect: { source: 'request', value: { afterMinutes: 5 } },
+                    });
+                    return;
+                }
             }
             if (branch === 'refusal') {
                 expect(start.initialInput?.status).toBe('accepted');

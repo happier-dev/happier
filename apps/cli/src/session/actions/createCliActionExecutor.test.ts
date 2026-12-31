@@ -2503,6 +2503,30 @@ describe('createCliActionExecutor', () => {
     }));
   });
 
+  it('sends an inherited company setting on an ordinary start', async () => {
+    setAccountSettingsBoundary({ settings: {}, source: 'network', settingsVersion: 1,
+      loadedAtMs: Date.now(), settingsSecretsReadKeys: [], whenRefreshed: null });
+    const original = Object.getOwnPropertyDescriptor(configuration, 'organizationPolicy')!;
+    Object.defineProperty(configuration, 'organizationPolicy', { configurable: true, value: {
+      status: 'loaded', policy: { schemaVersion: 2, organization: 'Team policy', sessionDefaults: {
+        locked: true, values: { settings: { coordinationHelperQuietReport: { afterMinutes: 5 } } },
+      } },
+    } });
+    onTestFinished(() => { Object.defineProperty(configuration, 'organizationPolicy', original); });
+    const executor = createPlainExecutor();
+    mockMachineSpawnSuccess('sess-quiet-start');
+    const result = await executor.execute('session.spawn_new', createSessionSpawnInput({
+      agentTarget: SESSION_SPAWN_AGENT_TARGETS.opencode,
+    }), { surface: 'cli', defaultSessionId: 'sess-1' });
+
+    expect(result).toMatchObject({ ok: true, result: { type: 'success', sessionId: 'sess-quiet-start' } });
+    const spawn = callMachineRpc.mock.calls.find(([call]) => call.method === RPC_METHODS.SPAWN_HAPPY_SESSION)?.[0];
+    expect(spawn).toBeDefined();
+    expect(spawn?.request).toMatchObject({ startSettingsApplied: {
+      coordinationHelperQuietReport: { value: { afterMinutes: 5 }, source: 'policy', fixed: true },
+    } });
+  });
+
   it('forwards the supported V2 creation fields without reviving removed raw spawn fields', async () => {
     setAccountSettingsBoundary({ settings: {}, profileIds: ['codex-profile'], settingsVersion: 2,
       loadedAtMs: Date.now(), source: 'network', settingsSecretsReadKeys: [], whenRefreshed: null });

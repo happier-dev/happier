@@ -22,6 +22,7 @@ import {
 } from '../sessions/authoring/selectionFieldsV1.js';
 import { PortableRuntimeDescriptorV1Schema } from '../sessions/metadata/runtimeDescriptorV1.js';
 import { LeveledSettingChoicesV1Schema } from '../teams/leveledSettingChoicesV1.js';
+import { SessionStartSettingsV1Schema } from '../sessions/creation/sessionStartProvenanceV1.js';
 import { AcceptedHelperQuietReportV1Schema, AcceptedSessionMessageCollectV1Schema } from '../teams/managedDefaults.js';
 import { WorkflowStepComposerDocumentSchema } from './workflowComposerDocumentV1.js';
 import { WorkflowRetryV1Schema } from './workflowRetryV1.js';
@@ -271,6 +272,7 @@ export const WorkflowAcceptedStepExecutionSelectionV1Schema = lazyZodSchema(() =
   helperQuietReport: z.optional(AcceptedHelperQuietReportV1Schema),
   profileRevision: z.optional(LaunchProfileRevisionV1Schema),
   sessionMessageCollect: z.optional(AcceptedSessionMessageCollectV1Schema),
+  startSettingsApplied: z.optional(SessionStartSettingsV1Schema),
 }));
 export type WorkflowAcceptedStepExecutionSelectionV1 = z.infer<typeof WorkflowAcceptedStepExecutionSelectionV1Schema>;
 

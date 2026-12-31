@@ -19,6 +19,7 @@ export function omitLaunchScopedSpawnOptions(options: SpawnSessionOptions): Spaw
         sessionMessageCollect: _sessionMessageCollect,
         initialSessionRolesV1: _initialSessionRolesV1,
         startProvenance: _startProvenance,
+        startSettingsApplied: _startSettingsApplied,
         authoringOrigin: _authoringOrigin,
         multiProviderPoolLaunchAdmission: _multiProviderPoolLaunchAdmission,
         freshSessionCreation: _freshSessionCreation,

@@ -293,6 +293,7 @@ export function prepareSessionStartV1(input: ResolveSessionStartV1Input) {
     birthSettingsDefaults?: ManagedSessionDefaultsContext;
     admittedQuietReport?: Parameters<typeof managed.complete>[0]['admittedQuietReport'];
     admittedSessionMessageCollect?: Parameters<typeof managed.complete>[0]['admittedSessionMessageCollect'];
+    admittedStartSettingsApplied?: Parameters<typeof managed.complete>[0]['admittedStartSettingsApplied'];
   }> = {}) => {
     const checkout = readSessionStartCheckoutChoiceV1({
       composer: composer.checkout, preset: preset?.checkout, row: row?.checkout,
@@ -358,6 +359,7 @@ export function prepareSessionStartV1(input: ResolveSessionStartV1Input) {
       birthSettingsDefaults: facts.birthSettingsDefaults,
       admittedQuietReport: facts.admittedQuietReport,
       admittedSessionMessageCollect: facts.admittedSessionMessageCollect,
+      admittedStartSettingsApplied: facts.admittedStartSettingsApplied,
       nearerChoices: {
         request: keyedChoices(facts.modelSelection === undefined ? composer.modelSelection : facts.modelSelection,
           composer.permissionMode, composer.approvalProfileId, [...setupBindings('request'), ...composer.connectedServices ?? []].reverse()),
@@ -422,7 +424,7 @@ export function prepareSessionStartV1(input: ResolveSessionStartV1Input) {
         } } : {}),
       } : configured;
     return { ok: true as const, role, provenance, managed: active, quietReport: active.quietReport,
-      sessionMessageCollect: active.sessionMessageCollect, connected, fields: {
+      startSettingsApplied: active.startSettingsApplied, sessionMessageCollect: active.sessionMessageCollect, connected, fields: {
       agentTarget: target.target, modelSelection: active.model.value === undefined ? account.modelSelection : active.model.value,
       configuration: effectiveConfiguration, permissionMode: active.permissionMode.value ?? account.permissionMode,
       approvalProfileId: active.approvalProfileId.value === undefined ? account.approvalProfileId : active.approvalProfileId.value,

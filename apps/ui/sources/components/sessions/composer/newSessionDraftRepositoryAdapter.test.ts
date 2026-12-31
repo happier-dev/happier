@@ -148,6 +148,39 @@ describe('newSessionDraftRepositoryAdapter', () => {
         expect(launch.sessionPlacement).toMatchObject({ projectFilesSource: { directory: '/chosen' } });
     });
 
+    it('reopens and submits an authored start setting before any prompt was written', async () => {
+        const draftId = '00000000-0000-4000-8000-000000001084';
+        const address = { kind: 'newSession', draftId } as const;
+        const startSettings = { coordinationHelperQuietReport: { afterMinutes: 20 } };
+        const draft = { ...authoringDraft({ input: '' }), startSettings };
+        writeNewSessionAuthoringDraftToRepository({ scope, draftId, draft });
+        await flushSessionDraft({ scope, address });
+        resetSessionDraftRepositoryForTests();
+
+        expect(cataloguedNewSessionAuthoring(getSessionDraftSnapshot(scope, address))?.startSettings?.value).toEqual(startSettings);
+        const reopened = readNewSessionDraftProjectionFromRepository({ scope, draftId, listedOnly: true })?.draft;
+        expect(reopened).toMatchObject({ input: '', startSettings });
+        if (!reopened) throw new Error('Missing reopened draft');
+        const launch = buildSessionSpawnNewInputV2FromAuthoringDraft({
+            draft: buildNewSessionAuthoringDraftFromPersistedDraft(reopened),
+            creationKey: 'manual:start-settings', permissionMode: 'default', configurationUpdatedAtMs: 10,
+        });
+        expect(launch).toHaveProperty('startSettings', startSettings);
+
+        writeNewSessionAuthoringDraftToRepository({ scope, draftId, draft: { ...reopened, startSettings: {} } });
+        await flushSessionDraft({ scope, address });
+        resetSessionDraftRepositoryForTests();
+
+        expect(readNewSessionDraftProjectionFromRepository({ scope, draftId, listedOnly: true })).toBeNull();
+        const cleared = readNewSessionDraftFromRepository({ scope, draftId });
+        expect(cleared?.startSettings).toBeUndefined();
+        if (!cleared) throw new Error('Missing cleared draft');
+        expect(buildSessionSpawnNewInputV2FromAuthoringDraft({
+            draft: buildNewSessionAuthoringDraftFromPersistedDraft(cleared),
+            creationKey: 'manual:start-settings-cleared', permissionMode: 'default', configurationUpdatedAtMs: 10,
+        })).not.toHaveProperty('startSettings');
+    });
+
     it('reopens the selected workspace after switching from a managed directory', async () => {
         const draftId = '00000000-0000-4000-8000-000000001083';
         const address = { kind: 'newSession', draftId } as const;

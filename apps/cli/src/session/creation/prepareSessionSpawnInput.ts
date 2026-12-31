@@ -28,6 +28,7 @@ import { hasSessionMcpContext } from '@/mcp/runtime/sessionMcpLocalContext';
 import { hasBundledAgentNativeConversationSelector } from '@/plugins/projection/registry/bundledAgentNativeCliOptions';
 import { readActiveMachineId, readRegisteredMachineId } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { readRequesterAccountActionContext, readRequesterAccountActionTransportContext, resolveRequesterSavedSecretActionCustody, resolveRequesterSessionDefaultsCustody } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { readAdmittedSessionStartSettings } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
 import { isOriginalCliActionContext } from '@/session/actions/cliActionDeps/terminalClientActions';
 import type { CliActionDepsParams } from '@/session/actions/cliActionDeps/types';
 import { canReadPrivateSessionDefaults, createCliManagedSessionDefaultsContextLoader, sessionCreationAccountSettingsContext, sessionCreationAgentTools, sessionCreationLaunchPreset, sessionCreationPoolAuthoring, type CliSessionCreationDefaults } from './cliManagedSessionDefaultsContext';
@@ -78,8 +79,12 @@ export function createPrepareSessionSpawnInput(params: CliActionDepsParams, home
 }>): NonNullable<ActionExecutorDeps['prepareSessionSpawnNewInput']> {
   return async (rawInput, context, requestedDocuments, openProjectStart, openDefaultRoster) => {
     const request = SessionSpawnNewMachineActionInputV2Schema.parse(rawInput);
-    const admittedQuietReport = params.sessionSpawnBirthContext?.quietReport;
-    const admittedSessionMessageCollect = params.sessionSpawnBirthContext?.sessionMessageCollect;
+    const admittedStartSettings = readAdmittedSessionStartSettings(context.externalActionExecutionAuthorization)
+      ?? context.admittedSessionBirthSettings;
+    const admittedQuietReport = admittedStartSettings?.quietReport ?? params.sessionSpawnBirthContext?.quietReport;
+    const admittedSessionMessageCollect = admittedStartSettings?.sessionMessageCollect === undefined
+      ? params.sessionSpawnBirthContext?.sessionMessageCollect : admittedStartSettings.sessionMessageCollect;
+    const admittedStartSettingsApplied = admittedStartSettings?.startSettingsApplied ?? params.sessionSpawnBirthContext?.startSettingsApplied;
     if (context.sessionCreationDefaults) {
       if (request.fixCheckout) throw createActionExecuteFailureError({ ok: false, effectAttempted: false,
         errorCode: 'session_checkout_choice_unavailable', error: 'session_checkout_choice_unavailable' });
@@ -89,10 +94,11 @@ export function createPrepareSessionSpawnInput(params: CliActionDepsParams, home
       if (!agentTarget) return unavailable('agent_contribution_unavailable');
       const capturedPool = context.sessionCreationDefaults.multiProviderPool;
       const preservePoolAuthoring = capturedPool === undefined ? couldUseMultiProviderPoolOnSessionSpawnV2(request) : capturedPool !== null;
-      const defaults: CliSessionCreationDefaults = preservePoolAuthoring || admittedQuietReport || admittedSessionMessageCollect !== undefined
+      const defaults: CliSessionCreationDefaults = preservePoolAuthoring || admittedQuietReport || admittedSessionMessageCollect !== undefined || admittedStartSettingsApplied
         ? { ...context.sessionCreationDefaults,
           ...(preservePoolAuthoring ? { [sessionCreationPoolAuthoring]: request } : {}),
           ...(admittedQuietReport ? { quietReport: admittedQuietReport } : {}),
+          ...(admittedStartSettingsApplied ? { startSettingsApplied: admittedStartSettingsApplied } : {}),
           ...(admittedSessionMessageCollect !== undefined ? { sessionMessageCollect: admittedSessionMessageCollect } : {}),
           unavailableDefaults: retainSessionBirthSettingHoldV1(
             context.sessionCreationDefaults.unavailableDefaults, admittedQuietReport, admittedSessionMessageCollect,
@@ -342,7 +348,7 @@ export function createPrepareSessionSpawnInput(params: CliActionDepsParams, home
       externalActionMachineRequestPrivateKey: params.externalActionMachineRequestPrivateKey };
     const setupConnectedServiceFacts = connectedSetup === undefined || !resolvedAgent ? undefined
       : await readSessionStartConnectedServiceFacts({ ...accountRead, choices: connectedSetup });
-    const completion = { ...checkoutFacts, admittedQuietReport, admittedSessionMessageCollect, member: {
+    const completion = { ...checkoutFacts, admittedQuietReport, admittedSessionMessageCollect, admittedStartSettingsApplied, member: {
       memberDefaults: completeContext.memberDefaults, memberApprovalProfileSource: completeContext.memberApprovalProfileSource,
     }, selectedTarget: { ...proposedTarget, ...(resolvedAgent ? { routingId: resolvedAgent.agentId } : {}) } };
     let decision = selected.complete({ ...completion, setupConnectedServiceFacts });
@@ -355,7 +361,8 @@ export function createPrepareSessionSpawnInput(params: CliActionDepsParams, home
       const own = await readUnchosenSessionStartAccounts(accountRead);
       const started = own && prepareSessionSpawnStartV1(input, { ...startFacts, documents: withSessionStartOwnAccountsV1(documents, own.choices) });
       if (own && started?.ok) decision = started.complete({ ...completion, setupConnectedServiceFacts: own.facts,
-        admittedQuietReport: decision.quietReport, admittedSessionMessageCollect: decision.sessionMessageCollect });
+        admittedQuietReport: decision.quietReport, admittedSessionMessageCollect: decision.sessionMessageCollect,
+        admittedStartSettingsApplied: decision.startSettingsApplied ?? {} });
     }
     if (!decision.ok) throw createActionExecuteFailureError({ ok: false, errorCode: decision.refusal.code,
       error: decision.refusal.code, details: decision.refusal, effectAttempted: false });
@@ -381,7 +388,7 @@ export function createPrepareSessionSpawnInput(params: CliActionDepsParams, home
       ? [...captured.unavailableDefaults ?? [], memberDefaultsUnavailable] : captured.unavailableDefaults,
       decision.quietReport, decision.sessionMessageCollect);
     const defaults = { context: completeContext, multiProviderPool, startProvenance: decision.provenance,
-      quietReport: decision.quietReport, sessionMessageCollect: decision.sessionMessageCollect,
+      startSettingsApplied: decision.startSettingsApplied ?? {}, quietReport: decision.quietReport, sessionMessageCollect: decision.sessionMessageCollect,
       ...(decision.fields.permissionMode ? { defaultPermissionMode: decision.fields.permissionMode } : {}),
       ...(memberSnapshot ? { [sessionCreationAccountSettingsContext]: memberSnapshot } : {}),
       ...(documents?.preset ? { [sessionCreationLaunchPreset]: documents.preset } : {}),

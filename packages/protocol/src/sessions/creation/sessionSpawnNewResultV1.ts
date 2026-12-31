@@ -132,6 +132,8 @@ export type SessionSpawnNewErrorCodeV1 = z.infer<typeof SessionSpawnNewErrorCode
 /** The guest reconnected and its lookup found no committed birth for the pending start. */
 export const SESSION_SPAWN_GUEST_RECONNECTED_WITHOUT_BIRTH = 'daemon_reconnected_before_session_birth_confirmed';
 
+export const CLOUD_SESSION_START_SETTINGS_UNSUPPORTED = 'cloud_start_settings_unsupported';
+
 /** Content-free predicates; diagnostic facts never supply target or caller authority. */
 export const SessionSpawnNewIncompatibleTargetV1Schema = lazyZodSchema(() => z.strictObject({
   reason: z.enum([

@@ -27,6 +27,7 @@ import type { ConnectedServiceBindingsV2, SessionTeamCredentialBindingIntentList
 import { mergeSessionTeamCredentialBindingIntents, readTeamCredentialProviderModelSelection } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 import { ConnectedServicesDefaultUnavailableError, materializeSessionSpawnConnectedServicesDefaults, readAgentPurposeDefaults, readOptionalAgentSpawnPurposeKeys, readTeamModelPurposeCatalogWarning, type ResolveSpawnConnectedServicesTeamResourceCatalog } from '@/session/services/spawnConnectedServicesDefaults';
 import { readSessionSpawnConfigurationSource, readSessionSpawnModelChoice, resolveSessionSpawnIsolationWorkKind } from '@happier-dev/protocol/actions/executor/sessionSpawn';
+import type { SessionMessageCollectBirthV1 } from '@happier-dev/protocol/teams/leveledSettingsV1';
 import { readSessionSpawnMemberDefaults } from './readSessionSpawnMemberDefaults';
 
 type SpawnDefaultSelections = Pick<SessionSpawnNewInputV2,
@@ -141,7 +142,7 @@ export async function resolveSessionSpawnManagedDefaults(input: SpawnDefaultSele
   sessionSource?: 'local' | 'cloud';
   openedMachineMetadata?: unknown;
   startContext?: ActionExecutorContext;
-  admittedInput?: Pick<SessionSpawnNewInputV2, 'approvalProfileId'>;
+  admittedInput?: Pick<SessionSpawnNewInputV2, 'approvalProfileId' | 'startSettings'>;
   admittedWorkflowPlacement?: SessionPlacementSelectionV1;
   machineIsolation?: MachineIsolationV1 | null;
   machineIsolationPolicy?: Readonly<Pick<MachineIsolationPolicyV1, 'agentNativeSandboxEnabled'>> | null;
@@ -155,6 +156,7 @@ export async function resolveSessionSpawnManagedDefaults(input: SpawnDefaultSele
   capturedContext?: ManagedSessionDefaultsContext;
   preparedQuietReport?: NonNullable<ActionExecutorContext['sessionCreationDefaults']>['quietReport'];
   preparedSessionMessageCollect?: NonNullable<ActionExecutorContext['sessionCreationDefaults']>['sessionMessageCollect'];
+  preparedStartSettingsApplied?: NonNullable<ActionExecutorContext['sessionCreationDefaults']>['startSettingsApplied'];
   unavailableDefaults?: NonNullable<ActionExecutorContext['sessionCreationDefaults']>['unavailableDefaults'];
   authoredChoices?: NonNullable<ActionExecutorContext['sessionCreationDefaults']>['authoredChoices'];
   readTeam?: (teamId: string) => Promise<unknown>;
@@ -374,10 +376,14 @@ export async function resolveSessionSpawnManagedDefaults(input: SpawnDefaultSele
     && approvalProfile.source === 'explicit'
     && typeof approvalProfile.value === 'string'
     && approvalProfile.value === params.startContext.approvalProfileId;
-  const birthSettings = resolveSessionBirthSettingsV1(completedContext, {
+  const authoredSettings = params.admittedInput?.startSettings;
+  const birthSettings = resolveSessionBirthSettingsV1({
+    ...completedContext,
+    ...(authoredSettings ? { nearer: [{ source: 'request', settings: authoredSettings }] } : {}),
+  }, {
     quietReport: params.preparedQuietReport,
     sessionMessageCollect: params.preparedSessionMessageCollect,
-  });
+  }, { record: { admitted: params.preparedStartSettingsApplied }, receiverPolicy: policy });
   const unavailableDefaults = retainSessionBirthSettingHoldV1(
     captured.unavailableDefaults, birthSettings.quietReport, birthSettings.sessionMessageCollect,
   );

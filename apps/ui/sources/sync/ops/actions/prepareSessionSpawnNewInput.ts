@@ -122,7 +122,9 @@ export function createUiPrepareSessionSpawnNewInput(ports: PreparationPorts): No
             : captureSessionSpawnMultiProviderPoolV1(input, settings ?? (!retained ? ports.readMultiProviderPoolSettings?.() : null));
         if (multiProviderPool === undefined) return unavailable('multi_provider_pool_unavailable');
         const defaults = { context: defaultsContext, authoredChoices, multiProviderPool,
+            ...(captured?.quietReport ? { quietReport: captured.quietReport } : {}),
             ...(captured?.sessionMessageCollect === undefined ? {} : { sessionMessageCollect: captured.sessionMessageCollect }),
+            ...(captured?.startSettingsApplied ? { startSettingsApplied: captured.startSettingsApplied } : {}),
             ...(loaded.unavailableDefaults ? { unavailableDefaults: loaded.unavailableDefaults } : {}),
             ...(managedPresetAcquisition ? { managedPresetAcquisition } : {}),
             ...(managedPresetControllerAccess ? { managedPresetControllerAccess } : {}) };
@@ -159,23 +161,26 @@ export function createUiPrepareSessionSpawnNewInput(ports: PreparationPorts): No
             ? await readWorkspaceProjectLocalCheckoutV1({ ...executionTarget, checkoutRootPath: input.directory.path }, loader)
             : undefined;
         context.signal?.throwIfAborted();
-        const complete = (modelSelection?: SessionModelSelection) => selected.complete({
+        const complete = (admitted: Pick<NonNullable<typeof captured>, 'quietReport' | 'sessionMessageCollect' | 'startSettingsApplied'> | undefined,
+            modelSelection?: SessionModelSelection) => selected.complete({
             ...(input.fixCheckout ? {
                 projectCheckout: savedProjectCheckout === null ? null : readProjectLocalCheckoutChoiceV1(savedProjectCheckout),
                 accountCheckout: settings ? readAccountLocalCheckoutChoiceV1(settings.newSessionDefaultCheckoutModeV1) : null,
             } : {}),
             ...(modelSelection ? { modelSelection } : {}),
             setupConnectedServiceFacts,
-            admittedSessionMessageCollect: captured?.sessionMessageCollect,
+            admittedQuietReport: admitted?.quietReport,
+            admittedSessionMessageCollect: admitted?.sessionMessageCollect,
+            admittedStartSettingsApplied: admitted?.startSettingsApplied,
             selectedTarget: target, accountTarget: target,
             member: { memberDefaults: defaultsContext.memberDefaults, memberApprovalProfileSource: defaultsContext.memberApprovalProfileSource },
         });
-        let selection = complete();
+        let selection = complete(context.admittedSessionBirthSettings ?? captured);
         // An Agent the start doesn't name comes with the model used last, as in New Session. An own model of the Preset,
         // the Project or the Home goes first.
         if (selection.ok && !input.agentTarget && !documents?.parent && selection.fields.modelSelection === undefined) {
             const remembered = ports.readRememberedModelSelection?.(agentTarget, executionTarget.serverId);
-            if (remembered) selection = complete(remembered);
+            if (remembered) selection = complete({ ...selection, startSettingsApplied: selection.startSettingsApplied ?? {} }, remembered);
         }
         if (!selection.ok) throw createActionExecuteFailureError({ ok: false, errorCode: selection.refusal.code,
             error: selection.refusal.code, details: selection.refusal, effectAttempted: false });
@@ -191,10 +196,11 @@ export function createUiPrepareSessionSpawnNewInput(ports: PreparationPorts): No
             ...(connectedServices ? { connectedServices } : {}),
         });
         context.onSessionCreationPrepared?.({ agentTarget: exact.agentTarget, executionTarget: exact.executionTarget });
-        const unavailableDefaults = retainSessionBirthSettingHoldV1(defaults.unavailableDefaults, selection.sessionMessageCollect);
+        const unavailableDefaults = retainSessionBirthSettingHoldV1(defaults.unavailableDefaults, selection.quietReport, selection.sessionMessageCollect);
         return { input: projectSessionSpawnNewActionInputV2(exact), defaults: { ...defaults,
             ...(unavailableDefaults ? { unavailableDefaults } : {}),
             sessionMessageCollect: selection.sessionMessageCollect,
+            startSettingsApplied: selection.startSettingsApplied ?? {}, quietReport: selection.quietReport,
             startProvenance: selection.provenance } };
     };
 }

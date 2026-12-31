@@ -265,7 +265,10 @@ beforeEach(async () => {
 });
 afterEach(async () => { account?.dispose(); account = null; vi.useRealTimers(); await homes.reset(); });
 
-it('uploads a draft picture after encrypted Account consent', async () => {
+it.each([
+    { startSettings: undefined, afterMinutes: null },
+    { startSettings: { sessionMessageCollect: { afterMinutes: 5 } }, afterMinutes: 5 },
+])('uploads a draft picture after encrypted Account consent with Collect $afterMinutes', async ({ startSettings, afterMinutes }) => {
     const { SESSION_SPAWN_NEW_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/actionIds');
     const { SHARED_HOSTED_CREDENTIAL_LIST_ACTION_V1 } = await import('@happier-dev/protocol/account/settings/savedSecretResourceActionIdsV1');
     const { SHARED_SAVED_SECRET_ACTION_PATHS_V1 } = await import('@happier-dev/protocol/account/settings/savedSecretResourceActionsV1');
@@ -325,6 +328,7 @@ it('uploads a draft picture after encrypted Account consent', async () => {
                 'happier.agent.cursor/cursor-account': { source: 'connected', selection: 'profile', profileId: ref.accountId },
             } },
             initialInput: { text: 'Start with this picture' },
+            ...(startSettings && { startSettings }),
         },
         pictureSubmission: { drafts: [{ id: 'picked-picture', status: 'pending',
             source: { kind: 'memory', name: 'photo.png', mimeType: 'image/png', bytes } }] },
@@ -336,7 +340,7 @@ it('uploads a draft picture after encrypted Account consent', async () => {
     allowed = true;
     await expect(start()).resolves.toMatchObject({ ok: true, result: { initialInput: { status: 'accepted' } } });
     expect(startRequests()).toEqual([consentPath, consentPath, picturePath, startPath]);
-    expect(receivedStartInput).toHaveProperty('sessionMessageCollect', { afterMinutes: null });
+    expect(receivedStartInput).toHaveProperty('sessionMessageCollect', { afterMinutes });
 });
 
 const encryptedHomeUrl = 'https://encrypted-action.test';
@@ -6346,6 +6350,10 @@ describe('captured Account Action response decoding', () => {
         if (captureDefaults) expect(receivedCapture).toEqual({
             ...sessionCreationDefaults,
             multiProviderPool: null,
+            quietReport: {
+                status: 'available', value: { afterMinutes: 10 }, source: 'default', lock: null, groupConflict: false,
+            },
+            startSettingsApplied: {},
             sessionMessageCollect: {
                 status: 'available', value: { afterMinutes: 2 }, source: 'default', lock: null, groupConflict: false,
             },

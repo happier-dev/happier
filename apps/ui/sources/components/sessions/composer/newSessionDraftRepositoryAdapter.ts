@@ -1,3 +1,4 @@
+import { readAuthoredSessionStartSettingsV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { sameStrictJsonValue, StrictJsonValueSchema, withStrictJsonInput } from '@happier-dev/protocol/json/strictJsonValue';
 import { ComposerAttachmentDraftV1Schema } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
 import { BrowserBridgeTabReferenceV1Schema } from '@happier-dev/protocol/actions/browserBridgeActions';
@@ -132,6 +133,7 @@ export function readNewSessionDraftProjectionFromRepository(input: Readonly<{
     const botTemplateField = getSessionDraftDocumentField(document, NEW_SESSION_BOT_TEMPLATE_DRAFT_PATH);
     const fields = getSessionDraftAuthoringFieldValues(document);
     const authoring = readSyncedSessionAuthoringFields(fields);
+    const startSettings = readAuthoredSessionStartSettingsV1(authoring.startSettings);
     const predecessorAuthoring = projectPredecessorSessionDraftAuthoringFields(fields, snapshot.updatedAt);
     const attachments = Array.isArray(snapshot.composer.attachments.value)
         ? snapshot.composer.attachments.value.flatMap((value) => {
@@ -193,6 +195,7 @@ export function readNewSessionDraftProjectionFromRepository(input: Readonly<{
         ...(initialSessionFacts ? { initialSessionFacts } : {}),
         ...(authoring.continuedSession ? { continuedSession: authoring.continuedSession } : {}),
         ...(typeof memoryEnabled === 'boolean' ? { memoryEnabled } : {}),
+        ...(startSettings ? { startSettings } : {}),
         ...(localState?.isolationOverride === 'directly' ? { isolationOverride: localState.isolationOverride } : {}),
         ...(authoring.sessionPlacement === undefined ? {} : { sessionPlacement: authoring.sessionPlacement }),
         ...(promptStack ? { promptStack } : {}),

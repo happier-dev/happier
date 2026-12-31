@@ -199,6 +199,7 @@ export function projectApprovalRequestForPublicRead(request: ApprovalRequest | T
   const disclosed: Record<string, unknown> = Object.fromEntries(Object.keys(builtIn.v === 2 ? ApprovalRequestV2Schema.shape : ApprovalRequestV1Schema.shape)
     .filter(key => key !== 'environmentApprovalScope' && key !== 'settledReceiptV1' && key !== 'launchProfile'
       && key !== 'admittedPresetSecretBindingsV1' && key !== 'admittedSessionRolesV1'
+      && key !== 'admittedSessionBirthSettings'
       && key !== 'startedCrewRunRow' && key !== 'startedCrewRunRole' && Object.hasOwn(builtIn, key))
     .map(key => [key, Reflect.get(builtIn, key)]));
   const actionId = ActionIdSchema.safeParse(builtIn.actionId);

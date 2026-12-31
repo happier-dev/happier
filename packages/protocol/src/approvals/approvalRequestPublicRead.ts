@@ -71,7 +71,8 @@ const ApprovalPublicAutomaticChecksV1Schema = lazyZodSchema(() => {
 
 const ApprovalPublicRequestV2Schema = lazyZodSchema(() => {
   const { environmentApprovalScope: _scope, settledReceiptV1: _receipt, admittedPresetSecretBindingsV1: _bindings,
-    admittedSessionRolesV1: _sessionRoles, startedCrewRunRow: _crewRow, startedCrewRunRole: _crewRole, ...shape } = ApprovalRequestV2Schema.shape;
+    admittedSessionRolesV1: _sessionRoles, startedCrewRunRow: _crewRow, startedCrewRunRole: _crewRole,
+    admittedSessionBirthSettings: _birthSettings, ...shape } = ApprovalRequestV2Schema.shape;
   return z.strictObject({
     ...shape,
     actionArgs: StrictJsonValueSchema,

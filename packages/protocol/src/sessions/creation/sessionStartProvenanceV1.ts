@@ -2,7 +2,32 @@ import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 
 import { LaunchProfileRevisionV1Schema } from '../../profiles/launchProfileRevisionV1.js';
-import { MANAGED_DEFAULT_SOURCES_V1 } from '../../teams/managedDefaults.js';
+import { StrictJsonValueSchema, type JsonValue } from '../../json/strictJsonValue.js';
+import {
+  HelperQuietReportDecisionV1Schema, LeveledSettingDecisionSourceV1Schema, MANAGED_DEFAULT_SOURCES_V1,
+  SessionMessageCollectDecisionV1Schema,
+} from '../../teams/managedDefaults.js';
+
+/** Values and sources admitted when a Session was created. */
+export type SessionStartSettingsV1 = Record<string, {
+  value: JsonValue;
+  source: z.infer<typeof LeveledSettingDecisionSourceV1Schema>;
+  fixed?: true;
+}>;
+export const SessionStartSettingsV1Schema: z.ZodMiniType<SessionStartSettingsV1> = lazyZodSchema(() =>
+  z.record(z.string().check(z.minLength(1)), z.strictObject({
+    value: StrictJsonValueSchema,
+    source: LeveledSettingDecisionSourceV1Schema,
+    fixed: z.optional(z.literal(true)),
+  })));
+
+/** Private Session settings that have already been selected at admission. */
+export const AdmittedSessionBirthSettingsV1Schema = lazyZodSchema(() => z.strictObject({
+  startSettingsApplied: z.optional(SessionStartSettingsV1Schema),
+  quietReport: z.optional(HelperQuietReportDecisionV1Schema),
+  sessionMessageCollect: z.optional(z.nullable(SessionMessageCollectDecisionV1Schema)),
+}));
+export type AdmittedSessionBirthSettingsV1 = z.infer<typeof AdmittedSessionBirthSettingsV1Schema>;
 
 const StartSourceV1Schema = lazyZodSchema(() => z.enum([...MANAGED_DEFAULT_SOURCES_V1, 'composer', 'row', 'account']));
 

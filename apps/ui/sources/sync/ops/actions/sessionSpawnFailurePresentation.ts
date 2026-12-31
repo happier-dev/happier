@@ -2,7 +2,7 @@ import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports
 import { SessionRuntimeTeamCredentialDenialDetailsV1Schema, type SessionRuntimeTeamCredentialDenialDetailsV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import type { PendingDeliveryFailureV1 } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
-import { SESSION_SPAWN_GUEST_RECONNECTED_WITHOUT_BIRTH, SessionSpawnNewActionResultV1Schema, projectSessionSpawnNewRefusalFailureV1, type SessionSpawnNewIncompatibleTargetV1, type SessionSpawnNewInitialInputDispositionV1, type SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
+import { CLOUD_SESSION_START_SETTINGS_UNSUPPORTED, SESSION_SPAWN_GUEST_RECONNECTED_WITHOUT_BIRTH, SessionSpawnNewActionResultV1Schema, projectSessionSpawnNewRefusalFailureV1, type SessionSpawnNewIncompatibleTargetV1, type SessionSpawnNewInitialInputDispositionV1, type SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { isRecord } from '@happier-dev/protocol/common/records';
 import type { ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
@@ -234,6 +234,7 @@ export function resolveSessionSpawnNewActionFailureMessage(
 
     const sharedSignIn = presentDirectSharedSignInActionRefusal(result.errorCode, result.failureCause);
     if (sharedSignIn) return sharedSignIn;
+    if (result.errorCode === CLOUD_SESSION_START_SETTINGS_UNSUPPORTED) return redactBugReportSensitiveText(result.error);
     const key = resolveSessionSpawnNewActionFailureMessageKey(result);
     const message = presentSessionCreationRefusal(result.errorCode, result.failureCause) ?? t(key);
     return key === 'newSession.failedToStart'

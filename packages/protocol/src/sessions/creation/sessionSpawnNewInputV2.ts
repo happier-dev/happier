@@ -54,6 +54,7 @@ import type { SessionExecutionTargetV1 } from './sessionExecutionTargetV1.js';
 import { QualifiedConnectedAccountPurposeV1Schema } from '../../connect/connectedAccountPurposeIdentity.js';
 import { ConnectedServicesLaunchAuthIntentV1Schema } from '../../connect/connectedServicesLaunchAuthIntentV1.js';
 import { ProviderModelIdSchema } from '../../providers/ids.js';
+import { LeveledSettingChoicesV1Schema, type LeveledSettingChoicesV1 } from '../../teams/leveledSettingsV1.js';
 export { SessionAttestedContextV1Schema, type SessionAttestedContextV1 } from './sessionAttestedContextV1.js';
 
 /**
@@ -96,7 +97,12 @@ export const SessionSpawnMachineSetupInputV1Schema = lazyZodSchema(() => {
  * spawn fields are normalized before this boundary and are never accepted as a
  * second canonical creation vocabulary.
  */
+export function readAuthoredSessionStartSettingsV1(settings: LeveledSettingChoicesV1 | undefined): LeveledSettingChoicesV1 | undefined {
+  return settings && Object.keys(settings).length > 0 ? settings : undefined;
+}
+
 export const SessionSpawnNewInputV2BaseSchema = lazyZodSchema(() => z.strictObject({
+  startSettings: z.optional(LeveledSettingChoicesV1Schema).check(z.overwrite(readAuthoredSessionStartSettingsV1)),
   ...SessionSpawnNewSelectionV2BaseSchema.shape,
   /** Saved Crew to start. Supply crewRowId to start only that row. */
   crewId: z.optional(z.string().check(z.trim(), z.minLength(1))),
@@ -333,7 +339,7 @@ export const SessionSpawnNewHomePlacementV1Schema = lazyZodSchema(() => z.strict
 export const SessionSpawnNewHomeActionInputV2Schema = lazyZodSchema(() => {
   const {
     agentTarget, configuration, creationKey, connectedServices, title,
-    permissionMode, allowedTools, unlistedTools,
+    permissionMode, allowedTools, unlistedTools, startSettings,
   } = SessionSpawnNewInputV2BaseSchema.shape;
   return z.strictObject({
     agentTarget,
@@ -341,6 +347,7 @@ export const SessionSpawnNewHomeActionInputV2Schema = lazyZodSchema(() => {
     creationKey,
     connectedServices,
     title,
+    startSettings,
     // The App stages pictures after this authoring parse. Home admission checks the final input.
     initialInput: z.optional(z.strictObject(SessionSpawnNewInitialInputV1Schema.shape)),
     /** A signed-in person's composer holds its first turn until a post-create prerequisite settles. */
@@ -374,7 +381,7 @@ export const SessionSpawnNewHomeActionInputV2Schema = lazyZodSchema(() => {
     } else {
       refineCloudSessionFirstInput(input.brokerRetryOf ? input.initialInput : applyFirstMessageTitle(input).initialInput, context, true);
     }
-    if (input.brokerRetryOf && (input.creationKey || input.initialTriggers || input.organizationPlacement || input.sessionMessageCollect)) {
+    if (input.brokerRetryOf && (input.creationKey || input.initialTriggers || input.organizationPlacement || input.sessionMessageCollect || input.startSettings)) {
       context.addIssue({ code: 'custom', ...actionInputRefinementMessage('A Start retry addresses an existing Session', ['brokerRetryOf']) });
     }
     if (input.homePictureUploadIds && !input.creationKey && !input.brokerRetryOf) {
@@ -496,8 +503,8 @@ export function projectSessionSpawnNewActionAuthoringInputV2(input: Omit<Session
 }
 
 export function projectSessionSpawnNewActionInputV2(input: SessionSpawnNewInputV2): SessionSpawnNewActionInputV2 {
-  const { organizationPlacement, ...selection } = input;
-  const action: SessionSpawnNewActionInputV2 = { ...selection, ...(organizationPlacement ? { organizationPlacement: {
+  const { organizationPlacement, startSettings, ...selection } = input;
+  const action: SessionSpawnNewActionInputV2 = { ...selection, startSettings: readAuthoredSessionStartSettingsV1(startSettings), ...(organizationPlacement ? { organizationPlacement: {
     sectionId: organizationPlacement.folderId, tagIds: organizationPlacement.tagIds,
   } } : {}) };
   // Effective Start preparation can leave undefined members for absent choices.
@@ -527,7 +534,7 @@ export const SessionSpawnNewActionAgentAuthoringInputV2Schema = lazyZodSchema(()
  * server-start transport consumes this exact projection without owning a
  * second Session input schema.
  */
-export const SessionServerStartSpawnDraftV1Schema: z.ZodMiniObject<(ReturnType<typeof z.omit<typeof SessionSpawnNewInputV2BaseSchema, { creationKey: true; observeSessionCommit: true; initialInput: true; environmentVariables: true; agentArgs: true; attestedContext: true; authoringOrigin: true; sideChatUiRouteV1: true }>>)['shape'], z.core.$strict> = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.omit(SessionSpawnNewInputV2BaseSchema, {
+export const SessionServerStartSpawnDraftV1Schema: z.ZodMiniObject<(ReturnType<typeof z.omit<typeof SessionSpawnNewInputV2BaseSchema, { creationKey: true; observeSessionCommit: true; initialInput: true; environmentVariables: true; agentArgs: true; attestedContext: true; authoringOrigin: true; sideChatUiRouteV1: true; startSettings: true }>>)['shape'], z.core.$strict> = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.omit(SessionSpawnNewInputV2BaseSchema, {
   creationKey: true,
   observeSessionCommit: true,
   initialInput: true,
@@ -536,6 +543,7 @@ export const SessionServerStartSpawnDraftV1Schema: z.ZodMiniObject<(ReturnType<t
   attestedContext: true,
   authoringOrigin: true,
   sideChatUiRouteV1: true,
+  startSettings: true,
 })).check(
   z.superRefine(refineSessionDirectoryIntentCheckoutV1),
   z.superRefine(refineDiscussionParticipantSpawn),
@@ -550,5 +558,5 @@ export function projectSessionServerStartSpawnDraftV1(input: SessionSpawnNewInpu
 
 export type SessionServerStartSpawnDraftV1 = Omit<
   SessionSpawnNewInputV2,
-  'creationKey' | 'observeSessionCommit' | 'initialInput' | 'environmentVariables' | 'agentArgs' | 'attestedContext' | 'authoringOrigin' | 'sideChatUiRouteV1'
+  'creationKey' | 'observeSessionCommit' | 'initialInput' | 'environmentVariables' | 'agentArgs' | 'attestedContext' | 'authoringOrigin' | 'sideChatUiRouteV1' | 'startSettings'
 >;

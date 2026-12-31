@@ -187,7 +187,7 @@ import { HOSTED_DATA_VIEW_REMOVE_ACTION_ID_V1 } from '@happier-dev/protocol/data
 import { HostedDataViewRemoveInputV1Schema } from '@happier-dev/protocol/dataViews/hostedDataViewActionsV1';
 import { createUiProviderActionExecuteV1 } from './providerActionDeps';
 import { executeActionOperationActionV1 } from '@happier-dev/protocol/actions/executor/actionOperationActions';
-import { SessionSpawnNewMachineActionInputV2Schema, admitSessionSpawnNewActionInputV2, projectSessionSpawnNewActionAuthoringInputV2, projectSessionSpawnNewActionInputV2, type SessionSpawnNewActionInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import { SessionSpawnNewMachineActionInputV2Schema, admitSessionSpawnNewActionInputV2, readAuthoredSessionStartSettingsV1, projectSessionSpawnNewActionAuthoringInputV2, projectSessionSpawnNewActionInputV2, type SessionSpawnNewActionInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import type { SessionSpawnNewActionAuthoringInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { materializeSessionCreationActionInput } from '@happier-dev/protocol/actions/executor/sessionSpawn';
 import { SessionSpawnNewMachineActionResultV1Schema, projectSessionSpawnNewRefusalFailureV1, readSessionSpawnNewActionResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
@@ -1386,7 +1386,8 @@ function deferActionPort<T>(create: () => T): () => T {
     const { actionCaller: _actionCaller, actionRequestId, signal } = context;
     const heldLaunch = context.reservedDiscussionParticipantLaunch;
     const reservedDiscussionParticipantLaunch = heldLaunch && 'reserved' in heldLaunch ? heldLaunch : undefined;
-    const { executionTarget, agentTarget, placementOrigin, ...exactInput } = input;
+    const { executionTarget, agentTarget, placementOrigin, startSettings, ...exactInput } = input;
+    const authoredStartSettings = readAuthoredSessionStartSettingsV1(startSettings);
     if (!executionTarget) return { type: 'error' as const, code: 'invalid_input' as const, retryable: false as const };
     const acquisition = context.sessionCreationDefaults?.managedPresetAcquisition;
     const scopedController = input.sessionPlacement?.kind === 'preset' && acquisition && isManagedPresetAcquireInputV1(acquisition) && acquisition.controller
@@ -1421,6 +1422,7 @@ function deferActionPort<T>(create: () => T): () => T {
     const supportsOrigin = Boolean(scopedController) || (!machine?.revokedAt && !machine?.replacedByMachineId
       && supportsMachineOperationProtocolCapabilityV1(machine?.operationProtocolCapabilities, 'sessionSpawnPlacementOrigin'));
     const wireInput = { ...exactInput, executionTarget, ...(agentTarget ? { agentTarget } : {}),
+      ...(authoredStartSettings ? { startSettings: authoredStartSettings } : {}),
       ...(placementOrigin && supportsOrigin ? { placementOrigin } : {}) };
     if (machine?.isShared && !accountContext) return { type: 'error' as const, code: 'permission_denied' as const, retryable: false as const };
     if (accountContext) {
@@ -1520,7 +1522,7 @@ function deferActionPort<T>(create: () => T): () => T {
           ? bindPresentUserActionConfirmation('session.spawn_new', confirmationInput,
             approvedHere ? { ...context, presentUserConfirmation: undefined } : context, reviewDigest)
           : context;
-        const needsInvocation = Boolean(movesSession || copiesSession || sealApprovedAgentStart || confirmedContext.sessionCreationDefaults) || confirmedContext.surface !== 'plugin'
+        const needsInvocation = Boolean(movesSession || copiesSession || sealApprovedAgentStart || confirmedContext.sessionCreationDefaults || confirmedContext.admittedSessionBirthSettings) || confirmedContext.surface !== 'plugin'
           && (confirmedContext.surface !== 'ui' || readHostReviewedParentV1(confirmedContext)
             || confirmedContext.presentUserConfirmation?.inputDigest || (confirmedContext.presentUserApproval && isSessionSpawnNewActionIdV1(confirmedContext.presentUserApproval.actionId)));
         const defaults = confirmedContext.sessionCreationDefaults;

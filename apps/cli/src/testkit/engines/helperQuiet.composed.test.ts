@@ -154,7 +154,7 @@ it('reopens a managed Session with its admitted quiet interval', async () => {
   await withClaudeEngine(async engine => {
     vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
     try {
-      const session = await openSession({ ...engine, managedSession: true }, 'Draft the outline', admittedQuietMetadata(engine.cwd, interval));
+      let session = await openSession({ ...engine, managedSession: true }, 'Draft the outline', admittedQuietMetadata(engine.cwd, interval));
       try {
         await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
         const countNotices = () => session.shown().match(/"type":"helper-quiet-v1"/gu)?.length ?? 0;
@@ -187,6 +187,13 @@ it('reopens a managed Session with its admitted quiet interval', async () => {
         await vi.waitFor(() => expect(session.shown()).toContain('The outline is open'));
         await vi.advanceTimersByTimeAsync(interval);
         await vi.waitFor(() => expect(countNotices()).toBe(2));
+        await engine.vendor.finishTurn();
+        await session.outcome();
+        session = await session.reopen('Continue the same outline');
+        await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(2));
+        await vi.advanceTimersByTimeAsync(interval);
+        await vi.waitFor(() => expect(countNotices()).toBe(1));
+        expect(session.shown()).toContain(`"quietV1":{"elapsedMs":${interval}}`);
       } finally {
         await session.dispose();
       }

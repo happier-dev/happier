@@ -1318,6 +1318,13 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     const { deciderRequirement } = args;
     const requestInputDigest = computeActionInputApprovalDigestV1(actionId, input);
     const environmentApprovalScope = projectBuiltInEnvironmentApprovalScopeV1(args);
+    const birthSettings = ctx.sessionCreationDefaults;
+    const admittedSessionBirthSettings = actionId === SESSION_SPAWN_NEW_ACTION_ID_V1
+      ? ctx.admittedSessionBirthSettings
+        ?? (birthSettings && (birthSettings.quietReport !== undefined || birthSettings.sessionMessageCollect !== undefined)
+          ? { quietReport: birthSettings.quietReport, sessionMessageCollect: birthSettings.sessionMessageCollect,
+            startSettingsApplied: birthSettings.startSettingsApplied ?? {} } : undefined)
+      : undefined;
     const proposedRequest: ApprovalRequestV2 = {
       v: 2, status: 'open', createdAtMs: now, updatedAtMs: now,
       ...(deciderRequirement ? { deciderRequirement } : {}),
@@ -1336,6 +1343,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         ? { startedCrewRunRow: context.startedCrewRunRow, startedCrewRunRole: context.startedCrewRunRole } : {}),
       ...(args.sessionCreationDirectoryApproval ? { sessionCreationDirectoryApproval: args.sessionCreationDirectoryApproval } : {}),
       ...(launchProfile ? { launchProfile } : {}),
+      ...(admittedSessionBirthSettings ? { admittedSessionBirthSettings } : {}),
       ...(args.handoffTargetReplacementApproval ? { handoffTargetReplacementApproval: args.handoffTargetReplacementApproval } : {}),
       // The effective scope the preference reader answers on: an inherited Environment template keys the rung.
       ...(args.approvalScope ? { approvalScope: args.approvalScope.kind === 'environment'
@@ -3453,6 +3461,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         ? { admittedPresetSecretBindingsV1: request.admittedPresetSecretBindingsV1 } : {}),
       ...(request.v === 2 && readSessionStartOperandV1(request.actionId, request.actionArgs) && request.admittedSessionRolesV1
         ? { admittedSessionRolesV1: request.admittedSessionRolesV1 } : {}),
+      ...(request.v === 2 && request.admittedSessionBirthSettings
+        ? { admittedSessionBirthSettings: request.admittedSessionBirthSettings } : {}),
       ...(request.v === 2 && request.startedCrewRunRow ? { startedCrewRunRow: request.startedCrewRunRow,
         startedCrewRunRole: request.startedCrewRunRole, agentStartWorkspaceWrites: request.startedCrewRunRole?.workspaceWrites } : {}),
       ...(persistedDirectoryApproval?.success
@@ -3836,6 +3846,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       admittedProjectActionPlacement: _parentProjectActionPlacement,
       invocationServices: _parentServices, executeHostReviewedChildAction: _parentHostChildAction,
       workflowAgentStartScope: _parentTriggerStart, admittedSessionRolesV1: _parentSessionRoles,
+      admittedSessionBirthSettings: _parentBirthSettings,
       startedCrewRunRow: _parentCrewRunRow, startedCrewRunRole: _parentCrewRunRole, ...caller } = context;
     return caller;
   };
@@ -4182,6 +4193,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       // A child is a new authored invocation. Only transport of the same spawn
       // retains its captured creation context.
       const { sessionCreationDefaults: _parentCreationDefaults,
+        admittedSessionBirthSettings: _parentBirthSettings,
         sessionCreationPresetPlacement: _parentPresetPlacement,
         managedContinuationSessionCreationTag: _parentContinuationCreationTag,
         actionAutomationAdmission: _parentAutomationAdmission,

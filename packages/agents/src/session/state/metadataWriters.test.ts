@@ -143,6 +143,26 @@ describe('metadataWriters', () => {
     }])).toMatchObject({ work: { viewPreferences: { toolCalls: 'shown' } } });
   });
 
+  it.each(['scoped', 'committed'] as const)('keeps %s Start settings private through a live Work change', kind => {
+    const startSettingsApplied = { coordinationHelperQuietReport: { value: { afterMinutes: null }, source: 'request' as const } };
+    const metadata = kind === 'scoped'
+      ? metadataWriters.buildScopedSessionBirthMetadata('machine-shared', {
+        directory: { kind: 'path', path: '/work/shared' }, startSettingsApplied,
+      })
+      : metadataWriters.buildCommittedLaunchMetadata({ options: { startSettingsApplied } });
+    const updated = metadataWriters.applySessionStateUpdatesToMetadata(metadata, [{
+      fieldId: 'view.transcriptToolCalls', value: 'shown',
+    }]);
+    const sharedMetadata = projectSessionSharedMetadataV1({ metadata: updated });
+    const owner = createSessionOwnerMetadataV1({ metadata: updated });
+    if (!owner.ok) throw new Error('Invalid birth metadata');
+
+    expect(sharedMetadata).not.toHaveProperty('work');
+    const view = projectSessionOwnerCompatibilityViewV1({ sharedMetadata, ownerMetadata: owner.ownerMetadata });
+    expect(view.work).toMatchObject({ sessionStartSettingsV1: startSettingsApplied, viewPreferences: { toolCalls: 'shown' } });
+    expect(metadataWriters.applyInitialSessionCreationFactsToMetadata(view, {}).work).not.toHaveProperty('sessionStartSettingsV1');
+  });
+
   it('saves an effort chosen at the start as no older than its model', () => {
     const modelSelection = { v: 1 as const, updatedAt: 17, ref: { agentTargetKey: 'agent:happier.agent.codex/codex',
       providerConnectionId: ProviderConnectionIdSchema.parse('pc_gateway'), modelId: 'unlisted-model' } };

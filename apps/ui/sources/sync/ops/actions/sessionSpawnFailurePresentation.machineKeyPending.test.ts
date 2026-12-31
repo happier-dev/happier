@@ -37,3 +37,10 @@ it('tells an Environment member that the computer needs its owner to share it', 
     expect(resolveActionExecutionFailureMessage({ ok: false, errorCode: 'machine_owner_share_required',
         error: 'machine_owner_share_required', effectAttempted: false }, 'Something went wrong')).toBe('The owner has to share this computer with you first.');
 });
+
+it('presents the Cloud start refusal owned by Home', () => {
+    const explanation = 'One-start work settings are unavailable for Cloud Sessions.';
+    const refusal = { ok: false as const, errorCode: 'cloud_start_settings_unsupported',
+        error: explanation, effectAttempted: false as const };
+    expect(resolveSessionSpawnNewActionFailureMessage(refusal, 'details')).toBe(explanation);
+});

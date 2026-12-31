@@ -642,7 +642,9 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
       const sessionCreationTag = birthContext?.sessionCreationTag ?? requestedSessionCreationTag;
       const startAuthorization = context?.externalActionExecutionAuthorization;
       const admittedStartValues = startAuthorization ? readAdmittedSessionStartValues(startAuthorization) : undefined;
-      const admittedRestrictedMessageCollect = admittedStartValues?.sessionMessageCollect;
+      const admittedStartSettings = admittedStartValues?.sessionStartSettings ?? context?.admittedSessionBirthSettings;
+      const admittedRestrictedMessageCollect = admittedStartSettings?.sessionMessageCollect === undefined
+        ? admittedStartValues?.sessionMessageCollect : undefined;
       const startsForAnotherAccount = startAuthorization !== undefined
         && startAuthorization.binding.accountId !== startAuthorization.binding.custodianAccountId;
       const authorizedFirstInputTag = startAuthorization?.binding.verifiedPresentSessionSpawnCreationTag;
@@ -1165,12 +1167,15 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
           rawAccountSettings: defaultsCustody?.settingsWithheld ? undefined : defaultsSnapshot?.rawSettings,
           openedMachineMetadata, startContext: context, admittedInput: input.admittedInput,
           ...(context?.sessionCreationDefaults ? { capturedContext: context.sessionCreationDefaults.context,
-            preparedQuietReport: context.sessionCreationDefaults.quietReport,
             authoredChoices: context.sessionCreationDefaults.authoredChoices,
             unavailableDefaults: context.sessionCreationDefaults.unavailableDefaults } : {}),
-          preparedSessionMessageCollect: admittedRestrictedMessageCollect !== undefined ? null
-            : birthContext?.sessionMessageCollect === undefined ? context?.sessionCreationDefaults?.sessionMessageCollect
-              : birthContext.sessionMessageCollect,
+          preparedQuietReport: admittedStartSettings?.quietReport ?? birthContext?.quietReport ?? context?.sessionCreationDefaults?.quietReport,
+          preparedStartSettingsApplied: admittedStartSettings?.startSettingsApplied ?? birthContext?.startSettingsApplied
+            ?? context?.sessionCreationDefaults?.startSettingsApplied,
+          preparedSessionMessageCollect: admittedStartSettings?.sessionMessageCollect !== undefined ? admittedStartSettings.sessionMessageCollect
+            : admittedRestrictedMessageCollect !== undefined ? null
+              : birthContext?.sessionMessageCollect === undefined ? context?.sessionCreationDefaults?.sessionMessageCollect
+                : birthContext.sessionMessageCollect,
           ...(birthContext?.sessionPlacement ? { admittedWorkflowPlacement: birthContext.sessionPlacement } : {}),
           nativeSandboxAvailable: resolvedAgentTarget.nativeSandboxAvailable, machineIsolation,
           purposeCatalog: defaultsSnapshot?.connectedPurposeCatalog,
@@ -1825,6 +1830,7 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
           ...(managedTargetPlacement ? { managedTargetPlacement } : {}),
           ...(authoringOrigin !== undefined ? { authoringOrigin } : {}),
           ...(context?.sessionCreationDefaults?.startProvenance ? { startProvenance: context.sessionCreationDefaults.startProvenance } : {}),
+          ...(defaults.startSettingsApplied ? { startSettingsApplied: defaults.startSettingsApplied } : {}),
           ...(resolvedModelSelection ? { modelSelection: resolvedModelSelection } : {}),
           ...(profileId ? { profileId } : {}),
           ...(profileId && input.admittedInput?.profileRevision ? { profileRevision: input.admittedInput.profileRevision } : {}),

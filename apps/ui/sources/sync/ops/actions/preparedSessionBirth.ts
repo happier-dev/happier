@@ -33,7 +33,7 @@ import { sessionModelSelectionV2TeamBindingIntent } from '@happier-dev/protocol/
 import { mergeSessionTeamCredentialBindingIntents, readAuthoredSessionModelSelection } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 import {
     buildManagedSessionDefaultsContext, projectSessionMessageCollectBirthV1, projectStoredAccountLeveledSettingsV1,
-    resolveManagedAgentSandbox, resolveSessionBirthSettingsV1,
+    readHelperQuietReportIntervalMs, resolveManagedAgentSandbox, resolveSessionBirthSettingsV1,
 } from '@happier-dev/protocol/teams/managedDefaults';
 import { settingsParse } from '@/sync/domains/settings/settings';
 import { projectUsageSessionMessageTimingV1 } from '@happier-dev/protocol/usage/usageWorkEvidence';
@@ -496,12 +496,13 @@ export async function createUiPreparedSessionBirthV1<TStarted = never>(
     const rawSettings = !defaults ? (await account.readRawSettingsSnapshot()).raw : undefined;
     const accountSettings = rawSettings ? settingsParse(rawSettings) : await account.readSettings();
     account.assertCurrent();
-    const collect = defaults?.sessionMessageCollect !== null
-        ? projectSessionMessageCollectBirthV1(defaults?.sessionMessageCollect ?? resolveSessionBirthSettingsV1(
-            defaults?.context ?? buildManagedSessionDefaultsContext({
-                memberDefaults: { settings: projectStoredAccountLeveledSettingsV1(rawSettings) },
-            })).sessionMessageCollect)
-        : undefined;
+    const admitted = args.context?.admittedSessionBirthSettings ?? defaults;
+    const birthSettings = resolveSessionBirthSettingsV1({
+        ...(defaults?.context ?? buildManagedSessionDefaultsContext({
+            memberDefaults: { settings: projectStoredAccountLeveledSettingsV1(rawSettings) },
+        })),
+        nearer: [{ source: 'request', settings: input.startSettings }],
+    }, admitted ?? {}, { record: { admitted: admitted?.startSettingsApplied } });
     const metadata = buildCommittedLaunchMetadata({ options: {
         machineId: input.executionTarget.machineId, sessionCreationCorrespondence: correspondence, manager: input.manager,
         identity: input.identity, memoryEnabled: input.memoryEnabled, approvalProfileId: input.approvalProfileId,
@@ -511,7 +512,11 @@ export async function createUiPreparedSessionBirthV1<TStarted = never>(
             ? buildSessionConfigOptionOverridesFromServerStart(input.configuration) ?? undefined : undefined,
         capabilitySelection: input.capabilitySelection, allowedTools: input.allowedTools,
         unlistedTools: input.unlistedTools, workspaceWrites: args.context?.workspaceWrites, nativeSandbox,
-        authoringOrigin: input.authoringOrigin, teamCredentialBindings, sessionMessageCollect: collect,
+        authoringOrigin: input.authoringOrigin, teamCredentialBindings,
+        sessionMessageCollect: projectSessionMessageCollectBirthV1(birthSettings.sessionMessageCollect),
+        startSettingsApplied: birthSettings.startSettingsApplied,
+        ...(birthSettings.quietReport.status === 'available' && (input.manager || input.startSettings?.coordinationHelperQuietReport)
+            ? { tellLeadWhenQuietAfterMs: readHelperQuietReportIntervalMs(birthSettings.quietReport.value) } : {}),
     }, ...(input.directory.kind === 'path' ? { directory: input.directory.path } : {}),
         agentModeId: input.agentModeId, accountSettings,
         materializationIdentity: generateConnectedServiceMaterializationIdentityV1({ randomBytes }) });

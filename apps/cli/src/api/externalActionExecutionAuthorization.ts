@@ -42,7 +42,7 @@ import { resolveWorkflowProjectTargetMachineV1 } from '@happier-dev/protocol/wor
 import { ConnectedAccountActionFormSharedSelectionV1Schema } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
 import { CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED, CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED_MESSAGE } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
 import { requesterProviderConnectionReaderV1 } from '@happier-dev/protocol/providers/providerActionOwnershipV1';
-import { listRestrictedStartProviderSessionGrantsV1, type CopiedSessionStart } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
+import { listRestrictedStartProviderSessionGrantsV1, projectSealedSessionStartSettingsV1, type CopiedSessionStart } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import { deriveScopedStartSessionIdV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { normalizeSessionCreationOrganizationPlacementV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import type { SessionBirthMemoryV1 } from '@happier-dev/protocol/sessions/context/sessionContextV1';
@@ -1942,13 +1942,12 @@ async function prepareOriginalAccountAction(
   let machines: Awaited<ReturnType<typeof listCurrentAccountMachines>> | undefined;
   let managedAdmission = projectExternalActionManagedAdmissionV1(input.actionId, input.input);
   let scopedController: (NonNullable<ManagedMachineV1['controllerAccess']> & ManagedMachineV1['controller']) | undefined;
-  const sessionCreationDefaults = input.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1
-    ? input.invocation?.sessionCreationDefaults : undefined;
   // A Home-run Session has no Machine receiver; its own Action port starts it.
   if (input.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1
     && SessionSpawnNewHomeActionInputV2Schema.safeParse(input.input).success) return fail('invalid_parameters');
   const sessionInput = input.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1
     ? SessionSpawnNewMachineActionInputV2Schema.safeParse(input.input) : undefined;
+  const sessionCreationDefaults = sessionInput?.success ? input.invocation?.sessionCreationDefaults : undefined;
   const sessionSpawnAdmission = sessionInput?.success
     ? projectApiTokenSessionSpawnAdmissionV1(admitSessionSpawnNewTargetedAuthoringInputV2(sessionInput.data),
       sessionInput.data.sessionPlacement?.kind === 'preset' && sessionCreationDefaults?.managedPresetAcquisition
@@ -2515,25 +2514,25 @@ async function prepareOriginalAccountAction(
         restrictedStart = { ...restrictedStart, startValues: { ...restrictedStart.startValues, agentStartWorkDepth } };
       }
       const readsMemoryDefault = !crewBirthMemory && sessionInput.data.memoryEnabled === undefined;
-      const collectDefaults = input.copiesSession ? undefined : sessionCreationDefaults;
-      const capturedCollect = collectDefaults?.sessionMessageCollect;
-      const snapshot = readsMemoryDefault || foreign || capturedCollect === undefined
+      const captured = input.copiesSession ? undefined : sessionCreationDefaults;
+      const admitted = input.copiesSession ? undefined : input.invocation?.admittedSessionBirthSettings ?? captured;
+      const snapshot = readsMemoryDefault || foreign || admitted?.sessionMessageCollect === undefined || admitted?.quietReport === undefined
         ? await prepared.readRequesterAccountSettingsSnapshot() : undefined;
-      if (capturedCollect !== null) {
-        const preset = prepared.startValues?.launchProfile;
-        const chosen = capturedCollect ?? resolveSessionBirthSettingsV1({
-          ...collectDefaults?.context,
-          memberDefaults: snapshot?.rawSettings === undefined ? collectDefaults?.context.memberDefaults : {
-            settings: projectStoredAccountLeveledSettingsV1(snapshot.rawSettings),
-          },
-          ...(!input.copiesSession && preset && 'settings' in preset
-            ? { nearer: [{ source: 'preset', settings: preset.settings }] } : {}),
-        }).sessionMessageCollect;
-        sessionMessageCollect = projectSessionMessageCollectBirthV1(chosen);
-        if (!encryptedRestrictedSpawn) {
-          restrictedStart = { ...restrictedStart, startValues: { ...restrictedStart.startValues, sessionMessageCollect } };
-        }
-      }
+      const preset = prepared.startValues?.launchProfile;
+      const decisions = resolveSessionBirthSettingsV1({
+        ...captured?.context,
+        memberDefaults: snapshot?.rawSettings === undefined ? captured?.context.memberDefaults : {
+          settings: projectStoredAccountLeveledSettingsV1(snapshot.rawSettings),
+        },
+        nearer: [
+          { source: 'preset', settings: !input.copiesSession && preset && 'settings' in preset ? preset.settings : undefined },
+          { source: 'request', settings: sessionInput.data.startSettings },
+        ],
+      }, admitted ?? {}, { record: { admitted: admitted?.startSettingsApplied } });
+      sessionMessageCollect = projectSessionMessageCollectBirthV1(decisions.sessionMessageCollect);
+      restrictedStart = { ...restrictedStart, startValues: { ...restrictedStart.startValues, sessionStartSettings: {
+        ...decisions, startSettingsApplied: decisions.startSettingsApplied ?? {},
+      } } };
       if (readsMemoryDefault || foreign) {
         const settings = snapshot?.settings;
         if (readsMemoryDefault) {
@@ -3508,6 +3507,9 @@ async function prepareOriginalAccountAction(
             ...(restrictedStart?.modelSelection ? { modelSelection: restrictedStart.modelSelection } : {}), directory: sessionSpawnAdmission.directory,
             initialSessionRolesV1: input.invocation?.admittedSessionRolesV1,
             ...(sessionMessageCollect === undefined ? {} : { sessionMessageCollect }),
+            startSettingsApplied: projectSealedSessionStartSettingsV1(
+              restrictedStart?.startValues?.sessionStartSettings?.startSettingsApplied, sessionInput.data.startSettings,
+            ),
             ...(requesterMemoryDefault === undefined ? {} : { memoryEnabled: requesterMemoryDefault }) }),
             // The person's own devices read here which accounts to lend again.
             ...(startConnectedServices ? { connectedServices: startConnectedServices } : {}),
@@ -5441,6 +5443,7 @@ export function projectChildExternalActionRequesterInvocation(input: Readonly<{
       reviewedParent: _review,
       actionRequestAttributionV1: _attribution,
       sessionCreationDefaults: _creationDefaults,
+      admittedSessionBirthSettings: _birthSettings,
       selectedProviderConnection: _selectedProviderConnection,
       requesterPolicy: _policy,
       refuseOnApprovalRequired: _refuseOnApprovalRequired,

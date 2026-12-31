@@ -1,5 +1,6 @@
 import { z } from '../zodRuntimePolicy.js';
-import { ActionExecuteFailureSchema, type ActionExecuteFailure } from '../actions/actionExecutionResult.js';
+import { ActionAutomationNoticesV1Schema, ActionExecuteFailureSchema, createActionExecuteFailureError,
+  type ActionExecuteFailure } from '../actions/actionExecutionResult.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import type { AgentPermissionIntentV1 } from '../runtime/permissionIntentV1.js';
 import type { SessionModelSelectionV1 } from '../providers/selection/v1.js';
@@ -12,7 +13,9 @@ import { buildBackendTargetKeyV2, parseBackendTargetKeyV2, readBackendTargetKeyV
 import { ProjectSessionDefaultsV1Schema, type ProjectSessionDefaultsV1 } from '../projects/projectSessionDefaultsV1.js';
 import type { MachineIsolationPolicyV1, MachineIsolationV1 } from '../machines/machineIsolationV1.js';
 import type { SessionPlacementSelectionV1, SessionSpawnPresetPlacementV1 } from '../sessions/creation/sessionPlacementSelectionV1.js';
-import { HELPER_QUIET_REPORT_SETTING_ID, LEVELED_SETTINGS_V1, SESSION_MESSAGE_COLLECT_SETTING_ID,
+import { OrganizationPolicyActionError } from '../organizationPolicy/organizationPolicyV1.js';
+import type { SessionStartSettingsV1 } from '../sessions/creation/sessionStartProvenanceV1.js';
+import { HELPER_QUIET_REPORT_SETTING_ID, LEVELED_SETTING_IDS_V1, LEVELED_SETTINGS_V1, SESSION_MESSAGE_COLLECT_SETTING_ID,
   LeveledSettingChoicesV1Schema, type SessionMessageCollectV1, type SessionMessageCollectBirthV1, readLeveledSettingChoiceV1, type LeveledSettingChoicesV1, type LeveledSettingIdV1,
   type LeveledSettingValueV1 } from './leveledSettingsV1.js';
 import { LeveledSettingDecisionSourceV1Schema, MANAGED_DEFAULT_SOURCES_V1, nearerSourcesV1 } from './leveledSettingChoicesV1.js';
@@ -148,11 +151,14 @@ function availableLeveledSettingV1Schema<Value extends z.ZodMiniType>(value: Val
   return z.strictObject({ ...leveledSettingDecisionBasisV1(), value });
 }
 
+const LeveledSettingFailureV1Schema: z.ZodMiniType<ActionExecuteFailure> = lazyZodSchema(() =>
+  z.extend(ActionExecuteFailureSchema, { automationNotices: z.optional(z.readonly(ActionAutomationNoticesV1Schema)) }));
+
 function unappliedLeveledSettingArmsV1() {
   const basis = leveledSettingDecisionBasisV1();
   return [
     z.strictObject({ ...basis, status: z.literal('repair_required') }),
-    z.strictObject({ ...basis, status: z.literal('unavailable'), failure: ActionExecuteFailureSchema }),
+    z.strictObject({ ...basis, status: z.literal('unavailable'), failure: LeveledSettingFailureV1Schema }),
   ] as const;
 }
 
@@ -194,6 +200,11 @@ type SessionBirthSettingDecisions = Readonly<{
 type SessionBirthSettingAdmission = Omit<SessionBirthSettingDecisions, 'sessionMessageCollect'> & Readonly<{
   sessionMessageCollect: SessionMessageCollectDecisionV1 | null;
 }>;
+
+export function readHelperQuietReportIntervalMs(value: LeveledSettingValueV1<typeof HELPER_QUIET_REPORT_SETTING_ID>): number | null {
+  const { afterMinutes } = value;
+  return afterMinutes === null ? null : afterMinutes * 60_000;
+}
 
 export function projectSessionMessageCollectBirthV1(decision: SessionMessageCollectDecisionV1): SessionMessageCollectBirthV1;
 export function projectSessionMessageCollectBirthV1(
@@ -398,6 +409,7 @@ export function prepareTargetKeyedManagedSessionDefaults<Placement extends Manag
       /** A Workflow has already settled this choice at Run admission. */
       admittedQuietReport?: SessionBirthSettingDecisions['quietReport'];
       admittedSessionMessageCollect?: SessionBirthSettingAdmission['sessionMessageCollect'];
+      admittedStartSettingsApplied?: SessionStartSettingsV1;
     }>) => {
       const targetKey = projection.agentTarget.value ? projection.targetKey : completion.accountTargetKey ?? projection.targetKey;
       const earlier = projection.layers.filter(layer => !nearerSourcesV1.some(source => source === layer.source));
@@ -413,12 +425,13 @@ export function prepareTargetKeyedManagedSessionDefaults<Placement extends Manag
       ];
       const context = { ...input, ...completion.member };
       const admitted = { quietReport: completion.admittedQuietReport, sessionMessageCollect: completion.admittedSessionMessageCollect };
+      const record = { admitted: completion.admittedStartSettingsApplied };
       const birthSettings = completion.birthSettingsDefaults
         ? resolveSessionBirthSettingsV1({
           ...completion.birthSettingsDefaults,
           nearer: nearer.map(({ source, defaults }) => ({ source, settings: defaults.settings })),
-        }, admitted)
-        : decideSessionBirthSettingsV1(context, layers, admitted);
+        }, admitted, { record })
+        : decideSessionBirthSettingsV1(context, layers, admitted, { record });
       return { ...decideManagedSessionDefaults(context, {
         layers, targetKey, agentTarget: projection.agentTarget, purposeKeys: collectManagedPurposeKeys(layers, targetKey),
       }, placement), ...birthSettings };
@@ -534,24 +547,71 @@ export function resolveLeveledSettingV1<Id extends LeveledSettingIdV1>(input: Le
   return decideLeveledSettingV1(input, projectLeveledSettingLayersV1(input, LEVELED_SETTINGS_V1[input.id].scope), input.id);
 }
 
+type SessionBirthSettingOptions = Readonly<{
+  record?: Readonly<{ admitted?: SessionStartSettingsV1 }>;
+  /** Only the receiving Machine's own fixed policy can supersede an admission. */
+  receiverPolicy?: ManagedSessionDefaultsContext['policyDefaults'];
+}>;
+
 function decideSessionBirthSettingsV1<Placement extends ManagedSessionRequestPlacementV1>(
   input: ManagedSessionDefaultsContext,
   layers: readonly ManagedSessionDefaultsLayerV1<Placement>[],
   admitted?: Partial<SessionBirthSettingAdmission>,
-): SessionBirthSettingAdmission {
-  return {
-    quietReport: admitted?.quietReport ?? decideLeveledSettingV1(input, layers, HELPER_QUIET_REPORT_SETTING_ID),
-    sessionMessageCollect: admitted?.sessionMessageCollect === undefined
-      ? decideLeveledSettingV1(input, layers, SESSION_MESSAGE_COLLECT_SETTING_ID)
-      : admitted.sessionMessageCollect,
+  options?: SessionBirthSettingOptions,
+): SessionBirthSettingAdmission & Readonly<{ startSettingsApplied?: SessionStartSettingsV1 }> {
+  const request = layers.find(layer => layer.source === 'request')?.defaults?.settings;
+  const policy = options?.receiverPolicy;
+  const decideBirthSetting = <Id extends typeof HELPER_QUIET_REPORT_SETTING_ID | typeof SESSION_MESSAGE_COLLECT_SETTING_ID>(
+    id: Id, prepared: LeveledSettingDecisionV1<LeveledSettingValueV1<Id>> | undefined,
+  ) => {
+    const fixed = policy?.locked ? readLeveledSettingChoiceV1(policy.values.settings, id) : undefined;
+    if (!fixed?.ok) return prepared === undefined ? decideLeveledSettingV1(input, layers, id) : prepared;
+
+    const authored = readLeveledSettingChoiceV1(request, id);
+    if (authored && (!authored.ok || !sameStrictJsonValue(authored.value, fixed.value))) {
+      const error = new OrganizationPolicyActionError('organization_policy_locked', 'sessionDefaults.settings.' + id);
+      throw createActionExecuteFailureError({ ok: false, errorCode: error.code, error: error.message, effectAttempted: false });
+    }
+    return decideLeveledSettingV1({ ...input, policyDefaults: policy }, layers, id);
   };
+
+  const quietReport = decideBirthSetting(HELPER_QUIET_REPORT_SETTING_ID, admitted?.quietReport);
+  const sessionMessageCollect = admitted?.sessionMessageCollect === null ? null
+    : decideBirthSetting(SESSION_MESSAGE_COLLECT_SETTING_ID, admitted?.sessionMessageCollect);
+  const startSettingsApplied = options?.record && projectSessionStartSettingsV1(input, layers,
+    { quietReport, sessionMessageCollect }, options.record.admitted);
+  return { quietReport, sessionMessageCollect, ...(startSettingsApplied ? { startSettingsApplied } : {}) };
+}
+
+function projectSessionStartSettingsV1<Placement extends ManagedSessionRequestPlacementV1>(
+  context: ManagedSessionDefaultsContext, layers: readonly ManagedSessionDefaultsLayerV1<Placement>[],
+  birth: SessionBirthSettingAdmission, prepared?: SessionStartSettingsV1,
+): SessionStartSettingsV1 | undefined {
+  const values: SessionStartSettingsV1 = {};
+  for (const id of LEVELED_SETTING_IDS_V1) {
+    if (prepared && id !== HELPER_QUIET_REPORT_SETTING_ID && id !== SESSION_MESSAGE_COLLECT_SETTING_ID) {
+      const admitted = prepared[id];
+      if (admitted && admitted.source !== 'default') values[id] = admitted;
+      continue;
+    }
+    const decision = id === HELPER_QUIET_REPORT_SETTING_ID ? birth.quietReport
+      : id === SESSION_MESSAGE_COLLECT_SETTING_ID ? birth.sessionMessageCollect : decideLeveledSettingV1(context, layers, id);
+    if (decision?.status === 'available' && decision.value !== undefined && decision.source !== 'default') values[id] = {
+      value: decision.value,
+      source: decision.source,
+      ...(decision.lock ? { fixed: true } : {}),
+    };
+  }
+  return Object.keys(values).length ? values : undefined;
 }
 
 /** A launch without routed Session setup can use the same agent-setting layers. */
-export function resolveSessionBirthSettingsV1(input: LeveledSettingResolutionInput, admitted: Partial<SessionBirthSettingAdmission>): SessionBirthSettingAdmission;
+export function resolveSessionBirthSettingsV1(input: LeveledSettingResolutionInput, admitted: Partial<SessionBirthSettingAdmission>,
+  options?: SessionBirthSettingOptions): ReturnType<typeof decideSessionBirthSettingsV1>;
 export function resolveSessionBirthSettingsV1(input: LeveledSettingResolutionInput): SessionBirthSettingDecisions;
-export function resolveSessionBirthSettingsV1(input: LeveledSettingResolutionInput, admitted?: Partial<SessionBirthSettingAdmission>) {
-  return decideSessionBirthSettingsV1(input, projectLeveledSettingLayersV1(input, 'agent'), admitted);
+export function resolveSessionBirthSettingsV1(input: LeveledSettingResolutionInput, admitted?: Partial<SessionBirthSettingAdmission>,
+  options?: SessionBirthSettingOptions) {
+  return decideSessionBirthSettingsV1(input, projectLeveledSettingLayersV1(input, 'agent'), admitted, options);
 }
 
 /** An optional proposal uses the best readable choice without waiting for shared settings. */

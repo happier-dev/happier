@@ -3072,6 +3072,7 @@ export function useCreateNewSession(params: Readonly<{
                 sessionName: submittedSessionName,
                 initialSessionFacts: current.authoringDraft?.initialSessionFacts,
                 memoryEnabled: current.authoringDraft?.memoryEnabled,
+                startSettings: current.authoringDraft?.startSettings,
                 isolationOverride: current.authoringDraft?.isolationOverride,
                 sessionPlacement: current.authoringDraft?.sessionPlacement,
                 providerEnvironment: current.authoringDraft?.providerEnvironment,

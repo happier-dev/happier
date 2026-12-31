@@ -641,7 +641,9 @@ A fork or replay uses the starting person's own Collect setting, even when a
 Team fixed a value. If that person has no saved choice, the interval is two
 minutes. A change to a Bot's Collect setting applies from its next new start on
 another person's computer. A Session moved to another person's computer does
-not collect messages.
+not collect messages. An encrypted guest start keeps the inherited Collect value
+of the person who asked, even when the receiving computer's company policy fixes
+another one. A different value chosen for that start is refused.
 
 An approval-profile default references a readable `approval-profile.v1` Artifact;
 sharing the profile uses its existing Artifact grants. The committed 0.3 development

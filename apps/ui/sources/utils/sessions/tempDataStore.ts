@@ -31,6 +31,7 @@ import type { BackendNewSessionOptionStateByTargetKey } from '@/utils/sessions/b
 import type { SessionIdentityAdditions } from '@happier-dev/protocol/sessions/identity/sessionBotV1';
 import type { SessionPromptStackV1 } from '@happier-dev/protocol/sessions/context/sessionContextV1';
 import type { AuthoredAgentChoiceV1 } from '@happier-dev/protocol/sessions/authoring/authoredAgentChoiceV1';
+import type { LeveledSettingChoicesV1 } from '@happier-dev/protocol/teams/leveledSettingChoicesV1';
 import type { SessionInstructionsAuthoringDraft } from '@/sync/domains/state/sessionInstructionsDraft';
 import type { ManagedMachineSelectionDraft } from '@/sync/domains/state/newSessionManagedMachineDraft';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -51,6 +52,7 @@ export interface NewSessionData {
     sessionName?: string;
     initialSessionFacts?: SessionIdentityAdditions;
     memoryEnabled?: boolean;
+    startSettings?: LeveledSettingChoicesV1;
     isolationOverride?: 'directly';
     sessionPlacement?: import('@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1').SessionPlacementSelectionV1;
     promptStack?: SessionPromptStackV1;

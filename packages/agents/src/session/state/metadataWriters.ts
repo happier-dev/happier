@@ -5,6 +5,7 @@ import { ApprovalProfileIdV1Schema } from '@happier-dev/protocol/actions/approva
 import { AgentNativeResumeIdentityV1Schema } from '@happier-dev/protocol/agents/nativeResumeIdentityV1';
 import { SessionIdentityAdditionsV1Schema, type SessionIdentityAdditions } from '@happier-dev/protocol/sessions/identity/sessionBotV1';
 import { SessionAttestedContextV1Schema, type SessionAttestedContextV1 } from '@happier-dev/protocol/sessions/creation/sessionAttestedContextV1';
+import type { SessionStartSettingsV1 } from '@happier-dev/protocol/sessions/creation/sessionStartProvenanceV1';
 import { ACCOUNT_SETTING_DEFINITIONS } from '@happier-dev/protocol/account/settings/accountSettings';
 import { ConnectedServiceBindingsV2IngressSchema, ConnectedServiceBindingsV2Schema } from '@happier-dev/protocol/connect/connected-service-bindings';
 import type { QualifiedConnectedAccountPurposeBindingV1 } from '@happier-dev/protocol/connect/connected-account-purpose-bindings';
@@ -457,6 +458,7 @@ export type CommittedLaunchMetadataOptionsV1 = Readonly<{
   connectedServices?: unknown;
   connectedServicesUpdatedAt?: number;
   startProvenance?: NonNullable<SessionBirthMetadataFieldsV1['work']>['sessionStartProvenanceV1'];
+  startSettingsApplied?: SessionStartSettingsV1;
   initialSessionRolesV1?: SessionRolesV1;
   capabilitySelection?: SessionCapabilitySelectionV1;
   initialTitle?: string;
@@ -487,7 +489,7 @@ export function applyInitialSessionCreationFactsToMetadata<TMetadata extends Ses
         manager?: SessionManagerV1; tellLeadWhenQuietAfterMs?: SessionBirthMetadataFieldsV1['tellLeadWhenQuietAfterMs']; attestedContext?: SessionAttestedContextV1; memoryEnabled?: boolean; promptStack?: SessionPromptStackV1; approvalProfileId?: string | null; approvalProfileTeamOrGroupDerived?: boolean;
         authoringOrigin?: PluginUiNewSessionSeedOriginV1; initialToolCalls?: TranscriptToolCalls; initialTitle?: string;
         sessionMessageCollect?: SessionBirthMetadataFieldsV1['sessionMessageCollect'];
-        accountSettings?: Readonly<Record<string, unknown>> }>,
+        accountSettings?: Readonly<Record<string, unknown>>; startSettingsApplied?: SessionStartSettingsV1 }>,
 ): Omit<TMetadata, keyof SessionIdentityAdditions | 'work' | 'allowedTools' | 'unlistedTools' | 'workspaceWrites' | 'nativeSandbox' | 'attestedContext' | 'approvalProfileId' | 'approvalProfileTeamOrGroupDerived' | 'lastNotifiedManagerSessionId' | 'tellLeadWhenQuietAfterMs' | 'sessionMessageCollect'> & SessionIdentityAdditions & { lastNotifiedManagerSessionId?: string }
     & Pick<SessionBirthMetadataFieldsV1, 'allowedTools' | 'unlistedTools' | 'workspaceWrites' | 'nativeSandbox' | 'attestedContext' | 'approvalProfileId' | 'approvalProfileTeamOrGroupDerived' | 'tellLeadWhenQuietAfterMs' | 'sessionMessageCollect'> & { work: NonNullable<SessionBirthMetadataFieldsV1['work']> } {
     const { bot: _inheritedBot, botFace: _inheritedBotFace, createdAsBot: _inheritedCreatedAsBot, skipMemoryUpkeep: _inheritedUpkeepChoice,
@@ -497,6 +499,7 @@ export function applyInitialSessionCreationFactsToMetadata<TMetadata extends Ses
         tellLeadWhenQuietAfterMs: _inheritedQuietInterval, sessionMessageCollect: _inheritedCollectionInterval,
         attestedContext: _inheritedAttestation, work, ...base } = facts.initialTitle
         ? applyDisplayTitleSessionMetadata(metadata, { title: facts.initialTitle, staleBehavior: 'bump-if-value-changed' }) : metadata;
+    const { sessionStartSettingsV1: _inheritedStartSettings, ...otherWork } = work ?? {};
     // Leaving out the upkeep is a choice for the start alone; the Session doesn't keep it.
     const { skipMemoryUpkeep: _upkeepChoice, ...identity } = facts.identity === undefined ? {} : SessionIdentityAdditionsV1Schema.parse(facts.identity);
     const approvalProfileId = facts.approvalProfileId === undefined ? inheritedApprovalProfileId
@@ -521,7 +524,8 @@ export function applyInitialSessionCreationFactsToMetadata<TMetadata extends Ses
         ...(facts.unlistedTools === undefined ? {} : { unlistedTools: facts.unlistedTools }),
         ...(facts.workspaceWrites === undefined ? {} : { workspaceWrites: facts.workspaceWrites }),
         ...(facts.nativeSandbox === undefined ? {} : { nativeSandbox: facts.nativeSandbox }),
-        work: { ...work,
+        work: { ...otherWork,
+            ...(facts.startSettingsApplied === undefined ? {} : { sessionStartSettingsV1: facts.startSettingsApplied }),
             ...(facts.initialToolCalls === undefined ? {} : {
                 viewPreferences: writeTranscriptToolCallsViewPreferences(work?.viewPreferences, facts.initialToolCalls),
             }),
