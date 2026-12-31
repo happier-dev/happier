@@ -209,6 +209,13 @@ const work = allocateFixtureWork({
   contributions,
   evidence: [evidence('s1', 't1', 2493)],
 });
+/** The same work, with each Session's commit compared against one target: s1 took the most per kept line. */
+const keptLines = (sessionId: string, turnId: string, commit: string, addedLines: number) => ({ commitSha: commit.repeat(40), sessionId, turnId,
+  repositoryKey: 'repo', checkpointRef: `checkpoint/${sessionId}/${turnId}`, checkpointCommitSha: 'a'.repeat(40),
+  attributionScope: 'no_happier_checkpoint_overlap_observed' as const, branch: { ref: 'refs/heads/glass' as const, headSha: 'c'.repeat(40) },
+  retainedChange: { targetSha: 'c'.repeat(40), method: 'changed_file_tree_comparison' as const, status: 'retained' as const, addedLines, removedLines: 0 } });
+const comparedWork = allocateFixtureWork({ contributions, evidence: [evidence('s1', 't1', 2493)],
+  branchEvidence: [keptLines('s1', 't1', 'd', 60), keptLines('s2', 't2', 'e', 300)] });
 const coachDetail: UsageCoachDetailFacts = {
   coverage: 'partial',
   compactions: [
@@ -420,7 +427,7 @@ describe('Work and Coach widget bodies', () => {
 
     for (const [button, renderedRow] of [
       ['ledger.project.p1.session.open.s1', 'ledger.project.p1.session-row-0'],
-      ['value.open.s1', 'value.merged-row-0'],
+      ['value.open.s1', 'value.sessions-row-0'],
       [`${outcome}.session.open.s1`, `${outcome}.session-row-0`],
     ] as const) {
       const spokenRow = screen.findByTestId(renderedRow)?.props.accessibilityLabel;
@@ -938,12 +945,12 @@ describe('Work and Coach widget bodies', () => {
       const branchPr = branches.columns.findIndex((column: { tag?: boolean }) => column.tag);
       const branchOnly = branches.rows.find((row: readonly unknown[]) => row.includes('branch-only')) ?? branches.rows[0];
       expect.soft(branchOnly[branchPr]).toBe(complete ? '—' : '');
-      const unlinked = screen.findAllByType(RankedRows).find(node => node.props.rows.some((row: { id: string }) => row.id === 's2'));
-      expect.soft(unlinked?.props.label === t('usage.board.work.unlinkedTitle')).toBe(complete);
-      expect.soft(unlinked?.props.rows.some((row: { id: string }) => row.id === 's2')).toBe(true);
+      const sessions = screen.findAllByType(HappierDataRows).find(node => node.props.testID === 'coverage-value.sessions')!.props;
+      const unlinked = sessions.rows[(sessions.rowIds as readonly string[]).indexOf('s2')]!;
+      expect.soft(unlinked[2].includes(t('usage.board.work.noOutcome'))).toBe(complete);
       const autopsy = screen.findByTestId('coverage-autopsy.summary');
       expect.soft(autopsy !== null).toBe(true);
-      expect.soft(screen.getTextContent().split(t('usage.board.work.unlinkedTitle')).length - 1).toBe(complete ? 2 : 0);
+      expect.soft(screen.getTextContent().split(t('usage.board.work.unlinkedTitle')).length - 1).toBe(complete ? 1 : 0);
       await screen.unmount();
     }
   });
@@ -1904,10 +1911,9 @@ describe('Work and Coach widget bodies', () => {
       query={normalizeUsageQuery({ ...query, metric: 'tokens' })} slice={withFixtureWorkAccounting({ ...slice, work })}
       id="usage_session_value" testID="value" />);
     try {
-      const ranked = screen.findAllByType(RankedRows).find(node => node.props.testID === 'value.unlinked')!;
-      const rows = ranked.props.rows as readonly { id: string }[];
-      expect(rows.length).toBeLessThan(contributions.length);
-      expect(Object.keys(ranked.props.leads)).toEqual(rows.map(row => row.id));
+      const list = screen.findAllByType(HappierDataRows).find(node => node.props.testID === 'value.sessions')!;
+      expect(list.props.rows.length).toBeLessThan(contributions.length);
+      expect(list.props.rowLeads).toHaveLength(list.props.rows.length);
     } finally { await screen.unmount(); }
   });
   // USAGE-ACCEPT 1121 #13: the qualifier is said once for the group, never on its rows.
@@ -1921,10 +1927,9 @@ describe('Work and Coach widget bodies', () => {
     const screen = await renderScreen(<UsageSessionValueWidget {...props}
       query={normalizeUsageQuery({ ...query, metric: 'tokens' })} slice={withFixtureWorkAccounting({ ...slice, work })}
       id="usage_session_value" testID="value" />);
-    const rows = screen.findAllByType(RankedRows).find(node => node.props.testID === 'value.unlinked')!.props.rows as
-      readonly { id: string; annotation?: string }[];
+    const list = screen.findAllByType(HappierDataRows).find(node => node.props.testID === 'value.sessions')!.props;
     const qualifier = t('usage.board.page.tokensFromParts');
-    expect(Object.fromEntries(rows.map(row => [row.id, row.annotation?.includes(qualifier) ?? false])))
+    expect(Object.fromEntries((list.rowIds as readonly string[]).map((id, index) => [id, String(list.rows[index][2]).includes(qualifier)])))
       .toEqual({ s1: false, s2: false });
     // 80B M2: how the totals were added up is the header Details' to say, never the card body's.
     expect(screen.getTextContent()).not.toContain(t(allFromParts ? 'usage.board.page.tokensFromPartsOnce' : 'usage.board.page.tokensFromPartsSome'));
@@ -1941,23 +1946,10 @@ describe('Work and Coach widget bodies', () => {
       id="usage_session_value" testID="value" />);
     const outcomes = await renderScreen(<UsageOutcomesWidget {...props} query={tokenQuery} slice={withFixtureWorkAccounting({ ...slice, work })}
       id="usage_outcomes" testID="outcomes" />);
-    expect(value.findByTestId('value.merged')).toBeTruthy();
-    expect(value.findByTestId('value.unlinked')).toBeTruthy();
+    expect(value.findByTestId('value.sessions')).toBeTruthy();
     const qualifier = t('usage.board.page.tokensFromPartsOnce');
     expect([value.getTextContent().split(qualifier).length - 1, outcomes.getTextContent().split(qualifier).length - 1])
       .toEqual([0, 0]);
-  });
-
-  it('draws every Session value group against one bar scale, so a small linked Session never fills a bar (acceptance r230 #82)', async () => {
-    const sized = (id: string, sessionId: string, turnId: string, total: number) =>
-      ({ ...contribution(id, sessionId, turnId), tokens: { ...tokens, total } });
-    const work = allocateFixtureWork({ contributions: [sized('small', 's1', 't1', 100), sized('big', 's2', 't2', 10_000)],
-      evidence: [evidence('s1', 't1', 7)] });
-    const screen = await renderScreen(<UsageSessionValueWidget {...props} query={normalizeUsageQuery({ ...query, metric: 'tokens' })}
-      slice={withFixtureWorkAccounting({ ...slice, work })} id="usage_session_value" testID="value" />);
-    const linked = screen.findAllByType(RankedRows).find(node => node.props.testID !== 'value.unlinked')!;
-    const bar = (id: string) => screen.findAllByType(HappierProgress).find(node => node.props.testID === `${id}-bar-0`)?.props.value as number;
-    expect([bar(linked.props.testID as string), bar('value.unlinked')]).toEqual([0.01, 1]);
   });
 
   it('groups Session value counts by locale, like every other Usage count (acceptance r230 #86)', async () => {
@@ -2665,40 +2657,53 @@ describe('Work and Coach widget bodies', () => {
     );
     const text = screen.getTextContent();
     expect(screen.findByTestId('ledger.conservation')).toBeTruthy();
-    expect(text).toContain('$3.00');
-    expect(text).toContain('$6.00');
     expect(text).toContain('$9.00');
+    // Which part went where is the opened Project's to say, with why the rest is not linked.
+    expect(screen.findByTestId('ledger.project.p1.linked')).toBeNull();
+    await screen.pressByTestIdAsync('ledger.project.p1.toggle');
+    const parts = screen.findHostByTestId('ledger.project.p1.linked')!
+      .findAll(node => typeof node.type === 'string' && typeof node.props.children === 'string').map(node => node.props.children);
+    expect(parts.slice(0, 4)).toEqual([t('usage.board.work.linkedToPrs'), '$3.00', t('usage.board.work.notLinked'), '$6.00']);
+    expect(parts.slice(4).filter(part => part === '$3.00')).toHaveLength(2);
   });
 
-  it('session value never draws an unlinked session as zero output', async () => {
+  it('plots each compared Session by its amount and kept lines, and never one nothing was compared for at zero', async () => {
+    const shown = allocateFixtureWork({ contributions: [...contributions, contribution('d', 's3', 't3')], evidence: [evidence('s1', 't1', 2493)],
+      branchEvidence: [keptLines('s1', 't1', 'd', 60), keptLines('s2', 't2', 'e', 300)] });
     const screen = await renderScreen(
       <WidgetPresentationProvider value={{ size: 'full',
         footprint: { columns: 2, columnSpan: 2, rowSpan: 2, width: 'full', height: 'tall' },
         geometry: { width: 700, height: 500 } }}>
-        <UsageSessionValueWidget {...props} id="usage_session_value" testID="value" />
+        <UsageSessionValueWidget {...props} slice={withFixtureWorkAccounting({ ...slice, work: shown })} id="usage_session_value" testID="value" />
       </WidgetPresentationProvider>,
     );
-    expect(screen.findByType(OutcomeScatter).props.points).toMatchObject([
-      { id: 's1', x: 6, y: 1 },
-    ]);
-    const unlinked = screen.findAllByType(RankedRows).find(rows => rows.props.testID === 'value.unlinked');
-    expect(unlinked?.props.rows).toMatchObject([{ id: 's2', value: 3 }]);
-    expect(screen.findHostByTestId('value.open.s2')).not.toBeNull();
+    const scatter = screen.findByType(OutcomeScatter).props;
+    expect(scatter.points).toMatchObject([{ id: 's1', x: 6, y: 60 }, { id: 's2', x: 3, y: 300 }]);
+    // The person's own median rate: half way between a tenth and a hundredth of a dollar a line.
+    expect(1 / scatter.rate!.yPerX).toBeCloseTo(0.055);
+    // Both ends by name, on amounts and words alone; the uncompared Session waits in the whole list.
+    const list = (id: string) => screen.findAllByType(HappierDataRows).find(rows => rows.props.testID === `value.${id}`)?.props;
+    expect(list('most')).toMatchObject({ rowIds: ['s2'], barless: true });
+    expect(list('least')).toMatchObject({ rowIds: ['s1'], barless: true });
+    expect(list('sessions')).toBeUndefined();
+    await screen.pressByTestIdAsync('value.sessions.more.toggle');
+    expect(list('sessions')).toMatchObject({ rowIds: ['s3'] });
+    expect(screen.findHostByTestId('value.open.s3')).not.toBeNull();
   });
 
-  it('labels the merged count in Session value\'s opened rows, said once aloud (acceptance r227 #71)', async () => {
+  it('labels the kept lines in Session value\'s opened rows, said once aloud (acceptance r227 #71)', async () => {
     const screen = await renderScreen(<WidgetPresentationProvider value={{ size: 'full',
       footprint: { columns: 2, columnSpan: 2, rowSpan: 2, width: 'full', height: 'tall' },
       geometry: { width: 700, height: 500 } }}>
-      <UsageSessionValueWidget {...props} id="usage_session_value" testID="value" />
+      <UsageSessionValueWidget {...props} slice={withFixtureWorkAccounting({ ...slice, work: comparedWork })} id="usage_session_value" testID="value" />
     </WidgetPresentationProvider>);
     await screen.pressByTestIdAsync('value.scatter-values-toggle');
     const row = screen.findHostByTestId('value.scatter-values-row-0');
-    const unit = t('usage.board.work.mergedCount', { count: 1 });
+    const unit = t('usage.board.work.linesKeptCount', { count: 60, lines: '60' });
     expect(screen.getTextContent()).toContain(unit);
     const spoken = String(row?.props.accessibilityLabel ?? '');
     expect(spoken).toContain(unit);
-    expect(spoken).not.toContain(t('usage.board.work.yMerged'));
+    expect(spoken).not.toContain(t('usage.board.work.linesKept'));
   });
 
   it('says the cost basis once, by the caption, and leaves Cost per PR, Session value and scatter amounts bare (acceptance r227 #70)', async () => {
@@ -2707,7 +2712,7 @@ describe('Work and Coach widget bodies', () => {
       footprint: { columns: 2, columnSpan: 2, rowSpan: 2, width: 'full', height: 'tall' },
       geometry: { width: 700, height: 500 } }}>
       <UsageOutcomesWidget {...props} id="usage_outcomes" testID="outcomes" />
-      <UsageSessionValueWidget {...props} id="usage_session_value" testID="value" />
+      <UsageSessionValueWidget {...props} slice={withFixtureWorkAccounting({ ...slice, work: comparedWork })} id="usage_session_value" testID="value" />
     </WidgetPresentationProvider>);
     const captioned = screen.findAllByType(RankedRows).filter(rows => rows.props.basis);
     expect(captioned.map(rows => rows.props.testID)).toEqual(expect.arrayContaining(['outcomes.prs']));
@@ -2739,7 +2744,7 @@ describe('Work and Coach widget bodies', () => {
     expect(parts.filter(part => part.toLowerCase().includes(mergedIn.split(' ')[0]!.toLowerCase()))).toHaveLength(1);
   });
 
-  it('shows unlinked Sessions once when a wide scatter has no witnessed outcome axis', async () => {
+  it('lists every Session once when no kept lines give a wide scatter its axis', async () => {
     const unlinked = allocateFixtureWork({ contributions, evidence: [] });
     const screen = await renderScreen(<WidgetPresentationProvider value={{ size: 'full',
       footprint: { columns: 2, columnSpan: 2, rowSpan: 2, width: 'full', height: 'tall' },
@@ -2769,8 +2774,8 @@ describe('Work and Coach widget bodies', () => {
     );
     expect(screen.findByType(OutcomeFunnel).props.steps).toMatchObject([
       { id: 'sessions', value: 2 },
+      { id: 'committed', value: 1 },
       { id: 'witnessed', value: 1 },
-      { id: 'allocated', value: 1 },
       { id: 'merged', value: 1 },
     ]);
     expect(screen.getTextContent()).toContain('2493');
@@ -2958,7 +2963,7 @@ describe('Work and Coach widget bodies', () => {
       `${t('usage.board.work.workPartialTitle')} · ${t('usage.board.work.workUnreadOther', { count: 1, formattedCount: '1' })}`);
   });
 
-  it('dates the Work links at the ledger total by their own read, older than the accounting beside them, until Refresh moves both (J-A35)', async () => {
+  it('dates the Work links in the opened Project by their own read, older than the accounting beside them, until Refresh moves both (J-A35)', async () => {
     const { readUsagePageFreshness } = await import('./usageBodyKit');
     const linksAt = Date.UTC(2026, 10, 24, 13, 3);
     const accountingAt = Date.UTC(2026, 10, 24, 14, 24);
@@ -2971,8 +2976,8 @@ describe('Work and Coach widget bodies', () => {
     // A usage event moved accounting on; Work was read earlier and was not reread.
     const older = read(linksAt, accountingAt);
     const screen = await renderScreen(<UsageProjectLedgerWidget {...props} slice={older} id="usage_project_ledger" testID="ledger" />);
-    const total = () => screen.findByTestId('ledger.conservation')?.props.accessibilityLabel ?? '';
-    expect.soft(total().toLowerCase()).toContain(linksRead(linksAt).toLowerCase());
+    expect.soft(screen.getTextContent().toLowerCase()).not.toContain(linksRead(linksAt).toLowerCase());
+    await screen.pressByTestIdAsync('ledger.project.p1.toggle');
     expect.soft(screen.getTextContent().toLowerCase()).toContain(linksRead(linksAt).toLowerCase());
     // The page's one freshness line keeps accounting's time and names Work's older read apart, never Work at T2.
     expect.soft(readUsagePageFreshness([older])).toMatchObject({ asOfMs: accountingAt, olderSource: { source: 'work', asOfMs: linksAt } });
@@ -2980,7 +2985,7 @@ describe('Work and Coach widget bodies', () => {
     const refreshedAt = Date.UTC(2026, 10, 24, 15, 0);
     const refreshed = read(refreshedAt, refreshedAt);
     await screen.update(<UsageProjectLedgerWidget {...props} slice={refreshed} id="usage_project_ledger" testID="ledger" />);
-    expect.soft(total().toLowerCase()).toContain(linksRead(refreshedAt).toLowerCase());
+    expect.soft(screen.getTextContent().toLowerCase()).toContain(linksRead(refreshedAt).toLowerCase());
     expect.soft(readUsagePageFreshness([refreshed]).olderSource).toBeNull();
   });
   it('states no Work read time when every target answered outside a repository (J-A Delivery 37)', async () => {
@@ -3219,8 +3224,8 @@ describe('Work and Coach widget bodies', () => {
     const screen = await renderScreen(<UsageOutcomesWidget {...props} slice={withFixtureWorkAccounting({ ...slice, work: ambiguous, workSummary: projectUsageWorkSummary(ambiguous.outcomes, true, { work: ambiguous, contributions: fixtureContributions(ambiguous) }) })}
       id="usage_outcomes" testID="outcomes" />);
     expect(screen.findByType(OutcomeFunnel).props.steps).toMatchObject([
-      { id: 'sessions', value: 1 }, { id: 'witnessed', value: 1 },
-      { id: 'allocated', value: 0 }, { id: 'merged', value: 0 },
+      { id: 'sessions', value: 1 }, { id: 'committed', value: 1 },
+      { id: 'witnessed', value: 1 }, { id: 'merged', value: 0 },
     ]);
   });
 
@@ -3575,15 +3580,41 @@ describe('Work view when Work links are only partly read (USAGE-UI-WORK-R5)', ()
     const titleText = titleCell?.findAll(node => typeof node.type === 'string' && typeof node.props.children === 'string')
       .map(node => node.props.children).join('');
     expect(titleText).toBe(t('usage.board.work.allProjects'));
-    expect(screen.findByTestId('ledger.conservation')?.props.accessibilityLabel).toContain(t('usage.board.charts.coveragePartialShort'));
+    // The table's last row is its total: no second one stands under it (lab d2work).
+    expect(screen.findByTestId('ledger.conservation')).toBeNull();
   });
 
-  it('the ledger keeps its read state unchanged: the linked and not linked parts add back to the total', async () => {
+  it('a settled ledger says no read state, and its opened Project’s linked and not linked parts add back to the total', async () => {
     const screen = await renderScreen(<UsageProjectLedgerWidget {...props} query={tokensQuery} id="usage_project_ledger" testID="ledger" />);
     const label = screen.findByTestId('ledger.conservation')?.props.accessibilityLabel as string;
-    expect(label).toContain(t('usage.board.work.conservation', { allocated: '14', unallocated: '28' }));
     expect(label).not.toContain(t('usage.board.work.workPartialTitle'));
     expect(screen.getTextContent()).toContain(t('usage.board.work.notLinkedPart', { amount: '28' }));
+    await screen.pressByTestIdAsync('ledger.project.p1.toggle');
+    const parts = screen.findHostByTestId('ledger.project.p1.linked')!
+      .findAll(node => typeof node.type === 'string' && typeof node.props.children === 'string').map(node => node.props.children);
+    expect(parts).toEqual(expect.arrayContaining(['14', '28']));
+  });
+
+  it('continues the table\u2019s own columns with an opened Project\u2019s branches, and keeps its row mounted (lab d2work)', async () => {
+    const screen = await renderScreen(<WidgetPresentationProvider value={{ size: 'large',
+      footprint: { columns: 2, columnSpan: 2, rowSpan: 4, width: 'full', height: 'tall' }, geometry: { width: 1000, height: 800 } }}>
+      <UsageProjectLedgerWidget {...props} slice={withFixtureWorkAccounting({ ...slice, work: comparedWork })} id="usage_project_ledger" testID="ledger" />
+    </WidgetPresentationProvider>);
+    const table = () => screen.findAllByType(HappierDataTable).find(node => node.props.testID === 'ledger.projects')!.props;
+    expect(table().rows).toHaveLength(1);
+    expect(table().columns.at(-1)?.label).toBe(t('usage.board.work.worthColumn'));
+    const row = screen.findHostByTestId('ledger.project.p1.toggle');
+    await screen.pressByTestIdAsync('ledger.project.p1.toggle');
+    expect(screen.findHostByTestId('ledger.project.p1.toggle')).toBe(row);
+    expect(table().subRows).toEqual([false, true]);
+    // The branch's own Sessions and amount, each under the Project's figure for the same thing.
+    expect(table().rows[1]).toHaveLength(table().columns.length);
+    expect(table().rows[1]!.slice(0, 3)).toEqual(['glass', expect.any(String), 2]);
+    expect(table().rows[1]!.at(-1)).toBe(6);
+    // Its other details open once, under the last branch, with the linked and unlinked parts and no second branch list.
+    expect(screen.findAllHostsByTestId('ledger.project.p1.detail')).toHaveLength(1);
+    expect(screen.findByTestId('ledger.project.p1.linked')).toBeTruthy();
+    expect(screen.findByTestId('ledger.project.p1.branches')).toBeNull();
   });
 
   // D16 (USAGE-LAB-FIDELITY-1202, lab d2work-A/P): a full-width ledger is a table, one column per compared fact with

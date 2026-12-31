@@ -11,7 +11,7 @@ import {
   type UsageWorkEvidence,
 } from '@happier-dev/protocol/usage/usageOutcomeAllocation';
 import { t } from '@/text';
-import { projectUsageCostPerMergedPr, projectUsageSessionValuePlots, readUsagePageWorkCauses, readUsageWorkPlacementAllocationReasons, summarizeUsageWork, summarizeUsageWorkSession, usageWorkContributionAmount,
+import { projectUsageCostPerMergedPr, projectUsageSessionWorth, readUsagePageWorkCauses, readUsageWorkPlacementAllocationReasons, summarizeUsageWork, summarizeUsageWorkSession, usageWorkContributionAmount,
   usageWorkCauseLabel, usageWorkLinksNotice } from './usageWorkPresentation';
 
 function allocate(input: Parameters<typeof allocateUsageOutcomes>[0]) {
@@ -396,33 +396,51 @@ describe('Work display grouping of the canonical allocation', () => {
     expect(autopsy.turns.map(turn => [turn.turnId, turn.amount])).toEqual([['t1', 28], ['t2', 14]]);
     expect(autopsy.costTimeline).toHaveLength(4);
   });
-  it('plots only monetary partitions with witnessed outcome coordinates, including open outcomes at zero merged', () => {
-    const unlinkedEuro = { ...contribution('unlinked', 'unlinked', 'u'),
-      cost: { reportedUsd: 3, estimatedUsd: 4, currency: 'EUR' } };
+  /** A commit's added lines in files unchanged since at the target it was compared with. */
+  const retained = (targetSha: string, addedLines: number, status: 'retained' | 'partial' = 'retained') => ({
+    retainedChange: { targetSha: targetSha.repeat(40), method: 'changed_file_tree_comparison' as const, status, addedLines, removedLines: 0 } });
+  const keptBranch = (sessionId: string, turnId: string, commit: string, change: ReturnType<typeof retained>, ref = 'glass') => ({
+    sessionId, turnId, repositoryKey: 'repo', checkpointRef: `checkpoint/${sessionId}/${turnId}`, checkpointCommitSha: 'a'.repeat(40),
+    commitSha: commit.repeat(40), attributionScope: 'no_happier_checkpoint_overlap_observed' as const,
+    branch: { ref: `refs/heads/${ref}` as const, headSha: change.retainedChange.targetSha }, ...change });
+  const reported = { metric: 'cost', costBasis: 'reported' } as const;
+
+  it('counts a Session’s kept lines once per commit against its fullest target, and says when they are a least', () => {
     const summary = summarize(allocate({
-      contributions: [contribution('linked', 'linked', 'l'), contribution('unlinked-dollar', 'unlinked-dollar', 'u2'), unlinkedEuro],
-      evidence: [evidence('linked', 'l', 1, 'open')],
-    }), { metric: 'cost', costBasis: 'reported' });
-    expect(projectUsageSessionValuePlots(summary.sessions, 'cost').map(plot => plot.rows.map(row => row.sessionId)))
-      .toEqual([['linked']]);
-    expect(projectUsageSessionValuePlots(summarize(allocate({
-      contributions: [unlinkedEuro], evidence: [],
-    }), { metric: 'tokens', costBasis: 'auto' }).sessions, 'tokens')).toEqual([]);
+      contributions: [contribution('a', 's1', 't1'), contribution('b', 's1', 't2'), contribution('c', 's2', 't3'), contribution('d', 's3', 't4')],
+      evidence: [{ ...evidence('s1', 't1', 1), commitSha: 'd'.repeat(40), ...retained('c', 100) }],
+      branchEvidence: [
+        keptBranch('s1', 't1', 'd', retained('c', 100)), keptBranch('s1', 't2', 'e', retained('c', 40)),
+        // The same commit on a second branch is another comparison, never more lines.
+        keptBranch('s1', 't1', 'd', retained('f', 90), 'copy'),
+        keptBranch('s2', 't3', 'b', retained('c', 7, 'partial')),
+      ],
+    }), reported);
+    const kept = Object.fromEntries(summary.sessions.map(row => [row.sessionId, row.linesKept]));
+    expect(kept).toEqual({ s1: { lines: 140, partial: false }, s2: { lines: 7, partial: true }, s3: null });
   });
-  it.each([
-    { amounts: [10, 30], median: 20 },
-    { amounts: [10, 50, 30], median: 30 },
-    { amounts: [10, null, 30], median: 20 },
-    { amounts: [30], median: null },
-    { amounts: [null, null], median: null },
-  ])('projects the median of comparable witnessed Session amounts $amounts', ({ amounts, median }) => {
+
+  it('compares Sessions by amount per kept line within one currency and names both ends without repeating one', () => {
+    const paid = (id: string, reportedUsd: number | null, currency = 'USD') => ({ ...contribution(id, id, id), cost: { reportedUsd, estimatedUsd: null, currency } });
     const summary = summarize(allocate({
-      contributions: amounts.map((amount, index) => ({ ...contribution(`c${index}`, `s${index}`, `t${index}`),
-        cost: { reportedUsd: amount, estimatedUsd: null, currency: 'USD' } })),
-      evidence: amounts.map((_, index) => evidence(`s${index}`, `t${index}`, index + 1)),
-    }), { metric: 'cost', costBasis: 'reported' });
-    const plots = projectUsageSessionValuePlots(summary.sessions, 'cost');
-    expect(plots.length === 0 ? null : plots[0]!.medianAmount).toBe(median);
+      contributions: [paid('cheap', 1), paid('middle', 10), paid('dear', 30), paid('gone', 5), paid('unpriced', null), paid('euro', 1, 'EUR'), paid('unread', 2)],
+      evidence: [],
+      branchEvidence: [
+        keptBranch('cheap', 'cheap', '1', retained('c', 100)), keptBranch('middle', 'middle', '2', retained('c', 100)),
+        keptBranch('dear', 'dear', '3', retained('c', 100)), keptBranch('gone', 'gone', '4', retained('c', 0)),
+        keptBranch('unpriced', 'unpriced', '5', retained('c', 100)), keptBranch('euro', 'euro', '6', retained('c', 100)),
+      ],
+    }), reported);
+    const worth = projectUsageSessionWorth(summary.sessions, 'cost');
+    expect(worth.most.map(row => row.sessionId)).toEqual(['cheap', 'middle']);
+    expect(worth.least.map(row => row.sessionId)).toEqual(['dear']);
+    const dollars = worth.plots.find(plot => plot.moneyBasis?.currency === 'USD')!;
+    // A Session whose lines are all gone has its place at zero and no amount per line; one that was not compared has neither.
+    expect(dollars.rows.map(row => row.sessionId).sort()).toEqual(['cheap', 'dear', 'gone', 'middle']);
+    expect(dollars.medianPerLine).toBe(0.1);
+    expect(worth.plots.flatMap(plot => plot.rows).some(row => ['unpriced', 'unread'].includes(row.sessionId))).toBe(false);
+    // One compared Session has nothing to be compared with.
+    expect(projectUsageSessionWorth(summary.sessions.filter(row => row.sessionId === 'dear'), 'cost')).toMatchObject({ most: [], least: [] });
   });
   it('expands a project, a PR and a branch into exact per-Session parts that add back to the row', () => {
     const bound = (id: string, sessionId: string, turnId: string, projectKey: string) => ({ ...contribution(id, sessionId, turnId, projectKey),
@@ -519,7 +537,7 @@ describe('Work display grouping of the canonical allocation', () => {
         .toEqual([{ id: 'first', observedAtMs: 10, amount: 3 }, { id: 'other', observedAtMs: 20, amount: expected }]);
       const summary = summarize(work, { metric: 'cost', costBasis: 'auto' });
       expect([summary.total, summary.unallocated, summary.projects[0]?.amount, summary.sessions[0]?.amount,
-        summary.agents[0]?.amount, summary.unallocatedByReason.missing_evidence]).toEqual(Array(6).fill(expected));
+        summary.agents[0]?.amount, summary.projects[0]?.unallocatedReasons[0]?.amount]).toEqual(Array(6).fill(expected));
       if (expected !== null) {
         expect(summary.moneyBasis).toEqual({ kind: 'mixed', currency: 'USD' });
         expect(summarizeSession(work, { metric: 'cost', costBasis: 'auto' }, 's1').costTimelineBasis).toEqual(summary.moneyBasis);
@@ -580,7 +598,7 @@ describe('Work display grouping of the canonical allocation', () => {
     expect(summary.projects[0]?.providers).toEqual([{ providerId: 'provider.openrouter', machineId: 'machine' }]);
     expect(summary.sessions[0]?.providers).toEqual([{ providerId: 'provider.openrouter', machineId: 'machine' }]);
     expect(summary.outcomes).toEqual([]);
-    expect(summary.unallocatedByReason.missing_evidence).toBe(3);
+    expect(summary.projects.flatMap(row => row.unallocatedReasons)).toMatchObject([{ reason: 'missing_evidence', amount: 3 }]);
   });
   it('preserves absent and partly priced money while retaining a witnessed zero', () => {
     const unknown = { ...contribution('unknown', 'unpriced', 't1'), cost: { reportedUsd: 0, estimatedUsd: 0, currency: 'USD', costSource: 'none' as const } };
@@ -592,7 +610,7 @@ describe('Work display grouping of the canonical allocation', () => {
     expect(summary.sessions.find(row => row.sessionId === 'unpriced')?.amount).toBeNull();
     expect(summary.sessions.find(row => row.sessionId === 'partial')?.amount).toBe(3);
     expect(summary.sessions.find(row => row.sessionId === 'free')?.amount).toBe(0);
-    expect(summary.unallocatedByReason.missing_evidence).toBe(3);
+    expect(summary.projects.flatMap(row => row.unallocatedReasons)).toMatchObject([{ reason: 'missing_evidence', amount: 3 }]);
     const independent = summarize(allocate({ contributions: [unknown, known],
       evidence: [evidence('unpriced', 't1', 1)] }), { metric: 'cost', costBasis: 'reported' });
     expect(independent.allocated).toBeNull();
@@ -622,10 +640,7 @@ describe('Work display grouping of the canonical allocation', () => {
       { metric: 'tokens', costBasis: 'auto' },
     ] as const) {
       const summary = summarize(work, basis);
-      const unallocated = Object.values(summary.unallocatedByReason).reduce(
-        (sum: number, value) => sum + known(value),
-        0,
-      );
+      const unallocated = summary.projects.flatMap(row => row.unallocatedReasons).reduce((sum, row) => sum + known(row.amount), 0);
       expect(known(summary.allocated) + unallocated).toBe(summary.total);
       expect(
         summary.projects.reduce(
@@ -642,18 +657,16 @@ describe('Work display grouping of the canonical allocation', () => {
       costBasis: 'reported',
     });
     expect(summary.total).toBe(15);
-    expect(summary.unallocatedByReason).toEqual({
-      missing_turn: 3,
-      missing_evidence: 3,
-      ambiguous_outcome: 3,
-      uncertain_writers: 0,
-    });
+    expect(summary.projects.flatMap(row => row.unallocatedReasons.map(part => [part.reason, part.amount])).sort())
+      .toEqual([['ambiguous_outcome', 3], ['missing_evidence', 3], ['missing_turn', 3]]);
     // An ambiguous session is witnessed but never counted as an outcome; an unlinked one is neither.
-    expect(summary.funnel).toEqual({
-      sessions: 3,
-      witnessed: 2,
-      allocated: 1,
-    });
+    // A Session with a witnessed commit counts as committed, whether or not its amount could be linked.
+    expect(summary.funnel).toEqual({ sessions: 3, committed: 2, witnessed: 2 });
+    // Each Project says why its own unlinked part is not linked, and those parts add back to it.
+    for (const project of summary.projects) {
+      expect(project.unallocatedReasons.reduce((sum, row) => sum + known(row.amount), 0)).toBe(project.unallocated);
+    }
+    expect(summary.projects.find(row => row.projectKey === 'p2')?.unallocatedReasons).toMatchObject([{ reason: 'ambiguous_outcome', amount: 3 }]);
     expect(
       summary.sessions.find((row) => row.sessionId === 's2'),
     ).toMatchObject({

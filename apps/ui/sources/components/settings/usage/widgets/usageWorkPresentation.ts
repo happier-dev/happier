@@ -123,6 +123,8 @@ export type UsageWorkProjectRow = MoneyDisplay & Readonly<{
   unallocated: number | null;
   allocatedBasis: UsageWorkMoneyBasis | null;
   unallocatedBasis: UsageWorkMoneyBasis | null;
+  /** Why this project's unlinked part is not linked, largest first; reasons nothing carries are left out. */
+  unallocatedReasons: readonly (MoneyDisplay & Readonly<{ reason: UsageWorkUnallocatedReason; amount: number | null }>)[];
   sessionIds: readonly string[];
   /** Machines that contributed to this project, in id order; what tells same-named folders on two machines apart. */
   machineIds: readonly string[];
@@ -148,6 +150,12 @@ export type UsageWorkSessionRow = MoneyDisplay & Readonly<{
   /** Any witnessed PR evidence, even when the amount stayed unallocated. */
   witnessed: boolean;
   unallocatedReasons: readonly UsageWorkUnallocatedReason[];
+  /**
+   * Lines this Session's witnessed commits added that the branch or PR they are on still holds; null when nothing was
+   * compared. Commits are added up only against one comparison target, and the Session's fullest target is the count, so
+   * a commit that sits on two branches never counts twice. `partial`: files changed since are left out, so it is a least.
+   */
+  linesKept: Readonly<{ lines: number; partial: boolean }> | null;
 }>;
 
 export type UsageWorkSessionIdentity = Pick<UsageWorkSessionRow, 'sessionId' | 'machineIds' | 'lastObservedAtMs'>;
@@ -346,8 +354,6 @@ export type UsageWorkSummary = MoneyDisplay & Readonly<{
   unallocated: number | null;
   allocatedBasis: UsageWorkMoneyBasis | null;
   unallocatedBasis: UsageWorkMoneyBasis | null;
-  unallocatedReasonBases: Readonly<Record<UsageWorkUnallocatedReason, UsageWorkMoneyBasis | null>>;
-  unallocatedByReason: Readonly<Record<UsageWorkUnallocatedReason, number | null>>;
   outcomes: readonly UsageWorkOutcomeRow[];
   branches: readonly UsageWorkBranchRow[];
   projects: readonly UsageWorkProjectRow[];
@@ -358,8 +364,10 @@ export type UsageWorkSummary = MoneyDisplay & Readonly<{
   agents: readonly (MoneyDisplay & Readonly<{ agentId: string; amount: number | null }>)[];
   funnel: Readonly<{
     sessions: number;
+    /** Sessions with a witnessed commit, on a branch or in a PR. */
+    committed: number;
+    /** Sessions with a witnessed commit in a PR. */
     witnessed: number;
-    allocated: number;
   }>;
 }>;
 
@@ -529,16 +537,31 @@ export function partitionUsageWorkMoneyRows<Row extends MoneyDisplay>(rows: read
   return [...groups.values()];
 }
 
-/** Scatter fallback rows belong to the ledger; a plot needs a witnessed outcome axis. */
-export function projectUsageSessionValuePlots(rows: readonly UsageWorkSessionRow[], metric: UsageWorkAmount['metric']) {
-  return partitionUsageWorkMoneyRows(rows.filter((row): row is UsageWorkSessionRow & { amount: number } =>
-    row.amount !== null && row.outcomes.length > 0), metric).map(plot => {
-      const amounts = plot.rows.map(row => row.amount).sort((left, right) => left - right);
-      const middle = Math.floor(amounts.length / 2);
-      const medianAmount = amounts.length <= 1 ? null : amounts.length % 2 ? amounts[middle]!
-        : amounts[middle - 1]! + (amounts[middle]! - amounts[middle - 1]!) / 2;
-      return { ...plot, medianAmount };
-    });
+type ComparedSessionRow = UsageWorkSessionRow & Readonly<{ amount: number; linesKept: NonNullable<UsageWorkSessionRow['linesKept']> }>;
+/** How many Sessions each end of the ranking names (lab d2work "Most worth it" / "Least"). */
+const SESSION_WORTH_ROWS = 3;
+
+/**
+ * What each Session cost beside the lines of it that were kept (lab d2work "by cost per line kept"). Only Sessions with
+ * an amount and a compared commit take part; the others stay in the list. Amounts of one money basis share a plot, and
+ * the two ends of the ranking come from the basis most of those Sessions have.
+ */
+export function projectUsageSessionWorth(rows: readonly UsageWorkSessionRow[], metric: UsageWorkAmount['metric']) {
+  const compared = rows.filter((row): row is ComparedSessionRow => row.amount !== null && row.linesKept !== null);
+  const plots = partitionUsageWorkMoneyRows(compared, metric).map(plot => {
+    const ranked = plot.rows.filter(row => row.linesKept.lines > 0)
+      .map(row => ({ row, perLine: row.amount / row.linesKept.lines }))
+      .sort((left, right) => left.perLine - right.perLine);
+    const middle = Math.floor(ranked.length / 2);
+    const medianPerLine = ranked.length <= 1 ? null : ranked.length % 2 ? ranked[middle]!.perLine
+      : (ranked[middle - 1]!.perLine + ranked[middle]!.perLine) / 2;
+    return { ...plot, ranked: ranked.map(({ row }) => row), medianPerLine };
+  });
+  const ranked = plots.reduce<readonly ComparedSessionRow[]>((best, plot) => plot.ranked.length > best.length ? plot.ranked : best, []);
+  // One Session alone has nothing to be compared with.
+  const most = ranked.length < 2 ? [] : ranked.slice(0, Math.min(SESSION_WORTH_ROWS, Math.ceil(ranked.length / 2)));
+  const least = ranked.length < 2 ? [] : ranked.slice(-Math.min(SESSION_WORTH_ROWS, Math.floor(ranked.length / 2))).reverse();
+  return { plots, most, least };
 }
 
 type OutcomeGroup = Marks & { outcome: UsageWorkOutcome; amount: AmountAccumulator; parts: Map<string, AmountAccumulator>;
@@ -628,12 +651,6 @@ export function summarizeUsageWork(
   const hasReportedTotalScope = contributions.some(contribution => contribution.cost.reportedTotalContributionIds !== undefined);
   const anchor = (key: string | null) => key === null || !anchorOf ? key : anchorOf(key);
   const displayProjectKey = (key: string | null) => usageProjectDisplayKey(key, namedProjectKeys, anchorOf);
-  const unallocatedAmounts: Record<UsageWorkUnallocatedReason, AmountAccumulator> = {
-    missing_turn: newAmount(),
-    missing_evidence: newAmount(),
-    ambiguous_outcome: newAmount(),
-    uncertain_writers: newAmount(),
-  };
   const total = newAmount();
   const allocated = newAmount();
   const unallocated = newAmount();
@@ -652,6 +669,7 @@ export function summarizeUsageWork(
       outcomes: Map<string, OutcomeGroup>;
       parts: Map<string, AmountAccumulator>;
       projectKeys: Set<string | null>;
+      reasons: Map<UsageWorkUnallocatedReason, AmountAccumulator>;
     }
   >();
   const sessionRows = new Map<
@@ -664,6 +682,8 @@ export function summarizeUsageWork(
       providers: Map<string, UsageWorkProvider>;
       outcomes: Map<string, UsageWorkOutcome>;
       witnessed: boolean;
+      committed: boolean;
+      kept: Map<string, Map<string, SessionRetainedChange>>;
       reasons: Set<UsageWorkUnallocatedReason>;
     }
   >();
@@ -719,6 +739,7 @@ export function summarizeUsageWork(
       outcomes: new Map(),
       parts: new Map(),
       projectKeys: new Set<string | null>(),
+      reasons: new Map(),
     };
     project.projectKeys.add(contribution.projectKey);
     accumulate(project.amount, contribution, basis, hasReportedTotalScope, admittedSelection);
@@ -739,6 +760,8 @@ export function summarizeUsageWork(
         providers: new Map(),
         outcomes: new Map(),
         witnessed: false,
+        committed: false,
+        kept: new Map(),
         reasons: new Set(),
       };
       accumulate(session.amount, contribution, basis, hasReportedTotalScope, admittedSelection);
@@ -746,14 +769,25 @@ export function summarizeUsageWork(
       if (contribution.agentId) session.agents.add(contribution.agentId);
       if (provider && providerKey && !session.providers.has(providerKey)) session.providers.set(providerKey, provider);
       session.witnessed ||= row.evidence.length > 0;
+      session.committed ||= row.evidence.length > 0 || (branchAllocation?.evidence.length ?? 0) > 0;
+      for (const evidence of [row.evidence, branchAllocation?.evidence ?? []]) for (const { commitSha, retainedChange } of evidence) {
+        if (!retainedChange) continue;
+        const atTarget = session.kept.get(retainedChange.targetSha) ?? new Map<string, SessionRetainedChange>();
+        atTarget.set(commitSha, retainedChange);
+        session.kept.set(retainedChange.targetSha, atTarget);
+      }
       if (row.outcome) session.outcomes.set(row.outcome.key, row.outcome);
       if (row.reason !== 'allocated') session.reasons.add(row.reason);
       sessionRows.set(contribution.sessionId, session);
     }
     if (row.reason !== 'allocated' || !row.outcome) {
-      if (row.reason !== 'allocated') accumulate(unallocatedAmounts[row.reason], contribution, basis, hasReportedTotalScope, admittedSelection);
       accumulate(unallocated, contribution, basis, hasReportedTotalScope, admittedSelection);
       accumulate(project.unallocated, contribution, basis, hasReportedTotalScope, admittedSelection);
+      if (row.reason !== 'allocated') {
+        const reason = project.reasons.get(row.reason) ?? newAmount();
+        accumulate(reason, contribution, basis, hasReportedTotalScope, admittedSelection);
+        project.reasons.set(row.reason, reason);
+      }
       continue;
     }
     accumulate(allocated, contribution, basis, hasReportedTotalScope, admittedSelection);
@@ -771,9 +805,9 @@ export function summarizeUsageWork(
       rows.set(outcomeKey, outcome);
     }
   }
-  finishAmounts([total, allocated, unallocated, ...Object.values(unallocatedAmounts), ...agentAmounts.values()], basis);
+  finishAmounts([total, allocated, unallocated, ...agentAmounts.values()], basis);
   for (const row of flowRows.values()) finishAmounts([row.amount], basis);
-  for (const row of projectRows.values()) finishAmounts([row.amount, row.allocated, row.unallocated, ...row.parts.values()], basis);
+  for (const row of projectRows.values()) finishAmounts([row.amount, row.allocated, row.unallocated, ...row.parts.values(), ...row.reasons.values()], basis);
   for (const row of sessionRows.values()) finishAmounts([row.amount], basis);
   const projects = [...projectRows.entries()]
     .map(([projectKey, row]): UsageWorkProjectRow => ({
@@ -786,6 +820,9 @@ export function summarizeUsageWork(
       unallocated: row.unallocated.amount,
       allocatedBasis: row.allocated.moneyBasis,
       unallocatedBasis: row.unallocated.moneyBasis,
+      unallocatedReasons: [...row.reasons].map(([reason, amount]) => ({ reason, amount: amount.amount,
+        moneyBasis: amount.moneyBasis, tokensFromParts: amount.tokensFromParts }))
+        .filter(part => part.amount === null || part.amount > 0).sort(byAmount),
       sessionIds: sorted(row.sessions),
       machineIds: sorted(row.machines),
       agentIds: sorted(row.agents),
@@ -806,6 +843,7 @@ export function summarizeUsageWork(
       outcomes: [...row.outcomes.values()],
       witnessed: row.witnessed,
       unallocatedReasons: [...row.reasons].sort(),
+      linesKept: sessionLinesKept(row.kept.values()),
     }))
     .sort(byAmount);
   return {
@@ -817,10 +855,6 @@ export function summarizeUsageWork(
     missingMoneyCount,
     unallocated: unallocated.amount,
     unallocatedBasis: unallocated.moneyBasis,
-    unallocatedReasonBases: { missing_turn: unallocatedAmounts.missing_turn.moneyBasis, missing_evidence: unallocatedAmounts.missing_evidence.moneyBasis,
-      ambiguous_outcome: unallocatedAmounts.ambiguous_outcome.moneyBasis, uncertain_writers: unallocatedAmounts.uncertain_writers.moneyBasis },
-    unallocatedByReason: { missing_turn: unallocatedAmounts.missing_turn.amount, missing_evidence: unallocatedAmounts.missing_evidence.amount,
-      ambiguous_outcome: unallocatedAmounts.ambiguous_outcome.amount, uncertain_writers: unallocatedAmounts.uncertain_writers.amount },
     outcomes: finishOutcomeRows(outcomeRows, basis),
     branches: groupBranches(branchParts, basis, hasReportedTotalScope, anchor),
     projects,
@@ -831,8 +865,8 @@ export function summarizeUsageWork(
       moneyBasis: row.moneyBasis, tokensFromParts: row.tokensFromParts })),
     funnel: {
       sessions: sessions.length,
+      committed: [...sessionRows.values()].filter((row) => row.committed).length,
       witnessed: sessions.filter((row) => row.witnessed).length,
-      allocated: sessions.filter((row) => row.outcomes.length > 0).length,
     },
   };
 }
@@ -862,6 +896,18 @@ function retainedChanges(evidence: readonly RepositoryCheckpointCommitEvidence[]
   return [...new Map(evidence.flatMap(row => row.retainedChange ? [[JSON.stringify([row.commitSha, row.retainedChange]),
     { commitSha: row.commitSha, ...row.retainedChange }] as const] : [])).values()];
 }
+
+type SessionRetainedChange = NonNullable<RepositoryCheckpointCommitEvidence['retainedChange']>;
+/** One Session's commits against each target; the fullest comparison is the count (see `UsageWorkSessionRow.linesKept`). */
+function sessionLinesKept(targets: Iterable<ReadonlyMap<string, SessionRetainedChange>>): UsageWorkSessionRow['linesKept'] {
+  let kept: UsageWorkSessionRow['linesKept'] = null;
+  for (const changes of targets) {
+    const lines = [...changes.values()].reduce((sum, change) => sum + change.addedLines, 0);
+    if (kept === null || lines > kept.lines) kept = { lines, partial: [...changes.values()].some(change => change.status === 'partial') };
+  }
+  return kept;
+}
+
 export type UsageWorkSessionAutopsy = UsageWorkIdentities & Readonly<{
   turns: readonly UsageWorkTurnRow[];
   outcomes: readonly UsageWorkOutcome[];

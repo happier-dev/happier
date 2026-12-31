@@ -547,13 +547,49 @@ export type UsagePlanFit = Readonly<{
   aboveTarget: number | null;
   reason: UsagePlanPastCycles['reason'];
   partial: boolean;
+  /** How full the latest ended windows were, oldest first; an estimated one is what its last reading pointed to. */
+  peaks: readonly number[];
+  /** Whether `window` is a week, so its ended windows are said as weeks. */
+  weekly: boolean;
 }>;
 
-/** Plain counts of witnessed ended windows; no score, threshold or average is made here. */
+/** How many ended windows Plan fit draws and judges (lab `p2fit` "last 10 weeks"). */
+const PLAN_FIT_PEAKS = 10;
+/** The track's zones (lab `p2fit`): a peak under 40% leaves the plan roomy, up to 90% fits it, above it nears the limit. */
+export const USAGE_PLAN_FIT_ZONES = Object.freeze({ roomyBelow: 0.4, fullFrom: 0.9 });
+const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
+
+export type UsagePlanFitVerdict = Readonly<{
+  /** The advice in one word pair; null when one window, or a plan that mostly ran out, supports none. */
+  size: 'too_big' | 'roomy' | 'right' | null;
+  peak: number;
+  usedUp: number;
+  total: number;
+}>;
+
+/** The lab's advice from the zones the drawn peaks fall in, by their middle one; the figures beside it are plain counts. */
+export function readUsagePlanFitVerdict(peaks: readonly number[]): UsagePlanFitVerdict | null {
+  if (peaks.length === 0) return null;
+  const sorted = [...peaks].sort((left, right) => left - right);
+  const middle = sorted[Math.floor((sorted.length - 1) / 2)]!;
+  const peak = sorted[sorted.length - 1]!;
+  const usedUp = peaks.filter(value => value >= 1).length;
+  const size = peaks.length < 2 || middle >= 1 ? null
+    : peak < USAGE_PLAN_FIT_ZONES.roomyBelow ? 'too_big' : middle < USAGE_PLAN_FIT_ZONES.roomyBelow ? 'roomy' : 'right';
+  return { size, peak, usedUp, total: peaks.length };
+}
+
+/**
+ * Plain counts of witnessed ended windows; no average is made here. A plan is judged by its weeks where any have ended
+ * (lab `p2fit`), otherwise by its headline window.
+ */
 export function summarizeUsagePlanFit(account: UsagePlanAccount, targetFraction: number | null): UsagePlanFit {
-  const window = account.headline;
+  const measuredIn = (past: UsagePlanPastCycles) => past.cycles.flatMap((cycle) => (cycle.value.status === 'available' ? [cycle.value] : []));
+  const week = account.windows.find((candidate) => candidate.windowDurationMs === WEEK_MS
+    && measuredIn(projectUsagePastCycles(account, candidate.meterId)).length > 0);
+  const window = week ?? account.headline;
   const past = projectUsagePastCycles(account, window?.meterId);
-  const measured = past.cycles.flatMap((cycle) => (cycle.value.status === 'available' ? [cycle.value] : []));
+  const measured = measuredIn(past);
   return {
     window,
     observed: measured.length,
@@ -562,6 +598,8 @@ export function summarizeUsagePlanFit(account: UsagePlanAccount, targetFraction:
     aboveTarget: targetFraction === null ? null : measured.filter((value) => value.usedFraction > targetFraction).length,
     reason: measured.length === 0 ? (past.reason ?? 'none_ended') : null,
     partial: past.partial,
+    peaks: measured.slice(0, PLAN_FIT_PEAKS).map((value) => value.usedFraction).reverse(),
+    weekly: window?.windowDurationMs === WEEK_MS,
   };
 }
 

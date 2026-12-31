@@ -55,6 +55,8 @@ export const HAPPIER_DATA_METRICS = Object.freeze({
   /** The short bar under an amount at a row's end (lab d2work "Cost per PR"). */
   amountBarWidthPx: 120,
   amountBarHeightPx: 4,
+  /** A step's bar beside its name (lab d2work "Sessions to merged PRs"). */
+  stepBarHeightPx: 12,
   intervalRowValueWidthPx: 64,
   /** Opacity of the text colour for resting bars, a proportion's track and its fill. */
   barRestOpacity: 0.16,

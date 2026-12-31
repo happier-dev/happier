@@ -11,6 +11,17 @@ describe('shared Usage formatting', () => {
         expect(formatTokenCountLong(0, 'en')).toBe('0');
         expect(formatUsageCost(0, 'USD', 'en')).toBe('$0.00');
     });
+    it('drops the cents of a glanced amount only from ten up, and never rounds an amount to nothing', () => {
+        const short = (amount: number | null) => formatUsageCost(amount, 'USD', 'en', 'short');
+        expect(short(null)).toBe('—');
+        expect(short(38.4)).toBe('$38');
+        expect(short(1234.56)).toBe('$1,235');
+        expect(short(9.4)).toBe('$9.40');
+        expect(short(0.0012)).toBe(formatUsageCost(0.0012, 'USD', 'en'));
+        expect(short(0)).toBe('$0.00');
+        // Without the style the amount keeps its cents.
+        expect(formatUsageCost(38.4, 'USD', 'en')).toBe('$38.40');
+    });
     it('formats money and compact quantities in the supplied reader locale', () => {
         expect(formatTokenCount(321_900_000, 'fr')).toBe('321,9\u00a0M');
         expect(formatUsageCost(21.76, 'USD', 'fr')).toBe('21,76\u00a0$US');

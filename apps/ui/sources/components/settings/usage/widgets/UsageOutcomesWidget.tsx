@@ -1,6 +1,9 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { Text } from '@/components/ui/text/Text';
+import { Typography } from '@/constants/Typography';
+import { usePageRowMetrics } from '@/components/ui/lists/useResolvedItemDensity';
 import { HappierDataMetric, HappierPressable, UsageOutcomesBody, type UsageOutcomesModel } from '@happier-dev/plugin-ui/presentation';
 import { useWidgetPresentation } from '@happier-dev/plugin-ui';
 import { useWidgetFrameBodyCaption, useWidgetFrameBodyIdentity } from '@/components/widgets/frame/widgetFrameBodyCaption';
@@ -11,7 +14,6 @@ import { usageAmountBarFill, usageSeriesColor } from '../usageAccent';
 import {
   UsageBodyInsufficient,
   UsageBodyPageLine,
-  UsageBodyNote,
   UsageCoverageLine,
   useUsagePluginTheme,
   type UsageBodyProps,
@@ -19,7 +21,7 @@ import {
 } from './usageBodyKit';
 import { useUsageWork, useUsageWorkSessionCommands, useUsageWorkSessionNavigation } from './useUsageWork';
 import { useUsageWidgetPageHasCoverageDetail } from './usageWidgetBatch';
-import { formatUsageOpenTime } from './usageHowYouWorkPresentation';
+import { formatUsageDuration, formatUsageOpenTime } from './usageHowYouWorkPresentation';
 import { partitionUsageWorkMoneyRows, readUsageWorkOutcomesPresentation, summarizeUsageWorkBought, usageWorkMergeDurationMs, type UsageWorkOutcomeRow } from './usageWorkPresentation';
 import {
   UsageWorkDisclosure,
@@ -42,9 +44,9 @@ import { usageStyleCardName } from './usageRhythmStyle';
 import { usageEfficiencyStyles } from './usageBodyReadingRoom';
 
 /** Open to merged, from the host's own two timestamps; absent when either was not reported. */
-function mergedIn(row: UsageWorkOutcomeRow): string | null {
+function mergedIn(row: UsageWorkOutcomeRow, formatDuration = formatUsageOpenTime): string | null {
   const duration = usageWorkMergeDurationMs(row.outcome.pullRequest);
-  return duration === null ? null : t('usage.board.work.mergedIn', { duration: formatUsageOpenTime(duration) });
+  return duration === null ? null : t('usage.board.work.mergedIn', { duration: formatDuration(duration) });
 }
 
 /** One body per widget: its Style own-input picks the encoding of the same question. */
@@ -173,8 +175,9 @@ function UsageOutcomesFacts(props: UsageBodyProps) {
   const pageHasDetail = useUsageWidgetPageHasCoverageDetail();
   const theme = useUsagePluginTheme();
   const { theme: appTheme } = useUnistyles();
+  const { fontSize, lineHeight } = usePageRowMetrics('list').subtitle;
   const { summary: projected, format, cell, datum, basisToSay, captioned, sessionLabel, navigateSession } = useUsageWork(
-    props.slice, props.query, props.serverId, { captionsBasis: true },
+    props.slice, props.query, props.serverId, { captionsBasis: true, shortMoney: true },
   );
   // The presentation owner mounted facts only after admitting this Work population.
   const summary = projected!;
@@ -188,7 +191,8 @@ function UsageOutcomesFacts(props: UsageBodyProps) {
   const { funnel } = summary;
   // Costs keeps the money each PR took and leaves the Session funnel to Work (lab `d2views` COST "Cost per PR").
   const perPr = props.presentation?.style === 'perPr';
-  const accent = usageSeriesColor(appTheme, 0);
+  // One light step of the accent on every step and the accent itself on the last, the one the card is about.
+  const step = usageAmountBarFill(appTheme);
   const byKey = new Map(summary.outcomes.map((row) => [row.key, row]));
   const moneyGroups = partitionUsageWorkMoneyRows(summary.outcomes, props.query.metric);
   const model: UsageOutcomesModel = { kind: 'work',
@@ -196,31 +200,30 @@ function UsageOutcomesFacts(props: UsageBodyProps) {
         label: t('usage.board.work.funnelLabel'),
         testID: `${props.testID}.funnel`,
         valueFormatter: formatTokenCountLong,
-        total: funnel.sessions,
         steps: [
           {
             id: 'sessions',
-            label: t('usage.board.work.funnelSessions'),
+            label: t('usage.board.work.sessionsColumn'),
             value: funnel.sessions,
-            color: usageSeriesColor(appTheme, 4),
+            color: step,
+          },
+          {
+            id: 'committed',
+            label: t('usage.board.work.funnelCommitted'),
+            value: funnel.committed,
+            color: step,
           },
           {
             id: 'witnessed',
             label: t('usage.board.work.funnelWitnessed'),
             value: funnel.witnessed,
-            color: usageSeriesColor(appTheme, 3),
-          },
-          {
-            id: 'allocated',
-            label: t('usage.board.work.funnelAllocated'),
-            value: funnel.allocated,
-            color: usageSeriesColor(appTheme, 1),
+            color: step,
           },
           {
             id: 'merged',
             label: t('usage.board.work.funnelMerged'),
             value: props.slice.workSummary?.mergedSessionCount ?? null,
-            color: accent,
+            color: usageSeriesColor(appTheme, 0),
           },
         ],
       },
@@ -262,7 +265,7 @@ function UsageOutcomesFacts(props: UsageBodyProps) {
                 color: usageAmountBarFill(appTheme),
                 label: usageWorkPullRequestTitle(pullRequest),
                 annotation: merged
-                  ? `${t('usage.board.page.sessionsCount', { count: row.sessions.length })} · ${merged}`
+                  ? `${t('usage.board.work.sessionCount', { count: row.sessions.length })} · ${merged}`
                   : t('usage.board.work.prLine', { sessions: row.sessions.length, state: usageWorkPullRequestState(pullRequest) }),
               };
             }),
@@ -275,11 +278,13 @@ function UsageOutcomesFacts(props: UsageBodyProps) {
             renderRow: (ranked, visual) => {
               const row = byKey.get(ranked.id)!;
               const testID = `${props.testID}.pr.${row.key}`;
+              const merged = mergedIn(row, formatUsageDuration);
               return (
                 <UsageWorkDisclosure
                   expanded={disclosures.isOpen(row.key)}
                   testID={testID}
-                  detail={() => (
+                  detail={() => <>
+                    {merged ? <Text style={[styles.merged, { fontSize, lineHeight }]} testID={`${testID}.merged`}>{merged}</Text> : null}
                     <UsageWorkSessionRows
                       parts={row.sessions}
                       summary={summary}
@@ -291,7 +296,7 @@ function UsageOutcomesFacts(props: UsageBodyProps) {
                       serverId={props.serverId}
                       testID={`${testID}.session`}
                     />
-                  )}
+                  </>}
                 >
                   {visual}
                 </UsageWorkDisclosure>
@@ -312,6 +317,7 @@ function UsageOutcomesFacts(props: UsageBodyProps) {
       />} />} />;
 }
 
-const styles = StyleSheet.create(() => ({
+const styles = StyleSheet.create((theme) => ({
   body: { gap: 14, minWidth: 0 },
+  merged: { ...Typography.default(), color: theme.colors.text.tertiary },
 }));

@@ -9,16 +9,16 @@ import type { UsageWorkContribution, UsageWorkEvidence } from '@happier-dev/prot
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
 
-/** The lab's branches (d2work A): [project, branch, title, pull request, state, agents, sessions, dollars, days to merge]. */
-const BRANCHES: readonly (readonly [string, string, string, number | null, 'merged' | 'open' | 'closed' | null, readonly string[], number, number, number])[] = [
-  ['happier', 'glass', 'Refactor glass material pipeline', 2471, 'merged', ['claude', 'codex', 'gemini'], 14, 38, 6],
-  ['happier', 'relay-retry', 'Retry relay handshake on 503', 2493, 'open', ['claude', 'codex'], 6, 32, 0],
-  ['happier', 'settings-remount', 'Key settings modals by route', 2502, 'open', ['claude'], 4, 12, 0],
-  ['happier', 'docs-search', 'Docs search index', 2465, 'merged', ['codex'], 2, 4.8, 0.4],
-  ['happier', 'fixtures-migrate', 'Overnight: migrate fixtures', null, null, ['claude'], 3, 31, 0],
-  ['infra', 'tf-state', 'Terraform state cleanup', 318, 'merged', ['codex'], 2, 15, 1],
-  ['voice-lab', 'bench-models', 'Benchmark voice models', 44, 'merged', ['opencode', 'pi'], 5, 9.4, 4],
-  ['website', 'pricing-copy', 'Pricing page copy', null, null, ['claude', 'pi'], 2, 6.1, 0],
+/** The lab's branches (d2work A): [project, branch, title, pull request, state, agents, sessions, dollars, days to merge, lines kept]. */
+const BRANCHES: readonly (readonly [string, string, string, number | null, 'merged' | 'open' | 'closed' | null, readonly string[], number, number, number, number])[] = [
+  ['happier', 'glass', 'Refactor glass material pipeline', 2471, 'merged', ['claude', 'codex', 'gemini'], 14, 38, 6, 2310],
+  ['happier', 'relay-retry', 'Retry relay handshake on 503', 2493, 'open', ['claude', 'codex'], 6, 32, 0, 640],
+  ['happier', 'settings-remount', 'Key settings modals by route', 2502, 'open', ['claude'], 4, 12, 0, 210],
+  ['happier', 'docs-search', 'Docs search index', 2465, 'merged', ['codex'], 2, 4.8, 0.4, 480],
+  ['happier', 'fixtures-migrate', 'Overnight: migrate fixtures', null, null, ['claude'], 3, 31, 0, 0],
+  ['infra', 'tf-state', 'Terraform state cleanup', 318, 'merged', ['codex'], 2, 15, 1, 90],
+  ['voice-lab', 'bench-models', 'Benchmark voice models', 44, 'merged', ['opencode', 'pi'], 5, 9.4, 4, 720],
+  ['website', 'pricing-copy', 'Pricing page copy', null, null, ['claude', 'pi'], 2, 6.1, 0, 35],
 ];
 
 export function createUsageWorkHarnessSlice(): Readonly<{ slice: UsageQueryResultSlice; query: UsageQuery }> {
@@ -32,16 +32,23 @@ export function createUsageWorkHarnessSlice(): Readonly<{ slice: UsageQueryResul
     agentId: agents[session % agents.length]!, modelId: 'model', machineId: null, projectKey: `project-${project}`, workspaceId: null, source: 'runtime',
     tokens: { input: 1000, output: 400, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 1400 },
     cost: { reportedUsd: null, estimatedUsd: Math.round(usd * 100 * (session + 1) / (sessions * (sessions + 1) / 2)) / 100, currency: 'USD' } }));
+  // A branch's kept lines lie unevenly over its Sessions and run against their cost, so both ends of the comparison show;
+  // the migration that was thrown away was compared for nothing.
+  const kept = (branch: number, session: number) => {
+    const { 6: sessions, 9: lines } = BRANCHES[branch]!;
+    return lines === 0 ? {} : { retainedChange: { targetSha: sha(branch, 0), method: 'changed_file_tree_comparison' as const, status: 'retained' as const,
+      addedLines: Math.max(1, Math.round(lines * 2 * (sessions - session) / (sessions * (sessions + 1)))), removedLines: 0 } };
+  };
   const checkpoint = (branch: number, session: number) => ({ sessionId: `session-${branch}-${session}`, turnId: `turn-${branch}-${session}`,
     checkpointRef: `checkpoint/${branch}/${session}`, checkpointCommitSha: sha(branch, session), commitSha: sha(branch, session),
     attributionScope: 'no_happier_checkpoint_overlap_observed' as const });
   const evidence = turns.flatMap(({ row: [project, head, title, number, state, , , , days], branch, session }): UsageWorkEvidence[] => number === null ? [] : [{
-    ...checkpoint(branch, session), repositoryKey: `repo-${project}`, branchRepositoryKey: `repo-${project}`,
+    ...checkpoint(branch, session), ...kept(branch, session), repositoryKey: `repo-${project}`, branchRepositoryKey: `repo-${project}`,
     branches: [{ ref: `refs/heads/${head}`, headSha: sha(branch, 0) }], pullRequest: { provider: { id: 'forge', kind: 'github', displayName: 'GitHub',
       baseUrl: 'https://github.com', nameWithOwner: `example/${project}`, urlSafety: { allowedSchemes: ['https:'] } }, number, title, state: state!,
       url: `https://github.com/example/${project}/pull/${number}`, baseBranch: 'main', headBranch: head, createdAtMs: nowMs - Math.round((days + 1) * DAY),
       ...(state === 'merged' ? { mergedAtMs: nowMs - DAY } : {}) } }]);
-  const branchEvidence = turns.map(({ row: [project, head], branch, session }) => ({ ...checkpoint(branch, session), repositoryKey: `repo-${project}`,
+  const branchEvidence = turns.map(({ row: [project, head], branch, session }) => ({ ...checkpoint(branch, session), ...kept(branch, session), repositoryKey: `repo-${project}`,
     branch: { ref: `refs/heads/${head}` as const, headSha: sha(branch, 0) } }));
   const sum = (rows: readonly UsageWorkContribution[]) => ({ eventCount: rows.length,
     tokens: { input: 1000 * rows.length, output: 400 * rows.length, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 1400 * rows.length },

@@ -130,15 +130,20 @@ export function formatTokenCountLong(
     return formatter ? formatter.format(truncated) : String(truncated);
 }
 
+/** `short` drops the cents from ten up ("$38", "$4.80"), for a list read at a glance whose exact amounts stay reachable. */
+export type UsageCostStyle = 'exact' | 'short';
+
 export function formatUsageCost(
     usd: number | null,
     currency: string,
     locales?: Intl.LocalesArgument,
+    style: UsageCostStyle = 'exact',
 ): string {
     if (!isValidUsageNumber(usd)) return '—';
 
     // Cents from a dime up; smaller amounts keep the digits that show them.
-    const maximumFractionDigits = usd < 0.1 ? 4 : 2;
+    const whole = style === 'short' && Math.round(usd * 100) >= 1000;
+    const maximumFractionDigits = whole ? 0 : usd < 0.1 ? 4 : 2;
     try {
         const formatter = getNumberFormat(
             locales,
@@ -146,7 +151,7 @@ export function formatUsageCost(
             () => ({
                 style: 'currency',
                 currency,
-                minimumFractionDigits: 2,
+                minimumFractionDigits: whole ? 0 : 2,
                 maximumFractionDigits,
             }),
         );

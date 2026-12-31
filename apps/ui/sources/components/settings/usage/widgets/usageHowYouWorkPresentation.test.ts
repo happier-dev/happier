@@ -229,12 +229,12 @@ describe('Compact usage durations', () => {
 });
 
 describe('Pull request open time', () => {
-  it('reads in days once it reaches one, in hours and minutes before', () => {
+  it('reads in its largest whole unit, as a list column has room for', () => {
     const HOUR = 60 * MIN;
-    expect(formatUsageOpenTime(144 * HOUR)).toBe('6 days');
-    expect(formatUsageOpenTime(24 * HOUR)).toBe('1 day');
-    expect(formatUsageOpenTime(36 * HOUR)).toBe('1.5 days');
-    expect(formatUsageOpenTime(9 * HOUR + 36 * MIN)).toBe('9 h 36 min');
+    expect(formatUsageOpenTime(144 * HOUR)).toBe('6 d');
+    expect(formatUsageOpenTime(24 * HOUR)).toBe('1 d');
+    expect(formatUsageOpenTime(36 * HOUR)).toBe('2 d');
+    expect(formatUsageOpenTime(9 * HOUR + 36 * MIN)).toBe('10 h');
   });
 });
 

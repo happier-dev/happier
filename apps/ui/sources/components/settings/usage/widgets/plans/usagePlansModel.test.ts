@@ -12,6 +12,7 @@ import {
   projectUsagePastCycles,
   projectUsagePlans,
   resolveUsageResetStartBinding,
+  readUsagePlanFitVerdict,
   summarizeUsagePlanFit,
 } from './usagePlansModel';
 import { deriveProviderAccountUsageDayQuotaHistoryV1 } from '@happier-dev/protocol/connect/providerAccountUsageDaySummary';
@@ -643,6 +644,23 @@ describe('Plans detail projections', () => {
     expect(fit).toMatchObject({ observed: 3, usedUp: 1, leftUnused: 2, aboveTarget: 2 });
     expect(summarizeUsagePlanFit(accountOf(withHistory(base, [0.5])), null).aboveTarget).toBeNull();
     expect(summarizeUsagePlanFit(accountOf(base), 0.8).observed).toBe(0);
+  });
+
+  it('judges a plan by its last ten ended weeks, even when a shorter window leads it', () => {
+    const verdict = (unused: readonly (number | null)[]) => readUsagePlanFitVerdict(summarizeUsagePlanFit(accountOf(withHistory(base, unused)), null).peaks);
+    // Oldest first, and an unmeasured window is left out.
+    expect(summarizeUsagePlanFit(accountOf(withHistory(base, [0, 0.5, null, 0.75])), null)).toMatchObject({ weekly: true, peaks: [0.25, 0.5, 1] });
+    expect(summarizeUsagePlanFit(accountOf(withHistory(base, Array.from({ length: 12 }, () => 0.5))), null)).toMatchObject({ observed: 12, peaks: Array.from({ length: 10 }, () => 0.5) });
+    expect(verdict([0.75, 0.9])).toMatchObject({ size: 'too_big', peak: 0.25 });
+    expect(verdict([0.75, 0.5, 0.75])).toMatchObject({ size: 'roomy', peak: 0.5, usedUp: 0 });
+    expect(verdict([0, 0.25, 0.25])).toMatchObject({ size: 'right', usedUp: 1, total: 3 });
+    // A plan that mostly ran out, and a single week, support no advice: only the fact is said.
+    expect(verdict([0, 0, 0.5])).toMatchObject({ size: null, usedUp: 2, total: 3 });
+    expect(verdict([0.75])).toMatchObject({ size: null, peak: 0.25, total: 1 });
+    expect(verdict([])).toBeNull();
+    const withShort = quotaRead({ accountId: 'work', planLabel: 'Max', meters: [
+      { meterId: 'five_hour', label: '5-hour', usedPct: 90, resetAtMs: NOW + HOUR, windowDurationMs: 5 * HOUR }, weekly] });
+    expect(summarizeUsagePlanFit(accountOf(withHistory(withShort, [0.5])), null).window?.meterId).toBe('weekly');
   });
 
   it('binds a reset start to the latest accepted entry of the current record, or says why it cannot', () => {

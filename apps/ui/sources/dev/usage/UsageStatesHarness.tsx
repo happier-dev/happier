@@ -92,11 +92,11 @@ const week = (usedPct: number, hoursLeft: number): readonly Window[] => [{ meter
 const plansAtRisk = plans([
   plan('lab@example.com', 'Max', [{ meterId: 'five_hour', label: '5-hour', usedPct: 96, hoursLeft: 3, hours: 5 }], { monthlyUsd: 200, endedPct: [100, 92] }),
   plan('work@example.com', 'Max', [{ meterId: 'five_hour', label: '5-hour', usedPct: 62, hoursLeft: 2.2, hours: 5 }], { monthlyUsd: 100, endedPct: [71, 100] }),
-  plan('team@example.com', 'Pro', week(88, 18), { monthlyUsd: 20, endedPct: [100, 100] }),
-  plan('studio@example.com', 'Pro', week(45, 90), { monthlyUsd: 20, endedPct: [54, 61] }),
-  plan('ada@example.com', 'Pro', week(36, 70), { monthlyUsd: 20, endedPct: [48, 39] }),
-  plan('home@example.com', 'Pro', week(20, 120), { monthlyUsd: 20, endedPct: [22, 31] }),
-  plan('spare@example.com', 'Pro', week(8, 150), { monthlyUsd: 20, endedPct: [6, 9] }),
+  plan('team@example.com', 'Pro', week(88, 18), { monthlyUsd: 20, endedPct: [100, 100, 100, 92, 100, 96, 100, 100, 88, 100] }),
+  plan('studio@example.com', 'Pro', week(45, 90), { monthlyUsd: 20, endedPct: [100, 82, 76, 61, 71, 100, 66, 58, 74, 54] }),
+  plan('ada@example.com', 'Pro', week(36, 70), { monthlyUsd: 20, endedPct: [31, 44, 28, 36, 22, 25, 18, 30, 12, 21] }),
+  plan('home@example.com', 'Pro', week(20, 120), { monthlyUsd: 20, endedPct: [22] }),
+  plan('spare@example.com', 'Pro', week(8, 150), { monthlyUsd: 20, endedPct: [6, 9, 3, 10, 4, 7, 2, 5, 8, 4] }),
 ]);
 const runs = createUsageChartHarnessSlice(1);
 const HOME_CARDS = [['small', 1, 1, 520, 144], ['medium', 1, 2, 520, 300], ['wide', 2, 1, 1040, 144], ['full', 2, 2, 1040, 300]] as const;

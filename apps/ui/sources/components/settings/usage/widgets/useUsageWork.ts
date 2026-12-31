@@ -13,7 +13,7 @@ import { formatUsageCalendarDate } from '@/sync/domains/usage/usageCalendarPrese
 import { projectSessionDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
 import { useSessionDisplayNameProjections } from '@/sync/domains/state/storage';
 import { useSessionContentDemand } from '@/sync/domains/session/useSessionContentDemand';
-import { formatTokenCount, formatUsageCost } from '@/utils/format/usageNumbers';
+import { formatTokenCount, formatUsageCost, formatUsageCostShort } from '@/utils/format/usageNumbers';
 import { t } from '@/text';
 import {
   summarizeUsageWork,
@@ -47,14 +47,16 @@ const sameMoneyBasis = (left: UsageWorkMoneyBasis | null | undefined, right: Usa
 /**
  * The Work bodies' shared reading of one slice: U7's allocation grouped once, labels and drill. A card that puts
  * `basisCaption` in its caption (`captionsBasis`) says the whole's one cost basis there: its amounts in that basis are
- * bare, and only an amount in another basis names its own.
+ * bare, and only an amount in another basis names its own. A list read at a glance asks for `shortMoney` ("$38"): its
+ * rows' readings (`datum`) and `formatExact` keep the cents.
  */
 export function useUsageWork(
   slice: UsageQueryResultSlice,
   query: UsageQuery,
   serverId: string,
-  options?: Readonly<{ captionsBasis?: boolean }>,
+  options?: Readonly<{ captionsBasis?: boolean; shortMoney?: boolean }>,
 ) {
+  const money = options?.shortMoney === true ? formatUsageCostShort : formatUsageCost;
   const captionsBasis = options?.captionsBasis === true;
   const work = slice.work;
   const contributions = slice.accounting?.contributions;
@@ -84,18 +86,23 @@ export function useUsageWork(
   }, [work, contributions, query.metric, query.costBasis, namesKey, namedProjectKeys, anchorOf]);
   // Money in the basis the page's selector names is bare; the selector says that basis once (clarity 1203 #9).
   const selectorKind = useUsagePageCostBasisKind();
-  const format = React.useCallback(
-    (value: number | null, moneyBasis: UsageWorkMoneyBasis | null = summary?.moneyBasis ?? null) =>
+  const formatWith = React.useCallback(
+    (cost: (usd: number, currency: string) => string, value: number | null, moneyBasis: UsageWorkMoneyBasis | null) =>
       // An unknown amount is unpriced money, or a token count not measured: never "no API price" for tokens.
       value === null ? t(query.metric === 'cost' ? 'usage.board.recap.money_unpriced' : 'usage.board.page.notMeasuredYet') : query.metric === 'cost'
         ? moneyBasis ? usageCostBasisRepeatsSelector(moneyBasis.kind, selectorKind)
-          || captionsBasis && sameMoneyBasis(moneyBasis, summary?.moneyBasis) ? formatUsageCost(value, moneyBasis.currency)
-          : `${formatUsageCost(value, moneyBasis.currency)} ${usageCostKindPhrase(moneyBasis.kind)}`
+          || captionsBasis && sameMoneyBasis(moneyBasis, summary?.moneyBasis) ? cost(value, moneyBasis.currency)
+          : `${cost(value, moneyBasis.currency)} ${usageCostKindPhrase(moneyBasis.kind)}`
           // No usage at all is a real zero and has no basis to name; usage without a price arrives as null.
-          : value === 0 ? formatUsageCost(0, summary?.moneyBasis?.currency ?? 'USD') : t('usage.board.recap.money_unpriced')
+          : value === 0 ? cost(0, summary?.moneyBasis?.currency ?? 'USD') : t('usage.board.recap.money_unpriced')
         : formatTokenCount(value),
     [summary?.moneyBasis, query.metric, selectorKind, captionsBasis],
   );
+  const format = React.useCallback((value: number | null, moneyBasis: UsageWorkMoneyBasis | null = summary?.moneyBasis ?? null) =>
+    formatWith(money, value, moneyBasis), [formatWith, money, summary?.moneyBasis]);
+  /** The amount with its cents, for an opened row. */
+  const formatExact = React.useCallback((value: number | null, moneyBasis: UsageWorkMoneyBasis | null = summary?.moneyBasis ?? null) =>
+    formatWith(formatUsageCost, value, moneyBasis), [formatWith, summary?.moneyBasis]);
   const cell = React.useCallback((value: number | null, moneyBasis: UsageWorkMoneyBasis | null) =>
     query.metric !== 'cost' || sameMoneyBasis(moneyBasis, summary?.moneyBasis) ? value ?? format(null) : format(value, moneyBasis),
     [format, query.metric, summary?.moneyBasis]);
@@ -128,8 +135,8 @@ export function useUsageWork(
   const basisCaption = basisToSay(summary?.moneyBasis ?? null);
   // An amount under `basisLabel`'s caption is bare: the caption names its basis once (acceptance r224 #47, r227 #70).
   const captioned = React.useCallback((value: number, moneyBasis: UsageWorkMoneyBasis | null) =>
-    query.metric === 'cost' && moneyBasis ? formatUsageCost(value, moneyBasis.currency) : format(value, moneyBasis),
-    [format, query.metric]);
+    query.metric === 'cost' && moneyBasis ? money(value, moneyBasis.currency) : format(value, moneyBasis),
+    [format, money, query.metric]);
   const projectMachineIds = React.useMemo(() => summary?.projects.flatMap(row => row.machineIds) ?? EMPTY_MACHINE_IDS, [summary]);
   const { machineNames, machinePlace, sessionLabel, navigateSession } = useUsageWorkSessionNavigation(
     summary?.sessions ?? EMPTY_SESSION_IDENTITIES, query, serverId, projectMachineIds,
@@ -144,7 +151,7 @@ export function useUsageWork(
     return [row.projectKey, machinePlace(ids)] as const;
   })), [summary, machinePlace, qualifiedMachineIds]);
   const projectPlace = React.useCallback((projectKey: string | null) => projectPlaces.get(projectKey) ?? '', [projectPlaces]);
-  return { summary, format, cell, datum, basisLabel, basisToSay, basisCaption, captioned, projectLabel: projectName, projectPlace, machinePlace, sessionLabel, navigateSession, machineNames };
+  return { summary, format, formatExact, cell, datum, basisLabel, basisToSay, basisCaption, captioned, projectLabel: projectName, projectPlace, machinePlace, sessionLabel, navigateSession, machineNames };
 }
 
 /** Session controls need identity and labels even when an empty body consumes no Work amounts. */

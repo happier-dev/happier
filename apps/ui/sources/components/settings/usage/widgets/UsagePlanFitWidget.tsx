@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { View } from 'react-native';
-import { StyleSheet } from 'react-native-unistyles';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useWidgetPresentation } from '@happier-dev/plugin-ui';
 import { ChartDatum, formatHappierDataExactShare, formatHappierDataExactValue, HappierDataMetric, HappierMetadata } from '@happier-dev/plugin-ui/presentation';
 import { useWidgetFrameBodyCaption } from '@/components/widgets/frame/widgetFrameBodyCaption';
@@ -20,9 +20,10 @@ import { projectProviderAccountSubscriptionMonetaryFacts } from '@happier-dev/pr
 import { readConnectedSubscriptionMonthlyPriceV1 } from '@happier-dev/protocol/connect/connectedAccountPresentationRowsV1';
 import { isConnectedPresentationCatalogUsableV1 } from '@happier-dev/protocol/connect/connectedAccountPresentationSchemasV1';
 import type { UsagePlanInsights } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
+import { usageSeriesColor } from '../usageAccent';
 import { UsageBodyReading, UsagePageDependencyNoticeContext, usageDimensionLabel, useUsagePluginTheme, type UsageBodyProps } from './usageBodyKit';
 import { WidgetFrameInstanceIdContext } from '@/components/widgets/frame/widgetFrameDemand';
-import { isUsagePlanAccountFirstReading, projectUsagePlanFitRows, readUsagePlanFitAccountInsight, summarizeUsagePlanFit, usagePlanFitHasOnlyPriceDisclosure, type UsagePlanAccount, type UsagePlanFit, type UsagePlanFitRow } from './plans/usagePlansModel';
+import { isUsagePlanAccountFirstReading, projectUsagePlanFitRows, readUsagePlanFitAccountInsight, readUsagePlanFitVerdict, summarizeUsagePlanFit, USAGE_PLAN_FIT_ZONES, usagePlanFitHasOnlyPriceDisclosure, type UsagePlanAccount, type UsagePlanFit, type UsagePlanFitRow } from './plans/usagePlansModel';
 import { readUsagePersonalPaceTarget } from './plans/usagePacingTarget';
 import { UsageBillingButton, UsageSubscriptionPriceEditor } from './plans/UsagePlanActions';
 import {
@@ -282,6 +283,7 @@ function PlanRow(
 ) {
   const { account, nowMs } = props;
   const text = usePlanText();
+  const presentation = useWidgetPresentation();
   const chartTheme = useUsagePluginTheme();
   const fit = summarizeUsagePlanFit(account, props.target);
   if (!account.read?.current) {
@@ -390,25 +392,32 @@ function PlanRow(
       {keyFact}
     </Text>
   );
-  // The verdict is the outcome ("never ran out in 242"); the counted windows stay in Details.
-  const verdict = fit.observed === 0 ? null : fit.usedUp === 0
-    ? t('usage.board.plans.fitNeverRanOut', { total: fit.observed })
-    : t('usage.board.plans.fitRanOut', { count: fit.usedUp, total: fit.observed });
+  // The verdict reads the drawn peaks ("Right size · capped 2 of 10 weeks"); every counted window stays in Details.
+  const verdict = planFitVerdictText(fit);
   const renewalKnown = isPlanRenewalKnown(account);
   // An unknown value is a quiet reason right under the plan's name, never a lone dash at the far edge.
   const secondary = [
     keyFact === null && !props.noPriceSaidOnce ? t('usage.board.plans.planNoPriceShort') : priceBasis,
     renewalKnown ? periodText : null,
-    verdict ? fitWindow : null,
-    verdict ?? (fit.reason === props.sharedFitReason ? null : fitText),
+    verdict || fit.reason === props.sharedFitReason ? null : fitText,
   ].filter(Boolean).join(' · ');
   const figureNode = exactFigure !== null ? <ChartDatum testID={`${props.testID}.figure`}
     datum={{ keyboard: false, label: props.name.title, value: exactFigure, subtitle: [priceText, periodText, fitText].join(' · ') }}>{figure}</ChartDatum> : figure;
   const identity = <UsagePlanIdentity name={props.name} compact />;
-  const secondaryLine = (
+  // Wide: who, the peaks and the verdict on one line (lab `p2fit`), the price's quiet line under the name. Narrower the
+  // peaks and the verdict stand under them.
+  const wide = !props.compact && (presentation?.geometry?.width ?? 0) >= FIT_ONE_LINE_FROM_PX;
+  const fitTrack = verdict === null ? null : <>
+    <PlanFitTrack peaks={fit.peaks} wide={wide} testID={`${props.testID}.peaks`} />
+    <Text style={[styles.verdict, wide ? styles.verdictWide : null, text.detail]} testID={`${props.testID}.fit`}
+      accessibilityLabel={`${t('usage.board.plans.fitTitle')}: ${verdict} · ${fitText}`}>
+      {[fit.weekly ? null : fitWindow, verdict].filter(Boolean).join(' · ')}
+    </Text>
+  </>;
+  const secondaryLine = secondary === '' ? null : (
     <Text
-      testID={fit.observed === 0 ? `${props.testID}.fit.insufficient` : `${props.testID}.fit`}
-      accessibilityLabel={`${t('usage.board.plans.fitTitle')}: ${fitText}`}
+      testID={fit.observed === 0 ? `${props.testID}.fit.insufficient` : `${props.testID}.terms`}
+      accessibilityLabel={fit.observed === 0 ? `${t('usage.board.plans.fitTitle')}: ${fitText}` : undefined}
       style={[styles.secondary, text.detail, ending ? styles.warning : null]}
       // A tile keeps two lines; the full view wraps whole, so the verdict is never cut after the price's basis.
       numberOfLines={props.compact ? 2 : undefined}
@@ -423,8 +432,9 @@ function PlanRow(
     >
       {/* The plan row itself opens its exact values and details at every widget size. */}
         <UsagePlanDisclosure loadExactHistory title={`${props.name.title}, ${t('usage.board.charts.showValues')}`} testID={`${props.testID}.details`}
-          meta={[multiple !== null || keyFact === null ? priceText : null, periodText, paceText].filter(Boolean).join(', ')}
-          label={<>{identity}{secondaryLine}</>} trailing={keyFact === null ? null : (
+          meta={[multiple !== null || keyFact === null ? priceText : null, periodText, paceText, verdict].filter(Boolean).join(', ')}
+          label={wide && fitTrack ? <View style={styles.oneLine}><View style={styles.who}>{identity}{secondaryLine}</View>{fitTrack}</View>
+            : <>{identity}{secondaryLine}{fitTrack}</>} trailing={keyFact === null ? null : (
             <HappierDataMetric testID={`${props.testID}.metric`} theme={chartTheme} label={t('usage.board.plans.planValueTitle')}
               value={shownMultiple === undefined ? priceText : t('usage.board.plans.planValueMultiple', { multiple: shownMultiple })}>
               {figureNode}
@@ -452,6 +462,45 @@ function PlanRow(
             </View> : null}
           </View>
         </UsagePlanDisclosure>
+    </View>
+  );
+}
+
+/** From this width a plan's name, its peaks and its verdict share one line. */
+const FIT_ONE_LINE_FROM_PX = 640;
+
+const planFitPercent = (fraction: number) => Math.min(100, Math.ceil(fraction * 100 - 1e-6));
+
+/** "Right size · capped 2 of 10 weeks", "Roomy · never above 45%", "Too big · peak 10%": the advice, then the fact it rests on. */
+function planFitVerdictText(fit: UsagePlanFit): string | null {
+  const verdict = readUsagePlanFitVerdict(fit.peaks);
+  if (!verdict) return null;
+  const percent = `${planFitPercent(verdict.peak)}%`;
+  const fact = verdict.usedUp > 0
+    ? fit.weekly ? t('usage.board.plans.fitCappedWeeks', { count: verdict.usedUp, total: verdict.total })
+      : t('usage.board.plans.fitRanOut', { count: verdict.usedUp, total: verdict.total })
+    : verdict.size === 'roomy' ? t('usage.board.plans.fitNeverAbove', { percent }) : t('usage.board.plans.fitPeak', { percent });
+  return [verdict.size === null ? null : t(verdict.size === 'too_big' ? 'usage.board.plans.fitTooBig'
+    : verdict.size === 'roomy' ? 'usage.board.plans.fitRoomy' : 'usage.board.plans.fitRightSize'), fact].filter(Boolean).join(' · ');
+}
+
+/** Each ended window's peak as a dot over the roomy, right and nearly full zones, the newest darkest (lab `p2fit`). */
+function PlanFitTrack({ peaks, wide, testID }: Readonly<{ peaks: readonly number[]; wide: boolean; testID: string }>) {
+  const { theme } = useUnistyles();
+  const dot = usageSeriesColor(theme, 0);
+  return (
+    // The verdict beside it is the reading; the dots repeat it for the eye.
+    <View style={[styles.track, wide ? styles.trackWide : null]} testID={testID} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+      <View style={[styles.zone, styles.zoneRoomy, { width: `${USAGE_PLAN_FIT_ZONES.roomyBelow * 100}%` }]} />
+      <View style={[styles.zone, styles.zoneRight, { width: `${(USAGE_PLAN_FIT_ZONES.fullFrom - USAGE_PLAN_FIT_ZONES.roomyBelow) * 100}%` }]} />
+      <View style={[styles.zone, styles.zoneFull, { flexGrow: 1 }]} />
+      {peaks.map((peak, index) => (
+        <View key={index} testID={`${testID}.${index}`} style={[styles.dot, {
+          left: `${Math.min(1, Math.max(0, peak)) * 100}%`,
+          backgroundColor: peak >= 1 ? theme.colors.state.danger.foreground : dot,
+          opacity: peaks.length === 1 ? 1 : 0.35 + 0.65 * index / (peaks.length - 1),
+        }]} />
+      ))}
     </View>
   );
 }
@@ -547,6 +596,18 @@ const styles = StyleSheet.create((theme) => ({
     borderBottomColor: theme.colors.border.default,
   },
   secondary: { ...Typography.default(), color: theme.colors.text.tertiary },
+  oneLine: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s16, minWidth: 0 },
+  who: { flex: 3, minWidth: 0 },
+  verdict: { ...Typography.default(), color: theme.colors.text.primary, fontVariant: ['tabular-nums'] },
+  verdictWide: { flex: 3, minWidth: 0 },
+  // The inset keeps the first and the last dot whole at 0% and 100%.
+  track: { flexDirection: 'row', height: 16, marginHorizontal: 5, borderRadius: theme.borderRadius.sm },
+  trackWide: { flex: 4, minWidth: 0 },
+  zone: { height: '100%' },
+  zoneRoomy: { backgroundColor: theme.colors.surface.inset, borderTopLeftRadius: 4, borderBottomLeftRadius: 4 },
+  zoneRight: { backgroundColor: theme.colors.state.success.background },
+  zoneFull: { backgroundColor: theme.colors.state.danger.background, borderTopRightRadius: 4, borderBottomRightRadius: 4 },
+  dot: { position: 'absolute', top: 3, width: 10, height: 10, marginLeft: -5, borderRadius: 5 },
   details: { gap: theme.space.s12 },
   actions: {
     gap: theme.space.s8,

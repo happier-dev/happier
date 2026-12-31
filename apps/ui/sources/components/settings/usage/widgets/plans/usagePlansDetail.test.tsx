@@ -897,6 +897,34 @@ it('keeps unloaded PlanFit history visible beside a shared no-ended-windows mess
   expect(screen.findHostByTestId('fit.plan.priced.fit.insufficient')!.props.children).toContain(t('usage.board.plans.pastCyclesNotLoaded'));
 });
 
+it('draws each ended week as a dot under a plan with its verdict, and says quietly when none has ended (lab p2fit)', async () => {
+  const now = Date.now();
+  const weekly: Meter = { meterId: 'weekly', label: 'Weekly', usedPct: 30, resetAtMs: now + DAY, windowDurationMs: 7 * DAY };
+  const priced = { subscription: { status: 'unavailable' as const, renewal: 'unknown' as const, observedAtMs: now, staleAfterMs: HOUR,
+    enteredMonthlyPrice: { amount: 20, currency: 'USD', enteredAtMs: now } } };
+  const plan = (id: string, usedPct: readonly number[]) => {
+    const recordId = quotaRead(id, now, [weekly]).current!.recordId;
+    return quotaRead(id, now, [weekly], { unusedCapacity: { historyStatus: 'returned_page', windows: usedPct.map((used, index) => ({
+      window: { recordId, meterId: 'weekly', resetAtMs: weekly.resetAtMs - (index + 1) * 7 * DAY,
+        windowStartAtMs: weekly.resetAtMs - (index + 2) * 7 * DAY, windowDurationMs: 7 * DAY },
+      value: { status: 'available', unusedAmount: 100 - used, unusedFraction: 1 - used / 100, unit: 'percent', observedAtMs: weekly.resetAtMs - (index + 1) * 7 * DAY - 1,
+        sampleCount: 5, qualification: 'confirmed', method: 'terminal_observation' } })) } }, priced);
+  };
+  const { UsagePlanFitWidget } = await import('../UsagePlanFitWidget');
+  const screen = await renderPlanAccessibility(<UsagePlanFitWidget {...bodyProps([plan('fits', [100, 75, 50]), plan('roomy', [25, 50, 25]),
+    plan('big', [10, 5]), plan('small', [100, 100, 50]), plan('new', [])])} id="usage_plan_fit" testID="fit" />);
+  const verdict = (id: string) => screen.findHostByTestId(`fit.plan.${id}.fit`)?.props.children;
+  const dots = (id: string) => screen.findAll(node => typeof node.type === 'string' && String(node.props.testID).startsWith(`fit.plan.${id}.peaks.`)).length;
+  const words = (...parts: string[]) => parts.join(' · ');
+  expect(verdict('fits')).toBe(words(t('usage.board.plans.fitRightSize'), t('usage.board.plans.fitCappedWeeks', { count: 1, total: 3 })));
+  expect(verdict('roomy')).toBe(words(t('usage.board.plans.fitRoomy'), t('usage.board.plans.fitNeverAbove', { percent: '50%' })));
+  expect(verdict('big')).toBe(words(t('usage.board.plans.fitTooBig'), t('usage.board.plans.fitPeak', { percent: '10%' })));
+  // Two of three weeks ran out: the count alone, no advice the lab has no rule for.
+  expect(verdict('small')).toBe(t('usage.board.plans.fitCappedWeeks', { count: 2, total: 3 }));
+  expect([dots('fits'), dots('roomy'), dots('big'), dots('new')]).toEqual([3, 3, 2, 0]);
+  expect(String(screen.findHostByTestId('fit.plan.new.fit.insufficient')!.props.children)).toContain(t('usage.board.plans.fitNoneEnded'));
+});
+
 it('says once that no plan has anything to compare yet, and keeps every plan one press away (acceptance 11-18 #7)', async () => {
   const now = Date.now();
   const reads = ['first', 'second'].map(id => quotaRead(id, now, [{ meterId: 'weekly', label: 'Weekly', usedPct: 30,

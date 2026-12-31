@@ -478,6 +478,17 @@ describe('public data nodes through React Native Web', () => {
       expect(query(mount.container, 'ledger-row-1')!.textContent).toContain('600K');
     } finally { mount.unmount(); }
   });
+  it('keeps a row\u2019s own parts in its columns without a bar or a place on the bars\u2019 scale', () => {
+    const mount = mountThroughReactNativeWeb(<HappierDataTable testID="ledger" theme={createSurfaceContext().theme} label="Projects"
+      columns={[{ label: 'Project' }, { label: 'Sessions' }, { label: 'Cost', proportion: true }]}
+      rows={[['website', 3, 25], ['happier', 14, 100], ['glass', 9, 400]]} subRows={[false, false, true]} />);
+    try {
+      expect(query(mount.container, 'ledger-fill-0')!.style.width).toBe('25%');
+      expect(query(mount.container, 'ledger-fill-1')!.style.width).toBe('100%');
+      expect(query(mount.container, 'ledger-fill-2')).toBeNull();
+      expect(query(mount.container, 'ledger-row-2')!.getAttribute('aria-label')).toBe('Project: glass, Sessions: 9, Cost: 400');
+    } finally { mount.unmount(); }
+  });
   // Lab d2work Branches: a PR cell ends in its state, which the row's spoken reading says after the number.
   it('ends a tag column\u2019s cells in the row\u2019s state and reads it with the cell', () => {
     const mount = mountThroughReactNativeWeb(<HappierDataTable testID="branches" theme={createSurfaceContext().theme} label="Branches"

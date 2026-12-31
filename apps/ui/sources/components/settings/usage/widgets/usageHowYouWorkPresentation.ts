@@ -109,10 +109,13 @@ export function formatUsageLookbackPeriod(ms: number): string {
   return ms >= DAY_MS ? unit(Math.ceil(ms / DAY_MS), 'day') : unit(Math.max(1, Math.ceil(ms / HOUR_MS)), 'hour');
 }
 
-/** "6 days", "1.5 days": how long a pull request stayed open, in days once it reaches one; under a day, hours and minutes. */
+/**
+ * "6 d", "9 h", "38 min": how long a pull request stayed open, in its largest whole unit (lab d2work). The exact time
+ * is the opened row's to say.
+ */
 export function formatUsageOpenTime(ms: number): string {
-  return ms < DAY_MS ? formatUsageDuration(ms) : formatWithCachedNumberFormatter(ms / DAY_MS, getAppFormattingLocale(),
-    { style: 'unit', unit: 'day', unitDisplay: 'long', maximumFractionDigits: 1 });
+  if (ms >= DAY_MS) return t('usage.board.howYouWork.durationDaysShort', { days: formatWithCachedNumberFormatter(Math.round(ms / DAY_MS)) });
+  return ms >= HOUR_MS ? t('usage.board.howYouWork.durationHoursShort', { hours: Math.min(23, Math.round(ms / HOUR_MS)) }) : formatUsageDuration(ms);
 }
 
 /**
