@@ -360,7 +360,7 @@ export function WorkMapGraphView<TNode extends HappierWorkMapNode>({ view, style
       {...{ dataSet: { mode: view.mode ?? 'view', layout: 'graph' } }}>
       {view.header}
       {web ? (
-        <div style={{ position: 'relative', minWidth: 0 }}>
+        <div style={{ minWidth: 0 }}>
           <div
             data-testid={`${testIDPrefix}-graph-scroll`}
             style={{ overflow: 'auto', maxHeight: window.height, minWidth: 0, padding: GRAPH_INSET }}
