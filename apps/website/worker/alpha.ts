@@ -78,9 +78,9 @@ async function submitEmail(request: Request, url: URL, env: AlphaEnv): Promise<R
             from, to: email, unsubscribe, ...confirmTemplate({ origin: url.origin, email, confirmUrl: confirm }),
         }).catch((error: unknown) => ({ errorName: error instanceof Error ? error.name : 'unknown' }));
         if ('errorName' in response || !response.ok) {
-            // SES errors can contain recipient data. Keep the provider status only.
+            // An SES error's body can contain recipient data. Keep the status and the error's name, which can't.
             if ('errorName' in response) console.warn('alpha SES send failed', response.errorName);
-            else console.warn('alpha SES send failed', response.status, '');
+            else console.warn('alpha SES send failed', response.status, response.headers.get('x-amzn-errortype')?.match(/^\w+/)?.[0] ?? '');
             return emailResult('unavailable');
         }
         return emailResult();
