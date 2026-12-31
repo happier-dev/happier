@@ -4,6 +4,15 @@ import { pathToFileURL } from 'node:url';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import githubPackage from '../../../plugins/scm-github/package.json';
 import { PLUGIN_MANIFEST as githubManifest } from '../../../plugins/scm-github/src/manifest';
+import gitlabPackage from '../../../plugins/scm-gitlab/package.json';
+import { GITLAB_PLUGIN } from '../../../plugins/scm-gitlab/src/manifest';
+import { activate as activateGitlab } from '../../../plugins/scm-gitlab/src/accountRuntime';
+import bitbucketPackage from '../../../plugins/scm-bitbucket/package.json';
+import { BITBUCKET_PLUGIN } from '../../../plugins/scm-bitbucket/src/manifest';
+import { activate as activateBitbucket } from '../../../plugins/scm-bitbucket/src/accountRuntime';
+import azurePackage from '../../../plugins/scm-azure-devops/package.json';
+import { AZURE_DEVOPS_PLUGIN } from '../../../plugins/scm-azure-devops/src/manifest';
+import { activate as activateAzure } from '../../../plugins/scm-azure-devops/src/accountRuntime';
 import { activate as activateGithub } from '../../../plugins/scm-github/src/accountRuntime';
 import {
   connectUiPersonActionClient, connectUiTriageActionClient, installPersonTransientConfirmationBoundary, type connectUiActionClient,
@@ -40,6 +49,13 @@ import { createDeferred } from '../../../../apps/cli/src/testkit/async/deferred'
 // marker exists. Marker reconciliation alone cannot pass that assertion.
 const run = createRunDirs({ runLabel: 'triage-scm-publication-faults' });
 const testDir = run.testDir(randomUUID());
+const githubPlugin = { packageName: githubPackage.name, manifest: githubManifest, activate: activateGithub };
+const otherForgePlugins = [
+  { packageName: gitlabPackage.name, manifest: GITLAB_PLUGIN.manifest, activate: activateGitlab },
+  { packageName: bitbucketPackage.name, manifest: BITBUCKET_PLUGIN.manifest, activate: activateBitbucket },
+  { packageName: azurePackage.name, manifest: AZURE_DEVOPS_PLUGIN.manifest, activate: activateAzure },
+];
+const forgePlugins = [githubPlugin, ...otherForgePlugins];
 const source = { pluginId: GITHUB_PLUGIN_ID, localId: GITHUB_TRIAGE_CONTRIBUTION_LOCAL_ID_V1 };
 const workflowFeatures = { HAPPIER_FEATURE_WORKFLOWS__ENABLED: '1', HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1' };
 const localRef = { kindId: 'issue', collisionScope: 'github:8815', entryId: '7' };
@@ -127,6 +143,11 @@ async function configureGitHubSource(configuredClient: Awaited<ReturnType<typeof
 }
 
 beforeAll(async () => {
+  // Workflow and forge Actions cross into the source CLI's compiled Account runtime.
+  const { prepareSourceCliPluginUiArtifacts } = await import('../../../../apps/cli/scripts/prepareSourcePluginUiArtifacts.mjs');
+  expect(await prepareSourceCliPluginUiArtifacts({ repoRoot: repoRootDir(), workspaceNames: [
+    'plugins-triage', ...forgePlugins.map(plugin => plugin.packageName.replace('@happier-dev/', '')),
+  ] })).toMatchObject({ pluginFailures: [] });
   github = await startConnectedAccountTlsRecordingProxy({ additionalDnsNames: ['api.github.com', 'github.com', ...providerHosts],
     async responseForRequest(request) {
       if (providerHosts.includes(request.connectTarget.split(':')[0]!) && orderedResponse) return orderedResponse(request);
@@ -135,7 +156,8 @@ beforeAll(async () => {
       if (path === '/') return ok({ current_user_url: 'https://api.github.com/user' });
       if (path === '/user') return { ...ok({ id: 1118, login: 'scm-fault-fixture' }), headers: { 'x-oauth-scopes': 'repo' } };
       if (request.method === 'GET' && path === issuePath) return ok(GITHUB_ISSUE_RESPONSE);
-      if (request.method === 'GET' && path === '/repos/octo-org/example-tools') return ok(GITHUB_OTHER_REPOSITORY_RESPONSE);
+      if (request.method === 'GET' && (path === '/repos/octo-org/example-tools'
+        || path === `/repositories/${GITHUB_OTHER_REPOSITORY_RESPONSE.id}`)) return ok(GITHUB_OTHER_REPOSITORY_RESPONSE);
       if (request.method === 'GET' && path === mergePath) return ok({
         ...GITHUB_PULL_REQUEST_RESPONSE,
         html_url: 'https://github.com/octo-org/example-tools/pull/1284',
@@ -219,7 +241,8 @@ afterAll(async () => {
 it('starts and lists Workflows from a GitHub issue and pull request', async () => {
   const configuredClient = await connectUiTriageActionClient({
     serverUrl: fixture!.server.baseUrl, accountSecret: owner.auth.accountSigningSeed,
-    additionalPlugins: [{ packageName: githubPackage.name, manifest: githubManifest, activate: activateGithub }],
+    // All four forges are installed in this app before the first Account publication.
+    additionalPlugins: forgePlugins,
   });
   const context = () => ({ surface: 'ui' as const, authority: 'present_user' as const,
     actionCaller: { kind: 'host' as const }, serverId: configuredClient.serverId });
@@ -298,40 +321,35 @@ it('starts and lists Workflows from a GitHub issue and pull request', async () =
 it('QB-34/QB-47 atomically admits one first writer, preserves same-body comment identity, and reconciles a lost answer without retry', async () => {
   const [{ readFile }, { createRequire }, { CONNECTED_SERVICE_CONFIGURATION_ACTION_OUTPUT_SCHEMAS_V1: connectionOutputs },
     { TriageListInstancesResultV1Schema, TriageConfiguredSourceConnectedAccountInstanceV1Schema, TriageScanResultV1Schema, TriageGetResultV1Schema },
-    { default: gitlabPackage }, { GITLAB_PLUGIN }, { activate: activateGitlab }, gl,
+    gl,
     glAuth, { GitlabReviewPublicationResultV1Schema }, { default: gitlabMergeRequests },
-    { default: bitbucketPackage }, { BITBUCKET_PLUGIN }, { activate: activateBitbucket }, bb, bbDescriptor,
+    bb, bbDescriptor,
     { BITBUCKET_TRIAGE_MUTATION_ACTION_IDS, BitbucketReviewPublicationResultV1Schema },
     { default: bitbucketUser }, { default: bitbucketWorkspaces }, { default: bitbucketRepositories }, { default: bitbucketPullRequest },
-    { default: azurePackage }, { AZURE_DEVOPS_PLUGIN }, { activate: activateAzure }, { AZURE_DEVOPS_PLUGIN_ID }, azDescriptor,
+    { AZURE_DEVOPS_PLUGIN_ID }, azDescriptor,
     { AZURE_DEVOPS_TRIAGE_ACTION_IDS }, { AZURE_DEVOPS_TRIAGE_MUTATION_ACTION_IDS }, azAuth, { AzureReviewPublicationResultV1Schema },
     { default: azureConnection }, { default: azureProjects }, { default: azurePullRequests }] = await Promise.all([
       import('node:fs/promises'), import('node:module'), import('@happier-dev/protocol/connect/configurationActionsV1'),
       import('@happier-dev/triage-protocol/v1'),
-      import('../../../plugins/scm-gitlab/package.json'), import('../../../plugins/scm-gitlab/src/manifest'),
-      import('../../../plugins/scm-gitlab/src/accountRuntime'), import('../../../plugins/scm-gitlab/src/triage/contribution'),
+      import('../../../plugins/scm-gitlab/src/triage/contribution'),
       import('../../../plugins/scm-gitlab/src/auth/connectedAccountRuntime'), import('../../../plugins/scm-gitlab/src/triage/mutations/contracts'),
       import('../../../plugins/scm-gitlab/src/triage/__fixtures__/mergeRequestList.json'),
-      import('../../../plugins/scm-bitbucket/package.json'), import('../../../plugins/scm-bitbucket/src/manifest'),
-      import('../../../plugins/scm-bitbucket/src/accountRuntime'), import('../../../plugins/scm-bitbucket/src/bitbucketContracts'),
+      import('../../../plugins/scm-bitbucket/src/bitbucketContracts'),
       import('../../../plugins/scm-bitbucket/src/triage/source/descriptor'), import('../../../plugins/scm-bitbucket/src/triage/source/mutationContracts'),
       import('../../../plugins/scm-bitbucket/src/triage/fixtures/currentUser.json'), import('../../../plugins/scm-bitbucket/src/triage/fixtures/userWorkspacesPage.json'),
       import('../../../plugins/scm-bitbucket/src/triage/fixtures/workspaceRepositoriesPage.json'), import('../../../plugins/scm-bitbucket/src/triage/fixtures/pullRequestSelf.json'),
-      import('../../../plugins/scm-azure-devops/package.json'), import('../../../plugins/scm-azure-devops/src/manifest'),
-      import('../../../plugins/scm-azure-devops/src/accountRuntime'), import('../../../plugins/scm-azure-devops/src/azureDevopsContracts'),
+      import('../../../plugins/scm-azure-devops/src/azureDevopsContracts'),
       import('../../../plugins/scm-azure-devops/src/triage/descriptor'), import('../../../plugins/scm-azure-devops/src/triage/actions'),
       import('../../../plugins/scm-azure-devops/src/triage/mutationActions'), import('../../../plugins/scm-azure-devops/src/auth/azureDevopsConnectedAccountRuntime'),
       import('../../../plugins/scm-azure-devops/src/triage/mutations/contracts'), import('../../../plugins/scm-azure-devops/src/triage/fixtures/connectionData.json'),
       import('../../../plugins/scm-azure-devops/src/triage/fixtures/projects.page1.json'), import('../../../plugins/scm-azure-devops/src/triage/fixtures/pullRequests.authored.page1.json'),
     ]);
   const configuredClient = await connectUiTriageActionClient({ serverUrl: fixture!.server.baseUrl, accountSecret: owner.auth.accountSigningSeed,
-    additionalPlugins: [{ packageName: githubPackage.name, manifest: githubManifest, activate: activateGithub },
-      { packageName: gitlabPackage.name, manifest: GITLAB_PLUGIN.manifest, activate: activateGitlab },
-      { packageName: bitbucketPackage.name, manifest: BITBUCKET_PLUGIN.manifest, activate: activateBitbucket },
-      { packageName: azurePackage.name, manifest: AZURE_DEVOPS_PLUGIN.manifest, activate: activateAzure }] });
+    additionalPlugins: forgePlugins });
   client = configuredClient;
   const context = () => ({ surface: 'ui' as const, authority: 'present_user' as const,
     actionCaller: { kind: 'host' as const }, serverId: client!.serverId });
+  const githubContext = () => ({ ...context(), defaultSessionMachineId: machine.target.machineId });
   const instance = githubInstance ??= await configureGitHubSource(configuredClient);
   const defaultReads = () => github!.entries().filter(row => row.method === 'POST' && row.path === '/graphql'
     && row.body.includes('viewerMergeHeadlineText'));
@@ -340,13 +358,12 @@ it('QB-34/QB-47 atomically admits one first writer, preserves same-body comment 
     v: 1, instance, localRef: { kindId: 'pull-request', collisionScope: 'github:8815', entryId: '1284' },
     routingToken: 'octo-org/example-tools', headRevision: mergeHead, mergeMethod: 'squash', stripAgentCoAuthorTrailers: true,
   } satisfies GithubPullRequestMergeInputV1;
-  const machineActionTarget = { serverIdentityId: fixture!.serverId, machineId: machine.target.machineId };
   const prepareAction = { pluginId: GITHUB_PLUGIN_ID, localId: GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.readOverview };
   await waitFor(() => configuredClient.isAccountReady() && configuredClient.isMachineControlReady(machine.target.machineId));
   await configuredClient.waitForPluginAccountAvailability();
   const preparation = await configuredClient.execute('action.invoke', {
     action: prepareAction, input: { ...mergeOperand, prepareMergeMessage: true },
-  }, { ...context(), defaultSessionMachineId: machine.target.machineId });
+  }, githubContext());
   if (!preparation.ok) throw new Error(`GitHub merge preparation failed (${preparation.errorCode})`);
   const prepared = GithubOverviewActionResultV1Schema.parse(preparation.result);
   if (prepared.kind !== 'mergeMessage') throw new Error(`GitHub merge preparation resolved as ${prepared.kind}`);
@@ -357,46 +374,28 @@ it('QB-34/QB-47 atomically admits one first writer, preserves same-body comment 
     { owner: 'octo-org', name: 'example-tools', number: 1284, method: 'SQUASH' },
   ]);
   expect(mergeWrites()).toHaveLength(0);
-  await configuredClient.close();
   const mergeAction = { pluginId: GITHUB_PLUGIN_ID, localId: GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.pullRequestMerge };
-  const mergeClient = await connectUiPersonActionClient({ serverUrl: fixture!.server.baseUrl, accountSecret: owner.auth.accountSigningSeed,
-    presentedMachineAction: { action: mergeAction, target: machineActionTarget } });
-  client = mergeClient;
-  try {
-    await waitFor(() => mergeClient.isAccountReady() && mergeClient.isMachineControlReady(machine.target.machineId));
-    await mergeClient.waitForPluginAccountAvailability();
-    await waitFor(() => mergeClient.isPresentedMachineActionReady());
-    const merge = async () => {
-      const response = await mergeClient.executeConfirmed('action.invoke', { action: mergeAction, input: {
-        ...mergeOperand, preparedMessage: prepared.message, commitMessagePreview,
-      } }, context());
-      if (!response.ok) throw new Error(`GitHub merge Action failed (${response.errorCode})`);
-      return GithubPullRequestMergeActionResultV1Schema.parse(response.result);
-    };
-    currentMergeHead = 'f'.repeat(40);
-    expect(await merge()).toMatchObject({ kind: 'refused', reason: 'head_advanced' });
-    expect(defaultReads()).toHaveLength(1);
-    expect(mergeWrites()).toHaveLength(0);
+  const merge = async () => {
+    const response = await configuredClient.executeConfirmed('action.invoke', { action: mergeAction, input: {
+      ...mergeOperand, preparedMessage: prepared.message, commitMessagePreview,
+    } }, githubContext());
+    if (!response.ok) throw new Error(`GitHub merge Action failed (${response.errorCode})`);
+    return GithubPullRequestMergeActionResultV1Schema.parse(response.result);
+  };
+  currentMergeHead = 'f'.repeat(40);
+  expect(await merge()).toMatchObject({ kind: 'refused', reason: 'head_advanced' });
+  expect(defaultReads()).toHaveLength(1);
+  expect(mergeWrites()).toHaveLength(0);
 
-    currentMergeHead = mergeHead;
-    expect(await merge()).toMatchObject({ kind: 'applied' });
-    expect(defaultReads()).toHaveLength(1);
-    expect(mergeWrites().map(row => JSON.parse(row.body))).toEqual([{
-      sha: mergeHead, merge_method: 'squash', commit_title: mergeHeadline,
-      commit_message: 'Explain the change.\n\nCo-authored-by: Rowan <rowan@example.com>\n',
-    }]);
-  } finally {
-    await mergeClient.close();
-  }
-  const personClient = await connectUiPersonActionClient({ serverUrl: fixture!.server.baseUrl, accountSecret: owner.auth.accountSigningSeed,
-    presentedMachineAction: { action: { pluginId: GITHUB_PLUGIN_ID, localId: GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.issueComment },
-      target: { serverIdentityId: fixture!.serverId, machineId: machine.target.machineId } } });
-  client = personClient;
-  await waitFor(() => client!.isAccountReady() && client!.isMachineControlReady(machine.target.machineId));
-  await client.waitForPluginAccountAvailability();
-  await waitFor(() => personClient.isPresentedMachineActionReady());
+  currentMergeHead = mergeHead;
+  expect(await merge()).toMatchObject({ kind: 'applied' });
+  expect(defaultReads()).toHaveLength(1);
+  expect(mergeWrites().map(row => JSON.parse(row.body))).toEqual([{
+    sha: mergeHead, merge_method: 'squash', commit_title: mergeHeadline,
+    commit_message: 'Explain the change.\n\nCo-authored-by: Rowan <rowan@example.com>\n',
+  }]);
   const createComment = async () => {
-    const result = await client!.executeConfirmed('reviews.comments.create', {
+    const result = await configuredClient.executeConfirmed('reviews.comments.create', {
       workspace: { machineId: machine.target.machineId, path: machine.workspaceDir },
       anchor, snapshot, body, clientMutationId: randomUUID(),
     }, context());
@@ -414,9 +413,9 @@ it('QB-34/QB-47 atomically admits one first writer, preserves same-body comment 
       expectedServerRevision: comment.serverRevision, anchor, snapshot, body }], verdict: null,
   });
   const publish = async (plan: ReviewCommentPublicationPlanV1) => {
-    const result = await client!.executeConfirmed('action.invoke', { action: {
+    const result = await configuredClient.executeConfirmed('action.invoke', { action: {
       pluginId: GITHUB_PLUGIN_ID, localId: GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.issueComment },
-      input: { v: 1, instance, localRef, routingToken: 'octo-org/example-tools', publicationPlan: plan } }, context());
+      input: { v: 1, instance, localRef, routingToken: 'octo-org/example-tools', publicationPlan: plan } }, githubContext());
     if (!result.ok) throw new Error(`GitHub publication Action failed (${result.errorCode})`);
     return GithubIssueCommentResultV1Schema.parse(result.result);
   };
@@ -424,6 +423,9 @@ it('QB-34/QB-47 atomically admits one first writer, preserves same-body comment 
 
   // Establish the complete known-good path before injecting either fault.
   const control = await publish(planFor(commentB));
+  if (control.kind === 'rejected') throw new Error(
+    `GitHub publication control rejected (${control.reason}, ${control.failure?.code ?? 'no failure code'})`,
+  );
   expect(control).toMatchObject({ kind: 'settled', publication: { entries: [{ happierCommentId: commentB.id,
     outcome: { kind: 'published' } }] } });
   expect(posts()).toHaveLength(1);
@@ -458,7 +460,7 @@ it('QB-34/QB-47 atomically admits one first writer, preserves same-body comment 
     sourceInstanceId: instance.instance.sourceInstanceId, control: control.publication, answerLost: firstResult.publication,
     commentBodies: published.map(row => ({ externalRef: String(row.id), body: row.body })),
     writes: posts().map(row => ({ method: row.method, path: row.path, observedAtMs: row.observedAtMs })) }));
-  await client.close();
+  await configuredClient.close();
   const gitlabRow = { ...gitlabMergeRequests[0]!, diff_refs: { base_sha: '1'.repeat(40),
     head_sha: gitlabMergeRequests[0]!.sha, start_sha: '2'.repeat(40) } };
   const gitlabDrafts = new Map<number, { note: string; position?: unknown }>();
@@ -588,9 +590,7 @@ it('QB-34/QB-47 atomically admits one first writer, preserves same-body comment 
   undici.fetch = proxyFetch;
   try {
     const orderedClient = await connectUiTriageActionClient({ serverUrl: fixture!.server.baseUrl, accountSecret: owner.auth.accountSigningSeed,
-      additionalPlugins: [{ packageName: gitlabPackage.name, manifest: GITLAB_PLUGIN.manifest, activate: activateGitlab },
-        { packageName: bitbucketPackage.name, manifest: BITBUCKET_PLUGIN.manifest, activate: activateBitbucket },
-        { packageName: azurePackage.name, manifest: AZURE_DEVOPS_PLUGIN.manifest, activate: activateAzure }] });
+      additionalPlugins: otherForgePlugins });
     client = orderedClient;
     const action = async (id: import('@happier-dev/protocol/actions/actionIds').ActionId, input: unknown) => {
       const result = await orderedClient.executeConfirmed(id, input, context());
