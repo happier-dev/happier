@@ -317,12 +317,13 @@ it.each([
     }
 });
 
-it.each(['task', 'doc'] as const)('removes a refused %s comment and sends the newer words as its first comment', async firstSend => {
+it.each(['task', 'doc', 'new'] as const)('removes a refused %s comment and sends the newer words as its first comment', async firstSend => {
     const release = createDeferred<void>();
     try {
         const { editor, host, creates, thread, getEditor, comment, onDocCreated } = await openDiscussion('refused', release.promise, firstSend);
         const firstComposer = comment ? `artifact:passage-new:${comment.draftId}` : 'item-discussion-thread.first';
-        const dismiss = () => host.querySelector<HTMLElement>(`[data-testid="${firstComposer}.dismiss"]`);
+        const dismissId = firstSend === 'new' ? 'session-discussion-mutation-dismiss' : `${firstComposer}.dismiss`;
+        const dismiss = () => host.querySelector<HTMLElement>(`[data-testid="${dismissId}"]`);
         await typeText(editor, firstText);
         await pressEnter(editor);
         await vi.waitFor(() => expect(creates).toHaveLength(1));

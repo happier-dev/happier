@@ -659,7 +659,7 @@ function useNewDiscussionPresentation(props: Readonly<{ target: Extract<Discussi
                 action={createRetryable
                     ? { testID: 'session-discussion-create-retry', label: t('session.collaboration.discussion.retry'), onPress: retry }
                     : mutation?.status === 'failed' && mutation.recovery === 'dismiss'
-                        ? { testID: 'session-discussion-mutation-dismiss', label: t('session.collaboration.discussion.dismiss'), onPress: dismissRefusal }
+                        ? { testID: 'session-discussion-mutation-dismiss', label: t(mutation.heldComposer ? 'common.remove' : 'session.collaboration.discussion.dismiss'), onPress: dismissRefusal }
                         : undefined}
             />
         </View> : null}
