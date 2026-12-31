@@ -11385,6 +11385,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.actions.settled": "Actions mises à jour",
   "plugins.triage.surface.actions.severalTasks": "Rien n’a été lancé : plusieurs de vos tâches portent là-dessus. Ouvrez celle à faire et lancez-la là.",
   "plugins.triage.surface.actions.start": "Démarrer",
+  "plugins.triage.surface.actions.startByItself": "Démarrer tout seul…",
+  "plugins.triage.surface.actions.startByItselfWhen": "Quand un ticket t’est confié",
   "plugins.triage.surface.actions.startNeedsTask": "Cette action ne précise aucune tâche, elle ouvre donc l’éditeur.",
   "plugins.triage.surface.actions.startUnavailable": "Happier ne peut pas joindre ton compte pour l’instant, cette action ne peut donc pas démarrer. Réessaie dans un instant.",
   "plugins.triage.surface.actions.subject.deploymentEnvironment": "Environnements",

@@ -11385,6 +11385,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.actions.settled": "Aktionen aktualisiert",
   "plugins.triage.surface.actions.severalTasks": "Nichts wurde gestartet: Mehrere deiner Aufgaben gehören dazu. Öffne die, die erledigt werden soll, und starte sie dort.",
   "plugins.triage.surface.actions.start": "Starten",
+  "plugins.triage.surface.actions.startByItself": "Von selbst starten…",
+  "plugins.triage.surface.actions.startByItselfWhen": "Wenn dir ein Issue zugewiesen wird",
   "plugins.triage.surface.actions.startNeedsTask": "Diese Aktion nennt keine Aufgabe, daher öffnet sie den Editor.",
   "plugins.triage.surface.actions.startUnavailable": "Happier kann dein Konto gerade nicht erreichen, daher kann diese Aktion nicht starten. Versuche es gleich noch einmal.",
   "plugins.triage.surface.actions.subject.deploymentEnvironment": "Umgebungen",

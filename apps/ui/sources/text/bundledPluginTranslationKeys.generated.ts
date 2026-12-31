@@ -11383,6 +11383,8 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.surface.actions.settled'
     | 'plugins.triage.surface.actions.severalTasks'
     | 'plugins.triage.surface.actions.start'
+    | 'plugins.triage.surface.actions.startByItself'
+    | 'plugins.triage.surface.actions.startByItselfWhen'
     | 'plugins.triage.surface.actions.startNeedsTask'
     | 'plugins.triage.surface.actions.startUnavailable'
     | 'plugins.triage.surface.actions.subject.deploymentEnvironment'
@@ -24146,6 +24148,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.surface.actions.settled",
   "plugins.triage.surface.actions.severalTasks",
   "plugins.triage.surface.actions.start",
+  "plugins.triage.surface.actions.startByItself",
+  "plugins.triage.surface.actions.startByItselfWhen",
   "plugins.triage.surface.actions.startNeedsTask",
   "plugins.triage.surface.actions.startUnavailable",
   "plugins.triage.surface.actions.subject.deploymentEnvironment",

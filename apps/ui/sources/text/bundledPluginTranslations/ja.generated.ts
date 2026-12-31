@@ -11385,6 +11385,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.actions.settled": "アクションを更新しました",
   "plugins.triage.surface.actions.severalTasks": "何も開始されていません。これに関するタスクが複数あります。進めたいタスクを開いて、そこから開始してください。",
   "plugins.triage.surface.actions.start": "開始",
+  "plugins.triage.surface.actions.startByItself": "自動で開始…",
+  "plugins.triage.surface.actions.startByItselfWhen": "Issue が自分に割り当てられたとき",
   "plugins.triage.surface.actions.startNeedsTask": "このアクションにはタスクが指定されていないため、コンポーザーを開きます。",
   "plugins.triage.surface.actions.startUnavailable": "Happier は現在アカウントにアクセスできないため、この操作を開始できません。しばらくしてからもう一度お試しください。",
   "plugins.triage.surface.actions.subject.deploymentEnvironment": "環境",

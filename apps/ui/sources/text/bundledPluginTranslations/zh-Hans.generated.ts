@@ -11385,6 +11385,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.actions.settled": "操作已更新",
   "plugins.triage.surface.actions.severalTasks": "未启动任何内容：你有多个任务与此有关。请打开要完成的任务并在那里启动。",
   "plugins.triage.surface.actions.start": "开始",
+  "plugins.triage.surface.actions.startByItself": "自动开始…",
+  "plugins.triage.surface.actions.startByItselfWhen": "当有议题分配给你时",
   "plugins.triage.surface.actions.startNeedsTask": "此操作未指定任务，因此会打开编辑器。",
   "plugins.triage.surface.actions.startUnavailable": "Happier 暂时无法访问你的账户，因此此操作无法开始。请稍后再试。",
   "plugins.triage.surface.actions.subject.deploymentEnvironment": "环境",

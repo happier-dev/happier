@@ -11385,6 +11385,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.actions.settled": "Actions updated",
   "plugins.triage.surface.actions.severalTasks": "Nothing was started: several of your Tasks are about this. Open the one you want done and start it there.",
   "plugins.triage.surface.actions.start": "Start",
+  "plugins.triage.surface.actions.startByItself": "Start by itself…",
+  "plugins.triage.surface.actions.startByItselfWhen": "When an issue is given to you",
   "plugins.triage.surface.actions.startNeedsTask": "This action names no task, so it opens the composer.",
   "plugins.triage.surface.actions.startUnavailable": "Happier cannot reach your account right now, so this action cannot start. Try again in a moment.",
   "plugins.triage.surface.actions.subject.deploymentEnvironment": "Environments",
