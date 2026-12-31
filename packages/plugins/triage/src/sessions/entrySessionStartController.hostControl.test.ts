@@ -69,7 +69,8 @@ describe('Session start host-control preparation', () => {
             await vi.waitFor(() => expect(openNewSession).toHaveBeenCalledOnce());
             const seed = openNewSession.mock.calls[0]?.[0];
             expect(seed?.taskComposer).toBe(taskComposer);
-            expect(seed?.pageOwned).toEqual('pageOwned' in entry ? entry.pageOwned : undefined);
+            const pageOwned = 'pageOwned' in entry ? entry.pageOwned : undefined;
+            expect(seed?.pageOwned).toEqual(typeof pageOwned === 'object' ? { ...pageOwned, placeOpen: true } : pageOwned);
             expect(seed?.prompt).toBe(prompt);
             expect(seed?.postCreateAction?.input).toHaveProperty('entryRef', entry.entryRef);
             const claim = seed?.postCreateAction?.input as { take?: unknown } | undefined;
@@ -77,6 +78,35 @@ describe('Session start host-control preparation', () => {
                 expectedVersion: 4, ...('replaceAttempt' in scenario ? { replaceAttempt: scenario.replaceAttempt } : {}),
             } : undefined);
             expect(seed?.attachments).toHaveLength(1);
+        } finally { owner.dispose(); }
+    });
+
+    it.each([
+        { folders: 1, pageOwned: { title: 'Fix #7' } },
+        { folders: 2, pageOwned: { title: 'Fix #7', placeOpen: true } },
+    ] as const)('says that the place is still open in the page\'s own field only when $folders folders leave it open', async ({ folders, pageOwned }) => {
+        const openNewSession = vi.fn<NonNullable<TriageStartHostV1['openNewSession']>>().mockResolvedValue(undefined);
+        const repository = { kind: 'github', deployment: 'https://github.com', repository: 'example/repository' } as const;
+        const executeAction: TriageStartHostV1['executeAction'] = async (action) => {
+            if (action === TRIAGE_PROJECTS_LIST_ACTION_ID_V1) return { items: Array.from({ length: folders }, (_, index) => ({
+                projectKey: { id: `workspace_${index}` }, ...TESTKIT_SPAWN_REQUEST.executionTarget,
+                rootPath: `/test/workspace-${index}`, label: 'example/repository', reachable: true, forge: repository,
+            })), truncated: false };
+            if (action === TRIAGE_SPAWN_PROFILES_LIST_ACTION_ID_V1) return {
+                items: [{ id: 'existing-checkout', name: 'Existing checkout', checkout: 'reuse_workspace' }], coverage: 'complete',
+            };
+            throw new Error('Unexpected host action');
+        };
+        const owner = createTriageEntrySessionStartController({
+            executeAction, openNewSession, version: () => ({ methods: ['openNewSession'] }),
+        } as unknown as TriageStartHostV1);
+        try {
+            owner.getSnapshot().start({
+                ...request, entryRef: testkitEntryRef({ kindId: 'issue' }), repository, pageOwned: { title: 'Fix #7' },
+                action: applyTriageActionLaunchModeV1({ ...request.action, profileId: 'existing-checkout' }, 'review')!,
+            });
+            await vi.waitFor(() => expect(openNewSession).toHaveBeenCalledOnce());
+            expect(openNewSession.mock.calls[0]?.[0].pageOwned).toEqual(pageOwned);
         } finally { owner.dispose(); }
     });
 

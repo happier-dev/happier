@@ -298,7 +298,7 @@ export function NewSessionComposerCard(input: Readonly<{
                         engineControls={input.engineControls}
                         {...(input.voiceAffordance === 'none' ? { voiceAffordance: 'none' as const } : {})}
                         {...(offersOwnerTools ? {} : { promptLibrary: 'none' as const, allowPlacementCustomization: false })}
-                        controlPreset={pageHead ? 'pageOwnedHeaded' : embeddedHost?.pageOwned ? 'pageOwned' : input.controlPreset}
+                        controlPreset={pageHead ? pageHead.placeOpen ? 'pageOwnedPlaceOpen' : 'pageOwnedHeaded' : embeddedHost?.pageOwned ? 'pageOwned' : input.controlPreset}
                         trailingActionMenuActions={props.trailingActionMenuActions}
                         trailingAccessory={embeddedHost?.onClosePageOwned && !pageHead
                             ? <NewSessionComposerCloseButton inComposerRail onPress={embeddedHost.onClosePageOwned} /> : undefined}

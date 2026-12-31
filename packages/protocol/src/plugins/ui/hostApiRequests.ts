@@ -1090,6 +1090,8 @@ export const PluginUiPageFieldHeadV1Schema = lazyZodSchema(() => z.strictObject(
   brand: z.optional(z.strictObject({ pluginId: asProtocolZod(PluginIdSchema) })),
   /** The seeded attachment this head already names, by its author key, so the field doesn't show it a second time. */
   attachmentKey: z.optional(z.string().check(z.minLength(1))),
+  /** The page couldn't settle where the work runs: the field shows its folder and worktree instead of keeping them behind +. */
+  placeOpen: z.optional(z.literal(true)),
 }));
 
 /**

@@ -1224,10 +1224,13 @@ export function createTriageEntrySessionStartController(
                     const taskComposer = composerIntent === 'fix' ? 'instructions' : composerIntent === 'ask' ? 'question' : undefined;
                     // The page's own field asks what should be done, so the shipped instruction doesn't answer it beforehand.
                     const asksInPlace = composes && typeof request.pageOwned === 'object';
+                    // Several or no matching folders, or a saved choice that asks: the field shows the place it would use.
+                    const pageOwned = typeof request.pageOwned === 'object' && launchDirectory === undefined
+                        ? { ...request.pageOwned, placeOpen: true as const } : request.pageOwned;
                     const omitShippedInstruction = useTaskDefault || (asksInPlace && usesStockFixInstruction);
                     const seeded = await requestTriageNewSessionAuthoringV1(host, {
                         entries: [request], linkEntry: request, promptText: omitShippedInstruction ? null : promptText,
-                        taskComposer: taskComposer ?? (asksInPlace ? 'question' : undefined), pageOwned: request.pageOwned, profileId: action.profileId,
+                        taskComposer: taskComposer ?? (asksInPlace ? 'question' : undefined), pageOwned, profileId: action.profileId,
                         ...(takeForDraft === undefined ? {} : { take: takeForDraft }),
                         actionDefault: triageActionDefaultSeedV1(request.savedAction ?? action),
                         ...(request.comparisonDestination === undefined

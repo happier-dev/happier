@@ -690,7 +690,7 @@ async function pressPageOwnedMenuTestElement(testId: string) {
 }
 
 async function openPageOwnedMenuTestDraft(payload: { prompt?: string; taskComposer?: 'question';
-  pageOwned?: { title: string; detail?: string; placeholder?: string }; actionDefault?: {
+  pageOwned?: { title: string; detail?: string; placeholder?: string; placeOpen?: true }; actionDefault?: {
   pluginId: string; configuredActionId: string; label: string; launchMode: 'review' | 'start';
 } }) {
   const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
@@ -735,6 +735,27 @@ it.each([1440, 390])('says over the message what a page\'s own field is for, and
     expect(head.contains(closers[0]!)).toBe(true);
     await React.act(async () => closers[0]!.click());
     await vi.waitFor(() => expect(shell?.visible).toBe(false));
+  } finally {
+    await page?.close();
+    dimensions.width = 1440;
+    restoreLayout();
+  }
+});
+
+it.each([
+  { width: 1440, placeOpen: true }, { width: 390, placeOpen: true }, { width: 1440, placeOpen: undefined },
+] as const)('shows the folder beside the computer only while the place is open (width $width, open $placeOpen)', async ({ width, placeOpen }) => {
+  const { ModalProvider } = await import('@/modal/ModalProvider');
+  const restoreLayout = mockPageOwnedMenuBrowserLayout();
+  dimensions.width = width;
+  let page: Awaited<ReturnType<typeof renderDockedPage>> | undefined;
+  try {
+    page = await renderDockedPage(<ModalProvider>{null}</ModalProvider>);
+    await openPageOwnedMenuTestDraft({ taskComposer: 'question', pageOwned: { title: 'Fix #7', ...(placeOpen ? { placeOpen } : {}) } });
+    await vi.waitFor(() => expect(findPageOwnedMenuTestElement('new-session-page-field-head')).toBeTruthy());
+    const folder = () => document.querySelector('[data-testid="agent-input-path-chip"]');
+    if (placeOpen) await vi.waitFor(() => expect(folder()).toBeTruthy());
+    else expect(folder()).toBeNull();
   } finally {
     await page?.close();
     dimensions.width = 1440;
