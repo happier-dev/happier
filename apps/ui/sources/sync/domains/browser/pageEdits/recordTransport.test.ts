@@ -176,6 +176,22 @@ it('saves again once a draft that could not be opened can be read', async () => 
     expect(await editor.save(1, draft)).toMatchObject({ kind: 'ok', value: { revision: 2 } });
 });
 
+it.each([
+    { when: 'before its first day', startedAtMs: Date.now() + 86_400_000, expected: { revision: 2, audience: 'everybody', share: 100, named: [] } },
+    { when: 'once it began', startedAtMs: Date.now() - 1, expected: { revision: 2, audience: 'share', share: 50, named: [] } },
+])('lets a test decide who sees the change only $when', async ({ startedAtMs, expected }) => {
+    const { actions } = createHomeBoundary({ revision: 2, accountId: 'publisher', publishedAtMs: 54321 }, existing);
+    const editor = createPageEditorRecordTransport(target, { ...actions, read: async (input, signal) => {
+        const read = await actions.read(input, signal);
+        if (!read.ok || read.result === null || 'kind' in read.result) return read;
+        return { ok: true, result: { ...read.result, serving: { originalVersionId: 'original', allowedOrigins: [], versions: [],
+            rules: [{ id: 'everyone', kind: 'everyone', versionId: 'a', off: false }],
+            test: { id: 'test', ruleId: 'everyone', round: 1, allocationRevision: 1, state: 'running', startedAtMs, newVisitorsUntilMs: null, resultOnMs: null, endedAtMs: null, keptVersionId: null,
+                shares: [{ versionId: 'original', percent: 50 }, { versionId: 'a', percent: 50 }] } } } };
+    } });
+    expect(await editor.reopen()).toMatchObject({ kind: 'ok', value: { publication: expected } });
+});
+
 it('reopens the current named audience and share reported by Home', async () => {
     const { actions } = createHomeBoundary({ revision: 2, accountId: 'publisher', publishedAtMs: 54321 }, existing, {
         us: false, share: 35, people: [{ id: 'person', name: 'Taylor' }], groups: [{ id: 'group', name: 'Support' }],

@@ -422,6 +422,8 @@ export const visitorVersions = createVisitorVersionsTranslations({
     notRead: "Não é possível mostrar isto agora.",
     groupsNotRead: "Não é possível mostrar agora os grupos do seu app.",
     daysGone: "{gone} de {all} dias.",
+    startsOn: "Começa em {day}.",
+    untilStart: "Até lá, todos veem a versão de hoje.",
     justStarted: "Acabou de começar.",
     untilWithResult: "Até {last}, com o resultado.",
     lastVisitorsLine: "Desde {last} os novos visitantes recebem {version}. Quem tem uma versão fica com ela até o resultado em {result}.",

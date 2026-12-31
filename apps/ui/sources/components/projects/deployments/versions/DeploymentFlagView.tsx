@@ -241,8 +241,8 @@ export const DeploymentFlagView = React.memo(function DeploymentFlagView({ chang
     const shown = draft ? audienceAt(draft, audience) : audience;
     const names = [...(shown.us ? [t(named ? 'visitorVersions.us' : 'visitorVersions.onlyUs')] : []), ...shown.people.map((person) => person.name ?? person.id), ...shown.groups.map((group) => group.name)];
     const people = names.length > 0 && (draft || !version.off) ? names.join(', ') : null;
-    // Past its result date a test gives everybody the original until somebody chooses.
-    const tests = !testRuns ? null : version.test?.state === 'decide' ? 0 : version.test?.shares.find((part) => part.versionId === changed.id)?.percent ?? null;
+    // Before its first day a test changes nothing for anybody. Past its result date a test gives everybody the original until somebody chooses.
+    const tests = !testRuns || version.test?.state === 'planned' ? null : version.test?.state === 'decide' ? 0 : version.test?.shares.find((part) => part.versionId === changed.id)?.percent ?? null;
     const originalLabel = t(tests === null && share >= 100 ? 'visitorVersions.before' : 'visitorVersions.today');
     const sides = tests !== null ? [
         { choice: original, who: t('visitorVersions.ofHundred', { count: 100 - tests }), count: 100 - tests },

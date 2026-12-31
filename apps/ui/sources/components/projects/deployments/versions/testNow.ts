@@ -4,9 +4,10 @@ import { formatWithCachedDateTimeFormatter, formatWithCachedNumberFormatter } fr
 import type { DeploymentVersionTestView, DeploymentVersionView } from './deploymentVersionViews';
 import { fallbackWords } from './testFallback';
 
-/** What a running test's two dates mean now: the Home follows them without anybody pressing. */
+/** What a running test's dates mean now: the Home follows them without anybody pressing. Before its first day it is planned and has nothing to read. */
 export function testNow(test: DeploymentVersionTestView, nowMs: number): DeploymentVersionTestView {
     if (test.state !== 'running') return test;
+    if (test.startedAtMs !== null && nowMs < test.startedAtMs) return { ...test, state: 'planned', reading: undefined };
     if (test.resultOnMs !== null && nowMs >= test.resultOnMs) return { ...test, state: 'decide' };
     if (test.newVisitorsUntilMs !== null && nowMs >= test.newVisitorsUntilMs) return { ...test, state: 'lastVisitors' };
     return test;
@@ -49,18 +50,21 @@ export function testWaits(test: DeploymentVersionTestView | null): boolean {
 export const testWeekdayWords = (atMs: number) => formatWithCachedDateTimeFormatter(atMs, undefined, { weekday: 'long', day: 'numeric', month: 'long' });
 export const testDayWords = (atMs: number) => formatWithCachedDateTimeFormatter(atMs, undefined, { day: 'numeric', month: 'long' });
 
-/** How far a running test is and when it ends: "9 of 28 days. New visitors until 9 June, result on 16 June." A row says only how far. Null without dates. */
+/** How far a running test is and when it ends: "9 of 28 days. New visitors until 9 June, result on 16 June." A row says only how far. A planned one says when it starts. Null without dates. */
 export function testProgressWords(test: DeploymentVersionTestView, serving: DeploymentVersionView['serving'], nowMs: number, row = false, anew = false): string | null {
     const { startedAtMs, newVisitorsUntilMs: until, resultOnMs } = test;
     if (testPaused(test)) return [t('visitorVersions.pausedLine'), ...(until === null ? [] : [t('visitorVersions.stillEnds', { day: testWeekdayWords(until) })])].join(' ');
-    if (startedAtMs === null || until === null || resultOnMs === null) return null;
+    const starts = test.state === 'planned' && startedAtMs !== null ? t('visitorVersions.startsOn', { day: testDayWords(startedAtMs) }) : null;
+    if (starts && row) return starts;
+    if (startedAtMs === null || until === null || resultOnMs === null) return starts && `${starts} ${t('visitorVersions.untilStart')}`;
     const last = testDayWords(until), result = testDayWords(resultOnMs);
+    const ends = last === result ? t('visitorVersions.untilWithResult', { last }) : t('visitorVersions.runningUntil', { last, result });
+    if (starts) return [starts, t('visitorVersions.untilStart'), ends].join(' ');
     if (nowMs >= until) return row ? t('visitorVersions.untilWithResult', { last: result }) : t('visitorVersions.lastVisitorsLine', { last, result, version: fallbackWords(serving) });
     const number = (days: number) => formatWithCachedNumberFormatter(days);
     const all = Math.max(1, Math.round((until - startedAtMs) / DAY_MS)), gone = Math.min(all, Math.max(0, Math.floor((nowMs - startedAtMs) / DAY_MS)));
     const far = gone === 0 ? t(anew ? 'visitorVersions.startedAnew' : 'visitorVersions.justStarted') : t('visitorVersions.daysGone', { gone: number(gone), all: number(all) });
-    return row ? far : [far,
-        last === result ? t('visitorVersions.untilWithResult', { last }) : t('visitorVersions.runningUntil', { last, result })].join(' ');
+    return row ? far : `${far} ${ends}`;
 }
 
 /** What a finished test ran for: the whole days between its start and its end. */

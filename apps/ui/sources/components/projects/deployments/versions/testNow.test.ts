@@ -3,9 +3,12 @@ import { describe, expect, it } from 'vitest';
 
 import { createVisitorTest, createVisitorVersion, VISITOR_VERSIONS_NOW as NOW } from '@/dev/testkit/fixtures/visitorVersionsFixtures';
 
+import { t } from '@/text';
+
 import { servedChangeId } from './servedChange';
 import { shareDuringTest, widestRule } from './testAudienceShare';
-import { testNow } from './testNow';
+import { testNow, testProgressWords, versionNow } from './testNow';
+import { audienceWords, versionTestHolds } from './versionWords';
 
 const everybody = { id: 'all', kind: 'everyone', versionId: 'original', off: false } as const;
 const ten = { id: 'ten', kind: 'share', versionId: 'b', off: false, percent: 10 } as const;
@@ -19,6 +22,20 @@ describe('a test and its dates', () => {
         expect(testNow(test, NOW).state).toBe('lastVisitors');
         expect(testNow(test, NOW + 1).state).toBe('decide');
         expect(testNow({ ...test, state: 'stopped' }, NOW + 1).state).toBe('stopped');
+    });
+
+    it('is only planned before its first day, and leaves the flag to whoever has it now', () => {
+        const test = { ...createVisitorTest('running'), startedAtMs: NOW + 1, newVisitorsUntilMs: NOW + 2, resultOnMs: NOW + 3 };
+        const version = createVisitorVersion({ audience: { us: false, share: 100, people: [], groups: [] }, test });
+        const before = versionNow(version, NOW), begun = versionNow(version, NOW + 1);
+        expect(before.test?.state).toBe('planned');
+        expect(testNow({ ...test, state: 'stopped' }, NOW).state).toBe('stopped');
+        // The Home still refuses another audience, so the flag stays held.
+        expect(versionTestHolds(before)).toBe(true);
+        expect(audienceWords(before)).toBe(t('visitorVersions.everybody'));
+        expect(begun.test?.state).toBe('running');
+        expect(audienceWords(begun)).toBe(t('visitorVersions.inTest'));
+        expect(testProgressWords(begun.test!, version.serving, NOW + 1, true)).toBe(t('visitorVersions.justStarted'));
     });
 });
 

@@ -422,6 +422,8 @@ export const visitorVersions = createVisitorVersionsTranslations({
     notRead: "目前无法显示。",
     groupsNotRead: "目前无法显示你应用中的群组。",
     daysGone: "第 {gone} 天，共 {all} 天。",
+    startsOn: "{day}开始。",
+    untilStart: "在此之前，所有人看到今天的版本。",
     justStarted: "刚刚开始。",
     untilWithResult: "到 {last} 为止，当天出结果。",
     lastVisitorsLine: "从 {last} 起，新访客看到{version}。已有版本的人会保留到 {result} 出结果。",

@@ -47,7 +47,7 @@ function testStateLine(version: DeploymentVersionView, nowMs: number, row: boole
         return kept < 0 || version.choices[kept]!.original ? t('visitorVersions.stayedTitle') : t('visitorVersions.chosenTitle', { version: versionLetter(kept) });
     }
     if (test && testWaits(test)) return t(versionsKeptUntil(test, nowMs) === null ? 'visitorVersions.untilYouChoose' : 'visitorVersions.newUntilYouChoose', { version: todayWords(version.serving) });
-    return test?.state === 'planned' ? t('visitorVersions.planned') : t('visitorVersions.readyRow');
+    return test?.state === 'planned' ? testProgressWords(test, version.serving, nowMs, true) ?? t('visitorVersions.planned') : t('visitorVersions.readyRow');
 }
 
 /** What a test says of itself: its answer once it may say one, and where it stands. */

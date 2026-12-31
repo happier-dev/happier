@@ -201,6 +201,8 @@ export type VisitorVersionsCopy = Readonly<{
     stayedTitle: string;
     factSeen: string;
     daysGone: string;
+    startsOn: string;
+    untilStart: string;
     justStarted: string;
     untilWithResult: string;
     lastVisitorsLine: string;
@@ -863,6 +865,7 @@ export function createVisitorVersionsTranslations(copy: VisitorVersionsCopy) {
             draftPurpose: fillTranslation<{ environment: string }>(copy.draftPurpose),
             unchanged: fillTranslation<{ count: string }>(copy.unchanged),
             daysGone: fillTranslation<{ gone: string | number; all: string | number }>(copy.daysGone),
+            startsOn: fillTranslation<{ day: string }>(copy.startsOn),
             untilWithResult: fillTranslation<{ last: string }>(copy.untilWithResult),
             lastVisitorsLine: fillTranslation<{ last: string; result: string; version: string }>(copy.lastVisitorsLine),
             visitorsPerWeek: fillTranslation<{ count: string | number }>(copy.visitorsPerWeek),

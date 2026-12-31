@@ -65,9 +65,9 @@ export function versionTestRuns(version: DeploymentVersionView): boolean {
     return state === 'running' || state === 'lastVisitors';
 }
 
-/** A test still holds the rule: it runs, or its result waits for somebody to choose. */
+/** A test holds the rule: it is planned, it runs, or its result waits for somebody to choose. */
 export function versionTestHolds(version: DeploymentVersionView): boolean {
-    return versionTestRuns(version) || version.test?.state === 'decide';
+    return versionTestRuns(version) || version.test?.state === 'planned' || version.test?.state === 'decide';
 }
 
 /** Off, while a test still decides for the people it runs on. */
@@ -95,7 +95,7 @@ export function backWords(audience: DeploymentVersionView['audience']): string {
 
 /** Who gets the changed version, in the fewest words. */
 export function audienceWords(version: DeploymentVersionView): string {
-    if (versionTestHolds(version)) return t(version.off ? 'visitorVersions.offInTest' : 'visitorVersions.inTest');
+    if (versionTestHolds(version) && version.test?.state !== 'planned') return t(version.off ? 'visitorVersions.offInTest' : 'visitorVersions.inTest');
     return version.off ? t('visitorVersions.nobody') : whoWords(version.audience);
 }
 

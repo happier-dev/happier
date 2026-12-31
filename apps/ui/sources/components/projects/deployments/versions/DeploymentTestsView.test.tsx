@@ -14,6 +14,7 @@ import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccou
 import type { createDeploymentReadTransport } from '../deploymentReadTransport';
 import { TelemetryCaptureTransportContext, type HostedAnalyticsQuery } from '../telemetryCaptureReads';
 import type { DeploymentVersionView } from './deploymentVersionViews';
+import { testDayWords, versionNow } from './testNow';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
@@ -92,6 +93,19 @@ it('leaves a test the results already closed out of what waits for somebody', as
     await screen.update(page('record'));
     expect(screen.getTextContent()).not.toContain(t('visitorVersions.waitsForYou'));
     expect(screen.getTextContent()).toContain(t('visitorVersions.resFew'));
+});
+
+it.each([1, 10])('says when a planned test starts, not that it runs or waits for somebody, among %i', async (count) => {
+    const change = createVisitorChanges()[1]!;
+    const version = change.environments[0]!;
+    const startedAtMs = VISITOR_VERSIONS_NOW + 5 * 86_400_000;
+    const planned = versionNow({ ...version, test: { ...version.test!, startedAtMs, newVisitorsUntilMs: startedAtMs + 14 * 86_400_000, resultOnMs: startedAtMs + 21 * 86_400_000 } }, VISITOR_VERSIONS_NOW);
+    const screen = await renderScreen(<DeploymentTestsView nowMs={VISITOR_VERSIONS_NOW} visible onOpen={() => {}}
+        entries={Array.from({ length: count }, (_, index) => ({ change: { ...change, key: `planned-${index}` }, version: planned }))} />);
+    const row = screen.findByTestId('visitor-tests.planned-0');
+    expect(row?.props.accessibilityLabel).toContain(t('visitorVersions.startsOn', { day: testDayWords(startedAtMs) }));
+    expect(screen.getTextContent()).not.toContain(t('visitorVersions.justStarted'));
+    expect(screen.getTextContent()).not.toContain(t('visitorVersions.waitsForYou'));
 });
 
 it('says in the list when only new visitors get today’s version until somebody chooses', async () => {

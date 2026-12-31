@@ -914,6 +914,22 @@ describe('a test with visitors', () => {
             expect(closing.getTextContent()).toContain(t('visitorVersions.newGetToday', now));
         });
 
+        it('says before its first day when it starts, and offers only to stop it', async () => {
+            const day = 86_400_000, startedAtMs = VISITOR_VERSIONS_NOW + 5 * day, last = startedAtMs + 14 * day, result = startedAtMs + 21 * day;
+            const screen = await page({ ...running, test: { ...running.test!, startedAtMs, newVisitorsUntilMs: last, resultOnMs: result } });
+            const words = screen.getTextContent();
+            expect(words).toContain([t('visitorVersions.startsOn', { day: testDayWords(startedAtMs) }), t('visitorVersions.untilStart'),
+                t('visitorVersions.runningUntil', { last: testDayWords(last), result: testDayWords(result) })].join(' '));
+            expect(words).not.toContain(t('visitorVersions.justStarted'));
+            expect(words).not.toContain(t('visitorVersions.firstVisitors'));
+            expect(screen.findByTestId('visitor-test.start')).toBeNull();
+            // Until then everybody has what they had, also a version nobody kept.
+            for (const { id } of four.choices) expect(screen.findByTestId(`visitor-test.version.${id}`)?.props.accessibilityLabel.includes(t('visitorVersions.everybody'))).toBe(id === versionId);
+            modal.spies.confirm.mockResolvedValueOnce(false);
+            await choose(screen, 'visitor-test.menu.trigger', 'visitor-test.stop');
+            await vi.waitFor(() => expect(modal.spies.confirm).toHaveBeenLastCalledWith(t('visitorVersions.stopTitle'), undefined, expect.anything()));
+        });
+
         it('shows everybody on that version once the test is over', async () => {
             const keep = vi.fn<DeploymentVersionActions['keep']>(async () => ({ status: 'done' }));
             const stopped = await page({ ...running, test: { ...running.test!, state: 'stopped', endedAtMs: VISITOR_VERSIONS_NOW } });
