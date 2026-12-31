@@ -1,7 +1,7 @@
 import { resolveInstalledPluginText } from '@/sync/domains/plugins/ui/installedPluginText';
 import { findActionSpec, isWorkflowStepActionSpecV1, listActionSpecs, type ActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import type { ActionDiscoveryDefinitionSummaryV1 } from '@happier-dev/protocol/actions/actionDefinitionV1';
-import { WORKFLOW_STEP_PROMOTED_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_IDS, WORKFLOW_STEP_PROMOTED_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ActionJsonSchemaProjectionError, zodSchemaToJsonSchemaObject } from '@happier-dev/protocol/actions/actionInputJsonSchema';
 import { resolveWorkflowActionInputV1, serializeActionSpec } from '@happier-dev/protocol/actions/actionCatalog';
 import { deriveActionInputHints } from '@happier-dev/protocol/actions/schemaInputHints';
@@ -71,11 +71,30 @@ function readPrimaryOperand(automation: ActionDiscoveryDefinitionSummaryV1['auto
     return kind === undefined || kind === 'plugin' ? undefined : { kind: { kind } as AutomationSubjectKind };
 }
 
+const formHydrators = new WeakMap<WorkflowActionSpec, () => WorkflowActionSpec>();
+let knownHostActionIds: ReadonlySet<string> | null = null;
+
+function getKnownHostActionIds(): ReadonlySet<string> {
+    return (knownHostActionIds ??= new Set<string>(ACTION_IDS));
+}
+
+function attachFormHydrator(spec: WorkflowActionSpec, hydrate: () => WorkflowActionSpec): WorkflowActionSpec {
+    let hydrated: WorkflowActionSpec | null = null;
+    formHydrators.set(spec, () => (hydrated ??= hydrate()));
+    return spec;
+}
+
+export type WorkflowActionCatalogProjectionOptions = Readonly<{
+    /** Picker listings omit form hints until one Action is opened via `findWorkflowActionSpec`. */
+    includeForms?: boolean;
+}>;
+
 /** A saved host Action can read its own form without constructing the picker catalogue. */
 export function findWorkflowActionSpec(actionId: string, catalog?: readonly WorkflowActionSpec[],
     options?: Readonly<{ authored: true; purpose?: WorkflowActionCatalogPurpose }>): WorkflowActionSpec | null {
     const discovered = catalog?.find((spec) => spec.id === actionId);
-    if (discovered || (catalog && !options?.authored)) return discovered ?? null;
+    if (discovered) return formHydrators.get(discovered)?.() ?? discovered;
+    if (catalog && !options?.authored) return null;
     const declaration = findActionSpec(actionId);
     return declaration ? projectWorkflowHostActionSpecs([declaration], undefined, options?.purpose)[0] ?? null : null;
 }
@@ -94,36 +113,50 @@ function projectWorkflowAction(read: () => WorkflowActionSpec, unavailable: () =
 
 export function projectWorkflowHostActionSpecs(specs: readonly ActionSpec[], selected?: ReadonlySet<string>,
     purpose: WorkflowActionCatalogPurpose = 'workflowStep',
-    discovery?: ReadonlyMap<string, ActionDiscoveryDefinitionSummaryV1>): WorkflowActionSpec[] {
-    // Without discovery, the host catalog's own projection decides before/after eligibility.
-    const offered = selected ? (spec: ActionSpec) => selected.has(spec.id)
-        : purpose === 'workflowStep' ? isWorkflowStepActionSpecV1
-            : (spec: ActionSpec) => offersActionForPurpose(serializeActionSpec(spec, { includeOutputSchema: false }), purpose);
-    return specs.filter(offered)
-        .map(spec => {
-            const automation = discovery ? discovery.get(spec.id)?.automation
-                : purpose === 'workflowStep' ? undefined : serializeActionSpec(spec, { includeOutputSchema: false }).automation;
-            const operand = readPrimaryOperand(automation);
-            const presentation = { id: spec.id, title: resolveWorkflowActionTitle(spec.id, spec),
+    discovery?: ReadonlyMap<string, ActionDiscoveryDefinitionSummaryV1>,
+    options?: WorkflowActionCatalogProjectionOptions): WorkflowActionSpec[] {
+    const includeForms = options?.includeForms !== false;
+    // A malformed schema can throw from `inputHints`, so only the guarded read may consult it.
+    const described = (description: string | null) => description === null ? {} : { description };
+    const result: WorkflowActionSpec[] = [];
+    for (const spec of specs) {
+        let automation: ActionDiscoveryDefinitionSummaryV1['automation'] | undefined;
+        if (selected) {
+            if (!selected.has(spec.id)) continue;
+            automation = discovery ? discovery.get(spec.id)?.automation
+                : purpose === 'workflowStep' ? undefined
+                    : serializeActionSpec(spec, { includeOutputSchema: false, includeInputHints: false }).automation;
+        } else if (purpose === 'workflowStep') {
+            if (!isWorkflowStepActionSpecV1(spec)) continue;
+            automation = discovery?.get(spec.id)?.automation;
+        } else {
+            // Without discovery, the host catalog's own metadata projection decides before/after eligibility.
+            const serialized = serializeActionSpec(spec, { includeOutputSchema: false, includeInputHints: false });
+            if (!offersActionForPurpose(serialized, purpose)) continue;
+            automation = discovery ? discovery.get(spec.id)?.automation : serialized.automation;
+        }
+        const operand = readPrimaryOperand(automation);
+        const presentation = { id: spec.id, title: resolveWorkflowActionTitle(spec.id, spec),
             ...(automation === undefined ? {} : { automation }),
             ...(operand === undefined ? {} : { operand }),
             ...resolveHostActionPickerPresentation(spec.id) };
-            // A malformed schema can throw from `inputHints`, so only the guarded read may consult it.
-            const described = (description: string | null) => description === null ? {} : { description };
-            return projectWorkflowAction(() => {
-                const { inputSchema, inputHints: hints, initialInput } = purpose === 'workflowStep' ? resolveWorkflowActionInputV1(spec)
-                    : { inputSchema: spec.inputSchema, inputHints: spec.inputHints, initialInput: undefined };
-                // Native hints can also use a textarea for JSON; project the schema without widget overrides.
-                const stringTextareaFields = purpose === 'workflowStep' && hints?.fields.some(field => field.widget === 'textarea')
-                    ? new Set(deriveActionInputHints(zodSchemaToJsonSchemaObject(inputSchema, { target: 'draft-7', reused: 'ref', unrepresentable: 'any' }), undefined, false)
-                        ?.fields.filter(field => field.widget === 'text' || field.widget === 'url' || field.widget === 'select').map(field => field.path))
-                    : undefined;
-                return { ...presentation, ...described(resolveActionDescription(spec)),
-                    ...(hints === undefined ? {} : { inputHints: localizeBuiltinInputHints(hints) }),
-                    ...(stringTextareaFields === undefined ? {} : { stringTextareaFields }),
-                    ...(initialInput === undefined ? {} : { initialInput }) };
-            }, () => ({ ...presentation, ...described(resolveActionDescription({ id: spec.id })) }));
-        });
+        const fallback = () => ({ ...presentation, ...described(resolveActionDescription({ id: spec.id })) });
+        const hydrate = () => projectWorkflowAction(() => {
+            const { inputSchema, inputHints: hints, initialInput } = purpose === 'workflowStep' ? resolveWorkflowActionInputV1(spec)
+                : { inputSchema: spec.inputSchema, inputHints: spec.inputHints, initialInput: undefined };
+            // Native hints can also use a textarea for JSON; project the schema without widget overrides.
+            const stringTextareaFields = purpose === 'workflowStep' && hints?.fields.some(field => field.widget === 'textarea')
+                ? new Set(deriveActionInputHints(zodSchemaToJsonSchemaObject(inputSchema, { target: 'draft-7', reused: 'ref', unrepresentable: 'any' }), undefined, false)
+                    ?.fields.filter(field => field.widget === 'text' || field.widget === 'url' || field.widget === 'select').map(field => field.path))
+                : undefined;
+            return { ...presentation, ...described(resolveActionDescription(spec)),
+                ...(hints === undefined ? {} : { inputHints: localizeBuiltinInputHints(hints) }),
+                ...(stringTextareaFields === undefined ? {} : { stringTextareaFields }),
+                ...(initialInput === undefined ? {} : { initialInput }) };
+        }, fallback);
+        result.push(includeForms ? hydrate() : attachFormHydrator(fallback(), hydrate));
+    }
+    return result;
 }
 
 /** What an Action is offered for: a workflow step, or a trigger before or after it (the discovery owner's `automation` choices). */
@@ -136,11 +169,39 @@ function offersActionForPurpose(spec: ActionDiscoveryDefinitionSummaryV1, purpos
 
 export function listWorkflowStepActionSpecs(projection?: PluginProjectionV2 | null, presentation?: PluginUiProjectionModel | null,
     localize?: PluginLocalizedTextResolver, discovery?: readonly ActionDiscoveryDefinitionSummaryV1[],
-    purpose: WorkflowActionCatalogPurpose = 'workflowStep'): readonly WorkflowActionSpec[] {
+    purpose: WorkflowActionCatalogPurpose = 'workflowStep',
+    options?: WorkflowActionCatalogProjectionOptions): readonly WorkflowActionSpec[] {
+    const includeForms = options?.includeForms !== false;
     const selected = discovery === undefined ? undefined : new Set(discovery
         .filter(spec => offersActionForPurpose(spec, purpose)).map(spec => spec.id));
     const discovered = discovery === undefined ? undefined : new Map(discovery.map(spec => [spec.id, spec]));
-    const host = projectWorkflowHostActionSpecs(listActionSpecs(), selected, purpose, discovered);
+    let host: WorkflowActionSpec[];
+    if (discovery !== undefined && !includeForms) {
+        host = [];
+        const knownHostIds = getKnownHostActionIds();
+        for (const summary of discovered!.values()) {
+            if (!selected?.has(summary.id) || !knownHostIds.has(summary.id)) continue;
+            const automation = summary.automation;
+            const operand = readPrimaryOperand(automation);
+            const description = resolveActionDescription({ id: summary.id });
+            const base: WorkflowActionSpec = {
+                id: summary.id,
+                title: resolveWorkflowActionTitle(summary.id, summary),
+                ...(automation === undefined ? {} : { automation }),
+                ...(operand === undefined ? {} : { operand }),
+                ...resolveHostActionPickerPresentation(summary.id),
+                ...(description === null ? {} : { description }),
+            };
+            host.push(attachFormHydrator(base, () => {
+                const declaration = findActionSpec(summary.id);
+                return declaration
+                    ? projectWorkflowHostActionSpecs([declaration], new Set([summary.id]), purpose, new Map([[summary.id, summary]]))[0] ?? base
+                    : base;
+            }));
+        }
+    } else {
+        host = selected?.size === 0 ? [] : projectWorkflowHostActionSpecs(listActionSpecs(), selected, purpose, discovered, options);
+    }
     const subjectKinds = purpose === 'workflowStep' ? [] : Object.values(presentation?.subjectKindsById ?? {});
     const contributed = Object.entries(projection?.actionsById ?? {}).flatMap(([key, action]): WorkflowActionSpec[] => {
         const identity = parseQualifiedPluginContributionKey(key);
@@ -169,11 +230,13 @@ export function listWorkflowStepActionSpecs(projection?: PluginProjectionV2 | nu
                 ...(action.icon === undefined ? {} : { icon: action.icon }) },
             ...(resolved.description === null ? {} : { description: resolved.description }),
             ...(resolved.inputHints === null ? {} : { inputHints: resolved.inputHints }) });
-        return [projectWorkflowAction(
+        const fallback = () => present(resolvePluginProjectedActionPresentation({ pluginId: action.pluginId,
+            presentation: { title: action.title, description: action.description }, projection: presentation, localize }));
+        const hydrate = () => projectWorkflowAction(
             () => present(resolvePluginProjectedActionPresentation({ pluginId: action.pluginId, presentation: action, projection: presentation, localize })),
-            () => present(resolvePluginProjectedActionPresentation({ pluginId: action.pluginId,
-                presentation: { title: action.title, description: action.description }, projection: presentation, localize })),
-        )];
+            fallback,
+        );
+        return [includeForms ? hydrate() : attachFormHydrator(fallback(), hydrate)];
     });
     const compareTitle = (a: WorkflowActionSpec, b: WorkflowActionSpec) => a.title.localeCompare(b.title);
     host.sort((a, b) => {

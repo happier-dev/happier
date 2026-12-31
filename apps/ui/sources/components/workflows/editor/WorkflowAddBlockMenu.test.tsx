@@ -516,4 +516,31 @@ describe('workflow Add Action picker', () => {
         expect(headings).toContain(heading);
         expect(headings).not.toContain(t('workflows.actionTitles.host'));
     });
+    it('keeps a malformed Action discoverable, refuses inserting it without closing the menu, and marks it unavailable on selection', async () => {
+        await serveActionCatalog();
+        const onAdd = vi.fn();
+        const screen = await renderScreen(<WorkflowAddBlockMenu scopeLabel="Workflow" testID="add" onAdd={onAdd} />);
+        await screen.pressByTestIdAsync('add');
+        await screen.pressByTestIdAsync('selection-list:add-root:option:add-action');
+        const optionId = 'selection-list:add-action:option:add-action:notifications.notify_me';
+        await vi.waitFor(async () => {
+            await act(async () => {});
+            expect(screen.findByTestId(optionId)).toBeTruthy();
+        });
+        const schemaMod = await import('@happier-dev/protocol/actions/actionInputJsonSchema');
+        const projectSpy = vi.spyOn(schemaMod, 'zodSchemaToJsonSchemaObject').mockImplementation(() => {
+            throw new schemaMod.ActionJsonSchemaProjectionError('Broken workflow Action schema');
+        });
+        onTestFinished(() => { projectSpy.mockRestore(); });
+        // Clicking the malformed Action hydrates only that Action's form, refuses insertion, keeps the menu open,
+        // and updates the row in place to unavailable.
+        await screen.pressByTestIdAsync(optionId);
+        expect(projectSpy).toHaveBeenCalledTimes(1);
+        expect(onAdd).not.toHaveBeenCalled();
+        expect(screen.findAllByType(SelectionList)).toHaveLength(1);
+        const { Item } = await import('@/components/ui/lists/Item');
+        const row = screen.findAllByType(Item).find(node => node.props.testID === optionId);
+        expect(row?.props.disabled).toBe(true);
+        expect(row?.props.subtitle).toBe(t('workflows.page.blocks.actionUnavailable', { action: row?.props.title }));
+    });
 });

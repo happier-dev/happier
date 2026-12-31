@@ -22,6 +22,8 @@ import { Text } from '@/components/ui/text/Text';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { t } from '@/text';
 
+import type { ActionJsonSchemaProjectionError } from '@happier-dev/protocol/actions/actionInputJsonSchema';
+import { findWorkflowActionSpec } from '@/components/workflows/presentation/workflowActionCatalog';
 import { useWorkflowActionCatalog } from '@/components/workflows/presentation/useWorkflowActionCatalog';
 import type { AuthoringComposerScope } from '@/components/sessions/authoring/ScopedAuthoringComposer';
 import {
@@ -236,6 +238,8 @@ export function WorkflowAddBlockMenu(props: Readonly<{
     );
 }
 
+const EMPTY_PROJECTION_ERRORS: Readonly<Record<string, ActionJsonSchemaProjectionError['code']>> = Object.freeze({});
+
 /** The root consumes Action presets. Workflow choices are read when their step or root search needs them. */
 /** The palette's rows lead with their name in the heavier weight, their description quiet under it (lab canvas-palette). */
 const namedOptions = (options: readonly SelectionListOption[]): readonly SelectionListOption[] => options.map((option) => ({
@@ -269,6 +273,11 @@ function WorkflowAddBlockMenuPopover(props: Readonly<{
         ...(row.status !== 'available' ? { unavailableReason: repositoryWorkflowStatus(row) ?? t('common.unavailable') }
             : row.purpose === undefined ? {} : { purpose: row.purpose }) })), [files.rows]);
     const catalog = useWorkflowActionCatalog(props.composerScope);
+    const [failedProjections, setFailedProjections] = React.useState<Readonly<{
+        specs: typeof catalog.specs;
+        errors: Readonly<Record<string, ActionJsonSchemaProjectionError['code']>>;
+    }>>({ specs: catalog.specs, errors: EMPTY_PROJECTION_ERRORS });
+    const projectionErrorsById = failedProjections.specs === catalog.specs ? failedProjections.errors : EMPTY_PROJECTION_ERRORS;
     const { onAdd, onClose } = props;
     const rootStep = React.useMemo((): SelectionListStep => {
         const add = (request: WorkflowAddBlockRequest) => () => {
@@ -355,23 +364,40 @@ function WorkflowAddBlockMenuPopover(props: Readonly<{
                 ],
             };
         }
-        const actionOption = (spec: (typeof catalog.specs)[number]): SelectionListOption => ({
-            id: optionId(`action:${spec.id}`),
-            label: spec.title,
-            searchText: spec.id,
-            subtitle: spec.projectionError ? t('workflows.page.blocks.actionUnavailable', { action: spec.title }) : spec.description?.trim() || spec.plugin?.title,
-            // A picker row says what the Action does in a glance; its whole description is on the step it adds.
-            subtitleLines: 2,
-            disabled: spec.projectionError !== undefined,
-            icon: () => <Icon name={spec.plugin ? resolvePluginContributedActionIconName(spec.plugin.icon) : spec.icon ?? 'lightning'}
-                size={ICON_SIZE.sm} color={theme.colors.text.secondary} />,
-            // Host Actions sit under the host's own section title, so a row names its source only when it adds
-            // something (a plugin, or where a host Action reaches: "Phone").
-            ...(spec.plugin || spec.sourceLabel ? { rightAccessory: <Text numberOfLines={1} style={{ ...Typography.variant('meta'), color: theme.colors.text.tertiary }}>
-                {spec.plugin?.title ?? spec.sourceLabel}
-            </Text> } : {}),
-            onSelect: spec.projectionError ? undefined : add({ kind: 'action', actionId: spec.id, ...(spec.plugin ? { name: spec.title } : {}) }),
-        });
+        const actionOption = (spec: (typeof catalog.specs)[number]): SelectionListOption => {
+            const projectionError = spec.projectionError ?? projectionErrorsById[spec.id];
+            const selectAction = () => {
+                // Hydrate the chosen Action's form on demand so a malformed schema is refused at selection time
+                // without building forms for the rest of the catalog.
+                const resolved = findWorkflowActionSpec(spec.id, catalog.specs);
+                if (resolved?.projectionError !== undefined) {
+                    const code = resolved.projectionError;
+                    setFailedProjections((current) => ({
+                        specs: catalog.specs,
+                        errors: { ...(current.specs === catalog.specs ? current.errors : EMPTY_PROJECTION_ERRORS), [spec.id]: code },
+                    }));
+                    return false;
+                }
+                add({ kind: 'action', actionId: spec.id, ...(spec.plugin ? { name: spec.title } : {}) })();
+            };
+            return {
+                id: optionId(`action:${spec.id}`),
+                label: spec.title,
+                searchText: spec.id,
+                subtitle: projectionError ? t('workflows.page.blocks.actionUnavailable', { action: spec.title }) : spec.description?.trim() || spec.plugin?.title,
+                // A picker row says what the Action does in a glance; its whole description is on the step it adds.
+                subtitleLines: 2,
+                disabled: projectionError !== undefined,
+                icon: () => <Icon name={spec.plugin ? resolvePluginContributedActionIconName(spec.plugin.icon) : spec.icon ?? 'lightning'}
+                    size={ICON_SIZE.sm} color={theme.colors.text.secondary} />,
+                // Host Actions sit under the host's own section title, so a row names its source only when it adds
+                // something (a plugin, or where a host Action reaches: "Phone").
+                ...(spec.plugin || spec.sourceLabel ? { rightAccessory: <Text numberOfLines={1} style={{ ...Typography.variant('meta'), color: theme.colors.text.tertiary }}>
+                    {spec.plugin?.title ?? spec.sourceLabel}
+                </Text> } : {}),
+                onSelect: projectionError ? undefined : selectAction,
+            };
+        };
         // Host Actions stand under the same categories as Settings › Actions and the Action picker (one family owner).
         const hostActionOptions = new Map<ActionSettingsFamily, SelectionListOption[]>();
         const pluginActionOptions: SelectionListOption[] = [];
@@ -389,7 +415,7 @@ function WorkflowAddBlockMenuPopover(props: Readonly<{
                 if (options) options.push(option); else hostActionOptions.set(category, [option]);
             }
             resolverKeyParts.push(
-                `${spec.id}\u0000${spec.title}\u0000${spec.description ?? ""}\u0000${spec.projectionError ?? ""}\u0000${spec.icon ?? ""}\u0000${spec.sourceLabel ?? ""}\u0000${spec.plugin?.title ?? ""}\u0000${spec.plugin?.icon ?? ""}`,
+                `${spec.id}\u0000${spec.title}\u0000${spec.description ?? ""}\u0000${spec.projectionError ?? projectionErrorsById[spec.id] ?? ""}\u0000${spec.icon ?? ""}\u0000${spec.sourceLabel ?? ""}\u0000${spec.plugin?.title ?? ""}\u0000${spec.plugin?.icon ?? ""}`,
             );
         }
         const actionDiscoveryLabel = catalog.phase === 'loading' ? t('common.loading') : undefined;
@@ -439,9 +465,11 @@ function WorkflowAddBlockMenuPopover(props: Readonly<{
             // A verb is the Action's own preset. While the catalog doesn't list that Action here (still reading, or this
             // Machine's Actions unreadable) the verb stays in the menu, unavailable, saying why: verbs never vanish.
             const verbPreset = (actionId: string, verb: 'command' | 'message', icon: React.ComponentProps<typeof Icon>['name']): SelectionListOption => {
-                const spec = specsById.get(actionId);
+                const listed = specsById.get(actionId);
+                const spec = listed === undefined ? undefined : findWorkflowActionSpec(actionId, catalog.specs) ?? listed;
                 const label = t(`workflows.sentence.verbs.${verb}Menu`);
-                if (spec === undefined || spec.projectionError !== undefined) return { id: optionId(`verb-${verb}`), label, icon: verbIcon(icon),
+                const projectionError = spec === undefined ? undefined : spec.projectionError ?? projectionErrorsById[spec.id];
+                if (spec === undefined || projectionError !== undefined) return { id: optionId(`verb-${verb}`), label, icon: verbIcon(icon),
                     disabled: true, subtitle: catalog.phase === 'loading' ? t('common.loading')
                         : t('workflows.page.blocks.actionUnavailable', { action: label }) };
                 const { rightAccessory: _source, ...option } = actionOption(spec);
@@ -511,7 +539,7 @@ function WorkflowAddBlockMenuPopover(props: Readonly<{
             ],
         };
     }, [searchingRoot, libraryOptions, library.hasMore, library.loadingMore, library.loadMore, library.loadMoreFailed, library.retry, library.status, library.failure,
-        catalog.specs, catalog.phase, catalog.retry, fileOptions, files.failure, files.loading, files.retry, props.repository?.workflow, onAdd, onClose, props.currentWorkflowRef, props.includedRefs, props.purpose, props.testID, theme.colors.text.secondary, theme.colors.text.tertiary]);
+        catalog.specs, catalog.phase, catalog.retry, projectionErrorsById, fileOptions, files.failure, files.loading, files.retry, props.repository?.workflow, onAdd, onClose, props.currentWorkflowRef, props.includedRefs, props.purpose, props.testID, theme.colors.text.secondary, theme.colors.text.tertiary]);
 
     return (
         <AgentInputSelectionListPopover
