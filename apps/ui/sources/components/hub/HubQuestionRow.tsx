@@ -5,6 +5,7 @@ import { happierPageRowDividerWidth, joinHappierFacts, useHappierPageSection } f
 
 import { InboxRelativeTime } from '@/components/inbox/InboxRelativeTime';
 import { QuestionQuickAnswer } from '@/components/inbox/questions/QuestionQuickAnswer';
+import { WayToHelpNotice } from '@/components/sessions/ways/WayToHelpNotice';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon } from '@/components/ui/icons/Icon';
 import { useItemGroupRowPosition } from '@/components/ui/lists/ItemGroupRowPosition';
@@ -60,6 +61,15 @@ export function HubQuestionRow({ question }: Readonly<{ question: NonNullable<Ho
         {ruled ? <View style={[styles.divider, { height: happierPageRowDividerWidth(), backgroundColor: dividerColor }]} /> : null}
         </View>
     );
+}
+
+/** A way to help, while no question waits: the same row, with its own answers. */
+export function HubWayRow({ way }: Readonly<{ way: NonNullable<HomeAttention['way']> }>) {
+    const { theme } = useUnistyles();
+    return <View style={styles.row}>
+        <View style={styles.mark}><Icon name="eye" size={18} color={theme.colors.state.attention.foreground} /></View>
+        <View style={styles.body}><WayToHelpNotice testID="hub.way" entry={way.entry} serverId={way.serverId} /></View>
+    </View>;
 }
 
 const styles = StyleSheet.create((theme) => ({

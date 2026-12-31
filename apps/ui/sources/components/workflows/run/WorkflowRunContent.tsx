@@ -269,6 +269,8 @@ export type WorkflowRunContentProps = Readonly<{
     notificationOperation?: React.ReactNode;
     /** The same start controller's pending/refusal, retained when its composer is dismissed. */
     runAgainStatus?: React.ReactNode;
+    /** What the Run brought back when it answers here (a way to help). */
+    resultCard?: React.ReactNode;
     /** Bypasses observationFingerprint deduplication on a skipped run ("Run again anyway"). */
     onRunAgainAnyway?: () => void;
     /** Opens a failed Run in Side Chat (Plan F UF4) for interactive debugging. */
@@ -1935,6 +1937,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
                     <Text testID={`${testIDPrefix}-result`} style={styles.metric} numberOfLines={2}>{readReturnedLines(props.resultLabel, 'all')}</Text>
                 )}
 
+                {props.resultCard}
                 {pageStateControls ? (
                     <View testID={`${testIDPrefix}-page-controls`} style={styles.headerControls}>{stateControls}</View>
                 ) : phone && props.embedded !== true && outcomeUndecided ? <View style={styles.headerControlsHeld} /> : null}

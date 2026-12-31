@@ -33,6 +33,8 @@ import { PageHeader } from '@/components/ui/layout/PageHeader';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { useWorkRelativeTime } from '@/components/sessions/agents/presentation/agentActivityClock';
 import { alertInboxNoticeDismissalFailure } from '../noticeDismissalFailure';
+import { WayToHelpNotice } from '@/components/sessions/ways/WayToHelpNotice';
+import { readWayToHelp, wayQuestion } from '@/components/sessions/ways/wayToHelp';
 import { InvestigationOutcomeBanner } from './InvestigationOutcomeBanner';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
@@ -254,11 +256,13 @@ function NoticeDetailAdapter(props: DetailBodyProps) {
   const signIns = model.accountSignIns;
   const name = signInId ? signIns?.names.get(signInId) : undefined;
   const signInAction = signInId && name && signIns?.ready ? () => signIns.signOut(signInId, name) : undefined;
-  const content = ownPage ? <PageDetailAdapter {...props} plugin={plugin} /> : <InboxNoticeDetail title={item?.title ?? (signInId ? t('settingsAccount.deviceSignIns.newSignIn') : entry.header.title)} body={item?.excerpt ?? entry.header.body ?? name ?? null}
+  const way = readWayToHelp(entry.header);
+  const content = ownPage ? <PageDetailAdapter {...props} plugin={plugin} /> : <InboxNoticeDetail title={way ? wayQuestion(way) : item?.title ?? (signInId ? t('settingsAccount.deviceSignIns.newSignIn') : entry.header.title)} body={item?.excerpt ?? entry.header.body ?? name ?? null}
     source={item?.source.displayName ?? null} createdAt={item?.createdAt ?? entry.artifact.createdAt}
     serverId={props.focus.serverId} subject={subject} investigation={investigation}
     subjectRoute={resolveInboxNoticeSubjectRoute(entry.header)}
     recovery={recovery}
+    answers={way ? <WayToHelpNotice testID="inbox.notice.way" entry={entry} serverId={props.focus.serverId} titled /> : undefined}
     accountSignIn={listed && signInId ? { signOut: signInAction, followUps: <SignInNoticeFollowUps /> } : undefined}
     onDismiss={async () => { await model.dismissAccountNotice(entry); props.onClose(); }} />;
   return entry.header.source.kind === 'plugin'
@@ -280,6 +284,8 @@ export const InboxNoticeDetail = React.memo(function InboxNoticeDetail(props: Re
   recovery?: Readonly<{ entry: AccountNoticeArtifact; binding: React.ComponentProps<typeof AccountNoticeRecoveryChoices>['recovery'] }> | null;
   /** A new sign-in: Sign out leads, "It was me" answers it; `followUps` holds what to do if it wasn't (its own section). */
   accountSignIn?: Readonly<{ signOut?: () => Promise<void>; followUps?: React.ReactNode }>;
+  /** A notice with answers of its own (a way to help): they stand under its title, in place of Dismiss. */
+  answers?: React.ReactNode;
 }>) {
   const { theme } = useUnistyles();
   const router = useRouter();
@@ -323,13 +329,14 @@ export const InboxNoticeDetail = React.memo(function InboxNoticeDetail(props: Re
             ) : null}
             {props.accountSignIn?.signOut ? <RoundButton testID="inbox.notice.sign-out"
               loading={signOutPending} disabled={pending} title={t('settingsAccount.deviceSignIns.signOut')} onPress={signOut} /> : null}
-            <RoundButton testID="inbox.notice.dismiss" display="secondary" disabled={pending || signOutPending}
-              title={t(props.accountSignIn ? 'settingsAccount.deviceSignIns.itWasMe' : 'inbox.actionOperations.dismiss')} onPress={dismiss} />
+            {props.answers ? null : <RoundButton testID="inbox.notice.dismiss" display="secondary" disabled={pending || signOutPending}
+              title={t(props.accountSignIn ? 'settingsAccount.deviceSignIns.itWasMe' : 'inbox.actionOperations.dismiss')} onPress={dismiss} />}
           </>
         )}
         actionsPlacement="page"
       />
       {props.accountSignIn?.followUps ?? null}
+      {props.answers ? <ItemGroup surface="none">{props.answers}</ItemGroup> : null}
       {investigation.showOutcome && investigation.outcome ? <InvestigationOutcomeBanner outcome={investigation.outcome} serverId={props.serverId} onChoosePlacement={investigation.investigateWithPlacement} pending={investigation.pending} /> : null}
       {props.recovery ? (
         // The decisions the notice offers lead; its owner decides which exist and runs them.

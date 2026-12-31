@@ -50,8 +50,8 @@ function useNoticeCheck(identity: AutomationTriggerReferenceV1 | undefined, serv
   return metric?.canChange && actions ? { metric, actions } : null;
 }
 
-/** A number's notice is a card of its own among the rows: its row, then the picture and what can be done. */
-function InboxNumberCard(props: Readonly<{ children: React.ReactNode }>) {
+/** A notice that is a card of its own among the rows: its row, then the picture and what can be done. */
+export function InboxNumberCard(props: Readonly<{ children: React.ReactNode }>) {
   return <View style={styles.between}><SurfaceCard padding="none" style={styles.card}>{props.children}</SurfaceCard></View>;
 }
 

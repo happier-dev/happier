@@ -20,6 +20,7 @@ import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope
 import { useActiveServerAccountScope } from '@/sync/store/hooks';
 import { t } from '@/text';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
+import { createWayNoticeFixture } from '@/components/dev/ways/wayNoticeFixture';
 import { InboxWorkItemRow } from '@/components/inbox/workGroups/InboxWorkItemRow';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { ResultSheet } from '@/components/results/ReturnedResults';
@@ -34,7 +35,7 @@ import { createMachineCauseFixture, useMachineCauseNames } from './machineCauseF
  * the same rows while a followed Run could not be read (`?scene=failed`: the stale line with its one Retry).
  * Fixture facts only; nothing is read, opened or retried.
  */
-export type InboxStatesSpecimenScene = 'mentions' | 'failed' | 'signIn' | 'signInBusy' | 'signInFailed' | 'managedComputer' | 'number' | 'numberBack' | 'failedStep' | 'questions' | 'questionsOldest' | 'helperQuestions' | 'helperQuestionsOverview' | 'machineCause' | 'machineCauseRepaired' | 'accountCause' | 'accountCauseSignedIn';
+export type InboxStatesSpecimenScene = 'mentions' | 'failed' | 'signIn' | 'signInBusy' | 'signInFailed' | 'managedComputer' | 'number' | 'numberBack' | 'way' | 'failedStep' | 'questions' | 'questionsOldest' | 'helperQuestions' | 'helperQuestionsOverview' | 'machineCause' | 'machineCauseRepaired' | 'accountCause' | 'accountCauseSignedIn';
 const SIGN_IN_SCENES: readonly InboxStatesSpecimenScene[] = ['signIn', 'signInBusy', 'signInFailed'];
 
 const SERVER = 'specimen-home';
@@ -211,7 +212,7 @@ function buildModel(scene: InboxStatesSpecimenScene, scope: ServerAccountScope |
       accountServerId: SERVER, notices: [], sessionsById: source.sessionsById,
     }));
   }
-  const numbers = scene === 'number' || scene === 'numberBack' ? numberNotices(now, scope) : [];
+  const numbers = scene === 'number' || scene === 'numberBack' ? numberNotices(now, scope) : scene === 'way' ? [createWayNoticeFixture(now, scope)] : [];
   if (numbers.length > 0) {
     items.splice(0, items.length, ...buildInboxItems({ sessionPresentation, workGroups: [], workflowServerId: null,
       accountServerId: scope?.serverId ?? SERVER, notices: numbers }));
@@ -329,7 +330,7 @@ export function InboxStatesSpecimen(
   useMachineCauseNames(machineCause);
   const helpers = props.scene === 'helperQuestions' || props.scene === 'helperQuestionsOverview';
   const helpersNamed = useHelperQuestionRuns(helpers);
-  const needsYou = props.scene === 'number' || props.scene === 'questions' || props.scene === 'questionsOldest' || SIGN_IN_SCENES.includes(props.scene);
+  const needsYou = props.scene === 'number' || props.scene === 'way' || props.scene === 'questions' || props.scene === 'questionsOldest' || SIGN_IN_SCENES.includes(props.scene);
   if (props.detail && model.sharedCauses[0]) return <InboxCauseDetail cause={model.sharedCauses[0]} />;
   if (helpers && !helpersNamed) return null;
   // The same rows as a Project's Overview draws them, each on its own card.

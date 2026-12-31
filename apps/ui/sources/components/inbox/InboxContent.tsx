@@ -35,7 +35,10 @@ import { AccountNoticeRecoveryChoices } from '@/components/inbox/cards/AccountNo
 import { readAccountNoticeMetricCurve, type AccountNoticeArtifact } from '@/sync/domains/artifacts/usageNoticeArtifacts';
 import { MachineVitalsNoticeInboxRow, readMachineVitalsNotice } from '@/components/inbox/cards/MachineVitalsNoticeInboxRow';
 import { InboxReadySessionRow } from '@/components/inbox/InboxReadySessionRow';
-import { InboxNumberMark, InboxNumberNotice, readNumberNoticeSource } from '@/components/inbox/cards/InboxNumberNotice';
+import { InboxNumberCard, InboxNumberMark, InboxNumberNotice, readNumberNoticeSource } from '@/components/inbox/cards/InboxNumberNotice';
+import { WayToHelpNotice } from '@/components/sessions/ways/WayToHelpNotice';
+import { readWayToHelp, wayQuestion } from '@/components/sessions/ways/wayToHelp';
+import { formatWorkSuggestionCopy } from '@/sync/ops/actions/workSuggestionCopy';
 import { MachineSignInAction, MachineSignInFailureLine, useMachineSignInConfirmation } from '@/components/inbox/cards/MachineSignInConfirm';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
@@ -188,7 +191,10 @@ const InboxItemRow = React.memo(function InboxItemRow(props: Readonly<{
     // Lab P4 row: where it comes from, the title, what it says, and who. The excerpt is the detail
     // when the item carries one; a Discussion row without it says what happened.
     const asked = item.discussion?.askedRequest;
-    const fact = (asked ? asked.line || asked.questions[0]?.question : item.excerpt)
+    const way = React.useMemo(() => noticeEntry ? readWayToHelp(noticeEntry.header) : null, [noticeEntry]);
+    // On the page the card below says why; the row only asks.
+    const asWayCard = props.page && way !== null;
+    const fact = asWayCard ? null : (asked ? asked.line || asked.questions[0]?.question : way ? formatWorkSuggestionCopy(way).whyNow : item.excerpt)
         ?? (item.source.kind === 'discussion'
             ? t(item.type === 'mention' ? 'inbox.work.rows.mentionedYou' : 'inbox.work.rows.newMessage')
             : item.context);
@@ -212,6 +218,8 @@ const InboxItemRow = React.memo(function InboxItemRow(props: Readonly<{
     const numberScope = useActiveServerAccountScope(item.source.serverId, numberNotice !== null);
     const curve = React.useMemo(() => numberNotice !== null && noticeEntry
         ? readAccountNoticeMetricCurve(noticeEntry.artifact, numberScope?.accountId) : undefined, [noticeEntry, numberScope?.accountId, numberNotice]);
+    // On the page these two stand on their own card, with their answers under the row.
+    const framed = Boolean(curve) || asWayCard;
     const confirmation = useMachineSignInConfirmation(item.machineSignIn, props.confirmMachineSignIn);
     const signIn = item.machineSignIn && props.confirmMachineSignIn ? (
         <MachineSignInAction confirmation={confirmation} onOpen={() => { void open(); }} testID={`inbox.item.${item.key}.confirm`} />
@@ -228,12 +236,12 @@ const InboxItemRow = React.memo(function InboxItemRow(props: Readonly<{
     const openCheck = async (route: string) => { await markOpened(item); navigate(route); };
     const row = (onPress: () => unknown) => <InboxWorkRow testID={item.machineSignIn ? `inbox.machine-sign-in.${item.machineSignIn.managedId}`
         : item.focus.kind === 'execution_run' ? `inbox.run.${item.focus.id}`
-        : item.focus.kind === 'managed_machine' ? `inbox.machine-deletion.${item.focus.id}` : `inbox.item.${item.key}`} title={item.title}
+        : item.focus.kind === 'managed_machine' ? `inbox.machine-deletion.${item.focus.id}` : `inbox.item.${item.key}`} title={way ? wayQuestion(way) : item.title}
         facts={[source, item.expectedDuring ? t('inbox.actionOperations.expectedDuring', { operation: item.expectedDuring.kind }) : null,
             item.discussion && item.discussion.newMessageCount > 1 ? t('inbox.work.rows.newMessages', { count: item.discussion.newMessageCount }) : null, fact]}
         byline={byline}
-        selected={props.selected} showDivider={props.showDivider && !curve} narrow={props.narrow}
-        wrapNoticeCopy={curve ? true : item.wrapNoticeCopy}
+        selected={props.selected} showDivider={props.showDivider && !framed} narrow={props.narrow}
+        wrapNoticeCopy={framed ? true : item.wrapNoticeCopy}
         phase={item.phase ?? (item.view === 'needs_you' || curve ? 'attention' : 'finished')} status={item.workStatus}
         time={item.createdAt > 0 ? <InboxRelativeTime timestamp={item.createdAt} /> : undefined}
         // Who wrote it leads a written item (lab P4-Mp: the author's face); otherwise the item's type glyph.
@@ -243,9 +251,9 @@ const InboxItemRow = React.memo(function InboxItemRow(props: Readonly<{
             // A failing item says so by its rose mark alone (InboxWorkRow keeps the word in quiet ink).
             <WorkStatusRowMark status={item.workStatus} testIDSuffix={`inbox.item.${item.key}`} />
         ) : curve ? <InboxNumberMark />
-        : <Icon name={item.focus.kind === 'execution_run' ? item.type === 'approval' ? 'hand' : 'play-circle' : GROUP_MARKS[inboxNeedsYouGroupOf(item) ?? item.type]} size={18}
+        : <Icon name={way ? 'eye' : item.focus.kind === 'execution_run' ? item.type === 'approval' ? 'hand' : 'play-circle' : GROUP_MARKS[inboxNeedsYouGroupOf(item) ?? item.type]} size={18}
             color={item.view === 'needs_you' ? theme.colors.state.attention.foreground : theme.colors.text.secondary} />}
-        trailingAccessory={noticeMenu ? curve ? undefined : noticeMenu : props.decideBelow ? undefined : signIn}
+        trailingAccessory={noticeMenu ? framed ? undefined : noticeMenu : props.decideBelow ? undefined : signIn}
         belowAccessory={signInFailure || (props.decideBelow && signIn) ? <>{signInFailure}{props.decideBelow ? signIn : null}</>
             : item.pluginSessionRows?.length ? (
             <InboxPluginSessionLines rows={item.pluginSessionRows} invoke={props.invokePluginSessionControl}
@@ -255,6 +263,10 @@ const InboxItemRow = React.memo(function InboxItemRow(props: Readonly<{
                 testID={`inbox.item.${item.key}.recovery`} />
         ) : undefined}
         onPress={onPress} />;
+    if (way && noticeEntry && framed) return <InboxNumberCard>
+        {row(open)}
+        <InboxRowControls style={styles.way}><WayToHelpNotice testID={`inbox.item.${item.key}.way`} entry={noticeEntry} serverId={item.source.serverId} titled /></InboxRowControls>
+    </InboxNumberCard>;
     return curve && numberNotice !== null
         ? <InboxNumberNotice row={row} onOpenCheck={route => { void openCheck(route); }} testID={`inbox.item.${item.key}.number`} title={item.title} curve={curve} checkIdentity={numberNotice.check}
             itemKey={item.key} noticeId={item.source.id} sentence={fact ?? item.title} route={item.pageRoute} asked={props.investigated}
@@ -1158,6 +1170,7 @@ const segmentKey = (segment: InboxRowSegment) => segment.key;
 const styles = StyleSheet.create((theme) => ({
     /** On a phone nothing frames a group, so the tint lies under all of it. */
     investigated: { backgroundColor: theme.colors.surface.inset },
+    way: { paddingHorizontal: HAPPIER_WORK_PAGE_ROW_METRICS.trailingInsetPx, paddingTop: theme.space.s8 },
     askedForm: { paddingHorizontal: HAPPIER_WORK_PAGE_ROW_METRICS.trailingInsetPx, paddingBottom: theme.space.s16 },
     askedFormBetween: { paddingBottom: theme.space.s24 },
     container: {

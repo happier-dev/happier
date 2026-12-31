@@ -52,6 +52,7 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SetupBlockTile } from '@/components/ui/setupBlocks/SetupBlockTile';
 import type { SetupBlockItem } from '@/components/ui/setupBlocks/SetupBlockGrid';
 import type { WidgetCandidate } from '@/components/widgets/widgetCatalog';
+import { useActiveServerAccountScope } from '@/sync/store/hooks';
 import { t } from '@/text';
 import { useIsTablet } from '@/utils/platform/responsive';
 
@@ -328,7 +329,8 @@ function ShowcaseCard(props: Readonly<{ id: string; testID: string; size?: Widge
 }
 
 export function HomeHubSpecimen(props: Readonly<{ machines: boolean; firstRun?: boolean; showcase?: boolean; voice?: VoiceSetupFixtureFrame | null; brief?: boolean; create?: HomeCreateFixtureFrame | null; createProvider?: string | null; agent?: string | null; attention?: HomeAttentionFixtureScene }>) {
-    const attention = React.useMemo(() => props.attention ? createHomeAttentionFixture(props.attention, Date.now()) : null, [props.attention]);
+    const scope = useActiveServerAccountScope();
+    const attention = React.useMemo(() => props.attention ? createHomeAttentionFixture(props.attention, Date.now(), scope) : null, [props.attention, scope]);
     const { theme } = useUnistyles();
     const phone = !useIsTablet();
     const service = useJourneyAccountService();

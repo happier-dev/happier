@@ -632,6 +632,16 @@ describe('one Inbox row projection', () => {
         expect(buildInboxItems(unavailable)[0]).toMatchObject({ type: 'decision' });
     });
 
+    it('puts a way to help among the decisions that need the person, never among the alerts', () => {
+        const artifact = createAccountNoticeArtifactFixture({ header: { type: 'update', page: undefined,
+            source: { kind: 'host', topic: 'work_suggestion', sourceInstanceId: 'catalogue', subject: 'photos', operation: { kind: 'new_session', target: { serverId: 'home-a' } } },
+            suggestion: { itemTitle: 'Upload the photos', sessionTitle: 'Spring catalogue', reason: { kind: 'item_blocked', sinceMs: 40, statusReason: null },
+                fingerprint: 'stuck', observation: { runId: 'run-1', stepId: 'read-work-state' }, observedAtMs: 45 } } });
+        const items = buildInboxItems({ ...emptyInput, notices: [{ artifact, header: artifact.header }] });
+        expect(items).toMatchObject([{ view: 'needs_you', type: 'decision' }]);
+        expect(countInboxNeedsYouByKind({ items, openApprovals: [], actionOperationEntries: [] } as never)).toMatchObject({ decisions: 1, alerts: 0 });
+    });
+
     it.each([undefined, true] as const)('opens a managed computer notice on its source Home and uses local names (grant changed: %s)', grantChanged => {
         const target = { kind: 'machine', id: 'computer' } as const;
         const artifact = createAccountNoticeArtifactFixture({ sourceServerId: 'sending-home', header: {

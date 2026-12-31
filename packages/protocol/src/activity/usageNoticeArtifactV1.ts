@@ -460,9 +460,9 @@ export function inboxNoticeFocusKeyV1(serverId: string, artifactId: string): str
   return `notice:${encodeURIComponent(serverId)}:${encodeURIComponent(artifactId)}`;
 }
 
-/** A Notify me crossing asks to be read. Other Needs you notices require resolution. */
-export function canAcknowledgeAccountNoticeV1(header: Pick<AccountNoticeArtifactHeaderV1, 'source' | 'type'>): boolean {
-  return inboxItemViewV1(header.type) !== 'needs_you' || isNotifyMeNotice(header);
+/** A Notify me crossing asks to be read. Other Needs you notices and a way to help require resolution. */
+export function canAcknowledgeAccountNoticeV1(header: Pick<AccountNoticeArtifactHeaderV1, 'source' | 'type' | 'suggestion'>): boolean {
+  return !isWorkSuggestionNoticeV1(header) && inboxItemViewV1(header.type) !== 'needs_you' || isNotifyMeNotice(header);
 }
 
 /** Shared transient notice row; source admission and page routing stay with their owners. */
@@ -476,7 +476,7 @@ export function projectAccountNoticeInboxItemV1(input: Readonly<{
   const scheduled = reminder?.state === 'scheduled';
   const view = isWorkSuggestionNoticeV1(header) ? 'needs_you' : inboxItemViewV1(header.type);
   const acknowledged = view === 'needs_you' && header.readAt !== undefined
-    && !isWorkSuggestionNoticeV1(header) && canAcknowledgeAccountNoticeV1(header);
+    && canAcknowledgeAccountNoticeV1(header);
   return { key: `notice:${serverId}:${artifactId}`, producer: 'notice' as const, type: header.type,
     view: scheduled || acknowledged ? 'updates' as const : view, title: header.title, context: header.body ?? null,
     ...(scheduled ? { remindAt: reminder.remindAt } : {}),
