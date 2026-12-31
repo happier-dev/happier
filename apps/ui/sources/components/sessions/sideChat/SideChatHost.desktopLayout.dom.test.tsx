@@ -190,6 +190,8 @@ describe('SideChatHost on a desktop window', () => {
     const host = await renderDesktopHost(<CaptureContext />);
     const draftPin = { kind: 'artifact', id: 'release-notes' };
     const composer = () => host.container.querySelector('[data-testid="mock-side-chat-draft"]');
+    // A plugin page keeps its frame for as long as these controls stay the same.
+    const controls = context;
     try {
       await act(async () => {
         expect(context!.openDraft(scope, { params: {}, recordRef: draftPin })).toBe(true);
@@ -197,6 +199,7 @@ describe('SideChatHost on a desktop window', () => {
       });
       expect(composer()?.getAttribute('data-record-kind')).toBe('artifact');
       expect(open).toEqual({ notes: true, other: false });
+      expect(context).toBe(controls);
       await act(async () => namedButton(composer()!, 'First send').click());
       expect(context!.presentation!.read()).toEqual([expect.objectContaining({
         address: { serverId: scope.serverId, sessionId: 'created' },
@@ -205,6 +208,7 @@ describe('SideChatHost on a desktop window', () => {
       expect(open).toEqual({ notes: true, other: false });
       await act(async () => { context!.presentation!.close('created'); });
       expect(open).toEqual({ notes: false, other: false });
+      expect(context).toBe(controls);
     } finally { await host.dispose(); }
   });
 

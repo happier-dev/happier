@@ -72,7 +72,7 @@ import { resolveWorkspaceDestinationEntityItem } from '@/components/appShell/wor
 import { useDragSessionWindowBounds } from '@/components/ui/treeDragDrop/registry/useDragSessionWindowBounds';
 import type { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { placeSideChatDraft } from './sideChatDraftPlacement';
-import { SideChatContext, type SideChatTarget } from './SideChatProvider';
+import { SideChatContext, SideChatDraftRecordContext, type SideChatTarget } from './SideChatProvider';
 import {
     SideChatDockedContext,
     SideChatInFlowLauncherContext,
@@ -607,8 +607,8 @@ export function SideChatHost({ enabled, children }: React.PropsWithChildren<{ en
     });
     const draftRecordRef = activeDraft?.seed.recordRef ?? null;
     const value = React.useMemo(() => lifetime && presentation ? {
-        serverId: lifetime.scope.serverId, presentation, draftRecordRef, open, openDraft, resumeDraft, toggleSwitcher,
-    } : null, [lifetime, presentation, draftRecordRef, open, openDraft, resumeDraft, toggleSwitcher]);
+        serverId: lifetime.scope.serverId, presentation, open, openDraft, resumeDraft, toggleSwitcher,
+    } : null, [lifetime, presentation, open, openDraft, resumeDraft, toggleSwitcher]);
     const openActionDraft = React.useCallback((options: Readonly<{ draftId: string; recordRef?: CurrentUiContextRecordRef }>) => (
         lifetime ? openDraft(lifetime.scope, {
             params: { draftId: options.draftId },
@@ -656,7 +656,7 @@ export function SideChatHost({ enabled, children }: React.PropsWithChildren<{ en
     </React.Suspense> : null;
     const sideChatDocked = draftDocked || layout.expandedDockSessionId !== null;
 
-    return <SideChatContext.Provider value={value}>
+    return <SideChatContext.Provider value={value}><SideChatDraftRecordContext.Provider value={draftRecordRef}>
         <SideChatDesktopBreakpointSync store={desktopStore} presentation={presentation} />
         <View style={styles.shell}>
             <View style={styles.columns}>
@@ -711,7 +711,7 @@ export function SideChatHost({ enabled, children }: React.PropsWithChildren<{ en
                     recordDraft={activeSwitcher.recordDraft} onNew={openNew} /> : null}
             </> : null}
         </View>
-    </SideChatContext.Provider>;
+    </SideChatDraftRecordContext.Provider></SideChatContext.Provider>;
 }
 
 /** Isolated leaves so safe-area inset or theme updates never re-render `SideChatHost` or re-run host layout selectors. */

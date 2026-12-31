@@ -11,8 +11,6 @@ export type SideChatTarget = SessionAddress;
 type SideChatControls = Readonly<{
     serverId: string;
     presentation?: SideChatPresentation;
-    /** The record the open, unsent chat was opened for. */
-    draftRecordRef?: CurrentUiContextRecordRef | null;
     open(target: SideChatTarget, recordRef?: CurrentUiContextRecordRef, isCurrent?: () => boolean): Promise<SideChatOpenResult>;
     openDraft(scope: ServerAccountScope, input: Readonly<{
         params: NewSessionHostParams;
@@ -24,6 +22,9 @@ type SideChatControls = Readonly<{
 }>;
 
 export const SideChatContext = React.createContext<SideChatControls | null>(null);
+
+/** The record the open, unsent chat was opened for. Apart from the controls, so opening a chat never restarts a plugin page. */
+export const SideChatDraftRecordContext = React.createContext<CurrentUiContextRecordRef | null>(null);
 
 export function useSideChat(): SideChatControls | null {
     return React.useContext(SideChatContext);
@@ -57,7 +58,7 @@ export function useSideChatRecordSession(sideChat: SideChatControls | null, reco
 /** The selected Session and whether this record has a sent or unsent chat open. */
 export function useSideChatForRecord(sideChat: SideChatControls | null, record: CurrentUiContextRecordRef | null) {
     const session = useSideChatRecordSession(sideChat, record);
-    const draft = sideChat?.draftRecordRef;
+    const draft = React.useContext(SideChatDraftRecordContext);
     const open = session !== null || Boolean(record && draft && draft.kind === record.kind && draft.id === record.id);
     return { session, open };
 }
