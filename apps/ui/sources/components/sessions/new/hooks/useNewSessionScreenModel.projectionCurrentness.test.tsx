@@ -251,33 +251,6 @@ installNewSessionScreenModelCommonModuleMocks({
             },
         });
     },
-    unistyles: async () => {
-        const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
-        return createUnistylesMock({
-            theme: {
-                colors: {
-                    text: '#000',
-                    textSecondary: '#666',
-                    shadow: { color: '#000' },
-                    modal: { border: '#ddd' },
-                    button: { primary: { background: '#00f', tint: '#fff' } },
-                    groupped: { sectionTitle: '#999', background: '#fff' },
-                    input: { background: '#fff', placeholder: '#999' },
-                    radio: { active: '#00f' },
-                    divider: '#ddd',
-                    surface: '#fff',
-                    surfaceHigh: '#f2f2f2',
-                    surfaceHighest: '#e9e9e9',
-                    surfacePressed: '#ececec',
-                    surfacePressedOverlay: '#eee',
-                    surfaceSelected: '#f7f7f7',
-                    accent: { blue: '#00f' },
-                    textDestructive: '#c00',
-                },
-            },
-            rt: { themeName: 'light' },
-        });
-    },
     text: async () => {
         const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
         return createTextModuleMock({ translate: (key) => key });
