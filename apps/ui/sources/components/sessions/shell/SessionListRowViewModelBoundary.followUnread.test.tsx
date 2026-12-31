@@ -93,7 +93,7 @@ it('shows a responsible person who only follows by default what is unread, and w
     try {
         await vi.waitFor(() => expect(storage.getState().isDataReady).toBe(true));
         publish(rows);
-        const items = Object.keys(rows).map(sessionId => ({ type: 'session', sessionId, serverId, groupKey: 'active', groupKind: 'status', pinned: false,
+        const items = Object.keys(rows).map(sessionId => ({ type: 'session', sessionId, serverId, groupKey: 'active', groupKind: 'active', pinned: false,
         }) satisfies Partial<Extract<SessionListIndexItem, { type: 'session' }>> as Extract<SessionListIndexItem, { type: 'session' }>);
         const matching = vi.spyOn(ruleMatching, 'readActivitySessionRuleMatches');
         const screen = await renderScreen(<ActivityPersonalSessionMembershipProvider enabled>

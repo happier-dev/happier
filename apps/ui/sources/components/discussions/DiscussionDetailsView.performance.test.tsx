@@ -1477,7 +1477,7 @@ it.each(['standalone', 'embedded', 'phone'] as const)('opens a finished conversa
             // The way back a covering page draws itself (a Task's "From …") opens the Discussion it covers.
             await open();
             const { createPluginSurfaceLocalHostHandlers } = await import('@/components/plugins/surfaces/pluginSurfaceLocalHostHandlers');
-            const taskPage = { pluginId: 'happier.triage', contributionId: 'tasks', surfaceId: 'task', placement: 'details' as const,
+            const taskPage = { pluginId: 'happier.triage', contributionId: 'tasks', surfaceId: 'task', placement: 'appSurface' as const,
                 platform: 'web' as const, channel: 'internal' as const, resourceScope: [], diagnostics: [] };
             await act(async () => {
                 expect(await createPluginSurfaceLocalHostHandlers({ surfaceContext: taskPage }).openResource!({ version: 1, requestId: 'back',
