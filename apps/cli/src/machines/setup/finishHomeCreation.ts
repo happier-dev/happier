@@ -15,7 +15,7 @@ import type { finishOwnCreationSetup } from './managedCreationSetup';
 
 const homeCreationAnswer = answerReader(ManagedHomeCreationOutputV1Schema);
 
-/** The Home keeps a Run only for an Account without encryption. This computer's own sign-in decides that, not the Home's word. */
+/** The Home keeps a Session or Run only for an Account without encryption. This computer's own sign-in decides that, not the Home's word. */
 async function refuseEncryptedAccount({ credentials, serverHttpBaseUrl, signal }: HomeCreationHost): Promise<ActionExecuteFailure | null> {
   const errorCode = 'account_mode_downgrade_unverified';
   try {
@@ -58,8 +58,8 @@ export async function finishHomeCreation(input: HomeCreationHost & Readonly<{
     if (failure) await post({ requestId, errorCode: failure.errorCode });
     return;
   }
+  if (!failure && agentStart) failure = await refuseEncryptedAccount(input);
   const runStart = readManagedAcquireRunStartV1(agentStart);
-  if (!failure && runStart) failure = await refuseEncryptedAccount(input);
   if (!failure && runStart) {
     const { input: start, project } = bindManagedRunStartV1(runStart, { homeId, managedId, machineId });
     const { originSessionId } = runStart;
