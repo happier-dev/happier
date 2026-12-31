@@ -1750,18 +1750,9 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
   } finally {
     stopObservingRun?.();
     try {
-      if (runId) {
-        phase = 'cleanup_run_stop';
-        if (bridge) await bridge.stop(runId);
-        else await rpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_STOP,
-          { runId }, { verifiedPeerAuthority: 'present_user' });
-        phase = 'cleanup_run_wait';
-        if (bridge) await bridge.waitForTerminal(runId);
-        else await rpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_WAIT,
-          { runId }, { verifiedPeerAuthority: 'present_user' });
-      }
-    } finally {
+      phase = 'cleanup_run_host';
       await bridge?.dispose();
+    } finally {
       inventory.dispose();
       phase = 'cleanup_session';
       try { await stopParentRuntime?.(); }
