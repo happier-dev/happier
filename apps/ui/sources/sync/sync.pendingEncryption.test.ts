@@ -10,7 +10,7 @@ import { loadPendingOutboxForSession, savePendingOutboxMessage } from '@/sync/do
 import { storage } from '@/sync/domains/state/storage';
 import { buildTrustedHostSessionInputAdmissionV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 
-it.each(['read', 'discard', 'block', 'restore', 'deleteDiscarded', 'reorder', 'withdraw'] as const)(
+it.each(['read', 'discard', 'block', 'restore', 'deleteDiscarded', 'reorder', 'withdraw', 'replay'] as const)(
     'opens queued plugin input with its captured Home reader after %s', async operation => {
     const sessionId = 'pending-owner-home';
     const localId = 'plugin-input-v1:pending-owner-home';
@@ -35,7 +35,7 @@ it.each(['read', 'discard', 'block', 'restore', 'deleteDiscarded', 'reorder', 'w
         ...(startsDiscarded && id === localId ? { status: 'discarded', discardedAt: 2, discardedReason: 'manual' } : {}),
     }));
     const survivorRow = rows[1]!;
-    if (operation === 'withdraw') rows = rows.slice(0, 1);
+    if (operation === 'withdraw' || operation === 'replay') rows = rows.slice(0, 1);
     const homes = await serveActionHomes({
         homes: [
             { key: 'owner', serverUrl: 'https://pending-owner.test', accountId: 'pending-owner', accountMode: 'e2ee',
@@ -61,7 +61,11 @@ it.each(['read', 'discard', 'block', 'restore', 'deleteDiscarded', 'reorder', 'w
                 rows = [survivorRow];
                 return Response.json({ ok: true, outcome: 'delivery_unknown' });
             }
-            if (operation === 'withdraw' && request.path === `/v2/sessions/${sessionId}/messages/by-local-id/${encodeURIComponent(localId)}`) {
+            if (operation === 'replay' && request.path === pendingPath && request.method === 'POST') {
+                rows = [...rows, survivorRow];
+                return Response.json({ error: 'refused' }, { status: 403 });
+            }
+            if ((operation === 'withdraw' || operation === 'replay') && request.path === `/v2/sessions/${sessionId}/messages/by-local-id/${encodeURIComponent(localId)}`) {
                 return Response.json({ error: 'Message not found' }, { status: 404 });
             }
             if (request.path.startsWith(pendingPath + '/') && request.method !== 'GET') {
@@ -84,7 +88,7 @@ it.each(['read', 'discard', 'block', 'restore', 'deleteDiscarded', 'reorder', 'w
             id: sessionId, serverId: owner.id, encryptionMode: 'e2ee', pendingCount: 1, pendingVersion: 1,
         })], { source: 'ordinary', mode: 'replace' });
         const { sync } = await import('./sync');
-        await sync.fetchPendingMessages(sessionId);
+        if (operation !== 'replay') await sync.fetchPendingMessages(sessionId);
         const options = { serverId: owner.id };
         if (operation === 'discard') await sync.discardPendingMessage(sessionId, localId, options);
         if (operation === 'block') await sync.blockPendingDelivery(sessionId, localId, 'runtime_config_blocked', options);
@@ -106,6 +110,19 @@ it.each(['read', 'discard', 'block', 'restore', 'deleteDiscarded', 'reorder', 'w
             expect(homes.httpRequests).toContainEqual(expect.objectContaining({
                 home: 'owner', method: 'POST', path: `/v2/sessions/${sessionId}/pending/${encodeURIComponent(localId)}/withdraw`,
             }));
+            expect(await loadPendingOutboxForSession(sessionId, scope)).toEqual([]);
+        }
+        if (operation === 'replay') {
+            const scope = { serverId: owner.id, accountId: 'pending-owner' };
+            const text = 'queued on the owning Home';
+            await savePendingOutboxMessage({
+                sessionId, localId, text, createdAt: 1,
+                rawRecord: { role: 'user', content: { type: 'text', text } },
+                request: { v: 1, body: JSON.stringify({ localId, ciphertext, messageRole: 'user', requestedAction: { v: 1, kind: 'send_now' } }) },
+            }, scope);
+
+            await sync.schedulePendingOutboxOperationRetry({ sessionId, localId, outboxScope: scope }, Promise.resolve());
+
             expect(await loadPendingOutboxForSession(sessionId, scope)).toEqual([]);
         }
         const survivor = storage.getState().sessionPending[sessionId]?.messages.find(message => message.localId === survivorId);

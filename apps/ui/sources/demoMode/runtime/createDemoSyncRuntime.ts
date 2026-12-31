@@ -147,7 +147,7 @@ export function createDemoSyncRuntime(story: DemoStory, sessions: ReturnType<typ
         readPluginAccountDeclarationBodies: async () => [],
         invalidateSessionListSnapshot: noop,
         retireSessionListSnapshot: () => 'idle' as const,
-        schedulePendingOutboxOperationRetry: noop,
+        schedulePendingOutboxOperationRetry: () => undefined,
         isSessionTargetRemoteToActiveServer: () => false,
         applySessionMetadataLocally: (sessionId, project) => {
             const session = storage.getState().sessions[sessionId];

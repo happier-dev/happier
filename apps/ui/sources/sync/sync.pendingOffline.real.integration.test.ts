@@ -32,6 +32,7 @@ import {
 } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
+import { readServerFetchWriteTimeoutMs } from '@/sync/runtime/connectivity/serverReachabilityTuning';
 import { loadPendingOutboxForSession, removePendingOutboxMessage, savePendingOutboxMessage } from '@/sync/domains/state/pendingOutboxPersistence';
 
 const originalHomeIdentity = 'srv_01234567890123456789012345678901';
@@ -75,7 +76,8 @@ async function openHome() {
     const sessionPath = `/v2/sessions/${sessionId}`;
     const pendingPath = `${sessionPath}/pending`;
     const transcriptLookupPath = `${sessionPath}/messages/by-local-id/`;
-    const snapshot = createSessionFixture({ id: sessionId, ownerAccountId: owner.id, metadata, active: true, activeAt: row.lastActiveAt.getTime(),
+    const snapshot = createSessionFixture({ id: sessionId, ownerAccountId: owner.id,
+        metadata: { path: metadata.path, host: metadata.host, homeDir: metadata.homeDir, machineId: machine.id }, active: true, activeAt: row.lastActiveAt.getTime(),
         pendingVersion: 0, pendingCount: 0 });
     const token = await createAccountTokenForTests(owner.id, { kind: 'account', authority: 'present_user', signIn: 'new' });
     const app = createAuthenticatedTestApp({ authentication: 'real' });
@@ -156,7 +158,10 @@ async function openHome() {
                     const gate = pendingPostGate;
                     pendingPostGate = undefined;
                     gate.entered.resolve();
-                    await gate.release.promise;
+                    await new Promise<void>((resolve, reject) => {
+                        void gate.release.promise.then(resolve);
+                        request.signal?.addEventListener('abort', () => reject(new TypeError('Failed to fetch')), { once: true });
+                    });
                     if (gate.fail) throw new TypeError('Failed to fetch');
                 }
                 if (request.method === 'POST' && request.path.startsWith(pendingPath) && pendingPostFailure !== null) {
@@ -311,7 +316,7 @@ async function openHome() {
 function controlRetryClock() {
     // Let SQLite and IndexedDB perform their real asynchronous I/O.
     vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
-    onTestFinished(() => vi.useRealTimers());
+    onTestFinished(() => { vi.useRealTimers(); });
 }
 
 const backoffsBeforeFinalAttempt = [1_250, 2_250, 4_250, 8_250, 16_250];
@@ -502,6 +507,7 @@ it('fails a Run replay on an unsupported Home without an arrival read', async ()
     await removePendingOutboxMessage(home.sessionId, home.localId, home.scope, 'enqueue');
     await savePendingOutboxMessage({
         ...original,
+        operation: 'enqueue',
         request: {
             v: 1,
             recipient: home.runRecipient,
@@ -652,6 +658,23 @@ it('reserves one reconnect wake while the older attempt still has no result', as
     } finally {
         held.release();
     }
+
+    await vi.waitFor(async () => expect(await home.outbox()).toEqual([]), { timeout: 500 });
+    expect(home.acceptedBodies).toHaveLength(1);
+    await home.settleAtHome();
+});
+
+it('delivers after reconnect when the older attempt never gets an answer', async () => {
+    const home = await openHome();
+    controlRetryClock();
+    home.disconnect();
+    await home.send();
+    home.restoreLink();
+    const held = home.holdNextPost();
+    await vi.advanceTimersByTimeAsync(1_250);
+    await held.entered;
+    await home.reconnect();
+    await vi.advanceTimersByTimeAsync(readServerFetchWriteTimeoutMs());
 
     await vi.waitFor(async () => expect(await home.outbox()).toEqual([]), { timeout: 500 });
     expect(home.acceptedBodies).toHaveLength(1);

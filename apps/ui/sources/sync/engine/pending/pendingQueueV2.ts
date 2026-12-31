@@ -260,17 +260,11 @@ type PendingMutationEqualityTagOwner = Readonly<{
     deriveInputEqualityTagV1: (canonicalIntent: string) => string;
 }>;
 
-/** An edit re-seals the whole record and re-derives its mutation tag, so it needs the full reader. */
+/** Sending may reopen the Home's queue; an edit re-seals the whole record. Both need the full reader. */
 type PendingQueueUpdateEncryption = Readonly<{
     getSessionEncryption: (
         sessionId: string,
     ) => SessionEncryption | null | undefined | Promise<SessionEncryption | null | undefined>;
-}>;
-
-export type PendingQueueEncryption = Readonly<{
-    getSessionEncryption: (
-        sessionId: string,
-    ) => PendingQueueSessionEncryption | null | undefined | Promise<PendingQueueSessionEncryption | null | undefined>;
 }>;
 
 export async function setPendingMessageSendState(
@@ -2793,7 +2787,7 @@ type PendingEnqueueCommitOutcome = Readonly<{
     cancelled: boolean;
     alreadySettled?: boolean;
     retainedForRetry?: true;
-    wireIndeterminate?: true;
+    wireIndeterminate?: boolean;
     didWrite?: boolean;
     terminal?: boolean;
     pendingActivationAuthorization?: PendingActivationAuthorizationV1;
@@ -2811,7 +2805,7 @@ async function enqueuePendingMessageV2Owned(params: {
     displayText?: string;
     localId?: string;
     deliveryMode?: 'external_handoff';
-    encryption: PendingQueueEncryption | null;
+    encryption: PendingQueueUpdateEncryption | null;
     wakeProofCredentials?: AuthCredentials | null;
     metaOverrides?: Record<string, unknown>;
     hostAdmissionOrigin?: SessionMessageHostAdmissionOrigin;

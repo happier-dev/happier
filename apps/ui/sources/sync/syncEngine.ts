@@ -6452,9 +6452,11 @@ class Sync {
                 } else {
                     await runWithServerRequestAuthorityForServerAccountScope({
                         scope: params.outboxScope, activeRequest: this.createSessionRequest(params.sessionId),
-                    }, async (authority) => retry(authority.request, resolvePendingInputServerWireMode(
+                    }, async (authority) => retry(createPendingQueueRequest({
+                        request: authority.request, writeTimeoutMs: readServerFetchWriteTimeoutMs(),
+                    }), resolvePendingInputServerWireMode(
                         await getServerFeaturesSnapshot({ serverId: params.outboxScope.serverId }),
-                    ), authority.context.credentials, authority.context.encryption));
+                    ), authority.context.credentials, createScopedSessionEncryptionSource(authority.context)));
                 }
             } catch (error) {
                 if (entry.timer !== null) clearTimeout(entry.timer);
