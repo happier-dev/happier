@@ -22,19 +22,14 @@ import type { AccountEncryptionReadUsage } from '@/sync/api/account/apiAccountEn
 import { openAccountScopedStoredContentWithHistory } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import {
     assertSessionFollowRulesScope,
-    cloneConditionalJsonValue,
+    readSessionFollowConditionalJson,
     readSessionFollowRuleCensus,
     resolveSessionFollowConditionalScope,
     type SessionFollowReadInputs,
     type SessionFollowRulesSnapshot,
 } from './sessionFollowRulesApi';
 import {
-    buildHttpConditionalCacheKey,
-    deleteConditionalHttpCacheEntry,
     invalidateConditionalHttpCacheForScope,
-    readConditionalHttpCache,
-    runCoalescedConditionalHttpRequest,
-    writeConditionalHttpCache,
     type ResolvedHttpConditionalScope,
 } from '@/sync/api/httpConditionalCache';
 import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
@@ -175,51 +170,9 @@ async function sendFollowRequest(params: Readonly<{
         return { kind: 'ok', value: payload };
     }
 
-    const cacheKey = buildHttpConditionalCacheKey(scope, params.request.path);
-    const result = await runCoalescedConditionalHttpRequest<SessionFollowApiResult<unknown>>(
-        cacheKey,
-        async (sharedSignal, isRequestCurrent) => {
-            const cached = readConditionalHttpCache<unknown>(cacheKey);
-            const response = await params.send(params.request.path, {
-                method: 'GET',
-                ...(cached ? { headers: { 'If-None-Match': cached.etag } } : {}),
-                signal: sharedSignal,
-            });
-            if (response.status === 304) {
-                if (!cached) {
-                    deleteConditionalHttpCacheEntry(cacheKey);
-                    return UNAVAILABLE;
-                }
-                const refreshedEtag = response.headers?.get?.('etag')?.trim();
-                if (isRequestCurrent() && !sharedSignal.aborted && refreshedEtag && refreshedEtag !== cached.etag) {
-                    writeConditionalHttpCache(scope, cacheKey, { etag: refreshedEtag, value: cached.value });
-                }
-                return { kind: 'ok', value: cached.value };
-            }
-            if (!response.ok) {
-                if (response.status === 401 || response.status === 403) {
-                    invalidateConditionalHttpCacheForScope(scope);
-                } else if (isRequestCurrent() && response.status === 404) {
-                    deleteConditionalHttpCacheEntry(cacheKey);
-                }
-                const payload: unknown = await response.json();
-                return mapFailure(response.status, payload);
-            }
-            const payload: unknown = await response.json();
-            if (isRequestCurrent() && !sharedSignal.aborted) {
-                const responseEtag = response.headers?.get?.('etag')?.trim();
-                writeConditionalHttpCache(
-                    scope,
-                    cacheKey,
-                    responseEtag ? { etag: responseEtag, value: cloneConditionalJsonValue(payload) } : null,
-                );
-            }
-            return { kind: 'ok', value: payload };
-        },
-        params.signal,
-    );
+    const read = await readSessionFollowConditionalJson({ scope, path: params.request.path, request: params.send, signal: params.signal });
     if (!params.isCurrent()) return UNAVAILABLE;
-    return result.kind === 'ok' ? { kind: 'ok', value: cloneConditionalJsonValue(result.value) } : result;
+    return read.ok ? { kind: 'ok', value: read.payload } : mapFailure(read.status, read.payload);
 }
 
 /** Explicit private Account relations only; this does not claim a rule census. */

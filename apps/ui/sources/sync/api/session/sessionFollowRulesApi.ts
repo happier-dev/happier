@@ -59,6 +59,70 @@ export function resolveSessionFollowConditionalScope(params: Readonly<{
     });
 }
 
+export type SessionFollowConditionalJson = Readonly<{ ok: true; payload: unknown }>
+    | Readonly<{ ok: false; status: number; payload: unknown }>;
+
+/**
+ * The one conditional read of a Follow route. Readers of the same route join one request in flight,
+ * so they all receive this shape; each maps it to its own result afterwards.
+ */
+export async function readSessionFollowConditionalJson(params: Readonly<{
+    scope: ResolvedHttpConditionalScope;
+    path: string;
+    request(path: string, init?: RequestInit): Promise<Response>;
+    signal?: AbortSignal;
+}>): Promise<SessionFollowConditionalJson> {
+    const { scope, path } = params;
+    const cacheKey = buildHttpConditionalCacheKey(scope, path);
+    const result = await runCoalescedConditionalHttpRequest<SessionFollowConditionalJson>(
+        cacheKey,
+        async (sharedSignal, isRequestCurrent) => {
+            const cached = readConditionalHttpCache<unknown>(cacheKey);
+            const response = await params.request(path, {
+                method: 'GET',
+                ...(cached ? { headers: { 'If-None-Match': cached.etag } } : {}),
+                signal: sharedSignal,
+            });
+            if (response.status === 304) {
+                if (!cached) {
+                    deleteConditionalHttpCacheEntry(cacheKey);
+                    return { ok: false, status: 304, payload: null };
+                }
+                const refreshedEtag = response.headers?.get?.('etag')?.trim();
+                if (isRequestCurrent() && !sharedSignal.aborted && refreshedEtag && refreshedEtag !== cached.etag) {
+                    writeConditionalHttpCache(scope, cacheKey, { etag: refreshedEtag, value: cached.value });
+                }
+                return { ok: true, payload: cached.value };
+            }
+            if (!response.ok) {
+                if (response.status === 401 || response.status === 403) {
+                    invalidateConditionalHttpCacheForScope(scope);
+                } else if (isRequestCurrent() && response.status === 404) {
+                    deleteConditionalHttpCacheEntry(cacheKey);
+                }
+                return { ok: false, status: response.status, payload: await response.json().catch(() => null) };
+            }
+            const payload: unknown = await response.json();
+            if (isRequestCurrent() && !sharedSignal.aborted) {
+                const responseEtag = response.headers?.get?.('etag')?.trim();
+                writeConditionalHttpCache(
+                    scope,
+                    cacheKey,
+                    responseEtag ? { etag: responseEtag, value: cloneConditionalJsonValue(payload) } : null,
+                );
+            }
+            return { ok: true, payload };
+        },
+        params.signal,
+    );
+    return result.ok ? { ok: true, payload: cloneConditionalJsonValue(result.payload) } : result;
+}
+
+function sessionFollowReadFailure(status: number): Error {
+    return new Error(status === 401 ? 'unauthorized' : status === 403 ? 'forbidden'
+        : status === 404 ? 'unsupported' : 'unreachable');
+}
+
 export type OpenedSessionFollowRule = OpenedSessionFollowRuleV1;
 export type SessionFollowRulesSnapshot = Readonly<{ status: 'ready'; accountId?: string; rules: readonly OpenedSessionFollowRule[];
     defaultPreferences?: SessionAutoFollowPreferencesV1 }>
@@ -109,56 +173,15 @@ export async function readSessionFollowRuleCensus(params: Readonly<{
     } else if (!scope) {
         const response = await params.request(SESSION_FOLLOW_RULES_ROUTE_V1, { method: 'GET', signal: params.signal });
         params.assertCurrent();
-        if (!response.ok) throw new Error(response.status === 401 ? 'unauthorized' : response.status === 403 ? 'forbidden'
-            : response.status === 404 ? 'unsupported' : 'unreachable');
+        if (!response.ok) throw sessionFollowReadFailure(response.status);
         value = ListSessionFollowRulesResponseV1Schema.parse(await response.json());
         params.assertCurrent();
     } else {
-        const cacheKey = buildHttpConditionalCacheKey(scope, SESSION_FOLLOW_RULES_ROUTE_V1);
-        const wireValue = await runCoalescedConditionalHttpRequest<ListSessionFollowRulesResponseV1>(
-            cacheKey,
-            async (sharedSignal, isRequestCurrent) => {
-                const cached = readConditionalHttpCache<ListSessionFollowRulesResponseV1>(cacheKey);
-                const response = await params.request(SESSION_FOLLOW_RULES_ROUTE_V1, {
-                    method: 'GET',
-                    ...(cached ? { headers: { 'If-None-Match': cached.etag } } : {}),
-                    signal: sharedSignal,
-                });
-                if (response.status === 304) {
-                    if (!cached) {
-                        deleteConditionalHttpCacheEntry(cacheKey);
-                        throw new Error('unreachable');
-                    }
-                    const refreshedEtag = response.headers?.get?.('etag')?.trim();
-                    if (isRequestCurrent() && !sharedSignal.aborted && refreshedEtag && refreshedEtag !== cached.etag) {
-                        writeConditionalHttpCache(scope, cacheKey, { etag: refreshedEtag, value: cached.value });
-                    }
-                    return cached.value;
-                }
-                if (!response.ok) {
-                    if (response.status === 401 || response.status === 403) {
-                        invalidateConditionalHttpCacheForScope(scope);
-                    } else if (isRequestCurrent() && response.status === 404) {
-                        deleteConditionalHttpCacheEntry(cacheKey);
-                    }
-                    throw new Error(response.status === 401 ? 'unauthorized' : response.status === 403 ? 'forbidden'
-                        : response.status === 404 ? 'unsupported' : 'unreachable');
-                }
-                const parsed = ListSessionFollowRulesResponseV1Schema.parse(await response.json());
-                if (isRequestCurrent() && !sharedSignal.aborted) {
-                    const responseEtag = response.headers?.get?.('etag')?.trim();
-                    writeConditionalHttpCache(
-                        scope,
-                        cacheKey,
-                        responseEtag ? { etag: responseEtag, value: cloneConditionalJsonValue(parsed) } : null,
-                    );
-                }
-                return parsed;
-            },
-            params.signal,
-        );
+        const read = await readSessionFollowConditionalJson({ scope, path: SESSION_FOLLOW_RULES_ROUTE_V1,
+            request: params.request, signal: params.signal });
         params.assertCurrent();
-        value = cloneConditionalJsonValue(wireValue);
+        if (!read.ok) throw sessionFollowReadFailure(read.status);
+        value = ListSessionFollowRulesResponseV1Schema.parse(read.payload);
     }
     const history = createAccountScopedStoredContentHistoryReader(params.readPredecessorHistory);
     try {
@@ -246,56 +269,14 @@ async function runAcquireSessionFollowRules(serverId: string, signal: AbortSigna
                 if (!conditionalScope) {
                     const response = await context.request(SESSION_FOLLOW_HTTP_PATHS_V1.preferences, { method: 'GET', signal });
                     context.assertCurrent();
-                    if (!response.ok) throw new Error(response.status === 401 ? 'unauthorized'
-                        : response.status === 403 ? 'forbidden' : response.status === 404 ? 'unsupported' : 'unreachable');
+                    if (!response.ok) throw sessionFollowReadFailure(response.status);
                     return SessionAutoFollowPreferencesResponseSchema.parse(await response.json());
                 }
-                const prefsCacheKey = buildHttpConditionalCacheKey(conditionalScope, SESSION_FOLLOW_HTTP_PATHS_V1.preferences);
-                const wirePrefs = await runCoalescedConditionalHttpRequest<unknown>(
-                    prefsCacheKey,
-                    async (sharedSignal, isRequestCurrent) => {
-                        const cachedPrefs = readConditionalHttpCache<unknown>(prefsCacheKey);
-                        const response = await context.request(SESSION_FOLLOW_HTTP_PATHS_V1.preferences, {
-                            method: 'GET',
-                            ...(cachedPrefs ? { headers: { 'If-None-Match': cachedPrefs.etag } } : {}),
-                            signal: sharedSignal,
-                        });
-                        if (response.status === 304) {
-                            if (!cachedPrefs) {
-                                deleteConditionalHttpCacheEntry(prefsCacheKey);
-                                throw new Error('unreachable');
-                            }
-                            const refreshedEtag = response.headers?.get?.('etag')?.trim();
-                            if (isRequestCurrent() && !sharedSignal.aborted && refreshedEtag && refreshedEtag !== cachedPrefs.etag) {
-                                writeConditionalHttpCache(conditionalScope, prefsCacheKey, { etag: refreshedEtag, value: cachedPrefs.value });
-                            }
-                            return cachedPrefs.value;
-                        }
-                        if (!response.ok) {
-                            if (response.status === 401 || response.status === 403) {
-                                invalidateConditionalHttpCacheForScope(conditionalScope);
-                            } else if (isRequestCurrent() && response.status === 404) {
-                                deleteConditionalHttpCacheEntry(prefsCacheKey);
-                            }
-                            throw new Error(response.status === 401 ? 'unauthorized'
-                                : response.status === 403 ? 'forbidden' : response.status === 404 ? 'unsupported' : 'unreachable');
-                        }
-                        const payload: unknown = await response.json();
-                        SessionAutoFollowPreferencesResponseSchema.parse(payload);
-                        if (isRequestCurrent() && !sharedSignal.aborted) {
-                            const responseEtag = response.headers?.get?.('etag')?.trim();
-                            writeConditionalHttpCache(
-                                conditionalScope,
-                                prefsCacheKey,
-                                responseEtag ? { etag: responseEtag, value: cloneConditionalJsonValue(payload) } : null,
-                            );
-                        }
-                        return payload;
-                    },
-                    signal,
-                );
+                const read = await readSessionFollowConditionalJson({ scope: conditionalScope,
+                    path: SESSION_FOLLOW_HTTP_PATHS_V1.preferences, request: context.request, signal });
                 context.assertCurrent();
-                return SessionAutoFollowPreferencesResponseSchema.parse(cloneConditionalJsonValue(wirePrefs));
+                if (!read.ok) throw sessionFollowReadFailure(read.status);
+                return SessionAutoFollowPreferencesResponseSchema.parse(read.payload);
             };
             const censusScopeKey = JSON.stringify([
                 'session-follow-rule-census-v1',
