@@ -11424,8 +11424,13 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.surface.automateUnavailable'
     | 'plugins.triage.surface.bulk.action'
     | 'plugins.triage.surface.bulk.cancel'
+    | 'plugins.triage.surface.bulk.card.oneSession'
+    | 'plugins.triage.surface.bulk.card.organiseWithAgent'
+    | 'plugins.triage.surface.bulk.card.sessionPerEntry'
+    | 'plugins.triage.surface.bulk.chosen'
     | 'plugins.triage.surface.bulk.composeRequiresNewSessionAuthoring'
     | 'plugins.triage.surface.bulk.dispatch'
+    | 'plugins.triage.surface.bulk.folderUnavailable'
     | 'plugins.triage.surface.bulk.instructionMissing'
     | 'plugins.triage.surface.bulk.label'
     | 'plugins.triage.surface.bulk.newSession'
@@ -11434,6 +11439,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.surface.bulk.noApplicableActions'
     | 'plugins.triage.surface.bulk.noEntriesAvailable'
     | 'plugins.triage.surface.bulk.oneSession'
+    | 'plugins.triage.surface.bulk.organiseWithAgent'
     | 'plugins.triage.surface.bulk.pin'
     | 'plugins.triage.surface.bulk.preparedWorkspaceUnsupported'
     | 'plugins.triage.surface.bulk.profileMissing'
@@ -11441,6 +11447,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.surface.bulk.promptInvalid'
     | 'plugins.triage.surface.bulk.promptMissing'
     | 'plugins.triage.surface.bulk.promptUnavailable'
+    | 'plugins.triage.surface.bulk.question'
     | 'plugins.triage.surface.bulk.resolving'
     | 'plugins.triage.surface.bulk.retry'
     | 'plugins.triage.surface.bulk.reviewStartUnsupported'
@@ -24214,8 +24221,13 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.surface.automateUnavailable",
   "plugins.triage.surface.bulk.action",
   "plugins.triage.surface.bulk.cancel",
+  "plugins.triage.surface.bulk.card.oneSession",
+  "plugins.triage.surface.bulk.card.organiseWithAgent",
+  "plugins.triage.surface.bulk.card.sessionPerEntry",
+  "plugins.triage.surface.bulk.chosen",
   "plugins.triage.surface.bulk.composeRequiresNewSessionAuthoring",
   "plugins.triage.surface.bulk.dispatch",
+  "plugins.triage.surface.bulk.folderUnavailable",
   "plugins.triage.surface.bulk.instructionMissing",
   "plugins.triage.surface.bulk.label",
   "plugins.triage.surface.bulk.newSession",
@@ -24224,6 +24236,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.surface.bulk.noApplicableActions",
   "plugins.triage.surface.bulk.noEntriesAvailable",
   "plugins.triage.surface.bulk.oneSession",
+  "plugins.triage.surface.bulk.organiseWithAgent",
   "plugins.triage.surface.bulk.pin",
   "plugins.triage.surface.bulk.preparedWorkspaceUnsupported",
   "plugins.triage.surface.bulk.profileMissing",
@@ -24231,6 +24244,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.surface.bulk.promptInvalid",
   "plugins.triage.surface.bulk.promptMissing",
   "plugins.triage.surface.bulk.promptUnavailable",
+  "plugins.triage.surface.bulk.question",
   "plugins.triage.surface.bulk.resolving",
   "plugins.triage.surface.bulk.retry",
   "plugins.triage.surface.bulk.reviewStartUnsupported",
