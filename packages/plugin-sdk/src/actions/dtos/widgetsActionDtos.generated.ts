@@ -464,15 +464,15 @@ export type WidgetsActionResultById = {
     readonly "widgets.definition.list": {
         definitions: {
             name: string;
-            inputSchema: PluginJsonSchemaV2;
             inputs: ActionDtoShape_1dad5fe622d870ea;
+            inputSchema: PluginJsonSchemaV2;
             sizeDeclaration: ActionDtoShape_48daa8eb28f950d8;
             artifactId: string;
             bodyKind: 'builtin' | 'declarative' | 'html' | 'installed';
             resources: ActionDtoShape_ced0351403049665[];
             description?: string | undefined;
-            publicPresentation?: ActionDtoShape_7e1460abd89ac8f8;
             sessionInputPath?: string | undefined;
+            publicPresentation?: ActionDtoShape_7e1460abd89ac8f8;
             connectedAccountPurposeBindings?: ActionDtoShape_9c09a8e66768188e;
             networkOverride?: ActionDtoShape_7c8e306f0573b8b7;
             author?: ActionDtoShape_effa6f255aef4879;

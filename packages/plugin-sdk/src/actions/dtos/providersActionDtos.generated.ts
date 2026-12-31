@@ -61,11 +61,11 @@ export type ProvidersActionInputById = {
         machineId?: string | undefined;
     };
     readonly "providers.connections.create_contribution": {
-        displayName: null | string;
         machineId?: string | undefined;
-        savedSecretId: null | string;
+        displayName: null | string;
         connectionId: string;
         action: 'createContribution';
+        savedSecretId: null | string;
         contributionKey: string;
         enable: boolean;
         authoringReview?: undefined | {
@@ -79,9 +79,9 @@ export type ProvidersActionInputById = {
         gatewayPlacement?: ActionDtoShape_8ca4a38154ecc653;
     };
     readonly "providers.connections.create_custom": {
-        savedSecretId: null | string;
         connectionId: string;
         action: 'createCustom';
+        savedSecretId: null | string;
         template: ActionDtoShape_606eac3cdd2b56d4;
         manualModels?: undefined | ActionDtoShape_171788ee781709df[];
         enable: boolean;
@@ -102,8 +102,8 @@ export type ProvidersActionInputById = {
         connectionId?: string | undefined;
     };
     readonly "providers.connections.update": {
-        displayName?: string | undefined;
         expectedRevision: number;
+        displayName?: string | undefined;
         connectionId: string;
         action: 'update';
         deployment?: ActionDtoShape_8a38464082810d9b;
@@ -146,9 +146,9 @@ export type ProvidersActionInputById = {
     };
     readonly "providers.connections.secrets.bind": {
         scope: 'account' | 'machine';
-        savedSecretId: null | string;
         connectionId: string;
         action: 'bindSecret';
+        savedSecretId: null | string;
         credentialSlotId: string;
         machineId?: string | undefined;
     };
@@ -158,8 +158,8 @@ export type ProvidersActionInputById = {
     };
     readonly "providers.models.projection": {
         mode?: 'management' | 'native_inventory' | 'picker' | undefined;
-        application?: ActionDtoShape_60aff03e69a6ecab;
         connectedAccountTarget?: ActionDtoShape_d6cdae8f0954230c;
+        application?: ActionDtoShape_60aff03e69a6ecab;
         agentTargetKey: string;
         nativeSource?: ActionDtoShape_1e52173b2f5af9e7;
         connectedServices?: ActionDtoShape_545fef31e0a5b41d;
