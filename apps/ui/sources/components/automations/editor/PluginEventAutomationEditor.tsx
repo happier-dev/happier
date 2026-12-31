@@ -16,6 +16,12 @@ import { ListPresentationProvider } from '@/components/ui/lists/listPresentation
 import { Modal } from '@/modal';
 import { captureActiveServerAccountScopeLifetime, type ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { t } from '@/text';
+import { PluginUiProjectionMachineObservers } from '@/components/appShell/plugins/PluginUiProjectionMachineObservers';
+import { ScopedPluginUiOriginPublicationContext, useScopedPluginAccountUiPublication, type ScopedPluginUiPublication } from '@/components/plugins/projection/useScopedPluginUiProjection';
+import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import { areServerAccountScopesEqual, serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
+import { useStorage } from '@/sync/domains/state/storage';
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useServerScopedMachineLabel } from '@/sync/store/hooks';
 import { TriggerEventDiagnostic } from '@/components/workflows/triggers/TriggerEventDiagnostic';
 import { PluginPresentedExecutionOriginProjectionDemand } from '@/sync/domains/machines/administration/usePluginExecutionOriginProjectionDemand';
@@ -195,6 +201,22 @@ export function InlinePluginEventEditor(props: Readonly<{
     );
 }
 
+function AddressedWatcherProjection(props: Readonly<{
+    binding: ScopedPluginUiPublication;
+}>) {
+    const { publication, accountLifetime } = props.binding;
+    const presented = useLayoutPresentationActive();
+    const readTargets = React.useCallback(() => publication.getSnapshot().projectionTargets, [publication]);
+    const targets = React.useSyncExternalStore(publication.subscribe, readTargets, readTargets);
+    const { serverId } = accountLifetime.scope;
+    const demandTargets = React.useMemo(() => targets.map(({ machineId }) => ({ serverIdentityId: serverId, machineId })), [serverId, targets]);
+    return <>
+        <PluginUiProjectionMachineObservers addressed accountLifetime={accountLifetime} serverId={serverId}
+            targets={targets} publication={publication} />
+        {presented && <PluginPresentedExecutionOriginProjectionDemand targets={demandTargets} accountLifetime={accountLifetime} />}
+    </>;
+}
+
 /**
  * The one row-scoped Event editor used by every plural Automation surface.
  * Its model is mounted for the exact active row, so changing another row can
@@ -224,6 +246,28 @@ export function PluginEventAutomationEditor(props: Readonly<{
     presentation?: PluginEventEditorPresentation;
     folderSetup?: boolean;
 }>) {
+    const { binding: credentialLifetime } = useServerCredentialAccountScopeBinding(props.accountLifetime === undefined ? props.serverId : null);
+    const activeScope = useStorage(state => state.profileScope);
+    const accountLifetime = props.accountLifetime !== undefined ? props.accountLifetime
+        : props.serverId ? credentialLifetime : captureActiveServerAccountScopeLifetime();
+    const onActiveHome = accountLifetime !== null && areServerAccountScopesEqual(accountLifetime.scope, activeScope);
+    const parentPublication = React.useContext(ScopedPluginUiOriginPublicationContext);
+    const addressedPublication = accountLifetime && parentPublication
+        && areServerAccountScopesEqual(parentPublication.accountLifetime.scope, accountLifetime.scope) ? parentPublication : null;
+    const localPublication = useScopedPluginAccountUiPublication(onActiveHome || addressedPublication ? null : accountLifetime);
+    const watcherPublication = onActiveHome ? undefined : addressedPublication ?? localPublication;
+    return <>
+        {localPublication && <AddressedWatcherProjection key={serverAccountScopeKeySuffix(localPublication.accountLifetime.scope)}
+            binding={localPublication} />}
+        <BoundPluginEventAutomationEditor {...props} accountLifetime={accountLifetime} watcherPublication={watcherPublication} />
+    </>;
+}
+
+function BoundPluginEventAutomationEditor(props: React.ComponentProps<typeof PluginEventAutomationEditor> & Readonly<{
+    accountLifetime: ActiveServerAccountScopeLifetime | null;
+    watcherPublication: ScopedPluginUiPublication | null | undefined;
+}>) {
+    const { accountLifetime, watcherPublication } = props;
     const currentSeed = React.useMemo(() => {
         if (!props.value || !('sourceInstanceId' in props.value)) return props.seed;
         const seed = props.seed
@@ -235,7 +279,6 @@ export function PluginEventAutomationEditor(props: Readonly<{
             });
         return props.observationOnly ? { ...seed, source: { ...seed.source, observationOnly: props.observationOnly } } : seed;
     }, [props.automationId, props.clientId, props.observationOnly, props.seed, props.value]);
-    const accountLifetime = props.accountLifetime === undefined ? captureActiveServerAccountScopeLifetime() : props.accountLifetime;
     const [endpointPlacement, setEndpointPlacement] = React.useState<Readonly<{
         seed: PluginEventAutomationEditSeed | null;
         lifetime: ActiveServerAccountScopeLifetime;
@@ -267,7 +310,7 @@ export function PluginEventAutomationEditor(props: Readonly<{
     const projection = useDaemonMergedProjectionInputs({
         machineId,
         serverId: props.serverId,
-        accountLifetime: props.accountLifetime,
+        accountLifetime,
         enabled: Boolean(machineId),
         sections: PLUGIN_EVENT_AUTOMATION_SECTIONS,
         refreshKey: catalogRefresh,
@@ -275,7 +318,8 @@ export function PluginEventAutomationEditor(props: Readonly<{
     const model = usePluginEventAutomationComposer({
         machineId,
         serverId: props.serverId,
-        accountLifetime: props.accountLifetime,
+        accountLifetime,
+        watcherPublication,
         projectionPhase: projection.phase,
         projectionInputs: projection.inputs,
         projectionFailureReason: projection.failureReason,

@@ -567,9 +567,13 @@ describe('usePluginEventAutomationComposer webhook refresh', () => {
         const activeUrl = 'https://other-trigger-home.test';
         const activeIdentityId = 'srv_other_trigger_home';
         const activeAccountId = 'account-other';
+        const activeMachineId = 'other-trigger-machine';
         const credentials = { token: createAccountTokenForTests(activeAccountId, { currentAccount: true }) };
         const activeServerId = await harness.addHome({
             name: 'Other Home', serverUrl: activeUrl, serverIdentityId: activeIdentityId, accountId: activeAccountId, credentials, active: false,
+        });
+        harness.answer(activeServerId, '/v1/machines', {
+            body: [createPlainMachineRowFixture({ id: activeMachineId, accountId: activeAccountId })],
         });
         await harness.selectHomes([serverId, activeServerId]);
         await harness.setActionPolicy(activeServerId, 'workflow.trigger.test', 'ui', 'off');
@@ -602,12 +606,35 @@ describe('usePluginEventAutomationComposer webhook refresh', () => {
                 materializationRef,
             },
         };
-        setupEvent = event;
-        const { pluginUiProjection: projection } = projectionInputs(event);
-        const facts = readPluginUiExecutionOriginCandidates({ pluginId: PLUGIN_ID, projection,
-            members: [{ machineId: WATCHER_MACHINE_ID, serverId, serverIdentityId: SERVER_IDENTITY_ID, projection,
+        const activeEvent = DaemonContributionRegistryProjectionAutomationEligibleEventV1Schema.parse({
+            ...event,
+            event: { ...event.event, id: `${PLUGIN_ID}/events/other`, title: 'Other Home event',
+                identity: { pluginId: PLUGIN_ID, localId: 'events/other' },
+                sourceCustody: { kind: 'development', registeredRootId: 'other-home-root' } },
+            observationBinding: {
+                materializationRef: { machineId: activeMachineId, pluginId: PLUGIN_ID, materializationId: 'other-trigger-materialization' },
+                executionOrigin: { serverIdentityId: activeIdentityId, sourceRef: {
+                    machineId: activeMachineId, pluginId: PLUGIN_ID,
+                    sourceCustody: { kind: 'development', registeredRootId: 'other-home-root' },
+                } },
+            },
+        });
+        watcherEvents.set(WATCHER_MACHINE_ID, event);
+        watcherEvents.set(activeMachineId, activeEvent);
+        const addressedProjection = publishDaemonMergedProjectionInputs({ projection: setupProjection(event) }).pluginUiProjection;
+        const activeProjection = publishDaemonMergedProjectionInputs({ projection: setupProjection(activeEvent) }).pluginUiProjection;
+        const addressedFacts = readPluginUiExecutionOriginCandidates({ pluginId: PLUGIN_ID, projection: addressedProjection,
+            members: [{ machineId: WATCHER_MACHINE_ID, serverId, serverIdentityId: SERVER_IDENTITY_ID, projection: addressedProjection,
                 phase: 'current', interactionEnabled: true }] });
-        const dispose = publishCommittedAppShellPluginUiProjection(() => projection, id => id === PLUGIN_ID ? facts : null);
+        const activeFacts = readPluginUiExecutionOriginCandidates({ pluginId: PLUGIN_ID, projection: activeProjection,
+            members: [{ machineId: activeMachineId, serverId: activeServerId, serverIdentityId: activeIdentityId, projection: activeProjection,
+                phase: 'current', interactionEnabled: true }] });
+        expect(activeFacts.sourceCandidates).toHaveLength(1);
+        const otherHomeIsActive = () => captureActiveServerAccountScopeLifetime()?.scope.serverId === activeIdentityId;
+        const dispose = publishCommittedAppShellPluginUiProjection(
+            () => otherHomeIsActive() ? activeProjection : addressedProjection,
+            id => id === PLUGIN_ID ? otherHomeIsActive() ? activeFacts : addressedFacts : null,
+        );
         const seed: PluginEventAutomationEditSeed = {
             ...editSeed(event), observation: { kind: 'checkpointedPull', watcherMaterializationRef: materializationRef },
         };

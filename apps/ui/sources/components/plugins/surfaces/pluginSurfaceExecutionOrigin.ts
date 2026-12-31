@@ -5,12 +5,11 @@ import { usePluginExecutionOriginProjectionDemand } from '@/sync/domains/machine
 import { PluginContributionIdentityV1Schema, type PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import type { PluginDeclarativeProjectedModelV1, PluginDeclarativeProjectedNodeV1 } from '@happier-dev/protocol/plugins/contributions/ui/declarativeProjectedModelV1';
 
-import { EMPTY_PLUGIN_UI_EXECUTION_ORIGIN_CANDIDATES, readCurrentAppShellPluginUiProjection, readCurrentAppShellPluginUiExecutionOriginCandidates,
-    subscribeCommittedAppShellPluginUiExecutionOriginCandidates } from '@/components/appShell/plugins/committedPluginUiProjection';
+import { readCurrentAppShellPluginUiProjection } from '@/components/appShell/plugins/committedPluginUiProjection';
 import { useAppShellMachineProjectionPublication } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { ensureAddressedPluginAccountAvailability } from '@/sync/domains/plugins/availability/projection';
-import { ScopedPluginUiOriginPublicationContext } from '@/components/plugins/projection/useScopedPluginUiProjection';
+import { ScopedPluginUiOriginPublicationContext, usePluginUiExecutionOriginFacts } from '@/components/plugins/projection/useScopedPluginUiProjection';
 import { usePluginMachineExecutionOriginSelection } from '@/sync/domains/machines/administration/usePluginExecutionOriginSelection';
 import { createPluginUiProjectedActionResolver, type PluginUiPhysicalSurfacePlacementProjection, type PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
 import { readPluginUiContributionSupplies } from '@/sync/domains/plugins/ui/projectionUnion';
@@ -229,19 +228,7 @@ export function usePluginSurfaceExecutionOrigin(params: Readonly<{
     const contextualTarget = params.contextualTarget !== undefined ? params.contextualTarget : projectTarget;
     // Uncontextual selection is plugin-scoped, like the shell's Administration
     // reporter. An accepted contextual target uses that same selection owner.
-    const readCurrentCandidates = React.useCallback(() => addressed
-        ? addressed.publication.readExecutionOriginCandidates(params.pluginId) ?? EMPTY_PLUGIN_UI_EXECUTION_ORIGIN_CANDIDATES
-        : readCurrentAppShellPluginUiExecutionOriginCandidates(params.pluginId), [addressed, params.pluginId]);
-    const readPresentedCandidates = React.useCallback(() => active ? readCurrentCandidates()
-        : EMPTY_PLUGIN_UI_EXECUTION_ORIGIN_CANDIDATES, [active, readCurrentCandidates]);
-    const subscribeCandidates = React.useCallback((listener: () => void) => {
-        if (!active) return () => {};
-        if (!addressed) return subscribeCommittedAppShellPluginUiExecutionOriginCandidates(params.pluginId, listener);
-        const release = addressed.publication.acquireExecutionOriginDemand(params.pluginId);
-        const unsubscribe = addressed.publication.subscribe(listener);
-        return () => { unsubscribe(); release(); };
-    }, [active, addressed, params.pluginId]);
-    const supplied = React.useSyncExternalStore(subscribeCandidates, readPresentedCandidates, readPresentedCandidates);
+    const { supplied, readCurrentCandidates } = usePluginUiExecutionOriginFacts(params.pluginId, active, addressed ?? undefined);
     const readSourceCandidates = React.useCallback(() => readCurrentCandidates().sourceCandidates, [readCurrentCandidates]);
     const readMachineRejections = React.useCallback(() => readCurrentCandidates().machineRejections, [readCurrentCandidates]);
     const readDeclaredDefaultOrigins = React.useCallback(() => readCurrentCandidates().declaredDefaultOrigins, [readCurrentCandidates]);

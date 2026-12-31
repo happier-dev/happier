@@ -43,7 +43,7 @@ import {
 import { resolveFreshPluginMachineExecutionOrigin } from '@/sync/domains/machines/administration/usePluginExecutionOriginSelection';
 import { machineAdministrationTargetKey } from '@/sync/domains/machines/administration/targetSelection';
 import { resolveFleetSnapshotMachineRejection } from '@/sync/domains/machines/administration/fleetUnion';
-import { readCurrentAppShellPluginUiExecutionOriginCandidates, subscribeCommittedAppShellPluginUiExecutionOriginCandidates } from '@/components/appShell/plugins/committedPluginUiProjection';
+import { usePluginUiExecutionOriginFacts, type ScopedPluginUiPublication } from '@/components/plugins/projection/useScopedPluginUiProjection';
 import { isOwnedCheckMachine } from '@/sync/domains/machines/reachability/useOwnedCheckMachine';
 import {
     EVENT_OBSERVER_BINDING_UNAVAILABLE,
@@ -371,6 +371,7 @@ export function usePluginEventAutomationComposer(params: Readonly<{
     projectionInputs: DaemonMergedProjectionInputs | null;
     projectionFailureReason?: DaemonMergedProjectionInputsState['failureReason'];
     initialEditSeed?: PluginEventAutomationEditSeed | null;
+    watcherPublication?: ScopedPluginUiPublication | null;
     /** The original private value, published once when the existing edit seed is applied. */
     onEditSeedApplied?: (trigger: NonNullable<ReturnType<typeof buildPluginEventAutomationTriggerInput>>, seed: PluginEventAutomationEditSeed) => void;
     initialEventRef?: Readonly<{ pluginId: string; localId: string }> | null;
@@ -432,8 +433,8 @@ export function usePluginEventAutomationComposer(params: Readonly<{
     const watcherPluginId = selectedEvent?.event.identity.pluginId ?? initialEditSeed?.eventRef.pluginId ?? initialEventRef?.pluginId ?? '';
     const needsMachineSnapshots = Boolean(watcherPluginId || params.newSourceSetup);
     const machineSnapshots = useAllProfileMachineInventorySnapshots(
-        needsMachineSnapshots,
-        undefined,
+        needsMachineSnapshots && addressedLifetime !== null,
+        addressedLifetime ? { scope: addressedLifetime.scope, machineId: null } : undefined,
         selectAutomationWatcherMachineFacts,
     );
     const [configuredSetup, setConfiguredSetup] = React.useState<PluginEventAutomationCreateDraft | null>(null);
@@ -642,10 +643,10 @@ export function usePluginEventAutomationComposer(params: Readonly<{
             tag: 'PluginAvailability.seedEventDeclarations',
         });
     }, [availabilityReader, monitoringMachineId, watcherPluginId]);
-    const readWatcherFacts = React.useCallback(() => readCurrentAppShellPluginUiExecutionOriginCandidates(watcherPluginId), [watcherPluginId]);
-    const subscribeWatcherFacts = React.useCallback((listener: () => void) => watcherPluginId
-        ? subscribeCommittedAppShellPluginUiExecutionOriginCandidates(watcherPluginId, listener) : () => {}, [watcherPluginId]);
-    const suppliedWatcherFacts = React.useSyncExternalStore(subscribeWatcherFacts, readWatcherFacts, readWatcherFacts);
+    const { supplied: suppliedWatcherFacts, readCurrentCandidates: readWatcherFacts } = usePluginUiExecutionOriginFacts(
+        watcherPluginId, Boolean(watcherPluginId && addressedLifetime !== null),
+        params.watcherPublication, addressedLifetime?.scope,
+    );
     /** Whether this person owns the watcher's Machine; `null` while the Home hasn't named that Machine. */
     const readWatcherOwned = React.useCallback((candidate: PluginExecutionOriginCandidateV1) => {
         const origin = getPluginExecutionOriginCandidateOrigin(candidate);
