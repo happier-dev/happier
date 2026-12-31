@@ -2340,8 +2340,7 @@ describe("Automation Event admission", () => {
         const publish = async (request: typeof event) => AutomationEventAdmitResultV1Schema.parse(
             await admitAutomationEventV1({ accountId: ACCOUNT_ID, caller, input: request }),
         );
-        const paused = { results: [{ kind: "skipped", reason: "bot_paused", checkpointSafe: true }] };
-        await expect(publish(event)).resolves.toEqual(paused);
+        const first = await publish(event);
         const skipped = await db.automationRun.findFirstOrThrow({
             where: { automationId: AUTOMATION_ID },
             select: { id: true, state: true, errorCode: true, finishedAt: true },
@@ -2353,7 +2352,22 @@ describe("Automation Event admission", () => {
         })).resolves.toEqual([{ type: "run_skipped", payload: { errorCode: "bot_paused" } }]);
 
         await db.session.update({ where: { id: source.id }, data: { botPausedAt: null } });
-        await expect(publish(event)).resolves.toEqual(paused);
+        const repeated = await publish(event);
+        const result = { kind: "skipped", reason: "bot_paused", checkpointSafe: true, runId: skipped.id };
+        expect(first.results).toEqual([result]);
+        expect(repeated.results).toEqual([{ ...result, rejoined: true }]);
+        const { projectPluginEventAdmissionSourceStatusV1 } = await import("../../../../../packages/plugin-sdk/src/eventAutomation");
+        const project = (admission: typeof first) => projectPluginEventAdmissionSourceStatusV1({
+            definition: { ...event.definitions[0]!, eventRef: event.eventRef, sourceInstanceId: "source:repository", sourceContractVersion: 1, sourceConfig: {},
+                filter: null, maximumObservationAgeMs: null, observationTransport: { kind: "socket", watcherMaterializationRef: {
+                    machineId: MACHINE_ID, materializationId: MATERIALIZATION_ID, pluginId: PLUGIN_ID,
+                } } },
+            result: admission.results[0]!, observationReceivedAt: event.observationReceivedAt, observedDelta: 1,
+        });
+        expect(project(first)).toMatchObject({ observedDelta: 1, skippedDelta: 1 });
+        expect(project(repeated)).toMatchObject({ observedDelta: 0, skippedDelta: 0 });
+        await expect(listAutomationTriggerDispositionsInSnapshot(db, { accountId: ACCOUNT_ID, triggerId: TRIGGER_ID }))
+            .resolves.toEqual([expect.objectContaining({ runId: skipped.id, reasonCode: "bot_paused" })]);
         await expect(db.automationRun.count({ where: { automationId: AUTOMATION_ID } })).resolves.toBe(1);
         await expect(publish(input({ occurrenceId: "fresh-bot-event" }))).resolves.toEqual({
             results: [{ kind: "admitted", runId: expect.any(String), checkpointSafe: true }],
@@ -5014,7 +5028,11 @@ describe("Automation Event admission", () => {
                     expect(repeated.results).toMatchObject([
                         { kind: "skipped", reason: "overlap_coalesced", checkpointSafe: true }, { kind: "admitted" },
                     ]);
-                    expect(before.filter(run => run.errorCode === "overlap_coalesced")).toHaveLength(1);
+                    const overlap = before.filter(run => run.errorCode === "overlap_coalesced");
+                    expect(overlap).toHaveLength(1);
+                    expect(repeated.results[0]).toMatchObject({ runId: overlap[0]!.id, rejoined: true });
+                    expect(dispositions.filter(item => item.reasonCode === "overlap_coalesced"))
+                        .toEqual([expect.objectContaining({ runId: overlap[0]!.id })]);
                     expect(await db.automationRun.count({ where: { automationId: SECOND_AUTOMATION_ID } })).toBe(1);
                     await expect(queuedRuns()).resolves.toEqual([]);
                     await expect(listAutomationTriggerDispositionsInSnapshot(db, { accountId: ACCOUNT_ID, triggerId: TRIGGER_ID }))

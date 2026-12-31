@@ -8361,8 +8361,14 @@ Account and the currently authorized Workflow Team. New non-Run outcomes
 record the admitted source Machine and selected Team when present. An exact
 Machine request includes only outcomes recorded for that Machine, with Team
 visibility limited to the recorded Team and current Artifact access. A linked
-Run follows its established audience and assignment. Project-scoped Trigger
-History continues to return `target_unavailable` because the admitted event
+Run follows its established audience and assignment. Paused Bot and overlap
+Event admissions that record a terminal Run return its ID with the skipped
+result. History retains the trigger outcome and links the Run for people who
+can already open it. A replay returns the same Run ID with `rejoined: true`, so
+the SDK counts the occurrence once. Skips without a Run omit its ID. These
+optional fields require matching development Home and strict Protocol
+readers. Project-scoped Trigger History continues to return
+`target_unavailable` because the admitted event
 source does not carry a workspace reference. Nullable source columns are
 additive on PostgreSQL, MySQL and SQLite. Earlier outcomes remain visible in
 unscoped History under its existing audience rules. Existing Runs and their

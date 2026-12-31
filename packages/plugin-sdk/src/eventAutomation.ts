@@ -306,7 +306,9 @@ export function projectPluginEventAdmissionSourceStatusV1<TriggerId extends stri
     // Home returns occurrenceRejected when a durable delivery repeats a recorded miss.
     const repeatedRejection = durablePush && (input.repeatedDelivery === true || input.observedDelta === 0)
         && input.result?.kind === 'skipped' && input.result.reason === 'occurrenceRejected';
-    const observedDelta = input.observedDelta ?? (settled && !repeatedRejection ? 1 : 0);
+    const rejoinedSkip = input.result?.kind === 'skipped'
+        && 'rejoined' in input.result && input.result.rejoined === true;
+    const observedDelta = rejoinedSkip ? 0 : input.observedDelta ?? (settled && !repeatedRejection ? 1 : 0);
     const status = settled
         ? { state: 'observing' as const, code: 'none' as const }
         : input.result?.kind === 'refreshDefinition'
@@ -328,7 +330,7 @@ export function projectPluginEventAdmissionSourceStatusV1<TriggerId extends stri
         nextRetryAt: null,
         observedDelta,
         admittedDelta: input.result?.kind === 'admitted' ? 1 : 0,
-        skippedDelta: missed || (input.result?.kind === 'skipped' && !repeatedRejection) ? 1 : 0,
+        skippedDelta: missed || (input.result?.kind === 'skipped' && !repeatedRejection && !rejoinedSkip) ? 1 : 0,
     };
 }
 

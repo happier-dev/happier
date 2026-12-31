@@ -467,11 +467,11 @@ function occurrenceResult(
     kind: "admitted" | "rejoined",
     run: Readonly<{ id: string; errorCode: string | null }>,
 ): AutomationEventAdmitItemResultV1 {
-    return run.errorCode === "bot_paused"
-        ? skipped("bot_paused")
-        : run.errorCode === "overlap_coalesced"
-            ? skipped("overlap_coalesced")
-            : { kind, runId: run.id, checkpointSafe: true };
+    if (run.errorCode === "bot_paused" || run.errorCode === "overlap_coalesced") {
+        return { kind: "skipped", reason: run.errorCode, checkpointSafe: true, runId: run.id,
+            ...(kind === "rejoined" ? { rejoined: true } : {}) };
+    }
+    return { kind, runId: run.id, checkpointSafe: true };
 }
 
 function refresh(reason: "definitionStale" | "observationTargetChanged"):
@@ -651,8 +651,10 @@ function collectTriggerDisposition(
             });
             return;
         case "skipped":
+            if (result.rejoined) return;
             entries.push({
                 ...identity,
+                ...(result.runId === undefined ? {} : { runId: result.runId }),
                 disposition: result.reason === "filtered" ? "filter_rejected" : "no_matching_event",
                 reasonCode: metadata?.reasonCode ?? result.reason,
                 filterRuleIndex: metadata?.filterRuleIndex,

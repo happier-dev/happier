@@ -419,6 +419,8 @@ export const AutomationEventAdmitItemResultV1Schema = lazyZodSchema(() => z.disc
     kind: z.literal('skipped'),
     reason: z.enum(['filtered', 'beforeObservationStart', 'outsideFreshness', 'definitionRetired', 'occurrenceRejected', 'bot_paused', 'overlap_coalesced']),
     checkpointSafe: z.literal(true),
+    runId: z.optional(asProtocolZod(HostIdentifierV1Schema)),
+    rejoined: z.optional(z.literal(true)),
   }),
   zMini.extend(AutomationEventRefreshDefinitionStatusV1Schema, {
     checkpointSafe: z.literal(false),
