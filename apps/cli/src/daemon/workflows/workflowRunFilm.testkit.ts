@@ -81,12 +81,13 @@ export async function runFailingTestWithRecorder(input: Readonly<{
         let publication: Promise<void> | undefined;
         const coordinator = createTestWorkflowCoordinator({
             store, browserAccountId: input.accountId, rootInvocationRecordId: input.runId,
-            action: { executor, buildContext: async () => ({ surface: 'agent', authority: 'account_automation', bypassApprovals: true }) },
+            action: { executor, buildContext: async () => ({ surface: 'agent', authority: 'account_automation', bypassApprovals: true }),
+                observeRun: async () => { throw new Error('A browser check does not launch a Run'); } },
             async executeStep(params) {
                 await params.beforeInputAdmission();
                 return { kind: 'failed', code: 'test_failed' };
             },
-            resolveWorkspace: async () => ({ ok: true, workspace: { machineId: input.machineId, directory } }),
+            resolveWorkspace: async () => ({ ok: true, workspace: { machineId: input.machineId, directory, checkoutRootPath: directory } }),
             publishTestFilm(params) {
                 publication = publishWorkflowTestFilm({ ...params, runId: input.runId, accountId: input.accountId,
                     parentAttempt: 1, crypto: { mode: 'plain' },
