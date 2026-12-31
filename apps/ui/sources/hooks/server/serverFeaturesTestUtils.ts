@@ -102,6 +102,7 @@ export function buildServerFeaturesResponse(overrides: FixtureOverrides = {}): F
             workflows: {
                 enabled: overrides.automationsEnabled ?? true,
                 hostedEscrow: { enabled: false },
+                reviewOriginRun: { enabled: false },
             },
             search: {
                 enabled: false,
