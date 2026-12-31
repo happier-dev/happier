@@ -124,6 +124,7 @@ export type TriageEntrySessionActionDepsV1 = Readonly<{
     execute: TriageSessionActionInvokerV1;
     linkSession: import('../sessions/entrySessionOrchestrator.js').TriageEntrySessionDepsV1['linkSession'];
     takeOutsideTask?: import('../sessions/entrySessionOrchestrator.js').TriageEntrySessionDepsV1['takeOutsideTask'];
+    keepSessionOnOutsideTakeRefusal?: true;
     releaseTaskClaim?: import('../sessions/entrySessionOrchestrator.js').TriageEntrySessionDepsV1['releaseTaskClaim'];
     /** The exact current selected source operation for a pull-request start. */
     prepareReviewWorkspace?: TriageReviewWorkspacePreparationDepsV1;
@@ -507,6 +508,7 @@ export async function startTriageEntrySession(
         execute: deps.execute,
         linkSession: deps.linkSession,
         ...(deps.takeOutsideTask === undefined ? {} : { takeOutsideTask: deps.takeOutsideTask }),
+        ...(deps.keepSessionOnOutsideTakeRefusal === true ? { keepSessionOnOutsideTakeRefusal: true as const } : {}),
         ...(deps.releaseTaskClaim === undefined ? {} : { releaseTaskClaim: deps.releaseTaskClaim }),
         ...(deps.prepareReviewWorkspace === undefined
             ? {}
@@ -671,8 +673,9 @@ export async function startTriageEntrySessionInContext(
             return { status: 'failed', ...(failure === undefined ? {} : { failure }) };
         },
         ...(takeWillDeliver ? {
+            ...(take.archivedTake === undefined ? {} : { keepSessionOnOutsideTakeRefusal: true as const }),
             takeOutsideTask: (sessionId: string) => takeTriageOutsideTaskForSession({
-                sessionId, entryRef: input.entryRef, title: take.title,
+                sessionId, entryRef: input.entryRef, title: take.title, archivedTake: take.archivedTake,
                 takeKey: input.delivery?.idempotencyKey ?? (input.destination.kind === 'new' ? input.destination.creationKey : undefined),
                 replay: input.resume?.phase !== 'creationPending' ? input.resume?.taskClaim?.task : undefined,
             }, context),

@@ -302,7 +302,7 @@ export async function readInternalTask(localRef: TriageSourceEntryLocalRefV1, co
     const result = await context.services.actions.execute('tasks.internal.read', { taskId: localRef.entryId,
       ...(ownerAccountId === undefined ? {} : { ownerAccountId }) }, { signal: context.signal });
     return !isPluginActionApprovalRequestCreated(result) && ('todo' in result || 'reason' in result) ? result : null;
-  } catch (error) { if (context.signal.aborted || isPluginError(error)) throw error; return null; }
+  } catch (error) { if (isHostCancellation(error, context.signal) || isPluginError(error)) throw error; return null; }
 }
 
 /** All projections join owner-relative parent ids; unreadable siblings leave membership unknown. */

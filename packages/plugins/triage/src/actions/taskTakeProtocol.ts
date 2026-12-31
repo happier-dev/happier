@@ -9,9 +9,17 @@ export const TriageTakeTaskV1Schema = defineProtocolObject({
 }, { policy: 'closed' });
 export type TriageTakeTaskV1 = ReturnType<typeof TriageTakeTaskV1Schema.parse>;
 
+const archivedOutsideTaskTake = defineProtocolObject({
+    task: TodoOutsideTaskAddressV1ProtocolSchema,
+    expectedVersion: TriageTaskVersionV1Schema,
+    replaceAttempt: TodoClaimAttemptBindingV1ProtocolSchema,
+}, { policy: 'closed' });
+export type TriageArchivedOutsideTaskTakeV1 = ReturnType<typeof archivedOutsideTaskTake.parse>;
+
 const takeOutsideTask = defineProtocolObject({
     kind: defineProtocolLiteral('outside'),
     title: defineProtocolString({ minLength: 1 }),
+    archivedTake: archivedOutsideTaskTake.optional(),
 }, { policy: 'closed' });
 
 export const TriageEntrySessionTakeV1Schema = defineProtocolUnion([TriageTakeTaskV1Schema, takeOutsideTask]);

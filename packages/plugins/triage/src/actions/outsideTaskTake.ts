@@ -1,14 +1,18 @@
 import { isPluginError } from '@happier-dev/plugin-sdk';
 import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
-import { makeTodoGiveBackTakeKeyV1 } from '@happier-dev/plugin-sdk/protocol';
-import { isInternalTaskReferenceV1 } from '../internalTasks/identity.js';
+import { makeTodoGiveBackTakeKeyV1, selectTodoOutsideTakeV1 } from '@happier-dev/plugin-sdk/protocol';
+import type { SessionId } from '@happier-dev/plugin-sdk/sessions';
+import { isHostCancellation } from '../hostCancellation.js';
+import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1, isInternalTaskReferenceV1 } from '../internalTasks/identity.js';
+import { readInternalTask } from '../internalTasks/source.js';
+import { takeInternalTaskForSession } from '../internalTasks/takeForSession.js';
 
+import { readTriageOwnedArchivedSession } from '../sessions/ownedArchivedSession.js';
 import { isRetryableTriageSourceFailureV1 } from '../sourceResourceFailure.js';
 import type { TriageEntrySessionDepsV1 } from '../sessions/entrySessionOrchestrator.js';
-import type { TriageDataActionContext } from './dataContext.js';
 import type { TriageStartEntrySessionInputV1 } from './entrySessionProtocol.js';
 import { createTriageReobserveEntryActionHandler } from './reobserveEntry.js';
-import { readTriageBeforeTakeV1, type TriageTaskClaimReceiptV1 } from './taskTakeProtocol.js';
+import { readTriageBeforeTakeV1, type TriageArchivedOutsideTaskTakeV1, type TriageTaskClaimReceiptV1 } from './taskTakeProtocol.js';
 
 export async function checkTriageOutsideTaskSource(
     input: Pick<TriageStartEntrySessionInputV1, 'entryRef' | 'sourceInstanceId'>,
@@ -35,19 +39,72 @@ export async function checkTriageOutsideTaskSource(
     return null;
 }
 
+type TaskTakeContext = Parameters<typeof readInternalTask>[1];
+type OutsideTakeResult = ReturnType<NonNullable<TriageEntrySessionDepsV1['takeOutsideTask']>>;
+type OutsideTaskTake = Pick<TriageStartEntrySessionInputV1, 'entryRef'> & Readonly<{ sessionId: SessionId; title: string }>;
+
+async function takeArchivedOutsideTask(
+    input: OutsideTaskTake,
+    archivedTake: TriageArchivedOutsideTaskTakeV1,
+    takeKey: string,
+    context: TaskTakeContext,
+): OutsideTakeResult {
+    const { entryRef, sessionId } = input;
+    const { task, expectedVersion, replaceAttempt } = archivedTake;
+    const refused = { status: 'refused', reason: 'task_claimed' } as const;
+    const localRef = internalTaskLocalRefV1(task.taskId, task.ownerAccountId);
+    if (sessionId === replaceAttempt.sessionId) return refused;
+    try {
+        const current = await readInternalTask(localRef, context);
+        if (current?.status !== 'applied' || current.todo.id !== task.taskId
+            || (current.todo.ownerAccountId ?? current.scope.accountId) !== task.ownerAccountId
+            || selectTodoOutsideTakeV1([{ todo: current.todo, ownerAccountId: task.ownerAccountId }],
+                current.scope.accountId, entryRef).kind !== 'selected') return refused;
+        const { version, attemptBinding } = current.todo;
+        if (attemptBinding?.sessionId === sessionId && attemptBinding.runId === undefined) {
+            return takeOrdinaryOutsideTask({ ...input, takeKey, replay: task }, context);
+        }
+        if (version !== expectedVersion || attemptBinding?.sessionId !== replaceAttempt.sessionId
+            || attemptBinding.runId !== replaceAttempt.runId) return refused;
+        if (await readTriageOwnedArchivedSession(replaceAttempt.sessionId, context) === null) return refused;
+    } catch (error) {
+        if (isHostCancellation(error, context.signal)) throw error;
+        return refused;
+    }
+    const result = await takeInternalTaskForSession({ source: INTERNAL_TASK_SOURCE_V1, ...localRef },
+        sessionId, archivedTake, takeKey, context);
+    if (result.status === 'linked') {
+        return result.claimOwnedByCall === true
+            ? { status: 'taken', receipt: { ...result.taskClaim, task }, claimOwnedByCall: true }
+            : refused;
+    }
+    if (result.takeRefusal === 'task_version_conflict' || result.takeRefusal === 'task_claimed') return refused;
+    if (result.takeRefusal !== undefined) return { status: 'refused', reason: result.takeRefusal };
+    const reason = result.failure?.codes[0] ?? 'task_receipt_incomplete';
+    return reason === 'action_outcome_unknown' || reason === 'task_receipt_incomplete'
+        ? { status: 'uncertain', reason } : { status: 'failed', reason };
+}
+
 export async function takeTriageOutsideTaskForSession(
-    input: Pick<TriageStartEntrySessionInputV1, 'entryRef'> & Readonly<{
-        sessionId: string;
-        title: string;
+    input: OutsideTaskTake & Readonly<{
         takeKey?: string;
         replay?: TriageTaskClaimReceiptV1['task'];
+        archivedTake?: TriageArchivedOutsideTaskTakeV1;
     }>,
-    context: Pick<TriageDataActionContext, 'signal'> & Readonly<{
-        services: Pick<TriageDataActionContext['services'], 'actions'>;
-    }>,
-): ReturnType<NonNullable<TriageEntrySessionDepsV1['takeOutsideTask']>> {
-    const { takeKey, replay } = input;
+    context: TaskTakeContext,
+): OutsideTakeResult {
+    const { takeKey, archivedTake } = input;
     if (!takeKey) return { status: 'refused', reason: 'invalid_input' };
+    return archivedTake === undefined
+        ? takeOrdinaryOutsideTask({ ...input, takeKey }, context)
+        : takeArchivedOutsideTask(input, archivedTake, takeKey, context);
+}
+
+async function takeOrdinaryOutsideTask(
+    input: OutsideTaskTake & Readonly<{ takeKey: string; replay?: TriageTaskClaimReceiptV1['task'] }>,
+    context: TaskTakeContext,
+): OutsideTakeResult {
+    const { takeKey, replay } = input;
     const attempt = { sessionId: input.sessionId };
     const request = context.services.actions.execute('tasks.internal.create', {
         fields: { title: input.title, about: input.entryRef },

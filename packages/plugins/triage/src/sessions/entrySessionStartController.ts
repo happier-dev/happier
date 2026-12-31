@@ -620,9 +620,9 @@ export function planTriageEntryTaskTakeV1(
         return entry.taskVersion === undefined ? null : { expectedVersion: entry.taskVersion,
             ...(entry.replaceAttempt === undefined ? {} : { replaceAttempt: entry.replaceAttempt }) };
     }
-    return readTriageActionTakesTaskV1(action) && isOutsideTaskSubjectV1(entry.workflowSubject)
-        ? { kind: 'outside', title: entry.presentation.label }
-        : undefined;
+    if (!readTriageActionTakesTaskV1(action) || !isOutsideTaskSubjectV1(entry.workflowSubject)) return undefined;
+    const archivedTake = entry.take !== undefined && 'kind' in entry.take ? entry.take.archivedTake : undefined;
+    return { kind: 'outside', title: entry.presentation.label, ...(archivedTake === undefined ? {} : { archivedTake }) };
 }
 
 export function createTriageEntrySessionStartController(
@@ -1333,9 +1333,10 @@ export function createTriageEntrySessionStartController(
                             === buildAgentTargetKeyV2(retained.input.destination.spawn.agentTarget)))) {
                     setPhase(startingPhase);
                     submitted = true;
-                    const resumed = await submitStart({ ...retained.input, resume: retained.pending });
+                    const retryInput = { ...retained.input, take };
+                    const resumed = await submitStart({ ...retryInput, resume: retained.pending });
                     if ('kind' in resumed) { waitForApproval(resumed.artifactId); return; }
-                    await settle(request, retained.input, resumed, retained.reviewInstructions);
+                    await settle(request, retryInput, resumed, retained.reviewInstructions);
                     return;
                 }
                 let startOptions: PluginUiActionExecutionOptions | undefined;

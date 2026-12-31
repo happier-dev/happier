@@ -4750,9 +4750,11 @@ describe('opening a row into the source detail', () => {
     }, 60_000);
 
     it.each([
-        { linkReadable: true, outcome: 'shows the worker Session in the open issue step' },
-        { linkReadable: false, outcome: 'reads links only once when the worker Session is missing' },
-    ])('after a field takes the issue Task it $outcome', async ({ linkReadable }) => {
+        { linkReadable: true, state: 'active' },
+        { linkReadable: false, state: 'unknown' },
+        { linkReadable: true, state: 'loading' },
+        { linkReadable: true, state: 'archived' },
+    ] as const)('after a field takes the issue Task it shows the Fix or Session for $state', async ({ linkReadable, state }) => {
         const scope = { serverId: 'fixture-server', accountId: 'fixture-account' };
         const taskId = 'a53badec-991d-4c1a-8747-078c17d09b5f';
         const sessionId = 'session-linked-001';
@@ -4765,13 +4767,20 @@ describe('opening a row into the source detail', () => {
             async mutate() { throw new Error('The open issue only reads the Task'); },
         };
         const listeners = new Set<Parameters<PluginUiDataClient['watchAccountData']>[1]>();
+        let finishRead: (value: null) => void = () => {};
+        const loading = new Promise<null>(resolve => { finishRead = resolve; });
+        const openNewSession = vi.fn<NonNullable<PluginUiTestkitHostHandlers['openNewSession']>>();
         const shell = await mountShell({
+            ...(state === 'archived' ? { archivedSessionId: sessionId } : {}),
+            ...(state === 'loading' ? { readSession: () => loading } : {}),
+            ...(state === 'unknown' ? { readSession: () => null } : {}),
             fixPullRequestState: 'unprojected', accountData: true, sessionTitle: 'Fix from the message field',
             async watchAccountData(selection, listener) {
                 if (selection.kind === 'internalTasks') listeners.add(listener);
                 return { dispose() { listeners.delete(listener); } };
             },
             detailHost: {
+                openNewSession,
                 async executeAction({ action, input }) {
                     if (action !== 'tasks.internal.list') return;
                     return executeInternalTaskAction({ actionId: action, input, port, scope, requireCurrent() {},
@@ -4797,18 +4806,39 @@ describe('opening a row into the source detail', () => {
         };
         const claimed = bindTodoClaimV1(unstarted, { sessionId }, 2);
         await publishTask(claimed);
-        await expect(shell.getByRole('button', { name: 'Open Session' })).resolves.toBeDefined();
+        if (state === 'archived') {
+            const press = async (role: 'button' | 'menuitem', name: string | RegExp) => {
+                const target = await vi.waitFor(async () => {
+                    const match = (await shell.queryAllByRole(role)).find(candidate => candidate.state?.disabled !== true
+                        && (typeof name === 'string' ? candidate.name === name : name.test(candidate.name ?? '')));
+                    if (match === undefined) throw new Error(`No available ${role} named ${name}`);
+                    return match;
+                });
+                await act(async () => { await shell.press(target); });
+            };
+            await press('button', /fix options/i);
+            await press('menuitem', 'Add instructions…');
+            await vi.waitFor(() => expect(openNewSession).toHaveBeenCalledOnce());
+            expect(openNewSession.mock.calls[0]?.[0].request).toMatchObject({
+                postCreateAction: { input: { take: { kind: 'outside', archivedTake: {
+                    task: { taskId, ownerAccountId: scope.accountId }, expectedVersion: 2, replaceAttempt: { sessionId },
+                } } } },
+            });
+            await expect(shell.queryByRole('button', { name: 'Open Session' })).resolves.toBeUndefined();
+        } else {
+            await expect(shell.getByRole('button', { name: 'Open Session' })).resolves.toBeDefined();
+        }
 
         const sessionCard = () => document.querySelector(
             `[data-testid="triage-story-agent"] [data-testid="triage-session-card-${sessionId}"]`);
-        if (linkReadable) {
+        if (linkReadable && state !== 'loading') {
             await vi.waitFor(() => expect(sessionCard()?.textContent ?? '').toContain('Fix from the message field'));
-            await expect(shell.queryByRole('button', { name: 'Start a Session' })).resolves.toBeUndefined();
-        } else {
+        } else if (!linkReadable) {
             expect(sessionCard()).toBeNull();
             await publishTask({ ...claimed, title: 'Fix the duplicated normalizer', updatedAt: 3 });
         }
         expect(detailReads()).toBe(openingReads + 1);
+        await act(async () => { finishRead(null); });
     });
 
     it.each([

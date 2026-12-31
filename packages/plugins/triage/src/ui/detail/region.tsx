@@ -479,6 +479,7 @@ function TriageEntryScopedActionRegion(props: Readonly<{
   reviewTask?: TriageDetailPanelNavigationV1['reviewTask'];
   agentAtWork: boolean;
   fixBlock: ReturnType<typeof useDetailTaskLinks>['fixBlock'];
+  archivedTake?: import('../../actions/taskTakeProtocol.js').TriageArchivedOutsideTaskTakeV1;
   onOpenTask: ReturnType<typeof useDetailTaskLinks>['openTask'];
   /** A job leads with its own start or next phase; `null` leaves the row to its other controls. */
   jobLead?: Parameters<typeof useTriageJobLead>[0];
@@ -748,6 +749,9 @@ function TriageEntryScopedActionRegion(props: Readonly<{
         item: props.snapshot?.designation ?? props.presentation.label,
       }, text) } : {}),
       ...(taskVersion === undefined ? {} : { taskVersion }),
+      ...(!takesIssue || createdStart !== undefined || props.archivedTake === undefined ? {} : {
+        take: { kind: 'outside' as const, title: props.presentation.label, archivedTake: props.archivedTake },
+      }),
       ...(request.fixButton === undefined ? {} : { fixButton: true as const }),
       ...(namedAgent === undefined ? {} : { resolvedAgentTarget: namedAgent }),
       ...(replaceAttempt === undefined ? {} : { replaceAttempt }),
@@ -1683,20 +1687,30 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
     rereadLinkedSessions();
   }, [linkSubjectKey, linkedSessionIds, refreshLinkedSessions, rereadLinkedSessions, workedTaskSessionId]);
   const workedSessionId = workedTask === null ? null : workedTaskSessionId ?? liveSessionId;
-  const worked = workedTask === null ? undefined : workedSessionId === null
-    ? { title: text('plugins.triage.surface.actions.openTask', 'Open the Task'), busy: false,
-      open: () => { void taskLinks.openTask(workedTask.address); } }
-    : { title: text('plugins.triage.surface.actions.openSession', 'Open Session'), busy: workedSession.busySessionId !== null,
-      open: () => { void workedSession.open(workedSessionId); } };
   const tookOnNote = workedTask?.ownership !== 'own' || snapshot?.assigneeLabel !== null || header.sourceLabel === null ? undefined
     : text('plugins.triage.surface.detail.agent.tookOn', 'You took this on in Happier. In {source} nobody has it.', { source: header.sourceLabel });
-  const sessionReadIds = React.useMemo(() => liveSessionId !== null && !linkedSessionIds.includes(liveSessionId)
-    ? [...linkedSessionIds, liveSessionId] : linkedSessionIds, [linkedSessionIds, liveSessionId]);
+  const sessionReadIds = React.useMemo(() => {
+    const added = [liveSessionId, workedTaskSessionId].filter((id): id is string =>
+      id != null && !linkedSessionIds.includes(id));
+    return added.length === 0 ? linkedSessionIds : [...new Set([...linkedSessionIds, ...added])];
+  }, [linkedSessionIds, liveSessionId, workedTaskSessionId]);
   const linkedSessionStates = useSessionStates(sessionReadIds, {
     includeActivity: tabSelection.value === 'activity',
     includeArchivedStop: isInternalTaskReferenceV1(row.entryRef) ? true : undefined,
     includeWaitingAnswer: true,
   }).sessions;
+  const workerState = workedTaskSessionId === undefined ? undefined : linkedSessionStates.get(workedTaskSessionId);
+  const archivedTake = taskLinks.fixBlock?.reason === 'task_claimed' && workedTask?.ownership === 'own'
+    && workedTask.claim !== undefined && workedTask.version !== undefined
+    && workerState?.status === 'ready' && workerState.state?.lifecycle === 'archived'
+    ? { task: { taskId: workedTask.address.entryId, ownerAccountId: workedTask.ownerAccountId },
+      expectedVersion: workedTask.version, replaceAttempt: workedTask.claim.attemptBinding }
+    : undefined;
+  const worked = workedTask === null || archivedTake !== undefined ? undefined : workedSessionId === null
+    ? { title: text('plugins.triage.surface.actions.openTask', 'Open the Task'), busy: false,
+      open: () => { void taskLinks.openTask(workedTask.address); } }
+    : { title: text('plugins.triage.surface.actions.openSession', 'Open Session'), busy: workedSession.busySessionId !== null,
+      open: () => { void workedSession.open(workedSessionId); } };
   const liveSession = linkedSessionStates.get(liveSessionId ?? '') ?? { status: 'unavailable' as const, state: null };
   // Whose work the story shows: whoever has the Task now, otherwise its last worker. A former worker names the work and
   // leads to its chat; only the present one says how the Task is going.
@@ -2531,7 +2545,8 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
           reviewPreparation={reviewPreparation}
           {...(shownReview === undefined ? {} : { review: shownReview })}
           agentAtWork={agentAtWork}
-          fixBlock={taskLinks.fixBlock}
+          fixBlock={archivedTake === undefined ? taskLinks.fixBlock : null}
+          archivedTake={archivedTake}
           onOpenTask={taskLinks.openTask}
           {...(worked === undefined ? {} : { worked })}
           {...(handover === undefined || task.edit === null || task.edit.disabled ? {} : { handover })}

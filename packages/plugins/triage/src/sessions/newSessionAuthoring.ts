@@ -145,7 +145,7 @@ export async function requestTriageNewSessionAuthoringV1(
                         ...('expectedVersion' in input.take ? {
                             nextInput: { ...linkInput, take: { expectedVersion: input.take.expectedVersion } },
                             nextVersionPath: 'take.expectedVersion',
-                        } : { nextInput: { ...linkInput, take: input.take } }),
+                        } : { nextInput: { ...linkInput, take: { kind: 'outside', title: input.take.title } } }),
                     },
                 }),
                 ...(input.comparisonDestination === undefined ? {} : { destination: input.comparisonDestination }),

@@ -48,6 +48,7 @@ export function createTriageLinkEntryToSessionActionHandler(): TriageDataActionH
                 if (link.status !== 'linked') throw new PluginError({ code: 'action_failed' });
                 const result = await takeTriageOutsideTaskForSession({
                     sessionId: input.claimSessionId, entryRef: input.entryRef, title: input.take.title, takeKey: context.requestId,
+                    archivedTake: input.take.archivedTake,
                 }, context);
                 if (result.status !== 'taken') {
                     const code = result.status === 'uncertain' ? 'action_outcome_unknown'

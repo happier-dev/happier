@@ -253,6 +253,7 @@ export type TriageEntrySessionDepsV1 = Readonly<{
         sessionId: string; sourceInstanceId?: string;
     }>) => Promise<Readonly<{ status: 'linked'; linkTag?: string; taskClaim?: TriageTaskClaimReceiptV1; claimOwnedByCall?: true }
         | { status: 'failed'; failure?: TriageNewSessionFailureV1; takeRefusal?: string }>>;
+    keepSessionOnOutsideTakeRefusal?: true;
     takeOutsideTask?: (sessionId: SessionId) => Promise<
         Readonly<{ status: 'taken'; receipt: TriageTaskClaimReceiptV1; claimOwnedByCall?: true }> | TodoOutsideTakeFailureV1>;
     releaseTaskClaim?: (sessionId: SessionId, receipt: TriageTaskClaimReceiptV1) => Promise<
@@ -326,7 +327,8 @@ async function completeEntrySessionDestination(
             const hasTaskChoices = result.type === 'linkPending' && result.outsideTake?.status === 'task_choices';
             const restart = !hasTaskChoices && result.type === 'linkPending' && result.disposition === 'created' && result.delivery === undefined
                 && (result.takeRefusal !== undefined
-                    || (result.outsideTake !== undefined && !canRetryTriageOutsideTakeV1(result.outsideTake)
+                    || (deps.keepSessionOnOutsideTakeRefusal !== true
+                        && result.outsideTake !== undefined && !canRetryTriageOutsideTakeV1(result.outsideTake)
                         && !(result.outsideTake.status === 'refused' && result.outsideTake.reason === 'approvalRequired')))
                 ? await putAwayEmptySession(deps, session) : undefined;
             return {
