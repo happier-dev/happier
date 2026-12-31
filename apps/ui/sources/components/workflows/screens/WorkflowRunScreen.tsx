@@ -2590,7 +2590,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
         if (!canOpenDebugEditor || summary === null || visibleAcceptedContext?.workspaceTarget == null || !visibleDefinition
             || progress.blockKind === 'root' || !accountLifetime?.isCurrent() || !isContentIdentityCurrent(contentIdentity)) return null;
         const project = projectAcceptedWorkflowRunTarget(visibleAcceptedContext.workspaceTarget.project);
-        const debugOriginSessionId = visibleAcceptedContext.origin?.originSessionId;
+        const debugOriginSessionId = 'origin' in visibleAcceptedContext ? visibleAcceptedContext.origin?.originSessionId : undefined;
         const occurrence = { fromOccurrencePath: progress.invocationPath, sourceAttemptId: invocationId };
         const childContext = resolveWorkflowInvocationBlockContext({
             definition: visibleDefinition,
