@@ -1253,7 +1253,7 @@ function assertNativeProviderHandoffMatchesModel(
     });
 }
 
-function buildNativeAgentSessionOpenInputs(
+async function buildNativeAgentSessionOpenInputs(
     agentId: string,
     input: PluginSessionBindingInput,
     metadata: Readonly<Record<string, unknown>>,
@@ -1271,7 +1271,7 @@ function buildNativeAgentSessionOpenInputs(
         sessionConnectedAccounts?: NonNullable<AgentSessionOpenRequest['connectedAccounts']>;
         idleCompaction?: AgentSessionOpenRequest['idleCompaction'];
     }>,
-): Readonly<{
+): Promise<Readonly<{
     sessionDirectoryKind: NonNullable<AgentSessionOpenRequest['sessionDirectoryKind']>;
     launchEnvironment: NonNullable<AgentSessionOpenRequest['launchEnvironment']>;
     runtimeDescriptorV1?: NonNullable<AgentSessionOpenRequest['runtimeDescriptorV1']>;
@@ -1280,7 +1280,7 @@ function buildNativeAgentSessionOpenInputs(
     connectedAccounts?: NonNullable<AgentSessionOpenRequest['connectedAccounts']>;
     providerBinding?: NonNullable<AgentSessionOpenRequest['providerBinding']>;
     idleCompaction?: AgentSessionOpenRequest['idleCompaction'];
-}> {
+}>> {
     const sessionDirectoryKind = readSessionDirectoryKind(metadata);
     const stateSharing = resolveNativeAgentSessionStateSharingPolicy(agentId);
     const environmentValues = { ...(input.bootstrap.environmentVariables ?? {}) };
@@ -1304,7 +1304,7 @@ function buildNativeAgentSessionOpenInputs(
         ? { ...modelSelection.ref, providerConnectionId: readSessionModelSelectionProviderConnectionId(modelSelection) }
         : undefined;
     const providerConnectionId = modelSelection ? readSessionModelSelectionProviderConnectionId(modelSelection) : null;
-    const { accounts: sessionConnectedAccounts, environmentKeys: replacedAccountKeys } = omitAccountsReplacedByProvider({
+    const { accounts: sessionConnectedAccounts, environmentKeys: replacedAccountKeys } = await omitAccountsReplacedByProvider({
         handoff: providerBindingHandoff, accounts: buildOptions.sessionConnectedAccounts, agent: buildOptions.agent });
     for (const key of replacedAccountKeys) delete environmentValues[key];
     // The daemon unset these when the Session started with a pick; a Session can also get one while it runs.
@@ -2301,7 +2301,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                 sessionInput,
                 metadata: hostRuntimeParams.metadata,
             });
-            let openInputs: ReturnType<typeof buildNativeAgentSessionOpenInputs>;
+            let openInputs: Awaited<ReturnType<typeof buildNativeAgentSessionOpenInputs>>;
             let resolvedLateEnvironmentValues:
                 Readonly<Record<string, string>> | null = null;
             let resolvedLateLaunchSecretValues: readonly string[] = [];
@@ -2577,7 +2577,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                         ordinaryNativeHome,
                         standInEnvKeys: material.nativeSignInStandInEnvKeys,
                     } : undefined;
-                openInputs = buildNativeAgentSessionOpenInputs(
+                openInputs = await buildNativeAgentSessionOpenInputs(
                     identity.agentId,
                     sessionInputForOpen,
                     hostRuntimeParams.metadata,
@@ -3169,7 +3169,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                             }),
                         }),
                     });
-                openInputs = buildNativeAgentSessionOpenInputs(
+                openInputs = await buildNativeAgentSessionOpenInputs(
                     identity.agentId,
                     lateInput,
                     hostRuntimeParams.metadata,

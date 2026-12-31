@@ -304,6 +304,11 @@ export type AgentCatalogEntry = Readonly<{
     serviceId: ConnectedServiceId,
   ) => Promise<ConnectedServiceDaemonAuthBridgeRefresh | null>;
   /**
+   * Optional lazy loader for executable Connected Account launch metadata on a
+   * retained runner leaf, resolved only when an active transition needs it.
+   */
+  resolveConnectedAccountLaunchCatalogEntry?: () => Promise<AgentCatalogEntry | null>;
+  /**
    * Optional provider-owned connected-service state/config sharing descriptor.
    */
   getConnectedServiceStateSharingDescriptor?: () => Promise<ConnectedServiceStateSharingDescriptor | null>;

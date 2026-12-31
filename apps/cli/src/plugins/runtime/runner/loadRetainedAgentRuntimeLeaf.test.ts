@@ -490,6 +490,7 @@ describe('loadRetainedAgentRuntimeLeaf', () => {
         },
       });
       expect(presenceReads).toBe(1);
+      await leaf.catalogEntry?.getVendorResumeSupport?.();
       expect(readsAtActivation).toBe(1);
       const signal = new AbortController().signal;
       const plugin = { id: 'acme.fixture', version: '1.0.0' };
@@ -593,10 +594,11 @@ describe('loadRetainedAgentRuntimeLeaf', () => {
     })).rejects.toThrow('Machine executable source');
   });
 
-  it('retains experimental resume without Connected Accounts and retires its predicate with the leaf', async () => {
+  it('retains experimental resume without Connected Accounts, defers daemon activation until demanded, and retires its predicate with the leaf', async () => {
     const tempRoot = await realpath(await mkdtemp(join(tmpdir(), 'happier-retained-resume-')));
     let leaf: Awaited<ReturnType<typeof loadRetainedAgentRuntimeLeaf>> | undefined;
     try {
+      const activationPath = join(tempRoot, 'resume-activation.log');
       const fixture = await prepareRetainedFactory({
         happyHomeDir: join(tempRoot, 'home'), sourceRootPath: join(tempRoot, 'source'),
         immutableGenerationId: 'retained-resume', modulePath: 'agent/runtime/factory.mjs',
@@ -608,20 +610,63 @@ describe('loadRetainedAgentRuntimeLeaf', () => {
           capabilities: { sessions: { open: ['create', 'resume'], delivery: ['newTurn'], cancel: true } },
         }] } },
         additionalFiles: { 'daemon.mjs': [
+          'import { appendFileSync } from "node:fs";',
           'import { createFixtureAgentRuntime } from "./agent/runtime/factory.mjs";',
-          'export function activate(api) { api.agents.register("fixture", createFixtureAgentRuntime, {',
+          `export function activate(api) { appendFileSync(${JSON.stringify(activationPath)}, "activated\\n"); api.agents.register("fixture", createFixtureAgentRuntime, {`,
           '  sessionRunnerFactory: { module: "./agent/runtime/factory", export: "createFixtureAgentRuntime", runtimeApiVersion: 1 },',
           '  vendorResumeSupport: { supportsVendorResume: input => input.runtimeDescriptorV1?.agent.backendMode === "resumable" },',
           '}); }',
         ].join('\n') },
       });
       leaf = await loadRetainedAgentRuntimeLeaf({ paths: fixture.paths, binding: fixture.binding });
+      await expect(readFile(activationPath, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
       const supportsResume = await leaf.catalogEntry?.getVendorResumeSupport?.();
+      expect(await readFile(activationPath, 'utf8')).toBe('activated\n');
       expect(supportsResume?.({ runtimeDescriptorV1: {
         v: 1, agentId: 'acme.runner-loader/fixture', agent: { backendMode: 'resumable' },
       } })).toBe(true);
       expect(supportsResume?.({})).toBe(false);
       await leaf.dispose();
+      expect(supportsResume?.({ runtimeDescriptorV1: {
+        v: 1, agentId: 'acme.runner-loader/fixture', agent: { backendMode: 'resumable' },
+      } })).toBe(false);
+      const afterDispose = await leaf.catalogEntry?.getVendorResumeSupport?.();
+      expect(afterDispose?.({ runtimeDescriptorV1: {
+        v: 1, agentId: 'acme.runner-loader/fixture', agent: { backendMode: 'resumable' },
+      } })).toBe(false);
+    } finally {
+      await leaf?.dispose();
+      await rm(tempRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('falls back cleanly when an experimental resume agent registers no daemon predicate', async () => {
+    const tempRoot = await realpath(await mkdtemp(join(tmpdir(), 'happier-retained-resume-fallback-')));
+    let leaf: Awaited<ReturnType<typeof loadRetainedAgentRuntimeLeaf>> | undefined;
+    try {
+      const activationPath = join(tempRoot, 'resume-fallback-activation.log');
+      const fixture = await prepareRetainedFactory({
+        happyHomeDir: join(tempRoot, 'home'), sourceRootPath: join(tempRoot, 'source'),
+        immutableGenerationId: 'retained-resume-fallback', modulePath: 'agent/runtime/factory.mjs',
+        agentId: 'acme.runner-loader/fixture', loadMode: 'immutable-js',
+        moduleBytes: 'export function createFixtureAgentRuntime() { return { sessions: {} }; }',
+        manifestOverrides: { contributes: { agents: [{
+          id: 'fixture', title: 'Fixture', runtime: { kind: 'custom' }, primary: 'sessions',
+          catalog: { vendorResume: { support: 'experimental' } },
+          capabilities: { sessions: { open: ['create', 'resume'], delivery: ['newTurn'], cancel: true } },
+        }] } },
+        additionalFiles: { 'daemon.mjs': [
+          'import { appendFileSync } from "node:fs";',
+          'import { createFixtureAgentRuntime } from "./agent/runtime/factory.mjs";',
+          `export function activate(api) { appendFileSync(${JSON.stringify(activationPath)}, "activated\\n"); api.agents.register("fixture", createFixtureAgentRuntime, {`,
+          '  sessionRunnerFactory: { module: "./agent/runtime/factory", export: "createFixtureAgentRuntime", runtimeApiVersion: 1 },',
+          '}); }',
+        ].join('\n') },
+      });
+      leaf = await loadRetainedAgentRuntimeLeaf({ paths: fixture.paths, binding: fixture.binding });
+      await expect(readFile(activationPath, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+      const supportsResume = await leaf.catalogEntry?.getVendorResumeSupport?.();
+      expect(await readFile(activationPath, 'utf8')).toBe('activated\n');
       expect(supportsResume?.({ runtimeDescriptorV1: {
         v: 1, agentId: 'acme.runner-loader/fixture', agent: { backendMode: 'resumable' },
       } })).toBe(false);

@@ -18,15 +18,21 @@ function replacesAccountOf(handoff: ProviderBindingLaunchHandoffV1 | null | unde
     return service => replaced.has(buildQualifiedPluginContributionKey(service));
 }
 
-export function omitAccountsReplacedByProvider(input: Readonly<{
+export async function omitAccountsReplacedByProvider(input: Readonly<{
     handoff: ProviderBindingLaunchHandoffV1 | undefined;
     accounts: SessionConnectedAccounts | undefined;
     agent: Pick<ResolvedAgentContribution, 'catalogEntry'>;
-}>): Readonly<{ accounts: SessionConnectedAccounts | undefined; environmentKeys: readonly string[] }> {
+}>): Promise<Readonly<{ accounts: SessionConnectedAccounts | undefined; environmentKeys: readonly string[] }>> {
     const replaces = replacesAccountOf(input.handoff);
     const replaced = new Set(input.accounts?.filter(({ account }) => replaces(account.service)).map(({ purpose }) => purpose));
     if (replaced.size === 0) return { accounts: input.accounts, environmentKeys: [] };
-    const entry = input.agent.catalogEntry;
+    const rawEntry = input.agent.catalogEntry;
+    const entry = rawEntry
+        && !rawEntry.connectedAccountEnvironmentUses
+        && !rawEntry.connectedAccountFileEnvironmentUses
+        && rawEntry.resolveConnectedAccountLaunchCatalogEntry
+        ? (await rawEntry.resolveConnectedAccountLaunchCatalogEntry()) ?? rawEntry
+        : rawEntry;
     // The Provider's own names were set from its overlay.
     const owned = new Set(input.handoff?.sessionBindingMetadata?.runtimeBindingBasis?.agentSupport.authIsolation.ownedEnvKeys);
     return {

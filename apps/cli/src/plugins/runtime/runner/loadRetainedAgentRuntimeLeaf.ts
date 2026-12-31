@@ -2,6 +2,7 @@ import { realpath } from 'node:fs/promises';
 import { join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
+import { isRuntimeCheckedExperimentalVendorResume } from '@happier-dev/agents/manifest';
 import { createNativeAgentCliAuthSpec } from '../../projection/registry/agentCliMetadata';
 
 import type { AgentRuntimeFactory } from '@happier-dev/plugin-sdk/agents/runtime';
@@ -27,7 +28,7 @@ import {
     assertContainedRegularGenerationFile,
 } from '../../store/registry/generationStore';
 import { loadVerifiedPluginModule, resolvePluginModuleLoadMode, type PluginModuleNamespace } from '../loadPluginModule';
-import type { AgentCatalogEntry } from '@/agent/catalog/types';
+import type { AgentCatalogEntry, VendorResumeSupportFn } from '@/agent/catalog/types';
 import { projectManifestAgentContribution } from '../../projection/registry/projectManifestAgentContribution';
 import { projectAgentConnectedAccountLaunchCatalogEntry, projectAgentExperimentalVendorResumeSupportCatalogEntry, projectAgentProviderCliAttachCatalogEntry, projectAgentRuntimeInputCapacityCatalogEntry, projectAgentTerminalPromptSubmitVerificationCatalogEntry } from '../../projection/registry/agentCatalogEntryHooks';
 import { resolveAgentPluginSettingsFromService } from '../agentPluginSettings';
@@ -253,15 +254,23 @@ async function projectRetainedAgentCatalogEntry(input: Readonly<{
         const catalog = await acquisition;
         return disposed ? null : catalog;
     };
-    const eager = declaredEntry.vendorResumeSupport === 'experimental'
-        ? await acquire() : null;
+    const resolveConnectedAccountLaunchCatalogEntry = attested.declaredAgent.connectedAccounts?.length
+        ? async () => (await acquire())?.catalogEntry ?? null
+        : undefined;
     return Object.freeze({
-        ...(attested.declaredAgent.connectedAccounts?.length ? {
-            async resolveConnectedAccountLaunchCatalogEntry() {
-                return (await acquire())?.catalogEntry ?? null;
-            },
-        } : {}),
-        catalogEntry: Object.freeze({ ...declaredEntry, ...eager?.catalogEntry,
+        ...(resolveConnectedAccountLaunchCatalogEntry ? { resolveConnectedAccountLaunchCatalogEntry } : {}),
+        catalogEntry: Object.freeze({ ...declaredEntry,
+            ...(resolveConnectedAccountLaunchCatalogEntry ? { resolveConnectedAccountLaunchCatalogEntry } : {}),
+            ...(declaredEntry.vendorResumeSupport === 'experimental' ? {
+                getVendorResumeSupport: async (): Promise<VendorResumeSupportFn> => {
+                    const catalog = await acquire();
+                    const predicate = await catalog?.catalogEntry?.getVendorResumeSupport?.();
+                    if (!predicate) {
+                        return () => !disposed && isRuntimeCheckedExperimentalVendorResume(declaredEntry.id);
+                    }
+                    return (params: Parameters<VendorResumeSupportFn>[0]) => !disposed && predicate(params);
+                },
+            } : {}),
             ...(attested.declaredAgent.cli?.auth.credentialPaths?.length ? {
                 getCliAuthSpec: async () => {
                     const catalog = await acquire();
