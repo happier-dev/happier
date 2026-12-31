@@ -517,7 +517,10 @@ it.each(['cancel', 'embed', 'portable'] as const)('copies a Bot through its exis
     await seedSkillsIntoBoundary(home.boundary, [{ id: skillId, text: currentSkill }]);
     const before = home.boundary.list();
     const { ModalProvider } = await import('@/modal');
-    const screen = await renderScreen(<ModalProvider><BotTemplateEditor artifactId={draftId} serverId={serverId} /></ModalProvider>);
+    const credentials = await TokenStorage.getCredentialsForServerUrl(home.home.serverUrl);
+    const screen = await renderScreen(<InjectedAuthProvider credentials={credentials}><ModalProvider>
+        <BotTemplateEditor artifactId={draftId} serverId={serverId} />
+    </ModalProvider></InjectedAuthProvider>);
     const chooserId = 'bot-template-source';
     try {
         await vi.waitFor(() => expect(screen.findByTestId('bot-template-editor:more')).not.toBeNull());
