@@ -12,6 +12,7 @@ import { EditorialFeaturePage } from './components/EditorialFeaturePage';
 
 import actionsData from './data/actions.js';
 import agentSwarmsData from './data/agent-swarms.js';
+import agentCommunicationData from './data/agent-communication.js';
 import agentsData from './data/agents.js';
 import appTestingData from './data/app-testing.js';
 import artifactsData from './data/artifacts.js';
@@ -107,6 +108,15 @@ const NEW_FEATURES: FeatureMeta[] = [
         ogDescription:
             'Start from one job, reuse nested crews, mix Claude Code, Codex and more in one tree, answer the big questions and stop one branch without the rest.',
         data: agentSwarmsData,
+    },
+    {
+        slug: 'agent-communication',
+        title: 'Agents that ask each other, their lead and you | Happier',
+        description:
+            'Claude can ask Codex, a helper can ask its lead, and only the big questions reach you. Every agent can ask and go on working, with you in charge.',
+        ogTitle: 'They ask each other before they ask you.',
+        ogDescription: 'How agents in Happier ask one another, their lead and you, without stopping, and how a big job runs when you change nothing.',
+        data: agentCommunicationData,
     },
     {
         slug: 'connect-your-assistant',

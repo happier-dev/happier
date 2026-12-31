@@ -107,6 +107,7 @@ export const FEATURE_GROUPS: FeatureGroup[] = [
         items: [
             { slug: 'agents', href: '/features/agents', icon: 'agent', label: 'Agents and subagents', hint: '40+ coding agents, and their helpers' },
             { slug: 'agent-swarms', href: '/features/agent-swarms', icon: 'subagents', label: 'Agent swarms', hint: 'A lead, crews below it, one report back' },
+            { slug: 'agent-communication', href: '/features/agent-communication', icon: 'chat', label: 'Agents that ask', hint: 'Each other first, then their lead, then you' },
             { slug: 'goals', href: '/features/goals', icon: 'target', label: 'Goals and experiments', hint: 'Twice as fast? Let agents hill climb' },
             { slug: 'tasks', href: '/features/tasks', icon: 'plan', label: 'Plans and tasks', hint: 'A hundred tasks on one page' },
             { slug: 'sessions', href: '/features/sessions', icon: 'chat', label: 'Sessions', hint: 'Queue, steer, fork & organize' },

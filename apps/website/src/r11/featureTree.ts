@@ -51,6 +51,7 @@ const VERBS: { id: string; verb: string; hue: TreeHue; say: string; items: Entry
         { page: 'goals', name: 'Goals', line: 'Say what should be true, also as a number. Agents climb until it is.' },
         { page: 'tasks', line: 'A hundred tasks on one page: what can start, what waits, and what waits for you.' },
         { page: 'agent-swarms', lead: true, line: 'One lead, many agents on one job. They split it, work side by side and report back up.' },
+        { page: 'agent-communication', lead: true, line: 'Agents ask each other and their lead, go on working meanwhile, and bring you only the big questions.' },
         { page: 'agent-swarms', at: 'crew-shape', name: 'Crews', icon: 'team', lead: true, line: 'Save the team that works well. A crew can have crews of its own, each with its own lead.' },
         { page: 'agents', name: 'Subagents', line: 'Let Claude Code hand a job to Codex, and follow both.' },
         { page: 'decisions', line: 'Every open question in one place, with a recommendation and what it unblocks.' },

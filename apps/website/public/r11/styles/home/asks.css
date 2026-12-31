@@ -1,0 +1,13 @@
+/* A deck chair in the garden, and a queue. The garden stands on the page's own ground. */
+.sc--asks { --grass: #bfe0a4; --wall: #e8edf2; --leaf: #7cb87c; }
+:root:not([data-theme="light"]) .sc--asks { --grass: #234238; --wall: #aebccb; --leaf: #35705a; }
+.sc--asks { padding-bottom: clamp(84px, 7vw, 128px); }
+.dck { --u: max(1px, 100vw / 2000); position: relative; height: calc(var(--h) * var(--u)); margin-top: calc(20 * var(--u)); overflow-x: clip; }
+.dck .crw__d { position: absolute; left: calc(50% + var(--nudge, 0px)); top: 0; width: calc(2000 * var(--u)); height: 100%; margin-left: calc(-1000 * var(--u)); overflow: visible; }
+.dck__pink { transform-box: fill-box; }
+.dck__q { position: absolute; z-index: 2; left: calc(50% + var(--nudge, 0px) + var(--x) * var(--u)); top: calc(var(--y) * var(--u)); translate: 0 -100%; margin: 0; padding: 9px 17px 11px; border-radius: 17px 17px 17px 4px; background: #fffaf0; color: #1c1a17; font-size: 18px; font-weight: 600; line-height: 1.3; white-space: nowrap; box-shadow: 0 1px 2px rgba(20, 24, 30, .25); opacity: 0; transform: translateY(8px) scale(.9); transform-origin: 0 100%; transition: opacity .16s, transform .28s cubic-bezier(.3, 1.6, .5, 1); }
+.dck__q.is-on { opacity: 1; transform: none; } .dck__y { background: #2f6fed; color: #fff; }
+.dck__do { padding: 26px 24px 0; text-align: center; } .dck__do p { max-width: 62ch; min-height: 1.5em; margin: 0 auto; font-size: 18px; line-height: 1.5; text-wrap: balance; }
+.dck__do div { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 16px; } .dck__do button { min-height: 46px; padding: 0 20px; border-radius: 23px; font-size: 16px; font-weight: 500; color: var(--fg); background: var(--fill-2); transition: background-color .15s, transform .12s; }
+.dck__do button[aria-pressed="true"] { background: var(--btn); color: var(--on-btn); } .dck__do button:active { transform: scale(.97); } .dck__do button:focus-visible { outline: 2px solid var(--fg); outline-offset: 3px; }
+@media (max-width: 819px) { .dck { --u: .58px; --nudge: -66px; margin-top: 20px; } .dck__do p { min-height: 4.5em; font-size: 17px; } .dck__q { padding: 7px 13px 9px; font-size: 15.5px; } }

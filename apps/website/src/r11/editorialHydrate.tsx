@@ -17,6 +17,7 @@ const DATA_LOADERS: Record<string, () => Promise<{ default: AnyRec }>> = {
     actions: () => import('./data/actions.js'),
     agents: () => import('./data/agents.js'),
     'agent-swarms': () => import('./data/agent-swarms.js'),
+    'agent-communication': () => import('./data/agent-communication.js'),
     'app-testing': () => import('./data/app-testing.js'),
     boards: () => import('./data/boards.js'),
     artifacts: () => import('./data/artifacts.js'),

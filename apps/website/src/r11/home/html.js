@@ -69,6 +69,7 @@ import { html as people } from './scenes/people.js';
 import { html as stamps } from './scenes/stamps.js';
 import { html as swiss } from './scenes/swiss.js';
 import { html as movein } from './scenes/movein.js';
+import { html as asks } from './scenes/asks.js';
 import { html as again } from './scenes/again.js';
 import { html as yours } from './scenes/yours.js';
 import { html as oldComputers } from './scenes/old-computers.js';
@@ -87,6 +88,7 @@ const SCENES = [
   { name: 'swarm', id: 'together', html: swarm, more: feature('agent-swarms') },
   { name: 'team', id: 'team', css: true, html: team, more: `${feature('teams')} ${link('/enterprise', 'For companies')}` },
   { name: 'needs', id: 'room', html: needs, more: feature('decisions') },
+  { name: 'asks', id: 'asks', css: true, html: asks, more: feature('agent-communication') },
   { name: 'goal', id: 'goal', html: goal, more: feature('goals') },
   { name: 'workflow', id: 'workflow', html: workflow, more: feature('workflows') },
   { name: 'steer', id: 'steer', html: steer, more: feature('sessions') },
