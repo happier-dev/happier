@@ -200,7 +200,7 @@ export const en = {
     errorErasureNotStarted: 'Nothing was deleted. Try again.',
     errorErasureDeploymentCleanupRequired: 'Ask a Home administrator to identify the deployment blocker before deleting the account.',
     teamItemsLockAfter: ({ count, team, names }: { count: number; team: string | null; names: string | null }) =>
-        `After this, nobody who manages ${team ?? 'the Team'} can open ${count} of its encrypted ${count === 1 ? 'item' : 'items'}${names ? ` (${names})` : ''}. ${count === 1 ? 'It opens' : 'They open'} again when the person who holds the key is back.`,
+        `After this, nobody who manages ${team ?? 'the Team'} can open ${count === 1 ? 'one' : count} of its encrypted items${names ? ` (${names})` : ''}. ${count === 1 ? 'It opens' : 'They open'} again when the person who holds the key is back.`,
     teamItemsLockUnknown: 'Could not check whether encrypted Team items will stay locked after this.',
     erasureRemainingDeployment: ({ name, place, where }: { name: string; place: 'computer' | 'platform'; where: string | null }) =>
         `${name} ${place === 'platform' ? `may stay at ${where} and keep costing money.` : where ? `may keep running on ${where}.` : 'may keep running on the computer you deployed it to.'}`,
