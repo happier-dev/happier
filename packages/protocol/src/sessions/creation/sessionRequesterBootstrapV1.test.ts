@@ -1428,13 +1428,19 @@ describe('requester bootstrap installation confidentiality', () => {
     const open = { machineId: 'machine', installationId: 'installation', serverIdentityId: 'home',
       installationXWing: installationXWingFixture(installation.secretKey), includeInvocation: true as const };
     const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(8) };
-    const sealCreate = () => bootstrap.sealExternalActionRequesterAccountContextV1({ ...request('workspace.sync.relationship.create'),
-      credentials: { token: 'bearer' }, purpose: { kind: 'external_action' }, transportMaterial: material, ...rows });
+    const creation = request('workspace.sync.relationship.create');
+    const createRows = { workspaceSyncRows: { ...rows.workspaceSyncRows, targetEndpointId: 'b'.repeat(64) } };
+    const sealCreate = () => bootstrap.sealExternalActionRequesterAccountContextV1({ ...creation,
+      credentials: { token: 'bearer' }, purpose: { kind: 'external_action' }, transportMaterial: material, ...createRows });
     const sealStop = () => bootstrap.sealManagedControllerActionCodecV1({ ...request('workspace.sync.relationship.terminate'),
       material, ...rows });
     if (!admitted) { expect(sealCreate).toThrow(); expect(sealStop).toThrow(); return; }
-    expect(bootstrap.openExternalActionRequesterAccountContextV1({ ...open, authorization: sealCreate(),
-      purpose: { kind: 'external_action' } })).toMatchObject(rows);
+    const sealed = sealCreate();
+    const purpose = { kind: 'external_action' as const };
+    expect(bootstrap.openExternalActionRequesterAccountContextV1({ ...open, authorization: sealed, purpose })).toMatchObject(createRows);
+    expect(bootstrap.openExternalActionRequesterAccountContextV1({ ...open, authorization: {
+      ...sealed, binding: { ...sealed.binding, requestEnvelopeDigest: 'b'.repeat(43) },
+    }, purpose })).toBeNull();
     expect(bootstrap.openManagedControllerActionCodecV1({ ...open, authorization: sealStop() })).toMatchObject(rows);
   });
 

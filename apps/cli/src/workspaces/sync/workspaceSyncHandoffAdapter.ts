@@ -62,6 +62,7 @@ export type WorkspaceSyncPrivateExecution = Readonly<{
   replaceSnapshot?: (snapshot: ActiveProjectAccountRowsSnapshot) => Promise<void>;
   /** Present when an encrypted guest's device supplies this link's rows: the snapshot above is then their only copy here. */
   deviceRows?: WorkspaceSyncDeviceRowsCustody;
+  readPreparedTargetEndpointId?: () => string | undefined;
   callTargetPhase?: (descriptor: WorkspaceSyncTargetPhaseDescriptor) => Promise<unknown>;
   bindTargetPhaseContext?: (context: RpcHandlerContext, relationship?: WorkspaceSyncRelationshipV1) => void | Promise<void>;
   recoverConflictResolutionHere?: (request: Parameters<PrivateProjectNativeSync['recoverConflictResolutionHere']>[0],

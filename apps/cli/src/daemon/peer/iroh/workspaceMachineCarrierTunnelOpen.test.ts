@@ -776,6 +776,25 @@ describe('createWorkspaceMachineCarrierTunnelOpen', () => {
     expect(openTunnel).not.toHaveBeenCalled();
   });
 
+  it.each([
+    { matching: true, expectedTargetEndpointId: 'b'.repeat(64) },
+    { matching: false, expectedTargetEndpointId: 'c'.repeat(64) },
+  ])('uses the requester’s prepared endpoint before dialing (matches: $matching)', async ({ matching, expectedTargetEndpointId }) => {
+    const openTunnel = vi.fn(async () => ({
+      localPort: 48123, localCapability: 'd'.repeat(64), remoteEndpointId: 'b'.repeat(64),
+      observedPath: 'direct' as const, close: async () => undefined,
+    }));
+    const { open } = createDialFixture(openTunnel, undefined, null);
+    const opened = open({ operationId: 'operation-dial', sourceMachineId: 'machine-source',
+      targetMachineId: 'machine-target', flow: 'workspace_sync', expectedTargetEndpointId });
+    if (matching) {
+      await expect(opened).resolves.toMatchObject({ localPort: 48123 });
+    } else {
+      await expect(opened).rejects.toMatchObject({ code: 'transport_identity_mismatch' });
+      expect(openTunnel).not.toHaveBeenCalled();
+    }
+  });
+
   it('settles promptly on cancellation while a native dial is pending and closes a late tunnel handle', async () => {
     let settleDial!: (value: {
       localPort: number;

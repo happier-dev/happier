@@ -134,14 +134,23 @@ function assertMachineReadResponse(response: Response): void {
 const machineDetailResponse = z.object({ machine: MachinePublishedRowWireV1Schema });
 
 /** Read the narrow projection that includes the public recipient of one named computer. */
-export async function readMachineActionBootstrap(params: Readonly<{
+export async function readMachineActionBootstrap(params: ExactMachineRowRead): Promise<MachinePublishedRowV1 | null> {
+    return await readExactPublishedMachineRow({ ...params, projection: MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1 });
+}
+
+type ExactMachineRowRead = Readonly<{
     request: MachineRowsRequest;
     machineId: string;
     includeAccessClass?: true;
     signal?: AbortSignal;
+}>;
+
+/** Read one Machine, including its stored content unless a narrower projection is requested. */
+export async function readExactPublishedMachineRow(params: ExactMachineRowRead & Readonly<{
+    projection?: typeof MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1;
 }>): Promise<MachinePublishedRowV1 | null> {
     const response = await params.request(`/v1/machines/${encodeURIComponent(params.machineId)}`, {
-        headers: { Accept: MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1,
+        headers: { ...(params.projection ? { Accept: params.projection } : {}),
             ...(params.includeAccessClass ? { [MACHINE_ACCESS_CLASS_HTTP_HEADER_V1]: '1' } : {}) }, signal: params.signal,
     }, {
         requestOrigin: { owner: 'machine-rows', purpose: 'read-machine-rows',

@@ -5,9 +5,9 @@ import { resolveCliAccountScopedCryptoMaterial } from '@/auth/accountScopedCrypt
 import { readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCredentialScope';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import type { StoredCredentials } from '@/persistence';
-import { createRequesterAccountKeyProofV1, verifyRequesterAccountKeyProofV1 } from '@happier-dev/protocol/crypto/accountKeyProofV1';
-import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
-import { ED25519_PUBLIC_KEY_BYTES, ED25519_SECRET_KEY_BYTES, ED25519_SIGNATURE_BYTES, signEd25519Message, verifyEd25519Signature } from '@happier-dev/protocol/crypto/ed25519';
+import { createRequesterAccountKeyProofV1 } from '@happier-dev/protocol/crypto/accountKeyProofV1';
+import { ED25519_SECRET_KEY_BYTES, signEd25519Message } from '@happier-dev/protocol/crypto/ed25519';
+import { machineEndpointStatementV1, machineInstallationEndpointSigningInputV1, verifyMachineEndpointProofV1 } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 import { readOwnMachineRecipientV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { decodeCanonicalBase64UrlFixedLength, encodeCanonicalBase64Url } from '@happier-dev/protocol/machines/peer/mediation/strictBase64Url';
 import type { SessionRuntimeCarrierFailureV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
@@ -36,24 +36,18 @@ export class MachineCarrierError extends Error {
 
 type MachineEndpointFacts = Readonly<{ accountId: string; machineId: string; endpointId: string }>;
 
-const machineEndpointStatement = (facts: MachineEndpointFacts) => ({ purpose: 'machine_iroh_endpoint', ...facts });
-const machineInstallationEndpointSigningInput = (facts: MachineEndpointFacts) =>
-    new TextEncoder().encode(createCanonicalJsonSigningInput({
-        domain: 'happier:machine-iroh-endpoint:installation:v1', statement: machineEndpointStatement(facts),
-    }));
-
 export function createMachineEndpointProof(
     facts: MachineEndpointFacts,
     credentials: StoredCredentials | undefined,
     readInstallationPrivateKey: () => string | undefined,
 ) {
-    const accountProof = credentials && createRequesterAccountKeyProofV1(machineEndpointStatement(facts), resolveAccountProofKeys(credentials));
+    const accountProof = credentials && createRequesterAccountKeyProofV1(machineEndpointStatementV1(facts), resolveAccountProofKeys(credentials));
     if (accountProof) return accountProof;
     const encodedKey = readInstallationPrivateKey();
     const secretKey = encodedKey && decodeCanonicalBase64UrlFixedLength(encodedKey, ED25519_SECRET_KEY_BYTES);
     if (!secretKey) return undefined;
     try {
-        return { installationSignature: encodeCanonicalBase64Url(signEd25519Message(machineInstallationEndpointSigningInput(facts), secretKey)) };
+        return { installationSignature: encodeCanonicalBase64Url(signEd25519Message(machineInstallationEndpointSigningInputV1(facts), secretKey)) };
     } finally {
         secretKey.fill(0);
     }
@@ -101,20 +95,16 @@ export function readExpectedMachineEndpoint(
         || (!credentials.encryption && readRestrictedMachineCredentialScope(credentials.token))) return endpointId;
 
     const facts = { accountId: actingAccountId, machineId: publication.id, endpointId };
-    if (endpointProof && 'installationSignature' in endpointProof) {
-        const contentRoot = activeKeys && resolveCliAccountScopedCryptoMaterial(activeKeys, 'exclude')?.contentRoot;
-        const recipient = contentRoot && homeId && readOwnMachineRecipientV1({
-            homeId, accountId: actingAccountId, contentRoot,
-            machine: { id: publication.id, ...publication.installation },
-        });
-        const key = recipient && decodeCanonicalBase64UrlFixedLength(recipient.installationPublicKey, ED25519_PUBLIC_KEY_BYTES);
-        const signature = decodeCanonicalBase64UrlFixedLength(endpointProof.installationSignature, ED25519_SIGNATURE_BYTES);
-        if (key && signature && verifyEd25519Signature(machineInstallationEndpointSigningInput(facts), signature, key)) return endpointId;
-    } else if (activeKeys && verifyRequesterAccountKeyProofV1({
-        request: machineEndpointStatement(facts), proof: endpointProof, accepts: resolveAccountProofKeys(activeKeys),
-    })) {
-        return endpointId;
-    }
+    if (activeKeys && verifyMachineEndpointProofV1({
+        facts, proof: endpointProof, accountKeys: resolveAccountProofKeys(activeKeys),
+        readInstallationPublicKey: () => {
+            const contentRoot = resolveCliAccountScopedCryptoMaterial(activeKeys, 'exclude')?.contentRoot;
+            return contentRoot && homeId ? readOwnMachineRecipientV1({
+                homeId, accountId: actingAccountId, contentRoot,
+                machine: { id: publication.id, ...publication.installation },
+            })?.installationPublicKey : undefined;
+        },
+    })) return endpointId;
     throw new MachineCarrierError(MACHINE_ENDPOINT_PROOF_REQUIRED, MACHINE_ENDPOINT_PROOF_REQUIRED_MESSAGE);
 }
 

@@ -1,5 +1,6 @@
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
+import { IrohEndpointIdV1Schema } from '../connectivity/iroh/endpointDescriptorV1.js';
 import { isActionOutcomeUnknownErrorCodeV1 } from '../actions/actionExecutionResult.js';
 import { isWorkspaceSyncRelationshipControlActionId, isWorkspaceSyncRelationshipWriteActionId } from '../actions/actionIds.js';
 import type { ActionExecuteResult } from '../actions/executor/types.js';
@@ -28,6 +29,8 @@ export const WORKSPACE_SYNC_CLIENT_REQUIRED_MESSAGE_V1 = 'Start this Sync from t
 export const WorkspaceSyncRequestRowsV1Schema = lazyZodSchema(() => z.strictObject({
   workspaceRefs: z.array(WorkspaceRefV1Schema).check(z.length(2)),
   relationship: z.optional(WorkspaceSyncRelationshipV1Schema),
+  // The requesting device's verified destination pin for this relationship creation only.
+  targetEndpointId: z.optional(IrohEndpointIdV1Schema),
 }).check(z.refine(rows => ProjectAccountSnapshotV1Schema.safeParse(projectWorkspaceSyncRequestSnapshotV1(rows)).success,
   { message: 'Sync rows must hold one link and its two folders' })));
 export type WorkspaceSyncRequestRowsV1 = Readonly<z.infer<typeof WorkspaceSyncRequestRowsV1Schema>>;

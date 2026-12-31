@@ -126,7 +126,9 @@ export function createWorkspaceMachineCarrierTunnelOpen(input: Readonly<{
       }
       return {
         endpoint,
-        expectedRemoteEndpointId: request.flow === 'workspace_sync' ? target?.expectedRemoteEndpointId : undefined,
+        expectedRemoteEndpointId: request.flow === 'workspace_sync'
+          ? request.expectedTargetEndpointId ?? target.expectedRemoteEndpointId
+          : undefined,
       };
     };
     const resolveOrdinaryCarrier = async (publicKey: string) => {

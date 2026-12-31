@@ -20,6 +20,8 @@ export type WorkspaceSyncMachineTunnelOpenInput =
       flow: 'workspace_sync';
       operationId: string;
       targetCustodianAccountId?: string;
+      /** Verified by the requesting device for the admitted creation. */
+      expectedTargetEndpointId?: string;
     }>);
 
 type MachineTunnelLifecycle = Readonly<{

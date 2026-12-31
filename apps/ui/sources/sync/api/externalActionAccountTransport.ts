@@ -206,6 +206,8 @@ import { readRequesterReviewerRoleRefusalV1 } from '@happier-dev/protocol/prompt
 import { readUiRequesterRoles } from '@/sync/ops/roles/roleSources';
 import { tellRequesterMachineAccountNames, tellRequesterMachineUseOnce } from '@/sync/ops/account/requesterMachineNotice';
 import { PROJECT_FINITE_ACTION_RPC_METHODS_V1 } from '@happier-dev/protocol/actions/projectActionFamily';
+import { isWorkspaceSyncRelationshipWriteActionId } from '@happier-dev/protocol/actions/actionIds';
+import { WORKSPACE_SYNC_RELATIONSHIP_WRITE_ACTION_INPUT_SCHEMAS_V1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { AccountScopedContentRootRequiredError, admitAccountWritePolicy, createAccountScopedCryptoMaterialSnapshotV1, type AdmittedAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { fetchAccountEncryptionIdentity, fetchAccountEncryptionMode } from '@/sync/api/account/apiAccountEncryptionMode';
@@ -1683,10 +1685,17 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
     const prepareSyncRows = async (needsRows: boolean, restrictedCopy = false): Promise<Readonly<{ workspaceSyncRows?: WorkspaceSyncRequestRowsV1 }>> => {
         if (!needsRows || !restrictedCopy && custody?.accountMode !== 'e2ee'
             || !(readsWorkspaceSyncRequestRowsV1(binding.actionId) || projectOpen)) return {};
-        const { prepareWorkspaceSyncRequestOnDevice } = await import('@/sync/api/projects/workspaceSyncRequestDevice');
+        const { prepareWorkspaceSyncRequestOnDevice, readWorkspaceSyncTargetEndpointOnDevice } =
+            await import('@/sync/api/projects/workspaceSyncRequestDevice');
+        const relationship = foreignGuest && params.accountMode === 'e2ee' && params.authority === 'present_user'
+            && isWorkspaceSyncRelationshipWriteActionId(binding.actionId)
+            ? WORKSPACE_SYNC_RELATIONSHIP_WRITE_ACTION_INPUT_SCHEMAS_V1[binding.actionId].safeParse(params.input) : undefined;
+        const targetMachineId = relationship?.success ? relationship.data.targetMachineId : undefined;
+        const targetEndpointId = targetMachineId && targetMachineId !== binding.machineId
+            ? await readWorkspaceSyncTargetEndpointOnDevice(account, targetMachineId, params.signal) : undefined;
         preparedSync = await prepareWorkspaceSyncRequestOnDevice({ account, actionId: binding.actionId,
             actionInput: params.input, requestId: binding.requestId, signal: params.signal });
-        return { workspaceSyncRows: preparedSync.rows };
+        return { workspaceSyncRows: targetEndpointId ? { ...preparedSync.rows, targetEndpointId } : preparedSync.rows };
     };
     let spawnAuthorization: ExternalActionExecutionAuthorizationV1 | undefined;
     let restrictedSessionDataKey: Uint8Array | undefined;

@@ -4,7 +4,10 @@ import { lazyZodSchema } from '../lazyZodSchema.js';
 import { sameStrictJsonValue, StrictJsonValueSchema } from '../json/strictJsonValue.js';
 import { createStoredReadSchema, defineStoredReadProjection } from '../json/storedReadSchema.js';
 import { RequesterAccountKeyProofV1Schema } from '../crypto/accountKeyProofCreationV1.js';
-import { ED25519_SIGNATURE_BYTES } from '../crypto/ed25519.js';
+import { verifyRequesterAccountKeyProofV1, type AccountProofKeysV1 } from '../crypto/accountKeyProofV1.js';
+import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
+import { ED25519_PUBLIC_KEY_BYTES, ED25519_SIGNATURE_BYTES, verifyEd25519Signature } from '../crypto/ed25519.js';
+import { decodeCanonicalBase64UrlFixedLength } from './peer/mediation/strictBase64Url.js';
 import { canonicalMachineInstallationKeySchema, MachineInstallationPublicKeySchema } from './identity/installationKeySchemas.js';
 import { MachineOwnerShareStatementEnvelopeV1Schema } from './machineOwnerShareStatementSchemaV1.js';
 import { CliUpdateFactsSchema } from './cliUpdateFacts.js';
@@ -40,6 +43,32 @@ const IrohEndpointProofV1Schema = z.union([
   RequesterAccountKeyProofV1Schema,
   z.strictObject({ installationSignature: canonicalMachineInstallationKeySchema(ED25519_SIGNATURE_BYTES) }),
 ]);
+type MachineEndpointFactsV1 = Readonly<{ accountId: string; machineId: string; endpointId: string }>;
+
+export const machineEndpointStatementV1 = (facts: MachineEndpointFactsV1) => ({ purpose: 'machine_iroh_endpoint', ...facts });
+
+export const machineInstallationEndpointSigningInputV1 = (facts: MachineEndpointFactsV1) =>
+  new TextEncoder().encode(createCanonicalJsonSigningInput({
+    domain: 'happier:machine-iroh-endpoint:installation:v1', statement: machineEndpointStatementV1(facts),
+  }));
+
+/** Read the installation key only from the destination Account's verified Machine binding. */
+export function verifyMachineEndpointProofV1(input: Readonly<{
+  facts: MachineEndpointFactsV1;
+  proof: z.infer<typeof IrohEndpointProofV1Schema> | undefined;
+  accountKeys: AccountProofKeysV1;
+  readInstallationPublicKey(): string | null | undefined;
+}>): boolean {
+  const { facts, proof } = input;
+  if (proof && 'installationSignature' in proof) {
+    const encodedKey = input.readInstallationPublicKey();
+    const key = encodedKey && decodeCanonicalBase64UrlFixedLength(encodedKey, ED25519_PUBLIC_KEY_BYTES);
+    const signature = decodeCanonicalBase64UrlFixedLength(proof.installationSignature, ED25519_SIGNATURE_BYTES);
+    return Boolean(key && signature && verifyEd25519Signature(machineInstallationEndpointSigningInputV1(facts), signature, key));
+  }
+  return verifyRequesterAccountKeyProofV1({ request: machineEndpointStatementV1(facts), proof, accepts: input.accountKeys });
+}
+
 const OptionalIrohEndpointProofV1Schema = defineStoredReadProjection(
   z.optional(IrohEndpointProofV1Schema),
   () => z.catch(z.optional(IrohEndpointProofV1Schema), undefined),
