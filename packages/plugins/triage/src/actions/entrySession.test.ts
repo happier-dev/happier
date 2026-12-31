@@ -1,6 +1,7 @@
 import { ReviewStartInputSchema, reviewReviewerIdsForStartV1, reviewReviewersForEngineIdsV1 } from '@happier-dev/plugin-sdk/reviews';
 import { withExecutionRunStartFailureDetails } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { ActionsSettingsV1Schema, createActionExecutor } from '@happier-dev/protocol/actions';
+import { ACCOUNT_CHANGE_REFUSAL_V1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { createActionExecutorBoundaryFixture } from '../../../../tests/src/testkit/actionExecutorBoundary.js';
 import { fanoutStarts } from '@happier-dev/protocol/actions/executor/executionRuns';
 import { buildAgentTargetKeyV2 } from '@happier-dev/plugin-sdk/agents';
@@ -1541,7 +1542,7 @@ describe('the Session-start Action a mounted header can actually press', () => {
         const taskId = 'losing-issue';
         const writer = (actionId: 'tasks.internal.create' | 'tasks.internal.transition', input: unknown) =>
             executeInternalTaskAction({ actionId, input, scope, port, requireCurrent() {}, createId: () => taskId });
-        expect(await writer('tasks.internal.create', {
+        if (!uncertain) expect(await writer('tasks.internal.create', {
             fields: { title: 'The issue', about: entryRef },
             claim: { kind: 'take', takeKey: 'earlier-press', attemptBinding: holder },
         })).toMatchObject({ status: 'applied' });
@@ -1555,8 +1556,9 @@ describe('the Session-start Action a mounted header can actually press', () => {
                 return { success: true, sessionId: 'session-a' };
             }
             if (id === 'tasks.internal.create') {
-                if (uncertain) throw new PluginError({ code: 'action_outcome_unknown' });
-                return writer(id, value);
+                const answer = await writer(id, value);
+                if (uncertain) throw new PluginError({ code: 'action_outcome_unknown', effectAttempted: true });
+                return answer;
             }
             return (invoker.execute as (id: unknown, value: unknown) => Promise<unknown>)(id, value);
         }, true, true);
@@ -1594,7 +1596,9 @@ describe('the Session-start Action a mounted header can actually press', () => {
         expect(result).toMatchObject({ type: 'linkPending', sessionId: 'session-a',
             outsideTake: uncertain ? { status: 'uncertain', reason: 'action_outcome_unknown' } : { status: 'task_claimed', holder } });
         expect(invoker.callsFor('session.message.send')).toEqual([]);
-        expect(rows.get(`todo.${taskId}`)).toMatchObject({ version: 0, value: { attemptBinding: holder } });
+        expect(rows.get(`todo.${taskId}`)).toMatchObject({ version: 0, value: {
+            attemptBinding: uncertain ? { sessionId: 'session-a' } : holder,
+        } });
         if (chosen || uncertain || resumed) {
             expect(archives).toEqual([]);
             expect(result).not.toHaveProperty('restartRequired');
@@ -1740,6 +1744,15 @@ describe('the Session-start Action a mounted header can actually press', () => {
         expect(rows.size).toBe(0);
 
         const bind = (sessionId: string) => bindPluginUiNewSessionPostCreateActionV1(intent, sessionId, 'Fix this.');
+        const refusedTake = await createContext(collections, undefined, async id => {
+            if (id !== 'tasks.internal.create') throw new Error(String(id));
+            throw new PluginError({ code: ACCOUNT_CHANGE_REFUSAL_V1.errorCode, message: ACCOUNT_CHANGE_REFUSAL_V1.error,
+                effectAttempted: false });
+        }, true, true);
+        await expect(invoke(bind('refused-recipient'), 'refused-take', refusedTake)).rejects.toMatchObject({
+            code: ACCOUNT_CHANGE_REFUSAL_V1.errorCode, message: ACCOUNT_CHANGE_REFUSAL_V1.error, retryable: false,
+        });
+
         await invoke(bind('recipient'), 'draft-send:postCreate'); // The caller loses this answer.
         const claim = await invoke(bind('recipient'), 'draft-send:postCreate');
         const row = () => rows.get('todo.issue-task-1');

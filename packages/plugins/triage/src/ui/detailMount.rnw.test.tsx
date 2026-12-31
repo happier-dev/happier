@@ -4457,9 +4457,10 @@ describe('opening a row into the source detail', () => {
 
     it('asks which Task is meant before Add instructions opens a field', async () => {
         const about = { source: SOURCE, kindId: 'pull-request', collisionScope: 'example/repository', entryId: '17' };
-        const rows = ['Accept every postcode', 'Tell the customers'].map((title, index) => {
+        // Both Tasks were taken from this issue, so they share its title.
+        const rows = ['started', 'unstarted'].map((state, index) => {
             const id = `a53badec-991d-4c1a-8747-078c17d09b5${index}`;
-            return { key: `todo.${id}`, version: 1, value: { id, title, about, state: 'unstarted', done: false, createdAt: 1, updatedAt: 1 } };
+            return { key: `todo.${id}`, version: 1, value: { id, title: 'Accept every postcode', about, state, done: false, createdAt: 1, updatedAt: 1 } };
         });
         const port: AccountJsonKvCollectionPort = {
             async read(key) { return rows.find(row => row.key === key) ?? { value: null, version: -1 }; },
@@ -4493,7 +4494,7 @@ describe('opening a row into the source detail', () => {
         };
         await press('button', /fix options/i);
         await press('menuitem', 'Add instructions…');
-        await press('button', 'Tell the customers');
+        await press('button', /^Accept every postcode, To do · /);
         expect(openNewSession).not.toHaveBeenCalled();
         expect(opens.map(open => parseTriageRouteSubPathV1(open.subPath).selection?.entryId)).toEqual(['a53badec-991d-4c1a-8747-078c17d09b51']);
     }, 60_000);

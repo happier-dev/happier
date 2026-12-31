@@ -16,6 +16,7 @@ import { mintTriageOpaqueIdV1 } from '../opaqueId.js';
 import { describeTriageEntrySessionPhaseV1, resolvesTriageUnknownSessionStartV1 } from '../ui/header/sessionStartOutcome.js';
 import { canShareTriageNewSessionCheckoutV1, triageActionDefaultSeedV1, requestTriageNewSessionAuthoringV1 } from './newSessionAuthoring.js';
 import { readTriageEntrySessionFactsV1 } from './readEntrySessionFacts.js';
+import { canRetryTriageOutsideTakeV1 } from '../actions/entrySessionProtocol.js';
 import { planTriageEntryTaskTakeV1, readTriageCreationResumeV1 } from './entrySessionStartController.js';
 import { readTriageReviewPlacementsV1 } from './reviewPlacement.js';
 import {
@@ -259,8 +260,8 @@ export function isTriageBulkSessionOutcomeRetryableV1(
     if (readTriageCreationResumeV1(start) !== undefined) return true;
     if (start.type === 'creationFailed' || start.type === 'rejected' || wasTriageTaskTakenFirstV1(start)) return false;
     if (start.type === 'workspacePreparationFailed') return start.retryable;
-    if (start.type === 'linkPending'
-        || start.type === 'openPending') return true;
+    if (start.type === 'linkPending') return start.outsideTake === undefined || canRetryTriageOutsideTakeV1(start.outsideTake);
+    if (start.type === 'openPending') return true;
     return result.outcome.entries.some(isTriageBulkEntryOutcomeIncompleteV1);
 }
 

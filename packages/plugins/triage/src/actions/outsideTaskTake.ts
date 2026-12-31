@@ -48,13 +48,20 @@ export async function takeTriageOutsideTaskForSession(
     const { takeKey, replay } = input;
     if (!takeKey) return { status: 'refused', reason: 'invalid_input' };
     const attempt = { sessionId: input.sessionId };
-    const answer = await context.services.actions.execute('tasks.internal.create', {
+    const request = context.services.actions.execute('tasks.internal.create', {
         fields: { title: input.title, about: input.entryRef },
         claim: { kind: 'take', attemptBinding: attempt, takeKey, ...(replay === undefined ? {} : { replay }) },
-    }, context.signal === undefined ? {} : { signal: context.signal }).catch((error: unknown) => {
+    }, context.signal === undefined ? {} : { signal: context.signal });
+    let answer: Awaited<typeof request>;
+    try {
+        answer = await request;
+    } catch (error: unknown) {
         if (!isPluginError(error)) throw error;
-        return { status: error.data.effectAttempted === false ? 'failed' : 'uncertain', reason: error.code } as const;
-    });
+        if (error.data.effectAttempted !== false) return { status: 'uncertain', reason: error.code };
+        if (error.retryable) return { status: 'failed', reason: error.code };
+        const { message } = error.data;
+        return { status: 'refused', reason: error.code, ...(message === undefined ? {} : { message }) };
+    }
     if (isPluginActionApprovalRequestCreated(answer)) {
         return { status: 'refused', reason: 'approvalRequired' } as const;
     }

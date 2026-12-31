@@ -1,5 +1,5 @@
 import type { TriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
-import { canRetryTriageOutsideTakeV1, type TriageStartEntrySessionResultV1 } from '../../actions/entrySessionProtocol.js';
+import type { TriageStartEntrySessionResultV1 } from '../../actions/entrySessionProtocol.js';
 import type { TriageBulkSessionsPhaseV1, TriageBulkUnavailableReasonV1 } from '../../sessions/bulkEntrySessionsController.js';
 
 export type TriageBulkEntryOutcomeV1 = ReturnType<
@@ -43,9 +43,18 @@ const TASK_TAKEN_FIRST_CODES_V1: readonly string[] = ['task_version_conflict', '
 
 /** The Task owner refused this start's Take: somebody was faster, so pressing again with the same facts can't win. */
 export function wasTriageTaskTakenFirstV1(start: TriageStartEntrySessionResultV1): boolean {
-    return start.type === 'linkPending' && (start.takeRefusal !== undefined
-        || (start.outsideTake !== undefined && !canRetryTriageOutsideTakeV1(start.outsideTake))
-        || start.failure?.codes.some((code) => TASK_TAKEN_FIRST_CODES_V1.includes(code)) === true);
+    if (start.type !== 'linkPending') return false;
+    const take = start.outsideTake;
+    if (take !== undefined) {
+        return take.status === 'task_claimed'
+            || (take.status === 'refused' && TASK_TAKEN_FIRST_CODES_V1.includes(take.reason));
+    }
+    return start.takeRefusal !== undefined
+        || start.failure?.codes.some((code) => TASK_TAKEN_FIRST_CODES_V1.includes(code)) === true;
+}
+
+export function readTriageTaskChoicesV1(start: TriageStartEntrySessionResultV1) {
+    return start.type === 'linkPending' && start.outsideTake?.status === 'task_choices' ? start.outsideTake.choices : null;
 }
 
 /** The one Session a press started, with nothing left out: it is named and opened, not counted. */
@@ -103,7 +112,8 @@ export function summarizeTriageBulkSettlementV1(input: Readonly<{
             notStarted += 1;
             continue;
         }
-        opened += 1;
+        // These Takes started no work, even if a native Session had already been created for them.
+        if (readTriageTaskChoicesV1(start) === null && !wasTriageTaskTakenFirstV1(start)) opened += 1;
         incompleteEntries += result.outcome.entries.filter(
             isTriageBulkEntryOutcomeIncompleteV1,
         ).length;
@@ -260,6 +270,11 @@ export const TRIAGE_BULK_UNAVAILABLE_COPY_V1: Readonly<Record<
   },
 });
 
+
+export const TRIAGE_SEVERAL_TASKS_COPY_V1 = {
+    key: 'plugins.triage.surface.actions.severalTasks',
+    fallback: 'Nothing was started: several of your Tasks are about this. Open the one you want done and start it there.',
+} as const;
 
 export const TRIAGE_TASK_TAKEN_FIRST_COPY_V1 = {
     key: 'plugins.triage.tasks.ready.takenFirst',

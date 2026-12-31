@@ -9,11 +9,14 @@ import {
 } from './bulkSessionOutcome.js';
 
 describe('bulk per-entry settlement', () => {
-    it('offers bulk retry only for an unresolved outside Take', () => {
+    it('reports an actual outside Task claim as taken first', () => {
         const pending = { v: 1, type: 'linkPending', sessionId: 'unused', disposition: 'created' } as const;
         expect(wasTriageTaskTakenFirstV1({ ...pending, outsideTake: { status: 'unavailable' } })).toBe(false);
         expect(wasTriageTaskTakenFirstV1({ ...pending, outsideTake: {
             status: 'refused', reason: 'on_hold', task: { ownerAccountId: 'account', taskId: 'task-a' },
+        } })).toBe(false);
+        expect(wasTriageTaskTakenFirstV1({ ...pending, outsideTake: {
+            status: 'task_claimed', holder: { sessionId: 'other' }, task: { ownerAccountId: 'account', taskId: 'task-a' },
         } })).toBe(true);
     });
 

@@ -13,7 +13,9 @@ import {
   Progress,
   Status,
   useListMultiSelectionSnapshot,
+  usePluginHostApi,
   usePluginTranslation,
+  useSurfaceContext,
 } from '@happier-dev/plugin-ui';
 
 import {
@@ -22,13 +24,17 @@ import {
   readTriageActionTitleKeyV1,
   type TriageActionV1,
 } from '../../settings/actions.js';
+import { internalTaskRef, readIssueTaskFacts, readPassInternalTaskList, type IssueTaskFacts } from '../../internalTasks/source.js';
+import { triageEntryRowKey } from '../../projection/listWindow.js';
 import { ActionFailureDetails } from '../ActionFailureDetails.js';
+import { TriageTaskChoicesNotice } from '../TaskChoicesNotice.js';
+import { openTriageLinkedEntry } from '../navigation/openLinkedEntry.js';
 import type { TriageNewSessionFailureV1 } from '../header/newSessionSeedCommand.js';
 import { describeTriageEntrySessionPhaseV1 } from '../header/sessionStartOutcome.js';
 import { useTriagePluralCount } from '../pluralCount.js';
 import { useLinkedSessionOpen } from '../detail/useLinkedSessionOpen.js';
 import type { TriageBulkSessionDestinationV1 } from './bulkSessionPlan.js';
-import { TRIAGE_BULK_UNAVAILABLE_COPY_V1, TRIAGE_TASK_TAKEN_FIRST_COPY_V1, isTriageTakeOverV1, readTriageOnlyStartedSessionV1, summarizeTriageBulkSettlementV1, wasTriageTaskTakenFirstV1, type TriageBulkSettlementSummaryV1 } from './bulkSessionOutcome.js';
+import { TRIAGE_BULK_UNAVAILABLE_COPY_V1, TRIAGE_TASK_TAKEN_FIRST_COPY_V1, isTriageTakeOverV1, readTriageOnlyStartedSessionV1, readTriageTaskChoicesV1, summarizeTriageBulkSettlementV1, wasTriageTaskTakenFirstV1, type TriageBulkSettlementSummaryV1 } from './bulkSessionOutcome.js';
 import type {
   TriageBulkSessionsPhaseV1,
   TriageBulkSettledPhaseV1,
@@ -377,12 +383,6 @@ function TriageBulkPhaseStatus(props: Readonly<{
       </Stack>
     );
   }
-  if (phase.kind === 'settled' && phase.results.some(result => result.status === 'settled' && wasTriageTaskTakenFirstV1(result.outcome.start))) {
-    const taken = <Status tone="warning" labelKey={TRIAGE_TASK_TAKEN_FIRST_COPY_V1.key}
-      label={TRIAGE_TASK_TAKEN_FIRST_COPY_V1.fallback} />;
-    return props.onClose === undefined ? taken
-      : <Row gap="small" align="center"><Stack style={RESULT_TEXT_STYLE_V1}>{taken}</Stack><CloseResultButton onClose={props.onClose} /></Row>;
-  }
   const started = readTriageOnlyStartedSessionV1(phase);
   if (started !== null) return <TriageStartedSessionNotice {...started} {...(props.onClose === undefined ? {} : { onClose: props.onClose })} />;
   if (phase.kind === 'settled') {
@@ -391,20 +391,68 @@ function TriageBulkPhaseStatus(props: Readonly<{
       unavailableCount: phase.unavailableKeys.length,
       refusalCount: phase.refusals.length,
     });
-    const settlement = <TriageBulkSettlementLine phase={phase} summary={summary} counts={counts(summary)} />;
-    if (phase.retryRefusal === undefined) return settlement;
-    return (
+    const single = phase.selectionKeys.length === 1;
+    const takeNotices = phase.results.flatMap((result) => {
+      if (result.status !== 'settled') return [];
+      const start = result.outcome.start;
+      const choices = readTriageTaskChoicesV1(start);
+      const notice = choices !== null ? <TriageBulkTaskChoicesNotice choices={choices} />
+        : wasTriageTaskTakenFirstV1(start) ? <Status tone="warning" labelKey={TRIAGE_TASK_TAKEN_FIRST_COPY_V1.key}
+          label={TRIAGE_TASK_TAKEN_FIRST_COPY_V1.fallback} /> : null;
+      if (notice === null) return [];
+      if (single) return [<React.Fragment key={result.unit.creationKey}>{notice}</React.Fragment>];
+      const label = result.unit.entries[0]?.presentation.label;
+      return [(
+        <Stack key={result.unit.creationKey} gap="xsmall" align="flex-start">
+          {label === undefined ? null : <Status tone="secondary" label={label} />}
+          {notice}
+        </Stack>
+      )];
+    });
+    const settlement = single && takeNotices.length > 0 ? null
+      : <TriageBulkSettlementLine phase={phase} summary={summary} counts={counts(summary)} />;
+    if (takeNotices.length === 0 && phase.retryRefusal === undefined && props.onClose === undefined) return settlement;
+    const result = (
       <Stack gap="xsmall">
         {settlement}
-        {phase.retryRefusal === 'catalogUnavailable'
+        {takeNotices}
+        {phase.retryRefusal === undefined ? null : phase.retryRefusal === 'catalogUnavailable'
           ? <Status tone="warning" labelKey="plugins.triage.surface.actions.startUnavailable"
               label="Happier cannot reach your account right now, so this action cannot start. Try again in a moment." />
           : <Status tone="warning" labelKey="plugins.triage.surface.session.handoffUnavailable.configuredActionUnavailable"
               label="This configured action is no longer available." />}
       </Stack>
     );
+    return props.onClose === undefined ? result
+      : <Row gap="small" align="center"><Stack style={RESULT_TEXT_STYLE_V1}>{result}</Stack><CloseResultButton onClose={props.onClose} /></Row>;
   }
   return <TriageBulkUnavailableStatus reason={phase.reason} failure={phase.failure} />;
+}
+
+function TriageBulkTaskChoicesNotice({ choices }: Readonly<{
+  choices: NonNullable<ReturnType<typeof readTriageTaskChoicesV1>>;
+}>) {
+  const host = usePluginHostApi();
+  const viewerAccountId = useSurfaceContext().accountScope?.accountId ?? '';
+  const [facts, setFacts] = React.useState<ReadonlyMap<string, IssueTaskFacts>>(() => new Map());
+  React.useEffect(() => {
+    const lifetime = new AbortController();
+    // The refusal names only the Tasks. Unread facts leave each Task with its title, still one press away.
+    void readPassInternalTaskList({ signal: lifetime.signal,
+      services: { actions: { execute: (action, input, options) => host.executeAction(action, input, options) } },
+    }).catch(() => null).then((list) => {
+      if (lifetime.signal.aborted || list === null) return;
+      setFacts(new Map(list.todos.map((task) => [triageEntryRowKey(
+        internalTaskRef(task.id, task.ownerAccountId ?? list.scope.accountId, viewerAccountId)), readIssueTaskFacts(task)])));
+    });
+    return () => { lifetime.abort(); };
+  }, [host, viewerAccountId]);
+  return <TriageTaskChoicesNotice tasks={choices.map(({ task, title }) => {
+    const address = internalTaskRef(task.taskId, task.ownerAccountId, viewerAccountId);
+    const id = triageEntryRowKey(address);
+    const read = facts.get(id);
+    return { id, title, ...(read === undefined ? {} : { facts: read }), open: () => { void openTriageLinkedEntry(host, address); } };
+  })} />;
 }
 
 function CloseResultButton({ onClose }: Readonly<{ onClose: () => void }>) {

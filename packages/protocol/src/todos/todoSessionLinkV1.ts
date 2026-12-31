@@ -48,12 +48,13 @@ export const TodoOutsideTakeSelectionV1ProtocolSchema = defineProtocolUnion([
     status: defineProtocolLiteral('task_choices'), choices: defineProtocolArray(outsideTaskChoice),
   }, { policy: 'closed' }),
 ]);
-export const TodoOutsideTakeRefusalV1ProtocolSchema = defineProtocolObject({
+const outsideTakeRefusalFields = {
   status: defineProtocolLiteral('refused'), reason: defineProtocolString(), task: TodoOutsideTaskAddressV1ProtocolSchema.optional(),
-}, { policy: 'closed' });
+};
+export const TodoOutsideTakeRefusalV1ProtocolSchema = defineProtocolObject(outsideTakeRefusalFields, { policy: 'closed' });
 export const TodoOutsideTakeFailureV1ProtocolSchema = defineProtocolUnion([
   TodoOutsideTakeSelectionV1ProtocolSchema,
-  TodoOutsideTakeRefusalV1ProtocolSchema,
+  defineProtocolObject({ ...outsideTakeRefusalFields, message: defineProtocolString().optional() }, { policy: 'closed' }),
   defineProtocolObject({
     status: defineProtocolUnion([defineProtocolLiteral('failed'), defineProtocolLiteral('uncertain')]),
     reason: defineProtocolString(),

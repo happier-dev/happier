@@ -50,6 +50,7 @@ import { useTriageEntrySessionStartChoices } from './useEntrySessionStart.js';
 import { TRIAGE_TASKS_OPEN_CREATE_ACTION_LOCAL_ID_V1, type TriageTaskDraftV1 } from '../../actions/tasksProtocol.js';
 import { TriageMountedUiResultV1Schema } from '../../actions/mountedUiProtocol.js';
 import { ActionFailureDetails } from '../ActionFailureDetails.js';
+import { TriageTaskChoicesNotice, type TriageTaskChoiceNoticeItemV1 } from '../TaskChoicesNotice.js';
 import { useReviewEntryWorkV1, useShownReviewFoundNothingV1, type TriageShownReviewV1 } from '../../reviews/decisionPending.js';
 
 /**
@@ -98,7 +99,7 @@ export type TriageEntryActionRequestV1 = Readonly<{
 export type TriageEntryActionRefusalV1 =
   | Readonly<{ kind: 'missing' }>
   /** Several open Tasks were made for this entry: the person opens the one to start. */
-  | Readonly<{ kind: 'severalTasks'; tasks: readonly Readonly<{ id: string; title: string; open(): void }>[] }>
+  | Readonly<{ kind: 'severalTasks'; tasks: readonly TriageTaskChoiceNoticeItemV1[] }>
   | Readonly<{ kind: 'unavailable' | 'catalogUnavailable'; failure?: PluginError }>;
 
 export type TriageReviewPreparationV1 = 'ready' | 'pending' | 'unsupported';
@@ -836,13 +837,7 @@ export function TriageEntryActionControls(
         ) : props.leading === undefined ? verbs : null}
       </Row>
       {visibleRefusal === null ? null : visibleRefusal.kind === 'severalTasks' ? (
-        <Stack gap="xsmall" align="flex-start">
-          <Status tone="warning" labelKey="plugins.triage.surface.actions.severalTasks"
-            label="Nothing was started: several of your Tasks are about this. Open the one you want done and start it there." />
-          {visibleRefusal.tasks.map((task) => (
-            <Button key={task.id} title={task.title} variant="secondary" size="small" onPress={task.open} />
-          ))}
-        </Stack>
+        <TriageTaskChoicesNotice tasks={visibleRefusal.tasks} />
       ) : visibleRefusal.kind === 'missing' ? (
         <Status
           tone="warning"

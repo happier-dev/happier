@@ -23,6 +23,8 @@ import { TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, TriageSourcesContributionProtocolV1
 import {
   TRIAGE_START_ENTRY_SESSION_ACTION_LOCAL_ID_V1,
   TriageStartEntrySessionInputV1Schema,
+  TriageStartEntrySessionResultV1Schema,
+  canRetryTriageOutsideTakeV1,
 } from '../../../../../packages/plugins/triage/src/actions/entrySessionProtocol';
 import { formatHappierMcpToolFailure } from '@/mcp/server/registerHappierMcpBuiltInTools';
 import { materializeNextPendingQueueV2Message, resolveAcceptedPendingQueueV2Delivery } from '@/api/session/pendingQueueV2Transport';
@@ -49,6 +51,7 @@ import { DISCUSSION_AGENT_POST_EVENT_V1, DiscussionAgentPublisherPublicationV1Sc
 import { DiscussionSecondOpinionStartResultV1Schema } from '@happier-dev/protocol/discussions/secondOpinionActions';
 import { SessionTurnMutationV1Schema } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACCOUNT_CHANGE_REFUSAL_V1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { InternalTaskCreateOutputSchema } from '@happier-dev/protocol/actions/internalTaskActions';
 import { bindTaskResourcePathV1 } from '@happier-dev/protocol/todos/taskResourceClientV1';
@@ -3230,6 +3233,45 @@ it("takes an outside issue through Triage for a guest Agent on the owner's compu
   expect(result).not.toHaveProperty('result.taskClaim');
   // Giving back succeeded: a failure would stand beside the refusal.
   expect(result).not.toHaveProperty('result.failure');
+
+  await allowForAgent(home.accountId, {}, { [formatQualifiedPluginActionId(triage)]: ['agent'], 'tasks.internal.create': ['plugin'] });
+  const ownerClaim = await fetch(new URL(PluginAvailabilityActionHttpPathsV1['account.plugins.availability.collectionWriters.claim'], home.baseUrl), { method: 'POST',
+    headers: { Authorization: `Bearer ${home.daemonToken}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ manifest: normalizePluginManifestV2(TRIAGE_PLUGIN.manifest) }) });
+  expect(ownerClaim.ok, await ownerClaim.text()).toBe(true);
+  const present = await auth.createToken(home.accountId, undefined, { kind: 'account', authority: 'present_user', signIn: 'new',
+    authenticationEvidence: [{ kind: 'home_method', methodId: 'key_challenge' }] });
+  const ownerHeaders = { Authorization: `Bearer ${present}`, ...buildCurrentAccountStoredContentCompatibilityHttpHeaders() };
+  const encodeStored = (value: unknown) => Buffer.from(JSON.stringify({ t: 'plain', v: value })).toString('base64');
+  const ownerTasks = [randomUUID(), randomUUID()];
+  const seeded = await axios.post(`${home.baseUrl}/v1/kv`, { mutations: [
+    ...ownerTasks.map(id => ({ key: `todo.${id}`, version: -1,
+      value: encodeStored({ id, title: 'The issue', done: false, createdAt: 1, updatedAt: 1, about: entryRef }) })),
+    { key: 'todo.index', version: -1, value: encodeStored({ undoneOrder: ownerTasks, completedOrder: [] }) },
+  ] }, { headers: ownerHeaders });
+  expect(seeded.status).toBe(200);
+  const owners = await openSessionActions(fixture, undefined, undefined, false, installed.machine);
+  const ownerStart = () => TriageStartEntrySessionInputV1Schema.parse({ ...start,
+    destination: { kind: 'existing', sessionId: owners.sessionId, serverId: fixture.serverId },
+    delivery: { ...start.delivery, idempotencyKey: randomUUID() } });
+  const ownFix = await owners.run(ACTION_INVOKE_ACTION_ID_V1, { action: triage, input: ownerStart() });
+  expect(ownFix, JSON.stringify(ownFix)).toMatchObject({ ok: true, result: { type: 'linkPending', outsideTake: {
+    status: 'task_choices', choices: expect.arrayContaining(ownerTasks.map(taskId => ({
+      task: { ownerAccountId: home.accountId, taskId }, title: 'The issue',
+    }))),
+  } } });
+
+  const readTaskState = async () => ({ owner: await taskRows(home.accountId), guest: await taskRows(guest.accountId) });
+  const taskState = await readTaskState();
+  const guestFix = await owners.run(ACTION_INVOKE_ACTION_ID_V1, { action: triage, input: ownerStart() }, undefined, undefined, guest.accountId);
+  expect(await readTaskState()).toEqual(taskState);
+  expect(await db.sessionPendingMessage.count({ where: { sessionId: owners.sessionId } })).toBe(0);
+  expect(guestFix, JSON.stringify(guestFix)).toMatchObject({ ok: true, result: { type: 'linkPending', outsideTake: {
+    status: 'refused', reason: ACCOUNT_CHANGE_REFUSAL_V1.errorCode, message: ACCOUNT_CHANGE_REFUSAL_V1.error,
+  } } });
+  const refused = TriageStartEntrySessionResultV1Schema.parse(guestFix.ok ? guestFix.result : null);
+  if (refused.type !== 'linkPending' || refused.outsideTake === undefined) throw new Error('Expected the outside Take refusal');
+  expect(canRetryTriageOutsideTakeV1(refused.outsideTake)).toBe(false);
 }, 180_000);
 
 it.each(['available', 'missing'] as const)("takes only the requester's outside issue Task from their Workflow on the owner's computer (sign-in %s)", async signIn => {

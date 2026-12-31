@@ -798,7 +798,7 @@ function TriageEntryScopedActionRegion(props: Readonly<{
         const block = take && 'kind' in take && take.kind === 'outside' ? fixBlock.current : null;
         // Several Tasks of this issue are the person's choice, before a field is opened for one of them.
         if (block?.reason === 'task_choices') return { kind: 'severalTasks' as const,
-          tasks: block.tasks.map(({ address, title }) => ({ id: triageEntryRowKey(address), title,
+          tasks: block.tasks.map(({ address, title, facts }) => ({ id: triageEntryRowKey(address), title, facts,
             open: () => { void props.onOpenTask(address); } })) };
         // Work already on it leads the page by itself.
         if (block !== null && sendsNow) return null;

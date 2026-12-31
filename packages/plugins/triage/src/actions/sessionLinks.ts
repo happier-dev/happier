@@ -52,7 +52,8 @@ export function createTriageLinkEntryToSessionActionHandler(): TriageDataActionH
                 if (result.status !== 'taken') {
                     const code = result.status === 'uncertain' ? 'action_outcome_unknown'
                         : 'reason' in result ? result.reason : result.status;
-                    throw new PluginError({ code });
+                    const message = result.status === 'refused' ? result.message : undefined;
+                    throw new PluginError({ code, ...(message === undefined ? {} : { message }) });
                 }
                 return { v: 1, status: 'linked',
                     ...(result.claimOwnedByCall === true ? { taskClaim: result.receipt } : {}) };

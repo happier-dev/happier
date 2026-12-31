@@ -99,7 +99,17 @@ export type DetailTaskMerge = Readonly<{
   input: Pick<PluginActionInputById['tasks.internal.transition'], 'taskId' | 'ownerAccountId' | 'scope' | 'expectedVersion'>;
 }>;
 
+/** What tells Tasks about one issue apart, since each takes the issue's title. */
+export type IssueTaskFacts = Readonly<{ state: Task['state']; updatedAt: Task['updatedAt']; sessionId?: string }>;
+
+export function readIssueTaskFacts(task: Task): IssueTaskFacts {
+  const sessionId = task.attemptBinding?.sessionId ?? task.lastReturned?.by.sessionId
+    ?? (task.assignee?.kind === 'session' ? task.assignee.sessionId : undefined);
+  return { state: task.state, updatedAt: task.updatedAt, ...(sessionId === undefined ? {} : { sessionId }) };
+}
+
 export type IssueOwnTask = IssueLinkedTask & Readonly<{
+  facts: IssueTaskFacts;
   version: Task['version'];
   ownership: 'own' | 'shared';
   ownerAccountId: string;
@@ -168,7 +178,7 @@ export function projectDetailTaskLinks(pass: TaskList | null, webUrl: string | u
     const projected = { address: taskRef(task.id, owner, pass.scope.accountId), title: task.title, state: task.state };
     if (isAbout) {
       const ownTask: IssueOwnTask = {
-        ...projected, version: task.version, ownership: owner === pass.scope.accountId ? 'own' : 'shared',
+        ...projected, facts: readIssueTaskFacts(task), version: task.version, ownership: owner === pass.scope.accountId ? 'own' : 'shared',
         ownerAccountId: owner, ownerDisplayName: task.ownerDisplayName, responsibleAccountId: task.owner,
         assignee: task.assignee, inJob: task.parentId !== undefined,
         ...(task.attemptBinding === undefined ? {} : { claim: { attemptBinding: task.attemptBinding, claimedAt: task.claimedAt } }),

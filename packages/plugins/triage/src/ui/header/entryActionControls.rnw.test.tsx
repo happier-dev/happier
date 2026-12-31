@@ -558,7 +558,8 @@ describe('the mounted configured entry action controls', () => {
 
   it('names the Tasks when several are about the issue, and opens the pressed one', async () => {
     const opened: string[] = [];
-    const task = (id: string, title: string) => ({ id, title, open: () => { opened.push(id); } });
+    const task = (id: string, title: string, state: 'started' | 'completed') => ({ id, title, open: () => { opened.push(id); },
+      facts: { state, updatedAt: Date.now() - 2 * 86_400_000 } });
     const fixture = await createPluginUiTestkit({
       identity: { instanceId: 'several-tasks', mountNonce: 'one' },
       authorPlugin: { id: 'happier.triage', version: '0.0.0' },
@@ -566,15 +567,15 @@ describe('the mounted configured entry action controls', () => {
         target={{ kind: 'entry', sectionId: 'open', entryRef: testkitEntryRef({ kindId: 'issue' }),
           sourceInstanceId: '11111111-1111-4111-8111-111111111111' }}
         actions={TRIAGE_DEFAULT_ACTIONS_V1} workflowSubject="issue" viewerIsAuthor={false} reviewPreparation="unsupported"
-        onAction={() => ({ kind: 'severalTasks', tasks: [task('a', 'Accept every postcode'), task('b', 'Tell the customers')] })} />),
+        onAction={() => ({ kind: 'severalTasks', tasks: [task('a', 'Accept every postcode', 'started'), task('b', 'Tell the customers', 'completed')] })} />),
       surfaceContext: createSurfaceContextFixture(),
       adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
       handlers: {},
     });
     mounted.push(fixture);
     await act(async () => { await fixture.press(await fixture.findByRole('button', { name: 'Fix' })); });
-    await expect(fixture.findByRole('button', { name: 'Accept every postcode' })).resolves.toBeDefined();
-    await act(async () => { await fixture.press(await fixture.findByRole('button', { name: 'Tell the customers' })); });
+    await expect(fixture.findByRole('button', { name: 'Accept every postcode, In progress · 2 days ago' })).resolves.toBeDefined();
+    await act(async () => { await fixture.press(await fixture.findByRole('button', { name: 'Tell the customers, Done · 2 days ago' })); });
     expect(opened).toEqual(['b']);
   });
 

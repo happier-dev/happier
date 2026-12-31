@@ -3,7 +3,7 @@ import { TASK_EXACT_READ_CONTENT_WITHHELD_REASON_V1 } from '@happier-dev/plugin-
 import type { TriageSessionHandoffResultV1 } from '@happier-dev/triage-protocol/v1';
 
 import { canRetryTriageOutsideTakeV1, type TriageStartEntrySessionInputV1, type TriageStartEntrySessionResultV1 } from '../../actions/entrySessionProtocol.js';
-import { TRIAGE_TASK_TAKEN_FIRST_COPY_V1 } from '../list/bulkSessionOutcome.js';
+import { TRIAGE_SEVERAL_TASKS_COPY_V1, TRIAGE_TASK_TAKEN_FIRST_COPY_V1, wasTriageTaskTakenFirstV1 } from '../list/bulkSessionOutcome.js';
 import { TRIAGE_EXACT_READ_CONTENT_WITHHELD_MESSAGE_V1 } from '../../sourceResourceFailure.js';
 import type { TriageEntrySessionStartPhaseV1 } from '../../sessions/entrySessionStartController.js';
 import type { TriageNewSessionFailureV1 } from './newSessionSeedCommand.js';
@@ -301,10 +301,10 @@ function outsideTakeNotice(
   take: NonNullable<Extract<TriageStartEntrySessionResultV1, { type: 'linkPending' }>['outsideTake']>,
 ): TriageEntrySessionNoticeV1 {
   const failureCode = 'reason' in take ? take.reason : take.status;
-  const copy = take.status === 'task_claimed' || failureCode === 'task_version_conflict'
+  const copy = wasTriageTaskTakenFirstV1(result)
     ? TRIAGE_TASK_TAKEN_FIRST_COPY_V1
-    : failureCode === 'task_choices'
-      ? { key: 'plugins.triage.surface.actions.severalTasks', fallback: 'Nothing was started: several of your Tasks are about this. Open the one you want done and start it there.' }
+    : take.status === 'task_choices'
+      ? TRIAGE_SEVERAL_TASKS_COPY_V1
       : canRetryTriageOutsideTakeV1(take)
         ? { key: 'plugins.triage.surface.session.handoffUncertain', fallback: 'Happier could not confirm this action. Press again to resume the same request.' }
         : { key: 'plugins.triage.surface.session.handoffUnavailable', fallback: 'This action could not be completed.' };
