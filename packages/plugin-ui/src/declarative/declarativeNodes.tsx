@@ -559,7 +559,7 @@ function renderParsedDeclarativeData(
         if (node.kind === 'countedGroups') {
             return <HappierCountedGroups key={key} testID={testID} theme={theme} label={context.localize(node.label)}
                 words={context.host.countedGroupsWords} width={context.widgetPresentation?.geometry?.width}
-                sourceName={node.sourceName} reading={node.reading}
+                sourceName={node.sourceName} sourceService={node.sourceService} total={node.total} reading={node.reading}
                 groups={rows.map((row) => {
                     const request = context.resolveCountedGroupRequest?.(node, row);
                     return {

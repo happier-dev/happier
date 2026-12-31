@@ -57,6 +57,8 @@ export const PluginDeclarativeCountedGroupsNodeV1Schema = lazyZodSchema(() => {
     name: textField, count: z.strictObject({ path, type: z.literal('number') }),
     example: z.optional(textField), state: textField,
     sourceName: z.optional(z.string().check(z.trim(), z.minLength(1))),
+    sourceService: z.optional(asProtocolZod(PluginContributionIdentityV1Schema)),
+    total: z.optional(z.number().check(z.int(), z.nonnegative())),
     reading: z.optional(z.literal(true)),
     requestId: z.optional(textField),
   });
@@ -222,6 +224,7 @@ function validateCountedGroupRows(node: PluginDeclarativeCountedGroupsNodeV1, va
   let rows: readonly unknown[];
   try { rows = readPluginDeclarativeDataRowsV1(value, node.rows); }
   catch { throw new PluginDeclarativeCountedGroupsError('The countedGroups rows path must point to an array of groups.'); }
+  let subtotal = 0;
   for (const [index, row] of rows.entries()) {
     for (const key of countedGroupFields) {
       const field = node[key];
@@ -238,6 +241,7 @@ function validateCountedGroupRows(node: PluginDeclarativeCountedGroupsNodeV1, va
         if (typeof scalar !== 'number' || !Number.isInteger(scalar) || scalar < 0) {
           throw new PluginDeclarativeCountedGroupsError(`${prefix} a whole number, 0 or more.`);
         }
+        if (node.total !== undefined) subtotal += scalar;
       } else if (key === 'state') {
         if (!PLUGIN_DECLARATIVE_COUNTED_GROUP_STATES_V1.some(state => state === scalar)) {
           throw new PluginDeclarativeCountedGroupsError(`${prefix} one of ${PLUGIN_DECLARATIVE_COUNTED_GROUP_STATES_V1.join(', ')}.`);
@@ -246,6 +250,9 @@ function validateCountedGroupRows(node: PluginDeclarativeCountedGroupsNodeV1, va
         throw new PluginDeclarativeCountedGroupsError(`${prefix} a string.`);
       }
     }
+  }
+  if (node.total !== undefined && node.total < subtotal) {
+    throw new PluginDeclarativeCountedGroupsError('The countedGroups total must cover all displayed groups.');
   }
 }
 

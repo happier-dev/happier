@@ -122,14 +122,22 @@ describe('needs-you at the registered question owner', () => {
         ] } };
         const messages = () => reducer(createReducer(), transcript).messages;
         expect(transcript).toHaveLength(1);
-        expect(listPendingRequests(facts, messages())).toMatchObject([shown]);
+        const recipientRows = messages();
+        const source = recipientRows.find(row => row.tool?.permission?.id === requestId);
+        expect(source).toBeDefined();
+        expect(listPendingRequests(facts, recipientRows)).toMatchObject([{ ...shown, messageId: source!.id }]);
         const ownerState = AgentStateSchema.parse(session.state);
         const ownerView = createReducer();
-        reducer(ownerView, [], ownerState);
-        reducer(ownerView, transcript, ownerState);
-        const ownerRows = [...ownerView.messages.values()];
-        expect(ownerRows.filter(row => row.tool?.permission?.id === requestId)).toHaveLength(1);
-        expect(listPendingRequests({ ...facts, agentState: ownerState, permissionRelationship: 'owner' }, messages())).toMatchObject([shown]);
+        const ownerFacts = { ...facts, agentState: ownerState, permissionRelationship: 'owner' as const };
+        const beforeSource = reducer(ownerView, [], ownerState).messages;
+        const requestsWithoutSource = listPendingRequests(ownerFacts, beforeSource);
+        expect(requestsWithoutSource).toMatchObject([shown]);
+        expect(requestsWithoutSource[0]).not.toHaveProperty('messageId');
+
+        const ownerRows = reducer(ownerView, transcript, ownerState).messages
+            .filter(row => row.tool?.permission?.id === requestId);
+        expect(ownerRows).toHaveLength(1);
+        expect(listPendingRequests(ownerFacts, ownerRows)).toMatchObject([{ ...shown, messageId: ownerRows[0]!.id }]);
         expect(listPendingRequests({ ...facts, active: false }, messages())).toEqual([]);
 
         const answer = session.rpcHandlerManager.handlers.get('session.user_action.answer')!;

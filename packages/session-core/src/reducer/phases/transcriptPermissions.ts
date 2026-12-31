@@ -1,3 +1,4 @@
+import { SESSION_NEEDS_YOU_RAISE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { readWorkspaceWriteRefusalReasonV1 } from '@happier-dev/protocol/sessions/permissions/v1';
 import { namespaceSidechainCallId } from '@happier-dev/protocol/tools/v2/subAgentFamilies';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
@@ -311,6 +312,8 @@ function applyPermissionAnnotation(
         }, changed, allocateId, false);
     }
 
+    const sourceSeq = normalizeTranscriptSeq(annotation.seq);
+    const raisedQuestionOffer = permission.status === 'pending' && permission.source === SESSION_NEEDS_YOU_RAISE_ACTION_ID_V1;
     const rootId = state.toolIdToMessageId.get(requestId);
     const child = resolveSidechainToolMessage(state, requestId);
     let matched = false;
@@ -323,8 +326,12 @@ function applyPermissionAnnotation(
             toolId: requestId, createdAt, hasCall: message.realID !== null, input,
         });
         const displayed = message.tool.permission;
-        matched ||= displayed?.id === requestId && !hasDifferentRequestTime(displayed, permission);
-        if (!applied) continue;
+        const isSameRequest = displayed?.id === requestId && !hasDifferentRequestTime(displayed, permission);
+        matched ||= isSameRequest;
+        // A raised question's offer is its transcript source, even without a tool call.
+        const receivedSource = isSameRequest && raisedQuestionOffer && message.seq == null && sourceSeq != null;
+        if (receivedSource) message.seq = sourceSeq;
+        if (!applied && !receivedSource) continue;
         changed.add(messageId);
         if (messageId === child?.messageId) markSidechainParentsChanged(state, child.sidechainId, changed);
     }
@@ -335,7 +342,7 @@ function applyPermissionAnnotation(
         id: messageId,
         // No call row yet: the call takes this message over when it arrives.
         realID: null,
-        seq: normalizeTranscriptSeq(annotation.seq),
+        seq: sourceSeq,
         localId: null,
         role: 'agent',
         createdAt,

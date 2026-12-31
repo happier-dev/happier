@@ -43,6 +43,8 @@ export type SessionPendingRequest = Readonly<{
     nativeChoiceAvailability?: readonly NativePermissionChoiceAvailabilityV1[];
     permissionOwnerLabel?: string;
     id: string;
+    /** Rendered transcript row id, available once the question's source message is known. */
+    messageId?: string;
     turnId?: string;
     /** The request belongs to a sidechain, even before its call appears in the transcript. */
     inSidechain?: true;
@@ -315,8 +317,9 @@ export function collectTranscriptRequestStates(
         const toolName = typeof message.tool?.name === 'string' ? message.tool.name.trim() : '';
         const createdAt = typeof message.createdAt === 'number' ? message.createdAt : 0;
         const permissionStatus = typeof permission?.status === 'string' ? permission.status : null;
+        const isQuestion = isStructuredAgentQuestion({ toolName, requestKind: permission?.kind });
         const transcriptOnly = permission == null && message.tool.state === 'running'
-            && !message.tool.endedWithSession && isStructuredAgentQuestion({ toolName });
+            && !message.tool.endedWithSession && isQuestion;
         const turnId = permission?.turnId ?? (transcriptOnly ? message.meta?.runtimeTurnId ?? undefined : undefined);
 
         if (requestId && toolName && (permissionStatus || transcriptOnly)) {
@@ -338,6 +341,7 @@ export function collectTranscriptRequestStates(
                     ...(transcriptOnly ? { transcriptOnly: true } : {}),
                     request: {
                         id: requestId,
+                        ...(isQuestion && (message.realID || message.seq != null) ? { messageId: message.id } : {}),
                         ...(inSidechain ? { inSidechain: true } : {}),
                         ...(turnId !== undefined ? { turnId } : {}),
                         ...(permission?.source !== undefined ? { source: permission.source } : {}),

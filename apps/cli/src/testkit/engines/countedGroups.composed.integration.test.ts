@@ -46,6 +46,7 @@ type CloudHomeSession = Awaited<ReturnType<CloudHome['createSession']>>;
 
 const title = 'Survey response groups';
 const sourceName = 'Customer appointment survey';
+const sourceService = { pluginId: 'com.acme.appointments', localId: 'survey-results' };
 const prompt = 'Summarize the survey responses, then ask for my choice.';
 const itemId = 'survey-groups';
 const textFallback = 'The survey groups are ready to review.';
@@ -56,7 +57,11 @@ const groups = [
   { name: 'Booking questions', count: 8, example: 'Asked about reminder options', state: 'asks' },
 ];
 
-function itemWithState(state: string, context?: { reading: true } | { sourceName: string }, requestId?: string) {
+function itemWithState(
+  state: string,
+  context?: { reading: true } | { sourceName: string; sourceService?: typeof sourceService },
+  requestId?: string,
+) {
   return {
     v: 1, title, frame: 'card', height: { mode: 'auto', fallback: 'regular' },
     source: { kind: 'declarative', document: { version: 1, root: {
@@ -181,7 +186,7 @@ it('reopens one encrypted counted-groups visual after its linked question is ans
             });
             expect(raised.isError, raised.text).toBe(false);
             const { requestId } = SessionNeedsYouRaiseOutputV1Schema.parse(raised.payload);
-            const linked = upserted(await upsert('needsYou', initial.itemRevision, itemId, { sourceName }, requestId));
+            const linked = upserted(await upsert('needsYou', initial.itemRevision, itemId, { sourceName, sourceService }, requestId));
             const beforeAnswer = await storedItems();
             expect(beforeAnswer).toHaveLength(1);
 
@@ -236,7 +241,8 @@ it('reopens one encrypted counted-groups visual after its linked question is ans
               return model;
             }, { timeout: 5000 });
             expect(readSessionBoardCountedGroupRequestStates(Object.keys(states), null)).toEqual({ [requestId]: 'unavailable' });
-            expect(reopened.source).toEqual(itemWithState('needsYou', { sourceName }, requestId).source);
+            expect(reopened.source).toEqual(itemWithState('needsYou', { sourceName, sourceService }, requestId).source);
+            expect(document.root).toMatchObject({ kind: 'countedGroups', sourceName, sourceService });
             expect(await storedItems()).toEqual(beforeAnswer);
             const snapshot = projectWidgetSnapshotPreviewV1({
               document: { version: 1, root: document.root }, frozenByPath: new Map(),
@@ -255,7 +261,9 @@ it('reopens one encrypted counted-groups visual after its linked question is ans
             const { contentBytes, ...storedMetadata } = row;
             const ciphertext = Buffer.from(contentBytes);
             const atRest = JSON.stringify({ board: storedMetadata, transcript: rawTranscript });
-            for (const text of [title, prompt, 'Which color?', sourceName, requestId, ...groups.flatMap(group => [group.name, group.example])]) {
+            const privateText = [title, prompt, 'Which color?', sourceName, sourceService.pluginId, sourceService.localId, requestId,
+              ...groups.flatMap(group => [group.name, group.example])];
+            for (const text of privateText) {
               expect(atRest).not.toContain(text);
               expect(ciphertext.includes(Buffer.from(text))).toBe(false);
             }

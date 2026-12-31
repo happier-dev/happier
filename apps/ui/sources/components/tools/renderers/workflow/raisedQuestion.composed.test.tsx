@@ -2,6 +2,8 @@ import * as React from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 import { SESSION_NEEDS_YOU_RAISE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { normalizeInteractionTransientQuestionsV1, toStructuredQuestionPermissionInput } from '@happier-dev/protocol/plugins/interactions/transientV1';
+import { SessionNeedsYouRaiseInputV1Schema } from '@happier-dev/protocol/sessions/permissions/v1';
 import { listPendingRequestListsFromSession } from '@/sync/domains/session/pending/listPendingSessionRequests';
 import type { AgentState } from '@happier-dev/session-core/state';
 import type { SessionTranscriptActions } from '@/components/sessions/transcript/source/types';
@@ -47,11 +49,13 @@ beforeEach(async () => {
 });
 afterEach(() => standardCleanup());
 
-function renderRow(options: Readonly<{ access?: 'owner' | 'edit'; answered?: boolean; deferred?: boolean }> = {}) {
+function renderRow(options: Readonly<{ access?: 'owner' | 'edit'; answered?: boolean; deferred?: boolean; input?: unknown }> = {}) {
+    const rowInput = options.input ?? input;
+    const request = { ...asked, arguments: rowInput };
     const answerUserAction = vi.fn<SessionTranscriptActions['answerUserAction']>(async () => {});
     const agentState: AgentState = options.answered
-        ? { completedRequests: { [id]: { ...asked, status: 'approved', completedAt: 20, answers: { broken: 'new' } } } }
-        : { requests: { [id]: { ...asked, ...(options.deferred ? { deferred: true } : {}) } } };
+        ? { completedRequests: { [id]: { ...request, status: 'approved', completedAt: 20, answers: { broken: 'new' } } } }
+        : { requests: { [id]: { ...request, ...(options.deferred ? { deferred: true } : {}) } } };
     const session = createSessionFixture({ id: 'shop', serverId, metadata, agentState, access: createSessionAccessFixture(options.access ?? 'owner') });
     storage.setState({ sessions: { shop: session } });
     const source = { ...createTestSessionTranscriptSource({
@@ -65,7 +69,7 @@ function renderRow(options: Readonly<{ access?: 'owner' | 'edit'; answered?: boo
                 .userActionRequests.find(request => request.id === requestId) ?? null,
     };
     const tool = makeToolCall({
-        id, name: 'AskUserQuestion', state: options.answered ? 'completed' : 'running', createdAt: 12, startedAt: null, completedAt: options.answered ? 20 : null, input,
+        id, name: 'AskUserQuestion', state: options.answered ? 'completed' : 'running', createdAt: 12, startedAt: null, completedAt: options.answered ? 20 : null, input: rowInput,
         permission: { id, turnId: 'turn-1', requestCreatedAt: 12, source: SESSION_NEEDS_YOU_RAISE_ACTION_ID_V1, kind: 'user_action',
             ...(options.answered ? { status: 'approved', questionAnswer: { answers: { broken: 'new' } }, answeredBy: { kind: 'person', accountId: 'nora' } } : { status: 'pending' }) },
     });
@@ -86,6 +90,30 @@ it('leaves one line with the answer, and Find looks through what that line shows
     // Nothing of it is kept yet, so it can be kept and there is nothing to change.
     expect(screen.findByTestId('ask-user-question.remember')).not.toBeNull();
     expect(screen.findByTestId('ask-user-question.change')).toBeNull();
+});
+
+it('shows the raised question’s optional short header on its answered line and in Find', async () => {
+    const header = 'Broken delivery';
+    const raised = SessionNeedsYouRaiseInputV1Schema.parse({
+        mode: 'continue', type: 'decision', assumption: 'I ask each time',
+        questions: [{ id: 'broken', type: 'singleChoice', prompt, header, allowCustom: true,
+            choices: [{ id: 'new', label: 'Send a new one', description: meaning }] }],
+    });
+    if (!('questions' in raised)) throw new Error('Expected a raised question');
+    const questionInput = toStructuredQuestionPermissionInput(normalizeInteractionTransientQuestionsV1({
+        kind: 'questions', questions: raised.questions,
+    }));
+
+    const { tool, screen: rendering } = renderRow({ answered: true, input: questionInput });
+    const screen = await rendering;
+    const answered = screen.findByTestId('ask-user-question.answer-line');
+    expect(answered).not.toBeNull();
+    const shown = screen.getTextContent(answered!);
+    expect(shown).toContain(header);
+    expect(shown).toContain('Send a new one');
+    expect(shown).not.toContain(prompt);
+    expect(projectToolFindText(tool, { metadata, toolViewTimelineChromeMode: 'activity_feed' }).map(block => block.text))
+        .toEqual([header, 'Send a new one']);
 });
 
 it('puts a Bot’s question off for its owner, who takes it up again from its line', async () => {

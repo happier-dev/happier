@@ -227,7 +227,11 @@ export const InteractionTransientQuestionArtifactReferenceV1Schema = lazyZodSche
 }));
 export type InteractionTransientQuestionArtifactReferenceV1 = z.infer<typeof InteractionTransientQuestionArtifactReferenceV1Schema>;
 
-const questionArtifactFields = () => ({
+const questionContentFields = () => ({
+  id: boundedIdentifier('Interaction question ids'),
+  prompt: boundedPrompt('Interaction question prompts'),
+  header: z.optional(boundedTitleOrLabel('Interaction question headers')),
+  description: z.optional(boundedPrompt('Interaction question descriptions')),
   picture: z.optional(InteractionTransientQuestionArtifactReferenceV1Schema),
   page: z.optional(InteractionTransientQuestionArtifactReferenceV1Schema),
 });
@@ -265,10 +269,7 @@ function validateQuestionSelectionConstraints(
 }
 
 const TextQuestionV1Schema = lazyZodSchema(() => z.strictObject({
-  id: boundedIdentifier('Interaction question ids'),
-  prompt: boundedPrompt('Interaction question prompts'),
-  description: z.optional(boundedPrompt('Interaction question descriptions')),
-  ...questionArtifactFields(),
+  ...questionContentFields(),
   initialValue: z.optional(boundedPrompt('Interaction question initial values')),
   type: z.literal('text'),
   isSecret: z.optional(z.boolean()),
@@ -276,10 +277,7 @@ const TextQuestionV1Schema = lazyZodSchema(() => z.strictObject({
   allowNote: z.optional(z.boolean()),
 }));
 const ChoiceQuestionV1Schema = lazyZodSchema(() => z.strictObject({
-  id: boundedIdentifier('Interaction question ids'),
-  prompt: boundedPrompt('Interaction question prompts'),
-  description: z.optional(boundedPrompt('Interaction question descriptions')),
-  ...questionArtifactFields(),
+  ...questionContentFields(),
   type: z.union([z.literal('singleChoice'), z.literal('multipleChoice')]),
   isSecret: z.optional(z.boolean()),
   required: z.boolean(),
@@ -308,6 +306,7 @@ export function toStructuredQuestionPermissionInput(request: Readonly<{
     questions: request.questions.map((question) => Object.freeze({
       id: question.id,
       question: question.prompt,
+      ...(question.header === undefined ? {} : { header: question.header }),
       ...(question.description === undefined ? {} : { description: question.description }),
       ...(question.picture === undefined ? {} : { picture: question.picture }),
       ...(question.page === undefined ? {} : { page: question.page }),
@@ -332,10 +331,7 @@ export function toStructuredQuestionPermissionInput(request: Readonly<{
 }
 
 const AuthorTextQuestionV1Schema = lazyZodSchema(() => z.strictObject({
-  id: boundedIdentifier('Interaction question ids'),
-  prompt: boundedPrompt('Interaction question prompts'),
-  description: z.optional(boundedPrompt('Interaction question descriptions')),
-  ...questionArtifactFields(),
+  ...questionContentFields(),
   initialValue: z.optional(boundedPrompt('Interaction question initial values')),
   type: z.literal('text'),
   isSecret: z.optional(z.boolean()),
@@ -343,10 +339,7 @@ const AuthorTextQuestionV1Schema = lazyZodSchema(() => z.strictObject({
   allowNote: z.optional(z.boolean()),
 }));
 const authorChoiceQuestionFields = () => ({
-  id: boundedIdentifier('Interaction question ids'),
-  prompt: boundedPrompt('Interaction question prompts'),
-  description: z.optional(boundedPrompt('Interaction question descriptions')),
-  ...questionArtifactFields(),
+  ...questionContentFields(),
   required: z.optional(z.boolean()),
   allowCustom: z.optional(z.boolean()),
   allowNote: z.optional(z.boolean()),

@@ -46,9 +46,10 @@ describe('public Session portable declarative rendering', () => {
         expect(html).not.toContain('unsafe-eval');
     });
     it.each([
-        { counts: [24, 13, 3, 0], total: '40', unit: 1, marks: [24, 13, 3, 0] },
-        { counts: [2140, 312, 3, 0], total: '2,455', unit: 50, marks: [43, 7, 1, 0] },
-    ])('draws admitted counted groups with exact accessible counts and $unit per mark', ({ counts, total, unit, marks }) => {
+        { counts: [24, 13, 3, 0], reportedTotal: undefined, total: '40', unit: 1, marks: [24, 13, 3, 0] },
+        { counts: [24, 13, 3, 0], reportedTotal: 51, total: '51', unit: 1, marks: [24, 13, 3, 0] },
+        { counts: [2140, 312, 3, 0], reportedTotal: undefined, total: '2,455', unit: 50, marks: [43, 7, 1, 0] },
+    ])('draws $total in all with exact accessible group counts and $unit per mark', ({ counts, reportedTotal, total, unit, marks }) => {
         const groups = [
             { name: 'Ready', state: 'known', example: 'Unit tests' },
             { name: 'Needs review', state: 'needsYou', example: 'Billing' },
@@ -59,6 +60,7 @@ describe('public Session portable declarative rendering', () => {
             ...externalTableVisual,
             item: { ...externalTableVisual.item, source: { kind: 'declarative', document: { version: 1, root: {
                 kind: 'countedGroups', label: 'Work items', rows: [],
+                ...(reportedTotal === undefined ? {} : { total: reportedTotal }),
                 data: { kind: 'value', value: groups.map((group, index) => ({ ...group, count: counts[index] })) },
                 name: { path: ['name'], type: 'string' },
                 count: { path: ['count'], type: 'number' },

@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { View } from 'react-native';
 import { Path } from 'react-native-svg';
+import type { PluginDeclarativeCountedGroupsNodeV1 } from '@happier-dev/plugin-sdk/ui';
 
 import { useOptionalHappierUiTypography } from '../../environment/context.js';
 import type { HappierUiTheme } from '../../environment/types.js';
@@ -53,6 +54,10 @@ export type HappierCountedGroupsProps = Readonly<{
   groups: readonly HappierCountedGroup[];
   /** A source the author reports having read. */
   sourceName?: string;
+  /** The service the author reports having read. This identifies a mark, without granting access. */
+  sourceService?: PluginDeclarativeCountedGroupsNodeV1['sourceService'];
+  /** The whole read. When omitted, the displayed group counts give the total. */
+  total?: number;
   reading?: true;
   words: HappierCountedGroupsWords;
   /** The body's width when its frame already knows it, so the first paint has the right columns. */
@@ -140,8 +145,8 @@ function State(props: Readonly<{ state: HappierCountedGroupState | 'knownNow'; w
 
 /**
  * Many things sorted into a few groups (lab `agents-at-work-1227`, story 5): each group's name with one example, one
- * small mark for every item, the count and where the group stands. The sum and the marks are Happier's, from the
- * counts alone, so they can't disagree with them.
+ * small mark for every grouped item, the count and where the group stands. An author may report the whole read
+ * when only some of the items appear in these groups.
  */
 export function HappierCountedGroups(props: HappierCountedGroupsProps) {
   const { theme, words } = props;
@@ -154,7 +159,7 @@ export function HappierCountedGroups(props: HappierCountedGroupsProps) {
   const largest = props.groups.reduce((most, group) => Math.max(most, group.count), 0);
   const unit = resolveHappierCountedGroupMarkUnit(largest, perLine * MARK_LINES);
   const amount = (value: number) => formatHappierDataValue(value, text.locale);
-  const total = words.total(amount(props.groups.reduce((sum, group) => sum + group.count, 0)));
+  const total = words.total(amount(props.total ?? props.groups.reduce((sum, group) => sum + group.count, 0)));
   const countWidth = Math.ceil(Math.max(2, amount(largest).length) * (groupText.count.fontSize ?? theme.typography.body.fontSize) * text.drawn.scale * COUNT_CHARACTER_EM);
   const sum = props.reading ? words.reading : unit > 1 ? `${total} · ${words.markUnit(amount(unit))}` : total;
   return <View testID={props.testID} role="list" accessibilityLabel={[props.label, props.sourceName, props.reading ? words.reading : total].filter(Boolean).join(', ')}

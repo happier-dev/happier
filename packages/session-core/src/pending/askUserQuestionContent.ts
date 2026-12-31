@@ -88,12 +88,14 @@ function normalizeCanonicalQuestion(value: Record<string, unknown>): Question | 
         return null;
     }
 
+    const header = readOptionalString(value.header);
     const picture = readArtifactReference(value.picture);
     const page = readArtifactReference(value.page);
     const common = {
         canonical: true,
         answerKey: value.id,
         question: value.question,
+        ...(header ? { header } : {}),
         description: readOptionalString(value.description),
         ...(value.isSecret === true ? { isSecret: true } : {}),
         ...(picture ? { picture } : {}),
