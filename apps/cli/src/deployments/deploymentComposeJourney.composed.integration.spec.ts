@@ -944,7 +944,7 @@ describe.skipIf(process.platform !== 'linux')('personal Compose deployment conti
         reloadConfiguration();
     });
     afterAll(async () => { homeEnv.restore(); reloadConfiguration(); if (home) await home.close(); });
-    it.each(['stored', 'stored-no-health', 'repository', 'folder-git', 'folder-plain', 'image', 'stored-pulling', 'railpack', 'railpack-offline', 'railpack-committing', 'railpack-offline-committing'] as const)('prepares a native deployment through MCP from %s without caller Machine custody or managed enrollment', async sourceKind => {
+    it.each(['stored', 'stored-no-health', 'repository', 'repository-repeat', 'folder-git', 'folder-plain', 'image', 'stored-pulling', 'railpack', 'railpack-offline', 'railpack-committing', 'railpack-offline-committing'] as const)('prepares a native deployment through MCP from %s without caller Machine custody or managed enrollment', async sourceKind => {
         const cleanup: Array<() => Promise<void>> = [];
         try {
             vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
@@ -992,7 +992,8 @@ fs.writeFileSync(value('--plan-out'), JSON.stringify(plan));
 `, { mode: 0o755 });
                 cleanup.push(async () => { railpackOs.executable = undefined; });
             }
-            const isRepository = sourceKind === 'repository' || isRailpack;
+            const repeatsDeploy = sourceKind === 'repository-repeat';
+            const isRepository = sourceKind === 'repository' || repeatsDeploy || isRailpack;
             const isGitFolder = sourceKind === 'folder-git';
             const isFolder = isGitFolder || sourceKind === 'folder-plain';
             const trackedContent = 'tracked working file';
@@ -1049,7 +1050,13 @@ fs.writeFileSync(value('--plan-out'), JSON.stringify(plan));
                 acquirePluginRuntimeRegistryLease: () => mounted.controller.acquireRuntimeRegistry({
                     resolveRuntimeRegistry: async () => mounted.registry,
                 }), signal: lifetime.signal });
+            const repeatedRelay = Promise.withResolvers<void>();
+            let deployRelays: number | undefined;
             const daemon = await createS0DeploymentDaemonIngress({ home,
+                async observeReceivedRequest(request) {
+                    if (deployRelays !== undefined && request.method.endsWith(':daemon.actions.external.dispatch')
+                        && ++deployRelays === 2) repeatedRelay.resolve();
+                },
                 resolveDeploymentRequesterIdentity: sourceRequesterForHome(home),
                 createDeploymentActionDeps: requester => createDaemonDeploymentActionDeps({
                     resolveRequesterIdentity: sourceRequesterForHome(home), credentials: requester?.credentials ?? credentials,
@@ -1136,6 +1143,61 @@ fs.writeFileSync(value('--plan-out'), JSON.stringify(plan));
                 serverId: home.serverId, environmentId: environment.environmentId,
             }));
             if (!detail.ok) throw new Error(detail.error);
+            if (repeatsDeploy) {
+                const sourceRead = Promise.withResolvers<void>();
+                const releaseSource = Promise.withResolvers<void>();
+                const post = axios.post.bind(axios);
+                let resend: (() => ReturnType<typeof axios.post>) | undefined;
+                let originalHttp: ReturnType<typeof axios.post> | undefined;
+                const postSpy = vi.spyOn(axios, 'post').mockImplementation((url, body, config) => {
+                    if (url === `${home.baseUrl}/v1/actions/deployments.deploy`) {
+                        resend = () => post(url, body, config);
+                        deployRelays = 0;
+                        originalHttp = post(url, body, config);
+                        return originalHttp;
+                    }
+                    return post(url, body, config);
+                });
+                beforeHomeResponse = async ({ method, path, status }) => {
+                    if (method === 'GET' && path === `/v1/projects/sources/${source.source.id}` && status === 200) {
+                        sourceRead.resolve();
+                        await releaseSource.promise;
+                    }
+                };
+                const address = { serverId: home.serverId, environmentId: environment.environmentId };
+                const first = invokeRaw('deployments.deploy', { ...address, targetLinkId: detail.environment.runtimeTargetLinkId,
+                    requestKey: randomUUID(), ...(sha ? { sha } : {}) });
+                let duplicate: ReturnType<typeof axios.post> | undefined;
+                try {
+                    await Promise.race([sourceRead.promise, first.then(result => {
+                        throw new Error(`Deploy settled before repository preparation: ${result.ok ? 'success' : result.errorCode}`);
+                    })]);
+                    if (!resend) throw new Error('Expected the signed Deploy carrier at the Home HTTP boundary');
+                    duplicate = resend();
+                    await Promise.race([repeatedRelay.promise, duplicate.then(response => {
+                        throw new Error(`Repeat settled before reaching the daemon: HTTP ${response.status}`);
+                    })]);
+                    releaseSource.resolve();
+                    const [original, repeated] = await Promise.all([first, duplicate]);
+                    expect(original).toMatchObject({ ok: true, result: { ok: true, deploymentId: expect.any(String) } });
+                    // An encrypted response sealed once for the identical request is replayed byte for byte.
+                    const initial = await originalHttp;
+                    expect(initial?.status).toBe(200);
+                    expect(repeated.data).toEqual(initial?.data);
+                    const receipt = original.ok ? DeploymentReceiptResultV1Schema.parse(original.result) : undefined;
+                    const receipts = DeploymentReceiptListResultV1Schema.parse(await invoke('deployments.receipts.list', address));
+                    if (!receipt?.ok || !('deploymentId' in receipt)) throw new Error('Expected a settled receipt');
+                    expect(receipts).toMatchObject({ ok: true });
+                    if (!receipts.ok) throw new Error(receipts.error);
+                    expect(receipts.items.map(item => item.id)).toEqual([receipt.deploymentId]);
+                } finally {
+                    releaseSource.resolve();
+                    await Promise.allSettled([first, duplicate]);
+                    beforeHomeResponse = undefined;
+                    postSpy.mockRestore();
+                }
+                return;
+            }
             const serverFeaturesSnapshot = await fetchServerFeaturesSnapshot({ serverUrl: home.baseUrl, token: credentials.token });
             const { mcp } = runWithServerHttpBaseUrl(home.baseUrl, () => createExternalMcpServer({ credentials,
                 machineId: 'mcp-invoker-without-native-deployment-custody', serverFeaturesSnapshot }));
