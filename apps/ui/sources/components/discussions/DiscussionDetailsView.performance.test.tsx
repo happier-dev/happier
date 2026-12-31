@@ -4537,11 +4537,11 @@ it('shares Task reads across open and reopened Discussions with Details closed',
     answerDiscussionThreadForTests(homes, serverId, { discussionId: second, loseCreate: false, loseFirstRejoin: false });
     expect((await create(second)).kind).toBe('succeeded');
 
-    const makeTask = (taskId: string, title: string, version: number, discussionId = first) => {
+    const makeTask = (taskId: string, title: string, version: number, discussionId = first, done = version > 1) => {
         const createdAt = fixture.messages[0]!.createdAt + 1;
         return { ownerAccountId: 'alice', taskId, access: 'owner', encryptionMode: 'plain', encryptedDataKey: null, version,
             content: { t: 'plain', v: { id: taskId, title, notes: '> **Alice**\n> Can we check the receipt?',
-                done: version > 1, createdAt, updatedAt: createdAt + version, discussion: { serverId, discussionId } } } };
+                done, createdAt, updatedAt: createdAt + version, discussion: { serverId, discussionId } } } };
     };
     const tasks = [makeTask('receipt', 'Check the receipt', 1), makeTask('invoice', 'Check the invoice', 1, second)];
     const reads: Array<unknown> = [];
@@ -4575,6 +4575,8 @@ it('shares Task reads across open and reopened Discussions with Details closed',
             expect(screen.getTextContent(row('receipt')!)).toContain('Check the receipt');
             expect(screen.getTextContent(row('receipt')!)).toContain(t('session.collaboration.discussion.work.youMadeFrom', { count: 1 }));
         });
+        const receiptDone = `session-discussion-made-task-${internalTaskLocalRefV1('receipt').entryId}-done`;
+        expect(screen.findByTestId(receiptDone)).toBeNull();
         expect(reads).toEqual([null]);
         expect(row('invoice')).toBeNull();
         expect(screen.findByTestId('discussion-details-tab')).toBeNull();
@@ -4597,19 +4599,29 @@ it('shares Task reads across open and reopened Discussions with Details closed',
             changed('receipt', 10);
         });
         await vi.waitFor(() => expect(screen.getTextContent(row('receipt')!)).toContain('Receipt checked'));
+        expect(screen.findByTestId(receiptDone)).not.toBeNull();
+        expect(screen.getTextContent(row('receipt')!)).toContain(t('workStatus.pieces.done'));
         expect(reads).toEqual([null, selected('receipt')]);
 
         await act(async () => {
+            tasks[0] = makeTask('receipt', 'Receipt opened again', 3, first, false);
+            changed('receipt', 11);
+        });
+        await vi.waitFor(() => expect(screen.getTextContent(row('receipt')!)).toContain('Receipt opened again'));
+        expect(screen.findByTestId(receiptDone)).toBeNull();
+        expect(reads).toEqual([null, selected('receipt'), selected('receipt')]);
+
+        await act(async () => {
             tasks.push(makeTask('follow-up', 'File the receipt', 1));
-            changed('follow-up', 11);
+            changed('follow-up', 12);
         });
         await vi.waitFor(() => expect(row('follow-up')).not.toBeNull());
-        expect(reads).toEqual([null, selected('receipt'), selected('follow-up')]);
+        expect(reads).toEqual([null, selected('receipt'), selected('receipt'), selected('follow-up')]);
 
         await screen.update(show());
         await screen.update(show(second));
         await vi.waitFor(() => expect(row('invoice')).not.toBeNull());
-        expect(reads).toEqual([null, selected('receipt'), selected('follow-up')]);
+        expect(reads).toEqual([null, selected('receipt'), selected('receipt'), selected('follow-up')]);
         expect(row('receipt')).toBeNull();
     } finally {
         await screen.unmount();

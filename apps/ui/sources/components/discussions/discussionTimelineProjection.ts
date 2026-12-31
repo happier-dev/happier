@@ -38,6 +38,7 @@ import { readableMessageText, readableMessageTextWithReferences } from '@/compon
 import { projectMessageAttachmentReference, projectMessageMentionReference, readEligibleMessageInlineReferenceTokens, type InlineMessageReference } from '@/components/sessions/transcript/references/messageStructuredReferences';
 import { formatSessionInputMentionMarkerV1 } from '@happier-dev/protocol/sessions/messages/sessionInputReferenceProjectionV1';
 import { isInternalTaskReferenceV1, type TriageEntryRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
+import type { TodoStateV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
 
 type DiscussionParticipantLabels = Readonly<{
   account?: (id: string) => string | null;
@@ -995,7 +996,7 @@ export type DiscussionTimelineItem<
       invitation: DiscussionCrewInvitation;
     }>;
 
-export type DiscussionMadeTask = Readonly<{ entry: TriageEntryRefV1; title: string; createdAt: number; fromMessages?: number; resultKept?: boolean }>;
+export type DiscussionMadeTask = Readonly<{ entry: TriageEntryRefV1; title: string; createdAt: number; state?: TodoStateV1; fromMessages?: number; resultKept?: boolean }>;
 
 type AgentActivityReference = Extract<
   DiscussionTimelineItem,

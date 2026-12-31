@@ -8,6 +8,7 @@ import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { SurfaceCard } from '@/components/ui/cards/SurfaceCard';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
+import { describePieceGroup } from '@/components/work/status/workStatusBuckets';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
 
@@ -78,8 +79,8 @@ export function DiscussionTaskResult(props: Readonly<{
     </SurfaceCard>;
 }
 
-/** Only for whoever made it: the Task this conversation led to, opening it, and that its result was kept private. */
-export function DiscussionMadeTaskLine(props: Readonly<{ taskKey: string; title: string; fromMessages?: number; resultKept?: boolean; onOpen: () => void }>) {
+/** Only for whoever made it: the Task this conversation led to, opening it, whether it is done, and that its result was kept private. */
+export function DiscussionMadeTaskLine(props: Readonly<{ taskKey: string; title: string; fromMessages?: number; done?: boolean; resultKept?: boolean; onOpen: () => void }>) {
     const { theme } = useUnistyles();
     const testID = `session-discussion-made-task-${props.taskKey}`;
     const kept = props.resultKept ? t('session.collaboration.discussion.work.resultKept').split(/<\/?link>/u) : null;
@@ -89,6 +90,7 @@ export function DiscussionMadeTaskLine(props: Readonly<{ taskKey: string; title:
             <Text variant="meta" style={styles.eyebrowText}>{props.fromMessages
                 ? t('session.collaboration.discussion.work.youMadeFrom', { count: props.fromMessages }) : t('session.collaboration.discussion.work.youMade')}</Text>
             <TextLinkButton testID={`${testID}-open`} size="meta" presentation="inline" emphasis="semiBold" label={props.title} onPress={props.onOpen} />
+            {props.done ? <Text testID={`${testID}-done`} variant="meta" style={styles.eyebrowText}>{`· ${describePieceGroup('done')}`}</Text> : null}
         </View>
     </View>
     {kept ? <View testID={`${testID}-result-kept`} style={[styles.made, styles.kept]}>
