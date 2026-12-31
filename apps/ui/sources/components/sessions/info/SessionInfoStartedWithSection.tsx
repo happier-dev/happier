@@ -19,7 +19,7 @@ export function SessionInfoStartedWithSection(props: StartedWithProps) {
 }
 
 function StartedWith(props: StartedWithProps & Pick<Parameters<typeof useSessionStartedWithFacts>[0], 'birth'>) {
-  const presetName = useSessionPresetDisplayName(props.serverId, props.metadata?.profileId);
+  const presetName = useSessionPresetDisplayName(props.serverId, props.birth.profileId);
   const facts = useSessionStartedWithFacts({ ...props, presetName });
   return (
     <ItemGroup testID="session-info-started-with.section" title={t('newSession.startAs.startedWith')}

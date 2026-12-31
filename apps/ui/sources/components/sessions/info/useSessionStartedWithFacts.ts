@@ -1,14 +1,20 @@
 import * as React from 'react';
 import { parsePermissionIntentAlias } from '@happier-dev/agents/permissions';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionIdentity';
 import type { SessionCreationImmutableRecipeV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 
+import { resolveAgentCatalogProjection, resolveConfiguredAcpAgentCatalogProjection } from '@/agents/backendCatalog/agentCatalogProjection';
+import { useDaemonMergedProjectionSummary } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
+import { resolveBundledAgentIdFromContributionIdentity } from '@/agents/catalog/resolveBundledAgentIdFromContributionIdentity';
 import { buildSessionStartFacts } from '@/components/sessions/new/startAs/sessionStartFacts';
 import type { StartAsFact } from '@/components/sessions/new/startAs/startAsPickerTypes';
 import { useStartFolderName } from '@/components/sessions/new/startAs/useStartFolderName';
+import { useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { findBundledModelName, resolveSessionModelLabel } from '@/sync/domains/models/modelOptions';
-import { getPermissionModeLabel, getPermissionModeLabelForAgentType } from '@/sync/domains/permissions/permissionModeOptions';
+import { getPermissionModeLabelForAgentType } from '@/sync/domains/permissions/permissionModeOptions';
 import { readSessionOwnerMetadataStartProvenance, type readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { useServerScopedMachine } from '@/sync/domains/state/storage';
+import { useAcpCatalogDataForServer } from '@/sync/store/useAcpCatalog';
 import { t } from '@/text';
 import { getSessionMachineLabel } from '@/utils/sessions/machineDisplayNames';
 
@@ -20,13 +26,25 @@ export function useSessionStartedWithFacts(params: Readonly<{
   birth: SessionCreationImmutableRecipeV1;
   metadata: ReturnType<typeof readSessionOwnerMetadataView>;
   serverId: string;
-  agentId: string | null;
-  agentTitle: string | null;
   presetName: string | null;
 }>): readonly StartAsFact[] {
-  const { birth, metadata, agentId, agentTitle, presetName } = params;
+  const { birth, metadata, serverId, presetName } = params;
   const { machineId } = birth.execution;
-  const machine = useServerScopedMachine(params.serverId, machineId);
+  const { identity, definitionId } = birth.agentTarget;
+  const agentId = resolveBundledAgentIdFromContributionIdentity(identity) ?? buildQualifiedPluginContributionKey(identity);
+  const gate = useLayoutPresentationSignal();
+  const projection = useDaemonMergedProjectionSummary({ serverId, machineId, gate });
+  const acpCatalog = useAcpCatalogDataForServer(serverId, undefined, { enabled: definitionId !== undefined });
+  const definition = definitionId ? acpCatalog?.definitions.find(candidate => candidate.id === definitionId) : undefined;
+  const catalogParams = {
+    enabledAgentIds: [],
+    mergedBackendProjectionById: projection.inputs?.mergedBackendProjectionById,
+    mergedProviderProjectionById: projection.inputs?.mergedProviderProjectionById,
+  };
+  const agentTitle = definition
+    ? resolveConfiguredAcpAgentCatalogProjection(definition, catalogParams).title
+    : definitionId ?? resolveAgentCatalogProjection(agentId, catalogParams).title;
+  const machine = useServerScopedMachine(serverId, machineId);
   const modelId = birth.modelSelection?.ref.modelId ?? null;
   const provenance = readSessionOwnerMetadataStartProvenance(metadata);
   // Nobody set one: the Agent's own default applied, as the composer said before Send.
@@ -34,12 +52,12 @@ export function useSessionStartedWithFacts(params: Readonly<{
   const { directory } = birth.execution;
   const path = directory.kind === 'path' ? directory.path : null;
   const homeDir = metadata?.homeDir;
-  const folder = useStartFolderName(params.serverId, React.useMemo(() => path === null ? null : { path, homeDir, machineId }, [homeDir, machineId, path]));
+  const folder = useStartFolderName(serverId, React.useMemo(() => path === null ? null : { path, homeDir, machineId }, [homeDir, machineId, path]));
   const facts = buildSessionStartFacts({
     agent: agentTitle,
-    model: modelId ? (agentId ? resolveSessionModelLabel(agentId, metadata, modelId) : null) ?? findBundledModelName(modelId) ?? modelId
+    model: modelId ? resolveSessionModelLabel(agentId, metadata, modelId) ?? findBundledModelName(modelId) ?? modelId
       : t('agentInput.model.useCliSettings'),
-    permission: permission && (agentId ? getPermissionModeLabelForAgentType(agentId, permission) : getPermissionModeLabel(permission)),
+    permission: permission && getPermissionModeLabelForAgentType(agentId, permission),
     machine: getSessionMachineLabel({ machineId, machine, session: { machineId: metadata?.machineId, host: metadata?.host } }),
     folder,
   }, provenance, presetName);

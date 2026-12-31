@@ -90,10 +90,11 @@ it.each(['Started with', 'About'] as const)('shows the Session Home’s Preset i
         identity: { callerCreationNamespace: 'account', creationKey: 'info-profile-other-session' },
         recipe: { execution: { machineId: 'm1', directory: { kind: 'path', path: '/srv/code/repo' } },
             organization: { folderId: null, tagIds: [] },
+            profileId,
             agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } },
     }) } as ReturnType<typeof readSessionOwnerMetadataView>;
     const screen = await renderScreen(section === 'Started with'
-        ? <SessionInfoStartedWithSection metadata={metadata} serverId={other.id} agentId="codex" agentTitle="Codex" />
+        ? <SessionInfoStartedWithSection metadata={metadata} serverId={other.id} />
         : <SessionInfoAboutSection
             session={session} metadata={metadata} serverId={other.id}
             agentId="codex" agentTitle="Codex" providerDisplayName="Codex" isConnected={false} isCliOutdated={false}
@@ -109,14 +110,17 @@ it.each(['Started with', 'About'] as const)('shows the Session Home’s Preset i
 it('shows what the Session started with in the lines from before Send, and only the values when no source was recorded', async () => {
     storage.setState(storage.getInitialState(), true);
     const session = createSessionFixture({ id: 'started-with', serverId: 'started-with-home' });
-    const tree = (work?: Readonly<{ sessionStartProvenanceV1: SessionStartProvenanceV1 }>, permission: string | null = 'read-only') => <SessionInfoStartedWithSection
-        metadata={{ ...session.metadata!, ...(work ? { work } : {}), sessionCreationCorrespondenceV1: buildSessionCreationCorrespondence({
+    const tree = (
+        work?: Readonly<{ sessionStartProvenanceV1: SessionStartProvenanceV1 }>,
+        permission: string | null = 'read-only',
+        currentAgent: 'codex' | 'claude' = 'codex',
+    ) => <SessionInfoStartedWithSection
+        metadata={{ ...session.metadata!, agent: currentAgent, ...(work ? { work } : {}), sessionCreationCorrespondenceV1: buildSessionCreationCorrespondence({
             identity: { callerCreationNamespace: 'account', creationKey: 'started-with' },
             recipe: { execution: { machineId: 'm1', directory: { kind: 'path', path: '/srv/code/repo' } }, organization: { folderId: null, tagIds: [] },
                 agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
                 requestedPermissionMode: permission },
-        }) } as ReturnType<typeof readSessionOwnerMetadataView>} serverId="started-with-home"
-        agentId="codex" agentTitle="Codex" />;
+        }) } as ReturnType<typeof readSessionOwnerMetadataView>} serverId="started-with-home" />;
     const screen = await renderScreen(tree({ sessionStartProvenanceV1: { target: 'project', permission: 'composer', directory: 'none' } }));
     // Read without opening anything: the section says since when the values counted.
     expect(screen.getTextContent()).toContain(t('newSession.startAs.startedWithHint'));
@@ -135,10 +139,13 @@ it('shows what the Session started with in the lines from before Send, and only 
     // A permission nobody set still shows what applied, as before Send.
     await screen.update(tree({ sessionStartProvenanceV1: { target: 'project', permission: 'none' } }, null));
     expect(line('permission')).toContain(t('agentInput.codexPermissionMode.default'));
+    await screen.update(tree(undefined, 'read-only', 'claude'));
+    expect(line('agent')).toContain('Codex');
+    expect(line('agent')).not.toContain('Claude Code');
     await screen.unmount();
 
     const unrecorded = await renderScreen(<SessionInfoStartedWithSection metadata={session.metadata as ReturnType<typeof readSessionOwnerMetadataView>}
-        serverId="started-with-home" agentId="codex" agentTitle="Codex" />);
+        serverId="started-with-home" />);
     expect(unrecorded.findByTestId('session-info-started-with.section')).toBeNull();
     await unrecorded.unmount();
 });

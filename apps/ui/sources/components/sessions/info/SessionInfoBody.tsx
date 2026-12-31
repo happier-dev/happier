@@ -1222,7 +1222,7 @@ function SessionInfoContent({
       ) : null}
       {/* Started with: what it began with. */}
       {!contentUnavailable ? (
-        <SessionInfoStartedWithSection metadata={metadata} serverId={sessionServerId} agentId={agentId} agentTitle={aiProviderTitle} />
+        <SessionInfoStartedWithSection metadata={metadata} serverId={sessionServerId} />
       ) : null}
 
       {/* Organize: where this session shows up in your lists. */}
