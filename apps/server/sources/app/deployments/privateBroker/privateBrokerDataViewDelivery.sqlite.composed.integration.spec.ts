@@ -1254,7 +1254,7 @@ it.each([
             }
             expect(registered.statusCode, registered.body).toBe(201);
             const viewTitle = 'Orders per day';
-            const sharedChart = encryptionMode === 'plain' && inboxOnly && fullInbox === undefined
+            const sharedChart = encryptionMode === 'plain' && fullInbox === undefined
                 ? encodeAnalyticsViewArtifact({
                     title: viewTitle, hostedDataViewId: analyticsView.id,
                     source: { kind: 'product-analytics', query: analyticsQuery },
@@ -1884,8 +1884,18 @@ it.each([
             expect(analyticsDeliveredAt).toBeLessThan(fellAt + analyticsCadence);
             const beforeBatchNotices = (await inbox()).map(notice => notice.id);
             expect(beforeBatchNotices).toHaveLength(2);
+            const previousSharedNotices = (await inbox(installedAccount.id)).map(notice => notice.id);
             const delayedLook = analyticsStartsAt + 3 * analyticsCadence;
             await runDue(analyticsAutomation, delayedLook, 'succeeded');
+            if (sharedChart) {
+                const written = (await inbox(installedAccount.id)).filter(notice => !previousSharedNotices.includes(notice.id));
+                expect(written).toHaveLength(1);
+                const received = await openNotice(written[0]!, 'plain', installedAccount.id);
+                expect(readNoticeBody(received.body).source).toEqual({
+                    kind: 'host', topic: 'shared_chart_check', event: 'noticed',
+                    chartRef: { artifactId: armedAnalytics.viewArtifactId }, occurredAtMs: delayedLook - hourMs,
+                });
+            }
             const batch = retainedJobs.get(approval.ref.permissionId);
             expect(batch).toMatchObject({ ok: true, result: { decision: 'deliver', observation: {
                 conditionFingerprint: expect.any(String), lastObservedPeriodTo: delayedLook, signal: 'recovered', lastDeliveredAt: expect.any(Number),

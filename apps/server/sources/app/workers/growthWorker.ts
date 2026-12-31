@@ -330,15 +330,17 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
                         outcome: { kind: 'failed', errorCode: delivery.code } });
                     return;
                 }
-                const tellAfterOwnerNotice = async (outcome: CloudAutomationRunOutcome): Promise<CloudAutomationRunOutcome> => {
+                const tellAfterOwnerNotice = async (
+                    outcome: CloudAutomationRunOutcome,
+                    notice: { occurredAtMs: number; kind: 'noticed' | 'recovered' },
+                ): Promise<CloudAutomationRunOutcome> => {
                     if (outcome.kind !== 'succeeded' || outcome.deliveryOutcome !== 'delivered'
                         || !outcome.alertObservation || signal.aborted) return outcome;
                     try {
                         if (await readActiveCloudDataViewLeaseInTx(db, { claim, workerId, now: new Date() })) {
                             await tellSharedChartCheckRecipients({
                                 automationId: claim.automationId, triggerId: claim.triggerId, occurrenceId: claim.runId,
-                                occurredAtMs: claim.causeScheduledFor, expectedChartArtifactId: view.viewArtifactId,
-                                kind: outcome.alertObservation.signal === 'recovered' ? 'recovered' : 'noticed',
+                                ...notice, expectedChartArtifactId: view.viewArtifactId,
                             });
                         }
                         return outcome;
@@ -361,15 +363,15 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
                     const noticeKind = result.privateAlertDecision;
                     const crossingTimes = result.privateAlertCrossings;
                     const notices = [...delivery.inboxOwed];
-                    if (observed && (noticeKind === 'deliver' || noticeKind === 'deliverRecovery')) {
-                        notices.push({
+                    const currentNotice = observed && (noticeKind === 'deliver' || noticeKind === 'deliverRecovery')
+                        ? {
                             originRunId: claim.runId,
                             kind: noticeKind,
                             time: crossingTimes?.at(-1) ?? observed.lastObservedPeriodTo,
                             facts: result.privateAlertFacts,
                             metricCurve: result.privateAlertMetricCurve,
-                        });
-                    }
+                        } : undefined;
+                    if (currentNotice) notices.push(currentNotice);
                     if (result.privateAlertMissingUpdatesSince !== undefined) {
                         notices.push({ originRunId: claim.runId, kind: 'missingUpdates', time: result.privateAlertMissingUpdatesSince });
                     }
@@ -419,8 +421,11 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
                                     ?? (phoneFailed ? 'hosted_data_view_alert_phone_not_delivered' : undefined) };
                         }
                     }
-                    if (noticeKind === 'deliver' || noticeKind === 'deliverRecovery') {
-                        outcome = await tellAfterOwnerNotice(outcome);
+                    if (currentNotice) {
+                        outcome = await tellAfterOwnerNotice(outcome, {
+                            occurredAtMs: currentNotice.time,
+                            kind: currentNotice.kind === 'deliverRecovery' ? 'recovered' : 'noticed',
+                        });
                     }
                     if (!signal.aborted) await settleCloudAutomationRun({ runId: claim.runId, workerId, attempt: claim.attempt,
                         outcome, projection: result.projection,
@@ -449,7 +454,10 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
                             : { kind: 'failed' as const, errorCode: 'data_view_result_unavailable' };
                     }
                     if (!signal.aborted) await settleCloudAutomationRun({
-                        runId: claim.runId, workerId, attempt: claim.attempt, outcome: await tellAfterOwnerNotice(outcome),
+                        runId: claim.runId, workerId, attempt: claim.attempt, outcome: await tellAfterOwnerNotice(outcome, {
+                            occurredAtMs: claim.causeScheduledFor,
+                            kind: outcome.alertObservation?.signal === 'recovered' ? 'recovered' : 'noticed',
+                        }),
                     });
                     return;
                 }
