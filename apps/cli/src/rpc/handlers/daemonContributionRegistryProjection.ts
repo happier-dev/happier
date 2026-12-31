@@ -35,7 +35,7 @@ import { isHomeAdmittedPresentUserHostInvocation, isPresentUserHostInvocation } 
 import type { HostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
 import { configuration } from '@/configuration';
 import { runTracedExternalActionStage, traceExternalActionStage } from '@/daemon/externalActions/externalActionPhase';
-import { resolveCliFeatureDecision, type CliServerFeaturesSnapshot } from '@/features/featureDecisionService';
+import { PLUGIN_UI_PROJECTION_FEATURE_IDS, resolveCliFeatureDecision, type CliServerFeaturesSnapshot } from '@/features/featureDecisionService';
 import type { PluginCatalogEntry } from '@/plugins/projection/catalog/installed';
 import { readCurrentDaemonPluginCatalog } from '@/plugins/daemon/currentCatalog';
 import { readPluginSkills } from '@/prompts/skills/library/readPluginSkills';
@@ -454,7 +454,7 @@ async function resolveReactNativeBundlesFeatureDecision(
 ): Promise<FeatureDecision> {
     return await (opts?.resolveReactNativeBundlesFeatureDecision?.()
         ?? resolveCliFeatureDecision({
-            featureId: 'plugins.ui.reactNativeBundles',
+            featureId: PLUGIN_UI_PROJECTION_FEATURE_IDS.reactNativeBundles,
             env: opts?.processEnv ?? process.env,
             ...(serverSnapshot ? { serverSnapshot } : {}),
         }));
@@ -466,7 +466,7 @@ async function resolveHostedWebFeatureDecision(
 ): Promise<FeatureDecision> {
     return await (opts?.resolveHostedWebFeatureDecision?.()
         ?? resolveCliFeatureDecision({
-            featureId: 'plugins.ui.hostedWeb',
+            featureId: PLUGIN_UI_PROJECTION_FEATURE_IDS.hostedWeb,
             env: opts?.processEnv ?? process.env,
             ...(serverSnapshot ? { serverSnapshot } : {}),
         }));

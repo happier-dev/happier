@@ -300,6 +300,7 @@ import type {
 } from '@/plugins/runtime/invocation/services/managedServiceEndpointProjection';
 import { createBoundMachineTargetResolver, createCurrentMachineExecutionOriginContextResolver, readMachineHomeId } from '@/api/machine/resolveCurrentMachineExecutionOriginContext';
 import { createServerUrlServerFeaturesSnapshotStore, readServerFeaturesSnapshot } from '@/features/serverFeaturesSnapshotStore';
+import { observePluginUiFeatureDecisions } from '@/features/featureDecisionService';
 import { startServerFeaturesSnapshotRefreshLoop } from './serverFeaturesSnapshotRefreshLoop';
 import { resolveMachineConnectionHandover } from './lifecycle/requestDaemonSelfRestart';
 import { createDaemonPeerMediationObservabilityRuntime } from './machine/peerMediationObservabilityRuntime';
@@ -1448,6 +1449,10 @@ export async function startDaemon(
           });
         },
       });
+    observePluginUiFeatureDecisions(
+      serverFeaturesSnapshotStore.subscribe,
+      pluginRegistryProjectionInvalidation.invalidateProjection,
+    );
     const publishDaemonStateForCurrentOwner = (
       state: Parameters<typeof writeDaemonStateForLockOwner>[1],
     ): boolean => {
