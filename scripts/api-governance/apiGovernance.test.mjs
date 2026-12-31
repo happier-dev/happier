@@ -380,7 +380,8 @@ test('plugin package scripts prepare declarations and invoke the shared governan
   );
   assert.equal(
     pluginUiPackage.scripts['prepare:api-governance'],
-    'pnpm --silent run prepare:declarations && pnpm --dir ../plugin-sdk --silent run check:public-toolchain:prepared && pnpm --silent run build:compiled',
+    'pnpm --silent run prepare:declarations && pnpm --dir ../plugin-sdk --silent run check:public-toolchain:prepared && pnpm --silent run build:compiled && node ./scripts/bundleWorkspaceDeps.mjs --artifact',
+    'Packing runs only this script, so it has to lay down the Protocol copy that ships in the package',
   );
   assert.equal(
     pluginUiPackage.scripts['build:compiled'],
