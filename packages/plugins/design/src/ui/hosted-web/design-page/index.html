@@ -48,6 +48,11 @@
     }
     /* A notice of two lines or more keeps its button in the middle. */
     @supports (anchor-name: --a) {
+      /* On a phone the Store's own notice already stands under the top bar, so this one follows it. */
+      @media (max-width: 599px) {
+        .dce-touch .dce-repo-notice { anchor-name: --design-store-notice; }
+        main:has(%23work):has([data-design-open], .dce-markbar):has(.dce-touch .dce-repo-notice) > %23status:not(:empty) { top: calc(anchor(--design-store-notice bottom, 60px) + 8px); }
+      }
       main:has(> div, > %23work:not(:empty)) > %23status:not(:empty) { anchor-name: --design-notice; }
       main:has(> div, > %23work:not(:empty)) > %23retry:not([hidden]) { position-anchor: --design-notice; bottom: auto; top: anchor(center); translate: 0 -50%; }
     }
@@ -57,11 +62,12 @@
 </head>
 <body>
   <main>
-    <p id="status" role="status" aria-busy="true">Design</p>
-    <button id="retry" type="button" hidden>Try again</button>
     <ul id="works" aria-label="Design work"></ul>
     <button id="more" type="button" hidden>Load more</button>
     <section id="work" aria-label="Selected design work"></section>
+    <!-- After the work: a notice can only stand under something in the work when it comes later in the page. -->
+    <p id="status" role="status" aria-busy="true">Design</p>
+    <button id="retry" type="button" hidden>Try again</button>
   </main>
   <script type="module" src="./assets/app.js"></script>
 </body>
