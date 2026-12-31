@@ -74,7 +74,8 @@ export type WorkflowSuiteCopy = Readonly<{
     }>;
     /** What a suite does by itself after its tests ran; set in More settings and named beside a pull request trigger. */
     settings: Readonly<{
-        pullRequest: string; pullRequestNote: string;
+        onPullRequest: string; comment: string; commentNever: string; commentOnFailure: string; commentAlways: string; statusOnly: string;
+        pictures: string; picturesAll: string; picturesFailed: string; picturesNone: string; picturesNote: string;
         repair: string; repairNote: string;
         repairAgent: string; repairAgentTest: string; repairAgentTestNote: string; repairAgentStep: string;
         repairAgentWho: (params: Readonly<{ section: string }>) => string;
