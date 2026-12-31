@@ -136,6 +136,7 @@ export const en = {
     },
     // Why a start was refused, and the next step: written for any output (Walkthrough, Commits), never a code.
     generationFailure: {
+        toolLimit: 'Codex can’t keep to the tool limit that applies here. Choose another agent.',
         inputTooLarge: 'This change is bigger than the agent on this machine can read at once.',
         contextTooSmall: 'This is more than the selected model can read at once.',
         narrowChange: 'Explain a smaller set of changes, or read these in Files.',

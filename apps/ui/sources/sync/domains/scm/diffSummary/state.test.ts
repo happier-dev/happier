@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import type { ExecutionRunPublicState} from '@happier-dev/protocol/execution/runs/responseSchemas';
 import type { ScmComparison} from '@happier-dev/protocol/scm/comparison';
-import type { ScmDiffSummaryGenerateInput, ScmDiffSummaryGenerateSuccess } from '@happier-dev/protocol/scm/diffSummary';
+import type { ScmDiffSummaryGenerateInput, ScmDiffSummaryGenerateOutput, ScmDiffSummaryGenerateSuccess } from '@happier-dev/protocol/scm/diffSummary';
 import { buildScmComparisonSourceKey, ScmDiffSummaryResultSchema } from '@happier-dev/protocol/scm';
 import { SessionModelRefSchema, projectSessionModelRefToExecutionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
 import { projectExecutionRunResolvedSelection } from '@happier-dev/protocol/execution/runs/requestedConfiguration';
@@ -105,7 +105,7 @@ describe('SCM diff summary state', () => {
         runId: 'run_1', resultId: 'result_1', revision: 0,
     } satisfies ScmDiffSummaryGenerateSuccess;
 
-    function observe(output: ScmDiffSummaryGenerateSuccess, requestInput: ScmDiffSummaryGenerateInput = { ...input, outputs: ['walkthrough'] }) {
+    function observe(output: ScmDiffSummaryGenerateOutput, requestInput: ScmDiffSummaryGenerateInput = { ...input, outputs: ['walkthrough'] }) {
         let state = applyScmDiffSummaryEvent(createInitialScmDiffSummaryState(), {
             type: 'request_started', key: 'progressive', sessionId: 'session_1', actionId: 'scm.diffSummary.generate',
             input: requestInput, runId: 'run_1', callId: 'call_1', sidechainId: 'sidechain_1',
@@ -164,11 +164,19 @@ describe('SCM diff summary state', () => {
         for (const [reasonCode, messageKey] of [
             ['native_sign_in_required', 'session.startFailure.cause.agent_own_model_unavailable'],
             ['MODEL_UNAVAILABLE', 'walkthrough.generationFailure.modelUnavailable'],
+            ['codex_tool_restriction_unsupported_runtime', 'walkthrough.generationFailure.toolLimit'],
         ] as const) {
             const state = observe({ ...pending, outputs: { walkthrough: { state: 'failed', reasonCode } } });
             expect(selectScmDiffSummaryViewModel(state, 'progressive', 'walkthrough').error)
                 .toMatchObject({ messageKey, nextAction: 'chooseModel' });
         }
+    });
+
+    it('names Codex’s tool limit when the whole generation answers with a broader code', () => {
+        const state = observe({ ...pending, success: false, error: 'Failed', errorCode: 'SUMMARY_FAILED',
+            outputs: { walkthrough: { state: 'failed', reasonCode: 'codex_tool_restriction_unsupported_runtime' } } });
+        expect(selectScmDiffSummaryViewModel(state, 'progressive', 'walkthrough').error)
+            .toMatchObject({ messageKey: 'walkthrough.generationFailure.toolLimit', nextAction: 'chooseModel' });
     });
 
     it('presents a partial output that ended with a reason as an unfinished reading that keeps what was written', () => {
