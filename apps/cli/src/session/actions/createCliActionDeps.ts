@@ -20,7 +20,7 @@ import { readHeldSessionApprovalConsents } from '@/settings/profiles/sessionAppr
 import { loadSessionApprovalConsentsV1 } from '@happier-dev/protocol/actions/sessionApprovalConsentsV1';
 import { readSessionActionConsentOnce, readSessionActionProfileOnce } from './approvals/sessionActionConsentRead';
 import { createCliPrivateLabelActionOpener } from '@/api/privateLabels';
-import { createActionExecuteFailureError, createActionRefusalDetailsV1, isActionExecuteFailure, parseActionExecuteFailure, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionExecuteFailureSchema, createActionExecuteFailureError, createActionRefusalDetailsV1, isActionExecuteFailure, parseActionExecuteFailure, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { apiTokenEncryptionAccessRequired } from '@/auth/apiTokenDeploymentCustody';
 import { EXECUTION_RUN_ENSURE_ACTION_ID_V1, PROJECT_SOURCE_MOVE_TO_TEAM_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { readControllerDeploymentWorkflowCaller } from './controllerDeploymentDispatch';
@@ -1806,7 +1806,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
       context.signal?.throwIfAborted();
       return { ...defaults.context,
         ...(member && 'settings' in member ? { memberDefaults: { ...defaults.context.memberDefaults, settings: member.settings } } : {}),
-        ...(member && 'failure' in member ? { readFailures: { ...defaults.context.readFailures, member: member.failure } } : {}) };
+        ...(member && 'failure' in member ? { readFailures: { ...defaults.context.readFailures, member: ActionExecuteFailureSchema.parse(member.failure) } } : {}) };
     },
     actionAutomations: homeCredentials && workflowFamily.actionAutomationChecks
       ? createCliActionAutomationPortV1({ token: homeCredentials.token,
