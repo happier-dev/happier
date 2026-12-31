@@ -1476,8 +1476,8 @@ export function mountDesignPanelWidget(input: MountInput): () => void {
             const critique = summary.critique;
             // A review that did not run says why, in the host's words for its cause.
             if (critique?.status === 'failed') {
-                void failureText(new PluginError({ code: critique.reason }), say('plugins.design.ui.theDesignReviewCouldNotRun', 'The design review could not run.'), input.presentFailure, lifetime.signal)
-                    .then(text => {
+                void designFailureWords({ code: critique.reason }, input.presentFailure, lifetime.signal)
+                    .then((text = say('plugins.design.ui.theDesignReviewCouldNotRun', 'The design review could not run.')) => {
                         if (lifetime.signal.aborted) return;
                         reviewFailure = { text, unreviewed: critique.unreviewed ?? [] };
                         render();

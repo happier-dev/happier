@@ -907,6 +907,17 @@ describe('mounted Design panel result', () => {
             .toBe('No browser could draw these designs for the review.'));
     });
 
+    it('says why the design review failed in its Workflow step, in the host’s words for that step', async () => {
+        const presentFailure = vi.fn(async (error: PluginError) => error.data.failureCause?.phase === 'workflow.step'
+            && error.data.failureCause.errorCode === 'invalid_output' ? 'The answer could not be read as a result.' : 'Request failed.');
+        const panel = await fixture(async () => get({ finished: true, output: {
+            variants: [candidate(0, centered)], critique: { status: 'failed', reason: 'invalid_output', reviews: [] },
+        } }), launchInput, undefined, undefined, { presentFailure });
+
+        await vi.waitFor(() => expect(panel.element.querySelector('[role=alert]')?.textContent)
+            .toBe('The answer could not be read as a result.'));
+    });
+
     it('names the saved design that the Judge could not open', async () => {
         const panel = await fixture(async () => get({ finished: true, output: {
             variants: [candidate(0, centered), candidate(1, split)],
