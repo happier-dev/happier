@@ -28,7 +28,7 @@ const FAQ_ITEMS = [
     },
     {
         q: 'Where does my session transcript live?',
-        a: 'Per Anthropic’s documentation, Remote Control stores the session transcript on Anthropic servers while connected and cannot be enabled under Zero Data Retention rules. Happier accounts are end-to-end encrypted by default so the sync server holds ciphertext it cannot read, and you can self-host the relay or create a 0.3 Personal Home on hardware you control with `happier home create`.',
+        a: 'Per Anthropic’s documentation, Remote Control stores the session transcript on Anthropic servers while connected and cannot be enabled under Zero Data Retention rules. Happier accounts are end-to-end encrypted by default so the sync server holds ciphertext it cannot read, and you can self-host the relay. A 0.3 Personal Home, created with `happier home create`, stores the transcript unencrypted on hardware you control instead.',
     },
     {
         q: 'Does Happier replace Claude Code or proxy my model calls?',
@@ -121,7 +121,7 @@ export function R11VsRemoteControlPage() {
                                         <h3>End-to-end encryption &amp; self-hosting</h3>
                                     </div>
                                     <p>
-                                        End-to-end encrypted transcripts by default, persistent background daemon across your machines, and a relay or Personal Home you can run on hardware you own.
+                                        End-to-end encrypted transcripts by default, persistent background daemon across your machines, and a relay you can host yourself. Or store everything on hardware you own, in a Personal Home.
                                     </p>
                                     <span className="ed-bn__jump" aria-hidden="true">→</span>
                                 </a>

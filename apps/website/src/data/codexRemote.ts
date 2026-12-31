@@ -147,7 +147,7 @@ export const CODEX_SECTION = {
             when: 'You are inside a managed ChatGPT workspace.',
             codex: 'Per OpenAI’s docs: “If you use Codex through a ChatGPT workspace, your admin may need to enable Remote Control access before you can connect from your phone.”',
             happier:
-                'The equivalent switch is one your organisation holds rather than one it asks for: you can create a Personal Home on hardware you own with `happier home create`, gated by your GitHub org or OIDC groups, and the transcript is end-to-end encrypted before it reaches it.',
+                'The equivalent switch is one your organisation holds rather than one it asks for: you can create a Personal Home on hardware you own with `happier home create`, gated by your GitHub org or OIDC groups, and the transcript is stored on that hardware. A Personal Home stores it unencrypted, so search works there; a self-hosted relay is end-to-end encrypted by default.',
         },
         {
             id: 'cloudHandoff',
