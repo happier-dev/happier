@@ -8,6 +8,7 @@ import {
   type PublicReleaseRingLabel,
 } from '@happier-dev/release-runtime/releaseRings';
 
+import { resolveFirstPartyComponentRelease } from '@happier-dev/cli-common/firstPartyRuntime';
 import { basename, dirname, join } from 'node:path';
 import { sanitizeBugReportUrl } from '@happier-dev/protocol/bugs/reports';
 
@@ -26,7 +27,6 @@ import {
 } from '@/doctor/inv/snapshot';
 import { resolveDoctorRepairAuthContext } from './resolveDoctorRepairAuthContext';
 import { buildDoctorRepairReport } from './buildDoctorRepairReport';
-import { readLatestRelayVersion } from './relayUpdateCheck';
 import type {
   AutomaticStartupEntry,
   CurrentCliInfo,
@@ -102,12 +102,11 @@ export async function resolveDoctorRepairReport(params: Readonly<{
   });
   const localRelays = buildLocalRelayEntries(inventory?.localRelays.relays ?? []);
 
-  // Doctor repair is the explicit "check everything now" moment — force a
-  // live refresh for both CLI and relay latest-version lookups rather than
-  // relying on whatever the background auto-update notice cached.
+  // Doctor repair is the explicit "check everything now" moment, so the relay's
+  // latest version is read live.
   // The relay call is skipped entirely when no local relay is installed.
   const latestRelayVersionForCurrentChannel = localRelays.length > 0
-    ? await readLatestRelayVersion(currentCli.releaseChannel, { forceRefresh: true })
+    ? await readLatestRelayVersion(currentCli.ringId)
     : null;
 
   const { activeServerUrl, authSignals, hasAnyServerProfile, targetProfileExists } =
@@ -151,6 +150,13 @@ export async function resolveDoctorRepairReport(params: Readonly<{
 }
 
 // ─────────────────────────────────────────────────────────────
+
+/** The release a Relay install would fetch now; without an answer no update is offered. */
+async function readLatestRelayVersion(channel: PublicReleaseRingId): Promise<string | null> {
+  return await resolveFirstPartyComponentRelease({
+    componentId: 'happier-server', channel, userAgent: 'happier-cli/doctor-repair', signal: AbortSignal.timeout(2_500),
+  }).then((release) => release.versionId, () => null);
+}
 
 function buildCurrentCliInfo(
   runtime: ReturnType<typeof resolveDaemonServiceCliRuntimeFromEnv>,

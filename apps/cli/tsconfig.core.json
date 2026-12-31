@@ -2084,7 +2084,6 @@
     "src/diagnostics/doctorRepair/classifyAutomaticStartup.ts",
     "src/diagnostics/doctorRepair/classifyCurrentCli.ts",
     "src/diagnostics/doctorRepair/index.ts",
-    "src/diagnostics/doctorRepair/relayUpdateCheck.ts",
     "src/diagnostics/doctorRepair/resolveDoctorRepairAuthContext.ts",
     "src/diagnostics/doctorRepair/resolveDoctorRepairReport.ts",
     "src/diagnostics/recordFailureCause.ts",
