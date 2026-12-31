@@ -20430,6 +20430,17 @@ describe('runHostSessionRuntime', () => {
     }
   });
 
+  it('keeps a runtime event with an empty turn id when nobody pressed Stop', async () => {
+    onTestFinished(installEmptyProjectAccountRowsHttpBoundary());
+    const harness = createHarness();
+    const sessionId = harness.session.sessionId;
+    harness.deps.runPermissionModePromptLoopFn = async () => {
+      expect(() => harness.runtime.emitRuntimeMessage({ kind: 'message-delta', sequence: 1, sessionId, emittedAtMs: 1,
+        turnId: undefined, channel: 'assistant', text: 'The report is ready.' })).not.toThrow();
+    };
+    await runHostSessionRuntime(harness.opts, harness.config, harness.deps);
+  });
+
   it.each(['present_user', 'account_automation'] as const)('routes a helper completion after cancellation by %s', async authority => {
     onTestFinished(installEmptyProjectAccountRowsHttpBoundary());
     const directory = await mkdtemp(join(tmpdir(), 'happier-host-worker-after-stop-'));

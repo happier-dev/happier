@@ -1194,7 +1194,8 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
     const message = reported.kind === 'turn-cancelled' && reported.cause === 'user'
       && reported.turnId === requestedStop?.turnId && !requestedStop.byPerson
       ? { ...reported, cause: 'providerCancelled' as const }
-      : nameTurnStoppedByPerson(reported, 'turnId' in reported && wasTurnStoppedByPerson(reported.turnId));
+      : nameTurnStoppedByPerson(reported, 'turnId' in reported && reported.turnId !== undefined
+        && wasTurnStoppedByPerson(reported.turnId));
     if (message.kind === 'connected-account-identity-observed') {
       const signal = abortController.signal;
       connectedAccountObservationSerial = connectedAccountObservationSerial.then(async () => {
