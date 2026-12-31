@@ -42,7 +42,7 @@ import { useAcpCatalogForServer } from '@/sync/store/useAcpCatalog';
 import { t } from '@/text';
 
 import { selectEmbedAgentOptions } from '../embedAgentOptions';
-import { setEmbedConnectedServices, setEmbedNewChat, setEmbedSessions } from '../embedDraft';
+import { setEmbedConnectedServices, setEmbedNewChat, setEmbedSessions, type EmbedDraft } from '../embedDraft';
 import { EMBED_SETTINGS } from '../embedsSettings';
 import type { EmbedDraftSectionProps } from './EmbedAccessSections';
 

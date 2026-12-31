@@ -125,7 +125,7 @@ describe('SessionCompanionItemFrame shared-runtime reorder', () => {
         const screen = await renderScreen(
             <PhoneBodyRowsProvider active={phone}>
                 <SessionCompanionItemFrame testID="companion-item" label="Session summary" entityDrag={entityDrag}
-                    actions={[{ id: 'move-down', title: 'Move down', onPress: () => {} }]}>
+                    actions={[{ id: 'move-down', title: 'Move down', icon: 'arrow-down', onPress: () => {} }]}>
                     {(accessory) => accessory}
                 </SessionCompanionItemFrame>
             </PhoneBodyRowsProvider>,
