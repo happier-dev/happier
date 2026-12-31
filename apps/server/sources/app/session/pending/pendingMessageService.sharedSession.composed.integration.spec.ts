@@ -707,6 +707,63 @@ describe("pendingMessageService (shared sessions)", () => {
         });
     });
 
+    it.each([
+        { spawnErrorCode: 'UNEXPECTED', runtimeReason: 'rpc_failed', keepsOriginalQueued: true },
+        { spawnErrorCode: 'SPAWN_VALIDATION_FAILED', runtimeReason: 'workspace_access_denied', keepsOriginalQueued: false },
+    ] as const)('drains waiting input and the next send after a failed start and reopen ($runtimeReason)', async ({
+        spawnErrorCode, runtimeReason, keepsOriginalQueued,
+    }) => {
+        const { owner, session, controller, guest, managed } = await createManagedPendingFixture();
+        const waitingIds = ['offline-one', 'offline-two'];
+        const resumeId = 'when-computer-returns';
+        const laterId = 'after-reopen';
+        const send = async (localId: string, resumeWhenAvailable: boolean) => {
+            await expect(enqueuePendingMessageByAuthenticatedMachine({
+                accountId: owner.id, sourceMachineId: controller.id, targetMachineId: guest.id,
+                sessionId: session.id, localId, content: { t: 'encrypted', c: localId },
+                requestedAction: { v: 1, kind: 'enqueue' }, resumeWhenAvailable,
+            })).resolves.toMatchObject({ status: 'accepted' });
+        };
+        for (const localId of waitingIds) await send(localId, false);
+        await send(resumeId, true);
+        const waiting = await db.session.findUniqueOrThrow({ where: { id: session.id } });
+        const activation = mapPendingActivationAuthorization(waiting);
+        expect(activation).toMatchObject({ status: 'waiting', requestId: resumeId });
+        if (activation?.status !== 'waiting') throw new Error('Pending input did not request a start');
+        await db.managedMachine.update({ where: { id: managed.id }, data: {
+            observation: { observedAt: Date.now(), availability: 'present', power: 'running' },
+        } });
+        const details = encodeURIComponent(JSON.stringify({ reason: 'spawn-rejected', spawnErrorCode, runtimeReason }));
+        await withAuthenticatedTestApp(sessionPendingRoutes, async app => {
+            const result = await app.inject({ method: 'POST',
+                url: `/v2/sessions/${session.id}/pending/activation/fail?failureDetails=${details}`,
+                headers: { 'x-test-user-id': owner.id },
+                payload: { requestId: resumeId, requestedAt: activation.requestedAt, failureCode: 'runtime_start_failed' } });
+            expect(result.json()).toEqual({ ok: true, didFail: true });
+        });
+
+        const binding = { accountId: owner.id, machineId: guest.id, sessionId: session.id };
+        const resumed = await createSessionPublisherPresence().registerPublisher({ socket: {}, binding,
+            completeActivitySnapshot: { state: 'idle', activeCount: 0 } });
+        if (resumed.status !== 'registered') throw new Error('Expected the reopened Session publisher');
+        const consumer = { actorUserId: owner.id, sessionId: session.id,
+            publisherAuthority: { ...binding, committedFence: resumed.committedFence } };
+        await send(laterId, false);
+        const expected = [...waitingIds, ...(keepsOriginalQueued ? [resumeId] : []), laterId];
+        for (const localId of expected) {
+            await expect(materializeNextPendingMessage({ ...consumer, deliveryState: 'provider', foregroundState: 'ready' }))
+                .resolves.toMatchObject({ ok: true, didMaterialize: true, message: { localId } });
+            await expect(resolveAcceptedPendingDelivery({ ...consumer, localId }))
+                .resolves.toMatchObject({ ok: true, didResolve: true });
+        }
+        expect(await db.sessionMessage.findMany({ where: { sessionId: session.id, localId: { in: [...waitingIds, resumeId, laterId] } },
+            orderBy: { seq: 'asc' }, select: { localId: true } })).toEqual(expected.map(localId => ({ localId })));
+        expect(await listPendingMessages({ actorUserId: owner.id, sessionId: session.id })).toMatchObject({
+            ok: true, pending: keepsOriginalQueued ? [] : [{ localId: resumeId, deliveryState: 'blocked',
+                deliveryBlockedReason: 'runtime_config_blocked' }],
+        });
+    });
+
     it('delivers the blocked input once and before later input after the owner explicitly retries it', async () => {
         const { owner, session, controller, guest, managed } = await createManagedPendingFixture();
         const localId = 'input-from-rejected-start';

@@ -5433,8 +5433,10 @@ export async function markPendingActivationFailed(params: Readonly<{
                 const authority = await assertSessionOwnerInTx({ tx, accountId: params.actorUserId, sessionId: params.sessionId });
                 if (!authority.ok) return { ok: false, error: "session-not-found" } as const;
             }
-            const runtimeConfigBlocked = params.failureCode === 'runtime_start_failed' && params.failureDetails?.reason === 'spawn-rejected';
             const runtimeReason = params.failureDetails?.runtimeReason;
+            const rpcFailed = params.failureDetails?.reason === 'spawn-rejected' && runtimeReason === 'rpc_failed';
+            const runtimeConfigBlocked = params.failureCode === 'runtime_start_failed'
+                && params.failureDetails?.reason === 'spawn-rejected' && !rpcFailed;
             const issue: SessionRuntimeIssueV1 | undefined = runtimeConfigBlocked && (
                 runtimeReason === TEAM_CREDENTIAL_SHARED_RECONNECT_CODE_V1 || isPendingActivationTeamModelFailureReasonV1(runtimeReason)
             )
@@ -5461,7 +5463,8 @@ export async function markPendingActivationFailed(params: Readonly<{
             });
             const blockedReason = issue ? { reason: 'runtime_config_blocked', issue } as const : runtimeConfigBlocked
                 ? 'runtime_config_blocked' : 'session_input_target_unavailable';
-            if (didFail && !retainQueueForManualStart && params.failureCode === 'runtime_start_failed' && params.failureDetails
+            // A failed probe settles this start attempt. The existing queue can still deliver its input on reopen.
+            if (didFail && !retainQueueForManualStart && !rpcFailed && params.failureCode === 'runtime_start_failed' && params.failureDetails
                 && params.failureDetails.runtimeReason !== 'held_by_person') {
                 const blocked = await blockUnclaimedPendingInputInTx(tx, params.sessionId, params.requestId, blockedReason, 'activation');
                 if (blocked === 'blocked' || blocked === 'blocked-run') {

@@ -73,7 +73,8 @@ function isRunInputRefusedBeforeDispatch(row: Readonly<{
 }
 
 /**
- * Stopped inputs, definitive attachment refusals and blocked background inputs stay visible without fencing later input.
+ * Stopped inputs, unclaimed configuration refusals, definitive attachment refusals and blocked background inputs
+ * stay visible without fencing later input.
  * Other blocked messages hold the queue until the person resends or dismisses them.
  * A check-in hold has its own release in `selectFifoCandidate`.
  */
@@ -92,6 +93,7 @@ export function isUnavailablePendingProviderPredecessor(targetExecutionRunId: st
             || (row.deliveryBlockedReason === 'delivery_outcome_uncertain' && failure.code === INPUT_STOPPED_DELIVERY_UNCERTAIN))) return true;
     if (targetExecutionRunId !== null) return isUnclaimedUnavailableExecutionRunInput(targetExecutionRunId, row)
         || isRunInputRefusedBeforeDispatch(row);
+    if (row.deliveryBlockedReason === 'runtime_config_blocked' && row.providerAction === null) return true;
     if (row.deliveryBlockedReason === PROVIDER_REJECTED_BEFORE_ACCEPTANCE
         && typeof failure === 'object' && failure !== null && 'source' in failure && failure.source === 'dependency_failure') {
         const issue = SessionRuntimeIssueV1Schema.safeParse(failure).data;

@@ -1490,6 +1490,11 @@ the original Pending row available for **Try again** and lets later ordinary
 messages proceed. The shared runtime issue carries the allowlisted plugin repair
 identifier when available. It omits source text and request identifiers.
 
+In 0.3 development, a Session input refused for runtime configuration before a
+provider claim stays visible for recovery while later ordinary messages proceed.
+A failed resume RPC records the failed start and leaves the input queued, so
+the next successful start can deliver it at its original position.
+
 `delivery_outcome_uncertain` means an effect may already exist. Its visible
 recovery is Dismiss, Mark handled after confirming it was handled, or an explicit
 duplicate-risk Send as new through the Actions described above. It cannot be
