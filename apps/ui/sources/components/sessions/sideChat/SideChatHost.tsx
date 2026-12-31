@@ -91,7 +91,7 @@ import { isPresentedSideChatBody, registerSideChatActionOwner } from './sideChat
 import { createSideChatLauncherDropTarget } from './sideChatEntityDrop';
 import { subscribeSideChatSessionRetirement } from '@/sync/domains/session/sideChatDeviceState';
 import { readSideChatDeviceState, saveSideChatDeviceState } from './sideChatDeviceState';
-import { createSideChatPresentation, isSideChatBodyVisible, isSideChatOpenPresented, isSideChatOverlayPresented, isSideChatPinnedToOtherRecord, sideChatFloatingDragLayer, type SideChat, type SideChatFrame, type SideChatOpenResult, type SideChatPlacement, type SideChatPresentation } from './sideChatPresentation';
+import { createSideChatPresentation, isSideChatBodyVisible, isSideChatOpenPresented, isSideChatOverlayPresented, readSideChatRecordMatch, sideChatFloatingDragLayer, type SideChat, type SideChatFrame, type SideChatOpenResult, type SideChatPlacement, type SideChatPresentation } from './sideChatPresentation';
 import { openSideChatFromUi } from './openSideChatFromUi';
 import { useSideChatSwitcherShortcut } from './useSideChatSwitcherShortcut';
 
@@ -1019,7 +1019,7 @@ function OpenSideChatSwitcher(props: Readonly<{
         const result = await openSideChatFromUi(execute, target, { expectedAccountId: scope.accountId }, record);
         if (isSideChatOpenPresented(result) && recordDraft
             && (!record || (record.kind === recordDraft.record.kind && record.id === recordDraft.record.id))
-            && !isSideChatPinnedToOtherRecord(presentation.read(), target.sessionId, recordDraft.record)) {
+            && readSideChatRecordMatch(presentation.read(), target.sessionId, recordDraft.record) !== 'different') {
             const [{ readNewSessionDraftProjectionFromRepository }, {
                 isCurrentUiContextAttachment, resolveCurrentUiContextAttachmentSeed,
             }] = await Promise.all([

@@ -1360,24 +1360,32 @@ it('preserves the occupied route for repeated pinned and unpinned Session Action
   });
 });
 
-it('tells a plugin page when its record was not pinned because another window keeps the chat on a different one', async () => {
+it.each(['other record', 'unpinned', 'recipient'] as const)('reports an unsettled plugin pin for %s while opening the transcript', async scenario => {
   await withSeedLifecycle('occupied-by-other-record', false, async h => {
     const other = { ...lifecycleRecord, id: 'other-design' };
+    const recordPin = scenario === 'other record' ? other : undefined;
     const target = h.registerSession(createSessionFixture({
-      id: 'existing-side-chat', serverId: h.scope.serverId, metadata: {
-        path: '/repo', host: 'runner', sideChatUiRouteV1: { rendererId: 'other-renderer', recordPin: other },
+      id: 'existing-side-chat', serverId: h.scope.serverId,
+      ...(scenario === 'recipient' ? { accessLevel: 'view' as const } : {}),
+      metadata: {
+        path: '/repo', host: 'runner', sideChatUiRouteV1: { rendererId: 'other-renderer', recordPin },
       },
     }));
     for (const attempt of ['first', 'again']) {
       await act(async () => {
         expect.soft(await h.openExistingFromPlugin(target, lifecycleRecord), attempt)
-          .toMatchObject({ code: 'unavailable', diagnostics: ['route_claim_refused'] });
+          .toMatchObject({ code: 'unavailable', diagnostics: [scenario === 'recipient' ? 'side_chat_record_mismatch' : 'route_claim_refused'] });
       });
       // The chat itself is on screen with its own pin and offers to take over.
-      await vi.waitFor(() => expect(h.container.querySelector(`[aria-label="${t('sideChat.reclaim')}"]`)).not.toBeNull());
-      expect(h.sideChats().map(chat => chat.recordRef)).toEqual([other]);
+      await vi.waitFor(() => expect(h.sideChats()).toHaveLength(1));
+      if (scenario !== 'recipient') {
+        await vi.waitFor(() => expect(h.container.querySelector(`[aria-label="${t('sideChat.reclaim')}"]`)).not.toBeNull());
+      }
+      expect(h.sideChats().map(chat => chat.recordRef)).toEqual([recordPin]);
     }
-    await act(async () => { expect(await h.openExistingFromPlugin(target, other), 'the pinned record').toBeNull(); });
+    if (recordPin) {
+      await act(async () => { expect(await h.openExistingFromPlugin(target, recordPin), 'the pinned record').toBeNull(); });
+    }
   });
 });
 

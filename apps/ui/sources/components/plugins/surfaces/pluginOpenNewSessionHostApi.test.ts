@@ -1,3 +1,4 @@
+import { createSideChatPresentation } from '@/components/sessions/sideChat/sideChatPresentation';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { describe, expect, it, vi } from 'vitest';
 import { TriagePrepareReviewWorkspaceResultV1Schema } from '@happier-dev/triage-protocol/v1';
@@ -266,10 +267,14 @@ it.each([
 it('pins an explicit Work independently of the currently published record', async () => {
     const current = { kind: 'design-work', id: 'another-work' };
     const selected = { kind: 'design-work', id: 'chosen-work' };
-    const open = vi.fn(async () => ({ status: 'applied' as const }));
+    const presentation = createSideChatPresentation(accountLifetime.scope.serverId, false);
+    const open = vi.fn(async (target: Parameters<typeof presentation.open>[0], record?: typeof selected) => {
+        presentation.open(target, record);
+        return { status: 'applied' as const };
+    });
     const handler = createPluginOpenSideChatHostApiHandler({
         ...triageCaller, accountLifetime, isCurrent: () => true, readRecordRef: () => current,
-        sideChat: { serverId: accountLifetime.scope.serverId, open, openDraft: () => false, toggleSwitcher() {} },
+        sideChat: { serverId: accountLifetime.scope.serverId, open, presentation, openDraft: () => false, toggleSwitcher() {} },
     });
     const target = { serverId: 'server-a', sessionId: 'refinement' };
     const present = (record?: typeof selected) => handler({

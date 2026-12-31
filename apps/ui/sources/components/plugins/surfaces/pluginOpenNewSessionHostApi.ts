@@ -1,3 +1,4 @@
+import { SIDE_CHAT_RECORD_MISMATCH } from '@/components/appShell/currentUiContext/sideChatCurrentUiRoute';
 import type { PluginUiPageFieldV1 } from '@happier-dev/protocol/plugins/ui/client';
 import {
     PluginUiOpenNewSessionRequestV1Schema,
@@ -14,7 +15,7 @@ import {
 import type { openOrdinaryNewSessionSeed } from '../../sessions/new/newSessionSeedNavigation';
 import type { useSideChat } from '@/components/sessions/sideChat/SideChatProvider';
 import { openSideChatSeed } from '@/components/sessions/sideChat/openSideChatSeed';
-import { isSideChatOpenPresented, isSideChatPinnedToOtherRecord } from '@/components/sessions/sideChat/sideChatPresentation';
+import { isSideChatOpenPresented, readSideChatRecordMatch } from '@/components/sessions/sideChat/sideChatPresentation';
 import type { CurrentUiContextRecordRef } from '@/components/appShell/currentUiContext/currentUiContextModel';
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -295,10 +296,10 @@ export function createPluginOpenSideChatHostApiHandler(input: Pick<PluginOpenNew
             const result = await input.sideChat.open({ serverId: parsed.data.serverId, sessionId: parsed.data.sessionId },
                 recordRef, () => isCurrent() && !input.lifetimeSignal?.aborted && !options?.signal?.aborted);
             const { record } = parsed.data;
-            if (result.status === 'applied') return null;
-            if (isSideChatOpenPresented(result) && !(record && isSideChatPinnedToOtherRecord(
-                input.sideChat.presentation?.read() ?? [], parsed.data.sessionId, record))) return null;
-            return errorPayload(isCurrent() ? 'unavailable' : 'stale_surface', result.reason);
+            if (isSideChatOpenPresented(result) && (!record || readSideChatRecordMatch(
+                input.sideChat.presentation?.read() ?? [], parsed.data.sessionId, record) === 'matching')) return null;
+            return errorPayload(isCurrent() ? 'unavailable' : 'stale_surface',
+                result.status === 'applied' ? SIDE_CHAT_RECORD_MISMATCH : result.reason);
         }
         const seed = parsed.data.seed;
         return createPluginOpenNewSessionHandler({
