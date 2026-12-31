@@ -48,22 +48,18 @@ describe('bulk authoring route', () => {
     it('lets an explicit direct destination override compose only when a real instruction exists', () => {
         expect(resolveTriageBulkStartRouteV1(
             'oneSessionForAllEntries',
-            'reuseWorkspace',
             'Compare both entries.',
         )).toBe('direct');
         expect(resolveTriageBulkStartRouteV1(
             'oneSessionPerEntry',
-            'none',
             null,
         )).toBe('refusedCompose');
         expect(resolveTriageBulkStartRouteV1(
             'attachAllToNewSession',
-            'ask',
             null,
         )).toBe('seedNewSession');
         expect(resolveTriageBulkStartRouteV1(
             'oneSessionPerEntry',
-            'reuseWorkspace',
             'Fix this.',
         )).toBe('direct');
     });

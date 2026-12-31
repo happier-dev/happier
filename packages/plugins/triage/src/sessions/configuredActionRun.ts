@@ -22,7 +22,7 @@ import { SESSION_PULL_REQUEST_WATCH_ACTION_ID_V1, SessionPullRequestWatchReadRes
     SessionPullRequestConfiguredFixInputV1Schema, SessionPullRequestConfiguredFixResultV1Schema } from '@happier-dev/channels-protocol/v1';
 import { sameTriageEntryReference } from '../corpus/identity/components.js';
 import { buildTriageForgeEvidenceAttachmentDraftV1 } from '../composer/mutationPlan.js';
-import { readTriageActionExecutionPlacementV1, readTriageActionLaunchDirectoryV1, resolveTriageActionCheckoutV1, resolveTriageActionPlacementV1 } from './actionLaunch.js';
+import { readTriageActionExecutionPlacementV1, readTriageActionLaunchDirectoryV1, readTriageActionCheckoutV1, resolveTriageActionPlacementV1 } from './actionLaunch.js';
 import { readTriageAgentExecutionTargetV1, readTriageInvestigationAgentV1 } from './agentTarget.js';
 import { triageActionDefaultSeedV1, triageSessionCreationReviewV1, requestTriageNewSessionAuthoringV1 } from './newSessionAuthoring.js';
 import { projectTriageNewSessionFailureV1 } from '../ui/header/newSessionSeedCommand.js';
@@ -615,7 +615,9 @@ export async function runTriageConfiguredHandoffV1(
         const execution = databaseWorkspace !== undefined && action.workspaceMode === 'reference_only'
             ? { executionTarget: { serverId: databaseWorkspace.serverId, machineId: databaseWorkspace.machineId }, directory: databaseWorkspace.rootPath }
             : readTriageActionExecutionPlacementV1(placement);
-        const checkout = resolveTriageActionCheckoutV1(action.workspaceMode, references.profile?.preferences);
+        const checkout = await readTriageActionCheckoutV1(host, action.workspaceMode, references.profile?.preferences,
+            existing === undefined && unresolvedChoice === undefined && delivery !== 'compose' ? execution : null, cancellation);
+        if (options.signal.aborted) return finish({ kind: 'cancelled' }, options.resumeStart);
         const projectQuery = checkout === 'preparedReviewWorkspace'
             ? repository === undefined ? undefined : { kind: 'repository' as const, repository }
             : { kind: 'saved' as const };

@@ -827,7 +827,6 @@
   "plugins.triage.surface.bulk.settled.unusable.other": "{count} 个无法使用",
   "plugins.triage.surface.bulk.newSessionUnsupported": "此界面无法打开“新会话”，因此未启动任何内容。",
   "plugins.triage.surface.bulk.newSessionUnavailable": "“新会话”未返回可用于启动会话的内容。",
-  "plugins.triage.surface.bulk.checkoutRequiresNewSessionAuthoring": "此操作需要新的工作副本。请使用“附加到新会话”来选择创建位置。",
   "plugins.triage.surface.bulk.composeRequiresNewSessionAuthoring": "此操作需要在发送前审阅。请使用“附加到新会话”，以便在启动前准备好提示和条目。",
   "plugins.triage.surface.bulk.sharedPlacementIncompatible": "每个拉取请求都需要自己的审查工作区。",
   "plugins.triage.surface.bulk.selectionRetainedWhileRunning": "正在运行的操作停止前，所选内容会保持可见。",

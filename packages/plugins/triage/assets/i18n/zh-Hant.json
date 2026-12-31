@@ -827,7 +827,6 @@
   "plugins.triage.surface.bulk.settled.unusable.other": "{count} 個無法使用",
   "plugins.triage.surface.bulk.newSessionUnsupported": "此畫面無法開啟「新工作階段」，因此未啟動任何內容。",
   "plugins.triage.surface.bulk.newSessionUnavailable": "「新工作階段」未回傳可用於啟動工作階段的內容。",
-  "plugins.triage.surface.bulk.checkoutRequiresNewSessionAuthoring": "此操作需要新的工作副本。請使用「附加到新工作階段」來選擇建立位置。",
   "plugins.triage.surface.bulk.composeRequiresNewSessionAuthoring": "此操作需要在傳送前檢閱。請使用「附加到新工作階段」，以便在啟動前準備好提示和項目。",
   "plugins.triage.surface.bulk.sharedPlacementIncompatible": "每個拉取請求都需要自己的審查工作區。",
   "plugins.triage.surface.bulk.selectionRetainedWhileRunning": "執行中的操作停止前，選取內容會保持可見。",

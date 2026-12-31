@@ -212,7 +212,7 @@ export { DeploymentDataParentBranchRefV1ProtocolSchema, DeploymentDataPreviewPar
 export { ProtocolLaunchProfileIdV2Schema } from './launchProfileId.js';
 /** Canonical Approval Profile references for feature Action and configuration schemas. */
 export { ApprovalProfileIdV1ProtocolSchema, EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID } from './actionApproval.js';
-export { ProtocolLaunchProfilePlacementPreferenceV1Schema, ProtocolLaunchProfileCheckoutPreferenceV1Schema, readSessionStartCheckoutChoiceV1, resolveLaunchProfilePlacementDirectoryIntentV1, SESSION_PRESET_BODY_VERSION, type LaunchProfilePlacementPreferenceV1, type LaunchProfileCheckoutPreferenceV1, type SessionDirectoryIntentV1 } from './launchProfilePreferences.js';
+export { ProtocolLaunchProfilePlacementPreferenceV1Schema, ProtocolLaunchProfileCheckoutPreferenceV1Schema, readAccountLocalCheckoutChoiceV1, readProjectLocalCheckoutChoiceV1, readSessionStartCheckoutChoiceV1, resolveLaunchProfilePlacementDirectoryIntentV1, SESSION_PRESET_BODY_VERSION, type LaunchProfilePlacementPreferenceV1, type LaunchProfileCheckoutPreferenceV1, type SessionDirectoryIntentV1 } from './launchProfilePreferences.js';
 /** Canonical policy deferral for feature protocols forwarding host Action results. */
 export { ProtocolActionApprovalRequestCreatedResultSchema } from './actionApproval.js';
 export { ProtocolAutomationTriggerRevisionV1Schema } from './automationTriggerIdentity.js';
@@ -371,3 +371,11 @@ export {
 export type { GrowthGscRowV1, GrowthGscWindow, GrowthPlacementDestination, GrowthPlacementRecord, GrowthPlacementResult, GrowthRow } from './growth.js';
 export type { GrowthIndexNowHostReceipt, GrowthIndexNowResult, GrowthSpeedInput, GrowthSpeedResult } from './growth.js';
 export { CloudSavedEnvironmentListV1Schema, CloudSavedEnvironmentV1Schema, type CloudSavedEnvironmentV1 } from './cloudSavedEnvironment.js';
+
+export {
+    PROJECT_SESSION_DEFAULTS_GET_ACTION_ID_V1,
+    SETTINGS_GET_ACTION_ID_V1,
+    ProtocolProjectSessionDefaultsGetOutputV1Schema,
+    ProtocolSessionDefaultWorktreeValueV1Schema,
+    ProtocolSettingsGetOutputV1Schema,
+} from './launchProfilePreferences.js';

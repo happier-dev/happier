@@ -1,3 +1,4 @@
+import { readTriageAgentExecutionTargetV1 } from './agentTarget.js';
 import type { PluginActionExecution } from '@happier-dev/plugin-ui/actionSettlement';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import type { PluginUiActionControlController, PluginUiHostApi, PluginUiTargetedContributionsV1 } from '@happier-dev/plugin-sdk/ui';
@@ -22,6 +23,9 @@ import {
     type TriageActionExecutionPlacementV1,
     type TriageActionPlacementV1,
     type TriageCheckingMachineV1,
+    createTriageActionCheckoutReadsV1,
+    readTriageActionCheckoutV1,
+    readTriageActionLaunchDirectoryV1,
     resolveTriageActionCheckoutV1,
     resolveTriageActionPlacementV1,
 } from '../sessions/actionLaunch.js';
@@ -167,7 +171,6 @@ export type TriageBulkUnavailableReasonV1 =
     | 'preparedWorkspaceUnsupported'
     | 'newSessionUnsupported'
     | 'newSessionUnavailable'
-    | 'checkoutRequiresNewSessionAuthoring'
     | 'sharedPlacementIncompatible'
     /** The action names a profile or prompt the catalog no longer holds. */
     | 'profileMissing'
@@ -445,12 +448,10 @@ function mergeTriageBulkEntryOutcomesV1(
 export type TriageBulkStartRouteV1 =
     | 'direct'
     | 'seedNewSession'
-    | 'refusedCheckout'
     | 'refusedCompose';
 
 export function resolveTriageBulkStartRouteV1(
     destination: TriageBulkSessionDestinationV1,
-    checkoutIntent: ReturnType<typeof resolveTriageActionCheckoutV1>,
     instruction: string | null,
 ): TriageBulkStartRouteV1 {
     if (destination === 'attachAllToNewSession') return 'seedNewSession';
@@ -458,8 +459,7 @@ export function resolveTriageBulkStartRouteV1(
     // it cannot invent the task. Entry attachments supply facts, not intent;
     // promptless Ask remains on the authoring destination.
     if (instruction === null || instruction.trim().length === 0) return 'refusedCompose';
-    // Direct bulk starts collect a folder settlement before creating each Session.
-    return checkoutIntent === 'createWorktree' || checkoutIntent === 'ask' ? 'refusedCheckout' : 'direct';
+    return 'direct';
 }
 
 type TriageBulkPlacementCandidateV1 = Extract<
@@ -493,7 +493,9 @@ function sameTriageBulkExecutionPlacementV1(
     left: TriageActionExecutionPlacementV1,
     right: TriageActionExecutionPlacementV1,
 ): boolean {
-    return left.directory === right.directory
+    return left.project?.serverId === right.project?.serverId
+        && left.project?.projectKey === right.project?.projectKey
+        && left.directory === right.directory
         && left.directoryIntent?.kind === right.directoryIntent?.kind
         && (left.directoryIntent?.kind !== 'path' || right.directoryIntent?.kind !== 'path'
             || left.directoryIntent.path === right.directoryIntent.path)
@@ -791,6 +793,8 @@ export function createTriageBulkEntrySessionsController(
                 // of the per-entry destination.
                 const placementFailure = registry.status === 'unavailable' ? registry.failure : undefined;
                 const checkoutIntent = resolveTriageActionCheckoutV1(action.workspaceMode, preferences);
+                const cancellation = { signal: controller.signal };
+                const readSavedCheckout = createTriageActionCheckoutReadsV1(host, cancellation);
                 if (checkoutIntent === 'preparedReviewWorkspace') {
                     // Search observations need not include exact PR revisions. Acquire missing
                     // facts through the same get/detail owner as configured Action callers.
@@ -823,15 +827,10 @@ export function createTriageBulkEntrySessionsController(
                 }
                 const startRoute = resolveTriageBulkStartRouteV1(
                     request.destination,
-                    checkoutIntent,
                     promptText,
                 );
                 if (startRoute === 'refusedCompose') {
                     setPhase(unavailable('instructionMissing'));
-                    return;
-                }
-                if (startRoute === 'refusedCheckout') {
-                    setPhase(unavailable('checkoutRequiresNewSessionAuthoring'));
                     return;
                 }
 
@@ -858,8 +857,12 @@ export function createTriageBulkEntrySessionsController(
 
                 if (plan.status === 'seedNewSession') {
                     const placement = placementFor(plan.entries);
-                    const preparationAction = checkoutIntent === 'preparedReviewWorkspace' ? plan.entries[0]?.reviewWorkspace?.operation.action : undefined;
-                    const projectQuery = checkoutIntent === 'preparedReviewWorkspace'
+                    const seedCheckout = await readTriageActionCheckoutV1(host, action.workspaceMode, preferences,
+                        placement.kind === 'exact' ? placement.placement : null, cancellation, readSavedCheckout);
+                    if (retired.current) return;
+                    if (stopped || controller.signal.aborted) { setPhase(IDLE); return; }
+                    const preparationAction = seedCheckout === 'preparedReviewWorkspace' ? plan.entries[0]?.reviewWorkspace?.operation.action : undefined;
+                    const projectQuery = seedCheckout === 'preparedReviewWorkspace'
                         ? plan.entries[0]?.repository === undefined ? undefined : { kind: 'repository' as const, repository: plan.entries[0].repository }
                         : { kind: 'saved' as const };
                     const seeded = await seedNewSession({
@@ -868,10 +871,10 @@ export function createTriageBulkEntrySessionsController(
                         promptText,
                         profileId: action.profileId,
                         actionDefault: triageActionDefaultSeedV1(action),
-                        checkoutIntent,
+                        checkoutIntent: seedCheckout,
                         placement,
                         // A prepared PR checkout needs a clone of this repository: only the matched projects can host it.
-                        matchedCandidates: checkoutIntent === 'preparedReviewWorkspace'
+                        matchedCandidates: seedCheckout === 'preparedReviewWorkspace'
                             ? (placement.kind === 'none' ? [] : placement.candidates).map(projectTriageSessionPlacementCandidateV1)
                             : undefined,
                         projectQuery,
@@ -925,6 +928,8 @@ export function createTriageBulkEntrySessionsController(
                     return { unit, explicitSettlement, placement, place };
                 });
                 let previousChoice: unknown;
+                let directAgent: ReturnType<typeof readTriageAgentExecutionTargetV1> | undefined;
+                const preferredAgentKey = references.profile?.preferredAgentTargetKey;
                 for (const { unit, explicitSettlement, placement, place } of questions) {
                     const placementCandidates = placement.kind === 'none' ? [] : placement.candidates.map(projectTriageSessionPlacementCandidateV1);
                     const projectQuery = checkoutIntent === 'preparedReviewWorkspace'
@@ -934,15 +939,31 @@ export function createTriageBulkEntrySessionsController(
                     const others = place === undefined ? 0 : questions.filter((question) => question.place === place).length - 1;
                     const label = request.destination === 'oneSessionPerEntry' ? unit.entries[0]?.presentation.label : undefined;
                     const answered = place === undefined ? undefined : settledByPlace.get(place);
-                    const draft = answered ?? (explicitSettlement === undefined ? await requestTriageNewSessionDraft(
+                    const exactPlacement = placement.kind === 'exact' ? placement.placement : null;
+                    const unitCheckout = answered === undefined && explicitSettlement === undefined
+                        ? await readTriageActionCheckoutV1(host, action.workspaceMode, preferences, exactPlacement, cancellation, readSavedCheckout)
+                        : checkoutIntent;
+                    if (retired.current) return;
+                    if (stopped || controller.signal.aborted) { setPhase(IDLE); return; }
+                    const directory = action.workspaceMode === 'repository'
+                        ? readTriageActionLaunchDirectoryV1(exactPlacement, unitCheckout) : undefined;
+                    const agent = directory !== undefined && preferredAgentKey !== undefined
+                        ? await (directAgent ??= readTriageAgentExecutionTargetV1(host, preferredAgentKey, { signal: controller.signal })) : undefined;
+                    const settlement = explicitSettlement ?? (agent?.status === 'resolved' && exactPlacement !== null && directory !== undefined
+                        ? { executionTarget: exactPlacement.executionTarget, agentTarget: agent.agentTarget, directory } : undefined);
+                    // The returning selector settles an explicit directory. Leave it empty when a
+                    // saved preference calls for a checkout decision.
+                    const draftPlacement = exactPlacement !== null && (unitCheckout === 'ask' || unitCheckout === 'createWorktree')
+                        ? { executionTarget: exactPlacement.executionTarget } : exactPlacement ?? undefined;
+                    const draft = answered ?? (settlement === undefined ? await requestTriageNewSessionDraft(
                         host,
                         {
                             preference: {},
-                            placement: placement.kind === 'exact' ? placement.placement : undefined,
+                            placement: draftPlacement,
                             subjectLabel: label !== undefined && others > 0 ? `${label} +${others}` : label,
                             actionContext: {
                                 ...(action.profileId === null ? {} : { profileId: action.profileId }),
-                                checkoutIntent,
+                                checkoutIntent: unitCheckout,
                             },
                             projectQuery: placementCandidates.length > 0 && (placement.kind !== 'exact' || placementCandidates.length > 1)
                                 ? projectQuery : undefined,
@@ -955,7 +976,7 @@ export function createTriageBulkEntrySessionsController(
                             } }),
                         },
                         { signal: controller.signal },
-                    ) : { status: 'settled' as const, settlement: explicitSettlement });
+                    ) : { status: 'settled' as const, settlement });
                     if (retired.current) return;
                     if (draft.status === 'cancelled' || stopped || controller.signal.aborted) {
                         setPhase(IDLE);

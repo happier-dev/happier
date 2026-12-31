@@ -827,7 +827,6 @@
   "plugins.triage.surface.bulk.settled.unusable.other": "{count} non utilizzabili",
   "plugins.triage.surface.bulk.newSessionUnsupported": "Questa schermata non può aprire Nuova sessione, quindi non è stato avviato nulla.",
   "plugins.triage.surface.bulk.newSessionUnavailable": "Nuova sessione non ha restituito qualcosa da cui avviare una sessione.",
-  "plugins.triage.surface.bulk.checkoutRequiresNewSessionAuthoring": "Questa azione richiede una nuova copia di lavoro. Usa Allega a nuova sessione per scegliere dove crearla.",
   "plugins.triage.surface.bulk.composeRequiresNewSessionAuthoring": "Questa azione va verificata prima dell’invio. Usa Allega a nuova sessione per preparare il prompt e gli elementi prima di avviare qualsiasi cosa.",
   "plugins.triage.surface.bulk.sharedPlacementIncompatible": "Ogni PR richiede il proprio spazio di revisione.",
   "plugins.triage.surface.bulk.selectionRetainedWhileRunning": "La selezione resta visibile finché l’azione in corso non si arresta.",

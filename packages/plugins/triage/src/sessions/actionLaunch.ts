@@ -1,7 +1,21 @@
 import type { TriageSelectedWorkspaceScopeV1 } from '@happier-dev/triage-protocol/v1';
-import { PluginError } from '@happier-dev/plugin-sdk';
+import { PluginError, type PluginCancellationOptions } from '@happier-dev/plugin-sdk';
 import { TRIAGE_SAVE_ACTION_DEFAULTS_WORKSPACE_MODE_REASON_V1 } from '@happier-dev/triage-protocol/v1';
-import { readSessionStartCheckoutChoiceV1, resolveLaunchProfilePlacementDirectoryIntentV1, type LaunchProfilePlacementPreferenceV1, type LaunchProfileCheckoutPreferenceV1, type SessionDirectoryIntentV1 } from '@happier-dev/plugin-sdk/protocol';
+import type { QualifiedProjectKeyV1 } from '@happier-dev/plugin-sdk/actions';
+import {
+    PROJECT_SESSION_DEFAULTS_GET_ACTION_ID_V1,
+    SETTINGS_GET_ACTION_ID_V1,
+    ProtocolProjectSessionDefaultsGetOutputV1Schema,
+    ProtocolSessionDefaultWorktreeValueV1Schema,
+    ProtocolSettingsGetOutputV1Schema,
+    readAccountLocalCheckoutChoiceV1,
+    readProjectLocalCheckoutChoiceV1,
+    readSessionStartCheckoutChoiceV1,
+    resolveLaunchProfilePlacementDirectoryIntentV1,
+    type LaunchProfilePlacementPreferenceV1,
+    type LaunchProfileCheckoutPreferenceV1,
+    type SessionDirectoryIntentV1,
+} from '@happier-dev/plugin-sdk/protocol';
 import {
     resolveTriageLaunchPlacementV1,
     resolveTriageLaunchCandidatesV1,
@@ -10,6 +24,7 @@ import {
     type TriageProjectCandidateV1,
 } from './launchPlacement.js';
 import type { TriageWorkspaceModeV1 } from './entrySessionWorkspace.js';
+import type { TriageProjectRegistryHostV1 } from './projectCandidates.js';
 
 /**
  * The profile's own placement preference, in the canonical vocabulary
@@ -35,7 +50,7 @@ export type TriageActionProfilePreferencesV1 = Readonly<{
  * `preparedReviewWorkspace` and `none` are REQUIREMENTS the action's mode
  * states, not preferences: the profile is not consulted for them, because there
  * is exactly one way to satisfy each. For `repository`, report the choice the
- * Session start resolver found. An absent choice is left to New Session.
+ * Session start resolver found. An unresolved checkout is left to New Session.
  */
 export type TriageActionCheckoutResolutionV1 =
     /** `reference_only`: nothing is materialized, so there is no checkout to choose. */
@@ -66,6 +81,70 @@ export function resolveTriageActionCheckoutV1(
     if (workspaceMode === 'pull_request') return 'preparedReviewWorkspace';
     const checkout = readSessionStartCheckoutChoiceV1({ preset: profile?.checkout });
     return checkout && repositoryCheckoutByPreference[checkout.value];
+}
+
+type CheckoutReadV1 = TriageProfileCheckoutPreferenceV1 | undefined | null;
+const SESSION_DEFAULT_WORKTREE_ANCHOR = 'session.defaultWorktree';
+
+async function readProjectCheckout(
+    host: TriageProjectRegistryHostV1, projectRef: QualifiedProjectKeyV1, options?: PluginCancellationOptions,
+): Promise<CheckoutReadV1> {
+    try {
+        const response = ProtocolProjectSessionDefaultsGetOutputV1Schema.safeParse(
+            await host.executeAction(PROJECT_SESSION_DEFAULTS_GET_ACTION_ID_V1, { projectRef }, options),
+        );
+        if (!response.success || response.data.context.readFailures?.['personal-project']) return null;
+        return readProjectLocalCheckoutChoiceV1(response.data.personalDefaultsRow?.defaults?.preferredLocalCheckout);
+    } catch {
+        return null;
+    }
+}
+
+async function readAccountCheckout(host: TriageProjectRegistryHostV1, options?: PluginCancellationOptions): Promise<CheckoutReadV1> {
+    try {
+        const response = ProtocolSettingsGetOutputV1Schema.safeParse(
+            await host.executeAction(SETTINGS_GET_ACTION_ID_V1, { anchor: SESSION_DEFAULT_WORKTREE_ANCHOR }, options),
+        );
+        if (!response.success || response.data.anchor !== SESSION_DEFAULT_WORKTREE_ANCHOR || 'effective' in response.data) return null;
+        if ('unset' in response.data) return undefined;
+        const value = ProtocolSessionDefaultWorktreeValueV1Schema.safeParse(response.data.value);
+        return value.success ? readAccountLocalCheckoutChoiceV1(value.data) : null;
+    } catch {
+        return null;
+    }
+}
+
+/** Share only the reads belonging to this press, including refusal or absence. */
+export function createTriageActionCheckoutReadsV1(host: TriageProjectRegistryHostV1, options?: PluginCancellationOptions) {
+    const projects = new Map<string, Promise<CheckoutReadV1>>();
+    let account: Promise<CheckoutReadV1> | undefined;
+    return (projectRef: QualifiedProjectKeyV1) => {
+        const key = JSON.stringify([projectRef.serverId, projectRef.projectKey]);
+        let project = projects.get(key);
+        if (!project) {
+            project = readProjectCheckout(host, projectRef, options);
+            projects.set(key, project);
+        }
+        account ??= readAccountCheckout(host, options);
+        return Promise.all([project, account] as const);
+    };
+}
+
+export async function readTriageActionCheckoutV1(
+    host: TriageProjectRegistryHostV1,
+    workspaceMode: TriageWorkspaceModeV1,
+    profile: TriageActionProfilePreferencesV1 | undefined,
+    placement: TriageActionExecutionPlacementV1 | null,
+    options?: PluginCancellationOptions,
+    readSaved?: ReturnType<typeof createTriageActionCheckoutReadsV1>,
+): Promise<TriageActionCheckoutResolutionV1> {
+    const preset = resolveTriageActionCheckoutV1(workspaceMode, profile);
+    const projectRef = placement?.project;
+    if (preset !== undefined || projectRef === undefined || options?.signal?.aborted) return preset;
+    const [project, account] = await (readSaved ?? createTriageActionCheckoutReadsV1(host, options))(projectRef);
+    if (project === null || account === null || options?.signal?.aborted) return undefined;
+    const choice = readSessionStartCheckoutChoiceV1({ project, account });
+    return choice ? repositoryCheckoutByPreference[choice.value] : 'reuseWorkspace';
 }
 
 export type TriageActionPlacementV1 =
@@ -188,6 +267,7 @@ export function resolveTriageActionPlacementV1(input: Readonly<{
  * fields are absent, the pinned machine leaves that choice to the reader.
  */
 export type TriageActionExecutionPlacementV1 = Readonly<{
+    project?: QualifiedProjectKeyV1;
     executionTarget: Readonly<{ serverId: string; machineId: string }>;
     directory?: string;
     directoryIntent?: SessionDirectoryIntentV1;
@@ -209,6 +289,7 @@ export function readTriageActionExecutionPlacementV1(
                 serverId: placement.candidate.serverId,
                 machineId: placement.candidate.machineId,
             }),
+            ...(placement.candidate.project === undefined ? {} : { project: placement.candidate.project }),
             ...(placement.directoryIntent
                 ? { directoryIntent: placement.directoryIntent }
                 : { directory: placement.candidate.rootPath }),

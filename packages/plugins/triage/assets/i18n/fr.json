@@ -827,7 +827,6 @@
   "plugins.triage.surface.bulk.settled.unusable.other": "{count} inutilisables",
   "plugins.triage.surface.bulk.newSessionUnsupported": "Cet écran ne peut pas ouvrir Nouvelle session, donc rien n’a été démarré.",
   "plugins.triage.surface.bulk.newSessionUnavailable": "Nouvelle session n’a rien renvoyé qui permette de démarrer une session.",
-  "plugins.triage.surface.bulk.checkoutRequiresNewSessionAuthoring": "Cette action nécessite une nouvelle copie de travail. Utilise Ajouter à une nouvelle session pour choisir où la créer.",
   "plugins.triage.surface.bulk.composeRequiresNewSessionAuthoring": "Cette action doit être vérifiée avant l’envoi. Utilise Ajouter à une nouvelle session pour préparer le message et les éléments avant tout démarrage.",
   "plugins.triage.surface.bulk.sharedPlacementIncompatible": "Chaque PR nécessite son propre espace de revue.",
   "plugins.triage.surface.bulk.selectionRetainedWhileRunning": "La sélection reste visible jusqu’à l’arrêt de l’action en cours.",

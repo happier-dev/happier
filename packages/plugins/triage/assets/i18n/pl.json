@@ -829,7 +829,6 @@
   "plugins.triage.surface.bulk.settled.unusable.other": "nie można użyć: {count}",
   "plugins.triage.surface.bulk.newSessionUnsupported": "Ten ekran nie może otworzyć nowej sesji, więc nic nie uruchomiono.",
   "plugins.triage.surface.bulk.newSessionUnavailable": "Ekran nowej sesji nie zwrócił danych, z których można uruchomić sesję.",
-  "plugins.triage.surface.bulk.checkoutRequiresNewSessionAuthoring": "Ta akcja wymaga nowej kopii roboczej. Użyj opcji „Dołącz do nowej sesji”, aby wybrać miejsce jej utworzenia.",
   "plugins.triage.surface.bulk.composeRequiresNewSessionAuthoring": "Ta akcja wymaga sprawdzenia przed wysłaniem. Użyj opcji „Dołącz do nowej sesji”, aby przygotować monit i wpisy przed uruchomieniem.",
   "plugins.triage.surface.bulk.sharedPlacementIncompatible": "Każdy PR wymaga własnego obszaru do przeglądu.",
   "plugins.triage.surface.bulk.selectionRetainedWhileRunning": "Zaznaczenie pozostanie widoczne do zatrzymania trwającej akcji.",

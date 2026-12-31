@@ -1,3 +1,4 @@
+import { checkoutProject, readTestCheckoutDefaults, readTestCheckoutSetting } from '../sessions/testkit/projectCheckout.test-support.js';
 // @vitest-environment jsdom
 import * as React from 'react';
 import { act } from 'react';
@@ -290,6 +291,8 @@ function createHarness(options: Readonly<{
     formalReviewReady?: boolean;
     reviewRevisionOnlyOnGet?: boolean;
     includeSecondEntry?: boolean;
+    checkoutDefaults?: Parameters<typeof readTestCheckoutDefaults>[1];
+    beforeCheckoutRead?: (action: string) => Promise<void>;
     issue?: boolean;
     involvement?: readonly ('author' | 'assignee' | 'reviewRequested')[];
     linkedSessions?: readonly Readonly<{ sessionId: string; displayTitle: string; updatedAtMs: number }>[];
@@ -426,6 +429,12 @@ function createHarness(options: Readonly<{
         if (action === 'session.message.send' && options.sendMessage) return options.sendMessage(request.input);
         if (action === 'sessions/link-entry-v1' && options.sendMessage) return { v: 1, status: 'linked' };
         if (action === 'projects.list') return registry;
+        if (action === 'projects.sessionDefaults.get' || action === 'settings.get') {
+            await options.beforeCheckoutRead?.(action);
+            return action === 'projects.sessionDefaults.get'
+                ? readTestCheckoutDefaults(request.input, options.checkoutDefaults)
+                : readTestCheckoutSetting(request.input, options.checkoutDefaults);
+        }
         if (action === 'session.open') { comparisonOpens.push(request.input); return options.comparisonOpen?.() ?? null; }
         if (action === 'sessions.spawn.profiles.list') return { items: profiles };
         if (action === 'agents.backends.list') return { items: backends };
@@ -1234,7 +1243,7 @@ describe('the entry action controls on the mounted detail header', () => {
 
         const notice = pending
             ? /could not confirm whether this session was created/
-            : /spawn_failed/;
+            : /This session could not be created/;
         await pressAction(shell, 'Start');
         expect(document.body.textContent).toMatch(notice);
         expect(invoker.callsFor('session.spawn_new')).toHaveLength(1);
@@ -1437,6 +1446,89 @@ describe('the entry action controls on the mounted detail header', () => {
         expect(harness.startRequests[0]?.destination.kind === 'new'
             ? harness.startRequests[0]?.destination.materialization
             : null).toEqual({ kind: 'selectedProject', directory: '/workspaces/example' });
+    }, 60_000);
+
+    it.each([
+        { name: 'nothing saved', saved: { account: 'current_path' }, starts: true, matches: 1 },
+        { name: 'Project worktree', saved: { project: 'own_worktree' }, starts: false, matches: 1, intent: 'createWorktree' },
+        { name: 'Account worktree', saved: { account: 'git_worktree' }, starts: false, matches: 1, intent: 'createWorktree' },
+        { name: 'Project reuse over Account worktree', saved: { project: 'same_folder', account: 'git_worktree' }, starts: true, matches: 1 },
+        { name: 'Preset reuse over Account worktree', saved: { account: 'git_worktree' }, preset: 'reuse_workspace', starts: true, matches: 1 },
+        { name: 'settings.get refused', saved: { project: 'same_folder', refused: true }, starts: false, matches: 1 },
+        { name: 'unreadable Project', saved: { unavailable: true }, starts: false, matches: 1 },
+        { name: 'two matching folders', saved: {}, starts: false, matches: 2 },
+        { name: 'no matching folders', saved: {}, starts: false, matches: 0 },
+    ] as const)('settles checkout on a plain Fix press ($name)', async ({ name, saved, starts, matches, ...test }) => {
+        const reads: string[] = [];
+        const firstRead = Promise.withResolvers<void>();
+        const harness = createHarness({ issue: true, includeSecondEntry: true, checkoutDefaults: saved,
+            beforeCheckoutRead: action => {
+                reads.push(action);
+                return name === 'nothing saved' && reads.length === 1 ? firstRead.promise : Promise.resolve();
+            },
+        });
+        harness.setActions([{
+            actionId: 'fix', label: 'Fix', enabled: true, appliesTo: ['issue'],
+            profileId: 'profile-1', workspaceMode: 'repository',
+            target: { kind: 'agent', promptInvocationId: null, seededFallbackInstruction: 'Fix this.', delivery: 'send' },
+        }]);
+        resolveDirectStart(harness);
+        harness.setProfiles([{ id: 'profile-1', name: 'Repair', placement: 'automatic',
+            preferredAgentTargetKey: 'backend:claude', ...('preset' in test ? { checkout: test.preset } : {}) }]);
+        harness.setRegistry({ items: Array.from({ length: matches }, (_, index) => projectRow({
+            project: checkoutProject,
+            projectKey: { id: `workspace-${index}` },
+            rootPath: `/checkouts/repository-${index}`,
+        })), truncated: false });
+        const shell = await mountShell(harness);
+        await openTheRow(shell);
+        const expectedReads = matches === 1 && !('preset' in test)
+            ? ['projects.sessionDefaults.get', 'settings.get'] : [];
+        if (name === 'nothing saved') {
+            const label = 'Fix with Claude Code';
+            await act(async () => {
+                const controls = mountedActionControls.get(shell);
+                const press = controls?.presentation(label) ? controls.press(label)
+                    : shell.press(await shell.getByRole('button', { name: label }));
+                try {
+                    // A completed press can also wake this test on the old code, which makes neither read.
+                    let finished = false;
+                    void press.then(() => { finished = true; }, () => { finished = true; });
+                    await vi.waitFor(() => expect(finished || reads.length === 2).toBe(true));
+                    expect([...reads].sort()).toEqual(expectedReads);
+                } finally {
+                    firstRead.resolve();
+                    await press;
+                }
+            });
+            await settle();
+        } else {
+            await pressAction(shell, 'Fix with Claude Code');
+        }
+
+        expect(harness.startRequests).toHaveLength(starts ? 1 : 0);
+        expect(newSessionSeeds).toHaveLength(starts ? 0 : 1);
+        expect([...reads].sort()).toEqual(expectedReads);
+        if ('intent' in test) expect(newSessionSeeds[0]).toHaveProperty('checkoutIntent', test.intent);
+        if (name === 'nothing saved') {
+            await act(async () => {
+                await shell.updatePageLocation(buildTriageRouteSubPathV1({
+                    ...TRIAGE_ROUTE_DEFAULT_LENS_V1, selection: SECOND_ENTRY_REF,
+                }));
+            });
+            await settle();
+            await pressAction(shell, 'Fix with Claude Code');
+            expect(harness.startRequests).toHaveLength(2);
+            expect([...reads].sort()).toEqual([...expectedReads, ...expectedReads].sort());
+            expect(harness.startRequests[1]?.entryRef).toEqual(SECOND_ENTRY_REF);
+            expect(newSessionSeeds).toEqual([]);
+            for (const request of harness.startRequests) {
+                expect(request.destination).toMatchObject({
+                    materialization: { kind: 'selectedProject', directory: '/checkouts/repository-0' },
+                });
+            }
+        }
+        expect(draftsOpened).toBe(0);
     }, 60_000);
 
     it('blocks the pull-request action when the source cannot prepare a review workspace', async () => {

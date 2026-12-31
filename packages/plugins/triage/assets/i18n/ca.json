@@ -827,7 +827,6 @@
   "plugins.triage.surface.bulk.settled.unusable.other": "{count} no s’han pogut fer servir",
   "plugins.triage.surface.bulk.newSessionUnsupported": "Aquesta pantalla no pot obrir Nova sessió, així que no s’ha iniciat res.",
   "plugins.triage.surface.bulk.newSessionUnavailable": "Nova sessió no ha retornat res amb què iniciar una sessió.",
-  "plugins.triage.surface.bulk.checkoutRequiresNewSessionAuthoring": "Aquesta acció necessita una còpia de treball nova. Fes servir Adjunta a una sessió nova per triar on crear-la.",
   "plugins.triage.surface.bulk.composeRequiresNewSessionAuthoring": "Aquesta acció s’ha de revisar abans d’enviar-la. Fes servir Adjunta a una sessió nova per preparar la indicació i les entrades abans d’iniciar res.",
   "plugins.triage.surface.bulk.sharedPlacementIncompatible": "Cada PR necessita el seu propi espai de revisió.",
   "plugins.triage.surface.bulk.selectionRetainedWhileRunning": "La selecció es manté visible fins que s’aturi l’acció en curs.",

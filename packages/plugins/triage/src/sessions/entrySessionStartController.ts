@@ -43,7 +43,7 @@ import { readTriageReviewPlacementsV1 } from './reviewPlacement.js';
 import {
     readTriageActionExecutionPlacementV1,
     readTriageActionLaunchDirectoryV1,
-    resolveTriageActionCheckoutV1,
+    readTriageActionCheckoutV1,
     resolveTriageActionPlacementV1,
 } from '../sessions/actionLaunch.js';
 import {
@@ -1160,14 +1160,13 @@ export function createTriageEntrySessionStartController(
                 //    an unreachable one, or a registry that admitted it was
                 //    partial — opens the surface with what IS known seeded.
                 //    That degradation is the feature, not a failure path.
-                //
-                //    A direct start needs a resolved reuse preference or an
-                //    exact action requirement. New Session handles an unset
-                //    preference, a new worktree or a request to ask.
-                const checkout = resolveTriageActionCheckoutV1(action.workspaceMode, preferences);
                 const executionPlacement = placement === null
                     ? null
                     : readTriageActionExecutionPlacementV1(placement);
+                const checkout = await readTriageActionCheckoutV1(host, action.workspaceMode, preferences,
+                    request.settlement === undefined && crew === undefined ? executionPlacement : null, { signal: placementSignal });
+                if (retired.current) return;
+                if (placementSignal.aborted) { setPhase(IDLE); return; }
                 const explicitAgent = crew !== undefined ? null : request.resolvedAgentTarget === undefined
                     ? request.preferredAgentTargetKey === undefined ? null
                         : await readTriageAgentExecutionTargetV1(host, request.preferredAgentTargetKey)

@@ -827,7 +827,6 @@
   "plugins.triage.surface.bulk.settled.unusable.other": "{count} 件は使用できませんでした",
   "plugins.triage.surface.bulk.newSessionUnsupported": "この画面では新規セッションを開けないため、何も開始されませんでした。",
   "plugins.triage.surface.bulk.newSessionUnavailable": "新規セッションから、セッションを開始できる内容が返りませんでした。",
-  "plugins.triage.surface.bulk.checkoutRequiresNewSessionAuthoring": "このアクションには新しい作業コピーが必要です。作成場所を選ぶには「新規セッションに添付」を使用してください。",
   "plugins.triage.surface.bulk.composeRequiresNewSessionAuthoring": "このアクションは送信前に確認が必要です。開始前にプロンプトと項目を準備するには「新規セッションに添付」を使用してください。",
   "plugins.triage.surface.bulk.sharedPlacementIncompatible": "各プルリクエストには専用のレビュー作業領域が必要です。",
   "plugins.triage.surface.bulk.selectionRetainedWhileRunning": "実行中のアクションが停止するまで、選択内容は表示されたままになります。",

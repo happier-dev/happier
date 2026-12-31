@@ -1,3 +1,5 @@
+import { buildAgentTargetKeyV2, type AgentExecutionTargetV1 } from '@happier-dev/plugin-sdk/agents';
+import { checkoutProject, readTestCheckoutDefaults, readTestCheckoutSetting } from './testkit/projectCheckout.test-support.js';
 import { describe, expect, it, vi } from 'vitest';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { createPluginActionHandlerUnavailableFixture } from '@happier-dev/plugin-sdk/testing';
@@ -15,6 +17,62 @@ const request: TriageBulkSessionsRequestV1 = { action: TRIAGE_DEFAULT_ACTIONS_V1
         sourceInstance: { source: entryRef.source, sourceInstanceId: '11111111-1111-4111-8111-111111111111' }, presentation: { label: 'One issue' } }], unavailableKeys: ['missing-row'] };
 const TASKS_MAY_START = { status: 'ok', scope: { serverId: 'server-a', accountId: 'account-one' }, todos: [], undoneOrder: [], completedOrder: [] };
 describe('bulk host Action control preparation', () => {
+    it('starts selected issues directly in their one matching checkout', async () => {
+        const repository = { kind: 'github', deployment: 'https://example.test', repository: 'example/repository' } as const;
+        const agentTarget: AgentExecutionTargetV1 = { kind: 'agent', identity: { pluginId: 'happier.example.agent', localId: 'example' } };
+        const targetKey = buildAgentTargetKeyV2(agentTarget);
+        const otherRepository = { ...repository, repository: 'example/other' };
+        const destinations = [repository, repository, otherRepository];
+        const entries = ['one', 'two', 'three'].map((key, index) => {
+            const entry = request.entries[0]!;
+            return { ...entry, key, entryRef: testkitEntryRef({ kindId: 'issue', entryId: key }), repository: destinations[index]! };
+        });
+        const otherProject = { ...checkoutProject, projectKey: 'other-project' };
+        const projectReads: string[] = [];
+        let accountReads = 0;
+        const starts: ReturnType<typeof TriageStartEntrySessionInputV1Schema.parse>[] = [];
+        const selectActionInput = vi.fn(async () => ({ kind: 'cancelled' }));
+        const executeAction = async (ref: unknown, input: unknown) => {
+            const actionId = testkitTriageActionId(ref);
+            if (actionId === 'projects.list') return { items: [checkoutProject, otherProject].map((project, index) => ({
+                projectKey: { id: `workspace-${index}` }, project, serverId: 'server-a',
+                machineId: 'machine-a', rootPath: `/workspaces/${index}`, reachable: true, worktrees: [], forge: index ? otherRepository : repository,
+            })), truncated: false };
+            if (actionId === 'projects.sessionDefaults.get') {
+                const expected = projectReads.length === 0 ? checkoutProject : otherProject;
+                projectReads.push(expected.projectKey);
+                return readTestCheckoutDefaults(input, {}, expected);
+            }
+            if (actionId === 'settings.get') {
+                accountReads++;
+                return readTestCheckoutSetting(input);
+            }
+            if (actionId === 'sessions.spawn.profiles.list') return { items: [{ id: 'profile-a', name: 'Fix',
+                preferredAgentTargetKey: targetKey }] };
+            if (actionId === 'agents.backends.list') return { items: [{ targetKey, agentTarget, enabled: true }] };
+            if (actionId !== 'sessions/start-entry-v1') throw new Error('Unexpected host Action: ' + actionId);
+            starts.push(TriageStartEntrySessionInputV1Schema.parse(input));
+            return { v: 1, type: 'linked', sessionId: `session-${starts.length}`, disposition: 'created',
+                delivery: 'accepted', finalOpen: 'suppressed' };
+        };
+        const owner = createTriageBulkEntrySessionsController({
+            executeAction, selectActionInput, version: () => ({ methods: ['selectActionInput'] }),
+        } as unknown as TriageBulkHostV1);
+        try {
+            owner.getSnapshot().run({ ...request, entries, unavailableKeys: [], action: {
+                ...request.action, profileId: 'profile-a', workspaceMode: 'repository',
+            } });
+            await owner.waitForSettled();
+            expect(starts.map(start => start.entryRef)).toEqual(entries.map(entry => entry.entryRef));
+            expect(starts.map(start => start.destination.materialization)).toMatchObject(
+                ['/workspaces/0', '/workspaces/0', '/workspaces/1'].map(directory => ({ kind: 'selectedProject', directory })),
+            );
+            expect(projectReads).toEqual([checkoutProject.projectKey, otherProject.projectKey]);
+            expect(accountReads).toBe(1);
+            expect(selectActionInput).not.toHaveBeenCalled();
+        } finally { owner.dispose(); }
+    });
+
     it('starts one Session for three issues when Fix is sent together, without taking them', async () => {
         const entries = Array.from({ length: 3 }, (_, index) => {
             const entry = request.entries[0]!;

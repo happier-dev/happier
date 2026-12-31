@@ -828,7 +828,6 @@
   "plugins.triage.surface.bulk.settled.unusable.other": "{count} could not be used",
   "plugins.triage.surface.bulk.newSessionUnsupported": "This screen cannot open the New Session surface, so nothing was started.",
   "plugins.triage.surface.bulk.newSessionUnavailable": "The New Session surface did not settle on something a session can be started from.",
-  "plugins.triage.surface.bulk.checkoutRequiresNewSessionAuthoring": "This action needs a new checkout. Use Attach to New Session so you can choose where to create it.",
   "plugins.triage.surface.bulk.composeRequiresNewSessionAuthoring": "This action needs review before sending. Use Attach to New Session so its prompt and entries are ready before anything starts.",
   "plugins.triage.surface.bulk.sharedPlacementIncompatible": "Each pull request needs its own review workspace.",
   "plugins.triage.surface.bulk.selectionRetainedWhileRunning": "The selection stays visible until the running action stops.",

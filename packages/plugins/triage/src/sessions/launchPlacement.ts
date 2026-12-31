@@ -1,3 +1,4 @@
+import type { QualifiedProjectKeyV1 } from '@happier-dev/plugin-sdk/actions';
 import type { TriageEntryRepositoryRefV1, TriageSelectedWorkspaceScopeV1 } from '@happier-dev/triage-protocol/v1';
 import { sameScmHostingRepositoryIdentity } from '@happier-dev/plugin-sdk/scm';
 import type { ProjectKeyV1 } from '@happier-dev/plugin-sdk/sessions';
@@ -72,6 +73,7 @@ export type TriageProjectWorktreeV1 = Readonly<{
 export type TriageProjectCandidateV1 = Readonly<{
     sourceId?: string;
     projectKey: ProjectKeyV1;
+    project?: QualifiedProjectKeyV1;
     serverId: string;
     machineId: string;
     rootPath: string;
@@ -94,6 +96,7 @@ export type TriageProjectCandidateV1 = Readonly<{
  */
 export type TriageLaunchCandidateV1 = Readonly<{
     projectKey: ProjectKeyV1;
+    project?: QualifiedProjectKeyV1;
     serverId: string;
     machineId: string;
     rootPath: string;
@@ -182,6 +185,7 @@ export function resolveTriageLinkedSessionPlacementV1(input: Readonly<{
 function candidateFor(project: TriageProjectCandidateV1): TriageLaunchCandidateV1 {
     return Object.freeze({
         projectKey: project.projectKey,
+        ...(project.project === undefined ? {} : { project: project.project }),
         serverId: project.serverId,
         machineId: project.machineId,
         rootPath: project.rootPath,

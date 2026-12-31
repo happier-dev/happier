@@ -1,3 +1,5 @@
+import type { AccountSettings } from '../../account/settings/accountSettings.js';
+import type { ProjectSessionDefaultsV1 } from '../../projects/projectSessionDefaultsV1.js';
 import { BackendTargetKeyV2Schema, buildBackendTargetKeyV2, parseBackendTargetKeyV2, type BackendTargetKeyV2 } from '../../backends/targets/backendTargetRefV2.js';
 import type { AgentExecutionTargetV1 } from '../../agents/executionTargetV1.js';
 import { DEFAULT_AGENT_ID } from '../../agents/defaultAgent.js';
@@ -156,6 +158,18 @@ export function readSessionStartPermissionChoiceV1(layers: Readonly<{
 }>): StartSelectionV1<AgentPermissionIntentV1> | undefined {
   return choice(['composer', permissionIntent(layers.composer)], ['preset', permissionIntent(layers.preset)],
     ['row', permissionIntent(layers.row)], ['parent', permissionIntent(layers.parent)]);
+}
+
+export function readProjectLocalCheckoutChoiceV1(
+  saved: ProjectSessionDefaultsV1['preferredLocalCheckout'],
+): 'create_worktree' | 'reuse_workspace' | undefined {
+  return saved === 'own_worktree' ? 'create_worktree' : saved === 'same_folder' ? 'reuse_workspace' : undefined;
+}
+
+export function readAccountLocalCheckoutChoiceV1(
+  saved: AccountSettings['newSessionDefaultCheckoutModeV1'] | undefined,
+): 'create_worktree' | undefined {
+  return saved === 'git_worktree' ? 'create_worktree' : undefined;
 }
 
 /** Whether a new Session works in the folder itself or in a new worktree of it. */

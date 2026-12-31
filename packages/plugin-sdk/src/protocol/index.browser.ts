@@ -383,7 +383,7 @@ export { readDiscussionPublicReviewPinsV1 } from './discussionContent.js';
 export { readOwnedAccountNoticeHeaderV1 } from './accountNotice.js';
 export { readOwnedNoticeArtifactV1 } from './accountNotice.js';
 export { readPaddedBase64DecodedLength } from './encoding.js';
-export { readSessionStartCheckoutChoiceV1 } from './launchProfilePreferences.js';
+export { readAccountLocalCheckoutChoiceV1, readProjectLocalCheckoutChoiceV1, readSessionStartCheckoutChoiceV1 } from './launchProfilePreferences.js';
 export { readTodoClaimedSessionIdV1 } from './taskClaims.js';
 export { readTodoOutsideTakeWorkBlockV1 } from './taskClaims.js';
 export { readTodoReturnAcceptanceV1 } from './taskClaims.js';
@@ -398,3 +398,11 @@ export { selectTodoStatusSessionsV1 } from './taskClaims.js';
 export { startsOnlyPreviewDatabase } from './deployment.js';
 export { stripMarkdown } from './taskClaims.js';
 export { tryReadGitHubChannelRepositoryCredentialSelectionV1 } from './githubChannels.js';
+
+export {
+    PROJECT_SESSION_DEFAULTS_GET_ACTION_ID_V1,
+    SETTINGS_GET_ACTION_ID_V1,
+    ProtocolProjectSessionDefaultsGetOutputV1Schema,
+    ProtocolSessionDefaultWorktreeValueV1Schema,
+    ProtocolSettingsGetOutputV1Schema,
+} from './launchProfilePreferences.js';

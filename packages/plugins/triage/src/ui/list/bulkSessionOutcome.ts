@@ -211,10 +211,6 @@ export const TRIAGE_BULK_UNAVAILABLE_COPY_V1: Readonly<Record<
     key: 'plugins.triage.surface.bulk.newSessionUnavailable',
     fallback: 'The New Session surface did not settle on something a session can be started from.',
   },
-  checkoutRequiresNewSessionAuthoring: {
-    key: 'plugins.triage.surface.bulk.checkoutRequiresNewSessionAuthoring',
-    fallback: 'This action needs a new checkout. Use Attach to New Session so you can choose where to create it.',
-  },
   sharedPlacementIncompatible: {
     key: 'plugins.triage.surface.bulk.sharedPlacementIncompatible',
     fallback: 'Each pull request needs its own review workspace.',

@@ -135,8 +135,10 @@ function readProject(value: unknown): TriageProjectCandidateV1 | null | undefine
     const label = readNonEmptyString(value.label);
     const sourceId = readNonEmptyString(value.sourceId);
     const forge = readForge(value.forge);
+    const project = ProjectsListOutputV1Schema.shape.items.def.element.shape.project.safeParse(value.project);
     return {
         projectKey: projectKey.data,
+        ...(project.success ? { project: project.data } : {}),
         serverId,
         machineId,
         rootPath,

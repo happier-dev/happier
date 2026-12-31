@@ -827,7 +827,6 @@
   "plugins.triage.surface.bulk.settled.unusable.other": "{count} konnten nicht verwendet werden",
   "plugins.triage.surface.bulk.newSessionUnsupported": "Diese Ansicht kann „Neue Session“ nicht öffnen. Es wurde nichts gestartet.",
   "plugins.triage.surface.bulk.newSessionUnavailable": "In „Neue Session“ wurde nichts ausgewählt, womit eine Session gestartet werden kann.",
-  "plugins.triage.surface.bulk.checkoutRequiresNewSessionAuthoring": "Diese Aktion benötigt einen neuen Checkout. Verwende „An neue Session anhängen“, damit du auswählen kannst, wo er erstellt wird.",
   "plugins.triage.surface.bulk.composeRequiresNewSessionAuthoring": "Diese Aktion muss vor dem Senden geprüft werden. Verwende „An neue Session anhängen“, damit ihr Prompt und ihre Einträge bereitstehen, bevor etwas gestartet wird.",
   "plugins.triage.surface.bulk.sharedPlacementIncompatible": "Jeder PR braucht einen eigenen Review-Arbeitsbereich.",
   "plugins.triage.surface.bulk.selectionRetainedWhileRunning": "Die Auswahl bleibt sichtbar, bis die laufende Aktion beendet ist.",

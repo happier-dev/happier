@@ -1,3 +1,4 @@
+import { checkoutProject, readTestCheckoutDefaults, readTestCheckoutSetting } from './testkit/projectCheckout.test-support.js';
 import { describe, expect, it, vi } from 'vitest';
 import { PluginError, type JsonValue, type PluginServices } from '@happier-dev/plugin-sdk';
 import { createDeploymentEnvironmentHeaderV1, createDeploymentReceiptHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
@@ -2185,8 +2186,10 @@ describe('configured action execution through the shared Session owner', () => {
                 if (id === 'sessions.spawn.profiles.list') return { items: [{ id: 'profile-a', name: 'Selected profile',
                     preferredAgentTargetKey: targetKey, ...(checkout === undefined ? {} : { checkout }) }] };
                 if (id === 'agents.backends.list') return { items: [{ targetKey, agentTarget, enabled: true }] };
-                if (id === 'projects.list') return { items: [{ projectKey: { id: 'workspace-a' }, ...acceptedWorkspace.checkout,
+                if (id === 'projects.list') return { items: [{ projectKey: { id: 'workspace-a' }, ...acceptedWorkspace.checkout, project: checkoutProject,
                     reachable: true, worktrees: [], forge: repository }], truncated: false };
+                if (id === 'projects.sessionDefaults.get') return readTestCheckoutDefaults(value);
+                if (id === 'settings.get') return readTestCheckoutSetting(value);
                 if (id === 'session.spawn_new' || id === 'session.message.send') {
                     return invoker.execute(id, PLUGIN_ACTION_INPUT_SCHEMAS[id].parse(value));
                 }
@@ -2199,7 +2202,7 @@ describe('configured action execution through the shared Session owner', () => {
             sessionChoice: { kind: 'configured' }, agentChoice: { kind: 'configured' }, delivery: 'configured',
         } }), { ui: host, serverId: 'outer-home', signal: new AbortController().signal } as unknown as TestAccountActionContext);
         expect(selections).toEqual([]);
-        if (checkout === 'reuse_workspace') {
+        if (checkout !== 'ask') {
             expect(result).toMatchObject({ v: 1, handoff: { kind: 'sendResult', session: { sessionId: 'session-a' } } });
             expect(invoker.callsFor('session.spawn_new')[0]?.input).toMatchObject({
                 directory: { kind: 'path', path: acceptedWorkspace.checkout.rootPath },
@@ -2211,8 +2214,7 @@ describe('configured action execution through the shared Session owner', () => {
                 placement: { kind: 'exactTarget', serverId: acceptedWorkspace.checkout.serverId,
                     machineId: acceptedWorkspace.checkout.machineId, directory: acceptedWorkspace.checkout.rootPath },
             })]);
-            if (checkoutIntent === undefined) expect(seeds[0]).not.toHaveProperty('checkoutIntent');
-            else expect(seeds[0]).toHaveProperty('checkoutIntent', checkoutIntent);
+            expect(seeds[0]).toHaveProperty('checkoutIntent', checkoutIntent);
             expect(invoker.callsFor('session.spawn_new')).toEqual([]);
         }
     });
