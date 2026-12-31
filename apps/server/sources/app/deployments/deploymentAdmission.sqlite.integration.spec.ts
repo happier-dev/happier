@@ -12,7 +12,7 @@ import { inTx } from '@/storage/inTx';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { createProjectSourceInTx, updateProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
 import { createTeamGroupForActorInTx, addTeamGroupMemberForActorInTx } from '@/app/teams/groups/groupService';
-import { resolveDeploymentEnvironmentAdmissionInTx, admitDeploymentMachinesInTx, canEditDeploymentEnvironmentData } from './deploymentAdmission';
+import { resolveDeploymentEnvironmentAdmissionInTx, projectDeploymentSourceAdmissionRead, admitDeploymentMachinesInTx, canEditDeploymentEnvironmentData } from './deploymentAdmission';
 import { createSavedSecretResourceInTx, readSavedSecretResourcesForPrincipalInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
 import { sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import nacl from 'tweetnacl';
@@ -787,6 +787,10 @@ describe('current Source deployment authority', () => {
             expect((await readReceipts(regression, environment.id))?.acceptedDeploymentReceipt?.read)
                 .toStrictEqual({ environmentId: environment.id });
         }, { authentication: 'real' });
+    });
+
+    it('refuses an Environment whose Project Source has no admitted read', () => {
+        expect(projectDeploymentSourceAdmissionRead(undefined)).toMatchObject({ ok: false, error: 'deployment_unavailable' });
     });
 
     it('atomically cuts over reviewed definition and Saved Secret bindings through Environment update', async () => {

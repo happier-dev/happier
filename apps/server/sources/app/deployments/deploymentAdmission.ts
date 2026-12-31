@@ -215,7 +215,7 @@ export async function resolveDeploymentEnvironmentAdmissionInTx(tx: Tx, actorAcc
 
 export function projectDeploymentSourceAdmissionRead(read: ProjectSourceAccessResult | undefined):
     Readonly<{ ok: true; admission: DeploymentSourceAdmission }> | DeploymentFailure {
-    if (!read?.ok && read.failure.error === 'team_authentication_required') return {
+    if (read && !read.ok && read.failure.error === 'team_authentication_required') return {
         ok: false as const, error: 'team_authentication_required' as const,
         ...(read.failure.signInTeamId === undefined ? {} : { signInTeamId: read.failure.signInTeamId }),
     };

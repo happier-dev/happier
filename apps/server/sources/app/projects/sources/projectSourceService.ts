@@ -165,7 +165,8 @@ export function composeProjectSourceAdmission(input: ProjectSourceAdmissionFacts
         return context?.membership ? { role: context.membership.role, groupIds: groups.get(teamId) ?? new Set<string>() } : undefined;
     });
     const teamAuthenticationRequiredFor = (principal: ProjectSourceGrantV1['principal']): string | undefined => {
-        if (principal.kind === 'account' || qualified.get(principal.teamId)?.error !== 'team_authentication_required') return undefined;
+        const decision = principal.kind === 'account' ? undefined : qualified.get(principal.teamId);
+        if (principal.kind === 'account' || !decision || decision.ok || decision.error !== 'team_authentication_required') return undefined;
         const context = contexts.get(principal.teamId);
         const membership = context?.membership;
         if (!context || !membership || !isEffectiveTeamMembership({ accountStatus: context.accountStatus,
@@ -994,7 +995,7 @@ export async function updateProjectSourceInTx(tx: Tx, actorAccountId: string, in
 }
 
 /** Tombstone metadata uniformly; retained Environment and receipt references keep their identity. */
-export async function deleteProjectSourceInTx(tx: Tx, actorAccountId: string, input: unknown, authentication: Authentication = {}): Promise<Extract<ProjectSourcesDeleteOutputV1, { ok: true }> | (ProjectSourcesFailureV1 & { error: 'source_invalid' | 'source_unavailable' | 'source_access_denied' | 'source_conflict' })> {
+export async function deleteProjectSourceInTx(tx: Tx, actorAccountId: string, input: unknown, authentication: Authentication = {}): Promise<Extract<ProjectSourcesDeleteOutputV1, { ok: true }> | (ProjectSourcesFailureV1 & { error: 'source_invalid' | 'source_unavailable' | 'source_access_denied' | 'source_conflict' | 'team_authentication_required' })> {
     const parsed = ProjectSourcesDeleteInputV1Schema.safeParse(input);
     if (!parsed.success) return invalid();
     const loaded = await resolveProjectSourceAccessInTx(tx, actorAccountId, parsed.data.sourceId, authentication);
