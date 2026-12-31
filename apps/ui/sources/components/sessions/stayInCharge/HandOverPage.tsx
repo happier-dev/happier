@@ -112,7 +112,7 @@ export function HandOverPage({ sessionId, lifetime, scopeId }: Readonly<{ sessio
                 selected={key === jobKey} onPress={() => { setSelected(key); setChoosingJob(true); }} />;
         })}
     </View> : null;
-    const saving = useSaveWorkAsTasks({ sessionId, serverId, own: true, sources });
+    const saving = useSaveWorkAsTasks({ sessionId, serverId, own: true, sources, place: 'handOver' });
     // The first saved job this page learns of belongs to the form already open; another job begins with nobody chosen.
     const [firstJob, setFirstJob] = React.useState(jobKey);
     if (firstJob === undefined && jobKey !== undefined && selected === undefined) setFirstJob(jobKey);

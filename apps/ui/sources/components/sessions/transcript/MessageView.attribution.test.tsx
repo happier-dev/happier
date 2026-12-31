@@ -1428,7 +1428,7 @@ describe('MessageView Account attribution', () => {
             expect(screen.findHostByTestId('transcript-account-attribution:continuation')?.props.accessibilityLabel).toBe(sentBy);
         });
 
-        function deliveredManagerNoticeMeta() {
+        function deliveredManagerNoticeMeta(): NonNullable<UserTextMessage['meta']> {
             const { provenance, request } = buildTrustedHostSessionInputAdmissionV1('agent');
             return {
                 ...withSessionInputAuthorityV1({}, { ...request, permission: { admittedPermissionCeiling: 'default' } }),
@@ -1444,7 +1444,7 @@ describe('MessageView Account attribution', () => {
             const lead = createSessionFixture({ id: 'lead', serverId: home.id });
             storage.setState((state) => ({ sessions: { ...state.sessions, lead: { ...lead,
                 metadata: { ...lead.metadata!, summary: { text: 'Lead A', updatedAt: 1 } } } } }));
-            const message = {
+            const message: UserTextMessage = {
                 ...authoredMessage(home.id, 'ordinary-message', { accountId: 'account-alice', firstName: 'Alice' }),
                 localId: deriveManagerNoticeLocalId({ sessionId: 'transcript', version: 'relation-2', managerSessionId: null }),
                 meta: author === 'Agent'
@@ -1483,7 +1483,7 @@ describe('MessageView Account attribution', () => {
             const lead = createSessionFixture({ id: 'lead', serverId: home.id });
             storage.setState((state) => ({ sessions: { ...state.sessions, lead: { ...lead,
                 metadata: { ...lead.metadata!, summary: { text: 'Tidy the pantry', updatedAt: 1 } } } } }));
-            const notice = (managerSessionId: string) => ({
+            const notice = (managerSessionId: string): UserTextMessage => ({
                 ...authoredMessage(home.id, 'manager-notice', { accountId: 'viewer-a', firstName: 'Alice' }),
                 localId: `manager-notice:transcript:relation-3:${managerSessionId}`, text: `Your immediate manager is now Session ${managerSessionId}.`,
                 meta: deliveredManagerNoticeMeta(),

@@ -202,7 +202,7 @@ export function useHandOverPerson({ lifetime, job, leads, lead, onChanged }: Rea
         /** Others who may edit the job, such as somebody who had it and passed it on. */
         othersWhoEdit: othersWhoEdit.map(nameOf),
         endAccess(entry: AccessKept) { void endAccess(entry); },
-        openSharing() { if (job && lifetime.isCurrent()) showTaskShareSheet({ ...address, scope, title: job.title, onAccessChanged: refreshAccess }); },
+        openSharing() { if (job && lifetime.isCurrent()) showTaskShareSheet({ ...address, scope, onAccessChanged: refreshAccess }); },
         ready: (chosen !== null || (answer === 'asked' && ask?.by === scope.accountId)) && task !== null && !(openAsk && openAsk.by !== scope.accountId) && task.savedLeadSessionId === lead,
         async choose() {
             if (!job) return false;

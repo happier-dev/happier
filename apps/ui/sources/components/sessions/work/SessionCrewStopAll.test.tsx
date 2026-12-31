@@ -3,6 +3,7 @@ import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { buildSessionStopHoldV1 } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 import { createSessionOwnerMetadataV1, projectSessionSharedMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { MetadataSchema } from '@happier-dev/session-core/state';
 import { projectSessionDisplayV1 } from '@happier-dev/protocol/sessions/metadata/sessionDisplayProjectionV1';
 import { snapshotSessionRolesAtSpawnV1, type SessionCrewRowV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 
@@ -483,7 +484,7 @@ it('offers Go on from the owner displays and reads only the chosen helper on pre
         if (!owner.ok) throw new Error('Expected valid owner metadata');
         const shared = projectSessionSharedMetadataV1({ metadata: session.metadata });
         const display = projectSessionDisplayV1({ sharedMetadata: shared, ownerMetadata: owner.ownerMetadata });
-        return buildSessionListRenderableFromSession({ ...session, metadata: { ...session.metadata, ...shared }, metadataLayoutVersion: 1 },
+        return buildSessionListRenderableFromSession({ ...session, metadata: MetadataSchema.parse({ ...session.metadata, ...shared }), metadataLayoutVersion: 1 },
             undefined, undefined, undefined, older ? { ...display, owner: { ...display.owner!, personExplicitStopAtMs: undefined } } : display);
     };
     const read = vi.spyOn(sync, 'readSessionSnapshots').mockImplementation(async () => {
