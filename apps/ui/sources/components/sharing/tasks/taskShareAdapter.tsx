@@ -6,6 +6,7 @@ import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import type { SelectionListOption } from '@/components/ui/selectionList';
 import { t } from '@/text';
 import { stripMarkdown } from '@/utils/sessions/messageUtils';
+import { taskGrantLevel } from '../resourceGrantLevels';
 import { shareRecipientReadinessLabels } from '../shareRecipientReadinessLabels';
 import type {
   ShareSheetAdapter,
@@ -168,14 +169,8 @@ export function createTaskShareAdapter(
     namespace: 'task-share',
     title: t('shareSheet.tasks.title'),
     levels: {
-      view: {
-        label: t('shareSheet.levels.canView'),
-        help: t('shareSheet.tasks.help.view'),
-      },
-      edit: {
-        label: t('shareSheet.tasks.levels.canEdit'),
-        help: t('shareSheet.tasks.help.edit'),
-      },
+      view: taskGrantLevel('view'),
+      edit: taskGrantLevel('edit'),
     },
     notes: [
       t('shareSheet.tasks.notes.linkedAccess'),

@@ -15,7 +15,8 @@ import type { ShareGrantRowModel, SharePrincipalPresentation, ShareSheetActions,
 import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
-import { createDocumentShareAdapter, documentShareAccessLabel } from './documentShareAdapter';
+import { createDocumentShareAdapter } from './documentShareAdapter';
+import { documentShareAccessLabel } from './documentShareLevels';
 import { useDocumentShareController } from './useDocumentShareController';
 import { DocumentSignedInLinkSection } from './DocumentSignedInLinkSection';
 import { CopyValueField } from '@/components/ui/copy/CopyValueField';

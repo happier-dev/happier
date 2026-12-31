@@ -56,7 +56,7 @@ import { useProjectCheckoutCensus } from '@/sync/domains/workspaces/useAddressed
 import { useProjectDashboardDocument } from '@/components/widgets/area/useProjectDashboardDocument';
 import { projectDashboardDisplayName } from '@/components/projects/navigation/projectPageDisplay';
 import { useProjectDashboardOwner } from '@/components/projects/overview/useProjectDashboardOwner';
-import { documentShareAccessLabel } from '@/components/sharing/documents/documentShareAdapter';
+import { documentShareAccessLabel } from '@/components/sharing/documents/documentShareLevels';
 import { presentShareAudience, presentSharePrincipal } from '@/components/sharing/sharePrincipalPresentation';
 
 import type {

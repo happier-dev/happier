@@ -8,6 +8,9 @@ import { DiscussionInviteInputV1Schema } from '@happier-dev/protocol/discussions
 import { isDiscussionCrewParticipantLaunch } from '@happier-dev/protocol/discussions/modelParticipantLaunch';
 import { HomeAdmissionModeV1Schema, HomeAuthenticationPolicyV1Schema, HomeGovernancePolicyFieldV1Schema, HomeRoleV1Schema, TeamCreationPolicyV1Schema } from '@happier-dev/protocol/home/governance';
 import type { HomeSettingEntryV1 } from '@happier-dev/protocol/home/governance';
+import { readArtifactKindFromHintV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { presentArtifactSharedFolderGrantLevelV1 } from '@happier-dev/protocol/artifacts/artifactSharedFolderV1';
+import { ResourceContributedAccessLevelV1Schema } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 import { SessionHistoryAccessV1Schema, TeamPolicySetInputV1Schema, TeamRoleV1Schema } from '@happier-dev/protocol/teams';
 import { TEAM_POLICY_SET_ACTION_ID_V1 } from '@happier-dev/protocol/teams/actionIdsV1';
 
@@ -15,8 +18,14 @@ import { HOME_IDENTITY_NETWORK_MODE_LABEL_KEYS, homeAdmissionModeLabel, homeGove
 import { crewAnswerPolicyLabel } from '@/components/discussions/discussionAnswerPolicyLabels';
 import { homeServerSettingTitle } from '@/components/settings/home/governance/homeServerSettingLabels';
 import { homeSettingTitle } from '@/components/settings/home/governance/homeServerSettingsRows';
+import { isArtifactProseDocument } from '@/components/artifacts/artifactBrowserModel';
+import { projectSessionAccessLevelLabel } from '@/components/sessions/access/projectSessionAccessLevelLabel';
+import { documentLevel } from '@/components/sharing/documents/documentShareLevels';
+import { discussionGrantLevel, sharedFolderGrantLevel, taskGrantLevel } from '@/components/sharing/resourceGrantLevels';
+import type { ShareLevelPresentation } from '@/components/sharing/shareSheetTypes';
 import { teamRoleLabel } from '@/components/settings/teams/teamLabels';
 import { externalSharingLabel, historyLabel, sessionCreationLabel, teamAdmissionModeLabel } from '@/components/settings/teams/teamPolicyPresentation';
+import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { getTranslationValue, t, tLoose } from '@/text';
 import { localizeBuiltinInputFieldTitle } from '@/text/builtinInputPrompts';
@@ -416,11 +425,55 @@ function nameInvitedCrewMember(presentation: ApprovalFieldsPresentation, request
     }) };
 }
 
+/** The document a request shares: its kind decides what each access level allows. */
+export function readSharedDocumentId(presentation: ApprovalFieldsPresentation): string | null {
+    const document = presentation.rows.some(row => row.path === 'accessLevel')
+        ? presentation.rows.find(row => row.kind === 'value' && row.reference?.kind === 'artifact') : undefined;
+    return document?.kind === 'value' && document.reference?.kind === 'artifact' ? document.reference.id : null;
+}
+
+function readShareLevel(level: string, presentation: ApprovalFieldsPresentation, document: DecryptedArtifact | null): ShareLevelPresentation | null {
+    const parsed = ResourceContributedAccessLevelV1Schema.safeParse(level);
+    if (!parsed.success) return null;
+    const access = presentArtifactSharedFolderGrantLevelV1(parsed.data);
+    const shares = (kind: ApprovalReference['kind']) => presentation.rows.some(row => row.kind === 'value' && row.reference?.kind === kind);
+    if (shares('discussion')) return discussionGrantLevel(access);
+    if (shares('session')) return { label: projectSessionAccessLevelLabel(access) };
+    if (shares('task')) return access === 'admin' ? null : taskGrantLevel(access);
+    const documentId = readSharedDocumentId(presentation);
+    if (documentId === null) {
+        // One shared Collection item has the same levels, but nothing "in it".
+        const level = sharedFolderGrantLevel(access);
+        return presentation.rows.some(row => row.path === 'folderId') ? level : { label: level.label };
+    }
+    const lockedKind = document?.isDecrypted === false ? readArtifactKindFromHintV1(document.kindHint) : null;
+    if (document && (document.isDecrypted || lockedKind)) {
+        return documentLevel(documentId, lockedKind ?? document.header?.kind ?? null, access, isArtifactProseDocument(document));
+    }
+    // What a reader may do depends on the kind. Unread, the card names the most it can be, never less than is given.
+    return access === 'view' ? { label: `${t('shareSheet.documents.levels.canUse')} · ${t('shareSheet.documents.levels.canComment')}` }
+        : documentLevel(documentId, null, access);
+}
+
+/** A sharing request reads like the resource's own Share window: who, as a person, Team or Group, and what they may do. */
+function nameShareAccess(presentation: ApprovalFieldsPresentation, document: DecryptedArtifact | null): ApprovalFieldsPresentation {
+    const isRecipient = (row: ApprovalFieldRow) => row.kind === 'value' && (row.path === 'principal' || row.path === 'subject')
+        && (row.reference?.kind === 'account' || row.reference?.kind === 'team' || row.reference?.kind === 'group');
+    if (!presentation.rows.some(isRecipient)) return presentation;
+    return { ...presentation, rows: presentation.rows.map((row): ApprovalFieldRow => {
+        if (row.kind !== 'value') return row;
+        if (isRecipient(row)) return { ...row, title: t(row.reference?.kind === 'team' ? 'shareSheet.team'
+            : row.reference?.kind === 'group' ? 'shareSheet.group' : 'shareSheet.person') };
+        const level = row.path === 'accessLevel' ? readShareLevel(row.value, presentation, document) : null;
+        return level ? { ...row, selectedOptions: [{ label: level.help ? `${level.label} — ${level.help}` : level.label }] } : row;
+    }) };
+}
+
 /** The facts a person judges: what the reader already knows and what no person reads waits in Technical details. */
 export function presentRequestFields(presentation: ApprovalFieldsPresentation, request: ApprovalFieldsRequest | undefined,
-    serverId: string | null | undefined, viewer: Readonly<{ serverId: string; accountId: string }> | null): ApprovalFieldsPresentation {
+    serverId: string | null | undefined, viewer: Readonly<{ serverId: string; accountId: string }> | null, sharedDocument: DecryptedArtifact | null = null): ApprovalFieldsPresentation {
     return demoteOpaqueValues(demoteSelfReferences(demoteAskingSessionTarget(
-        nameInvitedCrewMember(sayMissingRunPermission(presentation, request), request), readAskingSessionId(request)), serverId, viewer));
+        nameShareAccess(nameInvitedCrewMember(sayMissingRunPermission(presentation, request), request), sharedDocument), readAskingSessionId(request)), serverId, viewer));
 }
 
 /** The stored Action carries the daemon alias and verified Home identity together; that pairing holds only on the matching Home. */

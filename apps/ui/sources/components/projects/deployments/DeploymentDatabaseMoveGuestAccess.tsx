@@ -10,7 +10,7 @@ import { readCompletedDeploymentDataMoveTargetV1, type StatefulDeploymentMoveWor
 
 import { buildApprovalHref } from '@/components/approvals/approvalNavigation';
 import { createArtifactActionsClient, type ArtifactActionFailure } from '@/components/artifacts/artifactActionsClient';
-import { documentShareAccessLabel } from '@/components/sharing/documents/documentShareAdapter';
+import { documentShareAccessLabel } from '@/components/sharing/documents/documentShareLevels';
 import { presentDocumentShareFailure } from '@/components/sharing/documents/useDocumentShareController';
 import type { SharePrincipalPresentation } from '@/components/sharing/shareSheetTypes';
 import { presentSharePrincipal, sharePrincipalKey } from '@/components/sharing/sharePrincipalPresentation';

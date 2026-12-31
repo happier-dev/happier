@@ -56,6 +56,7 @@ import {
     isValueNamedBySummary,
     nameApprovalReferenceLabel,
     presentRequestFields,
+    readSharedDocumentId,
     readApprovalFieldLabel,
     readRequestHomeAlias,
     readableApprovalReferenceText,
@@ -70,7 +71,7 @@ import {
     isUnansweredRow,
 } from './approvalFieldRows';
 import type { ApprovalHomeAccountSubject } from './approvalRequestTitle';
-import { useAutomation } from '@/sync/store/hooks';
+import { useArtifact, useAutomation } from '@/sync/store/hooks';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { navigateToSession } from '@/hooks/session/useNavigateToSession';
@@ -188,8 +189,11 @@ export const ActionApprovalFieldsCard = React.memo(function ActionApprovalFields
 }>) {
     const [detailsOpen, setDetailsOpen] = React.useState(props.collapsed !== true);
     const viewer = useAccountSettingsScope();
-    const presentation = React.useMemo(() => presentRequestFields(props.presentation, props.request, props.serverId, viewer),
-        [props.presentation, props.request, props.serverId, viewer]);
+    const onOwnHome = Boolean(viewer && props.serverId && areServerProfileIdentifiersEquivalent(viewer.serverId, props.serverId));
+    const sharedDocument = useArtifact(onOwnHome ? readSharedDocumentId(props.presentation) : null);
+    const language = usePreferredLanguage();
+    const presentation = React.useMemo(() => presentRequestFields(props.presentation, props.request, props.serverId, viewer, sharedDocument),
+        [language, props.presentation, props.request, props.serverId, sharedDocument, viewer]);
     const reading = { ...props, presentation, detailsOpen, setDetailsOpen };
     // Which database changes is what the person decides, so it also leads a folded card.
     const databaseTarget = React.useMemo(() => props.databaseTarget ?? (props.request ? readDatabaseChangeApprovalTarget(props.request) : null),

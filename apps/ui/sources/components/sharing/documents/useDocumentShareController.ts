@@ -28,8 +28,8 @@ import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveAc
 import { resolveWidgetInstanceTitle } from '@/components/widgets/widgetCatalog';
 import { getConnectedServiceRegistrySnapshot } from '@/sync/domains/connectedServices/connectedServiceRegistry';
 import { resolveQualifiedConnectedServiceRegistryDisplayName } from '@/components/settings/connectedServices/model/resolveConnectedServiceDisplayName';
-import { documentShareAccessLabel, documentShareOffersOnlyView, type createDocumentShareAdapter, type DocumentPrivateChoice,
-    type DocumentShareKind } from './documentShareAdapter';
+import { documentShareAccessLabel, documentShareOffersOnlyView } from './documentShareLevels';
+import type { createDocumentShareAdapter, DocumentPrivateChoice, DocumentShareKind } from './documentShareAdapter';
 import { documentShareRefusal } from './documentShareRefusal';
 import type {
     ShareGrantRowModel,

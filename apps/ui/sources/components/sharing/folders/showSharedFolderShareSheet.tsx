@@ -1,6 +1,5 @@
 import * as React from 'react';
 import type { ArtifactSharedFolderV1 } from '@happier-dev/protocol/artifacts/artifactSharedFolderV1';
-import type { ResourceAccessLevelV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 import { ShareSheet, type SelectionListOption, type SelectionListSectionDescriptor } from '@happier-dev/plugin-ui/components';
 
 import { retirePresentationNotice } from '@/components/sessions/presentation/presentationNotices';
@@ -15,6 +14,7 @@ import {
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
 import { presentShareSheet, type ShareSheetAnchor } from '../presentShareSheet';
+import { sharedFolderGrantLevel } from '../resourceGrantLevels';
 import type { ShareSheetAdapter, ShareUiError, ShareUiReason } from '../shareSheetTypes';
 import {
   confirmSharedFolderAccessChange,
@@ -39,14 +39,6 @@ export function sharedFolderKeyPreparationOption(notice: ShareUiReason, id: stri
   };
 }
 
-export function sharedFolderGrantLevelLabel(level: ResourceAccessLevelV1): string {
-  switch (level) {
-    case 'view': return t('shareSheet.levels.canView');
-    case 'edit': return t('shareSheet.folders.levels.canEdit');
-    case 'admin': return t('shareSheet.folders.levels.admin');
-  }
-}
-
 function createSharedFolderShareAdapter(): ShareSheetAdapter {
   return {
     namespace: 'shared-folder-share',
@@ -54,18 +46,9 @@ function createSharedFolderShareAdapter(): ShareSheetAdapter {
     composition: 'people',
     summary: [{ icon: 'info', text: t('shareSheet.folders.description') }],
     levels: {
-      view: {
-        label: sharedFolderGrantLevelLabel('view'),
-        help: t('shareSheet.folders.help.view'),
-      },
-      edit: {
-        label: sharedFolderGrantLevelLabel('edit'),
-        help: t('shareSheet.folders.help.edit'),
-      },
-      admin: {
-        label: sharedFolderGrantLevelLabel('admin'),
-        help: t('shareSheet.folders.help.admin'),
-      },
+      view: sharedFolderGrantLevel('view'),
+      edit: sharedFolderGrantLevel('edit'),
+      admin: sharedFolderGrantLevel('admin'),
     },
     notes: [
       t('shareSheet.folders.notes.higherWins'),

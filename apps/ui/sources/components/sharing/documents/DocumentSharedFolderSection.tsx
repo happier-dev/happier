@@ -14,7 +14,8 @@ import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { InlineAddExpander } from '@/components/ui/forms/InlineAddExpander';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
-import { sharedFolderGrantLevelLabel, sharedFolderKeyPreparationOption, showSharedFolderShareSheet, type SharedFolderShareRequest } from '@/components/sharing/folders/showSharedFolderShareSheet';
+import { sharedFolderGrantLevel } from '../resourceGrantLevels';
+import { sharedFolderKeyPreparationOption, showSharedFolderShareSheet, type SharedFolderShareRequest } from '@/components/sharing/folders/showSharedFolderShareSheet';
 import { confirmSharedFolderAccessChange, presentSharedFolderDestinations, presentSharedFolderFailure, useSharedFolderKeyPreparationNotice, useSharedFolderMoveNotice } from '@/components/sharing/folders/useSharedFolderShareController';
 import { resolvePressTriggerAnchor } from '@/components/ui/popover/resolvePointerMenuAnchor';
 import {
@@ -231,7 +232,7 @@ export function useDocumentSharedFolderSections(props: DocumentSharedFolderSecti
       const principal = presentSharePrincipal({ ref: grant.principal, viewerAccountId: accountId,
         name: grant.principal.kind === 'group' ? groupNames.get(grant.principal.groupId) : grant.display.name,
         username: grant.display.username });
-      const role = sharedFolderGrantLevelLabel(presentArtifactSharedFolderGrantLevelV1(grant.accessLevel));
+      const role = sharedFolderGrantLevel(presentArtifactSharedFolderGrantLevelV1(grant.accessLevel)).label;
       const subtitle = t('shareSheet.folders.via', { name: folderName });
       const testID = `document-shared-folder.inherited.${folderId}.${principal.key}`;
       return { id: `shared-folder-inherited:${folderId}:${principal.key}`, testID, label: principal.displayName,

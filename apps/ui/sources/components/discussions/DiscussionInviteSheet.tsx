@@ -12,6 +12,7 @@ import { classifyAccountActorLabelV1 } from '@happier-dev/protocol/account/accou
 import { sessionAccessSubjectKey } from '@/components/sessions/access/projectSessionAccessEditorSnapshot';
 import { useSessionAccessDirectory } from '@/components/sessions/access/useSessionAccessDirectory';
 import { ShareSheet } from '@happier-dev/plugin-ui/components';
+import { discussionGrantLevel } from '@/components/sharing/resourceGrantLevels';
 import { shareRecipientReadinessLabels } from '@/components/sharing/shareRecipientReadinessLabels';
 import { presentSharePrincipal } from '@/components/sharing/sharePrincipalPresentation';
 import { useShareViewerProfile } from '@/components/sharing/useShareViewerProfile';
@@ -443,13 +444,9 @@ function createDiscussionInviteAdapter(
     // The rules row says what it explains: who can read it and how an agent comes to answer.
     ...(input.agentSections ? { helpLabel: t('session.collaboration.discussion.invite.helpTitle') } : {}),
     levels: {
-      view: {
-        label: t('session.collaboration.discussion.participants.canRead'),
-      },
-      edit: {
-        label: t('session.collaboration.discussion.participants.canPost'),
-      },
-      admin: { label: t('session.collaboration.discussion.invite.canManage') },
+      view: discussionGrantLevel('view'),
+      edit: discussionGrantLevel('edit'),
+      admin: discussionGrantLevel('admin'),
     },
     ...(input.notes ? { notes: input.notes } : {}),
     sections: (context) => {

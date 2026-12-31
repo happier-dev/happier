@@ -26,6 +26,7 @@ import {
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
 import { presentSharePrincipal } from '../sharePrincipalPresentation';
+import { sharedFolderGrantLevel } from '../resourceGrantLevels';
 import { useShareViewerProfile } from '../useShareViewerProfile';
 import type {
   ShareGrantRowModel,
@@ -132,14 +133,6 @@ const showSharedFolderPeople = (people: readonly ArtifactSharedFolderPersonV1[] 
 export const explainWaitingPeople = (people: readonly ArtifactSharedFolderPersonV1[] = []): string[] =>
   people.length ? [t('shareSheet.folders.errors.keysWaitingFor', { people: listSharedFolderPeople(people) })] : [];
 
-function accessLevelLabel(access: ResourceAccessLevelV1): string {
-  switch (access) {
-    case 'view': return t('shareSheet.levels.canView');
-    case 'edit': return t('shareSheet.folders.levels.canEdit');
-    case 'admin': return t('shareSheet.folders.levels.admin');
-  }
-}
-
 export function confirmSharedFolderAccessChange(
   previousName: string | undefined,
   preview: Omit<z.infer<typeof ArtifactSharedFolderPlacementPreviewV1Schema>, 'currentFolderId'>,
@@ -151,7 +144,7 @@ export function confirmSharedFolderAccessChange(
       const from = presentArtifactSharedFolderGrantLevelV1(person.fromAccess);
       const to = presentArtifactSharedFolderGrantLevelV1(person.toAccess);
       return from === to ? [] : [
-        { id: person.accountId, name: nameSharedFolderPerson(person), detail: `${accessLevelLabel(from)} → ${accessLevelLabel(to)}` },
+        { id: person.accountId, name: nameSharedFolderPerson(person), detail: `${sharedFolderGrantLevel(from).label} → ${sharedFolderGrantLevel(to).label}` },
       ];
     }),
   ];
