@@ -314,7 +314,7 @@ const MachineOverviewDiskTile = React.memo(function MachineOverviewDiskTile(prop
 });
 
 /** Observe the existing owners projection where it is displayed; a process tick never redraws the vitals body. */
-const MachineOverviewProcesses = React.memo(function MachineOverviewProcesses(props: Omit<React.ComponentProps<typeof MachineUsingTheMost>, 'processes' | 'processesStatus' | 'branches' | 'tree'> & Readonly<{
+export const MachineOverviewProcesses = React.memo(function MachineOverviewProcesses(props: Omit<React.ComponentProps<typeof MachineUsingTheMost>, 'processes' | 'processesStatus' | 'branches' | 'tree'> & Readonly<{
   online: boolean | null;
 }>) {
   const { online, ...presentation } = props;

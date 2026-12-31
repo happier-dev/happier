@@ -20,7 +20,7 @@ import {
   selectHeadlineReason,
 } from '@/components/machines/summary/machineResourceSentences';
 import { CpuTile } from '@/components/machines/vitals/CpuTile';
-import { MachineUsingTheMost } from '@/components/machines/vitals/MachineUsingTheMost';
+import { MachineOverviewProcesses } from '@/components/machines/vitals/MachineVitalsOverview';
 import {
   formatMachinePartOfWhole,
   machineBytesParts,
@@ -39,7 +39,6 @@ import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import { CapacityRing } from '@/components/ui/progress/CapacityRing';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
-import { useMachineVitalsAttribution } from '@/sync/domains/machines/resources/useMachineVitalsAttribution';
 import { useMachineResourceLiveDemand } from '@/sync/domains/machines/resources/useMachineResourceLiveDemand';
 import { retryMachineResourceSummaries } from '@/sync/domains/machines/resources/retryMachineResourceSummaries';
 import {
@@ -590,13 +589,6 @@ function VitalsDetail(
     range: '1h',
   });
   const sample = vitals.view.kind === 'ready' ? vitals.view.sample : null;
-  const attribution = useMachineVitalsAttribution({
-    machineId: props.target.machineId,
-    serverId: props.target.serverId,
-    online: props.facts.online,
-    enabled: props.facts.online === true && sample !== null,
-    sample,
-  });
   if (vitals.view.kind === 'loading')
     return (
       <MachineWidgetState
@@ -611,12 +603,11 @@ function VitalsDetail(
   if (!sample || vitals.view.kind !== 'ready') return null;
   const openProcesses = () => props.open({ id: 'processes', sort: 'memory' });
   const using = props.facts.online ? (
-    <MachineUsingTheMost
+    <MachineOverviewProcesses
+      online={props.facts.online}
       serverId={props.target.serverId}
       machineId={props.target.machineId}
       machineName={props.facts.name}
-      processes={attribution.processes.answer}
-      processesStatus={attribution.processes.status}
       offline={false}
       sample={sample}
       cpuCapacityCores={vitals.published?.host ? resolveMachineCpuCapacityCores(vitals.published.host) : null}

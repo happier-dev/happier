@@ -12,7 +12,9 @@ import { configureConnectedServerSocketBoundary, installDisconnectedServerSocket
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { createProcessesAnswer } from '@/components/machines/processes/testkit/processesAnswerFixture';
 import { measureMountedCollections } from '@/dev/testkit/render/renderInCollectionLayout';
+import { WidgetPresentationProvider } from '@happier-dev/plugin-ui';
 import { CapacityBar } from '@happier-dev/plugin-ui/presentation';
+import { getWidgetSizeFootprintV1 } from '@happier-dev/protocol/widgets';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { MachineResourcesPolicyV1Schema } from '@happier-dev/protocol/machines/resources/machineResourcesPolicyV1';
 import { MachineVitalsHistoryGetInputV1Schema, MachineVitalsWatchInputV1Schema } from '@happier-dev/protocol/machines/vitals/machineVitalsRpcV1';
@@ -55,6 +57,7 @@ const { MachineVitalsOverview } = await import('./MachineVitalsOverview');
 const { MachineAlertsRow } = await import('./MachineAlertsRow');
 const { MachineUsingTheMost } = await import('./MachineUsingTheMost');
 const { DiskTile } = await import('./DiskTile');
+const { MachineVitalsWidget } = await import('../widgets/MachineVitalsWidget');
 
 afterEach(() => {
     standardCleanup();
@@ -383,5 +386,43 @@ it('projects Guard memory return from its real published stop and verification',
         expect(memoryMeters().map(meter => meter.props.projected)).toEqual([65]);
         await act(async () => publishEpisode(cleared));
         expect(memoryMeters()).toHaveLength(0);
+    } finally { await screen.unmount(); }
+});
+
+it('opens a program onto its processes in the full Home card, reading the tree only then', async () => {
+    const serverId = 'srv_vitals_card';
+    await home.addHome({ name: 'Card Home', serverUrl: 'https://vitals-card.test', serverIdentityId: serverId, accountId: 'owner', currentAccount: true });
+    const machine = createMachineFixture({ id: 'machine-card', active: true, activeAt: Date.now(), storageMode: 'plain', daemonState: { resources: { v: 1, vitals: { state: 'reporting' }, host: { logicalCores: 18, memoryTotalBytes: 128e9, bootedAt: 1 }, attention: { level: 'calm', reasons: [] } } } });
+    await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [machine]);
+    const views: string[] = [];
+    const answer = createProcessesAnswer();
+    boundary.rpc.mockImplementation(({ method, payload }: { method: string; payload?: { view?: string; since?: number } }) => {
+        if (method === RPC_METHODS.DAEMON_MACHINE_LIVE_STREAM_SOURCE_ADMIT) return Promise.resolve({ protocolVersion: 1, result: { ok: false, reasonCode: 'stream_unsupported' } });
+        if (method === RPC_METHODS.MACHINES_PROCESSES_LIST || method === RPC_METHODS.DAEMON_PROCESSES_WATCH && payload?.since === undefined) {
+            views.push(payload?.view ?? '');
+            const read = { ...answer, machineId: machine.id, capturedAtMs: Date.now(),
+                owners: answer.owners.map(owner => payload?.view === 'tree' ? owner : { ...owner, members: [] }) };
+            return Promise.resolve(method === RPC_METHODS.MACHINES_PROCESSES_LIST ? read : { changed: true, answer: read });
+        }
+        if (method.includes('watch') || method.includes('history')) return new Promise(() => {});
+        if (method.includes('vitals') && !method.includes('summaries')) return Promise.resolve({ state: 'reporting', sample: {
+            v: 1, sampledAt: Date.now(), intervalMs: 2_000, cpu: { reported: true, busyPct: 12 },
+            memory: { reported: true, totalBytes: 100, availableBytes: 80, usedBytes: 20, pressure: { level: 'calm', source: 'psi' } },
+            disk: { reported: false, reason: 'unavailable' }, network: { reported: true, rxBps: 12, txBps: 3 },
+        }, series5m: { cpu: [], memory: [], networkRx: [], networkTx: [] }, attention: { level: 'calm', reasons: [] } });
+        return new Promise(() => {});
+    });
+    await machineResourceStore.read({ serverId, machineId: machine.id, expectedAccountId: 'owner', view: 'overview' });
+    const screen = await renderScreen(<WidgetPresentationProvider value={{ size: 'full', footprint: getWidgetSizeFootprintV1('home', 'full')! }}>
+        <MachineVitalsWidget input={{ machine: { serverId, machineId: machine.id } }} serverId={serverId} testID="card" />
+    </WidgetPresentationProvider>);
+    try {
+        const chevron = 'machine-processes-row-o:session:refactor:branch';
+        await waitForHomeGovernance(() => expect(screen.findByTestId('machine-processes-row-o:session:refactor')).not.toBeNull());
+        await measureMountedCollections(screen, { width: 1200 });
+        await waitForHomeGovernance(() => expect(screen.findByTestId(chevron)).not.toBeNull());
+        expect(views).not.toContain('tree');
+        await act(async () => { screen.findByTestId(chevron)!.props.onPress({ stopPropagation: () => {} }); });
+        await waitForHomeGovernance(() => expect(views).toContain('tree'));
     } finally { await screen.unmount(); }
 });
