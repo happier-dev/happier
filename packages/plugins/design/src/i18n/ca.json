@@ -268,7 +268,7 @@
   "plugins.design.ui.replyModeChanged": "Ara aquest element està xifrat. Comença un comentari nou aquí; el teu text es conserva.",
   "plugins.design.ui.commentModeChanged": "El xifratge d’aquest element ha canviat. Torna’l a obrir i comença un comentari nou; el teu text es conserva.",
   "plugins.design.ui.theCommentWasNotPosted": "El comentari no s’ha publicat.",
-  "plugins.design.ui.commentPostingNotConfirmed": "No s’ha confirmat la publicació. Torna a prémer Envia. El teu missatge no es publicarà dues vegades.",
+  "plugins.design.ui.commentPostingNotConfirmed": "No s’ha confirmat la publicació. Torna a prémer «{button}». El teu missatge no es publicarà dues vegades.",
   "plugins.design.ui.feedbackOn": "Comentaris sobre {where}",
   "plugins.design.ui.approveTheRequestToFinishImporting": "Aprova la sol·licitud per acabar d’importar des de Figma.",
   "plugins.design.ui.theImportedDesignWorkCould": "No s’ha pogut obrir la feina de disseny importada.",

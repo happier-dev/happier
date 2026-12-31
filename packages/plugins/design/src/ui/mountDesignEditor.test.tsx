@@ -4311,7 +4311,7 @@ describe('hosted Studio parity', () => {
             expect(thread.querySelector<HTMLTextAreaElement>('textarea')!.value).toBe('This can be shared.');
             await postComment(thread);
             expect(attempts('discussion.create')).toHaveLength(2);
-            expect(onStatus).toHaveBeenLastCalledWith('Posting wasn’t confirmed. Press Send again. Your message won’t be posted twice.');
+            expect(onStatus).toHaveBeenLastCalledWith('Posting wasn’t confirmed. Press “Post comment” again. Your message won’t be posted twice.');
             await act(async () => detach?.());
             openedRevision = nextRevision;
             await mount();
@@ -4369,7 +4369,7 @@ describe('hosted Studio parity', () => {
             storeReply = true;
             await postComment(current);
             storeReply = false;
-            expect(onStatus).toHaveBeenLastCalledWith('Posting wasn’t confirmed. Press Send again. Your message won’t be posted twice.');
+            expect(onStatus).toHaveBeenLastCalledWith('Posting wasn’t confirmed. Press “Post comment” again. Your message won’t be posted twice.');
             const previous = DiscussionReplyInputV1Schema.parse(executeAction.mock.calls.filter(([id]) => id === 'discussion.reply').at(-1)![1]);
             await act(async () => current.querySelector<HTMLButtonElement>('[aria-label="Close"]')!.click());
             const nextPin = [...host.querySelectorAll<HTMLButtonElement>('.dce-pin')]

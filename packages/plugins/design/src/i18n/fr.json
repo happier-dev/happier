@@ -268,7 +268,7 @@
   "plugins.design.ui.replyModeChanged": "Cet élément est maintenant chiffré. Commence un nouveau commentaire ici ; ton texte est conservé.",
   "plugins.design.ui.commentModeChanged": "Le chiffrement de cet élément a changé. Rouvre-le et commence un nouveau commentaire ; ton texte est conservé.",
   "plugins.design.ui.theCommentWasNotPosted": "Le commentaire n’a pas été publié.",
-  "plugins.design.ui.commentPostingNotConfirmed": "La publication n’a pas été confirmée. Appuie de nouveau sur Envoyer. Ton message ne sera pas publié deux fois.",
+  "plugins.design.ui.commentPostingNotConfirmed": "La publication n’a pas été confirmée. Appuie de nouveau sur « {button} ». Ton message ne sera pas publié deux fois.",
   "plugins.design.ui.feedbackOn": "Retour sur {where}",
   "plugins.design.ui.approveTheRequestToFinishImporting": "Approuve la demande pour terminer l’importation depuis Figma.",
   "plugins.design.ui.theImportedDesignWorkCould": "Impossible d’ouvrir le travail de design importé.",

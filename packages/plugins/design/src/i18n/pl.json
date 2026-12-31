@@ -268,7 +268,7 @@
   "plugins.design.ui.replyModeChanged": "Ten element jest teraz zaszyfrowany. Zacznij tu nowy komentarz. Twój tekst zostanie zachowany.",
   "plugins.design.ui.commentModeChanged": "Szyfrowanie tego elementu się zmieniło. Otwórz go ponownie i zacznij nowy komentarz. Twój tekst zostanie zachowany.",
   "plugins.design.ui.theCommentWasNotPosted": "Komentarz nie został opublikowany.",
-  "plugins.design.ui.commentPostingNotConfirmed": "Nie udało się potwierdzić publikacji. Naciśnij ponownie Wyślij. Twoja wiadomość nie zostanie opublikowana dwa razy.",
+  "plugins.design.ui.commentPostingNotConfirmed": "Nie udało się potwierdzić publikacji. Naciśnij ponownie „{button}”. Twoja wiadomość nie zostanie opublikowana dwa razy.",
   "plugins.design.ui.feedbackOn": "Opinia: {where}",
   "plugins.design.ui.approveTheRequestToFinishImporting": "Zatwierdź prośbę, aby dokończyć import z Figmy.",
   "plugins.design.ui.theImportedDesignWorkCould": "Nie udało się otworzyć zaimportowanego projektu Design.",

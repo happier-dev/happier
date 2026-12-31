@@ -268,7 +268,7 @@
   "plugins.design.ui.replyModeChanged": "この項目は暗号化されました。ここで新しいコメントを作成してください。入力したテキストは保持されます。",
   "plugins.design.ui.commentModeChanged": "この項目の暗号化設定が変わりました。開き直して新しいコメントを作成してください。入力したテキストは保持されます。",
   "plugins.design.ui.theCommentWasNotPosted": "コメントは投稿されませんでした。",
-  "plugins.design.ui.commentPostingNotConfirmed": "投稿を確認できませんでした。もう一度「送信」を押してください。メッセージが二重に投稿されることはありません。",
+  "plugins.design.ui.commentPostingNotConfirmed": "投稿を確認できませんでした。もう一度「{button}」を押してください。メッセージが二重に投稿されることはありません。",
   "plugins.design.ui.feedbackOn": "{where} へのフィードバック",
   "plugins.design.ui.approveTheRequestToFinishImporting": "Figma からのインポートを完了するには、リクエストを承認してください。",
   "plugins.design.ui.theImportedDesignWorkCould": "インポートしたデザイン作品を開けませんでした。",

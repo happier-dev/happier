@@ -1386,9 +1386,16 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       if (linkReviewInvalidated) { linkReviewInvalidated = false; openLinkReview(); }
     });
   }
+  const editorChrome = () => {
+    const appearance = input.appearanceSource?.current();
+    return appearance?.phone && !(input.chrome === 'details' && appearance.pane) ? 'touch' : input.chrome;
+  };
   async function presentActionFailure(error: unknown, fallback: string, itemComment?: Parameters<typeof failureText>[4]) {
     if (!root || input.signal.aborted) return;
-    const message = await failureText(error, fallback, input.presentFailure, input.signal, itemComment);
+    // The phone's comment sheet says "Post comment"; the popover's button and the photos page say Send.
+    const button = photosOpen && ownerDisplayName ? say('plugins.design.ui.sendTo', 'Send to {name}', { name: ownerDisplayName })
+      : photosOpen || editorChrome() !== 'touch' ? say('plugins.design.ui.send', 'Send') : undefined;
+    const message = await failureText(error, fallback, input.presentFailure, input.signal, itemComment, button);
     if (root && !input.signal.aborted) input.onStatus(message);
     return message;
   }
@@ -3372,7 +3379,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
                 say('plugins.design.built.couldNotOpenIt', '{built} couldn’t be opened', { built: designBuiltName(number) }))();
             } } } : {})}
           onNotice={input.onStatus}
-          chrome={appearance?.phone && !(input.chrome === 'details' && appearance.pane) ? 'touch' : input.chrome}
+          chrome={editorChrome()}
           {...(appearance?.headerEndInsetPx ? { headerEndInsetPx: appearance.headerEndInsetPx } : {})}
           {...(appearance?.machine && input.hostApi?.openPageMachinePicker ? { pageMachine: { ...appearance.machine,
             open: (anchor?: DesignChipAnchor) => { void input.hostApi?.openPageMachinePicker?.(anchor ? { anchor } : {})

@@ -268,7 +268,7 @@
   "plugins.design.ui.replyModeChanged": "Este item agora está criptografado. Comece um novo comentário aqui. Seu texto será mantido.",
   "plugins.design.ui.commentModeChanged": "A criptografia deste item mudou. Abra-o novamente e comece um novo comentário. Seu texto será mantido.",
   "plugins.design.ui.theCommentWasNotPosted": "O comentário não foi publicado.",
-  "plugins.design.ui.commentPostingNotConfirmed": "A publicação não foi confirmada. Toque em Enviar de novo. Sua mensagem não será publicada duas vezes.",
+  "plugins.design.ui.commentPostingNotConfirmed": "A publicação não foi confirmada. Toque em “{button}” de novo. Sua mensagem não será publicada duas vezes.",
   "plugins.design.ui.feedbackOn": "Feedback sobre {where}",
   "plugins.design.ui.approveTheRequestToFinishImporting": "Aprove a solicitação para concluir a importação do Figma.",
   "plugins.design.ui.theImportedDesignWorkCould": "Não foi possível abrir o trabalho de design importado.",

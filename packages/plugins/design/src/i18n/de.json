@@ -268,7 +268,7 @@
   "plugins.design.ui.replyModeChanged": "Dieses Element ist jetzt verschlüsselt. Beginne hier einen neuen Kommentar; dein Text bleibt erhalten.",
   "plugins.design.ui.commentModeChanged": "Die Verschlüsselung dieses Elements hat sich geändert. Öffne es erneut und beginne einen neuen Kommentar; dein Text bleibt erhalten.",
   "plugins.design.ui.theCommentWasNotPosted": "Der Kommentar wurde nicht gepostet.",
-  "plugins.design.ui.commentPostingNotConfirmed": "Die Veröffentlichung wurde nicht bestätigt. Drücke erneut auf Senden. Deine Nachricht wird nicht zweimal veröffentlicht.",
+  "plugins.design.ui.commentPostingNotConfirmed": "Die Veröffentlichung wurde nicht bestätigt. Drücke erneut auf „{button}“. Deine Nachricht wird nicht zweimal veröffentlicht.",
   "plugins.design.ui.feedbackOn": "Feedback zu {where}",
   "plugins.design.ui.approveTheRequestToFinishImporting": "Gib die Anfrage frei, um den Import aus Figma abzuschließen.",
   "plugins.design.ui.theImportedDesignWorkCould": "Die importierte Design-Arbeit konnte nicht geöffnet werden.",

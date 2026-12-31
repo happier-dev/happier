@@ -113,11 +113,12 @@ export function isDesignCommentOutcomeUnknown(error: unknown) {
     return isPluginError(error) && isActionOutcomeUnknownErrorCodeV1(error.code);
 }
 
-/** Why a step failed: the host's words for a refused Action, else the step's own sentence. */
+/** Why a step failed: the host's words for a refused Action, else the step's own sentence. `button` posts the comment again. */
 export async function failureText(error: unknown, fallback: string, presentFailure: PresentDesignFailure | undefined,
-    signal: AbortSignal, itemComment?: 'comment' | 'pinnedCreate' | 'plainReply') {
+    signal: AbortSignal, itemComment?: 'comment' | 'pinnedCreate' | 'plainReply',
+    button = say('plugins.design.ui.postComment', 'Post comment')) {
     if (itemComment && isDesignCommentOutcomeUnknown(error)) {
-        return say('plugins.design.ui.commentPostingNotConfirmed', 'Posting wasn’t confirmed. Press Send again. Your message won’t be posted twice.');
+        return say('plugins.design.ui.commentPostingNotConfirmed', 'Posting wasn’t confirmed. Press “{button}” again. Your message won’t be posted twice.', { button });
     }
     if (itemComment && isPluginError(error) && error.code === 'discussion_encryption_mode_mismatch'
         && error.data.failureCause?.httpStatus === 400) {

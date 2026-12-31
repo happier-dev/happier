@@ -268,7 +268,7 @@
   "plugins.design.ui.replyModeChanged": "Этот элемент теперь зашифрован. Начните здесь новый комментарий. Ваш текст сохранён.",
   "plugins.design.ui.commentModeChanged": "Режим шифрования этого элемента изменился. Откройте его заново и начните новый комментарий. Ваш текст сохранён.",
   "plugins.design.ui.theCommentWasNotPosted": "Комментарий не опубликован.",
-  "plugins.design.ui.commentPostingNotConfirmed": "Публикация не подтверждена. Нажмите «Отправить» ещё раз. Ваше сообщение не будет опубликовано дважды.",
+  "plugins.design.ui.commentPostingNotConfirmed": "Публикация не подтверждена. Нажмите «{button}» ещё раз. Ваше сообщение не будет опубликовано дважды.",
   "plugins.design.ui.feedbackOn": "Отзыв: {where}",
   "plugins.design.ui.approveTheRequestToFinishImporting": "Одобрите запрос, чтобы завершить импорт из Figma.",
   "plugins.design.ui.theImportedDesignWorkCould": "Не удалось открыть импортированную работу Design.",

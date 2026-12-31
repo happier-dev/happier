@@ -268,7 +268,7 @@
   "plugins.design.ui.replyModeChanged": "This item is encrypted now. Start a new comment here; your text is kept.",
   "plugins.design.ui.commentModeChanged": "This item’s encryption changed. Reopen it and start a new comment; your text is kept.",
   "plugins.design.ui.theCommentWasNotPosted": "The comment was not posted.",
-  "plugins.design.ui.commentPostingNotConfirmed": "Posting wasn’t confirmed. Press Send again. Your message won’t be posted twice.",
+  "plugins.design.ui.commentPostingNotConfirmed": "Posting wasn’t confirmed. Press “{button}” again. Your message won’t be posted twice.",
   "plugins.design.ui.feedbackOn": "Feedback on {where}",
   "plugins.design.ui.approveTheRequestToFinishImporting": "Approve the request to finish importing from Figma.",
   "plugins.design.ui.theImportedDesignWorkCould": "The imported Design work could not be opened.",
