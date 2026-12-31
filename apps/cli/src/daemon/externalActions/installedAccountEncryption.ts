@@ -14,6 +14,7 @@ export function createInstalledAccountActionCustody(
   return {
     kind: 'account',
     readInstalledAccountKeys: () => readCliInstalledActiveAccountKeys(credentials),
+    readOwnWorkflowRunCredentials: accountId => accountId === installedAccountId ? credentials : undefined,
     admitPlainOwnAccount: async accountId => {
       if (accountId === installedAccountId) await admitCliReportedAccountMode('plain', credentials);
     },

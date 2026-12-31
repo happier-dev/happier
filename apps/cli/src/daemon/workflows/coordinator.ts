@@ -61,6 +61,7 @@ import { resolveWorkflowStepResultContractV1 } from '@happier-dev/protocol/workf
 import { readJoinedSessionWorkSuggestionActionV1, WORK_SUGGESTION_SOURCE_READ_BLOCK_ID } from '@happier-dev/protocol/workflows/builtins/sessionWorkSuggestion';
 import type { WorkflowAuthoredInputV1, WorkflowAuthoredProducerRef, WorkflowBlock, WorkflowAcceptedAuthorizationV1, WorkflowCheckpointEnvelopeV1, WorkflowDefinitionV1, WorkflowMaterializedLeafV1, WorkflowFinalResultV1, WorkflowInvocationLifecycleV1, WorkflowRunInvocationIndexV1, WorkflowContainerProgressV1, WorkflowContainerResultSelectorV1, WorkflowInvocationFrameV1, WorkflowLoopSourceSelectionV1, WorkflowLoopOutcomeV1, WorkflowRunExecutionTargetV1, WorkflowProgressEnvelopeV1, WorkflowUsageV1, WorkflowStep, WorkflowWaitLeafV1, WorkflowActionLeafV1, WorkflowNestedLeafV1, WorkflowStepExecutionSelection, WorkflowValueReference, WorkflowWorkspaceDescriptorV1, WorkflowWorkspaceProgressV1, WorkflowWorkspaceResolutionV1 } from '@happier-dev/protocol/workflows';
 import { readWorkflowStepResult, resolveWorkflowCodeResultContract, storeWorkflowStepResult, workflowBlockResultValuePath, workflowCodeDecisionOutput } from '@happier-dev/protocol/workflows/workflowResultFieldsV1';
+import { readWorkflowStepSessionCreationKey } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import { workflowBlockOrdinalV1, workflowBlockReferenceLabel } from '@happier-dev/protocol/workflows/workflowStepLabel';
 import { randomUUID } from 'node:crypto';
 import { createHash } from 'node:crypto';
@@ -470,6 +471,7 @@ export type WorkflowStepPreparer = (params: Readonly<{
   signal?: AbortSignal;
 }>) => Promise<Readonly<{
   conversationWorkspace?: WorkflowConversationWorkspace;
+  freshSessionWorkspace?: WorkflowConversationWorkspace;
   preparedStep?: unknown;
   failure?: Readonly<{ kind: 'failed' | 'needs_attention'; code: string; reasonDetails?: NonNullable<WorkflowProgressEnvelopeV1['reason']>['details'] }>;
 }>>;
@@ -486,6 +488,8 @@ export type WorkflowWorkspaceResolver = (params: Readonly<{
   defaultWorkspaceOwner?: WorkflowCoordinatorInvocation;
   useConversationWorkspace?: boolean;
   conversationWorkspace?: WorkflowConversationWorkspace;
+  freshSessionWorkspace?: WorkflowConversationWorkspace;
+  sessionCreationKey?: string;
   projectWorkspace?: WorkflowWorkspaceSource;
   publishProjectWorkspaceWithAdmission?: true;
   ensurePersisted?: () => Promise<WorkflowCoordinatorInvocation>;
@@ -6450,6 +6454,7 @@ async function executeStepBlock(
     resultContract: step.result,
     ...(admitted.execution && !(isOriginInput && !rejoining) ? { execution: admitted.execution } : {}),
     ...(admitted.recovery ? { recovery: admitted.recovery } : {}),
+    ...(admitted.workspace ? { workspace: admitted.workspace } : {}),
     ...(admitted.previousAttemptRecordId ? { previousAttemptRecordId: admitted.previousAttemptRecordId } : {}),
     ...(admitted.observationDeadline ? { observationDeadline: admitted.observationDeadline } : {}),
   };
@@ -6573,7 +6578,9 @@ async function executeStepBlock(
       }
     }
     const defaultWorkspaceOwner = await context.deps.store.readByLogicalInvocation(context.rootOwnerKey);
-    const canPublishWorkspaceWithAdmission = !rejoining && !isOriginInput && !admitted.workspace?.descriptor
+    const sessionCreationKey = admitted.workspace?.sessionCreationKey ?? (preparedStep?.freshSessionWorkspace
+      ? readWorkflowStepSessionCreationKey(context.runId, admitted.recordId) : undefined);
+    const canPublishWorkspaceWithAdmission = !rejoining && !isOriginInput && !preparedStep?.freshSessionWorkspace && !admitted.workspace?.descriptor
       && selectedLeaf.participant?.kind !== 'model'
       && (admitted.lifecycle === 'pending' || admitted.lifecycle === 'waiting_for_capacity' || admitted.lifecycle === 'admitting');
     const workspaceResolution = await context.deps.resolveWorkspace({
@@ -6597,10 +6604,14 @@ async function executeStepBlock(
       ...(preparedStep?.conversationWorkspace
         ? { conversationWorkspace: preparedStep.conversationWorkspace }
         : {}),
+      ...(preparedStep?.freshSessionWorkspace ? { freshSessionWorkspace: preparedStep.freshSessionWorkspace } : {}),
+      ...(sessionCreationKey ? { sessionCreationKey } : {}),
     });
     if (!rejoining) assertWorkflowAbortSignal(context);
     const resolvedWorkspace = await requireWorkflowWorkspace(workspaceResolution, admitted, context);
-    const workspaceForAdmission = workspaceResolution.publishWithAdmission ? { descriptor: resolvedWorkspace } : undefined;
+    const stepWorkspace: WorkflowWorkspaceProgressV1 = { ...invocation.workspace, descriptor: resolvedWorkspace,
+      ...(sessionCreationKey ? { sessionCreationKey } : {}) };
+    const workspaceForAdmission = workspaceResolution.publishWithAdmission ? stepWorkspace : undefined;
     let execution: WorkflowStepExecutionResult;
     if (!admitted.execution && !rejoining) {
       assertWorkflowAbortSignal(context);
@@ -6639,7 +6650,7 @@ async function executeStepBlock(
       ...(selectedLeaf.admittedPresetSecretBindingsV1 ? { admittedPresetSecretBindingsV1: selectedLeaf.admittedPresetSecretBindingsV1 } : {}),
       ...(selectedLeaf.initialTriggers?.length ? { initialTriggers: selectedLeaf.initialTriggers } : {}),
       ...(stepOrdinal === null ? {} : { stepOrdinal }),
-      invocation,
+      invocation: { ...invocation, workspace: stepWorkspace },
       invocationRecordId: admitted.recordId,
       producerBinding,
       conversationBinding,

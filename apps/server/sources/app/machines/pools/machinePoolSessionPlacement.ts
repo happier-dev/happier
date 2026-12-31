@@ -65,6 +65,8 @@ type SessionPoolPlacement = MachinePoolActor & Readonly<{
     fullMachineIds?: ReadonlySet<string>;
     /** Nobody can sign a new computer in for this work, so only those that exist count. */
     existingOnly?: boolean;
+    /** Scoped placement uses only a connected Computer within its Session target. */
+    connectedOnly?: boolean;
     sleepingProjectWorkers?: boolean;
     pressPurpose?: MachinePoolPressPurposeV1;
 }>;
@@ -117,6 +119,11 @@ export async function selectMachinePoolSessionComputersInTx(tx: Tx, params: Sess
     };
 
     const choose = async (requestKey: string): Promise<MachinePoolResolveResultV1> => {
+        if (params.connectedOnly) {
+            const existing = select(requestKey, running.filter(hasRoom));
+            return existing ? { kind: 'resolved', poolId, ...existing }
+                : { kind: 'unavailable', poolId, reason: 'no_available_machine' };
+        }
         if (automatic) {
             for (const tier of tiers) {
                 const existing = await selectExisting(requestKey, tier, fullMachineIds);

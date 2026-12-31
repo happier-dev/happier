@@ -1692,6 +1692,14 @@ export type ActionExecutorContext = Readonly<{
   approvalProfile?: import('../approvalProfiles.js').BoundApprovalProfileV1 | null;
   /** A Workflow step's Session birth uses managed defaults while its startup Action keeps the Run policy. */
   workflowSessionUsesManagedApprovalDefaults?: true;
+  /** Exact locally opened folder for a signed fresh Workflow leaf. */
+  workflowSessionStartDirectory?: string;
+  /** Only the receiving daemon's native effect uses these locally opened values. */
+  workflowSessionStartRuntime?: Readonly<{
+    environmentVariables?: import('../../sessions/creation/sessionSpawnNewInputV2.js').SessionSpawnNewActionInputV2['environmentVariables'];
+    /** Portable definitions retain explicit native authentication as null. */
+    connectedServices?: null;
+  }>;
   /** Accepted Run checkout used when a fresh Workflow Session has no authored Project selection. */
   workflowSessionProjectWorkspace?: Pick<import('../../workflows/workflowWorkspaceV1.js').WorkflowWorkspaceDescriptorV1,
     'machineId' | 'checkoutRootPath' | 'workspaceRefId'>;
@@ -3961,6 +3969,8 @@ export type ActionExecutorDeps = Readonly<{
     approvedAction?: Readonly<Pick<ApprovalRequest, 'actionId' | 'actionArgs'>>;
     /** Existing signed-bound private ciphertext, reopened by the original receiver. */
     originalActionEnvelope?: ActionExecutorContext['originalActionEnvelope'];
+    /** A still-running exact Workflow operation retains its already opened environment. */
+    workflowSessionStartRuntime?: ActionExecutorContext['workflowSessionStartRuntime'];
     /** Account proof of the root invocation. Reviewed operands still come from the Ask. */
     proposalKeyEvidence?: import('../externalActionApi.js').ExternalActionRequestEnvelopeV2;
     signal?: AbortSignal;
@@ -3969,6 +3979,8 @@ export type ActionExecutorDeps = Readonly<{
     /** Current Settings from this same reacquired requester holder, never the decider's Account. */
     actionsSettings?: ActionsSettingsV1;
     prepareNestedApprovalKeyEvidence?: ActionExecutorContext['prepareNestedApprovalKeyEvidence'];
+    /** Private launch values reopened from the same signed Workflow invocation. */
+    workflowSessionStartRuntime?: ActionExecutorContext['workflowSessionStartRuntime'];
     /** Original receiver's signer, rebound to the unchanged verified requester root. */
     signExternalActionApprovalInput?: ActionExecutorContext['signExternalActionApprovalInput'];
     dispose?: () => Promise<void>;

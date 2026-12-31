@@ -2630,6 +2630,11 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       ?? args.context.admittedHostWorkflowRequester;
     const sharedMachineAdmission = machineAdmission?.machineId === admittedTarget.machineId
       && machineAdmission.actorAccountId !== machineAdmission.custodianAccountId ? machineAdmission : undefined;
+    const newSessionPlacement = reviewedSnapshot ? reviewedSnapshot.workspaceTarget.newSessionPlacement
+      : input.newSessionPlacement ?? replaySource?.accepted.workspaceTarget.newSessionPlacement;
+    if (newSessionPlacement && !isSameHome(args.context, newSessionPlacement.homeId)) {
+      throw workflowError('target_unavailable', { reason: 'selection_unavailable' });
+    }
     const commandMachineRole = resolveMachineRpcRoutePolicy(RPC_METHODS.MACHINES_COMMAND_RUN).sharedMachineAccess;
     const commandMachineRefusal = !sharedMachineAdmission ? undefined
       : commandMachineRole === 'custodian_only' ? 'custodian_only'
@@ -3010,7 +3015,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         ...(keepPassedTestFilms ? { keepPassedTestFilms } : {}),
         ...(subject === undefined ? {} : { subject }),
         executionTarget,
-        workspaceTarget: preparedWorkspace.workspaceTarget,
+        workspaceTarget: { ...preparedWorkspace.workspaceTarget, ...(newSessionPlacement ? { newSessionPlacement } : {}) },
         origin: { kind: 'direct', ...(originSessionId ? { originSessionId } : {}),
           ...(executionRunStarter ? { executionRunStarter } : {}),
           ...(reviewRoundAdmitted ? { reviewRoundAdmitted: true as const } : {}),

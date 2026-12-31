@@ -14,3 +14,11 @@ it('keeps the signed Session leaf caller and accepted requester facts closed', (
     expect(ExternalActionWorkflowOriginV1Schema.safeParse({ ...origin, sessionLeaf }).success).toBe(false);
   }
 });
+
+it('carries only the invocation identity in a fresh Session start leaf', () => {
+  const origin = { runId: 'run', requestId: 'creation-key', sessionStartLeaf: { invocationId: 'invocation' } };
+  expect(ExternalActionWorkflowOriginV1Schema.parse(origin)).toEqual(origin);
+  expect(ExternalActionWorkflowOriginV1Schema.safeParse({ ...origin, sessionStartLeaf: { invocationId: '' } }).success).toBe(false);
+  expect(ExternalActionWorkflowOriginV1Schema.safeParse({ ...origin,
+    sessionStartLeaf: { invocationId: 'invocation', directory: '/repo' } }).success).toBe(false);
+});

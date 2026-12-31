@@ -94,9 +94,11 @@ import type { RequesterAccountActionContext } from '@/daemon/sessionEncryption/r
 import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, AccountEncryptionModeResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
 import { ApprovalRequestV2Schema, type ApprovalRequestV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { decideApprovalRequestTransition } from '@happier-dev/protocol/approvals/approvalRequestTransition';
+import { ActionOperationSnapshotV1Schema } from '@happier-dev/protocol/actions/operations/v1';
+import { createWorkflowRemoteSessionStartup } from './workflowRemoteSessionStartup';
 import { createDiscussionActionDeps } from '@/discussions/discussionActionDeps';
 import { DiscussionInviteResultV1Schema } from '@happier-dev/protocol/discussions/actions';
-import { createDiscussionParticipantLaunchSaltV1, discussionParticipantLaunchTagV1,
+import { createDiscussionParticipantLaunchSaltV1, discussionParticipantLaunchTagV1, modelParticipantLaunchesEqual,
   projectDiscussionModelParticipantDisplayV1, type DiscussionSealedParticipantLaunchV1 } from '@happier-dev/protocol/discussions/modelParticipantLaunch';
 import { classifyWorkflowAbort, createWorkflowCoordinator } from './coordinator';
 import { buildWorkflowActionContext } from './daemonRuntime';
@@ -109,7 +111,8 @@ import { readSessionRolesV1, snapshotSessionRolesAtSpawnV1 } from '@happier-dev/
 import { createSessionActiveModelSelection } from '@happier-dev/protocol/providers/selection/v2';
 import { resolveRolesSnapshotV1 } from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
 import { accountSettingsParse, admitAgentStartV1, AutomationSourceSelectorIdV1Schema, AutomationTriggerIdSchema,
-  deriveAutomationOccurrenceKeyV1, encodePlainArtifactStoredContent, FeaturesResponseSchema, PluginJsonValueV2Schema } from '@happier-dev/protocol';
+  deriveAutomationOccurrenceKeyV1, encodePlainArtifactStoredContent, FeaturesResponseSchema, NO_TEAM_CAPABILITIES_V1, PluginJsonValueV2Schema,
+  resolveTeamAdmissionProjectionV1, TeamSummaryV1Schema } from '@happier-dev/protocol';
 import { AutomationRunPluginEventTriggerEvidenceV1Schema } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
 import { AutomationRunCauseSchema } from '@happier-dev/protocol/automations/run-cause';
 import { openWorkflowProgressStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
@@ -5024,10 +5027,16 @@ describe('workflow Session step executor', () => {
     { denied: false, boundSessionId: 'new-session', policy: 'composed-replay-profile', surface: 'agent' },
     { denied: false, boundSessionId: 'new-session', policy: 'composed-profile-reservation', surface: 'agent' },
     { denied: false, boundSessionId: 'new-session', policy: 'composed-direct', surface: 'agent' },
+    { denied: false, boundSessionId: 'new-session', policy: 'remote-restart', surface: 'agent' },
+    { denied: false, boundSessionId: 'new-session', policy: 'remote-stop', surface: 'agent' },
+    { denied: false, boundSessionId: 'new-session', policy: 'remote-reconnect', surface: 'agent' },
+    { denied: false, boundSessionId: 'new-session', policy: 'remote-team-required', surface: 'agent' },
   ] as const)('creates a selected Discussion model only after reserving its retained ordinary participant slot (%j)', async ({ denied, boundSessionId, policy, surface }) => {
     const launches = installSessionCreationTransport();
     const spawnAdmissions = observeSessionSpawnAdmissions();
     const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'account-1' })).toString('base64url')}.signature`, encryption: null };
+    const teamId = policy === 'remote-team-required' ? 'discussion-workflow-team' : undefined;
+    const remote = policy === 'remote-restart' || policy === 'remote-stop' || policy === 'remote-reconnect' || teamId !== undefined;
     const direct = policy === 'composed-direct';
     const sealedReclaim = policy === 'composed-sealed-reclaim';
     const runId = direct ? 'e93a7018-ad00-4f90-adcc-11667c87848a' : 'discussion-run';
@@ -5064,7 +5073,7 @@ describe('workflow Session step executor', () => {
         });
       });
     }
-    const launch = { executionTarget: { serverId: 'server-1', machineId: 'machine-1' },
+    const launch = { executionTarget: { serverId: 'server-1', machineId: remote ? 'machine-2' : 'machine-1' },
       directory: { kind: 'path' as const, path: '/repo' },
       agentTarget: { kind: 'agent' as const, identity: externalAgent
         ? { pluginId: 'external.review-agent', localId: 'reviewer' }
@@ -5077,6 +5086,8 @@ describe('workflow Session step executor', () => {
     const discussionId = 'discussion-1';
     const reservations: unknown[] = [];
     let reservedLaunch: typeof launch | undefined;
+    let receiverSessionId: string | null = null;
+    let confirmedBindings = 0;
     const births: unknown[] = [];
     const originalPost = readiness.post.getMockImplementation()!;
     readiness.post.mockImplementation(async (url: string, body: { sharedMetadata: { ciphertext: string }; ownerMetadata: unknown }) => {
@@ -5103,6 +5114,17 @@ describe('workflow Session step executor', () => {
     const originalRequest = readiness.request.getMockImplementation()!;
     readiness.request.mockImplementation(async ({ url, method, data }: { url: string; method: string; data?: string }) => {
       if (method === 'GET' && url.endsWith(ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1)) return originalGet(url);
+      if (teamId && url.endsWith('/v1/teams/get') && method === 'POST') {
+        expect(data).toMatchObject({ v: 1, teamId });
+        return { status: 200, data: TeamSummaryV1Schema.parse({
+          id: teamId, name: 'Workflow Team', description: null, logo: null, archivedAt: null, recovery: null,
+          policy: { v: 1, sessionCreationPolicy: 'team_required', externalSharingPolicy: 'allowed',
+            defaultSessionHistoryAccess: 'from_membership', admissionMode: 'invite_only', authenticationPolicy: null,
+            managedDefaults: null, homeDefaults: null },
+          managedDefaultsGroupIds: [], viewerRole: 'owner', capabilities: { ...NO_TEAM_CAPABILITIES_V1, viewTeam: true },
+          admission: resolveTeamAdmissionProjectionV1(), counts: null,
+        }) };
+      }
       if (url.endsWith('/v1/discussions/discussion-1') && method === 'GET') return { status: 200, data: { discussion: {
         id: 'discussion-1', ownerAccountId: 'account-1', encryptionMode: 'plain', anchor: null, access: 'owner', keyReadiness: true,
         dataEncryptionKey: null, creationLocalId: 'create-1', titleContent: { t: 'plain', v: { v: 1, title: 'Review' } },
@@ -5121,11 +5143,14 @@ describe('workflow Session step executor', () => {
             sessionId: null, answerPolicy: 'when_addressed', createdAt: 1 },
         } };
       }
-      if (url.endsWith('/v1/discussions/discussion-1/participants') && method === 'GET') return { status: 200, data: {
-        discussionId, ownerAccountId: 'account-1', access: 'owner', grants: [],
-        participants: [{ participant: { kind: 'model', participantSlotId: creationKey }, launch: reservedLaunch ?? launch,
-          sessionId: boundSessionId, answerPolicy: 'when_addressed', createdAt: 1 }],
-      } };
+      if (url.endsWith('/v1/discussions/discussion-1/participants') && method === 'GET') {
+        if (remote && receiverSessionId) confirmedBindings++;
+        return { status: 200, data: {
+          discussionId, ownerAccountId: 'account-1', access: 'owner', grants: [],
+          participants: [{ participant: { kind: 'model', participantSlotId: creationKey }, launch: reservedLaunch ?? launch,
+            sessionId: remote ? receiverSessionId : boundSessionId, answerPolicy: 'when_addressed', createdAt: 1 }],
+        } };
+      }
       return originalRequest({ url, method, data });
     });
     const resolveRoleContext = frozenRole ? createWorkflowActionContextResolver(createCredentialedWorkflowMaterializationHostV1({
@@ -5135,7 +5160,7 @@ describe('workflow Session step executor', () => {
     const composed = policy.startsWith('composed');
     const originSurface = policy === 'composed-automation' ? 'agent' : 'ui';
     const settings = ActionsSettingsV1Schema.parse({ v: 1,
-      ...(policy === 'waive' || (composed && !direct && policy !== 'composed-automation') ? { approvalWaivedSurfaces: { 'discussion.invite': [surface] } } : {}),
+      ...(policy === 'waive' || remote || (composed && !direct && policy !== 'composed-automation') ? { approvalWaivedSurfaces: { 'discussion.invite': [surface] } } : {}),
       ...(policy === 'composed-current-require' ? { approvalWaivedSurfaces: { 'discussion.invite': [originSurface, surface] } } : {}),
       ...(policy === 'require' || composed && !direct && policy !== 'composed-current-require' ? { actions: { 'discussion.invite': {
         approvalRequiredSurfaces: [composed ? originSurface : surface],
@@ -5208,6 +5233,136 @@ describe('workflow Session step executor', () => {
         }) } : {}),
         observeRun: async () => { throw new Error('reservation must not start an Execution Run'); } };
     const discussionOrigin = { discussion: { serverId: 'server-1', discussionId }, messageId: 'question-1', throughSeq: 1 };
+    if (remote) {
+      const workspace = { machineId: 'machine-2', directory: '/repo/step-worktree', checkoutRootPath: '/repo' };
+      const lifecycle = new AbortController();
+      const awaitingApproval = Promise.withResolvers<void>();
+      let receiverOnline = true;
+      let savedExecution: import('@happier-dev/protocol/workflows').WorkflowProgressEnvelopeV1['execution'];
+      const starts: string[] = [];
+      const readySessions: string[] = [];
+      const approval = { kind: 'approval_request_created', artifactId: 'receiver-ask', actionId: SESSION_SPAWN_NEW_ACTION_ID_V1 };
+      const committed = { type: 'success', disposition: 'created', sessionId: 'new-session',
+        executionTarget: launch.executionTarget, organizationPlacement: { sectionId: null, tagIds: [] },
+        initialInput: { status: 'notRequested' } };
+      const running = ActionOperationSnapshotV1Schema.parse({
+        version: 1, revision: 1, operationId: 'receiver-operation', requestId: creationKey,
+        actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, title: 'Start Session',
+        scope: { accountId: 'account-1', machineId: workspace.machineId },
+        state: 'running', cancellation: 'supported', createdAt: 1, startedAt: 2,
+      });
+      // These callbacks stand at the Machine RPC and Home approval boundaries.
+      const receiver = {
+        accountId: 'account-1',
+        dispatch: async ({ input }) => {
+          expect(reservations).toHaveLength(1);
+          const effectiveLaunch = { ...launch, directory: { kind: 'path', path: workspace.directory },
+            ...(teamId ? { primaryTeamId: teamId } : {}) };
+          if (!modelParticipantLaunchesEqual(reservedLaunch, effectiveLaunch)) {
+            return { ok: false as const, error: 'discussion_idempotency_conflict', errorCode: 'discussion_idempotency_conflict' };
+          }
+          expect(input).toMatchObject({ creationKey, directory: { path: workspace.directory }, executionTarget: launch.executionTarget });
+          starts.push(input.creationKey!);
+          if (teamId) {
+            receiverSessionId = committed.sessionId;
+            return { ok: true as const, result: committed };
+          }
+          return { ok: true as const, result: { status: 'accepted', operationId: running.operationId, machineId: workspace.machineId } };
+        },
+        observe: async (_address, mode) => {
+          if (!receiverOnline) throw new Error('receiver disconnected');
+          if (policy === 'remote-reconnect') {
+            if (mode === 'review') {
+              receiverOnline = false;
+              throw new Error('receiver disconnected');
+            }
+            if (!receiverSessionId) return { kind: 'found' as const, operation: running };
+          }
+          // Reopening with a missing operation RPC must consume the saved Ask result.
+          const result = receiverSessionId ? committed : approval;
+          return { kind: 'found' as const, operation: ActionOperationSnapshotV1Schema.parse({
+            ...running, revision: 2, state: 'succeeded', settledAt: 3, result,
+          }) };
+        },
+        observeApproval: async ({ artifactId, requestId, signal }) => {
+          expect(artifactId).toBe(approval.artifactId);
+          expect(requestId).toBe(creationKey);
+          if (signal === lifecycle.signal) {
+            awaitingApproval.resolve();
+            await new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve(), { once: true }));
+            signal.throwIfAborted();
+          }
+          receiverSessionId = committed.sessionId;
+          return { ok: true as const, result: committed };
+        },
+        discover: async () => null,
+      } satisfies Parameters<typeof createWorkflowRemoteSessionStartup>[0];
+      const executorForLead = () => {
+        const owner = createProductionWorkflowConversationOwner({ credentials, machineId: 'machine-1', serverId: 'server-1',
+          createFreshConversation: createProductionFreshWorkflowSessionConversation({ credentials, serverId: 'server-1',
+            machineId: 'machine-1', workDepth: 0, originRunId: runId, discussionOrigin, action,
+            visibleTeamId: teamId, remoteSessionStartup: createWorkflowRemoteSessionStartup(receiver), machineAdmissionTransport: vi.fn() }),
+          resolveSharedRunConversation: async () => null, resolveProducerConversation: async () => null,
+          resolveExistingSessionConversation: async () => null });
+        return createWorkflowSessionStepExecutor({ credentials, workDepth: 0,
+          prepareConversation: owner.prepare,
+          materializeConversation: async (prepared, params) => ({ ...await owner.materialize(prepared, params),
+            machineAdmissionTransport: vi.fn() }) });
+      };
+      const params = {
+        runId, invocation: { kind: 'happier.workflow-progress.v1', blockKind: 'step',
+          invocationPath: { blockId: 'review', scope: [] }, attempt: '0', logicalInvocationRecordId: 'invocation-1' },
+        step: { kind: 'step', id: 'review', inputMode: 'none', document: { text: '', references: [], attachments: [] },
+          input: [], result: { kind: 'text' } },
+        input: { text: '', references: [], attachments: [], values: [] },
+        participant: { kind: 'model', launch },
+        execution: { conversation: { kind: 'fresh' }, agentTarget: launch.agentTarget },
+        executionTarget: { kind: 'session' },
+        authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' },
+        origin: { kind: 'direct', actionPolicy: { surface, authority: 'account_automation', actionsSettings: settings },
+          authenticatedStarterV1: { requestRef: 'authenticated-start', requester: { serverId: 'srv_home', accountId: 'account-1' } } },
+        workspace, beforeInputAdmission: async () => {}, onInputAccepted: async () => {},
+        onExecutionObservation: async ({ execution }) => { savedExecution = structuredClone(execution); },
+        onSessionReady: async ({ sessionId }) => { readySessions.push(sessionId); },
+      } satisfies Parameters<WorkflowStepExecutor>[0];
+      if (teamId) {
+        await expect(executorForLead()(params)).resolves.toMatchObject({ kind: 'completed' });
+        expect(reservedLaunch).toMatchObject({ primaryTeamId: teamId });
+        expect(reservations).toHaveLength(1);
+        expect(starts).toEqual([creationKey]);
+        expect(readySessions).toEqual([committed.sessionId]);
+        expect(confirmedBindings).toBe(1);
+        return;
+      }
+      const first = executorForLead()({ ...params, signal: lifecycle.signal }).catch((error: unknown) => error);
+      if (policy === 'remote-reconnect') {
+        expect(await first).toMatchObject({ kind: 'outcome_uncertain', code: 'action_outcome_unknown' });
+        receiverSessionId = committed.sessionId;
+      } else {
+        await Promise.race([awaitingApproval.promise, first]);
+        lifecycle.abort(policy === 'remote-stop' ? WORKFLOW_CANCEL_REQUESTED_ABORT_REASON : new WorkflowRuntimeInterruption());
+        if (policy === 'remote-stop') {
+          expect(await first).toMatchObject({ kind: 'cancelled' });
+          expect(readySessions).toEqual([]);
+          expect(receiverSessionId).toBeNull();
+          expect(starts).toEqual([creationKey]);
+          return;
+        }
+        expect(await first).toBeInstanceOf(WorkflowRuntimeInterruption);
+      }
+      expect(savedExecution).toMatchObject({ actionId: SESSION_SPAWN_NEW_ACTION_ID_V1,
+        awaitedOperations: [{ operationId: running.operationId, machineId: workspace.machineId }],
+        output: { operation: policy === 'remote-restart' ? { result: approval } : running } });
+      if (!savedExecution) throw new Error('The receiver operation was not saved');
+      receiverOnline = policy === 'remote-reconnect';
+      await expect(executorForLead()({ ...params, observationOnly: true,
+        invocation: { ...params.invocation, execution: savedExecution } })).resolves.toMatchObject({ kind: 'completed' });
+      expect(starts).toEqual([creationKey]);
+      expect(reservations).toHaveLength(1);
+      expect(readySessions).toEqual([committed.sessionId]);
+      expect(confirmedBindings).toBe(1);
+      return;
+    }
     const create = createProductionFreshWorkflowSessionConversation({ credentials,
       serverId: 'server-1', machineId: 'machine-1', workDepth: 0, originRunId: runId,
       discussionOrigin, action,

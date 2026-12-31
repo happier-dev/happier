@@ -27502,6 +27502,8 @@ const de = translated(workflowValueReferenceTranslations.de, {
         replayValueChanged: 'Ein Wert, den frühere Schritte verwendet haben, hat sich geändert, deshalb können ihre Ergebnisse nicht wiederverwendet werden. Setze den früheren Wert wieder ein oder führe den Workflow von Anfang an aus.',
         replayStepNotContinuable: 'Dieser Schritt arbeitet in der Sitzung oder im Ordner eines Schritts weiter, der aus einem früheren Lauf übernommen wurde und ihm nicht mehr offensteht. Starte stattdessen bei diesem früheren Schritt.',
         testEventValueMissing: 'Dieser Schritt verwendet einen Wert aus einem Ereignis. Wähle ein Ereignis zum Testen oder gib den Wert ein.',
+        encryptedRemoteSessionRequiresOwnLead: 'Dieser Workflow läuft auf dem Computer einer anderen Person und kann deshalb keine verschlüsselte Session auf einem weiteren Computer starten. Führe diesen Schritt auf demselben Computer aus oder starte den Workflow auf einem deiner eigenen.',
+        apiTokenRemoteSessionRequiresLead: 'Dieser Workflow wurde mit einem API-Token gestartet und kann deshalb nur auf dem Computer Sessions starten, auf dem er läuft. Führe diesen Schritt dort aus oder starte den Workflow in Happier.',
         databaseFindingTriggerChanged: "Starte den Dienst erneut, um den geänderten Auslöser zu verwenden",
         deploymentInvalid: "Die Deployment-Einstellungen konnten nicht übernommen werden.",
         projectScriptNotFound: "Dieses Projekt hat kein Skript mit diesem Namen. Füge es zu den Skripten des Projekts hinzu oder wähle in diesem Schritt ein anderes.",

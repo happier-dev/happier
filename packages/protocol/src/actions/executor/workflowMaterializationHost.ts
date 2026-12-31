@@ -399,7 +399,7 @@ export function createWorkflowMaterializationHostV1(deps: WorkflowMaterializatio
           throwIfAborted(target.signal);
           return authorized ? { address: { serverId: address.data.serverId, sessionId: authorized.target.sessionId }, machineId: authorized.machineId } : null;
         },
-        resolveTargetAvailability: async (leaf, { sessionIds, selectionAlreadyAdmitted, launchProfile, presetAlreadyAdmitted }) => {
+        resolveTargetAvailability: async (leaf, { sessionIds, selectionAlreadyAdmitted, launchProfile, presetAlreadyAdmitted, freshSessionPool }) => {
           const unavailable = (reason: WorkflowTargetUnavailableDetailsV1['reason'],
             facts: Pick<WorkflowTargetUnavailableDetailsV1, 'agentId' | 'errorCode' | 'platformReason'> = {}): WorkflowTargetUnavailableDetailsV1 => (
             { code: 'target_unavailable', reason, ...facts }
@@ -418,7 +418,7 @@ export function createWorkflowMaterializationHostV1(deps: WorkflowMaterializatio
               const authorized = await readSession(participant.session.sessionId);
               throwIfAborted(target.signal);
               if (!authorized || authorized.machineId !== participant.machineId) return unavailable('session_unavailable');
-            } else if (participant.launch.executionTarget.machineId !== target.machineId
+            } else if ((leaf.executionTarget.kind !== 'session' && participant.launch.executionTarget.machineId !== target.machineId)
               || participant.launch.directory.kind !== 'path'
               || participant.launch.checkoutCreationDraft != null) {
               return unavailable('selection_unavailable');
@@ -440,6 +440,11 @@ export function createWorkflowMaterializationHostV1(deps: WorkflowMaterializatio
           // Action Agent-start checks still require creation inventory.
           if (leaf.kind === 'step' && leaf.executionTarget.kind === 'session'
             && (selection.conversation?.kind === 'origin_session' || selection.conversation?.kind === 'existing_session')) return true;
+          // A fresh start on a selected receiver uses the receiver's ordinary Session creation catalog.
+          if (leaf.kind === 'step' && leaf.executionTarget.kind === 'session' && sessionIds.length === 0
+            && (participant?.kind === 'model' ? participant.launch.executionTarget.machineId !== target.machineId : freshSessionPool)) {
+            return true;
+          }
           const agentTarget = participant?.kind === 'model' ? participant.launch.agentTarget : selection.agentTarget;
           if (!agentTarget) return unavailable('selection_unavailable');
           const definitionIds = agentTarget.definitionId === undefined ? [] : await readDefinitionIds(true);

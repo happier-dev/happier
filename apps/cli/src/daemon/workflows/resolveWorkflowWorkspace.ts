@@ -10,7 +10,7 @@ import type {
   WorkflowProjectTargetV1,
 } from '@happier-dev/protocol/workflows';
 import { workflowDefinitionInvocationBlocksV1 } from '@happier-dev/protocol/workflows/workflowV1';
-import { WorkflowCommittedRevisionV1Schema, WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1, WORKFLOW_PROJECT_FILES_COPY_UNAVAILABLE_V1, withoutUnchosenWorkflowCloneV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
+import { WorkflowCommittedRevisionV1Schema, WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1, WORKFLOW_PROJECT_FILES_COPY_UNAVAILABLE_V1, readWorkflowStepSessionCreationKey, withoutUnchosenWorkflowCloneV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import type { WorkflowAcceptedSnapshotV1, WorkflowDefinitionV1, WorkflowWorkspaceProgressV1 } from '@happier-dev/protocol';
 import { isAgentStartActionV1 } from '@happier-dev/protocol/actions/agentStartActions';
 import { PULL_REQUEST_REVIEW_TRIAGE_ACTION_IDS } from '@happier-dev/protocol/workflows/workflowEffectActionIdsV1';
@@ -559,7 +559,8 @@ export async function resolveWorkflowWorkspace(input: Readonly<{
   /** Exact inherited correspondence, including a session-bound cwd or lazy default. */
   inheritedWorkspace?: WorkflowWorkspaceSource;
   conversationWorkspace?: WorkflowConversationWorkspace;
-  recorded?: Readonly<{ creationIntent?: WorkflowWorkspaceCreationIntent; workspace?: WorkflowWorkspaceDescriptor }>;
+  freshSessionWorkspace?: WorkflowConversationWorkspace;
+  recorded?: Readonly<{ creationIntent?: WorkflowWorkspaceCreationIntent; workspace?: WorkflowWorkspaceDescriptor; sessionCreationKey?: string }>;
   deps: Dependencies;
 }>): Promise<WorkflowWorkspaceResolution> {
   // A reused Session's authenticated cwd is already on its own Machine. It
@@ -571,7 +572,8 @@ export async function resolveWorkflowWorkspace(input: Readonly<{
     if (input.conversationWorkspace && !sameWorkspace(input.conversationWorkspace, input.recorded.workspace)) {
       return { ok: false, code: 'conversation_workspace_mismatch' };
     }
-    const verification = remoteSessionWorkspace ? 'available' : await input.deps.verifyRecordedWorkspace?.(
+    const recordedRemoteStart = input.recorded.sessionCreationKey && input.recorded.workspace.machineId !== input.projectWorkspace.machineId;
+    const verification = remoteSessionWorkspace || recordedRemoteStart ? 'available' : await input.deps.verifyRecordedWorkspace?.(
       input.recorded.workspace,
       input.recorded.creationIntent,
     ) ?? 'available';
@@ -580,9 +582,12 @@ export async function resolveWorkflowWorkspace(input: Readonly<{
   }
 
   const selection = input.selection.kind === 'inherit' ? input.defaultSelection : input.selection;
+  const freshDestination = input.freshSessionWorkspace;
+  const remoteStart = freshDestination && freshDestination.machineId !== input.projectWorkspace.machineId;
   let source: WorkflowWorkspaceSource;
   if (selection.kind === 'inherit' || selection.kind === 'project_checkout') {
-    source = input.selection.kind === 'inherit' && input.inheritedWorkspace
+    source = remoteStart ? { descriptor: { ...freshDestination, checkoutRootPath: freshDestination.directory } }
+      : input.selection.kind === 'inherit' && input.inheritedWorkspace
       ? input.inheritedWorkspace
       : { descriptor: input.projectWorkspace,
         ...(input.projectWorkspaceCreationIntent ? { creationIntent: input.projectWorkspaceCreationIntent } : {}) };
@@ -604,12 +609,16 @@ export async function resolveWorkflowWorkspace(input: Readonly<{
   }
   const sourceWorkspace = source.descriptor;
 
-  if (sourceWorkspace.machineId !== input.projectWorkspace.machineId
+  if (remoteStart && (!sameWorkspace(sourceWorkspace, freshDestination) || selection.kind === 'new_worktree')) {
+    return { ok: false, code: 'workspace_conflict' };
+  }
+
+  if (!remoteStart && sourceWorkspace.machineId !== input.projectWorkspace.machineId
     && (!remoteSessionWorkspace || !sameWorkspace(remoteSessionWorkspace, sourceWorkspace) || selection.kind === 'new_worktree')) {
     return { ok: false, code: 'workspace_conflict' };
   }
 
-  const sourceVerification = remoteSessionWorkspace ? 'available'
+  const sourceVerification = remoteSessionWorkspace || remoteStart ? 'available'
     : await input.deps.verifyRecordedWorkspace?.(sourceWorkspace, source.creationIntent) ?? 'available';
   if (sourceVerification !== 'available') {
     return {
@@ -846,6 +855,7 @@ export function createCoordinatorWorkspaceResolver(input: Readonly<{
       return workspace ? {
         ...(workspace.creationIntent ? { creationIntent: workspace.creationIntent } : {}),
         ...(workspace.descriptor ? { workspace: workspace.descriptor } : {}),
+        ...(workspace.sessionCreationKey ? { sessionCreationKey: workspace.sessionCreationKey } : {}),
       } : undefined;
     };
     const persistWorkspaceProgress = async (owner: WorkflowCoordinatorInvocation,
@@ -882,7 +892,11 @@ export function createCoordinatorWorkspaceResolver(input: Readonly<{
         await persistWorkspaceProgress(owner, { creationIntent }, selectedProject);
       },
       persistWorkspace: async (descriptor) => {
-        await persistWorkspaceProgress(owner, { descriptor }, selectedProject);
+        const sessionCreationKey = owner === params.invocation && !selectedProject
+          ? params.sessionCreationKey ?? (params.freshSessionWorkspace
+            ? readWorkflowStepSessionCreationKey(params.runId, owner.recordId) : undefined)
+          : undefined;
+        await persistWorkspaceProgress(owner, { descriptor, ...(sessionCreationKey ? { sessionCreationKey } : {}) }, selectedProject);
       },
       verifyRecordedWorkspace: verifyWorkspaceForClaim,
     });
@@ -902,6 +916,8 @@ export function createCoordinatorWorkspaceResolver(input: Readonly<{
         ? { projectWorkspaceCreationIntent: params.projectWorkspace.creationIntent } : {}),
       ...sources,
       ...(conversationWorkspace ? { conversationWorkspace } : {}),
+      ...(owner === params.invocation && !selectedProject && params.freshSessionWorkspace
+        ? { freshSessionWorkspace: params.freshSessionWorkspace } : {}),
       runId: params.runId,
       logicalInvocationRecordId: owner.logicalInvocationRecordId ?? owner.recordId,
       ...(selectedProject ? { creationSlot: 'frame_project' as const } : {}),
@@ -916,6 +932,10 @@ export function createCoordinatorWorkspaceResolver(input: Readonly<{
     // producer has since changed. Known missing paths are never rematerialized.
     if (workspaceProgress(params.invocation, frameProject)?.descriptor) {
       return await resolveForOwner(params.invocation, selection, defaultSelection, {}, conversationWorkspace, frameProject);
+    }
+    if (params.freshSessionWorkspace) {
+      return await resolveForOwner(params.invocation, selection, defaultSelection, {},
+        params.freshSessionWorkspace.machineId === input.projectWorkspace.machineId ? conversationWorkspace : undefined);
     }
     if (selection.kind === 'new_worktree' && conversationWorkspace) {
       return { ok: false, code: 'conversation_workspace_mismatch' };

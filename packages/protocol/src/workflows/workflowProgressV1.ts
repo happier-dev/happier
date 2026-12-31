@@ -36,7 +36,7 @@ import { LeveledSettingDecisionSourceV1Schema } from '../teams/leveledSettingCho
 import { ActionCompletionStateV1Schema, readActionCompletionPendingObservationCodeV1 } from '../actions/actionCompletion.js';
 import { ActionApprovalRequestCreatedResultSchema, ActionCurrentSessionScopeFailureDetailsV1Schema, ActionExecuteFailureSchema, ActionFailureCauseV1Schema, RequesterAccountMaterialUnavailableDetailsV1Schema, SAVED_CONTENT_AUTHORSHIP_REQUIRED, SavedContentAuthorshipDetailsV1Schema } from '../actions/actionExecutionResult.js';
 import { ReviewHumanErrorV1Schema } from '../reviews/reviewHumanV1.js';
-import { ActionOperationSnapshotV1Schema } from '../actions/operations/v1.js';
+import { ActionOperationSnapshotV1Schema, type ActionOperationSnapshotV1 } from '../actions/operations/v1.js';
 import { ACTION_INVOKE_ACTION_ID_V1, ActionIdSchema, isReviewRecordStepActionIdV1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '../actions/actionIds.js';
 import { parseQualifiedPluginActionId } from '../plugins/actions/qualifiedActionId.js';
 import { readRecord } from '../inputs/inputRecords.js';
@@ -1154,6 +1154,13 @@ export function isWorkflowHoldAnsweredV1(review: WorkflowProgressEnvelopeV1['rev
   return kind === 'use_result' || kind === 'withdraw';
 }
 
+/** An ordinary Session operation can settle with an Ask before it has created the Session. */
+export function readDeferredWorkflowSessionStartupApprovalV1(operation: ActionOperationSnapshotV1) {
+  if (operation.actionId !== SESSION_SPAWN_NEW_ACTION_ID_V1 || operation.state !== 'succeeded') return null;
+  const approval = ActionApprovalRequestCreatedResultSchema.safeParse(operation.result);
+  return approval.success && approval.data.actionId === operation.actionId ? approval.data : null;
+}
+
 /** The Action result or the retained startup operation identifies the Ask it is waiting on. */
 export function readWorkflowInvocationActionApprovalV1(execution: WorkflowProgressEnvelopeV1['execution']) {
   if (execution?.kind !== 'action') return null;
@@ -1165,8 +1172,9 @@ export function readWorkflowInvocationActionApprovalV1(execution: WorkflowProgre
   const address = execution.awaitedOperations?.find(operation => operation.key === 'startup');
   const snapshot = ActionOperationSnapshotV1Schema.safeParse(readRecord(execution.output).operation);
   if (!address || !snapshot.success || snapshot.data.operationId !== address.operationId
-    || snapshot.data.scope.machineId !== address.machineId || snapshot.data.actionId !== execution.actionId
-    || snapshot.data.state !== 'running') return null;
+    || snapshot.data.scope.machineId !== address.machineId || snapshot.data.actionId !== execution.actionId) return null;
+  if (snapshot.data.state === 'succeeded') return readDeferredWorkflowSessionStartupApprovalV1(snapshot.data);
+  if (snapshot.data.state !== 'running') return null;
   const progress = snapshot.data.progress;
   return progress?.kind === 'phase' && progress.phase === 'waiting_for_approval'
     && progress.approval?.actionId === execution.actionId ? progress.approval : null;

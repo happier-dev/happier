@@ -1,5 +1,9 @@
 import { isTeamAuthenticationFailureCode, presentTeamAuthenticationFailure, presentTeamEntryUnavailableReason } from '@/components/teams/entry/teamAuthenticationFailure';
 import { AUTOMATIC_DEPLOYMENT_ENVIRONMENT_OWNER_CHANGED_MESSAGE_V1 } from '@happier-dev/protocol/deployments/deploymentDeployIntentV1';
+import {
+    WORKFLOW_API_TOKEN_REMOTE_SESSION_REQUIRES_LEAD_V1,
+    WORKFLOW_ENCRYPTED_REMOTE_SESSION_REQUIRES_OWN_LEAD_V1,
+} from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import { WORKFLOW_REPOSITORY_CHECKOUT_REQUIRED_V1, WORKFLOW_REPOSITORY_SIGN_IN_REQUIRED_V1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
 import { readRoleLeftOutV1 } from '@happier-dev/protocol/prompts/roles/roleLeftOutV1';
 import { PQ_ACCOUNT_FOREIGN_MACHINE } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
@@ -91,7 +95,8 @@ import {
 
 export type WorkflowProblemRepair = 'retry' | 'refresh' | 'settings' | 'agent_setup' | 'none';
 
-type WorkflowProblemCode = WorkflowOperationErrorCodeV1 | typeof WORKFLOW_TEST_EVENT_VALUE_MISSING | typeof WORKFLOW_RUN_MACHINE_ENDED_V1;
+type WorkflowProblemCode = WorkflowOperationErrorCodeV1 | typeof WORKFLOW_TEST_EVENT_VALUE_MISSING | typeof WORKFLOW_RUN_MACHINE_ENDED_V1
+    | keyof typeof WORKFLOW_REMOTE_SESSION_START_REFUSAL_COPY;
 
 export type WorkflowProblemPresentation = Readonly<{
     /** Only an owner-reported missing definition uses the missing-link recovery. */
@@ -899,6 +904,15 @@ const REPLAY_REFUSAL_COPY: Readonly<Partial<Record<string, TranslationKeyNoParam
     workflow_seed_custody_unavailable: 'workflows.problem.replayStepNotContinuable',
 };
 
+const WORKFLOW_REMOTE_SESSION_START_REFUSAL_COPY = {
+    [WORKFLOW_ENCRYPTED_REMOTE_SESSION_REQUIRES_OWN_LEAD_V1]: {
+        key: 'workflows.problem.encryptedRemoteSessionRequiresOwnLead',
+    },
+    [WORKFLOW_API_TOKEN_REMOTE_SESSION_REQUIRES_LEAD_V1]: {
+        key: 'workflows.problem.apiTokenRemoteSessionRequiresLead',
+    },
+} as const;
+
 /** Worker replies can carry either a known Run cause or ordinary result text. */
 export function describeKnownWorkflowRunFailure(
     code: string, recordedMessage?: string, machineLabel?: string | null,
@@ -937,6 +951,10 @@ export function describeKnownWorkflowRunFailure(
     if (otherPersonRefusal) return { ...present(null, GENERIC_RUN_FAILURE), message: otherPersonRefusal };
     const signInRefusal = describeWorkflowStepSignInRefusal(code, recordedMessage);
     if (signInRefusal) return { ...present(null, GENERIC_RUN_FAILURE), message: signInRefusal };
+    if (code === WORKFLOW_ENCRYPTED_REMOTE_SESSION_REQUIRES_OWN_LEAD_V1 || code === WORKFLOW_API_TOKEN_REMOTE_SESSION_REQUIRES_LEAD_V1) {
+        const { key } = WORKFLOW_REMOTE_SESSION_START_REFUSAL_COPY[code];
+        return { ...present(code, GENERIC_RUN_FAILURE), message: t(key) };
+    }
     // A start by itself found no Agent to work with.
     if (code === 'selectionRequired') return present(null, { ...GENERIC_RUN_FAILURE, messageKey: 'workflows.problem.preExecution.engineUnavailable' });
     const checkoutRefusal = presentSavedCheckoutRefusal(code);

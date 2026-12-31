@@ -1,4 +1,8 @@
 import { readConnectedWorkSuggestionActionId } from './sessionWorkSuggestion';
+import { dispatchInstalledWorkflowSessionStart } from '@/api/installedWorkflowActionAuthorization';
+import { createCliMachineActionTransport } from '@/session/actions/cliActionDeps/machineTransport';
+import { createPrepareSessionSpawnTarget } from '@/session/creation/prepareSessionSpawnTarget';
+import { createWorkflowRemoteSessionStartup } from './workflowRemoteSessionStartup';
 import { readGithubPullRequestChangedFilesForAdmission, readGithubPullRequestForAdmission } from '@/scm/hostingProviders/readGithubPullRequestForAdmission';
 import { prepareWorkflowDataCreationResultCapture, readSuiteDatabaseSetupRefusal } from '@/deployments/targets/workflowDataCreationResult';
 import { prepareWorkflowDeploymentResultCapture } from '@/deployments/targets/workflowDeploymentResult';
@@ -559,6 +563,34 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
         if (contributed && spec.automation?.workflowStep !== true) return null;
         return freezeWorkflowActionContractV1(contributed ? { ...spec, outputSchema: spec.outputSchema ?? {} } : spec);
       };
+      const remoteStartupHost = input.installationIdentity && input.serverIdentityId
+        ? { ...input.installationIdentity, serverIdentityId: input.serverIdentityId } : undefined;
+      const machineTransport = createCliMachineActionTransport({
+        credentials: params.credentials, serverId, serverIdentityId: input.serverIdentityId,
+        serverHttpBaseUrl: readBaseUrl(), machineActionDirectTargetTransport: input.machineActionDirectTargetTransport,
+      });
+      const prepareFreshSessionTarget = createPrepareSessionSpawnTarget({ credentials: params.credentials }, machineTransport.callMachineAction);
+      const remoteSessionStartup = remoteStartupHost && createWorkflowRemoteSessionStartup({
+        accountId: params.accountId,
+        dispatch: async request => await dispatchInstalledWorkflowSessionStart({
+          ...remoteStartupHost, credentials: params.credentials, serverId, serverHttpBaseUrl: readBaseUrl(),
+          machineId: input.machineId, target: { kind: 'machine', machineId: request.input.executionTarget.machineId },
+          input: request.input, context: request.context, sessionStartLeaf: { invocationId: request.invocationId },
+        }),
+        observe: async (operation, mode, signal) => ActionOperationGetV1ResponseSchema.parse(await operationRpc(
+          input.machineActionDirectTargetTransport, operation, mode === 'get' ? 'get' : 'wait',
+          signal, mode === 'review' ? true : undefined, input.serverIdentityId)),
+        observeApproval: async ({ artifactId, machineId, requestId, signal }) => await actionExecutor.observeRecordedApprovalExecution({
+          artifactId, signal: signal ?? new AbortController().signal,
+          shouldWithdrawOnAbort: () => stopsWorkflowOwnedWork(signal),
+          expectedOrigin: { actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, requestId, accountId: params.accountId,
+            serverIdentityId: remoteStartupHost.serverIdentityId, machineId },
+        }),
+        discover: async ({ machineId, runId, creationKey, signal }) => await findCommittedWorkflowStartupSession({
+          credentials: params.credentials, serverId, serverIdentityId: remoteStartupHost.serverIdentityId,
+          machineId, runId, creationKey, ...(signal ? { signal } : {}),
+        }),
+      });
       const resolveMaterializer = createCredentialedWorkflowMaterializationHostV1({
         credentials: params.credentials, accountId: params.accountId,
         ...(input.savedSecretOperationContext ? { savedSecretOperationContext: input.savedSecretOperationContext } : {}),
@@ -964,6 +996,7 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
           ...(input.installationIdentity ? { installationIdentity: input.installationIdentity } : {}),
           ...(input.serverIdentityId ? { serverIdentityId: input.serverIdentityId } : {}),
           ...(input.sessionStartup ? { sessionStartup: input.sessionStartup } : {}),
+          ...(remoteSessionStartup ? { remoteSessionStartup, prepareFreshSessionTarget } : {}),
           machineAdmissionTransport: input.machineAdmissionTransport,
           resolveExistingSessionConversation: resolveConversation,
           ...(input.enrolledRunAdmission ? { enrolledRunAdmission: input.enrolledRunAdmission } : {}),
@@ -1107,16 +1140,17 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
         reconcileInvocation: createWorkflowInvocationRecoveryObserver({
           credentials: params.credentials,
           machineId: input.machineId,
+          serverIdentityId: input.serverIdentityId,
           actionExecutor,
           ...(input.readInputContinuation ? { readInputContinuation: input.readInputContinuation } : {}),
           ...(input.cancelWorkflowSessionInput ? { cancelSession: input.cancelWorkflowSessionInput } : {}),
           homeOrigin: createWorkflowHomeOriginInput(storage),
-          observeApproval: async ({ artifactId, actionRequestId, actionId, signal }) => {
+          observeApproval: async ({ artifactId, actionRequestId, actionId, machineId, signal }) => {
             if (!input.serverIdentityId) throw new Error('approval_context_unavailable');
             return await actionExecutor.observeRecordedApprovalExecution({ artifactId,
               shouldWithdrawOnAbort: () => stopsWorkflowOwnedWork(signal),
               expectedOrigin: { actionId, requestId: actionRequestId, accountId: params.accountId,
-                serverIdentityId: input.serverIdentityId, machineId: input.machineId },
+                serverIdentityId: input.serverIdentityId, machineId: machineId ?? input.machineId },
               signal: signal ?? new AbortController().signal });
           },
           nativeActionOperations: {
@@ -1164,14 +1198,11 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
                   && machine.allocation === 'confirmed-absent') ? { kind: 'absent' as const } : null;
               }
             },
-            findStartup: async (creationKey, signal) => {
-              if (input.machineActionDirectTargetTransport.machineId !== input.machineId) return null;
-              return await findNativeOperation({ actionId: 'session.spawn_new', requestId: creationKey,
-                machineId: input.machineId, key: 'startup' }, signal);
-            },
-            findSession: async ({ runId, creationKey, signal }) => await findCommittedWorkflowStartupSession({
-              credentials: params.credentials, serverId, machineId: input.machineId, runId, creationKey,
-              ...(signal ? { signal } : {}),
+            findStartup: async ({ machineId, creationKey, signal }) => await findNativeOperation({
+              actionId: 'session.spawn_new', requestId: creationKey, machineId, key: 'startup',
+            }, signal),
+            findSession: async identity => await findCommittedWorkflowStartupSession({
+              ...identity, credentials: params.credentials, serverId,
             }),
             get: async (operation, signal) => await operationRpc(input.machineActionDirectTargetTransport, operation, 'get', signal, undefined, input.serverIdentityId),
             cancel: async (operation, signal) => await operationRpc(input.machineActionDirectTargetTransport, operation, 'cancel', signal, undefined, input.serverIdentityId),

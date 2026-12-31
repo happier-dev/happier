@@ -1,4 +1,5 @@
 import type { AccountNoticeListItemV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
+import { isAxiosError } from 'axios';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
 import type { WorkflowCheckToldNoticeV1 } from '@happier-dev/protocol/workflows/workflowReadingV1';
 import type { WorkflowMetricNoticeCurveV1 } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
@@ -16,7 +17,8 @@ import { readWorkflowRunRequesterStartV1 } from '@happier-dev/protocol/workflows
 import { readAdmittedWorkflowRunVisibleTeamIdV1 } from '@happier-dev/protocol/workflows/workflowRunVisibilityV1';
 import { WorkflowRunRecipientCensusResponseV1Schema } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
 import { admitHeldWorkflowRunEncryptionV1, resolveWorkflowRunDataKeyV1, type HeldWorkflowRunV1, type WorkflowRunReadEncryptionV1 } from '@happier-dev/protocol/workflows/workflowRunDataKeyV1';
-import { openWorkflowAcceptedSnapshotStoredEnvelopeV1, openWorkflowProgressStoredEnvelopeV1,
+import { createWorkflowRunRevisionHistoryV1 } from '@happier-dev/protocol/workflows/workflowRunRevisionV1';
+import { openWorkflowAcceptedSnapshotStoredEnvelopeV1, openWorkflowProgressStoredEnvelopeV1, openWorkflowRunRevisionRangeV1,
   parseWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import type { BrowserPreparationRow, BrowserPreparationRows } from './workflowBrowserPreparation';
 import { createWorkflowRunStorageClient } from './workflowRunStorageClient';
@@ -378,11 +380,23 @@ export type WorkflowActionAdmission = Readonly<{
   openInvocation(value: unknown): WorkflowInvocationBindingRowV1 | undefined;
   readInvocation(id: string): Promise<WorkflowInvocationBindingRowV1 | undefined>;
   readActionInvocation(phase: 'prepare' | 'dispatch' | 'approval_replay'): Promise<WorkflowInvocationBindingRowV1 | undefined>;
+  sessionStartInvocation?: WorkflowInvocationBindingRowV1;
+  sessionStartRevisions?: ReturnType<typeof createWorkflowRunRevisionHistoryV1>;
+  sessionStartVisibleTeamId?: string | null;
   browserPreparationRows?: BrowserPreparationRows;
   /** Only a Run read back from Home; a running coordinator has its own rows. */
   readFinishedSteps?(): Promise<readonly Readonly<{ runId: string; lifecycle: WorkflowRunInvocationIndexV1['lifecycle'];
     execution?: WorkflowProgressEnvelopeV1['execution'] }>[]>;
 }>;
+
+/** Session access inherits the accepted Run audience. An encrypted Run seals its Team. */
+export function readWorkflowSessionStartVisibleTeamId(
+  mode: 'plain' | 'e2ee',
+  accepted: Readonly<{ visibleTeamId?: string | null }>,
+  census: Readonly<{ visibleTeamId: string | null }>,
+): string | null {
+  return mode === 'e2ee' ? accepted.visibleTeamId ?? null : census.visibleTeamId;
+}
 
 /** Credentialed ingress and approval replay share the Account mode/material owner. */
 export function createCredentialedWorkflowActionAdmissionReader(params: Readonly<{
@@ -433,9 +447,10 @@ export function createWorkflowActionAdmissionReader(params: WorkflowActionAdmiss
       && (!localRun || !context.externalActionExecutionAuthorization && !params.nativeAccountId)) return null;
     if (!requestId || !(externalRun
       || localRun)) return null;
-    const parsedRequestId = parseWorkflowActionRequestId(runId, requestId);
+    const sessionStartLeaf = externalRun ? externalOrigin?.sessionStartLeaf : undefined;
+    const parsedRequestId = sessionStartLeaf ? null : parseWorkflowActionRequestId(runId, requestId);
     const retainedInvocationId = !parsedRequestId && phase === 'approval_replay' ? invocationRecordId : undefined;
-    if (!parsedRequestId && !retainedInvocationId) return null;
+    if (!sessionStartLeaf && !parsedRequestId && !retainedInvocationId) return null;
     context.signal?.throwIfAborted();
     const options = context.signal ? { signal: context.signal } : {};
     const [rawStored, material] = await Promise.all([
@@ -446,8 +461,10 @@ export function createWorkflowActionAdmissionReader(params: WorkflowActionAdmiss
     const run = WorkflowRunSummaryV1Schema.safeParse(stored.run);
     const census = WorkflowRunRecipientCensusResponseV1Schema.safeParse(stored.keyCensus);
     if (!run.success || run.data.id !== runId
-      || !(run.data.state === 'claimed' || run.data.state === 'running' || phase === 'approval_replay' && run.data.state === 'paused')
-      || run.data.workflowCustodyState !== 'pending' || !census.success || census.data.runId !== runId
+      // Home signs the fresh leaf only after admitting the exact invocation.
+      || (!sessionStartLeaf && (!(run.data.state === 'claimed' || run.data.state === 'running'
+        || phase === 'approval_replay' && run.data.state === 'paused') || run.data.workflowCustodyState !== 'pending'))
+      || !census.success || census.data.runId !== runId
       || census.data.ownerAccountId !== run.data.ownerAccountId || typeof stored.acceptedEnvelope !== 'string') return null;
     if (!material) return null;
     const key = await resolveWorkflowRunDataKeyV1({ encryption: material, census: census.data, accountMadeOnly: true });
@@ -487,14 +504,20 @@ export function createWorkflowActionAdmissionReader(params: WorkflowActionAdmiss
       return row?.index.id === id ? row : undefined;
     };
     const retained = retainedInvocationId ? await readInvocation(retainedInvocationId) : undefined;
-    const identity = parsedRequestId ?? (retained?.index.lifecycle === 'waiting_for_approval'
+    const sessionStartInvocation = sessionStartLeaf ? await readInvocation(sessionStartLeaf.invocationId).catch(error => {
+      if (isAxiosError(error) && error.response?.status === 404) return undefined;
+      throw error;
+    }) : undefined;
+    const identity = sessionStartInvocation
+      ? { logicalInvocationId: sessionStartInvocation.progress.logicalInvocationRecordId, attempt: sessionStartInvocation.index.attempt }
+      : parsedRequestId ?? (retained?.index.lifecycle === 'waiting_for_approval'
       && retained.progress.blockKind === 'step'
       && retained.progress.execution?.kind === 'action' && retained.progress.execution.actionRequestId === requestId
       ? { logicalInvocationId: retained.progress.logicalInvocationRecordId, attempt: retained.index.attempt } : null);
     if (!identity) return null;
     const { logicalInvocationId, attempt } = identity;
     const readActionInvocation = async (invocationPhase: 'prepare' | 'dispatch' | 'approval_replay') => {
-      if ((invocationPhase === 'approval_replay') !== (phase === 'approval_replay')) return undefined;
+      if (sessionStartLeaf || (invocationPhase === 'approval_replay') !== (phase === 'approval_replay')) return undefined;
       if (retained) return retained;
       let detail = record(record(await params.storage.execute({ operation: 'invocations.get', runId,
         invocationId: logicalInvocationId }, options)).invocation);
@@ -554,6 +577,18 @@ export function createWorkflowActionAdmissionReader(params: WorkflowActionAdmiss
       .map(({ index, progress }) => ({ runId: index.runId, lifecycle: index.lifecycle, execution: progress.execution }));
     return { run: run.data, accepted: opened.content, logicalInvocationId, attempt,
       visibleTeamId: readAdmittedWorkflowRunVisibleTeamIdV1(key.encryption.runCrypto.mode, opened.content, census.data),
-      openInvocation, readInvocation, readActionInvocation, browserPreparationRows, readFinishedSteps };
+      openInvocation, readInvocation, readActionInvocation, sessionStartInvocation, browserPreparationRows, readFinishedSteps,
+      ...(sessionStartInvocation ? {
+        sessionStartRevisions: createWorkflowRunRevisionHistoryV1(async range => {
+          const { revisionRecords } = record(await params.storage.execute({
+            operation: 'run-revisions.read', runId, selector: range,
+          }, options));
+          const revisions = openWorkflowRunRevisionRangeV1({ ...key.encryption.runCrypto,
+            accountId: census.data.ownerAccountId, runId, range, revisionRecords });
+          return revisions.kind === 'available' ? revisions.contents : undefined;
+        }),
+        sessionStartVisibleTeamId: readWorkflowSessionStartVisibleTeamId(key.encryption.runCrypto.mode, opened.content, census.data),
+      } : {}),
+    };
   };
 }

@@ -564,6 +564,12 @@ const MachinePoolWorkerResolveInputV1Schema = lazyZodSchema(() => z.strictObject
 export const MachinePoolResolveActionInputV1Schema = lazyZodSchema(() => z.union([
   MachinePoolManagedPresetResolveInputV1Schema,
   z.strictObject(machinePoolSessionResolveFields()),
+  z.strictObject({
+    ...machinePoolSessionResolveFields(),
+    purpose: z.literal('workflow'),
+    /** Place on a connected, eligible Computer in this list. An empty list admits none. */
+    allowedMachineIds: z.array(z.string().check(z.minLength(1))),
+  }),
   MachinePoolWorkerResolveInputV1Schema,
 ]));
 

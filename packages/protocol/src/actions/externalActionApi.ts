@@ -1918,6 +1918,8 @@ export const ExternalActionWorkflowOriginV1Schema = lazyZodSchema(() => z.strict
   stepApprovalArtifactId: z.optional(ExternalActionTargetIdV1Schema),
   reviewedChild: z.optional(z.lazy((): typeof ReviewedActionChildHttpProofV1Schema => ReviewedActionChildHttpProofV1Schema)),
   sessionLeaf: z.optional(ExternalActionWorkflowSessionLeafV1Schema),
+  /** The receiving installation opens this committed invocation before creating its Session. */
+  sessionStartLeaf: z.optional(z.strictObject({ invocationId: ExternalActionTargetIdV1Schema })),
   /** Accepted host facts only; Role content stays in the Session content envelope. */
   sessionAuthority: z.optional(z.strictObject({
     authorization: WorkflowAcceptedAuthorizationV1Schema,
@@ -1926,7 +1928,9 @@ export const ExternalActionWorkflowOriginV1Schema = lazyZodSchema(() => z.strict
     directory: z.string().check(z.minLength(1)),
     workspaceWrites: z.enum(['allow', 'deny']),
   })),
-}).check(z.refine(value => !value.sessionLeaf || !value.sessionAuthority,
+}).check(z.refine(value => value.sessionStartLeaf
+  ? !value.sessionLeaf && !value.sessionAuthority && !value.reviewedChild
+  : !value.sessionLeaf || !value.sessionAuthority,
   'A Workflow origin carries one admitted caller.')));
 
 /** Signed roots allowed to run on an installed Machine for an accepted Workflow. */
@@ -2191,6 +2195,11 @@ const externalActionExecutionAuthorizationRoutingShapeV1 = () => ({
     sessionActionOrigin: z.optional(SessionActionRpcOriginV1Schema),
     sessionActionSource: z.optional(ExternalActionSessionSourceV1Schema),
     workflowActionOrigin: z.optional(ExternalActionWorkflowOriginV1Schema),
+    /** Home proved the exact installed publisher. Only a publisher owned by the requester can supply Run consent. */
+    workflowSessionStartAdmission: z.optional(z.strictObject({
+      publisherMachineId: ExternalActionTargetIdV1Schema,
+      requesterOwnsPublisher: z.boolean(),
+    })),
     workflowRequesterConfirmation: z.optional(WorkflowRequesterConfirmationV1Schema),
     /** Home names the Runs a Restricted start on another person's computer may use: its own, and the one it repeats to read. */
     workflowStartRuns: z.optional(WorkflowStartRunsV1Schema),
@@ -2607,6 +2616,14 @@ export const ExternalActionExecutionAuthorizationBindingV1Schema = lazyZodSchema
     || value.target.kind === 'session' && (!value.workflowActionOrigin.sessionAuthority
       || !workflowSessionContribution && (!value.actionId.startsWith('session.') || !isRoleActionIdV1(value.actionId))))) {
     context.addIssue({ code: 'custom', path: ['workflowActionOrigin'], message: 'FIN origin binds only its original invocation' });
+  }
+  const sessionStart = value.workflowSessionStartAdmission;
+  if (Boolean(value.workflowActionOrigin?.sessionStartLeaf) !== Boolean(sessionStart)
+    || sessionStart && (value.actionId !== SESSION_SPAWN_NEW_ACTION_ID_V1 || !('authentication' in value)
+      || value.accountId !== value.custodianAccountId || value.restrictedTarget
+      || value.target.kind !== 'machine' || value.target.machineId !== value.machineId
+      || value.machineId === sessionStart.publisherMachineId)) {
+    context.addIssue({ code: 'custom', path: ['workflowSessionStartAdmission'], message: 'A Workflow Session starts for the requester on their admitted receiving installation' });
   }
   if ((value.sessionActionOrigin === undefined) !== (value.sessionActionSource === undefined)) {
     context.addIssue({ code: 'custom', path: ['sessionActionSource'], message: 'Session origin requires its source installation' });

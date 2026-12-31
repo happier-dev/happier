@@ -146,7 +146,7 @@ export type WorkflowMaterializationEffectsV1 = Readonly<{
     participant?: WorkflowMaterializedLeafV1['participant'];
   }>, context: Readonly<{ sessionIds: readonly string[]; selectionAlreadyAdmitted?: true; launchProfile?: AiLaunchProfile;
     /** A replay never reopens its accepted Preset, so the launch checks the program that Preset chose. */
-    presetAlreadyAdmitted?: true }>)
+    presetAlreadyAdmitted?: true; freshSessionPool?: true }>)
     => Promise<boolean | WorkflowTargetUnavailableDetailsV1 | WorkflowRolePolicyRefusalV1>;
   readFixedReadConnectedAccount?: ReadWorkflowFixedReadConnectedAccountV1;
   readActionContract?: (actionId: string) => Promise<WorkflowActionAdmissionContractV1 | null>;
@@ -1638,7 +1638,7 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
                 // A saved choice without a folder of its own works in the step's workspace.
                 const placement = value.kind !== 'agent' ? value.launch : value.placement.directory.kind === 'path' ? value.placement
                   : { ...value.placement, directory: { kind: 'path' as const, path: input.context.workspaceTarget.project.directory } };
-                if (placement.executionTarget.machineId !== input.context.machineId || placement.directory.kind !== 'path'
+                if ((detachedParticipant && placement.executionTarget.machineId !== input.context.machineId) || placement.directory.kind !== 'path'
                   || value.kind === 'model' && value.launch.checkoutCreationDraft != null) return unavailable(leaf.id);
                 const chosenLaunch = value.kind === 'model' ? structuredClone(value.launch) : undefined;
                 const authoredModel = chosenLaunch ? readAuthoredSessionModelSelection(chosenLaunch) : undefined;
@@ -2520,6 +2520,7 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
         : undefined;
       const launchProfile = profileId && !selectionAlreadyAdmitted ? await readPreset(profileId) : undefined;
       return input.effects.resolveTargetAvailability(selected, { sessionIds, launchProfile,
+        ...(input.context.workspaceTarget.newSessionPlacement?.kind === 'pool' ? { freshSessionPool: true as const } : {}),
         ...(profileId && selectionAlreadyAdmitted ? { presetAlreadyAdmitted: true } : {}),
         ...(selectionAlreadyAdmitted ? { selectionAlreadyAdmitted: true } : {}) });
     }));

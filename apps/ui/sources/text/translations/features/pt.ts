@@ -27979,6 +27979,8 @@ const pt = translated(workflowValueReferenceTranslations.pt, {
         replayValueChanged: 'Um valor usado pelos passos anteriores mudou, por isso os seus resultados não podem ser reutilizados. Reponha o valor anterior ou execute o fluxo de trabalho desde o início.',
         replayStepNotContinuable: 'Este passo continua na sessão ou na pasta de um passo reutilizado de uma execução anterior, à qual já não tem acesso. Comece antes nesse passo anterior.',
         testEventValueMissing: 'Este passo usa um valor de um evento. Escolha um evento para o testar ou introduza o valor.',
+        encryptedRemoteSessionRequiresOwnLead: 'Este fluxo de trabalho é executado no computador de outra pessoa, por isso não pode iniciar uma sessão encriptada noutro computador. Execute este passo no mesmo computador ou inicie o fluxo de trabalho num dos seus.',
+        apiTokenRemoteSessionRequiresLead: 'Este fluxo de trabalho foi iniciado com um token de API, por isso só pode iniciar sessões no computador onde é executado. Execute este passo nesse computador ou inicie o fluxo de trabalho no Happier.',
         databaseFindingTriggerChanged: "Inicie o serviço novamente para usar o acionador alterado",
         deploymentInvalid: "As definições de implantação não foram aceites.",
         projectScriptNotFound: "Este projeto não tem nenhum script com esse nome. Adicione-o aos scripts do projeto ou escolha outro neste passo.",

@@ -3298,6 +3298,11 @@ candidate, the Pool returns `reason: 'no_available_machine'`. A custodian can st
 start a Workflow from their
 own Pool's eligible preset.
 
+For fresh Workflow step Sessions, Resolve also accepts an optional
+`allowedMachineIds` with `purpose: 'workflow'`. The Home intersects that
+list with eligible Pool members. When present, Resolve considers existing
+connected members only and cannot choose a new computer from a preset.
+
 When a new computer is needed the result is `{ kind: 'start_preset', preset:
 { homeId, id, revision } }`. Resolve starts nothing: the caller creates the Session
 with that preset and sets `poolId` in its placement or acquire selection. Managed

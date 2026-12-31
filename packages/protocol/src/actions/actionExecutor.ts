@@ -3265,6 +3265,12 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             ? { workDepth: origin.data.agentStartWorkDepth } : {}) } } : {}),
       ...(origin?.success && origin.data.callerPermissionMode !== undefined
         ? { callerPermissionMode: origin.data.callerPermissionMode } : {}),
+      ...(origin?.success && originIsCurrent && origin.data.workflowSessionStartDirectory !== undefined
+        ? { workflowSessionStartDirectory: origin.data.workflowSessionStartDirectory,
+          ...(retainsHostOperation && args.ctx.externalActionExecutionAuthorization?.token
+            === origin.data.externalActionExecutionAuthorization?.token && args.ctx.workflowSessionStartRuntime
+            ? { workflowSessionStartRuntime: args.ctx.workflowSessionStartRuntime } : {}),
+        } : {}),
       ...(retainedLogsContext ? { machineServiceLogsResource: retainedLogsContext.machineServiceLogsResource } : {}),
       ...(serviceStartReview?.ok ? { nativeServiceStartApproval: serviceStartReview.review,
         ...(args.ctx.serviceDatabaseFinding ? { serviceDatabaseFinding: args.ctx.serviceDatabaseFinding } : {}),
@@ -3303,7 +3309,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         ...(origin.data.accountId ? { runtimeAccountId: origin.data.accountId } : {}),
         // The start of another person's turn only names who answers the Ask: the step stays the Account's own work.
         ...(origin.data.externalActionExecutionAuthorization
-          && !(replayCaller.kind === 'workflowRun' && readWorkflowRunRequesterStartV1(replayCaller.authorization))
+          && (origin.data.workflowSessionStartDirectory !== undefined
+            || !(replayCaller.kind === 'workflowRun' && readWorkflowRunRequesterStartV1(replayCaller.authorization)))
           ? { externalActionExecutionAuthorization: retainedLogsContext?.externalActionExecutionAuthorization
               ?? origin.data.externalActionExecutionAuthorization }
           : {}),
@@ -3665,7 +3672,9 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           ...(prepared.prepareNestedApprovalKeyEvidence
             ? { prepareNestedApprovalKeyEvidence: prepared.prepareNestedApprovalKeyEvidence } : {}),
           ...(prepared.signExternalActionApprovalInput ? { signExternalActionApprovalInput: prepared.signExternalActionApprovalInput } : {}),
-          ...(prepared.actionsSettings ? { actionsSettings: prepared.actionsSettings } : {}) };
+          ...(prepared.actionsSettings ? { actionsSettings: prepared.actionsSettings } : {}),
+          ...(executionContext.workflowSessionStartDirectory !== undefined && prepared.workflowSessionStartRuntime
+            ? { workflowSessionStartRuntime: prepared.workflowSessionStartRuntime } : {}) };
         if (args.privateActionInputContinuation) {
           if (!deps.confidentialActionInputs) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
           const secretTarget = actionId === SECRET_REQUEST_ACTION_ID_V1 && origin?.success
@@ -5270,7 +5279,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       ...(actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 && admittedStart.sessionStartRunNamespace ? { sessionStartRunNamespace: admittedStart.sessionStartRunNamespace } : {}),
     };
     // An approval records the Start's depth, not its context. Read that back from the accepted Run, whole.
-    if (admittedStart && ctx.actionCaller?.kind === 'workflowRun' && ctx.approvedActionReplay && !ctx.agentStartContext) {
+    if (admittedStart && ctx.actionCaller?.kind === 'workflowRun' && ctx.approvedActionReplay && !ctx.agentStartContext
+      && ctx.workflowSessionStartDirectory === undefined) {
       const accepted = await resolveActionAgentStartContextV1(deps, ctx);
       if (accepted && 'ok' in accepted) return classifyExecutionRunStartPreDispatchFailure(actionId, accepted);
       if (accepted) {
@@ -5279,10 +5289,13 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       }
     }
     // A Workflow step's start was admitted with its Run; the limits that Run was started under still hold.
-    const stepLimits = admittedStart && ctx.actionCaller?.kind === 'workflowRun' ? ctx.agentStartContext?.callerLimits : undefined;
+    const stepLimits = admittedStart && ctx.actionCaller?.kind === 'workflowRun'
+      ? ctx.workflowSessionStartDirectory === undefined ? ctx.agentStartContext?.callerLimits
+        : ctx.actionCaller.authorization.callerLimits
+      : undefined;
     if (stepLimits) {
       if (stepLimits.workspaceWrites) ctx = { ...ctx, agentStartWorkspaceWrites: stepLimits.workspaceWrites };
-      if (actionId === 'session.spawn_new') admittedInput = limitAgentStartToCallerV1(readRecord(admittedInput), 'spawn_new', ctx.agentStartContext);
+      if (actionId === 'session.spawn_new') admittedInput = limitAgentStartToCallerV1(readRecord(admittedInput), 'spawn_new', { callerLimits: stepLimits });
     }
     const admittedWorkflowLeafDepth = admittedStart?.workDepth;
     const admittedWorkflowLeafStart = admittedWorkflowLeafDepth !== undefined;

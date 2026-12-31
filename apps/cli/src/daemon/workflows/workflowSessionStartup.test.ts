@@ -45,6 +45,8 @@ import { createProductionFreshWorkflowSessionConversation } from './sessionStepE
 import { createAdmittedFreshWorkflowSessionConversation, runAdmittedObservedWorkflowSessionStartup } from './workflowSessionStartup.testkit';
 import { createWorkflowRunMachineTransport } from './workflowMachineTransport';
 import { WORKFLOW_CANCEL_REQUESTED_ABORT_REASON } from './coordinator';
+import { createWorkflowRemoteSessionStartup } from './workflowRemoteSessionStartup';
+
 
 function makeToken(accountId: string): string {
   return `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
@@ -973,7 +975,181 @@ describe('workflowSessionStartup observation and pre-spawn concurrency contracts
       initialAccess: {
         grants: [{ subject: { kind: 'team', teamId: 'team-parallel' }, accessLevel: 'view', canApprovePermissions: false }],
       },
-      approvalProfileId: 'approval-profile-parallel',
     });
+    expect(capturedStartupInputs[0]?.actionAdmission?.context).toMatchObject({
+      approvalProfileId: 'approval-profile-parallel',
+      workflowSessionUsesManagedApprovalDefaults: true,
+    });
+  });
+});
+
+
+describe('remote Workflow Session startup receipts', () => {
+  const request = {
+    invocationId: 'invocation',
+    input: {
+      executionTarget: { serverId: 'stable-home', machineId: 'second-computer' },
+      directory: { kind: 'path' as const, path: '/work/repo' },
+      creationKey: 'workflow:run:invocation',
+    },
+    context: { surface: 'agent' as const, authority: 'account_automation' as const, executionRunWorkflowRunId: 'run' },
+  };
+  const committed = {
+    type: 'success',
+    disposition: 'created',
+    sessionId: 'new-session',
+    executionTarget: { serverId: 'receiver-profile', machineId: 'second-computer' },
+    organizationPlacement: { sectionId: null, tagIds: [] },
+    initialInput: { status: 'notRequested' },
+  };
+  const running = makeSnapshot({ operationId: 'start-operation', requestId: request.input.creationKey,
+    machineId: 'second-computer', state: 'running' });
+  const done = makeSnapshot({ operationId: 'start-operation', requestId: request.input.creationKey,
+    machineId: 'second-computer', state: 'succeeded', result: committed });
+
+  it.each(['action', 'session'] as const)('uses the admitted %s operation on the recorded receiver under the portable Home identity', async receipt => {
+    const observe = vi.fn<Parameters<typeof createWorkflowRemoteSessionStartup>[0]['observe']>(async (_address, mode) => ({ kind: 'found' as const, operation: mode === 'get' ? running : done }));
+    const publish = vi.fn(async () => {});
+    const start = createWorkflowRemoteSessionStartup({
+      accountId: running.scope.accountId,
+      dispatch: async () => ({ ok: true, result: receipt === 'action'
+        ? { status: 'accepted', operationId: 'start-operation', machineId: 'second-computer' }
+        : { type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted', sessionId: 'new-session',
+          operation: { serverId: 'receiver-profile', operationId: 'start-operation', machineId: 'second-computer' } } }),
+      observe,
+      discover: async () => { throw new Error('an observed result already owns the Session'); },
+    });
+    await expect(start({ ...request, onObservation: publish })).resolves.toBe('new-session');
+    expect(observe).toHaveBeenLastCalledWith({
+      key: 'startup', serverId: 'stable-home', machineId: 'second-computer', operationId: 'start-operation',
+    }, 'review', undefined);
+    expect(publish).toHaveBeenCalledWith(running);
+  });
+
+  it.each(['created', 'retained'] as const)('settles a %s Ask through its existing approval artifact', async state => {
+    const approval = { kind: 'approval_request_created', artifactId: 'original-ask', actionId: 'session.spawn_new' };
+    const receipt = { ...done, result: approval };
+    const publish = vi.fn(async () => {});
+    const approvalResult = createDeferred<{ ok: true; result: typeof committed }>();
+    const observing = createDeferred<void>();
+    const observeApproval = vi.fn(async () => { observing.resolve(); return await approvalResult.promise; });
+    const start = createWorkflowRemoteSessionStartup({
+      accountId: running.scope.accountId,
+      dispatch: async () => ({ ok: true, result: { status: 'accepted', operationId: 'start-operation', machineId: 'second-computer' } }),
+      observe: async () => state === 'retained' ? { kind: 'not_found' } : { kind: 'found', operation: receipt },
+      observeApproval,
+      discover: async () => { throw new Error('an Ask still owns the start'); },
+    });
+    const observed = start({ ...request, onObservation: publish, ...(state === 'retained' ? {
+      observationOnly: true, retainedOperationSnapshot: receipt,
+      retainedOperation: { key: 'startup', serverId: 'stable-home', machineId: 'second-computer', operationId: 'start-operation' },
+    } : {}) });
+    const resolution = vi.fn();
+    void observed.then(resolution, resolution);
+    await Promise.race([observing.promise, observed]);
+    expect(resolution).not.toHaveBeenCalled();
+    if (state === 'created') expect(publish).toHaveBeenCalledWith(receipt);
+    expect(observeApproval).toHaveBeenCalledWith({ artifactId: 'original-ask', machineId: 'second-computer',
+      requestId: request.input.creationKey, signal: undefined });
+    approvalResult.resolve({ ok: true, result: committed });
+    await expect(observed).resolves.toBe('new-session');
+  });
+
+  it('uses the Session returned directly by the receiver without discovery', async () => {
+    const start = createWorkflowRemoteSessionStartup({
+      accountId: running.scope.accountId,
+      dispatch: async () => ({ ok: true, result: committed }),
+      observe: async () => { throw new Error('there is no operation to observe'); },
+      discover: async () => { throw new Error('the receiver already returned the Session'); },
+    });
+    await expect(start(request)).resolves.toBe(committed.sessionId);
+  });
+
+  it.each(['dispatch', 'launch', 'approval'] as const)('preserves a definite receiver refusal at %s', async refusalAt => {
+    const refusal = { ok: false as const, errorCode: 'approval_denied', error: 'Request denied' };
+    const start = createWorkflowRemoteSessionStartup({
+      accountId: running.scope.accountId,
+      dispatch: async () => {
+        if (refusalAt === 'dispatch') return refusal;
+        if (refusalAt === 'launch') return { ok: true, result: { type: 'error', code: 'target_unavailable', retryable: false } };
+        return { ok: true, result: { status: 'accepted', operationId: running.operationId, machineId: running.scope.machineId } };
+      },
+      observe: async () => ({ kind: 'found', operation: { ...done,
+        result: { kind: 'approval_request_created', artifactId: 'original-ask', actionId: 'session.spawn_new' } } }),
+      observeApproval: async () => refusal,
+      discover: async () => { throw new Error('a definite refusal must settle'); },
+    });
+    await expect(start(request)).rejects.toMatchObject({ code: refusalAt === 'launch' ? 'target_unavailable' : refusal.errorCode });
+  });
+
+  it.each(['cancelled', 'failed', 'retained failure'] as const)('settles the remote operation after %s', async end => {
+    const failure = { errorCode: 'account_settings_unavailable', error: 'Account settings unavailable' };
+    const terminal = makeSnapshot({ operationId: running.operationId, requestId: request.input.creationKey, machineId: running.scope.machineId,
+      ...(end === 'cancelled' ? { state: 'cancelled' as const } : { state: 'failed' as const, error: failure }) });
+    const address = { key: 'startup', serverId: request.input.executionTarget.serverId,
+      machineId: running.scope.machineId, operationId: running.operationId };
+    const start = createWorkflowRemoteSessionStartup({
+      accountId: running.scope.accountId,
+      dispatch: async () => { throw new Error('the retained operation owns the start'); },
+      observe: async (_address, mode) => {
+        if (end === 'retained failure') return { kind: 'not_found' };
+        if (mode === 'get') return { kind: 'found', operation: running };
+        if (mode === 'review') return { kind: 'found', operation: { ...running,
+          progress: { kind: 'phase', phase: 'waiting_for_approval', label: 'Waiting for approval' } } };
+        return { kind: 'found', operation: terminal };
+      },
+      discover: async () => { throw new Error('the receiver already settled the operation'); },
+    });
+    await expect(start({ ...request, retainedOperation: address,
+      ...(end === 'retained failure' ? { retainedOperationSnapshot: terminal } : {}) }))
+      .rejects.toMatchObject({ code: end === 'cancelled' ? end : failure.errorCode });
+  });
+
+  it('recovers the committed Session after a lost reply using the recorded key', async () => {
+    const discover = vi.fn(async () => 'new-session');
+    const start = createWorkflowRemoteSessionStartup({
+      accountId: running.scope.accountId,
+      dispatch: async () => ({ ok: false, errorCode: 'action_outcome_unknown', error: 'action_outcome_unknown' }),
+      observe: async () => { throw new Error('there is no receipt to read'); },
+      discover,
+    });
+    await expect(start(request)).resolves.toBe('new-session');
+    expect(discover).toHaveBeenCalledWith({ machineId: 'second-computer', runId: 'run',
+      creationKey: 'workflow:run:invocation', signal: undefined });
+  });
+
+  it('looks up the committed Session when the recorded operation connection is lost', async () => {
+    const discover = vi.fn(async () => 'new-session');
+    const start = createWorkflowRemoteSessionStartup({
+      accountId: running.scope.accountId,
+      dispatch: async () => { throw new Error('an observed startup must not be sent again'); },
+      observe: async () => { throw new Error('receiver disconnected'); },
+      discover,
+    });
+    await expect(start({ ...request, observationOnly: true, retainedOperation: {
+      key: 'startup', serverId: 'stable-home', machineId: 'second-computer', operationId: 'start-operation',
+    } })).resolves.toBe('new-session');
+    expect(discover).toHaveBeenCalledWith({ machineId: 'second-computer', runId: 'run',
+      creationKey: 'workflow:run:invocation', signal: undefined });
+  });
+
+  it('reports an unavailable Home when it cannot find the Session after an uncertain dispatch', async () => {
+    const start = createWorkflowRemoteSessionStartup({
+      accountId: running.scope.accountId,
+      dispatch: async () => ({ ok: false, errorCode: 'action_outcome_unknown', error: 'action_outcome_unknown' }),
+      observe: async () => { throw new Error('there is no receipt to read'); },
+      discover: async () => { throw new Error('Home temporarily unavailable'); },
+    });
+    await expect(start(request)).rejects.toMatchObject({ code: 'workflow_startup_discovery_unavailable' });
+  });
+
+  it('rejects an operation published for another creation key', async () => {
+    const start = createWorkflowRemoteSessionStartup({
+      accountId: running.scope.accountId,
+      dispatch: async () => ({ ok: true, result: { status: 'accepted', operationId: 'start-operation', machineId: 'second-computer' } }),
+      observe: async () => ({ kind: 'found', operation: { ...running, requestId: 'workflow:other:invocation' } }),
+      discover: async () => 'new-session',
+    });
+    await expect(start(request)).rejects.toMatchObject({ code: 'workspace_conflict' });
   });
 });

@@ -24,6 +24,7 @@ import {
 const WorkflowRunEditedLaunchV1Schema = lazyZodSchema(() => z.strictObject(z.pick(
   WorkflowAcceptedStepExecutionSelectionV1Schema,
   { agentTarget: true, modelSelection: true, profileId: true, approvalProfileId: true,
+    profileRevision: true,
     workspace: true, secretReferenceOverlay: true, connectedServices: true, teamCredentialBindings: true,
     projectContext: true },
 ).shape));

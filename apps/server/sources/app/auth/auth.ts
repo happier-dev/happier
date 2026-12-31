@@ -236,8 +236,8 @@ function isApiTokenChildMintRoot(token: Pick<VerifiedApiTokenPrincipal, "parentT
 }
 
 export type ExternalActionExecutionAuthorizationMintInput =
-    | Omit<Extract<ExternalActionExecutionAuthorizationBindingV1, { authentication: unknown }>, 'custodianAccountId' | 'installationId' | 'managedAccountExecutor' | 'deploymentObservationReceiptId' | 'contributedActionId' | 'designBuildArtifactId' | 'sessionPluginChild' | 'restrictedTarget' | 'sealsRequesterSignIn' | 'fullRequesterStart' | 'restrictedWorkflowStart' | 'startedByApiTokenId' | 'custodianDisplayName' | 'workflowRequesterConfirmation' | 'inPlaceWorkspaceId' | 'verifiedPresentSessionInput' | 'verifiedPresentSessionSpawnCreationTag'>
-    | Omit<Extract<ExternalActionExecutionAuthorizationBindingV1, { credentialId: string }>, 'custodianAccountId' | 'installationId' | 'managedAccountExecutor' | 'deploymentObservationReceiptId' | 'contributedActionId' | 'designBuildArtifactId' | 'sessionPluginChild' | 'restrictedTarget' | 'sealsRequesterSignIn' | 'fullRequesterStart' | 'restrictedWorkflowStart' | 'startedByApiTokenId' | 'custodianDisplayName' | 'workflowRequesterConfirmation' | 'inPlaceWorkspaceId' | 'verifiedPresentSessionInput' | 'verifiedPresentSessionSpawnCreationTag'>;
+    | Omit<Extract<ExternalActionExecutionAuthorizationBindingV1, { authentication: unknown }>, 'custodianAccountId' | 'installationId' | 'managedAccountExecutor' | 'deploymentObservationReceiptId' | 'contributedActionId' | 'designBuildArtifactId' | 'sessionPluginChild' | 'restrictedTarget' | 'sealsRequesterSignIn' | 'fullRequesterStart' | 'restrictedWorkflowStart' | 'startedByApiTokenId' | 'custodianDisplayName' | 'workflowRequesterConfirmation' | 'inPlaceWorkspaceId' | 'verifiedPresentSessionInput' | 'verifiedPresentSessionSpawnCreationTag' | 'workflowSessionStartAdmission'>
+    | Omit<Extract<ExternalActionExecutionAuthorizationBindingV1, { credentialId: string }>, 'custodianAccountId' | 'installationId' | 'managedAccountExecutor' | 'deploymentObservationReceiptId' | 'contributedActionId' | 'designBuildArtifactId' | 'sessionPluginChild' | 'restrictedTarget' | 'sealsRequesterSignIn' | 'fullRequesterStart' | 'restrictedWorkflowStart' | 'startedByApiTokenId' | 'custodianDisplayName' | 'workflowRequesterConfirmation' | 'inPlaceWorkspaceId' | 'verifiedPresentSessionInput' | 'verifiedPresentSessionSpawnCreationTag' | 'workflowSessionStartAdmission'>;
 
 type SignedCredentialCurrentness = Readonly<{
     signIn?: { id: string; label: string | null; lastSeenAt: Date | null; machineId: string | null; machineDriveReach?: MachineDrivePolicy };
@@ -748,6 +748,7 @@ export type ExternalActionGrantEvaluationContext = Readonly<{ input?: unknown;
         pressedWorkflowStep?: Pick<ExternalActionExecutionAuthorizationBindingV1, 'workflowStartRuns'>;
         admittedSource?: AdmittedHttpSessionSource;
         restrictedSpawnPublisherSignInId?: string;
+        workflowSessionStartAdmission?: ExternalActionExecutionAuthorizationBindingV1['workflowSessionStartAdmission'];
         accessClass?: import('@happier-dev/protocol/machines/machineAccessV1').MachineAccessClassV1;
         effectiveAccessClass?: import('@happier-dev/protocol/machines/machineAccessV1').MachineAccessClassV1 | null }>;
     browserSessionId?: string;
@@ -1104,6 +1105,7 @@ class AuthModule {
             ...(custodianDisplayName ? { custodianDisplayName } : {}),
             ...(restrictedTarget ? { restrictedTarget } : {}),
             ...(sealsRequesterSignIn ? { sealsRequesterSignIn: true as const } : {}),
+            ...(selection?.workflowSessionStartAdmission ? { workflowSessionStartAdmission: selection.workflowSessionStartAdmission } : {}),
             ...(selection?.fullRequesterStart ? { fullRequesterStart: true as const } : {}),
             ...(selection?.restrictedWorkflowStart ? { restrictedWorkflowStart: true as const } : {}) };
         const workflowRequesterConfirmation = context.workflowRequesterConfirmation;
@@ -1648,7 +1650,7 @@ class AuthModule {
                         resolveCurrentSessionMachine: context.resolveCurrentSessionMachine });
                 if (!current) throw refuse('session_action_source_current', 'target_unavailable');
             }
-            if (supplied.workflowActionOrigin && !context.workflowAdmission) {
+            if (supplied.workflowActionOrigin && !context.workflowAdmission && !selection?.workflowSessionStartAdmission) {
                 const { hasCurrentExternalActionWorkflowOriginInTx } = await import('./externalActionExecutionAuthorization');
                 if (!await hasCurrentExternalActionWorkflowOriginInTx(db, supplied)) {
                     throw refuse('workflow_origin');

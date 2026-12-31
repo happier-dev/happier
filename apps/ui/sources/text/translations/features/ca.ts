@@ -28011,6 +28011,8 @@ const ca = translated(workflowValueReferenceTranslations.ca, {
         replayValueChanged: 'Un valor que van fer servir els passos anteriors ha canviat i els seus resultats no es poden reutilitzar. Torna a posar el valor anterior o executa el flux de treball des del principi.',
         replayStepNotContinuable: 'Aquest pas continua a la sessió o la carpeta d’un pas reutilitzat d’una execució anterior, a la qual ja no pot accedir. Comença des d’aquell pas anterior.',
         testEventValueMissing: 'Aquest pas fa servir un valor d’un esdeveniment. Tria un esdeveniment per provar-lo o introdueix el valor.',
+        encryptedRemoteSessionRequiresOwnLead: 'Aquest flux de treball s’executa a l’ordinador d’una altra persona, així que no pot iniciar una sessió xifrada en un de diferent. Executa aquest pas al mateix ordinador o inicia el flux de treball en un dels teus.',
+        apiTokenRemoteSessionRequiresLead: 'Aquest flux de treball s’ha iniciat amb un token d’API, així que només pot iniciar sessions a l’ordinador on s’executa. Executa aquest pas allà o inicia el flux de treball a Happier.',
         databaseFindingTriggerChanged: "Torna a iniciar el servei per utilitzar el desencadenador modificat",
         deploymentInvalid: "No s’ha acceptat la configuració del desplegament.",
         projectScriptNotFound: "Aquest projecte no té cap script amb aquest nom. Afegeix-lo als scripts del projecte o tria’n un altre en aquest pas.",

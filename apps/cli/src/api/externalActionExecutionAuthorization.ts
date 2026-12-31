@@ -4685,6 +4685,8 @@ export async function prepareExternalActionRequesterAccountAuthorizationResult(i
   /** A Session child's immediate Account plugin caller; Home binds it into the Session proof. */
   pluginInvocation?: Extract<NonNullable<ExternalActionRequestEnvelope['pluginInvocation']>, { kind: 'clientPluginAction' }>;
   workflowActionOrigin?: ExternalActionExecutionAuthorizationRequestV1['workflowActionOrigin'];
+  /** The exact launch this Workflow step reserved for a Discussion participant; it travels only inside the encrypted request. */
+  reservedDiscussionParticipantLaunch?: DiscussionParticipantLaunchReservationV1;
   executionAuthorization?: ExternalActionExecutionAuthorizationV1;
   /** Per-invocation envelope codec, never Account material. */
   controllerCodecMaterial?: Extract<AccountScopedCryptoMaterial, { type: 'dataKey' }>;
@@ -4819,6 +4821,8 @@ Promise<Readonly<{ authorization: ExternalActionExecutionAuthorizationV1; envelo
           } } : { credentialId: requesterIdentity.credentialId }),
           actionId, requestId: input.requestId, target: input.target },
         input: input.input, ...actionCrypto, randomBytes,
+        ...(input.reservedDiscussionParticipantLaunch
+          ? { reservedDiscussionParticipantLaunch: input.reservedDiscussionParticipantLaunch } : {}),
         // Setup-bearing Session authoring also binds the public setup presence;
         // ordinary Session authoring still inherits launch choices at agent start.
         ...(actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 && (!sessionActionOrigin || presetStart

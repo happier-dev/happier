@@ -103,6 +103,8 @@ import { MachineSetupApplyInputV1Schema, MachineSetupPlanInputV1Schema, ManagedM
 import { projectManagedMachineSetupCreationSourcesV1 } from '@happier-dev/cli-common/machines/managed';
 import { DESIGN_BUILD_SAVE_ACTION_REF_V1 } from '@happier-dev/protocol/artifacts/artifactDesignBuildActionIdsV1';
 import { readWorkflowStartRunIdV1 } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
+import { isTerminalWorkflowInvocationLifecycleV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { readCurrentMachineWorkflowOriginInTx } from '@/app/auth/deploymentWorkflowOrigin';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { readWorkflowFullReplayRequestV1, WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
@@ -257,11 +259,17 @@ async function readInstalledSessionRequestPrincipal(
     };
 }
 
+type WorkflowSessionStartSelection = Readonly<{
+    receiverInstallationId: string;
+    admission: NonNullable<ExternalActionExecutionAuthorizationBindingV1['workflowSessionStartAdmission']>;
+}>;
+
 /** FIN provenance is signed by its assigned executor, then read from Home's Run. */
 async function readInstalledWorkflowRequestPrincipal(actionId: string,
     body: ReturnType<typeof ExternalActionExecutionAuthorizationRequestV1Schema.parse>,
     principal: ExternalActionServerPrincipalV1, signInMachineId: string | undefined,
-): Promise<Readonly<{ principal: ExternalActionServerPrincipalV1; workflowAdmission?: WorkflowExternalActionAdmission }> | null> {
+): Promise<Readonly<{ principal: ExternalActionServerPrincipalV1; workflowAdmission?: WorkflowExternalActionAdmission;
+    workflowSessionStart?: WorkflowSessionStartSelection }> | 'target_unavailable' | null> {
     const origin = body.workflowActionOrigin;
     if (!origin || !body.installationProof || !('authentication' in principal)) return null;
     const homeId = await getOrCreateServerIdentityId();
@@ -279,13 +287,40 @@ async function readInstalledWorkflowRequestPrincipal(actionId: string,
     }
     const sessionDesignBuild = body.envelope.target?.kind === 'session'
         && contributedActionId === formatQualifiedPluginActionId(DESIGN_BUILD_SAVE_ACTION_REF_V1);
+    const requestEnvelopeDigest = computeExternalActionRequestEnvelopeDigestV1(body.envelope);
     if (!source?.installationId || !source.installationPublicKey
         || foreignPublisher && (signInMachineId !== body.machineId
             || body.envelope.target?.kind !== 'machine' && !sessionDesignBuild)
         || !verifyMachineInstallationProof({ publicKey: source.installationPublicKey, proof: body.installationProof,
             payload: { version: 1, accountId: principal.accountId, machineId: body.machineId, installationId: source.installationId,
                 externalActionOrigin: { homeId, actionId, requestId: body.envelope.requestId!,
-                    requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(body.envelope), origin } } })) return null;
+                    requestEnvelopeDigest, origin } } })) return null;
+    const workflowPrincipal: ExternalActionServerPrincipalV1 = { accountId: principal.accountId,
+        authority: 'account_automation', authentication: principal.authentication, workflowActionOrigin: origin };
+    if (origin.sessionStartLeaf) {
+        const target = body.envelope.target;
+        if (actionId !== SESSION_SPAWN_NEW_ACTION_ID_V1 || !target || target.kind !== 'machine' || target.machineId === body.machineId
+            || body.executionAuthorization || body.movesSessionId !== undefined || body.restrictedSpawnBeforeActionSelection !== undefined
+            || body.envelope.sessionSpawnAdmission?.managedPresetAcquisition) return null;
+        const invocationId = origin.sessionStartLeaf.invocationId;
+        const publisherInstallationId = source.installationId;
+        const receiver = await inReadSnapshot(async tx => {
+            const placed = await readCurrentMachineWorkflowOriginInTx(tx, {
+                accountId: principal.accountId, machineId: body.machineId, requestId: body.envelope.requestId!, requestEnvelopeDigest, target,
+                publisherMachineId: body.machineId, ...(foreignPublisher ? { publisherInstallationId } : {}),
+                workflowActionOrigin: origin,
+            });
+            if (!placed) return null;
+            const invocation = await tx.workflowRunInvocation.findFirst({ where: { id: invocationId, runId: origin.runId },
+                select: { lifecycle: true } });
+            return invocation && invocation.lifecycle !== 'cancel_requested' && !isTerminalWorkflowInvocationLifecycleV1(invocation.lifecycle)
+                ? placed : null;
+        });
+        if (!receiver) return null;
+        if (receiver.accountId !== principal.accountId) return 'target_unavailable';
+        return { principal: workflowPrincipal, workflowSessionStart: { receiverInstallationId: receiver.installationId,
+            admission: { publisherMachineId: body.machineId, requesterOwnsPublisher: !foreignPublisher } } };
+    }
     const workflowAdmission = body.executionAuthorization ? await verifyWorkflowExternalActionRequesterAuthorization({
         authorization: body.executionAuthorization, actionId, origin, publisherAccountId: principal.accountId,
         publisherCustodianAccountId: source.accountId,
@@ -309,13 +344,12 @@ async function readInstalledWorkflowRequestPrincipal(actionId: string,
                 replacement: projectExternalActionDeploymentLinkEnvelopeReplacementV1({ actionId, envelope: body.envelope }) } } : {}),
             publisherMachineId: body.machineId,
             ...(foreignPublisher ? { publisherInstallationId: source.installationId } : {}),
-            requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(body.envelope),
+            requestEnvelopeDigest,
             ...(body.envelope.idempotencyKey === undefined ? {} : { idempotencyKey: body.envelope.idempotencyKey }),
             actionId, requestId: body.envelope.requestId!, workflowActionOrigin: origin,
             target: body.envelope.target ?? { kind: 'machine', machineId: body.machineId } })) return null;
     if (workflowAdmission) return { principal: requester, workflowAdmission };
-    return { principal: { accountId: principal.accountId, authority: 'account_automation', authentication: principal.authentication,
-        workflowActionOrigin: origin } };
+    return { principal: workflowPrincipal };
 }
 
 async function verifyExternalActionExecutionAuthorizationRoute(
@@ -537,6 +571,9 @@ async function readAdmittedRootRelay(request: RootRelayRequester, actionId: stri
     const root = await auth.verifyExternalActionExecutionAuthorization(authorization.token);
     if (!root) return refuseRootRelay('authorization_token');
     if (root.serverIdentityId !== await getOrCreateServerIdentityId()) return refuseRootRelay('server_identity');
+    if (root.workflowSessionStartAdmission && (authorization.requesterAccountContext || authorization.invocationTransportKey)) {
+        return refuseRootRelay('proof_shape');
+    }
     if (root.restrictedSessionSpawnCodec && !root.enrolledWorkflowRunStep
         && !authorization.requesterAccountContext) return refuseRootRelay('proof_shape');
     if (root.accountId !== request.userId || !isExternalActionHomeRelayAccountEligible(root)) return refuseRootRelay('principal');
@@ -574,7 +611,8 @@ async function readAdmittedRootRelay(request: RootRelayRequester, actionId: stri
         }, 'forwarded_context');
         if (refusal) return { kind: 'refused', refusalCode: refusal.errorCode, failureCause: refusal.failureCause };
     }
-    if (request.authTokenLegacy === true && !(isExternalActionWorkflowActionIdV1(actionId) && root.workflowActionOrigin)
+    if (request.authTokenLegacy === true && !root.workflowSessionStartAdmission
+        && !(isExternalActionWorkflowActionIdV1(actionId) && root.workflowActionOrigin)
         && (request.authTokenKind !== 'account' || !root.sessionActionOrigin || !root.sessionActionSource
             || !('authentication' in root) || root.authentication.kind !== 'account'
             || root.authentication.tokenEpoch !== request.authTokenEpoch)) return refuseRootRelay('principal');
@@ -594,7 +632,7 @@ async function readAdmittedRootRelay(request: RootRelayRequester, actionId: stri
     }
     const admission = root.handoffAdmission
         ? await readAdmittedExternalActionHandoffMachineInTx(db, root)
-        : root.movesSession?.recapHandoff
+        : root.movesSession?.recapHandoff || root.workflowSessionStartAdmission
         ? await readAdmittedExternalActionMachineInTx(db, root, root.machineId, root.installationId)
         : await resolveExternalActionExecutionMachineAdmissionInTx(db, { actorAccountId: root.accountId,
             machineId: root.machineId, actionId: root.actionId, executionBinding: root, envelope: body.envelope,
@@ -1150,12 +1188,17 @@ export function registerExternalActionRoutes(
                 admittedSource = installedPrincipal.admittedSource;
             }
             let workflowAdmission: WorkflowExternalActionAdmission | undefined;
+            let workflowSessionStart: WorkflowSessionStartSelection | undefined;
             if (body.data.workflowActionOrigin) {
                 const installedWorkflow = await readInstalledWorkflowRequestPrincipal(actionId.data, body.data, principal, request.authOtherComputer?.machineId);
+                if (installedWorkflow === 'target_unavailable') {
+                    return sendExternalActionHttpError(reply, installedWorkflow, body.data.envelope.requestId);
+                }
                 if (!installedWorkflow) return sendExternalActionCredentialScopeRefusal(reply, request,
                     'workflow_run_purpose', body.data.envelope.requestId, 'mint');
                 principal = installedWorkflow.principal;
                 workflowAdmission = installedWorkflow.workflowAdmission;
+                workflowSessionStart = installedWorkflow.workflowSessionStart;
             }
             const target = body.data.envelope.target ?? {
                 kind: "machine" as const,
@@ -1380,7 +1423,9 @@ export function registerExternalActionRoutes(
             const continuesRun = isKeptRunContinuationActionIdV1(actionId.data);
             const fullRunRequest = isBackgroundRunRequestV1(actionId.data)
                 && (requesterMode?.mode === 'e2ee' || requesterMode?.mode === 'plain' && (continuesRun || runTeamSelection));
-            const requesterStart: Exclude<MachineAdmissionInput['requesterStart'], { kind: 'signed' }> = (personRootStart || scopedSessionOriginStart)
+            const requesterStart: Exclude<MachineAdmissionInput['requesterStart'], { kind: 'signed' }> = workflowSessionStart && signIn
+                ? { kind: 'session', signIn, startsWithoutSignIn: true }
+                : (personRootStart || scopedSessionOriginStart)
                 && (body.data.envelope.v === 2 || body.data.startsWithoutSignIn) && (startSignIn === 'account' || startSignIn === 'terminal')
                 ? { kind: 'session' as const, signIn: startSignIn, ...(body.data.startsWithoutSignIn ? { startsWithoutSignIn: true as const } : {}) }
                 : directMachineRoot && !body.data.sessionActionOrigin && startsConfirmedWorkflow
@@ -1446,6 +1491,10 @@ export function registerExternalActionRoutes(
                     failureCause);
                 return sendExternalActionHttpError(reply, 'target_unavailable', body.data.envelope.requestId,
                     undefined, undefined, undefined, admission?.diagnostic, failureCause);
+            }
+            if (workflowSessionStart && (workflowSessionStart.receiverInstallationId !== admission.installationId
+                || admission.custodianAccountId !== principal.accountId || admission.requesterStart?.placement === 'scoped')) {
+                return sendExternalActionHttpError(reply, 'target_unavailable', body.data.envelope.requestId);
             }
             if (reviewCountTarget && ownSessionPlacement && ownSessionPlacement.installationId !== admission.installationId) {
                 return sendExternalActionHttpError(reply, 'target_unavailable', body.data.envelope.requestId);
@@ -1744,6 +1793,7 @@ export function registerExternalActionRoutes(
                         admittedSource,
                         ...(scopedSessionOriginStart && isDirectMachineSignIn(request)
                             ? { restrictedSpawnPublisherSignInId: request.authSignInId } : {}),
+                        ...(workflowSessionStart ? { workflowSessionStartAdmission: workflowSessionStart.admission } : {}),
                         ...(fullRequesterStart ? { fullRequesterStart } : {}),
                         ...(restrictedWorkflowStart ? { restrictedWorkflowStart } : {}),
                         ...(enrolledWorkflowRunStep?.pressed ? { pressedWorkflowStep: pressedRun?.kind === 'pressed' ? pressedRun.binding : {} } : {}),
@@ -1914,6 +1964,7 @@ export function registerExternalActionRoutes(
             // Installed Workflow and same-Account Session roots carry proof
             // in the body. Their scope is decided after strict parsing.
             if (request.authTokenLegacy === true && (request.authTokenKind === 'account'
+                || request.params.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1
                 || isExternalActionWorkflowActionIdV1(request.params.actionId))) return;
             const principal = readExternalActionRequestPrincipal(request, request.params.actionId);
             if (principal === 'present_user_required') return sendExternalActionHttpError(reply, principal);
@@ -1988,7 +2039,13 @@ export function registerExternalActionRoutes(
                 admittedRoot = relay;
                 principal = relay.principal;
             } else if (principal && wrapped.success && wrapped.data.workflowActionOrigin) {
+                if (wrapped.data.workflowActionOrigin.sessionStartLeaf) {
+                    return sendExternalActionCredentialScopeRefusal(reply, request, 'workflow_run_purpose', wrapped.data.envelope.requestId);
+                }
                 const installedWorkflow = await readInstalledWorkflowRequestPrincipal(actionId.data, wrapped.data, principal, request.authOtherComputer?.machineId);
+                if (installedWorkflow === 'target_unavailable') {
+                    return sendExternalActionHttpError(reply, installedWorkflow, wrapped.data.envelope.requestId);
+                }
                 principal = installedWorkflow?.principal ?? null;
                 workflowAdmission = installedWorkflow?.workflowAdmission;
             } else if (wrapped.success && wrapped.data.managedContinuation) {

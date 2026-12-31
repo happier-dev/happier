@@ -28022,6 +28022,8 @@ const pl = translated(workflowValueReferenceTranslations.pl, {
         replayValueChanged: 'Wartość użyta przez wcześniejsze kroki zmieniła się, więc ich wyników nie można użyć ponownie. Przywróć poprzednią wartość albo uruchom przepływ pracy od początku.',
         replayStepNotContinuable: 'Ten krok jest kontynuowany w sesji lub folderze kroku przejętego z wcześniejszego uruchomienia, do których nie ma już dostępu. Zacznij od tamtego wcześniejszego kroku.',
         testEventValueMissing: 'Ten krok używa wartości ze zdarzenia. Wybierz zdarzenie do testu albo wpisz wartość.',
+        encryptedRemoteSessionRequiresOwnLead: 'Ten przepływ pracy działa na komputerze innej osoby, więc nie może rozpocząć zaszyfrowanej sesji na jeszcze innym komputerze. Uruchom ten krok na tym samym komputerze albo uruchom przepływ pracy na jednym ze swoich.',
+        apiTokenRemoteSessionRequiresLead: 'Ten przepływ pracy uruchomiono za pomocą tokena API, więc może rozpoczynać sesje tylko na komputerze, na którym działa. Uruchom ten krok na tym komputerze albo uruchom przepływ pracy w Happier.',
         databaseFindingTriggerChanged: "Uruchom usługę ponownie, aby użyć zmienionego wyzwalacza",
         deploymentInvalid: "Ustawienia wdrożenia nie zostały przyjęte.",
         projectScriptNotFound: "Ten projekt nie ma skryptu o tej nazwie. Dodaj go do skryptów projektu albo wybierz inny w tym kroku.",

@@ -369,6 +369,7 @@ export const ApprovalExecutionOriginV1Schema = lazyZodSchema(() => z.strictObjec
   /** Private encrypted evidence of the original Account request. */
   proposalKeyEvidence: zMini.optional(ExternalActionRequestEnvelopeV2Schema),
   externalActionInputSignature: z.optional(z.string().check(z.regex(/^[A-Za-z0-9_-]{86}$/u))),
+  workflowSessionStartDirectory: z.optional(z.string().check(z.minLength(1))),
   sessionId: z.optional(z.string().check(z.trim(), z.minLength(1))),
   /** Original host corpus binding; current resource admission remains mandatory. */
   sessionListAccess: z.optional(z.enum(['current_session', 'led_subtree', 'unavailable', 'mounted_ui'])),
@@ -395,6 +396,10 @@ export const ApprovalExecutionOriginV1Schema = lazyZodSchema(() => z.strictObjec
 }).check(z.superRefine((value, ctx) => {
   if (value.workflowInvocationRecordId !== undefined && value.caller.kind !== 'workflowRun') {
     ctx.addIssue({ code: 'custom', path: ['workflowInvocationRecordId'], message: 'Workflow invocation placement requires a Workflow caller' });
+  }
+  const sessionStartLeaf = value.externalActionExecutionAuthorization?.binding.workflowActionOrigin?.sessionStartLeaf;
+  if ((sessionStartLeaf !== undefined) !== (value.workflowSessionStartDirectory !== undefined)) {
+    ctx.addIssue({ code: 'custom', path: ['workflowSessionStartDirectory'], message: 'A fresh Workflow leaf retains its committed directory' });
   }
   const grantCaller = value.pluginPermissionGrantCallerMaterializationV1;
   if (grantCaller && (!isPluginPermissionGrantRequestActionV1(value.actionId) || value.caller.kind !== 'plugin'
@@ -526,11 +531,13 @@ export const ApprovalExecutionOriginV1Schema = lazyZodSchema(() => z.strictObjec
             && value.sessionInputSource.via === 'action'
           : binding.workflowActionOrigin
             ? value.authority === 'account_automation' && value.surface === 'agent'
-              && (binding.target.kind === 'machine' && isExternalActionMachineWorkflowActionIdV1(binding.actionId)
-                && (value.caller.kind === 'host' || value.caller.kind === 'workflowRun'
-                  && value.caller.runId === binding.workflowActionOrigin.runId)
-                && value.sessionId === undefined && value.sessionInputSource == null
-                || binding.actionId === ACTION_INVOKE_ACTION_ID_V1 && binding.designBuildArtifactId !== undefined
+              && (value.caller.kind === 'host' || value.caller.kind === 'workflowRun'
+                && value.caller.runId === binding.workflowActionOrigin.runId)
+              && (binding.target.kind === 'machine' && (sessionStartLeaf
+                ? binding.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 && value.caller.kind === 'workflowRun'
+                : isExternalActionMachineWorkflowActionIdV1(binding.actionId))
+              && value.sessionId === undefined && value.sessionInputSource == null
+                || !sessionStartLeaf && binding.actionId === ACTION_INVOKE_ACTION_ID_V1 && binding.designBuildArtifactId !== undefined
                 && binding.target.kind === 'session' && value.caller.kind === 'workflowRun'
                 && value.caller.runId === binding.workflowActionOrigin.runId
                 && value.sessionId === binding.target.sessionId
@@ -658,7 +665,7 @@ export const APPROVAL_REQUESTER_NOT_ASKABLE_MESSAGE_V1 =
   'This action needs confirmation from the person who requested it, but Happier can\u2019t ask them for it here. The Session owner can send this request instead.';
 
 /** Signed Account Workflow roots may open an ordinary Account Ask without asserting a person started the Run. */
-function isOwnAccountDeploymentWorkflowApprovalV1(input: Readonly<{
+function isOwnAccountWorkflowApprovalV1(input: Readonly<{
   authorization?: z.infer<typeof ExternalActionExecutionAuthorizationV1Schema> | null;
   actionId: string; requestId?: string | null; runId: string; accountId?: string | null;
 }>): boolean {
@@ -669,7 +676,9 @@ function isOwnAccountDeploymentWorkflowApprovalV1(input: Readonly<{
     && binding.accountId === input.accountId && binding.actionId === input.actionId
     && binding.requestId === input.requestId && workflow?.requestId === binding.requestId && workflow.runId === input.runId
     && !workflow.sessionLeaf && !workflow.sessionAuthority && !workflow.reviewedChild
-    && isExternalActionDeploymentWorkflowActionIdV1(input.actionId);
+    && (workflow.sessionStartLeaf
+      ? input.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 && binding.workflowSessionStartAdmission !== undefined
+      : isExternalActionDeploymentWorkflowActionIdV1(input.actionId));
 }
 
 /** Classify a Provider bind's signed Account custody for preparation and approval. */
@@ -711,7 +720,7 @@ export function resolveApprovalRequesterConfirmationV1(params: Readonly<{
     // The installed ingress is the producer of the recovered caller and signs the exact Ask.
     const accountWorkflowAsk = !params.required && context?.authority === 'account_automation'
       && context.executionRunWorkflowRunId === caller.runId && context.signExternalActionApprovalInput !== undefined
-      && isOwnAccountDeploymentWorkflowApprovalV1({ authorization: context.externalActionExecutionAuthorization,
+      && isOwnAccountWorkflowApprovalV1({ authorization: context.externalActionExecutionAuthorization,
         actionId: params.actionId, requestId: context.actionRequestId, runId: caller.runId, accountId: context.runtimeAccountId });
     if (!accountWorkflowAsk) return refuse();
   }
@@ -800,7 +809,7 @@ export async function admitApprovalRequesterReplayV1({ request, context }: Appro
       ? ExternalActionExecutionAuthorizationV1Schema.safeParse(origin.externalActionExecutionAuthorization)
       : undefined;
     const accountWorkflowAsk = origin?.caller.kind === 'workflowRun' && authorization?.success
-      && isOwnAccountDeploymentWorkflowApprovalV1({ authorization: authorization.data,
+      && isOwnAccountWorkflowApprovalV1({ authorization: authorization.data,
         actionId: origin.actionId, requestId: origin.requestId, runId: origin.caller.runId, accountId: origin.accountId });
     if (!isApprovalRequestV2TerminalStatus(request.status)
       && origin?.caller.kind === 'workflowRun' && !origin.actionRequestAttributionV1?.requester && !starter && !accountWorkflowAsk) {

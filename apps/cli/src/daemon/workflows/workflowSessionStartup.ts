@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { ActionOperationGetV1ResponseSchema, type ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 import type { ActionCompletionOperation } from '@happier-dev/protocol/actions/actionCompletion';
-import type { ActionExecutorDeps } from '@happier-dev/protocol';
+import type { ActionExecutorDeps, SessionInitialAccessDraftV1 } from '@happier-dev/protocol';
 import type { HostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
 import type { ActionOperationRpcContext } from '@/daemon/actionOperations/actionOperationRpcHandlers';
 import type { createDaemonManagedMachineActionAdapter } from '@/daemon/startup/managedMachineActionAdapter';
@@ -23,6 +23,7 @@ import { configuration } from '@/configuration';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { bindHomeDomainActionHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import { TeamSummaryV1Schema, type TeamSummaryV1 } from '@happier-dev/protocol/teams/projections';
+import type { TeamSessionCreationPolicyV1 } from '@happier-dev/protocol/teams/team';
 import { buildBackendTargetKeyV2, type BackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { readRequesterWorkflowRoleSelectionV1 } from '@happier-dev/protocol/prompts/roles/requesterRolesV1';
 import { resolveRoleSelectionV1 } from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
@@ -207,11 +208,12 @@ export async function resolveScopedWorkflowTeamSummary(params: Readonly<{
   credentials: StoredCredentials;
   serverId: string;
   teamId: string;
+  serverHttpBaseUrl?: string;
   runStartupScope?: WorkflowRunSessionStartupScope;
   signal?: AbortSignal;
 }>): Promise<TeamSummaryV1> {
   params.signal?.throwIfAborted();
-  const serverHttpBaseUrl = resolveServerHttpBaseUrl();
+  const serverHttpBaseUrl = params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl();
   const scopeState = readActiveStartupScopeState(params.runStartupScope);
   const existing = scopeState?.teamSummaries.find(entry =>
     entry.serverHttpBaseUrl === serverHttpBaseUrl
@@ -259,6 +261,37 @@ export async function resolveScopedWorkflowTeamSummary(params: Readonly<{
   const team = await promise;
   params.signal?.throwIfAborted();
   return team;
+}
+
+export function assertWorkflowSessionPrimaryTeam(visibleTeamId?: string | null, primaryTeamId?: string | null): void {
+  if (visibleTeamId && primaryTeamId !== undefined && primaryTeamId !== visibleTeamId) {
+    throw new WorkflowSessionCompositionError('target_unavailable');
+  }
+}
+
+export async function resolveWorkflowSessionTeamAccess(params: Readonly<{
+  credentials: StoredCredentials;
+  serverId: string;
+  serverHttpBaseUrl?: string;
+  visibleTeamId?: string | null;
+  primaryTeamId?: string | null;
+  pressedTeamPolicy?: TeamSessionCreationPolicyV1 | null;
+  runStartupScope?: WorkflowRunSessionStartupScope;
+  signal?: AbortSignal;
+}>): Promise<Readonly<{ initialAccess?: SessionInitialAccessDraftV1; primaryTeamId?: string | null }>> {
+  const { visibleTeamId, primaryTeamId, pressedTeamPolicy } = params;
+  const authoredPrimary = primaryTeamId === undefined ? {} : { primaryTeamId };
+  if (!visibleTeamId) return authoredPrimary;
+
+  const policy = pressedTeamPolicy === undefined
+    ? (await resolveScopedWorkflowTeamSummary({ ...params, teamId: visibleTeamId })).policy.sessionCreationPolicy
+    : pressedTeamPolicy;
+  if (policy === null) throw new WorkflowSessionCompositionError('target_unavailable');
+  return {
+    initialAccess: { grants: [{ subject: { kind: 'team', teamId: visibleTeamId }, accessLevel: 'view', canApprovePermissions: false }] },
+    ...(policy === 'team_required' ? { primaryTeamId: visibleTeamId } : {}),
+    ...authoredPrimary,
+  };
 }
 
 function buildWorkflowRoleResolver(params: Readonly<{

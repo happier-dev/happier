@@ -356,7 +356,8 @@ export function createDaemonApprovalExecutionOriginCurrentness(input: Readonly<{
         const switchedForeignWorkflow = principalMatches && Boolean(externalAuthorization.invocationTransportKey
           && binding.workflowActionOrigin && origin.originalActionEnvelope);
         // A Workflow's running steps keep their admitted start. Allowing a guest's Ask is new admission, so Home decides it.
-        const verifiesWorkflowRoot = retainedWorkflow && !switchedForeignWorkflow;
+        const freshWorkflowSession = binding.workflowActionOrigin?.sessionStartLeaf !== undefined;
+        const verifiesWorkflowRoot = retainedWorkflow && !switchedForeignWorkflow && !freshWorkflowSession;
         const verifiesAtHome = !verifiesWorkflowRoot
           || (request !== undefined && binding.accountId !== binding.custodianAccountId);
         if (
@@ -381,7 +382,7 @@ export function createDaemonApprovalExecutionOriginCurrentness(input: Readonly<{
               bindApprovalWorkflowCallerToInputV1(
                 bindPluginPermissionGrantCallerToApprovalInputV1(request ? request.actionArgs : actionInput,
                   origin.pluginPermissionGrantCallerMaterializationV1),
-                externalAuthorization, origin.caller, origin.callerPermissionMode),
+                externalAuthorization, origin.caller, origin.callerPermissionMode, origin),
               request?.preview),
             ...(request?.v === 2 && request.requesterConfirmation ? { requesterConfirmation: request.requesterConfirmation } : {}),
             ...(origin.sessionTargetsV1 ? { sessionTargetsV1: origin.sessionTargetsV1 } : {}),
@@ -440,7 +441,7 @@ export function createDaemonApprovalExecutionOriginCurrentness(input: Readonly<{
         // naturally ending the old turn is not itself a revocation.
         // The signed caller freezes the accepted leaf permission. Home just
         // verified that the original Run is still live on its admitted Account.
-        if (switchedForeignWorkflow && !reopensRoleReferences && !browserSessionId) return current();
+        if (freshWorkflowSession || switchedForeignWorkflow && !reopensRoleReferences && !browserSessionId) return current();
         if (!acceptedSession) {
           const workflow = binding.workflowActionOrigin;
           const retainedCaller = retainedWorkflow && origin.caller.kind === 'workflowRun' ? origin.caller : undefined;

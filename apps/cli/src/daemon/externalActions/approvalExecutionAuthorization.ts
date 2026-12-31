@@ -26,6 +26,8 @@ import { openExternalActionApprovalKeyEvidenceV2, openExternalActionRequestV2, p
 import type { PrepareExternalActionRequesterAccountContext, ResolveExternalActionEncryption } from './executeExternalAction';
 import { projectInstalledAccountEncryption } from './installedAccountEncryption';
 import { prepareNestedApprovalKeyEvidence, projectApprovalRootKeyEvidence, sealApprovalRootKeyEvidence } from './approvalRootKeyEvidence';
+import { createCredentialedWorkflowActionAdmissionReader } from '../workflows/workflowActionAdmission';
+import { readWorkflowSessionStartRuntime } from '../workflows/workflowSessionStartAdmission';
 
 type Authorization = NonNullable<ActionExecutorContext['externalActionExecutionAuthorization']>;
 
@@ -353,6 +355,18 @@ export function createDaemonApprovalExecutionAuthorizationPreparer(input: Readon
       const actionsSettings = workflowRequester ? workflowRequester.actionsSettings : authorization.invocationTransportKey ? undefined
         : readRequesterAccountActionContext(authorization)?.savedSecretOperationContext.readSnapshot()?.settings.actionsSettingsV1
           ?? prepared.actionsSettings ?? await input.readAdmittedRequesterActionsSettings?.({ ...request, authorization });
+      let workflowSessionStartRuntime = request.workflowSessionStartRuntime;
+      if (binding.workflowActionOrigin?.sessionStartLeaf && !workflowSessionStartRuntime) {
+        const credentials = input.receivingCustody.kind === 'account'
+          ? input.receivingCustody.readOwnWorkflowRunCredentials?.(binding.accountId) : undefined;
+        const runId = binding.workflowActionOrigin.runId;
+        const admission = credentials && await createCredentialedWorkflowActionAdmissionReader({
+          credentials, serverHttpBaseUrl: input.serverBaseUrl,
+        })({ runId, context: { actionRequestId: binding.requestId, externalActionExecutionAuthorization: authorization,
+          signal: request.signal }, phase: 'approval_replay' });
+        workflowSessionStartRuntime = (admission && await readWorkflowSessionStartRuntime(admission)) ?? undefined;
+        if (!workflowSessionStartRuntime) { await prepared.dispose?.(); return null; }
+      }
       const decidingRequester = input.requesterAccountContext;
       const approvedAsk = decidingRequester?.invocation?.requesterPolicy?.approvedAsk;
       const decision = decidingRequester?.authorization.binding.approvalDecisionAdmission;
@@ -362,6 +376,7 @@ export function createDaemonApprovalExecutionAuthorizationPreparer(input: Readon
       }
       return { ...prepared, ...(actionsSettings ? { actionsSettings } : {}),
         ...(prepareChildEvidence ? { prepareNestedApprovalKeyEvidence: prepareChildEvidence } : {}),
+        ...(workflowSessionStartRuntime ? { workflowSessionStartRuntime } : {}),
         signExternalActionApprovalInput: ({ actionId, input: approvedInput, target, requesterConfirmation, sessionTargetsV1 }) =>
           signExternalActionApprovalInputV1({ authorizationToken: authorization.token,
             actionId, input: approvedInput, target, privateKey: installation.privateKey,

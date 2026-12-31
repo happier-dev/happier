@@ -49,6 +49,8 @@ import { EXECUTION_RUN_GET_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, REVIE
   SUBAGENTS_DELEGATE_START_ACTION_ID_V1, WORKFLOW_RUN_GET_ACTION_ID_V1,
   WORKFLOW_RUN_START_ACTION_ID_V1, WORKFLOW_RUN_SUMMARY_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
+import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { projectVerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import {
@@ -89,6 +91,7 @@ import {
   sealAccountScopedBlobCiphertext,
   serializeWorkflowStoredContentEnvelopeV1,
   serializeAutomationRunExecutionRecipeV1,
+  type WorkflowAcceptedAuthorizationV1,
   type WorkflowDefinitionV1,
   type WorkflowRunDataKeyV1,
   type WorkflowRunInvocationIndexV1,
@@ -360,6 +363,8 @@ import {
   resolveWorkflowWorkspace,
 } from './resolveWorkflowWorkspace';
 import { legacyPidSessionTrackingKey, trackedSessionsForProcess } from '@/daemon/sessions/sessionTrackingKey';
+import { projectDiscussionModelParticipantLaunchV1 } from '@happier-dev/protocol/discussions/participants';
+import { toWorkflowClaimForCoordination } from './worker';
 
 const sessionChanges = createSessionLiveWorkProducer({
   readSessions: () => [],
@@ -488,6 +493,8 @@ async function sealDirectAccepted(input: Readonly<{
   directory: string;
   machineId?: string;
   accountId?: string;
+  newSessionPlacement?: { kind: 'pool'; homeId: string; poolId: string };
+  projectFiles?: import('@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1').SessionProjectFilesV1;
   deliverResult?: boolean;
   authorization?: Parameters<typeof materializeWorkflowAcceptedSnapshotV1>[0]['context']['authorization'];
   inputs?: Parameters<typeof materializeWorkflowAcceptedSnapshotV1>[0]['context']['inputs'];
@@ -518,7 +525,9 @@ async function sealDirectAccepted(input: Readonly<{
       inputs: input.inputs ?? {},
       machineId: acceptedMachineId,
       executionTarget: { kind: 'session' },
-      workspaceTarget: { project: { machineId: acceptedMachineId, directory: input.directory, checkoutRootPath: input.directory } },
+      workspaceTarget: { project: { machineId: acceptedMachineId, directory: input.directory, checkoutRootPath: input.directory },
+        ...(input.newSessionPlacement ? { newSessionPlacement: input.newSessionPlacement } : {}),
+        ...(input.projectFiles ? { projectFiles: input.projectFiles } : {}) },
       origin: { kind: 'direct', ...(input.deliverResult ? { originSessionId: sessionId } : {}),
         ...(input.authenticatedStarterV1 ? { authenticatedStarterV1: input.authenticatedStarterV1 } : {}),
         ...(input.actionRequestAttributionV1 ? { actionRequestAttributionV1: input.actionRequestAttributionV1 } : {}) },
@@ -692,6 +701,8 @@ function workflowDaemonProcess(input: Readonly<{
   readWorkflowDefinition?: Parameters<typeof materializeWorkflowAcceptedSnapshotV1>[0]['effects']['readWorkflowDefinition'];
   onReviewEntered?: (entry: Readonly<{ runId: string }>) => Promise<void>;
   sessionStartup?: WorkflowSessionStartup;
+  prepareFreshSessionTarget?: Parameters<typeof createProductionWorkflowRunCoordinator>[0]['execution']['prepareFreshSessionTarget'];
+  remoteSessionStartup?: Parameters<typeof createProductionWorkflowRunCoordinator>[0]['execution']['remoteSessionStartup'];
   detachedRun?: Parameters<typeof createProductionWorkflowRunCoordinator>[0]['execution']['detachedRun'];
   action?: Parameters<typeof createProductionWorkflowRunCoordinator>[0]['execution']['action'];
   readTryItView?: Parameters<typeof createProductionWorkflowRunCoordinator>[0]['execution']['readTryItView'];
@@ -762,6 +773,8 @@ function workflowDaemonProcess(input: Readonly<{
     }),
     execution: {
       credentials, serverId: 'server-1', ...sessionHost, machineAdmissionTransport,
+      ...(input.remoteSessionStartup ? { serverIdentityId: 'stable-home', remoteSessionStartup: input.remoteSessionStartup } : {}),
+      ...(input.prepareFreshSessionTarget ? { prepareFreshSessionTarget: input.prepareFreshSessionTarget } : {}),
       resolveExistingSessionConversation: input.readActualConversation
         ? async params => await resolveWorkflowSessionConversation({ ...params, credentials: input.credentials ?? { token: 'token', encryption: null } })
         : async () => ({ sessionId: input.conversationSessionId ?? sessionId, machineId: workflowMachineId, directory: input.directory, agentTarget }),
@@ -1586,6 +1599,244 @@ INSTALLER
 
 it.skipIf(process.platform === 'win32')('locates Muse installed by its declared recipe in the SSH guest', async () => {
   expect(await deliverMuseToSshGuest('installed')).toMatch(/\/guest\/\.local\/bin\/muse$/u);
+});
+
+it.each([
+  { ownReceiver: true, copyProjectFiles: false },
+  { ownReceiver: false, copyProjectFiles: false },
+  { ownReceiver: true, copyProjectFiles: true },
+])('records a pooled fresh Session on an owned receiver only with a prepared workspace ($ownReceiver, $copyProjectFiles)', async ({ ownReceiver, copyProjectFiles }) => {
+  const directory = await projectDirectory();
+  const runId = '41414141-4141-4141-8141-414141414149';
+  const remoteSessionId = 'owned-pool-session';
+  const sessionInput = sessionInputBoundary({}, { sessionId: remoteSessionId });
+  const receiver = 'worker-computer';
+  const workerDirectory = '/worker-home';
+  const poolId = '11111111-1111-4111-8111-111111111111';
+  const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: { agentTarget, connectedServices: null }, blocks: [step('launch')] };
+  const acceptedEnvelope = await sealDirectAccepted({ runId, directory, definition,
+    newSessionPlacement: { kind: 'pool', homeId: 'stable-home', poolId },
+    ...(copyProjectFiles ? { projectFiles: { kind: 'copy_once' } } : {}) });
+  const kit = createWorkflowRunStorageTestkit({ runId, machineId, accountId, origin: { kind: 'direct' }, acceptedEnvelope });
+  const resolvePool = vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+    if (!String(url).endsWith('/v1/machines/pools/resolve')) return await writeSessionReadiness(String(url), body);
+    expect(body).toMatchObject({ purpose: 'workflow', poolId });
+    const result = { kind: 'resolved', poolId, machineId: receiver, priorityTier: 0 };
+    return { status: 200, data: result };
+  });
+  vi.spyOn(axios, 'get').mockImplementation(async url => {
+    if (!String(url).endsWith(`/v1/machines/${receiver}`)) return await readSessionReadiness(String(url));
+    return { status: 200, data: { machine: { id: receiver, kind: 'persistent', active: true, managedMachineRef: null, revokedAt: null, replacedByMachineId: null, access: {
+      role: ownReceiver ? 'manage' : 'use', accessState: 'ready', resourceMode: 'plain',
+      custodian: { accountId: ownReceiver ? accountId : 'foreign-owner', displayName: 'Worker owner' },
+    } } } };
+  });
+  const prepare = vi.fn(async () => ({ ok: true as const, preparedTarget: { ok: true as const, directory: workerDirectory,
+    directoryKind: 'path' as const, directoryCreationRequired: false, checkout: null } }));
+  const committedStarts: unknown[] = [];
+  const remote: NonNullable<Parameters<typeof workflowDaemonProcess>[0]['remoteSessionStartup']> = async request => {
+    const row = rowFor(kit, 'launch')!;
+    committedStarts.push({ request, workspace: openRowProgress(kit, row).workspace, invocationId: row.id });
+    const session = createSessionRecordFixture({ id: remoteSessionId, active: true, encryptionMode: 'plain',
+      machineId: receiver, metadata: JSON.stringify({ machineId: receiver, path: workerDirectory,
+        claudeSessionId: 'native-session', runtimeDescriptorV1: { v: 1, agentId: 'claude', agent: {} } }) });
+    freshSessionRecords.set(session.id, session);
+    return session.id;
+  };
+  const coordinate = workflowDaemonProcess({ storage: kit, directory, sessionInput, remoteSessionStartup: remote, prepareFreshSessionTarget: prepare });
+  const outcome = await coordinate({ runId, attempt: 0, expectedRevision: 0, accountCurrentness: currentness, acceptedEnvelope });
+  expect(resolvePool.mock.calls.filter(([url]) => String(url).endsWith('/v1/machines/pools/resolve'))).toHaveLength(1);
+  if (!ownReceiver || copyProjectFiles) {
+    expect(prepare).not.toHaveBeenCalled();
+    expect(sessionInput.enqueue).not.toHaveBeenCalled();
+    expect(committedStarts).toHaveLength(0);
+    expect(openRowProgress(kit, rowFor(kit, 'launch')!).reason).toMatchObject({ code: copyProjectFiles ? 'project_files_copy_unavailable' : 'target_unavailable' });
+    return;
+  }
+  expect(outcome).toMatchObject({ state: 'succeeded' });
+  expect(sessionInput.enqueue).toHaveBeenCalledOnce();
+  expect(sessionInput.enqueue).toHaveBeenCalledWith(expect.objectContaining({
+    sessionId: remoteSessionId, targetMachineId: receiver,
+  }));
+  const invocationId = rowFor(kit, 'launch')!.id;
+  const creationKey = `workflow:${runId}:${invocationId}`;
+  expect(prepare).toHaveBeenCalledWith(expect.objectContaining({ executionTarget: { serverId: 'stable-home', machineId: receiver },
+    directory: { kind: 'path', path: '~' } }));
+  expect(committedStarts).toEqual([{ invocationId,
+    request: expect.objectContaining({ invocationId, input: expect.objectContaining({
+      executionTarget: { serverId: 'stable-home', machineId: receiver }, directory: { kind: 'path', path: workerDirectory }, creationKey,
+    }) }),
+    workspace: expect.objectContaining({ descriptor: expect.objectContaining({ machineId: receiver, directory: workerDirectory }), sessionCreationKey: creationKey }),
+  }]);
+});
+
+async function startWorkflowWithSelectedFreshSession(input: Readonly<{
+  mode: 'plain' | 'e2ee';
+  lead: string;
+  leadOwner: string;
+  placement: 'participant' | 'pool';
+  principal?: 'agent' | 'api';
+}>) {
+  const requester = 'workflow-requester';
+  const receiver = 'requesters-worker';
+  const poolId = 'c7979cce-b129-49a7-878c-3a4b0765c230';
+  const runId = randomUUID();
+  const startedSessionId = `session-${runId}`;
+  const directory = await projectDirectory();
+  const { encryption, prepare: prepareRunKey, accountSecret } = await createDirectRunKeyFixture(input.mode, 1, requester);
+  const { runCrypto, keyCensus } = await prepareRunKey(runId, 3);
+  const credentials: StoredCredentials = { token: `header.${Buffer.from(JSON.stringify({ sub: requester })).toString('base64url')}.signature`,
+    encryption: input.mode === 'e2ee' ? { type: 'legacy', secret: accountSecret } : null };
+  const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: { agentTarget, connectedServices: null }, blocks: [step('launch')] };
+  const launch = projectDiscussionModelParticipantLaunchV1({ agentTarget,
+    executionTarget: { serverId: 'stable-home', machineId: receiver }, directory: { kind: 'path', path: directory } });
+  const acceptedAuthorization: WorkflowAcceptedAuthorizationV1 = input.principal === 'agent'
+    ? { ...authorization, principal: { kind: 'session', sessionId },
+      machineDriveReach: { kind: 'machines', machineIds: [input.lead, 'agent-approved-alternate'] },
+      machineDriveReachCallerMachineId: input.lead }
+    : input.principal === 'api'
+      ? { ...authorization, principal: { kind: 'api', accountId: requester, principalId: requester, credentialId: 'api-token' },
+        externalActionExecutionAuthorization: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'accepted-api-root', binding: {
+          serverIdentityId: 'stable-home', accountId: requester, principalId: requester, credentialId: 'api-token',
+          grant: API_TOKEN_FULL_GRANT_V1, custodianAccountId: input.leadOwner, machineId: input.lead,
+          installationId: `${input.lead}-installation`, actionId: WORKFLOW_RUN_START_ACTION_ID_V1,
+          requestId: 'accepted-api-start', requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: input.lead },
+        } }) }
+      : authorization;
+  const acceptedEnvelope = await sealDirectAccepted({ runId, directory, machineId: input.lead, accountId: requester, runCrypto,
+    authorization: acceptedAuthorization,
+    ...(input.placement === 'pool' ? { definition, newSessionPlacement: { kind: 'pool', homeId: 'stable-home', poolId } }
+      : { definition: { ...definition,
+        inputs: [{ name: 'chosen', valueType: 'json', required: true, inputType: { hostType: 'agentParticipant' } }],
+        blocks: [step('launch', { execution: { participant: { kind: 'input', name: 'chosen' } } })],
+      }, inputs: { chosen: { kind: 'model', launch } } }),
+  });
+  const kit = createWorkflowRunStorageTestkit({ runId, machineId: input.lead, accountId: requester,
+    origin: { kind: 'direct' }, acceptedEnvelope, keyCensus });
+  const destinationReads: string[] = [];
+  const poolRequests: unknown[] = [];
+  vi.mocked(axios.get).mockImplementation(async (url, options) => {
+    const target = new URL(String(url)).pathname.match(/^\/v1\/machines\/([^/]+)$/)?.[1];
+    if (!target) return await readSessionReadiness(String(url));
+    destinationReads.push(target);
+    expect(options?.headers?.Authorization).toBe(`Bearer ${credentials.token}`);
+    const custodian = target === input.lead ? input.leadOwner : requester;
+    return { status: 200, data: { machine: { id: target, kind: 'persistent', active: true, managedMachineRef: null,
+      revokedAt: null, replacedByMachineId: null, access: { role: custodian === requester ? 'manage' : 'use',
+        accessState: 'ready', resourceMode: 'plain', custodian: { accountId: custodian, displayName: 'Machine owner' } },
+    } } };
+  });
+  vi.mocked(axios.post).mockImplementation(async (url, body, options) => {
+    if (!String(url).endsWith('/v1/machines/pools/resolve')) return await writeSessionReadiness(String(url), body);
+    poolRequests.push(body);
+    expect(options?.headers?.Authorization).toBe(`Bearer ${credentials.token}`);
+    // The worker has higher priority than the lead. Home intersects the
+    // admitted Machines with this Pool's candidates before choosing.
+    const allowed: unknown = body?.allowedMachineIds;
+    const selected = Array.isArray(allowed) ? [receiver, input.lead].find(id => allowed.includes(id)) : receiver;
+    const result = selected
+      ? { kind: 'resolved', poolId, machineId: selected, priorityTier: selected === receiver ? 0 : 1 }
+      : { kind: 'unavailable', poolId, reason: 'no_available_machine' };
+    return { status: 200, data: result };
+  });
+  const prepareTarget = vi.fn(async () => ({ ok: true as const, preparedTarget: { ok: true as const, directory,
+    directoryKind: 'path' as const, directoryCreationRequired: false, checkout: null } }));
+  const openStartedSession = (machineId: string) => {
+    const metadata = { machineId, path: directory, claudeSessionId: 'native-session',
+      runtimeDescriptorV1: { v: 1, agentId: 'claude', agent: {} } };
+    freshSessionRecords.set(startedSessionId, createSessionRecordFixture({ id: startedSessionId, active: true, machineId,
+      encryptionMode: input.mode, metadata: input.mode === 'e2ee' ? encodeBase64(encryptLegacy(metadata, accountSecret)) : JSON.stringify(metadata),
+      origin: { kind: 'run_step', runId }, workDepth: 1 }));
+    return startedSessionId;
+  };
+  const remote = vi.fn<NonNullable<Parameters<typeof workflowDaemonProcess>[0]['remoteSessionStartup']>>(async request => {
+    const progress = openRowProgress(kit, rowFor(kit, 'launch', runCrypto)!, runCrypto);
+    expect(progress.workspace).toMatchObject({ descriptor: { machineId: receiver, directory }, sessionCreationKey: request.input.creationKey });
+    return openStartedSession(request.input.executionTarget.machineId);
+  });
+  const local = vi.fn<WorkflowSessionStartup>(async () => ({ sessionId: openStartedSession(input.lead) }));
+  const sessionInput = sessionInputBoundary({}, { sessionId: startedSessionId });
+  const coordinate = workflowDaemonProcess({ storage: kit, directory, machineId: input.lead, accountId: requester, credentials, encryption,
+    sessionInput, sessionStartup: local, remoteSessionStartup: remote, prepareFreshSessionTarget: prepareTarget });
+  const outcome = await coordinate(toWorkflowClaimForCoordination({ protocol: 'v3', automation: null, accountCurrentness: encryption.witness,
+    run: { id: runId, automationId: null, attempt: 0, leaseExpiresAt: Date.now() + 120_000, revision: kit.run().revision,
+      origin: { kind: 'direct' }, triggerId: null, workflowAcceptedSnapshotEnvelope: acceptedEnvelope,
+      machineAdmission: SocketRpcMachineAdmissionContextV1Schema.parse({ actorAccountId: requester, custodianAccountId: input.leadOwner,
+        machineId: input.lead, installationId: `${input.lead}-installation`, role: input.leadOwner === requester ? 'manage' : 'use',
+        encryptionMode: 'plain' }),
+    } }));
+  return { outcome, runId, receiver, poolId, destinationReads, poolRequests, prepareTarget, remote, local,
+    startedSessionId, sessionInput, progress: openRowProgress(kit, rowFor(kit, 'launch', runCrypto)!, runCrypto) };
+}
+
+function expectFreshSessionPlacementRefusal(refused: Awaited<ReturnType<typeof startWorkflowWithSelectedFreshSession>>, code: string) {
+  expect(refused.progress.reason).toMatchObject({ code });
+  expect(refused.outcome.state).toMatch(/^(failed|interrupted)$/);
+  expect(refused.progress.workspace).toBeUndefined();
+  expect(refused.progress.execution).toBeUndefined();
+  expect(refused.destinationReads).not.toContain(refused.receiver);
+  expect(refused.poolRequests).toEqual([]);
+  expect(refused.prepareTarget).not.toHaveBeenCalled();
+  expect(refused.local).not.toHaveBeenCalled();
+  expect(refused.remote).not.toHaveBeenCalled();
+  expect(refused.sessionInput.enqueue).not.toHaveBeenCalled();
+}
+
+it('refuses an encrypted remote Session on a shared lead before touching the destination, then starts a fresh Run from an own lead', async () => {
+  const refused = await startWorkflowWithSelectedFreshSession({ mode: 'e2ee', placement: 'participant',
+    lead: 'shared-lead', leadOwner: accountId });
+  expectFreshSessionPlacementRefusal(refused, 'workflow_encrypted_remote_session_requires_own_lead');
+
+  const fresh = await startWorkflowWithSelectedFreshSession({ mode: 'e2ee', placement: 'participant',
+    lead: 'requesters-lead', leadOwner: 'workflow-requester' });
+  expect(fresh.outcome).toMatchObject({ state: 'succeeded' });
+  expect(fresh.runId).not.toBe(refused.runId);
+  expect(fresh.remote).toHaveBeenCalledOnce();
+  expect(fresh.sessionInput.enqueue).toHaveBeenCalledWith(expect.objectContaining({ sessionId: fresh.startedSessionId, targetMachineId: fresh.receiver }));
+});
+
+it('constrains an encrypted automatic Pool to the shared Run lead when the lead is eligible', async () => {
+  const lead = 'shared-lead';
+  const started = await startWorkflowWithSelectedFreshSession({ mode: 'e2ee', placement: 'pool', lead, leadOwner: accountId });
+  expect(started.poolRequests).toEqual([expect.objectContaining({ purpose: 'workflow', poolId: started.poolId, allowedMachineIds: [lead] })]);
+  expect(started.outcome).toMatchObject({ state: 'succeeded' });
+  expect(started.destinationReads).not.toContain(started.receiver);
+  expect(started.prepareTarget).not.toHaveBeenCalled();
+  expect(started.remote).not.toHaveBeenCalled();
+  expect(started.local).toHaveBeenCalledOnce();
+  expect(started.sessionInput.enqueue).toHaveBeenCalledWith(expect.objectContaining({ sessionId: started.startedSessionId, targetMachineId: lead }));
+});
+
+it('still starts a remote Session owned by the Plain Run requester from a shared lead', async () => {
+  const started = await startWorkflowWithSelectedFreshSession({ mode: 'plain', placement: 'participant',
+    lead: 'shared-lead', leadOwner: accountId });
+  expect(started.outcome).toMatchObject({ state: 'succeeded' });
+  expect(started.remote).toHaveBeenCalledOnce();
+  expect(started.sessionInput.enqueue).toHaveBeenCalledWith(expect.objectContaining({ sessionId: started.startedSessionId, targetMachineId: started.receiver }));
+});
+
+it.each([
+  { principal: 'agent', code: 'machine_reach_denied' },
+  { principal: 'api', code: 'workflow_api_token_remote_session_requires_lead' },
+] as const)('refuses remote fresh Session placement outside the admitted $principal reach before touching the destination', async ({ principal, code }) => {
+  const refused = await startWorkflowWithSelectedFreshSession({ mode: 'plain', placement: 'participant',
+    lead: 'shared-lead', leadOwner: accountId, principal });
+  expectFreshSessionPlacementRefusal(refused, code);
+});
+
+it.each(['agent', 'api'] as const)('constrains automatic fresh Session placement to Machines admitted for the %s requester', async principal => {
+  const lead = 'shared-lead';
+  const started = await startWorkflowWithSelectedFreshSession({ mode: 'plain', placement: 'pool', lead, leadOwner: accountId, principal });
+  const allowedMachineIds = principal === 'agent' ? [lead, 'agent-approved-alternate'] : [lead];
+  expect(started.poolRequests).toEqual([expect.objectContaining({ purpose: 'workflow', poolId: started.poolId })]);
+  expect(started.poolRequests[0]).toHaveProperty('allowedMachineIds', expect.arrayContaining(allowedMachineIds));
+  expect(started.poolRequests[0]).toHaveProperty('allowedMachineIds.length', allowedMachineIds.length);
+  expect(started.outcome).toMatchObject({ state: 'succeeded' });
+  expect(started.destinationReads).not.toContain(started.receiver);
+  expect(started.prepareTarget).not.toHaveBeenCalled();
+  expect(started.remote).not.toHaveBeenCalled();
+  expect(started.local).toHaveBeenCalledOnce();
+  expect(started.sessionInput.enqueue).toHaveBeenCalledWith(expect.objectContaining({ sessionId: started.startedSessionId, targetMachineId: lead }));
 });
 
 it.each(['fresh', 'retained', 'rejoined', 'lost-claim', 'lost-correspondence-reply', 'terminal-write-lost', 'terminal-expired', 'parent-write-lost', 'miswired', 'requester-home', 'requester-home-reconstructed', 'permanent-refusal', 'missing-requester-profile',

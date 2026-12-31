@@ -332,6 +332,27 @@ describe('resolveWorkflowWorkspace', () => {
       .toEqual({ ok: false, code: 'workspace_conflict' });
   });
 
+  it('records a fresh Session destination before dispatch and preserves it when reclaimed', async () => {
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const runId = 'fresh-remote-session';
+    const key = workflowInvocationKey({ runId, blockId: 'worker', scope: [], attempt: 0 });
+    const invocation = await store.ensureIntent({ key, recordId: 'worker-record', runId, blockId: 'worker',
+      blockKind: 'step', path: { blockId: 'worker', scope: [] }, attempt: 0, acceptedAtMs: 1, lifecycle: 'admitting' });
+    const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: {}, blocks: [] };
+    const resolve = createCoordinatorWorkspaceResolver({ store, projectWorkspace: project, scm: {
+      verifyRecordedWorkspace: async workspace => workspace.machineId === project.machineId ? 'available' : 'missing',
+    } });
+    const freshSessionWorkspace = { machineId: 'pool-machine', directory: '/pool/work' };
+    const request = { runId, definition, step: { id: 'worker' }, invocation, scope: [],
+      producerBinding: noProducerBinding, freshSessionWorkspace };
+    const expected = { ok: true, workspace: { ...freshSessionWorkspace, checkoutRootPath: '/pool/work' } };
+    expect(await resolve(request)).toEqual(expected);
+    const recorded = await store.read(key);
+    if (!recorded) throw new Error('Missing retained remote Session workspace');
+    expect(recorded.workspace).toEqual({ descriptor: expected.workspace, sessionCreationKey: 'workflow:fresh-remote-session:worker-record' });
+    expect(await resolve({ ...request, invocation: recorded, freshSessionWorkspace: undefined })).toEqual(expected);
+  });
+
   it('refuses a selected base revision absent from the Git checkout before creating a worktree', async () => {
     const fixture = await createTemporaryGitProject();
     try {

@@ -1,16 +1,102 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { basename, dirname, join } from 'node:path';
+import { describe, expect, it, vi } from 'vitest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
-import { SessionCreationTargetPreparationRequestV1Schema, SessionCreationTargetPreparationResultV1Schema } from '@happier-dev/protocol';
+import {
+  SessionCreationTargetPreparationRequestV1Schema, SessionCreationTargetPreparationResultV1Schema,
+  type ActionExecutorContext, type SessionCreationTargetPreparationRequestV1,
+} from '@happier-dev/protocol';
+import { SessionSpawnNewInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
-import { deriveSessionCreationTagV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
+import { deriveSessionCreationTagV1, deriveWorkflowSessionCreationTag } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
+import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
+import * as machineRpc from '@/session/transport/rpc/machineRpc';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 
+import { prepareSessionCreationTarget } from './prepareSessionCreationTarget';
 import { registerSessionCreationTargetPreparationRpc } from './registerSessionCreationTargetPreparationRpc';
 
 describe('registerSessionCreationTargetPreparationRpc', () => {
+  it('prepares the selected Machine folder for a Workflow Session and carries a target refusal through', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-workflow-target-folder-'));
+    const executionTarget = { serverId: 'workflow-home', machineId: 'receiving-machine' };
+    const receivingHome = join(root, 'receiving-home');
+    const receivingServerDir = join(root, 'receiving-server');
+    const receivingFolder = join(receivingHome, 'project');
+    const rpc = new RpcHandlerManager({ scopePrefix: executionTarget.machineId, encryptionMode: 'plain', logger() {} });
+    registerSessionCreationTargetPreparationRpc({
+      rpcHandlerManager: rpc,
+      prepare: input => prepareSessionCreationTarget({
+        ...input, env: { ...process.env, HOME: receivingHome, USERPROFILE: receivingHome }, activeServerDir: receivingServerDir,
+      }),
+      onDirectoryPreflightRefused: () => {},
+    });
+    // The test replaces the socket hop only. Both receiving RPCs and the
+    // target filesystem/managed-directory owners below the hop stay real.
+    const remoteRpc = vi.spyOn(machineRpc, 'callExactMachineRpc').mockImplementation(async call => {
+      if (call.machineId !== executionTarget.machineId) throw new Error('RPC went to the wrong Machine');
+      return await rpc.invokeLocal(call.method, call.request, { signal: call.signal });
+    });
+    const creationKey = 'workflow:away:step';
+    const sessionCreationTag = deriveWorkflowSessionCreationTag(executionTarget.serverId, 'away-run', creationKey);
+    const credentials = { token: 'test-token', encryption: null, credentialProvenance: 'stored_session' as const };
+    const deps = createCliActionDeps({ credentials, token: credentials.token, sessionId: 'workflow-lead',
+      mode: 'plain', ctx: null, serverId: executionTarget.serverId, serverHttpBaseUrl: 'https://home.test' });
+    const prepare = (directory: SessionCreationTargetPreparationRequestV1['directory']) =>
+      deps.prepareSessionSpawnTarget({ executionTarget, directory, sessionCreationTag });
+    try {
+      await mkdir(receivingFolder, { recursive: true });
+      await writeFile(join(receivingHome, 'file'), 'not a directory');
+      await expect(prepare({ kind: 'path', path: '~/project' })).resolves.toEqual({
+        ok: true, preparedTarget: { ok: true, directory: receivingFolder, directoryKind: 'path',
+          directoryCreationRequired: false, checkout: null },
+      });
+      await expect(prepare({ kind: 'path', path: '~/file' })).resolves.toMatchObject({
+        ok: false, result: { type: 'error', retryable: false, launchError: { code: 'workspace_not_directory' } },
+      });
+      const managed = await prepare({ kind: 'managed' });
+      expect(managed).toMatchObject({ ok: true, preparedTarget: { ok: true, directoryKind: 'managed',
+        directoryCreationRequired: false, checkout: null } });
+      if (!managed.ok || !managed.preparedTarget) throw new Error('Missing target-owned managed folder');
+      expect(dirname(managed.preparedTarget.directory)).toBe(join(receivingServerDir, 'session-directories'));
+      expect(basename(managed.preparedTarget.directory)).toMatch(/^[a-f0-9]{64}$/);
+      await expect(access(managed.preparedTarget.directory)).rejects.toMatchObject({ code: 'ENOENT' });
+      await expect(prepare({ kind: 'managed' })).resolves.toEqual(managed);
+
+      const preflightRecordedFolder = (
+        directory: SessionCreationTargetPreparationRequestV1['directory'],
+        workflowSessionStartDirectory: string,
+      ) => {
+        const input = SessionSpawnNewInputV2Schema.parse({ creationKey, executionTarget, directory,
+          organizationPlacement: { folderId: null, tagIds: [] },
+          agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } });
+        const context = {
+          surface: 'agent', authority: 'account_automation', serverId: executionTarget.serverId,
+          workflowSessionStartDirectory,
+          actionCaller: { kind: 'workflowRun', runId: 'away-run',
+            authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' } },
+        } satisfies ActionExecutorContext & { workflowSessionStartDirectory: string };
+        return deps.sessionSpawnNewDirectoryApprovalPreflight!({ input, context });
+      };
+      const targetChanged = { type: 'error',
+        result: { type: 'error', code: 'target_unavailable', retryable: false } };
+      await expect(preflightRecordedFolder({ kind: 'managed' }, receivingFolder)).resolves.toEqual(targetChanged);
+      await expect(preflightRecordedFolder({ kind: 'managed' }, managed.preparedTarget.directory)).resolves.toMatchObject({
+        type: 'not_required', preparedTarget: managed.preparedTarget,
+      });
+      await expect(preflightRecordedFolder({ kind: 'path', path: '~/project' },
+        managed.preparedTarget.directory)).resolves.toEqual(targetChanged);
+      await expect(preflightRecordedFolder({ kind: 'path', path: '~/project' }, receivingFolder)).resolves.toMatchObject({
+        type: 'not_required', preparedTarget: { directory: receivingFolder },
+      });
+      await expect(deps.prepareSessionSpawnTarget({
+        executionTarget: { ...executionTarget, serverId: 'other-home' },
+        directory: { kind: 'managed' },
+        sessionCreationTag,
+      })).resolves.toEqual({ ok: false, result: { type: 'error', code: 'target_unavailable', retryable: false } });
+    } finally { remoteRpc.mockRestore(); await rm(root, { recursive: true, force: true }); }
+  });
   it('keeps materializing preparation private while permitting a shared directory read', async () => {
     // Home admission is the substituted boundary; the registered read-only
     // preparation owner still decides which directory requests are permitted.

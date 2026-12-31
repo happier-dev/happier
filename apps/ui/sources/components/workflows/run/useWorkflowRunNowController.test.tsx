@@ -724,6 +724,7 @@ describe('useWorkflowRunNowController', () => {
       await hook.getCurrent().runNow({ runId: RUN_ID, source,
         project: { directory: '~', sessionPlacement: { kind: 'pool', homeId: 'srv_workflow_a', poolId, projectFiles: { kind: 'none' } } } });
     });
+    expect(startInput()).toMatchObject({ newSessionPlacement: { kind: 'pool', homeId: 'srv_workflow_a', poolId } });
     expect(resolves).toEqual([expect.objectContaining({ poolId, purpose: 'workflow' })]);
     expect(executeMock).toHaveBeenCalledTimes(1);
     expect(executeMock.mock.calls[0]?.[0].target).toEqual({ kind: 'machine', machineId: 'machine-1',

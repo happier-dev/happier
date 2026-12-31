@@ -27870,6 +27870,8 @@ const zhHans = translated(workflowValueReferenceTranslations.zh, {
         replayValueChanged: '前面步骤使用的某个值已更改，因此无法重用它们的结果。请恢复原来的值，或从头运行工作流。',
         replayStepNotContinuable: '此步骤要在一个从先前运行中重用的步骤的会话或文件夹中继续，但已无法使用。请改为从那个更早的步骤开始。',
         testEventValueMissing: '此步骤使用了事件中的值。请选择一个事件来测试，或输入该值。',
+        encryptedRemoteSessionRequiresOwnLead: '此工作流在他人的电脑上运行，因此无法在另一台电脑上启动加密会话。请在同一台电脑上运行此步骤，或在你自己的电脑上启动工作流。',
+        apiTokenRemoteSessionRequiresLead: '此工作流是用 API 令牌启动的，因此只能在运行它的电脑上启动会话。请在那台电脑上运行此步骤，或在 Happier 中启动工作流。',
         databaseFindingTriggerChanged: "再次启动服务以使用修改后的触发器",
         deploymentInvalid: "部署设置未被接受。",
         projectScriptNotFound: "此项目没有这个名称的脚本。请将它添加到项目的脚本中，或在此步骤中选择其他脚本。",

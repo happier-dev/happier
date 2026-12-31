@@ -147,7 +147,11 @@ function prepareSessionSpawnCreationIdentity(
   ctx: ActionExecutorContext,
   discussionParticipant?: z.infer<typeof SessionDiscussionParticipantV1Schema> | null,
 ): Readonly<{ ok: true; creationKey: string; sessionCreationTag: string }> | ActionExecuteFailure {
-  const creationKey = discussionParticipant?.participantSlotId ?? resolveSessionSpawnCreationKeyV1(data.creationKey, ctx.actionRequestId);
+  const binding = ctx.externalActionExecutionAuthorization?.binding;
+  const workflowStartLeaf = binding?.workflowActionOrigin?.sessionStartLeaf;
+  // Away Workflow starts use the committed key even when the new Session fills a Discussion slot.
+  const creationKey = (!workflowStartLeaf ? discussionParticipant?.participantSlotId : undefined)
+    ?? resolveSessionSpawnCreationKeyV1(data.creationKey, ctx.actionRequestId);
   if (!creationKey) return invalidSpawnParameters;
 
   if (
@@ -198,9 +202,9 @@ function prepareSessionSpawnCreationIdentity(
     : ctx.authority === 'present_user'
     ? PRESENT_USER_SESSION_CREATION_NAMESPACE
     : null;
-  const workflowCreationTag = !discussionParticipant && ctx.actionCaller?.kind === 'workflowRun' && normalizeId(ctx.serverId)
-    ? deriveWorkflowSessionCreationTag(normalizeId(ctx.serverId), ctx.actionCaller.runId, creationKey) : null;
-  const binding = ctx.externalActionExecutionAuthorization?.binding;
+  const workflowCreationHome = normalizeId(workflowStartLeaf ? binding?.serverIdentityId : ctx.serverId);
+  const workflowCreationTag = (workflowStartLeaf || !discussionParticipant) && ctx.actionCaller?.kind === 'workflowRun' && workflowCreationHome
+    ? deriveWorkflowSessionCreationTag(workflowCreationHome, ctx.actionCaller.runId, creationKey) : null;
   const prepareIdentity = binding ? deriveDeploymentPrepareSessionCreationIdentityV1(binding) : null;
   // The receiving host verified the signed Start against the opened input. Its
   // first Pending message and Session birth share the identity Home admitted.
@@ -284,6 +288,7 @@ export function buildSessionSpawnNewArgs(
     args.creationAuthorization = { token: ctx.externalActionExecutionAuthorization.token };
   }
   assignIfDefined(args, 'workDepth', ctx.agentStartWorkDepth);
+  assignIfDefined(args, 'environmentVariables', ctx.workflowSessionStartRuntime?.environmentVariables);
   if (discussionParticipant) {
     args.originKind = 'discussion';
     args.discussionParticipant = discussionParticipant;

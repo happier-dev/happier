@@ -777,7 +777,9 @@ export async function runHostActionOperation(
   const resume = request.resume;
   const workflowCaller = context.actionCaller?.kind === 'workflowRun'
     || Boolean(context.externalActionExecutionAuthorization?.binding.workflowActionOrigin);
-  const workflowOperationReceipt = isMachineSetupOperationActionIdV1(request.actionId);
+  const workflowOperationReceipt = isMachineSetupOperationActionIdV1(request.actionId)
+    || isSessionSpawnNewActionIdV1(request.actionId)
+      && context.externalActionExecutionAuthorization?.binding.workflowActionOrigin?.sessionStartLeaf !== undefined;
   // Spawn's declared receipt carries the child or the owner's refusal. The
   // runner already handles terminal and committed-Session observation for it.
   const toolOperationReceipt = (context.surface === 'agent' || context.surface === 'mcp')

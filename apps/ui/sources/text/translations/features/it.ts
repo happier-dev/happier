@@ -27994,6 +27994,8 @@ const it = translated(workflowValueReferenceTranslations.it, {
         replayValueChanged: 'Un valore usato dai passaggi precedenti è cambiato, quindi i loro risultati non possono essere riutilizzati. Ripristina il valore precedente oppure esegui il flusso di lavoro dall’inizio.',
         replayStepNotContinuable: 'Questo passaggio continua nella sessione o nella cartella di un passaggio riutilizzato da un’esecuzione precedente, a cui non può più accedere. Parti invece da quel passaggio precedente.',
         testEventValueMissing: 'Questo passaggio usa un valore di un evento. Scegli un evento con cui provarlo o inserisci il valore.',
+        encryptedRemoteSessionRequiresOwnLead: 'Questo workflow è in esecuzione sul computer di un’altra persona, quindi non può avviare una sessione crittografata su un computer diverso. Esegui questo passaggio sullo stesso computer o avvia il workflow su uno dei tuoi.',
+        apiTokenRemoteSessionRequiresLead: 'Questo workflow è stato avviato con un token API, quindi può avviare sessioni solo sul computer su cui è in esecuzione. Esegui questo passaggio lì o avvia il workflow in Happier.',
         databaseFindingTriggerChanged: "Avvia di nuovo il servizio per usare il trigger modificato",
         deploymentInvalid: "Le impostazioni di deploy non sono state accettate.",
         projectScriptNotFound: "Questo progetto non ha uno script con questo nome. Aggiungilo agli script del progetto o scegline un altro in questo passaggio.",

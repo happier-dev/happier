@@ -798,7 +798,9 @@ export async function resolveMachinePool(params: Readonly<{
     if (!stored) return { ok: false, error: { code: "pool_not_found" } };
     if ('error' in stored) return { ok: false, error: { code: stored.error } };
     const poolId = stored.id;
-    const existingOnly = params.existingOnly || (pressPurpose !== undefined
+    const allowedMachineIds = 'allowedMachineIds' in params.input ? new Set(params.input.allowedMachineIds) : undefined;
+    const connectedOnly = allowedMachineIds !== undefined;
+    const existingOnly = connectedOnly || params.existingOnly || (pressPurpose !== undefined
         && (pressPurpose !== 'workflow' || stored.accountId !== params.accountId));
     const presets = stored.presetMembers.filter(member => member.enabled);
     const machines = stored.members.filter(member => member.enabled);
@@ -811,7 +813,8 @@ export async function resolveMachinePool(params: Readonly<{
         ...presets.flatMap(({ presetId, priorityTier, enabled }) => startedPoolMachines(stored, presetId)
             .map(started => ({ ...started, presetId, priorityTier, enabled }))),
         // One that serves only the Run it was made for takes no other work. Its place still counts toward the maximum.
-    ].filter(({ machine }) => pressPurpose ? machine.accountId === stored.accountId : takesMachinePoolWork(params.accountId, machine));
+    ].filter(({ machineId, machine }) => (!allowedMachineIds || allowedMachineIds.has(machineId))
+        && (pressPurpose ? machine.accountId === stored.accountId : takesMachinePoolWork(params.accountId, machine)));
     const pressAccess = pressPurpose === undefined ? undefined : await inReadSnapshot(async tx => {
         const ids = computers.filter(({ machine, deleting }) => !deleting && !readPoolMemberIneligibility(machine)).map(member => member.machineId);
         const access = await resolveEffectiveMachineAccessClassesInTx(tx, ids, params.accountId);
@@ -829,7 +832,7 @@ export async function resolveMachinePool(params: Readonly<{
         ...(stored.maximumCpuBusyPercent === null ? {} : { maximumCpuBusyPercent: stored.maximumCpuBusyPercent }),
         ...(stored.minimumFreeMemoryPercent === null ? {} : { minimumFreeMemoryPercent: stored.minimumFreeMemoryPercent }),
     };
-    const pressure = 'io' in params && !('workspace' in params.input) ? await observeMachinePoolPressure({
+    const pressure = 'io' in params && !('workspace' in params.input) && !connectedOnly ? await observeMachinePoolPressure({
         ...presenceTarget, io: params.io, policy: { poolId, ...pressureLimits },
     }) : undefined;
     pressure?.release();
@@ -841,7 +844,7 @@ export async function resolveMachinePool(params: Readonly<{
     if (inventory.state !== 'known' && availableMachineIds.size === 0) {
         return { ok: true, value: { kind: "unavailable", poolId, reason: "presence_unavailable" } };
     }
-    if (availableMachineIds.size === 0 && presets.length === 0 && pressPurpose === undefined) {
+    if (availableMachineIds.size === 0 && (connectedOnly || (presets.length === 0 && pressPurpose === undefined))) {
         return { ok: true, value: { kind: "unavailable", poolId, reason: "no_available_machine" } };
     }
     const placement = {
@@ -883,7 +886,7 @@ export async function resolveMachinePool(params: Readonly<{
     const selected = await inReadSnapshot(tx => selectMachinePoolSessionComputerInTx(tx, {
         ...placement, repositoryPresentMachineIds: localRepositoryMachineIds,
         startOrigin, fullMachineIds: pressure?.fullMachineIds,
-        existingOnly, homeCompute,
+        existingOnly, homeCompute, connectedOnly,
     }));
     if (selected.kind !== 'resolved') return { ok: true, value: selected };
     return { ok: true, value: { ...selected,

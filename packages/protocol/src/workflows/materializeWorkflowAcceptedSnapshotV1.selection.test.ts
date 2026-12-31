@@ -1631,9 +1631,13 @@ describe('accepted Workflow selection bindings', () => {
     expect(() => resolveWorkflowAcceptedStepSelectionV1(accepted.materializedLeaves[0]!, {
       kind: 'model', launch: { ...launch, directory: { kind: 'path', path: '/different' } },
     }, accepted.inputs)).toThrow(expect.objectContaining({ code: 'invalid_input' }));
-    expect(await materialize({ definition: authored, context: { ...context, inputs: { reviewers: [{
-      kind: 'model', launch: { ...launch, executionTarget: { ...launch.executionTarget, machineId: 'other-machine' } },
-    }] } } })).toMatchObject({ ok: false, error: { code: 'target_unavailable' } });
+    const remote = { kind: 'model', launch: { ...launch,
+      executionTarget: { ...launch.executionTarget, machineId: 'other-machine' } } };
+    expect(await materialize({ definition: authored, context: { ...context, inputs: { reviewers: [remote] } },
+      effects: { resolveTargetAvailability: available, readLaunchProfile: async () => emptyProfile('review-profile') } }))
+      .toMatchObject({ ok: true, snapshot: { materializedLeaves: [{ participantBindings: {
+        selections: [{ participant: remote }],
+      } }] } });
     const empty = await materialize({ definition: authored, context: { ...context, inputs: { reviewers: [] } } });
     expect(empty).toMatchObject({ ok: true, snapshot: { materializedLeaves: [{ participantBindings: { selections: [] } }] },
       agentStartLeaves: [] });

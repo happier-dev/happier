@@ -412,6 +412,8 @@ export async function requestSessionStop(params: Readonly<{
   signal?: AbortSignal;
   credentials: StoredCredentials;
   idOrPrefix: string;
+  /** Recovery binds this exact Session ID to its recorded Machine. */
+  expectedMachineId?: string;
   serverFeaturesSnapshot?: CliServerFeaturesSnapshot;
   externalAction?: Parameters<typeof callMachineRpc>[0]['externalAction'];
   /** The Action host supplies its existing exact-Machine dispatch owner. */
@@ -431,6 +433,7 @@ export async function requestSessionStop(params: Readonly<{
     reason: 'session-control',
     credentials: params.credentials,
     idOrPrefix: params.idOrPrefix,
+    ...(params.expectedMachineId === undefined ? {} : { exact: true }),
     ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}),
     ...(signal ? { signal } : {}),
     ...(params.serverFeaturesSnapshot ? { serverFeaturesSnapshot: params.serverFeaturesSnapshot } : {}),
@@ -466,6 +469,9 @@ export async function requestSessionStop(params: Readonly<{
         },
       };
     }
+    if (params.expectedMachineId !== undefined && rawSession.id !== resolved.sessionId) {
+      return { ok: false, code: 'session_not_found' };
+    }
     phase = 'read_account_currentness';
     const localStop = params.localOwningMachineStop;
     const stopAdmission = params.externalAction?.context.externalActionExecutionAuthorization?.binding.sessionStopAdmission;
@@ -478,7 +484,7 @@ export async function requestSessionStop(params: Readonly<{
       : await readStopOwningMachine({ credentials: params.credentials, rawSession,
         ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}),
         ...(signal ? { signal } : {}) });
-    if (!owningMachine.ok) {
+    if (!owningMachine.ok || params.expectedMachineId !== undefined && owningMachine.machineId !== params.expectedMachineId) {
       return {
         ok: true,
         sessionId: resolved.sessionId,

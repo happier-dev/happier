@@ -185,9 +185,10 @@ export type WorkflowRunNowController = Readonly<{
 }>;
 
 type WorkflowRunStartContent = Pick<WorkflowRunNowRequest, 'source' | 'subject' | 'metadata' | 'managedCreation' | 'inputs' | 'roleOverrides' | 'testSelection'
-    | 'executionTarget' | 'observationComparison' | 'onComplete' | 'origin'> & Readonly<{ runId: string }>;
+    | 'executionTarget' | 'observationComparison' | 'onComplete' | 'origin' | 'project'> & Readonly<{ runId: string }>;
 
 function readWorkflowRunStartInput(request: WorkflowRunStartContent): WorkflowRunStartRequestV1 {
+    const pool = request.project && isWorkflowPoolProject(request.project) ? request.project.sessionPlacement : undefined;
     // Retain the exact transport snapshot, including permissive ingress data,
     // rather than the composer's mutable objects across an unknown outcome.
     return WorkflowRunStartRequestV1Schema.parse(projectNativeJsonValueForTransport({
@@ -203,6 +204,7 @@ function readWorkflowRunStartInput(request: WorkflowRunStartContent): WorkflowRu
             ? {}
             : { executionTarget: request.executionTarget }),
         ...(request.observationComparison === undefined ? {} : { observationComparison: request.observationComparison }),
+        ...(pool ? { newSessionPlacement: { kind: pool.kind, homeId: pool.homeId, poolId: pool.poolId } } : {}),
         ...(request.onComplete === undefined ? {} : { onComplete: request.onComplete }),
         ...(request.origin === undefined ? {} : { origin: request.origin }),
     }));

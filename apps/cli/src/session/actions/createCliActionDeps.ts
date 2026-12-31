@@ -5,6 +5,7 @@ import { realpath } from 'node:fs/promises';
 import { isUnapprovedWorkForAnotherPersonV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { readHostedArtifactPublicationSessionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { resolveConfinedArtifactRunDirectory, type ArtifactWorkspaceCaller, type ResolveWorkspacePublishCaller } from './publishArtifactFromWorkspaceFile';
+import type { PrepareSessionSpawnTarget } from '@/session/creation/prepareSessionSpawnTarget';
 import { readAcceptedSealedReviewWorkflow } from '@/daemon/sessionEncryption/acceptedWorkflowRunAuthorization';
 import { deriveAdmittedDetachedReviewIdV1 } from '@happier-dev/protocol/reviews/reviewStart';
 import { readHostReviewedChildRootV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
@@ -345,6 +346,7 @@ function readConfigOptionsRecord(value: unknown): Record<string, SpawnConfigOpti
 }
 
 export type CliActionDeps = ActionExecutorDeps & Required<Pick<ActionExecutorDeps, 'sessionSpawnNew' | 'sessionSendMessage' | 'sessionList' | 'daemonMemorySearch' | 'daemonMemoryEnsureUpToDate' | 'executionRunStart' | 'agentsModelsList' | 'sessionActivityGet' | 'executionRunList' | 'detachedExecutionRunSend' | 'executionRunWait' | 'executionRunGet' | 'sessionFork' | 'daemonMemoryGetWindow' | 'sessionOpen' | 'sessionRollback'>> & Readonly<{
+  prepareSessionSpawnTarget: PrepareSessionSpawnTarget;
   prepareNativeGoalOwner: (signal?: AbortSignal) => Promise<void>;
   prepareSessionInitialAutomations: CliWorkflowFamily['prepareSessionInitialAutomations'];
   recordArtifactReturn: ReturnType<typeof createCliArtifactsActionDeps>['recordArtifactReturn'];
@@ -2891,6 +2893,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
     readCrewRecipientChoices: async (...args) => (await loadSpawnActionDeps()).readCrewRecipientChoices(...args),
     readCrewRunSetupConnectedServiceFacts: async (...args) => (await loadSpawnActionDeps()).readCrewRunSetupConnectedServiceFacts(...args),
     prepareSessionSpawnNewInput: async (...args) => (await loadSpawnActionDeps()).prepareSessionSpawnNewInput!(...args),
+    prepareSessionSpawnTarget: async (...args) => (await loadSpawnActionDeps()).prepareSessionSpawnTarget(...args),
     sessionSpawnNewDirectoryApprovalPreflight: async (...args) => (await loadSpawnActionDeps()).sessionSpawnNewDirectoryApprovalPreflight!(...args),
     sessionSpawnNew: async (...args) => (await loadSpawnActionDeps()).sessionSpawnNew(...args),
     ...(artifactApprovalStore ?? {}),

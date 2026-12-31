@@ -1,3 +1,4 @@
+import { readSessionPlacementProjectFilesV1 } from '@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1';
 import { DISCUSSION_READ_ACTION_ID_V1 } from '@happier-dev/protocol/discussions/actionIds';
 import { WORK_SPENDING_LIMIT_REACHED_V1 } from '@happier-dev/protocol/automations/automationTriggerDispositionV1';
 import { resolveWorkSpendingLimitPeriodV1 } from '@happier-dev/protocol/usage/workSpendingLimitV1';
@@ -5,6 +6,7 @@ import { scheduledWorkSpendingLimitUsageActions } from '@/api/checkScheduledWork
 import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { workflowRetryNeedsConsentV1 } from '@happier-dev/protocol/workflows/workflowRetryV1';
+import { projectSessionSpawnNewRefusalFailureV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { readAutomationCalendarInputTime } from '@happier-dev/protocol/automations/automationSchedule';
 import type { WorkflowRunReviewEntry } from '@/notifications/activity/dispatchWorkflowRunUpdateNotification';
 import { readWorkflowLocatorRepairTargetV1 } from '@happier-dev/protocol/workflows/workflowLocatorRepairV1';
@@ -101,7 +103,8 @@ import { projectWorkflowRepositoryDefinitionV1, resolveWorkflowDefinitionRefV1, 
 import type { WorkflowRepositoryDefinitionGetResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { bindReviewWorkflowTurnScopeV1, readAdmittedReviewWorkflowDocumentV1, REVIEW_AND_CONVERGE_BUILTIN_ID } from '@happier-dev/protocol/workflows/builtins/reviewAndConverge';
 import { deriveWorkflowDestinationsV1 } from '@happier-dev/protocol/workflows/workflowDestinationsV1';
-import { placeWorkflowPoolRunV1, WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1, WorkflowWorkspaceResolutionV1Schema } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
+import { placeWorkflowPoolRunV1, readWorkflowStepSessionCreationKey, WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1, WORKFLOW_API_TOKEN_REMOTE_SESSION_REQUIRES_LEAD_V1,
+  WORKFLOW_ENCRYPTED_REMOTE_SESSION_REQUIRES_OWN_LEAD_V1, WORKFLOW_PROJECT_FILES_COPY_UNAVAILABLE_V1, WorkflowWorkspaceResolutionV1Schema } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import { countWorkflowStepsV1, rewriteWorkflowBlockReferences } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { workflowTriggerDisplayNameV1 } from '@happier-dev/protocol/workflows/workflowStepLabel';
 import { resolveWorkflowRunTestSelectionV1 } from '@happier-dev/protocol/workflows/workflowStartPreparationV1';
@@ -144,6 +147,12 @@ import { readWorkflowDiscussionRoundBindingV1, WorkflowDiscussionRoundProjectRes
 import { getRandomBytes } from '@/api/encryption';
 import { isAxiosError } from 'axios';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import axios from '@/api/client/credentialAxios';
+import { machinePoolActionEndpointPathV1 } from '@happier-dev/protocol/machines/pools/actionsV1';
+import { listCurrentAccountMachines } from '@/api/machine/resolveCurrentAccountMachineTarget';
+import { deriveWorkflowSessionCreationTag } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
+import { MachinePoolErrorV1Schema, MachinePoolResolveResultV1Schema } from '@happier-dev/protocol/machines/pools/v1';
+import { readMachineReachDenialDetailsV1 } from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
 import { createManagedPresetHydrator } from '@/machines/managed/presetHydration';
 import { readManagedMachineReads } from '@/machines/managed/readManagedMachine';
 import { isManagedOpaquePresetReadV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
@@ -189,6 +198,7 @@ import {
   type WorkflowCoordinatorStore,
   type WorkflowAcceptedAuthorizationCurrentness,
   type WorkflowStepExecutor,
+  type WorkflowStepPreparer,
 } from './coordinator';
 import { publishWorkflowTestFilm, takeWorkflowTestStill } from './workflowRunFilms';
 import { createWorkflowHomeOriginInput, createWorkflowRunStorageClient } from './workflowRunStorageClient';
@@ -219,7 +229,7 @@ import { createCliApprovalsArtifactStore } from '@/session/actions/approvals/art
 import { createDiscussionReplyReturnPublisher } from '@/discussions/discussionReplyReturnPublisher';
 import { buildWorkflowActionContext } from './workflowActionContext';
 import { renderWorkflowRoleInstructions } from './workflowStepInstructions';
-import { createWorkflowStepAdmissionWitness, workflowActionUsesStepAdmissionWitness, workflowRunHasConsent } from './workflowActionAdmission';
+import { createWorkflowStepAdmissionWitness, readWorkflowSessionStartVisibleTeamId, workflowActionUsesStepAdmissionWitness, workflowRunHasConsent } from './workflowActionAdmission';
 import { deriveWorkflowDiscussionReplyLocalIdV1 } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
 import { deriveSessionMessageReplyReturnLocalIdV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 import {
@@ -2698,6 +2708,8 @@ export type WorkflowProductionExecutionDeps = Readonly<{
   credentials: StoredCredentials;
   readTryItView?: import('./reviewTryItReport').ReadReviewTryItViewFacts;
   sessionStartup?: import('./sessionStepExecutor').WorkflowSessionStartup;
+  remoteSessionStartup?: import('./sessionStepExecutor').WorkflowRemoteSessionStartup;
+  prepareFreshSessionTarget?: import('@/session/creation/prepareSessionSpawnTarget').PrepareSessionSpawnTarget;
   /** Stable Home identity used by Account-scoped domain rows. */
   serverIdentityId?: string;
   /** Device-local profile/routing key used by Session and Action transports. */
@@ -5030,7 +5042,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
     const isAcceptedStep = (creationKey: string) => durableStore.resolveAdmittedStep(accepted, creationKey);
     const sessionStartup: typeof startSession = startSession && (request => startSession({ ...request, isAcceptedStep }));
     // An encrypted Run seals its Team. For a pressed Run Home supplies only that admitted Team's Session policy.
-    const visibleTeamId = encryption.runCrypto.mode === 'e2ee' ? accepted.visibleTeamId : initial.keyCensus.visibleTeamId;
+    const visibleTeamId = readWorkflowSessionStartVisibleTeamId(encryption.runCrypto.mode, accepted, initial.keyCensus);
     let pressedTeamPolicy: TeamSessionCreationPolicyV1 | null | undefined;
     if (params.execution.enrolledRunAdmission?.pressed && visibleTeamId) {
       const teamSnapshot = initial.pressedTeamPolicy === undefined && claimedSnapshot
@@ -5038,6 +5050,84 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         : initial;
       pressedTeamPolicy = teamSnapshot.keyCensus.visibleTeamId === visibleTeamId ? teamSnapshot.pressedTeamPolicy ?? null : null;
     }
+    const stepPlacement = accepted.workspaceTarget.newSessionPlacement;
+    const { machineDriveReach, machineDriveReachCallerMachineId, principal } = accepted.authorization;
+    const callerMachineId = machineDriveReachCallerMachineId ?? null;
+    const admission = claim.machineAdmission;
+    const remoteStartRefusal = principal.kind === 'api' ? WORKFLOW_API_TOKEN_REMOTE_SESSION_REQUIRES_LEAD_V1
+      : encryption.runCrypto.mode === 'e2ee' && admission && admission.actorAccountId !== admission.custodianAccountId
+        ? WORKFLOW_ENCRYPTED_REMOTE_SESSION_REQUIRES_OWN_LEAD_V1 : undefined;
+    const reachableMachines = machineDriveReach?.kind === 'machines' ? machineDriveReach.machineIds
+      : machineDriveReach?.kind === 'own_machine' ? (callerMachineId ? [callerMachineId] : []) : undefined;
+    const allowedMachineIds = remoteStartRefusal
+      ? [params.machineId].filter(machineId => !reachableMachines || reachableMachines.includes(machineId))
+      : reachableMachines;
+    const selectPoolMachine = async (poolId: string, requestKey: string, signal?: AbortSignal) => {
+      const response = await axios.post<unknown>(
+        `${resolveServerHttpBaseUrl()}${machinePoolActionEndpointPathV1('machines.pools.resolve')}`, {
+          purpose: 'workflow', poolId, requestKey,
+          ...(allowedMachineIds === undefined ? {} : { allowedMachineIds }),
+        }, {
+          headers: { Authorization: `Bearer ${params.execution.credentials.token}` },
+          signal, validateStatus: () => true,
+        },
+      );
+      const refusal = MachinePoolErrorV1Schema.safeParse(response.data);
+      if (refusal.success) throw new WorkflowSessionCompositionError(refusal.data.code);
+      const selection = MachinePoolResolveResultV1Schema.safeParse(response.data);
+      if (!selection.success || selection.data.poolId !== poolId) throw new WorkflowSessionCompositionError('target_unavailable');
+      if (selection.data.kind === 'resolved') return selection.data.machineId;
+      if (selection.data.kind === 'unavailable' && (selection.data.code || selection.data.reason === 'presence_unavailable')) {
+        throw new WorkflowSessionCompositionError(selection.data.code ?? selection.data.reason);
+      }
+      throw new WorkflowSessionCompositionError(remoteStartRefusal
+        ?? (selection.data.kind === 'unavailable' ? selection.data.reason : 'no_available_machine'));
+    };
+    const prepareFreshSessionPlacement = async (execution: Parameters<WorkflowStepPreparer>[0]) => {
+      if (execution.invocation.workspace?.descriptor || !execution.invocationRecordId) return undefined;
+      const launch = execution.participant?.kind === 'model' ? execution.participant.launch : undefined;
+      const requestId = readWorkflowStepSessionCreationKey(claim.runId, execution.invocationRecordId);
+      const machineId = launch?.executionTarget.machineId
+        ?? (stepPlacement && await selectPoolMachine(stepPlacement.poolId, requestId, execution.signal));
+      if (!machineId) return undefined;
+      if (machineDriveReach && readMachineReachDenialDetailsV1(machineDriveReach, callerMachineId, machineId)) {
+        throw new WorkflowSessionCompositionError('machine_reach_denied');
+      }
+      if (remoteStartRefusal && machineId !== params.machineId) throw new WorkflowSessionCompositionError(remoteStartRefusal);
+      if (machineId === params.machineId) {
+        return launch ? undefined : { machineId, directory: accepted.workspaceTarget.project.directory };
+      }
+      const [receiver] = await listCurrentAccountMachines({
+        credentials: params.execution.credentials, token: params.execution.credentials.token,
+        machineIds: [machineId], projection: 'hostFacts', signal: execution.signal,
+      });
+      if (receiver?.access?.custodian.accountId !== params.accountId) throw new WorkflowSessionCompositionError('target_unavailable');
+      const projectFiles = readSessionPlacementProjectFilesV1(placement, accepted.workspaceTarget.projectFiles);
+      // The Run's existing Project Open can prepare its own checkout. Starting
+      // on another Machine must never substitute an empty folder for those files.
+      if ((projectFiles.projectFiles && projectFiles.projectFiles.kind !== 'none') || projectFiles.projectFilesSource) {
+        throw new WorkflowSessionCompositionError(WORKFLOW_PROJECT_FILES_COPY_UNAVAILABLE_V1);
+      }
+      const serverId = params.execution.serverIdentityId;
+      if (!serverId || !params.execution.remoteSessionStartup || !params.execution.prepareFreshSessionTarget) {
+        throw new WorkflowSessionCompositionError('target_unavailable');
+      }
+      const directory = launch?.directory ?? (execution.execution.conversation?.kind === 'fresh'
+        ? execution.execution.conversation.directory : undefined)
+        ?? { kind: 'path' as const, path: WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1 };
+      const prepared = await params.execution.prepareFreshSessionTarget({
+        executionTarget: { serverId, machineId }, directory,
+        sessionCreationTag: deriveWorkflowSessionCreationTag(serverId, claim.runId, requestId),
+        signal: execution.signal,
+      });
+      if (!prepared.ok) {
+        const failure = projectSessionSpawnNewRefusalFailureV1(prepared.result);
+        throw new WorkflowSessionCompositionError(failure.errorCode, failure.error,
+          undefined, undefined, undefined, failure.failureCause);
+      }
+      return { machineId, directory: prepared.preparedTarget.directory };
+    };
+    const { remoteSessionStartup } = params.execution;
     const freshConversation = createProductionFreshWorkflowSessionConversation({
       credentials: params.execution.credentials,
       serverId: params.execution.serverId,
@@ -5060,6 +5150,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       runStartupScope,
       ...(params.execution.action ? { action: params.execution.action } : {}),
       ...(sessionStartup ? { sessionStartup } : {}),
+      ...(remoteSessionStartup ? { remoteSessionStartup } : {}),
     });
     const resolveFrozenRole = (executionParams: Pick<Parameters<WorkflowStepExecutor>[0], 'role'>) => executionParams.role;
     const homeOrigin = createWorkflowHomeOriginInput(storage);
@@ -5468,6 +5559,8 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
             };
           }
           const preparedStep = await conversations.prepare(executionParams);
+          const freshSessionWorkspace = preparedStep.freshSession ? await prepareFreshSessionPlacement(executionParams) : undefined;
+          if (freshSessionWorkspace) return { preparedStep, freshSessionWorkspace };
           return {
             preparedStep,
             ...(preparedStep.existing

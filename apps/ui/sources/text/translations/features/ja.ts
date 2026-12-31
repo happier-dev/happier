@@ -27930,6 +27930,8 @@ const ja = translated(workflowValueReferenceTranslations.ja, {
         replayValueChanged: '前のステップが使った値が変わったため、結果を再利用できません。値を元に戻すか、ワークフローを最初から実行してください。',
         replayStepNotContinuable: 'このステップは、以前の実行から再利用したステップのセッションまたはフォルダーで続行しますが、もう利用できません。その前のステップから開始してください。',
         testEventValueMissing: 'このステップはイベントの値を使います。テストに使うイベントを選択するか、値を入力してください。',
+        encryptedRemoteSessionRequiresOwnLead: 'このワークフローは他の人のコンピューターで実行されているため、別のコンピューターで暗号化されたセッションを開始できません。このステップを同じコンピューターで実行するか、自分のコンピューターでワークフローを開始してください。',
+        apiTokenRemoteSessionRequiresLead: 'このワークフローは API トークンで開始されたため、実行中のコンピューターでしかセッションを開始できません。このステップをそのコンピューターで実行するか、Happier でワークフローを開始してください。',
         databaseFindingTriggerChanged: "変更したトリガーを使用するには、サービスを再起動してください",
         deploymentInvalid: "デプロイ設定を受け付けられませんでした。",
         projectScriptNotFound: "このプロジェクトには、その名前のスクリプトがありません。プロジェクトのスクリプトに追加するか、このステップで別のスクリプトを選んでください。",

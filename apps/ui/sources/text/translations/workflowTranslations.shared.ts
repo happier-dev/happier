@@ -1475,6 +1475,8 @@ export const en = {
         replayValueChanged: 'A value the earlier steps used has changed, so their results can’t be reused. Put the earlier value back, or run the Workflow from the beginning.',
         replayStepNotContinuable: 'This step continues in the Session or folder of a step reused from an earlier Run, which is no longer open to it. Start from that earlier step instead.',
         testEventValueMissing: 'This step uses a value from an event. Choose an event to test with, or enter the value.',
+        encryptedRemoteSessionRequiresOwnLead: 'This Workflow runs on someone else’s computer, so it can’t start an encrypted Session on a different one. Run this step on the same computer, or start the Workflow on one of yours.',
+        apiTokenRemoteSessionRequiresLead: 'This Workflow was started with an API token, so it can only start Sessions on the computer it runs on. Run this step there, or start the Workflow in Happier.',
         databaseFindingTriggerChanged: "Start the Service again to use the changed trigger",
         deploymentInvalid: "The deployment settings weren’t accepted.",
         projectScriptNotFound: "This project has no script with that name. Add it to the project’s scripts, or choose another one in this step.",

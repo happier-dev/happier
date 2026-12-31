@@ -27891,6 +27891,8 @@ const zhHant = translated(workflowValueReferenceTranslations['zh-Hant'], {
         replayValueChanged: '前面步驟使用的某個值已變更，因此無法重複使用它們的結果。請恢復原來的值，或從頭執行工作流程。',
         replayStepNotContinuable: '此步驟要在一個從先前執行中重複使用的步驟的工作階段或資料夾中繼續，但已無法使用。請改為從那個更早的步驟開始。',
         testEventValueMissing: '此步驟使用了事件中的值。請選擇一個事件來測試，或輸入該值。',
+        encryptedRemoteSessionRequiresOwnLead: '此工作流程在他人的電腦上執行，因此無法在另一台電腦上啟動加密工作階段。請在同一台電腦上執行此步驟，或在你自己的電腦上啟動工作流程。',
+        apiTokenRemoteSessionRequiresLead: '此工作流程是以 API 權杖啟動的，因此只能在執行它的電腦上啟動工作階段。請在那台電腦上執行此步驟，或在 Happier 中啟動工作流程。',
         databaseFindingTriggerChanged: "再次啟動服務以使用修改後的觸發條件",
         deploymentInvalid: "部署設定未被接受。",
         projectScriptNotFound: "此專案沒有這個名稱的指令碼。請將它加入專案的指令碼，或在此步驟中選擇其他指令碼。",

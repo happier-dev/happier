@@ -305,6 +305,7 @@ export const WorkflowRunStartRequestV1Schema = lazyZodSchema(() => z.strictObjec
   metadata: zMini.optional(WorkflowDefinitionMetadataV1Schema),
   inputs: z.optional(WorkflowInputsV1Schema),
   executionTarget: zMini.optional(WorkflowRunExecutionTargetV1Schema),
+  newSessionPlacement: WorkflowAcceptedWorkspaceTargetV1Schema.shape.newSessionPlacement,
   roleOverrides: zMini.optional(WorkflowRoleOverridesV1Schema),
   origin: z.optional(z.strictObject({ kind: z.literal('discussion'), discussion: DiscussionAddressV1Schema,
     addressingMessageId: DiscussionMessageIdSchema })),

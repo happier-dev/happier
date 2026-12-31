@@ -134,10 +134,17 @@ export const WorkflowPoolPlacementV1Schema = lazyZodSchema(() => z.strictObject(
 }));
 export type WorkflowPoolPlacementV1 = z.infer<typeof WorkflowPoolPlacementV1Schema>;
 
+/** A start-time choice for fresh Sessions. The Run itself keeps its own workspace. */
+export const WorkflowNewSessionPlacementV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('pool'), homeId: WorkflowPoolPlacementV1Schema.shape.homeId,
+    poolId: WorkflowPoolPlacementV1Schema.shape.poolId }),
+]));
+export type WorkflowNewSessionPlacementV1 = z.infer<typeof WorkflowNewSessionPlacementV1Schema>;
+
 /**
  * What a person picks for "Runs on", for a Run now or for a trigger set: a Machine, a saved cloud computer, or a Machine Pool that the existing Pool
  * placement owner (`machines.pools.resolve`) resolves once, when the Run starts, to one computer or a new one.
- * Every step then runs on that Run's computer.
+ * This is the Run's default workspace. Fresh Session placement is a separate choice.
  */
 export const WorkflowRunsOnTargetV1Schema = lazyZodSchema(() => z.union([
   WorkflowTriggerProjectV1Schema,
@@ -179,6 +186,7 @@ export type WorkflowWorkspaceDescriptorV1 = z.infer<typeof WorkflowWorkspaceDesc
 /** Immutable machine-local workspace facts sealed into the accepted Run. */
 export const WorkflowAcceptedWorkspaceTargetV1Schema = lazyZodSchema(() => z.strictObject({
   project: WorkflowWorkspaceDescriptorV1Schema,
+  newSessionPlacement: z.optional(WorkflowNewSessionPlacementV1Schema),
   sessionPlacement: z.optional(SessionPlacementSelectionV1Schema),
   /** Effective authored override or trusted private preset default, frozen at admission. */
   projectFiles: z.optional(SessionProjectFilesV1Schema),
@@ -187,6 +195,9 @@ export const WorkflowAcceptedWorkspaceTargetV1Schema = lazyZodSchema(() => z.str
   expectedHeadSha: z.optional(WorkflowCommittedRevisionV1Schema),
 }));
 export type WorkflowAcceptedWorkspaceTargetV1 = z.infer<typeof WorkflowAcceptedWorkspaceTargetV1Schema>;
+export const WORKFLOW_ENCRYPTED_REMOTE_SESSION_REQUIRES_OWN_LEAD_V1 = 'workflow_encrypted_remote_session_requires_own_lead';
+export const WORKFLOW_API_TOKEN_REMOTE_SESSION_REQUIRES_LEAD_V1 = 'workflow_api_token_remote_session_requires_lead';
+
 export const WORKFLOW_PROJECT_FILES_COPY_UNAVAILABLE_V1 = 'project_files_copy_unavailable';
 export const WORKFLOW_PROJECT_FILES_COPY_SOURCE_OFFLINE_V1 = 'project_files_copy_source_offline';
 export const WORKFLOW_PROJECT_FILES_COPY_SOURCE_UNREADABLE_V1 = 'project_files_copy_source_unreadable';
@@ -219,11 +230,17 @@ export const WorkflowWorkspaceCreationIntentV1Schema = lazyZodSchema(() => z.str
 }));
 export type WorkflowWorkspaceCreationIntentV1 = z.infer<typeof WorkflowWorkspaceCreationIntentV1Schema>;
 
-/** Private row-local correspondence persisted before and after the SCM effect. */
+/** Ordinary Session creation tag shared by Workflow startup and recovery. */
+export function readWorkflowStepSessionCreationKey(runId: string, invocationRecordId: string): string {
+  return `workflow:${runId}:${invocationRecordId}`;
+}
+
+/** Private row-local workspace and fresh Session correspondence. */
 export const WorkflowWorkspaceProgressV1Schema = lazyZodSchema(() => z.strictObject({
   creationIntent: z.optional(WorkflowWorkspaceCreationIntentV1Schema),
   descriptor: z.optional(WorkflowWorkspaceDescriptorV1Schema),
-}).check(z.refine((value) => value.creationIntent !== undefined || value.descriptor !== undefined, {
+  sessionCreationKey: z.optional(z.string().check(z.minLength(1))),
+}).check(z.refine((value) => value.descriptor !== undefined || (value.creationIntent !== undefined && value.sessionCreationKey === undefined), {
   message: 'Workspace progress requires creation intent or a resolved descriptor',
 })));
 export type WorkflowWorkspaceProgressV1 = z.infer<typeof WorkflowWorkspaceProgressV1Schema>;

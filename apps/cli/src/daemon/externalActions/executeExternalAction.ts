@@ -116,6 +116,9 @@ import { ownerShareRefusal } from '@/api/machine/machineOwnerShareMaterial';
 import { ManagedAcquireInputV1Schema, isManagedPresetAcquireInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { logger } from '@/ui/logger';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
+import { createCredentialedWorkflowActionAdmissionReader } from '@/daemon/workflows/workflowActionAdmission';
+import { readWorkflowSessionStartAdmission } from '@/daemon/workflows/workflowSessionStartAdmission';
+import { WorkflowSessionCompositionError } from '@/daemon/workflows/workflowConversation';
 import { preparedResponse, beforeEffectResponse, externalActionShutdownRefusal } from './response';
 import type { RetainedApprovalProgress, SignedRootActionApprovalAcknowledgement } from './signedRootActionApproval';
 import { retainVerifiedExternalActionRequester } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
@@ -2014,6 +2017,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
             || isProjectWorkerCopyInspectActionIdV1(actionId.data) || isProjectWorkerCopyRetireActionIdV1(actionId.data)
             || executionAuthorization.data.binding.deploymentChildRoot === true
             || actionId.data === 'deployments.teardown'
+            || executionAuthorization.data.binding.workflowActionOrigin?.sessionStartLeaf !== undefined
             || isFleetVitalsSummaryChildRootV1(executionAuthorization.data.binding)
             || isReviewedMachineSetupChildRootV1(executionAuthorization.data.binding)
             || openedOwnTransport && executionAuthorization.data.binding.accountId === input.currentAccountId
@@ -2083,6 +2087,10 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     if (error instanceof AccountSettingsContentInvalidError) {
       return { ok: false, errorCode: error.code, error: error.code, effectAttempted: false };
     }
+    if (error instanceof WorkflowSessionCompositionError) {
+      return { ok: false, errorCode: error.code, error: error.code, effectAttempted: false,
+        ...(error.failureCause ? { failureCause: error.failureCause } : {}) };
+    }
     const typed = phase.executionFailure ?? (error instanceof ManagedMachineControllerError
       ? error.toActionFailure(actionId.data) : typedFailure);
     const code = typed?.errorCode ?? (isPluginError(error) ? error.code : undefined);
@@ -2099,6 +2107,26 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     trace('action_execution.begin');
     internalExecution = await withWebLatencyTrace(envelope.data.requestId, () => timeWebLatencyPhase('daemon.action.execute', async () => {
       const executor = requesterContext?.executor ?? input.executor;
+      const sessionStartBinding = admittedAuthorization?.binding;
+      if (sessionStartBinding?.workflowActionOrigin?.sessionStartLeaf !== undefined) {
+        const sessionStartOrigin = sessionStartBinding.workflowActionOrigin;
+        const credentials = sessionStartBinding.accountId === input.currentAccountId
+          && input.receivingCustody.kind === 'account' && input.currentAccountId
+          ? input.receivingCustody.readOwnWorkflowRunCredentials?.(input.currentAccountId) : undefined;
+        if (actionId.data !== SESSION_SPAWN_NEW_ACTION_ID_V1 || !credentials || !input.currentServerHttpBaseUrl) {
+          return targetUnavailable();
+        }
+        const readAdmission = createCredentialedWorkflowActionAdmissionReader({ credentials,
+          serverHttpBaseUrl: input.currentServerHttpBaseUrl });
+        const admission = await readAdmission({ runId: sessionStartOrigin.runId, context });
+        const start = admission ? await readWorkflowSessionStartAdmission({ admission, context,
+          openedInput: decodedInput, machineId: input.currentMachineId,
+          teamRead: { credentials, serverId: input.currentServerId ?? sessionStartBinding.serverIdentityId,
+            serverHttpBaseUrl: input.currentServerHttpBaseUrl } }) : null;
+        if (!start) return targetUnavailable();
+        decodedInput = start.input;
+        context = { ...context, ...start.context };
+      }
       if (input.observeSessionBirth) {
         // This request observes a previous daemon dispatch with a lost acknowledgement.
         effectMayHaveStarted = true;

@@ -38,7 +38,19 @@ export function bindApprovalWorkflowCallerToInputV1(
   authorization: ApprovalExecutionOriginV1['externalActionExecutionAuthorization'],
   caller: ApprovalExecutionOriginCallerV1,
   callerPermissionMode: ApprovalExecutionOriginV1['callerPermissionMode'],
+  sessionStart?: Pick<ApprovalExecutionOriginV1, 'workflowSessionStartDirectory' | 'agentStartWorkDepth'
+    | 'approvalProfileId' | 'approvalProfileTeamOrGroupDerived' | 'approvalProfileSource'>,
 ): unknown {
+  if (authorization?.binding.workflowActionOrigin?.sessionStartLeaf) {
+    const { workflowSessionStartDirectory, agentStartWorkDepth, approvalProfileId,
+      approvalProfileTeamOrGroupDerived, approvalProfileSource } = sessionStart ?? {};
+    return { input, workflowCaller: caller, callerPermissionMode: callerPermissionMode ?? null,
+      ...(workflowSessionStartDirectory === undefined ? {} : { workflowSessionStartDirectory }),
+      ...(agentStartWorkDepth === undefined ? {} : { agentStartWorkDepth }),
+      ...(approvalProfileId === undefined ? {} : { approvalProfileId }),
+      ...(approvalProfileTeamOrGroupDerived === undefined ? {} : { approvalProfileTeamOrGroupDerived }),
+      ...(approvalProfileSource === undefined ? {} : { approvalProfileSource }) };
+  }
   return authorization?.invocationTransportKey && authorization.binding.workflowActionOrigin
     ? { input, workflowCaller: caller, callerPermissionMode: callerPermissionMode ?? null }
     : input;
@@ -51,11 +63,12 @@ function signApprovalOriginInput(signer: ApprovalOriginSigner, params: Parameter
   callerPermissionMode?: ApprovalExecutionOriginV1['callerPermissionMode'];
   grantCallerMaterialization?: ApprovalExecutionOriginV1['pluginPermissionGrantCallerMaterializationV1'];
   preview?: unknown;
+  sessionStart?: Parameters<typeof bindApprovalWorkflowCallerToInputV1>[4];
 }>): string {
-  const { caller, callerPermissionMode, grantCallerMaterialization, preview, ...subject } = params;
+  const { caller, callerPermissionMode, grantCallerMaterialization, preview, sessionStart, ...subject } = params;
   const input = bindApprovalWorkflowCallerToInputV1(
     bindPluginPermissionGrantCallerToApprovalInputV1(subject.input, grantCallerMaterialization),
-    subject.authorization, caller, callerPermissionMode);
+    subject.authorization, caller, callerPermissionMode, sessionStart);
   return signer({ ...subject, input: projectNativeJsonValueForTransport(bindSessionStateFieldBasisToApprovalInputV1(
     subject.actionId, input, preview)) });
 }
@@ -76,6 +89,7 @@ export function bindPreparedApprovalExecutionOriginInputV1(params: Readonly<{
       actionId: origin.actionId, authorization, input: params.input, target: origin.target,
       caller: origin.caller, callerPermissionMode: origin.callerPermissionMode,
       grantCallerMaterialization: origin.pluginPermissionGrantCallerMaterializationV1,
+      sessionStart: origin,
       ...(requesterConfirmation ? { requesterConfirmation } : {}),
       ...(origin.sessionTargetsV1 ? { sessionTargetsV1: origin.sessionTargetsV1 } : {}),
     });
@@ -332,6 +346,8 @@ export function resolveApprovalExecutionOriginV1(params: ApprovalExecutionOrigin
     ? parseAgentPermissionIntentV1Alias(rawCallerPermissionMode)
     : rawCallerPermissionMode;
   if (typeof rawCallerPermissionMode === 'string' && callerPermissionMode === null) return refuse('caller_permission_mode');
+  const admittedWorkflowLeafDepth = params.context.actionCaller?.kind === 'workflowRun'
+    ? readAdmittedAgentStartV1(params.actionId, params.context, inputRecord)?.workDepth : undefined;
   let externalActionInputSignature: string | undefined;
   if (externalAuthorization) {
     if (!params.context.signExternalActionApprovalInput) return refuse('approval_input_signer');
@@ -339,6 +355,13 @@ export function resolveApprovalExecutionOriginV1(params: ApprovalExecutionOrigin
       externalActionInputSignature = signApprovalOriginInput(params.context.signExternalActionApprovalInput, {
         actionId: params.actionId, authorization: externalAuthorization, input: params.input,
         caller, callerPermissionMode: callerPermissionMode ?? undefined, grantCallerMaterialization, preview: params.preview,
+        sessionStart: {
+          workflowSessionStartDirectory: params.context.workflowSessionStartDirectory,
+          agentStartWorkDepth: admittedWorkflowLeafDepth,
+          approvalProfileId: params.context.approvalProfileId,
+          approvalProfileTeamOrGroupDerived: params.context.approvalProfileTeamOrGroupDerived,
+          approvalProfileSource: params.approvalProfileSource,
+        },
         target: contextTarget ?? externalAuthorization.binding.target,
         ...(params.requesterConfirmation ? { requesterConfirmation: params.requesterConfirmation } : {}),
         ...(params.context.sessionTargetsV1 ? { sessionTargetsV1: params.context.sessionTargetsV1 } : {}),
@@ -436,8 +459,6 @@ export function resolveApprovalExecutionOriginV1(params: ApprovalExecutionOrigin
   const executionTarget = originalAccountAsk ? undefined : cliSessionStartTarget ?? externalTarget
     ?? (machineId && normalizeId(params.context.defaultSessionMachineId)
       ? { kind: 'machine' as const, machineId } : undefined);
-  const admittedWorkflowLeafDepth = params.context.actionCaller?.kind === 'workflowRun'
-    ? readAdmittedAgentStartV1(params.actionId, params.context, inputRecord)?.workDepth : undefined;
   const requestId = normalizeId(params.context.actionRequestId) || normalizeId(inputRecord.creationKey);
   const workflowInput = params.context.workflowSessionInput;
   // Replay can reopen the accepted step's custody and Role references by its existing invocation record.
@@ -465,6 +486,8 @@ export function resolveApprovalExecutionOriginV1(params: ApprovalExecutionOrigin
     ...(params.approvalProfileSource ? { approvalProfileSource: params.approvalProfileSource } : {}),
     ...(agentStartWorkDepth === undefined ? {} : { agentStartWorkDepth }),
     ...(workflowInvocationRecordId === undefined ? {} : { workflowInvocationRecordId }),
+    ...(externalAuthorization?.binding.workflowActionOrigin?.sessionStartLeaf
+      ? { workflowSessionStartDirectory: params.context.workflowSessionStartDirectory } : {}),
     caller,
     ...(grantCallerMaterialization ? { pluginPermissionGrantCallerMaterializationV1: grantCallerMaterialization } : {}),
     ...(params.hostChild && caller.kind === 'host' ? { hostChild: true as const } : {}),

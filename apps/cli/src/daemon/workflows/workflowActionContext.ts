@@ -190,6 +190,19 @@ export function buildWorkflowActionContext(execution: Readonly<{
   };
 }
 
+/** A trigger's inherited profile stays a Session limit even when the person presses Run now. */
+export function projectWorkflowSessionStartApprovalDefaults(input: Readonly<{
+  context?: ActionExecutorContext;
+  approvalProfileId?: string | null;
+  automationCause?: AutomationRunCause;
+  startedBy?: WorkflowAcceptedSnapshotV1['startedBy'];
+}>): Pick<ActionExecutorContext, 'approvalProfileTeamOrGroupDerived' | 'workflowSessionUsesManagedApprovalDefaults'> {
+  if (input.approvalProfileId !== undefined) return {};
+  if (input.automationCause !== undefined && input.context?.workflowApprovalProfileSource === undefined
+    && typeof input.context?.approvalProfileId === 'string') return { approvalProfileTeamOrGroupDerived: true };
+  return input.startedBy === 'agent' ? {} : { workflowSessionUsesManagedApprovalDefaults: true };
+}
+
 export type WorkflowActionPolicyContextFields = Pick<
   ActionExecutorContext,
   'actionCaller' | 'actionRequestAttributionV1' | 'approvalProfileId' | 'approvalProfileTeamOrGroupDerived'

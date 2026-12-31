@@ -255,6 +255,7 @@ export type ExternalActionReceivingCustody =
       kind: 'account';
       admitPlainOwnAccount: (accountId: string) => Promise<void>;
       readInstalledAccountKeys: () => Promise<StoredCredentials | undefined>;
+      readOwnWorkflowRunCredentials?: (accountId: string) => StoredCredentials | undefined;
     }>
   | Readonly<{ kind: 'encrypted-runner' }>
   | Readonly<{ kind: 'plain-runner' }>;

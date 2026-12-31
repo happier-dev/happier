@@ -6,7 +6,9 @@ import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invoc
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions';
 import { projectExternalActionIssuerFailure } from './externalActionIssuerRefusal';
 import type { ActionExecutorContext, ExternalActionTargetV1 } from '@happier-dev/protocol';
-import { ExternalActionWorkflowSessionLeafV1Schema, type InstalledWorkflowSessionLeafAdmission } from '@happier-dev/protocol/actions/externalActionApi';
+import { ExternalActionWorkflowSessionLeafV1Schema, type ExternalActionExecutionAuthorizationRequestV1, type InstalledWorkflowSessionLeafAdmission } from '@happier-dev/protocol/actions/externalActionApi';
+import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/sessionSpawnNewActionIdV1';
+import type { SessionSpawnNewActionInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { WorkflowActionIdV1Schema } from '@happier-dev/protocol/actions/actionIds';
 import { projectExternalActionAccountMaterialV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { decodeJwtPayload, readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
@@ -42,8 +44,11 @@ function readInstalledWorkflowTokenEpoch(token: string): number | null {
   return typeof epoch === 'number' && Number.isSafeInteger(epoch) && epoch >= 0 ? epoch : null;
 }
 
-/** The existing installed-source issuer binds admitted Run facts to the exact child envelope. */
-export async function prepareInstalledWorkflowActionAuthorizationResult(input: InstalledWorkflowActionInput) {
+type WorkflowSessionStartLeaf = NonNullable<
+  NonNullable<ExternalActionExecutionAuthorizationRequestV1['workflowActionOrigin']>['sessionStartLeaf']
+>;
+
+async function prepareInstalledWorkflowAction(input: InstalledWorkflowActionInput, sessionStartLeaf?: WorkflowSessionStartLeaf) {
   const caller = input.context.actionCaller;
   const requestId = input.context.actionRequestId;
   const accountId = readAccountIdFromToken(input.credentials.token);
@@ -74,11 +79,53 @@ export async function prepareInstalledWorkflowActionAuthorizationResult(input: I
     material: projectExternalActionAccountMaterialV2(encryption.material),
     writePolicy: encryption.admittedWritePolicy,
   } : undefined;
-  return prepareExternalActionRequesterAccountAuthorizationResult({ ...input, accountId,
+  const reservedLaunch = input.context.reservedDiscussionParticipantLaunch;
+  const prepared = await prepareExternalActionRequesterAccountAuthorizationResult({ ...input, accountId,
     requestId, token: input.credentials.token, tokenEpochHint, accountEncryptionMode: encryption.mode,
+    ...(sessionStartLeaf && reservedLaunch && 'reserved' in reservedLaunch
+      ? { reservedDiscussionParticipantLaunch: reservedLaunch } : {}),
     workflowActionOrigin: { runId, requestId, ...(sessionAuthority ? { sessionAuthority } : {}),
-      ...(sessionLeaf?.success ? { sessionLeaf: sessionLeaf.data } : {}) },
+      ...(sessionLeaf?.success ? { sessionLeaf: sessionLeaf.data } : {}),
+      ...(sessionStartLeaf ? { sessionStartLeaf } : {}) },
+    ...(sessionStartLeaf ? { authorityCeiling: 'account_automation' } : {}),
     ...(actionCrypto ? { actionCrypto } : {}), signal: input.context.signal });
+  return 'ok' in prepared ? prepared : { ...prepared, material: actionCrypto?.material };
+}
+
+/** The existing installed-source issuer binds admitted Run facts to the exact child envelope. */
+export async function prepareInstalledWorkflowActionAuthorizationResult(input: InstalledWorkflowActionInput) {
+  const prepared = await prepareInstalledWorkflowAction(input);
+  if (!prepared || 'ok' in prepared) return prepared;
+  return { authorization: prepared.authorization, envelope: prepared.envelope };
+}
+
+type InstalledWorkflowSessionStartInput = Omit<InstalledWorkflowActionInput, 'actionId' | 'input' | 'target' | 'sessionLeaf'>
+  & Readonly<{
+    input: SessionSpawnNewActionInputV2;
+    target: Extract<ExternalActionTargetV1, { kind: 'machine' }>;
+    /** The coordinator supplies the committed live invocation, separately from Action input. */
+    sessionStartLeaf: WorkflowSessionStartLeaf;
+  }>;
+
+/** Relay the ordinary Session start only after Home spends the lead's fresh Workflow leaf. */
+export async function dispatchInstalledWorkflowSessionStart(input: InstalledWorkflowSessionStartInput): Promise<ActionExecuteResult> {
+  const refused = { ok: false as const, errorCode: 'admission_unavailable', error: 'admission_unavailable' };
+  const actionId = SESSION_SPAWN_NEW_ACTION_ID_V1;
+  const signal = input.context.signal;
+  const isCurrent = async () => !signal?.aborted && (!input.isCurrent || await input.isCurrent());
+  const prepared = await prepareInstalledWorkflowAction({ ...input, actionId, isCurrent }, input.sessionStartLeaf);
+  if (!prepared) return refused;
+  if ('ok' in prepared) return projectExternalActionIssuerFailure(prepared, refused.errorCode);
+  const { authorization, envelope, material } = prepared;
+  const { binding } = authorization;
+  if (!('authentication' in binding)) return refused;
+  return await deliverExternalActionRequest({ actionId, serverHttpBaseUrl: input.serverHttpBaseUrl, envelope,
+    body: { v: 1, machineId: input.target.machineId, envelope, executionAuthorization: authorization },
+    headers: { Authorization: `Bearer ${input.credentials.token}`, 'Content-Type': 'application/json',
+      [AUTHORITY_CEILING_HEADER_V1]: 'account_automation' }, isCurrent, signal,
+    ...(material ? { material, binding: { serverIdentityId: binding.serverIdentityId, accountId: binding.accountId,
+      authentication: binding.authentication, actionId, requestId: binding.requestId, target: input.target } } : {}),
+  });
 }
 
 /** A finite native read carries the request, its reply key, and any required Account proof. */

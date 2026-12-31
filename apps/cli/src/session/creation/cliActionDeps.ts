@@ -10,7 +10,6 @@ import { isJsonObject, sameStrictJsonValue, projectNativeJsonValueForTransport }
 import { SESSION_SPAWN_MACHINE_SETUP_CHILDREN_V1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { isManagedPresetAcquireInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { isManagedOpaquePresetMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
-import { createTargetedActionRpcRequestV1 } from '@happier-dev/protocol/actions/actionRpcTransport';
 import { DEFAULT_SESSION_WEBHOOK_TIMEOUT_MS } from '@happier-dev/protocol/sessions/creation/sessionSpawnBudget';
 import { BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 } from '@happier-dev/protocol/bots/templates/botTemplateActionIdsV1';
 import { isUnapprovedWorkForAnotherPersonV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
@@ -23,6 +22,7 @@ import type { SessionSpawnNewInputV2 } from '@happier-dev/protocol/sessions/crea
 import type { SessionExecutionTargetV1 } from '@happier-dev/protocol/sessions/creation/sessionExecutionTargetV1';
 import { readSessionPlacementProjectFilesV1 } from '@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1';
 import { prepareSessionAgentReadiness } from './prepareSessionAgentReadiness';
+import { createPrepareSessionSpawnTarget, type PrepareSessionSpawnTarget, type SessionSpawnTargetPreparation } from './prepareSessionSpawnTarget';
 import { basename } from 'node:path';
 import { prepareEnrolledSessionProjectFiles, resolveSessionProjectFiles } from './prepareEnrolledSessionProjectFiles';
 import { needsEnrolledSessionProjectFilesOpenV1, sessionProjectFilesOpenChildrenV1 } from '@happier-dev/protocol/sessions/creation/sessionProjectFilesOpenV1';
@@ -34,7 +34,7 @@ import { createPrepareSessionCreationAuthorization, createReviewedSecondOpinionS
 import type { resolveCliPromptStackSystemAppendBlocks } from '@/agent/prompts/library/resolveCliPromptStackSystemAppendBlocks';
 import { PromptStackPreparationError } from '@happier-dev/protocol/prompts/library/resolvePromptStackSystemAppendBlocksV1';
 import { AgentStartRefusalV1Schema } from '@happier-dev/protocol/account/settings/admitAgentStartV1';
-import type { SessionFollowSourceKeyPreparationResultV1, ActionExecutorDeps, ActionExecutorContext, SessionSpawnNewResultV1, SessionCreationTargetPreparationRequestV1, SessionCreationTargetPreparationResultV1 } from '@happier-dev/protocol';
+import type { SessionFollowSourceKeyPreparationResultV1, ActionExecutorDeps, ActionExecutorContext, SessionSpawnNewResultV1 } from '@happier-dev/protocol';
 import type { SessionBirthMemoryV1 } from '@happier-dev/protocol/sessions/context/sessionContextV1';
 import { buildAcpConfigOptionOverridesV1 } from '@happier-dev/protocol/sessions/metadata/overrides';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
@@ -44,7 +44,7 @@ import { readSessionBirthHelperQuietInterval } from '@/agent/runtime/bridges/exe
 import { projectSessionMessageCollectBirthV1 } from '@happier-dev/protocol/teams/managedDefaults';
 import type { buildSessionCreationCorrespondence } from '@/session/shared/sessionCreationCorrespondence';
 import { isDiscussionSealedParticipantLaunch, isDiscussionCrewParticipantLaunch, projectDiscussionModelParticipantLaunchV1, type DiscussionReservedParticipantLaunchV1 } from '@happier-dev/protocol/discussions/modelParticipantLaunch';
-import { createSessionStartFolderMissingFailure, readSessionCreationTargetPreparationResultV1, projectSessionCreationTargetPreparationRpcFailureV1, buildSessionCreationDirectoryPreflightRequestV1, needsSessionCreationDirectoryApprovalPreflightV1, projectSessionCreationDirectoryApprovalV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationTargetPreparationV1';
+import { createSessionStartFolderMissingFailure, needsSessionCreationDirectoryApprovalPreflightV1, projectSessionCreationDirectoryApprovalV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationTargetPreparationV1';
 import { SessionAuthoringTerminalV1Schema } from '@happier-dev/protocol/sessions/authoring/creationFieldsV1';
 import { projectSessionAuthoringTerminalForSpawn, projectSessionAuthoringWindowsForSpawn } from '@/terminal/runtime/terminalConfig';
 import { normalizeSpawnSessionErrorDetail, SessionCreationTerminalSpawnErrorDetailSchema, SPAWN_SESSION_ERROR_DETAIL_KINDS, isSessionCreationCorrespondenceConflictSpawnErrorDetail, isSessionCreationOrganizationInvalidSpawnErrorDetail } from '@happier-dev/protocol/spawnSession';
@@ -83,8 +83,6 @@ import type { buildSessionSpawnInitialInputAdmissionForLocalIdV1, requiresMachin
 import type { projectSessionSpawnFailure } from '@/session/creation/projectSessionSpawnFailure';
 import type { dispatchRequesterSessionSpawnNewRpc, readMachineRpcRequestDisposition } from '@/session/transport/rpc/machineRpc';
 import type { resolveLiveDaemonControlTargetForServer } from '@/daemon/multiDaemon';
-import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
-import { isMachineRpcTimeoutError, MACHINE_RPC_TIMEOUT_ERROR_CODE, RPC_ERROR_CODES, readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { type RuntimeActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import type { CliMachineActionCall } from '@/session/actions/cliActionDeps/machineTransport';
 import type { AccountRoleOverridesReadV1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
@@ -101,13 +99,14 @@ import type { ReadMachineAgentProjection } from './resolveSessionCreationAgentTa
 import type { ListSessionSpawnConnectedServices } from './prepareSessionSpawnInput';
 import { resolveConnectedServicesLaunchAuth } from '@happier-dev/protocol/connect/resolveConnectedServicesLaunchAuthV1';
 import { readBuiltInLegacyConnectedAccountServiceKeyIngress } from '@happier-dev/protocol/connect/connectedServiceBindings';
-import { readSessionSpawnModelChoice } from '@happier-dev/protocol/actions/executor/sessionSpawn';
+import { readSessionSpawnModelChoice, resolveSessionSpawnCreationIdentity } from '@happier-dev/protocol/actions/executor/sessionSpawn';
 import { resolveSessionSpawnMultiProviderPool, type MultiProviderPoolLaunchRoute } from '@happier-dev/protocol/connect/multiProviderPoolV1';
 import type { MultiProviderPoolLaunchAccountAdmission } from './admitMultiProviderPoolLaunchRoute';
 import type { SessionSpawnIsolationDecision } from './resolveSessionSpawnManagedDefaults';
 
 type SpawnActionDeps = Pick<ActionExecutorDeps, 'sessionSpawnNewDirectoryApprovalPreflight' | 'prepareSessionSpawnNewInput'>
-  & Required<Pick<ActionExecutorDeps, 'sessionSpawnNew' | 'prepareSessionSpawnProjectFilesReview' | 'readCrewRunSetupConnectedServiceFacts' | 'readCrewRecipientChoices'>>;
+  & Required<Pick<ActionExecutorDeps, 'sessionSpawnNew' | 'prepareSessionSpawnProjectFilesReview' | 'readCrewRunSetupConnectedServiceFacts' | 'readCrewRecipientChoices'>>
+  & Readonly<{ prepareSessionSpawnTarget: PrepareSessionSpawnTarget }>;
 
 function captureSpawnIsolation(resolve: () => SessionSpawnIsolationDecision | null) {
   try { return { ok: true as const, value: resolve() }; }
@@ -163,22 +162,6 @@ function hasPossiblyAcceptedSpawnNonce(error: unknown): boolean {
   return typeof details.spawnNonce === 'string' && details.spawnNonce.trim().length > 0;
 }
 
-function readSessionCreationTargetRpcCause(error: unknown): Readonly<{
-  code: string;
-  message: string;
-  rpcErrorCode?: typeof MACHINE_RPC_TIMEOUT_ERROR_CODE | typeof RPC_ERROR_CODES.OUTCOME_UNKNOWN | typeof RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE;
-}> | null {
-  const code = isMachineRpcTimeoutError(error) ? MACHINE_RPC_TIMEOUT_ERROR_CODE : readRpcErrorCode(error);
-  if (!code) return null;
-  const rpcErrorCode = code === MACHINE_RPC_TIMEOUT_ERROR_CODE || code === RPC_ERROR_CODES.OUTCOME_UNKNOWN
-    || code === RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE ? code : undefined;
-  const message = rpcErrorCode === MACHINE_RPC_TIMEOUT_ERROR_CODE ? 'Target Machine RPC timed out.'
-    : rpcErrorCode === RPC_ERROR_CODES.OUTCOME_UNKNOWN ? 'Target Machine RPC outcome is unknown.'
-      : rpcErrorCode === RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE ? 'Target Machine transport is unavailable.'
-        : 'Session target preparation was refused.';
-  return rpcErrorCode ? { code, message, rpcErrorCode } : { code, message };
-}
-
 /**
  * The Action surface consumes only the protocol-owned terminal detail, never
  * daemon/server wording. Direct daemon-control failures carry it at
@@ -201,19 +184,6 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
 
   const ambiguousSpawnActionRequestIds = new Set<string>();
 
-  type SessionSpawnTargetPreparation =
-    | Readonly<{
-        ok: true;
-        preparedTarget: Extract<
-          SessionCreationTargetPreparationResultV1,
-          Readonly<{ ok: true }>
-        >;
-      }>
-    | Readonly<{
-        ok: false;
-        result: Extract<SessionSpawnNewResultV1, Readonly<{ type: 'error' }>>;
-      }>;
-
   /**
    * A direct transport is installed only by the authenticated exact-machine
    * receiver. Once that receiver has selected this daemon, its local profile
@@ -235,109 +205,7 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
       && (params.serverId !== undefined || configuration.activeServerId === projectHomeId);
   };
 
-  /**
-   * One exact-target bridge to the daemon-owned preparation RPC. Both the
-   * Action approval probe and the eventual V2 spawn consume this owner; no
-   * caller resolves a remote path or synthesizes its directory state.
-   */
-  const prepareSessionSpawnTarget = async (input: Readonly<{
-    executionTarget: Readonly<{ serverId: string; machineId: string }>;
-    directory: SessionCreationTargetPreparationRequestV1['directory'];
-    sessionCreationTag?: SessionCreationTargetPreparationRequestV1['sessionCreationTag'];
-    checkoutCreationDraft?: SessionCreationTargetPreparationRequestV1['checkoutCreationDraft'];
-    context?: ActionExecutorContext;
-    signal?: AbortSignal;
-  }>): Promise<SessionSpawnTargetPreparation> => {
-    if (!params.credentials) {
-      return {
-        ok: false,
-        result: { type: 'error', code: 'permission_denied', retryable: false },
-      };
-    }
-    if (input.signal?.aborted) {
-      return {
-        ok: false,
-        result: { type: 'error', code: 'cancelled', retryable: true },
-      };
-    }
-
-    const directTargetTransport = params.sessionSpawnDirectTargetTransport?.machineId === input.executionTarget.machineId
-      ? params.sessionSpawnDirectTargetTransport : undefined;
-
-    const directoryPreflight = needsSessionCreationDirectoryApprovalPreflightV1(input);
-    let rawPreparedTarget: unknown;
-    try {
-      const launch = input.context?.reservedDiscussionParticipantLaunch;
-      const directoryRequest = directoryPreflight ? buildSessionCreationDirectoryPreflightRequestV1(input.directory) : { directory: input.directory };
-      const targetPreparation = {
-        ...directoryRequest,
-        ...(input.sessionCreationTag ? { sessionCreationTag: input.sessionCreationTag } : {}),
-        ...(input.checkoutCreationDraft !== undefined ? { checkoutCreationDraft: input.checkoutCreationDraft } : {}),
-      };
-      rawPreparedTarget = directTargetTransport && !directoryPreflight
-        ? await directTargetTransport.prepare(
-          {
-            directory: input.directory,
-            ...(input.sessionCreationTag ? { sessionCreationTag: input.sessionCreationTag } : {}),
-            ...(input.checkoutCreationDraft !== undefined
-              ? { checkoutCreationDraft: input.checkoutCreationDraft }
-              : {}),
-          },
-          input.signal ? { signal: input.signal } : undefined,
-        )
-        : await callMachineAction({
-            machineId: input.executionTarget.machineId,
-            exactMachine: true,
-            ...(input.context ? { context: input.context, effectActionId: 'session.spawn_new' } : {}),
-            method: directoryPreflight
-              ? RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT : RPC_METHODS.DAEMON_SESSION_CREATION_PREPARE,
-            request: directoryPreflight && launch && 'reserved' in launch
-              && input.context?.externalActionExecutionAuthorization?.binding.actionId === 'discussion.second_opinion.start'
-              ? createTargetedActionRpcRequestV1(targetPreparation, { kind: 'machine', machineId: input.executionTarget.machineId },
-                { reservedDiscussionParticipantLaunch: launch })
-              : targetPreparation,
-            ...(input.signal ? { signal: input.signal } : {}),
-            // A person's first start can ask for the administrator password. Their answer ends that wait.
-            ...(directoryPreflight ? { timeoutMs: null } : {}),
-            // Only the read can reattach, and only while the admitted Workflow start is live.
-            ...(directoryPreflight && input.signal && input.context?.admittedWorkflowStepStart === SESSION_SPAWN_NEW_ACTION_ID_V1
-              ? { reattachOnReconnect: true as const }
-              : {}),
-          });
-    } catch (error) {
-      if (input.signal?.aborted) {
-        return {
-          ok: false,
-          result: { type: 'error', code: 'cancelled', retryable: true },
-        };
-      }
-      const refusal = projectSessionCreationTargetPreparationRpcFailureV1(error);
-      if (refusal) return { ok: false, result: refusal };
-      const [{ MachineRpcTargetNotCurrentError }, { projectSessionSpawnFailure }] = await Promise.all([
-        import('@/session/transport/rpc/machineRpc'), import('./projectSessionSpawnFailure'),
-      ]);
-      const targetRefusal = error instanceof MachineRpcTargetNotCurrentError ? error : null;
-      const targetRpcCause = readSessionCreationTargetRpcCause(error);
-      const failureCause = projectActionFailureCauseV1(error, 'session.target_preparation');
-      const failure = projectSessionSpawnFailure({
-        errorCode: targetRefusal?.code ?? targetRpcCause?.code ?? failureCause.errorCode ?? 'SPAWN_FAILED',
-        errorMessage: targetRefusal?.reason ?? targetRpcCause?.message ?? 'Session target preparation failed',
-        ...(targetRpcCause ? { errorDetail: {
-          kind: 'launch_error', code: targetRpcCause.code, message: targetRpcCause.message,
-          ...(targetRpcCause.rpcErrorCode ? { rpcErrorCode: targetRpcCause.rpcErrorCode } : {}),
-        } } : {}),
-      });
-      return {
-        ok: false,
-        // These strict refusals carry no lower-layer cause.
-        result: failure.code === 'update_required' || failure.code === 'session_team_credential_binding_rejected'
-          || failure.code === 'waiting_for_capacity' ? failure
-          : { ...failure, failureCause },
-      };
-    }
-
-    return readSessionCreationTargetPreparationResultV1(rawPreparedTarget);
-  };
+  const prepareSessionSpawnTarget = createPrepareSessionSpawnTarget(params, callMachineAction);
   const admitSpawnPlacement = (
     input: Pick<SessionSpawnNewInputV2, 'configuration' | 'sessionPlacement'>,
   ) => {
@@ -426,6 +294,12 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
         serverId: projectHomeId, serverHttpBaseUrl: machineReferenceServerUrl,
       }, { spawnConnectedServicesList, readMachineAgentProjection })(...args);
     },
+    prepareSessionSpawnTarget: async input => {
+      if (!isCurrentSessionSpawnExecutionTarget(input.executionTarget)) {
+        return { ok: false, result: { type: 'error', code: 'target_unavailable', retryable: false } };
+      }
+      return await prepareSessionSpawnTarget(input);
+    },
     sessionSpawnNewDirectoryApprovalPreflight: async ({ input, context, signal }) => {
       if (!params.credentials) {
         return {
@@ -449,24 +323,44 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
       if (admission.type === 'error') return admission;
       const { placement } = admission;
       const presetPlacement = await readPreparedPresetPlacement(context);
-      if (presetPlacement?.placement.kind === 'remote') return { type: 'not_required' as const, presetPlacement };
-      if (placement?.kind === 'in_place' || needsEnrolledSessionProjectFilesOpenV1({
-        placement,
-        projectFiles: params.sessionSpawnBirthContext?.projectFiles, executionTarget: input.executionTarget,
-      })
-        || !needsSessionCreationDirectoryApprovalPreflightV1(input) && !input.checkoutCreationDraft?.automatic) {
-        // The managed target or Project files owner supplies the execution directory.
+      const expectedWorkflowDirectory = context?.workflowSessionStartDirectory;
+      const cannotOpenRecordedTarget = {
+        type: 'error', result: { type: 'error', code: 'target_unavailable', retryable: false },
+      } as const;
+      const usesOtherPlacementOwner = presetPlacement?.placement.kind === 'remote'
+        || placement?.kind === 'in_place' || needsEnrolledSessionProjectFilesOpenV1({
+          placement,
+          projectFiles: params.sessionSpawnBirthContext?.projectFiles, executionTarget: input.executionTarget,
+        });
+      if (usesOtherPlacementOwner) {
+        return expectedWorkflowDirectory === undefined ? { type: 'not_required' as const, presetPlacement } : cannotOpenRecordedTarget;
+      }
+      if (expectedWorkflowDirectory === undefined && !needsSessionCreationDirectoryApprovalPreflightV1(input)
+        && !input.checkoutCreationDraft?.automatic) {
         return { type: 'not_required' as const, presetPlacement };
       }
+      // A fresh Workflow start already committed an exact Machine folder.
+      // An automatic checkout prepared after approval could open a different folder.
+      if (expectedWorkflowDirectory !== undefined && input.checkoutCreationDraft != null) return cannotOpenRecordedTarget;
 
+      let sessionCreationTag: Parameters<PrepareSessionSpawnTarget>[0]['sessionCreationTag'];
+      if (context?.workflowSessionStartDirectory !== undefined && input.directory.kind === 'managed') {
+        const identity = resolveSessionSpawnCreationIdentity(input, context, input.discussionParticipant);
+        if (!identity) return cannotOpenRecordedTarget;
+        sessionCreationTag = identity.sessionCreationTag;
+      }
       const preparation = await prepareSessionSpawnTarget({
         executionTarget: input.executionTarget,
         directory: input.directory,
+        ...(sessionCreationTag ? { sessionCreationTag } : {}),
         ...(context ? { context } : {}),
         ...(signal ? { signal } : {}),
       });
       if (!preparation.ok) {
         return { type: 'error' as const, result: preparation.result };
+      }
+      if (expectedWorkflowDirectory !== undefined && preparation.preparedTarget.directory !== expectedWorkflowDirectory) {
+        return cannotOpenRecordedTarget;
       }
       const approval = projectSessionCreationDirectoryApprovalV1(input, preparation.preparedTarget);
       // An automatic worktree is made at the start itself; only its missing folder is asked about here.
@@ -639,6 +533,8 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
           failureCause: readActionFailureCauseV1({ phase: 'session.creation.authorization', errorClass: 'Error', errorCode: 'permission_denied', httpStatus: null }) };
       }
       const birthContext = params.sessionSpawnBirthContext;
+      const nativeConnectedServices = birthContext?.connectedServices === null
+        || context?.workflowSessionStartRuntime?.connectedServices === null;
       const { projectFiles: effectiveProjectFiles, projectFilesSource } = readSessionPlacementProjectFilesV1(
         sessionPlacement, birthContext?.projectFiles,
       );
@@ -1037,7 +933,7 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
         authoredModelId: poolAuthoring?.modelSelectionInput?.modelId ?? authoredModel?.ref.modelId,
         authoredOptions: configurationSnapshot?.options,
         authoredBindings: intentBindings !== undefined ? intentBindings
-          : birthContext?.connectedServices === null ? null : poolAuthoring ? poolAuthoring.connectedServices : requestedConnectedServices,
+          : nativeConnectedServices ? null : poolAuthoring ? poolAuthoring.connectedServices : requestedConnectedServices,
         authoredProviderBinding: (authoredModel ? 'source' in authoredModel.ref
           ? authoredModel.ref.source !== 'native' : authoredModel.ref.providerConnectionId !== null : false)
           || poolAuthoring?.modelSelectionInput?.providerConnectionId != null
@@ -1165,7 +1061,7 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
           approvalProfileId, primaryTeamId, initialAccess, teamCredentialBindings,
           permissionMode: requestedPermissionMode, modelSelection: poolModelSelection ?? requestedModelSelection,
           configuration: candidateConfiguration,
-          connectedServices: poolBindings ?? (birthContext?.connectedServices === null ? null : requestedConnectedServices),
+          connectedServices: poolBindings ?? (nativeConnectedServices ? null : requestedConnectedServices),
           identity, attestedContext, isolationOverride, sourceContext,
           ...(input.sessionPlacement ? { sessionPlacement: input.sessionPlacement } : {}) }, {
           agentId: resolvedAgentTarget.agentId,

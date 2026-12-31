@@ -1654,16 +1654,20 @@ const designBuildSaveActionId = formatQualifiedPluginActionId(DESIGN_BUILD_SAVE_
 
 /** Issuance and currentness share FIN's assigned publisher and retained origin proof. */
 function isAdmittedWorkflowOriginAction(input: Pick<DeploymentWorkflowOriginInput, 'actionId' | 'admittedMachineRole' | 'workflowActionOrigin'>): boolean {
+    if (input.workflowActionOrigin?.sessionStartLeaf) return false;
     return isExternalActionWorkflowActionIdV1(input.actionId) || input.admittedMachineRole === 'manage'
         && isReviewedSetupAgentInstall(input.actionId, input.workflowActionOrigin);
 }
 
-export async function hasCurrentExternalActionWorkflowOriginInTx(reader: Tx, input: DeploymentWorkflowOriginInput,
+export async function hasCurrentExternalActionWorkflowOriginInTx(reader: Tx, input: DeploymentWorkflowOriginInput
+    & Pick<ExternalActionExecutionAuthorizationBindingV1, 'workflowSessionStartAdmission'>,
     continuation?: DeploymentReceiptContinuation, phase: MachineWorkflowOriginPhase = 'admission'): Promise<boolean> {
     const origin = input.workflowActionOrigin;
     if (!origin || origin.requestId !== input.requestId) return false;
+    const sessionStart = origin.sessionStartLeaf ? input.workflowSessionStartAdmission : undefined;
+    if (origin.sessionStartLeaf && (phase !== 'execution' || !sessionStart || input.actionId !== SESSION_SPAWN_NEW_ACTION_ID_V1)) return false;
     if (input.actionId === ACTION_INVOKE_ACTION_ID_V1 && input.contributedActionId === designBuildSaveActionId) {
-        if (input.target.kind !== 'session' || origin.sessionLeaf || origin.reviewedChild
+        if (input.target.kind !== 'session' || origin.sessionLeaf || origin.sessionStartLeaf || origin.reviewedChild
             || origin.sessionAuthority?.runOriginSessionId !== input.target.sessionId
             || input.publisherMachineId !== undefined && input.publisherMachineId !== input.machineId) return false;
         // The signed contributor remains on its Run's own Session and assigned publisher.
@@ -1693,11 +1697,12 @@ export async function hasCurrentExternalActionWorkflowOriginInTx(reader: Tx, inp
         // Run provenance binds the installed publisher to its starter. The
         // existing Deployment root admission owns Source and database access.
         if (phase === 'admission') return await readCurrentMachineWorkflowOriginInTx(reader, input, phase) !== null;
-    } else if (!isAdmittedWorkflowOriginAction(input)) return false;
-    if (origin.sessionLeaf || input.admittedMachineRole !== undefined || selectedDatabaseRead) {
+    } else if (!sessionStart && !isAdmittedWorkflowOriginAction(input)) return false;
+    if (sessionStart || origin.sessionLeaf || input.admittedMachineRole !== undefined || selectedDatabaseRead) {
         // The exact leaf already passed admission. Later effects only read Run liveness.
         return await reader.automationRun.findFirst({ where: { id: origin.runId, accountId: input.accountId,
-            claimedByMachineId: input.publisherMachineId ?? (origin.sessionLeaf || selectedDatabaseRead ? input.machineId : { not: null }),
+            claimedByMachineId: sessionStart?.publisherMachineId ?? input.publisherMachineId
+                ?? (origin.sessionLeaf || selectedDatabaseRead ? input.machineId : { not: null }),
             ...(input.publisherInstallationId ? { assignments: { some: { machineId: input.publisherMachineId,
                 admittedMachineInstallationId: input.publisherInstallationId } } } : {}),
             workflowAcceptedSnapshotEnvelope: { not: null }, workflowCustodyState: 'pending',
@@ -1939,7 +1944,8 @@ async function verifyCurrentExternalActionPrincipalForPurpose(
     retainedCreationAdmission?: Awaited<ReturnType<typeof hasAdmittedManagedCreationRootInTx>>,
     currentness?: SignedExecutionCurrentness,
 ): Promise<VerifiedExternalActionPrincipal | null> {
-    if (binding.handoffAdmission || binding.workflowActionOrigin?.sessionLeaf || binding.enrolledWorkflowRunStep?.pressed) {
+    if (binding.handoffAdmission || binding.workflowActionOrigin?.sessionLeaf || binding.workflowSessionStartAdmission
+        || binding.enrolledWorkflowRunStep?.pressed) {
         return readCurrentExternalActionPrincipal(binding, db, purpose, deploymentContinuation, retainedCreationAdmission);
     }
     const principal = await readCurrentExternalActionPrincipal(binding, db, purpose, deploymentContinuation,

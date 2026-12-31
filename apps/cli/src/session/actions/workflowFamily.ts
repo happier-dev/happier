@@ -1021,7 +1021,7 @@ export function createCliWorkflowFamily(
             resolveWorkflowRunEncryption(encryptionCaller, signal, approvalRunCredentials ?? await runCredentials(runId)),
           } : {}),
           observeRecovery: async ({ run, index, progress, signal }) => {
-            const { observeWorkflowInvocationRecoveryEvidence } = await import("@/daemon/workflows/invocationRecoveryObserver");
+            const { findCommittedWorkflowStartupSession, observeWorkflowInvocationRecoveryEvidence } = await import("@/daemon/workflows/invocationRecoveryObserver");
             const { resolveWorkflowAuthorizedSession } = await import("@/daemon/workflows/authorizedSession");
             const { context } = encryptionCaller;
             const authorization = context.externalActionExecutionAuthorization;
@@ -1030,11 +1030,16 @@ export function createCliWorkflowFamily(
             const accountId = credentials && readAccountIdFromToken(credentials.token);
             const expectedAccountId = authorization?.binding.accountId ?? context.runtimeAccountId ?? context.expectedAccountId ?? accountId;
             const serverHttpBaseUrl = requester?.serverHttpBaseUrl ?? workflowRunServerHttpBaseUrl;
-            if (progress.execution?.kind === 'session' && (!accountId || accountId !== expectedAccountId)) {
+            const observesSession = progress.execution?.kind === 'session' || progress.workspace?.sessionCreationKey !== undefined;
+            if (observesSession && (!accountId || accountId !== expectedAccountId)) {
               return { activity: 'unknown', canReattach: false, canContinueConversation: false };
             }
             return await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => observeWorkflowInvocationRecoveryEvidence({
             runId: run.id, invocationRecordId: index.id, credentials: credentials!, machineId: run.machineId, progress,
+            serverIdentityId: context.serverIdentityId ?? params.serverIdentityId,
+            findStartupSession: async identity => await findCommittedWorkflowStartupSession({
+              ...identity, credentials: credentials!, serverId: params.serverId ?? projectHomeId,
+            }),
             inspectContinuation: async (machineId, input) => {
               if (!credentials || !accountId || accountId !== expectedAccountId) return;
               const provenance = readAuthTokenProvenance(decodeJwtPayload(credentials.token), { allowLegacyHome: true })?.provenance.kind;
@@ -1102,7 +1107,7 @@ export function createCliWorkflowFamily(
               encryption: await resolveWorkflowRunEncryption(encryptionCaller, signal, heldCredentials), census,
             });
             if (resolved.kind !== 'available') throw Object.assign(new Error('content_unavailable'), { code: 'content_unavailable' });
-            const [{ createWorkflowInvocationRecoveryFactWriter }, { createWorkflowRunReviewEntryNotificationHandler }, { createWorkflowRunPushNotificationClient }, { createWorkflowInvocationRecoveryObserver }] = await Promise.all([import("@/daemon/workflows/recovery"), import("@/notifications/activity/dispatchWorkflowRunUpdateNotification"), import("@/daemon/workflows/production"), import("@/daemon/workflows/invocationRecoveryObserver")]);
+            const [{ createWorkflowInvocationRecoveryFactWriter }, { createWorkflowRunReviewEntryNotificationHandler }, { createWorkflowRunPushNotificationClient }, { createWorkflowInvocationRecoveryObserver, findCommittedWorkflowStartupSession }] = await Promise.all([import("@/daemon/workflows/recovery"), import("@/notifications/activity/dispatchWorkflowRunUpdateNotification"), import("@/daemon/workflows/production"), import("@/daemon/workflows/invocationRecoveryObserver")]);
             const { createWorkflowStepReportPreparation, createWorkflowStepReportPublication } = await import("@/daemon/workflows/workflowStepReports");
             const reportCredentials = heldCredentials ?? params.credentials;
             const writer = createWorkflowInvocationRecoveryFactWriter({ accountId: census.ownerAccountId, run, expectedRevision: run.revision,
@@ -1126,8 +1131,16 @@ export function createCliWorkflowFamily(
             if (!invocation || invocation.index.attempt !== index.attempt || invocation.index.lifecycle !== index.lifecycle) {
               throw Object.assign(new Error('workflow_invocation_fact_conflict'), { code: 'workflow_invocation_fact_conflict' });
             }
-            const observe = createWorkflowInvocationRecoveryObserver({ credentials: heldCredentials ?? params.credentials!, machineId,
+            const requester = readRequesterAccountActionContext(encryptionCaller.context.externalActionExecutionAuthorization);
+            const credentials = heldCredentials ?? requester?.credentials ?? params.credentials;
+            if (!credentials) throw Object.assign(new Error('content_unavailable'), { code: 'content_unavailable' });
+            const observe = createWorkflowInvocationRecoveryObserver({ credentials, machineId,
+              serverIdentityId: encryptionCaller.context.serverIdentityId ?? params.serverIdentityId,
               nativeActionOperations: {
+                findSession: async identity => readAccountIdFromToken(credentials.token) === census.ownerAccountId
+                  ? runWithServerHttpBaseUrl(requester?.serverHttpBaseUrl ?? workflowRunServerHttpBaseUrl, () => findCommittedWorkflowStartupSession({
+                    ...identity, credentials, serverId: params.serverId ?? projectHomeId,
+                  })) : null,
                 get: async (operation, observationSignal) => await callMachineAction({ serverId: operation.serverId,
                   machineId: operation.machineId, method: ACTION_OPERATION_RPC_METHODS_V2.get,
                   request: { operationId: operation.operationId }, exactMachine: true, ...(observationSignal ? { signal: observationSignal } : {}) }),
