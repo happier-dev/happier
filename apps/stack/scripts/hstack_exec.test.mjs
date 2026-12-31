@@ -739,6 +739,13 @@ test('only focused isolated tests can use the controller as an automatic worker'
   assert.equal(where('--base=HEAD', ...one), 'remote');
 });
 
+test('runs on a worker share the empty databases they make, for a day', { skip }, t => {
+  const { run } = checkout(t);
+  const command = ['sh', '-c', 'cd "$HAPPIER_E2E_SERVER_LIGHT_TEMPLATE_CACHE_DIR" 2>/dev/null || { mkdir -p "$HAPPIER_E2E_SERVER_LIGHT_TEMPLATE_CACHE_DIR/new" "$HAPPIER_E2E_SERVER_LIGHT_TEMPLATE_CACHE_DIR/old"; touch -d "25 hours ago" "$HAPPIER_E2E_SERVER_LIGHT_TEMPLATE_CACHE_DIR/old"; exit; }; ls'];
+  assert.equal(run('--worker', '--', ...command).status, 0);
+  assert.equal(run('--worker', '--', ...command).stdout, 'new\n');
+});
+
 test('of several workers that fit, the one with the most free memory is taken', { skip }, t => {
   const { base, run } = checkout(t);
   const pnpm = execFileSync('sh', ['-c', 'command -v pnpm'], { encoding: 'utf8' }).trim();

@@ -469,6 +469,8 @@ trim_kept() {
   fi
   # On 28 December 2026 the runs of half an hour read 11 GB, and 22 GB lay there after an hour.
   trim_cache trimmed-cache "$most" cache
+  # Whole databases go, one day after they were made: half of one would look finished.
+  [ ! -d databases ] || find databases -mindepth 1 -maxdepth 1 -mmin +1440 -exec rm -rf {} + 2>/dev/null
 }
 
 memory_gb() { awk -v name="$1:" '$1 == name { print int($2 / 1048576) }' /proc/meminfo 2>/dev/null; }
@@ -748,6 +750,9 @@ serve() { # checkout-id folder size places needs command...
   export HAPPIER_SOURCE_RUNTIME_ONE_SHOT=1 HAPPIER_SOURCE_RUNTIME_TRANSFORM_DIR="$base/cache/$place/sources"; mkdir -p "$HAPPIER_SOURCE_RUNTIME_TRANSFORM_DIR"
   # The same for Expo, which translated the whole App anew in each run until 31 December 2026 (apps/ui/metro.config.js).
   export HAPPIER_UI_METRO_CACHE_ROOT="$base/cache/$place/metro" HAPPIER_UI_METRO_CACHE_IDENTITY="$packages"
+  # An empty database with all migrations, by their contents (packages/tests/src/testkit/process/serverLightTemplateCache.mjs).
+  # Until 31 December 2026 each run made its own, in 55 seconds on a busy worker.
+  export HAPPIER_E2E_SERVER_LIGHT_TEMPLATE_CACHE_DIR="${HAPPIER_E2E_SERVER_LIGHT_TEMPLATE_CACHE_DIR:-$base/databases}"
   cd "$run/$folder" || exit 1
   exec 3<&0
   ( while read -r _ <&3; do :; done; kill -TERM $$ ) 5>&- 7>&- >/dev/null 2>&1 &
