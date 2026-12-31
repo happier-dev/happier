@@ -145,7 +145,7 @@ export function WorkflowTriggerSentenceLines(
     />
   );
   return (
-    <>
+    <View style={workflowSentenceStyles.sentence}>
       {props.lines.length === 0 ? props.hideEmptyPrompt ? null : (
         <View style={workflowSentenceStyles.line}>
           {/* As labelled rows (the phone builder sheet) "Run now" sits on the When row like every other slot. */}
@@ -260,7 +260,7 @@ export function WorkflowTriggerSentenceLines(
         ))
       )}
       {props.status ?? null}
-    </>
+    </View>
   );
 }
 

@@ -305,6 +305,34 @@ it('says the same sentence in collection rows and details, and keeps an unsayabl
     expect(formatTriggerSetSummary([cron('*/5 * * * *')])).toBe('workflows.triggers.summary.schedule');
 });
 
+describe('one-time starts that are over', () => {
+    const now = Date.now();
+    const once = (id: number, state: Readonly<{ remainingOccurrences?: number; nextRunAt?: number | null }>) => ({ kind: 'schedule' as const, enabled: true,
+        schedule: { kind: 'once' as const, scheduledAt: now + id * 86_400_000 }, ...state });
+    const spent = once(-3, { remainingOccurrences: 0, nextRunAt: null });
+    const missed = once(-2, { remainingOccurrences: 1, nextRunAt: null });
+    const coming = [1, 2, 3, 4, 5].map(day => once(day, { remainingOccurrences: 1, nextRunAt: now + day * 86_400_000 }));
+    const daily = cron('0 2 * * *');
+
+    it('are no way the workflow starts any more', () => {
+        expect(formatTriggerSetSentence([spent, missed])).toBe(formatTriggerSetSentence([]));
+        expect(formatTriggerSetSentence([spent, daily, missed])).toBe(formatTriggerSetSentence([daily]));
+        // A date still being set has no answer from the Home yet, and one whose Run is due now still comes.
+        const due = once(-1, { remainingOccurrences: 1, nextRunAt: now - 86_400_000 });
+        for (const waiting of [once(1, {}), due]) expect(formatTriggerSetSentence([spent, waiting])).toBe(formatTriggerSummary(waiting));
+    });
+    it('give a row to what still comes, and say how they ended when nothing does', () => {
+        expect(formatTriggerSetSummary([spent, daily])).toBe(formatTriggerSetSummary([daily]));
+        expect(formatTriggerSetSummary([spent])).toBe('workflows.triggers.once.noMoreOccurrences');
+    });
+    it('leave two named starts on the page and count the others, while an authored name keeps them all', () => {
+        const two = formatTriggerSetSentence(coming.slice(0, 2));
+        expect(two).toContain(formatTriggerSummary(coming[0]!));
+        expect(formatTriggerSetSentence([spent, ...coming])).toBe(`workflows.triggers.summary.more(first=${two},count=3)`);
+        expect(formatTriggerSetSentence(coming, { form: 'clause' })).not.toContain('summary.more');
+    });
+});
+
 describe('formatTriggerResultDecides', () => {
     const titles = { actionTitle: (actionId: string) => actionId === 'deployments.deploy' ? 'Deploy an app' : 'Merge a pull request' };
     const before = (actionIds: string[], mode?: 'wait' | 'notify') =>

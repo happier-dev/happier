@@ -38,7 +38,7 @@ import { resolveActionTitle } from '@/text/actionTitles';
 import { lowerTriggerSentenceStart } from './lowerTriggerSentenceStart';
 import { readOfflineTriggerEventName } from './readOfflineTriggerEventName';
 import type { ScheduleHoldPresentation } from './scheduleHoldPresentation';
-import { formatCalendarDate, formatClockTime, formatMonthName, formatOnceScheduleInstant, isExpiredOnceSchedule, parseCalendarSchedule, parseSimpleSchedule, presentSpentOnceSchedule,
+import { formatCalendarDate, formatClockTime, formatMonthName, formatOnceScheduleInstant, isEndedOnceSchedule, isExpiredOnceSchedule, parseCalendarSchedule, parseSimpleSchedule, presentSpentOnceSchedule,
     MONTHLY_ORDINALS, SIMPLE_SCHEDULE_WEEKDAYS, type MonthlyOrdinal, type OnceScheduleSource } from './triggerSchedule';
 
 function scheduledRunTimeUnits(nextRunAt: number, nowMs: number) {
@@ -564,6 +564,9 @@ export function formatTriggerSummary(trigger: TriggerSummarySource, context?: Tr
     }
 }
 
+/** More would push the page's one line onto a second. */
+const NAMED_STARTS = 2;
+
 function withTriggerState(when: string, enabled: boolean | undefined): string {
     return enabled === false ? [t('workflows.triggers.row.off'), when].join(' · ') : when;
 }
@@ -571,33 +574,41 @@ function withTriggerState(when: string, enabled: boolean | undefined): string {
 /**
  * When a workflow runs, as one clause the "When it runs" card and the page's summary line both read:
  * "When you press Run now" with no trigger, else every trigger's sentence joined ("When a turn ends and
- * Every weekday at 09:00"). Run now always works too, so it is said only when nothing else starts it.
+ * Every weekday at 09:00"). Run now always works too, so it is said only when nothing else starts it. A one-time
+ * start that is over no longer starts it. On the page two starts are named and the rest counted.
  */
-export function formatTriggerSetSentence(triggers: readonly (TriggerSummarySource & Readonly<{ enabled?: boolean }>)[], context?: TriggerSummaryContext): string {
-    if (triggers.length === 0) return t('workflows.triggers.card.manualSentence');
+export function formatTriggerSetSentence(triggers: readonly (TriggerSummarySource & OnceScheduleSource & Readonly<{ enabled?: boolean }>)[], context?: TriggerSummaryContext): string {
+    const coming = triggers.filter(trigger => !isEndedOnceSchedule(trigger));
+    if (coming.length === 0) return t('workflows.triggers.card.manualSentence');
     // Triggers that read the same are said once: the sentence names each way the workflow starts, not each row.
-    const clauses = new Map(triggers.map(trigger => {
+    const clauses = [...new Map(coming.map(trigger => {
         const when = formatTriggerSummary(trigger, context);
         // The clause embedded in an authored name describes the trigger independently of its current state.
         return [context?.form === 'clause' ? when : withTriggerState(when, trigger.enabled), trigger] as const;
-    }));
+    }))];
+    const named = context?.form === 'clause' ? clauses : clauses.slice(0, NAMED_STARTS);
+    const more = clauses.length - named.length;
     // An Event known only by its stored label reads as that label was written.
-    return joinList([...clauses].map(([clause, trigger], index) => index === 0
+    const sentence = joinList(named.map(([clause, trigger], index) => index === 0
         || (trigger.kind === 'pluginEvent' && clause === trigger.displayLabel?.trim()) ? clause : lowerTriggerSentenceStart(clause)));
+    return more === 0 ? sentence : t('workflows.triggers.summary.more', { first: sentence, count: more });
 }
 
 /**
  * A trigger set in one string: "Manual" with none, the one summary, or "{first} · {n} more". The
- * header chip and the settings-pane section use this same string for the same draft (04 §9.1).
+ * header chip and the settings-pane section use this same string for the same draft (04 §9.1). A one-time start that
+ * is over leads only when nothing else is left to start it: the row then says how it ended.
  */
 export function formatTriggerSetSummary(
     triggers: readonly (TriggerSummarySource & OnceScheduleSource & Readonly<{ enabled?: boolean }>)[],
     /** The row says Off in its own state place (a workflow table's State cell, a row's state word), so the sentence doesn't. */
     options?: Readonly<{ offSaidElsewhere?: boolean; form?: TriggerSummaryContext['form'] }>,
 ): string {
-    const first = triggers[0];
+    const coming = triggers.filter(trigger => !isEndedOnceSchedule(trigger));
+    const shown = coming.length === 0 ? triggers : coming;
+    const first = shown[0];
     if (first === undefined) return t('workflows.triggers.summary.manual');
-    const more = triggers.length - 1;
+    const more = shown.length - 1;
     const spent = presentSpentOnceSchedule(first);
     if (spent !== null) return more === 0 ? spent.line : t('workflows.triggers.summary.more', { first: spent.line, count: more });
     // A trigger that won't fire says so first, as its row does ("Off · Every day at 2:00 AM"); a spent

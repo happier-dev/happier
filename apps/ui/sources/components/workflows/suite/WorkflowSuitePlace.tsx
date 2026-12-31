@@ -18,7 +18,7 @@ export function WorkflowSuitePlace(props: Readonly<{
     onChange: WorkflowBlockEditActionContext['onChange'];
     editable: boolean;
     whereRef: React.RefObject<WorkflowProjectTargetControlHandle | null>;
-    target: Pick<React.ComponentProps<typeof WorkflowProjectTargetControl>, 'accountLifetime' | 'target' | 'machineName' | 'machines' | 'onChange'>;
+    target: Pick<React.ComponentProps<typeof WorkflowProjectTargetControl>, 'accountLifetime' | 'target' | 'machineName' | 'machines' | 'machineHomeDir' | 'onChange'>;
     testIDPrefix: string;
 }>): React.ReactElement {
     const { draftStore, editable, onChange } = props;

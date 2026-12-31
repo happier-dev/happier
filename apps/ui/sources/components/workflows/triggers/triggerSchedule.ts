@@ -37,6 +37,11 @@ export function isExpiredOnceSchedule(trigger: OnceScheduleSource, nowMs = Date.
     return trigger.nextRunAt === null && hasElapsedOnceSchedule(trigger, nowMs) && !isSpentOnceSchedule(trigger);
 }
 
+/** A one-time start that has been used or missed: its own row says how it ended, and nothing names it as a coming start. */
+export function isEndedOnceSchedule(trigger: OnceScheduleSource): boolean {
+    return isSpentOnceSchedule(trigger) || isExpiredOnceSchedule(trigger);
+}
+
 /** A one-time instant in the viewer's clock: the year only when it isn't this year, and no zone. */
 export function formatOnceScheduleInstant(scheduledAt: number): string {
     return formatWithCachedDateTimeFormatter(scheduledAt, undefined, {

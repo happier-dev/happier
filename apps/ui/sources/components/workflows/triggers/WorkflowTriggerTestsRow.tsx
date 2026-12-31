@@ -1,5 +1,6 @@
 import type { WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { GITHUB_EVENT_SETUP_ACTIONS_V1 } from '@happier-dev/protocol/automations/automationEventSetupResultV1';
+import { listWorkflowSuiteTestsV1 } from '@happier-dev/protocol/workflows/workflowStartPreparationV1';
 import type { WorkflowTriggerTestSelectionV1 } from '@happier-dev/protocol/workflows/workflowTestSelectionV1';
 import { readWorkflowPullRequestPolicyV1, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import * as React from 'react';
@@ -64,6 +65,16 @@ export function WorkflowTriggerResultRow(props: Readonly<{
     );
 }
 
+/** One test leaves nothing to choose, unless a choice was saved while there were more. */
+export function offersWorkflowTriggerTests(props: Readonly<{
+    definition: Pick<WorkflowDefinitionV1, 'purpose' | 'blocks' | 'onRunFailure' | 'alwaysAtEnd'>;
+    set: WorkflowTriggerSetV1 | null;
+    draft: WorkflowTriggerDraft;
+}>): boolean {
+    return props.definition.purpose === 'suite'
+        && (listWorkflowSuiteTestsV1(props.definition).length > 1 || readWorkflowTriggerTestSelection(props.set, props.draft) !== undefined);
+}
+
 /** Which tests of a suite its triggers run: all of them until the person asks for less, in the words a start by hand uses. */
 export function WorkflowTriggerTestsRow(props: Readonly<{
     testIDPrefix: string;
@@ -77,11 +88,10 @@ export function WorkflowTriggerTestsRow(props: Readonly<{
     /** Something other than a pull request starts it too. */
     otherStarts: boolean;
     sharedByTriggers: boolean;
-}>): React.ReactElement | null {
+}>): React.ReactElement {
     const calledNames = useCalledWorkflowNames(props.definition, props.accountLifetime);
     const names = React.useMemo(() => nameWorkflowTests(props.definition, calledNames), [calledNames, props.definition]);
     const selection = readWorkflowTriggerTestSelection(props.set, props.draft);
-    if (names.size < 2 && selection === undefined) return null;
     const chosen = selection?.kind === 'exact' ? selection.tests.filter(test => names.has(test.blockId)) : [];
     const chosenIds = new Set(chosen.map(test => test.blockId));
     // The suite lost a test this choice still names.

@@ -3,6 +3,7 @@ import type { WorkflowTriggerTestSelectionV1 } from '@happier-dev/protocol/workf
 import { WorkflowDefinitionV1Schema, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import * as React from 'react';
+import { StyleSheet } from 'react-native';
 import { afterEach, expect, it, vi } from 'vitest';
 
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
@@ -129,6 +130,16 @@ it('says that a chosen test is gone, and forgets it with the next choice', async
 
 it.each([['an ordinary Workflow', suite(undefined)], ['a single test', suite('suite', ['Checkout'])]] as const)('asks nothing for %s', async (_name, definition) => {
     expect((await open({ definition })).menu()).toBeUndefined();
+});
+
+it('names a start by itself with nothing under it, where its one test leaves nothing to choose', async () => {
+    const weekly: WorkflowTriggerDraft['adds'][number] = { clientId: 'weekly', trigger: { ...nightly, enabled: true, schedule: { ...nightly.schedule, scheduleExpr: '0 8 * * 1' } } as never };
+    const lines = async (names: string[]) => {
+        const screen = await renderScreen(<WorkflowTriggerSection testIDPrefix="p" set={savedSet()} draft={{ ...EMPTY_WORKFLOW_TRIGGER_DRAFT, adds: [weekly] }} status="ready" onRetry={() => {}}
+            onChangeDraft={() => {}} whereSummary={null} whereTarget={project} inputs={[]} definition={suite('suite', names)} presentation="sentence" />);
+        return screen.findAll(node => typeof node.type === 'string' && StyleSheet.flatten(node.props.style)?.borderTopWidth === StyleSheet.hairlineWidth).length;
+    };
+    expect(await lines(['Checkout', 'Sign in']) - await lines(['Checkout'])).toBe(1);
 });
 
 const readText = (screen: Awaited<ReturnType<typeof renderScreen>>) => screen.findByTestId('p-trigger-result')?.props.children as string | undefined;

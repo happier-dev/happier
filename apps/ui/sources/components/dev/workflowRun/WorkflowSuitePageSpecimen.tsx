@@ -17,7 +17,7 @@ import { createMachineFixture, createMachineMetadataFixture } from '@/dev/testki
 import { createWorkflowSuiteRunFixture } from '@/dev/testkit/fixtures/workflowSuiteRunFixtures';
 import { createWorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 
-const SCENES = ['nightly', 'new', 'readonly', 'sixty', 'loop', 'broken', 'runs'] as const;
+const SCENES = ['nightly', 'new', 'readonly', 'ended', 'dates', 'sixty', 'loop', 'broken', 'runs'] as const;
 type Scene = (typeof SCENES)[number];
 export const isWorkflowSuitePageScene = (scene: string | undefined): scene is Scene => SCENES.some((known) => known === scene);
 
@@ -30,6 +30,19 @@ const NIGHTLY = { automationId: 'set', revision: 1, enabled: true, health: 'avai
     triggers: [{ id: 'nightly', revision: 1, enabled: true, createdAt: 1, updatedAt: 1, nextRunAt: null, triggerDefinitionEnvelope: null,
         kind: 'schedule', schedule: { kind: 'cron', scheduleExpr: '0 2 * * *', everyMs: null, timezone: null } }] } as unknown as WorkflowTriggerSetV1;
 
+/** One-time starts: `ended`, each in its own way, or `dates`, all still to come. */
+const onceSet = (starts: readonly Readonly<Record<string, unknown>>[]) => ({ ...NIGHTLY, triggers: starts.map((start, index) => ({ ...NIGHTLY.triggers[0], id: `once-${index}`, ...start })) }) as unknown as WorkflowTriggerSetV1;
+const onceAt = (scheduledAt: number) => ({ schedule: { kind: 'once', scheduledAt } });
+const ENDED = onceSet([
+    { ...onceAt(Date.now() - 5 * 3_600_000), remainingOccurrences: 0, nextRunAt: null },
+    { ...onceAt(Date.now() - 4 * 3_600_000), remainingOccurrences: 0, nextRunAt: null, spentOnceRun: { runState: 'succeeded', startedAt: Date.now() - 4 * 3_600_000 } },
+    { ...onceAt(Date.now() - 3 * 3_600_000), remainingOccurrences: 0, nextRunAt: null, spentOnceRun: { runState: 'cancelled', startedAt: null } }]);
+const DATES = onceSet([...ENDED.triggers, ...[1, 2, 3, 4, 5].map(day => {
+    const scheduledAt = Date.now() + day * 86_400_000;
+    return { ...onceAt(scheduledAt), remainingOccurrences: 1, nextRunAt: scheduledAt };
+})] as never);
+const setOf = (scene: Scene) => scene === 'new' ? null : scene === 'ended' ? ENDED : scene === 'dates' ? DATES : NIGHTLY;
+
 const test = (id: string, name: string | undefined, workflowRef = 'builtin:keep-going'): WorkflowBlock =>
     ({ kind: 'workflow', id, ...(name === undefined ? {} : { name }), workflowRef, input: {} });
 const command = (id: string, name: string) => ({ kind: 'action', id, name, actionId: 'machine.command.run', input: { command: { kind: 'literal', value: name } } }) as WorkflowBlock;
@@ -37,6 +50,7 @@ const SETUP = { kind: 'group', id: 'setup', purpose: 'setup', body: [command('se
 
 function blocksOf(scene: Scene): WorkflowBlock[] {
     if (scene === 'new') return [];
+    if (scene === 'ended') return [test('t0', 'Checkout')];
     if (scene === 'sixty') return Array.from({ length: 60 }, (_, index) => test(`t${index}`, `${NAMES[index % NAMES.length]} ${index + 1}`));
     if (scene === 'loop') return [test('t0', 'Sign in'), { kind: 'loop', id: 'shops', name: 'Each shop', repetition: { kind: 'items',
         items: { kind: 'literal', value: ['Berlin', 'Paris'] }, execution: 'sequential', failurePolicy: 'collect_outcomes' }, body: [test('t1', 'Checkout'), command('clean', 'Empty the basket')] } as unknown as WorkflowBlock,
@@ -93,14 +107,14 @@ function EditorScene({ scene }: Readonly<{ scene: Scene }>) {
     const [triggers, setTriggers] = React.useState<WorkflowTriggerDraft>(EMPTY_WORKFLOW_TRIGGER_DRAFT);
     const [view, setView] = React.useState<WorkflowEditorView>('steps');
     const editable = scene !== 'readonly';
-    const section = { testIDPrefix: 'workflow-editor', set: scene === 'new' ? null : NIGHTLY, draft: triggers, onChangeDraft: setTriggers, status: 'ready', onRetry: () => {},
+    const section = { testIDPrefix: 'workflow-editor', set: setOf(scene), draft: triggers, onChangeDraft: setTriggers, status: 'ready', onRetry: () => {},
         whereTarget: WHERE, whereSummary: null, inputs: [], definitionSource: draftStore } as const;
     return (
         <WorkflowEditorBody draftStore={draftStore} onChange={setDraft as never} machineName="MacBook Pro" projectTarget={scene === 'new' ? null : WHERE}
-            projectMachines={[MACHINE]} onChangeProjectTarget={() => {}} composerScope={{ kind: 'machine', machineId: MACHINE.id }}
+            {...(scene === 'ended' ? {} : { projectMachines: [MACHINE], onChangeProjectTarget: () => {} })} composerScope={{ kind: 'machine', machineId: MACHINE.id, machineHomeDir: '/Users/sam' }}
             selectedBlockId={null} onSelectBlock={() => {}} onCustomizeBlock={() => {}} view={view} onChangeView={setView}
             {...(editable ? { onSave: () => {} } : { documentPresentation: { editable: false } })} onRunNow={() => {}}
-            onEditWithAgent={editable ? () => {} : undefined} triggersSummary={formatTriggerSetSentence(scene === 'new' ? [] : NIGHTLY.triggers)}
+            onEditWithAgent={editable ? () => {} : undefined} triggersSummary={formatTriggerSetSentence(setOf(scene)?.triggers ?? [])}
             triggersSection={<WorkflowTriggerSection {...section} />}
             triggersSentence={<WorkflowTriggerSection {...section} presentation="sentence" />} />
     );

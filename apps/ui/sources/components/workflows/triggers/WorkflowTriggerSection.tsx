@@ -48,7 +48,7 @@ import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAcco
 import {
     formatScheduledRunQualifier,
     formatSessionLifecycleScope,
-    formatTriggerSetSentence,
+    formatTriggerSetSummary,
     formatTriggerSummary,
     readNextScheduledRunRefreshAtMs,
     type TriggerSummarySource,
@@ -75,7 +75,7 @@ import { TriggerSetOffCard } from './TriggerSetOffCard';
 import { TriggerTurnOffPendingCard } from './TriggerTurnOffPendingCard';
 import { TriggerCustodyAction, TriggerCustodyItem, TriggerSavedOlderLine, useTriggerPresetCustody, type TriggerCustody } from './TriggerArmCustodyRow';
 import { TriggerRow } from './TriggerRow';
-import { bringsPullRequestFiles, WorkflowPullRequestStartContext, WorkflowTriggerResultRow, WorkflowTriggerTestsRow } from './WorkflowTriggerTestsRow';
+import { bringsPullRequestFiles, offersWorkflowTriggerTests, WorkflowPullRequestStartContext, WorkflowTriggerResultRow, WorkflowTriggerTestsRow } from './WorkflowTriggerTestsRow';
 import { EnvironmentTriggerController, TriggerRunsOnRow } from './TriggerRunsOnRow';
 import { useWorkflowDefinitionLibrary } from '../library/workflowLibraryReads';
 import { describeWorkflowOperationProblem, formatWorkflowVisibilityTeamFailure } from '../presentation/workflowProblemPresentation';
@@ -135,6 +135,7 @@ const EMPTY_INPUTS: Readonly<Record<string, JsonValue>> = {};
 const styles = StyleSheet.create((theme) => ({
     /** Clear of the sentence's chips above it. */
     sentenceTests: { paddingTop: theme.space.s8 },
+    underSentence: { marginTop: theme.space.s12 },
     setInputs: { paddingBottom: theme.space.s12 },
     /** A hairline between triggers, and above Add a trigger (lab `trig-card-two`). */
     rule: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border.default },
@@ -494,7 +495,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
             serverId, automationId, triggerId: trigger.id, scopeSessionId: sessionId,
         }) : null;
         return <Item key={key} testID={`${props.testIDPrefix}-session-trigger:${key}`}
-            title={joinHappierFacts(formatTriggerSetSentence([trigger]),
+            title={joinHappierFacts(formatTriggerSetSummary([trigger]),
                 linkedSessionTitles[index] ?? readUnreadSessionName())} dimmed={!trigger.enabled}
             mode={href ? 'interactive' : 'info'} onPress={href ? () => router.push(href as never) : undefined} />;
     }) ?? [];
@@ -1114,9 +1115,11 @@ function WorkflowTriggerSetTests(props: WorkflowTriggerSectionProps & Pick<React
     // Where the choices themselves stand below, a line about them says nothing more.
     const choicesBelow = React.useContext(WorkflowPullRequestStartContext) !== null;
     const saysResult = !choicesBelow && props.pullRequests && definition?.purpose !== undefined && readWorkflowPullRequestPolicyV1(definition.pullRequests).posts;
-    if (!definition || (definition.purpose !== 'suite' && !saysResult)) return null;
-    return <View style={props.sharedByTriggers ? [styles.rule, styles.runsOn] : props.presentation === 'sentence' ? styles.sentenceTests : undefined}>
-        {definition.purpose === 'suite' ? <WorkflowTriggerTestsRow {...props} definition={definition} /> : null}
+    const offersTests = definition !== undefined && offersWorkflowTriggerTests({ definition, set: props.set, draft: props.draft });
+    if (!definition || (!offersTests && !saysResult)) return null;
+    const sentence = props.presentation === 'sentence';
+    return <View style={props.sharedByTriggers ? [styles.rule, styles.runsOn, sentence ? styles.underSentence : null] : sentence ? styles.sentenceTests : undefined}>
+        {offersTests ? <WorkflowTriggerTestsRow {...props} definition={definition} /> : null}
         {saysResult ? <WorkflowTriggerResultRow testIDPrefix={props.testIDPrefix} policy={definition.pullRequests} /> : null}
     </View>;
 }
