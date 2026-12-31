@@ -215,7 +215,8 @@ it.each([
         }));
         return [runId, rows] as const;
     })));
-    const history = Promise.withResolvers<void>();
+    let openHistory = () => {};
+    const historyOpened = new Promise<void>(resolve => { openHistory = resolve; });
     homes.answer(serverId, `POST ${route}`, { select: async raw => {
         const input = raw as { operation: string; runId: string; progressEnvelopes?: boolean };
         if (input.operation === 'list') {
@@ -224,7 +225,7 @@ it.each([
         if (input.operation !== 'invocations.list') throw new Error(`Unexpected Workflow storage operation ${input.operation}`);
         const rows = rowsByRun.get(input.runId);
         if (!rows) throw new Error(`Unexpected Run ${input.runId}`);
-        if (input.progressEnvelopes) await history.promise;
+        if (input.progressEnvelopes) await historyOpened;
         return { body: { invocations: rows.map(row => row.index), parentRevision: 1,
             ...(input.progressEnvelopes ? {
                 progressEnvelopesByInvocationId: Object.fromEntries(rows.map(row => [row.index.id, row.envelope])),
@@ -257,7 +258,7 @@ it.each([
         }
         const before = runs.map(({ id }) => rowText(id));
         expect(countOpened()).toBe(0);
-        history.resolve();
+        openHistory();
         await waitForHomeGovernance(() => expect(countOpened()).toBe(runCount * roundCount));
         const requests = homes.requestsFor(route).map(request => request.input as { operation: string; runId?: string; progressEnvelopes?: boolean });
         const listReads = requests.filter(request => request.operation === 'list').length;
@@ -275,7 +276,7 @@ it.each([
             })).toEqual(runs.map(() => [false, true]));
         });
     } finally {
-        history.resolve();
+        openHistory();
         await screen.unmount();
         viewport.mockRestore();
         storage.setState({ profileScope: previousScope });
