@@ -1,4 +1,4 @@
-import type { NonPersonAcceptanceActorV1 } from '../todos/todoSessionLinkV1.js';
+import type { NonPersonAcceptanceActorV1 } from '../todos/acceptanceActorV1.js';
 import type { ARTIFACT_REVISIONS_ACCEPT_ACTION_ID_V1 } from './artifactActionIdsV1.js';
 import { z } from '../zodRuntimePolicy.js';
 import { DiscussionCommentItemModeV1Schema } from '../discussions/artifactCommentRecipientsV1.js';

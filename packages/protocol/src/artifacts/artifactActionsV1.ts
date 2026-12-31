@@ -6,7 +6,7 @@ import { z } from '../zodRuntimePolicy.js';
 import { ArtifactCreateIdV1Schema } from './artifactIdV1.js';
 import { ARTIFACT_LIST_SORTS_V1 } from './artifactListPageV1.js';
 import { bindHomeDomainHttpRequestV1 } from '../actions/homeDomainHttpBinding.js';
-import { NonPersonAcceptanceActorV1ProtocolSchema, type NonPersonAcceptanceActorV1 } from '../todos/todoSessionLinkV1.js';
+import { NonPersonAcceptanceActorV1ProtocolSchema, type NonPersonAcceptanceActorV1 } from '../todos/acceptanceActorV1.js';
 import { asProtocolZod, projectZodProtocolSchema } from '../plugins/actions/internalProtocolZodAdapter.js';
 
 import { StrictJsonValueSchema } from '../json/strictJsonValue.js';

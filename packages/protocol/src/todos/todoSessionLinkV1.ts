@@ -13,9 +13,11 @@ import { WorkerKeptArtifactAddressV1ProtocolSchema } from '../sessions/relations
 import { DiscussionAddressV1Schema } from '../discussions/references.js';
 import { WorkSpendingLimitV1Schema } from '../usage/workSpendingLimitV1.js';
 import { digestTodoWorkerSessionIdV1 } from './todoWorkerSessionDigestV1.js';
+import { SessionAcceptanceActorV1ProtocolSchema, WorkflowRunAcceptanceActorV1ProtocolSchema, type NonPersonAcceptanceActorV1 } from './acceptanceActorV1.js';
 
 export * from './todoLabelColoursV1.js';
 export { digestTodoWorkerSessionIdV1 };
+export { NonPersonAcceptanceActorV1ProtocolSchema, type NonPersonAcceptanceActorV1 } from './acceptanceActorV1.js';
 export { WorkerKeptArtifactAddressV1ProtocolSchema } from '../sessions/relations/workerUpdateV1.js';
 const scopeIdentity = z.strictObject({ serverId: z.string().check(z.minLength(1)), accountId: z.string().check(z.minLength(1)) });
 const sessionIdentity = (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(scopeIdentity, { sessionId: z.string().check(z.minLength(1)) }));
@@ -68,18 +70,10 @@ const taskPullRequest = defineProtocolObject({ url: taskIdentity, headSha: taskC
 const taskVersion: ProtocolComposableSchema<number> = projectZodProtocolSchema(TaskResourceVersionV1Schema);
 const taskResults = defineProtocolArray(WorkerKeptArtifactAddressV1ProtocolSchema);
 const deploymentOutcome = defineProtocolUnion([defineProtocolLiteral('clean'), defineProtocolLiteral('regression')]);
-const sessionAcceptanceActor = defineProtocolObject({
-  kind: defineProtocolLiteral('session'), sessionId: taskIdentity,
-}, { policy: 'closed' });
-const workflowRunAcceptanceActor = defineProtocolObject({
-  kind: defineProtocolLiteral('workflowRun'), runId: taskIdentity,
-}, { policy: 'closed' });
-export const NonPersonAcceptanceActorV1ProtocolSchema = defineProtocolUnion([sessionAcceptanceActor, workflowRunAcceptanceActor]);
-export type NonPersonAcceptanceActorV1 = ReturnType<typeof NonPersonAcceptanceActorV1ProtocolSchema.parse>;
 export const TodoAcceptanceActorV1ProtocolSchema = defineProtocolUnion([
   defineProtocolObject({ kind: defineProtocolLiteral('person'), accountId: taskIdentity }, { policy: 'closed' }),
-  sessionAcceptanceActor,
-  workflowRunAcceptanceActor,
+  SessionAcceptanceActorV1ProtocolSchema,
+  WorkflowRunAcceptanceActorV1ProtocolSchema,
 ]);
 export type TodoAcceptanceActorV1 = ReturnType<typeof TodoAcceptanceActorV1ProtocolSchema.parse>;
 
