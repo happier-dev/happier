@@ -91,15 +91,14 @@ parse() {
   if [ "$asks$direct$local" = heretrue ] && [ ! -f "$root/yarn.lock" ]; then
     named=0; for one; do case "$one" in *.test.[cmjt]*|*.spec.[cmjt]*) named=$((named + 1)) ;; esac; done
     if [ "$named" -gt 3 ] && [ "$where" = here ]; then say "$named test files run on a worker; up to three run here, more with --local"; where=worker target=''; fi
-    # happier.directTestMaxLoad: at or above this one-minute load, or with less than an eighth of the memory free, named tests go to a worker too.
+    # happier.directTestMaxLoad: at or above this one-minute load named tests go to a worker too.
     busy=$(git -C "$root" config --int happier.directTestMaxLoad 2>/dev/null) || busy=''
     load=$(cut -d. -f1 /proc/loadavg 2>/dev/null) || load=''
     if [ "$named" -gt 0 ] && [ "$named" -le 3 ] && [ -n "$busy" ] && [ -n "$load" ]; then
-      free=$(memory_gb MemAvailable)
-      if [ "$load" -ge "$busy" ] || [ $((free * 8)) -lt "$(memory_gb MemTotal)" ]; then
-        say "load $load, $free GB of memory free: the named tests run on a worker, here with --local"; where=worker target=''
+      if [ "$load" -ge "$busy" ]; then
+        say "load $load: the named tests run on a worker, here with --local"; where=worker target=''
       elif [ "$where" = worker ]; then
-        say "load $load, $free GB of memory free: the named tests run here, on a worker with --target=NAME"; where=here
+        say "load $load: the named tests run here, on a worker with --target=NAME"; where=here
       fi
     fi
   fi
@@ -606,10 +605,11 @@ serve() { # checkout-id folder size places needs command...
   exec 6>&-
   cut -d' ' -f3- "$list/files" | LC_ALL=C sort >"$list/names"
   # Dependencies: one installed copy per state of the files that decide them, shared by all runs with that state.
-  # Of a package.json, the exports, the files to publish and the scripts that no installation runs do not count.
+  # Of a package.json only what an installation reads counts.
   native=$(cd "$run" && {
     declare -f build_native
-    grep -E '^(apps/cli/native|packages/iroh-native)/.*\.(rs|go|toml|lock|mod|sum|mjs)$' "$list/names" | tr '\n' '\0' | xargs -0 cksum
+    grep -E '^(apps/cli/native|packages/iroh-native)/.*\.(rs|go|toml|lock|mod|sum|mjs)$|^apps/cli/scripts/prepareNativeCustody\.ts$' "$list/names" \
+      | grep -vE '_test\.go$|\.test\.mjs$' | tr '\n' '\0' | xargs -0 cksum
   } | cksum | tr ' ' -)
   state=$(cd "$run" && {
     echo "$native"
@@ -619,8 +619,9 @@ serve() { # checkout-id folder size places needs command...
       for (const file of fs.readFileSync(0, "utf8").trim().split("\n")) {
         let text = fs.readFileSync(file, "utf8");
         try {
-          const { exports, files, scripts = {}, ...rest } = JSON.parse(text);
-          text = JSON.stringify([rest, Object.entries(scripts).filter(([name]) => /install|prepare|^generate/.test(name))]);
+          const { scripts = {}, ...all } = JSON.parse(text);
+          text = JSON.stringify([Object.entries(all).filter(([name]) => /^(name|version|bin|os|cpu|libc|engines|packageManager|pnpm)$|dependencies/i.test(name)),
+            Object.entries(scripts).filter(([name]) => /install|prepare|^generate/.test(name))]);
         } catch {}
         console.log(file, text);
       }'
@@ -629,7 +630,8 @@ serve() { # checkout-id folder size places needs command...
   # The ten used last stay: checkouts of other versions take turns, 13 of them in one hour on 28 December 2026. Each takes
   # 0.8 GB, the rest are links to pnpm's store; a new one took 2 to 5 minutes on a busy worker.
   for old in $(ls -t "$mirror"/installed-*.ok 2>/dev/null | grep -Fvx "$installed.ok" | tail -n +10); do
-    old=${old%.ok}; (lock -n 7 && rm -rf "$old.ok" "$old") 7>"$old.lock"
+    # Beside the run: on 31 December 2026 runs waited one to three minutes for it on a busy worker.
+    old=${old%.ok}; (lock -n 7 && nice rm -rf "$old.ok" "$old") 7>"$old.lock" 5>&- </dev/null >/dev/null 2>&1 &
   done
   # An installation that was broken off has no mark, and nobody holds its lock.
   for old in "$mirror"/installed-*/; do
@@ -651,11 +653,14 @@ serve() { # checkout-id folder size places needs command...
       # Without the scopes named here every package would be built, from the caller's half-finished edits.
       # The native helpers take minutes to compile. An installation with the same sources for them has them already.
       earlier=$(grep -lxF "$native" "$mirror"/installed-*/native 2>/dev/null | head -n 1)
+      # The same for the database clients: their generator makes only those that do not fit the schema. Both took 60 of the
+      # 78 seconds that an installation needed after pnpm on 31 December 2026.
+      other=$(ls -t "$mirror"/installed-*.ok 2>/dev/null | head -n 1); other=${other%.ok}
       (cd "$installed/files" && export HAPPIER_INSTALL_SCOPE=ui,cli && pnpm install --frozen-lockfile \
-        && { pnpm --dir apps/server run generate:providers || say 'the database clients could not be generated'
-          [ -z "$earlier" ] || (cd "${earlier%/native}/files" && tar -cf - $(ls -d apps/cli/tools/unpacked/{happier-process-custody*,targets} 2>/dev/null) \
-            apps/cli/.project/tmp/*-publication.json packages/iroh-native/native | tar -C "$installed/files" -xf -)
-          if build_native; then echo "$native" >"$installed/native"; else say 'the native helpers could not be built'; fi; }) \
+        && { [ ! -d "$other/node_modules/.prisma" ] || { cp -Rp "$other/node_modules/.prisma" node_modules/ && cp -Rp "$other/files/apps/server/generated" apps/server/; }
+          pnpm --dir apps/server run generate:providers || say 'the database clients could not be generated'
+          if { [ -n "$earlier" ] && (cd "${earlier%/native}/files" && tar -cf - $(ls -d apps/cli/tools/unpacked/{happier-process-custody*,targets} 2>/dev/null) \
+            apps/cli/.project/tmp/*-publication.json packages/iroh-native/native | tar -C "$installed/files" -xf -); } || build_native; then echo "$native" >"$installed/native"; else say 'the native helpers could not be built'; fi; }) \
         </dev/null >"$installed/install.log" 2>&1 || { tail -30 "$installed/install.log" >&2; rm -rf "$list"; discard "$installed"; exit 1; }
       grep -F '[hstack-exec]' "$installed/install.log" >&2
       # Only what the installation added stays.
@@ -679,7 +684,6 @@ serve() { # checkout-id folder size places needs command...
         }' "$installed/files"
       # Its large files that the newest installation has too are links to those: 17 of them held 11 GB on 31 December 2026
       # where 3 would do. Runs get copies, or links to what they only read.
-      other=$(ls -t "$mirror"/installed-*.ok 2>/dev/null | head -n 1); other=${other%.ok}
       (cd "$installed" && find . -type f -links 1 -size +200k | while IFS= read -r one; do
         if cmp -s "$one" "$other/$one"; then ln -f "$other/$one" "$one"; fi
       done)
@@ -871,10 +875,9 @@ ahead() { # places
   done 2>/dev/null
   [ "$1" -gt 0 ] && [ ${#older[@]} -ge "$1" ] || return 1
   [ -n "${told-}" ] || say 'waiting; the next place is for a run that came earlier'; told=1
-  # A launcher from before it let go of its mark keeps the lock as long as its run: look again after a minute. A mark
-  # that is left without its lock belongs to a killed run, whose number another program may have by now.
+  # A mark that is left without its lock belongs to a killed run, whose number another program may have by now.
   said=turn; one=${older[${#older[@]} - $1]}
-  if (lock -s -w60 5) 2>/dev/null 5<"$one"; then rm -f "$one"; else sleep 10; fi
+  if (lock -s 5) 2>/dev/null 5<"$one" 7>&- 9>&-; then rm -f "$one"; fi
 }
 
 # Asks the worker $one whether it can take this run. All launchers here that wait for the same thing share its answer

@@ -1174,7 +1174,7 @@ test('when the first of many waiting runs leaves, those further behind sleep on'
   t.after(() => holder.kill());
   const flock = execFileSync('bash', ['-c', 'command -v flock'], { encoding: 'utf8' }).trim();
   writeFileSync(join(base, 'bin/flock'), `#!/bin/bash
-[ "$1 $2" != "-s -w60" ] || echo "$MARK" >>${join(base, 'waits')}
+[ "$1 $2" != "-s 5" ] || echo "$MARK" >>${join(base, 'waits')}
 exec ${flock} "$@"
 `, { mode: 0o755 });
   const waits = () => (existsSync(join(base, 'waits')) ? readFileSync(join(base, 'waits'), 'utf8') : '').split('\n').filter(Boolean);
@@ -1190,29 +1190,6 @@ exec ${flock} "$@"
   process.kill(-runs[0].pid, 'SIGKILL');
   await sleep(5000);
   assert.ok(waits().length - before <= 1, `looked again: ${waits().slice(before)}`);
-});
-
-test('a run goes on although one that already has its place keeps its lock', { skip, timeout: 60_000 }, async t => {
-  const { base, repo, env, launcher: command } = checkout(t);
-  const marks = join(repo, '.git/direct-tests/answers-13/turn.large.-');
-  mkdirSync(marks, { recursive: true });
-  // The mark carries the number of the run it belongs to.
-  const mark = join(marks, `1000000000000000000.${process.pid}`);
-  const holder = spawn('flock', ['-F', mark, 'sleep', '50'], { stdio: 'ignore' });
-  t.after(() => holder.kill());
-  // A minute of waiting is two seconds here.
-  const flock = execFileSync('bash', ['-c', 'command -v flock'], { encoding: 'utf8' }).trim();
-  writeFileSync(join(base, 'bin/flock'), `#!/bin/bash
-[ "$1 $2" != "-s -w60" ] || { shift 2; set -- -s -w2 "$@"; }
-exec ${flock} "$@"
-`, { mode: 0o755 });
-  const child = spawn(command, ['--worker', '--', 'echo', 'behind'], { cwd: repo, env, detached: true });
-  t.after(() => { try { process.kill(-child.pid, 'SIGKILL'); } catch {} });
-  const ended = once(child, 'close');
-  let said = '';
-  await new Promise(resolve => child.stderr.on('data', data => { said += data; if (said.includes('came earlier')) resolve(); }));
-  rmSync(mark);
-  assert.deepEqual(await Promise.race([ended, sleep(25_000)]), [0, null], said);
 });
 
 test('a run does not wait for a killed one whose number another program has now', { skip }, t => {
@@ -1290,7 +1267,7 @@ test('all runs on a worker share what Vitest translated, and a run has few threa
   assert.equal(existsSync(cached), false);
   cache();
   // Another installation shares it, one with other versions of foreign packages does not: they may translate differently.
-  write('packages/a/package.json', JSON.stringify({ name: '@happier-dev/a', version: '1.0.0', main: 'src/index.js', keywords: ['other'] })); lock('packages/a', 1);
+  write('packages/a/package.json', JSON.stringify({ name: '@happier-dev/a', version: '1.0.1', main: 'src/index.js' })); lock('packages/a', 1);
   assert.deepEqual(cache(), { path, kept: ['_metadata.json', 'module'] });
   // In an installation from before `nested` foreign packages lie elsewhere, and a translation names its files.
   const mirrors = join(worker, '.happier-stack/run/mirrors');
@@ -1465,14 +1442,14 @@ test('a worker installs again only for what an installation reads, and keeps the
     assert.equal(result.status, 0, result.stderr);
     return [/installing dependencies/.test(result.stderr), JSON.parse(result.stdout)];
   };
-  const versions = ['one', 'two', 'three', 'five', 'six', 'seven', 'eight', 'four'];
-  for (const keywords of versions) { manifest({ keywords: [keywords] }); assert.equal(installs()[0], true); }
-  for (const keywords of versions) { manifest({ keywords: [keywords] }); assert.equal(installs()[0], false, keywords); }
-  manifest({ keywords: ['four'], scripts: { check: 'true' }, exports: { './*': './src/*' } });
+  const versions = [1, 2, 3, 5, 6, 7, 8, 4].map(last => `1.0.${last}`);
+  for (const version of versions) { manifest({ version }); assert.equal(installs()[0], true); }
+  for (const version of versions) { manifest({ version }); assert.equal(installs()[0], false, version); }
+  manifest({ version: '1.0.4', scripts: { check: 'true' }, exports: { './*': './src/*' }, sideEffects: false });
   const [again, seen] = installs();
   assert.equal(again, false);
   assert.deepEqual([seen.scripts, seen.exports], [{ check: 'true' }, { './*': './src/*' }]);
-  manifest({ keywords: ['four'], scripts: { postinstall: 'true' } });
+  manifest({ version: '1.0.4', scripts: { postinstall: 'true' } });
   assert.equal(installs()[0], true);
 });
 
@@ -1548,13 +1525,13 @@ test('an installation that fails or is broken off leaves no folder on the worker
   assert.deepEqual(folders(), [good, 'installed-running'].sort());
 });
 
-test('a run on a worker finds the Session holder and the Iroh addon, compiled once for all installations, or hears that they are missing', { skip }, t => {
+test('a run on a worker finds the Session holder, the Iroh addon and the database clients, made once for all installations, or hears that they are missing', { skip }, t => {
   const { run, write, base, worker } = checkout(t);
   const iroh = 'packages/iroh-native';
   for (const file of ['scripts/build-node-addon.mjs', 'scripts/ensure-rust-toolchain.mjs', 'rust-toolchain.toml']) {
     write(`${iroh}/${file}`, readFileSync(new URL(`../../../${iroh}/${file}`, import.meta.url)));
   }
-  write('.gitignore', 'node_modules\nnative/\n.project/\nunpacked/\n');
+  write('.gitignore', 'node_modules\nnative/\n.project/\nunpacked/\ngenerated/\n');
   write('packages/cli-common/registerSourceRuntime.mjs', '');
   // Stands for the CLI's own preparation, which builds the holder with the same script.
   write('apps/cli/src/test-setup.ts', `import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
@@ -1573,17 +1550,20 @@ echo "$name" >>${base}/compiled
 while [ "$1" != --target ]; do shift; done
 mkdir -p "$CARGO_TARGET_DIR/$2/release"; echo "$name" >"$CARGO_TARGET_DIR/$2/release/$name"
 `, { mode: 0o755 });
+  // Stands for the generator of the database clients, which keeps those that fit.
+  write('apps/server/package.json', JSON.stringify({ name: 'server', scripts: { 'generate:providers':
+    `[ -f generated/client ] && [ -f ../../node_modules/.prisma/client ] || { echo clients >>${base}/compiled; mkdir -p generated ../../node_modules/.prisma; touch generated/client ../../node_modules/.prisma/client; }` } }));
   const show = () => run('--target=w', '--', 'sh', '-c', `cat ${iroh}/native/*`);
   const found = show();
   assert.equal(found.stdout, 'libhappier_iroh_node.so\nhappier-session-holder\n', found.stderr);
-  assert.equal(readFileSync(join(base, 'compiled'), 'utf8'), 'happier-session-holder\nlibhappier_iroh_node.so\n');
+  assert.equal(readFileSync(join(base, 'compiled'), 'utf8'), 'clients\nhappier-session-holder\nlibhappier_iroh_node.so\n');
   assert.doesNotMatch(found.stderr, /native helpers could not/);
   // Another lockfile, the same native sources: the programs are taken over.
   write('packages/a/package.json', '{"name":"@happier-dev/a","version":"1.0.1"}');
   const taken = show();
   assert.match(taken.stderr, /installing dependencies/);
   assert.equal(taken.stdout, found.stdout, taken.stderr);
-  assert.equal(readFileSync(join(base, 'compiled'), 'utf8'), 'happier-session-holder\nlibhappier_iroh_node.so\n');
+  assert.equal(readFileSync(join(base, 'compiled'), 'utf8'), 'clients\nhappier-session-holder\nlibhappier_iroh_node.so\n');
   writeFileSync(join(base, 'broken'), '');
   write(`${iroh}/rust/lib.rs`, '// changed');
   const without = show();
@@ -1600,7 +1580,7 @@ test('runs with an installed copy do not wait for the installation of another ru
   assert.equal(run(...show).stdout, 'herecommitted\n');
   const manifest = readFileSync(join(base, 'repo/packages/c/package.json'), 'utf8');
   writeFileSync(join(base, 'hold'), '');
-  write('packages/c/package.json', manifest.replace('{', '{"keywords":["new"],'));
+  write('packages/c/package.json', manifest.replace('"version":"1.0.0"', '"version":"1.0.1"'));
   write('gone.txt', 'with the new installation ');
   const installing = start(...show);
   let output = '';

@@ -699,8 +699,8 @@ export async function tests({ entry, sha, tell, only, busy = new Set() }) {
     const node = `node --conditions=happier-source --import ./${posix.relative(folder, 'packages/cli-common/registerSourceRuntime.mjs')}`;
     return folder === 'apps/stack'
       ? `sh -c ${quote(`NODE_OPTIONS="$NODE_OPTIONS --test-reporter=\\"$PWD/../../scripts/landed/check.mjs\\"" exec ${node} scripts/test_ci.mjs "$@"`)} sh ${files}`
-      // The release programs load this package as it is built; GitHub builds it before these tests too.
-      : `sh -c ${quote(`node scripts/workspaces/ensureWorkspacePackagesBuiltCli.mjs @happier-dev/release-runtime >/dev/null 2>&1; exec ${node} --test --test-concurrency=2 --test-reporter=./scripts/landed/check.mjs "$@"`)} sh ${files}`;
+      // Release programs load this package as it is built; GitHub builds it before these tests too.
+      : `sh -c ${quote(`${group.some(file => /^scripts\/(pipeline|release)\//u.test(file)) ? 'node scripts/workspaces/ensureWorkspacePackagesBuiltCli.mjs @happier-dev/release-runtime >/dev/null 2>&1; ' : ''}exec ${node} --test --test-concurrency=2 --test-reporter=./scripts/landed/check.mjs "$@"`)} sh ${files}`;
   };
   const finish = (one, run) => {
     let { group } = one;

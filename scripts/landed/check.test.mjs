@@ -1059,12 +1059,12 @@ test('a run of Node tests that is cut off keeps the files that had passed', asyn
   const { write, commit, tests } = await repositoryWithTests(t);
   write('packages/cli-common/registerSourceRuntime.mjs', '');
   write('scripts/workspaces/ensureWorkspacePackagesBuiltCli.mjs', "import { writeFileSync } from 'node:fs'; writeFileSync('built.txt', process.argv.slice(2).join(' '));");
-  write('scripts/git/a.test.mjs', "import test from 'node:test'; import { readFileSync } from 'node:fs'; test('is good, with its package built', () => { if (readFileSync('built.txt', 'utf8') !== '@happier-dev/release-runtime') throw new Error('not built'); });");
-  write('scripts/git/b.test.mjs', "import test from 'node:test'; test('is good', () => {}); test('is left out', { skip: true }, () => {});");
-  write('scripts/git/c.test.mjs', "import test from 'node:test'; test('ends the run', async () => { await new Promise(done => setTimeout(done, 2_000)); process.kill(process.ppid, 'SIGKILL'); });");
+  write('scripts/release/a.test.mjs', "import test from 'node:test'; import { readFileSync } from 'node:fs'; test('is good, with its package built', () => { if (readFileSync('built.txt', 'utf8') !== '@happier-dev/release-runtime') throw new Error('not built'); });");
+  write('scripts/release/b.test.mjs', "import test from 'node:test'; test('is good', () => {}); test('is left out', { skip: true }, () => {});");
+  write('scripts/release/c.test.mjs', "import test from 'node:test'; test('ends the run', async () => { await new Promise(done => setTimeout(done, 2_000)); process.kill(process.ppid, 'SIGKILL'); });");
   commit('test: add three', 'TWO');
   const { ran, open, sha, page } = await tests();
-  assert.deepEqual([ran, Object.keys(open).sort()], [{ 'scripts/git/a.test.mjs': sha }, ['scripts/git/b.test.mjs', 'scripts/git/c.test.mjs']], page);
+  assert.deepEqual([ran, Object.keys(open).sort()], [{ 'scripts/release/a.test.mjs': sha }, ['scripts/release/b.test.mjs', 'scripts/release/c.test.mjs']], page);
 });
 
 test('a run that lost a part to memory keeps what was known, adds what failed, and says so', async t => {
