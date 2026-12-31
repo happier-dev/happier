@@ -39,6 +39,7 @@ const PAGES = {
   desktop:             { palette: 'daybreak', sky: 'warm', brief: 'R11 Desktop Companion', related: ['mobile', 'computer-use', 'voice'] },
   mobile:              { palette: 'lagoon', sky: 'dawn', brief: 'R11 Mobile Companion', related: ['desktop', 'voice', 'terminal'] },
   browser:             { palette: 'aurora', sky: 'blue', brief: `${D} § 2 (+ § 4 Browser extensions)`, related: ['computer-use', 'files', 'deployments'] },
+  simulators:          { palette: 'sand', sky: 'dawn', brief: 'Simulators, from anywhere (devices.simulator.* Actions)', related: ['app-testing', 'computer-use', 'mobile'] },
   terminal:            { palette: 'moss', sky: 'calm', brief: `${D} § 3`, related: ['files', 'computer-use', 'machines'] },
   files:               { palette: 'glacier', sky: 'calm', brief: `${D} § 7`, related: ['reviews', 'terminal', 'browser'] },
   search:              { palette: 'glacier', sky: 'calm', brief: 'R11 Search', related: ['files', 'terminal', 'agents'] },

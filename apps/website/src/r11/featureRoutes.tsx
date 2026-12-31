@@ -37,6 +37,7 @@ import machinesData from './data/machines.js';
 import managedSignInData from './data/managed-sign-in.js';
 import mobileData from './data/mobile.js';
 import gitData from './data/git.js';
+import simulatorsData from './data/simulators.js';
 import movingInData from './data/moving-in.js';
 import monitoringData from './data/monitoring.js';
 import telemetryData from './data/telemetry.js';
@@ -415,6 +416,15 @@ const NEW_FEATURES: FeatureMeta[] = [
         ogTitle: 'Git, without the cold sweat',
         ogDescription: 'A whole Git client on every device. If a step could cost you work, Happier stops and asks.',
         data: gitData,
+    },
+    {
+        slug: 'simulators',
+        title: 'iPhone and Android simulators, from any device | Happier',
+        description:
+            'Use the iPhone and Android simulators on your computer from your phone, a browser or any desktop. Your agent looks at your app, and asks before it taps.',
+        ogTitle: 'Every phone your app runs on, on your computer',
+        ogDescription: 'iPhone and Android simulators run on your computer. You use them from wherever you are, and so does your agent.',
+        data: simulatorsData,
     },
     {
         slug: 'store',

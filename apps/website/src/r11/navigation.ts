@@ -147,6 +147,7 @@ export const FEATURE_GROUPS: FeatureGroup[] = [
             { slug: 'voice', href: '/features/voice', icon: 'voice', label: 'Voice', hint: 'Talk it through, hands free' },
             { slug: 'voice-control', href: '/features/voice-control', icon: 'target', label: 'Voice control', hint: 'It sees, shows you how & does it' },
             { slug: 'browser', href: '/features/browser', icon: 'browser', label: 'Browser preview', hint: 'Watch it test the page it built' },
+            { slug: 'simulators', href: '/features/simulators', icon: 'phone', label: 'Simulators', hint: 'iPhone and Android, from anywhere' },
             { slug: 'terminal', href: '/features/terminal', icon: 'terminal', label: 'Terminal', hint: 'Tabs, splits and phone D-pad' },
             { slug: 'files', href: '/features/files', icon: 'file', label: 'Files and editor', hint: 'Read, edit, diff and commit' },
             { slug: 'git', href: '/features/git', icon: 'branch', label: 'Git', hint: 'Commit, merge and undo, anywhere' },

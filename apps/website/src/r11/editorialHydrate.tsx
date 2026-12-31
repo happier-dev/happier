@@ -75,6 +75,7 @@ const DATA_LOADERS: Record<string, () => Promise<{ default: AnyRec }>> = {
     'parallel-agents': () => import('./data/parallel-agents.js'),
     'moving-in': () => import('./data/moving-in.js'),
     git: () => import('./data/git.js'),
+    simulators: () => import('./data/simulators.js'),
     'built-as-designed': () => import('./data/built-as-designed.js'),
     'ab-testing': () => import('./data/ab-testing.js'),
     'feature-flags': () => import('./data/feature-flags.js'),
