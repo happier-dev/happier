@@ -345,6 +345,13 @@ it.each(['delayed', 'refused'] as const)('settles a cold Workflow inventory read
     expect(boundary.list()).toHaveLength(1);
     await returned.pressByTestIdAsync('store.workflow.duplicate');
     await waitForHomeGovernance(() => expect(boundary.list()).toHaveLength(2));
+    const earlier = new Set(boundary.list().map(artifact => artifact.id));
+    await returned.pressByTestIdAsync('store.workflow.duplicate');
+    await waitForHomeGovernance(() => expect(boundary.list()).toHaveLength(3));
+    const separate = boundary.list().find(artifact => !earlier.has(artifact.id));
+    await returned.pressByTestIdAsync('store.workflow:primary');
+    expect(onOpen).toHaveBeenLastCalledWith(createWorkflowDefinitionRoute(separate!.id, scope.serverId));
+    expect(boundary.list()).toHaveLength(3);
 });
 
 it.each([

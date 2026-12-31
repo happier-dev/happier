@@ -209,7 +209,7 @@ function StoreArtifactListing({ kind, reference, openRoute, children, content, p
     const { copy: storedCopy, resolving: heldCopyResolving, retry: retryHeldCopy, editorArtifactKind } = useHeldStoreCopy(read.item, recipient !== null);
     const copyResolving = packResolving || heldCopyResolving;
     const retryCopy = retryPack ?? retryHeldCopy;
-    // Open an adopted Bot immediately while its Store lineage arrives in the inventory.
+    // The copy made on this page is the one it opens, also when Updates named an earlier copy.
     const listingKey = JSON.stringify([recipient, reference]);
     const [made, setMade] = React.useState<Readonly<{ listingKey: string; artifactId: string; version: string }> | null>(null);
     const openedVersion = read.item && 'version' in read.item.payload ? read.item.payload.version : null;
@@ -299,9 +299,9 @@ function StoreArtifactListing({ kind, reference, openRoute, children, content, p
                 } else if (destination && lifetime.isCurrent()) {
                     refreshListing();
                 }
-                if (payload.kind === 'botTemplate' && lifetime.isCurrent()) {
+                if (payload.kind !== 'asset' && lifetime.isCurrent()) {
                     setMade({ listingKey, artifactId: itemId, version: payload.version });
-                    openBot(source.version);
+                    if (payload.kind === 'botTemplate') openBot(source.version);
                 }
                 return null;
             };
