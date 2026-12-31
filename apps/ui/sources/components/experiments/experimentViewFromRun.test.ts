@@ -60,7 +60,7 @@ function occurrence() {
     const execute = (input: Phase) => executeWorkflowExperimentV1(
         WorkflowExperimentInputV1Schema.parse(input),
         async (address) => {
-            const saved = held.get(address.invocationRecordId);
+            const saved = held.get(address.invocationRecordId) ?? rows.find(({ index }) => index.id === address.invocationRecordId);
             return saved?.index.runId === address.runId && saved.index.attempt === address.invocationAttempt ? opened(saved) : undefined;
         },
         async (blockId) => {
@@ -186,11 +186,11 @@ function improve({
         return rule;
     }
 
-    async function trial(observations: Observation[] | null, frameLifecycle: Parameters<typeof frame>[1] = 'completed') {
+    async function trial(observations: Observation[] | null, frameLifecycle: Parameters<typeof frame>[1] = 'completed', report?: JsonValue) {
         const scope = frame(round, frameLifecycle);
         const rule = await admit(scope);
-        const build = { idea: `Change ${round + 1}`, change: 'Updated checkout', lesson: 'Watch payment success' };
-        run.row('build', scope, observations ? { result: build } : { reason: { code: 'build_failed' } }, observations ? 'completed' : 'failed');
+        const build = { idea: `Change ${round + 1}`, change: 'Updated checkout', lesson: 'Watch payment success', ...(report === undefined ? {} : { report }) };
+        run.row('build', scope, observations ? { blockKind: 'step', result: build } : { reason: { code: 'build_failed' } }, observations ? 'completed' : 'failed');
         const measurements = await run.measurements('measure', scope, revisions[round + 1]!, observations ?? [], 'repeat-measure');
         const result = await run.execute({ phase: 'evaluate', rule, round, baseline: await baseline, measurements,
             ...(observations ? { build } : {}) });
@@ -316,6 +316,16 @@ describe('experiment Run page evidence', () => {
                 { name: 'A receipt arrives', state: 'held' },
             ] },
         ]);
+    });
+
+    it('keeps a version that made a file as the best one, as it does without a file', async () => {
+        const run = improve();
+        await run.trial(samples(speed, 1.8), 'completed', { summary: 'The checkout notes are ready.',
+            deliverables: [{ kind: 'artifact', artifactId: '00000000-0000-4000-8000-0000000000f1', bodyVersion: 1 }] });
+        run.loop({ kind: 'exhausted', rounds: 1 });
+        await run.confirm(samples(speed, 1.8));
+        const view = run.view();
+        expect([view.bestId, view.confirmed, view.tries[0]?.outcome]).toEqual(['trials:0', 'held', 'kept']);
     });
 
     it('keeps the same starting version through a tie, a loss and a failed build', async () => {

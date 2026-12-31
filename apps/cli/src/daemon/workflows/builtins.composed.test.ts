@@ -23,6 +23,7 @@ import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
 import { mkdir, mkdtemp, readFile, rm, unlink, writeFile } from 'node:fs/promises';
 import { delimiter, join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { isDeepStrictEqual } from 'node:util';
 import { createScmBackendRegistry } from '@/scm/registry';
 import { createGitBackend } from '../../../../../packages/plugins/scm-git/src/backend';
 import { runWithRealGitScmRuntime } from '../../../../../packages/plugins/scm-git/src/testkit/scmRuntime.test-support';
@@ -2251,14 +2252,15 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     if (artifactStore) {
       const expectReturned = async (choice: number, runId: string, revision: string) => {
         const { summary, deliverables: [{ artifactId, bodyVersion }] } = reports[choice]!;
-        const build = oldView.attempts[choice]?.build;
-        expect(build).toBeDefined();
         const opened = await open(runId);
         expect(opened.result).toMatchObject({
           [WORKFLOW_FINAL_REPORT_RESULT_V1]: `${summary}\nArtifact, version ${bodyVersion} (Artifact ${artifactId})`,
           [WORKFLOW_CONTINUATION_REVISION_RESULT_V1]: revision,
-          keptVersion: { invocation: build?.address },
         });
+        // A reader finds the kept version by its measurement, also when a file came back with it.
+        const view = await project(opened.run);
+        expect(view.attempts.filter(({ readings }) => readings.some(({ source: { invocation } }) =>
+          isDeepStrictEqual(invocation, view.best))).map(attempt => attempt.revision)).toEqual([revision]);
         const artifact = await inReportHome(() => artifactStore.read(artifactId));
         expect(readArtifactReturnedV1(artifact?.header)).toMatchObject({ bodyVersion, by: { kind: 'workflow_run', id: runId } });
       };

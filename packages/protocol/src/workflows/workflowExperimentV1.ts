@@ -589,8 +589,7 @@ export async function executeWorkflowExperimentV1(
     const source = kept && incumbent.reportInvocation ? await readHeld(incumbent.reportInvocation) : undefined;
     const report = readBuildReport(source?.row);
     const keptVersion: WorkflowExperimentKeepDecisionV1 = kept
-      ? { status: 'kept', revision: kept.revision,
-        invocation: source && report ? invocationAddress(source.row.index) : kept.chosen.source.invocation }
+      ? { status: 'kept', revision: kept.revision, invocation: kept.chosen.source.invocation }
       : { status: 'none' };
     return { status, keptVersion, measurementSource, ...(report ? { report } : {}),
       command: ran ? input.selection.command : null, ...(resetReason ? { reason: resetReason } : {}),
