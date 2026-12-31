@@ -876,12 +876,12 @@ describe('createActionApprovalContinuation', () => {
             expect(onFailed).toHaveBeenCalledWith('approval_binding_mismatch');
         }
     });
-    it.each(['legacy', 'dimensions'] as const)('reads a strict %s options approval through the same controller response reader', async format => {
+    it.each(['legacy', 'dimensions'] as const)('normalizes %s options approval through the controller response reader', async format => {
         const actionId = 'machines.provisioners.options';
         const actionArgs = { homeId: 'home-1', controller: { machineId: 'host', installationId: 'installation' },
             contribution: { pluginId: 'custom.compute', localId: 'vm' }, selectors: {} };
         const dimensions = { size: [{ id: 'native', title: 'Native guest', assignments: [] }], image: [], location: [], network: [], duration: [] };
-        const result = format === 'legacy' ? { choices: [{ id: 'native', title: 'Native guest', launch: { cpu: 2 } }] }
+        const result = format === 'legacy' ? { choices: [{ id: 'native', title: 'Native guest', launch: { cpu: 2 }, unexpected: true }] }
             : { base: { launch: { cpu: 2 } }, dimensions };
         const onSucceeded = vi.fn();
         const onFailed = vi.fn();
@@ -891,13 +891,15 @@ describe('createActionApprovalContinuation', () => {
         expect(onFailed).not.toHaveBeenCalled();
         expect(onSucceeded).toHaveBeenCalledWith({ base: { launch: { cpu: 2 } }, dimensions });
     });
-    it('refuses malformed legacy options in deferred approval instead of weakening output admission', async () => {
+    it('refuses invalid known legacy option fields in deferred approval', async () => {
         const actionId = 'machines.provisioners.options';
         const onSucceeded = vi.fn();
         const onFailed = vi.fn();
         const continuation = createActionApprovalContinuation({ artifactId: 'approval-1', actionId,
             scope: { serverId: 'home-1', accountId: 'account-1' }, onSucceeded, onFailed });
-        await continuation.onExecuted(executedArtifact({ actionId, result: { choices: [{ id: 'native', title: 'Guest', launch: { cpu: 2 }, unexpected: true }] } }));
+        expect(await continuation.onExecuted(executedArtifact({ actionId, result: { choices: [
+            { id: 'native', title: 'Guest', launch: { cpu: 2 }, available: 'yes' },
+        ] } }))).toBe('consumed');
         expect(onSucceeded).not.toHaveBeenCalled();
         expect(onFailed).toHaveBeenCalledWith('invalid_action_output', { ok: false, errorCode: 'invalid_action_output', error: 'invalid_action_output' });
     });
