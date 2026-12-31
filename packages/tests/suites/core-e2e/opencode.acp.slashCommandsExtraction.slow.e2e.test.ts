@@ -1,75 +1,38 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import { chmod, mkdir, writeFile } from 'node:fs/promises';
 import { delimiter, join, resolve } from 'node:path';
 
 import { createRunDirs } from '../../src/testkit/runDir';
-import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
-import { createTestAuth } from '../../src/testkit/auth';
-import { createSessionWithCiphertexts, fetchSessionV2 } from '../../src/testkit/sessions';
+import { fetchSessionV2 } from '../../src/testkit/sessions';
 import { repoRootDir } from '../../src/testkit/paths';
-import { spawnLoggedProcess, type SpawnedProcess } from '../../src/testkit/process/spawnProcess';
-import { decryptLegacyBase64, encryptLegacyBase64 } from '../../src/testkit/messageCrypto';
 import { waitFor } from '../../src/testkit/timing';
 import { writeTestManifestForServer } from '../../src/testkit/manifestForServer';
-import { stopDaemonFromHomeDir } from '../../src/testkit/daemon/daemon';
-import { ensureCliDistBuilt } from '../../src/testkit/process/cliDist';
-import { pnpmCommand } from '../../src/testkit/process/commands';
-import { createUserScopedSocketCollector } from '../../src/testkit/socketClient';
-import { writeCliSessionAttachFile } from '../../src/testkit/cliAttachFile';
 import { enqueuePendingQueueV2 } from '../../src/testkit/pendingQueueV2';
-import { seedCliAuthForTestAccount } from '../../src/testkit/cliAuth';
 
 import { resolveAcpSdkTestRuntime } from "../../src/testkit/providers/acpSdkTestRuntime";
+
+import {
+  ENROLLED_DAEMON_SETUP_TIMEOUT_MS,
+  startCliEnrolledDaemonFixture,
+  startFixtureForegroundSession,
+  type CliEnrolledDaemonFixture,
+} from '../../src/testkit/daemon/cliEnrolledDaemonFixture';
+import { readEncryptedSessionFixture } from '../../src/testkit/encryptedSessionFixture';
 
 const run = createRunDirs({ runLabel: 'core' });
 
 describe('core e2e: ACP slash command extraction publishes to metadata (OpenCode)', () => {
-  let server: StartedServer | null = null;
+  let enrolled: CliEnrolledDaemonFixture | undefined;
+  let foreground: Awaited<ReturnType<typeof startFixtureForegroundSession>> | undefined;
+  let setup: {
+    sessionId: string;
+    cipher: Awaited<ReturnType<typeof readEncryptedSessionFixture>>;
+  };
 
-  afterEach(async () => {
-    await server?.stop();
-    server = null;
-  });
-
-  it('publishes metadata.slashCommands from ACP available_commands_update', async () => {
+  beforeEach(async () => {
     const testDir = run.testDir('opencode-acp-slash-commands');
-    const startedAt = new Date().toISOString();
-
-    server = await startServerLight({ testDir });
-    const serverBaseUrl = server.baseUrl;
-    const auth = await createTestAuth(serverBaseUrl);
-
-    const cliHome = resolve(join(testDir, 'cli-home'));
-    const workspaceDir = resolve(join(testDir, 'workspace'));
-    await mkdir(cliHome, { recursive: true });
-    await mkdir(workspaceDir, { recursive: true });
-
-    const secret = auth.accountSigningSeed;
-    await seedCliAuthForTestAccount({ cliHome, serverUrl: serverBaseUrl, auth, mode: 'legacy' });
-
-    const metadataCiphertextBase64 = encryptLegacyBase64(
-      {
-        path: workspaceDir,
-        host: 'e2e',
-        name: 'opencode-acp-slash-commands',
-        createdAt: Date.now(),
-        permissionMode: 'default',
-        permissionModeUpdatedAt: 1000,
-      },
-      secret,
-    );
-
-    const { sessionId } = await createSessionWithCiphertexts({
-      baseUrl: serverBaseUrl,
-      token: auth.token,
-      tag: `e2e-opencode-acp-slash-commands-${randomUUID()}`,
-      metadataCiphertextBase64,
-      agentStateCiphertextBase64: null,
-    });
-
-    const attachFile = await writeCliSessionAttachFile({ cliHome, sessionId, secret });
-
+    const startedAt = new Date();
     const fakeBinDir = resolve(join(testDir, 'fake-bin'));
     await mkdir(fakeBinDir, { recursive: true });
     const fakeOpenCodePath = resolve(join(fakeBinDir, 'opencode'));
@@ -134,103 +97,86 @@ await connection.closed;
     );
     await chmod(fakeOpenCodePath, 0o755);
 
-    writeTestManifestForServer({
-      testDir,
-      server,
-      startedAt,
-      runId: run.runId,
-      testName: 'opencode-acp-slash-commands',
-      sessionIds: [sessionId],
-      env: {},
-    });
-
-    const cliEnv: NodeJS.ProcessEnv = {
-      ...process.env,
-      CI: '1',
-      HAPPIER_VARIANT: 'dev',
-      HAPPIER_HOME_DIR: cliHome,
-      HAPPIER_SERVER_URL: server.baseUrl,
-      HAPPIER_WEBAPP_URL: server.baseUrl,
-      HAPPIER_SESSION_ATTACH_FILE: attachFile,
+    const daemonEnv = {
       HAPPIER_OPENCODE_BACKEND_MODE: 'acp',
       HAPPIER_E2E_ACP_SDK_ENTRY: sdkEntry,
       HAPPIER_E2E_ACP_AGENT_APP_ADAPTER_ENTRY: agentAppAdapterEntry,
       PATH: `${fakeBinDir}${delimiter}${process.env.PATH ?? ''}`,
     };
-
-    await ensureCliDistBuilt({ testDir, env: cliEnv });
-
-    const proc: SpawnedProcess = spawnLoggedProcess({
-      command: pnpmCommand(),
-      args: [
-        '-s',
-        'workspace',
-        '@happier-dev/cli',
-        'dev',
-        'opencode',
-        '--existing-session',
-        sessionId,
-        '--started-by',
-        'terminal',
-      ],
-      cwd: repoRootDir(),
-      env: cliEnv,
-      stdoutPath: resolve(join(testDir, 'cli.stdout.log')),
-      stderrPath: resolve(join(testDir, 'cli.stderr.log')),
+    enrolled = await startCliEnrolledDaemonFixture({ testDir, accountName: 'opencode-acp-slash-commands', daemonEnv });
+    const { server, account } = enrolled;
+    foreground = await startFixtureForegroundSession({ enrolled, testDir, args: ['opencode'] });
+    const sessionId = await foreground.waitForSession(ENROLLED_DAEMON_SETUP_TIMEOUT_MS - (Date.now() - startedAt.getTime()));
+    const cipher = await readEncryptedSessionFixture({
+      baseUrl: server.baseUrl, auth: account.auth, sessionId, credentials: account.credentials,
     });
+    setup = { sessionId, cipher };
 
-    const ui = createUserScopedSocketCollector(server.baseUrl, auth.token);
-    ui.connect();
+    writeTestManifestForServer({
+      testDir,
+      server,
+      startedAt: startedAt.toISOString(),
+      runId: run.runId,
+      testName: 'opencode-acp-slash-commands',
+      sessionIds: [sessionId],
+      env: {},
+    });
+  }, ENROLLED_DAEMON_SETUP_TIMEOUT_MS);
 
+  afterEach(async ({ task }) => {
     try {
-      await waitFor(() => ui.isConnected(), { timeoutMs: 20_000 });
-
-      const baseline = await fetchSessionV2(serverBaseUrl, auth.token, sessionId);
-      const baselineAgentStateVersion = baseline.agentStateVersion;
-
-      // Wait until the CLI has attached (keepalive / state updates) before enqueueing messages.
-      await waitFor(async () => {
-        const snap = await fetchSessionV2(server!.baseUrl, auth.token, sessionId);
-        return snap.active === true || (typeof snap.agentStateVersion === 'number' && snap.agentStateVersion > baselineAgentStateVersion);
-      }, { timeoutMs: 45_000 });
-
-      // Kick off the first prompt so the ACP runtime is started.
-      const localId = `pending-${randomUUID()}`;
-      const pendingMsg = {
-        role: 'user',
-        content: { type: 'text', text: 'START' },
-        localId,
-        meta: { source: 'ui', sentFrom: 'e2e' },
-      };
-      const pendingCiphertext = encryptLegacyBase64(pendingMsg, secret);
-      const enqueue = await enqueuePendingQueueV2({
-        baseUrl: serverBaseUrl,
-        token: auth.token,
-        sessionId,
-        localId,
-        ciphertext: pendingCiphertext,
-        timeoutMs: 20_000,
-      });
-      expect(enqueue.status).toBe(200);
-
-      await waitFor(async () => {
-        const snap = await fetchSessionV2(serverBaseUrl, auth.token, sessionId);
-        const metadata = decryptLegacyBase64(snap.metadata, secret) as any;
-        const cmds = metadata?.slashCommands;
-        return Array.isArray(cmds) && cmds.includes('build') && cmds.includes('plan');
-      }, { timeoutMs: 60_000 });
-
-      const snap = await fetchSessionV2(serverBaseUrl, auth.token, sessionId);
-      const metadata = decryptLegacyBase64(snap.metadata, secret) as any;
-      expect(metadata.slashCommands).toEqual(['build', 'plan']);
-      expect(metadata.slashCommandDetails).toEqual([
-        { command: 'build', description: 'Implement changes' },
-        { command: 'plan', description: 'Plan before making changes' },
-      ]);
+      try { await foreground?.stop(); }
+      finally { await enrolled?.stop(); }
     } finally {
-      ui.close();
-      await proc.stop();
-      await stopDaemonFromHomeDir(cliHome).catch(() => {});
+      if (task.result?.state === 'fail') await foreground?.reportFailureLogs();
     }
+  });
+
+  it('publishes metadata.slashCommands from ACP available_commands_update', async () => {
+    const { server, account } = enrolled!;
+    const { auth } = account;
+    const serverBaseUrl = server.baseUrl;
+    const { sessionId, cipher } = setup;
+
+    const baseline = await fetchSessionV2(serverBaseUrl, auth.token, sessionId);
+    const baselineAgentStateVersion = baseline.agentStateVersion;
+
+    // Wait until the CLI has attached (keepalive / state updates) before enqueueing messages.
+    await waitFor(async () => {
+      const snap = await fetchSessionV2(server.baseUrl, auth.token, sessionId);
+      return snap.active === true || (typeof snap.agentStateVersion === 'number' && snap.agentStateVersion > baselineAgentStateVersion);
+    }, { timeoutMs: 45_000 });
+
+    // Kick off the first prompt so the ACP runtime is started.
+    const localId = `pending-${randomUUID()}`;
+    const pendingMsg = {
+      role: 'user',
+      content: { type: 'text', text: 'START' },
+      localId,
+      meta: { source: 'ui', sentFrom: 'e2e' },
+    };
+    const pendingCiphertext = cipher.encrypt(pendingMsg);
+    const enqueue = await enqueuePendingQueueV2({
+      baseUrl: serverBaseUrl,
+      token: auth.token,
+      sessionId,
+      localId,
+      ciphertext: pendingCiphertext,
+      timeoutMs: 20_000,
+    });
+    expect(enqueue.status).toBe(200);
+
+    await waitFor(async () => {
+      const metadata = await account.readSessionMetadata(sessionId);
+      const cmds = metadata?.slashCommands;
+      return Array.isArray(cmds) && cmds.includes('build') && cmds.includes('plan');
+    }, { timeoutMs: 60_000 });
+
+    const metadata = await account.readSessionMetadata(sessionId);
+    expect(metadata?.slashCommands).toEqual(['build', 'plan']);
+    expect(metadata?.slashCommandDetails).toEqual([
+      { command: 'build', description: 'Implement changes' },
+      { command: 'plan', description: 'Plan before making changes' },
+    ]);
   }, 240_000);
 });
