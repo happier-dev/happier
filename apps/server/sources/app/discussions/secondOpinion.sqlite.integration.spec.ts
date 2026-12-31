@@ -584,6 +584,30 @@ describe('Second opinion source admission (SQLite)', () => {
         expect(await previewDiscussionSecondOpinion({ authentication, actorAccountId: owner.id, request }))
             .toMatchObject({ ok: true, value: { sourceContentReady: false } });
     });
+    it('lets the owner ask about an encrypted Session after turning encryption off', async () => {
+        const { owner, reader, source, answer } = await encryptedSourceFixture();
+        await db.sessionMessage.update({ where: { id: answer.id }, data: { content: { t: 'encrypted', c: 'opaque-ciphertext' } } });
+        const request = { source: { kind: 'session' as const, message: { kind: 'session' as const,
+            session: { serverId: 'home', sessionId: source.id }, messageId: answer.id } }, reviewers: [] };
+        const ready = async (actorAccountId: string) => {
+            const preview = await previewDiscussionSecondOpinion({ authentication, actorAccountId, request });
+            if (!preview.ok) throw new Error(preview.error);
+            return preview.value.sourceContentReady;
+        };
+        await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: source.id, createdByAccountId: owner.id,
+            accountId: reader.id, accessLevel: 'view' } });
+        // The switch keeps the Account's public key and leaves the Session encrypted.
+        await db.account.update({ where: { id: owner.id }, data: { encryptionMode: 'plain' } });
+        expect(await ready(owner.id)).toBe(true);
+        await db.sessionDataKeyEnvelope.create({ data: { sessionId: source.id, recipientAccountId: owner.id,
+            encryptedDataKey: Buffer.from(sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'self', dataKey: randomBytes(32),
+                contentRoot: randomBytes(32), randomBytes })) } });
+        expect(await ready(owner.id)).toBe(true);
+        expect(await ready(reader.id)).toBe(false);
+        // An Account that never had keys can't open it.
+        await db.account.update({ where: { id: owner.id }, data: { contentPublicKey: null, contentPublicKeySig: null } });
+        expect(await ready(owner.id)).toBe(false);
+    });
     it('uses the canonical stored Session envelope reader without reinterpreting a source mode mismatch', async () => {
         const { owner, source, answer } = await encryptedSourceFixture();
         const request = { source: { kind: 'session' as const, message: { kind: 'session' as const,
