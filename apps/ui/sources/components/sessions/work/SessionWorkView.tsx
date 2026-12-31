@@ -651,11 +651,27 @@ export const SessionWorkView = React.memo((props: Readonly<{
     const accountId = lifetime?.scope.accountId;
     const accountMissing = missingAccount?.serverId === sessionServerId && missingAccount.sessionId === props.sessionId
         && missingAccount.accountId === accountId ? missingAccount : undefined;
+    // The person's own list for this Session (plan F11): the row is offered to this Session, never saved to a Crew.
+    const crewScope = lifetime?.scope ?? null;
+    const crewRows = roles?.crew?.rows;
+    // The row belongs to one Session's own list: this one's, or a started member's.
+    const openCrewRow = React.useMemo(() => ownerMetadata === null || crewScope === null ? null
+        : (as: 'session' | 'subagent', { row, under, member, opensSetup }: Readonly<{ row?: SessionCrewRowV1; under?: CrewRowPlace; member?: CrewMemberList; opensSetup?: boolean }> = {}) => {
+            const rows = member ? member.roster.rows : crewRows ?? [];
+            Modal.show({ component: SessionCrewRowSheet, props: {
+                sessionId: member?.sessionId ?? props.sessionId, scope: crewScope, as, row, under, opensSetup,
+                usedRoleIds: rows.flatMap(candidate => candidate.roleId ? [candidate.roleId] : []),
+                hasChildren: row !== undefined && rows.some(candidate => candidate.parentRowId === row.rowId),
+            } });
+        }, [crewRows, crewScope, ownerMetadata === null, props.sessionId]);
     const startCrewMember = useStartCrewMember(props.sessionId, sessionServerId, (rowId, purpose) => {
         const missing = { rowId, purpose, serverId: sessionServerId, sessionId: props.sessionId, accountId,
             onSettled: () => setMissingAccount(current => current === missing ? undefined : current) };
         setMissingAccount(missing);
         selectWorkView('list');
+    }, openCrewRow === null ? undefined : rowId => {
+        const row = crewRows?.find(candidate => candidate.rowId === rowId);
+        if (row) openCrewRow(row.as, { row, opensSetup: true });
     });
     // Only the Session's owner can start its crew. A Session row is offered until someone starts it; a Subagent row
     // takes work again each time. The key keeps the header still while other work in the pane moves.
@@ -677,19 +693,6 @@ export const SessionWorkView = React.memo((props: Readonly<{
                 : t(rows.every(row => row.as === 'subagent') ? 'sessionWork.crewSetup.subagents' : 'sessionWork.crewSetup.crew'),
         };
     }, [openLauncherRun, roles, sessionAgentId, sessionServerId, startCrewMember, startableRowsKey]);
-    // The person's own list for this Session (plan F11): the row is offered to this Session, never saved to a Crew.
-    const crewScope = lifetime?.scope ?? null;
-    const crewRows = roles?.crew?.rows;
-    // The row belongs to one Session's own list: this one's, or a started member's.
-    const openCrewRow = React.useMemo(() => ownerMetadata === null || crewScope === null ? null
-        : (as: 'session' | 'subagent', { row, under, member }: Readonly<{ row?: SessionCrewRowV1; under?: CrewRowPlace; member?: CrewMemberList }> = {}) => {
-            const rows = member ? member.roster.rows : crewRows ?? [];
-            Modal.show({ component: SessionCrewRowSheet, props: {
-                sessionId: member?.sessionId ?? props.sessionId, scope: crewScope, as, row, under,
-                usedRoleIds: rows.flatMap(candidate => candidate.roleId ? [candidate.roleId] : []),
-                hasChildren: row !== undefined && rows.some(candidate => candidate.parentRowId === row.rowId),
-            } });
-        }, [crewRows, crewScope, ownerMetadata === null, props.sessionId]);
     const addCrewRow = React.useMemo(() => openCrewRow && ((as: 'session' | 'subagent') => openCrewRow(as)), [openCrewRow]);
     const headerAction = React.useMemo(() => stepRunId ? null : (
         <View style={styles.headerActions}>

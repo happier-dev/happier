@@ -89,7 +89,7 @@ function SessionIsolationOutcomeContent(props: Omit<React.ComponentProps<typeof 
         agent={remote.agent} onSelect={remote.onSelectAgent} controllerAgent={remote.controllerAgent ?? 'unknown'} />
     ) : undefined;
     return <OutcomeRow testID={testID} glyph={description.glyph} mark={mark} lead={agentChoice} wrapsAfterLead
-      text={description.text} link={null} />;
+      text={description.text} holdsPlaceFor={outcome.existingCopy?.otherOutcome} link={null} />;
   }
   const sandboxRow = (projectFiles: typeof props.projectFiles, text: (syncsBothWays: boolean) => string,
     link: Readonly<{ label: string; onPress: () => void }> | null) => {
@@ -184,6 +184,8 @@ export function OutcomeRow(
      * the control and wraps there, so switching the choice never moves it beside or under the control.
      */
     wrapsAfterLead?: boolean;
+    /** What the sentence may still become: the taller of the two keeps the line's height, so a late answer moves nothing. */
+    holdsPlaceFor?: string;
     glyph: IconName;
     mark?: React.ReactNode;
     warning?: boolean;
@@ -191,6 +193,7 @@ export function OutcomeRow(
   }>,
 ) {
   const { theme } = useUnistyles();
+  const holds = props.holdsPlaceFor !== undefined;
   return (
     <View
       testID={props.testID}
@@ -205,15 +208,18 @@ export function OutcomeRow(
           sbx-outcome: sentence left, action right, on a phone too), so a narrow field (a workflow's Machine) never
           drops the sentence under a lone mark or the action onto a line of its own. */}
       <View style={styles.body}>
-        <View style={styles.sentence}>
+        <View style={[styles.sentence, holds ? styles.sentenceHolding : null]}>
           {props.lead}
           {/* After a verb phrase the sentence keeps one line (lab sbx-outcome phone). Alone it wraps whole: a status
               sentence (an offline Machine's) is never cut mid-sentence (WF-ACCEPT-1118B item 7). */}
-          <Text style={[props.warning ? styles.warning : styles.text, props.lead && props.wrapsAfterLead ? styles.ownLine : null]}
+          <Text style={[props.warning ? styles.warning : styles.text, props.lead && props.wrapsAfterLead ? styles.ownLine : null,
+            holds ? styles.holding : null]}
             {...(props.lead && !props.wrapsAfterLead ? { numberOfLines: 1 } : {})}
             {...(typeof props.text === 'string' ? { accessibilityLabel: props.text } : {})}>
             {props.text}
           </Text>
+          {holds ? <Text style={[styles.text, styles.holding, styles.held]} aria-hidden accessibilityElementsHidden
+            importantForAccessibility="no-hide-descendants">{props.holdsPlaceFor}</Text> : null}
         </View>
         {props.link ? (
           <View style={styles.link}>
@@ -265,6 +271,10 @@ const styles = StyleSheet.create((theme) => ({
   // A folder path has no spaces to wrap at: without the maximum it widens the line past a phone's edge.
   text: { ...Typography.variant('meta'), color: theme.colors.text.secondary, flexShrink: 1, maxWidth: '100%' },
   ownLine: { flexBasis: '100%' },
+  // Both sentences lie on the same line box, one over the other, and the taller one sets its height.
+  sentenceHolding: { flexGrow: 1, flexBasis: 0, flexWrap: 'nowrap', alignItems: 'flex-start', columnGap: 0 },
+  holding: { width: '100%', flexShrink: 0 },
+  held: { marginStart: '-100%', opacity: 0 },
   warning: {
     ...Typography.variant('meta'),
     color: theme.colors.state.warning.textForeground,

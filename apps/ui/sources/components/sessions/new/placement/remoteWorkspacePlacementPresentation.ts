@@ -97,13 +97,14 @@ export function formatRemoteWorkspaceChipLabel(input: Readonly<{
 
 /** What an existing copy holds. Its freshness can't be proven, and its folder name is a digest nobody could read. */
 export function describeRetainedCopy(copy: Pick<SessionRetainedCopyFactV1, 'localChangeCount'>): string {
-    return joinHappierFacts(t('newSession.remoteWorkspaceWhere.existingCopy'),
-        copy.localChangeCount === null ? null : t('projects.localChanges.filesNotCommitted', { count: copy.localChangeCount }),
-        t('newSession.remoteWorkspaceWhere.existingCopyMayDiffer'));
+    return joinHappierFacts(t('newSession.remoteWorkspaceWhere.existingCopyMayDiffer'),
+        copy.localChangeCount === null ? null : t('projects.localChanges.filesNotCommitted', { count: copy.localChangeCount }));
 }
 
 /** Consequence sentence and glyph for the closed outcome line under a remote workspace composer. */
-export function describeRemoteWorkspaceOutcome(input: RemoteWorkspaceOutcomeProps): Readonly<{
+export function describeRemoteWorkspaceOutcome(input: RemoteWorkspaceOutcomeProps,
+    /** Copy once goes on in the copy the controller already holds. */
+    inExistingCopy = false): Readonly<{
     text: string;
     glyph: IconName;
 }> | null {
@@ -156,7 +157,9 @@ export function describeRemoteWorkspaceOutcome(input: RemoteWorkspaceOutcomeProp
         };
     }
     return {
-        text: workspace
+        text: inExistingCopy
+            ? t('newSession.remoteWorkspaceWhere.outcomeExistingCopy', { path: input.rootPath, machine: input.controllerName })
+            : workspace
             ? t('newSession.remoteWorkspaceWhere.outcomeCopyOnce', {
                 path: input.rootPath,
                 workspace,

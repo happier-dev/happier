@@ -9830,7 +9830,8 @@ localTailscale: {
         `${path} を ${machine} のコピーへ片方向同期します`,
       outcomeTwoWaySync: ({ path, machine }: { path: string; machine: string }) =>
         `${path} を ${machine} のコピーと双方向同期します`,
-      existingCopy: '既存のコピーを使用',
+      outcomeExistingCopy: ({ path, machine }: { path: string; machine: string }) =>
+        `${machine} にある ${path} のコピーで続けます。戻す変更は確認できます`,
       existingCopyMayDiffer: '元のファイルと異なる場合があります',
     },
     terminalHostUnavailableTitle: "ターミナルホストを利用できません",

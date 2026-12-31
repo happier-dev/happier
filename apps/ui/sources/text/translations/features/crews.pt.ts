@@ -181,6 +181,7 @@ export const ptCrews = {
     leadPresetGone: ({ name }: { name: string }) => `A predefinição “${name}” da liderança não está disponível, então esta equipe não pode iniciar`,
     memberFolderHint: 'Necessária quando a liderança está em outra máquina.',
     memberFolderRequired: 'Este membro precisa de uma pasta na sua máquina. Escolha uma na Configuração desse membro.',
+    openSetup: 'Abrir Configuração',
     memberPresetGone: ({ name }: { name: string }) => `A predefinição “${name}” não está disponível, então este membro não vai iniciar`,
     chooseSetup: 'Escolher outra configuração',
     memberCrewGone: ({ name }: { name: string }) => `A equipe “${name}” não está disponível, então este membro não vai iniciar`,

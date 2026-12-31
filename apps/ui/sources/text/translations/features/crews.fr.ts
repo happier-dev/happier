@@ -181,6 +181,7 @@ export const frCrews = {
     leadPresetGone: ({ name }: { name: string }) => `Le préréglage « ${name} » du responsable n’est pas disponible : cette équipe ne peut pas démarrer`,
     memberFolderHint: 'Nécessaire quand le responsable s’exécute sur une autre machine.',
     memberFolderRequired: 'Ce membre a besoin d’un dossier sur sa machine. Choisissez-en un dans sa Configuration.',
+    openSetup: 'Ouvrir la Configuration',
     memberPresetGone: ({ name }: { name: string }) => `Le préréglage « ${name} » n’est pas disponible : ce membre ne démarrera pas`,
     chooseSetup: 'Choisir une autre configuration',
     memberCrewGone: ({ name }: { name: string }) => `L’équipe « ${name} » n’est pas disponible : ce membre ne démarrera pas`,

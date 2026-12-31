@@ -181,6 +181,7 @@ export const deCrews = {
     leadPresetGone: ({ name }: { name: string }) => `Die Voreinstellung „${name}“ der Leitung ist nicht verfügbar, daher kann diese Crew nicht starten`,
     memberFolderHint: 'Nötig, wenn die Leitung auf einem anderen Computer läuft.',
     memberFolderRequired: 'Dieses Mitglied braucht einen Ordner auf seinem Computer. Wähle einen Ordner in seiner Einrichtung aus.',
+    openSetup: 'Einrichtung öffnen',
     memberPresetGone: ({ name }: { name: string }) => `Die Voreinstellung „${name}“ ist nicht verfügbar, daher startet dieses Mitglied nicht`,
     chooseSetup: 'Andere Einrichtung wählen',
     memberCrewGone: ({ name }: { name: string }) => `Die Crew „${name}“ ist nicht verfügbar, daher startet dieses Mitglied nicht`,

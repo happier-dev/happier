@@ -181,6 +181,7 @@ export const itCrews = {
     leadPresetGone: ({ name }: { name: string }) => `La preimpostazione «${name}» del responsabile non è disponibile: questa squadra non può avviarsi`,
     memberFolderHint: 'Serve quando il responsabile è in esecuzione su un altro computer.',
     memberFolderRequired: 'Questo membro ha bisogno di una cartella sul suo computer. Scegline una nella sua Configurazione.',
+    openSetup: 'Apri Configurazione',
     memberPresetGone: ({ name }: { name: string }) => `La preimpostazione «${name}» non è disponibile: questo membro non si avvierà`,
     chooseSetup: 'Scegli un’altra configurazione',
     memberCrewGone: ({ name }: { name: string }) => `La squadra «${name}» non è disponibile: questo membro non si avvierà`,

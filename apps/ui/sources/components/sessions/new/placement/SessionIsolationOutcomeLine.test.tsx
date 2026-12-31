@@ -316,20 +316,26 @@ describe('session isolation outcome line', () => {
         const found = (localChangeCount: number | null) => ({ kind: 'copy' as const, retainedCopy: {
             folder: '/home/dev/.happier/workspaces/8f3a', revision: null, localChangeCount, observedAtMs: 1,
             seededAtMs: null, origin: null, comparison: 'unknown' as const } });
+        const outcomes: Array<string | null> = [];
         const row = async (input: Partial<SessionIsolationOutcomeInput>) => {
             const screen = await renderScreen(<SessionIsolationOutcomeLine serverId={null} outcome={describeSessionIsolationOutcome({
                 machineName: 'devbox', snapshot: unset, remoteWorkspace, ...input })} />);
+            const said = (testID: string) => screen.findByTestId(testID)?.findAllByType(Text as never)
+                .filter(node => !node.props['aria-hidden']).map(node => String(node.props.children)).join(' ') ?? null;
+            outcomes.push(said('session-isolation-outcome'));
             return { text: screen.findByTestId('session-isolation-outcome.existing-copy')?.findAllByType(Text as never).map(node => String(node.props.children)).join(' ') ?? null,
                 held: screen.findByTestId('session-isolation-outcome.place-for-copy') !== null };
         };
         const counted = await row({ retainedCopyLookup: found(3) });
-        expect(counted.text).toContain('newSession.remoteWorkspaceWhere.existingCopy');
         expect(counted.text).toContain('projects.localChanges.filesNotCommitted');
         expect(counted.text).toContain('newSession.remoteWorkspaceWhere.existingCopyMayDiffer');
         expect(counted.text).not.toContain('8f3a');
+        // The line above doesn't promise a fresh copy the start won't make.
+        expect(outcomes.at(-1)).toBe('newSession.remoteWorkspaceWhere.outcomeExistingCopy');
         expect((await row({ retainedCopyLookup: found(null) })).text).not.toContain('filesNotCommitted');
         for (const kind of ['none', 'not_known'] as const) {
             expect(await row({ retainedCopyLookup: { kind } })).toEqual({ text: null, held: true });
+            expect(outcomes.at(-1)).toBe('newSession.remoteWorkspaceWhere.outcomeCopyOnce');
         }
         // Nobody asked, a sandbox with its own copies, and a way that makes a new copy or keeps one in sync say nothing.
         const silent = { text: null, held: false };

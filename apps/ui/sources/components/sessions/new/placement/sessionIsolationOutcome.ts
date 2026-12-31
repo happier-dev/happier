@@ -45,8 +45,8 @@ type SpokenOutcome =
     | { kind: 'directOnce'; machine: string }
     | { kind: 'unavailable'; machine: string; reason: UnavailableReason }
     | { kind: 'remote'; remote: RemoteWorkspaceOutcomeProps; description: RemoteDescription;
-        /** Present where a copy may be reused; `text` stays null until one is found. */
-        existingCopy?: Readonly<{ text: string | null }> }
+        /** Present where a copy may be reused; `text` stays null until one is found. `otherOutcome` is what `description` says in the other case. */
+        existingCopy?: Readonly<{ text: string | null; otherOutcome: string }> }
     | { kind: 'newMachine'; presetId: string; name?: string }
     | { kind: 'sandbox'; machine: string; presetId?: string; fresh: boolean }
     | { kind: 'worktree'; worktree: NonNullable<SessionIsolationOutcomeInput['worktree']> };
@@ -82,8 +82,12 @@ export function describeSessionIsolationOutcome(input: SessionIsolationOutcomeIn
         // A sandbox keeps its own copies, and only Copy once goes on in the one the Machine holds.
         const lookup = remoteWorkspace.placement === 'copy' && (remoteWorkspace.copyOptionId ?? 'copy_once') === 'copy_once'
             ? input.retainedCopyLookup : undefined;
-        return { speaks: true, kind: 'remote', remote: remoteWorkspace, description,
-            ...(lookup ? { existingCopy: { text: lookup.kind === 'copy' ? describeRetainedCopy(lookup.retainedCopy) : null } } : {}) };
+        if (!lookup) return { speaks: true, kind: 'remote', remote: remoteWorkspace, description };
+        const continuing = describeRemoteWorkspaceOutcome(remoteWorkspace, true) ?? description;
+        return lookup.kind === 'copy'
+            ? { speaks: true, kind: 'remote', remote: remoteWorkspace, description: continuing,
+                existingCopy: { text: describeRetainedCopy(lookup.retainedCopy), otherOutcome: description.text } }
+            : { speaks: true, kind: 'remote', remote: remoteWorkspace, description, existingCopy: { text: null, otherOutcome: continuing.text } };
     }
     return describeMachineIsolationOutcome(input, machineName, offlineLabel);
 }

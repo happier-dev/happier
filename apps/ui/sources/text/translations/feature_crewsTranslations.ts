@@ -184,6 +184,7 @@ export const enCrews = {
     leadPresetGone: ({ name }: { name: string }) => `The lead’s preset “${name}” isn’t available, so this crew can’t start`,
     memberFolderHint: 'Needed when the lead runs on another machine.',
     memberFolderRequired: 'This member needs a folder on its machine. Choose one in its Setup.',
+    openSetup: 'Open Setup',
     memberPresetGone: ({ name }: { name: string }) => `The preset “${name}” isn’t available, so this member won’t start`,
     chooseSetup: 'Choose another setup',
     memberCrewGone: ({ name }: { name: string }) => `The crew “${name}” isn’t available, so this member won’t start`,

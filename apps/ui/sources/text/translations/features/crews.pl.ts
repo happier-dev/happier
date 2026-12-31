@@ -181,6 +181,7 @@ export const plCrews = {
     leadPresetGone: ({ name }: { name: string }) => `Ustawienie wstępne „${name}” lidera jest niedostępne, więc ta załoga nie może wystartować`,
     memberFolderHint: 'Potrzebny, gdy lider działa na innym komputerze.',
     memberFolderRequired: 'Ten członek potrzebuje folderu na swoim komputerze. Wybierz folder w jego sekcji „Konfiguracja”.',
+    openSetup: 'Otwórz konfigurację',
     memberPresetGone: ({ name }: { name: string }) => `Ustawienie wstępne „${name}” jest niedostępne, więc ten członek nie wystartuje`,
     chooseSetup: 'Wybierz inną konfigurację',
     memberCrewGone: ({ name }: { name: string }) => `Załoga „${name}” jest niedostępna, więc ten członek nie wystartuje`,

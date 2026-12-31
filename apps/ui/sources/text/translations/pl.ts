@@ -9367,8 +9367,9 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
         `Synchronizuje ${path} jednokierunkowo do kopii na ${machine}`,
       outcomeTwoWaySync: ({ path, machine }: { path: string; machine: string }) =>
         `Synchronizuje ${path} dwukierunkowo z kopią na ${machine}`,
-      existingCopy: 'Używa istniejącej kopii',
-      existingCopyMayDiffer: 'może różnić się od źródła',
+      outcomeExistingCopy: ({ path, machine }: { path: string; machine: string }) =>
+        `Kontynuuje w Twojej kopii ${path} na ${machine}; Ty sprawdzasz, co wraca`,
+      existingCopyMayDiffer: 'Może różnić się od źródła',
     },
     terminalHostUnavailableTitle: "Host terminala niedostępny",
     terminalHostUnavailableBody: ({ host }: { host: string }) => `Zainstaluj lub zaktualizuj ${host} i uruchom jego serwer ponownie na tej maszynie albo wybierz inny host terminala. Szkic zostaje zachowany.`,

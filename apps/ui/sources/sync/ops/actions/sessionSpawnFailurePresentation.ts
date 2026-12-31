@@ -170,6 +170,11 @@ function formatSessionSpawnFailureCode(message: string, code: string, placement:
     return placement === 'details' ? message : t('errors.errorWithCode', { message, code });
 }
 
+/** A Crew member's start refused because its Setup names a computer and no folder on it. */
+export function isCrewMemberFolderMissing(result: Extract<SessionSpawnNewActionResult, Readonly<{ ok: false }>>): boolean {
+    return result.errorCode === 'invalid_parameters' && isRecord(result.details) && result.details.missing === 'directory';
+}
+
 /** Keep localized recovery guidance while exposing the typed cause of otherwise generic failures. */
 export function resolveSessionSpawnNewActionFailureMessage(
     result: Extract<SessionSpawnNewActionResult, Readonly<{ ok: false }>>,
@@ -205,7 +210,7 @@ export function resolveSessionSpawnNewActionFailureMessage(
         }
     }
 
-    if (context?.crewRow && result.errorCode === 'invalid_parameters' && isRecord(result.details) && result.details.missing === 'directory') {
+    if (context?.crewRow && isCrewMemberFolderMissing(result)) {
         return t('crews.memberFolderRequired');
     }
     const unavailable = presentStartSelectionUnavailable(result);

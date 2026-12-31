@@ -181,6 +181,7 @@ export const esCrews = {
     leadPresetGone: ({ name }: { name: string }) => `El preajuste «${name}» del responsable no está disponible, así que este equipo no puede iniciarse`,
     memberFolderHint: 'Hace falta cuando el responsable se ejecuta en otro equipo.',
     memberFolderRequired: 'Este miembro necesita una carpeta en su equipo. Elige una en su Configuración.',
+    openSetup: 'Abrir Configuración',
     memberPresetGone: ({ name }: { name: string }) => `El preajuste «${name}» no está disponible, así que este miembro no se iniciará`,
     chooseSetup: 'Elegir otra configuración',
     memberCrewGone: ({ name }: { name: string }) => `El equipo «${name}» no está disponible, así que este miembro no se iniciará`,

@@ -31,6 +31,8 @@ export type SessionCrewRowSheetInput = Readonly<{
     /** The row to change; absent, a new one is added. */
     row?: SessionCrewRowV1;
     hasChildren?: boolean;
+    /** Opens with the row's own Setup unfolded, for a start that needs something there. */
+    opensSetup?: boolean;
     /** Whom a new row stands under; without a `rowId` that is the Session itself. */
     under?: Readonly<{ name: string; rowId?: string }>;
     /** Roles this Session's rows already use: using one again needs a name of its own. */
@@ -46,7 +48,7 @@ export function SessionCrewRowSheet(props: CustomModalInjectedProps & SessionCre
     const catalog = useRoleCatalog(scope.serverId);
     const { row: existing } = props;
     const [row, setRow] = React.useState<CrewRowV1>(() => existing ? readAuthoredCrewRowV1(existing) : { rowId: randomUUID(), as, job: '', parentRowId: props.under?.rowId });
-    const [customAgent, setCustomAgent] = React.useState(false);
+    const [customAgent, setCustomAgent] = React.useState(props.opensSetup === true && existing?.setup?.kind === 'custom');
     const [saving, setSaving] = React.useState(false);
     const [presetRefusal, setPresetRefusal] = React.useState<LaunchProfileSaveRefusal | null>(null);
     const savePreset = useSaveLaunchProfile({ scope, onRefusal: setPresetRefusal });

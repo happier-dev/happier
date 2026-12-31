@@ -9254,8 +9254,9 @@ export const ru: TranslationStructure = {
         `Синхронизирует ${path} в одну сторону в копию на ${machine}`,
       outcomeTwoWaySync: ({ path, machine }: { path: string; machine: string }) =>
         `Синхронизирует ${path} в обе стороны с копией на ${machine}`,
-      existingCopy: 'Использует существующую копию',
-      existingCopyMayDiffer: 'может отличаться от источника',
+      outcomeExistingCopy: ({ path, machine }: { path: string; machine: string }) =>
+        `Продолжает в вашей копии ${path} на ${machine}; вы проверяете, что вернуть`,
+      existingCopyMayDiffer: 'Может отличаться от источника',
     },
     terminalHostUnavailableTitle: "Терминал недоступен",
     terminalHostUnavailableBody: ({ host }: { host: string }) => `Установите или обновите ${host} и перезапустите его сервер на этой машине либо выберите другой терминал. Черновик сохранён.`,

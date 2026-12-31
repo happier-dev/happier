@@ -9747,8 +9747,9 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
         `Sincronizza ${path} in un solo senso verso una copia su ${machine}`,
       outcomeTwoWaySync: ({ path, machine }: { path: string; machine: string }) =>
         `Sincronizza ${path} in entrambi i sensi con una copia su ${machine}`,
-      existingCopy: 'Usa la copia esistente',
-      existingCopyMayDiffer: 'può differire dall’origine',
+      outcomeExistingCopy: ({ path, machine }: { path: string; machine: string }) =>
+        `Continua nella tua copia di ${path} su ${machine}; tu rivedi cosa torna`,
+      existingCopyMayDiffer: 'Può differire dall’origine',
     },
     terminalHostUnavailableTitle: "Host del terminale non disponibile",
     terminalHostUnavailableBody: ({ host }: { host: string }) => `Installa o aggiorna ${host} e riavvia il suo server su questa macchina, oppure scegli un altro host del terminale. La bozza viene conservata.`,
