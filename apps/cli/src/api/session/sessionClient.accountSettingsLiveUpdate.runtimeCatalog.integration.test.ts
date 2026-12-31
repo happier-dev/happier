@@ -18,6 +18,8 @@ import { ACTIONS_SETTINGS_DEFAULTS_MIGRATION_V1 } from '@happier-dev/protocol/ac
 import { FeaturesResponseSchema } from '@happier-dev/protocol';
 import { DEFAULT_AUTONOMOUS_EXCHANGE_AFTER_TURNS, readAutonomousExchangeAdmissionV1 } from '@happier-dev/protocol/sessions/messages/autonomousExchangeV1';
 import { SESSION_FOLLOW_OBSERVE_PENDING_EVENT_V1, SessionFollowObservePendingRequestV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
+import { resolveSessionBirthSettingsV1 } from '@happier-dev/protocol/teams/managedDefaults';
+import { buildCommittedLaunchMetadata } from '@happier-dev/agents/session/state/metadataWriters';
 import type { ApiSessionClientOptions } from './sessionClient';
 import type { ObserveProtectedSessionLiveSettings } from '@/agent/runtime/lifecycle/sessionHostRequesterSettings';
 import { buildPromptLibraryPhysicalKeyV1, PromptLibraryCatalogKeyV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
@@ -437,7 +439,8 @@ describe('ApiSessionClient live account settings convergence', () => {
         else process.env.HAPPY_ENABLE_V2_CHANGES = previousEnableV2Changes;
     });
 
-    function createClient(options: Partial<ApiSessionClientOptions> = {}, sessionId?: string, token = 'fake-token') {
+    function createClient(options: Partial<ApiSessionClientOptions> = {}, sessionId?: string, token = 'fake-token',
+        metadata?: ReturnType<typeof buildCommittedLaunchMetadata>) {
         const sessionSocket = createApiSessionSocketStub({ connected: true });
         const userSocket = createApiSessionSocketStub({ connected: true });
         // The managed Account stream opens its underlying socket on demand.
@@ -446,6 +449,7 @@ describe('ApiSessionClient live account settings convergence', () => {
         const accountTransport = createAccountSessionClientTransport(token);
         const client = createTestApiSessionClient(ApiSessionClient, token, createMockSession({
             ...(sessionId ? { id: sessionId } : {}),
+            ...(metadata ? { metadata } : {}),
             pendingCount: 1,
             pendingVersion: 3,
             latestTurnStatus: 'in_progress',
@@ -514,6 +518,8 @@ describe('ApiSessionClient live account settings convergence', () => {
         projectMaxRounds = 4;
         expect(await otherProject.readCurrentAutomaticFixRounds()).toMatchObject({ status: 'available', source: 'project', value: { maxRounds: 4 } });
         publish({ automaticFixRounds: { maxRounds: 0 } });
+        expect(await receiving.readCurrentAutomaticFixRounds()).toMatchObject({ status: 'available', source: 'member', value: { maxRounds: 0 } });
+        publish({ automaticFixRounds: { maxRounds: -1 } });
         expect(await receiving.readCurrentAutomaticFixRounds()).toMatchObject({ status: 'repair_required', source: 'member' });
 
         publish({ automaticFixRounds: { maxRounds: 42 } }, installedScope);
@@ -568,7 +574,12 @@ describe('ApiSessionClient live account settings convergence', () => {
         }
     });
 
-    it('uses the next Project check-in at a new Follow wake after a managed-settings push', async () => {
+    it.each([
+        { source: undefined, expected: [null, null, 4] },
+        { source: 'preset', expected: [10, 10, 10] },
+        { source: 'bot', expected: [10, 10, 10] },
+        { source: 'request', expected: [10, 10, 10] },
+    ] as const)('uses the admitted $source choice or the next Project check-in after a settings push', async ({ source, expected }) => {
         const token = ['e30', Buffer.from(JSON.stringify({ sub: 'check-in-owner' })).toString('base64url'), 'fixture'].join('.');
         const credentials = { token, encryption: null } as const;
         readStoredCredentialsMock.mockResolvedValue(credentials);
@@ -580,17 +591,23 @@ describe('ApiSessionClient live account settings convergence', () => {
             projectDefaults: { settings: { coordinationAutonomousCheckIn: { afterTurns } } },
             teamDefaults: { team: { settings: { coordinationAutonomousCheckIn: { afterTurns: 7 } } }, groups: {} },
         }));
+        const birth = source && resolveSessionBirthSettingsV1({
+            nearer: [{ source, settings: { coordinationAutonomousCheckIn: { afterTurns: 10 } } }],
+            projectDefaults: { settings: { coordinationAutonomousCheckIn: { afterTurns: 4 } } },
+            memberDefaults: { settings: rawSettings },
+        }, {}, { record: {} });
+        const metadata = birth && JSON.parse(JSON.stringify(buildCommittedLaunchMetadata({ options: birth })));
         const { client, userSocket, sessionSocket } = createClient({
             readManagedDefaults,
             getServerFeaturesSnapshot: () => ({ status: 'ready', features: FeaturesResponseSchema.parse({
                 features: { sessions: { enabled: true, autonomousExchange: { enabled: true } } }, capabilities: {},
             }) }),
-        }, 'managed-check-in', token);
+        }, 'managed-check-in', token, metadata);
         const admitted: Array<number | null | undefined> = [];
         sessionSocket.emitWithAck.mockImplementation(async (event: string, payload: unknown) => {
             if (event !== SESSION_FOLLOW_OBSERVE_PENDING_EVENT_V1) throw new Error(`Unexpected event ${event}`);
             const request = SessionFollowObservePendingRequestV1Schema.parse(payload);
-            admitted.push(request.wakeAdmission?.autonomousCheckIn?.afterTurns);
+            if (request.wakeAdmission) admitted.push(request.wakeAdmission.autonomousCheckIn?.afterTurns);
             return { ok: true, v: 1, sessionId: request.sessionId, publisherGeneration: '1',
                 currentSourceSessionIds: ['source'], observations: [],
                 wakeAdmission: { status: 'allowed', originatingDiscussion: null } };
@@ -601,13 +618,15 @@ describe('ApiSessionClient live account settings convergence', () => {
             observations: [{ sourceSessionId: 'source', relation: 'follower', policy: { preset: 'everything' },
                 expected: frontier, consumed: { ...frontier, transcriptSeq: 1 } }],
         } });
+        await client.observePendingSessionFollow({ inputLocalIds: ['ordinary-message'] });
+        expect(readManagedDefaults).toHaveBeenCalledTimes(0);
         await observe('first');
         afterTurns = 4;
         userSocket.trigger('update', update({ t: 'account-change', entityIds: ['unrelated'] }, 'unrelated'));
         await observe('unrelated');
         userSocket.trigger('update', update({ t: 'account-change', entityIds: [TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1] }, 'managed-settings'));
         await observe('next');
-        expect(admitted).toEqual([null, null, 4]);
+        expect(admitted).toEqual(expected);
         expect(readManagedDefaults).toHaveBeenCalledTimes(2);
     });
 
@@ -693,7 +712,13 @@ describe('ApiSessionClient live account settings convergence', () => {
         const readDiscussionAutonomousCheckIn = createDiscussionAutonomousCheckInReader({ credentials,
             serverId: configuration.activeServerId, serverHttpBaseUrl: 'http://discussion-wake.test',
             resolveServerFeaturesSnapshot: features });
-        const { client, sessionSocket } = createClient({ readDiscussionAutonomousCheckIn, getServerFeaturesSnapshot: features });
+        const birth = resolveSessionBirthSettingsV1({
+            nearer: [{ source: 'preset', settings: { coordinationAutonomousCheckIn: { afterTurns: 10 } } }],
+        }, {}, { record: {} });
+        const metadata = JSON.parse(JSON.stringify(buildCommittedLaunchMetadata({ options: birth })));
+        const { client, sessionSocket } = createClient({
+            readDiscussionAutonomousCheckIn, getServerFeaturesSnapshot: features,
+        }, 'discussion-check-in', credentials.token, metadata);
         setActiveAccountSettingsSnapshot({ source, rawSettings: {}, settings: accountSettingsParse({}),
             settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials) });
         // The receiver may start from disk before its first network read. The

@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { buildBackendTargetKeyV2 } from '../../backends/targets/backendTargetRefV2.js';
+import { readAiLaunchProfileRecords } from '../../profiles/read.js';
+import { SESSION_PRESET_BODY_VERSION } from '../../profiles/v2/schema.js';
+import { readLeveledSettingStartValueV1, resolveLeveledSettingV1 } from '../../teams/managedDefaults.js';
+import { SessionStartSettingsV1Schema } from './sessionStartProvenanceV1.js';
 import { prepareSessionSpawnStartV1, projectSessionSpawnStartV1 } from './projectSessionSpawnStartV1.js';
 import {
   admitSessionSpawnNewActionInputV2,
@@ -23,6 +27,68 @@ function projectStart(managed: Parameters<typeof projectSessionSpawnStartV1>[1][
 }
 
 describe('work settings at Session start', () => {
+  it.each([
+    { source: 'request', maxRounds: 0, afterTurns: 1 },
+    { source: 'preset', maxRounds: null, afterTurns: 10 },
+    { source: 'bot', maxRounds: 5, afterTurns: null },
+  ] as const)('reopens the admitted $source choice ahead of Project but below the next request or Fixed choice', ({ source, maxRounds, afterTurns }) => {
+    const settings = { automaticFixRounds: { maxRounds }, coordinationAutonomousCheckIn: { afterTurns } };
+    const projectDefaults = { settings: { automaticFixRounds: { maxRounds: 2 }, coordinationAutonomousCheckIn: { afterTurns: 3 } } };
+    const managed = { projectDefaults, memberDefaults: { settings: { automaticFixRounds: { maxRounds: 6 }, coordinationAutonomousCheckIn: { afterTurns: 5 } } } };
+    const profileId = 'repair-and-check-in';
+    const input = SessionSpawnNewMachineActionInputV2Schema.parse({
+      agentTarget, executionTarget, directory,
+      ...(source === 'preset' ? { profileId } : {}),
+      startSettings: source === 'request' ? settings : undefined,
+    });
+    const documents = source === 'preset' ? (() => {
+      const [entry] = readAiLaunchProfileRecords([{
+        v: 1, id: profileId, enabled: true, secretBindings: {},
+        definition: { kind: 'inline', profile: {
+          v: SESSION_PRESET_BODY_VERSION, id: profileId, name: 'Repair and check in',
+          createdAt: 1, updatedAt: 1, settings,
+        } },
+      }]).entries;
+      if (entry?.kind !== 'slim') throw new Error('Expected to open the saved Preset');
+      return { preset: entry.profile };
+    })() : undefined;
+    const result = projectSessionSpawnStartV1(input, {
+      managed, routingFor, documents,
+      nearerSettings: source === 'bot' ? [{ source, settings }] : undefined,
+    });
+    if (!result.ok) throw new Error('Expected the authored start to succeed');
+    const start = SessionStartSettingsV1Schema.parse(JSON.parse(JSON.stringify(result.startSettingsApplied)));
+    const rounds = { ...managed, id: 'automaticFixRounds' as const, sessionStartSetting: start.automaticFixRounds };
+    const checkIn = { ...managed, id: 'coordinationAutonomousCheckIn' as const, sessionStartSetting: start.coordinationAutonomousCheckIn };
+    expect(resolveLeveledSettingV1(rounds)).toMatchObject({ status: 'available', source, value: { maxRounds } });
+    expect(resolveLeveledSettingV1(checkIn)).toMatchObject({ status: 'available', source, value: { afterTurns } });
+    const review = { ...rounds, nearer: [{ source: 'request' as const, settings: { automaticFixRounds: { maxRounds: 1 } } }] };
+    expect(resolveLeveledSettingV1(review)).toMatchObject({ status: 'available', source: 'request', value: { maxRounds: 1 } });
+    expect(resolveLeveledSettingV1({ ...review,
+      teamDefaults: { team: { fixedSettings: { automaticFixRounds: { maxRounds: 8 } } }, groups: {} },
+    })).toMatchObject({ status: 'available', source: 'team', value: { maxRounds: 8 }, lock: expect.any(Object) });
+  });
+
+  it('keeps an unreadable start choice distinct from inheritance and preserves a Fixed refusal', () => {
+    const id = 'automaticFixRounds' as const;
+    const value = { maxRounds: 3 };
+    const ordinary = projectStart({ projectDefaults: { settings: { [id]: { maxRounds: 5 } } } }, { [id]: { maxRounds: -1 } });
+    const fixed = projectStart({ teamDefaults: { team: { fixedSettings: { [id]: { maxRounds: -2 } } }, groups: {} } }, undefined);
+    if (!ordinary.ok || !fixed.ok) throw new Error('Expected the Session to start');
+    const ordinaryChoice = resolveLeveledSettingV1({ id, sessionStartSetting: ordinary.startSettingsApplied?.[id] });
+    expect(readLeveledSettingStartValueV1(ordinaryChoice, value)).toMatchObject({
+      ok: true, value, issue: { status: 'repair_required', source: 'request' },
+    });
+    const sessionStartSetting = fixed.startSettingsApplied?.[id];
+    expect(readLeveledSettingStartValueV1(resolveLeveledSettingV1({ id, sessionStartSetting }), value)).toMatchObject({
+      ok: false, issue: { status: 'repair_required', source: 'team' },
+    });
+    const failure = { ok: false as const, errorCode: 'permission_denied', error: 'Team settings refused', effectAttempted: false };
+    const refused = resolveLeveledSettingV1({ id, sessionStartSetting, readFailures: { team: failure } });
+    expect(readLeveledSettingStartValueV1(refused, value)).toMatchObject({
+      ok: false, issue: { status: 'unavailable', source: 'team', failure },
+    });
+  });
   it('runs with the one-start Collect choice and records the same value over the Account default', () => {
     const result = projectStart({ memberDefaults: { settings: { sessionMessageCollect: { afterMinutes: 9 } } } },
       { sessionMessageCollect: collectChoice });

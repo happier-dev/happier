@@ -30,6 +30,8 @@ import type { QualifiedConnectedAccountPurposeTeamResourceSelectionV1 } from '@h
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { SessionEffectiveAccessV1Schema, readSessionAccessProjectionRoleV1, sessionAccessProjectionRoleFromLevelV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { projectSessionObservedControlsV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { SessionStartSettingsV1Schema } from '@happier-dev/protocol/sessions/creation/sessionStartProvenanceV1';
+import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { ensureSessionDisplayProjectionAfterOwnerRead } from '@/session/metadata/updateSessionMetadataWithRetry';
 import type { SessionAcceptedWorkspaceV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { resolveAgentExecutionTargetFromSessionMetadata, resolveAgentIdFromSessionMetadata } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
@@ -126,6 +128,7 @@ export async function getSessionStatus(params: Readonly<{
   live: boolean;
   readiness?: boolean;
   includeAcceptedWorkspace?: boolean;
+  captureReviewSessionStartSettings?: ActionExecutorContext['captureReviewSessionStartSettings'];
   /** The signed start already supplied this exact Session’s Project context. */
   acceptedWorkspaceFromSessionStart?: true;
   readAcceptedWorkspaceContext?: (metadata: unknown, sessionId: string) => Promise<Readonly<{
@@ -307,6 +310,12 @@ export async function getSessionStatus(params: Readonly<{
   const [workspaceContext, readiness] = await Promise.all([workspaceContextPromise, readinessPromise]);
   params.signal?.throwIfAborted();
   const rollbackModes = readPublishedAgentSessionRollbackModes(ownerMetadata);
+  if (params.captureReviewSessionStartSettings && explicitAccess && accessRole === 'owner') {
+    const work = ownerMetadata?.work;
+    const start = SessionStartSettingsV1Schema.safeParse(work && typeof work === 'object'
+      ? Reflect.get(work, 'sessionStartSettingsV1') : undefined);
+    params.captureReviewSessionStartSettings(start.data?.automaticFixRounds);
+  }
 
   return {
     ok: true,

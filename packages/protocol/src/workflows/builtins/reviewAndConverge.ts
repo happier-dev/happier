@@ -28,8 +28,11 @@ export { REVIEW_IMPROVE_MAX_FIX_ROUNDS_V1 };
 
 export const REVIEW_IMPROVE_DEFAULTS_DIAGNOSTIC = 'action.review.automatic_fix_rounds';
 
-export function resolveReviewImproveFixRoundsV1(context: ManagedSessionDefaultsContext, requested?: number) {
-  const decision = resolveLeveledSettingV1({ ...context, id: 'automaticFixRounds',
+export function resolveReviewImproveFixRoundsV1(
+  context: ManagedSessionDefaultsContext, requested?: number,
+  sessionStartSetting?: import('../../sessions/creation/sessionStartProvenanceV1.js').SessionStartSettingsV1[string],
+) {
+  const decision = resolveLeveledSettingV1({ ...context, id: 'automaticFixRounds', sessionStartSetting,
     nearer: requested === undefined ? undefined : [{ source: 'request',
       settings: { automaticFixRounds: { maxRounds: requested === REVIEW_IMPROVE_MAX_FIX_ROUNDS_V1 ? null : requested } } }],
   });

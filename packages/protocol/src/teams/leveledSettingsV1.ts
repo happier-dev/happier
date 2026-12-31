@@ -9,12 +9,14 @@ export { LeveledSettingChoicesV1Schema, type LeveledSettingChoicesV1 } from './l
 type LeveledSettingScopeV1 = 'job' | 'agent';
 
 type LeveledSettingTargetV1 = 'home' | 'project' | 'team' | 'group';
+const SESSION_START_JOB_SETTING_TARGETS = ['request', 'preset', 'bot'] as const;
+type SessionStartJobSettingTargetV1 = typeof SESSION_START_JOB_SETTING_TARGETS[number];
 
 function leveledSetting<Schema extends z.ZodMiniType, Scope extends LeveledSettingScopeV1>(
   schema: Schema, defaultValue: z.output<Schema>, scope: Scope, settingsTargets: readonly LeveledSettingTargetV1[] = [],
-  settingsAnchor = '',
+  settingsAnchor = '', sessionStartTargets: readonly SessionStartJobSettingTargetV1[] = [],
 ) {
-  return { schema, defaultValue, scope, settingsTargets, settingsAnchor };
+  return { schema, defaultValue, scope, settingsTargets, settingsAnchor, sessionStartTargets };
 }
 
 export const COORDINATOR_KEEP_VALUES = ['list_pin', 'none'] as const;
@@ -38,8 +40,9 @@ export type SessionMessageCollectBirthV1 = z.infer<typeof SessionMessageCollectB
 /** Work settings that may also stand outside a person's own preferences. The id is the Account setting's key,
  * and Account settings take their schema and default from here. */
 export const LEVELED_SETTINGS_V1 = {
-  automaticFixRounds: leveledSetting(z.strictObject({ maxRounds: z.nullable(z.int().check(z.positive())) }),
-    Object.freeze({ maxRounds: 3 }), 'job', SESSION_WORK_SETTING_TARGETS, 'coordination.automaticFixRounds'),
+  automaticFixRounds: leveledSetting(z.strictObject({ maxRounds: z.nullable(z.int().check(z.gte(0))) }),
+    Object.freeze({ maxRounds: 3 }), 'job', SESSION_WORK_SETTING_TARGETS, 'coordination.automaticFixRounds',
+    SESSION_START_JOB_SETTING_TARGETS),
   [HELPER_QUIET_REPORT_SETTING_ID]: leveledSetting(leveledIntervalMinutesSchema,
     Object.freeze({ afterMinutes: 10 }), 'agent', SESSION_WORK_SETTING_TARGETS, 'coordination.helperQuietReport'),
   [SESSION_MESSAGE_COLLECT_SETTING_ID]: leveledSetting(SessionMessageCollectV1Schema,
@@ -49,7 +52,8 @@ export const LEVELED_SETTINGS_V1 = {
   coordinationSaveAsTasks: leveledSetting(z.enum(['when_it_helps', 'always', 'only_when_i_ask']),
     'when_it_helps', 'job', ['home', 'project', 'team', 'group'], 'coordination.saveAsTasks'),
   coordinationAutonomousCheckIn: leveledSetting(z.strictObject({ afterTurns: z.nullable(z.number().check(z.int(), z.positive())) }),
-    Object.freeze({ afterTurns: DEFAULT_AUTONOMOUS_EXCHANGE_AFTER_TURNS }), 'job', SESSION_WORK_SETTING_TARGETS, 'coordination.autonomousCheckIn'),
+    Object.freeze({ afterTurns: DEFAULT_AUTONOMOUS_EXCHANGE_AFTER_TURNS }), 'job', SESSION_WORK_SETTING_TARGETS, 'coordination.autonomousCheckIn',
+    SESSION_START_JOB_SETTING_TARGETS),
   coordinationCoordinatorRoleId: leveledSetting(z.string().check(z.minLength(1)), 'orchestrator', 'job', SESSION_WORK_SETTING_TARGETS, 'coordination.newCoordinatorRole'),
   coordinationCoordinatorKeep: leveledSetting(z.enum(COORDINATOR_KEEP_DEFAULT_VALUES), 'suggest', 'job', SESSION_WORK_SETTING_TARGETS, 'coordination.newCoordinatorKeep'),
   coordinationCoordinatorSuggestProjectRule: leveledSetting(z.boolean(), true, 'job', SESSION_WORK_SETTING_TARGETS, 'coordination.suggestProjectRule'),

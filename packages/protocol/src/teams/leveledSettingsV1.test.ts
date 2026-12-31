@@ -27,6 +27,9 @@ describe('a work setting on several levels', () => {
       status: 'available', source: 'project', value: { maxRounds: null },
     });
     expect(resolveLeveledSettingV1({ id, memberDefaults, projectDefaults: project(0) })).toMatchObject({
+      status: 'available', source: 'project', value: { maxRounds: 0 },
+    });
+    expect(resolveLeveledSettingV1({ id, memberDefaults, projectDefaults: project(-1) })).toMatchObject({
       status: 'repair_required', source: 'project',
     });
   });

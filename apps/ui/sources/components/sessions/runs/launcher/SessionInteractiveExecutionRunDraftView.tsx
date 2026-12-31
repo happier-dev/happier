@@ -33,7 +33,7 @@ import { ContextualStartComposerBody, ContextualStartWhere, useContextualStartCo
 import { ContextualStartLead } from '@/components/sessions/authoring/ContextualStartLead';
 import { isWorkflowProjectTarget, type WorkflowAuthoringTarget } from '@/sync/domains/workflows/workflowProjectTarget';
 import type { RoleRailItem } from '@/components/roles/rail/rolesRailTypes';
-import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
+import { readSessionOwnerMetadataStartSettings, readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { leafFolderName } from '@/utils/path/pathUtils';
 import { useRoleRailCatalog } from '@/components/roles/rail/useRoleRailItems';
 import { useDaemonScopedMachineCapabilitiesCache } from '@/hooks/server/useDaemonScopedMachineCapabilitiesCache';
@@ -497,10 +497,11 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
     const requestedRounds = roundsDraft === undefined ? undefined
         : readReviewLauncherFixRounds(roundsDraft) ?? REVIEW_IMPROVE_MAX_FIX_ROUNDS_V1;
     const automaticFixRounds = improvingReview
-        ? resolveReviewImproveFixRoundsV1(improveDefaults.read.context, requestedRounds) : undefined;
+        ? resolveReviewImproveFixRoundsV1(improveDefaults.read.context, requestedRounds,
+            readSessionOwnerMetadataStartSettings(improveDefaults.ownerMetadata)?.automaticFixRounds) : undefined;
     const fixedRounds = automaticFixRounds?.ok === true && automaticFixRounds.lock !== null;
     const invalidFixRounds = improvingReview && !fixedRounds && requestedRounds !== undefined
-        && (!Number.isSafeInteger(requestedRounds) || requestedRounds < 1 || requestedRounds > REVIEW_IMPROVE_MAX_FIX_ROUNDS_V1);
+        && (!Number.isSafeInteger(requestedRounds) || requestedRounds < 0 || requestedRounds > REVIEW_IMPROVE_MAX_FIX_ROUNDS_V1);
     const displayedFixRounds = automaticFixRounds?.ok ? automaticFixRounds.rounds : undefined;
     const fixRoundsText = invalidFixRounds ? String(roundsDraft)
         : displayedFixRounds === undefined || displayedFixRounds === REVIEW_IMPROVE_MAX_FIX_ROUNDS_V1 ? '' : String(displayedFixRounds);

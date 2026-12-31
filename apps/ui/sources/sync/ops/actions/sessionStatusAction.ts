@@ -32,7 +32,7 @@ import { resolveProjectedConnectedAccountServiceKeys } from '@/sync/domains/conn
 import { getProviderCatalogSnapshot } from '@/sync/store/settings/providerCatalogSnapshot';
 import { readTeamCredentialResourceCatalogs } from '@/sync/store/teams/teamsSnapshots';
 import { resolveSessionActionDefaultBackend, resolveSessionActionDefaultTargetKey } from '@/sync/domains/session/resolveSessionActionDefaultBackend';
-import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
+import { readSessionOwnerMetadataStartSettings, readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { readSessionAcceptedWorkspaceContext } from '@/sync/domains/session/sessionAcceptedWorkspace';
 import { createUiProjectAccountRowsClient } from '@/sync/api/projects/projectAccountRowsClient';
 import { projectProtocolSessionAwareness, type ProtocolSessionAwarenessResult } from '@/sync/domains/session/awareness/sessionAwareness';
@@ -53,7 +53,7 @@ type SessionStatusGet = NonNullable<ActionExecutorDeps['sessionStatusGet']>;
 /** Shared Session Status operation for the Action and an already scoped picker read. */
 export async function readUiSessionStatus(
   account: LazyActionAccountContext | null | undefined,
-  { sessionId, pendingRequest, readiness, includeAcceptedWorkspace, operation, credentialPurpose, credentialTeamSelection, serverId, signal }: Parameters<SessionStatusGet>[0],
+  { sessionId, pendingRequest, readiness, includeAcceptedWorkspace, operation, credentialPurpose, credentialTeamSelection, serverId, signal, context }: Parameters<SessionStatusGet>[0],
   options?: Readonly<{
     refreshReadiness?: boolean;
     readAdmittedInventory?: boolean;
@@ -83,6 +83,9 @@ export async function readUiSessionStatus(
       ...(access.audienceContext !== undefined ? { audienceContext: access.audienceContext } : {}),
       ...(access.primaryTeamId !== undefined ? { primaryTeamId: access.primaryTeamId } : {}) } : null;
     const metadata = readSessionOwnerMetadataView(session);
+    if (context?.captureReviewSessionStartSettings && invocation?.level === 'owner') {
+      context.captureReviewSessionStartSettings(readSessionOwnerMetadataStartSettings(metadata)?.automaticFixRounds);
+    }
     const observedControls = invocation?.level === 'owner' ? projectSessionObservedControlsV1(metadata) : undefined;
     const presentationMetadata = metadata ?? session.metadata;
     const system = presentationMetadata ? readSystemSessionMetadataFromMetadata({ metadata: presentationMetadata }) : null;

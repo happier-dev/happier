@@ -657,8 +657,12 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
         const statusReadParent = limitedTokenStart && signedStart.actionId === REVIEW_START_ACTION_ID_V1
           && signedStart.target.kind === 'session' && signedStart.target.sessionId === sourceSessionId
           ? { actionId: REVIEW_START_ACTION_ID_V1, input: parsed.data as JsonObject } : undefined;
+        let sourceRounds: import('../../../sessions/creation/sessionStartProvenanceV1.js').SessionStartSettingsV1[string] | undefined;
+        const sourceStatusContext: ActionExecutorContext = improve ? { ...ctx,
+          captureReviewSessionStartSettings: setting => { sourceRounds = setting; },
+        } : ctx;
         const sourceStatusRead = !documentSubject && !reviewInput.reviewRound && sourceSessionId && deps.sessionStatusGet
-          ? readReviewSessionStatusV1(ctx, sourceSessionId, executeHostChild, true, statusReadParent) : undefined;
+          ? readReviewSessionStatusV1(sourceStatusContext, sourceSessionId, executeHostChild, true, statusReadParent) : undefined;
         // A Workflow's Review of a named Session happens where that Session works. The Run keeps its own folder when it
         // lies in the Session's, for example a worktree.
         let placeSessionId = sessionId;
@@ -803,7 +807,7 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
             sharedTeamIds: projectSessionDefaultsSharedTeamIdsV1(sourceSessionStatus?.session.effectiveAccess),
           }, ctx);
           const { REVIEW_IMPROVE_DEFAULTS_DIAGNOSTIC, resolveReviewImproveFixRoundsV1 } = await import('../../../workflows/builtins/reviewAndConverge.js');
-          const rounds = resolveReviewImproveFixRoundsV1(defaults ?? {}, reviewInput.automaticFixRounds);
+          const rounds = resolveReviewImproveFixRoundsV1(defaults ?? {}, reviewInput.automaticFixRounds, sourceRounds);
           if (!rounds.ok) throw createLeveledSettingStartErrorV1(rounds.issue);
           if (rounds.issue) {
             const phase = REVIEW_IMPROVE_DEFAULTS_DIAGNOSTIC;

@@ -797,6 +797,8 @@ export type ActionExecutorContext = Readonly<{
   reviewReviewerLaunchInputs?: Readonly<Record<number, Readonly<Record<string, unknown>> & Readonly<{ intent?: import('../../execution/runs/runPrimitives.js').ExecutionRunIntent; workspaceWrites?: RoleWorkspaceWritesV1 }>>>;
   /** The sending client opens the previous Run's reviewer choice locally, before issuing the native request. */
   reviewNewRoundChoicesReceipt?: string;
+  /** Host-local continuation of Improve's source Session read. Never included in Session status output. */
+  captureReviewSessionStartSettings?: (setting: import('../../sessions/creation/sessionStartProvenanceV1.js').SessionStartSettingsV1[string] | undefined) => void;
   /** Host-local: automatic work reads a Run it then acts on only under a key the Account made. Never Action/RPC input. */
   accountMadeRunContentOnly?: true;
   /** Host-local retained Workflow read used by deployment target role admission. */

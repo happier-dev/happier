@@ -327,6 +327,7 @@ type Fixtures = {
   readRunControl?: () => Promise<'running' | 'cancel_requested'>;
   emptyReviewComparison?: boolean;
   realReviewComparison?: boolean;
+  sourceMetadata?: import('@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1').SessionOwnerMetadataV1['work'];
   readReviewManagedDefaults?: () => Promise<import('@happier-dev/protocol/teams/managedDefaults').ManagedSessionDefaultsContext>;
   observeReviewComparison?: (input: z.infer<typeof ScmComparisonCaptureInputSchema>, context: ActionExecutorContext) => void;
   reviewCreateFailure?: ActionExecuteFailure;
@@ -818,7 +819,10 @@ function harness(fixtures: Fixtures = {}) {
     },
     agentsBackendsList: async () => ({ items: [engine, otherEngine, ...(fixtures.additionalEngine ? [fixtures.additionalEngine] : [])].map((targetKey) => ({ targetKey, label: targetKey, enabled: true })) }),
     sessionUserActionAnswer: fixtures.sessionUserActionAnswer,
-    sessionStatusGet: async ({ sessionId }) => {
+    sessionStatusGet: async ({ sessionId, context }) => {
+      if (sessionId === 'origin' && fixtures.sourceMetadata?.sessionStartSettingsV1) {
+        context?.captureReviewSessionStartSettings?.(fixtures.sourceMetadata.sessionStartSettingsV1.automaticFixRounds);
+      }
       return { session: { id: sessionId, title: 'Selected reviewer', createdAt: 1, updatedAt: 1,
         active: true, activeAt: 1, encryption: null, path: workspace.directory, machineId: workspace.machineId },
         ...(fixtures.triggeringPendingRequest ? { triggeringPendingRequest: fixtures.triggeringPendingRequest } : {}) };
@@ -3158,6 +3162,8 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     expect(h.sessionTargets).toEqual(['origin']);
   });
   it.each([
+    { scenario: 'zero automatic rounds', correction: 'zero', reviewRounds: 1, fixTurns: 0 },
+    { scenario: 'a reopened Preset start with zero rounds', correction: 'birth', reviewRounds: 1, fixTurns: 0 },
     { scenario: 'nobody confirmed', correction: 'none', reviewRounds: 1, fixTurns: 0 },
     { scenario: 'work unchanged', correction: 'unchanged', reviewRounds: 1, fixTurns: 1 },
     { scenario: 'retained finding was addressed', correction: 'addressed', reviewRounds: 2, fixTurns: 1 },
@@ -3197,7 +3203,15 @@ describe('built-ins through accepted materialization and native leaf adapters', 
       const correctionComparisons: z.infer<typeof ScmComparisonCaptureInputSchema>[] = [];
       const page = new AbortController();
       let projectLimit = 1;
-      const h = harness({ projectDirectory: cwd, realReviewComparison: true,
+      const { resolveSessionBirthSettingsV1 } = await import('@happier-dev/protocol/teams/managedDefaults');
+      const { buildCommittedLaunchMetadata } = await import('@happier-dev/agents/session/state/metadataWriters');
+      const birth = correction === 'birth' ? resolveSessionBirthSettingsV1({
+        nearer: [{ source: 'preset', settings: { automaticFixRounds: { maxRounds: 0 } } }],
+        projectDefaults: { settings: { automaticFixRounds: { maxRounds: 1 } } },
+        memberDefaults: { settings: { automaticFixRounds: { maxRounds: 4 } } },
+      }, {}, { record: {} }) : undefined;
+      const sourceMetadata = birth && JSON.parse(JSON.stringify(buildCommittedLaunchMetadata({ options: birth }).work));
+      const h = harness({ projectDirectory: cwd, realReviewComparison: true, sourceMetadata,
         ...(correction === 'none' ? { onReviewCreated: () => {
           expect(h.launches).toHaveLength(0);
           page.abort(createSocketRpcAbortError());
@@ -3259,8 +3273,8 @@ describe('built-ins through accepted materialization and native leaf adapters', 
         externalActionTarget: { kind: 'session', sessionId: 'origin' }, signal: page.signal } as const;
       const start = await h.executeAction('review.start', {
         sessionId: 'origin', cwd, scope: 'changes', instructions: 'Review the pending change.', then: 'improve',
-        ...(correction === 'limit' ? {} : { automaticFixRounds: correction === 'addressed' || correction === 'withdrawn'
-          || correction === 'limit-options' ? 2 : 1 }),
+        ...(correction === 'limit' || correction === 'birth' ? {} : { automaticFixRounds: correction === 'addressed' || correction === 'withdrawn'
+          || correction === 'limit-options' ? 2 : correction === 'zero' ? 0 : 1 }),
         reviewers: [engine, otherEngine].slice(0, reviewerCount).map(engineId => ({ kind: 'engine', engineId })),
       }, ui);
       expect(start, JSON.stringify(start)).toMatchObject({ ok: true, result: { admission: 'created' } });
@@ -3285,6 +3299,13 @@ describe('built-ins through accepted materialization and native leaf adapters', 
         const opened = await h.executeAction('workflow.run.get', { runId: run.id, includeUsage: false },
           { surface: 'ui', serverId: 'home', authority: 'present_user' });
         expect(opened, JSON.stringify(opened)).toMatchObject({ ok: true, result: { run: { state: 'succeeded' }, result: decision } });
+      }
+      if (correction === 'zero' || correction === 'birth') {
+        expect(outcome.finalOutput).toEqual({ kind: 'exhausted', rounds: 1 });
+        const reopened = await h.executeAction('workflow.run.get', { runId: run.id, includeUsage: false },
+          { surface: 'ui', serverId: 'home', authority: 'present_user' });
+        expect(reopened).toMatchObject({ ok: true, result: { run: { state: 'succeeded' },
+          result: { kind: 'exhausted', rounds: 1 } } });
       }
       if (atLimit) expect(outcome.finalOutput).toEqual({ kind: 'exhausted', rounds: 2 });
       if (correction === 'unchanged') expect(outcome.finalOutput).toEqual({ kind: 'decision', value: 'unchanged_work' });

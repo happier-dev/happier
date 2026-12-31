@@ -3593,7 +3593,10 @@ export class ApiSessionClient extends EventEmitter {
         const defaults = await (options.readDefaults ? options.readDefaults() : this.readAutonomousCheckInDefaults());
         if (defaults === null || this.closed) return null;
         const choose = (settings: LeveledSettingChoicesV1 | undefined, nearer: readonly LeveledSettingNearerLayerV1[] | undefined) =>
-            resolveLeveledSettingV1({ ...defaults, id, memberDefaults: { ...defaults?.memberDefaults, settings }, nearer });
+            resolveLeveledSettingV1({
+                ...defaults, id, memberDefaults: { ...defaults?.memberDefaults, settings }, nearer,
+                sessionStartSetting: this.metadata?.work?.sessionStartSettingsV1?.[id],
+            });
         const protectedSettings = this.getProtectedSessionSettings();
         if (protectedSettings !== undefined) {
             if (this.closed) return null;

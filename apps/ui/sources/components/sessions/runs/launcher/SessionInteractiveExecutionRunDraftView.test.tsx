@@ -5826,6 +5826,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         { name: 'Me', me: 5, project: undefined, typed: undefined, expected: 5 },
         { name: 'Project', me: 5, project: 8, typed: undefined, expected: 8 },
         { name: 'typed value', me: 5, project: 8, typed: '2', expected: 2 },
+        { name: 'typed zero', me: 5, project: 8, typed: '0', expected: 0 },
         { name: 'no limit', me: null, project: undefined, typed: undefined, expected: Number.MAX_SAFE_INTEGER - 1 },
         { name: 'cleared value', me: 5, project: 8, typed: '', expected: Number.MAX_SAFE_INTEGER - 1 },
     ])('starts and saves the $name automatic fix rounds from the mounted Improve start', async ({ me, project, typed, expected }) => {

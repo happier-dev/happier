@@ -447,7 +447,9 @@ function createManagedSessionFieldDecision<Placement extends ManagedSessionReque
   return function decide<T>(read: (defaults: NonNullable<Layer['defaults']>, source: Layer['source']) => T | undefined,
     equal: (left: T, right: T) => boolean = sameStrictJsonValue,
     unavailable?: (failure: ActionExecuteFailure, source: Layer['source']) => T | undefined,
-    teamRequirement?: Readonly<{ value: T; lock: ManagedDefaultDecision<T>['lock'] }>): ManagedDefaultDecision<T> {
+    requirement?: Pick<ManagedDefaultDecision<T>, 'source' | 'value' | 'lock'>,
+    retained?: Pick<ManagedDefaultDecision<T>, 'source' | 'value'>,
+  ): ManagedDefaultDecision<T> {
     const groupValues = groups.flatMap(group => { const value = read(group, 'group'); return value === undefined ? [] : [value]; });
     const first = groupValues[0];
     const groupConflict = first !== undefined && groupValues.some(value => !equal(first, value));
@@ -457,8 +459,9 @@ function createManagedSessionFieldDecision<Placement extends ManagedSessionReque
       value: policyValue, source: 'policy', groupConflict,
       lock: { organization: policy.organization, ...(policy.supportUrl ? { supportUrl: policy.supportUrl } : {}) },
     };
-    if (teamRequirement) return { ...teamRequirement, source: 'team', groupConflict };
+    if (requirement) return { ...requirement, groupConflict };
     for (const layer of layers) {
+      if (retained && !isManagedSessionStartChoiceSourceV1(layer.source)) return { ...retained, lock: null, groupConflict };
       if (layer.source === 'group' && groupConflict) continue;
       const value = layer.readFailure && unavailable ? unavailable(layer.readFailure, layer.source)
         : layer.defaults ? read(layer.defaults, layer.source) : undefined;
@@ -501,17 +504,28 @@ function decideManagedSessionDefaults<Placement extends ManagedSessionRequestPla
 
 function decideLeveledSettingV1<Id extends LeveledSettingIdV1, Placement extends ManagedSessionRequestPlacementV1>(
   context: ManagedSessionDefaultsContext, layers: readonly ManagedSessionDefaultsLayerV1<Placement>[], id: Id,
+  sessionStartSetting?: SessionStartSettingsV1[string],
 ): LeveledSettingDecisionV1<LeveledSettingValueV1<Id>> {
   const fixed = readLeveledSettingChoiceV1(context.teamDefaults?.team.fixedSettings, id);
   const teamFailure = context.readFailures?.team;
   const teamNeedsRepair = context.teamDefaultsStatus === 'repair_required';
   type Choice = NonNullable<ReturnType<typeof readLeveledSettingChoiceV1<Id>>> | { failure: ActionExecuteFailure };
-  const requirement = teamFailure ? { value: { failure: teamFailure }, lock: null }
-    : teamNeedsRepair ? { value: { ok: false as const }, lock: null }
-      : fixed ? { value: fixed, lock: { organization: context.teamName ?? context.primaryTeamId ?? '' } } : undefined;
+  const teamLock = { organization: context.teamName ?? context.primaryTeamId ?? '' };
+  const { sessionStartTargets } = LEVELED_SETTINGS_V1[id];
+  const retained = sessionStartSetting && sessionStartSetting.source !== 'default' && sessionStartTargets.length
+    && (sessionStartSetting.fixed || sessionStartTargets.some(target => target === sessionStartSetting.source))
+    ? { source: sessionStartSetting.source, value: readLeveledSettingChoiceV1({ [id]: sessionStartSetting.value }, id) }
+    : undefined;
+  const retainedLock = sessionStartSetting?.fixed && retained
+    ? retained.source === 'policy' ? { organization: context.policyDefaults?.organization ?? '' } : teamLock
+    : null;
+  const requirement = teamFailure ? { source: 'team' as const, value: { failure: teamFailure }, lock: retainedLock }
+    : teamNeedsRepair ? { source: 'team' as const, value: { ok: false as const }, lock: retainedLock }
+      : fixed ? { source: 'team' as const, value: fixed, lock: teamLock }
+        : retained && retainedLock ? { ...retained, lock: retainedLock } : undefined;
   const { value: choice, source, lock, groupConflict } = createManagedSessionFieldDecision(context, layers)<Choice>(
     defaults => readLeveledSettingChoiceV1(defaults.settings, id),
-    sameStrictJsonValue, failure => ({ failure }), requirement);
+    sameStrictJsonValue, failure => ({ failure }), requirement, retained);
   if (!choice || source === 'none' || source === 'explicit' || source === 'machine') return {
     status: 'available', value: LEVELED_SETTINGS_V1[id].defaultValue as LeveledSettingValueV1<Id>,
     source: 'default', lock, groupConflict,
@@ -533,9 +547,12 @@ function projectLeveledSettingLayersV1(input: LeveledSettingResolutionInput, sco
 }
 
 /** Which value of one work setting counts, including the result if the edited Project clears its choice. */
-export function resolveLeveledSettingV1<Id extends LeveledSettingIdV1>(input: LeveledSettingResolutionInput & Readonly<{ id: Id }>)
-  : LeveledSettingDecisionV1<LeveledSettingValueV1<Id>> {
-  return decideLeveledSettingV1(input, projectLeveledSettingLayersV1(input, LEVELED_SETTINGS_V1[input.id].scope), input.id);
+export function resolveLeveledSettingV1<Id extends LeveledSettingIdV1>(input: LeveledSettingResolutionInput & Readonly<{
+  id: Id;
+  sessionStartSetting?: SessionStartSettingsV1[string];
+}>): LeveledSettingDecisionV1<LeveledSettingValueV1<Id>> {
+  return decideLeveledSettingV1(input, projectLeveledSettingLayersV1(input, LEVELED_SETTINGS_V1[input.id].scope),
+    input.id, input.sessionStartSetting);
 }
 
 type SessionBirthSettingOptions = Readonly<{
@@ -602,11 +619,14 @@ function projectSessionStartSettingsV1<Placement extends ManagedSessionRequestPl
     }
     const decision = id === HELPER_QUIET_REPORT_SETTING_ID ? birth.quietReport
       : id === SESSION_MESSAGE_COLLECT_SETTING_ID ? birth.sessionMessageCollect : decideLeveledSettingV1(context, layers, id);
-    if (decision?.status === 'available' && decision.value !== undefined && decision.source !== 'default') values[id] = {
-      value: decision.value,
-      source: decision.source,
-      ...(decision.lock ? { fixed: true } : {}),
-    };
+    if (!decision || decision.source === 'default') continue;
+    if (decision.status === 'available') {
+      values[id] = { value: decision.value, source: decision.source, ...(decision.lock ? { fixed: true } : {}) };
+    } else if (decision.status === 'repair_required' && LEVELED_SETTINGS_V1[id].sessionStartTargets.length
+      && (decision.lock || LEVELED_SETTINGS_V1[id].sessionStartTargets.some(target => target === decision.source))) {
+      // As with an unreadable stored Account choice, bare null is invalid for these object-valued settings.
+      values[id] = { value: null, source: decision.source, ...(decision.lock ? { fixed: true } : {}) };
+    }
   }
   return Object.keys(values).length ? values : undefined;
 }

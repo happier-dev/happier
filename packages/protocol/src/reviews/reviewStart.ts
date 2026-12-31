@@ -420,7 +420,7 @@ export const ReviewStartInputFieldsSchema = lazyZodSchema(() => z.looseObject({
     steps: z.optional(z.array(ReviewStepV1Schema).check(z.minLength(1))),
     habitTryIt: z.optional(ReviewHabitTryItV1Schema),
     then: z.optional(z.enum(['report', 'fix', 'improve'])),
-    automaticFixRounds: z.optional(z.number().check(z.int(), z.positive())),
+    automaticFixRounds: z.optional(z.number().check(z.int(), z.gte(0))),
     // Host-bound leaves reuse the admitted round; composition inputs retain only reviewId.
     reviewRound: z.optional(ReviewRoundBindingV1Schema),
     reviewReviewerId: z.optional(z.string().check(z.minLength(1))),
