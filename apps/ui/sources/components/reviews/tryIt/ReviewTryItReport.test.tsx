@@ -231,7 +231,7 @@ it.each([
 it.each([
   ['session_closed', () => t('browserRecording.status.endedWithSource')],
   ['policy_revoked', () => t('browserRecording.status.stoppedForPrivacy')],
-  [undefined, () => ''],
+  [undefined, (): string => ''],
 ] as const)('says why a recording stops early, at a step past its end and at one it shows (%s)', async (outcomeReason, words) => {
   const screen = await renderScreen(<ReviewTryItReport {...props([tester('qa', 'QA', buildReviewTryItReportFixture({ recording: 'partial', outcomeReason }))])} />);
   await layout(screen);
