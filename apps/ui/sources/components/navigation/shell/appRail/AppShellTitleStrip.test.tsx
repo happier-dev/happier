@@ -169,4 +169,22 @@ describe('AppShellTitleStrip', () => {
         await act(async () => { layout('app-shell-title-strip', 0, 1920); });
         expect(screen.root.findByType(WorkspaceTitleBar).props.trailingStartPx).toBe(1920 - 10 - 60 - 12);
     });
+    it('moves the workspace tabs when a control appears before Back and Forward', async () => {
+        const { act } = await import('react-test-renderer');
+        const { WorkspaceTitleBar } = await import('@/components/appShell/workspace/titleBar/WorkspaceTitleBar');
+        const strip = (columnEndPx: number | null) => <AppShellTitleStrip columnVisible={columnEndPx !== null} columnToggleAvailable
+            onToggleColumn={() => {}} columnEndPx={columnEndPx} workspaceCatalog={[]} />;
+        const screen = await renderScreen(strip(null));
+        const controlsEnd = () => screen.root.findByType(WorkspaceTitleBar).props.clusterEndPx;
+        const layout = (width: number) => screen.findByTestId('app-shell-title-strip-leading')?.props.onLayout?.({
+            nativeEvent: { layout: { x: 0, y: 0, width, height: 40 } } });
+        await act(async () => { layout(142); });
+        expect(controlsEnd()).toBe(142);
+        // Only the row around the arrows gets wider; the arrows keep their size, so the web reports nothing for them.
+        await act(async () => { layout(174); });
+        expect(controlsEnd()).toBe(174);
+        // Over an open column the arrows stand against its end.
+        await screen.update(strip(320));
+        expect(controlsEnd()).toBe(320 - 16);
+    });
 });

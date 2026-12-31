@@ -110,7 +110,7 @@ export const AppShellTitleStrip = React.memo(function AppShellTitleStrip(props: 
         if (result !== true) fireAndForget(result, { tag: 'AppShellTitleStrip.forward' });
     }, [props.navigation]);
     const mac = useDesktopWindowChromePolicy().strategy === 'native-macos-traffic-lights';
-    const [clusterEndPx, setClusterEndPx] = React.useState(0);
+    const [leadingWidthPx, setLeadingWidthPx] = React.useState(0);
     // The trailing accessories sit at the strip's end, so their start follows from the strip's and
     // their own widths. Both are sizes, which the web reports on every change; the accessories' own
     // position is not (widening the window moves them without resizing them).
@@ -128,11 +128,12 @@ export const AppShellTitleStrip = React.memo(function AppShellTitleStrip(props: 
     }, []);
     const trailingStartPx = stripWidthPx === undefined || trailingWidthPx === undefined ? undefined
         : Math.max(0, stripWidthPx - TITLE_STRIP_END_PADDING_PX - trailingWidthPx - WORKSPACE_BAR_CONTROL_GAP_PX);
-    const onClusterLayout = React.useCallback((event: { nativeEvent: { layout: { x: number; width: number } } }) => {
+    // Back and forward end the leading row. The row is measured, because a control appearing before them moves them
+    // without resizing them.
+    const onLeadingLayout = React.useCallback((event: { nativeEvent: { layout: { width: number } } }) => {
         if (!presentationActiveRef.current) return;
-        const { x, width } = event.nativeEvent.layout;
-        const next = Math.round(x + width);
-        setClusterEndPx((current) => (current === next ? current : next));
+        const next = Math.round(event.nativeEvent.layout.width);
+        setLeadingWidthPx((current) => current === next ? current : next);
     }, []);
     const backLabel = t('common.previous');
     const forwardLabel = t('common.next');
@@ -145,10 +146,12 @@ export const AppShellTitleStrip = React.memo(function AppShellTitleStrip(props: 
             ? APP_SHELL_TITLE_STRIP_MAC_CONTROLS_START_PX - DESKTOP_WINDOW_CONTROLS_SLOT_MIN_WIDTH_PX - TITLE_STRIP_GAP_PX
             : APP_SHELL_TITLE_STRIP_MAC_FULL_SCREEN_CONTROLS_START_PX;
     const columnEndPx = props.columnEndPx ?? null;
+    const clusterEndPx = columnEndPx === null ? leadingWidthPx : columnEndPx - APP_SHELL_TITLE_STRIP_HISTORY_END_INSET_PX;
     return (
         <View {...dragProps} testID="app-shell-title-strip" {...{ dataSet: themeSurfaceDataSet('sidebar', 'header', 'default') }}
             style={[styles.strip, themeSurfaceStyles.surface(surfaceOverridesEnabled ? { surface: 'sidebar', part: 'header' } : undefined)]} onLayout={onStripLayout}>
-            <View style={[styles.leading, columnEndPx === null ? null : { width: columnEndPx }]}>
+            <View testID="app-shell-title-strip-leading" onLayout={onLeadingLayout}
+                style={[styles.leading, columnEndPx === null ? null : { width: columnEndPx }]}>
                 <DesktopShellWindowControlsHost>{controlsAtEnd ? null : windowControls}</DesktopShellWindowControlsHost>
                 {mac ? null : <View style={leading === 'rail' ? styles.logoSlotRail : styles.logoSlotColumn}>
                     <HappierPressable
@@ -190,7 +193,7 @@ export const AppShellTitleStrip = React.memo(function AppShellTitleStrip(props: 
                         iconSize={DESKTOP_SIDEBAR_CHROME_ICON_GLYPH_SIZE_PX}
                     />
                 </View>
-                <View style={[styles.controls, styles.history, columnEndPx === null ? null : styles.historyAtColumnEnd]} onLayout={onClusterLayout}>
+                <View style={[styles.controls, styles.history, columnEndPx === null ? null : styles.historyAtColumnEnd]}>
                     <IconButton
                         testID="app-shell-back"
                         variant="plain"
