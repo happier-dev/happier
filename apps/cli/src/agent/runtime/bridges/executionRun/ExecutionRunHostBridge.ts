@@ -1675,7 +1675,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
             () => { reportUnavailable = true; }, this.workerUpdates.values(),
           );
           if (reportUnavailable) return undefined;
-          const reports = [];
+          const reports: RetainedExecutionRunWorkerUpdate[] = [];
           for (const report of pending) {
             if (report.parentRunId !== runId || report.sessionId !== run.sessionId || report.update.ownerState === 'running'
               || this.takenWorkerUpdateWakes.has(report.localId)) continue;
