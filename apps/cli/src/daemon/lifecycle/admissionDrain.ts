@@ -1,10 +1,26 @@
 import { z } from 'zod/mini';
+import { MachinePoolCapacityWaitV1Schema, MachinePoolWorkerStartV1Schema } from '@happier-dev/protocol/machines/pools/v1';
 
 export const EXECUTION_RUN_ADMISSION_PATH = '/execution-run/admission';
 export const DaemonAdmissionRefusalCodeSchema = z.enum(['daemon_draining', 'daemon_shutting_down']);
-export const ExecutionRunDaemonAdmissionResponseSchema = z.discriminatedUnion('admitted', [
+const runWorkerScope = {
+    runId: z.string().check(z.minLength(1)),
+    runnerPid: z.number().check(z.int(), z.positive()),
+    sessionId: z.nullable(z.string().check(z.minLength(1))),
+};
+const ExecutionRunDaemonWorkerEventSchema = z.discriminatedUnion('event', [
+    z.strictObject({ event: z.literal('start'), ...runWorkerScope, poolWorkerStart: z.optional(MachinePoolWorkerStartV1Schema) }),
+    z.strictObject({ event: z.literal('settled'), ...runWorkerScope }),
+]);
+export type ExecutionRunDaemonWorkerEvent = z.infer<typeof ExecutionRunDaemonWorkerEventSchema>;
+export const ExecutionRunDaemonAdmissionRequestSchema = z.union([z.strictObject({}), ExecutionRunDaemonWorkerEventSchema]);
+export const ExecutionRunDaemonAdmissionResponseSchema = z.union([
     z.strictObject({ admitted: z.literal(true) }),
-    z.strictObject({ admitted: z.literal(false), reason: DaemonAdmissionRefusalCodeSchema }),
+    z.strictObject({ admitted: z.literal(false), reason: z.union([
+        DaemonAdmissionRefusalCodeSchema,
+        z.literal('daemon_admission_unavailable'),
+    ]) }),
+    z.strictObject({ admitted: z.literal(false), wait: MachinePoolCapacityWaitV1Schema }),
 ]);
 
 type DaemonAdmissionRefusalCode = z.infer<typeof DaemonAdmissionRefusalCodeSchema>;

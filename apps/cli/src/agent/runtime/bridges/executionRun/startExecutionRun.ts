@@ -380,7 +380,8 @@ type StartExecutionRunArgs = Readonly<{
   sendAcp: SendAcp;
   streamedTranscriptSession: StreamedTranscriptWriterSession | null;
   /** Current daemon admission, evaluated in the Run's actual host process. */
-  admitStart?: () => Promise<ExternalActionExecutionAuthorizationV1 | void>;
+  admitStart?: (runId: string) => Promise<ExternalActionExecutionAuthorizationV1 | void>;
+  onUncreatedRunStartEnded?: (runId: string) => void;
   /** Restore a request-bound identity before its existing-Run lookup. */
   recoverRetainedRun?: (runId: string) => Promise<void>;
   createRuntime: (opts: {
@@ -503,7 +504,7 @@ async function startExecutionRunInAccountScope(args: StartExecutionRunArgs): Pro
     try {
       const unknownListedActions = describeUnknownToolListActions(args.params);
       if (unknownListedActions) throw createExecutionRunCodedError('execution_run_invalid_action_input', unknownListedActions);
-      admittedAuthorization = await args.admitStart?.();
+      admittedAuthorization = await args.admitStart?.(runId);
     } catch (error) {
       throw markExecutionRunStartFailure(error, 'noRunCreated');
     }
@@ -520,6 +521,7 @@ async function startExecutionRunInAccountScope(args: StartExecutionRunArgs): Pro
         if (created.intent === 'voice_agent' && created.status !== 'failed') throw error;
         return projectExistingExecutionRunStartResult(created);
       }
+      args.onUncreatedRunStartEnded?.(runId);
       try {
         await args.params.projectLaunchContext?.disposeNativeOperation?.();
       } catch {
@@ -1058,7 +1060,7 @@ async function startAdmittedExecutionRunInWorkspace(
     ...(args.startEnvironment ? { startEnvironment: args.startEnvironment } : {}),
   };
   try {
-    await args.admitStart?.();
+    await args.admitStart?.(runId);
   } catch (error) {
     throw markExecutionRunStartFailure(error, 'noRunCreated');
   }

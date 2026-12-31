@@ -3,6 +3,7 @@ import { createDeferred } from '@/testkit/async/deferred';
 
 import { createDaemonControlApp } from './controlServer';
 import { createDaemonAdmissionDrain } from './lifecycle/admissionDrain';
+import { createStartingMachinePoolWorkers } from './lifecycle/startingMachinePoolWorkers';
 import { createStopSession } from './sessions/stopSession';
 import { applyTrackedSessionTurnLifecycle } from './sessions/applyTrackedSessionTurnLifecycle';
 import type { TrackedSession } from './types';
@@ -21,6 +22,46 @@ const foregroundRequest = {
 };
 
 describe('daemon control server quiescing producer routes', () => {
+  it('shares the Session start count with Run admission and releases it on Run settlement', async () => {
+    const placement = { startOrigin: 'automatic' as const, poolId: '00000000-0000-4000-8000-000000000001',
+      maximumCpuBusyPercent: 70, minimumFreeMemoryPercent: 10, sessionsPerMachine: 1 };
+    const startingWorkers = createStartingMachinePoolWorkers({ machineId: () => 'machine-local', readPressure: () => 'room' });
+    const session = { trackingKey: legacyPidSessionTrackingKey(44_001), pid: 44_001,
+      happySessionId: 'session', startedBy: 'daemon' as const,
+      settleMachinePoolStart: () => startingWorkers.end('session:lead-a') };
+    const app = createDaemonControlApp({
+      getChildren: () => [session],
+      stopSession: async () => ({ status: 'not_found' as const }),
+      spawnSession: async () => ({ type: 'success' as const, sessionId: 'session' }),
+      requestShutdown: () => {}, onHappySessionWebhook: () => {},
+      controlToken: 'test-token', machineId: 'machine-local', startingWorkers,
+      verifyRunMaterializeToken: token => token === 'run-token',
+    });
+    const run = (event: 'start' | 'settled', runId: string) => app.inject({
+      method: 'POST', url: '/execution-run/admission', headers: { 'x-happier-daemon-token': 'run-token' },
+      payload: { event, runId, runnerPid: process.pid, sessionId: null, ...(event === 'start' ? { poolWorkerStart: placement } : {}) },
+    });
+    try {
+      expect(startingWorkers.begin('session:lead-a', placement)).toEqual({ admitted: true });
+      expect((await run('start', 'run:lead-b')).json()).toEqual({
+        admitted: false, wait: { kind: 'waiting_for_capacity', poolId: placement.poolId,
+          blockers: [{ machineId: 'machine-local', reason: 'session_target_reached' }] },
+      });
+      const reportTurn = (firstWorkerTurnBy: number) => app.inject({
+        method: 'POST', url: '/session-activity-changed', headers: { 'x-happier-daemon-token': 'test-token' },
+        payload: { sessionId: session.happySessionId, firstWorkerTurnBy },
+      });
+      expect((await reportTurn(44_002)).statusCode).toBe(200);
+      expect((await run('start', 'run:lead-b')).json()).toMatchObject({ admitted: false });
+      expect((await reportTurn(session.pid)).statusCode).toBe(200);
+      expect((await run('start', 'run:lead-b')).json()).toEqual({ admitted: true });
+      expect((await run('start', 'run:lead-b')).json()).toEqual({ admitted: true });
+      expect((await run('start', 'run:lead-c')).json()).toMatchObject({ admitted: false });
+      expect((await run('settled', 'run:lead-b')).json()).toEqual({ admitted: true });
+      expect((await run('start', 'run:lead-c')).json()).toEqual({ admitted: true });
+    } finally { await app.close(); }
+  });
+
   it.each(['before', 'during'] as const)('preserves another temporary drain acquired %s incomplete stop cleanup', async (ordering) => {
     const admissionDrain = createDaemonAdmissionDrain();
     let releaseOtherDrain = () => {};

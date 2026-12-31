@@ -111,6 +111,15 @@ export const MachinePoolPressureWatchV1Schema = lazyZodSchema(() => z.strictObje
 }));
 export type MachinePoolPressureWatchV1 = z.infer<typeof MachinePoolPressureWatchV1Schema>;
 
+/** Placement selected for a new worker. The receiving daemon makes the capacity decision. */
+export const MachinePoolWorkerStartV1Schema = lazyZodSchema(() => z.strictObject({
+  ...machinePoolPressureWatchFields(),
+  startOrigin: MachinePoolStartOriginV1Schema,
+  sessionsPerMachine: z.optional(MachinePoolCountV1Schema),
+}));
+export type MachinePoolWorkerStartV1 = z.infer<typeof MachinePoolWorkerStartV1Schema>;
+
+
 const MachinePoolPressureVerdictV1Schema = lazyZodSchema(() => z.enum(['full', 'room']));
 export const MachinePoolPressureReplyV1Schema = lazyZodSchema(() => z.nullable(MachinePoolPressureVerdictV1Schema));
 export type MachinePoolPressureReplyV1 = z.infer<typeof MachinePoolPressureReplyV1Schema>;
@@ -317,6 +326,13 @@ const MachinePoolCapacityBlockerV1Schema = lazyZodSchema(() => z.strictObject({
   reason: z.enum(['machine_busy', 'session_target_reached']),
 }));
 export type MachinePoolCapacityBlockerV1 = z.infer<typeof MachinePoolCapacityBlockerV1Schema>;
+export const MachinePoolCapacityWaitV1Schema = lazyZodSchema(() => z.strictObject({
+  kind: z.literal('waiting_for_capacity'),
+  poolId: MachinePoolIdV1Schema,
+  blockers: z.array(MachinePoolCapacityBlockerV1Schema).check(z.minLength(1)),
+}));
+export type MachinePoolCapacityWaitV1 = z.infer<typeof MachinePoolCapacityWaitV1Schema>;
+
 
 /**
  * The Home-local selection result. `machineId` alone is returned; the caller binds its own captured
@@ -329,6 +345,7 @@ export const MachinePoolResolveResultV1Schema = lazyZodSchema(() => z.discrimina
     machineId: z.string().check(z.minLength(1)),
     priorityTier: MachinePoolPriorityTierV1Schema,
     managedPreset: z.optional(MachinePoolManagedPresetProjectionV1Schema),
+    poolWorkerStart: z.optional(MachinePoolWorkerStartV1Schema),
     repositoryLocality: z.optional(z.enum(['matched', 'none', 'not_found', 'unavailable'])),
     /** The press fell back to the running computer with the fewest active Sessions. */
     overfull: z.optional(z.literal(true)),
@@ -347,11 +364,7 @@ export const MachinePoolResolveResultV1Schema = lazyZodSchema(() => z.discrimina
       revision: z.number().check(z.int(), z.nonnegative()),
     }),
   }),
-  z.strictObject({
-    kind: z.literal('waiting_for_capacity'),
-    poolId: MachinePoolIdV1Schema,
-    blockers: z.array(MachinePoolCapacityBlockerV1Schema).check(z.minLength(1)),
-  }),
+  MachinePoolCapacityWaitV1Schema,
   z.strictObject({
     kind: z.literal('unavailable'),
     poolId: MachinePoolIdV1Schema,

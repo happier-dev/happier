@@ -82,6 +82,8 @@ export type RunnerAgentBootstrapIdentity = Readonly<
  * Session tracking for daemon
  */
 export interface TrackedSession {
+  /** Releases this runner's start count at its first turn or exit. */
+  settleMachinePoolStart?: () => void;
   /** Exact own-Account Starting observation, held until this runner exits. */
   settleDaemonSessionStarting?: () => Promise<void>;
   /** Daemon-issued Session identity; the tracked map and the Session marker are keyed by it. */

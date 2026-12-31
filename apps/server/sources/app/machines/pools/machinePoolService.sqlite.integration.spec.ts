@@ -106,6 +106,7 @@ describe("machinePoolService (SQLite integration)", () => {
     afterEach(async () => {
         await harness.resetDbTables([
             () => db.accountChange.deleteMany(),
+            () => db.managedMachine.deleteMany(),
             () => db.machinePoolMember.deleteMany(),
             () => db.machinePool.deleteMany(),
             () => db.machine.deleteMany(),
@@ -183,6 +184,45 @@ describe("machinePoolService (SQLite integration)", () => {
         await expect(resolveMachinePool({ accountId: ownerId, io: io(['m-fast']),
             input: { ...input, localRepositoryMachineIds: [] },
         })).resolves.toMatchObject({ ok: true, value: { machineId: 'm-fast', repositoryLocality: 'none' } });
+    });
+
+    it('returns the saved worker policy for automatic Pool starts and omits it for a press', async () => {
+        await seed();
+        const { id: presetId } = await db.managedMachinePreset.create({
+            data: { homeId: 'home', custodianAccountId: ownerId, name: 'Rental' },
+        });
+        await db.machinePool.create({ data: {
+            id: poolId, accountId: ownerId, name: storedPlainPoolLabel('Worker placement'),
+            maximumCpuBusyPercent: 72, minimumFreeMemoryPercent: 29,
+            members: { create: { machineId: 'm-fast', priorityTier: 0 } },
+            presetMembers: { create: { presetId, priorityTier: 0, sessionsPerMachine: 3, maximumMachines: 1 } },
+        } });
+        await db.managedMachine.create({ data: {
+            homeId: 'home', custodianAccountId: ownerId, admittedActionRequestId: 'placed-rental',
+            admittedInput: {}, launch: {}, retention: {}, wakeOnAcceptedMessage: false,
+            machinePoolId: poolId, presetId, enrolledMachineId: 'm-slow', allocation: 'bound',
+        } });
+
+        const resolve = (machineId: string, startOrigin: 'automatic' | 'press') => resolveMachinePool({
+            accountId: ownerId, input: { poolId, purpose: 'workflow', requestKey: 'worker', startOrigin },
+            existingOnly: true, io: io([machineId]),
+        });
+
+        const policy = { poolId, startOrigin: 'automatic', maximumCpuBusyPercent: 72, minimumFreeMemoryPercent: 29 };
+        const ownedStart = await resolve('m-fast', 'automatic');
+        const rentedStart = await resolve('m-slow', 'automatic');
+        const rentedPress = await resolve('m-slow', 'press');
+
+        expect(ownedStart).toEqual({ ok: true, value: {
+            kind: 'resolved', poolId, machineId: 'm-fast', priorityTier: 0, poolWorkerStart: policy,
+        } });
+        expect(rentedStart).toEqual({ ok: true, value: {
+            kind: 'resolved', poolId, machineId: 'm-slow', priorityTier: 0,
+            poolWorkerStart: { ...policy, sessionsPerMachine: 3 },
+        } });
+        expect(rentedPress).toEqual({ ok: true, value: {
+            kind: 'resolved', poolId, machineId: 'm-slow', priorityTier: 0,
+        } });
     });
 
     it("does not select worker purposes through the server-only Session resolver", async () => {
@@ -456,6 +496,11 @@ describe("machinePoolService (SQLite integration)", () => {
             input: { poolId, requestKey: "a" },
             io: io(["m-fast"]),
         })).resolves.toEqual({ ok: true, value: { kind: "resolved", poolId, machineId: "m-fast", priorityTier: 0 } });
+        await expect(resolveMachinePool({
+            accountId: ownerId,
+            input: { poolId, requestKey: "a" },
+            io: { in: () => ({ fetchSockets: async () => { throw new Error("redis down"); } }) },
+        })).resolves.toEqual({ ok: true, value: { kind: "unavailable", poolId, reason: "presence_unavailable" } });
         await db.machine.update({ where: { id: "m-fast" }, data: { revokedAt: new Date() } });
         await expect(resolveMachinePool({
             accountId: ownerId,
@@ -480,11 +525,6 @@ describe("machinePoolService (SQLite integration)", () => {
                 availability: { state: "known", connectedCount: 0 },
             },
         });
-        await expect(resolveMachinePool({
-            accountId: ownerId,
-            input: { poolId, requestKey: "a" },
-            io: { in: () => ({ fetchSockets: async () => { throw new Error("redis down"); } }) },
-        })).resolves.toEqual({ ok: true, value: { kind: "unavailable", poolId, reason: "presence_unavailable" } });
     });
 
     it("resolves from the current Pool revision across member edits, disconnect, and reconnect", async () => {

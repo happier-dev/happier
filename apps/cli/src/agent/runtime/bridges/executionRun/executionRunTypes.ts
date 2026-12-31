@@ -50,6 +50,7 @@ export type ExecutionRunNativeOfferedModelReader = (request: Readonly<{
 }>, signal?: AbortSignal) => Promise<AgentProbeModel | undefined>;
 
 export type ExecutionRunManagerStartParams = Readonly<{
+  poolWorkerStart?: import('@happier-dev/protocol/machines/pools/v1').MachinePoolWorkerStartV1;
   prepareSharedWorkspace?: (
     runId: string, prepareWorkspaceTarget?: PrepareExecutionRunWorkspaceTarget,
   ) => Promise<Readonly<{ cwd: string; workspace: WorkspaceAddressV2 }>>;

@@ -1738,6 +1738,7 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
         const crewLeadMemoryEnabled = startsForAnotherAccount
           ? readAdmittedSessionStartValues(startAuthorization)?.crewLeadMemoryEnabled : undefined;
         const created = await createSpawnedSession({
+          ...(input.poolWorkerStart ? { poolWorkerStart: input.poolWorkerStart } : {}),
           ...(context?.operationAcceptance?.actionId === 'session.spawn_new'
             && context.operationAcceptance.previousSessionCreationFailure
             ? { previousSessionCreationFailure: context.operationAcceptance.previousSessionCreationFailure } : {}),
@@ -1957,6 +1958,14 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
           || requestDisposition === 'outcomeUnknown'
           || requestDisposition === null && code === 'MACHINE_RPC_TIMEOUT'
         );
+        const details = readRecord(readRecord(error).details);
+        const spawnResponse = readRecord(details.spawnResponse);
+        const capacityWait = [details, details.errorDetail, spawnResponse.errorDetail]
+          .map(normalizeSpawnSessionErrorDetail)
+          .find(detail => detail?.kind === 'waiting_for_capacity');
+        if (capacityWait) {
+          return { type: 'error', code: 'waiting_for_capacity', retryable: true, details: capacityWait, effectAttempted: false };
+        }
         if (birthContext?.projectCreationFailure && !launchUncertain) return birthContext.projectCreationFailure(error);
         // A proven pre-persistence failure creates no Session, but does not
         // establish that the checkout still has no other consumer.
@@ -1987,8 +1996,6 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
           return projectSessionSpawnFailure({ errorCode: typeof code === 'string' ? code : '',
             errorMessage: readRecord(error).message });
         }
-        const details = readRecord(readRecord(error).details);
-        const spawnResponse = readRecord(details.spawnResponse);
         const sessionId = details.sessionId ?? spawnResponse.sessionId;
         const [{ readSessionCreationTerminalSpawnErrorDetail }, { projectSessionSpawnFailure }] = await Promise.all([import("@/api/session/sessionCreationTerminalSpawnErrorDetail"), import("@/session/creation/projectSessionSpawnFailure")]);
         const spawnErrorDetails = [readSessionCreationTerminalSpawnErrorDetail(error), details, details.errorDetail, spawnResponse.errorDetail]

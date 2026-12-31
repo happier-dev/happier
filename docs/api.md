@@ -3298,6 +3298,13 @@ the result is `waiting_for_capacity`, with eligible Machine IDs and a
 `machine_busy` or `session_target_reached` reason for each blocker. Existing
 availability and preset-limit refusals still return their typed reasons.
 
+An automatic selection carries `poolWorkerStart` to the receiving daemon. The
+daemon uses the Pool's sampled pressure policy and counts Sessions and Runs
+together while those workers are starting. The count can reach a rented
+Machine's `sessionsPerMachine` target before the next pressure sample. A Machine
+without a Session target still uses the sampled pressure policy. A receiving
+daemon can return the same typed capacity wait, and the caller can select again.
+
 Success returns the exact
 `machineId` and selected tier. The caller binds the captured Home `serverId` to
 form the existing `SessionExecutionTargetV1`; the server does not invent that

@@ -1,3 +1,4 @@
+import { MachinePoolCapacityWaitV1Schema } from '../../machines/pools/v1.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { exactAnswerPart } from '../../json/storedReadSchema.js';
 import { ScmWorktreeIncludeSummarySchema } from '../../scm/worktrees.js';
@@ -258,6 +259,11 @@ export const SessionSpawnNewResultV1Schema = lazyZodSchema(() => z.union([
     retryable: z.literal(false),
     details: OperationUpdateRequiredV1Schema,
   }),
+  z.strictObject({
+    type: z.literal('error'), code: z.literal('waiting_for_capacity'), retryable: z.literal(true),
+    details: MachinePoolCapacityWaitV1Schema,
+    effectAttempted: z.literal(false),
+  }),
   z.extend(SessionTeamCredentialBindingMutationRejectionV1Schema, {
     type: z.literal('error'),
     retryable: z.literal(false),
@@ -271,6 +277,7 @@ export const SessionSpawnNewMachineActionResultV1Schema = lazyZodSchema(() => z.
   SessionSpawnNewResultV1Schema._zod.def.options[2],
   SessionSpawnNewResultV1Schema._zod.def.options[3],
   SessionSpawnNewResultV1Schema._zod.def.options[4],
+  SessionSpawnNewResultV1Schema._zod.def.options[5],
 ]));
 type SessionSpawnNewMachineActionResultV1 = z.infer<typeof SessionSpawnNewMachineActionResultV1Schema>;
 

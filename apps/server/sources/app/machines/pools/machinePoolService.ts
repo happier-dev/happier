@@ -825,13 +825,12 @@ export async function resolveMachinePool(params: Readonly<{
         accountId: stored.accountId,
         machineIds: eligibleComputers.filter(member => !member.deleting).map(member => member.machineId),
     };
+    const pressureLimits = {
+        ...(stored.maximumCpuBusyPercent === null ? {} : { maximumCpuBusyPercent: stored.maximumCpuBusyPercent }),
+        ...(stored.minimumFreeMemoryPercent === null ? {} : { minimumFreeMemoryPercent: stored.minimumFreeMemoryPercent }),
+    };
     const pressure = 'io' in params && !('workspace' in params.input) ? await observeMachinePoolPressure({
-        ...presenceTarget, io: params.io,
-        policy: {
-            poolId,
-            ...(stored.maximumCpuBusyPercent === null ? {} : { maximumCpuBusyPercent: stored.maximumCpuBusyPercent }),
-            ...(stored.minimumFreeMemoryPercent === null ? {} : { minimumFreeMemoryPercent: stored.minimumFreeMemoryPercent }),
-        },
+        ...presenceTarget, io: params.io, policy: { poolId, ...pressureLimits },
     }) : undefined;
     pressure?.release();
     const inventory: MachineDaemonPresenceInventory = pressure?.presence
@@ -848,7 +847,7 @@ export async function resolveMachinePool(params: Readonly<{
     const placement = {
         accountId: params.accountId, authentication: params.authentication,
         poolId, requestKey: params.input.requestKey, routing: MachinePoolRoutingV1Schema.parse(stored.routing),
-        computers: eligibleComputers, availableMachineIds, presets, pressPurpose,
+        computers: eligibleComputers, availableMachineIds, presets, pressPurpose, pressureLimits,
     };
     if ('workspace' in params.input) {
         // The finite caller already checked connected workers. If one reconnected, its

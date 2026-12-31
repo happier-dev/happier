@@ -2,6 +2,7 @@ import { WorkspaceAddressV2Schema } from '../../workspaces/workspaceRefV1.js';
 import {
   SessionStoredTranscriptRowV1Schema, SessionTranscriptPageCursorV1Schema,
 } from '../../sessions/messages/sessionStoredMessageContent.js';
+import { MachinePoolCapacityWaitV1Schema } from '../../machines/pools/v1.js';
 import { ExecutionRunReviewProgressV1Schema } from '../../runtime/agentExecutionRunV1.js';
 import { RunStartContentOmissionsV1Schema } from '../../sessions/messages/sessionCapabilityNoticeV1.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
@@ -157,6 +158,7 @@ export const ExecutionRunStartFailureDetailsV1Schema: z.ZodMiniObject<{
     executionRunPreflight: z.ZodMiniOptional<typeof ExecutionRunPreflightFailureV1Schema>;
     updateRequired: z.ZodMiniOptional<typeof OperationUpdateRequiredV1Schema>;
     machineAvailability: z.ZodMiniOptional<typeof MachineAvailabilityDiagnosticV1Schema>;
+    machinePoolCapacityWait: z.ZodMiniOptional<typeof MachinePoolCapacityWaitV1Schema>;
     childChoice: z.ZodMiniOptional<typeof ExecutionRunChildChoiceV1Schema>;
     providerError: z.ZodMiniOptional<typeof ProviderErrorV1Schema>;
     uxDiagnostic: z.ZodMiniOptional<typeof ConnectedServiceUxDiagnosticV1Schema>;
@@ -173,6 +175,7 @@ export const ExecutionRunStartFailureDetailsV1Schema: z.ZodMiniObject<{
   executionRunPreflight: z.optional(ExecutionRunPreflightFailureV1Schema),
   updateRequired: z.optional(OperationUpdateRequiredV1Schema),
   machineAvailability: z.optional(MachineAvailabilityDiagnosticV1Schema),
+  machinePoolCapacityWait: z.optional(MachinePoolCapacityWaitV1Schema),
   childChoice: z.optional(ExecutionRunChildChoiceV1Schema),
   providerError: z.optional(ProviderErrorV1Schema),
   uxDiagnostic: z.optional(ConnectedServiceUxDiagnosticV1Schema),
@@ -221,6 +224,8 @@ export function withExecutionRunStartFailureDetails(
     : null;
   const machineAvailability = MachineAvailabilityDiagnosticV1Schema.safeParse(details && typeof details === 'object'
     && 'machineAvailability' in details ? details.machineAvailability : details);
+  const poolWait = MachinePoolCapacityWaitV1Schema.safeParse(details && typeof details === 'object'
+    && 'machinePoolCapacityWait' in details ? details.machinePoolCapacityWait : undefined);
   const childChoice = ExecutionRunChildChoiceV1Schema.safeParse(details && typeof details === 'object'
     && 'childChoice' in details ? details.childChoice : undefined);
   const providerError = ProviderErrorV1Schema.safeParse(details && typeof details === 'object'
@@ -242,6 +247,7 @@ export function withExecutionRunStartFailureDetails(
     ...(agentStartRefusal.success ? { agentStartRefusal: agentStartRefusal.data } : {}),
     ...(updateRequired?.success ? { updateRequired: updateRequired.data } : {}),
     ...(machineAvailability.success ? { machineAvailability: machineAvailability.data } : {}),
+    ...(poolWait.success ? { machinePoolCapacityWait: poolWait.data } : {}),
     ...(childChoice.success ? { childChoice: childChoice.data } : {}),
     ...(providerError.success ? { providerError: providerError.data } : {}),
     ...(issues.success ? { issues: issues.data } : {}),

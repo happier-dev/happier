@@ -1,5 +1,5 @@
 import { EXECUTION_RUN_START_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import type { MachinePoolCapacityBlockerV1, MachinePoolPressPurposeV1, MachinePoolResolveResultV1, MachinePoolRoutingV1, MachinePoolStartOriginV1 } from '@happier-dev/protocol/machines/pools/v1';
+import type { MachinePoolCapacityBlockerV1, MachinePoolPressPurposeV1, MachinePoolPressureWatchV1, MachinePoolResolveResultV1, MachinePoolRoutingV1, MachinePoolStartOriginV1 } from '@happier-dev/protocol/machines/pools/v1';
 import { machinePoolMembersByTier, selectMachinePoolCandidate, type MachinePoolSelectableMemberV1 } from '@happier-dev/protocol/machines/pools/machinePoolPlacement';
 import { resolveManagedMachineWakeStateV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
 
@@ -60,6 +60,7 @@ type SessionPoolPlacement = MachinePoolActor & Readonly<{
     homeCompute?: Parameters<typeof resolveMachinePoolPresetStartInTx>[2]['homeCompute'];
     repositoryPresentMachineIds?: ReadonlySet<string>;
     startOrigin?: MachinePoolStartOriginV1;
+    pressureLimits?: Omit<MachinePoolPressureWatchV1, 'poolId' | 'reportRoom'>;
     /** Full observations from the eligible machines for this Pool's policy. */
     fullMachineIds?: ReadonlySet<string>;
     /** Nobody can sign a new computer in for this work, so only those that exist count. */
@@ -119,7 +120,17 @@ export async function selectMachinePoolSessionComputersInTx(tx: Tx, params: Sess
         if (automatic) {
             for (const tier of tiers) {
                 const existing = await selectExisting(requestKey, tier, fullMachineIds);
-                if (existing) return { kind: 'resolved', poolId, ...existing };
+                if (existing) {
+                    const presetId = computers.find(member => member.machineId === existing.machineId && member.presetId !== undefined)?.presetId;
+                    const sessionsPerMachine = presetId === undefined ? undefined : sessionLimit.get(presetId);
+                    return {
+                        kind: 'resolved', poolId, ...existing,
+                        poolWorkerStart: {
+                            ...params.pressureLimits, poolId, startOrigin: 'automatic',
+                            ...(sessionsPerMachine === undefined ? {} : { sessionsPerMachine }),
+                        },
+                    };
+                }
             }
         }
 

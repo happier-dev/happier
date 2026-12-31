@@ -1,3 +1,4 @@
+import { MachinePoolCapacityWaitV1Schema, type MachinePoolCapacityWaitV1 } from '../machines/pools/v1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { z as zMini } from '../zodRuntimePolicy.js';
@@ -99,6 +100,8 @@ export const SPAWN_SESSION_ERROR_DETAIL_KINDS = {
   SESSION_CREATION_CURRENTNESS_UNAVAILABLE: 'session_creation_currentness_unavailable',
   /** A strict no-effect initial-access refusal requiring a newer server or daemon. */
   SESSION_INITIAL_ACCESS_UPDATE_REQUIRED: 'update_required',
+  /** The chosen computer is full. Only an automatic Pool start is refused with it, before anything was created. */
+  WAITING_FOR_CAPACITY: 'waiting_for_capacity',
 } as const;
 
 export type SpawnSessionErrorDetailKind =
@@ -244,6 +247,7 @@ export type SpawnSessionErrorDetail =
   | ConnectedServiceResumeUnreachableSpawnErrorDetail
   | ConnectedServiceUxDiagnosticSpawnErrorDetail
   | ProviderSpawnErrorDetail
+  | MachinePoolCapacityWaitV1
   | SessionCreationTerminalSpawnErrorDetail;
 
 /** Projectable current wire detail; the spawn owner's privacy checks still apply. */
@@ -270,6 +274,7 @@ export const SpawnSessionErrorDetailSchema = lazyZodSchema(() => z.union([
     providerError: ProviderErrorV1Schema,
   }),
   SessionCreationTerminalSpawnErrorDetailSchema,
+  MachinePoolCapacityWaitV1Schema,
 ]).check(z.refine(isSpawnSessionErrorDetail)));
 
 function isNonEmptyString(value: unknown): value is string {
@@ -538,7 +543,8 @@ export function isSessionSpawnBrokerUnavailable(input: Readonly<{
 }
 
 export function isSpawnSessionErrorDetail(value: unknown): value is SpawnSessionErrorDetail {
-  return SessionSpawnLaunchErrorV1Schema.safeParse(value).success
+  return MachinePoolCapacityWaitV1Schema.safeParse(value).success
+    || SessionSpawnLaunchErrorV1Schema.safeParse(value).success
     || SessionLaunchRetiredV1Schema.safeParse(value).success
     || RequesterHomeUnavailableSpawnErrorDetailSchema.safeParse(value).success
     || SpawnFailureSpawnErrorDetailSchema.safeParse(value).success
@@ -560,7 +566,8 @@ export function normalizeSpawnSessionErrorDetail(value: unknown): SpawnSessionEr
     ?? normalizeConnectedServiceResumeUnreachableDetail(detail)
     ?? normalizeConnectedServiceUxDiagnosticDetail(detail)
     ?? normalizeProviderSpawnErrorDetail(detail)
-    ?? SessionCreationTerminalSpawnErrorDetailSchema.safeParse(detail).data;
+    ?? SessionCreationTerminalSpawnErrorDetailSchema.safeParse(detail).data
+    ?? MachinePoolCapacityWaitV1Schema.safeParse(detail).data;
 }
 
 /**
@@ -569,6 +576,7 @@ export function normalizeSpawnSessionErrorDetail(value: unknown): SpawnSessionEr
  */
 export function readSpawnSessionRefusalCode(detail: SpawnSessionErrorDetail | undefined): string | undefined {
   if (!detail) return undefined;
+  if (detail.kind === 'waiting_for_capacity') return detail.kind;
   if (detail.kind === 'provider_error') return detail.providerError.code;
   if (detail.kind === 'connected_service_resume_unreachable') return detail.continuityErrorCode;
   if (detail.kind === 'connected_service_ux_diagnostic') return detail.uxDiagnostic.code;

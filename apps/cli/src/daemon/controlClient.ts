@@ -12,6 +12,8 @@ import type {
 import type { PushedSessionLiveWork } from './lifecycle/sessionLiveWorkProducer';
 export type { SessionActivityChangedResult } from './sessions/sessionActivityChangedContract';
 import type { ActionExecuteResult } from '@happier-dev/protocol';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { MachinePoolWorkerStartV1 } from '@happier-dev/protocol/machines/pools/v1';
 import type { ConnectedServiceUxDiagnosticV1 } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 import type { Metadata, SessionCreationOutcome } from '@/api/types';
 import { pathToFileURL } from 'node:url';
@@ -205,14 +207,35 @@ export async function releaseSkillSessionDirsHttp(ownerKey: string, options: Dae
   throw Object.assign(new Error('Skill folder release is unavailable'), { code });
 }
 
-/** Ask the daemon's current admission owner; no state is copied into the Session host. */
-export async function admitDaemonExecutionRunStart(options: DaemonControlRequestOptions = {}): Promise<void> {
+export type DaemonExecutionRunWorker = Readonly<{ runId: string; sessionId: string | null }>;
+
+async function sendDaemonExecutionRunAdmission(
+  body: import('./lifecycle/admissionDrain').ExecutionRunDaemonWorkerEvent | Record<string, never>,
+  options: DaemonControlRequestOptions,
+): Promise<void> {
   const { EXECUTION_RUN_ADMISSION_PATH, ExecutionRunDaemonAdmissionResponseSchema } = await import('./lifecycle/admissionDrain');
   const response = ExecutionRunDaemonAdmissionResponseSchema.safeParse(await daemonPost(EXECUTION_RUN_ADMISSION_PATH, {}, {
     ...options, authScope: 'connected-service-run-materialize',
   }));
   if (!response.success) throw Object.assign(new Error('Daemon admission is unavailable'), { code: 'daemon_admission_unavailable' });
-  if (!response.data.admitted) throw Object.assign(new Error(response.data.reason), { code: response.data.reason });
+  if (response.data.admitted) return;
+  if ('wait' in response.data) {
+    const { wait } = response.data;
+    const reason = wait.blockers[0].reason;
+    throw createActionExecuteFailureError({ ok: false, errorCode: reason, error: reason, details: { machinePoolCapacityWait: wait } });
+  }
+  throw Object.assign(new Error(response.data.reason), { code: response.data.reason });
+}
+
+/** Ask the daemon's current admission owner; no state is copied into the Session host. */
+export async function admitDaemonExecutionRunStart(options: DaemonControlRequestOptions = {}, worker?: DaemonExecutionRunWorker & {
+  poolWorkerStart?: MachinePoolWorkerStartV1;
+}): Promise<void> {
+  return await sendDaemonExecutionRunAdmission(worker ? { ...worker, event: 'start', runnerPid: process.pid } : {}, options);
+}
+
+export async function settleDaemonExecutionRunStart(worker: DaemonExecutionRunWorker): Promise<void> {
+  return await sendDaemonExecutionRunAdmission({ ...worker, event: 'settled', runnerPid: process.pid }, {});
 }
 const EXECUTION_RUN_CS_MATERIALIZE_TIMEOUT_ENV_KEY = 'HAPPIER_EXECUTION_RUN_CS_MATERIALIZE_TIMEOUT_MS';
 
@@ -567,6 +590,14 @@ export async function notifyDaemonSessionHolder(body: Readonly<{
  * Activity change with the runner transport owner's optional provider-input availability fact.
  * `liveWork` carries the runner's current live work; without it the daemon rereads that runner.
  */
+export async function notifyDaemonSessionFirstWorkerTurn(sessionId: string): Promise<void> {
+  const response: unknown = await daemonPost('/session-activity-changed', { sessionId, firstWorkerTurnBy: process.pid });
+  const { SessionActivityChangedResponseSchema } = await import('./sessions/sessionActivityChangedContract');
+  if (!SessionActivityChangedResponseSchema.safeParse(response).success) {
+    throw new Error('session_activity_notification_unavailable');
+  }
+}
+
 export async function notifyDaemonSessionActivityChanged(sessionId: string | null, followOccurrence?: SessionFollowOccurrenceNotification,
   executionRunId?: string, providerInputAdmissionReady?: boolean, liveWork?: PushedSessionLiveWork,
   options: DaemonControlRequestOptions & Readonly<{ executionAuthorizationToken?: string }> = {}): Promise<SessionActivityChangedResult> {

@@ -251,7 +251,7 @@ import {
 import { createSessionRunnerRestartAdmission, registerSessionProviderInputAdmissionRpc } from '@/agent/runtime/session/input/sessionProviderInputAdmissionRpc';
 import { clearSessionGuardStateOnRunnerStart, type SessionGuardNoticeOwner } from '@/agent/runtime/session/input/sessionGuardNoticeRpc';
 import { dispatchActivityNotificationAsync } from '@/notifications/activity/dispatchActivityNotification';
-import { notifyDaemonConnectedServiceTurnLifecycle, notifyDaemonSessionActivityChanged } from '@/daemon/controlClient';
+import { notifyDaemonConnectedServiceTurnLifecycle, notifyDaemonSessionActivityChanged, notifyDaemonSessionFirstWorkerTurn } from '@/daemon/controlClient';
 import { publishSessionLiveWorkToDaemon } from '@/agent/runtime/session/input/sessionLiveWorkPublisher';
 import { createSessionProviderInputConsumerSessionAdapter } from '@/agent/runtime/waitForNextPermissionModeMessage';
 import { createHostWorkerUpdatePublication } from '@/agent/runtime/session/contextOnly/hostWorkerUpdatePublication';
@@ -5206,6 +5206,7 @@ async function runHostedSessionRuntime(
   });
   // Without this the Home would send its general alert beside the first request's own one.
   if (runtimeAuthority.scope === 'account') void prepareOwnRequestExpoPush(readSessionOpenAccountOperation).catch(() => {});
+  let reportedWorkerTurnSessionId: string | undefined;
   const runSessionLoopLifecycleFn = deps.runSessionLoopLifecycleFn ?? (await import('./lifecycle')).runSessionLoopLifecycle;
   lifecycleOwnsConstructionResources = true;
   recordStartupPhase('runtime_controls');
@@ -5238,6 +5239,14 @@ async function runHostedSessionRuntime(
           dispatchRuntimeStop();
         },
         publishHostRuntimeEvent: (event) => {
+          const sessionId = currentLifecycleSession.sessionId;
+          if (runtimeOpts.startedBy === 'daemon' && reportedWorkerTurnSessionId !== sessionId
+            && (event.kind === 'turn-start' || event.kind === 'runtime-ended')) {
+            reportedWorkerTurnSessionId = sessionId;
+            void notifyDaemonSessionFirstWorkerTurn(sessionId).catch(() => {
+              if (reportedWorkerTurnSessionId === sessionId) reportedWorkerTurnSessionId = undefined;
+            });
+          }
           observeAgentRuntimeActivityEvent(event);
           unsubscribeRuntimePublication.observeRuntimeEvent(event);
           if (event.kind === 'turn-start' || event.kind === 'input-accepted') {

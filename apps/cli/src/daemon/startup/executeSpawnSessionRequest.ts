@@ -318,6 +318,7 @@ export type ExecuteSpawnSessionRequestParams = Readonly<{
     resolveCanonicalTrackedSessionId: (trackingKey: SessionTrackingKey) => string;
     onChildExited: (pid: number, exit: { reason: string; code: number | null; signal: string | null }) => void | Promise<void>;
     onTrackedSessionRegistered?: () => void;
+    onStartingWorkerTracked?: (tracked: TrackedSession) => void;
     spawnResourceCleanupByKey: SpawnResourceCleanupByKey;
     sessionAttachCleanupByKey: SessionAttachCleanupByKey;
     processEnv?: NodeJS.ProcessEnv;
@@ -2575,6 +2576,7 @@ export async function executeSpawnSessionRequest(
                 // One registry lease per spawn: its post-report reconciliation reads this one.
                 readSpawnPluginRuntimeRegistry: () => pluginRuntimeLease.currentRegistry,
                 onTrackedSessionRegistered: (trackedSession) => {
+                    params.onStartingWorkerTracked?.(trackedSession);
                     if (connectedServiceAuth?.nativeHomeDirectCredentialResources) {
                         trackedSession.nativeHomeDirectCredentialResources = connectedServiceAuth.nativeHomeDirectCredentialResources;
                     }

@@ -134,6 +134,7 @@ type SeededSessionCreationV1 = Omit<ReplaySeededSessionCreationV1, 'flavor' | 's
   & Partial<Pick<ReplaySeededSessionCreationV1, 'flavor' | 'sourceRecipe'>>;
 
 export type CreateSpawnedSessionParams = Readonly<import('@happier-dev/protocol').SessionCreateOriginFieldsV1 & {
+  poolWorkerStart?: import('@happier-dev/protocol/machines/pools/v1').MachinePoolWorkerStartV1;
   credentials: StoredCredentials;
   /** Private Account custody established by the receiving Action owner for this bearer and Home. */
   admittedAccount?: Pick<RequesterAccountActionTransportContext, 'credentials' | 'serverHttpBaseUrl' | 'isCurrent'>;
@@ -434,6 +435,10 @@ function logRequesterSessionSettlement(
   disposition: 'created' | 'rejoined',
 ): void {
   startSessionLaunchPhase('spawn_requester_session_settlement', correlation)('completed', { path, disposition });
+}
+
+function isDefiniteRunnerStartRefusal(detail: ReturnType<typeof normalizeSpawnSessionErrorDetail>): boolean {
+  return detail?.kind === 'launch_error' || detail?.kind === 'waiting_for_capacity';
 }
 
 function isTransientSpawnFailure(spawnResponse: unknown): boolean {
@@ -1146,6 +1151,8 @@ async function createSpawnedSessionInTransportScope(
   };
   let spawnRequestInput = {
     ...pickSessionCreateOriginFields(params),
+    ...(params.poolWorkerStart ? { poolWorkerStart: params.poolWorkerStart } : {}),
+    ...(initialInputRequested ? { workerHasInitialInput: true as const } : {}),
     directory: params.directory,
     ...(params.directoryKind ? { directoryKind: params.directoryKind } : {}),
     ...(params.managedDirectorySeed ? { managedDirectorySeed: params.managedDirectorySeed } : {}),
@@ -1827,7 +1834,7 @@ async function createSpawnedSessionInTransportScope(
     // and committed row succeeded before native startup failed.
     if (spawnResponseRecord?.errorCode === SPAWN_SESSION_ERROR_CODES.CANCELLED) {
       await archiveCancelledCreation(directSessionId);
-    } else if (normalizeSpawnSessionErrorDetail(spawnResponseRecord?.errorDetail)?.kind !== 'launch_error') {
+    } else if (!isDefiniteRunnerStartRefusal(normalizeSpawnSessionErrorDetail(spawnResponseRecord?.errorDetail))) {
       const existingCreation = await rejoinExistingCreation(true);
       if (existingCreation) return existingCreation;
     }
@@ -1863,7 +1870,7 @@ async function createSpawnedSessionInTransportScope(
   if (settledSpawn.type === 'error') {
     if (settledSpawn.errorCode === SPAWN_SESSION_ERROR_CODES.CANCELLED) {
       await archiveCancelledCreation(settledSpawn.sessionId);
-    } else if (settledSpawn.errorDetail?.kind !== 'launch_error') {
+    } else if (!isDefiniteRunnerStartRefusal(settledSpawn.errorDetail)) {
       const existingCreation = await rejoinExistingCreation(true);
       if (existingCreation) return existingCreation;
     }

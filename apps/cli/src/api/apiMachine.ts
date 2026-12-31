@@ -1048,6 +1048,10 @@ export class ApiMachineClient {
     private readonly fullPoolPressure = new Map<string, MachinePoolPressureWatchV1>();
     private stopPoolPressureObservation: (() => void) | undefined;
 
+    readPoolStartPressure(policy: MachinePoolPressureWatchV1) {
+        return this.machineVitalsSampler?.readPlacementCapacity(policy) ?? 'unreported';
+    }
+
     private forgetFullPoolPressure(key: string) {
         this.fullPoolPressure.delete(key);
         if (this.fullPoolPressure.size > 0) return;
@@ -1061,7 +1065,7 @@ export class ApiMachineClient {
             const socket = this.socket;
             if (!socket?.connected) return;
             for (const [fullKey, fullPolicy] of this.fullPoolPressure) {
-                if (this.machineVitalsSampler?.readPlacementCapacity(fullPolicy) !== 'room') continue;
+                if (this.readPoolStartPressure(fullPolicy) !== 'room') continue;
                 this.forgetFullPoolPressure(fullKey);
                 socket.emit(MACHINE_POOL_PRESSURE_CHANGE_EVENT_V1, { ...fullPolicy, verdict: 'room' });
             }
@@ -8249,7 +8253,7 @@ export class ApiMachineClient {
             if (!parsed.success) { ack(null); return; }
             const { reportRoom, ...policy } = parsed.data;
             const key = machinePoolPressurePolicyKeyV1(policy);
-            const verdict = this.machineVitalsSampler?.readPlacementCapacity(policy);
+            const verdict = this.readPoolStartPressure(policy);
             const watching = this.fullPoolPressure.has(key);
             if (verdict === 'room') {
                 if (reportRoom || watching) {

@@ -26,7 +26,7 @@ import { SessionIdentityAdditionsV1Schema } from '@happier-dev/protocol/sessions
 import { SessionPromptStackV1IngressSchema } from '@happier-dev/protocol/sessions/context/sessionContextV1';
 import { SessionRolesV1Schema } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 import { SessionInitialGoalRequestV1Schema } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
-import { MachinePoolSelectionOriginV1Schema } from '@happier-dev/protocol/machines/pools/v1';
+import { MachinePoolSelectionOriginV1Schema, MachinePoolWorkerStartV1Schema } from '@happier-dev/protocol/machines/pools/v1';
 import { SessionManagedTargetPlacementV1Schema, SessionSpawnNewInputV2BaseSchema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { NonBlankOpaqueIdentifierSchema } from '@happier-dev/protocol/strings/opaqueIdentifier';
 import { LaunchProfileRevisionV1Schema } from '@happier-dev/protocol/profiles/launchProfileRevisionV1';
@@ -212,6 +212,8 @@ const SpawnDaemonSessionRequestCompatSchema = lazyZodSchema(() => (<I extends z.
   sessionCreationTag: z.optional(SessionCreationTagV1Schema),
   sessionCreationCorrespondence: z.optional(SessionCreationCorrespondenceV1Schema),
   placementOrigin: z.optional(MachinePoolSelectionOriginV1Schema),
+  poolWorkerStart: z.optional(MachinePoolWorkerStartV1Schema),
+  workerHasInitialInput: z.optional(z.literal(true)),
   managedTargetPlacement: z.optional(SessionManagedTargetPlacementV1Schema),
   initialTitle: z.optional(z.string().check(z.trim(), z.minLength(1))),
   startProvenance: z.optional(asHostProtocolZod(SessionStartProvenanceV1Schema)),
@@ -443,6 +445,8 @@ const SPAWN_SESSION_OPTION_KEYS = [
   'sessionCreationTag',
   'sessionCreationCorrespondence',
   'placementOrigin',
+  'poolWorkerStart',
+  'workerHasInitialInput',
   'managedTargetPlacement',
   'initialTitle',
   'startProvenance',

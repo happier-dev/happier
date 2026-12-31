@@ -497,7 +497,10 @@ async function prepareExecutionRunManagerStartParams(
 
 export type ExecutionRunHostBridgeOptions = Readonly<{
   readMachineMetadataSnapshot?: () => import('@happier-dev/protocol/machines/machineMetadataFieldV1').MachineMetadataFieldReadV1;
-  admitStart?: () => Promise<void>;
+  admitStart?: (worker?: import('@/daemon/controlClient').DaemonExecutionRunWorker & {
+    poolWorkerStart?: ExecutionRunManagerStartParams['poolWorkerStart'];
+  }) => Promise<void>;
+  settleStart?: (worker: import('@/daemon/controlClient').DaemonExecutionRunWorker) => Promise<void>;
   /** Installed host Account, captured by composition rather than supplied by a Run request. */
   runtimeAccountId?: string;
   parentProvider: ACPProvider;
@@ -663,6 +666,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     return setup.context;
   }
   private readonly admitStart: ExecutionRunHostBridgeOptions['admitStart'];
+  private readonly settleStart: ExecutionRunHostBridgeOptions['settleStart'];
   private readonly parentProvider: ACPProvider;
   private readonly cwd: string;
   private readonly sendAcp: ExecutionRunTranscriptPublisher;
@@ -1134,7 +1138,10 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     });
   }
 
-  private registerRunOccurrence(params: Parameters<RegisterExecutionRunOccurrence>[0]): () => void {
+  private registerRunOccurrence(
+    params: Parameters<RegisterExecutionRunOccurrence>[0],
+    settleStart?: (runId: string) => void,
+  ): () => void {
     const { runId, sidechainId, controller } = params;
     const transcript = controller.kind === 'backend' ? this.createSessionOwnedRunScope(runId)?.projectRunTranscriptSession() : undefined;
     // Voice has one controller occurrence across its chat/isolated-commit
@@ -1176,6 +1183,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     }
     const unsubscribeRuntimeEvents = controller.kind === 'backend'
       ? controller.backend.subscribeRuntimeEvents?.(event => {
+        if (event.kind === 'turn-start' || event.kind === 'runtime-ended') settleStart?.(runId);
         if (event.kind === 'recovery-waiting' || event.kind === 'recovery-wait-ended') {
           quiet?.changeWait('recovery', event.kind === 'recovery-waiting');
         } else if (event.kind !== 'recovery-released') quiet?.observe(event);
@@ -1287,6 +1295,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         }, undefined, true),
       })) : undefined;
     return () => {
+      settleStart?.(runId);
       if (quiet && controller.kind === 'backend') {
         quiet.stop();
         this.quietDeadlines.delete(controller);
@@ -2127,6 +2136,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       stop: runId => this.stop(runId), waitForChange: (runId, signal) => this.waitForRunStateChange(runId, signal),
       subscribe: listener => { this.runStateChangeWaiters.add(listener); return () => { this.runStateChangeWaiters.delete(listener); }; } });
     this.admitStart = opts.admitStart;
+    this.settleStart = opts.settleStart;
     this.parentProvider = opts.parentProvider;
     this.cwd = opts.cwd;
     this.sendAcp = opts.sendAcp;
@@ -4655,9 +4665,42 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     const captureAccount = !retained && request.sessionId === null ? accountSnapshotResolver?.captureForDetachedRun : undefined;
     let admittedAccount: Awaited<ReturnType<NonNullable<typeof captureAccount>>> | undefined;
     let daemonAdmission: Promise<void> | undefined;
-    const admitStart = this.admitStart || captureAccount ? async () => {
-      await (daemonAdmission ??= this.admitStart?.() ?? Promise.resolve());
-      if (captureAccount) admittedAccount ??= await captureAccount(request.signal);
+    let startingRunId: string | undefined;
+    const settleWorker = (runId: string) => {
+      if (startingRunId !== runId) return;
+      startingRunId = undefined;
+      void this.settleStart?.({ runId, sessionId: request.sessionId }).catch(() => {
+        logger.warnLocalFile('[EXECUTION RUN] Could not settle daemon start count', { runId });
+      });
+    };
+    const admitDaemonStart = this.admitStart;
+    const admitStart = admitDaemonStart || captureAccount ? async (runId?: string, workerParams: ExecutionRunIngressStartParams = request) => {
+      // A deferred Run waits for input from its Session. It cannot occupy the
+      // start count while its lead is still preparing the input.
+      const launchesWithInput = !retained && workerParams.initialInput?.kind !== 'deferred_session_pending'
+        && workerParams.intent !== 'voice_agent'
+        && (workerParams.runClass === 'bounded' || Boolean(workerParams.instructions?.trim()));
+      if (runId && launchesWithInput && admitDaemonStart && this.settleStart) {
+        if (captureAccount) admittedAccount ??= await captureAccount(request.signal);
+        await (daemonAdmission ??= (async () => {
+          try {
+            await admitDaemonStart({ runId, sessionId: request.sessionId,
+              poolWorkerStart: workerParams.resumeHandle ? undefined : workerParams.poolWorkerStart });
+            startingRunId = runId;
+          } catch (error) {
+            // A broken control response can follow daemon receipt before the
+            // host had permission to launch. Retire that unused start key.
+            if (error instanceof Error && 'code' in error && error.code === 'daemon_admission_unavailable') {
+              startingRunId = runId;
+              settleWorker(runId);
+            }
+            throw error;
+          }
+        })());
+      } else {
+        await (daemonAdmission ??= admitDaemonStart?.() ?? Promise.resolve());
+        if (captureAccount) admittedAccount ??= await captureAccount(request.signal);
+      }
       return admittedAccount?.authorization;
     } : undefined;
     let params: ExecutionRunManagerStartParams;
@@ -4941,7 +4984,8 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
           return { ...current, ...patch };
         } : undefined;
       const started = await startExecutionRun({
-        admitStart,
+        admitStart: admitStart ? runId => admitStart(runId, preparedParams) : undefined,
+        onUncreatedRunStartEnded: settleWorker,
         runtimeAccountId: this.runtimeAccountId,
         onDetachedRunTranscriptChanged: this.onDetachedRunTranscriptChanged,
         requestedByOwner: requestedBy === 'account_owner',
@@ -5101,7 +5145,10 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         controllers: this.controllers,
         enqueueMarkerWrite: this.enqueueMarkerWrite.bind(this),
         writeActivityMarker: this.writeActivityMarker.bind(this),
-        finishRun: this.finishRun.bind(this),
+        finishRun: (id, next, result, structuredMeta) => {
+          settleWorker(id);
+          return this.finishRun(id, next, result, structuredMeta);
+        },
         executeBoundedRun: (args) => this.executeBoundedRun(args, resolution.profileCatalog),
         send: (runId, { actionRequestAttributionV1, ...sendParams }) => {
           this.readRunTranscriptSecrets(runId, secrets);
@@ -5141,7 +5188,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
             this.bindDetachedPermissionInput(controller, preparedParams.localInputId, runInteractionStore);
           }
           this.readRunTranscriptSecrets(occurrenceParams.runId, secrets);
-          return this.registerRunOccurrence(occurrenceParams);
+          return this.registerRunOccurrence(occurrenceParams, settleWorker);
         },
       });
       const startedRun = connectedServicesDefaultWarning ? this.runs.get(started.runId) : undefined;

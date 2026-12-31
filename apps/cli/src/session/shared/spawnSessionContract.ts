@@ -202,6 +202,9 @@ export interface SpawnSessionOptions extends SessionCreateOriginFieldsV1 {
   sessionCreationCorrespondence?: import('@happier-dev/protocol').SessionCreationCorrespondenceV1;
   /** Informational creation origin; never an execution target or runtime authority. */
   placementOrigin?: MachinePoolSelectionOriginV1;
+  poolWorkerStart?: import('@happier-dev/protocol/machines/pools/v1').MachinePoolWorkerStartV1;
+  /** The creator will hand this new worker its first input after the runner is ready. */
+  workerHasInitialInput?: true;
   /** Mutable presentation state committed inside the fresh Session create transaction. */
   initialTitle?: string;
   /** Ordinary Session birth facts; never reapplied on attach or resume. */

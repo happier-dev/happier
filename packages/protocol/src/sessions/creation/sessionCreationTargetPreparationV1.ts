@@ -185,7 +185,7 @@ export function projectSessionCreationTargetPreparationRpcFailureV1(
 /** Creation adapters preserve the target's closed refusal vocabulary identically. */
 export function projectSessionCreationTargetPreparationFailureV1(
   failure: Extract<SessionCreationTargetPreparationResultV1, { ok: false }>,
-): Extract<SessionSpawnNewResultV1, { type: 'error' }> {
+): Exclude<Extract<SessionSpawnNewResultV1, { type: 'error' }>, { code: 'waiting_for_capacity' }> {
   switch (failure.code) {
     case 'invalid_directory':
       return { type: 'error', code: 'spawn_failed', retryable: false,

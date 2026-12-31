@@ -1,4 +1,5 @@
 import { resolveSessionSpawnMultiProviderPool, type MultiProviderPoolLaunchSettings } from '../../connect/multiProviderPoolV1.js';
+import { MachinePoolWorkerStartV1Schema } from '../../machines/pools/v1.js';
 import { VoiceConversationBirthV1Schema } from '../../voice/voiceConversationBirthV1.js';
 import { readAgentSessionCloudLaunchV1 } from '../../runtime/agentSessionConfigurationV1.js';
 import * as zMini from '../../zodRuntimePolicy.js';
@@ -102,6 +103,7 @@ export const SessionSpawnNewInputV2BaseSchema = lazyZodSchema(() => z.strictObje
   /** Opaque native Agent argv for this launch; the host never reparses these as control flags. */
   agentArgs: z.optional(z.array(z.string())),
   creationKey: zMini.optional(SessionCreationKeyV1Schema),
+  poolWorkerStart: z.optional(MachinePoolWorkerStartV1Schema),
   /** The approved version of `profileId`. The launching Machine refuses the start when the Profile has changed since. */
   profileRevision: z.optional(LaunchProfileRevisionV1Schema),
   /** Opaque Record association from the composing host, committed with Session birth. */

@@ -1100,6 +1100,13 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
             return { cwd: folder.directory, workspace: workspaceAddressFromRefV2(workspaceRef) };
           }
         : undefined;
+      const requestId = actionOptions?.actionRequestId;
+      const admittedRunRequestId = workflowStep || prepareSharedWorkspace || hasStartEnvironmentReceipt
+        || invocation?.admittedGuestStart || sealedReviewReplay || restrictedAttachedReview
+        ? requestId
+        : requestId && runStartRequest.poolWorkerStart?.startOrigin === 'automatic'
+          ? JSON.stringify(['pool-worker-start', hostHomeId, runAdmission.admittedAccountId, sessionId, callingRunId, requestId])
+          : undefined;
       const started = await params.manager.start({
         ...runStartRequest,
         ...(lentDefault && backendTarget ? {
@@ -1160,8 +1167,8 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
           instructions: runStartRequest.instructions?.trim() ? runStartRequest.instructions : normalizedReviewIntentInput.instructions,
         } : {}),
         ...readRunRequestAuthority(requestedBy, caller, actionOptions?.causalPermissionAuthority),
-        ...(actionOptions?.actionRequestId && (workflowStep || prepareSharedWorkspace || hasStartEnvironmentReceipt || invocation?.admittedGuestStart || sealedReviewReplay || restrictedAttachedReview)
-          ? { actionRequestId: actionOptions.actionRequestId,
+        ...(admittedRunRequestId
+          ? { actionRequestId: admittedRunRequestId,
               ...((workflowStep || prepareSharedWorkspace) && typeof fanoutIndex === 'number' ? { fanoutIndex } : {}) }
           : {}),
         ...(permissionRequestStore

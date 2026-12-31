@@ -63,6 +63,7 @@ import { settleLostRuntimeAuthUsageLimitWait } from '@/daemon/connectedServices/
 import { tryReadSessionMetadataRecord, resolvePersistedConnectedServiceSwitchSessionState, resolveInactiveConnectedServiceSessionContext } from '@/daemon/connectedServices/sessionAuthSwitch/persistedState';
 import { resolveConnectedServiceMaterializationIdentityFromTrackedSession, resolveSessionConnectedServiceSwitchContinuity } from '@/daemon/connectedServices/sessionAuthSwitch/continuity';
 import type { SessionTrackingKey, TrackedSessionMap } from '@/daemon/sessions/sessionTrackingKey';
+import { createStartingMachinePoolWorkers } from '@/daemon/lifecycle/startingMachinePoolWorkers';
 import { isCurrentTrackedSession, trackedSessionAfterExit, trackedSessionOnProcess, trackedSessionsForProcess } from '@/daemon/sessions/sessionTrackingKey';
 export { resolveSessionConnectedServiceSwitchContinuity } from '@/daemon/connectedServices/sessionAuthSwitch/continuity';
 import { resolveContinuationResumePromptMode, resolveConnectedServiceContinuationOriginId, readContinuationCustomResumePrompt, createConnectedServiceContinuationHandler, createSelectionPostSwitchRecoveryHandler, resolveConnectedServiceContinuationInterruptionForSwitch } from '@/daemon/connectedServices/continuation/switchRecovery';
@@ -4911,6 +4912,10 @@ export async function startDaemonSessionControlRuntime(
   };
 
   const resumeIntentChanged = { kind: 'launch_error', code: 'intent_changed', message: 'Session resume admission unavailable' } as const;
+  const startingWorkers = createStartingMachinePoolWorkers({
+    machineId: () => params.machineId,
+    readPressure: pool => params.getApiMachineForSessions()?.readPoolStartPressure(pool) ?? 'unreported',
+  });
   const runSpawnSession = async (
     options: SpawnSessionOptions,
     behavior: Readonly<{
@@ -5329,8 +5334,7 @@ export async function startDaemonSessionControlRuntime(
           // Another person's scoped start is prepared for them, never as the installed Account.
           const scopedLaunch = !requesterRuntime && isScopedSessionLaunch({ token: spawnParams.credentials.token, options });
           const scopedRequester = scopedLaunch ? readScopedSessionRequester({ token: spawnParams.credentials.token, options }) : undefined;
-          const spawnResult = await spawnConcurrencyGate.run(
-            async () =>
+          const launchWorker = async (onStartingWorkerTracked: ((tracked: TrackedSession) => void) | undefined) =>
               await (await import('./executeSpawnSessionRequest')).executeSpawnSessionRequest({
                 requiredWorkspaceDirectory,
                 ...(params.resolveRequesterSessionRuntimeContext
@@ -5448,6 +5452,7 @@ export async function startDaemonSessionControlRuntime(
                 onChildExited,
                 onTrackedSessionRegistered: () =>
                   notifySessionLiveWorkChanged(),
+                onStartingWorkerTracked,
                 spawnResourceCleanupByKey:
                   spawnParams.spawnResourceCleanupByKey,
                 sessionAttachCleanupByKey:
@@ -5481,9 +5486,29 @@ export async function startDaemonSessionControlRuntime(
                         spawnParams.activatePurposeBindings,
                     }
                   : {}),
-              }),
-            shutdownCancellationDomains.daemonWorkSignal,
-          );
+              });
+          const spawnResult = await spawnConcurrencyGate.run(async (): Promise<SpawnSessionResult> => {
+            const workerKey = !options.resume && (!options.existingSessionId || options.freshSessionCreation === true)
+              ? Symbol() : undefined;
+            if (!workerKey) return await launchWorker(undefined);
+            const admission = startingWorkers.begin(workerKey, options.poolWorkerStart);
+            if (!admission.admitted) return { type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,
+              errorMessage: admission.wait.kind, errorDetail: admission.wait, effectAttempted: false };
+            let awaitingTurn = false;
+            const onTracked = options.workerHasInitialInput ? (tracked: TrackedSession) => {
+              tracked.settleMachinePoolStart = () => {
+                delete tracked.settleMachinePoolStart;
+                startingWorkers.end(workerKey);
+              };
+            } : undefined;
+            try {
+              const launch = await launchWorker(onTracked);
+              awaitingTurn = launch.type === 'success' && !launch.adoptedExistingRunner && onTracked !== undefined;
+              return launch;
+            } finally {
+              if (!awaitingTurn) startingWorkers.end(workerKey);
+            }
+          }, shutdownCancellationDomains.daemonWorkSignal);
           // A newly started runner refreshes and drains Pending itself. Its
           // canonical startup acknowledgement is sufficient; a redundant RPC
           // capability lookup must not turn accepted startup into a failure.
@@ -9158,6 +9183,10 @@ export async function startDaemonSessionControlRuntime(
       // The exit owner releases the requester context this reads.
       belongsToAnotherAccount: isAnotherAccountsSession(tracked, params.externalActionAccountId ?? null),
     }));
+    for (const { tracked } of hostedBeforeExit) {
+      tracked.settleMachinePoolStart?.();
+      if (tracked.happySessionId) startingWorkers.endForRunner({ runnerPid: pid, sessionId: tracked.happySessionId });
+    }
     await onChildExitedBase(pid, exit);
     sessionLiveWorkProducer.notifySessionsEnded(hostedBeforeExit.map(({ tracked }) => tracked));
     // The runner exit is the edge that ends its managed services and execution runs (I5).
@@ -15960,6 +15989,7 @@ export async function startDaemonSessionControlRuntime(
     if (adopted > 0) logger.debug('[DAEMON RUN] Reattached Sessions of a live session host', { count: adopted });
   }
   const controlServerOptions = {
+      startingWorkers,
       ...(params.startupControl ? { startupControl: params.startupControl } : {}),
       // Role-owned control routes (new Sessions) refuse typed while their role is off.
       isMachineRoleActive: roleId => params.machineRoles?.activeRoles().has(roleId) ?? true,

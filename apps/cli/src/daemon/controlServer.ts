@@ -30,7 +30,8 @@ import { ProviderBrokerAdmissionFailureCodeV1Schema } from '@happier-dev/protoco
 import { SessionTeamCredentialBindingRejectedError } from '@/api/session/sessionCreationInitialAccess';
 import { SessionTeamCredentialLaunchUnavailableError } from '@/session/services/sessionTeamCredentialLaunchError';
 import { DoctorSnapshotResourceVitalsSchema, type DoctorSnapshotResourceVitals } from '@happier-dev/protocol/diagnostics/doctorSnapshot';
-import { createDaemonAdmissionDrain, DaemonAdmissionRefusalCodeSchema, EXECUTION_RUN_ADMISSION_PATH, ExecutionRunDaemonAdmissionResponseSchema, waitForDaemonWorkAdmission, waitForSessionSpawnAdmission, type DaemonAdmissionDrain } from './lifecycle/admissionDrain';
+import type { StartingMachinePoolWorkers } from './lifecycle/startingMachinePoolWorkers';
+import { createDaemonAdmissionDrain, DaemonAdmissionRefusalCodeSchema, EXECUTION_RUN_ADMISSION_PATH, ExecutionRunDaemonAdmissionRequestSchema, ExecutionRunDaemonAdmissionResponseSchema, waitForDaemonWorkAdmission, waitForSessionSpawnAdmission, type DaemonAdmissionDrain } from './lifecycle/admissionDrain';
 import { AUTHORITY_CEILING_HEADER_V1, resolveInvocationAuthority } from '@happier-dev/protocol/actions/invocationAuthority';
 import { logger } from '@/ui/logger';
 import { MachineCarrierError } from '@/daemon/peer/iroh/machineCarrier';
@@ -833,6 +834,7 @@ export function createDaemonControlApp({
   controlToken,
   connectedAccountRequestAuth,
   verifyRunMaterializeToken,
+  startingWorkers,
   readAppliedSessionConnectedServices,
   materializeConnectedServicesForExecutionRun,
   readBroughtAgentsForExecutionRun,
@@ -943,6 +945,7 @@ export function createDaemonControlApp({
    * master control token. When unset the run bridge endpoints fail closed.
    */
   verifyRunMaterializeToken?: (provided: string) => boolean;
+  startingWorkers?: StartingMachinePoolWorkers;
   readAppliedSessionConnectedServices?: ConnectedServiceAppliedParentSelectionReader;
   /**
    * Resolves + materializes connected-service auth for an execution run (RUN-scoped
@@ -1786,11 +1789,28 @@ export function createDaemonControlApp({
   };
 
   typed.post(EXECUTION_RUN_ADMISSION_PATH, {
-    schema: { body: z.strictObject({}), response: { 200: ExecutionRunDaemonAdmissionResponseSchema, 401: authSchema401 } },
+    schema: { body: ExecutionRunDaemonAdmissionRequestSchema, response: { 200: ExecutionRunDaemonAdmissionResponseSchema, 401: authSchema401 } },
     preHandler: requireRunMaterializeAuth,
-  }, async () => admissionDrain.isQuiescing()
-    ? { admitted: false as const, reason: daemonAdmissionRefusal().errorCode }
-    : { admitted: true as const });
+  }, async ({ body }) => {
+    if (!('event' in body)) return admissionDrain.isQuiescing()
+      ? { admitted: false as const, reason: daemonAdmissionRefusal().errorCode }
+      : { admitted: true as const };
+    const { runId, sessionId, runnerPid } = body;
+    const owner = sessionId === null ? undefined : getChildren().find(tracked => tracked.happySessionId === sessionId
+      && (tracked.pid === runnerPid || tracked.sessionRunnerPid === runnerPid));
+    if (sessionId === null ? runnerPid !== process.pid : !owner) {
+      return { admitted: false as const, reason: 'daemon_admission_unavailable' as const };
+    }
+    const key = `execution-run:${JSON.stringify([runId, sessionId, runnerPid])}`;
+    if (body.event === 'settled') {
+      startingWorkers?.end(key);
+      return { admitted: true as const };
+    }
+    if (admissionDrain.isQuiescing()) return { admitted: false as const, reason: daemonAdmissionRefusal().errorCode };
+    return startingWorkers?.begin(key, body.poolWorkerStart,
+      owner && sessionId !== null ? { runnerPid: owner.pid, sessionId } : undefined)
+      ?? { admitted: false as const, reason: 'daemon_admission_unavailable' as const };
+  });
 
   typed.post(CONNECTED_SERVICE_APPLIED_PARENT_SELECTION_PATH, {
     schema: { body: ConnectedServiceAppliedParentSelectionRequestSchema,
@@ -2424,6 +2444,7 @@ export function createDaemonControlApp({
   typed.post('/session-activity-changed', {
     schema: {
       body: z.strictObject({ sessionId: z.nullable(z.string().check(z.minLength(1))), followOccurrence: z.optional(SessionFollowOccurrenceNotificationSchema),
+        firstWorkerTurnBy: z.optional(z.number().check(z.int(), z.positive())),
         executionRunId: z.optional(z.string().check(z.minLength(1))),
         executionAuthorizationToken: z.optional(z.string().check(z.minLength(1))),
         providerInputAdmissionReady: z.optional(z.boolean()),
@@ -2437,6 +2458,12 @@ export function createDaemonControlApp({
     if (admissionDrain.isPublicationQuiescing()) {
       reply.code(503);
       return daemonAdmissionRefusedResponse();
+    }
+    if (request.body.firstWorkerTurnBy !== undefined) {
+      getChildren().find(tracked => tracked.happySessionId === request.body.sessionId
+        && (tracked.pid === request.body.firstWorkerTurnBy || tracked.sessionRunnerPid === request.body.firstWorkerTurnBy))
+        ?.settleMachinePoolStart?.();
+      return { ok: true as const };
     }
     const occurrence = request.body.followOccurrence;
     const runOriginal = occurrence && 'original' in occurrence ? occurrence.original : undefined;
@@ -4859,7 +4886,8 @@ export function createDaemonControlApp({
           };
         }
         if (spawnNonce) {
-          markSpawnNonceError(spawnNonce, result);
+          if (result.errorDetail?.kind === 'waiting_for_capacity') clearSpawnNonceCorrelation(spawnNonce);
+          else markSpawnNonceError(spawnNonce, result);
         }
         reply.code(resolveSpawnControlFailureStatus(result));
         return projectSpawnSessionControlErrorResponse(result);
@@ -5391,6 +5419,7 @@ export function startDaemonControlServer({
   handleProviderAccountUsageSnapshot,
   handleProviderAccountUsageAdoption,
   verifyRunMaterializeToken,
+  startingWorkers,
   readAppliedSessionConnectedServices,
   materializeConnectedServicesForExecutionRun,
   readBroughtAgentsForExecutionRun,
@@ -5462,6 +5491,7 @@ export function startDaemonControlServer({
   connectedAccountRequestAuth?: ConnectedAccountRequestAuthControlRoutes;
   /** Validates the scoped execution-run materialization token (see createDaemonControlApp). */
   verifyRunMaterializeToken?: (provided: string) => boolean;
+  startingWorkers?: StartingMachinePoolWorkers;
   readAppliedSessionConnectedServices?: ConnectedServiceAppliedParentSelectionReader;
   /** Execution-run connected-services materialization handler (see createDaemonControlApp). */
   materializeConnectedServicesForExecutionRun?: ConnectedServiceRunMaterializationHandler;
@@ -5594,6 +5624,7 @@ export function startDaemonControlServer({
       controlToken,
       connectedAccountRequestAuth,
       verifyRunMaterializeToken,
+      startingWorkers,
       readAppliedSessionConnectedServices,
       materializeConnectedServicesForExecutionRun,
       readBroughtAgentsForExecutionRun,

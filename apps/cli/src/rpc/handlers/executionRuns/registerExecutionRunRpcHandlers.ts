@@ -51,7 +51,7 @@ import type {
   GrantAttachedRunTeamVisibility,
 } from './dispatchExecutionRunRpcAction';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
-import { admitDaemonExecutionRunStart, checkExecutionRunConnectedServicesGenerationCurrent } from '@/daemon/controlClient';
+import { admitDaemonExecutionRunStart, checkExecutionRunConnectedServicesGenerationCurrent, settleDaemonExecutionRunStart } from '@/daemon/controlClient';
 import type { NativeAgentSessionInteractionHostBinding, ExecutionRunProjectLaunchContext } from '@/agent/runtime/registry/engineRegistryTypes';
 import type { RpcActionExecutorContext } from '../_actionDispatchAdapter';
 import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
@@ -242,7 +242,8 @@ export function registerExecutionRunRpcHandlers(
         serverId: ctx.serverId, serverUrl: ctx.serverUrl, machineId: ctx.machineId,
         directory: workingDirectory ?? ctx.cwd, serverFeaturesSnapshot: ctx.getServerFeaturesSnapshot?.() });
     },
-    admitStart: admitDaemonExecutionRunStart,
+    admitStart: worker => admitDaemonExecutionRunStart({}, worker),
+    settleStart: settleDaemonExecutionRunStart,
     ...(ctx.runtimeAccountId ? { runtimeAccountId: ctx.runtimeAccountId } : {}),
     parentProvider: ctx.parentProvider,
     cwd: ctx.cwd,

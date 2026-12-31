@@ -1,3 +1,4 @@
+import { MachinePoolCapacityWaitV1Schema } from '@happier-dev/protocol/machines/pools/v1';
 import { normalizeSpawnSessionNonceResolution } from '@happier-dev/protocol/sessions/spawnSessionNonce';
 import { isConnectedServiceResumeUnreachableSpawnErrorDetail, isConnectedServiceUxDiagnosticSpawnErrorDetail, normalizeSpawnSessionErrorDetail, SessionCreationTerminalSpawnErrorDetailSchema, SessionSpawnLaunchErrorV1Schema, SPAWN_SESSION_ERROR_CODES, SPAWN_SESSION_ERROR_DETAIL_KINDS } from '@happier-dev/protocol/spawnSession';
 import type { SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
@@ -28,13 +29,16 @@ type SpawnFailureInput = Readonly<{
 export function projectSessionSpawnFailure(input: SpawnFailureInput): Extract<SessionSpawnNewResultV1, { type: 'error' }> {
   const result = classifySessionSpawnFailure(input);
   // These strict refusals name no Session.
-  if (result.code === 'update_required' || result.code === 'session_team_credential_binding_rejected') return result;
+  if (result.code === 'update_required' || result.code === 'session_team_credential_binding_rejected'
+    || result.code === 'waiting_for_capacity') return result;
   const sessionId = SessionIdSchema.safeParse(input.sessionId);
   return sessionId.success ? { ...result, sessionId: sessionId.data } : result;
 }
 
 function classifySessionSpawnFailure(input: SpawnFailureInput): Extract<SessionSpawnNewResultV1, { type: 'error' }> {
   if (input.errorCode === SPAWN_SESSION_ERROR_CODES.CANCELLED) return { type: 'error', code: 'cancelled', retryable: true };
+  const capacityWait = MachinePoolCapacityWaitV1Schema.safeParse(input.errorDetail);
+  if (capacityWait.success) return { type: 'error', code: 'waiting_for_capacity', retryable: true, details: capacityWait.data, effectAttempted: false };
   const normalized = normalizeSpawnSessionNonceResolution({ status: 'error', ...input });
   const creationFailure = SessionCreationTerminalSpawnErrorDetailSchema.safeParse(input.errorDetail);
   if (creationFailure.success && creationFailure.data.kind === SPAWN_SESSION_ERROR_DETAIL_KINDS.SESSION_CREATION_ACCESS_REFUSED) {

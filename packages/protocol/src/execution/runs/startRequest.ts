@@ -1,6 +1,7 @@
 import { SessionAuthoringCheckoutCreationDraftV1Schema } from '../../sessions/authoring/creationFieldsV1.js';
 import * as zMini from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
+import { MachinePoolWorkerStartV1Schema } from '../../machines/pools/v1.js';
 import { WorkspacePathSpellingV1Schema } from '../../workspaces/workspacePathSpellingV1.js';
 import { StartedByRequestV1Schema, type StartedByV1 } from '../../sessions/relations/startedByV1.js';
 import { actionInputRefinementMessage } from '../../actions/executor/actionInputValidation.js';
@@ -513,6 +514,7 @@ export type SharedRunWorktreePlacementV1 = z.infer<typeof SharedRunWorktreePlace
 export const ExecutionRunStartRequestBaseSchema = lazyZodSchema(() => z.looseObject({
   ...AgentSessionToolPolicyShapeV1,
   sharedWorkspacePlacement: z.optional(SharedRunWorktreePlacementV1Schema),
+  poolWorkerStart: z.optional(MachinePoolWorkerStartV1Schema),
   /** Existing Agent workspace ceiling, independent of tool permission mode. */
   workspaceWrites: z.optional(z.literal('deny')),
   kind: z.optional(ExecutionRunKindSchema),
@@ -1101,6 +1103,7 @@ export const ExecutionRunDetachedStartRequestV1Schema = lazyZodSchema(() => (<T 
   workflowOwnsRunFailure: true,
   tellLeadWhenQuietAfterMs: true,
   teamCredentialSessionBindingConsent: true,
+  poolWorkerStart: true,
 }), {
   intent: z.literal('task'),
   permissionMode: z.enum(['no_tools', 'read_only']),
