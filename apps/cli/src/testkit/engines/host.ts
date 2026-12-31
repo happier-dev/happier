@@ -1,6 +1,7 @@
 import axios from 'axios';
 import type { McpServerConfig } from '@/agent/core/AgentTypes';
 import { createReplayedAcpToolIdentity } from '@happier-dev/agent-session-host/acpToolIdentity';
+import { readStreamedTranscriptSourceMessageId } from '@happier-dev/agent-session-host/streamedTranscriptSourceMessageId';
 import {
   getSessionCommittedTranscriptLocalIds,
   loadCommittedTranscriptLocalIdBaseline,
@@ -371,6 +372,29 @@ function serializeEngineTranscriptRow(row: unknown, index: number, seq = index +
     content: { role: 'agent' as const, content: { type: 'acp' as const, agentId: row[0], data: body }, meta: row[2]?.meta } };
 }
 
+export function createEngineCommittedTranscriptIdentitySnapshot(rows: readonly unknown[]) {
+  return {
+    complete: true as const,
+    rows: rows.flatMap((row, index) => {
+      const record = serializeEngineTranscriptRow(row, index);
+      if (!record || record.sidechainId) return [];
+      const content = record.content;
+      if (!content || typeof content !== 'object' || Array.isArray(content)) return [];
+      const role = Reflect.get(content, 'role');
+      if (role !== 'user' && role !== 'agent') return [];
+      const rawMeta = Reflect.get(content, 'meta');
+      const meta = rawMeta && typeof rawMeta === 'object' && !Array.isArray(rawMeta)
+        ? rawMeta as Record<string, unknown> : null;
+      const inner = Reflect.get(content, 'content');
+      const provider = role === 'agent' && inner && typeof inner === 'object' && !Array.isArray(inner)
+        && typeof Reflect.get(inner, 'agentId') === 'string' ? Reflect.get(inner, 'agentId') as string : undefined;
+      const localId = readStreamedTranscriptSourceMessageId(record.localId, meta)
+        ?? (typeof record.localId === 'string' && record.localId.length > 0 ? record.localId : null);
+      return [{ localId, role, ...(provider ? { provider } : {}), meta }];
+    }),
+  };
+}
+
 function normalizeEngineTranscriptRow(row: unknown, index: number, seq?: number): NormalizedMessage[] {
   const record = serializeEngineTranscriptRow(row, index, seq);
   if (!record) return [];
@@ -626,6 +650,8 @@ export async function openSession(
           nextBeforeSeq: null,
         }),
       }),
+      fetchCommittedTranscriptIdentitySnapshot: async () =>
+        createEngineCommittedTranscriptIdentitySnapshot([...closedTranscript, ...written]),
       enqueueAgentMessageCommitted: writeAgentRow, enqueueUserTextMessageCommitted: write, enqueueSessionEventCommitted: write, enqueueSessionTurnMutation: writeTurn,
       // writeTurn commits synchronously at this simulated Home boundary.
       awaitTurnPublication: async () => {},
