@@ -8,6 +8,7 @@ import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon } from '@/components/ui/icons/Icon';
 import { PageHeaderMenu, type PageHeaderMenuAction } from '@/components/ui/layout/PageHeaderEntityParts';
 import { NavigationBackChromeProvider } from '@/components/ui/layout/NavigationBackChrome';
+import { useNavigationTitleChromePublisher, useNavigationTitleChromeShowsTitle } from '@/components/ui/layout/navigationTitleChrome';
 import { PageHeader } from '@/components/ui/layout/PageHeader';
 import { usePageBackControl } from '@/components/ui/layout/usePageBackControl';
 import { ItemList } from '@/components/ui/lists/ItemList';
@@ -23,7 +24,7 @@ import type { DeploymentChangeView, DeploymentVersionActions, DeploymentVersionC
 import { TestDays } from './TestDays';
 import { TestLinks, VersionDesignLink } from './TestLinks';
 import { TestNumbers, type TestNumberParts } from './TestNumbers';
-import { TestVersionPane } from './TestVersionPane';
+import { TestVersionPane, versionPaneTitle } from './TestVersionPane';
 import { moreAWeek, measureOf, readingTrouble, testAnswer, visitorsPerWeek, type DeploymentTestReading } from './testReading';
 import { TestSteps, testSteps } from './TestSteps';
 import { GoalCheckLine, type GoalCheck } from './GoalCheckLine';
@@ -122,6 +123,10 @@ export const DeploymentTestView = React.memo(function DeploymentTestView({ chang
     const closeVersion = React.useCallback(() => setOpenId(null), []);
     const { busy, note, run } = useVersionEffect(environmentName);
     const backControl = usePageBackControl('visitor-test.back', onBack, t('visitorVersions.tests'));
+    const versionBackControl = usePageBackControl('visitor-test.version.close', closeVersion);
+    // A phone's app bar takes the page's name and Back, so an opened version puts its own there.
+    const publishesTitle = useNavigationTitleChromePublisher() !== null, showsTitle = useNavigationTitleChromeShowsTitle();
+    const inBar = publishesTitle && showsTitle;
     const inTest = versionTestRuns(version);
     const stopped = test?.state === 'stopped';
     const original = choices.find((choice) => choice.original) ?? choices[0]!;
@@ -276,22 +281,23 @@ export const DeploymentTestView = React.memo(function DeploymentTestView({ chang
     const openParts = React.useMemo(() => kinds && partsOf ? [{ kind: kinds.devices, part: partsOf.devices }, { kind: kinds.sources, part: partsOf.sources }] : undefined, [kinds, partsOf]);
     const keepOpen = canChoose && answer?.keep === 'keep' && openId !== null && tested.has(openId) && reading?.comparison.qualifyingVersions.includes(openId)
         ? { title: t('visitorVersions.keep', { version: letterOf(openId) }), busy: busy === openId, onPress: () => void keep(openId) } : undefined;
-    const pane = openId === null || !choices.some((choice) => choice.id === openId) ? null : (
-        <TestVersionPane choices={choices} versionId={openId} reading={reading} over={over} replaced={kept !== null && !kept.original} {...(openParts ? { parts: openParts } : {})} onSelect={setOpenId} onClose={closeVersion}
+    const openPlace = choices.findIndex((choice) => choice.id === openId);
+    const pane = openId === null || openPlace < 0 ? null : (
+        <TestVersionPane inBar={inBar} choices={choices} versionId={openId} reading={reading} over={over} replaced={kept !== null && !kept.original} {...(openParts ? { parts: openParts } : {})} onSelect={setOpenId} onClose={closeVersion}
             {...(behind ? { onOpenProduct: () => behind.onOpenProduct(undefined, openId) } : {})} {...(keepOpen ? { keep: keepOpen } : {})} />
     );
-    const page = (
-        <NavigationBackChromeProvider control={backControl}>
+    const page = (versionInBar: boolean) => (
+        <NavigationBackChromeProvider control={versionInBar ? versionBackControl : backControl}>
             <ItemList testID="visitor-test" pageColumn="wide">
                 <PageHeader testID="visitor-test.header" title={title} titleStatement alwaysShowTitle alwaysShowBack
-                    description={status} actionsPlacement="page"
-                    {...(readOnly ? {} : running
+                    description={status} actionsPlacement="page" {...(versionInBar ? { navigationTitle: versionPaneTitle(choices[openPlace]!, openPlace) } : {})}
+                    {...(readOnly || versionInBar ? {} : running
                         ? phone ? { actions: <PageHeaderMenu testID="visitor-test.menu" actions={menu} triggerLabel={t('visitorVersions.changeIt')} /> }
                             : paused ? { primaryAction: { title: t('visitorVersions.goOn'), testID: 'visitor-test.goOnNow', loading: busy === 'pause', onPress: () => setPaused(false) } }
                             : onTellMe && counted && !test?.countedCloseUnavailable ? { actions: <RoundButton testID="visitor-test.tell" display="secondary" leading={<Icon name="bell" size={14} />} title={t('visitorVersions.tellMe')} onPress={onTellMe} /> } : {}
                         : over ? {}
                         : { primaryAction: { title: t('visitorVersions.start'), testID: 'visitor-test.start', onPress: onStart } })}
-                    {...(menu.length > 0 && !(running && phone) ? { menu: <PageHeaderMenu testID="visitor-test.menu" actions={menu} /> } : {})} />
+                    {...(menu.length > 0 && !versionInBar && !(running && phone) ? { menu: <PageHeaderMenu testID="visitor-test.menu" actions={menu} /> } : {})} />
                 <ItemGroup surface="none" header="none"><BareSectionContent><View style={styles.body}>
                     <VersionEffectLine note={note} onOpenApproval={onOpenApproval} />
                     <TestSteps steps={steps} at={over ? 'decided' : running ? 'running' : making} chosen={kept !== null || stopped || choiceByResults(test) === 'nothingKept'} />
@@ -340,7 +346,7 @@ export const DeploymentTestView = React.memo(function DeploymentTestView({ chang
     );
     return (
         <HappierListDetailLayout testID="visitor-test.layout" minListWidth={TEST_MIN_WIDTH_PX} minDetailWidth={VERSION_MIN_WIDTH_PX} preferredListRatio={TEST_WIDTH_RATIO}
-            listStyle={pane ? styles.beside : undefined} list={page} detail={pane} />
+            listStyle={pane ? styles.beside : undefined} list={(layout) => page(inBar && pane !== null && layout?.mode === 'stacked')} detail={pane} />
     );
 });
 

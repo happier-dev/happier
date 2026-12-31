@@ -89,6 +89,8 @@ describe('the numbers of a test', () => {
         const said = words(screen.findByTestId('visitor-test.version-pane'));
         expect(said).toContain(t('visitorVersions.countRange', { count: '370', people: '7,397', low: '4.6', high: '5.5' }));
         expect(said).toContain('Put it in the basket7.07.8');
+        // Its buttons are drawn, not spelled out.
+        expect(said).not.toContain('arrow-');
         await screen.pressByTestIdAsync('visitor-test.version.next');
         expect(onSelect).toHaveBeenCalledWith(choices[3]!.id);
         standardCleanup();

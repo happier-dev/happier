@@ -553,6 +553,7 @@ export type VisitorVersionsCopy = Readonly<{
     lengthReading: string;
     lengthUnknown: string;
     lengthPick: string;
+    lengthFirst: string;
     lengthLong: string;
     lengthDates: string;
     lengthShorter: string;

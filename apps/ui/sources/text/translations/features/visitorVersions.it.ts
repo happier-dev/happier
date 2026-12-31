@@ -240,6 +240,7 @@ export const visitorVersions = createVisitorVersionsTranslations({
     lengthReading: "Guardo i tuoi visitatori…",
     lengthUnknown: "Quanto deve durare?",
     lengthPick: "Non ci sono ancora abbastanza numeri per dire quanto ci vuole.",
+    lengthFirst: "Scegli prima quanto dura",
     lengthLong: "Ci vogliono {time}",
     lengthDates: "Nuovi visitatori fino al {last}, risultato il {result}",
     lengthShorter: "Una versione più audace, o qualcosa che fanno più visitatori, lo mostrerebbe prima.",

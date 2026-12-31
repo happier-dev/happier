@@ -240,6 +240,7 @@ export const visitorVersions = createVisitorVersionsTranslations({
     lengthReading: "訪問者を確認しています…",
     lengthUnknown: "どのくらい実行しますか？",
     lengthPick: "期間を示すには、まだ数字が足りません。",
+    lengthFirst: "先に実行期間を選んでください",
     lengthLong: "{time}かかります",
     lengthDates: "新しい訪問者は{last}まで、結果は{result}",
     lengthShorter: "もっと大胆な版や、より多くの訪問者が行う操作なら、早く結果が出ます。",

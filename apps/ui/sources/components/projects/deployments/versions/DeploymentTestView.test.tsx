@@ -39,6 +39,9 @@ const { openTestStart } = await import('./openTestStart');
 const { openChangeShares } = await import('./openChangeShares');
 const { planTestAnew } = await import('./testAnew');
 const { TestStartPlan } = await import('./TestStartPlan');
+const { versionPaneTitle } = await import('./TestVersionPane');
+const { NavigationTitleChromeProvider } = await import('@/components/ui/layout/PageHeader');
+const { RouteRemovalStepConsumer } = await import('@/utils/navigation/RouteRemovalStepConsumer');
 const { testAnswer } = await import('./testReading');
 const { settleDeploymentVersionActionResult } = await import('./deploymentVersionActionResult');
 const NOT_MADE = { links: [], nextStep: { kind: 'none' } } as const;
@@ -64,6 +67,9 @@ const SETTLED: NonNullable<DeploymentVersionView['countedRounds']>[number]['comp
     gaps: [], versions: [], arrival: [], display: [], goals: [], limits: [], cohorts: [],
 };
 
+/** Two weeks, in the menu of how long a test runs. */
+const WEEKS_ROW = 'dropdown-option-2';
+
 /** A menu shows its rows one frame after its button. */
 async function offers(screen: Awaited<ReturnType<typeof renderScreen>>, trigger: string, row: string) {
     await screen.pressByTestIdAsync(trigger);
@@ -73,6 +79,8 @@ async function offers(screen: Awaited<ReturnType<typeof renderScreen>>, trigger:
 async function choose(screen: Awaited<ReturnType<typeof renderScreen>>, trigger: string, row: string) {
     await offers(screen, trigger, row);
     await screen.pressByTestIdAsync(row);
+    // The menu closes first and applies the choice in the next frame.
+    for (let frame = 0; frame < 2; frame += 1) await act(async () => { await new Promise<void>((resolve) => { requestAnimationFrame(() => resolve()); }); });
 }
 
 it('lets a clean draft follow the Home, then preserves both edits when a stale save conflicts', async () => {
@@ -220,6 +228,36 @@ describe('a test with visitors', () => {
         const first = t('visitorVersions.stepMade');
         expect(await beside(2400)).toContain(first);
         expect(await beside(1000)).not.toContain(first);
+    });
+
+    it('opens a version on a phone as a page with one Back, in the app bar beside its name', async () => {
+        const onTitle = vi.fn(), onBack = vi.fn();
+        function Phone() {
+            const [back, setBack] = React.useState<React.ReactNode>(null);
+            const publisher = React.useMemo(() => ({ setBack, setTitle: onTitle }), []);
+            return <>{back}<NavigationTitleChromeProvider showsTitle showsBack={false} publisher={publisher}>
+                <DeploymentTestView change={change} version={running} actions={createVisitorVersionActions()} counted reading={createVisitorReading('collecting')}
+                    nowMs={VISITOR_VERSIONS_NOW} onBack={onBack} onStart={() => {}} onTurnOnInsights={() => {}} onOpenApproval={() => {}} />
+            </NavigationTitleChromeProvider></>;
+        }
+        const screen = await renderScreen(<Phone />);
+        const layout = screen.tree.findAllByType(HappierListDetailLayout)[0]!;
+        await act(async () => { layout.findAll((candidate) => typeof candidate.props.onLayout === 'function')[0]!.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 390, height: 780 } } }); });
+        const place = running.choices.findIndex((choice) => choice.id === 'b');
+        const open = () => screen.pressByTestIdAsync('visitor-test.version.b.open');
+        await open();
+        expect(onTitle).toHaveBeenLastCalledWith(versionPaneTitle(running.choices[place]!, place));
+        expect(screen.findByTestId('visitor-test.back')).toBeNull();
+        expect(screen.findByTestId('visitor-test.version-pane')!.findAll((node) => node.props.testID === 'visitor-test.version.close')).toEqual([]);
+        await screen.pressByTestIdAsync('visitor-test.version.close');
+        expect(screen.findByTestId('visitor-test.version-pane')).toBeNull();
+        expect(screen.findByTestId('visitor-test.back')).not.toBeNull();
+
+        // The device's and the browser's Back take the same step.
+        await open();
+        await act(async () => { expect(screen.tree.findAllByType(RouteRemovalStepConsumer)[0]!.props.consume()).toBe(true); });
+        expect(screen.findByTestId('visitor-test.version-pane')).toBeNull();
+        expect(onBack).not.toHaveBeenCalled();
     });
 
     it('names the better version and keeps exactly that one', async () => {
@@ -371,6 +409,28 @@ describe('a test with visitors', () => {
         // Nothing arrived yet to work the end out from: the whole window asks how long it runs.
         const unknown = await open(createVisitorVersion({ audience }), { numbers: { ...numbers, loadTraffic: async () => null } });
         expect(unknown.findByTestId('visitor-start.try')).toBeNull();
+        await unknown.pressByTestIdAsync('visitor-start.toLength');
+        await choose(unknown, 'visitor-start.weeks', WEEKS_ROW);
+        // It doesn't turn into the short window: the length can still be changed.
+        await vi.waitFor(async () => { await act(async () => {}); expect(unknown.findByTestId('visitor-start.start')?.props.disabled).toBe(false); });
+        expect(unknown.findByTestId('visitor-start.weeks')).not.toBeNull();
+        await act(async () => { modal.spies.hideAll(); });
+    });
+
+    it('says beside Start that a length has to be chosen where nothing tells how long it takes, and leads to it', async () => {
+        const start = vi.fn<DeploymentVersionActions['start']>(async () => ({ status: 'done' }));
+        const sheet = await renderScreen(<modal.module.ModalProvider><></></modal.module.ModalProvider>);
+        await act(async () => { void openTestStart({ change, version: { ...four, test: null }, actions: { start }, counted: true, numbers: { ...createVisitorStartNumbers(), loadTraffic: async () => null } }); });
+        expect(sheet.findByTestId('visitor-start.start')?.props.disabled).toBe(true);
+        expect(sheet.getTextContent()).toContain(t('visitorVersions.lengthFirst'));
+        expect(sheet.getTextContent()).not.toContain(t('visitorVersions.stopNote'));
+        expect(sheet.findByTestId('visitor-start.weeks')).toBeNull();
+        await sheet.pressByTestIdAsync('visitor-start.toLength');
+        await choose(sheet, 'visitor-start.weeks', WEEKS_ROW);
+        await vi.waitFor(async () => { await act(async () => {}); expect(sheet.getTextContent()).toContain(t('visitorVersions.stopNote')); });
+        await sheet.pressByTestIdAsync('visitor-start.start');
+        const [input] = start.mock.calls[0]!;
+        expect(Math.round((input.newVisitorsUntilMs! - Date.now()) / (7 * 86_400_000))).toBe(2);
         await act(async () => { modal.spies.hideAll(); });
     });
 
@@ -643,7 +703,7 @@ describe('a test with visitors', () => {
             expect(screen.getTextContent()).toContain(back.version);
             modal.spies.confirm.mockResolvedValueOnce(false);
             await choose(screen, 'visitor-test.menu.trigger', 'visitor-test.stop');
-            expect(modal.spies.confirm).toHaveBeenLastCalledWith(t('visitorVersions.stopTitle'), t('visitorVersions.stopBody', now), expect.anything());
+            await vi.waitFor(() => expect(modal.spies.confirm).toHaveBeenLastCalledWith(t('visitorVersions.stopTitle'), t('visitorVersions.stopBody', now), expect.anything()));
             expect(modal.spies.confirm.mock.lastCall?.[1]).toContain(now.version);
             await screen.unmount();
             const last = VISITOR_VERSIONS_NOW - 3_600_000, result = VISITOR_VERSIONS_NOW + 5 * 86_400_000;

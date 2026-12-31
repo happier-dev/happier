@@ -4,6 +4,10 @@ import { StyleSheet } from 'react-native-unistyles';
 
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { SelectionTiles } from '@/components/ui/forms/SelectionTiles';
+import { usePopoverScrollSourceRef } from '@/components/ui/popover';
+import { revealInScrollSource } from '@/components/ui/popover/revealInScrollSource';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
+import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { t } from '@/text';
 import { joinList } from '@/utils/text/joinList';
 import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
@@ -34,7 +38,7 @@ export type TestStartFilterRecovery = Readonly<{
 }>;
 
 /** What the test looks for, how long it takes, and one line for everything already decided. */
-export const TestStartPlan = React.memo(function TestStartPlan({ plan, numbers, choices, shares, taken, traffic, estimate, dates, nowMs, today, disabled, notes, filterRecovery, onChange, onEven, onFewNew, onTake, onAddEvent }: Readonly<{
+export const TestStartPlan = React.memo(function TestStartPlan({ plan, numbers, choices, shares, taken, traffic, estimate, dates, nowMs, today, disabled, notes, filterRecovery, lengthAsked = 0, onChange, onEven, onFewNew, onTake, onAddEvent }: Readonly<{
     plan: TestPlan;
     numbers: TestStartNumbers;
     /** All versions; `taken` are those left out before the start. */
@@ -50,6 +54,8 @@ export const TestStartPlan = React.memo(function TestStartPlan({ plan, numbers, 
     disabled: boolean;
     notes: readonly VersionNote[];
     filterRecovery?: TestStartFilterRecovery;
+    /** Grows with each press beside Start that leads to how long the test runs. */
+    lengthAsked?: number;
     onChange: (plan: TestPlan) => void;
     onEven: () => void;
     onFewNew: () => void;
@@ -57,6 +63,14 @@ export const TestStartPlan = React.memo(function TestStartPlan({ plan, numbers, 
     onAddEvent?: () => void;
 }>) {
     const [open, setOpen] = React.useState<Line | null>(null);
+    const lengthRef = React.useRef<View>(null);
+    const scrollSource = usePopoverScrollSourceRef();
+    const reducedMotion = useReducedMotionPreference();
+    const showLength = useEventCallback(() => {
+        setOpen('length');
+        revealInScrollSource(lengthRef.current, scrollSource, { reducedMotion });
+    });
+    React.useEffect(() => { if (lengthAsked > 0) showLength(); }, [lengthAsked, showLength]);
     const line = (id: Line) => ({ testID: `visitor-start.${id}`, open: open === id, onOpenChange: (next: boolean) => setOpen(next ? id : null) });
     const event = numbers.events.find((candidate) => candidate.name === plan.goal.event);
     const setGoal = (goal: Partial<TestPlan['goal']>) => onChange({ ...plan, goal: { ...plan.goal, ...goal } });
@@ -109,7 +123,7 @@ export const TestStartPlan = React.memo(function TestStartPlan({ plan, numbers, 
                 <RoundButton testID="visitor-start.filter.all" size="small" title={t('visitorVersions.filterCountAll')} disabled={disabled} onPress={filterRecovery.prepareWithoutFilter} />
                 <RoundButton testID="visitor-start.filter.byHand" size="small" display="secondary" title={t('visitorVersions.filterByHand')} disabled={disabled} onPress={filterRecovery.prepareByHand} />
             </VersionEffectLine> : null}
-            <TestLength plan={plan} traffic={traffic} estimate={estimate} dates={dates} nowMs={nowMs} open={open === 'length'} onOpenChange={(next) => setOpen(next ? 'length' : null)} onChange={onChange} shorter={shorter} disabled={disabled} />
+            <View ref={lengthRef} collapsable={false}><TestLength plan={plan} traffic={traffic} estimate={estimate} dates={dates} nowMs={nowMs} open={open === 'length'} onOpenChange={(next) => setOpen(next ? 'length' : null)} onChange={onChange} shorter={shorter} disabled={disabled} /></View>
             <View>
                 <StartLine {...line('who')} title={t('visitorVersions.lineWho')} value={who}>
                     <SentenceLine size="body" text={(marks) => t('visitorVersions.whoSentence', { who: marks.who!, part: marks.part! })} slots={{
@@ -174,8 +188,9 @@ export const TestStartPlan = React.memo(function TestStartPlan({ plan, numbers, 
     );
 });
 
-/** What stands beside Start. */
-export function startNote(dates: TestDates | null): Readonly<{ text: string; long: boolean }> {
+/** What stands beside Start. Without a length there is no result date, and Start waits for one. */
+export function startNote(dates: TestDates | null, needsLength: boolean): Readonly<{ text: string; long: boolean }> {
+    if (needsLength) return { text: t('visitorVersions.lengthFirst'), long: false };
     if (!dates) return { text: t('visitorVersions.stopNote'), long: false };
     const weeks = Math.round((dates.newVisitorsUntilMs - dates.startsAtMs) / (7 * 86_400_000));
     return weeks > LONG_TEST_WEEKS ? { text: t('visitorVersions.lengthLong', { time: weeksWords(weeks) }), long: true } : { text: t('visitorVersions.stopNote'), long: false };
