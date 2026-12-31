@@ -235,6 +235,8 @@ export type ResolveActionApprovalRoutingArgs = Readonly<{
   deciderRequirement?: ActionExecutorContext['approvalDeciderRequirement'];
   /** Prepared content requires its durable decision even for a present initiator. */
   requiresPreparedPersonDecision?: true;
+  /** The prepared review belongs to the authenticated person's initiating device. */
+  answeredByRequesterDevice?: true;
   /** Host fact: the receiving signed root owns this invocation's Ask, so the local host creates none. */
   approvalOwner?: 'receiver' | 'local';
   /** Host fact: the Account has saved settings whose encrypted content this host cannot read. */
@@ -822,7 +824,7 @@ export function resolveActionApprovalRouting(args: ResolveActionApprovalRoutingA
   const directReviewInvocation = ownUiInvocation
     || isSignedCliMachineGrantReviewInvocationV1(args.actionId, args.context)
     || args.actionId === WORKFLOW_RUN_START_ACTION_ID_V1 && args.context?.surface === 'cli'
-      && args.context.requesterReviewRequired === true && isPresentUserHostInvocation(args.context)
+      && (args.answeredByRequesterDevice || args.context.requesterReviewRequired === true && isPresentUserHostInvocation(args.context))
     || (args.actionId === ACCOUNT_IDENTITY_CONNECT_ACTION_ID_V1 || args.actionId === ACCOUNT_IDENTITY_DISCONNECT_ACTION_ID_V1)
       && args.context?.surface === 'cli' && isPresentUserHostInvocation(args.context);
   const declaredDecider = approvalAlreadyOwned ? undefined : policy?.deciderRequirementForInput?.(args.input);

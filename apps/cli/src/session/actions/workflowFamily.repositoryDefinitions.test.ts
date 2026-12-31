@@ -306,7 +306,7 @@ describe('workflowFamily addressed repository definitions', () => {
       launchFacts: { policy: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, workDepthLimit: 3, allowLists: DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 } } });
     /** One request of the guest's device: what they saved before, and the files they agreed to for this start. */
     const requestFor = async (actionId: WorkflowActionIdV1, input: unknown,
-      saved: Readonly<Record<string, string>> = {}, agreedWorkflowFiles?: Readonly<Record<string, string>>, selectedTarget = target) => {
+      saved: Readonly<Record<string, string>> = {}, agreedWorkflowFiles?: Readonly<Record<string, string>>, selectedTarget = target, surface: 'ui' | 'cli' = 'ui') => {
       // The guest's device sends the yes to the file they start, and none of the others.
       const projectRows = readProjectRequestRowsScopeV1(actionId, input, machineId)?.kind === 'projects' ? await addWorkflowFileConsentV1({ actionId, input, workspaceRefId: selectedTarget.project.workspaceRefId,
         ...(agreedWorkflowFiles ? { agreedWorkflowFiles } : {}) }, selectProjectRequestRowsV1({ workspaceRefs: [own], organizations: [] }, machineId),
@@ -317,7 +317,7 @@ describe('workflowFamily addressed repository definitions', () => {
           accountId: 'guest', custodianAccountId: 'owner', serverIdentityId: serverId, machineId, installationId: installation.installationId, actionId,
           accountEncryptionMode: 'e2ee', authentication: { kind: 'account', tokenEpoch: 0 }, requestId: 'guest-start',
           requestEnvelopeDigest: 'a'.repeat(43), target: selectedTarget } }),
-        invocation: { surface: 'ui', authority: 'present_user', caller: { kind: 'host' }, requesterPolicy: { actionId, requestId: 'guest-start',
+        invocation: { surface, authority: 'present_user', caller: { kind: 'host' }, requesterPolicy: { actionId, requestId: 'guest-start',
           approvalRequired: false, ...(projectRows ? { projectRows } : {}) } },
         credentials, serverId, serverIdentityId: serverId, serverHttpBaseUrl, isCurrent: async () => true }));
       if (!guest) throw new Error('Expected the guest to be admitted');
@@ -345,14 +345,14 @@ describe('workflowFamily addressed repository definitions', () => {
     const start = async (...sent: Parameters<typeof request>) => family.workflowActionPort({ actionId, input,
       context: { ...context, externalActionExecutionAuthorization: await request(...sent) } });
     /** The guest's press as this computer's Action executor gets it, with the yes to their sign-in that their App asked for first. */
-    const press = async (...sent: Parameters<typeof request>) => {
+    const press = async (surface: 'ui' | 'cli', ...sent: Parameters<typeof request>) => {
       const executor = createActionExecutor({ actionAutomations: createEmptyActionAutomationPort('guest'),
         workflowAction: family.workflowActionPort, prepareHostReviewedChildren: family.prepareWorkflowRunStartApproval,
         approvalsCreate: async () => { throw new Error('A question on this computer could not start the guest\'s Run'); },
       } as unknown as ActionExecutorDeps);
-      const pressed = bindPresentUserActionConfirmationV1(actionId, input, { ...context, interactivePresentation: 'unavailable', actionRequestId: 'guest-start',
+      const pressed = bindPresentUserActionConfirmationV1(actionId, input, { ...context, surface, interactivePresentation: 'unavailable', actionRequestId: 'guest-start',
         serverId, serverIdentityId: serverId, runtimeAccountId: 'guest', actionsSettings: { v: 1, actions: {} } });
-      return executor.execute(actionId, input, { ...pressed, externalActionExecutionAuthorization: await request(...sent) });
+      return executor.execute(actionId, input, { ...pressed, externalActionExecutionAuthorization: await requestFor(actionId, input, sent[0], sent[1], target, surface) });
     };
 
     const read = async (args: Omit<WorkflowActionExecuteArgs<'workflow.definition.list'>, 'context'>
@@ -424,8 +424,8 @@ describe('workflowFamily addressed repository definitions', () => {
     }
   });
 
-  it.each([['one file', false], ['a file that starts another one', true]] as const)(
-    'asks the encrypted guest\'s own device about %s, and starts with the yes it sends', async (_name, nested) => {
+  it.each([['ui', false], ['ui', true], ['cli', true]] as const)(
+    'asks the encrypted guest on %s about the files (nested: %s), and starts with the yes it sends', async (surface, nested) => {
     const [path, child] = ['.happier/workflows/review.yaml', '.happier/workflows/child.yaml'];
     const wait = workflowFile('kind: wait, id: review, document: { text: Review, references: [], attachments: [] }');
     const files = nested ? { [path]: workflowFile(`kind: workflow, id: child, workflowRef: 'repo:${child}', input: {}`), [child]: wait } : { [path]: wait };
@@ -433,15 +433,15 @@ describe('workflowFamily addressed repository definitions', () => {
     const guest = await startAsEncryptedGuest(files);
     // Their saved yes covers only the file they named.
     for (const saved of nested ? [{}, { [path]: digests[path]! }] : [{}]) {
-      const asked = await guest.press(saved);
+      const asked = await guest.press(surface, saved);
       expect(asked, JSON.stringify(asked)).toMatchObject({ ok: false, errorCode: 'action_interactive_review_required' });
       const reviewed = readReviewedWorkflowFilesV1(asked);
       expect(reviewed).toEqual(digests);
       expect(guest.storage.acceptedEnvelope()).toBeNull();
     }
     // A yes to another version is asked again.
-    expect(await guest.press({}, { ...digests, [path]: 'd'.repeat(64) })).toMatchObject({ ok: false, errorCode: 'action_interactive_review_required' });
-    const started = await guest.press({}, digests);
+    expect(await guest.press(surface, {}, { ...digests, [nested ? child : path]: 'd'.repeat(64) })).toMatchObject({ ok: false, errorCode: 'action_interactive_review_required' });
+    const started = await guest.press(surface, {}, digests);
     expect(started, JSON.stringify(started)).toMatchObject({ ok: true, result: { admission: 'created', run: { id: guest.runId } } });
   });
 });

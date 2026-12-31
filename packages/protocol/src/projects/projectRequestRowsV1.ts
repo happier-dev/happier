@@ -20,7 +20,7 @@ import { OpenProjectResultV1Schema, type OpenProjectResultV1 } from './openProje
 import { ProjectAccountWorkspaceRefV1Schema, type ProjectAccountOrganizationV1, type ProjectAccountRowKeyV1, type ProjectAccountWorkspaceRefV1, type ProjectRequestRowsV1, type StartProjectV1 } from './projectAccountRowsV1.js';
 import type { ProjectAccountSnapshotV1 } from './projectAccountSnapshotV1.js';
 import { computeSha256HexDigest } from '../crypto/canonicalDigest.js';
-import { WorkflowRepositoryRunReviewV1Schema } from '../workflows/actionsV1.js';
+import { WorkflowRepositoryRunReviewV1Schema, type WorkflowRepositoryRunReviewV1 } from '../workflows/actionsV1.js';
 import { parseWorkflowDefinitionRefV1 } from '../workflows/workflowDefinitionRefV1.js';
 import { parseSavedSecretRefV1 } from '../account/settings/savedSecretReferenceV1.js';
 import { PROJECT_SETUP_REVIEW_UNAVAILABLE_V1, readAcceptedProjectSetupV1, type ProjectSetupArtifactV1 } from './projectSetupV1.js';
@@ -97,10 +97,18 @@ export type ProjectRequestV1 = Readonly<{ actionId: string; input: unknown; work
 
 /** The Workflow files another computer shows the person before it starts them, each with the digest of the text they see. */
 export function readReviewedWorkflowFilesV1(refused: ActionExecuteResult): Readonly<Record<string, string>> | null {
-  const review = z.object({ review: z.object({ preview: z.object({ hostReviewedContent: z.object({ repositoryWorkflowReview: z.object({
-    files: WorkflowRepositoryRunReviewV1Schema.shape.files }) }) }) }) }).safeParse(refused.ok ? null : refused.details);
-  return review.success ? Object.fromEntries(review.data.review.preview.hostReviewedContent.repositoryWorkflowReview.files
-    .map(({ path, yaml }) => [path, computeSha256HexDigest(yaml)])) : null;
+  const details = readRecord(refused.ok ? null : refused.details);
+  const files = readRepositoryWorkflowReviewFilesV1(readRecord(details.review).preview);
+  return files ? Object.fromEntries(files.map(({ path, yaml }) => [path, computeSha256HexDigest(yaml)])) : null;
+}
+
+export function readRepositoryWorkflowReviewFilesV1(preview: unknown): WorkflowRepositoryRunReviewV1['files'] | null {
+  const repository = readRecord(readRecord(readRecord(preview).hostReviewedContent).repositoryWorkflowReview);
+  return WorkflowRepositoryRunReviewV1Schema.shape.files.safeParse(repository.files).data ?? null;
+}
+
+export function hasAgreedWorkflowFilesV1(saved: Readonly<Record<string, string>>, reviewed: Readonly<Record<string, string>>): boolean {
+  return Object.entries(reviewed).every(([path, digest]) => saved[path] === digest);
 }
 
 /** Adds the person's yes to the Workflow files of this start, or else their saved yes to the one file this request names. Without it that computer asks them. */

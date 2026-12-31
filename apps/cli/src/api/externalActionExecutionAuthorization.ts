@@ -1223,6 +1223,8 @@ type OriginalAccountActionInput = Readonly<{
   copiesSession?: CopiedSessionStart;
   reservedDiscussionParticipantLaunch?: ActionExecutorContext['reservedDiscussionParticipantLaunch'];
   discussionParticipantSessionId?: string;
+  /** Repository file digests from the review on the initiating device. */
+  agreedWorkflowFiles?: Readonly<Record<string, string>>;
   /** Host provenance retained inside the existing installation-bound private box. */
   invocation?: ExternalActionRequesterInvocationV1;
   /** The requesting CLI owns any Ask after Home admits this exact guest command. */
@@ -2724,7 +2726,7 @@ async function prepareOriginalAccountAction(
       const projectRows = projectRowsScope && target.kind === 'machine'
         ? await (await import('@/workspaces/activation/projectRequestDevice')).readProjectRequestRowsOnDevice({ credentials: input.credentials,
           serverId: input.serverIdentityId!, serverHttpBaseUrl: homeUrl, machineId: target.machineId, ...(input.signal ? { signal: input.signal } : {}) },
-          { ...runs, workspaceRefId: target.project?.workspaceRefId }, projectRowsScope.kind === 'checkouts' ? projectRowsScope.workspaceIds : undefined) : undefined;
+          { ...runs, workspaceRefId: target.project?.workspaceRefId, agreedWorkflowFiles: input.agreedWorkflowFiles }, projectRowsScope.kind === 'checkouts' ? projectRowsScope.workspaceIds : undefined) : undefined;
       if (!await isCurrent()) return fail('requester_account_material_unavailable');
       const projected = projectExternalActionRequesterInvocationV1({ actionId,
         account: { accountId, serverId: input.serverIdentityId! }, target: input.target, authentication: authentication.data,

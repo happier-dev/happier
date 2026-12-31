@@ -103,6 +103,7 @@ import { withExecutionRunStartFailureDetails } from '@happier-dev/protocol/execu
 import { WorkflowRunEditRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { ACCOUNT_IDENTITY_CONNECT_ACTION_ID_V1, ACCOUNT_IDENTITY_DISCONNECT_ACTION_ID_V1, ACTION_INVOKE_ACTION_ID_V1, ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, ActionIdSchema, isActionSpecReadActionIdV1, isApprovalRequestObservationActionIdV1, isLocalServiceStopActionIdV1, isPersonSignedSessionControlActionIdV1, isWorkspaceSyncRelationshipWriteActionId, PROJECT_SERVICE_RELOCATE_ACTION_ID_V1, SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1, SESSION_MODEL_SET_ACTION_ID_V1, SESSION_ROLLBACK_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_CONNECTED_SERVICES_LIST_ACTION_ID_V1, SESSION_STORED_CONVERSATION_READ_ACTION_IDS_V1, WORKFLOW_RUN_START_ACTION_ID_V1, WORKFLOW_RUN_EDIT_ACTION_ID_V1, WorkflowActionIdV1Schema } from '@happier-dev/protocol/actions/actionIds';
 import { workflowActionAddressesRepositoryV1 } from '@happier-dev/protocol/workflows/actionsV1';
+import { readRestrictedWorkflowActionRefusalV1 } from '@happier-dev/protocol/workflows/workflowRunLaunchProfilesV1';
 import { TELEMETRY_COSTS_READ_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { hasApiTokenUsageAppCallsScopeV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { isUsageAppCallsReadParentActionIdV1 } from '@happier-dev/protocol/usage/usageActionIdsV1';
@@ -2715,10 +2716,12 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
                 const observesRequesterApproval = Boolean(requesterPresenter && accountId && context.serverIdentityId);
                 const launch = requesterContext.reservedDiscussionParticipantLaunch;
                 const run = (invocation: NonNullable<ReturnType<typeof projectRequesterInvocation>>, input: unknown,
-                  requestSignal?: AbortSignal) => dispatchOriginalAccountAction({ actionId: parsedActionId.data, input,
-                  requestId, target: requesterTarget, credentials,
+                  requestSignal?: AbortSignal, reviewedFiles?: Readonly<{ requestId: string; digests: Readonly<Record<string, string>> }>) =>
+                  dispatchOriginalAccountAction({ actionId: parsedActionId.data, input,
+                  requestId: reviewedFiles?.requestId ?? requestId, target: requesterTarget, credentials,
                   serverHttpBaseUrl: resolveActionServerApiUrl(), serverIdentityId: context.serverIdentityId,
                   invocation,
+                  ...(reviewedFiles ? { agreedWorkflowFiles: reviewedFiles.digests } : {}),
                   ...(sessionDispatch?.copyGuestReplay ? {
                     copyGuestReplay: (machineId: string) => sessionDispatch!.copyGuestReplay!(machineId, requestId),
                   } : {}),
@@ -2799,6 +2802,12 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
                       return actionFailure(machineAccess.accessState === 'key_pending' ? 'session_data_key_unavailable' : 'permission_denied');
                     }
                     const effectiveAccessClass = machineAccess.effectiveAccessClass;
+                    if (effectiveAccessClass === 'restricted' && machineAccess.sessionStart === 'scoped') {
+                      const refusal = readRestrictedWorkflowActionRefusalV1({
+                        request: { source: readRecord(admittedInput).source }, machineId: requesterTarget.machineId, machineRole: machineAccess.role,
+                      });
+                      if (refusal) return refusal;
+                    }
                     const fullAccountCliStart = effectiveAccessClass === 'full' && ordinary
                       && credentials.credentialProvenance !== 'api_token';
                     await requireMachineRequesterCustodyAccessV1({ requesterAccountId: accountId,
@@ -2828,7 +2837,43 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
                             : reviewed;
                           const invocation = projectRequesterInvocation(pressed);
                           if (!invocation?.presentUserConfirmation) return actionFailure('approval_context_unavailable');
-                          return await consumeMachineApproval(await run(invocation, input, reviewed.signal ?? signal), requestId);
+                          const requestSignal = reviewed.signal ?? signal;
+                          let result = await run(invocation, input, requestSignal);
+                          const workspaceRefId = requesterTarget.project?.workspaceRefId;
+                          const serverId = context.serverIdentityId;
+                          const present = requesterPresenter?.presentPreparedWorkflowStart;
+                          if (fullAccountCliStart && workspaceRefId && serverId && present
+                            && !result.ok && result.errorCode === 'action_interactive_review_required') {
+                            const [{ readReviewedWorkflowFilesV1 }, { openWorkflowFileConsentOnDevice }, { readTeamCredentialApprovalSources }] =
+                              await Promise.all([import('@happier-dev/protocol/projects/projectRequestRowsV1'),
+                                import('@/workspaces/activation/projectRequestDevice'),
+                                import('@happier-dev/protocol/actions/specs/teamCredentialApproval')]);
+                            let resent = false;
+                            let replayRequestId = requestId;
+                            while (!result.ok && result.errorCode === 'action_interactive_review_required') {
+                              const files = readReviewedWorkflowFilesV1(result);
+                              if (!files) break;
+                              const preview = readRecord(readRecord(readRecord(result.details).review).preview);
+                              const consent = await openWorkflowFileConsentOnDevice({ credentials, serverId,
+                                serverHttpBaseUrl: resolveActionServerApiUrl(), machineId: requesterTarget.machineId,
+                                ...(requestSignal ? { signal: requestSignal } : {}) }, workspaceRefId, files).catch(() => null);
+                              if (resent || !consent?.agreed || readTeamCredentialApprovalSources(preview).length) {
+                                if (!await present({ actionId: WORKFLOW_RUN_START_ACTION_ID_V1, input,
+                                  preview: { ...preview, requesterCredentialDisclosure: disclosure }, context: reviewed })) {
+                                  return { ...actionFailure('approval_rejected'), effectAttempted: false };
+                                }
+                                if (consent && !consent.agreed) await consent.remember().catch(() => undefined);
+                              }
+                              resent = true;
+                              replayRequestId = randomUUID();
+                              const next = projectRequesterInvocation(bindPresentUserActionConfirmationV1(WORKFLOW_RUN_START_ACTION_ID_V1, input,
+                                { ...reviewed, actionRequestId: replayRequestId, presentUserApproval: undefined, presentUserConfirmation: undefined }));
+                              if (!next?.presentUserConfirmation) return actionFailure('approval_context_unavailable');
+                              result = await run(next, input, requestSignal, { requestId: replayRequestId, digests: files });
+                            }
+                            return await consumeMachineApproval(result, replayRequestId);
+                          }
+                          return await consumeMachineApproval(result, requestId);
                         },
                       });
                     return await executor.execute(WORKFLOW_RUN_START_ACTION_ID_V1, admittedInput, {

@@ -284,9 +284,19 @@ export function doesRestrictedWorkflowStepNeedRequesterAccountV1(
 
 /** Check known Action operands while the requester can still select a computer with Account access. */
 export function readRestrictedWorkflowActionRefusalV1(
-  input: (Parameters<typeof readWorkflowRunDefinitionChoicesV1>[0] | { choices: WorkflowDefinitionChoices }) & { machineId: string; machineRole: MachineAccessRoleV1 | undefined },
+  input: (Readonly<{ request: Parameters<typeof readWorkflowRunDefinitionChoicesV1>[0]['request']; savedSources?: readonly WorkflowRunSavedSourceV1[] }>
+    | { choices: WorkflowDefinitionChoices }) & { machineId: string; machineRole: MachineAccessRoleV1 | undefined },
 ): ActionExecuteFailure | undefined {
-  const choices = 'choices' in input ? input.choices : readWorkflowRunDefinitionChoicesV1(input);
+  if ('request' in input) {
+    const source = readRecord(input.request.source);
+    if ((source.kind === 'repo' || source.kind === 'catalog') && parseWorkflowDefinitionRefV1(source.workflow)?.kind === 'repo') {
+      return { ok: false, errorCode: 'requester_account_material_unavailable',
+        error: 'A Workflow file needs Full access to this computer. Save the Workflow to your Library, or choose a computer with Full access.',
+        effectAttempted: false };
+    }
+  }
+  const choices = 'choices' in input ? input.choices : input.savedSources
+    ? readWorkflowRunDefinitionChoicesV1({ request: input.request, savedSources: input.savedSources }) : undefined;
   if (!choices) return undefined;
   let refusal: ActionExecuteFailure | undefined;
   const target = { kind: 'machine' as const, machineId: input.machineId };

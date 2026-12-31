@@ -1,5 +1,7 @@
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/executor/types';
-import { addProjectExecutionSettingsV1, addProjectSetupConsentsV1, addWorkflowFileConsentV1, hasStartProjectContentV1, openProjectRequestSetupsV1, prepareStartProjectV1, saveProjectRequestRowsV1, selectProjectRequestRowsV1, type PreparedStartProjectV1, type ProjectRequestV1 } from '@happier-dev/protocol/projects/projectRequestRowsV1';
+import { addProjectExecutionSettingsV1, hasAgreedWorkflowFilesV1, addProjectSetupConsentsV1, addWorkflowFileConsentV1, hasStartProjectContentV1, openProjectRequestSetupsV1, prepareStartProjectV1, saveProjectRequestRowsV1, selectProjectRequestRowsV1, type PreparedStartProjectV1, type ProjectRequestV1 } from '@happier-dev/protocol/projects/projectRequestRowsV1';
+import { PROJECT_WORKFLOW_TRUST_PURPOSE_V1 } from '@happier-dev/protocol/workspaces/projectSetup/projectTrustRowV1';
+import { projectWorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createAccountServerWorkspaceWorkerPreferenceClient } from '@/api/workspaces/workspaceWorkerPreferences';
@@ -44,6 +46,18 @@ export async function readProjectRequestRowsOnDevice(device: Device, request: Pr
     async project => (await trustOf(device).readWorkflowTrust(project)).digestsByPath);
   const placed = await addProjectExecutionSettingsV1(request, rows, readExecutionSettings(device));
   return await openProjectRequestSetupsV1(request.actionId, placed, readArtifactOf(device), device.signal);
+}
+
+/** Opens the initiating person's consent for this exact review in their Project. */
+export async function openWorkflowFileConsentOnDevice(device: Device, workspaceRefId: string, files: Readonly<Record<string, string>>) {
+  const folder = (await readSelectedRows(device, [workspaceRefId])).workspaceRefs[0];
+  if (!folder) return null;
+  const { serverId, projectKey } = projectWorkspaceRefV1(folder);
+  const client = trustOf(device);
+  const snapshot = await client.readWorkflowTrust({ serverId, projectId: projectKey });
+  return { agreed: hasAgreedWorkflowFilesV1(snapshot.digestsByPath, files),
+    remember: () => client.approveReviewedEffect({ purpose: PROJECT_WORKFLOW_TRUST_PURPOSE_V1, snapshot,
+      reviewedDigestsByPath: files, authority: 'present_user' }) };
 }
 
 /** The person's own Project in the folder where their Session on another person's computer starts. */

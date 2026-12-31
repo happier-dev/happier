@@ -1,6 +1,8 @@
 import { WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { ApprovalActionReference } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { appendTeamCredentialSourceSummary, readTeamCredentialApprovalSources } from '@happier-dev/protocol/actions/specs/teamCredentialApproval';
+import { readRepositoryWorkflowReviewFilesV1 } from '@happier-dev/protocol/projects/projectRequestRowsV1';
 import { readNonEmptyString, readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 
 import type { SessionControlJsonEnvelope } from '@/cli/output/jsonEnvelope';
@@ -41,6 +43,11 @@ export function createCliActionApprovalPresenter(options: CliActionApprovalPrese
         if (context.signal?.aborted) {
           throw createActionExecuteFailureError({ ok: false, errorCode: 'cancelled', error: 'cancelled' });
         }
+        const files = readRepositoryWorkflowReviewFilesV1(preview);
+        if (files && options.approve === true) {
+          throw createActionExecuteFailureError({ ok: false, errorCode: 'action_interactive_review_required',
+            error: 'action_interactive_review_required', effectAttempted: false });
+        }
         const prompt = options.approve === true ? null : await import('@/terminal/prompts/promptInput');
         if (prompt && !prompt.isInteractiveTerminal('stderr')) {
           throw createActionExecuteFailureError({ ok: false, errorCode: 'action_interactive_review_required', error: 'action_interactive_review_required' });
@@ -48,6 +55,12 @@ export function createCliActionApprovalPresenter(options: CliActionApprovalPrese
         const label = readNonEmptyString(custodian.displayName) ?? custodianId;
         console.error(`Workflow Run ${terminalText(runId)} will use ${disclosure.fullSignIn ? 'your full sign-in' : 'a sign-in limited to this Run'} on Machine ${terminalText(machineId)}, operated by ${terminalText(label)}. Its operator can inspect the local process.`);
         if (!prompt) return true;
+        const teamSources = readTeamCredentialApprovalSources(preview);
+        if (teamSources.length) console.error(terminalText(appendTeamCredentialSourceSummary('', teamSources).trim()));
+        for (const { path, yaml } of files ?? []) {
+          console.error(terminalText(path));
+          console.error(terminalText(yaml, { preserveLineBreaks: true }));
+        }
         const { promptConfirmYesNo } = await import('@/terminal/prompts/promptConfirmYesNo');
         try {
           return await promptConfirmYesNo('Start this reviewed Workflow Run?', { default: 'no', signal: context.signal, output: 'stderr' });

@@ -6308,6 +6308,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           && (!preparedReviewRequired || existingAdmission?.reviewAdmitted === true || confirmedReviewDigest !== undefined),
         childReviewRequired,
         reviewRequired: preparedReviewRequired,
+        ...(childrenPreparation.answeredByRequesterDevice ? { answeredByRequesterDevice: true as const } : {}),
         inputRequired,
         ...(approvalScope ? { approvalScope } : {}),
         ...(approvedOperation ? { approvedOperation } : {}),
@@ -6523,7 +6524,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       ...(widgetSourceRead ? { widgetSurfaceRead: widgetSourceRead } : {}),
       ...(computerSelection ? { computerApprovalDisplay: computerSelection.approvalDisplay } : {}),
     });
-    // A host without a presenter carries its exact review back to the person's own UI press, whose executor
+    // A host without a presenter carries its exact review back to the person's initiating device, whose executor
     // presents it and binds the confirmation to it. Nothing is persisted; other callers keep only the refusal.
     const reviewRefusal = (review: Readonly<{ actionArgs: unknown; preview: unknown }> | null): ActionExecuteResult => ({
       ok: false, errorCode: 'action_interactive_review_required', error: 'action_interactive_review_required',

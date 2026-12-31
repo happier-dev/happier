@@ -113,6 +113,7 @@ export async function prepareHostReviewedChildrenV1(params: Readonly<{
   nativeConfirmationSubject?: HostReviewedChildrenPreparationV1['nativeConfirmationSubject'];
   admittedReviewedChild?: true;
   requiredByPolicy?: true;
+  answeredByRequesterDevice?: true;
   reviewRequired: boolean }> | ActionExecuteResult> {
   const { actionId, context, deps, existing } = params;
   if (existing) return { plan: existing.hostReviewedChildren, policies: existing.hostReviewedChildPolicies,
@@ -332,6 +333,7 @@ export async function prepareHostReviewedChildrenV1(params: Readonly<{
   return { ...(admittedPlan ? { plan: admittedPlan } : {}), ...(policies.length ? { policies } : {}),
     ...(admittedChild && !personReviewRequired ? { admittedReviewedChild: true as const } : {}),
     ...(personReviewRequired ? { requiredByPolicy: true as const } : {}),
+    ...(personReviewRequired && prepared?.answeredByRequesterDevice ? { answeredByRequesterDevice: true as const } : {}),
     ...((prepared?.deciderRequirement || childRequiresPerson) && !reviewAccepted ? { deciderRequirement: 'person' as const } : {}),
     ...(prepared?.input === undefined ? {} : { input: prepared.input }),
     ...(prepareExecutionContext ? { prepareExecutionContext } : {}),
