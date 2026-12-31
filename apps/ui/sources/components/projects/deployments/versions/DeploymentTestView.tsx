@@ -238,7 +238,7 @@ export const DeploymentTestView = React.memo(function DeploymentTestView({ chang
     if (test?.countedCloseUnavailable && running) {
         notes.push({ id: 'uncounted', icon: 'info', text: t('visitorVersions.countedCloseUnavailable') });
     } else if (!counted && !over) {
-        notes.push({ id: 'uncounted', icon: 'info', text: t(running ? 'visitorVersions.notCounted' : 'visitorVersions.notCountedStart'),
+        notes.push({ id: 'uncounted', icon: 'info', text: t(running ? 'visitorVersions.notCounted' : 'visitorVersions.tryUncountedBody'),
             action: { label: t('visitorVersions.turnOnInsights'), onPress: onTurnOnInsights } });
     }
 

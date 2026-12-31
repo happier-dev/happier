@@ -4,23 +4,26 @@ import { isDeploymentReadDemandActiveV1, type DeploymentReadDemandV1 } from '@ha
 import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1 } from '@happier-dev/plugin-sdk/storage';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 
+import { telemetryCaptureFailureCode } from '../telemetryCaptureReads';
 import { useDeploymentChangesRead } from '../useDeploymentReads';
 import type { DeploymentVersionView } from './deploymentVersionViews';
 import { deploymentVersionEvents } from './projectDeploymentEvents';
 import { estimateTest, testSizingUnavailable } from './testEstimate';
-import { TEST_DAY_MS, type TestEventChoice, type TestStartNumbers } from './testPlan';
+import { TEST_DAY_MS, type TestEventChoice, type TestStartNumbers, type TestStartRead } from './testPlan';
 import { loadDeploymentTestTraffic } from './testTraffic';
+import { isDenied } from './useDeploymentEvents';
 import { useDeploymentTestComparisonSource, type DeploymentTestReadingAddress } from './useDeploymentTestReading';
 
 export function useDeploymentTestStartNumbers(lifetime: ServerAccountScopeLifetime | null, address: DeploymentTestReadingAddress,
-    version: DeploymentVersionView | null, demand: DeploymentReadDemandV1, pageAddressOverride?: string): TestStartNumbers | null | undefined {
+    version: DeploymentVersionView | null, demand: DeploymentReadDemandV1, pageAddressOverride?: string): TestStartRead {
     const { environmentId } = address;
     const selected = environmentId && version?.environmentId === environmentId ? version : null;
     const pageAddress = pageAddressOverride ?? selected?.pageAddress;
-    const { controller, reads, kind, placement } = useDeploymentTestComparisonSource(lifetime, address, selected !== null, demand);
+    const { controller, reads, kind, placement, placementFailure, retryPlacement } = useDeploymentTestComparisonSource(lifetime, address, selected !== null, demand);
     const { snapshot: changes } = useDeploymentChangesRead(kind === 'hosted' && reads ? controller : null, demand);
     const changeItems = changes.failure?.code === 'deployment_access_denied' ? undefined : changes.value?.items;
-    const [catalog, setCatalog] = React.useState<Readonly<{ source: typeof reads; events: readonly TestEventChoice[] | null }> | null>(null);
+    const [catalog, setCatalog] = React.useState<Readonly<{ source: typeof reads; events: readonly TestEventChoice[]; failure?: string }> | null>(null);
+    const [attempt, setAttempt] = React.useState(0);
     const visible = isDeploymentReadDemandActiveV1(demand);
     React.useEffect(() => {
         if (!selected || kind !== 'hosted' || !reads || !visible) return;
@@ -44,21 +47,30 @@ export function useDeploymentTestStartNumbers(lifetime: ServerAccountScopeLifeti
         };
         void loadEvents().then(events => {
             if (!signal.aborted) setCatalog({ source: reads, events });
-        }, () => {
-            if (!signal.aborted) setCatalog({ source: reads, events: null });
+        }, (error: unknown) => {
+            if (!signal.aborted) setCatalog({ source: reads, events: [], failure: telemetryCaptureFailureCode(error) });
         });
         return () => { request.abort(); };
-    }, [kind, reads, selected, visible]);
+    }, [attempt, kind, reads, selected, visible]);
+    const retry = React.useCallback(() => {
+        if (!reads) { void retryPlacement(); return; }
+        setCatalog(null);
+        setAttempt((times) => times + 1);
+    }, [reads, retryPlacement]);
     const loadTraffic = React.useCallback<TestStartNumbers['loadTraffic']>(async (goal, signal) => {
         if (!reads || !lifetime?.isCurrent()) return null;
         const traffic = await loadDeploymentTestTraffic((input, requestSignal) => reads.analytics('goalRate', input, requestSignal),
             goal, Date.now(), signal);
         return lifetime.isCurrent() ? traffic : null;
     }, [lifetime, reads]);
-    return React.useMemo(() => {
-        if (!selected || kind === 'collector') return null;
-        if (placement.status === 'loading' || (placement.status === 'ready' && catalog?.source !== reads)) return undefined;
-        if (!reads || kind !== 'hosted' || !catalog?.events) return null;
+    return React.useMemo((): TestStartRead => {
+        if (!selected) return { status: 'off' };
+        if (kind === 'collector') return { status: 'collector' };
+        if (placement.status === 'loading' || placement.status === 'off') return { status: placement.status };
+        if (placement.status === 'ready' && catalog?.source !== reads) return { status: 'loading' };
+        const failure = placement.status === 'unavailable' ? placementFailure?.code : catalog?.failure;
+        if (isDenied(failure)) return { status: 'denied' };
+        if (!catalog || failure !== undefined || placement.status === 'unavailable') return { status: 'unavailable', retry };
         const { declarations } = deploymentVersionEvents(changeItems ?? [], environmentId);
         const titles = new Map<string, string>();
         for (const { name, meaning } of [...declarations, ...(selected.pageEvents ?? [])]) {
@@ -68,9 +80,10 @@ export function useDeploymentTestStartNumbers(lifetime: ServerAccountScopeLifeti
             const title = titles.get(event.name);
             return title ? { ...event, title } : event;
         });
+        const announced = [...titles].map(([name, title]) => ({ name, title, meaning: null, perWeek: 0, conditions: [] }));
         const overlapping = pageAddress ? changeItems?.flatMap(change => change.title && change.key !== selected.key
             && change.environments.some(candidate => candidate.environmentId === environmentId && candidate.pageAddress === pageAddress
                 && (candidate.test?.state === 'running' || candidate.test?.state === 'lastVisitors')) ? [change.title] : []).join(', ') || null : null;
-        return { events, limitChoices: [], groups: [], overlapping, loadTraffic, estimate: estimateTest, sizingUnavailable: testSizingUnavailable };
-    }, [selected, reads, kind, placement.status, catalog, pageAddress, changeItems, environmentId, loadTraffic]);
+        return { status: 'ready', numbers: { events, announced, limitChoices: [], groups: [], overlapping, loadTraffic, estimate: estimateTest, sizingUnavailable: testSizingUnavailable } };
+    }, [selected, reads, kind, placement.status, placementFailure, retry, catalog, pageAddress, changeItems, environmentId, loadTraffic]);
 }

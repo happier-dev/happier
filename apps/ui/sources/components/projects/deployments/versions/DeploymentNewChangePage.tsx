@@ -26,6 +26,7 @@ import { buildFinishedDesign } from './newChange/useFinishedDesigns';
 import { VisitorChangeComposer } from './newChange/VisitorChangeComposer';
 import { useVisitorChangeDrafts } from './newChange/useVisitorChangeDraft';
 import { openTestStart } from './openTestStart';
+import { useAddEvent } from './useAddEvent';
 import { useDeploymentPagePictures, useDeploymentPictureMachineId } from './useDeploymentPagePictures';
 import { presentPageEditorOpening } from './presentPageEditorOpening';
 import { DeploymentVersionPictures } from './DeploymentVersionPictures';
@@ -95,13 +96,15 @@ function NewChangePage({ lifetime, projectSourceId, environmentId, kind, first, 
         change, version: { ...version, choices: pictureChoices(version, version.choices) },
     })), [environmentId, items, pictureChoices]);
     const values = React.useMemo(() => askedValues(items, environmentId), [environmentId, items]);
+    const event = useAddEvent(lifetime, { projectSourceId, environmentId });
     const start = React.useCallback(async ({ change, version }: ReadyChange) => {
         const result = await openTestStart({ change, version, counted, actions, pageAddress: version.pageAddress ?? siteAddress ?? undefined,
-            numberSource: { lifetime, projectSourceId, demand },
+            numberSource: { lifetime, projectSourceId, demand }, onTurnOnInsights: () => open(deploymentInsightsPath(address, 'enable')),
+            ...(siteAddress === null ? {} : { onAddEvent: () => event.add(siteAddress) }),
             onOpenApproval: (id) => router.pushRetainingCurrent(buildApprovalHref(id, serverId)) });
         if (result?.status === 'approval') requestApproval(result.approvalId);
         if (result?.status === 'done') open(deploymentInsightsPath(address, 'tests', change.key));
-    }, [actions, address, counted, demand, lifetime, open, projectSourceId, requestApproval, router, serverId, siteAddress]);
+    }, [actions, address, counted, demand, event, lifetime, open, projectSourceId, requestApproval, router, serverId, siteAddress]);
     const changePage = React.useCallback(async (pageAddress: string) => {
         presentPageEditorOpening(await openEditor({ projectSourceId, environmentId, address: pageAddress }), requestApproval);
     }, [environmentId, openEditor, projectSourceId, requestApproval]);

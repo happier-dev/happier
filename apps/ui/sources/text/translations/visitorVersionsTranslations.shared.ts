@@ -100,7 +100,6 @@ export type VisitorVersionsCopy = Readonly<{
     closeOff: string;
     closeIncomplete: string;
     closeNone: string;
-    notCountedStart: string;
     turnOnInsights: string;
     noRight: string;
     noRightNothing: string;
@@ -430,6 +429,9 @@ export type VisitorVersionsCopy = Readonly<{
     tryUncounted: string;
     tryUncountedBody: string;
     tryUncountedFlag: string;
+    tryElsewhere: string;
+    startNothing: string;
+    startNoRight: string;
     canGoOne: string;
     canGoLong: string;
     canGoLongOne: string;
@@ -554,6 +556,7 @@ export type VisitorVersionsCopy = Readonly<{
     lengthUnknown: string;
     lengthPick: string;
     lengthFirst: string;
+    goalFirst: string;
     lengthLong: string;
     lengthDates: string;
     lengthShorter: string;
@@ -932,6 +935,7 @@ export function createVisitorVersionsTranslations(copy: VisitorVersionsCopy) {
             drawnTotal: fillTranslation<{ amount: string }>(copy.drawnTotal),
             tryTitle: fillTranslation<{ goal: string }>(copy.tryTitle),
             tryWhere: fillTranslation<{ environment: string; count: string }>(copy.tryWhere),
+            startNoRight: fillTranslation<{ environment: string }>(copy.startNoRight),
             tryWhereTest: fillTranslation<{ environment: string }>(copy.tryWhereTest),
             tryTheyToo: fillTranslation<{ who: string }>(copy.tryTheyToo),
             tryAnswer: fillTranslation<{ time: string; goal: string }>(copy.tryAnswer),

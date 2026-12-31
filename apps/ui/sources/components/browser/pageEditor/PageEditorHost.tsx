@@ -150,6 +150,7 @@ function StartComparison({ lifetime, projectSourceId, environmentId, pageAddress
 }>) {
     const { items } = useDeploymentChanges(lifetime, { projectSourceId }, DEMAND);
     const actions = useDeploymentVersionActions(lifetime, projectSourceId);
+    const router = useRouter();
     const change = items.find((candidate) => candidate.key === comparison.key);
     const version = change?.environments.find((candidate) => candidate.environmentId === environmentId && candidate.revision >= comparison.revision);
     const open = useEventCallback(async () => {
@@ -158,6 +159,8 @@ function StartComparison({ lifetime, projectSourceId, environmentId, pageAddress
         const each = Math.floor(comparison.share / Math.max(1, others.length));
         const shares = today ? [{ versionId: today.id, percent: 100 - each * others.length }, ...others.map((choice) => ({ versionId: choice.id, percent: each }))] : undefined;
         await openTestStart({ change, version, actions, counted: true, pageAddress, shares, onOpenApproval,
+            onTurnOnInsights: () => router.pushRetainingCurrent(buildDeploymentInsightsHref({ serverId: lifetime.scope.serverId, projectSourceId, environmentId },
+                deploymentInsightsPath({ id: environmentId, projectSourceId }, 'enable'))),
             numberSource: { lifetime, projectSourceId, demand: DEMAND } });
         onSettled();
     });

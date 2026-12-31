@@ -86,7 +86,7 @@ it('shows who stands behind the numbers and the way to the goal, reads another k
     }
 });
 
-it('keeps the name of a saved page event alongside arrived events in the Start catalog', async () => {
+it('tells a failed, refused and empty catalog apart, and keeps the name of a saved page event alongside arrived events', async () => {
     const serverIdentityId = `srv_${'f'.repeat(32)}`;
     const serverId = await homes.addHome({ serverIdentityId, currentAccount: true, name: 'Shop Home', serverUrl: 'https://start-numbers.test', accountId: 'sam', accountEncryptionMode: 'plain' });
     const account = await captureLazyActionAccountContext(serverId);
@@ -99,18 +99,39 @@ it('keeps the name of a saved page event alongside arrived events in the Start c
     await account.createArtifactDocument({ artifactId: environment.contentArtifactId, header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: 'Production' },
         body: JSON.stringify(createDeploymentEnvironmentDetailV1({ environment }).content) });
     homes.answer(serverId, `/v1/deployments/environments/${environment.id}`, { body: { ok: true, environment, targetLinks: [] } });
-    homes.answer(serverId, `POST ${HOSTED_ANALYTICS_QUERY_PATH_V1}`, { body: { ok: true, result: {
-        events: [{ name: 'signed_up', count: 9 }, { name: 'field_pressed', count: 3 }], hasMore: false,
-    } } });
-    const hook = await renderHook(() => useDeploymentTestStartNumbers(account.accountLifetime, { projectSourceId: 'site', environmentId: version.environmentId },
-        version, { mounted: true, visible: true, focused: true }));
+    let answer: Readonly<{ status?: number; body: object }> = { status: 503, body: { ok: false, code: 'analytics_store_unavailable' } };
+    homes.answer(serverId, `POST ${HOSTED_ANALYTICS_QUERY_PATH_V1}`, { select: () => answer });
+    const demand = { mounted: true, visible: true, focused: true };
+    const read = () => useDeploymentTestStartNumbers(account.accountLifetime, { projectSourceId: 'site', environmentId: version.environmentId },
+        version, demand);
+    const hook = await renderHook(read);
     try {
-        await waitForHomeGovernance(() => expect(hook.getCurrent()?.events).toEqual([
-            { name: 'signed_up', title: 'signed_up', meaning: null, perWeek: 9, conditions: [] },
-            { name: 'field_pressed', title: 'Pressed the field', meaning: null, perWeek: 3, conditions: [] },
-        ]));
+        const numbers = () => { const read = hook.getCurrent(); return read.status === 'ready' ? read.numbers : null; };
+        const again = () => act(async () => { const read = hook.getCurrent(); if (read.status === 'unavailable') read.retry(); });
+        await waitForHomeGovernance(() => expect(hook.getCurrent().status).toBe('unavailable'));
+        // Nothing arrived yet is not a failure: what somebody added can be the goal.
+        answer = { body: { ok: true, result: { events: [], hasMore: false } } };
+        await again();
+        await waitForHomeGovernance(() => expect(numbers()).toMatchObject({ events: [], announced: [{ name: 'field_pressed', title: 'Pressed the field' }] }));
     } finally {
         await hook.unmount();
+    }
+    answer = { status: 403, body: { ok: false, code: 'deployment_access_denied' } };
+    const refused = await renderHook(read);
+    try {
+        await waitForHomeGovernance(() => expect(refused.getCurrent().status).toBe('denied'));
+    } finally {
+        await refused.unmount();
+    }
+    answer = { body: { ok: true, result: { events: [{ name: 'signed_up', count: 9 }, { name: 'field_pressed', count: 3 }], hasMore: false } } };
+    const arrived = await renderHook(read);
+    try {
+        await waitForHomeGovernance(() => expect(arrived.getCurrent()).toMatchObject({ status: 'ready', numbers: { events: [
+            { name: 'signed_up', title: 'signed_up', meaning: null, perWeek: 9, conditions: [] },
+            { name: 'field_pressed', title: 'Pressed the field', meaning: null, perWeek: 3, conditions: [] },
+        ] } }));
+    } finally {
+        await arrived.unmount();
         account.dispose();
     }
 });

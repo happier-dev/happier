@@ -107,7 +107,7 @@ async function readArrivals(reads: TelemetryCaptureReads, signal: AbortSignal): 
     }
 }
 
-function isDenied(code: string | undefined) {
+export function isDenied(code: string | undefined) {
     return code === 'deployment_access_denied' || code === 'source_access_denied' || code === 'forbidden';
 }
 

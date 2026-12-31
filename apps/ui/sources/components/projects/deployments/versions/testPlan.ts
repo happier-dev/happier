@@ -80,6 +80,8 @@ export type TestDates = Readonly<{ startsAtMs: number; newVisitorsUntilMs: numbe
 /** What the start window needs to know to offer a goal. */
 export type TestStartNumbers = Readonly<{
     events: readonly TestEventChoice[];
+    /** Events somebody added to the page of which none has arrived yet. */
+    announced?: readonly TestEventChoice[];
     /** What usually must not get worse here; those the page can measure. */
     limitChoices: readonly TestLimitPlan[];
     groups: readonly Readonly<{ id: string; name: string }>[];
@@ -90,6 +92,14 @@ export type TestStartNumbers = Readonly<{
     estimate: (plan: TestPlan, shares: readonly number[], traffic: TestTraffic) => TestEstimate | null;
     sizingUnavailable: (plan: Pick<TestPlan, 'goal' | 'limits'>) => readonly TestSizingUnavailable[];
 }>;
+
+/** Whether a test can count here, and with what. Only `ready` may start one. */
+export type TestStartRead =
+    | Readonly<{ status: 'loading' }>
+    | Readonly<{ status: 'ready'; numbers: TestStartNumbers }>
+    /** `off`: Insights is off here. `collector`: it runs on a computer, where a test can't be counted. `denied`: this person may not read it. */
+    | Readonly<{ status: 'off' | 'collector' | 'denied' }>
+    | Readonly<{ status: 'unavailable'; retry: () => void }>;
 
 export const TEST_DAY_MS = 86_400_000;
 export const LONG_TEST_WEEKS = 8;

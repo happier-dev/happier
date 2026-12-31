@@ -224,7 +224,7 @@ it.each([true, false])('opens the ready change with the right Start options (cou
         });
         await screen.pressByTestIdAsync('new-change.have');
         await screen.pressByTestIdAsync('new-change.ready.offers');
-        await waitForHomeGovernance(() => expect(screen.findByTestId('visitor-start.start')).not.toBeNull());
+        await waitForHomeGovernance(() => expect(screen.findByTestId(counted ? 'visitor-start.start' : 'visitor-start.insights')).not.toBeNull());
         if (counted) {
             await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Signup completed'));
             await screen.pressByTestIdAsync('visitor-start.limits.open');
@@ -232,11 +232,13 @@ it.each([true, false])('opens the ready change with the right Start options (cou
             await screen.pressByTestIdAsync('visitor-start.limit.add');
             await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Refund requested'));
         } else {
-            expect(screen.findByTestId('visitor-start.goal')).toBeNull();
-            expect(screen.getTextContent()).toContain(t('visitorVersions.notCountedStart'));
+            expect(screen.findByTestId('visitor-start.start')).toBeNull();
+            expect(screen.getTextContent()).toContain(t('visitorVersions.startNothing'));
             expect(queries).not.toContain('names');
         }
     } finally {
+        // A window nobody closed would still stand in the next page.
+        await act(async () => { modal.spies.hideAll(); });
         await close();
     }
 });

@@ -189,7 +189,8 @@ function VersionsPage({ lifetime, demand, projectSourceId, environmentId, lens, 
     return <DeploymentTestPage key={`${changeKey}:${round ?? ''}`} lifetime={lifetime} projectSourceId={projectSourceId} demand={demand} round={round} change={change} version={selected} actions={actions} counted={counted} nowMs={nowMs} onBack={back} onOpenApproval={openApproval}
         onTakeOut={() => removeFlags([changeKey])}
         reading={settled ?? latest.reading} readOnly={readOnly}
-        onStart={() => void openTestStart({ change, version, actions, counted, numberSource, onOpenApproval: openApproval, onAddEvent })}
+        onStart={() => void openTestStart({ change, version, actions, counted, numberSource, onOpenApproval: openApproval, onAddEvent,
+            onTurnOnInsights: () => open(deploymentInsightsPath(address, 'enable')) })}
         onTurnOnInsights={() => open(deploymentInsightsPath(address, 'enable'))} />;
 }
 
