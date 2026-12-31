@@ -1,3 +1,4 @@
+import { getArtifactUseTargetV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import { mapAsyncCryptoBatchWithYield } from '@/sync/encryption/cryptoBatchYield';
 import { artifactDataKeyOpeningPurposesV1, resolveArtifactDataKeyPurposeV1, resolveArtifactLibraryItemOwnKeyPurposeV1,
     shouldSealArtifactOwnDataKeyCopyV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
@@ -70,6 +71,7 @@ import { buildArtifactReviewGraphAccountEncryptionMigration } from './buildArtif
 import { buildArtifactActionTriggerDefinitionsAccountEncryptionMigration } from './buildArtifactActionTriggerDefinitionsAccountEncryptionMigration';
 import type { ArtifactReviewGraphAccountEncryptionMigrationV1 } from '@happier-dev/protocol/artifacts/artifactAccountEncryptionMigrationV1';
 import { buildSessionOrganizationAccountEncryptionMigrationDirective } from '@/sync/ops/sessionOrganization/sessionOrganizationDisplayEnvelope';
+import { AccountEncryptionMigrationItemReadError, type AccountEncryptionMigrationItem } from './accountEncryptionMigrationItemReadError';
 import { buildAccountEncryptionMigrationAutomations } from './buildAccountEncryptionMigrationAutomations';
 import { decodeAccountStoredJsonContent, encodeAccountStoredJsonContent } from '@/sync/encryption/accountStoredJsonContent';
 import type { DiscussionAccountEncryptionInventoryV1, AccountEncryptionMigrateDiscussionsDirectiveV1 } from '@happier-dev/protocol/discussions/accountEncryptionMigration';
@@ -377,11 +379,24 @@ async function openArtifactRow(params: Readonly<{
         expectedProvenance: string | null; provenance: ArtifactRevisionProvenanceV1 | undefined }>[];
     encryption: ArtifactEncryption | null;
 }>> {
+    let item: AccountEncryptionMigrationItem = { kind: 'artifact' };
+    const setItemFromHeader = (header: Readonly<Record<string, unknown>>) => {
+        const target = getArtifactUseTargetV1({ artifactId: params.row.id, header, body: null });
+        const title = typeof header.title === 'string' ? header.title.trim() || undefined : undefined;
+        const kind = target.kind === 'prompt_doc' || target.kind === 'prompt_bundle' ? 'prompt'
+            : target.kind === 'workflow' ? 'workflow' : target.kind === 'open' ? 'document' : 'artifact';
+        item = { kind, title };
+    };
+    const cannotOpen = (cause?: unknown) => new AccountEncryptionMigrationItemReadError(item, cause);
+    const readPlainBody = (stored: string) => {
+        try {
+            return requireArtifactBody(decodePlainArtifactStoredContent(stored), params.row.id);
+        } catch (cause) {
+            throw cannotOpen(cause);
+        }
+    };
     if ((params.fromMode === 'plain') !== isPlainArtifactDataKeyMarker(params.row.dataEncryptionKey)) {
-        throw new Error(`Artifact content does not match the source Account mode (${params.row.id})`);
-    }
-    if (params.fromMode === 'plain' && params.row.provenanceDataEncryptionKey != null) {
-        throw new Error(`Plain Artifact has client private metadata key (${params.row.id})`);
+        throw cannotOpen(new Error('Artifact content does not match the source Account mode'));
     }
     const hasPrivateMetadata = params.row.provenance != null || params.row.revisions.some(revision => revision.provenance != null);
     const provenanceDataKey = params.fromMode === 'e2ee' && hasPrivateMetadata && params.row.provenanceDataEncryptionKey
@@ -390,24 +405,27 @@ async function openArtifactRow(params: Readonly<{
         : null;
     const openProvenance = (bodyVersion: number, provenance?: string | null) => openArtifactPrivateRevisionMetadata({
         mode: params.fromMode, artifactId: params.row.id, bodyVersion, provenance, dataKey: provenanceDataKey,
-    });
-    const provenance = await openProvenance(params.row.bodyVersion, params.row.provenance);
+    }).catch((cause: unknown) => { throw cannotOpen(cause); });
     if (params.fromMode === 'plain') {
+        let header: Readonly<Record<string, unknown>>;
+        try {
+            header = requireObject(decodePlainArtifactStoredContent(params.row.header), 'Artifact header');
+        } catch (cause) {
+            throw cannotOpen(cause);
+        }
+        setItemFromHeader(header);
+        if (params.row.provenanceDataEncryptionKey != null) {
+            throw cannotOpen(new Error('Plain Artifact has client private metadata key'));
+        }
         return {
             encryption: null,
-            provenance,
-            header: requireObject(
-                decodePlainArtifactStoredContent(params.row.header),
-                `Artifact header (${params.row.id})`,
-            ),
-            body: requireArtifactBody(
-                decodePlainArtifactStoredContent(params.row.body),
-                params.row.id,
-            ),
+            provenance: await openProvenance(params.row.bodyVersion, params.row.provenance),
+            header,
+            body: readPlainBody(params.row.body),
             revisions: await Promise.all(params.row.revisions.map(async revision => ({
                 bodyVersion: revision.bodyVersion,
                 expectedBody: revision.body,
-                body: requireArtifactBody(decodePlainArtifactStoredContent(revision.body), params.row.id),
+                body: readPlainBody(revision.body),
                 expectedProvenance: revision.provenance ?? null,
                 provenance: await openProvenance(revision.bodyVersion, revision.provenance),
             }))),
@@ -429,19 +447,20 @@ async function openArtifactRow(params: Readonly<{
         if (dataKey) break;
     }
     if (!dataKey) {
-        throw new Error(`Failed to open Artifact data key (${params.row.id})`);
+        throw cannotOpen(new Error('Failed to open Artifact data key'));
     }
     const artifactEncryption = new ArtifactEncryption(dataKey);
     const [openedHeader, body] = await Promise.all([
         openSealedArtifactHeader(artifactEncryption, params.row.id, params.row.header),
         artifactEncryption.decryptBody(params.row.body),
     ]);
-    if (!openedHeader || !body) {
-        throw new Error(`Failed to open Artifact (${params.row.id})`);
-    }
+    if (!openedHeader) throw cannotOpen();
+    setItemFromHeader(openedHeader.header);
+    if (!body) throw cannotOpen();
+    const provenance = await openProvenance(params.row.bodyVersion, params.row.provenance);
     const revisions = await Promise.all(params.row.revisions.map(async revision => {
         const body = await artifactEncryption.decryptBody(revision.body);
-        if (!body) throw new Error(`Failed to open Artifact revision (${params.row.id}/${revision.bodyVersion})`);
+        if (!body) throw cannotOpen();
         return { bodyVersion: revision.bodyVersion, expectedBody: revision.body, body,
             expectedProvenance: revision.provenance ?? null,
             provenance: await openProvenance(revision.bodyVersion, revision.provenance) };
@@ -914,6 +933,7 @@ export async function buildAccountEncryptionMigrationStorageDirectives(
         plainBrokerReviewAuthority?: Parameters<typeof buildAccountEncryptionMigrationAutomations>[0]['plainBrokerReviewAuthority'];
         targetWritePolicy?: Parameters<typeof buildAccountEncryptionMigrationAutomations>[0]['targetWritePolicy'];
         resolveSession?: Parameters<typeof buildAccountEncryptionMigrationAutomations>[0]['resolveSession'];
+        readAutomationTitle?: Parameters<typeof buildAccountEncryptionMigrationAutomations>[0]['readAutomationTitle'];
         stageWorkflowRunFilm?: Parameters<typeof buildAccountEncryptionMigrationAutomations>[0]['stageFilm'];
         sessionSourceCredentials: AuthCredentials;
         sessionTargetCredentials: AuthCredentials | null;
@@ -1062,7 +1082,7 @@ export async function buildAccountEncryptionMigrationStorageDirectives(
             targetAccountRecipient: params.targetAccountRecipient, targetRecipientHomeId: params.targetRecipientHomeId,
             stageFilm: params.stageWorkflowRunFilm,
             targetWritePolicy: params.targetWritePolicy, resolveSession: params.resolveSession,
-            plainBrokerReviewAuthority: params.plainBrokerReviewAuthority })
+            plainBrokerReviewAuthority: params.plainBrokerReviewAuthority, readAutomationTitle: params.readAutomationTitle })
         : undefined;
     assertAccountEncryptionMigrationScopeCurrent(params.scope);
     const savedSecretResources = params.savedSecretResources

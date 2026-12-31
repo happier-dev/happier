@@ -251,7 +251,7 @@ describe('Account-mode migration Saved Secret reseal', () => {
         ],
         openSourceDataKey: async () => null,
       }),
-    ).rejects.toThrow('saved_secret_migration_unavailable');
+    ).rejects.toMatchObject({ item: { kind: 'savedSecret', title: 'Name e2ee-token' } });
     expect(
       await buildAccountEncryptionSavedSecretResourcesDirective({
         accountId: ownerId,

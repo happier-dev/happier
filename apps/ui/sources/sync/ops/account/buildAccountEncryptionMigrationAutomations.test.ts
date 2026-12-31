@@ -6,7 +6,7 @@ import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { materializeWorkflowAcceptedSnapshotFixture } from '../../../../../../apps/server/sources/testkit/workflowAcceptedSnapshot';
 import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createE2eeAccountScopedStorageFixture, PLAIN_ACCOUNT_SCOPED_STORAGE_FIXTURE } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { admitAccountWritePolicy, deriveAccountMachineKeyFromRecoverySecret, openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext,
@@ -498,6 +498,20 @@ describe('Account transition Automation recovery', () => {
         })).toEqual([{ automationId: 'automation-old', status: 'recovered' }]);
         expect(JSON.parse(committed!)).toMatchObject({ kind: 'happier_automation_template_plain_v1',
             payload: { directory: '/repo', prompt: 'Review the release' } });
+    });
+
+    it('preserves a transport failure resolving an Automation’s retained Session', async () => {
+        const failure = new TypeError('Network request failed');
+        const resolveSession = vi.fn(async () => { throw failure; });
+        await expect(buildAccountEncryptionMigrationAutomations({
+            accountId: 'owner', fromMode: 'e2ee', toMode: 'plain', targetCredentials: null,
+            sourceStorage: { mode: 'e2ee', material: historicalMaterial,
+                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+                readPredecessorHistory: async () => null },
+            inventory: { templates: [{ ...row(AUTOMATION_TEMPLATE_V02_EXISTING_ENCRYPTED), triggerDefinitionEnvelopes: [] }], runs: [] },
+            resolveSession,
+        })).rejects.toBe(failure);
+        expect(resolveSession).toHaveBeenCalledWith('session-old');
     });
 
     it('uses authoritative Session mode rather than a stale embedded key when recovering', async () => {

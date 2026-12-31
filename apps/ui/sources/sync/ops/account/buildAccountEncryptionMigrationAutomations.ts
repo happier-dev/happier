@@ -1,3 +1,4 @@
+import { AccountEncryptionMigrationItemReadError } from './accountEncryptionMigrationItemReadError';
 import {
     AccountEncryptionMigrateAutomationsDirectiveSchema,
     type AccountEncryptionMigrateAutomationsDirective,
@@ -85,6 +86,7 @@ export async function convertAccountEncryptionMigrationTemplate(params: Readonly
     target?: Readonly<{ material: AccountScopedContentCryptoMaterial; writePolicy: AdmittedAccountWritePolicy }>;
     historicalMaterial?: AccountScopedContentCryptoMaterial;
     resolveSession?: MigrationTemplateSessionResolver;
+    onUnreadable?: () => Promise<never>;
     brokerReviewMigration?: Readonly<{ source: AccountScopedStorageContext; plainAuthority: InstalledBrokerJobAuthority }>;
 }>): Promise<string> {
     const observationOnly = parseAutomationObservationOnlyDefinitionV1(params.templateCiphertext);
@@ -117,7 +119,10 @@ export async function convertAccountEncryptionMigrationTemplate(params: Readonly
         return JSON.stringify({ ...observationOnly, templateVersion });
     }
     const envelope = tryDecodeAutomationTemplateEnvelope(params.templateCiphertext);
-    if (!envelope) throw new Error(`Invalid automation template envelope (${params.id})`);
+    if (!envelope) {
+        if (params.onUnreadable) return await params.onUnreadable();
+        throw new Error(`Invalid automation template envelope (${params.id})`);
+    }
     if (params.toMode === 'e2ee' && envelope.kind === AUTOMATION_TEMPLATE_ENVELOPE_KIND) return params.templateCiphertext;
     const historical = params.historicalMaterial ? openAutomationTemplateStoredForMigrationV1({
         templateCiphertext: params.templateCiphertext, material: params.historicalMaterial,
@@ -127,11 +132,17 @@ export async function convertAccountEncryptionMigrationTemplate(params: Readonly
         : historical && !params.decryptRaw ? { kind: 'locked' as const }
             : await resolveAutomationTemplatePayload({ templateCiphertext: params.templateCiphertext, decryptRaw: params.decryptRaw });
     if (opened.kind === 'locked') throw new AutomationTemplateEncryptionMaterialUnavailableError();
-    if (opened.kind !== 'ready') throw new Error(`Invalid automation template envelope (${params.id})`);
+    if (opened.kind !== 'ready') {
+        if (params.onUnreadable) return await params.onUnreadable();
+        throw new Error(`Invalid automation template envelope (${params.id})`);
+    }
     const stored = historical && !historical.ok ? readAutomationTemplateStoredEnvelopeV1(params.templateCiphertext) : null;
     const payload = stored ? readAutomationTemplateStoredPayloadV1(stored, opened.payload) : opened.payload;
     let template = decodeAutomationTemplate(JSON.stringify(payload));
-    if (!template) throw new Error(`Invalid automation template payload (${params.id})`);
+    if (!template) {
+        if (params.onUnreadable) return await params.onUnreadable();
+        throw new Error(`Invalid automation template payload (${params.id})`);
+    }
     if (params.toMode === 'plain' && template.existingSessionId) {
         const session = await params.resolveSession?.(template.existingSessionId);
         if (!session || session.sessionId !== template.existingSessionId) throw new AutomationTemplateEncryptionMaterialUnavailableError();
@@ -224,6 +235,7 @@ type AutomationMigrationPrerequisites = Readonly<{
     targetAccountRecipient?: VerifiedOtherResourceRecipientV1;
     targetRecipientHomeId?: string;
     resolveSession?: MigrationTemplateSessionResolver;
+    readAutomationTitle?: (automationId: string) => Promise<string | undefined>;
     stageFilm?: StageWorkflowRunFilmConversionV1;
 }>;
 
@@ -259,25 +271,40 @@ export function createAccountEncryptionMigrationAutomationConverter(params: Auto
     let targetWorkflowSnapshot: ReturnType<typeof deriveAccountScopedCryptoMaterialSnapshot> | undefined;
     const history = createAccountScopedBlobHistoryReader(params.sourceStorage.readPredecessorHistory);
     const parseStoredEnvelope = (serialized: string) => AutomationStoredContentEnvelopeV1ReadSchema.parse(JSON.parse(serialized));
-    const openEnvelope = async (envelope: ReturnType<typeof parseStoredEnvelope>, kind: AccountScopedBlobKind): Promise<unknown> => {
+    type OnUnreadable = () => Promise<never>;
+    const openEnvelope = async (envelope: ReturnType<typeof parseStoredEnvelope>, kind: AccountScopedBlobKind, onUnreadable?: OnUnreadable): Promise<unknown> => {
+        const unavailable = () => {
+            if (onUnreadable) return onUnreadable();
+            throw new Error('automation_stored_content_unavailable');
+        };
         if (params.fromMode === 'plain') {
-            if (envelope.t !== 'plain') throw new Error('automation_stored_content_unavailable');
+            if (envelope.t !== 'plain') return unavailable();
             return envelope.v;
         }
-        if (envelope.t !== 'encrypted' || !sourceMaterial) throw new Error('automation_stored_content_unavailable');
+        if (!sourceMaterial) throw new Error('automation_stored_content_unavailable');
+        if (envelope.t !== 'encrypted') return unavailable();
         const opened = await history.open({ kind, material: sourceMaterial, ciphertext: envelope.c });
-        if (!opened) throw new Error('automation_stored_content_unavailable');
+        if (!opened) return unavailable();
         return opened.value;
     };
-    const open = (serialized: string, kind: AccountScopedBlobKind) => openEnvelope(parseStoredEnvelope(serialized), kind);
+    const open = async (serialized: string, kind: AccountScopedBlobKind, onUnreadable?: OnUnreadable): Promise<unknown> => {
+        let envelope: ReturnType<typeof parseStoredEnvelope>;
+        try {
+            envelope = parseStoredEnvelope(serialized);
+        } catch (error) {
+            if (onUnreadable) return onUnreadable();
+            throw error;
+        }
+        return openEnvelope(envelope, kind, onUnreadable);
+    };
     const seal = (payload: unknown, kind: AccountScopedBlobKind): string => JSON.stringify(
         target === undefined ? { t: 'plain', v: payload } : { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
             writePolicy: target.writePolicy,
             kind, material: target.material, payload, randomBytes: getRandomBytes,
         }) },
     );
-    const convertWorkflowDefinitionPayload = async (serialized: string) => {
-        let payload = await open(serialized, 'automation_template_payload');
+    const convertWorkflowDefinitionPayload = async (serialized: string, onUnreadable?: OnUnreadable) => {
+        let payload = await open(serialized, 'automation_template_payload', onUnreadable);
         if (target === undefined && payload !== null && typeof payload === 'object' && !Array.isArray(payload)) {
             const { fixedEnvironmentOwners: _owners, ...plainPayload } = payload as Record<string, unknown>;
             payload = plainPayload;
@@ -286,7 +313,7 @@ export function createAccountEncryptionMigrationAutomationConverter(params: Auto
     };
     const convert = async (serialized: string | null, kind: AccountScopedBlobKind) =>
         serialized === null ? null : seal(await open(serialized, kind), kind);
-    const convertCurrentDefinition = async (templateCiphertext: string, expectedTemplateVersion: number): Promise<string | null> => {
+    const convertCurrentDefinition = async (templateCiphertext: string, expectedTemplateVersion: number, onUnreadable: OnUnreadable): Promise<string | null> => {
         const serializeJson = (value: unknown): string => {
             const serialized = JSON.stringify(value);
             if (serialized === undefined) throw new Error('automation_stored_content_unavailable');
@@ -304,8 +331,8 @@ export function createAccountEncryptionMigrationAutomationConverter(params: Auto
             }
             const recipe = raw as Record<string, unknown>;
             const envelope = serializeJson(recipe[field]);
-            const converted = field === 'workflow' ? await convertWorkflowDefinitionPayload(envelope)
-                : seal(await open(envelope, 'automation_template_payload'), 'automation_template_payload');
+            const converted = field === 'workflow' ? await convertWorkflowDefinitionPayload(envelope, onUnreadable)
+                : seal(await open(envelope, 'automation_template_payload', onUnreadable), 'automation_template_payload');
             return serializeJson({ ...recipe, templateVersion: expectedTemplateVersion + 1, [field]: JSON.parse(converted) });
         };
         const action = parseAutomationStoredDefinitionExecutionRecipeV1(templateCiphertext);
@@ -321,14 +348,14 @@ export function createAccountEncryptionMigrationAutomationConverter(params: Auto
     // A Session deleted since then opens nothing any more, so its schedule or Run keeps the encrypted message as it is.
     const resolveSession: MigrationTemplateSessionResolver = async sessionId =>
         await params.resolveSession?.(sessionId) ?? { sessionId, encryptionMode: 'e2ee' };
-    const convertLegacyTemplate = (id: string, templateCiphertext: string) =>
+    const convertLegacyTemplate = (id: string, templateCiphertext: string, onUnreadable?: OnUnreadable) =>
         convertAccountEncryptionMigrationTemplate({ id, templateCiphertext, toMode: params.toMode,
             decryptRaw: sourceMaterial && params.sourceStorage.readPredecessorHistory ? async ciphertext => {
                 const opened = await history.openPredecessor({ kind: 'automation_template_payload',
                     ciphertext, source: 'trusted_stored_field' });
                 return opened?.value ?? null;
             } : undefined,
-            target, historicalMaterial: sourceMaterial ?? undefined, resolveSession,
+            target, historicalMaterial: sourceMaterial ?? undefined, resolveSession, onUnreadable,
             ...(params.plainBrokerReviewAuthority ? { brokerReviewMigration: {
                 source: params.sourceStorage, plainAuthority: params.plainBrokerReviewAuthority,
             } } : {}),
@@ -353,11 +380,15 @@ export function createAccountEncryptionMigrationAutomationConverter(params: Auto
     const convertTemplates = async (rows: AccountEncryptionMigrateAutomationsInventoryResponse['templates']) => {
         const templates: AutomationMigrationPatch['templates'] = [];
         for (const row of rows) {
-            const templateCiphertext = await convertCurrentDefinition(row.templateCiphertext, row.expectedTemplateVersion)
-                ?? await convertLegacyTemplate(row.automationId, row.templateCiphertext);
+            const onUnreadable = async (): Promise<never> => {
+                const title = await params.readAutomationTitle?.(row.automationId);
+                throw new AccountEncryptionMigrationItemReadError({ kind: 'automation', title });
+            };
+            const templateCiphertext = await convertCurrentDefinition(row.templateCiphertext, row.expectedTemplateVersion, onUnreadable)
+                ?? await convertLegacyTemplate(row.automationId, row.templateCiphertext, onUnreadable);
             const triggers: typeof templates[number]['triggerDefinitionEnvelopes'] = [];
             for (const trigger of row.triggerDefinitionEnvelopes) {
-                const payload = await open(trigger.envelope, 'automation_trigger_definition');
+                const payload = await open(trigger.envelope, 'automation_trigger_definition', onUnreadable);
                 triggers.push({ ...trigger, envelope: seal(params.fromMode === 'plain'
                     ? addSavedPreviewEnvironment(row.templateCiphertext, payload) : payload, 'automation_trigger_definition') });
             }

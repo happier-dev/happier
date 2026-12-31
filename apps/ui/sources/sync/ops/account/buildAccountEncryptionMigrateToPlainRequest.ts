@@ -1,3 +1,4 @@
+import { AccountEncryptionMigrationItemReadError } from './accountEncryptionMigrationItemReadError';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import type { AccountScopedStorageContext } from '@/sync/encryption/accountStorageContext';
 import { createRecoverySelectedResealHistoryReader } from '@happier-dev/protocol/auth/recoveryHistoryV1';
@@ -63,7 +64,7 @@ export async function buildAccountEncryptionMigrateToPlainRequest(params: Readon
   settings: Settings;
   rawSettings: Readonly<Record<string, unknown>> | null;
   settingsHistory?: readonly AccountEncryptionSettingsHistoryMigrationCandidate[];
-  connectedServiceProfiles: ReadonlyArray<Readonly<{ serviceId: ConnectedServiceId; profileId: string }>>;
+  connectedServiceProfiles: ReadonlyArray<Readonly<{ serviceId: ConnectedServiceId; profileId: string; displayName?: string }>>;
   qualifiedConnectedAccounts?: readonly QualifiedConnectedAccountProfileV4[];
   automations: ReadonlyArray<Readonly<{ id: string; templateVersion: number; templateCiphertext: string }>>;
   sessionDrafts?: readonly AccountEncryptionSessionDraftMigrationCandidate[];
@@ -140,11 +141,11 @@ export async function buildAccountEncryptionMigrateToPlainRequest(params: Readon
       }
       const opened = openConnectedServiceCredentialCiphertext({ material, ciphertext: fetched.sealed.ciphertext });
       if (!opened) {
-        throw new Error(`Failed to open connected service credential (${profile.serviceId}/${profile.profileId})`);
+        throw new AccountEncryptionMigrationItemReadError({ kind: 'connectedAccount', title: profile.displayName });
       }
       const recordParsed = ConnectedServiceCredentialRecordV1Schema.safeParse(opened.value);
       if (!recordParsed.success) {
-        throw new Error(`Failed to open connected service credential (${profile.serviceId}/${profile.profileId})`);
+        throw new AccountEncryptionMigrationItemReadError({ kind: 'connectedAccount', title: profile.displayName });
       }
       const record: ConnectedServiceCredentialRecordV1 = assertConnectedServiceCredentialRecordBinding({
         binding: profile,

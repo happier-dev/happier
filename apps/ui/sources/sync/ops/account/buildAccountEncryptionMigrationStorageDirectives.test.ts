@@ -1008,7 +1008,7 @@ describe('buildAccountEncryptionMigrationStorageDirectives', () => {
         if (plain.artifacts.action !== 'migrate') throw new Error('Missing Notice conversion');
         expect(decodePlainArtifactStoredContent(plain.artifacts.items[0]!.header)).toEqual(header);
         await expect(buildAccountEncryptionMigrationStorageDirectives({ ...inputs,
-            artifacts: [{ ...row, dataKeyPurpose: 'artifact' as const }] })).rejects.toThrow('Failed to open Artifact data key');
+            artifacts: [{ ...row, dataKeyPurpose: 'artifact' as const }] })).rejects.toMatchObject({ item: { kind: 'artifact' }, cause: expect.objectContaining({ message: 'Failed to open Artifact data key' }) });
 
         const plainRow = plain.artifacts.items[0]!;
         const reprotected = await buildAccountEncryptionMigrationStorageDirectives({ ...inputs,
@@ -1486,7 +1486,7 @@ describe('buildAccountEncryptionMigrationStorageDirectives', () => {
         await expect(openArtifactPrivateRevisionMetadata({ mode: 'e2ee', artifactId, bodyVersion: 1,
             provenance: item.revisions[0]!.provenance, dataKey: key })).resolves.toEqual(provenance);
         await expect(buildAccountEncryptionMigrationStorageDirectives({ ...inputs,
-            artifacts: [{ ...row, revisions: [{ ...row.revisions[0]!, bodyVersion: 2 }] }] })).rejects.toThrow('identity mismatch');
+            artifacts: [{ ...row, revisions: [{ ...row.revisions[0]!, bodyVersion: 2 }] }] })).rejects.toMatchObject({ item: { kind: 'document' }, cause: expect.objectContaining({ message: expect.stringContaining('identity mismatch') }) });
     });
 
     it('rejects an Artifact key-marker disagreement with the persisted source Account mode before transforming retained history', async () => {
@@ -1502,7 +1502,7 @@ describe('buildAccountEncryptionMigrationStorageDirectives', () => {
             machines: [], todos: [], artifacts: [row], sessions: [], fromMode: 'e2ee', toMode: 'plain',
             sourceEncryption: encryption, targetEncryption: null,
             sessionSourceCredentials: legacyCredentials, sessionTargetCredentials: null,
-        })).rejects.toThrow('source Account mode');
+        })).rejects.toMatchObject({ item: { kind: 'artifact' }, cause: expect.objectContaining({ message: expect.stringContaining('source Account mode') }) });
     });
 
     it.each(['machines', 'artifacts', 'todos'] as const)('yields during owned %s conversion with the same census reads', async kind => {

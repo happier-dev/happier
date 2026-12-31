@@ -20229,6 +20229,14 @@ const enSettingsAccount = {
   deleteAccountCleanupFailed:
     'The Home confirmed deletion, but this device could not finish clearing local data. Reopen Happier, then sign out if this account still appears.',
   encryptionUpdateFailed: 'Failed to update encryption setting',
+  encryptionMigrationItemKinds: {
+    automation: 'Automation', automationPlural: 'Automations', artifact: 'Artifact',
+    workflowPlural: 'Workflows',
+    document: 'Document', documentPlural: 'Documents', savedSecretPlural: 'saved secrets',
+    connectedAccount: 'connected account',
+  },
+  encryptionMigrationUnreadableItemWithTitle: ({ kind, title }: { kind: string; title: string }) => `Happier can't open the ${kind} “${title}”, so your encryption setting didn't change. Delete it, then try again.`,
+  encryptionMigrationUnreadableItems: ({ kinds }: { kinds: string }) => `Happier can't open one of your ${kinds}, so your encryption setting didn't change. If you find one that doesn't open, delete it, then try again.`,
   encryptionMachineKeyUnavailable: ({ name }: { name: string }) => `Happier couldn’t open the encryption key for ${name}. Pair this Machine again or remove it from Machines, then try again.`,
   encryptionSessionOwnerUnavailable: ({ name }: { name: string }) => `Open Session “${name}” on a device that can read it, then try changing encryption again.`,
   encryptionRequestTooLarge: "This Home couldn’t switch encryption within the size or time limits for a single request.",

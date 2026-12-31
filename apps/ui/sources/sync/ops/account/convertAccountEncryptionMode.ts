@@ -1,3 +1,7 @@
+import { listAutomationDefinitions } from '@/sync/api/automations/apiAutomations';
+import { AccountEncryptionMigrationItemReadError } from './accountEncryptionMigrationItemReadError';
+import { getConnectedMetadataCatalog } from '@/sync/store/settings/connectedMetadataCatalogSnapshot';
+import { resolveConnectedServiceProfileLabel, resolveQualifiedConnectedAccountLabel } from '@/sync/domains/connectedServices/connectedServiceProfilePreferences';
 import { decryptArtifactListItems } from '@/sync/engine/artifacts/syncArtifacts';
 import { projectAccountEncryptionIdentity } from '@happier-dev/sync-client';
 import { resolveAccountScopedStorageContext } from '@/sync/encryption/accountStorageContext';
@@ -553,12 +557,20 @@ export async function convertAccountEncryptionMode(params: Readonly<{
             return null;
         }
 
+        const { labelsByKey } = getConnectedMetadataCatalog(homeScope);
         const connectedServiceProfiles = profile.connectedServicesV2.flatMap((svc) =>
             svc.profiles.map((p) => ({
                 serviceId: ConnectedServiceIdSchema.parse(svc.serviceId),
                 profileId: p.profileId,
+                displayName: resolveConnectedServiceProfileLabel({ labelsByKey, serviceId: svc.serviceId, profileId: p.profileId }) ?? undefined,
             })),
         );
+        const qualifiedConnectedAccounts = profile.connectedAccountsV4.map(account => ({
+            ...account,
+            displayName: resolveQualifiedConnectedAccountLabel({
+                labelsByKey, service: account.ref.service, accountId: account.ref.accountId,
+            }) ?? account.displayName,
+        }));
         const accountSecurity = await fetchAccountSecurity(homeRequest, params.signal);
         requireCurrentScope();
         let retainedRecipientPreparation: ReturnType<typeof readRetainedRecipient> | undefined;
@@ -962,6 +974,17 @@ export async function convertAccountEncryptionMode(params: Readonly<{
                 reviewCommentsInventory,
                 sessionOrganizationInventory,
                 automationsInventory,
+                readAutomationTitle: async automationId => {
+                    const page = await listAutomationDefinitions(credentials, { automationIds: [automationId] }, {
+                        serverId: target.serverId,
+                        request: (path, init, options) => homeRequest(path, init, { ...options, retry: 'none', recoveryRead: false }),
+                        invocationSignal: params.signal,
+                        assertCurrent: requireCurrentScope,
+                    }).catch(() => undefined);
+                    params.signal?.throwIfAborted();
+                    requireCurrentScope();
+                    return page?.automations.find(automation => automation.id === automationId)?.name;
+                },
                 stageWorkflowRunFilm,
                 plainBrokerReviewAuthority: {
                     homeId: homeAudience?.serverIdentityId, accountId, credentials,
@@ -1099,8 +1122,7 @@ export async function convertAccountEncryptionMode(params: Readonly<{
                 rawSettings,
                 settingsHistory,
                 connectedServiceProfiles,
-                qualifiedConnectedAccounts:
-                    profile.connectedAccountsV4,
+                qualifiedConnectedAccounts,
                 automations,
                 sessionDrafts,
                 authoringMemory,
@@ -1143,8 +1165,7 @@ export async function convertAccountEncryptionMode(params: Readonly<{
                 rawSettings,
                 settingsHistory,
                 connectedServiceProfiles,
-                qualifiedConnectedAccounts:
-                    profile.connectedAccountsV4,
+                qualifiedConnectedAccounts,
                 automations,
                 sessionDrafts,
                 authoringMemory,
@@ -1426,6 +1447,22 @@ export async function convertAccountEncryptionMode(params: Readonly<{
                 code: error.code,
                 cause: error,
             });
+        }
+        if (error instanceof AccountEncryptionMigrationItemReadError) {
+            const names = {
+                automation: { singular: 'settingsAccount.encryptionMigrationItemKinds.automation', plural: 'settingsAccount.encryptionMigrationItemKinds.automationPlural' },
+                artifact: { singular: 'settingsAccount.encryptionMigrationItemKinds.artifact', plural: 'artifacts.title' },
+                prompt: { singular: 'artifacts.teamReferences.kinds.prompt', plural: 'promptLibrary.prompts' },
+                workflow: { singular: 'artifacts.teamReferences.kinds.workflow', plural: 'settingsAccount.encryptionMigrationItemKinds.workflowPlural' },
+                document: { singular: 'settingsAccount.encryptionMigrationItemKinds.document', plural: 'settingsAccount.encryptionMigrationItemKinds.documentPlural' },
+                savedSecret: { singular: 'artifacts.teamReferences.kinds.savedSecret', plural: 'settingsAccount.encryptionMigrationItemKinds.savedSecretPlural' },
+                connectedAccount: { singular: 'settingsAccount.encryptionMigrationItemKinds.connectedAccount', plural: 'settings.connectedAccounts' },
+            } as const;
+            const { kind, title } = error.item;
+            const message = title
+                ? t('settingsAccount.encryptionMigrationUnreadableItemWithTitle', { kind: t(names[kind].singular), title })
+                : t('settingsAccount.encryptionMigrationUnreadableItems', { kinds: t(names[kind].plural) });
+            throw new HappyError(message, false, { cause: error });
         }
         throw error;
     } finally {
