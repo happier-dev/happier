@@ -111,6 +111,7 @@ export type SessionLifecycleActionInputById = {
         expectedStartRef: string;
         expectedFinalRef: string;
         v?: 1 | undefined;
+        includeUnattributedChanges?: boolean | undefined;
         codeOnlyTranscriptDivergenceConfirmed?: boolean | undefined;
     };
     readonly "session.handoff": {

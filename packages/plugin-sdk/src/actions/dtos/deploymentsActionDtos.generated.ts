@@ -1362,6 +1362,7 @@ export type DeploymentsActionInputById = {
         includeAskable?: true | undefined;
         includeCountedDetails?: true | undefined;
         includeSteps?: true | undefined;
+        includeAskedBy?: true | undefined;
     };
 };
 export type DeploymentsActionResultById = {
@@ -2984,6 +2985,7 @@ export type DeploymentsActionResultById = {
                 accountId: null | string;
                 publishedAtMs: number;
             };
+            askedBy?: ('phone' | 'server' | 'website')[] | undefined;
             changedByName?: null | string | undefined;
             keptOnPurpose?: boolean | undefined;
             audience?: undefined | ActionDtoShape_75caa2d259327507;
