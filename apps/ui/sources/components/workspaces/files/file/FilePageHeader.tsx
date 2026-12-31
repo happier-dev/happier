@@ -521,11 +521,12 @@ export const FilePageHeader = React.memo(function FilePageHeader(props: FilePage
     const separated = meta.length > 0 || (breadcrumb !== null && !phoneBand);
     const savedInEditor = props.savedInEditorAt != null
         ? <FilePageAttributionFact agentName={null} requesterName={null} updatedAt={props.savedInEditorAt}
-            savedInEditor separated={separated} testID="file-page-connected-editor-saved" />
+            savedInEditor separated={separated && !phoneBand} testID="file-page-connected-editor-saved" />
         : null;
     const trailingSeparated = separated || savedInEditor !== null;
-    // A phone's one line has room for what happens in the file now, or for where it lies.
+    // A phone's one line has room for what happens in the file now, for what was just saved in it, or for where it lies.
     const activityAlone = phoneBand && Boolean(props.activityFact);
+    const savedAlone = phoneBand && !activityAlone && savedInEditor !== null;
     const attribution = props.deletion ? <FilePageDeletionFact {...props.deletion} separated={trailingSeparated} />
         : props.writing ? <FilePageAttributionFact agentName={props.writing.agentName} requesterName={null} updatedAt={null}
             writing={props.writing} separated={trailingSeparated} />
@@ -545,10 +546,10 @@ export const FilePageHeader = React.memo(function FilePageHeader(props: FilePage
                     </>
                 ) : undefined}
                 leading={props.fileName ? <FileIcon fileName={props.fileName} size={18} appearance="line" /> : undefined}
-                metaLeading={activityAlone ? props.activityFact : props.activityFact ? <>{breadcrumb}{props.activityFact}</> : breadcrumb ?? undefined}
-                metaLeadingText={breadcrumb && !props.activityFact ? readFilePageCrumbsText(props.filePath!, props.breadcrumbRoot) : undefined}
-                meta={activityAlone ? undefined : meta}
-                metaTrailing={activityAlone ? undefined : savedInEditor ? <>{savedInEditor}{attribution}</> : attribution}
+                metaLeading={activityAlone ? props.activityFact : savedAlone ? undefined : props.activityFact ? <>{breadcrumb}{props.activityFact}</> : breadcrumb ?? undefined}
+                metaLeadingText={breadcrumb && !props.activityFact && !savedAlone ? readFilePageCrumbsText(props.filePath!, props.breadcrumbRoot) : undefined}
+                meta={activityAlone || savedAlone ? undefined : meta}
+                metaTrailing={activityAlone ? undefined : savedAlone ? savedInEditor : savedInEditor ? <>{savedInEditor}{attribution}</> : attribution}
                 actions={bandControls}
                 actionsFit={hosted ? 'compact' : undefined}
                 buttons={buttons}

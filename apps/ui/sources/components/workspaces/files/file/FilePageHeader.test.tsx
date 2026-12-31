@@ -1163,6 +1163,35 @@ describe('FilePageHeader', () => {
     expect(text).not.toContain('sources');
   });
 
+  it('gives what was just saved in the editor the phone\'s one line, and says it beside the folders elsewhere', async () => {
+    const { FilePageHeader } = await import('./FilePageHeader');
+    const { SurfaceStateSizeProvider } = await import('@/components/ui/surfaces/surfaceStateSize');
+    const header = React.createElement(FilePageHeader as any, {
+      fileName: 'Plan.docx',
+      filePath: 'reports/Plan.docx',
+      displayMode: 'file',
+      onDisplayMode: () => {},
+      diffMode: 'pending',
+      onDiffMode: () => {},
+      onStageFile: () => {},
+      onUnstageFile: () => {},
+      onApplySelectedLines: () => {},
+      onClearSelection: () => {},
+      selectedLineCount: 0,
+      summaryFacts: ['5.75 KB'],
+      savedInEditorAt: Date.now(),
+    });
+    const phone = await renderScreen(React.createElement(SurfaceStateSizeProvider, { size: 'phone', children: header }));
+    expect(phone.findByTestId('file-page-connected-editor-saved')).not.toBeNull();
+    expect(phone.getTextContent()).not.toContain('5.75 KB');
+    expect(phone.getTextContent()).not.toContain('reports');
+
+    const pane = await renderScreen(header);
+    expect(pane.findByTestId('file-page-connected-editor-saved')).not.toBeNull();
+    expect(pane.getTextContent()).toContain('5.75 KB');
+    expect(pane.getTextContent()).toContain('reports');
+  });
+
   it('keeps compact file actions grouped when the toolbar is narrow', async () => {
     const { FilePageHeader } = await import('./FilePageHeader');
 

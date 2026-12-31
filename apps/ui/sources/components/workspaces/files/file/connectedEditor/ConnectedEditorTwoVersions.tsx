@@ -73,5 +73,6 @@ const styles = StyleSheet.create((theme) => ({
     name: { flex: 1, minWidth: 0 },
     title: { ...Typography.variant('body', 'semiBold'), color: theme.colors.text.primary },
     from: { ...Typography.variant('meta'), color: theme.colors.text.secondary },
-    page: { flex: 1, minHeight: 0, minWidth: 0 },
+    // A viewer still loading can be taller than half the page: it never lies over the other file's buttons.
+    page: { flex: 1, minHeight: 0, minWidth: 0, overflow: 'hidden' },
 }));
