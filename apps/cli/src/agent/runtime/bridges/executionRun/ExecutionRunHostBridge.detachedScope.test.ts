@@ -122,7 +122,7 @@ describe('ExecutionRunHostBridge detached task scope', () => {
       token: `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.fixture`, encryption: null } as const);
     const people = [sessionPerson, 'contributor'];
     const layouts = people.map(accountId => WidgetAreaLayoutV1Schema.parse({
-      v: 1, surface: { serverId: homeServerIdentityId, accountId, owner: { kind: 'corePage', pageId: 'shared-catalog', area: 'start' } },
+      v: 1, surface: { serverId: homeServerIdentityId, accountId, owner: { kind: 'corePage', pageId: 'shared-catalog', area: 'start', layoutId: 'first' } },
       items: [{ kind: 'widget', instance: { v: 1, id: 'selection', definition: { kind: 'builtin', id: 'session_summary' },
         displayName: `${accountId} current widget`, bindings: { private: { kind: 'value', value: 'PRIVATE WIDGET BODY' } } } }],
     }));

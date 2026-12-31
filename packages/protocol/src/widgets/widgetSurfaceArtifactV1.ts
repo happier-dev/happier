@@ -46,12 +46,15 @@ import {
 } from './widgetPresentationV1.js';
 import { isSameWidgetDefinitionV1, projectOverviewDefaultPlacementsV1, readBuiltinWidgetDescriptorV1 } from './builtinWidgetDescriptorV1.js';
 import {
+  USAGE_SESSION_WIDGET_AREA,
+  createUsageSessionWidgetPresets,
   createUsageWidgetPresets,
   isUsageMainWidgetSurfaceV1,
   readUsagePageWidgetFollowBindingsV1,
   isUsageWidgetFollowSurfaceV1,
   type UsageWidgetPresetId,
 } from './usageWidgetPresetsV1.js';
+import { isKeptPagesSurfaceV1 } from './keptPagesV1.js';
 import { createPublicProfileWidgetAreaPresetsV1 } from './publicProfileWidgetPresetsV1.js';
 import {
   WidgetLayoutItemV1Schema,
@@ -212,11 +215,43 @@ export function resolveHostWidgetAreaPresetsV1(
     return createUsageWidgetPresets(usageNames);
   if (
     surface.owner.kind === 'corePage' &&
+    surface.owner.pageId === 'usage' &&
+    surface.owner.area === USAGE_SESSION_WIDGET_AREA
+  )
+    return createUsageSessionWidgetPresets();
+  if (
+    surface.owner.kind === 'corePage' &&
     surface.owner.pageId === 'public-profile' &&
     surface.owner.area === 'main'
   )
     return createPublicProfileWidgetAreaPresetsV1();
   return undefined;
+}
+/** A page that opens on a view has no place outside its views: naming none means its first one. */
+function nameWidgetSurfaceViewV1(surface: WidgetSurfaceRefV1): WidgetSurfaceRefV1 {
+  if (surface.artifactId || surface.owner.kind !== 'corePage' || surface.owner.layoutId || isKeptPagesSurfaceV1(surface)) return surface;
+  const first = resolveHostWidgetAreaPresetsV1(surface)?.[0];
+  // Only the App knows the views of some pages. A widget placed beside them would never be seen.
+  if (!first) throw new WidgetAreaMutationErrorV1('widget_view_required');
+  return { ...surface, owner: { ...surface.owner, layoutId: first.id } };
+}
+/** Settles the view of every place a parsed widget Action names, before it is reviewed or carried out. */
+export function nameWidgetActionViewsV1(input: unknown): unknown {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return input;
+  const settle = (holder: object): object => {
+    const parsed = WidgetSurfaceRefV1Schema.safeParse(Reflect.get(holder, 'surface'));
+    if (!parsed.success) return holder;
+    const surface = nameWidgetSurfaceViewV1(parsed.data);
+    return surface === parsed.data ? holder : { ...holder, surface };
+  };
+  let named = settle(input);
+  for (const field of ['ref', 'to']) {
+    const holder: unknown = Reflect.get(named, field);
+    if (!holder || typeof holder !== 'object') continue;
+    const settled = settle(holder);
+    if (settled !== holder) named = { ...named, [field]: settled };
+  }
+  return named;
 }
 /** Page metadata is host-owned; this lookup never accepts a caller-supplied preset. */
 export function resolveWidgetAreaPresetV1<T extends WidgetAreaPresetV1>(

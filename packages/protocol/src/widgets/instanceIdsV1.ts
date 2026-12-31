@@ -17,6 +17,11 @@ export function isWidgetSessionBoardRootActionIdV1(actionId: string | undefined)
   return actionId === WIDGET_DEFINITION_SAVE_FROM_SESSION_ACTION_ID_V1 || actionId === WIDGET_SNAPSHOT_POST_ACTION_ID_V1;
 }
 
+/** These Actions manage the views of an area themselves, so an area without a view stays an area. */
+export function isWidgetAreaLayoutActionIdV1(actionId: string): boolean {
+  return actionId.startsWith('widgets.area.layout.');
+}
+
 export const WIDGET_INSTANCE_ACTION_IDS_V1 = [
   WIDGET_CATALOG_LIST_ACTION_ID_V1, WIDGET_ITEM_LIST_ACTION_ID_V1, 'widgets.item.add', WIDGET_REMOVE_ACTION_ID_V1,
   'widgets.item.move', 'widgets.item.rename', 'widgets.item.size.set', 'widgets.item.frame.set',

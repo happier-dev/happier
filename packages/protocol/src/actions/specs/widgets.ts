@@ -4,6 +4,7 @@ import { phrase } from './approvalPhrase.js';
 
 import type { ApprovalPresentationContext, PreNormalizedActionSpec } from '../actionSpecs.js';
 import type { InputFieldHint } from '../../inputs/inputFields.js';
+import { resolveHostWidgetAreaPresetsV1, resolveWidgetAreaPresetV1 } from '../../widgets/widgetSurfaceArtifactV1.js';
 import { WIDGET_SIZE_ORDER_V1, WidgetGroupWidthV1Schema, WidgetProjectAreaV1Schema } from '../../widgets/widgetPresentationV1.js';
 import {
   WIDGET_INSTANCE_ACTION_IDS_V1, WidgetInstanceActionInputSchemasV1, WidgetInstanceActionOutputSchemasV1,
@@ -75,7 +76,7 @@ const WIDGET_LAYOUT_FRAGMENT_ACTION_COPY = {
 
 // Presentation of the existing Action schemas, not a second value/admission owner.
 const surfaceField = { path: 'surface', title: 'Widget surface', widget: 'json', required: true,
-  description: 'Qualified target with serverId, accountId and owner. Public profile layouts and presets use owner:{kind:"corePage",pageId:"public-profile",area:"main",layoutId}. For a named area layout, include owner.layoutId; discover layouts with widgets.area.layout.list. Public profile layout edits stay private until reviewed Publish or Apply.' } as const satisfies InputFieldHint;
+  description: 'Qualified target with serverId, accountId and owner. Public profile layouts and presets use owner:{kind:"corePage",pageId:"public-profile",area:"main",layoutId}. For a named area layout, include owner.layoutId; discover layouts with widgets.area.layout.list. Without owner.layoutId, a page is its first view. Public profile layout edits stay private until reviewed Publish or Apply.' } as const satisfies InputFieldHint;
 const refField = { path: 'ref', title: 'Widget or group', widget: 'json', required: true,
   description: 'Qualified surface and instanceId from widgets.item.list. A group uses its group id as instanceId.' } as const satisfies InputFieldHint;
 const accountField = { path: 'account', title: 'Library Account', widget: 'json', required: true,
@@ -121,6 +122,8 @@ function widgetSurfaceApprovalLabel(surface: ReturnType<typeof readWidgetActionS
   if (!surface) return phrase(context, 'the selected surface');
   const owner = surface.owner;
   if (owner.kind === 'corePage') {
+    const view = resolveWidgetAreaPresetV1(surface, resolveHostWidgetAreaPresetsV1(surface));
+    if (view) return `${sentenceCaseIdentifier(owner.pageId, 'Page')} · ${view.name}`;
     return phrase(context, '{page} · {area} area', {
       page: sentenceCaseIdentifier(owner.pageId, 'Page'), area: sentenceCaseIdentifier(owner.area, 'Main'),
     });

@@ -110,11 +110,15 @@ export function useCorePageWidgetAreaBinding<C extends WidgetSurfaceContext>(inp
                 const pending = executeAreaOperation(operation, signal, admitted);
                 return pluginUiWidgetAreaOperationHasOutwardEffectV1(operation) ? trackLayoutWrite(pending) : pending;
             } } : null;
+        /** Leaving a deleted view names no other one: the page then shows its first view. */
+        const shownView = (target: WidgetSurfaceRefV1): WidgetSurfaceRefV1 => {
+            const defaultId = input.preset?.id ?? input.presets?.[0]?.id;
+            return target.owner.kind === 'corePage' && !target.owner.layoutId && defaultId
+                ? { ...target, owner: { ...target.owner, layoutId: defaultId } } : target;
+        };
         const selectionOwner: WidgetAreaLayoutSelectionOwner | null = surface ? { surface, isCurrent: isSelectionCurrent, providedContext: widgetProvidedContext(input.context),
             read: (target, signal) => {
-                const defaultId = input.preset?.id ?? input.presets?.[0]?.id;
-                const destination = target.owner.kind === 'corePage' && !target.owner.layoutId && defaultId
-                    ? { ...target, owner: { ...target.owner, layoutId: defaultId } } : target;
+                const destination = shownView(target);
                 const admission = readAdmittedWidgetAreaLayout(destination, input.context, lifetime, presets);
                 if (admission) {
                     readHandoff.cancel();
@@ -123,10 +127,12 @@ export function useCorePageWidgetAreaBinding<C extends WidgetSurfaceContext>(inp
                 return readHandoff.offer(destination, handoffBinding, signal, readSignal =>
                     execute('widgets.item.list', { surface: destination }, readSignal, input.context, isSelectionCurrent));
             },
-            select: target => {
+            select: requested => {
+                const target = shownView(requested);
                 if (target.owner.kind === 'corePage') setSelected({ serverId: target.serverId, accountId: target.accountId,
                     pageId: input.pageId, area: input.area, layoutId: target.owner.layoutId, routeLayoutId: input.initialLayoutId });
-                if (target.owner.kind === 'corePage' && target.owner.layoutId) input.onSelectLayout?.(target.owner.layoutId);
+                // Only a chosen view belongs in the address; a deletion elsewhere must not steer the page on top.
+                if (requested.owner.kind === 'corePage' && requested.owner.layoutId) input.onSelectLayout?.(requested.owner.layoutId);
             },
         } : null;
         const resetPreset = async (target = surface) => {

@@ -603,6 +603,32 @@ it.each(['public-profile', 'usage'])('creates and selects a copied view through 
     } finally { await screen.unmount(); }
 });
 
+it('shows the first view after the view on screen is deleted', async () => {
+    setActionPolicy(normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: {
+        'widgets.area.layout.create': ['ui'], 'widgets.area.layout.delete': ['ui'] } }));
+    const input = { serverId: runtime.serverId, pageId: 'usage', area: 'main', context: {}, presets: createUsageWidgetPresets(),
+        onSelectLayout: vi.fn() };
+    const hook = await renderHook(() => {
+        const binding = useCorePageWidgetAreaBinding(input);
+        return { binding, area: useWidgetAreaLayout(binding.port!, input.context) };
+    });
+    try {
+        await act(async () => { expect(await hook.getCurrent().binding.createLayout('mine', 'Mine')).toMatchObject({ ok: true }); });
+        await act(async () => { expect(await hook.getCurrent().binding.selectLayout('mine')).toMatchObject({ ok: true }); });
+        await vi.waitFor(() => expect(hook.getCurrent().area.state).toMatchObject({ status: 'ready', surface: { owner: { layoutId: 'mine' } } }));
+        const { binding } = hook.getCurrent();
+        await act(async () => {
+            const read = await binding.port!.execute({ actionId: 'widgets.item.list' });
+            const { revision } = WidgetInstanceActionOutputSchemasV1['widgets.item.list'].parse(read.ok ? read.result : null);
+            expect(await binding.executeLayoutAction('widgets.area.layout.delete', { surface: binding.surface!, expectedRevision: revision ?? null }))
+                .toMatchObject({ ok: true });
+        });
+        await vi.waitFor(() => expect(hook.getCurrent().area.state).toMatchObject({ status: 'ready',
+            surface: { owner: { layoutId: 'overview' } }, items: input.presets[0]!.items }));
+        expect(input.onSelectLayout.mock.calls).toEqual([['mine']]);
+    } finally { await hook.unmount(); }
+});
+
 it('reports the typed refusal when a new view is created but cannot be selected', async () => {
     setActionPolicy(normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { 'widgets.area.layout.create': ['ui'] }, actions: {
         'widgets.area.layout.select': { disabledSurfaces: ['ui'] },
@@ -886,7 +912,7 @@ it.each(['desktop dismissal', 'phone Done', 'bound phone dismissal'] as const)(
     const phone = dismissal !== 'desktop dismissal';
     const originalDimensions = Dimensions.get('window');
     const dimensions = phone ? vi.spyOn(Dimensions, 'get').mockReturnValue({ ...originalDimensions, width: 390, height: 844 }) : null;
-    const input = { serverId: runtime.serverId, pageId: 'usage', area: 'main', context: {} };
+    const input = { serverId: runtime.serverId, pageId: 'usage', area: 'main', context: {}, presets: [{ id: 'overview', name: 'Overview', items: [] }] };
     let ready = false;
     let reload!: ReturnType<typeof useWidgetAreaLayout>['reload'];
     function Area() {

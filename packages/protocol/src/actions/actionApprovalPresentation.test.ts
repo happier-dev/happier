@@ -1300,6 +1300,10 @@ describe('approval field presentation', () => {
     expect(getActionSpec('widgets.item.add').approvalPresentation?.summary(input)).toBe(
       'Add “Qaf1 Usage b” (small) to Usage · Main area.',
     );
+    expect(getActionSpec('widgets.item.add').approvalPresentation?.summary({ ...input,
+      surface: { ...input.surface, owner: { ...input.surface.owner, layoutId: 'how-you-work' } } })).toBe(
+      'Add “Qaf1 Usage b” (small) to Usage · How you work.',
+    );
   });
 
   it('uses captured widget and page names while keeping plugin routing operands technical', () => {

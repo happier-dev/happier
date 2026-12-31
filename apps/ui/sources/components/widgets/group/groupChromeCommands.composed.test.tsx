@@ -115,13 +115,15 @@ it('shares keep-flow opening, the save-name draft and cancel while retiring hidd
 });
 
 it('opens the real Usage group menu and empty-slot Add through their mounted presentation commands', async () => {
-    const saved = WidgetAreaLayoutV1Schema.parse({ v: 1, surface: scope(), items: [group] });
-    area = createLayoutArtifactHttpBoundary('viewer', { artifactId: buildWidgetSurfaceArtifactIdV1(scope()), kind: 'widget-area-layout.v1',
+    const page = scope();
+    const surface = { ...page, owner: { ...page.owner, layoutId: 'overview' } };
+    const saved = WidgetAreaLayoutV1Schema.parse({ v: 1, surface, items: [group] });
+    area = createLayoutArtifactHttpBoundary('viewer', { artifactId: buildWidgetSurfaceArtifactIdV1(surface), kind: 'widget-area-layout.v1',
         defaultLayout: saved, parseLayout: value => WidgetAreaLayoutV1Schema.parse(value), buildHeader: buildWidgetSurfaceArtifactHeaderV1 });
     area.seed(saved);
     const context = {};
     function Area() {
-        const binding = useCorePageWidgetAreaBinding({ serverId, pageId: 'usage', area: 'main', context });
+        const binding = useCorePageWidgetAreaBinding({ serverId, pageId: 'usage', area: 'main', initialLayoutId: 'overview', context });
         return <WidgetArea port={binding.port} context={context} geometry="grid" columnLayout={{ columns: 2, gap: 16 }} title="Widgets"
             surfaceName="Usage" organize={{ active: true, onChange: () => {} }} testID="usage" />;
     }

@@ -26,7 +26,7 @@ it('prepares provider input with the requester Widget title and a typed cross-pe
   const requester = h.requester.bootstrap.attribution.accountId;
   const requesterToken = h.requester.bootstrap.credentials.token;
   const layout = WidgetAreaLayoutV1Schema.parse({ v: 1, surface: { serverId, accountId: requester,
-    owner: { kind: 'corePage', pageId: 'shared-catalog', area: 'start' } }, items: [{ kind: 'widget', instance: {
+    owner: { kind: 'corePage', pageId: 'shared-catalog', area: 'start', layoutId: 'first' } }, items: [{ kind: 'widget', instance: {
     v: 1, id: 'selection', definition: { kind: 'builtin', id: 'session_summary' }, displayName: 'Requester widget',
     bindings: { private: { kind: 'value', value: 'PRIVATE WIDGET BODY' } },
   } }] });

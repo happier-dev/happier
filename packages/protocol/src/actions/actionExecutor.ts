@@ -404,7 +404,8 @@ import { isWorkBoardActionIdV1 } from '../boards/actionIdsV1.js';
 import { WorkBoardActionInputSchemasV1 } from '../boards/actionsV1.js';
 import { HOME_HUB_LAYOUT_ACTION_IDS, HomeHubLayoutUpdateInputSchema } from './specs/homeHub.js';
 import { WidgetInstanceActionIdV1Schema, WidgetInstanceActionInputSchemasV1, WidgetSurfaceReadV1Schema, readWidgetActionSurfaceV1, readWidgetActionDestinationV1, readWidgetCatalogBoundSessionV1 } from '../widgets/actionsV1.js';
-import { WIDGET_GROUP_ADD_ACTION_ID_V1 } from '../widgets/instanceIdsV1.js';
+import { WIDGET_GROUP_ADD_ACTION_ID_V1, isWidgetAreaLayoutActionIdV1 } from '../widgets/instanceIdsV1.js';
+import { WidgetAreaMutationErrorV1, nameWidgetActionViewsV1 } from '../widgets/widgetSurfaceArtifactV1.js';
 import { executeWidgetInstanceActionV1, admitWidgetGroupConfigurationV1, admitWidgetInstanceConfigurationV1, admitWidgetInstanceSizeV1, isWidgetAdmissionUndecidableHereV1, readWidgetActionSurfacePortV1 } from '../widgets/executeWidgetInstanceActionV1.js';
 import { getWidgetSizeFootprintV1, supportsWidgetGroupsV1, WIDGET_SIZE_ORDER_V1 } from '../widgets/widgetPresentationV1.js';
 import { clientActionUnavailable } from './clientDispatchV1.js';
@@ -4694,6 +4695,16 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       ?? (actionId === 'session.spawn_new' && readRecord(parsed.data).discussionParticipant !== undefined
         ? projectDiscussionModelParticipantLaunchV1(admitSessionSpawnNewActionInputV2(parsed.data as z.infer<typeof SessionSpawnNewMachineActionInputV2Schema>)) : undefined);
     admittedInput = redactMemoryActionInput(actionId, parsed.data);
+    if (isActionFamilyId(actionId, WidgetInstanceActionIdV1Schema) && !isWidgetAreaLayoutActionIdV1(actionId)) {
+      try {
+        const named = nameWidgetActionViewsV1(admittedInput);
+        if (named !== admittedInput) parsed = { success: true as const, data: admittedInput = named };
+      } catch (error) {
+        if (!(error instanceof WidgetAreaMutationErrorV1)) throw error;
+        return { ok: false, errorCode: error.code,
+          error: 'Name the view this page should show it on: set owner.layoutId. widgets.area.layout.list shows the saved views; a page nobody has changed yet has none.' };
+      }
+    }
     if (actionId === 'doc.edit.propose' && !existingAdmission) {
       const proposal = await prepareDocEditProposalInputV1(admittedInput, ctx, deps,
         options?.sameHome ?? ((left, right) => isSameHome(left, right, ctx)));
