@@ -1,3 +1,4 @@
+import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { deriveArtifactExcerptV1 } from '@happier-dev/protocol/artifacts/artifactExcerptV1';
 import type { ArtifactHtmlBundleV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
 
@@ -10,7 +11,7 @@ import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAcco
 const PICTURE_MAX_BYTES = 48 * 1024;
 
 export const STILL_PAGE_MIME = 'text/html';
-/** The Home gives this reader none of the entry, or it is gone. */
+/** The Home gives this reader none of the entry, they hold no key to it, or it is gone. */
 export const PICTURE_WITHHELD = 'not_found';
 /** Read, and there is nothing to draw: the icon stays and it isn't read again. */
 const NOTHING_TO_DRAW = { text: '', mimeType: 'text/plain' } as const;
@@ -23,6 +24,13 @@ export async function buildStillPage(bundle: ArtifactHtmlBundleV1): Promise<stri
     const { body } = new DOMParser().parseFromString(html, 'text/html');
     for (const unseen of body.querySelectorAll('script, style, noscript, template')) unseen.remove();
     return body.textContent?.trim() || body.querySelector('img, svg, picture') ? html : '';
+}
+
+/** The Home has it for this person, but they hold no key. Any other failure may pass by itself. */
+function holdsNoKey(error: unknown): boolean {
+    const details = parseActionExecuteFailure(error)?.details;
+    const reason = details && typeof details === 'object' ? Reflect.get(details, 'reason') : null;
+    return reason === 'key_not_held' || reason === 'plain_account';
 }
 
 let turn: Promise<unknown> = Promise.resolve();
@@ -42,7 +50,10 @@ export function readArtifactPicture(entry: Readonly<{ artifactId: string; bodyVe
     canDrawPages: boolean, signal: AbortSignal): Promise<ResourceFilePreviewBytes> {
     return inTurn(signal, async () => {
         const { readArtifactViewThroughAction } = await import('@/sync/ops/actions/defaultActionExecutor');
-        const read = await readArtifactViewThroughAction(entry.artifactId, lifetime.scope, signal, { bodyVersion: entry.bodyVersion });
+        const read = await readArtifactViewThroughAction(entry.artifactId, lifetime.scope, signal, { bodyVersion: entry.bodyVersion }).catch((error: unknown) => {
+            if (holdsNoKey(error)) return null;
+            throw error;
+        });
         signal.throwIfAborted();
         if (!read) throw Object.assign(new Error('artifact_picture_unavailable'), { code: PICTURE_WITHHELD });
         const { artifact, binaryBytes, htmlPreview } = read;

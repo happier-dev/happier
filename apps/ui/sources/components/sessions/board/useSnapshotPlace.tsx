@@ -7,11 +7,11 @@ import { reachesOnlyAccount, useDiscussionReviewedAudience } from '@/components/
 import { DiscussionAudienceLine } from '@/components/discussions/DiscussionAudienceLine';
 import { discussionFailureLabel, readersWithoutKeyLabel } from '@/components/discussions/discussionFailureLabel';
 import { DiscussionRowMark, readDiscussionRowSecondLine } from '@/components/discussions/discussionRowContent';
+import { describeCopyClosedTo, useCopyReaders, withWhatTheyDo } from '@/components/discussions/useCopyReaders';
 import { useWritableDiscussions } from '@/components/discussions/useWritableDiscussions';
 import { usePluginUiPeopleDirectory } from '@/components/plugins/surfaces/usePluginUiPeopleDirectory';
 import { useAccountEncryptionMode } from '@/components/settings/account/useAccountEncryptionMode';
 import { documentShareRefusal } from '@/components/sharing/documents/documentShareRefusal';
-import { useShareRecipientReadiness } from '@/components/sharing/useShareRecipientReadiness';
 import { Avatar } from '@/components/ui/avatar/Avatar';
 import type { DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { FlowSelectField } from '@/components/ui/forms/dropdown/FlowSelectField';
@@ -19,7 +19,7 @@ import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
-import { createDiscussionEditionPost, createPersonEditionPost, readerName, readPersonAudience, recipientsOf, type TaskReturnEdition } from '@/sync/ops/discussions/returnTaskEdition';
+import { createDiscussionEditionPost, createPersonEditionPost, readPersonAudience, type TaskReturnEdition } from '@/sync/ops/discussions/returnTaskEdition';
 import { t } from '@/text';
 import { joinList } from '@/utils/text/joinList';
 
@@ -30,9 +30,6 @@ const personRow = (accountId: string) => `person:${accountId}`;
 /** The menu asks for a search only once its rows no longer fit at a glance. */
 const SEARCH_FROM = 8;
 const PERSON_MARK_PX = 20;
-
-/** More of them than this are counted. */
-const CLOSED_NAMED = 3;
 
 /** `handle`: said after the name where two people share it. */
 type Somebody = Readonly<{ accountId: string; name: string; handle: string | null }>;
@@ -66,12 +63,9 @@ export function useSnapshotPlace(account: ServerAccountScope) {
     const discussionMode = useAccountEncryptionMode({ binding: useServerCredentialAccountScopeBinding(account.serverId).binding, enabled: chosen !== null });
     // For one person the audience read asked for the mode already, and its Retry asks again.
     const accountMode = !person ? discussionMode : audience.status !== 'ready' ? null : audience.preview.homeReadable ? 'plain' : 'e2ee';
-    const readers = React.useMemo(() => audience.status !== 'ready' ? []
-        : [...recipientsOf(audience.roster, account.accountId)].map(([key, ref]) => ({ key, ref })), [account.accountId, audience]);
-    const readiness = useShareRecipientReadiness(account, readers, audience);
-    // Whom the copy stays closed to. They get none, and the window says so before anything goes out.
-    const closed = React.useMemo(() => readers.filter(({ key }) => readiness.get(key)?.readyCount === 0), [readers, readiness]);
-    const nobodyOpens = closed.length > 0 && closed.length === readers.length;
+    // They get the copy too, and the window says before anything goes out who can't open it.
+    const { readers, readiness, closedTo, unsaid } = useCopyReaders(account, audience);
+    const nobodyOpens = closedTo.size > 0 && closedTo.size === readers.length;
     const [problem, setProblem] = React.useState<Readonly<{ reason: string; others: string | null }> | null>(null);
     // Where people can open a copy although its message isn't there. That stays so until the window closes, wherever the next one goes.
     const [openIn, setOpenIn] = React.useState<OpenPlaces>(new Map());
@@ -105,8 +99,8 @@ export function useSnapshotPlace(account: ServerAccountScope) {
             posts.current.set(key, send);
             setProblem(null);
             result = await send({ shown: audience.roster, reviewedAudience: audience.receipt, prepare,
-                // Only whom the window named is left out. In an encrypted Discussion it names nobody, so somebody without a key stops the post.
-                leftOut: audience.preview.homeReadable ? new Set(closed.map(({ key }) => key)) : undefined,
+                // Anybody else who holds no key at the press stops the post.
+                closedTo,
                 readCurrent: () => repository.participants(discussionId, undefined, true, audience.receipt) });
         }
         if (result.kind === 'posted') return result;
@@ -124,7 +118,7 @@ export function useSnapshotPlace(account: ServerAccountScope) {
         // Who can read it now has to be seen before the next press.
         if (code === 'discussion_audience_changed' || result.withoutKey) retry();
         return { kind: 'failed', message: [reason, others ?? (shared ? openCopyLabel(new Map([[at, { place, opened: shared }]])) : null)].filter(Boolean).join(' ') };
-    }, [at, audience, closed, discussionId, place, repository, retry, scope]);
+    }, [at, audience, closedTo, discussionId, place, repository, retry, scope]);
 
     const items = React.useMemo((): readonly DropdownMenuItem[] => [
         { id: ONLY_YOU, title: t('friends.peopleTeamOnlyYou'), subtitle: t('memoryContext.memory.accessPrivate'),
@@ -144,12 +138,9 @@ export function useSnapshotPlace(account: ServerAccountScope) {
     if (!offered && (discussions.length > 0 || people.length > 0 || directory.status === 'failed')) setOffered(true);
     // The window's foot names this person as the only one who sees it. What is left to say is whether the Home can read it too.
     const namedBelow = person !== null && audience.status === 'ready' && reachesOnlyAccount(audience.preview, account.accountId, person.accountId, audience.cannotOpen);
-    // Whoever can't read an encrypted Discussion doesn't see the title there either, so this sentence isn't true of them.
-    const closedSaid = !place || audience.status !== 'ready' || closed.length === 0 ? null
-        : nobodyOpens ? place.kind === 'person' ? t('keptPages.snapshotPersonCantOpen', { name: place.name }) : t('keptPages.snapshotNobodyOpens', { title: place.title })
-            : !audience.preview.homeReadable ? null
-                : closed.length > CLOSED_NAMED ? t('keptPages.snapshotManyCantOpen', { count: closed.length })
-                    : t('keptPages.snapshotCantOpen', { count: closed.length, names: joinList(closed.map(({ ref }) => readerName(audience.roster, ref) ?? t('session.collaboration.unnamed'))) });
+    const closedSaid = !place || audience.status !== 'ready' ? null
+        : nobodyOpens ? withWhatTheyDo(place.kind === 'person' ? t('keptPages.snapshotPersonCantOpen', { name: place.name }) : t('keptPages.snapshotNobodyOpens', { title: place.title }), unsaid)
+            : describeCopyClosedTo(unsaid);
     return {
         /** The Discussion or the person chosen, or null when only the person themselves sees it. */
         place,
@@ -158,7 +149,7 @@ export function useSnapshotPlace(account: ServerAccountScope) {
         nobodyOpens,
         /** Everybody there, or the one person, can open it for certain. Of an encrypted Account's copy that takes an answer about each person's key. */
         everybody: place !== null && audience.status === 'ready' && !audience.preview.includesFutureTeamMembers
-            && (accountMode === 'plain' || accountMode === 'e2ee' && readers.every(({ key }) => readiness.get(key)?.readyCount === 1)),
+            && closedTo.size === 0 && (accountMode === 'plain' || accountMode === 'e2ee' && readers.every(({ key }) => readiness.get(key)?.readyCount === 1)),
         problem: problem?.reason ?? null,
         openAlready: problem?.others ?? openCopyLabel(openIn),
         /** Something about who reads it stands under the field; other words, when more is known. */

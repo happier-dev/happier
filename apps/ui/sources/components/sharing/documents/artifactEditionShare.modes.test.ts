@@ -37,6 +37,7 @@ import type { ResourceDataKey } from '@/sync/encryption/resourceDataKey';
 import { resourceStoredContentContext } from '@/sync/encryption/resourceStoredContent';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
+import { readDiscussionUnableReaders } from '@/components/discussions/discussionAudience';
 import { sharePrincipalKey } from '../sharePrincipalPresentation';
 import { createArtifactEditionShare } from './artifactEditionShare';
 
@@ -125,7 +126,9 @@ it.each([
     let readerKey: 'held' | 'none' | 'unknown' | 'unreachable' = 'held';
     const keyQuestions: string[] = [];
     const stranger = 'edition-stranger';
-    // Reads the plain Discussion, and never holds a key to what an encrypted Account shares.
+    // The Home can't answer the stranger's access just now, rather than refusing it.
+    let accessFails = false;
+    // Is in the Discussion, and never holds a key to what an encrypted Account shares.
     const keyless = 'edition-keyless';
     const envelopes = new Map<string, ArtifactRecipientKeyEnvelopeCommitInputV1['recipientKeyEnvelopes'][number]>();
     const shareRecord = createAccountKvHttpFixture();
@@ -139,14 +142,17 @@ it.each([
             dataEncryptionKey: artifact.dataEncryptionKey, callerDataEncryptionKey: artifact.dataEncryptionKey,
             provenanceDataEncryptionKey: artifact.provenanceDataEncryptionKey ?? null,
             callerProvenanceDataEncryptionKey: artifact.provenanceDataEncryptionKey ?? null,
-            recipients: boundary.readGrants(artifact.id).length ? [{ recipientAccountId: reader, ...recipient.projection,
+            recipients: !boundary.readGrants(artifact.id).length ? [] : readerKey === 'none' ? [{ recipientAccountId: reader,
+                contentKey: { status: 'unavailable', reason: 'encryption_setup_required' }, contentPublicKeyFingerprint: null,
+                encryptedDataKey: null, encryptedProvenanceDataKey: null, recipientContentPublicKeyFingerprint: null,
+            }] : [{ recipientAccountId: reader, ...recipient.projection,
                 contentKey: { status: 'available', accountSigningPublicKey: classicalRecipient.publicKey,
                     contentPublicKey: encodeBase64(classicalRecipient.contentPublicKey),
                     contentPublicKeySignature: encodeBase64(classicalRecipient.contentPublicKeySig) },
                 contentPublicKeyFingerprint: recipient.verified.bindingFingerprint, encryptedDataKey: envelope?.encryptedDataKey ?? null,
                 encryptedProvenanceDataKey: envelope?.encryptedProvenanceDataKey ?? null,
                 recipientContentPublicKeyFingerprint: envelope?.recipientContentPublicKeyFingerprint ?? null,
-            }] : [],
+            }],
         };
     }
     function projectRecipientRead(artifact: Artifact, envelope: ArtifactRecipientKeyEnvelopeCommitInputV1['recipientKeyEnvelopes'][number]) {
@@ -209,7 +215,8 @@ it.each([
             return Response.json({ user: { id, firstName: 'Reader', lastName: null, avatar: null, username: id, bio: null, badges: [], status: 'friend', publicKey: null,
                 recipientEnvelopeReadiness: readerKey === 'held' && id !== keyless ? { status: 'available' } : { status: 'unavailable', reason: 'plain_account' } } });
         }
-        if (/\/access\/grants$/u.test(path) && String(init?.body).includes(stranger)) return Response.json({ error: 'artifact_subject_ineligible' }, { status: 403 });
+        if (/\/access\/grants$/u.test(path) && String(init?.body).includes(stranger)) return accessFails
+            ? Response.json({ error: 'internal' }, { status: 500 }) : Response.json({ error: 'artifact_subject_ineligible' }, { status: 403 });
         if (path === '/v1/account/encryption') return Response.json({ mode, updatedAt: 0 });
         if (path === '/v2/account/settings') return Response.json({ content: null, version: 0 });
 
@@ -219,7 +226,8 @@ it.each([
             if (path.endsWith('/messages') && method === 'POST') {
                 openedId = boundary.list().map(row => row.id).find(id => id !== sourceId)!;
                 // Whoever reads the message has to be able to open what it names.
-                expect(boundary.readGrants(openedId).map(grant => grant.principal)).toEqual([{ kind: 'account', accountId: reader }]);
+                expect(boundary.readGrants(openedId).map(grant => grant.principal)).toEqual(
+                    (mode === 'e2ee' ? [reader, keyless] : [reader]).map(accountId => ({ kind: 'account', accountId })));
                 if (posting.response === 'archived') return Response.json({ error: 'discussion_archived' }, { status: 409 });
                 const body = JSON.parse(String(init?.body)) as { localId: string; content: unknown };
                 posting.messages.push({ localId: body.localId, content: body.content });
@@ -402,6 +410,10 @@ it.each([
             if (mode === 'e2ee' && !suffix && requestAccount === reader && envelope)
                 return Response.json(projectArtifactBoundaryReadRow(projectRecipientRead(row, envelope)));
         }
+        if (path === '/v1/artifacts/access/recipients/owed') return Response.json({ nextCursor: null, items: boundary.list().flatMap(({ id }) => {
+            const census = envelopes.has(id) ? null : recipientCensus(boundary.read(id)!);
+            return census?.recipients.length ? [census] : [];
+        }) });
         if (mode === 'e2ee' && path === '/v1/artifacts/read')
             return createArtifactReadBatchHttpResponse(JSON.parse(String(init?.body)), artifactId => {
                 const artifact = boundary.read(artifactId);
@@ -426,9 +438,9 @@ it.each([
             participants: [],
         };
         const share = createTaskReturnEditionApproval(scope);
-        const approve = (roster: Pick<typeof shown, 'grants'> = shown) => share({
-            shown: { ...shown, ...roster }, reviewedAudience: 'shown', omitted: new Set(),
-            editions: [{ artifactId: sourceId, bodyVersion: 2, copyId, title, mime: header.mime }],
+        const approve = (roster: Pick<typeof shown, 'grants'> = shown, closedTo?: ReadonlySet<string>, id = copyId) => share({
+            shown: { ...shown, ...roster }, reviewedAudience: 'shown', omitted: new Set(), closedTo,
+            editions: [{ artifactId: sourceId, bodyVersion: 2, copyId: id, title, mime: header.mime }],
             readCurrent: async () => ({ kind: 'succeeded', value: { ...shown, ...roster, audiencePreview: {
                 reviewedAudience: 'next', matchesReviewedAudience: true, homeReadable: false,
                 namedReaders: [{ accountId: reader, name: 'Bob' }], hasUnnamedReaders: false, includesFutureTeamMembers: false,
@@ -447,16 +459,39 @@ it.each([
             .rejects.toMatchObject({ opened: true, reader: { name: 'Helena', person: true }, failure: { errorCode: 'artifact_subject_ineligible' } });
         expect(boundary.readGrants(copyId).map(grant => grant.principal)).toEqual([recipients[0]]);
         expect(await approve()).toEqual({ narrowedInput: { reviewedAudience: 'shown' } });
+        // Named in the review, Bob without a key doesn't stop the answer.
+        readerKey = 'none';
+        const later = '55555555-5555-4555-8555-555555555555';
+        // Neither does a stranger to whom the Home gives no access at all.
+        const apart = { kind: 'account', accountId: stranger } as const;
+        const approveApart = () => approve({ grants: [...shown.grants, { ...shown.grants[0]!, principal: apart as never, display: { name: 'Helena' } as never }] },
+            new Set([sharePrincipalKey(recipients[0]), sharePrincipalKey(apart)]), later);
+        // But a Home that fails to give somebody access stops it by name: that person would be left out without anybody knowing.
+        accessFails = true;
+        await expect(approveApart()).rejects.toMatchObject({ opened: false, reader: { name: 'Helena', person: true }, failure: { errorCode: 'artifact_access_failed' } });
+        accessFails = false;
+        expect(await approveApart()).toEqual({ narrowedInput: { reviewedAudience: 'shown' } });
+        expect(boundary.readGrants(later).map(grant => grant.principal)).toEqual([recipients[0]]);
+        expect(envelopes.has(later)).toBe(false);
+        // Once he finished the setup, the owner's App sends the key at its next wake. What follows opens this copy as him, without another post.
+        readerKey = 'held';
+        const { prepareOwedArtifactRecipientKeys } = await import('@/sync/engine/artifacts/syncArtifacts');
+        const { Encryption } = await import('@/sync/encryption/encryption');
+        await prepareOwedArtifactRecipientKeys({ credentials: ownerCredentials, serverId: home.id, encryption: await Encryption.create(ownerSecret), artifactDataKeys: new Map() });
+        openedId = later;
     } else if (scenario === 'post') {
         const { createDiscussionEditionPost } = await import('@/sync/ops/discussions/returnTaskEdition');
         const roster = { discussionId: posting.discussionId, ownerAccountId: owner, access: 'owner' as const,
             grants: [reader, ...(mode === 'e2ee' ? [keyless] : [])].map(accountId => ({ principal: { kind: 'account' as const, accountId }, accessLevel: 'view' as const,
-                createdAt: 1, createdByAccountId: owner, display: { name: accountId } })), participants: [] };
+                createdAt: 1, createdByAccountId: owner, display: { name: accountId },
+                readiness: { readyCount: accountId === keyless ? 0 : 1, pendingCount: 0,
+                    unavailableCounts: { plain_account: accountId === keyless ? 1 : 0, encryption_setup_required: 0, encryption_inconsistent: 0 } } })), participants: [] };
         const prepare = vi.fn(async () => {});
         const post = createDiscussionEditionPost({ scope, discussionId: posting.discussionId,
             edition: { artifactId: sourceId, bodyVersion: 2, title, mime: header.mime } });
-        const leftOut = new Set([sharePrincipalKey({ kind: 'account', accountId: keyless })]);
-        const press = (matchesReviewedAudience = true, closedTo: ReadonlySet<string> | undefined = mode === 'e2ee' ? leftOut : undefined) => post({ shown: roster, reviewedAudience: 'shown', prepare, leftOut: closedTo,
+        // Whom the encrypted Discussion itself says can't open it, as the window reads it.
+        const named = new Set(readDiscussionUnableReaders(roster).map(({ key }) => key));
+        const press = (matchesReviewedAudience = true, closedTo: ReadonlySet<string> | undefined = mode === 'e2ee' ? named : undefined) => post({ shown: roster, reviewedAudience: 'shown', prepare, closedTo,
             readCurrent: async () => ({ kind: 'succeeded', value: { ...roster, audiencePreview: { reviewedAudience: 'now', matchesReviewedAudience,
                 homeReadable: false, namedReaders: [], hasUnnamedReaders: false, includesFutureTeamMembers: false } } }) });
         const documents = () => boundary.list().map(row => row.id).filter(id => id !== sourceId);
@@ -474,9 +509,6 @@ it.each([
             expect(await press()).toMatchObject({ kind: 'failed', shared: false, withoutKey: [reader], failure: { errorCode: 'recipient_key_unavailable' } });
             expect(prepare).not.toHaveBeenCalled();
             expect(documents()).toEqual([]);
-            // Nobody is left who could open it.
-            expect(await press(true, new Set([...leftOut, sharePrincipalKey(recipients[0])]))).toMatchObject({ kind: 'failed', shared: false, withoutKey: [reader, keyless] });
-            expect(documents()).toEqual([]);
             // Somebody the Home says nothing about isn't refused.
             readerKey = 'unknown';
             keyQuestions.length = 0;
@@ -490,6 +522,8 @@ it.each([
         // Four presses, one copy, one message.
         expect(documents()).toEqual([openedId]);
         expect(posting.messages).toHaveLength(1);
+        // Who was named has access too, so it opens for them once they hold a key.
+        expect(boundary.readGrants(openedId).map(grant => grant.principal)).toEqual((mode === 'e2ee' ? [reader, keyless] : [reader]).map(accountId => ({ kind: 'account', accountId })));
         expect(JSON.stringify(posting.messages)).not.toContain(sourceId);
         // Only an Account that encrypts asks about keys.
         expect(new Set(keyQuestions)).toEqual(new Set(mode === 'e2ee' ? [reader] : []));

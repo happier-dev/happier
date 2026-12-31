@@ -7,6 +7,7 @@ import { ARTIFACT_PLAIN_DATA_KEY_MARKER, ArtifactPrivateRevisionMetadataV1Schema
 import tweetnacl from "tweetnacl";
 import { db } from "@/storage/db";
 import { makeShareEligibleForTest } from '@/testkit/shareEligibility.testkit';
+import { publishSessionRecipientReadinessWake } from '@/app/session/encryption/sessionDataKeyEnvelopeService';
 import { inTx } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
@@ -2587,6 +2588,48 @@ describe("Artifact document grants (real SQLite)", () => {
             }));
             expect(transition).toEqual({ status: "applied" });
             expect(await db.artifactKeyEnvelope.count({ where: { artifactId: artifact.id } })).toBe(0);
+        });
+    });
+
+    it('wakes the owner and owes the key once a person who was given an encrypted document finishes the setup', async () => {
+        const owner = await db.account.create({ data: { ...createSignedAccountContentBinding(), encryptionMode: 'e2ee' } });
+        const person = await db.account.create({ data: { ...createSignedAccountContentBinding(), encryptionMode: 'e2ee' } });
+        await makeShareEligibleForTest(owner.id, person.id);
+        const dataKey = tweetnacl.randomBytes(32);
+        const ownerKey = sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey, recipientPublicKey: owner.contentPublicKey!,
+            randomBytes: tweetnacl.randomBytes });
+        const artifact = await db.artifact.create({ data: { id: crypto.randomUUID(), accountId: owner.id,
+            kind: encodeArtifactKindV1({ kind: 'other', kindHint: 'workflow-definition.v1' }),
+            header: new TextEncoder().encode('opaque header'), body: new TextEncoder().encode('opaque body'),
+            dataEncryptionKey: ownerKey, headerVersion: 1, bodyVersion: 1 } });
+        await withAuthenticatedTestApp(artifactsRoutes, async app => {
+            const as = (accountId: string) => ({ ...protocolHeaders, 'x-test-user-id': accountId });
+            const given = await app.inject({ method: 'PUT', url: `/v1/artifacts/${artifact.id}/access/grants`, headers: as(owner.id),
+                payload: { artifactId: artifact.id, principal: { kind: 'account', accountId: person.id }, accessLevel: 'view' } });
+            expect(given.statusCode, given.body).toBe(200);
+            const read = () => app.inject({ method: 'GET', url: `/v1/artifacts/${artifact.id}`, headers: as(person.id) });
+            const owed = async () => (await app.inject({ method: 'GET', url: '/v1/artifacts/access/recipients/owed', headers: as(owner.id) })).json()
+                .items.map((item: { artifactId: string; recipients: { recipientAccountId: string }[] }) => [item.artifactId, item.recipients.map(row => row.recipientAccountId)]);
+            const wake = async () => (await db.accountChange.findUnique({ where: { accountId_kind_entityId: { accountId: owner.id, kind: 'account', entityId: 'teams' } } }))?.cursor ?? 0;
+
+            // Without a key the person learns why it is closed, and gets neither its title nor its content.
+            const closed = await read();
+            expect(closed.statusCode, closed.body).toBe(409);
+            expect(closed.json()).toEqual({ error: 'artifact_content_unavailable', reason: 'key_not_held' });
+            expect(await owed()).toEqual([]);
+
+            const ready = await artifactRecipient(person.id);
+            const before = await wake();
+            await publishSessionRecipientReadinessWake(person.id);
+            expect(await wake()).toBeGreaterThan(before);
+            expect(await owed()).toEqual([[artifact.id, [person.id]]]);
+            const wrapped = await ready.seal(dataKey);
+            const commit = await app.inject({ method: 'POST', url: `/v1/artifacts/${artifact.id}/access/key-envelopes`, headers: as(owner.id),
+                payload: { artifactId: artifact.id, expectedDataEncryptionKey: privacyKit.encodeBase64(ownerKey), recipientKeyEnvelopes: [{ recipientAccountId: person.id,
+                    encryptedDataKey: wrapped.encryptedDataKey, recipientContentPublicKeyFingerprint: wrapped.recipientContentPublicKeyFingerprint }] } });
+            expect(commit.json(), commit.body).toEqual({ appliedRecipientAccountIds: [person.id], skippedRecipientAccountIds: [] });
+            expect((await read()).statusCode).toBe(200);
+            expect(await owed()).toEqual([]);
         });
     });
 

@@ -10,11 +10,13 @@ import { SurfaceCard } from '@/components/ui/cards/SurfaceCard';
 import { StatusPill } from '@/components/ui/status/StatusPill';
 import { Icon, ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
+import { EditionReadersWithoutKeyError } from '@/sync/ops/discussions/taskReturnEditionShareError';
 import { t } from '@/text';
-import { describeDiscussionAudience, useDiscussionReviewedAudience } from './discussionAudience';
+import { describeDiscussionAudience, describeUnableReasons, useDiscussionReviewedAudience } from './discussionAudience';
 import { ParticipantAgentMark } from './DiscussionParticipantsPopover';
 import { DiscussionDraftFrame } from './DiscussionDraftFrame';
 import { DiscussionTaskEyebrow, DiscussionTaskResultWords } from './DiscussionTaskResult';
+import { describeCopyClosedTo, useCopyReaders } from './useCopyReaders';
 import { useDiscussionTitles, useHomeDiscussionRepository } from './useDiscussionTitles';
 
 const DRAFT_LINES = 6;
@@ -36,6 +38,7 @@ export function useDiscussionTaskReturnReview(draft: DiscussionDraftApproval | n
     const localId = draft?.returnLocalId ?? null;
     const subject = repository && scope && discussionId ? JSON.stringify([scope.serverId, scope.accountId, discussionId, localId]) : null;
     const { audience, retry } = useDiscussionReviewedAudience({ subject, readAudience });
+    const { closedTo, unsaid } = useCopyReaders(scope, audience);
     const prepareEditions = React.useMemo(() => subject && scope ? createTaskReturnEditionApproval(scope) : null, [subject, scope]);
     const [selection, setSelection] = React.useState<{ subject: string; omitted: ReadonlySet<string> } | null>(null);
     const omitted = selection && selection.subject === subject ? selection.omitted : NO_OMISSIONS;
@@ -52,17 +55,24 @@ export function useDiscussionTaskReturnReview(draft: DiscussionDraftApproval | n
         discussionTitle: title ?? t('session.collaboration.discussion.encryptedTitle'),
         readers: audience.status === 'ready' && accountId ? describeDiscussionAudience(audience.preview, accountId, audience.cannotOpen) : null,
         homeReadable: audience.status === 'ready' && audience.preview.homeReadable,
+        // Named before the answer, so one reader who holds no key yet doesn't keep the result from the others.
+        unable: audience.status === 'ready' && audience.cannotOpen.length > 0 ? { reasons: describeUnableReasons(audience.cannotOpen) } : null,
+        copyClosedTo: editions?.some(edition => !omitted.has(edition.copyId)) ? describeCopyClosedTo(unsaid) : null,
         draftUnavailable: editions === null,
         loading: audience.status === 'loading' || !repository && supportResolving,
         prepareApprove: audience.status !== 'ready' || !editions ? null
             : editions.every(edition => omitted.has(edition.copyId)) ? async () => ({ narrowedInput: {
                 reviewedAudience: audience.receipt, ...(omitted.size ? { omittedEditionIds: [...omitted] } : {}) } })
             : repository && prepareEditions ? () => prepareEditions({
-                shown: audience.roster, reviewedAudience: audience.receipt, editions, omitted,
+                shown: audience.roster, reviewedAudience: audience.receipt, editions, omitted, closedTo,
                 readCurrent: () => repository.participants(discussionId, undefined, true, audience.receipt),
+            }).catch((error: unknown) => {
+                // Somebody's key went since: the review names them before the next answer.
+                if (error instanceof EditionReadersWithoutKeyError) retry();
+                throw error;
             }) : null,
         omitted, toggleEdition, retry,
-    }, [accountId, audience, discussionId, editions, omitted, prepareEditions, repository, retry, supportResolving, title, toggleEdition]);
+    }, [accountId, audience, closedTo, discussionId, editions, omitted, prepareEditions, repository, retry, supportResolving, title, toggleEdition, unsaid]);
 }
 
 export type DiscussionTaskReturnReviewState = NonNullable<ReturnType<typeof useDiscussionTaskReturnReview>>;
@@ -118,7 +128,7 @@ function DraftResult({ draft, review, testID }: ReviewProps) {
 function DiscussionTaskReturnFacts(props: Readonly<{ testID: string; review: DiscussionTaskReturnReviewState; inThread?: Readonly<{ readersChanged: boolean }> }>) {
     const { review, testID, inThread } = props;
     const unavailable = !review.readers && !review.loading;
-    const showsReaders = !inThread || inThread.readersChanged || review.homeReadable || unavailable;
+    const showsReaders = !inThread || inThread.readersChanged || review.homeReadable || review.unable !== null || unavailable;
     return <View style={styles.facts}>
             <Fact testID={`${testID}-private`} icon="lock" text={t('session.collaboration.discussion.draftReview.onlyYou')} />
             {inThread ? null : <Fact testID={`${testID}-destination`} icon="chats-circle" text={review.discussionTitle} />}
@@ -129,6 +139,8 @@ function DiscussionTaskReturnFacts(props: Readonly<{ testID: string; review: Dis
                         <Fact testID={`${testID}-readers`} icon="eye" text={t('session.collaboration.discussion.reviewedAudience.unavailable')} />
                         <TextLinkButton testID={`${testID}-readers-retry`} size="meta" label={t('common.retry')} onPress={review.retry} />
                     </View>}
+            {review.unable?.reasons ? <Fact testID={`${testID}-unable`} icon="lock" text={review.unable.reasons} /> : null}
+            {review.copyClosedTo ? <Fact testID={`${testID}-closed-to`} icon="lock" text={review.copyClosedTo} /> : null}
             {review.draftUnavailable ? <Fact testID={`${testID}-draft-unavailable`} icon="warning-circle"
                 text={t('approvals.cannotRun')} /> : null}
         </View>;

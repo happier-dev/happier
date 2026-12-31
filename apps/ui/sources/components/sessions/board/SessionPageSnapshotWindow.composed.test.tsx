@@ -364,7 +364,13 @@ it('says before the press whom an encrypted Account’s copy stays closed to, an
     const keys = tweetnacl.box.keyPair.fromSecretKey(new Uint8Array(32).fill(5));
     let readers = ['sam', 'nora'];
     let homeReadable = true;
+    // The Home says of an encrypted Discussion which invited people can open it.
+    let withTeam = false;
+    const readinessIn = (accountId: string) => homeReadable ? {} : { readiness: keyless.has(accountId)
+        ? { readyCount: 0, pendingCount: 0, unavailableCounts: { plain_account: 1, encryption_setup_required: 0, encryption_inconsistent: 0 } }
+        : { readyCount: 1, pendingCount: 0, unavailableCounts: { plain_account: 0, encryption_setup_required: 0, encryption_inconsistent: 0 } } };
     const keyless = new Set(['nora', 'ana', 'ben', 'cleo']);
+    const settingUp = new Set<string>();
     const given: string[] = [];
     const discussion = { id: 'market', ownerAccountId: 'keeper', encryptionMode: 'plain', anchor: null, access: 'owner', keyReadiness: true, dataEncryptionKey: null,
         creationLocalId: 'market', titleContent: { t: 'plain', v: { v: 1, title: 'Market stall' } },
@@ -380,14 +386,17 @@ it('says before the press whom an encrypted Account’s copy stays closed to, an
             if (url.pathname === '/v1/user/search') return peopleAnswer(['Nora', 'Sam'], url);
             const person = /^\/v1\/user\/([^/]+)$/u.exec(url.pathname)?.[1];
             if (person) return Response.json({ user: { id: person, firstName: person, lastName: null, avatar: null, username: person, bio: null, status: 'friend', publicKey: null,
-                recipientEnvelopeReadiness: keyless.has(person) ? { status: 'unavailable', reason: 'plain_account' } : { status: 'available' } } });
+                recipientEnvelopeReadiness: keyless.has(person) ? { status: 'unavailable', reason: settingUp.has(person) ? 'encryption_setup_required' : 'plain_account' } : { status: 'available' } } });
             if (url.pathname === '/v1/discussions') return Response.json({ discussions: [discussion], nextCursor: null });
             if (url.pathname === '/v1/discussions/market') return Response.json({ discussion });
             if (url.pathname === '/v1/discussions/market/participants') {
                 const reviewed = new Headers(init?.headers).get(DISCUSSION_REVIEWED_AUDIENCE_HEADER_V1);
                 const receipt = readers.join('+');
                 return Response.json({ discussionId: 'market', ownerAccountId: 'keeper', access: 'owner', participants: [],
-                    grants: readers.map(accountId => ({ principal: { kind: 'account', accountId }, accessLevel: 'view', createdAt: 1, createdByAccountId: 'keeper', display: { name: accountId } })),
+                    grants: [...readers.map(accountId => ({ principal: { kind: 'account', accountId }, accessLevel: 'view', createdAt: 1, createdByAccountId: 'keeper',
+                        display: { name: accountId[0]!.toUpperCase() + accountId.slice(1) }, ...readinessIn(accountId) })),
+                    // Who can post but doesn't manage access isn't told how many of a Team can't open it.
+                    ...(withTeam ? [{ principal: { kind: 'team', teamId: 'kiln' }, accessLevel: 'view', createdAt: 1, createdByAccountId: 'keeper', display: { name: 'Kiln' } }] : [])],
                     audiencePreview: { reviewedAudience: receipt, ...(reviewed ? { matchesReviewedAudience: reviewed === receipt } : {}), homeReadable, hasUnnamedReaders: false,
                         includesFutureTeamMembers: false, namedReaders: readers.map(accountId => ({ accountId, name: accountId[0]!.toUpperCase() + accountId.slice(1) })) } });
             }
@@ -429,19 +438,38 @@ it('says before the press whom an encrypted Account’s copy stays closed to, an
         await again();
         await vi.waitFor(() => expect(closedTo()).toBe('4 people can’t open this copy and see only its title.'));
 
-        // Whoever can't read an encrypted Discussion doesn't see the title there either, so nothing is said of a title.
-        readers = ['sam', 'nora'];
+        // Of a Team nobody can say who opens it, so the window doesn't promise everybody.
+        readers = ['sam'];
         homeReadable = false;
+        withTeam = true;
         await again();
-        await vi.waitFor(() => expect(postOff()).toBe(false));
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('It goes to Market stall'));
+        await flushHookEffects({ cycles: 4 });
+        expect(screen.getTextContent()).not.toContain('Everybody in Market stall sees it');
+        expect(postOff()).toBe(false);
+        withTeam = false;
+
+        // In an encrypted Discussion the readers' line already names who can't open it, so nothing is said twice and nobody who was named stops the post.
+        readers = ['sam', 'nora'];
+        await again();
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('Visible to Sam. Nora can’t open this Discussion yet'));
         await flushHookEffects({ cycles: 4 });
         expect(closedTo()).toBeNull();
+        expect(postOff()).toBe(false);
         expect(screen.getTextContent()).not.toContain('Everybody in Market stall sees it');
-        // The window named nobody there, so the press leaves nobody out in silence.
+        const beforeEncrypted = home.requests.length;
         await screen.pressByTestIdAsync('page-snapshot.post');
-        await vi.waitFor(() => expect(screen.getTextContent()).toContain('Nora can’t open what your encrypted Account shares, so nothing was sent.'));
-        expect(home.boundary.list()).toEqual([]);
-        expect(given).toEqual([]);
+        const askedEncrypted = () => home.requests.slice(beforeEncrypted).map(request => request.path).filter(path => path.startsWith('/v1/user/'));
+        // Nora doesn't stop it. That the message then arrives is shown in artifactEditionShare.modes.test.ts.
+        await vi.waitFor(() => expect(askedEncrypted()).toEqual(['/v1/user/sam']));
+        await vi.waitFor(() => expect(postOff()).toBe(false));
+
+        // Nobody else can open it there: Post stays off and says why.
+        readers = ['nora'];
+        await again();
+        await vi.waitFor(() => expect(closedTo()).toBe('Nobody else in Market stall can open this copy, so it can’t be posted there.'));
+        expect(screen.getTextContent()).toContain('Visible to only you. Nora can’t open this Discussion yet');
+        expect(postOff()).toBe(true);
         homeReadable = true;
 
         // Nobody could open it, in a Discussion or as a message.
@@ -453,8 +481,17 @@ it('says before the press whom an encrypted Account’s copy stays closed to, an
         await vi.waitFor(() => expect(closedTo()).toBe('Nora can’t open this copy, so it can’t be sent.'));
         expect(postOff()).toBe(true);
 
-        // The press is for Sam alone: Nora, who was named, neither stops it nor is asked about again. That the copy itself
-        // then goes to him only is shown in artifactEditionShare.modes.test.ts; this Home can't store encrypted documents.
+        // Nora only has to finish the setup: the window says so.
+        settingUp.add('nora');
+        await again('person:nora');
+        await vi.waitFor(() => expect(closedTo()).toBe('Nora can’t open this copy, so it can’t be sent. Can’t open it until they finish encryption setup'));
+        readers = ['sam', 'nora'];
+        await again();
+        await vi.waitFor(() => expect(closedTo()).toBe('Nora can’t open this copy and sees only its title. Can’t open it until they finish encryption setup'));
+        settingUp.delete('nora');
+
+        // The press asks about Sam alone: Nora, who was named, neither stops it nor is asked about again. That the copy itself
+        // then goes out is shown in artifactEditionShare.modes.test.ts; this Home can't store encrypted documents.
         readers = ['sam', 'nora'];
         await again();
         await vi.waitFor(() => expect(closedTo()).toBe('Nora can’t open this copy and sees only its title.'));

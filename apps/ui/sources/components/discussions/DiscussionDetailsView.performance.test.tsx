@@ -4352,7 +4352,7 @@ it('leaves a failed Post with its own draft when the next one takes its place', 
     }
 });
 
-it.each(['post', 'omit on older Home', 'copy refused', 'audience changed', 'reader removed', 'first Team message', 'lost reply', 'missing source preview'] as const)(
+it.each(['post', 'reader holds no key', 'omit on older Home', 'copy refused', 'audience changed', 'reader removed', 'first Team message', 'lost reply', 'missing source preview'] as const)(
     'reviews the Task’s named edition before deciding (%s)', async scenario => {
         const { serverId, serverIdentityId, fixture, client, roster } = await prepareDiscussionHome(undefined, { signedInActions: true });
         const { DiscussionWaitingApprovalCard } = await import('./DiscussionWaitingApprovalCard');
@@ -4449,6 +4449,15 @@ it.each(['post', 'omit on older Home', 'copy refused', 'audience changed', 'read
         });
         const { sync } = await import('@/sync/sync');
         await sync.hydrateSessionApprovalArtifacts(serverId, [artifactId]);
+        if (scenario === 'reader holds no key') {
+            const { createSealingLegacyAccountEncryptionCurrentnessFixture } = await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
+            homes.answer(serverId, '/v1/account/encryption/currentness', { body: await createSealingLegacyAccountEncryptionCurrentnessFixture({
+                secret: new Uint8Array(32).fill(25), homeId: serverIdentityId, accountId: 'alice' }) });
+            homes.answer(serverId, '/v1/user/person-0', { body: { user: { id: 'person-0', firstName: 'Pasqual', lastName: null, username: 'person-0', avatar: null, bio: null,
+                status: 'none', publicKey: null, recipientEnvelopeReadiness: { status: 'unavailable', reason: 'encryption_setup_required' } } } });
+            const { invalidateAccountEncryptionModeCache } = await import('@/sync/api/account/apiAccountEncryptionMode');
+            invalidateAccountEncryptionModeCache({ serverId });
+        }
         const prefix = 'session-discussion-waiting-approval';
         const screen = await renderScreen(<AppPaneProvider>
             <DiscussionWaitingApprovalCard approvalId={artifactId} serverId={serverId} />
@@ -4471,6 +4480,21 @@ it.each(['post', 'omit on older Home', 'copy refused', 'audience changed', 'read
                 expect(screen.getTextContent()).toContain(taskResultWords);
                 expect(screen.findHostByTestId(`${prefix}-approve`)?.props.accessibilityState?.disabled).not.toBe(true);
             });
+            if (scenario === 'reader holds no key') {
+                // The encrypted Account's copy stays closed to Pasqual until he finishes the setup: said before the answer, and no reason to stop it.
+                const { t } = await import('@/text');
+                await vi.waitFor(() => expect(screen.findByTestId(`${prefix}-draft-closed-to`)).not.toBeNull());
+                const said = screen.getTextContent(screen.findByTestId(`${prefix}-draft-closed-to`)!);
+                expect(said).toContain('Pasqual');
+                expect(said).toContain(t('shareSheet.tasks.readiness.setupRequired'));
+                const asked = homes.requestsFor('/v1/user/person-0').length;
+                await screen.pressByTestIdAsync(`${prefix}-approve`);
+                // This Home holds no encrypted documents, so the copy itself is shown in artifactEditionShare.modes.test.ts.
+                await vi.waitFor(() => expect(screen.findByTestId(`${prefix}-failure`)).not.toBeNull());
+                expect(screen.getTextContent(screen.findByTestId(`${prefix}-failure`)!)).not.toContain('Pasqual');
+                expect(homes.requestsFor('/v1/user/person-0')).toHaveLength(asked);
+                return;
+            }
             if (scenario === 'omit on older Home') await screen.pressByTestIdAsync(`${prefix}-draft-edition-${copyId}-omit`);
             await screen.pressByTestIdAsync(`${prefix}-approve`);
             if (scenario === 'copy refused' || scenario === 'audience changed') {

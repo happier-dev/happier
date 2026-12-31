@@ -79,8 +79,8 @@ export function readerName(roster: DiscussionParticipantsListResponseV1, princip
 }
 
 /**
- * Refuses, by name, when somebody the copy is for certainly holds no key to it. Who the Home says nothing of goes on, and
- * so do a Team's members: their copy opens once their key is there. Asked once before the copies are made: somebody whose
+ * Refuses, by name, when somebody the copy is for certainly holds no key to it and the review didn't say so. Who the Home
+ * says nothing of goes on, and so do a Team's members: their copy opens once their key is there. Asked once before the copies are made: somebody whose
  * key goes or comes in between sees the message with a closed document that says why, and another press asks again.
  */
 async function requireReaderKeys(scope: ServerAccountScope, recipients: readonly PrincipalRefV1[], nameOf: (reader: PrincipalRefV1) => string | null) {
@@ -97,18 +97,27 @@ async function requireReaderKeys(scope: ServerAccountScope, recipients: readonly
 type EditionCopies = Readonly<{
     editions: readonly TaskReturnEdition[];
     omitted: ReadonlySet<string>;
+    /**
+     * By principal key, whom the review named as unable to open it now. They get it like everybody else, so it opens for
+     * them once they hold a key, and they never stop it. Without it somebody who holds no key does.
+     */
+    closedTo?: ReadonlySet<string>;
     /** Makes what the copies are taken of, once the reviewed people are known to be the same. */
     prepare?: () => Promise<void>;
     /** Somebody can open a copy now, or perhaps can, whatever comes after. */
     onOpened?: (opened: Exclude<EditionOpened, false>) => void;
 }>;
 
-/** Gives these people a copy of each version, once each of them can open it. The next call goes on with the same copies. */
+const isIneligibleReader = (errorCode: string) => errorCode === 'artifact_subject_ineligible' || errorCode === 'artifact_subject_not_found';
+
+/** Gives these people a copy of each version, once each of them can open it or was named as somebody who can't. The next call goes on with the same copies. */
 function createEditionCopies(scope: ServerAccountScope) {
     const shares = new Map<string, ReturnType<typeof createArtifactEditionShare>>();
     return async (input: EditionCopies & Readonly<{ recipients: readonly PrincipalRefV1[]; nameOf: (reader: PrincipalRefV1) => string | null }>) => {
-        const { recipients, nameOf } = input;
-        if (input.editions.some(edition => !input.omitted.has(edition.copyId))) await requireReaderKeys(scope, recipients, nameOf);
+        const { nameOf } = input;
+        const isClosedTo = (reader: PrincipalRefV1) => input.closedTo?.has(sharePrincipalKey(reader)) === true;
+        const able = input.recipients.filter(reader => !isClosedTo(reader));
+        if (input.editions.some(edition => !input.omitted.has(edition.copyId))) await requireReaderKeys(scope, able, nameOf);
         await input.prepare?.();
         for (const { artifactId, bodyVersion, copyId, title, kind, mime } of input.editions) {
             if (input.omitted.has(copyId)) continue;
@@ -116,14 +125,23 @@ function createEditionCopies(scope: ServerAccountScope) {
                 artifactId, bodyVersion, copyId, scope, shown: { title, rawHeader: { kind, mime } },
             });
             shares.set(copyId, share);
-            const result = await share.share({ recipients, signedInLink: false });
-            const opened = result.kind === 'shared' ? recipients.length > 0 : result.opened;
+            const result = await share.share({ recipients: able, signedInLink: false });
+            const opened = able.length > 0 && (result.kind === 'shared' || result.opened);
             if (opened) input.onOpened?.(opened);
-            if (result.kind === 'refused') {
-                throw new TaskReturnEditionShareError(title, result.failure, opened === true, result.stoppedAt
-                    ? { name: nameOf(result.stoppedAt), person: result.stoppedAt.kind === 'account' } : null);
+            const stopUnlessGiven = (given: typeof result) => {
+                if (given.kind === 'refused') {
+                    throw new TaskReturnEditionShareError(title, given.failure, opened === true, given.stoppedAt
+                        ? { name: nameOf(given.stoppedAt), person: given.stoppedAt.kind === 'account' } : null);
+                }
+                if (given.kind === 'unknown') throw given.failure;
+            };
+            stopUnlessGiven(result);
+            for (const reader of input.recipients.filter(isClosedTo)) {
+                const later = await share.share({ recipients: [reader], signedInLink: false });
+                // Whom the Home can't give a copy at all was named already as somebody who can't open it. Any other refusal stops.
+                if (later.kind === 'refused' && isIneligibleReader(later.failure.errorCode)) continue;
+                stopUnlessGiven(later);
             }
-            if (result.kind === 'unknown') throw result.failure;
         }
     };
 }
@@ -134,8 +152,6 @@ export function createTaskReturnEditionApproval(scope: ServerAccountScope) {
     return async (input: EditionCopies & Readonly<{
         shown: DiscussionParticipantsListResponseV1;
         reviewedAudience: string;
-        /** By principal key, whom the window said the copy stays closed to: they get none. Without it somebody who holds no key stops it. */
-        leftOut?: ReadonlySet<string>;
         readCurrent: () => Promise<DiscussionClientOutcome<DiscussionParticipantsListResponseV1>>;
     }>) => {
         const refuse = (errorCode: string): ActionExecuteFailure => ({ ok: false, errorCode, error: errorCode, effectAttempted: false });
@@ -148,11 +164,8 @@ export function createTaskReturnEditionApproval(scope: ServerAccountScope) {
             || [...currentRecipients.keys()].some(key => !recipients.has(key))) {
             throw refuse('discussion_audience_changed');
         }
-        const given = [...currentRecipients].flatMap(([key, reader]) => input.leftOut?.has(key) ? [] : [reader]);
-        // Everybody the copy was for left since.
-        if (given.length === 0 && currentRecipients.size > 0) throw new EditionReadersWithoutKeyError([...currentRecipients.values()].map(reader => readerName(current.value, reader)));
-        await copies({ editions: input.editions, omitted: input.omitted, prepare: input.prepare, onOpened: input.onOpened,
-            recipients: given, nameOf: reader => readerName(current.value, reader) });
+        await copies({ editions: input.editions, omitted: input.omitted, closedTo: input.closedTo, prepare: input.prepare, onOpened: input.onOpened,
+            recipients: [...currentRecipients.values()], nameOf: reader => readerName(current.value, reader) });
         return { narrowedInput: { reviewedAudience: input.reviewedAudience,
             ...(input.omitted.size ? { omittedEditionIds: [...input.omitted] } : {}) } };
     };
