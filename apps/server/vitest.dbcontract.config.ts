@@ -91,6 +91,7 @@ export default defineConfig({
                 'sources/app/automations/automationScheduleOccurrenceProjection.integration.spec.ts',
                 'sources/app/automations/automationClaimService.composed.integration.spec.ts',
                 'sources/app/automations/automationScheduleTriggerFiring.feat.automations.integration.spec.ts',
+                'sources/app/automations/automationPreviousMonth.composed.integration.spec.ts',
                 'sources/app/automations/automationReplyHandoffWorker.integration.spec.ts',
             ] : []),
         ],
