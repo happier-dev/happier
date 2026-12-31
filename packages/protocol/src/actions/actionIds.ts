@@ -744,9 +744,11 @@ export const WorkflowActionIdV1Schema = lazyZodSchema(() => z.enum(WORKFLOW_ACTI
  * These operations project existing CLI/daemon owners; they do not make
  * plugin authoring a second command dispatcher.
  */
+export const PLUGIN_INSTALL_ACTION_ID_V1 = 'plugins.install' as const;
+
 export const PLUGIN_DEV_LOOP_ACTION_IDS_V1 = [
   'plugins.scaffold',
-  'plugins.install',
+  PLUGIN_INSTALL_ACTION_ID_V1,
   'plugins.git.preview',
   'plugins.uninstall',
   'plugins.enable',

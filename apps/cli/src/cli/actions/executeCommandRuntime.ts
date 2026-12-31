@@ -4,7 +4,7 @@ import { writeFile } from 'node:fs/promises';
 import chalk from 'chalk';
 
 import type { ActionExecuteResult, ActionId, ArtifactPublicLinkIssuedV1 } from '@happier-dev/protocol';
-import { isSessionListActionId, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { isSessionListActionId, PLUGIN_INSTALL_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ARTIFACT_PUBLIC_LINK_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
 import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { resolveActionExecutionPlacementForInput } from '@happier-dev/protocol/actions/actionSpecsAsync';
@@ -336,6 +336,10 @@ export async function runParsedActionCliCommand(params: Readonly<{
     return;
   }
   let input = composed.input;
+  if (!isSessionMcp && command.actionId === PLUGIN_INSTALL_ACTION_ID_V1 && input.kind === 'archive' && typeof input.path === 'string') {
+    const { resolveArchiveClientLocator } = await import('@/plugins/distribution/archive/integrity');
+    input = { ...input, path: resolveArchiveClientLocator(input.path).locator };
+  }
   if (!json && isSessionListActionId(command.actionId) && input.includeRows === undefined && input.view !== SESSION_LIST_AWARENESS_VIEW_V1) {
     input = { ...input, includeRows: true };
   }
