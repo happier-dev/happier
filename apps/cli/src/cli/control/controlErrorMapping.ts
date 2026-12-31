@@ -54,6 +54,7 @@ export function mapUnknownErrorToControlError(
     || rawCode === 'invalid_home_descriptor'
     || rawCode === 'stale_home_descriptor'
     || rawCode === 'home_descriptor_conflict'
+    || rawCode === 'ACCOUNT_SETTINGS_CONTENT_INVALID'
   ) {
     return { code: rawCode, unexpected: false, ...(error instanceof Error && error.message ? { message: error.message } : {}) };
   }
