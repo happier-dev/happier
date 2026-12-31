@@ -21,7 +21,7 @@ import type {
 } from '@/components/sessions/access/sessionAccessEditorTypes';
 import { presentSharePrincipal } from '@/components/sharing/sharePrincipalPresentation';
 import { shareRecipientReadinessLabels } from '@/components/sharing/shareRecipientReadinessLabels';
-import { failureCode, presentTaskShareFailure } from '@/components/sharing/tasks/useTaskShareController';
+import { failureCode, presentTaskShareFailure } from '@/components/sharing/tasks/taskShareFailure';
 import { useShareViewerProfile } from '@/components/sharing/useShareViewerProfile';
 import { resolveUnknownAccountActorName } from '@/sync/domains/account/accountActorPresentation';
 import { formatAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';

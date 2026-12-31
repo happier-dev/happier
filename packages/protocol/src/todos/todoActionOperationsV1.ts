@@ -9,7 +9,7 @@ import { InternalTaskCreateInputSchema, InternalTaskEditInputSchema, InternalTas
   InternalTaskDeleteInputSchema,
   InternalTaskReadActionInputSchema, InternalTaskListInputSchema, InternalTaskShareInputSchema, InternalTaskUnshareInputSchema, InternalTaskGrantsInputSchema, InternalTaskPrepareInputSchema,
   InternalTaskLabelSetColorInputSchema, InternalTaskLabelClearColorInputSchema,
-  type InternalTaskActionId, type InternalTaskActionOutput, type InternalTaskScope } from '../actions/internalTaskActions.js';
+  type InternalTaskActionId, type InternalTaskActionOutput, type InternalTaskReadOutput, type InternalTaskScope } from '../actions/internalTaskActions.js';
 import { createTaskResourceClientV1, projectTaskResourceAskEventV1, TaskResourceClientErrorV1, type TaskResourceClientOptionsV1, type OpenedTaskResourceV1, type TaskResourceClientV1 } from './taskResourceClientV1.js';
 import { internalTaskAddressFromRefV1, internalTaskLocalRefV1, internalTaskOwnerAccountIdV1, isInternalTaskReferenceV1, sameTriageEntryReference, type TriageEntryRefV1 } from '../tasks/entryRefV1.js';
 import { TODO_LABEL_CATALOG_KEY_V1, TodoLabelCatalogV1StoredSchema, projectTodoLabelColorsV1 } from './todoLabelColoursV1.js';
@@ -54,7 +54,7 @@ function readAcceptedSavedLead({ todo, resource }: Pick<OpenedTaskResourceV1, 't
     || todo.ask?.by !== resource.ownerAccountId || todo.ask.to !== accountId || todo.ask.answer !== 'taken' || readTodoResponsibleAccountIdV1(todo) !== accountId) return undefined;
   return readSavedLead(todo, resource.ownerAccountId);
 }
-const project = (item: TodoItemV1, version: number, requesterAccountId: string, ownerAccountId = requesterAccountId,
+const project = (item: TodoItemV1, version: number, requesterAccountId: string | null, ownerAccountId: string,
   ownerDisplayName?: string | null) => {
   const savedLeadSessionId = requesterAccountId === ownerAccountId ? readSavedLead(item, ownerAccountId) : undefined;
   const { settledClaim, takeReceipt: _takeReceipt, planOrigin: _planOrigin, formerWorkers, workSpendingAllowedAmount: _allowedAmount,
@@ -67,7 +67,7 @@ const project = (item: TodoItemV1, version: number, requesterAccountId: string, 
   })();
   const state = resolveTodoStateV1(item);
   const canSeeCompletedBy = completedBy !== undefined && state === 'completed' && todo.completedAt !== undefined
-    && (ownerAccountId === requesterAccountId || (completedBy.kind === 'person'
+    && requesterAccountId !== null && (ownerAccountId === requesterAccountId || (completedBy.kind === 'person'
       && (completedBy.accountId === requesterAccountId || (completedBy.accountId === ownerAccountId && Boolean(ownerDisplayName)))));
   const lastReturned = projectTodoLastReturnV1(settledClaim);
   const returnedBy = lastReturned?.by;
@@ -223,12 +223,12 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
   try {
     args.requireCurrent();
     const resources = args.resources ? createTaskResourceClientV1(args.resources) : null;
-    const projectOwned = (todo: TodoItemV1, version: number) => project(todo, version, args.scope.accountId);
-    const projectResource = ({ todo, resource }: OpenedTaskResourceV1) => ({
-      ...project(todo, resource.version, args.scope.accountId, resource.ownerAccountId, resource.ownerDisplayName),
+    const projectOwned = (todo: TodoItemV1, version: number) => project(todo, version, args.scope.accountId, args.scope.accountId);
+    const projectResource = ({ todo, resource }: OpenedTaskResourceV1, sharePreview = false) => ({
+      ...project(todo, resource.version, sharePreview ? null : args.scope.accountId, resource.ownerAccountId, resource.ownerDisplayName),
       ownerAccountId: resource.ownerAccountId,
       access: resource.access,
-      ...(readAcceptedSavedLead({ todo, resource }, args.scope.accountId) === undefined ? {} : { canChooseSavedLead: true as const }),
+      ...(!sharePreview && readAcceptedSavedLead({ todo, resource }, args.scope.accountId) !== undefined ? { canChooseSavedLead: true as const } : {}),
       ...(resource.ownerDisplayName === undefined ? {} : { ownerDisplayName: resource.ownerDisplayName }),
       ...(resource.sharedByName === undefined ? {} : { sharedByName: resource.sharedByName }),
     });
@@ -469,7 +469,7 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
             ? (prefetchedIndexRow ?? await args.port.read('todo.index'))
             : { value: null };
           const index = indexRow.value === null ? { undoneOrder: [], completedOrder: [] } : indexSchema.parse(indexRow.value);
-          const projected = await finishList(tasks.map(projectResource), index,
+          const projected = await finishList(tasks.map(task => projectResource(task)), index,
             { rows: result.tasks.map(toGraphRow), unavailable: result.unavailableTasks }, selection !== undefined || parent !== undefined, true);
           args.requireCurrent();
           return { ...projected,
@@ -744,10 +744,21 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
     const graphFor = (todo: TodoItemV1, useResources: boolean, includeHold = true) => readTodoReadinessGraphV1(
       [{ todo, ownerAccountId }], { rows: [], unavailable: [] }, args.scope.accountId, graphLoader(useResources), includeHold,
     );
-    const observeReadiness = async <T extends TodoItemV1>(todo: T, useResources: boolean) => {
+    const projectExactRead = async (todo: Extract<InternalTaskReadOutput, { status: 'applied' }>['todo'], useResources: boolean) => {
+      const labelColors = projectTodoLabelColorsV1(todo.labels ?? [], (await readLabelCatalog()).value);
+      if (read?.sharePreview) {
+        // The common preview has no recipient inventory. Keep the state of this Task by itself.
+        const sharePreviewGroup = !todo.group ? undefined : todo.parentId === undefined ? 'job' as const : 'phase' as const;
+        return {
+          todo: { ...includeVisibleParent(todo, false), labelColors },
+          ...(sharePreviewGroup === undefined ? {} : { sharePreviewGroup }),
+        };
+      }
       const row = { todo, ownerAccountId };
       const graph = await graphFor(todo, useResources);
-      return { ...withReadState(includeVisibleParent(todo, graph.canReadParent(row)), graph.state(row)), readiness: graph.readiness(row) };
+      return { todo: {
+        ...withReadState(includeVisibleParent(todo, graph.canReadParent(row)), graph.state(row)), readiness: graph.readiness(row), labelColors,
+      } };
     };
     const applyMutation = async (existing: TodoItemV1, version: number, useResources: boolean) => {
       const now = Date.now();
@@ -895,8 +906,7 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
             if (!listed) inventory.push(target);
             preview = await computePreview(target, inventory, unavailable, other);
           }
-          return { status: 'applied', scope: args.scope, todo: { ...await observeReadiness(projectResource(current), true),
-            labelColors: projectTodoLabelColorsV1(current.todo.labels ?? [], (await readLabelCatalog()).value) },
+          return { status: 'applied', scope: args.scope, ...await projectExactRead(projectResource(current, read.sharePreview), true),
             ...projectTodoReturnTimeV1(current.todo.settledClaim),
             ...(preview === undefined ? {} : { preview }) };
         }
@@ -964,7 +974,9 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
       const row = await args.port.read(key); args.requireCurrent();
       if (row.value === null) return { status: 'refused', reason: 'task_deleted' };
       const stored = parseTodo(taskId, row.value);
-      const todo = projectOwned(stored, row.version);
+      const todo = read.sharePreview
+        ? project(stored, row.version, null, ownerAccountId)
+        : projectOwned(stored, row.version);
       let preview;
       if (previewRequest) {
         const target = { todo: stored, version: row.version };
@@ -983,8 +995,7 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
         args.requireCurrent();
         preview = await computePreview(target, inventory, unavailable, []);
       }
-      return { status: 'applied', scope: args.scope, todo: { ...await observeReadiness(todo, false),
-        labelColors: projectTodoLabelColorsV1(todo.labels ?? [], (await readLabelCatalog()).value) },
+      return { status: 'applied', scope: args.scope, ...await projectExactRead(todo, false),
         ...projectTodoReturnTimeV1(stored.settledClaim),
         ...(preview === undefined ? {} : { preview }) };
     }

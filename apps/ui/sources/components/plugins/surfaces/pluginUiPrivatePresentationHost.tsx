@@ -576,8 +576,8 @@ function createPluginUiPrivatePresentationRenderers(direction?: PluginUiIconDire
     },
     useShareGrantRowPresentation,
     taskShareSheet: {
-        open({ taskRef, title, anchor }) {
-            showTaskShareSheet({ ...taskRef, title,
+        open({ taskRef, anchor }) {
+            showTaskShareSheet({ ...taskRef,
                 anchor: resolvePressTriggerAnchor({ currentTarget: anchor?.current }),
             });
         },

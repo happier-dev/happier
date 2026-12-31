@@ -897,6 +897,37 @@ describe('Internal Task Action revisions', () => {
     expect(f.rows.get('todo.agents')?.value).toMatchObject({ hold: agents });
   });
 
+  it('previews a job at the status a recipient reads without its private sub-Tasks', async () => {
+    const { port } = planGraphFixture();
+    const job = createTodoItemV1({ id: 'job', title: 'Job', group: true, state: 'unstarted' }, 1);
+    const phase = createTodoItemV1({ id: 'phase', title: 'Private phase', group: true, parentId: 'job' }, 1);
+    const child = createTodoItemV1({ id: 'child', title: 'Private work', parentId: 'phase', state: 'completed' }, 23);
+    const read = (accountId: string, sharePreview?: true, taskId = 'job') => {
+      const access = accountId === 'owner' ? 'owner' : 'view';
+      const row = (task: typeof job) => ({ ownerAccountId: 'owner', taskId: task.id, version: 1, access,
+        encryptionMode: 'plain', encryptedDataKey: null, content: { t: 'plain', v: task } });
+      return executeInternalTaskAction({ actionId: 'tasks.internal.read', input: { taskId, ownerAccountId: 'owner', sharePreview },
+        scope: { serverId: 'home', accountId }, port, requireCurrent() {}, createId: () => 'unused',
+        resources: { accountId, requireCurrent() {},
+          request: async ({ path }) => ({ status: 200, body: path === '/v1/tasks'
+            ? { tasks: accountId === 'owner' ? [row(job), row(phase), row(child)] : [row(job)] }
+            : row(taskId === 'phase' ? phase : job) }),
+          crypto: { randomBytes: length => new Uint8Array(length), open: async () => null, seal: async () => '',
+            openKey: async () => null, openAccount: async () => ({ value: null }), sealAccount: async () => '' } },
+      });
+    };
+    const owner = await read('owner');
+    const recipient = await read('recipient');
+    const preview = await read('owner', true);
+    expect(owner).toMatchObject({ status: 'applied', todo: { state: 'completed', done: true, completedAt: 23 } });
+    expect(recipient).toMatchObject({ status: 'applied', todo: { state: 'unstarted', done: false } });
+    expect(preview).toMatchObject({ status: 'applied', sharePreviewGroup: 'job', todo: { state: 'unstarted', done: false } });
+    expect(preview).not.toHaveProperty('todo.completedAt');
+    const phasePreview = await read('owner', true, 'phase');
+    expect(phasePreview).toMatchObject({ status: 'applied', sharePreviewGroup: 'phase' });
+    expect(phasePreview).not.toHaveProperty('todo.parentId');
+  });
+
   it('reads the same job state in the exact Action and filtered list without writing the job', async () => {
     const { port, rows } = planGraphFixture();
     const write = (fields: Parameters<typeof createTodoItemV1>[0]) => rows.set(`todo.${fields.id}`, {

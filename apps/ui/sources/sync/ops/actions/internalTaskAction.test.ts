@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as React from 'react';
+import { t } from '@/text';
 import { act } from 'react-test-renderer';
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -106,6 +107,248 @@ describe('internal Task Action captured Account authority', () => {
             await work.relink();
             await vi.waitFor(() => expect(hook.getCurrent()).toMatchObject({ status: 'ready', tasks: [] }));
             expect(work.reads).toEqual([null, ['linked']]);
+        } finally { await hook.unmount(); }
+    });
+
+    it('saves a corrected title through the Task edit and sends no grant when the edit is refused', async () => {
+        const url = 'https://task-share-title.test';
+        const serverId = await homes.addHome({ name: 'Task title', serverUrl: url, accountId: 'owner', currentAccount: true });
+        await restoreHome(serverId, url);
+        const { Modal } = await import('@/modal');
+        const { useTaskShareController } = await import('@/components/sharing/tasks/useTaskShareController');
+        const { createTaskShareAdapter } = await import('@/components/sharing/tasks/taskShareAdapter');
+        const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
+        const scope = { serverId: resolveServerProfileScopeIdForIdentifier(serverId), accountId: 'owner' };
+        const address = { taskId: 'shared', ownerAccountId: 'owner' };
+        const path = '/v1/tasks/owner/shared';
+        let resource = TaskResourceV1Schema.parse({
+            ...address, access: 'owner', encryptionMode: 'plain', encryptedDataKey: null, version: 3,
+            content: { t: 'plain', v: { id: 'shared', title: 'Original title', done: false, createdAt: 1, updatedAt: 1 } },
+        });
+        let refused = true;
+        homes.answer(serverId, 'POST /v1/kv/bulk', { body: { values: [] } });
+        homes.answer(serverId, `GET ${path}`, { select: () => ({ body: resource }) });
+        homes.answer(serverId, `GET ${path}/grants`, { body: { ...address, access: 'owner', grants: [] } });
+        homes.answer(serverId, `PUT ${path}`, { select: input => {
+            const edit = TaskResourceMutateRequestV1Schema.parse(input);
+            if (refused) return { status: 403, body: { error: 'task_access_forbidden' } };
+            resource = TaskResourceV1Schema.parse({ ...resource, version: 4, content: edit.content });
+            return { body: resource };
+        } });
+        const hook = await renderHook(() => useTaskShareController({ ...address, scope }));
+        try {
+            await vi.waitFor(() => expect(hook.getCurrent().disclosure).not.toBeNull());
+            const getTitle = () => {
+                const adapter = createTaskShareAdapter({ ...hook.getCurrent(), readOnly: false });
+                const section = adapter.sections?.({ idPrefix: '', editable: true, onExpand: () => {} }).leading?.[0];
+                return section?.kind === 'static' ? section.options.find(option => option.id === 'disclosure:task-title') : undefined;
+            };
+            const title = getTitle();
+            expect(title?.label).toBe('Original title');
+            await act(async () => { title?.onSelect?.(); });
+            const options = vi.mocked(Modal.prompt).mock.lastCall?.[2];
+            expect(options?.defaultValue).toBe('Original title');
+            const save = options?.beforeConfirm;
+            if (!save) throw new Error('Expected a save that keeps the prompt open on refusal');
+            await act(async () => {
+                await expect(save('Corrected title')).rejects.toMatchObject({ message: 'task_access_forbidden' });
+            });
+            expect(getTitle()?.label).toBe('Original title');
+            expect(homes.requests.filter(request => request.path.startsWith(`${path}/grants`) && request.method !== 'GET')).toEqual([]);
+
+            refused = false;
+            await act(async () => { await save('Corrected title'); });
+            expect(getTitle()?.label).toBe('Corrected title');
+            expect(homes.requests.filter(request => request.path === path && request.method === 'PUT').map(request => request.input))
+                .toEqual([expect.objectContaining({ expectedVersion: 3 }), expect.objectContaining({ expectedVersion: 3 })]);
+            expect(homes.requests.filter(request => request.path.startsWith(`${path}/grants`) && request.method !== 'GET')).toEqual([]);
+        } finally { await hook.unmount(); }
+    });
+
+    it('re-reads the Task after a lost title save answer and explains that the save is uncertain', async () => {
+        const url = 'https://task-share-lost-title.test';
+        const serverId = await homes.addHome({ name: 'Task title', serverUrl: url, accountId: 'owner', currentAccount: true });
+        await restoreHome(serverId, url);
+        const { Modal } = await import('@/modal');
+        const { useTaskShareController } = await import('@/components/sharing/tasks/useTaskShareController');
+        const address = { taskId: 'shared', ownerAccountId: 'owner' };
+        const path = '/v1/tasks/owner/shared';
+        let resource = TaskResourceV1Schema.parse({
+            ...address, access: 'owner', encryptionMode: 'plain', encryptedDataKey: null, version: 3,
+            content: { t: 'plain', v: { id: 'shared', title: 'Before save', done: false, createdAt: 1, updatedAt: 1 } },
+        });
+        homes.answer(serverId, 'POST /v1/kv/bulk', { body: { values: [] } });
+        homes.answer(serverId, `GET ${path}`, { select: () => ({ body: resource }) });
+        homes.answer(serverId, `GET ${path}/grants`, { body: { ...address, access: 'owner', grants: [] } });
+        homes.answer(serverId, `PUT ${path}`, { select: input => {
+            const edit = TaskResourceMutateRequestV1Schema.parse(input);
+            resource = TaskResourceV1Schema.parse({ ...resource, version: 4, content: edit.content });
+            return { dispatchThenFail: true };
+        } });
+        const hook = await renderHook(() => useTaskShareController({ ...address, scope: { serverId, accountId: 'owner' } }));
+        try {
+            await vi.waitFor(() => expect(hook.getCurrent().editTitle).toBeTypeOf('function'));
+            await act(async () => { hook.getCurrent().editTitle?.(); });
+            const options = vi.mocked(Modal.prompt).mock.lastCall?.[2];
+            const save = options?.beforeConfirm;
+            if (!save) throw new Error('Expected the title prompt');
+            const requestOffset = homes.requests.length;
+            await act(async () => {
+                await save('Saved on the Home').then(
+                    () => { throw new Error('Expected an uncertain save'); },
+                    error => expect(options.describeFailure?.(error)).toBe(t('sessionBoard.mutation.outcomeUnknown')),
+                );
+            });
+            expect(hook.getCurrent().disclosure?.title).toBe('Saved on the Home');
+            expect(homes.requests.slice(requestOffset).filter(request => request.path === path).map(({ method }) => method))
+                .toEqual(['GET', 'PUT', 'GET']);
+        } finally { await hook.unmount(); }
+    });
+
+    it('edits the title in the same window after the first E2EE share promotes the Task', async () => {
+        const { encodeBase64 } = await import('@/encryption/base64');
+        const { createAccountTokenForTests } = await import('@/dev/testkit/harness/homeGovernanceHarness');
+        const { createLegacyAccountEncryptionCurrentnessFixture } = await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
+        const { makeSignedAccountResourceRecipient } = await import('@/dev/testkit/harness/accountResourceRecipient');
+        const { serveItemShareRecord } = await import('@/dev/testkit/harness/itemShareRecordHome');
+        const { TaskAccessGrantSetRequestV1Schema, TaskAccessRecipientCensusResponseV1Schema } = await import('@happier-dev/protocol/actions/internalTaskActions');
+        const { useTaskShareController } = await import('@/components/sharing/tasks/useTaskShareController');
+        const { Modal } = await import('@/modal');
+        const { sync } = await import('@/sync/sync');
+        const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
+        const secret = new Uint8Array(32).fill(17);
+        const credentials = { token: createAccountTokenForTests('owner', { currentAccount: true }), secret: encodeBase64(secret, 'base64url') };
+        const url = 'https://task-share-promote.test', homeId = 'srv_task_share_promote';
+        const serverId = await homes.addHome({ name: 'Encrypted Tasks', serverUrl: url, serverIdentityId: homeId, accountId: 'owner',
+            currentAccount: true, accountEncryptionMode: 'e2ee', credentials });
+        homes.answer(serverId, '/v1/account/encryption/currentness', { body: createLegacyAccountEncryptionCurrentnessFixture({ secret }) });
+        await restoreHome(serverId, url);
+        const encryption = sync.encryption;
+        if (!encryption) throw new Error('Expected restored E2EE Account');
+        const owner = await makeSignedAccountResourceRecipient({ homeId, accountId: 'owner', recoverySecret: secret });
+        const address = { taskId: 'shared', ownerAccountId: 'owner' };
+        const path = '/v1/tasks/owner/shared';
+        const task = { id: 'shared', title: 'Before promotion', done: false, createdAt: 1, updatedAt: 1 };
+        const principal = { kind: 'account', accountId: 'peer' } as const;
+        const grant = { principal, accessLevel: 'view', createdByAccountId: 'owner', createdAt: 1, display: { name: 'Peer' } };
+        let resource = TaskResourceV1Schema.parse({ ...address, access: 'owner', encryptionMode: 'e2ee', encryptedDataKey: null,
+            version: 3, content: { t: 'encrypted', c: await encryption.encryptRaw(task) } });
+        serveItemShareRecord(homes, serverId, 'task');
+        homes.answer(serverId, `GET ${path}`, { select: () => ({ body: resource }) });
+        homes.answer(serverId, `GET ${path}/grants`, { select: () => ({
+            body: { ...address, access: 'owner', grants: resource.encryptedDataKey ? [grant] : [] },
+        }) });
+        homes.answer(serverId, `POST ${path}/recipients/census`, { body: TaskAccessRecipientCensusResponseV1Schema.parse({
+            ...address, access: 'owner', encryptionMode: 'e2ee', dataEncryptionKey: null, callerDataEncryptionKey: null,
+            recipients: [{ recipientAccountId: 'owner', contentKey: { status: 'unavailable', reason: 'encryption_setup_required' },
+                ...owner.projection, contentPublicKeyFingerprint: owner.verified.bindingFingerprint, encryptedDataKey: null,
+                recipientContentPublicKeyFingerprint: null }],
+        }) });
+        homes.answer(serverId, `PUT ${path}/grants`, { select: input => {
+            const { promotion } = TaskAccessGrantSetRequestV1Schema.parse(input);
+            if (!promotion || promotion.expectedVersion !== resource.version) throw new Error('Expected first-share promotion');
+            resource = TaskResourceV1Schema.parse({ ...resource, version: 4, content: promotion.content,
+                encryptedDataKey: promotion.ownerKeyEnvelope.encryptedDataKey });
+            return { body: { changed: true } };
+        } });
+        homes.answer(serverId, `PUT ${path}`, { select: input => {
+            const edit = TaskResourceMutateRequestV1Schema.parse(input);
+            if (edit.expectedVersion !== resource.version) return { status: 409, body: { error: 'task_version_conflict' } };
+            resource = TaskResourceV1Schema.parse({ ...resource, version: 5, content: edit.content });
+            return { body: resource };
+        } });
+        const hook = await renderHook(() => useTaskShareController({ ...address, scope: { serverId: resolveServerProfileScopeIdForIdentifier(serverId), accountId: 'owner' } }));
+        try {
+            await vi.waitFor(() => expect(hook.getCurrent().editTitle).toBeTypeOf('function'));
+            await act(async () => { hook.getCurrent().actions.addPrincipal(principal); });
+            await vi.waitFor(() => {
+                const requests = homes.requests.filter(request => request.path.startsWith(path)).map(({ method, path }) => `${method} ${path}`);
+                expect(hook.getCurrent().model.grants, requests.join(', ')).toHaveLength(1);
+            });
+            await act(async () => { hook.getCurrent().editTitle?.(); });
+            const save = vi.mocked(Modal.prompt).mock.lastCall?.[2]?.beforeConfirm;
+            if (!save) throw new Error('Expected the title prompt');
+            await act(async () => { await save('After promotion'); });
+            expect(hook.getCurrent().disclosure?.title).toBe('After promotion');
+        } finally { await hook.unmount(); }
+    });
+
+    it('previews the recipient’s Task without the owner’s private references', async () => {
+        const url = 'https://task-share-preview.test';
+        const serverId = await homes.addHome({ name: 'Task preview', serverUrl: url, accountId: 'owner', currentAccount: true });
+        await restoreHome(serverId, url);
+        const { executeInternalTaskHostAction } = await import('./internalTaskAction');
+        const { useTaskShareController } = await import('@/components/sharing/tasks/useTaskShareController');
+        const address = { taskId: 'shared', ownerAccountId: 'owner' };
+        const path = '/v1/tasks/owner/shared';
+        const completedBy = { kind: 'session', sessionId: 'private-finisher' } as const;
+        const resource = TaskResourceV1Schema.parse({ ...address, version: 3, access: 'owner', encryptionMode: 'plain', encryptedDataKey: null,
+            content: { t: 'plain', v: { id: 'shared', title: 'Shared Task', notes: 'Shareable notes', done: true, state: 'completed',
+                completedAt: 2, completedBy, createdAt: 1, updatedAt: 2, createdBy: 'owner', parentId: 'private-parent',
+                planOrigin: { sessionId: 'private-lead', source: { kind: 'plan_run', id: 'plan' }, digest: 'saved' } } } });
+        const parent = TaskResourceV1Schema.parse({ ...resource, taskId: 'private-parent', content: { t: 'plain',
+            v: { id: 'private-parent', title: 'Private parent', done: false, createdAt: 1, updatedAt: 1 } } });
+        homes.answer(serverId, 'POST /v1/kv/bulk', { body: { values: [] } });
+        homes.answer(serverId, 'GET /v1/tasks', { body: { tasks: [resource, parent] } });
+        homes.answer(serverId, `GET ${path}`, { body: resource });
+        homes.answer(serverId, `GET ${path}/grants`, { body: { ...address, access: 'owner', grants: [] } });
+        const ownerRead = await executeInternalTaskHostAction({ actionId: 'tasks.internal.read', input: address });
+        expect(ownerRead).toMatchObject({ status: 'applied', todo: { savedLeadSessionId: 'private-lead', completedBy, parentId: 'private-parent' } });
+        const hook = await renderHook(() => useTaskShareController({ ...address, scope: { serverId, accountId: 'owner' } }));
+        try {
+            await vi.waitFor(() => expect(hook.getCurrent().disclosure).toMatchObject({ title: 'Shared Task', notes: 'Shareable notes' }));
+            const preview = hook.getCurrent().disclosure;
+            expect([preview?.savedLeadSessionId, preview?.completedBy, preview?.parentId]).toEqual([undefined, undefined, undefined]);
+        } finally { await hook.unmount(); }
+    });
+
+    it.each([null, 'view'] as const)('removes title editing when the viewer’s surviving access is %s', async survivingAccess => {
+        const url = 'https://task-share-revoke.test';
+        const serverId = await homes.addHome({ name: 'Task access', serverUrl: url, accountId: 'owner', currentAccount: true });
+        await restoreHome(serverId, url);
+        const { useTaskShareController } = await import('@/components/sharing/tasks/useTaskShareController');
+        const address = { taskId: 'shared', ownerAccountId: 'other' };
+        const principal = { kind: 'account', accountId: 'owner' } as const;
+        const path = '/v1/tasks/other/shared';
+        let revoked = false;
+        homes.answer(serverId, 'POST /v1/kv/bulk', { body: { values: [] } });
+        const task = TaskResourceV1Schema.parse({
+            ...address, access: 'admin', encryptionMode: 'plain', encryptedDataKey: null, version: 3,
+            content: { t: 'plain', v: { id: 'shared', title: 'Previously readable', done: false, createdAt: 1, updatedAt: 1 } },
+        });
+        homes.answer(serverId, `GET ${path}`, { body: task });
+        homes.answer(serverId, 'GET /v1/tasks', { select: () => ({
+            body: { tasks: revoked
+                ? survivingAccess === null ? [] : [{ ...task, access: survivingAccess }]
+                : [task] },
+        }) });
+        homes.answer(serverId, `GET ${path}/grants`, { select: () => revoked
+            ? survivingAccess === null
+                ? { status: 404, body: { error: 'task_not_found' } }
+                : { body: { ...address, access: survivingAccess, grants: [] } }
+            : { body: { ...address, access: 'admin', grants: [
+                { principal, accessLevel: 'admin', createdByAccountId: 'other', createdAt: 1, display: { name: 'Viewer' } },
+            ] } },
+        });
+        homes.answer(serverId, `DELETE ${path}/grants`, { select: () => {
+            revoked = true;
+            return { body: { changed: true } };
+        } });
+        const hook = await renderHook(() => useTaskShareController({ ...address, scope: { serverId, accountId: 'owner' } }));
+        try {
+            await vi.waitFor(() => expect(hook.getCurrent().disclosure?.title).toBe('Previously readable'));
+            expect(hook.getCurrent().editTitle).toBeTypeOf('function');
+            expect(hook.getCurrent().model.grants).toHaveLength(1);
+            await act(async () => { hook.getCurrent().actions.requestRemove(principal); });
+            await act(async () => { hook.getCurrent().actions.confirmRemove(principal); });
+            await vi.waitFor(() => expect(hook.getCurrent().model.grants).toEqual([]));
+            if (survivingAccess === null) {
+                expect(hook.getCurrent().issue?.code).toBe('task_access_revoked');
+                expect(hook.getCurrent().disclosure).toBeNull();
+            } else {
+                expect(hook.getCurrent().disclosure?.title).toBe('Previously readable');
+            }
+            expect(hook.getCurrent().editTitle).toBeUndefined();
         } finally { await hook.unmount(); }
     });
 
@@ -319,15 +562,21 @@ describe('internal Task Action captured Account authority', () => {
             ...address, access: 'view', grants: [{ principal: { kind: 'team', teamId: 'core' }, accessLevel: 'view',
                 createdByAccountId: 'other', createdAt: 1, display: { name: 'Core' }, readiness }],
         }) });
+        homes.answer(serverId, 'POST /v1/kv/bulk', { body: { values: [] } });
+        const about = { source: { pluginId: 'happier.scm.forge.github', localId: 'github-forge' },
+            kindId: 'issue', collisionScope: 'github:8815', entryId: '42' };
+        const results = [{ artifactId: 'owner-private-artifact', bodyVersion: 3 }];
         homes.answer(serverId, 'GET /v1/tasks/other/shared', { body: TaskResourceV1Schema.parse({ ...address,
             access: 'view', encryptionMode: 'plain', encryptedDataKey: null, version: 1,
-            content: { t: 'plain', v: { id: 'shared', title: 'Shared task', done: false, createdAt: 1, updatedAt: 1 } },
+            content: { t: 'plain', v: { id: 'shared', title: 'Shared task', done: false, createdAt: 1, updatedAt: 1, about, results } },
         }) });
         const { useTaskShareController } = await import('@/components/sharing/tasks/useTaskShareController');
         const hook = await renderHook(() => useTaskShareController({ ...address, scope: { serverId, accountId: 'owner' } }));
         try {
             await vi.waitFor(() => expect(hook.getCurrent().loading).toBe(false));
             expect(hook.getCurrent().model.grants).toHaveLength(1);
+            expect(hook.getCurrent().disclosure).toMatchObject({ title: 'Shared task', about, results });
+            expect(hook.getCurrent().editTitle).toBeUndefined();
             expect(hook.getCurrent().readiness.get('team:core')).toEqual(readiness);
             expect(homes.requests.filter(request => request.path.includes('/recipients/'))).toHaveLength(0);
             expect(homes.requests.filter(request => request.path === '/v1/tasks/other/shared/grants')).toHaveLength(1);

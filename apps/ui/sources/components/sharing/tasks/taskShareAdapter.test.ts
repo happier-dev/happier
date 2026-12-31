@@ -1,10 +1,13 @@
 import { describe, expect, it, vi } from 'vitest';
 
+import { InternalTaskSnapshotSchema } from '@happier-dev/protocol/actions/internalTaskActions';
 import { t } from '@/text';
 import type { SharePrincipalPresentation } from '../shareSheetTypes';
 import {
   createTaskShareAdapter,
-  readTaskShareDisclosure,
+  readTaskShareFacts,
+  readTaskShareNamedPeople,
+  type TaskShareSnapshot,
 } from './taskShareAdapter';
 
 const base = {
@@ -14,6 +17,9 @@ const base = {
   readOnly: false,
   retryContent: () => {},
 };
+const taskSnapshot = (fields: Omit<Partial<TaskShareSnapshot>, 'title'> & { title: string }): TaskShareSnapshot => ({
+  id: 'plain-task', state: 'unstarted', done: false, createdAt: 1, updatedAt: 1, ...fields,
+});
 const person = (accountId: string): SharePrincipalPresentation => ({
   ref: { kind: 'account', accountId },
   key: `account:${accountId}`,
@@ -29,7 +35,7 @@ const team: SharePrincipalPresentation = {
 
 describe('createTaskShareAdapter', () => {
   it('lists everything the whole task discloses before the roster: notes, links, linked Session titles and blocked-by refs', () => {
-    const disclosure = readTaskShareDisclosure({
+    const disclosure = taskSnapshot({
       title: 'Fix login redirect',
       notes: 'Repro on Safari only.\nSee the trace.',
       links: [
@@ -55,39 +61,108 @@ describe('createTaskShareAdapter', () => {
       section.options.map((option) => [option.label, option.subtitle]),
     );
     expect(rows[t('shareSheet.tasks.disclosure.notes')]).toBe(
-      'Repro on Safari only.',
+      'Repro on Safari only.\nSee the trace.',
     );
     expect(rows[t('shareSheet.tasks.disclosure.links')]).toBe(
-      'PR #42 · docs.acme.dev/auth',
+      'PR #42\nhttps://github.com/acme/app/pull/42\nhttps://docs.acme.dev/auth',
     );
     // Newest linked work first: the Session titles travel with the task even though the Sessions don't.
     expect(rows[t('shareSheet.tasks.disclosure.linkedSessions')]).toBe(
-      'Debug Safari redirect · Review auth PR',
+      'Debug Safari redirect\nReview auth PR',
     );
-    expect(rows[t('shareSheet.tasks.disclosure.blockedBy')]).toBe(
-      t('shareSheet.tasks.disclosure.tasks', { count: 2 }),
-    );
+    expect(readTaskShareFacts(disclosure, null)).toContainEqual({
+      label: t('shareSheet.tasks.disclosure.blockedBy'), value: t('shareSheet.tasks.disclosure.tasks', { count: 2 }),
+    });
     // The linked resources keep their own access, said once in the rules.
     expect(adapter.notes).toEqual([t('shareSheet.tasks.notes.linkedAccess')]);
   });
 
-  it('previews the first meaningful line of Markdown notes as plain text', () => {
-    expect(readTaskShareDisclosure({
-      title: 'Plain task',
-      notes: '---\n> **Sarah**\nLater details.',
-    }).notes).toBe('Sarah');
+  it('labels a phase when the preview leaves out its parent address', () => {
+    const disclosure = { ...taskSnapshot({ title: 'Build', group: true }), sharePreviewGroup: 'phase' as const };
+    expect(readTaskShareFacts(disclosure, null)).toContainEqual({ label: t('tools.agentTeamView.type'), value: t('plugins.triage.tasks.job.phase') });
   });
 
   it('omits empty disclosure rows and offers only view and edit', () => {
     const adapter = createTaskShareAdapter({
       ...base,
-      disclosure: readTaskShareDisclosure({ title: 'Plain task' }),
+      disclosure: taskSnapshot({ title: 'Plain task' }),
     });
-    expect(
-      adapter.sections?.({ idPrefix: '', editable: true, onExpand: () => {} })
-        .leading,
-    ).toBeUndefined();
+    const section = adapter.sections?.({ idPrefix: '', editable: true, onExpand: () => {} }).leading?.[0];
+    if (section?.kind !== 'static') throw new Error('Expected the task preview');
+    expect(section.options.map(({ id }) => id)).toEqual([
+      'disclosure:task-title', 'disclosure:facts',
+    ]);
+    expect(section.options[0]).toMatchObject({ label: 'Plain task', onSelect: undefined });
     expect(Object.keys(adapter.levels)).toEqual(['view', 'edit']);
+  });
+
+  it('shows a GitHub issue address and the shared result references as read-only details', () => {
+    const disclosure = taskSnapshot({
+      title: 'Fix authentication',
+      about: {
+        source: { pluginId: 'happier.scm.forge.github', localId: 'github-forge' },
+        kindId: 'issue',
+        collisionScope: 'github:8815',
+        entryId: '42',
+      },
+      report: 'Validated the sign-in flow',
+      results: [{ artifactId: 'artifact-7', bodyVersion: 3 }],
+    });
+    const adapter = createTaskShareAdapter({ ...base, disclosure });
+    const section = adapter.sections?.({ idPrefix: '', editable: true, onExpand: () => {} }).leading?.[0];
+    if (section?.kind !== 'static') throw new Error('Expected the task preview');
+    expect(section.options).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: 'disclosure:task-title', label: 'Fix authentication' }),
+      expect.objectContaining({ id: 'disclosure:issue', subtitle: 'GitHub · #42' }),
+      expect.objectContaining({ id: 'disclosure:report', subtitle: 'Validated the sign-in flow' }),
+      expect.objectContaining({ id: 'disclosure:result:artifact-7:3', label: t('shareSheet.tasks.disclosure.result', { number: 1, version: 3 }),
+        subtitle: t('shareSheet.tasks.disclosure.resultAccess') }),
+    ]));
+    expect(section.options.every(option => option.onSelect === undefined)).toBe(true);
+  });
+
+  it('names every other set field on one row and opens them there, people by name', () => {
+    const notes = 'First line\n\nMore details on the third line';
+    const howTested = 'First test\nSecond test\nThird test';
+    const snapshot = InternalTaskSnapshotSchema.parse({
+      id: 'plain-task', title: 'Release the fix', state: 'unstarted', done: false,
+      createdAt: 1, updatedAt: 1, notes, howTested,
+      labels: ['incident', 'urgent'], dueAt: Date.UTC(2032, 0, 3),
+      assignee: { kind: 'person', accountId: 'account-a' },
+      hold: { at: 2, by: { kind: 'person', accountId: 'account-b' }, reason: 'Waiting for customer' },
+      discussion: { serverId: 'home-a', discussionId: 'discussion-a' },
+      links: [{ url: 'https://example.test/guide', title: 'The guide' }],
+      linkedSessions: { 'session-a': { title: 'Linked Session', linkedAt: 1 } },
+      blockedBy: ['blocking-task'], branch: 'fix/dispatch',
+      handoff: { kind: 'leave_in_review', taskId: 'plain-task', attempt: { sessionId: 'session-a', runId: 'run-a' },
+        prRef: { url: 'https://example.test/pull/42' } },
+      workSpendingLimit: { basis: 'tokens', unit: 'total_tokens', amount: '16000', period: { kind: 'job' }, response: 'pause' },
+      ask: { to: 'account-c', by: 'account-b', at: 2 },
+    });
+    expect(readTaskShareNamedPeople(snapshot).map(ref => ref.kind === 'account' ? ref.accountId : null))
+      .toEqual(expect.arrayContaining(['account-a', 'account-b', 'account-c']));
+    const names = new Map([['account:account-a', 'Ana'], ['account:account-b', 'Ben']]);
+    const toggle = vi.fn();
+    const read = (open: boolean) => {
+      const adapter = createTaskShareAdapter({ ...base, disclosure: snapshot, names, facts: { open, toggle } });
+      const section = adapter.sections?.({ idPrefix: '', editable: true, onExpand: () => {} }).leading?.[0];
+      if (section?.kind !== 'static') throw new Error('Expected the task preview');
+      return section.options;
+    };
+    const facts = readTaskShareFacts(snapshot, names);
+    const values = facts.map(({ value }) => value).join('\n');
+    for (const value of [
+      howTested, 'incident', 'urgent', '2032', 'Ana', 'Waiting for customer',
+      'fix/dispatch', 'https://example.test/pull/42', `Ben asked ${t('message.forgeEvidence.author.person')} to take it`, '16 thousand tokens',
+    ]) expect(values).toContain(value);
+    expect(values).not.toContain('account-');
+    expect(read(false).find(option => option.id === 'disclosure:notes')).toMatchObject({ subtitle: notes, subtitleLines: 0 });
+    const closed = read(false).find(option => option.id === 'disclosure:facts');
+    expect(closed).toMatchObject({ subtitle: facts.map(({ label }) => label).join(', '), disclosure: true });
+    expect(closed?.expandedContentVisibility).toBeUndefined();
+    closed?.onSelect?.();
+    expect(toggle).toHaveBeenCalledTimes(1);
+    expect(read(true).find(option => option.id === 'disclosure:facts')?.expandedContentVisibility).toBe('always');
   });
 
   it('shows ready beside pending and every unavailable reason in a mixed collective, and nothing when everybody can read', () => {

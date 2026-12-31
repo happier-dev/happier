@@ -57,13 +57,20 @@ export type ShareSheetTranslations = Readonly<{
         reasons: Readonly<{ choosePlacement: string; adminChooses: string; alreadyShared: string; openShared: string; sourceUnavailable: string }>;
     }>;
     tasks: Readonly<{
-        shareTitle: (params: Readonly<{ name: string }>) => string;
         title: string;
         levels: Readonly<{ canEdit: string }>;
         help: Readonly<{ view: string; edit: string }>;
         notes: Readonly<{ linkedAccess: string; encrypted: string }>;
+        editTitle: Readonly<{ title: string; required: string; conflict: string; failed: string }>;
         disclosure: Readonly<{
             title: string;
+            /** The row that names and opens the Task's other fields. */
+            more: string;
+            /** A Discussion or Run the Task points to; it keeps its own access. */
+            linked: string;
+            report: string;
+            result: (params: Readonly<{ number: number; version: number }>) => string;
+            resultAccess: string;
             notes: string;
             links: string;
             linkedSessions: string;
@@ -218,13 +225,23 @@ export const shareSheetTranslationsEnglish = { en: {
         sendCopy: 'Send a copy instead',
         cantAdd: 'Can’t be added',
         tasks: {
-            shareTitle: ({ name }) => `Share ${name}`,
-            title: "Task sharing",
+            title: "Share task",
             levels: { canEdit: "Can edit" },
             help: { view: "read the task, its notes and links", edit: "change it for everyone it’s shared with" },
             notes: { linkedAccess: "Linked Sessions and tasks keep their own access.", encrypted: "Your tasks are end-to-end encrypted, so people who use Home-managed storage can’t open them." },
+            editTitle: {
+                title: "Edit task title",
+                required: "Enter a task title.",
+                conflict: "The task changed. Reopen sharing to review the latest title before editing.",
+                failed: "Couldn’t save the task title.",
+            },
             disclosure: {
                 title: "What they’ll see",
+                report: "Result summary",
+                result: ({ number, version }) => `Result ${number} · version ${version}`,
+                resultAccess: "Opening this result requires separate access.",
+                more: "Also included",
+                linked: "Linked",
                 notes: "Notes",
                 links: "Links",
                 linkedSessions: "Linked Sessions",

@@ -7,8 +7,9 @@ import {
 } from '@happier-dev/protocol/actions/internalTaskActions';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { TaskAccessGrantRowV1 } from '@happier-dev/protocol/todos/taskResourceV1';
-import type {
-  ResourceCallerAccessV1,
+import {
+  hasResourceAccessLevelV1,
+  type ResourceCallerAccessV1,
 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 import { itemShareAudienceOfV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
@@ -20,6 +21,7 @@ import { useAccountEncryptionMode } from '@/components/settings/account/useAccou
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { recordItemShare } from '@/sync/ops/teams/shareRecordTransport';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import { Modal } from '@/modal';
 import { t } from '@/text';
 import { presentSharePrincipal } from '../sharePrincipalPresentation';
 import { useShareViewerProfile } from '../useShareViewerProfile';
@@ -32,12 +34,13 @@ import type {
   ShareUiReason,
 } from '../shareSheetTypes';
 import { parseTaskAccessRoster } from './taskJobAccess';
-import {
-  readTaskShareDisclosure,
-  type createTaskShareAdapter,
-  type TaskShareDisclosure,
-  type TaskShareRecipientState,
+import type {
+  createTaskShareAdapter,
+  TaskShareDisclosure,
+  TaskShareRecipientState,
+  TaskShareSnapshot,
 } from './taskShareAdapter';
+import { failureCode, presentTaskShareFailure } from './taskShareFailure';
 
 type TaskShareLevel = keyof ReturnType<typeof createTaskShareAdapter>['levels'];
 type TaskShareRow = ShareGrantRowModel<TaskShareLevel>;
@@ -54,9 +57,11 @@ type Roster = Readonly<{
   access: ResourceCallerAccessV1 | null;
   grants: readonly TaskAccessGrantRowV1[];
 }>;
+type TaskRead = { todo: TaskShareDisclosure } | { issue: ShareUiError };
 type State = Readonly<{
   phase: 'initial' | 'ready' | 'error';
   roster: Roster | null;
+  taskRead: TaskRead | null;
   issue?: ShareUiError;
   operations: Readonly<Record<string, ShareOperationModel>>;
   pendingRemovals: Readonly<Record<string, Readonly<{ row: TaskAccessGrantRowV1; error: ShareUiError }>>>;
@@ -67,77 +72,10 @@ const IDLE: ShareOperationModel = { kind: 'idle' };
 const NO_TEAM_CONTEXTS: readonly [] = [];
 const NO_GRANTS: readonly TaskAccessGrantRowV1[] = [];
 
-/** One message per task grant failure; the codes stay the task resource owner's. */
-export function presentTaskShareFailure(code: string): ShareUiError {
-  switch (code) {
-    case 'task_resource_unsupported':
-      return {
-        code,
-        message: t('shareSheet.tasks.errors.updateRequired'),
-        retryable: false,
-      };
-    case 'unavailable':
-    case 'task_unavailable':
-    case 'unsupported_action':
-    case 'not_authenticated':
-      return {
-        code,
-        message: t('shareSheet.tasks.errors.unavailable'),
-        retryable: false,
-      };
-    case 'task_access_forbidden':
-      return {
-        code,
-        message: t('shareSheet.tasks.errors.ownerOnly'),
-        retryable: false,
-      };
-    case 'task_not_found':
-      return {
-        code,
-        message: t('shareSheet.tasks.errors.notFound'),
-        retryable: false,
-      };
-    case 'task_access_revoked':
-      return {
-        code,
-        message: t('shareSheet.tasks.errors.noAccess'),
-        retryable: false,
-      };
-    case 'task_subject_not_found':
-    case 'task_subject_ineligible':
-    case 'task_owner_grant_invalid':
-      return {
-        code,
-        message: t('shareSheet.tasks.errors.subjectUnavailable'),
-        retryable: false,
-      };
-    default:
-      return {
-        code,
-        message: t('shareSheet.tasks.errors.failed'),
-        retryable: true,
-      };
-  }
-}
-
-export function failureCode(
-  result: unknown,
-  parsed?: Readonly<{ status: string; reason?: string }> | null,
-): string {
-  if (parsed) return parsed.reason ?? parsed.status;
-  const record =
-    result && typeof result === 'object'
-      ? (result as Record<string, unknown>)
-      : {};
-  return typeof record.errorCode === 'string'
-    ? record.errorCode
-    : 'task_access_failed';
-}
-
 /**
  * The task adapter's controller: one owner-qualified task's grants, read and written only through
  * the `tasks.internal.*` Actions. Every acknowledged roster replaces the last one, so the sheet never
- * shows a guess; the disclosure comes from the same admitted task read the recipients will get.
+ * shows a guess. Protocol projects the common disclosure from the admitted Task read.
  */
 export function useTaskShareController(
   input: Readonly<{
@@ -149,7 +87,8 @@ export function useTaskShareController(
 ): Readonly<{
   model: ShareSheetModel<TaskShareRow>;
   actions: ShareSheetActions<TaskShareLevel>;
-  disclosure: TaskShareDisclosure | null;
+  disclosure: TaskShareSnapshot | null;
+  editTitle?: () => void;
   encrypted: boolean;
   readiness: ReadonlyMap<string, TaskShareRecipientState>;
   sendKeys?: () => void;
@@ -167,12 +106,13 @@ export function useTaskShareController(
   const [state, setState] = React.useState<State>({
     phase: 'initial',
     roster: null,
+    taskRead: null,
     operations: {},
     pendingRemovals: {},
     confirmingRemoval: null,
   });
-  const [disclosure, setDisclosure] =
-    React.useState<TaskShareDisclosure | null>(null);
+  const { taskRead } = state;
+  const task = taskRead && 'todo' in taskRead ? taskRead.todo : null;
   const [query, setQuery] = React.useState('');
   const [notice, setNotice] = React.useState<ShareUiReason | undefined>();
   const [revision, setRevision] = React.useState(0);
@@ -215,6 +155,7 @@ export function useTaskShareController(
           return {
             phase: 'ready',
             roster: null,
+            taskRead: null,
             operations: {},
             pendingRemovals: {},
             confirmingRemoval: null,
@@ -270,22 +211,89 @@ export function useTaskShareController(
     });
   }, []);
 
+  const readTask = React.useCallback(async (): Promise<TaskRead> => {
+    const read = await execute('tasks.internal.read', { ...address, sharePreview: true }, context).catch(() => null);
+    const parsed = read?.ok ? InternalTaskReadOutputSchema.safeParse(read.result) : null;
+    if (parsed?.success && parsed.data.status === 'applied') {
+      const { todo, sharePreviewGroup } = parsed.data;
+      return { todo: { ...todo, sharePreviewGroup } };
+    }
+    const code = failureCode(read, parsed?.success ? parsed.data : null);
+    return { issue: code === 'task_access_forbidden'
+      ? { code, message: t('shareSheet.tasks.errors.noAccess'), retryable: false }
+      : presentTaskShareFailure(code) };
+  }, [address, context, execute]);
+
+  const applyTaskRead = React.useCallback((next: TaskRead) => {
+    if (current.current !== identity) return;
+    setState(previous => previous.issue?.code === 'task_access_revoked'
+      ? previous
+      : { ...previous, taskRead: next });
+  }, [identity]);
+
   const load = React.useCallback(async () => {
     const [grants, read] = await Promise.all([
       execute('tasks.internal.grants', address, context).catch(() => null),
-      execute('tasks.internal.read', address, context).catch(() => null),
+      readTask(),
     ]);
     if (current.current !== identity) return;
     applyAccess(grants);
-    const task = read?.ok
-      ? InternalTaskReadOutputSchema.safeParse(read.result)
-      : null;
-    if (task?.success && task.data.status === 'applied')
-      setDisclosure(readTaskShareDisclosure(task.data.todo));
-  }, [address, applyAccess, context, execute, identity]);
+    applyTaskRead(read);
+  }, [address, applyAccess, applyTaskRead, context, execute, identity, readTask]);
   React.useEffect(() => {
     void load();
   }, [load]);
+
+  const applyTaskReceipt = React.useCallback(({ title, version, updatedAt }: TaskShareSnapshot) => {
+    if (current.current !== identity) return;
+    setState(previous => {
+      if (!previous.taskRead || !('todo' in previous.taskRead)) return previous;
+      const { todo } = previous.taskRead;
+      if (version !== undefined && todo.version !== undefined && version < todo.version) return previous;
+      // The title and version come from the write receipt; the rest still comes from the preview read.
+      return { ...previous, taskRead: { todo: { ...todo, title, version, updatedAt } } };
+    });
+  }, [identity]);
+
+  const editTitle = React.useCallback(() => {
+    if (!task) return;
+    void Modal.prompt(t('shareSheet.tasks.editTitle.title'), undefined, {
+      defaultValue: task.title,
+      confirmText: t('common.save'),
+      beforeConfirm: async (value) => {
+        if (current.current !== identity) throw new Error('task_access_revoked');
+        const title = value.trim();
+        if (!title) throw new Error('title_required');
+        if (title === task.title) return;
+
+        const result = await execute.confirmed(
+          'tasks.internal.edit',
+          { scope: actionScope, ...address, expectedVersion: task.version, fields: { title } },
+          context,
+        );
+        const parsed = result.ok ? InternalTaskMutationOutputSchema.safeParse(result.result) : null;
+        if (parsed?.success && parsed.data.status === 'applied') {
+          applyTaskReceipt(parsed.data.todo);
+          return;
+        }
+        if (parsed?.success && parsed.data.status === 'uncertain') {
+          applyTaskRead(await readTask());
+          throw new Error('uncertain');
+        }
+        throw new Error(failureCode(result, parsed?.success ? parsed.data : null));
+      },
+      describeFailure: (error) => {
+        switch (error instanceof Error ? error.message : undefined) {
+          case 'title_required': return t('shareSheet.tasks.editTitle.required');
+          case 'task_access_forbidden':
+          case 'task_access_revoked': return t('errors.permissionDenied');
+          case 'task_version_conflict': return t('shareSheet.tasks.editTitle.conflict');
+          case 'uncertain': return t('sessionBoard.mutation.outcomeUnknown');
+          default: return t('shareSheet.tasks.editTitle.failed');
+        }
+      },
+    });
+  }, [actionScope, address, applyTaskRead, applyTaskReceipt, context, execute, identity, readTask, task]);
 
   const mutate = React.useCallback(
     async (mutation: Mutation) => {
@@ -321,14 +329,10 @@ export function useTaskShareController(
           ? InternalTaskMutationOutputSchema.safeParse(result.result)
           : null;
         if (parsed?.success && parsed.data.status === 'applied') {
-          setDisclosure(readTaskShareDisclosure(parsed.data.todo));
-          // The roster owner answers who has access now; the share reply carries only the task.
-          applyAccess(
-            await execute('tasks.internal.grants', address, context).catch(
-              () => null,
-            ),
-            key,
-          );
+          applyTaskReceipt(parsed.data.todo);
+          const grants = await execute('tasks.internal.grants', address, context).catch(() => null);
+          if (current.current !== identity) return;
+          applyAccess(grants, key);
         } else {
           const error = presentTaskShareFailure(
             failureCode(
@@ -350,12 +354,15 @@ export function useTaskShareController(
       onAccessChanged?.();
       setRevision((value) => value + 1);
     },
-    [actionScope, address, applyAccess, context, execute, identity, onAccessChanged],
+    [actionScope, address, applyAccess, applyTaskReceipt, context, execute, identity, onAccessChanged],
   );
 
   const roster = state.roster;
   const isOwner = roster?.access === 'owner';
   const editable = isOwner || roster?.access === 'admin';
+  const canAdd = editable && task !== null;
+  const canEditTitle = task !== null && hasResourceAccessLevelV1(roster?.access ?? null, 'edit');
+  const issue = state.issue ?? (taskRead && 'issue' in taskRead ? taskRead.issue : undefined);
   const grants = roster?.grants ?? NO_GRANTS;
   const groupDisplayNames = useResourceGrantGroupDisplayNames({ scope, grants });
   const readiness = React.useMemo<ReadonlyMap<string, TaskShareRecipientState>>(
@@ -440,7 +447,7 @@ export function useTaskShareController(
     contextTeams: NO_TEAM_CONTEXTS,
     operations: state.operations,
     revision,
-    enabled: editable,
+    enabled: canAdd,
   });
 
   const sendKeys = React.useCallback(async () => {
@@ -534,10 +541,11 @@ export function useTaskShareController(
       stale: state.phase === 'error' && roster !== null,
       owner,
       grants: rows,
-      directory: { query, sections: editable ? directory.sections : [] },
+      directory: { query, sections: canAdd ? directory.sections : [] },
     },
     actions,
-    disclosure,
+    disclosure: task,
+    ...(canEditTitle ? { editTitle } : {}),
     encrypted: isOwner ? encryptionMode === 'e2ee' : false,
     readiness,
     ...(editable && encryptionMode === 'e2ee' && grants.length > 0
@@ -548,7 +556,7 @@ export function useTaskShareController(
         }
       : {}),
     sendingKeys,
-    ...(state.issue ? { issue: state.issue } : {}),
+    ...(issue ? { issue } : {}),
     ...(notice ? { notice } : {}),
     loading: state.phase === 'initial',
     retryContent: () => {

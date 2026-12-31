@@ -117,7 +117,7 @@ export const InternalTaskDeleteInputSchema = lazyZodSchema(() => z.strictObject(
   scope: z.optional(InternalTaskScopeSchema), ...taskAddress, expected: z.optional(InternalTaskGraphPreviewV1Schema),
 }));
 export const InternalTaskReadInputSchema = lazyZodSchema(() => z.strictObject({
-  ...taskAddress, preview: z.optional(taskGraphPreviewInput),
+  ...taskAddress, preview: z.optional(taskGraphPreviewInput), sharePreview: z.optional(z.literal(true)),
 }));
 /** The exact read of one Task, or the look-up of a saved plan by the plan itself. */
 export const InternalTaskReadActionInputSchema = lazyZodSchema(() => z.union([InternalTaskReadInputSchema, InternalTaskPlanCreateInputSchema]));
@@ -206,7 +206,8 @@ export type InternalTaskMutationOutput = z.infer<typeof InternalTaskMutationOutp
 export type InternalTaskScope = z.infer<typeof InternalTaskScopeSchema>;
 export const InternalTaskReadOutputSchema = lazyZodSchema(() => z.union([z.discriminatedUnion('status', [
   z.strictObject({ status: z.literal('applied'), scope: InternalTaskScopeSchema, todo: InternalTaskSnapshotSchema,
-    preview: z.optional(InternalTaskGraphPreviewV1Schema), returnedAtMs: z.optional(z.number()) }),
+    preview: z.optional(InternalTaskGraphPreviewV1Schema), returnedAtMs: z.optional(z.number()),
+    sharePreviewGroup: z.optional(z.enum(['job', 'phase'])) }),
   z.strictObject({ status: z.literal('present_content_withheld'), address: TaskResourceAddressV1Schema,
     reason: z.literal(TASK_EXACT_READ_CONTENT_WITHHELD_REASON_V1) }),
   unavailable, failed, refused,

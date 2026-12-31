@@ -16,10 +16,11 @@ import type {
 } from '@/components/sharing/shareSheetTypes';
 import {
   createTaskShareAdapter,
-  readTaskShareDisclosure,
+  useTaskShareFactsDisclosure,
+  type TaskShareSnapshot,
   type TaskShareRecipientState,
 } from '@/components/sharing/tasks/taskShareAdapter';
-import { presentTaskShareFailure } from '@/components/sharing/tasks/useTaskShareController';
+import { presentTaskShareFailure } from '@/components/sharing/tasks/taskShareFailure';
 import type { CustomModalInjectedProps } from '@/modal/types';
 import { t } from '@/text';
 
@@ -27,8 +28,16 @@ import { t } from '@/text';
  * Dev specimen: every task share state on the real sheet, from fixture rosters (no server).
  * Fixtures are built when the specimen opens: native evaluates every route module at app start.
  */
-const readTask = () => readTaskShareDisclosure({
+const readTask = (): TaskShareSnapshot => ({
+  id: 'safari-login',
+  done: false,
+  state: 'unstarted',
+  createdAt: Date.UTC(2026, 11, 28),
+  updatedAt: Date.UTC(2026, 11, 29),
   title: 'Fix the Safari login redirect',
+  about: { source: { pluginId: 'happier.scm.forge.github', localId: 'github-forge' }, kindId: 'issue', collisionScope: 'github:1072', entryId: '397' },
+  report: 'Validated the OAuth flow in Safari.',
+  results: [{ artifactId: 'safari-login-trace', bodyVersion: 1 }],
   notes:
     'Safari drops the session cookie after the OAuth bounce.\nRepro steps in the trace.',
   links: [
@@ -40,7 +49,11 @@ const readTask = () => readTaskShareDisclosure({
     b: { title: 'Review auth middleware', linkedAt: 2 },
   },
   blockedBy: ['task-a', 'task-b'],
+  labels: ['Authentication', 'Safari'],
+  dueAt: Date.UTC(2027, 0, 7, 12),
+  hold: { at: Date.UTC(2026, 11, 29), by: { kind: 'person', accountId: 'maya' }, reason: 'Waiting for the shared device.' },
 });
+const PEOPLE: ReadonlyMap<string, string> = new Map([['account:maya', 'Maya Chen']]);
 const maya: PrincipalRefV1 = { kind: 'account', accountId: 'maya' };
 const sam: PrincipalRefV1 = { kind: 'account', accountId: 'sam' };
 const core: PrincipalRefV1 = { kind: 'team', teamId: 'core' };
@@ -245,7 +258,11 @@ function SpecimenSheet(
 ): React.ReactElement {
   const specimen = readSpecimens()[props.id]!;
   const [query, setQuery] = React.useState(specimen.model.directory.query);
+  const facts = useTaskShareFactsDisclosure();
   const adapter = createTaskShareAdapter({
+    facts,
+    names: PEOPLE,
+    ...(specimen.readOnly ? {} : { editTitle: noop }),
     disclosure: specimen.disclosure === null ? null : readTask(),
     encrypted: specimen.encrypted,
     readiness: specimen.readiness,
@@ -275,9 +292,7 @@ function open(id: string) {
     component: SpecimenSheet,
     props: { id },
     testID: 'task-share-modal',
-    title: t('shareSheet.tasks.shareTitle', {
-      name: 'Fix the Safari login redirect',
-    }),
+    title: t('shareSheet.tasks.title'),
   });
 }
 

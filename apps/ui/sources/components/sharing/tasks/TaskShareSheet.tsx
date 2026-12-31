@@ -8,11 +8,10 @@ import type {
   ShareSheetModel,
   ShareSheetPresentation,
 } from '../shareSheetTypes';
-import { createTaskShareAdapter } from './taskShareAdapter';
-import {
-  presentTaskShareFailure,
-  useTaskShareController,
-} from './useTaskShareController';
+import { useSharePrincipalNames } from '../sharePrincipalNames';
+import { createTaskShareAdapter, readTaskShareNamedPeople, useTaskShareFactsDisclosure } from './taskShareAdapter';
+import { presentTaskShareFailure } from './taskShareFailure';
+import { useTaskShareController } from './useTaskShareController';
 
 export type TaskShareSheetProps = Readonly<{
   taskId: string;
@@ -35,8 +34,14 @@ function ScopedTaskShareSheet(
     scope: props.scope,
     onAccessChanged: props.onAccessChanged,
   });
+  const facts = useTaskShareFactsDisclosure();
+  const { names } = useSharePrincipalNames(
+    controller.disclosure ? readTaskShareNamedPeople(controller.disclosure) : null, props.scope.serverId);
   const adapter = createTaskShareAdapter({
     disclosure: controller.disclosure,
+    editTitle: controller.editTitle,
+    names,
+    facts,
     encrypted: controller.encrypted,
     readiness: controller.readiness,
     ...(controller.sendKeys ? { sendKeys: controller.sendKeys } : {}),
