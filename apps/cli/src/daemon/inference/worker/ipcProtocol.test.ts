@@ -356,5 +356,58 @@ describe('voice inference worker ipc protocol', () => {
       expect(() => parseVoiceInferenceWorkerRequestFrame({ kind: 'bogus', id: 'p' })).toThrow();
       expect(() => parseVoiceInferenceWorkerRequestFrame({ kind: 'snapshot', packId: 'p', runtimeState: 'ready' })).toThrow();
     });
+
+    it('encodes binary and JSON frames into one buffer without Buffer.concat and validates stt_stream_append hot paths strictly', () => {
+      const concatSpy = vi.spyOn(Buffer, 'concat');
+      try {
+        const backing = new Uint8Array(660);
+        for (let i = 0; i < backing.length; i += 1) backing[i] = i % 251;
+        const pcm = backing.subarray(13, 653);
+        const appendReq: VoiceInferenceWorkerFrame = {
+          kind: 'stt_stream_append', id: 'req-é-1', sessionId: 'sess-é-1', seq: 3, pcm16Bytes: pcm,
+        };
+        const appendRes: VoiceInferenceWorkerFrame = {
+          kind: 'result', id: 'req-é-1', result: { kind: 'stt_stream_append', events: [] },
+        };
+        const encReq = encodeVoiceInferenceWorkerFrame(appendReq);
+        const encRes = encodeVoiceInferenceWorkerFrame(appendRes);
+        expect(concatSpy).toHaveBeenCalledTimes(0);
+
+        const decoder = createVoiceInferenceWorkerFrameDecoder();
+        const decodedReq = decoder.push(encReq)[0];
+        const decodedRes = decoder.push(encRes)[0];
+        const parsedReq = parseVoiceInferenceWorkerRequestFrame({ ...(decodedReq as Record<string, unknown>), extra: 'stripped' });
+        expect(parsedReq).toEqual({
+          kind: 'stt_stream_append', id: 'req-é-1', sessionId: 'sess-é-1', seq: 3, pcm16Bytes: expect.any(Uint8Array),
+        });
+        expect(Buffer.from((parsedReq as Extract<typeof parsedReq, { kind: 'stt_stream_append' }>).pcm16Bytes).equals(pcm)).toBe(true);
+
+        const inputEvents: unknown[] = [];
+        const parsedRes = parseVoiceInferenceWorkerResponseFrame({
+          ...(decodedRes as Record<string, unknown>),
+          extra: 'stripped',
+          result: { kind: 'stt_stream_append', events: inputEvents, extraInner: 'stripped' },
+        });
+        expect(parsedRes).toEqual({
+          kind: 'result', id: 'req-é-1', result: { kind: 'stt_stream_append', events: [] },
+        });
+        if (parsedRes.kind !== 'result' || parsedRes.result.kind !== 'stt_stream_append') {
+          throw new Error('expected stt_stream_append result');
+        }
+        expect(parsedRes.result.events).not.toBe(inputEvents);
+
+        // Negative controls: malformed and array-expando stt_stream_append frames MUST still throw.
+        expect(() => parseVoiceInferenceWorkerRequestFrame(Object.assign([], { kind: 'stt_stream_append', id: 'r', sessionId: 's', seq: 0, pcm16Bytes: pcm }))).toThrow();
+        expect(() => parseVoiceInferenceWorkerResponseFrame(Object.assign([], { kind: 'result', id: 'r', result: { kind: 'stt_stream_append', events: [] } }))).toThrow();
+        expect(() => parseVoiceInferenceWorkerResponseFrame({ kind: 'result', id: 'r', result: Object.assign([], { kind: 'stt_stream_append', events: [] }) })).toThrow();
+        expect(() => parseVoiceInferenceWorkerRequestFrame({ kind: 'stt_stream_append', id: 'r', sessionId: '', seq: 0, pcm16Bytes: pcm })).toThrow();
+        expect(() => parseVoiceInferenceWorkerRequestFrame({ kind: 'stt_stream_append', id: 'r', sessionId: 's', seq: -1, pcm16Bytes: pcm })).toThrow();
+        expect(() => parseVoiceInferenceWorkerRequestFrame({ kind: 'stt_stream_append', id: 'r', sessionId: 's', seq: 1.5, pcm16Bytes: pcm })).toThrow();
+        expect(() => parseVoiceInferenceWorkerRequestFrame({ kind: 'stt_stream_append', id: 'r', sessionId: 's', seq: 0, pcm16Bytes: new Uint8Array(0) })).toThrow();
+        expect(() => parseVoiceInferenceWorkerResponseFrame({ kind: 'result', id: 'r', result: { kind: 'stt_stream_append', events: [{ bogus: true }] } })).toThrow();
+      } finally {
+        concatSpy.mockRestore();
+      }
+    });
   });
 });
