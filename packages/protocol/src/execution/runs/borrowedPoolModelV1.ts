@@ -9,7 +9,7 @@ import { createSharedPoolRunSignInRefusalV1, readBackgroundRunSignInNeedsV1, rea
 import { readBackgroundRunAgentTargetV1, readRunConnectedServiceSelectionV1 } from './runPrimitives.js';
 
 type BackgroundRunAgent = NonNullable<ReturnType<typeof readBackgroundRunAgentTargetV1>>;
-export type SavedRunPoolSignInV1 = 'defer' | 'refuse-shared';
+export type SavedRunPoolSignInV1 = 'defer';
 type BorrowedPoolModelPorts = Readonly<{
     readDefault(target: AgentExecutionTargetV1, serviceIds?: ReadonlySet<string>): Promise<ConnectedServiceBindingsV2 | null | undefined>;
     readPoolMember(group: QualifiedConnectedAccountGroupRef): Promise<ActiveConnectedAccountPoolMemberV4 | null>;
@@ -45,11 +45,6 @@ export async function prepareBorrowedBackgroundRunModelV1(
     const { shared } = await readWorkflowRunPoolAccountsV1([{ v: 2, bindingsByServiceId: bindings }], ports.readPoolMember);
     const [active] = shared;
     if (!active) return { defaultsByAgentTargetKey };
-    if (savedPoolSignIn === 'refuse-shared') {
-        const savedShared = shared.find(({ service }) =>
-            !Object.hasOwn(choice.bindings?.bindingsByServiceId ?? {}, buildQualifiedPluginContributionKey(service)));
-        if (savedShared) throw createSharedPoolRunSignInRefusalV1(savedShared.poolName);
-    }
 
     const { modelId, modelSelection, teamCredentialModel, ...start } = readRecord(input);
     const selectedModel = readRecord(modelSelection);

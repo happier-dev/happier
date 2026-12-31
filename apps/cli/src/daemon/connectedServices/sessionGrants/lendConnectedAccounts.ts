@@ -1,4 +1,4 @@
-import { prepareBorrowedBackgroundRunModelV1, type SavedRunPoolSignInV1 } from '@happier-dev/protocol/execution/runs/borrowedPoolModelV1';
+import { prepareBorrowedBackgroundRunModelV1 } from '@happier-dev/protocol/execution/runs/borrowedPoolModelV1';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionIdentity';
 import { readActiveConnectedAccountPoolMemberV4, sameQualifiedConnectedAccountGroupRef, type QualifiedConnectedAccountGroupRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { readKeptWorkflowStartContentProbesV1 } from '@happier-dev/protocol/workflows/workflowRunLaunchProfilesV1';
@@ -179,8 +179,7 @@ export async function readRequesterPoolMember(lender: Parameters<typeof readRequ
 }
 
 /** The pool member and default read during model selection also supply this start's personal sign-ins. */
-export async function prepareCliBorrowedBackgroundRunModel(lender: RunLender, input: unknown, machineId: string,
-  savedPoolSignIn?: SavedRunPoolSignInV1) {
+export async function prepareCliBorrowedBackgroundRunModel(lender: RunLender, input: unknown, machineId: string) {
   const pools = new Map<string, ReturnType<typeof readRequesterPoolMember>>();
   const readPoolMember = (group: QualifiedConnectedAccountGroupRef) => {
     const key = JSON.stringify([buildQualifiedPluginContributionKey(group.service), group.groupId]);
@@ -198,7 +197,7 @@ export async function prepareCliBorrowedBackgroundRunModel(lender: RunLender, in
       const { selectCliPoolTeamModel } = await import('@/session/services/sessionTeamCredentialProviderCatalog');
       return selectCliPoolTeamModel({ ...lender, machineId, allowDirect: false }, credential, agent, modelId);
     },
-  }, savedPoolSignIn);
+  });
   return { ...prepared, readPoolMember };
 }
 

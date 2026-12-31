@@ -1,3 +1,4 @@
+import { readRunConnectedServiceSelectionV1 } from '@happier-dev/protocol/execution/runs/runPrimitives';
 import { PROJECT_TRUST_ACCOUNT_SCOPED_BLOB_KIND_V1, PROJECT_TRUST_MIGRATION_LIST_PATH_V1, PROJECT_TRUST_ROUTE_V1 } from '@happier-dev/protocol/workspaces/projectSetup/projectTrustRowV1';
 import { installationKeysAnswerFixture, installationRecipientAnswerFixture, installationXWingFixture, installationXWingPublicKeyFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { readOwnInstallationRecipient } from '@/daemon/externalActions/openInstalledControllerCodec';
@@ -2693,6 +2694,26 @@ async function createStoredRolesFixture(accountSecret: Uint8Array, unreadable: b
   await artifacts.ready();
   return { artifacts, brought: { changes: { status: 'unavailable' }, own: { status: 'ready', entries: [{ roleId: 'own-scout', role: scout }] },
     leftOut: [{ roleId: 'own-guide', name: 'Guide', reason: 'library_document' }] } };
+}
+
+const sharedPoolModel = { kind: 'team_credential_provider_model', teamId: 'lender-team', resourceId: 'lender-account',
+  expectedResourceRevision: 3, agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'lender-model', deliveryMode: 'brokered' } as const;
+function readSharedPoolDiscoveryFixture(value: unknown, service: { pluginId: string; localId: string }, withdrawnPool: boolean) {
+  const { application, applications, executionMachineId, resourceIds, teamIds } = TeamCredentialResourceDiscoverInputV1Schema.parse(value);
+  expect({ executionMachineId, resourceIds, teamIds }).toEqual({ executionMachineId: 'alice-machine',
+    resourceIds: [sharedPoolModel.resourceId], teamIds: [sharedPoolModel.teamId] });
+  const pages = (applications ?? (application ? [application] : [])).map(query => ({
+    resources: !withdrawnPool && !('kind' in query) && query.protocol === 'openai-responses' ? [{
+      id: sharedPoolModel.resourceId, teamId: sharedPoolModel.teamId, resourceRevision: sharedPoolModel.expectedResourceRevision,
+      displayName: null, sourceOwnerDisplayName: null, readiness: { kind: 'available' as const }, recoveryAction: null,
+      mayBroker: true, mayReceiveDirect: false, directMaterialState: 'never_delivered' as const,
+      sessionUsePolicy: 'personal_allowed' as const, connectedServiceSelections: [],
+      sourcePresentation: { kind: 'connected_service' as const, service },
+      providerModels: [{ selection: sharedPoolModel, descriptor: { id: sharedPoolModel.modelId, name: 'Lender model' },
+        application: query, sourceRevision: 'current-source', availability: 'available' as const }],
+    }] : [], nextCursor: null,
+  }));
+  return { resources: pages.flatMap(page => page.resources), applicationPages: pages, nextCursor: null, failures: [] };
 }
 
 async function home(mode: 'plain' | 'e2ee', events: string[], options: {
@@ -5749,14 +5770,17 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     expect(target.readReceived()).toBeUndefined();
   });
 
-  it('refuses a saved shared Pool before dispatch to a Full computer using a plain Account', async () => {
+  it.each(['named', 'saved', 'withdrawn'] as const)('uses the active shared Pool model for a plain Run (%s)', async choice => {
     const { sealConnectedAccountCatalogContentV1 } = await import('@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1');
     const events: string[] = [];
     const actionId = 'execution.run.start' as const;
     const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
     const pool = { service, groupId: 'pool' };
     const paths: string[] = [];
+    const execution = { ok: true, result: { runId: 'plain-run' } } as const;
     const target = await home('plain', events, {
+      custodianAccountId: 'alice', ownExecution: execution,
+      teamPoolDiscovery: value => readSharedPoolDiscoveryFixture(value, service, choice === 'withdrawn'),
       originalOwnAction: actionId, machineAccessClass: 'full',
       onRequestPath: path => { if (path) paths.push(path); },
       restrictedProfile: {
@@ -5773,22 +5797,41 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
           v: 1, ref: pool, incarnation: 'pool-incarnation', displayName: 'Main', policy: { v: 2 },
           activeConnectedAccountId: null, activeTeamCredentialMemberKey: 'borrowed', generation: 1, runtimeStateRevision: 1,
           state: { v: 1 }, createdAt: 1, updatedAt: 1,
-          members: [{ v: 1, memberKey: 'borrowed', teamCredential: { teamId: 'lender-team', resourceId: 'lender-account' },
-            state: { v: 1 }, priority: 1, enabled: true, createdAt: 1, updatedAt: 1 }],
+          members: [
+            { v: 1, connectedAccountId: 'personal-member', state: { v: 1 }, priority: 1, enabled: true, createdAt: 1, updatedAt: 1 },
+            { v: 1, memberKey: 'borrowed', teamCredential: { teamId: sharedPoolModel.teamId, resourceId: sharedPoolModel.resourceId },
+              state: { v: 1 }, priority: 2, enabled: true, createdAt: 1, updatedAt: 1 },
+          ],
         } } : undefined,
       },
     });
     const credentials: StoredCredentials = { token: token(), credentialProvenance: 'stored_session', encryption: null };
-    await expect(dispatchOriginalAccountAction({ actionId, requestId: 'request-1', credentials,
+    const result = await dispatchOriginalAccountAction({ actionId, requestId: 'request-1', credentials,
       target: { kind: 'machine', machineId: 'alice-machine' }, serverHttpBaseUrl: target.url, serverIdentityId: homeIdentityId,
       authority: 'present_user', input: { sessionId: null, intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
         cwd: '/tmp', instructions: 'Read only', permissionMode: 'read_only', retentionPolicy: 'resumable',
-        runClass: 'long_lived', ioMode: 'request_response' },
-    })).resolves.toMatchObject({ ok: false, errorCode: 'connected_account_not_lendable',
-      details: { poolName: 'Main' }, effectAttempted: false });
-    expect(events).toEqual([]);
-    expect(target.readReceived()).toBeUndefined();
-    expect(paths).not.toContain(TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1);
+        runClass: 'long_lived', ioMode: 'request_response',
+        ...(choice === 'named' ? { connectedServices: { v: 2, bindingsByServiceId: {
+          'happier.agent.codex/openai-codex': { source: 'connected', selection: 'group', groupId: pool.groupId },
+        } } } : {}) },
+    });
+    if (choice === 'withdrawn') {
+      expect(result).toMatchObject({ ok: false, errorCode: 'team_credential_access_removed',
+        details: { poolName: 'Main' }, effectAttempted: false });
+      expect(events).toEqual([]);
+      expect(target.readReceived()).toBeUndefined();
+    } else {
+      expect(result).toEqual(execution);
+      expect(events).toEqual(['home-authorized', 'dispatch']);
+      const { envelope, executionAuthorization } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(target.readReceived());
+      expect(executionAuthorization?.binding).toMatchObject({ accountId: 'bob', custodianAccountId: 'alice' });
+      expect(envelope).toMatchObject({ v: 1, input: { teamCredentialModel: sharedPoolModel, connectedServicesDefaultServiceIds: [] } });
+      if (envelope.v !== 1) throw new Error('Expected a plain start');
+      const choices = readRunConnectedServiceSelectionV1(envelope.input);
+      expect(choices.ok && Object.values(choices.bindings?.bindingsByServiceId ?? {}).every(binding => binding.source === 'native'))
+        .toBe(true);
+    }
+    expect(paths.filter(path => path === TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1)).toHaveLength(1);
     expect(paths.some(path => path.startsWith('/v4/connect/qualified/credential?'))).toBe(false);
   });
 
@@ -5886,8 +5929,6 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     const withdrawnPool = variant === 'saved default withdrawn Pool';
     const poolName = withdrawnPool ? 'Night Shift' : 'Pool';
     const sharedPool = variant.includes('shared Pool') || withdrawnPool;
-    const sharedPoolModel = { kind: 'team_credential_provider_model', teamId: 'lender-team', resourceId: 'lender-account',
-      expectedResourceRevision: 3, agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'lender-model', deliveryMode: 'brokered' } as const;
     const namesAccount = variant.includes('named account');
     const cliPreset = variant.startsWith('CLI Preset');
     const removedPresetAgent = variant === 'CLI Preset with a removed Agent';
@@ -5943,23 +5984,7 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     const target = await home('e2ee', events, { originalOwnAction: actionId,
       switchedRequesterInput: sharedPool ? expect.objectContaining({ intent: input.intent, instructions: input.instructions }) : input,
       ...(ownRestricted ? { custodianAccountId: 'bob' as const } : {}),
-      ...(sharedPool ? { teamPoolDiscovery: (value: unknown) => {
-        const { application, applications, executionMachineId, resourceIds, teamIds } = TeamCredentialResourceDiscoverInputV1Schema.parse(value);
-        expect({ executionMachineId, resourceIds, teamIds }).toEqual({ executionMachineId: 'alice-machine',
-          resourceIds: [sharedPoolModel.resourceId], teamIds: [sharedPoolModel.teamId] });
-        const pages = (applications ?? (application ? [application] : [])).map(query => ({
-          resources: !withdrawnPool && !('kind' in query) && query.protocol === 'openai-responses' ? [{
-            id: sharedPoolModel.resourceId, teamId: sharedPoolModel.teamId, resourceRevision: sharedPoolModel.expectedResourceRevision,
-            displayName: null, sourceOwnerDisplayName: null, readiness: { kind: 'available' as const }, recoveryAction: null,
-            mayBroker: true, mayReceiveDirect: false, directMaterialState: 'never_delivered' as const,
-            sessionUsePolicy: 'personal_allowed' as const, connectedServiceSelections: [],
-            sourcePresentation: { kind: 'connected_service' as const, service },
-            providerModels: [{ selection: sharedPoolModel, descriptor: { id: sharedPoolModel.modelId, name: 'Lender model' },
-              application: query, sourceRevision: 'current-source', availability: 'available' as const }],
-          }] : [], nextCursor: null,
-        }));
-        return { resources: pages.flatMap(page => page.resources), applicationPages: pages, nextCursor: null, failures: [] };
-      } } : {}),
+      ...(sharedPool ? { teamPoolDiscovery: (value: unknown) => readSharedPoolDiscoveryFixture(value, service, withdrawnPool) } : {}),
       ...(scoped ? { machineAccessClass: 'restricted' as const, publishedMachineContent: true, sessionsWithoutSignIn: true,
         scopedInstallation: { installation: { ...receiver.installation, accessClass: 'restricted' as const }, opener: receiver.opener } }
         : { backgroundRunInstallation: receiver.installation }),

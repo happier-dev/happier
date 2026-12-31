@@ -1811,10 +1811,8 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
     let preparedRunDefaults = retainedRunStart?.runStartPools?.defaultsByAgentTargetKey;
     if (foreignRunStart && !retainedRunStart) {
         try {
-            // The plain Full requester can spot an unsupported saved share before the receiver creates a Run.
             const savedPoolSignIn = custody.accountMode === 'plain' && !scopedDetachedRunCandidate
-                ? custody.accessClass === 'full' ? 'refuse-shared' : 'defer'
-                : undefined;
+                && custody.accessClass !== 'full' ? 'defer' : undefined;
             const picked = await startPools.selectBorrowedModel(input, receivingMachineId, savedPoolSignIn);
             preparedRunDefaults = picked.defaultsByAgentTargetKey;
             if (picked.input) input = projectNativeJsonValueForTransport(picked.input);

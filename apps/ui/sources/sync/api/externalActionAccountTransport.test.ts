@@ -1,3 +1,4 @@
+import { readRunConnectedServiceSelectionV1 } from '@happier-dev/protocol/execution/runs/runPrimitives';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { readTeamCredentialRefusalCodeV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
@@ -102,6 +103,9 @@ import { buildProjectAccountRowPhysicalKeyV1, ProjectAccountRowMutationRequestV1
 import { computeWorkspaceSyncPolicyDigest, WorkspaceSyncRelationshipV1Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { ACTION_OPERATION_GET_ACTION_ID_V1, ACTION_OPERATION_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
 
+const machineProjectionRpc = vi.hoisted(() => ({
+    describe: undefined as ReturnType<typeof import('@/dev/testkit/mocks/machineProjectionRpc').answerMachineProjectionDescribeAtRpcBoundary> | undefined,
+}));
 const launcherRpc = vi.hoisted(() => ({ snapshot: undefined as ((payload: unknown) => unknown) | undefined }));
 vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', async importOriginal => {
     const actual = await importOriginal<typeof import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc')>();
@@ -110,6 +114,9 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', a
         machineRpcWithServerScope: async (request: Parameters<typeof actual.machineRpcWithServerScope>[0]) => {
             if (request.method === 'daemon.localServices.launcher.snapshot' && launcherRpc.snapshot) {
                 return launcherRpc.snapshot(request.payload);
+            }
+            if (request.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE && machineProjectionRpc.describe) {
+                return machineProjectionRpc.describe(request);
             }
             return actual.machineRpcWithServerScope(request);
         },
@@ -1831,15 +1838,19 @@ describe('captured Account Action response decoding', () => {
             activeConnectedAccountId: 'own-account', generation: 1, runtimeStateRevision: 1, state: { v: 1 }, createdAt: 1, updatedAt: 1, members: [] } } }
             : { status: 404, body: { error: 'not_found' } };
     };
-    function answerBorrowedCodexPool(teamCredential: { teamId: string; resourceId: string }, deliveryMode: 'brokered' | 'direct' = 'brokered', poolName = 'Pool') {
+    function answerBorrowedCodexPool(teamCredential: { teamId: string; resourceId: string }, deliveryMode: 'brokered' | 'direct' = 'brokered', poolName = 'Pool', options?: { personalMember: boolean; withdrawn: boolean }) {
         homes.answer(serverId, 'GET /v4/connect/qualified/group', { select: (body, request) => {
             const answer = ownCodexPoolAnswer(body, request);
             if (!answer.body.group) return answer;
             const { teamId, resourceId } = teamCredential;
             return { body: { group: { ...answer.body.group, displayName: poolName, activeConnectedAccountId: null,
                 activeTeamCredentialMemberKey: 'borrowed-member',
-                members: [{ v: 1, enabled: true, memberKey: 'borrowed-member', teamCredential: { teamId, resourceId },
-                    state: { v: 1 }, createdAt: 1, updatedAt: 1 }],
+                members: [
+                    ...(options?.personalMember ? [{ v: 1, enabled: true, connectedAccountId: 'own-account',
+                        state: { v: 1 }, createdAt: 1, updatedAt: 1 }] : []),
+                    { v: 1, enabled: true, memberKey: 'borrowed-member', teamCredential: { teamId, resourceId },
+                        state: { v: 1 }, createdAt: 1, updatedAt: 1 },
+                ],
             } } };
         } });
         const model = { kind: 'team_credential_provider_model', ...teamCredential, expectedResourceRevision: 5,
@@ -1854,7 +1865,7 @@ describe('captured Account Action response decoding', () => {
                 mayBroker: deliveryMode === 'brokered', mayReceiveDirect: deliveryMode === 'direct',
                 directMaterialState: 'never_delivered', sessionUsePolicy: null, sourcePresentation: null };
             const applicationPages = (input.applications ?? []).map(application => ({ nextCursor: null,
-                resources: 'implementationIdentity' in application ? [{ ...resource, providerModels: [{ selection: model,
+                resources: !options?.withdrawn && 'implementationIdentity' in application ? [{ ...resource, providerModels: [{ selection: model,
                     application, descriptor: { id: model.modelId, name: 'Team model' }, sourceRevision: 'lent-revision', availability: 'available' }] }] : [] }));
             return { body: { resources: applicationPages.flatMap(page => page.resources).slice(0, 1),
                 applicationPages, nextCursor: null, failures: [] } };
@@ -1914,38 +1925,81 @@ describe('captured Account Action response decoding', () => {
         } });
     }
 
-    it('refuses a saved shared Pool before dispatch to a Full computer using a plain Account', async () => {
+    it.each(['named', 'saved', 'withdrawn'] as const)('uses the active shared Pool model for a plain Full Run (%s)', async choice => {
         if (!account) throw new Error('Expected captured Account');
         const captured = account;
         const { getBundledAgentDeclaration } = await import('@/agents/catalog/catalog');
         const codex = getBundledAgentDeclaration('codex')!;
         const machineId = 'machine-1';
+        const installationId = 'installation';
+        const custodian = { accountId: 'other-person', displayName: 'Machine custodian' };
+        const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17));
+        const { answerMachineProjectionDescribeAtRpcBoundary } = await import('@/dev/testkit/mocks/machineProjectionRpc');
+        const { clearDaemonMergedProjectionCacheForTests } = await import('@/agents/backendCatalog/loadDaemonMergedProjectionInputs');
+        machineProjectionRpc.describe = answerMachineProjectionDescribeAtRpcBoundary(() => ({ supported: false, reason: 'not-supported' }));
+        clearDaemonMergedProjectionCacheForTests();
+        onTestFinished(() => {
+            machineProjectionRpc.describe = undefined;
+            clearDaemonMergedProjectionCacheForTests();
+        });
         const actionId = EXECUTION_RUN_START_ACTION_ID_V1;
-        const root = { ...binding, actionId, requestId: 'plain-guest-run', target: { kind: 'machine' as const, machineId } };
+        const root = { ...binding, actionId, requestId: `plain-guest-run-${choice}`, target: { kind: 'machine' as const, machineId } };
+        expect(root.accountId).not.toBe(custodian.accountId);
         const authorization = bindExternalActionExecutionAuthorizationHttpPathV1(actionId);
+        const actionPath = `/v1/actions/${actionId}`;
+        const execution = { ok: true, result: { runId: 'plain-run' } };
         await installOwnCodexAccount(captured, 'plain');
-        answerBorrowedCodexPool({ teamId: 'lending-team', resourceId: 'lent-sign-in' }, 'brokered', 'Main');
+        const model = answerBorrowedCodexPool({ teamId: 'lending-team', resourceId: 'lent-sign-in' }, 'brokered', 'Main',
+            { personalMember: true, withdrawn: choice === 'withdrawn' });
         homes.answer(serverId, 'GET /v1/account/entity-rows/connected-accounts/purposes', {
             body: { status: 'present', revision: 1, content: { t: 'plain', v: { key: 'purposes', value: { v: 1, bindings: [{
                 target: { kind: 'group', service: ownCodex.service, groupId: 'pool' },
                 purpose: { consumer: codex.identity, purpose: codex.connectedAccounts![0]!.purpose },
             }] } } } },
         });
-        homes.answer(serverId, authorization, { status: 403, body: { error: 'credential_scope_denied' } });
-        const result = await executeOriginalAccountActionTransport({ account: captured, accountMode: 'plain',
-            binding: root, authority: 'present_user',
-            input: { sessionId: null, intent: 'agent', cwd: '/repo', instructions: 'Summarize.',
+        await homes.setActionPolicy(serverId, actionId, 'ui', 'allowed');
+        homes.answer(serverId, '/v2/account/settings', { body: { version: 7, content: { t: 'plain', v: {} } } });
+        homes.answer(serverId, 'POST /v1/home/governance/get', { body: { homeDefaults: null } });
+        homes.answer(serverId, 'POST /v1/machines/read-batch', { select: async body => ({
+            body: await createMachineReadBatchResponseFixture(body, id => id === machineId ? {
+                ...createPlainMachineRowFixture({ id, accountId: custodian.accountId }),
+                installationId, installationPublicKey: encodeBase64(installation.publicKey), accessClass: 'full',
+                access: { custodian, role: 'use', resourceMode: 'plain', accessState: 'ready' },
+            } : null).json(),
+        }) });
+        homes.answer(serverId, authorization, { select: body => {
+            const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+            return { body: { v: 1, token: 'home-run-proof', binding: { ...root, machineId, installationId,
+                admittedMachineRole: 'use', accountEncryptionMode: 'plain', custodianAccountId: custodian.accountId,
+                requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) },
+                installationRecipient: { ...installationRecipientAnswerFixture(installation, installationId), accessClass: 'full' } } };
+        } });
+        homes.answer(serverId, actionPath, { body: { v: 1, actionId, requestId: root.requestId, execution } });
+        const result = await executeOriginalAccountMachineAction({ account: captured, actionId, requestId: root.requestId,
+            machineId, authority: 'present_user', foreignTargetOnly: true,
+            input: { machineId, sessionId: null, intent: 'agent', cwd: '/repo', instructions: 'Summarize.',
                 backendTarget: { kind: 'backend', backendId: 'codex' }, permissionMode: 'read_only',
-                retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response' },
-            machineCustody: { accountMode: 'plain', accessClass: 'full', installationId: 'installation',
-                installationPublicKey: nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17)).publicKey,
-                custodian: { accountId: 'other-person' } },
+                retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
+                ...(choice === 'named' ? { connectedServices: ownCodexPool('pool') } : {}) },
         });
-        expect(result).toMatchObject({ ok: false, errorCode: 'connected_account_not_lendable',
-            details: { poolName: 'Main' }, effectAttempted: false });
-        expect(homes.requestsFor(authorization)).toHaveLength(0);
-        expect(homes.requestsFor(`/v1/actions/${actionId}`)).toHaveLength(0);
-        expect(homes.requestsFor(TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1)).toHaveLength(0);
+        if (choice === 'withdrawn') {
+            expect(result).toMatchObject({ ok: false, errorCode: 'team_credential_access_removed',
+                details: { poolName: 'Main' }, effectAttempted: false });
+            expect(homes.requestsFor(authorization)).toHaveLength(0);
+            expect(homes.requestsFor(actionPath)).toHaveLength(0);
+        } else {
+            expect(result, homes.requests.map(({ path }) => path).join(', ')).toEqual(execution);
+            const { envelope, executionAuthorization } =
+                ExternalActionExecutionAuthorizationRequestV1Schema.parse(homes.requestsFor(actionPath)[0]?.input);
+            expect(executionAuthorization?.binding).toMatchObject({ accountId: captured.accountId, custodianAccountId: custodian.accountId });
+            expect(envelope).toMatchObject({ v: 1, input: { teamCredentialModel: model, connectedServicesDefaultServiceIds: [] } });
+            if (envelope.v !== 1) throw new Error('Expected a plain start');
+            const choices = readRunConnectedServiceSelectionV1(envelope.input);
+            expect(choices.ok && Object.values(choices.bindings?.bindingsByServiceId ?? {}).every(binding => binding.source === 'native'))
+                .toBe(true);
+        }
+        expect(homes.requestsFor(TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1)).toHaveLength(1);
+        expect(homes.requests.some(({ path }) => path.startsWith('/v4/connect/qualified/credential?'))).toBe(false);
     });
 
     it.each([

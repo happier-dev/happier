@@ -2745,8 +2745,7 @@ async function prepareOriginalAccountAction(
     try {
       const { prepareCliBorrowedBackgroundRunModel } = await import('@/daemon/connectedServices/sessionGrants/lendConnectedAccounts');
       borrowedRunModel = await phase('borrowed_run_model', () => prepareCliBorrowedBackgroundRunModel({ credentials: input.credentials,
-        accountMode: mode.mode, serverHttpBaseUrl: homeUrl, isCurrent, signal: input.signal }, input.input, receiverMachineId,
-      readsPlainRequester ? 'refuse-shared' : undefined));
+        accountMode: mode.mode, serverHttpBaseUrl: homeUrl, isCurrent, signal: input.signal }, input.input, receiverMachineId));
     } catch (error) {
       return projectRequesterSealFailure(error, input.signal);
     }
