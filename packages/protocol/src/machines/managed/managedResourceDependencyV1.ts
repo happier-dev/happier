@@ -1,3 +1,4 @@
+import { exactAnswerPart } from '../../json/storedReadSchema.js';
 import * as z from '../../zodRuntimePolicy.js';
 import { lazyDefinition, lazyZodSchema } from '../../lazyZodSchema.js';
 import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.js';
@@ -146,9 +147,9 @@ export type ProviderObservationV1 = z.infer<typeof ProviderObservationV1Schema>;
 export type ManagedResourceV1 = z.infer<typeof ManagedResourceV1Schema>;
 export type ManagedNativeOperationReferenceV1 = z.infer<typeof ManagedNativeOperationReferenceV1Schema>;
 
-export const ManagedControllerV1Schema = lazyDefinition(() => z.strictObject({
+export const ManagedControllerV1Schema = exactAnswerPart(lazyDefinition(() => z.strictObject({
   machineId: id(), installationId: id(),
-}));
+})));
 
 /** Lifecycle and custody fields shared by Machine records and removal reviews. */
 export function managedResourceLifecycleFieldsV1() {

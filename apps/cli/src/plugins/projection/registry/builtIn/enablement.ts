@@ -103,12 +103,13 @@ export function createPluginEnablementUnavailableError(
 }
 
 /** Carries the census refusal through the existing Session launch error contract. */
-export function projectAccountPluginCensusLaunchError(error: unknown): SessionSpawnLaunchErrorV1 | null {
+export function projectAccountPluginCensusLaunchError(error: unknown, pluginId?: string): SessionSpawnLaunchErrorV1 | null {
     if (!isActionExecuteFailure(error) || error.errorCode !== 'plugin_account_census_failed') return null;
+    const message = describeAccountPluginCensusFailure(error.failureCause);
     return {
         kind: 'launch_error',
         code: error.errorCode,
-        message: describeAccountPluginCensusFailure(error.failureCause),
+        message: pluginId ? `${pluginId} — ${message}` : message,
         failureCause: {
             phase: 'client_start',
             failureReason: 'unknown',

@@ -72,6 +72,7 @@ import {
 } from '@happier-dev/protocol/usage/workSpendingLimitV1';
 import { scheduledWorkSpendingLimitUsageActions } from '@/api/checkScheduledWorkSpendingLimit';
 import { bindPublicProfileActionPorts } from '@happier-dev/protocol/actions/executor/publicProfileActions';
+import { PublicProfileOwnerReadV1Schema } from '@happier-dev/protocol/account/publicProfilePublication';
 import { buildPublicProfileSnapshot } from '@happier-dev/protocol/account/publicProfileSnapshot';
 import { bindHomeDomainHttpRequestV1, classifyHomeDomainHttpMutationFailureV1, readHomeDomainConfirmedRollbackV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
 import { bindSessionAccessActionHttpRequestV1, projectSessionAccessGrantCredentialRefusalV1 } from '@happier-dev/protocol/actions/sessionAccessActionFamily';
@@ -83,6 +84,7 @@ import { MachinePoolWireInputSchemasV1, type MachinePoolWireInputV1, MachinePool
 import { MACHINE_POOL_CREATE_ACTION_ID_V1, MACHINE_POOL_GET_ACTION_ID_V1, MACHINE_POOL_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/pools/actionIdsV1';
 import { MachinePresetWireInputSchemasV1, MachinePresetWireOutputSchemasV1, machinePresetActionEndpointPathV1,
   type MachinePresetWireInputV1 } from '@happier-dev/protocol/machines/managed/machinePresetActionsV1';
+import { ManagedMachinePresetListResultV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import { MACHINE_PRESET_ARCHIVE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/machinePresetActionIdsV1';
 import { ManagedInventoryDeleteOutputV1Schema, ManagedErrorV1Schema, ManagedMachineActionInputSchemasV1, ManagedMachineActionOutputSchemasV1, ManagedMetadataControlAdmissionOutputV1Schema, managedMachineActionEndpointPathV1, projectManagedMetadataControlResultV1, resolveManagedAcquireReviewV1, unwrapManagedMachineReadV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import type { executeCliManagedAccountPower } from '@/machines/managed/accountPower';
@@ -152,6 +154,8 @@ import { isServerProfileHomeIdentity } from '@/server/serverProfiles';
 import { readVerifiedDaemonReplayHome } from '@happier-dev/protocol/actions/actionExecutor';
 import { withActionFailureCauseDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
 
+const machinePresetListAnswer = answerReader(ManagedMachinePresetListResultV1Schema);
+const publicProfileOwnerAnswer = answerReader(PublicProfileOwnerReadV1Schema);
 const machineBatchAnswer = answerReader(MachineReadBatchResponseV1Schema);
 const accountProfileAnswer = answerReader(AccountProfileResponseSchema);
 const accountSettingsV2Answer = answerReader(AccountSettingsV2GetResponseSchema);
@@ -1959,8 +1963,10 @@ export function createAccountServerActionDeps(input: Readonly<{
         if (sideEffectClass === 'read' && input.isCredentialCurrent && !await input.isCredentialCurrent()) {
           return { ok: false, errorCode: 'action_account_scope_changed', error: 'action_account_scope_changed' };
         }
+        const outputSchema = MachinePresetWireOutputSchemasV1[actionId];
+        const reader = outputSchema === ManagedMachinePresetListResultV1Schema ? machinePresetListAnswer : outputSchema;
         if (response.status < 200 || response.status >= 300) {
-          const output = MachinePresetWireOutputSchemasV1[actionId].safeParse(response.data);
+          const output = reader.safeParse(response.data);
           if (output.success && (output.data.kind === 'conflict' || output.data.kind === 'refused')) return output.data;
           if (isAuthenticationStatus(response.status)) {
             throw createAuthenticationHttpStatusError(response.status, 'Machine preset Action authentication failed', response.data);
@@ -1970,7 +1976,8 @@ export function createAccountServerActionDeps(input: Readonly<{
           }
           throw createHttpStatusError(response.status, 'Machine preset Action request failed');
         }
-        return settleAccountServerActionHttpOutput({ data: response.data, outputSchema: MachinePresetWireOutputSchemasV1[actionId], sideEffectClass });
+        if (reader === machinePresetListAnswer) return reader.parse(response.data);
+        return settleAccountServerActionHttpOutput({ data: response.data, outputSchema, sideEffectClass });
       };
       if ('capture' in actionInput) {
         if (actionContext.externalActionCredential && !actionContext.externalActionExecutionAuthorization) {
@@ -2269,6 +2276,7 @@ export function createAccountServerActionDeps(input: Readonly<{
           }
           throw createHttpStatusError(response.status, `Failed to execute Home Action (${response.status})`);
         }
+        if (outputSchema === PublicProfileOwnerReadV1Schema) return publicProfileOwnerAnswer.parse(response.data);
         return settleAccountServerActionHttpOutput({
           data: response.data,
           outputSchema,

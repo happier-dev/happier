@@ -3,7 +3,7 @@ import { join, resolve } from 'node:path';
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
-import { PluginAvailabilityActionHttpPathsV1,
+import { PluginAccountAvailabilityIntentsListAnswerV1, PluginAvailabilityActionHttpPathsV1,
     PluginAvailabilityUiArtifactReadActionInputV1Schema, PluginAvailabilityUiArtifactReadActionOutputV1Schema,
     PLUGIN_ACCOUNT_AVAILABILITY_INTENT_PAGE_SIZE,
     PluginAvailabilityIntentSetActionInputV1Schema, PluginAvailabilityIntentSetActionOutputV1Schema,
@@ -15,7 +15,7 @@ import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountA
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { classifyServerEndpointError } from '../../api/client/classifyServerEndpointError';
 import {
-    accountPluginIntentsListAnswer, assertIntentPage, postAvailability, readAvailability, readCurrentAccountPluginEnablementIntents, readCurrentAccountPluginIntent,
+    assertIntentPage, postAvailability, readAvailability, readCurrentAccountPluginEnablementIntents, readCurrentAccountPluginIntent,
     readNamedAccountPluginIntentReads, type AccountReadBinding,
 } from '@/plugins/availability/accountReads';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
@@ -82,15 +82,19 @@ async function readCurrentAccountPluginIntentCensus(input: AccountReadBinding & 
     const reads = new Map<string, PluginAvailabilityIntentReadActionOutputV1>();
     let cursor: string | undefined;
     do {
-        const page = accountPluginIntentsListAnswer.parse(await readAvailability(input,
+        const page = PluginAccountAvailabilityIntentsListAnswerV1.parse(await readAvailability(input,
             PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list'], {
                 knownPluginIds: knownPluginIds.filter(id => !cursor || id > cursor).slice(0, PLUGIN_ACCOUNT_AVAILABILITY_INTENT_PAGE_SIZE + 1),
                 ...(cursor ? { cursor } : {}),
                 // Execution selection consumes intent and release facts, never declaration bodies.
                 omitDeclarations: true,
             }));
+        const previousCursor = cursor;
+        const accountedIds = [...page.intentReads.map(entry => entry.pluginId), ...page.failedPluginIds];
+        if (previousCursor && accountedIds.some(pluginId => pluginId <= previousCursor)) {
+            throw new Error('plugin_account_execution_invalid_cursor');
+        }
         assertIntentPage(input, page, reads);
-        if (page.nextCursor && cursor && page.nextCursor <= cursor) throw new Error('plugin_account_execution_invalid_cursor');
         cursor = page.nextCursor ?? undefined;
     } while (cursor);
     if (knownPluginIds.some(pluginId => !reads.has(pluginId))) throw new Error('plugin_account_execution_unavailable');

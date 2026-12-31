@@ -1,3 +1,4 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { MachineUpdateStateResponseSchema, type MachineUpdateStateRequest } from '@happier-dev/protocol/machines/metadataUpdate';
 import { parseMachinePublishedDaemonStateV1, StoredMachinePublishedDaemonStateV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
@@ -5,6 +6,8 @@ import { emitSocketWithAck } from '@/session/transport/shared/socketAck';
 import type { DaemonState, Machine } from '../types';
 import type { ApiMachineDaemonStatePublicationOptions, MachinePublicationOutcome } from '../apiMachine';
 import type { MachineContentCodec } from './machineStoredContent';
+
+const machineUpdateStateAnswer = answerReader(MachineUpdateStateResponseSchema);
 
 /** Registration returns retained content. Only the ready daemon may replace its
  * ownership. A successor qualifies enabled isolation again; Off needs no native proof. */
@@ -104,7 +107,7 @@ export function createMachineDaemonStatePublication(context: Readonly<{
           continue;
         }
         if (!write.isCurrent()) throw new Error('Machine content changed before publication');
-        const answer = MachineUpdateStateResponseSchema.parse(await emitSocketWithAck({
+        const answer = machineUpdateStateAnswer.parse(await emitSocketWithAck({
           socket: write.socket, event: 'machine-update-state', timeoutMs: null,
           payload: { machineId: machine.id, daemonState: write.codec.encodeStored(updated),
             expectedVersion, expectedDataEncryptionKey: write.expectedDataEncryptionKey },

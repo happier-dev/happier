@@ -59,6 +59,7 @@ export async function startInstalledDaemonFixture(input: Readonly<{
     initialize(home: FullDaemonHome, installation: MachineInstallationIdentityV1, machineId: string): Promise<void>;
   }>;
   plugins?: Parameters<typeof createAuthoredAdmittedPluginRuntimeFixture>[0]['plugins'];
+  rewriteHttpAnswer?: HomeFixtureInput['rewriteHttpAnswer'];
   env?: Readonly<Record<string, string | undefined>>;
   /** OS process boundary for probing a produced CLI with this fixture's Home. */
   launchDaemon?: (input: Readonly<{ homeDirectory: string }>) => Promise<Readonly<{
@@ -186,10 +187,12 @@ export async function startInstalledDaemonFixture(input: Readonly<{
       installedMachine: Readonly<{ machineId: string; installation: MachineInstallationIdentityV1; happyHomeDir: string }>;
       forwardRpc?: ExternalActionForwardRpcCall;
       e2ee?: HomeFixtureInput['e2ee'];
+      rewriteHttpAnswer?: HomeFixtureInput['rewriteHttpAnswer'];
     }>): Promise<FullDaemonHome> }> = await import(serverPath);
     input.onStartupPhase?.('homeStart');
     home = await server.startWorkflowApprovedOperationServer({ installedMachine: { machineId, installation, happyHomeDir: homeDirectory },
       ...(input.forwardRpc ? { forwardRpc: input.forwardRpc } : {}),
+      ...(input.rewriteHttpAnswer ? { rewriteHttpAnswer: input.rewriteHttpAnswer } : {}),
       ...(input.accountContent ? { e2ee: input.accountContent.e2ee } : {}) });
     if (!home.installedToken) throw new Error('Home did not mint the installed terminal credential');
     const serverId = 'installed-daemon-fixture';

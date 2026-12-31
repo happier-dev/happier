@@ -36,6 +36,7 @@ import {
 } from '@/sync/api/httpConditionalCache';
 
 const machineBatchAnswer = answerReader(MachineReadBatchResponseV1Schema);
+const machinePresenceTransitionsV1Answer = answerReader(MachinePresenceTransitionsV1Schema);
 const machineRowAnswer = answerReader(MachinePublishedRowWireV1Schema);
 
 const MACHINES_CENSUS_CACHE_NAMESPACE = 'machines-census';
@@ -368,7 +369,7 @@ export async function readMachineCensus(params: Readonly<{
                 : row;
             if (presenceTransitions === undefined) return machine;
             if (presenceTransitions === null) return { ...machine, presenceTransitions };
-            const parsed = MachinePresenceTransitionsV1Schema.safeParse(presenceTransitions);
+            const parsed = machinePresenceTransitionsV1Answer.safeParse(presenceTransitions);
             return parsed.success ? { ...machine, presenceTransitions: parsed.data } : machine;
         });
         const validator = response.headers.get('ETag');

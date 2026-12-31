@@ -1,3 +1,5 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
+
 import axios from '@/api/client/credentialAxios';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { dispatchOriginalAccountAction } from '@/api/externalActionExecutionAuthorization';
@@ -10,6 +12,8 @@ import { CliAccountModeDowngradeUnverifiedError } from '@/api/client/accountMode
 import { fetchAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentness';
 import { readManagedMachine } from '@/machines/managed/readManagedMachine';
 import type { finishOwnCreationSetup } from './managedCreationSetup';
+
+const homeCreationAnswer = answerReader(ManagedHomeCreationOutputV1Schema);
 
 /** The Home keeps a Run only for an Account without encryption. This computer's own sign-in decides that, not the Home's word. */
 async function refuseEncryptedAccount({ credentials, serverHttpBaseUrl, signal }: HomeCreationHost): Promise<ActionExecuteFailure | null> {
@@ -39,7 +43,7 @@ export async function finishHomeCreation(input: HomeCreationHost & Readonly<{
     const { data } = await axios.post<unknown>(`${serverHttpBaseUrl.replace(/\/+$/, '')}${MANAGED_HOME_CREATION_PATH_V1}`,
       { homeId, machineId, ...(settled ? { settled } : {}) },
       { headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), Authorization: `Bearer ${credentials.token}` }, signal });
-    return ManagedHomeCreationOutputV1Schema.parse(data).creation;
+    return (settled ? ManagedHomeCreationOutputV1Schema : homeCreationAnswer).parse(data).creation;
   };
   const creation = await post();
   if (!creation) return;

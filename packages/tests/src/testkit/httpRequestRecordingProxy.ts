@@ -8,6 +8,9 @@ import { brotliDecompressSync, gunzipSync } from 'node:zlib';
 
 import { ManagedMachineBootstrapApprovalPromptV1Schema } from '@happier-dev/protocol/actions/operations/v1';
 import { ProjectSetupConsentFailureDetailsV1Schema } from '@happier-dev/protocol/actions/projectSetupConsentFailure';
+import { MachineSessionTerminalAuthorityV1Schema } from '@happier-dev/protocol/sessions/control/machineSessionTerminalV1';
+import { SessionInputMachineTargetV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { SERVER_HTTP_KEEP_ALIVE_TIMEOUT_MS_V1 } from '@happier-dev/protocol/server/http/connectionLifetimeV1';
 
 export const RECORDED_HTTP_PROXY_REQUEST_BODY_MAX_BYTES = 256 * 1024;
@@ -137,6 +140,8 @@ const newerHomeExclusions = {
     sessionAccessWitness: 'proof of Session access',
     sessionAccessProbe: 'proof of Session access',
     pendingActivationAuthorization: 'authorization of pending activation',
+    requesterBootstrap: 'private Pending startup custody',
+    publisherPrecondition: 'exact Session publisher authority',
     setupReview: 'project consent review',
     approvalProfile: 'reviewed approval profile',
     accountErasure: 'reviewed deletion',
@@ -165,6 +170,8 @@ const newerHomeExclusions = {
   ],
   objects: [
     { matches: (record: Record<string, unknown>) => record.t === 'plain' || record.t === 'encrypted', reason: 'exact stored-content envelope' },
+    { matches: (record: Record<string, unknown>) => MachineSessionTerminalAuthorityV1Schema.safeParse(record).success, reason: 'exact Session close authority' },
+    { matches: (record: Record<string, unknown>) => SessionInputMachineTargetV1Schema.safeParse(record).success, reason: 'exact Pending requester and installation identity' },
     { matches: (record: Record<string, unknown>) => ManagedMachineBootstrapApprovalPromptV1Schema.safeParse(record).success, reason: 'reviewed machine approval prompt' },
     { matches: (record: Record<string, unknown>) => ProjectSetupConsentFailureDetailsV1Schema.safeParse(record).success, reason: 'reviewed project consent details' },
   ],
@@ -239,9 +246,12 @@ function rewriteNewerHomeSocketPacket(packet: string): string {
   // Only application events and acknowledgements have JSON. Engine.IO and Socket.IO
   // open, connect, heartbeats, and binary packets carry transport state.
   const at = packet.indexOf('[', 2);
-  return /^4[23]/.test(packet) && at !== -1
-    ? packet.slice(0, at) + rewriteNewerHomeJson(packet.slice(at))
-    : packet;
+  if (!/^4[23]/.test(packet) || at === -1) return packet;
+  const payload = packet.slice(at);
+  // Relayed RPC traffic carries exact requests, admission proofs and continuations.
+  if (packet.startsWith('42') && [SOCKET_RPC_EVENTS.REQUEST, SOCKET_RPC_EVENTS.CANCEL, SOCKET_RPC_EVENTS.CONTINUATION]
+    .some(event => payload.startsWith(`[${JSON.stringify(event)}`))) return packet;
+  return packet.slice(0, at) + rewriteNewerHomeJson(payload);
 }
 
 function readServerWebSocketFrame(bytes: Buffer) {

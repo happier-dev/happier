@@ -1,5 +1,6 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
+import { exactAnswerPart } from '../../json/storedReadSchema.js';
 import { UsageWriteTimingBoundsV1Schema } from '../../usage/usageTimingV1.js';
 
 import { SessionIdSchema } from '../idsV1.js';
@@ -113,7 +114,7 @@ export const SESSION_PENDING_REQUESTER_BOOTSTRAP_EVENT_V1 = 'session-pending-req
 export const SessionPendingRequesterBootstrapV1Schema = lazyZodSchema(() => z.strictObject({
   target: SessionInputMachineTargetV1Schema,
   requestId: PendingLocalIdSchema,
-  requesterBootstrap: SessionPendingStartupCustodyV1Schema,
+  requesterBootstrap: exactAnswerPart(SessionPendingStartupCustodyV1Schema),
 }));
 export type SessionPendingRequesterBootstrapV1 = z.infer<typeof SessionPendingRequesterBootstrapV1Schema>;
 /** A start that waits for this computer and belongs to somebody else than its owner. */

@@ -383,11 +383,13 @@ describe('ApiMachineClient transports', () => {
     }
   });
 
-  it('uses the strict machine terminal capture/finalize socket contract', async () => {
+  it.each([false, true])('reads terminal capture and finalize acknowledgements (additive: %s)', async (additive) => {
     const {
       MACHINE_SESSION_TERMINAL_CAPTURE_EVENT_V1,
       MACHINE_SESSION_TERMINAL_FINALIZE_EVENT_V1,
     } = await import('@happier-dev/protocol');
+    let extraAuthority = {};
+    const extraFields = additive ? { newerAnswer: true } : {};
     const machineSocket = createApiSessionSocketStub({
       connected: true,
       emitWithAck: vi.fn(async (event: string) => {
@@ -396,11 +398,12 @@ describe('ApiMachineClient transports', () => {
             v: 1,
             status: 'captured',
             sessionId: 's1',
-            authority: { kind: 'generation', publisherGeneration: '7' },
+            authority: { kind: 'generation', publisherGeneration: '7', ...extraAuthority },
+            ...extraFields,
           };
         }
         if (event === MACHINE_SESSION_TERMINAL_FINALIZE_EVENT_V1) {
-          return { v: 1, status: 'closed', sessionId: 's1' };
+          return { v: 1, status: 'closed', sessionId: 's1', ...extraFields };
         }
         return { success: true, applied: true };
       }),
@@ -444,6 +447,10 @@ describe('ApiMachineClient transports', () => {
         authority: { kind: 'generation', publisherGeneration: '7' },
       },
     );
+    extraAuthority = { newRestriction: true };
+    await expect(client.captureMachineSessionTerminal('s1')).rejects.toMatchObject({
+      issues: [expect.objectContaining({ code: 'unrecognized_keys', path: ['authority'] })],
+    });
     await client.shutdown();
   });
 

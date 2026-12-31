@@ -1,3 +1,4 @@
+import { exactAnswerPart } from '../../json/storedReadSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1, MACHINE_RECIPIENT_ACCESS_CHANGE_KIND_V1 } from '../../changes/index.js';
@@ -97,21 +98,21 @@ export const ManagedPendingAcquisitionWakeV1Schema = lazyZodSchema(() => z.stric
 }));
 export type ManagedPendingAcquisitionWakeV1 = z.infer<typeof ManagedPendingAcquisitionWakeV1Schema>;
 export const ManagedPolicyCensusOutputV1Schema = lazyZodSchema(() => z.strictObject({
-  machines: z.array(ManagedMachineV1Schema), targets: z.array(ManagedWakeTargetV1Schema),
-  presetAcquisitions: z.optional(z.array(ManagedPresetAcquisitionWakeV1Schema)),
+  machines: z.array(ManagedMachineV1Schema), targets: z.array(exactAnswerPart(ManagedWakeTargetV1Schema)),
+  presetAcquisitions: z.optional(z.array(exactAnswerPart(ManagedPresetAcquisitionWakeV1Schema))),
   pendingAcquisitions: z.optional(z.array(ManagedPendingAcquisitionWakeV1Schema)),
   targetAdmitted: z.optional(z.boolean()),
   /** Home has proven a requester-bound, distinct retained native resource at this admission. */
   targetRepositoryCacheSafe: z.optional(z.boolean()),
-  targetPresetContent: z.optional(ManagedAdmissionPresetContentV1Schema),
+  targetPresetContent: z.optional(exactAnswerPart(ManagedAdmissionPresetContentV1Schema)),
   /** Private current-set read requested only by a consuming native controller. */
-  nativeCredentialPolicies: z.optional(z.array(z.strictObject({ managedId: z.string().check(z.minLength(1)),
+  nativeCredentialPolicies: z.optional(z.array(exactAnswerPart(z.strictObject({ managedId: z.string().check(z.minLength(1)),
     bindings: z.array(ManagedNativeCredentialBindingV1Schema), desiredBindingKeys: z.array(z.string().check(z.minLength(1))),
-  }))),
+  })))),
   /** Home's current policy admission owns these pending effects; intent equality is not provenance. */
-  retentionContinuations: z.optional(z.array(z.strictObject({
+  retentionContinuations: z.optional(z.array(exactAnswerPart(z.strictObject({
     managedId: z.string().check(z.minLength(1)), requestId: z.string().check(z.minLength(1)),
-  }))),
+  })))),
 }));
 export const ManagedPresetRunBindInputV1Schema = lazyZodSchema(() => z.strictObject({
   homeId: z.string().check(z.minLength(1)),

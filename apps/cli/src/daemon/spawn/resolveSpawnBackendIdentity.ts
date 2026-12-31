@@ -117,7 +117,9 @@ async function resolveSpawnAgentRouting(identity: AgentExecutionTargetV1['identi
   const resolution = await resolveCurrentAgentRouting(identity);
   if (resolution.kind === 'available') return { ok: true, routingId: resolution.routingId };
   if (resolution.kind === 'unavailable') {
-    const censusFailure = projectAccountPluginCensusLaunchError(createPluginEnablementUnavailableError(resolution.enablement));
+    const censusFailure = projectAccountPluginCensusLaunchError(
+      createPluginEnablementUnavailableError(resolution.enablement), identity.pluginId,
+    );
     if (censusFailure) {
       return { ok: false, error: { type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED,
         errorMessage: censusFailure.message, errorDetail: censusFailure } };

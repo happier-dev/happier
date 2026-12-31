@@ -43,6 +43,7 @@ import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaq
 import { PendingActivationAuthorizationV1Schema, PendingActivationHoldReasonV1Schema, PendingMessageWithdrawOutcomeV1Schema, type PendingActivationHoldReasonV1 } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
 import { PENDING_RESET_START_RECEIVERS_PATH_V1, PENDING_RESET_STARTS_READ_BATCH_PATH, PendingResetStartReceiversV1Schema, PendingResetStartsReadBatchInputV1Schema, PendingResetStartsReadInputV1Schema, PendingResetStartsReadResultV1Schema, type PendingResetStartsReadInputV1, type PendingResetStartsReadResultV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 
+const pendingResetReceiversAnswer = answerReader(PendingResetStartReceiversV1Schema);
 const pendingAcceptedAnswer = answerReader(AcceptedPendingSettlementResponseV1Schema);
 const pendingAdmissionAnswer = answerReader(SessionPendingAdmissionSettlementResponseV1Schema);
 const pendingRunAcceptedAnswer = answerReader(SessionPendingExecutionRunAcceptedResponseV2Schema);
@@ -65,7 +66,7 @@ export async function readOwnedPendingResetStartReceivers(params: Readonly<{ tok
         ...(params.signal ? { signal: params.signal } : {}),
         validateStatus: status => status === 200 || status === 404,
     });
-    return response.status === 404 ? [] : PendingResetStartReceiversV1Schema.parse(response.data).sessionIds;
+    return response.status === 404 ? [] : pendingResetReceiversAnswer.parse(response.data).sessionIds;
 }
 
 /** Source-filtered metadata from the existing Pending owner; signed reads never borrow a daemon bearer. */

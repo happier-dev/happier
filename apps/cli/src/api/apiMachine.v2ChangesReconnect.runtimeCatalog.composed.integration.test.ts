@@ -1370,7 +1370,8 @@ describe('ApiMachineClient /v2/changes reconnect', () => {
     });
         async function createMaterialChangeHarness(accountId: string, token: string,
             registerRoutes?: (app: ReturnType<typeof createAuthenticatedTestApp>) => void,
-            lifecycleDependencies?: ApiMachineClientLifecycleDependencies) {
+            lifecycleDependencies?: ApiMachineClientLifecycleDependencies,
+            savedSecretAnswer: (data: unknown) => unknown = data => data) {
             const app = createAuthenticatedTestApp();
             changesRoutes(app);
             registerProviderConnectionsRoutes(app);
@@ -1423,7 +1424,8 @@ describe('ApiMachineClient /v2/changes reconnect', () => {
                         isAxiosError: true, response: { status: response.statusCode, data },
                     });
                 }
-                return { status: response.statusCode, data };
+                return { status: response.statusCode, data: path === '/v1/account/saved-secrets/resources/materials' && response.statusCode === 200
+                    ? savedSecretAnswer(data) : data };
             });
             const socket = createMachineSocket();
             bindApiSessionSocketMock(mockIo, socket);
@@ -1736,18 +1738,27 @@ describe('ApiMachineClient /v2/changes reconnect', () => {
             } finally { await harness.close(); }
         });
 
-    it('runs one direct-material pass when a Saved Secret change publishes its snapshot', async () => {
+    it.each([false, true])('acknowledges the Saved Secret change and publishes its snapshot (additive answer: %s)', async (additive) => {
+        const retainedSecretId = `retained-secret-${additive}`;
+        const newSecretId = `new-secret-${additive}`;
         const previous = getActiveAccountSettingsSnapshot();
-        const account = await db.account.create({ data: { id: 'saved-secret-material-cost', encryptionMode: 'plain' } });
+        const account = await db.account.create({ data: { id: `saved-secret-material-cost-${additive}`, encryptionMode: 'plain' } });
         clearActiveAccountSettingsSnapshot();
         setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), rawSettings: {},
             settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken('token'),
             savedSecretCatalogState: 'ready', savedSecretResources: [] });
-        expect(await inTx(tx => createSavedSecretResourceInTx(tx, { accountId: account.id, resourceId: 'retained-secret',
+        expect(await inTx(tx => createSavedSecretResourceInTx(tx, { accountId: account.id, resourceId: retainedSecretId,
             displayName: 'Existing credential', kind: 'apiKey', encryptionMode: 'plain',
             storedContent: { t: 'plain', v: { v: 1, name: 'Existing credential', kind: 'apiKey', value: 'retained-fixture' } } })))
             .toMatchObject({ ok: true });
-        const harness = await createMaterialChangeHarness(account.id, 'token');
+        const harness = await createMaterialChangeHarness(account.id, 'token', undefined, undefined, data => {
+            if (!additive) return data;
+            const answer = SavedSecretResourceMaterialsResponseV1Schema.parse(data);
+            return { ...answer, newerAnswer: true, resources: answer.resources.map(row => ({
+                ...row, newerRow: true,
+                entry: { ...row.entry, newerEntry: true, capabilities: { ...row.entry.capabilities, newerCapability: true } },
+            })) };
+        });
         const { client } = harness;
         const materialPasses = vi.fn();
         const unsubscribeSource = subscribeTeamCredentialDirectMaterialSourceChanges(materialPasses);
@@ -1758,16 +1769,16 @@ describe('ApiMachineClient /v2/changes reconnect', () => {
             await harness.start();
             materialPasses.mockClear();
             retained.mockClear();
-            expect(await inTx(tx => createSavedSecretResourceInTx(tx, { accountId: account.id, resourceId: 'new-secret',
+            expect(await inTx(tx => createSavedSecretResourceInTx(tx, { accountId: account.id, resourceId: newSecretId,
                 displayName: 'New credential', kind: 'apiKey', encryptionMode: 'plain',
                 storedContent: { t: 'plain', v: { v: 1, name: 'New credential', kind: 'apiKey', value: 'fixture-value' } } })))
                 .toMatchObject({ ok: true });
             await harness.settle();
             expect(harness.wakes).toEqual([expect.objectContaining({ body: { t: 'account-change',
-                changeKinds: ['savedSecretResource'], entityIds: ['new-secret'] } })]);
+                changeKinds: ['savedSecretResource'], entityIds: [newSecretId] } })]);
             expect(getActiveAccountSettingsSnapshot()?.savedSecretResources?.map(row => row.resourceId).sort())
-                .toEqual(['new-secret', 'retained-secret']);
-            expect(harness.materialReadIds).toEqual([['new-secret']]);
+                .toEqual([newSecretId, retainedSecretId]);
+            expect(harness.materialReadIds).toEqual([[newSecretId]]);
             expect(harness.reads.savedSecrets).toBe(1);
             expect(materialPasses).toHaveBeenCalledTimes(1);
             expect(retained).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ facts: ['saved-secrets'] }));

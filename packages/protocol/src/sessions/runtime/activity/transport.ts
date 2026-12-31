@@ -1,5 +1,6 @@
 import { lazyZodSchema } from '../../../lazyZodSchema.js';
 import { z } from '../../../zodRuntimePolicy.js';
+import { exactAnswerPart } from '../../../json/storedReadSchema.js';
 import { RetainedPendingContextV1Schema } from '../../pending/retainedPendingContextV1.js';
 import { SessionMetadataPublisherPreconditionV1Schema } from '../../metadata/sessionMetadataSchemasV1.js';
 
@@ -76,7 +77,7 @@ export const SessionPublisherAuthorityCheckAckSchema = lazyZodSchema(() => z.uni
   z.strictObject({
     status: z.literal('current'),
     sessionId: z.string().check(z.trim(), z.minLength(1)),
-    publisherPrecondition: SessionMetadataPublisherPreconditionV1Schema,
+    publisherPrecondition: exactAnswerPart(SessionMetadataPublisherPreconditionV1Schema),
   }),
   z.strictObject({
     status: z.literal('superseded'),

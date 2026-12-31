@@ -30,6 +30,7 @@ import { readAccountSettingsV2Raw } from '@/settings/accountSettings/updateAccou
 import { createInvocationSavedSecretOperationContextV1, type SavedSecretOperationContextV1 } from "@/settings/secrets/savedSecretOperationContext";
 import { captureSavedSecretReferencesForOperation, SavedSecretOperationAdmissionError } from "@/settings/secrets/savedSecretCatalogRead";
 
+const mcpServerCatalogRowReadResponseV1Answer = answerReader(McpServerCatalogRowReadResponseV1Schema);
 const accountSettingsV2Answer = answerReader(AccountSettingsV2GetResponseSchema);
 
 export type McpServerStoreAuthorizationRequest = Readonly<{ method: 'GET' | 'POST'; path: string; body?: unknown }>;
@@ -179,7 +180,7 @@ function createCapturedStore(input: Readonly<{
     await verifyCurrent();
     return context;
   };
-  const readRow = async () => McpServerCatalogRowReadResponseV1Schema.parse(await request(MCP_SERVER_CATALOG_ROWS_ROUTE_V1));
+  const readRow = async () => mcpServerCatalogRowReadResponseV1Answer.parse(await request(MCP_SERVER_CATALOG_ROWS_ROUTE_V1));
   const publishObservedSource = async (raw: Readonly<Record<string, unknown>>, version: number) => {
     await verifyCurrent();
     const previous = input.readSnapshot();

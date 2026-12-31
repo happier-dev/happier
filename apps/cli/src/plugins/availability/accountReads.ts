@@ -1,5 +1,3 @@
-import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
-
 import axios from '@/api/client/credentialAxios';
 import { readWithCommandHomeWait } from '@/api/client/silentHomeWait';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
@@ -8,13 +6,13 @@ import type { StoredCredentials } from '@/persistence';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } from '@happier-dev/protocol/plugins/installations/manifests';
 import {
-    PluginAvailabilityActionHttpPathsV1, PluginAvailabilityIntentReadActionOutputV1Schema, PluginAvailabilityIntentsListActionOutputV1Schema,
+    PluginAccountAvailabilityIntentReadAnswerV1, PluginAccountAvailabilityIntentsListAnswerV1,
+    PluginAvailabilityActionHttpPathsV1, PluginAvailabilityIntentsListActionOutputV1Schema,
     PLUGIN_ACCOUNT_AVAILABILITY_INTENT_PAGE_SIZE, snapshotPluginReleaseFactsV1,
     type PluginAvailabilityIntentReadActionOutputV1,
 } from '@happier-dev/protocol/plugins/availability';
 
-export const accountPluginIntentReadAnswer = answerReader(PluginAvailabilityIntentReadActionOutputV1Schema);
-export const accountPluginIntentsListAnswer = answerReader(PluginAvailabilityIntentsListActionOutputV1Schema);
+export const accountPluginIntentReadAnswer = PluginAccountAvailabilityIntentReadAnswerV1;
 
 export type AccountReadBinding = Readonly<{ credentials: StoredCredentials; serverUrl: string; signal?: AbortSignal }>;
 
@@ -89,7 +87,8 @@ export async function readNamedAccountPluginIntentReads(input: AccountReadBindin
             ...(input.includeDeclarationIdentities ? {} : { omitDeclarations: true }),
             ...(input.omitUiArchivesWithoutOwnerSeal ? { omitUiArchivesWithoutOwnerSeal: true } : {}),
         });
-        const page = accountPluginIntentsListAnswer.parse(response);
+        const page = PluginAccountAvailabilityIntentsListAnswerV1.parse(response);
+        if (page.nextCursor) throw new Error('plugin_account_execution_invalid_cursor');
         const pageIds = new Set(named);
         if (page.intentReads.some(({ pluginId }) => !pageIds.has(pluginId))
             || page.failedPluginIds.some(pluginId => !pageIds.has(pluginId))) {

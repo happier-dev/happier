@@ -26,6 +26,7 @@ import { classifyServerEndpointError } from '@/api/client/classifyServerEndpoint
 import { readWithCommandHomeWait } from '@/api/client/silentHomeWait';
 import { runConnectedAccountBindingStage } from '@/daemon/connectedServices/purposeBindings/bindingDiagnostics';
 
+const connectedAccountCatalogRowReadResponseV1Answer = answerReader(ConnectedAccountCatalogRowReadResponseV1Schema);
 const accountSettingsV2Answer = answerReader(AccountSettingsV2GetResponseSchema);
 
 type CatalogWrite = Readonly<{ record: ConnectedAccountCatalogRecordV1; expectedRevision: number | 'absent';
@@ -98,7 +99,7 @@ export function createCliConnectedAccountCatalogStore(input: Readonly<{
   const readRow = async (key: ConnectedAccountCatalogKeyV1) => {
     const response = await request(`${CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1}/${key}`);
     assertCurrent();
-    return ConnectedAccountCatalogRowReadResponseV1Schema.parse(response);
+    return connectedAccountCatalogRowReadResponseV1Answer.parse(response);
   };
   const publishSource = async (raw: Readonly<Record<string, unknown>>, version: number,
     catalog?: Extract<ConnectedAccountCatalogSnapshotV1, { status: 'ready' }>) => {

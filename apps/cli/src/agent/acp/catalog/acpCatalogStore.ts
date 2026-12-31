@@ -23,6 +23,7 @@ import type { AcpCatalogCleanupV1 } from '@happier-dev/protocol/acp/catalog/cata
 import { AcpCatalogUnavailableError, requireReadyAcpCatalog } from './configured/resolveBackend';
 import { openAccountScopedStoredContentWithHistory } from '@happier-dev/protocol/crypto/accountScopedCipher';
 
+const acpCatalogRowReadResponseV1Answer = answerReader(AcpCatalogRowReadResponseV1Schema);
 const accountSettingsV2Answer = answerReader(AccountSettingsV2GetResponseSchema);
 
 
@@ -77,7 +78,7 @@ export function createCliAcpCatalogStore(input: Readonly<{
     return context;
   };
   /** No activation, source read or write: complete censuses consume this exact absent/tombstone distinction. */
-  const readRow = async () => AcpCatalogRowReadResponseV1Schema.parse(await request(ACP_CATALOG_ROWS_ROUTE_V1));
+  const readRow = async () => acpCatalogRowReadResponseV1Answer.parse(await request(ACP_CATALOG_ROWS_ROUTE_V1));
   const readSourceSnapshot = async (storage: Awaited<ReturnType<typeof readStorageContext>>) => {
     const source = await readAccountSettingsV2Raw({ credentials: input.credentials, signal: input.signal, deps: {
       resolveAccountSettingsWriteAuthority: async () => ({ mode: storage.mode, writePolicy: storage.admittedWritePolicy }),

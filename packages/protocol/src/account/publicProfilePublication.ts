@@ -1,3 +1,4 @@
+import { exactAnswerPart } from '../json/storedReadSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { UsageQuerySchema, UsageRelativePeriodSchema } from '../inputs/usageQuery.js';
@@ -94,7 +95,7 @@ export type PublicProfileStorePublishedItemV1 = z.infer<typeof PublicProfileStor
 const storePublished = lazyZodSchema(() => z.optional(z.array(PublicProfileStorePublishedItemV1Schema)));
 export const PublicProfileOwnerReadV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('absent'), context: PublicProfileContextV1Schema, storePublished }),
-  z.strictObject({ kind: z.literal('ready'), record: PublicProfileOwnerRecordV1Schema, context: PublicProfileContextV1Schema, storePublished }),
+  z.strictObject({ kind: z.literal('ready'), record: exactAnswerPart(PublicProfileOwnerRecordV1Schema), context: PublicProfileContextV1Schema, storePublished }),
 ]));
 export type PublicProfileOwnerReadV1 = z.infer<typeof PublicProfileOwnerReadV1Schema>;
 /** Prepared HTTP disclosure declares its population; ordinary Action intents remain broader. */

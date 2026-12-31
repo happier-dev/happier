@@ -22,7 +22,7 @@ const pressed = ManagedAcquireAgentStartV1Schema.parse({
     permissionIntent: { value: 'default', updatedAtMs: 1 }, options: {} },
 });
 
-it('starts the Session exactly as the App handed it over, so nothing goes back to the person', async () => {
+it.each([false, true])('starts the Session as the App handed it over (additive Home answer: %s)', async (additive) => {
   const token = `header.${Buffer.from(JSON.stringify({ sub: 'person', tokenEpoch: 1,
     provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })).toString('base64url')}.signature`;
   const settled: unknown[] = [];
@@ -43,8 +43,11 @@ it('starts the Session exactly as the App handed it over, so nothing goes back t
     if (path === '/v1/machines/managed/home-creation') {
       const asked = ManagedHomeCreationInputV1Schema.parse(body);
       if (asked.settled) settled.push(asked.settled);
-      return { status: 200, data: ManagedHomeCreationOutputV1Schema.parse({ creation: asked.settled ? null
-        : { managedId: 'managed-1', requestId: 'press-1', agentStart: pressed } }) };
+      const answer = ManagedHomeCreationOutputV1Schema.parse({ creation: asked.settled ? null
+        : { managedId: 'managed-1', requestId: 'press-1', agentStart: pressed } });
+      return { status: 200, data: additive
+        ? { ...answer, newerAnswer: true, creation: answer.creation && { ...answer.creation, newerCreation: true } }
+        : answer };
     }
     const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
     if (path === '/v1/actions/session.spawn_new/execution-authorization') {

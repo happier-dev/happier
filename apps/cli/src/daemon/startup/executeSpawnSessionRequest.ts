@@ -132,7 +132,7 @@ import {
 import { createProviderRedactionLease } from '@/providers/spawn/redaction';
 import { createProviderLaunchResourceScope } from '@/providers/lifecycle/resourceScope';
 import type { ConnectedServiceRuntimeRegistry } from '../connectedServices/runtimeRegistry/registry';
-import { createSpawnPluginRuntimeLease } from '../spawn/spawnPluginRuntimeLease';
+import { createSpawnPluginRuntimeLease, type SessionPluginAdmissionRefusal } from '../spawn/spawnPluginRuntimeLease';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionIdentity';
 import { resolveSessionPluginProjectAdmissionV1 } from '@happier-dev/protocol/plugins/availability/v1';
 import { createSessionBirthProjectLookup } from '@/workspaces/resolveSessionProjectKey';
@@ -878,15 +878,17 @@ export async function executeSpawnSessionRequest(
             serverId: requesterRuntime?.bootstrap.attribution.serverId, signal: params.signal,
         }) : undefined;
         const pluginRuntimeLease = createSpawnPluginRuntimeLease(launchResourceScope, async registry => {
+            const failedPluginIds = new Set<string>();
             const enablement = requesterRuntime
                 ? withAccountPluginProjectScopes({}, await (await import('@/plugins/availability/accountReads')).readCurrentAccountPluginEnablementIntents({
                     credentials: params.credentials, serverUrl: operationContext?.serverHttpBaseUrl ?? resolveServerHttpBaseUrl(),
                     pluginIds: (registry.contributes.pluginDeclarations ?? []).map(plugin => plugin.pluginId), signal: params.signal,
+                    failedPluginIds,
                 }))
                 : registry.contributes.pluginEnablementById ?? {};
             const scopesByPluginId = Object.entries(enablement).flatMap(([pluginId, fact]) =>
                 fact.enabled && fact.projectScope ? [[pluginId, fact.projectScope] as const] : []);
-            return await resolveSessionPluginProjectAdmissionV1({ scopesByPluginId, async readAcceptedProjectKey() {
+            const projectRefusals = await resolveSessionPluginProjectAdmissionV1({ scopesByPluginId, async readAcceptedProjectKey() {
                 if (!launchProject || prepared.directoryKind === 'managed') return null;
                 try {
                     const project = await launchProject.readAssociation(directory);
@@ -896,6 +898,11 @@ export async function executeSpawnSessionRequest(
                     throw error;
                 }
             } });
+            if (!failedPluginIds.size) return projectRefusals;
+            return new Map<string, SessionPluginAdmissionRefusal>([
+                ...projectRefusals,
+                ...[...failedPluginIds].map(pluginId => [pluginId, 'plugin_account_census_failed'] as const),
+            ]);
         });
         let launchRetirementOutcome:
             Promise<string | null> | null = null;
@@ -2978,7 +2985,9 @@ export async function executeSpawnSessionRequest(
                     ?? options.spawnActionContext?.machineAdmission)?.role,
                 target: requesterAttribution }) : undefined;
             const materialFailure = !incompleteRetirement ? projectAgentIsolationLaunchMaterialFailure(error) : undefined;
-            const censusFailure = !incompleteRetirement ? projectAccountPluginCensusLaunchError(error) : null;
+            const censusFailure = !incompleteRetirement
+                ? projectAccountPluginCensusLaunchError(error, options.agentTarget?.kind === 'agent' ? options.agentTarget.identity.pluginId : undefined)
+                : null;
             // Retirement already reports its own failure. Keep the startup owner's typed cause in the reply.
             const retirementFallback = ownerCause ? null : incompleteRetirement;
             const launchCause = SessionSpawnLaunchErrorV1Schema.safeParse(pluginCodeRefusal ?? materialFailure ?? censusFailure ?? { kind: 'launch_error',

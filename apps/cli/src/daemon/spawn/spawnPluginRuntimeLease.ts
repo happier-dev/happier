@@ -5,6 +5,8 @@ import { createResolvedContributionRegistry, selectPluginContributionInputs } fr
 import { resolveUnavailableAgentPluginsByBackendId } from '@/plugins/projection/registry/builtIn/snapshot';
 import type { PluginProjectAdmissionRefusalV1 } from '@happier-dev/protocol/plugins/availability/v1';
 
+export type SessionPluginAdmissionRefusal = PluginProjectAdmissionRefusalV1 | 'plugin_account_census_failed';
+
 type PluginRuntimeLease = Awaited<
     ReturnType<typeof acquireAuthoritativePluginRuntimeRegistryLease>
 >;
@@ -12,11 +14,11 @@ type PluginRuntimeLease = Awaited<
 /** Owns the one plugin runtime lease shared across connected-service, Provider, and Agent spawn preparation. */
 export function createSpawnPluginRuntimeLease(
     launchResourceScope: ProviderLaunchResourceScope,
-    admitProject?: (registry: PluginRuntimeLease['registry']) => Promise<ReadonlyMap<string, PluginProjectAdmissionRefusalV1>>,
+    admitProject?: (registry: PluginRuntimeLease['registry']) => Promise<ReadonlyMap<string, SessionPluginAdmissionRefusal>>,
 ) {
     let lease: PluginRuntimeLease | null = null;
     let released = false;
-    let projectRefusals: ReadonlyMap<string, PluginProjectAdmissionRefusalV1> | undefined;
+    let projectRefusals: ReadonlyMap<string, SessionPluginAdmissionRefusal> | undefined;
 
     const release = async () => {
         if (!lease || released) return;

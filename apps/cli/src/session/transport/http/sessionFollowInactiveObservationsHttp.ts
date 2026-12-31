@@ -1,3 +1,4 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import axios from '@/api/client/credentialAxios';
 import { AxiosError } from 'axios';
 import { SessionFollowObserveInactiveRequestV1Schema, SessionFollowObserveInactiveResponseV1Schema,
@@ -16,6 +17,8 @@ type FollowObservationUnavailable = Readonly<{
   failure: ServerEndpointErrorClassification;
   diagnostic: Readonly<Record<string, unknown>>;
 }>;
+const pendingSessionFollowReceiversAnswer = answerReader(SessionFollowPendingReceiversResponseV1Schema);
+
 export type InactiveSessionFollowObservationResult = SessionFollowObserveInactiveResponseV1 | null | FollowObservationUnavailable;
 export type PendingSessionFollowReceiversResult = SessionFollowPendingReceiversResponseV1 | null | FollowObservationUnavailable;
 
@@ -42,7 +45,7 @@ export async function fetchInactiveSessionFollowObservations(input: FollowObserv
 /** One Account read selects only receivers whose existing source custody still has work. */
 export async function fetchPendingSessionFollowReceivers(input: FollowObservationScope): Promise<PendingSessionFollowReceiversResult> {
   return requestFollowObservation({ ...input, path: SESSION_FOLLOW_SOURCES_HTTP_PATHS_V1.pendingReceivers,
-    responseSchema: SessionFollowPendingReceiversResponseV1Schema });
+    responseSchema: pendingSessionFollowReceiversAnswer });
 }
 
 async function requestFollowObservation<T extends Readonly<{ ok: boolean; error?: string }>>(input: FollowObservationScope & Readonly<{

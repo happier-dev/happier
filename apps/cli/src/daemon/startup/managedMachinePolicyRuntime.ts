@@ -1,3 +1,5 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
+
 import axios from '@/api/client/credentialAxios';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
@@ -16,6 +18,8 @@ import type { createDaemonManagedMachineActionAdapter } from './managedMachineAc
 import { createManagedPolicyCensusProofV1, isManagedCreationCleanupV1, ManagedPolicyCensusInputV1Schema, ManagedPolicyCensusOutputV1Schema,
     ManagedPresetRunBindInputV1Schema, ManagedPresetRunBindOutputV1Schema, MANAGED_PENDING_ACQUISITIONS_HEADER_V1,
     type ManagedPendingAcquisitionWakeV1, type ManagedPolicyPurposeV1, type ManagedTargetRequesterV1 } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
+
+const managedPolicyCensusAnswer = answerReader(ManagedPolicyCensusOutputV1Schema);
 
 export type ManagedMachinePolicyCensus = ReturnType<typeof ManagedPolicyCensusOutputV1Schema.parse>;
 
@@ -47,7 +51,7 @@ export async function readManagedMachinePolicyCensus(input: Readonly<{
         const refusal = ManagedErrorV1Schema.safeParse(response.data);
         throw new ManagedMachineControllerError(refusal.success ? refusal.data.code : 'admission_unavailable', response.status);
     }
-    const census = ManagedPolicyCensusOutputV1Schema.parse(response.data);
+    const census = managedPolicyCensusAnswer.parse(response.data);
     const matchesController = (controller: ManagedControllerV1 | undefined) => !controller
         || isDeepStrictEqual(controller, body.controller);
     const isWakeOffer = (machine: ManagedMachineV1) => !body.target && !body.includeNativeCredentialBindings

@@ -97,6 +97,8 @@ export async function startWorkflowApprovedOperationServer(input: Readonly<{
     workflowsEnabled?: boolean;
     remoteMcp?: boolean;
     observeSessionPendingDelivery?: boolean;
+    /** Change a serialized HTTP answer after the real route has handled it. */
+    rewriteHttpAnswer?: (route: Readonly<{ method: string; path: string; status: number }>, payload: string) => string;
     /** Substitute the daemon socket boundary, including managed controller RPCs. */
     forwardRpc?: ExternalActionForwardRpcCall;
     sessionPublisherDiscovery?: Pick<Parameters<typeof createExternalActionDaemonDispatcher>[0], 'io' | 'sessionPublisherPresence'>;
@@ -130,6 +132,13 @@ export async function startWorkflowApprovedOperationServer(input: Readonly<{
         requestCosts.push(cost);
         requestCostById.set(request.id, cost);
     });
+    if (input.rewriteHttpAnswer) {
+        const rewrite = input.rewriteHttpAnswer;
+        app.addHook('onSend', async (request, reply, payload: unknown) => typeof payload === 'string'
+            && String(reply.getHeader('content-type')).includes('application/json')
+            ? rewrite({ method: request.method, path: request.url.split('?', 1)[0], status: reply.statusCode }, payload)
+            : payload);
+    }
     app.addHook('onResponse', async (request, reply) => {
         const cost = requestCostById.get(request.id);
         if (cost) cost.status = reply.statusCode;

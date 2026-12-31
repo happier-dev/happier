@@ -309,8 +309,9 @@ export function readSessionDetailRefusal(status: number, body: unknown) {
     return null;
 }
 
+const v2SessionByIdNotFoundAnswer = answerReader(V2SessionByIdNotFoundSchema);
 export function looksLikeCurrentV2SessionNotFound404(body: unknown): boolean {
-    return V2SessionByIdNotFoundSchema.safeParse(body).success;
+    return v2SessionByIdNotFoundAnswer.safeParse(body).success;
 }
 
 function readMetadataUpgradeRequiredCount(value: unknown): number {

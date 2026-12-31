@@ -403,6 +403,8 @@ import {
 
 const sessionMessageAnswer = answerReader(SessionMessageV1Schema);
 const accountSettingsV2Answer = answerReader(AccountSettingsV2GetResponseSchema);
+const sessionPublisherAuthorityAnswer = answerReader(SessionPublisherAuthorityCheckAckSchema);
+const sessionRuntimeActivityCloseAnswer = answerReader(SessionRuntimeActivityCloseAckSchema);
 
 const SESSION_CLIENT_TOOL_CALL_CACHE_MAX_ENTRIES = 1_000;
 const SESSION_CLIENT_TRANSCRIPT_OBSERVATION_LOCAL_ID_MAX_ENTRIES = 1_000;
@@ -6519,7 +6521,7 @@ export class ApiSessionClient extends EventEmitter {
             return undefined;
         }
         const acknowledgement =
-            SessionPublisherAuthorityCheckAckSchema.safeParse(raw);
+            sessionPublisherAuthorityAnswer.safeParse(raw);
         const precondition = acknowledgement.success
             && acknowledgement.data.status === 'current'
             && acknowledgement.data.sessionId === this.sessionId
@@ -6899,7 +6901,7 @@ export class ApiSessionClient extends EventEmitter {
             }
             throw error;
         }
-        const acknowledgement = SessionRuntimeActivityCloseAckSchema.safeParse(raw);
+        const acknowledgement = sessionRuntimeActivityCloseAnswer.safeParse(raw);
         if (!acknowledgement.success
             || ('sessionId' in acknowledgement.data && acknowledgement.data.sessionId !== this.sessionId)) {
             throw new Error('Runtime Activity clean-close acknowledgement is invalid');

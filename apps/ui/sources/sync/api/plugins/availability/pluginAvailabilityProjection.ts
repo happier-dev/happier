@@ -1,9 +1,11 @@
 import { releaseCompletedServerRequest } from '@/sync/runtime/orchestration/serverScopedRpc/releaseCompletedServerRequest';
 import {
+    PluginAccountAvailabilityIntentReadAnswerV1,
+    PluginAccountAvailabilityIntentsListAnswerV1,
+    PluginAccountAvailabilityMaterializationsReadAnswerV1,
     PluginAvailabilityActionHttpPathsV1,
     PluginAvailabilityIntentReadActionOutputV1Schema,
     PluginAvailabilityIntentsListActionOutputV1Schema,
-    PluginAvailabilityMaterializationsReadActionOutputV1Schema,
     PLUGIN_ACCOUNT_AVAILABILITY_INTENT_PAGE_SIZE,
     PLUGIN_AVAILABILITY_COMPACT_CENSUS_MEDIA_TYPE,
     PLUGIN_AVAILABILITY_GROUP_REPORT_TIME_QUERY,
@@ -285,7 +287,7 @@ export function createActivePluginAccountAvailabilityProjectionHydrator(
             pages.push(pluginIds.slice(start, start + PLUGIN_ACCOUNT_AVAILABILITY_INTENT_PAGE_SIZE));
         }
         const pageReads = await Promise.allSettled(pages.map(async page => parsePluginAvailabilityResponse(
-            PluginAvailabilityIntentsListActionOutputV1Schema,
+            PluginAccountAvailabilityIntentsListAnswerV1,
             await postJson(authority, PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list'],
                 { pluginIds: page, omitDeclarations: true }, signal, 'intent_census', scope),
             'intent_census', scope,
@@ -293,7 +295,13 @@ export function createActivePluginAccountAvailabilityProjectionHydrator(
         return pages.flatMap((page, index): PromiseSettledResult<NamedIntentRead>[] => {
             const pageRead = pageReads[index]!;
             if (pageRead.status === 'rejected') return page.map(() => ({ status: 'rejected', reason: pageRead.reason }));
-            const responses = new Map(pageRead.value.intentReads.map(entry => [entry.pluginId, entry.response]));
+            const expected = new Set(page);
+            const { intentReads, failedPluginIds, nextCursor } = pageRead.value;
+            if (nextCursor || intentReads.some(entry => !expected.has(entry.pluginId)) || failedPluginIds.some(id => !expected.has(id))) {
+                const reason = new PluginAvailabilityInvalidResponseError('intent_census', scope);
+                return page.map(() => ({ status: 'rejected', reason }));
+            }
+            const responses = new Map(intentReads.map(entry => [entry.pluginId, entry.response]));
             return page.map((pluginId): PromiseSettledResult<NamedIntentRead> => {
                 const response = responses.get(pluginId);
                 // The Home reports a plugin it could not read as failed (or omits it).
@@ -336,7 +344,7 @@ export function createActivePluginAccountAvailabilityProjectionHydrator(
         const outcomes = await intentOutcomes;
         // Admission (manifest validation) is the cost of a read: a superseded body is dropped unread.
         if (!isCurrent(lifetime, serverSnapshot, epoch)) return null;
-        const materializations = parsePluginAvailabilityResponse(PluginAvailabilityMaterializationsReadActionOutputV1Schema,
+        const materializations = parsePluginAvailabilityResponse(PluginAccountAvailabilityMaterializationsReadAnswerV1,
             materializationsBody, 'materializations', scope);
         if (materializations.inventoryComplete === false) return 'incomplete';
         const failedPluginIds: string[] = [];
@@ -448,7 +456,7 @@ export function createActivePluginAccountAvailabilityProjectionHydrator(
                 );
                 // Admission (manifest validation) is the cost of a read: a superseded body is dropped unread.
                 if (!isCurrent(lifetime, serverSnapshot, epoch)) return null;
-                materializations = parsePluginAvailabilityResponse(PluginAvailabilityMaterializationsReadActionOutputV1Schema,
+                materializations = parsePluginAvailabilityResponse(PluginAccountAvailabilityMaterializationsReadAnswerV1,
                     materializationsBody, 'materializations', lifetime.scope);
                 firstIntentPage = materializations.intentCensus;
             }
@@ -478,8 +486,13 @@ export function createActivePluginAccountAvailabilityProjectionHydrator(
                     } else {
                         const body = await postIntentList(capturedAuthority, sortedPluginIds, controller.signal, lifetime.scope, cursor);
                         if (!isCurrent(lifetime, serverSnapshot, epoch)) return null;
-                        page = parsePluginAvailabilityResponse(PluginAvailabilityIntentsListActionOutputV1Schema, body,
+                        page = parsePluginAvailabilityResponse(PluginAccountAvailabilityIntentsListAnswerV1, body,
                             'intent_census', lifetime.scope);
+                    }
+                    const previousCursor = cursor;
+                    if (previousCursor && (page.intentReads.some(entry => entry.pluginId <= previousCursor)
+                        || page.failedPluginIds.some(pluginId => pluginId <= previousCursor))) {
+                        throw new PluginAvailabilityInvalidResponseError('intent_census', lifetime.scope);
                     }
                 } catch (error) {
                     if (!isCurrent(lifetime, serverSnapshot, epoch)) return null;
@@ -503,11 +516,6 @@ export function createActivePluginAccountAvailabilityProjectionHydrator(
                         if (error instanceof PluginAvailabilityInvalidResponseError) terminalFailure = error;
                         failedPluginIds.add(entry.pluginId);
                     }
-                }
-                if (page.nextCursor && cursor && page.nextCursor <= cursor) {
-                    intentCensusIncomplete = true;
-                    terminalFailure = new PluginAvailabilityInvalidResponseError('intent_census', lifetime.scope);
-                    break;
                 }
                 cursor = page.nextCursor ?? undefined;
             } while (cursor);
@@ -594,7 +602,7 @@ export function createActivePluginAccountAvailabilityProjectionHydrator(
             const body = await postJson(authority, PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intent.read'],
                 input, controller.signal, 'intent_census', lifetime.scope);
             if (!lifetime.isCurrent()) return null;
-            const response = parsePluginAvailabilityResponse(PluginAvailabilityIntentReadActionOutputV1Schema, body,
+            const response = parsePluginAvailabilityResponse(PluginAccountAvailabilityIntentReadAnswerV1, body,
                 'intent_census', lifetime.scope);
             assertIntentResponseIdentity({ pluginId: input.pluginId, response }, lifetime.scope);
             return response;
@@ -636,7 +644,7 @@ export function createActivePluginAccountAvailabilityProjectionHydrator(
             const body = await postJson(authority, PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read'],
                 { pluginIds: [pluginId] }, controller.signal, 'materializations', scope);
             if (controller.signal.aborted || !lifetime.isCurrent()) return null;
-            const response = parsePluginAvailabilityResponse(PluginAvailabilityMaterializationsReadActionOutputV1Schema, body,
+            const response = parsePluginAvailabilityResponse(PluginAccountAvailabilityMaterializationsReadAnswerV1, body,
                 'materializations', scope);
             const rows = response.snapshots.flatMap(snapshot => snapshot.materializations);
             if (rows.some(row => row.pluginId !== pluginId || row.uiArtifactSetDigest !== undefined)) {

@@ -516,9 +516,17 @@ import { ACCOUNT_STORED_CONTENT_SESSION_SPAWN_PLACEMENT_ORIGIN_PROTOCOL_VERSION 
 
 import { createActionOperationSnapshotPublisher, emitActionOperationSnapshotV1 } from './machine/actionOperationSnapshotPublisher';
 
+const terminalCaptureAnswer = answerReader(MachineSessionTerminalCaptureResponseV1Schema);
+const terminalFinalizeAnswer = answerReader(MachineSessionTerminalFinalizeResponseV1Schema);
 const machineMaintenanceAnswer = answerReader(MachineMaintenanceGetResultV1Schema);
 const pendingActivationHintAnswer = answerReader(SessionPendingActivationCoalescedHintV1Schema);
 const machineBatchAnswer = answerReader(MachineReadBatchResponseV1Schema);
+const pendingRequesterBootstrapAnswer = answerReader(SessionPendingRequesterBootstrapResponseV1Schema);
+const pendingActivationRequestedUpdate = answerReader(PendingActivationRequestedEphemeralV1Schema);
+const sessionReplyPendingUpdate = answerReader(SessionMessageReplyPendingHintV1Schema);
+const restrictedSessionBirthUpdate = answerReader(RestrictedSessionBirthPublishedSchema);
+const sessionFollowReceiverWakeUpdate = answerReader(SessionFollowReceiverWakeV1Schema);
+const pluginWebhookHeartbeatReceiptUpdate = answerReader(PluginWebhookHeartbeatReceiptEphemeralV1Schema);
 export { createActionOperationSnapshotPublisher, emitActionOperationSnapshotV1 } from './machine/actionOperationSnapshotPublisher';
 
 export type AccountSettingsVersionHintSource = 'changes' | 'cursor-gone' | 'page-limit';
@@ -5187,7 +5195,7 @@ export class ApiMachineClient {
         const request = SessionPendingRequesterBootstrapRequestV1Schema.parse({ v: 1, operation: 'list', ...(sessionId ? { sessionId } : {}) });
         const response = await this.socket.timeout(resolveSessionControlSocketAckTimeoutMs())
             .emitWithAck(SESSION_PENDING_REQUESTER_BOOTSTRAP_EVENT_V1, request);
-        const result = SessionPendingRequesterBootstrapResponseV1Schema.parse(response);
+        const result = pendingRequesterBootstrapAnswer.parse(response);
         if (!result.ok || !('bootstraps' in result)) throw new Error('Pending requester recovery was not authorized.');
         return result.bootstraps;
     }
@@ -5197,14 +5205,14 @@ export class ApiMachineClient {
         const request = SessionPendingRequesterBootstrapRequestV1Schema.parse({ v: 1, operation: 'consume', ...input });
         const response = await this.socket.timeout(resolveSessionControlSocketAckTimeoutMs())
             .emitWithAck(SESSION_PENDING_REQUESTER_BOOTSTRAP_EVENT_V1, request);
-        if (!SessionPendingRequesterBootstrapResponseV1Schema.parse(response).ok) throw new Error('Pending requester consumption was not authorized.');
+        if (!pendingRequesterBootstrapAnswer.parse(response).ok) throw new Error('Pending requester consumption was not authorized.');
     }
 
     /** Starts that wait for this computer and belong to other people. */
     async listWaitingGuestStarts(): Promise<readonly WaitingRequesterStartV1[]> {
         if (!this.socket?.connected) throw new Error('Machine socket is unavailable for waiting guest starts.');
         const request = SessionPendingRequesterBootstrapRequestV1Schema.parse({ v: 1, operation: 'list_waiting_starts' });
-        const result = SessionPendingRequesterBootstrapResponseV1Schema.parse(await this.socket.timeout(resolveSessionControlSocketAckTimeoutMs())
+        const result = pendingRequesterBootstrapAnswer.parse(await this.socket.timeout(resolveSessionControlSocketAckTimeoutMs())
             .emitWithAck(SESSION_PENDING_REQUESTER_BOOTSTRAP_EVENT_V1, request));
         if (!result.ok || !('waitingStarts' in result)) throw new Error('Waiting guest starts were not authorized.');
         return result.waitingStarts;
@@ -5214,7 +5222,7 @@ export class ApiMachineClient {
     async refuseGuestStart({ sessionId, requestId, requestedAt }: Readonly<{ sessionId: string; requestId: string; requestedAt: number }>): Promise<boolean> {
         if (!this.socket?.connected) throw new Error('Machine socket is unavailable for a guest start refusal.');
         const request = SessionPendingRequesterBootstrapRequestV1Schema.parse({ v: 1, operation: 'refuse_start', sessionId, requestId, requestedAt });
-        return SessionPendingRequesterBootstrapResponseV1Schema.parse(await this.socket.timeout(resolveSessionControlSocketAckTimeoutMs())
+        return pendingRequesterBootstrapAnswer.parse(await this.socket.timeout(resolveSessionControlSocketAckTimeoutMs())
             .emitWithAck(SESSION_PENDING_REQUESTER_BOOTSTRAP_EVENT_V1, request)).ok;
     }
 
@@ -6778,7 +6786,7 @@ export class ApiMachineClient {
             // independently while the same transport still awaits its outcome.
             timeoutMs: null,
         });
-        return MachineSessionTerminalCaptureResponseV1Schema.parse(raw);
+        return terminalCaptureAnswer.parse(raw);
     }
 
     async finalizeMachineSessionTerminal(
@@ -6797,7 +6805,7 @@ export class ApiMachineClient {
             },
             timeoutMs: null,
         });
-        return MachineSessionTerminalFinalizeResponseV1Schema.parse(raw);
+        return terminalFinalizeAnswer.parse(raw);
     }
 
     /**
@@ -8390,7 +8398,7 @@ export class ApiMachineClient {
 
         socket.on('ephemeral', (raw: unknown) => {
             if (this.projectionSchedulingClosed || !this.isActiveTransportGeneration(transportGeneration) || socket !== this.socket) return;
-            const receipt = PluginWebhookHeartbeatReceiptEphemeralV1Schema.safeParse(raw);
+            const receipt = pluginWebhookHeartbeatReceiptUpdate.safeParse(raw);
             if (receipt.success) {
                 const { type: _type, ...payload } = receipt.data;
                 for (const listener of this.healthCheckHeartbeatReceiptListeners) {
@@ -8404,7 +8412,7 @@ export class ApiMachineClient {
                 }
                 return;
             }
-            const replyHint = SessionMessageReplyPendingHintV1Schema.safeParse(raw);
+            const replyHint = sessionReplyPendingUpdate.safeParse(raw);
             if (replyHint.success) {
                 this.requestSessionMessageReplyRecovery(socket, transportGeneration);
                 this.requestSessionMessageReplyRecovery(socket, transportGeneration, replyHint.data.sessionId);
@@ -8417,7 +8425,7 @@ export class ApiMachineClient {
                 }
                 return;
             }
-            const birth = RestrictedSessionBirthPublishedSchema.safeParse(raw);
+            const birth = restrictedSessionBirthUpdate.safeParse(raw);
             if (birth.success) {
                 for (const listener of this.restrictedSessionBirthPublishedListeners) {
                     listener(birth.data.sessionId);
@@ -8427,7 +8435,7 @@ export class ApiMachineClient {
                 });
                 return;
             }
-            const receiver = SessionFollowReceiverWakeV1Schema.safeParse(raw);
+            const receiver = sessionFollowReceiverWakeUpdate.safeParse(raw);
             if (receiver.success) {
                 if (receiver.data.machineId !== this.machine.id) return;
                 void this.notifySessionFollowRulesChanged({ full: false, workflowRunIds: [], receiverSessionIds: [receiver.data.sessionId], requesterOnly: true })
@@ -8435,7 +8443,7 @@ export class ApiMachineClient {
                         serializeAxiosErrorForLog(error)));
                 return;
             }
-            const hint = PendingActivationRequestedEphemeralV1Schema.safeParse(raw);
+            const hint = pendingActivationRequestedUpdate.safeParse(raw);
             if (!hint.success || hint.data.target.machineId !== this.machine.id) return;
             void this.notifyPendingSessionActivationHint({ sessionId: hint.data.target.sessionId,
                 target: hint.data.target, requestId: hint.data.requestId, requestedAt: hint.data.requestedAt,

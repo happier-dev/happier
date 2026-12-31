@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { answerReader } from '../../json/storedReadSchema.js';
 import { API_TOKEN_FULL_GRANT_V1 } from '../../auth/apiTokenGrant.js';
 import {
   SessionExecutionRunPendingEnqueueRequestV1Schema,
@@ -44,6 +45,28 @@ describe('Session Pending machine admission V1', () => {
       requesterBootstrap: { ...requesterBootstrap, ciphertext: 'unexpected-material' } } })).toMatchObject({ success: false });
     expect(SessionPendingEnqueueByMachineRequestV1Schema.safeParse(request)).toMatchObject({ success: false });
   });
+  it('reads additive Pending acknowledgements without accepting unknown custody', () => {
+    const read = answerReader(SessionPendingRequesterBootstrapResponseV1Schema);
+    const target = { homeId: 'home', accountId: 'owner', sessionId: 'session-1',
+      machineId: 'machine-1', installationId: 'installation-1' };
+    const requesterBootstrap = { v: 1, kind: 'own_content_root_v1', installationId: 'installation-1' };
+    const bootstrap = { target, requestId: 'first-input', requesterBootstrap };
+    const waiting = { accountId: 'guest', sessionId: 'session-2', requestId: 'guest-input', requestedAt: 1 };
+    const answer = { v: 1, ok: true };
+
+    expect(read.parse({ ...answer, bootstraps: [{ ...bootstrap, future: true }], future: true }))
+      .toEqual({ ...answer, bootstraps: [bootstrap] });
+    expect(read.parse({ ...answer, waitingStarts: [{ ...waiting, future: true }], future: true }))
+      .toEqual({ ...answer, waitingStarts: [waiting] });
+    expect(read.parse({ ...answer, future: true })).toEqual(answer);
+    expect(read.parse({ ...answer, ok: false, future: true })).toEqual({ v: 1, ok: false });
+    expect(read.safeParse({ ...answer, ok: 'unknown' }).success).toBe(false);
+    expect(read.safeParse({ ...answer, bootstraps: [{ ...bootstrap, target: { ...target, future: true } }] }).success)
+      .toBe(false);
+    expect(read.safeParse({ ...answer, bootstraps: [{ ...bootstrap,
+      requesterBootstrap: { ...requesterBootstrap, future: true } }] }).success).toBe(false);
+  });
+
   it('admits only the existing signed execution proof, never caller-authored constraint claims', () => {
     const request = { v: 1, sessionId: 'session-1', targetMachineId: 'machine-1', localId: 'input-1',
       content: { t: 'encrypted', c: 'cipher' }, requestedAction: { v: 1, kind: 'enqueue' } };

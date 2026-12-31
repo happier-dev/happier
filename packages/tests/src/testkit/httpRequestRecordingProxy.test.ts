@@ -8,6 +8,7 @@ import { networkInterfaces } from 'node:os';
 import { brotliCompressSync, gzipSync } from 'node:zlib';
 
 import { SERVER_HTTP_KEEP_ALIVE_TIMEOUT_MS_V1 } from '@happier-dev/protocol/server/http/connectionLifetimeV1';
+import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { UpdateContainerSchema } from '@happier-dev/protocol/updates';
 import { describe, expect, it, vi } from 'vitest';
 import { WebSocket, WebSocketServer } from 'ws';
@@ -82,10 +83,15 @@ describe('startHttpRequestRecordingProxy', () => {
     };
     const access = { custodian: { accountId: 'owner', displayName: 'Owner' }, role: 'use', resourceMode: 'plain', accessState: 'ready' };
     const update = { id: 'update', seq: 1, createdAt: 3, body: { t: 'update-machine', machineId: 'machine', access } };
+    const request = '4212' + JSON.stringify([SOCKET_RPC_EVENTS.REQUEST, {
+      method: 'machine:stop',
+      machineAdmission: { v: 1, actorAccountId: 'owner' },
+      params: { sessionId: 'session' },
+    }]);
     const target = createServer((req, res) => {
       if (req.url?.startsWith(socketPath)) {
         res.setHeader('content-type', 'text/plain');
-        res.end('2\x1e42["update",' + JSON.stringify(update) + ']');
+        res.end('2\x1e42["update",' + JSON.stringify(update) + ']\x1e' + request);
         return;
       }
       res.setHeader('content-type', 'application/json');
@@ -129,6 +135,7 @@ describe('startHttpRequestRecordingProxy', () => {
       const polling = await (await fetch(proxy.baseUrl + socketPath + '?EIO=4&transport=polling')).text();
       expect(polling.split('\x1e')[0]).toBe('2');
       expect.soft(JSON.parse(polling.split('\x1e')[1]!.slice(2))).toEqual(['update', expandedUpdate]);
+      expect.soft(polling.split('\x1e')[2]).toBe(request);
       const [packet] = await received;
       const event = JSON.parse(String(packet).slice(2));
       expect.soft(event).toEqual(['update', expandedUpdate]);

@@ -1,6 +1,6 @@
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { createStoredReadSchema } from '../json/storedReadSchema.js';
+import { createStoredReadSchema, exactAnswerPart } from '../json/storedReadSchema.js';
 import { StrictJsonValueSchema, type JsonValue } from '../json/strictJsonValue.js';
 import { CONNECTED_ACCOUNT_SERVICE_CONFIGURATIONS_SETTINGS_KEY, ConnectedAccountServiceConfigurationCatalogV1Schema } from '../account/settings/connectedAccountServiceConfigurationsV1.js';
 import { QualifiedConnectedAccountPurposeBindingsV1RecordSchema } from './connectedAccountPurposeBindings.js';
@@ -59,7 +59,7 @@ export const ConnectedAccountCatalogRowFailureV1Schema = lazyZodSchema(() => z.s
   reason: z.optional(z.string()),
 }));
 export const ConnectedAccountCatalogRowReadResponseV1Schema = lazyZodSchema(() => z.union([
-  z.strictObject({ status: z.literal('present'), revision, content: StoredConnectedAccountCatalogContentV1Schema }),
+  z.strictObject({ status: z.literal('present'), revision, content: exactAnswerPart(StoredConnectedAccountCatalogContentV1Schema) }),
   z.strictObject({ status: z.literal('absent') }), z.strictObject({ status: z.literal('deleted'), revision }),
   ConnectedAccountCatalogRowFailureV1Schema,
 ]));

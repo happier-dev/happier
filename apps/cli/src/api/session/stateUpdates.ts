@@ -1,9 +1,12 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import type { SessionRuntimeScheduledWake } from '@happier-dev/protocol/sessions/runtime/activity/sessionRuntimeActivity';
 import { backoff } from '@/utils/time';
 import { emitSocketWithAck } from '@/session/transport/shared/socketAck';
 import { SESSION_RUNTIME_ACTIVITY_SNAPSHOT_EVENT, SessionRuntimeActivitySnapshotAckSchema, SessionRuntimeActivitySnapshotRequestSchema, type SessionRuntimeActivitySnapshotAck, type SessionRuntimeActivitySnapshotRequest } from '@happier-dev/protocol/sessions/runtime/activity/transport';
 import { SessionMetadataTuplePatchSuccessV1Schema, SessionMetadataVersionConflictV1Schema, type SessionMetadataOwnerPatchV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import type { PatchSessionMetadataEnvelopeTupleResult } from '@/session/transport/http/sessionsHttp';
+
+const sessionRuntimeActivitySnapshotAnswer = answerReader(SessionRuntimeActivitySnapshotAckSchema);
 
 type AckableSocket = {
     emitWithAck(event: string, ...args: unknown[]): Promise<unknown>;
@@ -126,7 +129,7 @@ export async function updateSessionRuntimeActivityProjectionWithAck(opts: {
             payload: request,
         });
         const parsedAnswer =
-            SessionRuntimeActivitySnapshotAckSchema.safeParse(rawAnswer);
+            sessionRuntimeActivitySnapshotAnswer.safeParse(rawAnswer);
         if (!parsedAnswer.success) {
             throw createSessionStateUpdateError(
                 'runtime activity update failed: invalid acknowledgement',

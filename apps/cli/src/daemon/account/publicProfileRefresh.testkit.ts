@@ -45,6 +45,7 @@ export function createPublicProfileRefreshOwner(computedAtMs: number | null) {
 export async function createNativePublicProfileRefreshFixture(options: {
   computedAtMs?: number | null;
   settings?: unknown;
+  additiveOwnerAnswer?: boolean;
 } = {}) {
   const app = fastify();
   const origin = 'http://profile-home.test';
@@ -70,7 +71,14 @@ export async function createNativePublicProfileRefreshFixture(options: {
       pending.accepted();
       await pending.released;
     }
-    return owner;
+    if (!options.additiveOwnerAnswer) return owner;
+    const { identity, service, urls } = owner.context;
+    return { ...owner, zzNewField: true, context: { ...owner.context, zzNewField: true,
+      identity: { ...identity, zzNewField: true,
+        avatar: { kind: 'planet', reason: 'account_image_unavailable', zzNewField: true } },
+      service: service && { ...service, zzNewField: true },
+      urls: urls && { ...urls, zzNewField: true },
+    } };
   });
   app.post('/v2/usage/query-batch', async (request, reply) => {
     const { queries } = UsageAnalyticsQueryBatchRequestSchema.parse(request.body);

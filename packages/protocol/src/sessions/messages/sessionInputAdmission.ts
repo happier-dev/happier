@@ -3,7 +3,7 @@ import { SessionRuntimeIssueV1Schema } from '../control/runtimeIssueV1.js';
 import { SentFromSchema } from '../../sentFrom.js';
 import * as zMini from '../../zodRuntimePolicy.js';
 import { lazyDefinition, lazyZodSchema } from '../../lazyZodSchema.js';
-import { answerReader, createStoredReadSchema, defineStoredReadProjection } from '../../json/storedReadSchema.js';
+import { answerReader, createStoredReadSchema, defineStoredReadProjection, exactAnswerPart } from '../../json/storedReadSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { CallerInputConstraintsV1Schema } from '../../auth/callerInputConstraintsV1.js';
 import { sha256 } from '@noble/hashes/sha2.js';
@@ -953,13 +953,13 @@ export function settleSessionInputRequestV2(params: Readonly<{
 }
 
 /** Server-stamped input placement, not author-supplied execution authority. */
-export const SessionInputMachineTargetV1Schema = lazyZodSchema(() => z.strictObject({
+export const SessionInputMachineTargetV1Schema = exactAnswerPart(lazyZodSchema(() => z.strictObject({
   homeId: z.string().check(z.minLength(1)),
   accountId: SessionInputAccountIdSchema,
   sessionId: asProtocolZod(SessionIdSchema),
   machineId: z.string().check(z.minLength(1)),
   installationId: z.string().check(z.trim(), z.minLength(1)),
-}));
+})));
 export type SessionInputMachineTargetV1 = z.infer<typeof SessionInputMachineTargetV1Schema>;
 
 export const PENDING_SESSION_WAKE_PROOF_META_KEY = 'happierPendingWakeProofV1';

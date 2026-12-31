@@ -1,6 +1,6 @@
 import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { createStoredReadSchema, defineStoredReadProjection } from '../../json/storedReadSchema.js';
+import { createStoredReadSchema, defineStoredReadProjection, exactAnswerPart } from '../../json/storedReadSchema.js';
 import { StrictJsonValueSchema } from '../../json/strictJsonValue.js';
 import { parseSavedSecretRefV1 } from '../../account/settings/savedSecretReferenceV1.js';
 import { AccountSettingsCleanupV1Schema } from '../../account/settings/accountSettingsStoredContentEnvelope.js';
@@ -59,7 +59,7 @@ export const AcpCatalogRowFailureV1Schema = lazyZodSchema(() => z.strictObject({
   reason: z.optional(z.string()),
 }));
 export const AcpCatalogRowReadResponseV1Schema = lazyZodSchema(() => z.union([
-  z.strictObject({ status: z.literal('present'), revision, content: StoredAcpCatalogContentV1Schema }),
+  z.strictObject({ status: z.literal('present'), revision, content: exactAnswerPart(StoredAcpCatalogContentV1Schema) }),
   z.strictObject({ status: z.literal('absent') }), z.strictObject({ status: z.literal('deleted'), revision }), AcpCatalogRowFailureV1Schema,
 ]));
 export const AcpCatalogRowMutationV1Schema = lazyZodSchema(() => z.strictObject({

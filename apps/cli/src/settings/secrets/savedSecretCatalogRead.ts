@@ -1,3 +1,5 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
+
 import axios from '@/api/client/credentialAxios';
 import { projectActionFailureCauseV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createAuthenticationHttpStatusError, createHttpStatusError, isAuthenticationStatus, isHomeRefusalBody } from '@/api/client/httpStatusError';
@@ -33,6 +35,8 @@ import { createInvocationSavedSecretOperationContextV1, type SavedSecretOperatio
 import type { SavedSecretSourceReaderV1 } from '@/plugins/runtime/lifecycle/contributions/targetSecretSources';
 import { MACHINE_NATIVE_SECRET_SOURCE_ACCESS_POLICY_V1 } from '@happier-dev/protocol/machines/peer/mediation/rpc/routePolicyV1';
 import type { SavedSecretExternalAcquisitionV1, SavedSecretMaterializerV1 } from './savedSecretCatalog';
+
+const savedSecretMaterialsAnswer = answerReader(SavedSecretResourceMaterialsResponseV1Schema);
 
 export type HydratedSavedSecretCatalog = Readonly<{
   resources: readonly SavedSecretCatalogResourceInputV1[];
@@ -188,7 +192,7 @@ export async function hydrateSavedSecretCatalog(input: Readonly<{
           ? createAuthenticationHttpStatusError(response.status, message, response.data)
           : createHttpStatusError(response.status, message);
       }
-      const parsed = SavedSecretResourceMaterialsResponseV1Schema.parse(response.data);
+      const parsed = savedSecretMaterialsAnswer.parse(response.data);
       // Corrupt rows have repair metadata but no canonical reference or material envelope.
       for (const row of parsed.resources) {
         if (isHealthySavedSecretResourceMaterialV1(row) && (!selectedIds || selectedIds.has(row.resourceId))) {

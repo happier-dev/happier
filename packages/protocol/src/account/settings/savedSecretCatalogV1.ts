@@ -1,3 +1,4 @@
+import { exactAnswerPart } from '../../json/storedReadSchema.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 
@@ -216,8 +217,8 @@ const SavedSecretResourceHealthyMaterialV1Schema = lazyZodSchema(() => z.strictO
   resourceId: z.string().check(z.minLength(1)),
   encryptionMode: SavedSecretResourceEncryptionModeV1Schema,
   entry: SavedSecretCatalogEntryV1Schema,
-  storedContent: z.nullable(SavedSecretResourceStoredContentV1Schema),
-  recipientEnvelope: z.nullable(SavedSecretResourceRecipientEnvelopeV1Schema),
+  storedContent: z.nullable(exactAnswerPart(SavedSecretResourceStoredContentV1Schema)),
+  recipientEnvelope: z.nullable(exactAnswerPart(SavedSecretResourceRecipientEnvelopeV1Schema)),
 }).check(z.superRefine((row, context) => {
   const ref = parseSavedSecretCatalogReferenceV1(row.entry.ref);
   if (row.entry.source !== 'shared_resource' || ref?.kind !== 'shared_resource' || ref.id !== row.resourceId) {

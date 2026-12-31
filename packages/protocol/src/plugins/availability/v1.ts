@@ -13,7 +13,7 @@ export { PluginAccountPluginIntentV1Schema, type PluginAccountPluginIntentV1 } f
 export { normalizePluginProjectScopeV1, resolvePluginProjectScopeRefusalV1, resolveSessionPluginProjectAdmissionV1, type PluginProjectAdmissionRefusalV1, type PluginProjectScopeV1 } from './accountIntentV1.js';
 import { PluginPortableReleaseManifestV1Schema, type PluginPortableReleaseManifestV1 } from './compatibilityProjectionV1.js';
 import { PluginManifestV2LoadSchema } from '../manifest/load.js';
-import { createStoredReadSchema, defineStoredReadProjection, exactAnswerPart } from '../../json/storedReadSchema.js';
+import { answerReader, createStoredReadSchema, defineStoredReadProjection, exactAnswerPart } from '../../json/storedReadSchema.js';
 import {
   PluginAccountAvailabilityMaterializationsReadWireEnvelopeV1Schema,
   PluginMachineMaterializationSnapshotV1LoadSchema,
@@ -611,6 +611,8 @@ export const PluginAccountAvailabilityIntentReadResponseV1Schema: z.ZodMiniType<
   managedResourcesReviewed: z.optional(z.boolean()),
 }));
 
+export const PluginAccountAvailabilityIntentReadAnswerV1 = answerReader(PluginAccountAvailabilityIntentReadResponseV1Schema);
+
 /**
  * The Account bootstrap batch reuses the exact intent.read projection, including
  * release and Artifact facts. Failed reads remain explicit per plugin; neither
@@ -659,6 +661,11 @@ export const PluginAccountAvailabilityIntentsListResponseV1Schema: z.ZodMiniType
     }
     accountedPluginIds.add(pluginId);
   }
+  const cursor = value.nextCursor;
+  if (cursor && (!accountedPluginIds.has(cursor) || [...accountedPluginIds].some(pluginId => pluginId > cursor))) {
+    context.addIssue({ code: "custom", path: ['nextCursor'],
+      message: 'A continuation cursor must name the last accounted plugin.' });
+  }
   for (const [index, pluginId] of value.pluginIds.entries()) {
     if (!accountedPluginIds.has(pluginId)) {
       context.addIssue({ code: "custom", path: ['pluginIds', index],
@@ -666,6 +673,29 @@ export const PluginAccountAvailabilityIntentsListResponseV1Schema: z.ZodMiniType
     }
   }
 })));
+
+const intentsListAnswer = answerReader(PluginAccountAvailabilityIntentsListResponseV1Schema);
+const intentListEntries = z.looseObject({
+  intentReads: z.array(z.object({ pluginId: asProtocolZod(PluginIdSchema), response: z.unknown() })),
+  failedPluginIds: z.array(asProtocolZod(PluginIdSchema)),
+});
+
+/** Refuses only the plugin whose exact response is unreadable, while still admitting the page as a whole. */
+export const PluginAccountAvailabilityIntentsListAnswerV1 = {
+  parse(value: unknown): PluginAccountAvailabilityIntentsListResponseV1 {
+    const current = intentsListAnswer.safeParse(value);
+    if (current.success) return current.data;
+    const envelope = intentListEntries.parse(value);
+    const failedPluginIds = [...envelope.failedPluginIds];
+    const intentReads = envelope.intentReads.flatMap(({ pluginId, response }) => {
+      const read = PluginAccountAvailabilityIntentReadAnswerV1.safeParse(response);
+      if (read.success) return [{ pluginId, response: read.data }];
+      failedPluginIds.push(pluginId);
+      return [];
+    });
+    return intentsListAnswer.parse({ ...envelope, intentReads, failedPluginIds });
+  },
+};
 
 /**
  * Reads immutable Account release facts by exact coordinate. Selection intent
@@ -694,18 +724,33 @@ export type PluginAccountAvailabilityMaterializationsReadResponseV1 = Readonly<{
  * admitted once. In-process Action results also use this canonical schema.
  */
 export const PluginAccountAvailabilityMaterializationsReadResponseV1Schema: z.ZodMiniType<PluginAccountAvailabilityMaterializationsReadResponseV1> = lazyZodSchema(() => z.pipe(
-  z.pipe(PluginAccountAvailabilityMaterializationsReadWireEnvelopeV1Schema, z.transform(expandPluginAccountAvailabilitySnapshotsV1)),
+  z.pipe(exactAnswerPart(PluginAccountAvailabilityMaterializationsReadWireEnvelopeV1Schema), z.transform(expandPluginAccountAvailabilitySnapshotsV1)),
   z.strictObject({
     availabilityCursor: MachineMaterializationRevisionSchema,
-    snapshots: z.readonly(z.array(PluginMachineMaterializationSnapshotV1ReadSchema)),
+    snapshots: exactAnswerPart(z.readonly(z.array(PluginMachineMaterializationSnapshotV1ReadSchema))),
     /** Omitted machine rows are unknown if any complete machine snapshot could not be read. */
     inventoryComplete: z.optional(z.boolean()),
     /** Immutable facts for reported portable coordinates, independent of enabled selection intent. */
-    releases: z.optional(z.readonly(z.array(PluginReleaseFactsV1LoadSchema))),
+    releases: z.optional(z.readonly(z.array(exactAnswerPart(PluginReleaseFactsV1LoadSchema)))),
     /** Present only for a client that negotiated the cold census with intents. */
     intentCensus: z.optional(PluginAccountAvailabilityIntentsListResponseV1Schema),
   }),
 ));
+
+const materializationsAnswer = answerReader(PluginAccountAvailabilityMaterializationsReadResponseV1Schema);
+
+/** The first intent page can be embedded in the materialization inventory at cold start. */
+export const PluginAccountAvailabilityMaterializationsReadAnswerV1 = {
+  parse(value: unknown): PluginAccountAvailabilityMaterializationsReadResponseV1 {
+    const current = materializationsAnswer.safeParse(value);
+    if (current.success) return current.data;
+    if (!value || typeof value !== 'object' || !('intentCensus' in value) || value.intentCensus === undefined) {
+      throw current.error;
+    }
+    const intentCensus = PluginAccountAvailabilityIntentsListAnswerV1.parse(value.intentCensus);
+    return materializationsAnswer.parse({ ...value, intentCensus });
+  },
+};
 
 function normalizePluginMachineMaterializationV1(
   materialization: PluginMachineMaterializationV1,

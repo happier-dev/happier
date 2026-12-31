@@ -1,3 +1,4 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import {
     SESSION_TRANSCRIPT_OBSERVATION_CAPABILITY_EVENT_V1,
     SESSION_TRANSCRIPT_OBSERVATION_CAPABILITY_V2,
@@ -9,6 +10,8 @@ import {
     type SessionSyncPendingInputServerContractResult,
 } from '@/api/clientCompatibility/sessionSyncPendingInputServerContract';
 import { emitSocketWithAck } from '@/session/transport/shared/socketAck';
+
+const transcriptCapabilityAnswer = answerReader(SessionTranscriptObservationCapabilityAckSchema);
 
 type TranscriptCapabilitySocket = Readonly<{
     connected?: boolean;
@@ -78,7 +81,7 @@ export async function resolveSessionClientConnectionContract(params: Readonly<{
             signal: params.signal,
             payload: { v: 2, sessionId: params.sessionId },
         });
-        let parsed = SessionTranscriptObservationCapabilityAckSchema.safeParse(raw);
+        let parsed = transcriptCapabilityAnswer.safeParse(raw);
         // V1 servers reject the unrecognized epoch before resolving the Session.
         // A denied publisher or failed probe must not be treated as an old server.
         if (parsed.success && !parsed.data.ok
@@ -90,7 +93,7 @@ export async function resolveSessionClientConnectionContract(params: Readonly<{
                 signal: params.signal,
                 payload: { v: 1, sessionId: params.sessionId },
             });
-            parsed = SessionTranscriptObservationCapabilityAckSchema.safeParse(raw);
+            parsed = transcriptCapabilityAnswer.safeParse(raw);
         }
         return {
             ...params.serverContract,

@@ -31,6 +31,8 @@ import { captureSavedSecretReferencesForOperation } from "@/settings/secrets/sav
 import { type SavedSecretOperationContextV1 } from "@/settings/secrets/savedSecretOperationContext";
 import { logger } from '@/ui/logger';
 
+const notificationChannelCatalogAnswer = answerReader(NotificationChannelCatalogReadResponseV1Schema);
+
 const accountSettingsV2Answer = answerReader(AccountSettingsV2GetResponseSchema);
 
 /** The existing Account transport and publication lifetime admit this row. */
@@ -73,7 +75,7 @@ export function createCliNotificationChannelStore(input: Readonly<{
     }
     return response.data;
   };
-  const readRow = async () => NotificationChannelCatalogReadResponseV1Schema.parse(await request(NOTIFICATION_CHANNELS_ROUTE_V1));
+  const readRow = async () => notificationChannelCatalogAnswer.parse(await request(NOTIFICATION_CHANNELS_ROUTE_V1));
   const readStorageContext = async (usage: 'identity' | 'fresh-authority' = 'fresh-authority') => {
     await assertCurrent();
     const context = await resolveCliAccountContentStorageContext({ credentials: input.credentials, serverBaseUrl: base, usage,

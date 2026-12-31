@@ -94,7 +94,7 @@ export interface TrackedSession {
    */
   readSpawnPluginRuntimeRegistry?: () => import('@/plugins/runtime/reload/controller').PluginRuntimeRegistryLease['registry'] | null;
   /** Availability already decided for this Session's accepted Project at launch. */
-  pluginProjectRefusals?: ReadonlyMap<string, import('@happier-dev/protocol/plugins/availability/v1').PluginProjectAdmissionRefusalV1>;
+  pluginProjectRefusals?: ReadonlyMap<string, import('./spawn/spawnPluginRuntimeLease').SessionPluginAdmissionRefusal>;
   /** Original startup operation while the native Agent has not opened; never marker-persisted. */
   projectSetupOperation?: import('@/workspaces/projectSetup/projectSetupExecution').ProjectSetupOperationContext;
   /** This launch starts an existing Session again, not a new one. In memory only; afterwards its open Agent tells the same. */

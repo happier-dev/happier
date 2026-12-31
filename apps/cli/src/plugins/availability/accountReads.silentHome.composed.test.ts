@@ -96,10 +96,19 @@ it.each(['plain', 'encrypted'])('reads newer Home plugin intent answers for a %s
         intent, release: null, uiArtifacts: [], packageAssets: [] };
     const page = { availabilityCursor: 1, pluginIds: [pluginId], failedPluginIds: [],
         intentReads: [{ pluginId, response: answer }] };
-    let variant: 'current' | 'newer' | 'unknown-restriction' = 'current';
+    const siblingId = 'happier.agent.codex';
+    const siblingAnswer = { ...answer, intent: null };
+    let variant: 'current' | 'newer' | 'unknown-restriction' | 'duplicate' | 'bad-plugin' | 'bad-cursor' = 'current';
     const home = createServer((request, response) => {
         const responseBody = request.url === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list']
-            ? page : answer;
+            ? {
+                ...page, pluginIds: [pluginId, siblingId], intentReads: [
+                    ...(variant === 'bad-plugin' ? [{ pluginId: '!', response: answer }] : page.intentReads),
+                    { pluginId: siblingId, response: siblingAnswer },
+                ],
+                ...(variant === 'duplicate' ? { failedPluginIds: [pluginId] } : {}),
+                ...(variant === 'bad-cursor' ? { nextCursor: siblingId } : {}),
+            } : answer;
         response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(responseBody, (key, value) => {
             if (variant === 'current' || !value || typeof value !== 'object' || Array.isArray(value)) return value;
             return { ...value, zzNewField: true,
@@ -112,19 +121,26 @@ it.each(['plain', 'encrypted'])('reads newer Home plugin intent answers for a %s
         if (!address || typeof address === 'string') throw new Error('Expected a TCP test server');
         const serverUrl = 'http://127.0.0.1:' + address.port;
         const read = () => readCurrentAccountPluginIntent({ credentials, serverUrl, pluginId });
-        const list = () => readNamedAccountPluginIntentReads({ credentials, serverUrl, pluginIds: [pluginId] });
+        const list = (failedPluginIds?: Set<string>) => readNamedAccountPluginIntentReads({
+            credentials, serverUrl, pluginIds: [pluginId, siblingId], failedPluginIds,
+        });
         for (const additive of [false, true]) {
             variant = additive ? 'newer' : 'current';
             await expect(read()).resolves.toEqual(answer);
-            await expect(list()).resolves.toEqual(new Map([[pluginId, answer]]));
+            await expect(list()).resolves.toEqual(new Map([[pluginId, answer], [siblingId, siblingAnswer]]));
         }
         variant = 'unknown-restriction';
         await expect(read()).rejects.toMatchObject({ issues: expect.arrayContaining([
             expect.objectContaining({ path: ['intent', 'projectScope', 'kind'] }),
         ]) });
-        await expect(list()).rejects.toMatchObject({ issues: expect.arrayContaining([
-            expect.objectContaining({ path: ['intentReads', 0, 'response', 'intent', 'projectScope', 'kind'] }),
-        ]) });
+        const failedPluginIds = new Set<string>();
+        await expect(list(failedPluginIds)).resolves.toEqual(new Map([[siblingId, siblingAnswer]]));
+        expect([...failedPluginIds]).toEqual([pluginId]);
+        await expect(list()).rejects.toThrow('plugin_account_execution_unavailable');
+        for (const invalidPage of ['duplicate', 'bad-plugin', 'bad-cursor'] as const) {
+            variant = invalidPage;
+            await expect(list(new Set())).rejects.toThrow();
+        }
     } finally {
         await new Promise<void>(resolve => {
             home.close(() => resolve());

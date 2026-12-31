@@ -1,3 +1,4 @@
+import { exactAnswerPart } from '../../json/storedReadSchema.js';
 import { lazyDefinition } from '../../lazyZodSchema.js';
 import * as z from '../../zodRuntimePolicy.js';
 import { SessionProjectFilesV1Schema } from '../machineIsolationV1.js';
@@ -57,7 +58,7 @@ export const ManagedHomeCreationInputV1Schema = lazyDefinition(() => z.strictObj
   settled: z.optional(z.strictObject({ requestId: id(), errorCode: z.optional(id()) })),
 }));
 export const ManagedHomeCreationOutputV1Schema = lazyDefinition(() => z.strictObject({
-  creation: z.nullable(z.strictObject({ managedId: id(), requestId: id(), agentStart: z.optional(ManagedAcquireStartV1Schema),
+  creation: z.nullable(z.strictObject({ managedId: id(), requestId: id(), agentStart: z.optional(exactAnswerPart(ManagedAcquireStartV1Schema)),
     /** The Preset's own files, for a Start that names none. */
-    projectFiles: z.optional(SessionProjectFilesV1Schema) })),
+    projectFiles: z.optional(exactAnswerPart(SessionProjectFilesV1Schema)) })),
 }));

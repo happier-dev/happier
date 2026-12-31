@@ -6,7 +6,7 @@ export { ManagedMachinePresetRevisionInputV1Schema } from './managedMachinePrese
 import * as mini from '../../zodRuntimePolicy.js';
 
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { createStoredReadSchema } from '../../json/storedReadSchema.js';
+import { createStoredReadSchema, exactAnswerPart } from '../../json/storedReadSchema.js';
 import { PluginJsonValueV2Schema } from '../../plugins/contributions/jsonSchema.js';
 import { ManagedRefusalCodeV1Schema } from './managedRefusalCodeV1.js';
 import { ManagedControllerV1Schema, ManagedControllerAccessV1Schema, ReusableRetentionV1Schema } from './managedMachineV1.js';
@@ -324,7 +324,7 @@ export const PresetMutationResultV1Schema = lazyZodSchema(() => z.discriminatedU
  * The server never returns this: it sees only the sealed carrier in `preset`.
  */
 export const ManagedMachinePresetOpenedContentV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
-  z.strictObject({ kind: z.literal('opened'), presetId: id(), content: ManagedMachinePresetContentV1Schema }),
+  z.strictObject({ kind: z.literal('opened'), presetId: id(), content: exactAnswerPart(ManagedMachinePresetContentV1Schema) }),
   z.strictObject({ kind: z.literal('unavailable'), presetId: id(),
     code: z.union([ManagedRefusalCodeV1Schema, z.literal(MACHINE_PRESET_TEAM_KEY_PENDING)]) }),
 ]));

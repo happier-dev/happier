@@ -1,3 +1,4 @@
+import { exactAnswerPart } from '../../json/storedReadSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { SessionIdSchema, TurnIdSchema } from '../idsV1.js';
@@ -279,9 +280,9 @@ export const SessionMessageReplyMachinePendingCursorV1Schema = lazyZodSchema(() 
 }));
 export const SessionMessageReplyMachinePendingPageV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1), entries: z.array(z.strictObject({ requestSessionId: asProtocolZod(SessionIdSchema),
-    requestLocalId: PendingLocalIdSchema, progress: SessionMessageReplyProgressV1Schema,
-    returnRecipient: z.optional(ParticipantExecutionRunRecipientRoutingIdentityV1Schema) })),
-  nextAfter: z.nullable(SessionMessageReplyMachinePendingCursorV1Schema),
+    requestLocalId: PendingLocalIdSchema, progress: exactAnswerPart(SessionMessageReplyProgressV1Schema),
+    returnRecipient: z.optional(exactAnswerPart(ParticipantExecutionRunRecipientRoutingIdentityV1Schema)) })),
+  nextAfter: z.nullable(exactAnswerPart(SessionMessageReplyMachinePendingCursorV1Schema)),
 }));
 export type SessionMessageReplyMachinePendingPageV1 = z.infer<typeof SessionMessageReplyMachinePendingPageV1Schema>;
 /** Lossy content-free invalidation. Current original custody is always reread before an effect. */

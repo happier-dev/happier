@@ -1,3 +1,4 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import axios from '@/api/client/credentialAxios';
 import { requestOriginHeaders } from '@/api/client/requestOrigin';
@@ -40,6 +41,9 @@ function authHeaders(token: string): Record<string, string> {
   };
 }
 
+const automationExecutionRunLifecycleSourcesResponseAnswer = answerReader(AutomationExecutionRunLifecycleSourcesResponseSchema);
+const automationV3WorkerExactAssignmentsResponseAnswer = answerReader(AutomationV3WorkerExactAssignmentsResponseSchema);
+const automationV3WorkerAssignmentsResponseAnswer = answerReader(AutomationV3WorkerAssignmentsResponseSchema);
 export type AutomationClaimClient = ReturnType<typeof createAutomationClaimClient>;
 
 export type AutomationLeaseRenewalProgress = Readonly<{
@@ -208,7 +212,7 @@ export function createAutomationClaimClient(params: {
     signal?.throwIfAborted();
     try {
       const result = await axios.get(`${baseUrl}${path}`, { headers, params: { machineId }, signal, timeout: 15_000 });
-      return AutomationExecutionRunLifecycleSourcesResponseSchema.parse(result.data).sources;
+      return automationExecutionRunLifecycleSourcesResponseAnswer.parse(result.data).sources;
     } catch (error) {
       // Supported older servers lack this additive source endpoint.
       if (axios.isAxiosError(error) && error.response?.status === 404) return [];
@@ -222,7 +226,7 @@ export function createAutomationClaimClient(params: {
     },
     async fetchAssignment(machineId: string, automationId: string, signal: AbortSignal) {
       const response = await readAssignments(readBaseUrl(), { machineId, automationId }, signal);
-      return AutomationV3WorkerExactAssignmentsResponseSchema.parse(response.data).assignments.find(
+      return automationV3WorkerExactAssignmentsResponseAnswer.parse(response.data).assignments.find(
         row => row.automationId === automationId && row.machineId === machineId,
       );
     },
@@ -256,7 +260,7 @@ export function createAutomationClaimClient(params: {
         // Home still runs the legacy probe when this option is omitted.
         includeLegacyBackfillPending: false,
       }, signal);
-      const projection = AutomationV3WorkerAssignmentsResponseSchema.parse(response.data);
+      const projection = automationV3WorkerAssignmentsResponseAnswer.parse(response.data);
       const runLifecycleSources = projection.runLifecycleSources ?? await readRunLifecycleSources(baseUrl, machineId, signal);
       signal?.throwIfAborted();
       return { ...toWorkerAssignmentResponseFromV3(projection), runLifecycleSources };

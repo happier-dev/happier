@@ -1,3 +1,4 @@
+import { exactAnswerPart } from '../../json/storedReadSchema.js';
 import { ResourceTeamShareScopeV1Schema } from '../../teams/resourceGrantAccessV1.js';
 import { z } from '../../zodRuntimePolicy.js';
 import * as mini from '../../zodRuntimePolicy.js';
@@ -10,16 +11,16 @@ import { AccountEncryptionModeSchema } from '../../features/payload/capabilities
 import { ManagedMachinePresetStoredContentCarrierV1Schema, ManagedMachinePresetRecipientsV1Schema } from './managedMachinePresetContentCarrierV1.js';
 import { ManagedMachinePresetIdentityV1Schema } from './managedMachinePresetIdentityV1.js';
 const revision = () => z.number().check(z.int(), z.nonnegative());
-export const ManagedMachinePresetOwnerV1Schema = lazyZodSchema(() => z.union([
+export const ManagedMachinePresetOwnerV1Schema = exactAnswerPart(lazyZodSchema(() => z.union([
   AccountPrincipalRefV1Schema, TeamPrincipalRefV1Schema,
-]));
+])));
 export const ManagedMachinePresetLimitV1Schema = lazyZodSchema(() => z.strictObject({ maximum: z.number().check(z.int(), z.positive()) }));
 export const WorkflowRunEndEffectV1Schema = lazyZodSchema(() => z.enum(['delete', 'stop', 'keep']));
 /** Structural fields only; semantic creation/delegation checks belong to the refined schema below. */
 export function createManagedMachinePresetV1BaseShape<Choices extends z.core.$ZodType>(_choices: Choices) {
   return {
     ...ManagedMachinePresetIdentityV1Schema.shape, revision: revision(),
-    sharedWithTeamScope: z.optional(ResourceTeamShareScopeV1Schema),
+    sharedWithTeamScope: z.optional(exactAnswerPart(ResourceTeamShareScopeV1Schema)),
     /** Client-maintained launch/setup change counter; absent legacy rows mean zero. */
     configurationRevision: z.optional(revision()),
     /** Author-owned setup-only counter; metadata and launch edits leave it unchanged. */

@@ -347,10 +347,13 @@ describe('Account API token HTTP adapter', () => {
       }) },
     } } } as const;
     let presetAvailable = false;
+    let additiveList = false;
     app.post('/v1/machines/presets/list', async (request) => {
       expect(request.headers.authorization).toBe(`Bearer ${token}`);
       bodies.push(request.body);
-      return { kind: 'listed', presets: [] };
+      return additiveList
+        ? { kind: 'listed', presets: [{ ...preset, newerPreset: true }], newerPage: true }
+        : { kind: 'listed', presets: [] };
     });
     app.post('/v1/machines/presets/update', async (request, reply) => {
       bodies.push(request.body);
@@ -385,6 +388,9 @@ describe('Account API token HTTP adapter', () => {
       .toMatchObject({ ok: false, errorCode: 'server_target_mismatch' });
     expect(bodies).toEqual([{ homeId: 'srv_preset' }, { homeId: 'srv_preset', id: 'preset-a', expectedRevision: 2, patch },
       create, { homeId: 'srv_preset', id: 'preset-a', expectedRevision: 1 }, { homeId: 'srv_preset', id: 'preset-a', expectedRevision: 1 }]);
+    additiveList = true;
+    expect(await executor.execute('machines.presets.list', { homeId: 'srv_preset' }, context))
+      .toEqual({ ok: true, result: { kind: 'listed', presets: [preset] } });
   });
 
   it('opens admitted Team and own E2EE presets through CLI custody while keeping other Accounts\' presets sealed', async () => {

@@ -17,6 +17,7 @@ import {
 
 const currentCursorAnswer = answerReader(CurrentCursorResponseSchema);
 
+const cursorGoneErrorAnswer = answerReader(CursorGoneErrorSchema);
 const changesResponseReader = answerReader(ChangesResponseSchema);
 
 const REQUEST_ORIGIN = {
@@ -94,7 +95,7 @@ export async function fetchChanges(params: {
     if (response.status === 410) {
         try {
             const raw = await response.json();
-            const parsed = CursorGoneErrorSchema.safeParse(raw);
+            const parsed = cursorGoneErrorAnswer.safeParse(raw);
             if (parsed.success) {
                 return { status: 'cursor-gone', currentCursor: String(parsed.data.currentCursor) };
             }

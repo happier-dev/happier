@@ -1,3 +1,4 @@
+import { exactAnswerPart } from '../../json/storedReadSchema.js';
 import * as z from '../../zodRuntimePolicy.js';
 export { classifyManagedMachineAllocationV1, type ManagedMachineAllocationPresentationV1 } from './managedAllocationPresentationV1.js';
 import { ManagedMachineBirthSourceV1Schema } from './birthSourceV1.js';
@@ -194,18 +195,18 @@ export function createManagedMachineV1BaseShape<Launch extends z.core.$ZodType, 
       configurationRevision: z.optional(z.int().check(z.gte(0))), setupRevision: z.optional(z.int().check(z.gte(0))),
       contentEncryptionMode: AccountEncryptionModeSchema })),
     launch: createRetainedManagedLaunchSnapshotV1Schema(launch),
-    controllerAccess: z.optional(ManagedControllerAccessV1Schema),
-    enrollmentIdentity: z.optional(ManagedMachineEnrollmentIdentityV1Schema),
+    controllerAccess: z.optional(exactAnswerPart(ManagedControllerAccessV1Schema)),
+    enrollmentIdentity: z.optional(exactAnswerPart(ManagedMachineEnrollmentIdentityV1Schema)),
     guestActivityRole: z.optional(MachineAccessRoleV1Schema),
     reviewedFacts: z.optional(createManagedConfigurationFactsV1Schema(launch)),
     machineSetup: z.optional(ManagedMachineSetupV1Schema),
     creationState: z.enum(['active', 'canceled']),
-    nativeOperationRef: z.optional(z.strictObject({ ...ManagedNativeOperationReferenceV1Schema.shape, value: nativeOperation ?? PluginJsonValueV2Schema })),
+    nativeOperationRef: z.optional(exactAnswerPart(z.strictObject({ ...ManagedNativeOperationReferenceV1Schema.shape, value: nativeOperation ?? PluginJsonValueV2Schema }))),
     recovery: z.optional(ManagedRecoveryHintV1Schema),
     bootstrapCredentialRef: z.optional(SharedSavedSecretRefV1Schema),
     /** Successful CLI installation on the retained resource; absence is unknown. */
     bootstrapInstalled: z.optional(z.literal(true)),
-    resource: z.optional(z.strictObject({ ...ManagedResourceV1Schema.shape, value: native })),
+    resource: z.optional(exactAnswerPart(z.strictObject({ ...ManagedResourceV1Schema.shape, value: native }))),
     devcontainerChild: z.optional(DevcontainerChildProjectionV1Schema),
     enrolledMachineId: z.optional(id()), desired: SupportedNativeIntentSchema,
     desiredWhen: z.enum(['now', 'after-idle']), desiredAfterMs: z.optional(RetentionV1Schema.def.options[1].def.shape.afterMs),

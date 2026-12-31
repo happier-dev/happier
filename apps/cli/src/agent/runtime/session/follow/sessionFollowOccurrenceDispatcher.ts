@@ -1,3 +1,4 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { resolveAgentStateRequestCoverageOptions } from '@happier-dev/agents';
 import axios from '@/api/client/credentialAxios';
 
@@ -66,6 +67,8 @@ import type { SessionFollowRuleInvalidation } from './sessionFollowRuleCache';
 import { readServerIdentityIdFromFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
 import { createSessionFollowSourceFactsRead } from './sessionFollowSourceFacts';
+const accountSessionFollowsAnswer = answerReader(ListAccountSessionFollowsResponseV1Schema);
+
 export type { SessionFollowAccountOccurrence } from './sessionFollowRuleSourceEvidence';
 type DispatchableSessionFollowOccurrence = (SessionFollowRuleSourceOccurrenceV1 | SessionFollowAccountOccurrence) &
   Pick<SessionFollowAccountOccurrence, 'helperQuiet'>;
@@ -302,7 +305,7 @@ export function createSessionFollowOccurrenceDispatcher(input: Readonly<{
         headers: { Authorization: `Bearer ${input.credentials.token}` },
         signal: input.signal, validateStatus: () => true,
       }).catch(() => null);
-      const page = response?.status === 200 ? ListAccountSessionFollowsResponseV1Schema.safeParse(response.data) : null;
+      const page = response?.status === 200 ? accountSessionFollowsAnswer.safeParse(response.data) : null;
       if (!page?.success || !await current()) return null;
       relations.push(...page.data.follows.filter((relation): relation is OtherAccountFollowV1 => 'source' in relation));
       cursor = page.data.continuation;

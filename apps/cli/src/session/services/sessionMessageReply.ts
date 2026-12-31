@@ -1,3 +1,4 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { createHash } from 'node:crypto';
 import axios from '@/api/client/credentialAxios';
 import { buildTrustedHostSessionInputAdmissionV1, SessionInputRequestV1Schema, readSessionInputAuthority, readSessionInputRequest,
@@ -34,6 +35,8 @@ import { sendSessionMessage, waitForSessionInputResult } from './sendSessionMess
 
 type ReplyPublisher = Pick<ApiSessionClient, 'mutateSessionMessageReply'>;
 /** Original custody supplies every routing/correlation fact; Account composition supplies the resource codec. */
+const pendingSessionMessageRepliesAnswer = answerReader(SessionMessageReplyMachinePendingPageV1Schema);
+
 export type DiscussionSessionReplyReturnPublication = Readonly<{
   serverId: string;
   requestSessionId: string;
@@ -316,7 +319,7 @@ export async function recoverSessionMessageRepliesForMachine(input: Readonly<{
       ...requestOptions(input),
       ...(after ? { params: { afterSessionId: after.sessionId, afterLocalId: after.localId } } : {}),
     });
-    const page = SessionMessageReplyMachinePendingPageV1Schema.parse(response.data);
+    const page = pendingSessionMessageRepliesAnswer.parse(response.data);
     if (!after && await current()) await input.onSupported?.();
     for (const entry of page.entries) {
       if (input.requesterSessionId !== undefined && entry.requestSessionId !== input.requesterSessionId) continue;
