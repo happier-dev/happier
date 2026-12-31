@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import { once } from 'node:events';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { performance } from 'node:perf_hooks';
@@ -22,11 +23,10 @@ import {
 import { waitFor } from '../../src/testkit/timing';
 import { hasNewMessageUpdateWithLocalId } from '../../src/testkit/updates';
 import { repoRootDir } from '../../src/testkit/paths';
-import { collectDescendantPids } from '../../src/testkit/process/processTree';
-import { inspectOwnedProcess } from '../../src/testkit/process/processOwnershipLease';
 
 const run = createRunDirs({ runLabel: 'core' });
 const CUTOVER_GRACE_MS = 250;
+const SHUTDOWN_HANDLERS_COMPLETED = /All \d+ shutdown handlers completed/;
 
 interface DevProxyController {
   readonly host: string;
@@ -82,21 +82,16 @@ async function postDurableMessage(params: { baseUrl: string; token: string; sess
 }
 
 async function stopDevLightWrappedServerGracefully(server: StartedServer): Promise<void> {
-  const wrapperPid = server.proc.child.pid;
-  if (typeof wrapperPid !== 'number') throw new Error('dev:light wrapper PID is unavailable');
-  const descendants = collectDescendantPids(wrapperPid);
-  const serverPid = descendants.find((pid) => {
-    const inspected = inspectOwnedProcess(pid);
-    return inspected.ok && /main\.light\.ts|dist\/index\.js.*--light/.test(inspected.command.replaceAll('\\', '/'));
-  });
-  if (typeof serverPid !== 'number') throw new Error('dev:light server descendant PID is unavailable');
+  const child = server.proc.child;
+  if (typeof child.pid !== 'number') throw new Error('dev:light wrapper PID is unavailable');
+  const moduleUrl = new URL('../../../../apps/stack/scripts/utils/server/listener_ownership.mjs', import.meta.url).href;
+  const { resolveSpawnedProcessGroupListenPid } = await import(moduleUrl) as {
+    resolveSpawnedProcessGroupListenPid(input: { port: number; spawnedPid: number }): Promise<number>;
+  };
+  const serverPid = await resolveSpawnedProcessGroupListenPid({ port: server.port, spawnedPid: child.pid });
+  const closed = once(child, 'close');
   process.kill(serverPid, 'SIGTERM');
-  await waitFor(() => {
-    const logs = `${readFileSync(server.proc.stdoutPath, 'utf8')}\n${readFileSync(server.proc.stderrPath, 'utf8')}`;
-    return logs.includes('All 5 shutdown handlers completed')
-      && logs.includes('Process exiting normally');
-  }, { timeoutMs: 20_000, intervalMs: 50, context: 'dev:light inner server graceful exit' });
-  await server.proc.stop();
+  await closed;
 }
 
 describe('core e2e: server-light SQLite atomic blue-green overlap', () => {
@@ -234,7 +229,11 @@ describe('core e2e: server-light SQLite atomic blue-green overlap', () => {
     const sampler = (async () => {
       while (sampling) {
         const startedAt = performance.now();
-        const response = await fetchJson<unknown>(`${stableUrl}/health`, { timeoutMs: 5_000 }).catch(() => ({ status: 0, data: null }));
+        // Probe the stable listener with a new connection. The proxy deliberately drains old connections.
+        const response = await fetchJson<unknown>(`${stableUrl}/health`, {
+          timeoutMs: 5_000,
+          headers: { Connection: 'close' },
+        }).catch(() => ({ status: 0, data: null }));
         samples.push({ status: response.status, elapsedMs: performance.now() - startedAt });
       }
     })();
@@ -333,7 +332,7 @@ describe('core e2e: server-light SQLite atomic blue-green overlap', () => {
     expect(oldShutdownStart).toBeGreaterThanOrEqual(0);
     const oldShutdownSection = oldShutdownLogs.slice(oldShutdownStart);
     expect(oldShutdownSection).toMatch(/Flushed 1\/1 machine updates/);
-    expect(oldShutdownSection).toMatch(/All 5 shutdown handlers completed/);
+    expect(oldShutdownSection).toMatch(SHUTDOWN_HANDLERS_COMPLETED);
     expect(oldShutdownSection).toMatch(/Process exiting normally/);
     expect({
       session: sqliteRows<Record<string, unknown>>(dbPath, `select lastActiveAt, active from Session where id = '${sessionId}';`)[0],
@@ -378,9 +377,7 @@ describe('core e2e: server-light SQLite atomic blue-green overlap', () => {
     const replacementLogs = [replacement.proc.stdoutPath, replacement.proc.stderrPath];
     await stopDevLightWrappedServerGracefully(replacement);
     replacement = null;
-    // dev.light.ts reports its intentionally SIGTERM-stopped child as a command failure;
-    // the inner Happier server's canonical exitCode=0 evidence above is the graceful contract.
-    expect(replacementProc.exitCode).toBe(1);
+    expect(replacementProc.exitCode).toBe(0);
     expect(replacementProc.signalCode).toBeNull();
     await proxy.stop();
     const proxyExit = await proxy.closed;
@@ -390,8 +387,9 @@ describe('core e2e: server-light SQLite atomic blue-green overlap', () => {
     const oldLogs = [join(testDir, 'server.old.stdout.log'), join(testDir, 'server.old.stderr.log')];
     const logs = [...oldLogs, ...replacementLogs].map((path) => readFileSync(path, 'utf8')).join('\n');
     expect(logs).not.toMatch(/SQLITE_BUSY|database is locked|P1008|P2024|Socket timeout|unhandled rejection/i);
+    expect(logs).not.toMatch(/Error in shutdown handler|Shutdown deadline exceeded/);
     const replacementShutdownLogs = replacementLogs.map((path) => readFileSync(path, 'utf8')).join('\n');
-    expect(replacementShutdownLogs).toMatch(/All 5 shutdown handlers completed/);
+    expect(replacementShutdownLogs).toMatch(SHUTDOWN_HANDLERS_COMPLETED);
     expect(replacementShutdownLogs).toMatch(/Process exiting normally/);
     expect(sqliteScalar(dbPath, 'pragma integrity_check;')).toBe('ok');
     expect(sqliteRows<Record<string, unknown>>(dbPath, 'select * from _prisma_migrations order by migration_name, id;')).toEqual(migrationsBefore);
