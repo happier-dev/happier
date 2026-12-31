@@ -1,8 +1,8 @@
-import type { Href } from 'expo-router';
 import { AppState, Platform } from 'react-native';
 import { readSessionRouteServerId } from '@/hooks/session/sessionRouteServerScope';
 import { navigateToSession, type SessionNavigationRouter } from '@/hooks/session/useNavigateToSession';
 import { matchWorkspaceDestinationRoute } from '@/components/appShell/workspace/workspaceRoutes';
+import type { buildNumberCheckHref } from '@/components/workflows/checks/numberCheckRoute';
 import { Modal } from '@/modal';
 import { t } from '@/text';
 import { setActiveServerAndSwitch } from '@/sync/domains/server/activeServerSwitch';
@@ -41,7 +41,7 @@ export function claimNotificationNavigationIntent(): NotificationNavigationInten
 /** Admits the notification's original Home and Account again before navigation. */
 export async function navigateWithNotificationAccount({ target, navigate, refreshAuth, isDisposed, intent: requestedIntent, unavailableMessage }: Readonly<{
     target: NotificationAccountNavigationTarget;
-    navigate: (href?: Extract<Href, string>,
+    navigate: (href?: Parameters<SessionNavigationRouter['navigate']>[0] | ReturnType<typeof buildNumberCheckHref>,
         options?: Parameters<SessionNavigationRouter['navigate']>[1]) => void;
     refreshAuth: (() => Promise<void>) | null;
     isDisposed: () => boolean;
