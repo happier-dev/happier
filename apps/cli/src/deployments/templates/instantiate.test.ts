@@ -141,10 +141,12 @@ it.each([false, true, 'metadata-unavailable', 'metadata-transaction-rolled-back'
             }
             return originalRequest(request);
         });
-        const scopeKey = fixture.inHome(() => resolveAccountSettingsScopeKey(credentials));
-        const operation = createInvocationSavedSecretOperationContextV1({ credentials, serverHttpBaseUrl: fixture.origin,
+        const operation = fixture.inHome(() => createInvocationSavedSecretOperationContextV1({
+            credentials, serverHttpBaseUrl: fixture.origin,
             snapshot: { source: 'network', settings: accountSettingsParse({}), settingsVersion: 1, loadedAtMs: 1,
-                scopeKey, settingsSecretsReadKeys: [] }, isCurrent: async () => true });
+                scopeKey: resolveAccountSettingsScopeKey(credentials), settingsSecretsReadKeys: [] },
+            isCurrent: async () => true,
+        }));
         const templates = createDeploymentTemplateInstantiationForHost({ credentials, serverId: 'home', machineId: 'target',
             readInstallation: async () => identity.installationId, serverHttpBaseUrl: fixture.origin,
             savedSecretOperationContext: operation, assertCurrent: async () => {}, headers: async () => ({}),
@@ -322,10 +324,12 @@ it.each(['template', 'environment', 'admittedTemplate'] as const)('retains gener
             && request.url && new URL(request.url).pathname === '/v1/projects/sources/project' ? { status: 200, data: { ok: true, canManage: true,
                 source: { id: 'project', revision: 1, name: 'Project', owner: { kind: 'account', accountId: 'account-cli-fixture' }, createdByAccountId: 'account-cli-fixture', audience: [] } } }
             : originalRequest(request));
-        const scopeKey = fixture.inHome(() => resolveAccountSettingsScopeKey(credentials));
-        const operation = createInvocationSavedSecretOperationContextV1({ credentials, serverHttpBaseUrl: fixture.origin,
+        const operation = fixture.inHome(() => createInvocationSavedSecretOperationContextV1({
+            credentials, serverHttpBaseUrl: fixture.origin,
             snapshot: { source: 'network', settings: accountSettingsParse({}), settingsVersion: 1, loadedAtMs: 1,
-                scopeKey, settingsSecretsReadKeys: [] }, isCurrent: async () => true });
+                scopeKey: resolveAccountSettingsScopeKey(credentials), settingsSecretsReadKeys: [] },
+            isCurrent: async () => true,
+        }));
         const templates = createDeploymentTemplateInstantiationForHost({ credentials, serverId: 'home', machineId: 'target',
             readInstallation: async () => identity.installationId,
             serverHttpBaseUrl: fixture.origin, savedSecretOperationContext: operation, assertCurrent: async () => {},
