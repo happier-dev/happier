@@ -216,6 +216,27 @@ async function startHttpsTestTransport(app: Pick<FastifyInstance, 'listen' | 'se
     return `https://${hostname}:${address.port}`;
 }
 
+function mapAppHomeTransport(homeHost: string, closeBroker: Array<() => void | Promise<void>>, homeAddress = '127.0.0.1') {
+    // Map the fixture hostname to the listener at the transport boundary, preserving the signed TLS origin.
+    const previousDispatcher = getGlobalDispatcher();
+    const resolveFixtureAddress: LookupFunction = (hostname, options, callback) =>
+        lookup(hostname === homeHost ? homeAddress : hostname, options, callback);
+    const transport = new Agent({ connect: { ca: getCACertificates('default'), lookup: resolveFixtureAddress } });
+    const { httpsAgent } = getDirectHttpAgents();
+    const connect = httpsAgent.createConnection.bind(httpsAgent);
+    const nativeDns = vi.spyOn(httpsAgent, 'createConnection').mockImplementation((options, callback) =>
+        connect({ ...options, lookup: resolveFixtureAddress }, callback));
+    vi.stubEnv('NO_PROXY', `${homeHost},127.0.0.1`);
+    vi.stubEnv('no_proxy', `${homeHost},127.0.0.1`);
+    setGlobalDispatcher(transport);
+    closeBroker.push(async () => {
+        setGlobalDispatcher(previousDispatcher);
+        nativeDns.mockRestore();
+        httpsAgent.destroy();
+        await transport.destroy();
+    });
+}
+
 /**
  * A computer the private Broker made for an encrypted Account's Workflow. The arm, the Broker's signed box, enrollment,
  * the guest's sign-in, its claim at the Home and its reader are real. Only the provider that makes the sandbox isn't there.
@@ -390,9 +411,13 @@ describe('a Broker-made computer\'s first start', () => {
                 const attemptedProviders: string[] = [];
                 let readProviderCreations: (() => number) | undefined;
                 const recoveryLocator = base64(tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(81)).publicKey);
-                const appCredentials = async () => ({ token: await createAccountTokenForTests(accountId, {
-                    kind: 'account', authority: 'present_user', signIn: 'new',
-                }), ...(accountMode === 'plain' ? {} : { secret: base64(recoverySecret), recoveryLocator }) });
+                const appCredentials = async () => {
+                    const provenance = { kind: 'account', authority: 'present_user', signIn: 'new' } as const;
+                    const signIn = scheduled || mode === 'manual-input-wake'
+                        ? await inTx(tx => auth.createRefreshableTokenInTx(tx, accountId, undefined, provenance))
+                        : { token: await createAccountTokenForTests(accountId, provenance) };
+                    return { ...signIn, ...(accountMode === 'plain' ? {} : { secret: base64(recoverySecret), recoveryLocator }) };
+                };
                 const guestMachineRegistrations: string[] = [];
                 let guestProfileId: string | undefined;
                 async function prepareBrokerProviders() {
@@ -701,29 +726,7 @@ describe('a Broker-made computer\'s first start', () => {
                         for (const [name, value] of Object.entries(await docker.env(tls.caCertificatePath, origin.origin))) vi.stubEnv(name, value);
                         return origin.origin;
                     })() : await startHttpsTestTransport(app, closeBroker, homeHost);
-                    if (mode === 'manual-input-wake') {
-                        // The fixture TLS proxy forwards HTTP. Route the App's real push connection to the same Home listener.
-                        appSocketTransport.home = { origin: homeOrigin, loopback: serverHttpBaseUrl };
-                        closeBroker.push(() => { appSocketTransport.home = undefined; });
-                    }
-                    // Map the fixture hostname to the listener at the transport boundary, preserving the signed TLS origin.
-                    const previousDispatcher = getGlobalDispatcher();
-                    const resolveFixtureAddress: LookupFunction = (hostname, options, callback) =>
-                        lookup(hostname === homeHost ? docker?.homeHost ?? '127.0.0.1' : hostname, options, callback);
-                    const transport = new Agent({ connect: { ca: getCACertificates('default'), lookup: resolveFixtureAddress } });
-                    const { httpsAgent } = getDirectHttpAgents();
-                    const connect = httpsAgent.createConnection.bind(httpsAgent);
-                    const nativeDns = vi.spyOn(httpsAgent, 'createConnection').mockImplementation((options, callback) =>
-                        connect({ ...options, lookup: resolveFixtureAddress }, callback));
-                    vi.stubEnv('NO_PROXY', `${homeHost},127.0.0.1`);
-                    vi.stubEnv('no_proxy', `${homeHost},127.0.0.1`);
-                    setGlobalDispatcher(transport);
-                    closeBroker.push(async () => {
-                        setGlobalDispatcher(previousDispatcher);
-                        nativeDns.mockRestore();
-                        httpsAgent.destroy();
-                        await transport.destroy();
-                    });
+                    mapAppHomeTransport(homeHost, closeBroker, docker?.homeHost);
                     vi.stubEnv('HAPPIER_CANONICAL_SERVER_URL', homeOrigin);
                     vi.stubEnv('HAPPIER_PUBLIC_SERVER_URL', homeOrigin);
                     const { Platform } = await import('react-native');
@@ -1016,6 +1019,11 @@ describe('a Broker-made computer\'s first start', () => {
                         const hold = await db.hostedSandboxLease.findUniqueOrThrow({ where: { managedMachineId: pressedManagedId } });
                         expect(enrollment.expiresAt).toBeLessThan(hold.expiresAt.getTime());
                         advance(enrollment.expiresAt + 1);
+                    }
+                    if (mode === 'manual-input-wake') {
+                        // The fixture TLS proxy forwards HTTP. Route the resumed App's push connection to the same Home listener.
+                        appSocketTransport.home = { origin: homeOrigin, loopback: serverHttpBaseUrl };
+                        closeBroker.push(() => { appSocketTransport.home = undefined; });
                     }
                     const second = await restore();
                     await settleInitialHomeReadsForTest();
@@ -1579,13 +1587,6 @@ describe('a Broker-made computer\'s first start', () => {
                             expect(projectedMachine).toMatchObject({ rentalWakeOwnerAccountId: accountId, managedInputRuntime: { wakeState: 'asleep' } });
                             expect(projectedMachine.managedInputRuntime).toEqual(legacyMachineRow.managedInputRuntime);
 
-                            // The composer and exact Account requests use the same installed sign-in.
-                            const { TokenStorage } = await import('../../../../../ui/sources/auth/storage/tokenStorage');
-                            const credentials = await TokenStorage.getCredentialsForServerUrl(second.home.serverUrl, { serverId: second.serverId });
-                            if (!credentials) throw new Error('Expected the installed Home credential');
-                            const { syncSwitchServer } = await import('../../../../../ui/sources/sync/sync');
-                            const { getActiveServerSnapshot } = await import('../../../../../ui/sources/sync/domains/server/serverRuntime');
-                            await syncSwitchServer(credentials, getActiveServerSnapshot());
                             await sync.refreshMachines({ serverId: second.serverId, machineId: wantedMachineId });
                             const opened = await sync.ensureSessionVisibleForMessageRoute(sessionId, {
                                 serverId: second.serverId, hydrateMessages: false, forceRefresh: true,
@@ -1700,21 +1701,23 @@ describe('a Broker-made computer\'s first start', () => {
                 let pressScheduledDelete: (() => Promise<unknown>) | undefined;
                 async function prepareRentalSchedule() {
                     const { key, receiptPublicKey, enrolledEntries, operatorId } = await prepareBrokerProviders();
-                    const { restoreServerAccountForTest } = await import(
+                    const { restoreServerAccountForTest, settleInitialHomeReadsForTest } = await import(
                         '../../../../../ui/sources/dev/testkit/harness/serverAccountConnectionHarness');
                     const { captureLazyActionAccountContext } = await import('../../../../../ui/sources/sync/ops/actions/actionAccountContext');
                     const { bindUiBrokerAccountCustody } = await import('../../../../../ui/sources/sync/ops/connectedAccounts/connectedAccountBroker');
                     const { prepareBrokerRentalSchedule } = await import('../../../../../ui/sources/sync/ops/actions/actionBrokerRentalSchedule');
                     const { createAutomationDefinition, setAutomationHostedEscrowSetting } = await import('../../../../../ui/sources/sync/api/automations/apiAutomations');
                     const credentials = await appCredentials();
-                    const serverUrl = unsigned.home.canonicalServerUrl;
+                    const homeHost = new URL(unsigned.home.canonicalServerUrl).hostname;
+                    const serverUrl = await startHttpsTestTransport(app, closeBroker, homeHost);
+                    mapAppHomeTransport(homeHost, closeBroker);
+                    vi.stubEnv('HAPPIER_CANONICAL_SERVER_URL', serverUrl);
+                    vi.stubEnv('HAPPIER_PUBLIC_SERVER_URL', serverUrl);
                     const appAccount = await restoreServerAccountForTest({ serverUrl, serverIdentityId: homeId, accountId, credentials,
-                        request: (url, init) => {
-                            const { pathname, search } = new URL(String(url));
-                            return fetch(new URL(pathname + search, serverHttpBaseUrl), init);
-                        },
+                        request: (url, init) => fetch(url, init),
                     });
                     closeBroker.push(() => appAccount.dispose());
+                    await settleInitialHomeReadsForTest();
                     const { serverId } = appAccount;
                     const account = await captureLazyActionAccountContext(serverId);
                     closeBroker.push(() => account.dispose());
@@ -1743,7 +1746,8 @@ describe('a Broker-made computer\'s first start', () => {
                         ownerWriteRecipient: { kind: 'other' as const, publicKey: encodeBase64(recipient.publicKey),
                             bindingFingerprint: recipient.bindingFingerprint } } };
                     const armed = await account.prepareAutomationArmingGrant({ kind: 'hosted-workflow', material: authoredMaterial, resources,
-                        brokerRental: prepareBrokerRentalSchedule(bound, unsigned.home, {
+                        brokerRental: prepareBrokerRentalSchedule(bound, { ...unsigned.home, canonicalServerUrl: serverUrl,
+                            endpoints: [{ kind: 'https', url: serverUrl }] }, {
                             triggerId, triggerRevision: AutomationTriggerRevisionSchema.parse(0), trigger,
                             withdrawalPublicKey: delegation.delegate.mlDsa65Pk,
                         }, enrolledEntries.map(entry => ({ providerId: entry.id, sizes: ['small'],

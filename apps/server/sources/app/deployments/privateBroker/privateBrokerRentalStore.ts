@@ -1,5 +1,6 @@
 import type { Pool, PoolClient } from 'pg';
 
+import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { AcquireResultV1, ManagedNativeOperationReferenceV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import type { BrokerRentalRoutingV1 } from '@happier-dev/protocol/broker/brokerJobV1';
 import type { MachineInstallationPublicFactsV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
@@ -208,10 +209,12 @@ export async function abandonBrokerRentalEntry(client: PoolClient, entryDigests:
       WHERE rental.entry_digest = ended.entry_digest AND NOT rental.gone`, [entryDigests]);
 }
 
-export async function listStandingBrokerRentals(database: Pool, entryDigests: readonly string[]) {
+export async function listStandingBrokerRentals(database: Pool, entryDigests: readonly string[], rentalTerms: JsonValue) {
     const { rows } = await database.query<Pick<BrokerRentalRow, 'entry_digest' | 'provider' | 'native_result'>>(
-        `SELECT entry_digest, provider, native_result FROM broker_rental
-        WHERE entry_digest = ANY($1::text[]) AND NOT gone AND NOT abandoned`, [entryDigests]);
+        `SELECT rental.entry_digest, rental.provider, rental.native_result FROM broker_rental AS rental
+        JOIN broker_credential_binding AS entry ON entry.entry_digest = rental.entry_digest
+        WHERE rental.entry_digest = ANY($1::text[]) AND NOT rental.gone AND NOT rental.abandoned
+            AND entry.scope->'settings'->'rental' = $2::jsonb`, [entryDigests, JSON.stringify(rentalTerms)]);
     return rows;
 }
 
