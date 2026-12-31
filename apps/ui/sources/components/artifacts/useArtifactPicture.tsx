@@ -10,7 +10,7 @@ import { useOnScreen } from '@/components/ui/presentation/useOnScreen';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 
 import { readArtifactPreview } from './artifactBrowserModel';
-import { buildStillPage, readArtifactPicture, STILL_PAGE_MIME } from './readArtifactPicture';
+import { buildStillPage, PICTURE_WITHHELD, readArtifactPicture, STILL_PAGE_MIME } from './readArtifactPicture';
 
 /** Which entry, and which of its versions. A version never changes, so together they name one picture. */
 export type ArtifactPictureEntry = Readonly<{ serverId: string; artifactId: string; bodyVersion?: number }>;
@@ -29,9 +29,9 @@ const DRAWS_PAGES = Platform.OS === 'web';
 /**
  * The small picture of one version, opened on this device through the entry's own read. It is read once `target` is on
  * screen, one after another over the whole App, and then held in the App's picture cache: off screen, or on a hidden
- * page, nothing starts. Null: not there yet, or there is nothing to draw.
+ * page, nothing starts. Null: not there yet, or there is nothing to draw. `onWithheld`: the Home gives this reader none of it.
  */
-export function useArtifactPicture(entry: ArtifactPictureEntry, held: DecryptedArtifact | null, target: React.RefObject<View | null>): ArtifactPicture | null {
+export function useArtifactPicture(entry: ArtifactPictureEntry, held: DecryptedArtifact | null, target: React.RefObject<View | null>, onWithheld?: () => void): ArtifactPicture | null {
     const { serverId, artifactId, bodyVersion = held?.bodyVersion } = entry;
     const { lifetime } = useProjectAccountLifetime(serverId);
     const onScreen = useOnScreen(target);
@@ -45,6 +45,10 @@ export function useArtifactPicture(entry: ArtifactPictureEntry, held: DecryptedA
         : { kind: 'uri', uri: '' }, [artifactId, bodyVersion, lifetime]);
     const read = useFilePreviewSource({ enabled: source.kind === 'resource' && seen.current && canHavePicture(held), cacheOnly: !wanted,
         source, cacheKey: `version:${bodyVersion}` });
+    const withheld = read.status === 'error' && read.errorCode === PICTURE_WITHHELD;
+    const say = React.useRef(onWithheld);
+    React.useEffect(() => { say.current = onWithheld; });
+    React.useEffect(() => { if (withheld) say.current?.(); }, [withheld]);
     return React.useMemo(() => {
         if (read.status !== 'loaded') return null;
         if (read.text === undefined) return read.uri ? { kind: 'image', uri: read.uri } : null;

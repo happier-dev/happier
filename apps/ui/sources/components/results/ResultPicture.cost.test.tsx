@@ -14,6 +14,7 @@ import { getStorage } from '@/sync/domains/state/storage';
 import { sync } from '@/sync/sync';
 
 import { ResultPicture } from './ResultPicture';
+import { ReturnedEdition } from './ReturnedEdition';
 import { ReturnedResults } from './ReturnedResults';
 
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());
@@ -132,6 +133,38 @@ describe('ResultPicture', () => {
         expect(closed()).not.toContain('Words from the shared edition');
         expect(screen.getTextContent()).not.toContain('Newest words');
         expect(screen.getTextContent()).not.toContain('Private stored title');
+        await screen.unmount();
+    });
+
+    it('says of a copy its Home keeps from the reader that it can’t be opened, and not of one that only failed to load', async () => {
+        const reads: string[] = [];
+        const served = await serveActionHomes({ homes: [
+            { key: 'closed', serverUrl: 'https://closed-copy.test', accountId: 'nora', currentAccount: true },
+            { key: 'down', serverUrl: 'https://down-copy.test', accountId: 'tom' },
+        ], route: request => {
+            if (request.path.startsWith('/v1/artifacts/copy')) {
+                reads.push(request.home);
+                return request.home === 'closed' ? Response.json({ error: 'Artifact not found' }, { status: 404 })
+                    : Response.json({ error: 'internal' }, { status: 500 });
+            }
+            const init = { method: request.method, ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }) };
+            return createEmptyAccountBootstrapHttpResponse(request.url.pathname + request.url.search, init) ?? undefined;
+        } });
+        disposeHome = served.dispose;
+        expect(await sync.awaitBootstrapForegroundAcquisition()).toBe(true);
+        const row = (key: 'closed' | 'down') => <ReturnedEdition testID={key} serverId={served.homes[key]!.id} artifactId="copy" bodyVersion={1} title="Stock list" posted />;
+        const screen = await renderScreen(<View>{row('closed')}{row('down')}</View>, { createNodeMock: () => ({}) });
+        await act(async () => { [...screenOf.values()].forEach(notify => notify(true)); });
+        await waitForHomeGovernance(() => {
+            expect(reads).toContain('down');
+            expect(screen.getTextContent(screen.findByTestId('closed')!)).toContain('sessionWork.cameBack.copyWithheld');
+        });
+        expect(screen.getTextContent(screen.findByTestId('closed')!)).toContain('Stock list');
+        expect(screen.findByTestId('closed')!.props.onPress).toBeUndefined();
+        expect(screen.getTextContent(screen.findByTestId('down')!)).not.toContain('sessionWork.cameBack.copyWithheld');
+        expect(screen.findByTestId('down')!.props.onPress).toBeTypeOf('function');
+        // Nothing asks again for what stays closed.
+        expect(reads.filter(home => home === 'closed')).toHaveLength(1);
         await screen.unmount();
     });
 

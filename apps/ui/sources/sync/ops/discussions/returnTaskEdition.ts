@@ -73,7 +73,7 @@ export function recipientsOf(roster: DiscussionParticipantsListResponseV1, accou
 }
 
 /** The name the reviewed roster shows for one of its people. */
-function readerName(roster: DiscussionParticipantsListResponseV1, principal: PrincipalRefV1): string | null {
+export function readerName(roster: DiscussionParticipantsListResponseV1, principal: PrincipalRefV1): string | null {
     const named = principal.kind === 'account' ? roster.audiencePreview?.namedReaders.find(reader => reader.accountId === principal.accountId)?.name : null;
     return named ?? roster.grants.find(grant => sharePrincipalKey(grant.principal) === sharePrincipalKey(principal))?.display?.name ?? null;
 }
@@ -134,6 +134,8 @@ export function createTaskReturnEditionApproval(scope: ServerAccountScope) {
     return async (input: EditionCopies & Readonly<{
         shown: DiscussionParticipantsListResponseV1;
         reviewedAudience: string;
+        /** By principal key, whom the window said the copy stays closed to: they get none. Without it somebody who holds no key stops it. */
+        leftOut?: ReadonlySet<string>;
         readCurrent: () => Promise<DiscussionClientOutcome<DiscussionParticipantsListResponseV1>>;
     }>) => {
         const refuse = (errorCode: string): ActionExecuteFailure => ({ ok: false, errorCode, error: errorCode, effectAttempted: false });
@@ -146,8 +148,11 @@ export function createTaskReturnEditionApproval(scope: ServerAccountScope) {
             || [...currentRecipients.keys()].some(key => !recipients.has(key))) {
             throw refuse('discussion_audience_changed');
         }
+        const given = [...currentRecipients].flatMap(([key, reader]) => input.leftOut?.has(key) ? [] : [reader]);
+        // Everybody the copy was for left since.
+        if (given.length === 0 && currentRecipients.size > 0) throw new EditionReadersWithoutKeyError([...currentRecipients.values()].map(reader => readerName(current.value, reader)));
         await copies({ editions: input.editions, omitted: input.omitted, prepare: input.prepare, onOpened: input.onOpened,
-            recipients: [...currentRecipients.values()], nameOf: reader => readerName(current.value, reader) });
+            recipients: given, nameOf: reader => readerName(current.value, reader) });
         return { narrowedInput: { reviewedAudience: input.reviewedAudience,
             ...(input.omitted.size ? { omittedEditionIds: [...input.omitted] } : {}) } };
     };

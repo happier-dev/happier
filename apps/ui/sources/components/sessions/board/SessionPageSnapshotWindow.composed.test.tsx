@@ -1,4 +1,5 @@
 import * as React from 'react';
+import tweetnacl from 'tweetnacl';
 import { afterEach, expect, it, vi } from 'vitest';
 import { artifactHtmlBundleFromBodyV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
 import { DISCUSSION_AUDIENCE_ACCEPT_V1, DISCUSSION_REVIEWED_AUDIENCE_HEADER_V1 } from '@happier-dev/protocol/discussions/participants';
@@ -8,10 +9,12 @@ import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/
 import { SessionSurfaceItemV1Schema } from '@happier-dev/protocol/sessions/board';
 
 import { act, flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createPlainArtifactHomeFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { installHostedHtmlSandbox } from '@/dev/testkit/harness/hostedHtmlSandbox';
+import { encodeBase64 } from '@/encryption/base64';
 import { getStorage } from '@/sync/domains/state/storage';
 import { t } from '@/text';
 import { readPresentationNotice, retirePresentationNotice } from '@/components/sessions/presentation/presentationNotices';
@@ -351,6 +354,117 @@ it('sends a snapshot as a message to one person, who alone sees it, also when th
         expect(sent).toEqual([{ participants: [{ kind: 'account', accountId: 'sam' }], content: expect.anything() }]);
         expect(JSON.stringify(sent)).toContain(copy.id);
         retirePresentationNotice();
+    } finally { await home.dispose(); }
+});
+
+it('says before the press whom an encrypted Account’s copy stays closed to, and posts only for the others', async () => {
+    const sandbox = installHostedHtmlSandbox();
+    const features = createRootLayoutFeaturesResponse();
+    if (!tryWriteServerEnabledBitInPlace(features, 'sessions.conversations', true)) throw new Error('No Conversations feature');
+    const keys = tweetnacl.box.keyPair.fromSecretKey(new Uint8Array(32).fill(5));
+    let readers = ['sam', 'nora'];
+    let homeReadable = true;
+    const keyless = new Set(['nora', 'ana', 'ben', 'cleo']);
+    const given: string[] = [];
+    const discussion = { id: 'market', ownerAccountId: 'keeper', encryptionMode: 'plain', anchor: null, access: 'owner', keyReadiness: true, dataEncryptionKey: null,
+        creationLocalId: 'market', titleContent: { t: 'plain', v: { v: 1, title: 'Market stall' } },
+        latestMessage: { id: 'first', localId: 'first', seq: 1, authorAccountId: 'keeper', accountActor: { v: 1, accountId: 'keeper', profile: null },
+            producerV1: null, content: { t: 'plain', v: { v: 1, parts: [{ t: 'text', text: 'Hello' }] } }, createdAt: 1 },
+        messageSeq: 1, lastReadSeq: 1, unreadCount: 0, unreadMentionCount: 0, recentAuthorAccountIds: ['keeper'], archivedAt: null,
+        capabilities: { postMessages: true, rename: true, archive: true, restore: false, askAgent: false, sendToSession: false, manageAccess: true, leave: false } };
+    const home = await createPlainArtifactHomeFixture('https://page-snapshot-closed.test', { accountId: 'keeper', serverFeatures: features,
+        credentials: { token: createAccountTokenForTests('keeper', { currentAccount: true }), encryption: { publicKey: encodeBase64(keys.publicKey), machineKey: encodeBase64(keys.secretKey) } },
+        handleRequest: async (path, init) => {
+            const url = new URL(path, 'https://home.test');
+            if (url.pathname.endsWith('/access/grants') && init?.method === 'PUT') given.push(String(init.body));
+            if (url.pathname === '/v1/user/search') return peopleAnswer(['Nora', 'Sam'], url);
+            const person = /^\/v1\/user\/([^/]+)$/u.exec(url.pathname)?.[1];
+            if (person) return Response.json({ user: { id: person, firstName: person, lastName: null, avatar: null, username: person, bio: null, status: 'friend', publicKey: null,
+                recipientEnvelopeReadiness: keyless.has(person) ? { status: 'unavailable', reason: 'plain_account' } : { status: 'available' } } });
+            if (url.pathname === '/v1/discussions') return Response.json({ discussions: [discussion], nextCursor: null });
+            if (url.pathname === '/v1/discussions/market') return Response.json({ discussion });
+            if (url.pathname === '/v1/discussions/market/participants') {
+                const reviewed = new Headers(init?.headers).get(DISCUSSION_REVIEWED_AUDIENCE_HEADER_V1);
+                const receipt = readers.join('+');
+                return Response.json({ discussionId: 'market', ownerAccountId: 'keeper', access: 'owner', participants: [],
+                    grants: readers.map(accountId => ({ principal: { kind: 'account', accountId }, accessLevel: 'view', createdAt: 1, createdByAccountId: 'keeper', display: { name: accountId } })),
+                    audiencePreview: { reviewedAudience: receipt, ...(reviewed ? { matchesReviewedAudience: reviewed === receipt } : {}), homeReadable, hasUnnamedReaders: false,
+                        includesFutureTeamMembers: false, namedReaders: readers.map(accountId => ({ accountId, name: accountId[0]!.toUpperCase() + accountId.slice(1) })) } });
+            }
+            return null;
+        } });
+    try {
+        getStorage().setState({ sessions: { lead: createSessionFixture({ id: 'lead', serverId: home.home.id }) } });
+        const screen = await renderScreen(<SnapshotWindow account={{ serverId: home.home.id, accountId: 'keeper' }}
+            sessionId="lead" itemId="stock" revision="r1" item={item} onClose={vi.fn()}
+            readPage={async () => ({ ok: true, unavailablePlaces: 0, html: '<h1>Stock</h1>' })} />, sandbox.renderOptions);
+        await vi.waitFor(() => expect(screen.findByTestId('page-snapshot.where')).not.toBeNull());
+        const choose = (id: string) => act(async () => screen.findAllByType(DropdownMenu).find(node => node.props.testID === 'page-snapshot.where.menu')!.props.onSelect(id));
+        const again = async (id = 'market') => { await choose('only-you'); await choose(id); };
+        const closedTo = () => { const line = screen.findByTestId('page-snapshot.closedTo'); return line && screen.getTextContent(line); };
+        const postOff = () => screen.findByTestId('page-snapshot.post')?.props.disabled;
+
+        await choose('market');
+        await vi.waitFor(() => expect(closedTo()).toBe('Nora can’t open this copy and sees only its title.'));
+        expect(screen.getTextContent()).toContain('Visible to Sam and Nora');
+        expect(screen.getTextContent()).not.toContain('Everybody in Market stall sees it');
+        expect(postOff()).toBe(false);
+
+        // Ana joins, and Sam loses his key: neither press sends anything, and the window says it before the next one.
+        readers = ['sam', 'nora', 'ana'];
+        await screen.pressByTestIdAsync('page-snapshot.post');
+        await vi.waitFor(() => expect(closedTo()).toBe('Nora and Ana can’t open this copy and see only its title.'));
+        readers = ['sam', 'tom', 'nora'];
+        await again();
+        await vi.waitFor(() => expect(closedTo()).toBe('Nora can’t open this copy and sees only its title.'));
+        keyless.add('sam');
+        await screen.pressByTestIdAsync('page-snapshot.post');
+        await vi.waitFor(() => expect(closedTo()).toBe('Sam and Nora can’t open this copy and see only its title.'));
+        expect(home.boundary.list()).toEqual([]);
+        expect(given).toEqual([]);
+        keyless.delete('sam');
+
+        // From four on their number is enough.
+        readers = ['sam', 'nora', 'ana', 'ben', 'cleo'];
+        await again();
+        await vi.waitFor(() => expect(closedTo()).toBe('4 people can’t open this copy and see only its title.'));
+
+        // Whoever can't read an encrypted Discussion doesn't see the title there either, so nothing is said of a title.
+        readers = ['sam', 'nora'];
+        homeReadable = false;
+        await again();
+        await vi.waitFor(() => expect(postOff()).toBe(false));
+        await flushHookEffects({ cycles: 4 });
+        expect(closedTo()).toBeNull();
+        expect(screen.getTextContent()).not.toContain('Everybody in Market stall sees it');
+        // The window named nobody there, so the press leaves nobody out in silence.
+        await screen.pressByTestIdAsync('page-snapshot.post');
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('Nora can’t open what your encrypted Account shares, so nothing was sent.'));
+        expect(home.boundary.list()).toEqual([]);
+        expect(given).toEqual([]);
+        homeReadable = true;
+
+        // Nobody could open it, in a Discussion or as a message.
+        readers = ['nora'];
+        await again();
+        await vi.waitFor(() => expect(closedTo()).toBe('Nobody else in Market stall can open this copy, so it can’t be posted there.'));
+        expect(postOff()).toBe(true);
+        await again('person:nora');
+        await vi.waitFor(() => expect(closedTo()).toBe('Nora can’t open this copy, so it can’t be sent.'));
+        expect(postOff()).toBe(true);
+
+        // The press is for Sam alone: Nora, who was named, neither stops it nor is asked about again. That the copy itself
+        // then goes to him only is shown in artifactEditionShare.modes.test.ts; this Home can't store encrypted documents.
+        readers = ['sam', 'nora'];
+        await again();
+        await vi.waitFor(() => expect(closedTo()).toBe('Nora can’t open this copy and sees only its title.'));
+        const before = home.requests.length;
+        await screen.pressByTestIdAsync('page-snapshot.post');
+        const asked = () => home.requests.slice(before).map(request => request.path).filter(path => path.startsWith('/v1/user/'));
+        await vi.waitFor(() => expect(asked()).toEqual(['/v1/user/sam']));
+        await vi.waitFor(() => expect(postOff()).toBe(false));
+        expect(asked()).toEqual(['/v1/user/sam']);
+        expect(closedTo()).toBe('Nora can’t open this copy and sees only its title.');
     } finally { await home.dispose(); }
 });
 

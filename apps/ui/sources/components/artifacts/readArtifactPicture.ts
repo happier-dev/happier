@@ -10,6 +10,8 @@ import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAcco
 const PICTURE_MAX_BYTES = 48 * 1024;
 
 export const STILL_PAGE_MIME = 'text/html';
+/** The Home gives this reader none of the entry, or it is gone. */
+export const PICTURE_WITHHELD = 'not_found';
 /** Read, and there is nothing to draw: the icon stays and it isn't read again. */
 const NOTHING_TO_DRAW = { text: '', mimeType: 'text/plain' } as const;
 
@@ -42,7 +44,7 @@ export function readArtifactPicture(entry: Readonly<{ artifactId: string; bodyVe
         const { readArtifactViewThroughAction } = await import('@/sync/ops/actions/defaultActionExecutor');
         const read = await readArtifactViewThroughAction(entry.artifactId, lifetime.scope, signal, { bodyVersion: entry.bodyVersion });
         signal.throwIfAborted();
-        if (!read) throw new Error('artifact_picture_unavailable');
+        if (!read) throw Object.assign(new Error('artifact_picture_unavailable'), { code: PICTURE_WITHHELD });
         const { artifact, binaryBytes, htmlPreview } = read;
         if (htmlPreview) {
             const html = canDrawPages ? await buildStillPage(htmlPreview.bundle) : '';

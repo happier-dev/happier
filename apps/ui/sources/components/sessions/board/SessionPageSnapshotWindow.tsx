@@ -151,10 +151,10 @@ export function SessionPageSnapshotWindow(props: SessionPageSnapshotInput & Cust
         </ModalCardFooterActions>
     ) : (
         <ModalCardFooterActions cancel={{ onPress: onClose, disabled: posting }} phoneCancel status={status} statusTone={problem ? 'danger' : undefined}
-            lead={status ? undefined : <ReachNote icon={to === null ? 'lock' : 'users'} words={reach} />}>
+            lead={status || place.nobodyOpens ? undefined : <ReachNote icon={to === null ? 'lock' : 'users'} words={reach} />}>
             <RoundButton testID="page-snapshot.post" title={t('keptPages.snapshotPost')} disabled={!ready || posting || !place.ready} loading={posting} onPress={() => { void keep(); }} />
         </ModalCardFooterActions>
-    ), [awaitsApproval, keep, onClose, place.ready, posting, problem, reach, ready, status, to]);
+    ), [awaitsApproval, keep, onClose, place.nobodyOpens, place.ready, posting, problem, reach, ready, status, to]);
     useModalCardChrome(setChrome, React.useMemo(() => ({ kind: 'card' as const, footer }), [footer]));
 
     return (

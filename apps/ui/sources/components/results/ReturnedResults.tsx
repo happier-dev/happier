@@ -126,6 +126,8 @@ export function ResultRow(props: Readonly<{
     icon: IconName;
     /** The kept entry and version its small picture shows. */
     entry?: ResultPictureEntry | null;
+    /** The Home gives this reader none of that entry. Said once its picture was asked for. */
+    onWithheld?: () => void;
     livePage?: React.ComponentProps<typeof ResultPicture>['livePage'];
     /** It has no sheet of its own (a link, a live page): its mark stands alone. */
     plain?: boolean;
@@ -152,7 +154,7 @@ export function ResultRow(props: Readonly<{
     const version = props.version === undefined ? null : t('artifacts.browser.history.version', { n: props.version });
     const versionWords = version ? <Text testID={`${testID}:version`} variant="meta" style={[styles.fact, styles.version]}>{version}</Text> : null;
     const content = <>
-        <ResultPicture icon={problem ? 'warning-circle' : props.icon} entry={props.entry} livePage={props.livePage}
+        <ResultPicture icon={problem ? 'warning-circle' : props.icon} entry={props.entry} onWithheld={props.onWithheld} livePage={props.livePage}
             size={props.pictures ?? 'regular'} sheet={(!props.plain || Boolean(props.livePage)) && !problem} print={props.print} problem={problem} />
         <View style={styles.words}>
             <Text variant="label" emphasis="semiBold" style={styles.title}>{title}</Text>

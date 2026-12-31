@@ -37,6 +37,7 @@ import type { ResourceDataKey } from '@/sync/encryption/resourceDataKey';
 import { resourceStoredContentContext } from '@/sync/encryption/resourceStoredContent';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
+import { sharePrincipalKey } from '../sharePrincipalPresentation';
 import { createArtifactEditionShare } from './artifactEditionShare';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
@@ -124,6 +125,8 @@ it.each([
     let readerKey: 'held' | 'none' | 'unknown' | 'unreachable' = 'held';
     const keyQuestions: string[] = [];
     const stranger = 'edition-stranger';
+    // Reads the plain Discussion, and never holds a key to what an encrypted Account shares.
+    const keyless = 'edition-keyless';
     const envelopes = new Map<string, ArtifactRecipientKeyEnvelopeCommitInputV1['recipientKeyEnvelopes'][number]>();
     const shareRecord = createAccountKvHttpFixture();
     const requests: string[] = [];
@@ -204,7 +207,7 @@ it.each([
             if (readerKey === 'unreachable') return Response.json({}, { status: 503 });
             if (readerKey === 'unknown' || id === stranger) return Response.json({ error: 'not_found' }, { status: 404 });
             return Response.json({ user: { id, firstName: 'Reader', lastName: null, avatar: null, username: id, bio: null, badges: [], status: 'friend', publicKey: null,
-                recipientEnvelopeReadiness: readerKey === 'held' ? { status: 'available' } : { status: 'unavailable', reason: 'plain_account' } } });
+                recipientEnvelopeReadiness: readerKey === 'held' && id !== keyless ? { status: 'available' } : { status: 'unavailable', reason: 'plain_account' } } });
         }
         if (/\/access\/grants$/u.test(path) && String(init?.body).includes(stranger)) return Response.json({ error: 'artifact_subject_ineligible' }, { status: 403 });
         if (path === '/v1/account/encryption') return Response.json({ mode, updatedAt: 0 });
@@ -447,11 +450,13 @@ it.each([
     } else if (scenario === 'post') {
         const { createDiscussionEditionPost } = await import('@/sync/ops/discussions/returnTaskEdition');
         const roster = { discussionId: posting.discussionId, ownerAccountId: owner, access: 'owner' as const,
-            grants: [{ principal: recipients[0], accessLevel: 'view' as const, createdAt: 1, createdByAccountId: owner, display: { name: reader } }], participants: [] };
+            grants: [reader, ...(mode === 'e2ee' ? [keyless] : [])].map(accountId => ({ principal: { kind: 'account' as const, accountId }, accessLevel: 'view' as const,
+                createdAt: 1, createdByAccountId: owner, display: { name: accountId } })), participants: [] };
         const prepare = vi.fn(async () => {});
         const post = createDiscussionEditionPost({ scope, discussionId: posting.discussionId,
             edition: { artifactId: sourceId, bodyVersion: 2, title, mime: header.mime } });
-        const press = (matchesReviewedAudience = true) => post({ shown: roster, reviewedAudience: 'shown', prepare,
+        const leftOut = new Set([sharePrincipalKey({ kind: 'account', accountId: keyless })]);
+        const press = (matchesReviewedAudience = true, closedTo: ReadonlySet<string> | undefined = mode === 'e2ee' ? leftOut : undefined) => post({ shown: roster, reviewedAudience: 'shown', prepare, leftOut: closedTo,
             readCurrent: async () => ({ kind: 'succeeded', value: { ...roster, audiencePreview: { reviewedAudience: 'now', matchesReviewedAudience,
                 homeReadable: false, namedReaders: [], hasUnnamedReaders: false, includesFutureTeamMembers: false } } }) });
         const documents = () => boundary.list().map(row => row.id).filter(id => id !== sourceId);
@@ -462,12 +467,19 @@ it.each([
         expect(documents()).toEqual([]);
 
         if (mode === 'e2ee') {
+            // Somebody the window didn't name holds no key: nothing goes out until it does.
+            expect(await press(true, new Set())).toMatchObject({ kind: 'failed', shared: false, withoutKey: [keyless], failure: { errorCode: 'recipient_key_unavailable' } });
+            // The one the copy was for lost the key since the window said who can't open it.
             readerKey = 'none';
             expect(await press()).toMatchObject({ kind: 'failed', shared: false, withoutKey: [reader], failure: { errorCode: 'recipient_key_unavailable' } });
             expect(prepare).not.toHaveBeenCalled();
             expect(documents()).toEqual([]);
+            // Nobody is left who could open it.
+            expect(await press(true, new Set([...leftOut, sharePrincipalKey(recipients[0])]))).toMatchObject({ kind: 'failed', shared: false, withoutKey: [reader, keyless] });
+            expect(documents()).toEqual([]);
             // Somebody the Home says nothing about isn't refused.
             readerKey = 'unknown';
+            keyQuestions.length = 0;
         }
         const refused = await press();
         expect(refused, JSON.stringify({ refused, requests })).toMatchObject({ kind: 'failed', shared: true, failure: { errorCode: 'discussion_archived' } });

@@ -67,6 +67,8 @@ const personInEnglish = {
 type CameBackCopy = Readonly<{
     open: Readonly<{ page: string; picture: string; document: string; table: string; file: string; link: string }>;
     kind: Readonly<{ page: string; picture: string; document: string; table: string; file: string; preview: string; pullRequest: string }>;
+    /** The Home gives the reader none of a copy that is named here. */
+    copyWithheld: string;
     /** The person pressed it and it didn't open: said by the Artifact page for every document. */
     couldNotOpen: Readonly<{ page: string; picture: string; document: string; file: string; other: string }>;
     /** What the maker checked on one version, in the maker's words. It never says that somebody else looked at it. */
@@ -95,6 +97,7 @@ export const cameBackTranslations = {
     en: {
         open: { page: 'Open the page', picture: 'Open the picture', document: 'Open the document', table: 'Open the table', file: 'Open the file', link: 'Open' },
         kind: { page: 'Web page', picture: 'Picture', document: 'Document', table: 'Table', file: 'File', preview: 'Preview', pullRequest: 'Pull request' },
+        copyWithheld: 'You can’t open this copy',
         couldNotOpen: { page: 'Couldn’t open this page', picture: 'Couldn’t open this picture', document: 'Couldn’t open this document', file: 'Couldn’t open this file', other: 'Couldn’t open this' },
         checks: {
             by: ({ name, n }: CheckedFacts) => `Checked by ${name} on version ${n}`,
@@ -131,6 +134,7 @@ export const cameBackTranslations = {
     de: {
         open: { page: 'Seite öffnen', picture: 'Bild öffnen', document: 'Dokument öffnen', table: 'Tabelle öffnen', file: 'Datei öffnen', link: 'Öffnen' },
         kind: { page: 'Webseite', picture: 'Bild', document: 'Dokument', table: 'Tabelle', file: 'Datei', preview: 'Vorschau', pullRequest: 'Pull Request' },
+        copyWithheld: 'Du kannst diese Kopie nicht öffnen',
         couldNotOpen: { page: 'Diese Seite ließ sich nicht öffnen', picture: 'Dieses Bild ließ sich nicht öffnen', document: 'Dieses Dokument ließ sich nicht öffnen', file: 'Diese Datei ließ sich nicht öffnen', other: 'Das ließ sich nicht öffnen' },
         checks: {
             by: ({ name, n }: CheckedFacts) => `Von ${name} an Version ${n} geprüft`,
@@ -227,6 +231,7 @@ export const cameBackTranslations = {
     es: {
         open: { page: 'Abrir la página', picture: 'Abrir la imagen', document: 'Abrir el documento', table: 'Abrir la tabla', file: 'Abrir el archivo', link: 'Abrir' },
         kind: { page: 'Página web', picture: 'Imagen', document: 'Documento', table: 'Tabla', file: 'Archivo', preview: 'Vista previa', pullRequest: 'Pull request' },
+        copyWithheld: 'No puedes abrir esta copia',
         couldNotOpen: { page: 'No se pudo abrir esta página', picture: 'No se pudo abrir esta imagen', document: 'No se pudo abrir este documento', file: 'No se pudo abrir este archivo', other: 'No se pudo abrir' },
         checks: {
             by: ({ name, n }: CheckedFacts) => `Comprobado por ${name} en la versión ${n}`,
@@ -321,6 +326,7 @@ export const cameBackTranslations = {
     fr: {
         open: { page: 'Ouvrir la page', picture: 'Ouvrir l’image', document: 'Ouvrir le document', table: 'Ouvrir le tableau', file: 'Ouvrir le fichier', link: 'Ouvrir' },
         kind: { page: 'Page web', picture: 'Image', document: 'Document', table: 'Tableau', file: 'Fichier', preview: 'Aperçu', pullRequest: 'Pull request' },
+        copyWithheld: 'Vous ne pouvez pas ouvrir cette copie',
         couldNotOpen: { page: 'Impossible d’ouvrir cette page', picture: 'Impossible d’ouvrir cette image', document: 'Impossible d’ouvrir ce document', file: 'Impossible d’ouvrir ce fichier', other: 'Impossible d’ouvrir ceci' },
         checks: {
             by: ({ name, n }: CheckedFacts) => `Vérifié par ${name} sur la version ${n}`,
@@ -416,6 +422,7 @@ export const cameBackTranslations = {
     it: {
         open: { page: 'Apri la pagina', picture: 'Apri l’immagine', document: 'Apri il documento', table: 'Apri la tabella', file: 'Apri il file', link: 'Apri' },
         kind: { page: 'Pagina web', picture: 'Immagine', document: 'Documento', table: 'Tabella', file: 'File', preview: 'Anteprima', pullRequest: 'Pull request' },
+        copyWithheld: 'Non puoi aprire questa copia',
         couldNotOpen: { page: 'Impossibile aprire questa pagina', picture: 'Impossibile aprire questa immagine', document: 'Impossibile aprire questo documento', file: 'Impossibile aprire questo file', other: 'Impossibile aprirlo' },
         checks: {
             by: ({ name, n }: CheckedFacts) => `Controllato da ${name} sulla versione ${n}`,
@@ -510,6 +517,7 @@ export const cameBackTranslations = {
     pt: {
         open: { page: 'Abrir a página', picture: 'Abrir a imagem', document: 'Abrir o documento', table: 'Abrir a tabela', file: 'Abrir o arquivo', link: 'Abrir' },
         kind: { page: 'Página web', picture: 'Imagem', document: 'Documento', table: 'Tabela', file: 'Arquivo', preview: 'Prévia', pullRequest: 'Pull request' },
+        copyWithheld: 'Você não consegue abrir esta cópia',
         couldNotOpen: { page: 'Não foi possível abrir esta página', picture: 'Não foi possível abrir esta imagem', document: 'Não foi possível abrir este documento', file: 'Não foi possível abrir este arquivo', other: 'Não foi possível abrir' },
         checks: {
             by: ({ name, n }: CheckedFacts) => `Verificado por ${name} na versão ${n}`,
@@ -605,6 +613,7 @@ export const cameBackTranslations = {
     ca: {
         open: { page: 'Obre la pàgina', picture: 'Obre la imatge', document: 'Obre el document', table: 'Obre la taula', file: 'Obre el fitxer', link: 'Obre' },
         kind: { page: 'Pàgina web', picture: 'Imatge', document: 'Document', table: 'Taula', file: 'Fitxer', preview: 'Previsualització', pullRequest: 'Pull request' },
+        copyWithheld: 'No pots obrir aquesta còpia',
         couldNotOpen: { page: 'No s’ha pogut obrir aquesta pàgina', picture: 'No s’ha pogut obrir aquesta imatge', document: 'No s’ha pogut obrir aquest document', file: 'No s’ha pogut obrir aquest fitxer', other: 'No s’ha pogut obrir' },
         checks: {
             by: ({ name, n }: CheckedFacts) => `Comprovat per ${name} a la versió ${n}`,
@@ -700,6 +709,7 @@ export const cameBackTranslations = {
     pl: {
         open: { page: 'Otwórz stronę', picture: 'Otwórz obraz', document: 'Otwórz dokument', table: 'Otwórz tabelę', file: 'Otwórz plik', link: 'Otwórz' },
         kind: { page: 'Strona internetowa', picture: 'Obraz', document: 'Dokument', table: 'Tabela', file: 'Plik', preview: 'Podgląd', pullRequest: 'Pull request' },
+        copyWithheld: 'Nie możesz otworzyć tej kopii',
         couldNotOpen: { page: 'Nie udało się otworzyć tej strony', picture: 'Nie udało się otworzyć tego obrazu', document: 'Nie udało się otworzyć tego dokumentu', file: 'Nie udało się otworzyć tego pliku', other: 'Nie udało się tego otworzyć' },
         checks: {
             by: ({ name, n }: CheckedFacts) => `Sprawdzone przez ${name} w wersji ${n}`,
@@ -795,6 +805,7 @@ export const cameBackTranslations = {
     ru: {
         open: { page: 'Открыть страницу', picture: 'Открыть картинку', document: 'Открыть документ', table: 'Открыть таблицу', file: 'Открыть файл', link: 'Открыть' },
         kind: { page: 'Веб-страница', picture: 'Картинка', document: 'Документ', table: 'Таблица', file: 'Файл', preview: 'Предпросмотр', pullRequest: 'Pull request' },
+        copyWithheld: 'Вы не можете открыть эту копию',
         couldNotOpen: { page: 'Не удалось открыть эту страницу', picture: 'Не удалось открыть эту картинку', document: 'Не удалось открыть этот документ', file: 'Не удалось открыть этот файл', other: 'Не удалось открыть' },
         checks: {
             by: ({ name, n }: CheckedFacts) => `Проверка версии ${n}: ${name}`,
@@ -890,6 +901,7 @@ export const cameBackTranslations = {
     ja: {
         open: { page: 'ページを開く', picture: '画像を開く', document: 'ドキュメントを開く', table: '表を開く', file: 'ファイルを開く', link: '開く' },
         kind: { page: 'Webページ', picture: '画像', document: 'ドキュメント', table: '表', file: 'ファイル', preview: 'プレビュー', pullRequest: 'プルリクエスト' },
+        copyWithheld: 'このコピーは開けません',
         couldNotOpen: { page: 'このページを開けませんでした', picture: 'この画像を開けませんでした', document: 'このドキュメントを開けませんでした', file: 'このファイルを開けませんでした', other: '開けませんでした' },
         checks: {
             by: ({ name, n }: CheckedFacts) => `${name}がバージョン${n}で確認`,
@@ -982,6 +994,7 @@ export const cameBackTranslations = {
     'zh-Hans': {
         open: { page: '打开网页', picture: '打开图片', document: '打开文档', table: '打开表格', file: '打开文件', link: '打开' },
         kind: { page: '网页', picture: '图片', document: '文档', table: '表格', file: '文件', preview: '预览', pullRequest: '拉取请求' },
+        copyWithheld: '你无法打开此副本',
         couldNotOpen: { page: '无法打开此网页', picture: '无法打开此图片', document: '无法打开此文档', file: '无法打开此文件', other: '无法打开' },
         checks: {
             by: ({ name, n }: CheckedFacts) => `由 ${name} 在版本 ${n} 上检查`,
@@ -1074,6 +1087,7 @@ export const cameBackTranslations = {
     'zh-Hant': {
         open: { page: '開啟網頁', picture: '開啟圖片', document: '開啟文件', table: '開啟表格', file: '開啟檔案', link: '開啟' },
         kind: { page: '網頁', picture: '圖片', document: '文件', table: '表格', file: '檔案', preview: '預覽', pullRequest: '拉取請求' },
+        copyWithheld: '你無法開啟此副本',
         couldNotOpen: { page: '無法開啟此網頁', picture: '無法開啟此圖片', document: '無法開啟此文件', file: '無法開啟此檔案', other: '無法開啟' },
         checks: {
             by: ({ name, n }: CheckedFacts) => `由 ${name} 在版本 ${n} 上檢查`,

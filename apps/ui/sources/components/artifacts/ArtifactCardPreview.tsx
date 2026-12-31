@@ -74,16 +74,20 @@ type PictureProps = Readonly<{
  * The preview of one version, wherever it is shown, on a card or small beside a row: its first lines, the picture
  * itself, or the page as it stands without its scripts.
  */
-export function ArtifactPicturePreview({ entry, ...props }: PictureProps & Readonly<{ entry: ArtifactPictureEntry }>) {
+export function ArtifactPicturePreview({ entry, onWithheld, ...props }: PictureProps & Readonly<{
+    entry: ArtifactPictureEntry;
+    /** The Home gives this reader none of that entry, or it is gone. */
+    onWithheld?: () => void;
+}>) {
     const target = React.useRef<View>(null);
     const words = holdsWordsOf(props.held, entry.bodyVersion);
     return <View ref={target} collapsable={false} style={pictureFrameStyle}>
-        {words ? <Drawn {...props} picture={null} words={props.held} /> : <ReadPicture {...props} entry={entry} target={target} />}
+        {words ? <Drawn {...props} picture={null} words={props.held} /> : <ReadPicture {...props} entry={entry} onWithheld={onWithheld} target={target} />}
     </View>;
 }
 
-function ReadPicture({ entry, target, ...props }: PictureProps & Readonly<{ entry: ArtifactPictureEntry; target: React.RefObject<View | null> }>) {
-    return <Drawn {...props} picture={useArtifactPicture(entry, props.held, target)} />;
+function ReadPicture({ entry, onWithheld, target, ...props }: PictureProps & Readonly<{ entry: ArtifactPictureEntry; onWithheld?: () => void; target: React.RefObject<View | null> }>) {
+    return <Drawn {...props} picture={useArtifactPicture(entry, props.held, target, onWithheld)} />;
 }
 
 /** The same for a live page, which has no versions. */
