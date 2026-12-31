@@ -240,4 +240,55 @@ describe('daemonSpeechStreamDiagnostics', () => {
 
         expect(diagnostics.snapshot().lastBinaryTunnelReceipt).toBeNull();
     });
+
+    it('skips publishing and re-freezing when loopback_direct or unchanged server_relay evidence arrives at 50 Hz', () => {
+        const diagnostics = createDaemonSpeechStreamDiagnostics({ warn: () => undefined });
+        const listener = vi.fn();
+        const unsubscribe = diagnostics.subscribe(listener);
+        try {
+            const loopback = diagnostics.beginBinaryTunnelReceipt({
+                routeKind: 'loopback_direct',
+                frameEncoding: 'binary_frame_v2',
+                carrierKind: 'binary_tunnel_frame_v2',
+            });
+            const snapshotBefore = diagnostics.snapshot();
+            listener.mockClear();
+
+            for (let seq = 0; seq < 50; seq += 1) {
+                loopback.recordRelayEvidence({ phase: 'data', ackSeq: seq });
+            }
+            expect(listener).toHaveBeenCalledTimes(0);
+            expect(diagnostics.snapshot()).toBe(snapshotBefore);
+
+            const relay = diagnostics.beginBinaryTunnelReceipt({
+                routeKind: 'server_relay',
+                frameEncoding: 'binary_frame_v2',
+                carrierKind: 'binary_tunnel_frame_v2',
+            });
+            relay.recordRelayEvidence({ phase: 'data', ackSeq: 10 });
+            const relaySnapshot = diagnostics.snapshot();
+            listener.mockClear();
+
+            // Duplicate / older ackSeq on server_relay produces no state change.
+            relay.recordRelayEvidence({ phase: 'data', ackSeq: 10 });
+            relay.recordRelayEvidence({ phase: 'data', ackSeq: 9 });
+            expect(listener).toHaveBeenCalledTimes(0);
+            expect(diagnostics.snapshot()).toBe(relaySnapshot);
+
+            // Advancing ackSeq still publishes immediately.
+            relay.recordRelayEvidence({ phase: 'data', ackSeq: 11 });
+            expect(listener).toHaveBeenCalledTimes(1);
+            expect(diagnostics.snapshot().lastBinaryTunnelReceipt?.maxAuthenticatedAckSeq).toBe(11);
+
+            // Plain-account server_relay publishes once, then suppresses repeated 50 Hz plain evidence.
+            relay.recordRelayEvidence({ phase: 'plain' });
+            expect(listener).toHaveBeenCalledTimes(2);
+            const plainSnapshot = diagnostics.snapshot();
+            relay.recordRelayEvidence({ phase: 'plain' });
+            expect(listener).toHaveBeenCalledTimes(2);
+            expect(diagnostics.snapshot()).toBe(plainSnapshot);
+        } finally {
+            unsubscribe();
+        }
+    });
 });
