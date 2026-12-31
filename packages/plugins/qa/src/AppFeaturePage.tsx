@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useRef, type ReactElement, type ReactNode } from 'react';
-import { Image, View } from 'react-native';
+import { Image, useWindowDimensions, View } from 'react-native';
 import {
-    Button, ContentInset, Divider, HappierHeading, HappierPressable, HappierText, Icon, Item, ItemGroup, PageHeader, PagePinnedBar, Row, ScrollArea, HAPPIER_PAGE_METRICS, happierFocusRingStyle,
+    Button, ContentInset, Divider, HappierHeading, HappierPressable, HappierText, Icon, Item, ItemGroup, PageHeader, PagePinnedBar, Row, ScrollArea, HAPPIER_PAGE_METRICS, HAPPIER_VIEWPORT_CLASS_MIN_EDGE_BREAKPOINTS_PX, happierFocusRingStyle,
     usePluginTheme, usePluginTranslation, type HappierFocusable,
 } from '@happier-dev/plugin-ui';
 
@@ -125,6 +125,8 @@ export function AppFeaturePage(props: AppFeaturePageProps): ReactElement {
     const { page } = feature;
     const [wide, onLayout] = useRoom(PAGE.wideFromPx, !phone);
     const back = useRef<HappierFocusable | null>(null);
+    // Below this width the App has its phone bar, whose own arrow leads back to the map.
+    const barLeadsBack = useWindowDimensions().width < HAPPIER_VIEWPORT_CLASS_MIN_EDGE_BREAKPOINTS_PX.tabletMin;
     // The control that opened this page is gone, so the keyboard goes on from the way back.
     useEffect(() => { back.current?.focus?.(); }, []);
 
@@ -176,7 +178,7 @@ export function AppFeaturePage(props: AppFeaturePageProps): ReactElement {
             <ScrollArea>
                 <View style={{ alignSelf: 'center', width: '100%', maxWidth: HAPPIER_PAGE_METRICS.columnMaxWidthPx.dashboard, paddingTop: phone ? 4 : PAGE.top,
                     paddingBottom: HAPPIER_PAGE_METRICS.pagePaddingBottomPx }}>
-                    <ContentInset>
+                    {barLeadsBack ? null : <ContentInset>
                         <HappierPressable onPress={props.onBack} controlRef={control => { back.current = control; }} testID="qa.feature.back"
                             style={{ alignSelf: 'flex-start', paddingVertical: 4 }}>
                             {({ hovered, focused }) => <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, borderRadius: 6,
@@ -185,7 +187,7 @@ export function AppFeaturePage(props: AppFeaturePageProps): ReactElement {
                                 <HappierText variant="body" tone={hovered ? 'neutral' : 'secondary'}>{t('plugins.qa.map.app', 'Your app')}</HappierText>
                             </View>}
                         </HappierPressable>
-                    </ContentInset>
+                    </ContentInset>}
                     <PageHeader title={page.title} {...(phone || buttons.length === 0 ? {} : { actions: <Row gap="small" align="center">{buttons}</Row> })} />
                     {props.notice}
                     <ContentInset>

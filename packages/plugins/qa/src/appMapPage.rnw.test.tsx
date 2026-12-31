@@ -26,6 +26,7 @@ beforeEach(() => {
 afterEach(async () => {
     for (const page of mounted.splice(0)) await act(async () => { await page.dispose(); });
     vi.restoreAllMocks();
+    window.dispatchEvent(new Event('resize'));
     vi.unstubAllGlobals();
 });
 
@@ -161,6 +162,8 @@ it('starts a Session in the feature’s Project with the words of its page', asy
 });
 
 it('gives the map and its feature an address Home can reopen and take Back from', async () => {
+    vi.spyOn(document.documentElement, 'clientWidth', 'get').mockReturnValue(1440);
+    window.dispatchEvent(new Event('resize'));
     const { fixture, locations } = await open(answerWith([FILTER]));
 
     await openMap();
@@ -187,6 +190,8 @@ it('gives the map and its feature an address Home can reopen and take Back from'
 });
 
 it('shows edited feature text and picture when the feature is opened again', async () => {
+    vi.spyOn(document.documentElement, 'clientWidth', 'get').mockReturnValue(1440);
+    window.dispatchEvent(new Event('resize'));
     const { host } = await open(answerWith([FILTER]));
     const featureImage = () => byId('qa.feature.picture')?.querySelector('img')?.getAttribute('src');
     await openMap();

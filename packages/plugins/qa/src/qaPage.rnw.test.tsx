@@ -346,6 +346,8 @@ describe('Your app', () => {
     });
 
     it('opens a feature with its tests, what failed first, and comes back to its picture', async () => {
+        vi.spyOn(document.documentElement, 'clientWidth', 'get').mockReturnValue(1440);
+        window.dispatchEvent(new Event('resize'));
         const { opened } = await mountApp();
         await press('qa.map.filter');
         expect(document.activeElement).toBe(byId('qa.feature.back'));
@@ -364,7 +366,18 @@ describe('Your app', () => {
         expect(document.activeElement).toBe(byId('qa.map.filter'));
     });
 
+    it('leaves the way back to the bar of the App on a phone', async () => {
+        vi.spyOn(document.documentElement, 'clientWidth', 'get').mockReturnValue(390);
+        window.dispatchEvent(new Event('resize'));
+        await mountApp();
+        await press('qa.map.filter');
+        expect(byId('qa.feature')).not.toBeNull();
+        expect(byId('qa.feature.back')).toBeNull();
+    });
+
     it('offers a test only where there is none, and no control nobody answers', async () => {
+        vi.spyOn(document.documentElement, 'clientWidth', 'get').mockReturnValue(1440);
+        window.dispatchEvent(new Event('resize'));
         const made: string[] = [];
         await mountApp({ onMakeTest: ({ page }) => made.push(page.name), onTryNow: ({ page }) => made.push(`try ${page.name}`) });
         await press('qa.map.invite');
