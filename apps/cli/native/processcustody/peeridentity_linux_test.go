@@ -23,10 +23,6 @@ import (
 var helperBinaryPath string
 var dialerBinaryPath string
 
-func TestMain(m *testing.M) {
-	os.Exit(runPeerIdentitySuite(m))
-}
-
 func runPeerIdentitySuite(m *testing.M) int {
 	tempDir, err := os.MkdirTemp("", "processcustody-peeridentity-*")
 	if err != nil {

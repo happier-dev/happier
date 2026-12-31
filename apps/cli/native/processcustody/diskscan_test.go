@@ -592,7 +592,8 @@ func TestDiskScanOwnerBlockedSkipRetiresHelper(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	child := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestDiskCommandProcess$")
-	child.Env = append(os.Environ(), "HAPPIER_TEST_DISK_COMMAND=disk-scan", "HAPPIER_TEST_DISK_BLOCK="+blocked, "HAPPIER_TEST_DISK_PENDING_BLOCK="+filepath.Join(pending, "nested"))
+	// The compiled helper must be ready to scan without a Go toolchain on PATH.
+	child.Env = append(os.Environ(), "PATH=", "HAPPIER_TEST_DISK_COMMAND=disk-scan", "HAPPIER_TEST_DISK_BLOCK="+blocked, "HAPPIER_TEST_DISK_PENDING_BLOCK="+filepath.Join(pending, "nested"))
 	input, err := child.StdinPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -609,7 +610,7 @@ func TestDiskScanOwnerBlockedSkipRetiresHelper(t *testing.T) {
 	encoder := json.NewEncoder(input)
 	// Two workers intentionally block. Start the selected Skip target first so
 	// the longest-inactive report identifies it independent of worker timing.
-	if err := encoder.Encode(diskScanRequest{Root: root, ScratchDirectory: storageRenameTestRoot(t), PriorityHints: []string{blocked}}); err != nil {
+	if err := encoder.Encode(diskScanRequest{Root: root, ScratchDirectory: storageRenameTestRoot(t), PriorityHints: []string{diskPathID(blocked)}}); err != nil {
 		t.Fatal(err)
 	}
 	var summary map[string]json.RawMessage

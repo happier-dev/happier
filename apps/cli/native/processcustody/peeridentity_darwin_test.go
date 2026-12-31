@@ -22,10 +22,6 @@ import (
 var darwinHelperBinaryPath string
 var darwinDialerBinaryPath string
 
-func TestMain(m *testing.M) {
-	os.Exit(runPeerIdentitySuite(m))
-}
-
 func runPeerIdentitySuite(m *testing.M) int {
 	// Cross-compiled native checks use matching helpers built on the worker.
 	if binDir := os.Getenv("HAPPIER_TEST_DARWIN_CUSTODY_BIN_DIR"); binDir != "" {
@@ -37,9 +33,6 @@ func runPeerIdentitySuite(m *testing.M) int {
 				return 1
 			}
 		}
-		return m.Run()
-	}
-	if os.Args[len(os.Args)-1] == "census-fixture-child" {
 		return m.Run()
 	}
 	tempDir, err := os.MkdirTemp("", "processcustody-peeridentity-*")

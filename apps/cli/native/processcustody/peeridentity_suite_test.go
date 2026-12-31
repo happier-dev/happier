@@ -12,6 +12,16 @@ import (
 	"testing"
 )
 
+func TestMain(m *testing.M) {
+	// Re-executed fixtures run the test binary itself. Building peer tools
+	// here would consume the child deadline and bypass cleanup on a hard exit.
+	if os.Getenv("HAPPIER_TEST_DISK_COMMAND") != "" || os.Getenv("HAPPIER_TEST_DISK_MEMORY_ROOT") != "" ||
+		os.Getenv("HAPPIER_SCOPE_EXIT_HOG") == "1" || os.Args[len(os.Args)-1] == "census-fixture-child" {
+		os.Exit(m.Run())
+	}
+	os.Exit(runPeerIdentitySuite(m))
+}
+
 func TestPeerIdentitySuiteReleasesBuiltHelpers(t *testing.T) {
 	const fixtureEnv = "HAPPIER_TEST_PEER_IDENTITY_SUITE_FIXTURE"
 	const intentionalFailure = "intentional peer-identity suite failure"
