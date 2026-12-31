@@ -155,6 +155,9 @@ it('offers to open a finding again on its page when a round found what the perso
   try {
     await vi.waitFor(() => expect(screen.findHostByTestId('review-detail:decision:reopen')).not.toBeNull());
     expect(screen.findHostByTestId('review-detail:decision:accept')).toBeNull();
+    // It says what the person decided, as its row does.
+    const { t } = await import('@/text');
+    expect(screen.getTextContent()).toContain(t('session.reviewFindings.status.accept'));
     await screen.pressByTestIdAsync('review-detail:decision:reopen');
     await vi.waitFor(() => expect(sent.join()).toContain('"toState":"open"'));
   } finally { await screen.unmount(); }

@@ -46,6 +46,8 @@ import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration
 import { deriveSessionRecordAssociationKeyV1, SESSION_RECORD_HISTORY_PATH_V1 } from '@happier-dev/protocol/sessions/listing/recordHistory';
 import { reviewHandoverRecord } from '../handover/reviewHandover';
 import { ReviewLimitReached, type ReviewWayOn } from './ReviewLimitReached';
+import { ReviewRoundPicker } from './ReviewRoundPicker';
+import { ReviewOneByOne } from '../oneByOne/ReviewOneByOne';
 import { publishHomeAccountChange, publishHomeAccountChangeWake, publishSessionRecordHistoryChange } from '@/sync/runtime/orchestration/homeAccountChange';
 
 import { artifactViewRoute, reviewViewRoute } from '@/components/artifacts/artifactViewRoute';
@@ -63,10 +65,13 @@ import { installSessionActionFixture } from '@/dev/testkit/harness/sessionAction
 import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 
-const navigator = vi.hoisted(() => ({ params: {} as Record<string, string>, push: vi.fn() }));
+const navigator = vi.hoisted(() => ({ params: {} as Record<string, string>, push: vi.fn(), resetParams: (): unknown => undefined }));
 vi.mock('expo-router', async () => {
     const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
-    return { ...createExpoRouterMock({ router: { push: navigator.push } }).module, useLocalSearchParams: () => navigator.params };
+    // The address keeps what the page writes into it, as the real router does, until the next test.
+    const router = createExpoRouterMock({ params: () => navigator.params, router: { push: navigator.push } });
+    navigator.resetParams = router.resetParams;
+    return router.module;
 });
 
 const homes = createHomeGovernanceHarness();
@@ -77,7 +82,7 @@ await import('@/sync/ops/actions/defaultActionExecutor');
 const { ArtifactDetailScreen } = await import('@/app/(app)/artifacts/[id]');
 const { ReviewDetailRoute } = await import('@/app/(app)/reviews/[id]');
 
-afterEach(async () => { await homes.reset(); });
+afterEach(async () => { navigator.resetParams(); await homes.reset(); });
 
 const detailPath = '/v1/reviews/get';
 
@@ -895,7 +900,17 @@ it('keeps a walk in its selected round when the Home publishes a newer-round fin
             expect(screen.findHostByTestId(`review-one:card:${beta.id}`)).not.toBeNull();
             expect(screen.getTextContent()).toContain(t('reviewOneByOne.arrived', { count: 1 }));
 
+            // The newer round the person looks at stands in the address, so the walk opens there again.
+            const inRoundTwo = () => waitForHomeGovernance(() => expect(screen.findByType(ReviewOneByOne).props.round)
+                .toBe(t('reviewWalkthrough.detail.round', { round: 2 })));
+            await screen.pressByTestIdAsync('review-one:newer-look');
+            await inRoundTwo();
             await screen.unmount();
+            screen = await renderScreenWithHappierUi(<ReviewDetailRoute />);
+            await inRoundTwo();
+
+            await screen.unmount();
+            navigator.resetParams();
             navigator.params = { id, serverId: home.serverId };
             screen = await renderScreenWithHappierUi(<ReviewDetailRoute />);
             await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(theta.finding?.title));
@@ -1601,6 +1616,21 @@ it('keeps continuation and dismissal off an earlier round', async () => {
         expect(page.screen.findHostByTestId('review-detail:another-round')).toBeNull();
         await chooseReviewRound(page.screen, 3);
         await waitForHomeGovernance(() => expect(page.screen.findHostByTestId('review-detail:leave-open')).not.toBeNull());
+    } finally { await page.close(); }
+});
+
+it('stays in the round a person chose when the page is opened again at its address', async () => {
+    const page = await openImproveReview('chosen-round', { [IMPROVE_RUN]: { state: 'succeeded', outcome: LIMIT } }, 'starter', [], true, 3);
+    const roundOf = (screen: typeof page.screen) => screen.findByType(ReviewRoundPicker).props.selectedRound;
+    try {
+        // An address without a round follows the newest.
+        await waitForHomeGovernance(() => expect(roundOf(page.screen)).toBe(3));
+        await chooseReviewRound(page.screen, 1);
+        const reopened = await renderScreenWithHappierUi(<ModalProvider><ReviewDetailRoute /></ModalProvider>);
+        try {
+            await waitForHomeGovernance(() => expect(reopened.findHostByTestId('review-detail:rounds')).not.toBeNull());
+            expect(roundOf(reopened)).toBe(1);
+        } finally { await reopened.unmount(); }
     } finally { await page.close(); }
 });
 

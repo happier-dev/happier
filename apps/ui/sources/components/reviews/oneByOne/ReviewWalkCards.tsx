@@ -1,11 +1,11 @@
 import * as React from 'react';
 import { Platform, ScrollView, View, type ViewStyle } from 'react-native';
-import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
+import { HappierDisclosureToggle, HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
-import { InlineDetailsDisclosure } from '@/components/ui/lists/TechnicalDetailsDisclosure';
+import { useCoreDisclosureToggleBinding } from '@/components/ui/lists/DisclosureCaret';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text, TextInput } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
@@ -79,6 +79,8 @@ export function ReviewWalkSendCard(props: Readonly<{
     const { message, rows } = props;
     const { theme } = useUnistyles();
     const narrow = React.useContext(ReviewWalkNarrowContext);
+    const [messageOpen, setMessageOpen] = React.useState(false);
+    const { renderCaret, renderLabel, focusColor } = useCoreDisclosureToggleBinding();
     const named = (chosen: readonly ReviewWalkRow[], names: 'staysNamed' | 'laterNamed', count: 'stays' | 'later') => chosen.length === 0 ? null
         : chosen.length > NAMED_FINDINGS ? t(`reviewOneByOne.${count}`, { count: chosen.length }) : t(`reviewOneByOne.${names}`, { titles: chosen.map(row => row.finding.title) });
     const rest = [named(props.left, 'staysNamed', 'stays'), named(props.later, 'laterNamed', 'later'),
@@ -95,7 +97,7 @@ export function ReviewWalkSendCard(props: Readonly<{
         <CardWords title={t('reviewOneByOne.nothing')} />{restLine}
     </ScrollView>;
     const listed = rows.length > LISTED_FINDINGS + 1 ? rows.slice(0, LISTED_FINDINGS) : rows;
-    return <ScrollView ref={scroll} testID="review-one:last" style={styles.scroll} contentContainerStyle={narrow ? styles.sendNarrow : styles.send}>
+    return <ScrollView ref={scroll} testID="review-one:last" style={styles.scroll} contentContainerStyle={narrow ? styles.sendNarrow : [styles.send, messageOpen && styles.sendOpened]}>
         <View style={narrow ? null : styles.side}>
             {props.newer ? <CardWords title={t('reviewOneByOne.newerRound', { round: props.newer.round })} line={t('reviewOneByOne.fromRound', { count: rows.length, round: props.newer.from })} />
                 : <CardWords title={t('reviewOneByOne.sendTitle', { count: rows.length })} line={t('reviewOneByOne.oneMessage')} />}
@@ -123,9 +125,11 @@ export function ReviewWalkSendCard(props: Readonly<{
                         <FindingLine row={row} />
                     </View>)}
                     {rows.length > listed.length ? <Text variant="body" style={styles.quiet}>{t('reviewOneByOne.andMore', { count: rows.length - listed.length })}</Text> : null}
-                    {message.failed ? null : <InlineDetailsDisclosure testID="review-one:whole-message" title={t('reviewOneByOne.wholeMessage')}>
-                        <Text testID="review-one:message-text" variant="body" selectable style={[styles.quiet, styles.wholeMessage]}>{message.text}</Text>
-                    </InlineDetailsDisclosure>}
+                    {message.failed ? null : <View>
+                        <HappierDisclosureToggle testID="review-one:whole-message" label={t('reviewOneByOne.wholeMessage')} open={messageOpen}
+                            onPress={() => setMessageOpen(open => !open)} caret={renderCaret(messageOpen)} renderLabel={renderLabel} focusColor={focusColor} />
+                        {messageOpen ? <Text testID="review-one:message-text" variant="body" selectable style={[styles.quiet, styles.wholeMessage]}>{message.text}</Text> : null}
+                    </View>}
                 </View>
                 <View style={styles.add}>
                     {message.failed ? <SurfaceStateCard testID="review-one:message-failed" kind="error" size="line" title={t('reviewOneByOne.messageFailed')}
@@ -169,6 +173,8 @@ const styles = StyleSheet.create((theme) => ({
     chips: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', gap: theme.space.s6 },
     chip: { maxWidth: '100%', paddingHorizontal: theme.space.s12, paddingVertical: theme.space.s6, borderRadius: 15, backgroundColor: theme.colors.surface.inset },
     send: { flexGrow: 1, flexDirection: 'row', alignItems: 'center', gap: 36, paddingVertical: 26, paddingLeft: theme.space.s32, paddingRight: 40 },
+    /** The opened message is taller than the page: what is chosen stays at the top beside its beginning. */
+    sendOpened: { alignItems: 'flex-start' },
     sendNarrow: { flexGrow: 1, paddingHorizontal: 18, paddingTop: 22, paddingBottom: theme.space.s16 },
     side: { flex: 1, minWidth: 0 },
     remarks: { flexGrow: 1, width: '100%', maxWidth: 660, alignSelf: 'center', paddingVertical: theme.space.s32, paddingHorizontal: theme.space.s20 },

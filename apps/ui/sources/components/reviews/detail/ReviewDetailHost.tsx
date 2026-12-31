@@ -601,6 +601,8 @@ type ReviewDetailHostProps = Readonly<({ artifact: DecryptedArtifact; reviewId?:
   presentation?: 'page' | 'embedded';
   /** The round to open on (a pull request's bound round); otherwise the last. */
   roundOrdinal?: number;
+  /** The page's address holds the round: a round the person chooses goes there and comes back as `roundOrdinal`. */
+  onChooseRound?: (ordinal: number) => void;
   observedHead?: string;
   renderNewRoundOffer?: (offer: Readonly<{ reviewedHead?: string; refusal?: ReviewNewRoundRefusalV1 | null; pending?: boolean;
     onReview: (scope: ReviewNewRoundScopeV1) => void }>) => React.ReactNode;
@@ -1164,7 +1166,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
     } },
     { key: 'review.detail.round', title: t('reviewWalkthrough.detail.rounds'), description: 'Open a saved Review round with {ordinal: number}.', invoke: input => {
       if (!isJsonObject(input) || typeof input.ordinal !== 'number' || !record?.rounds.some(round => round.ordinal === input.ordinal)) return false;
-      setSelected(input.ordinal); setOpenFinding(null); setPeopleOpen(false);
+      (props.onChooseRound ?? setSelected)(input.ordinal); setOpenFinding(null); setPeopleOpen(false);
     } },
     { key: 'review.detail.filter_reviewer', title: t('reviewWalkthrough.start.whoReviews'), description: 'Filter Changes comments by reviewer engine with {engineId: string}, or show all with {engineId: null}.', invoke: input => {
       if (!isJsonObject(input) || (input.engineId !== null && (typeof input.engineId !== 'string' || !changesReviewers.includes(input.engineId)))) return false;
@@ -1667,8 +1669,9 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
             kicker={joinHappierFacts(reviewSeverityLabel(row.finding.severity),
               // Its place is known once every finding is loaded.
               comments.cursor ? null : t('reviewWalkthrough.detail.findingPosition', { index: index + 1, total: findings.rows.length }))}
-            // A fixed finding says so on its own page, as its row does.
-            meta={[...(resolution ? [{ key: 'fixed', icon: 'check-circle' as const, text: resolution }] : []),
+            // A fixed finding says so on its own page, as its row does; found again, it says the decision its bar doesn't offer.
+            meta={[...(resolution ? [{ key: 'fixed', icon: 'check-circle' as const, text: resolution }]
+              : isFixedButFoundAgain(row) && row.decision !== null ? [{ key: 'decision', icon: reviewFindingDecisionGlyph(row.decision), text: reviewFindingDecisionLabel(row.decision) }] : []),
               ...(location ? [{ key: 'location', text: location, mono: true }] : []),
               ...(row.attribution ? [{ key: 'attribution', text: row.attribution.label }] : []),
               ...(check ? [{ key: 'check', text: check.word, ...(check.kind === 'tried' && check.evidence.kind === 'tryIt' ? { icon: 'check' as const } : {}) }] : []),
