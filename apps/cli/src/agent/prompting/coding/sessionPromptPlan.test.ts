@@ -698,7 +698,7 @@ describe('session prompt-plan producer', () => {
 
   it('refuses a captured Account context when its credentials belong to another Account scope', async () => {
     const credentials = { token: 'other-account-token', encryption: null };
-    const scopeKey = resolveAccountSettingsScopeKey({ token: 'captured-account-token', encryption: null });
+    const scopeKey = resolveAccountSettingsScopeKey({ token: 'captured-account-token' });
     const settings = accountSettingsParse({});
     setActiveAccountSettingsSnapshot({ source: 'network', settings, rawSettings: {}, scopeKey,
       settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
@@ -729,7 +729,7 @@ describe('session prompt-plan producer', () => {
     let retireDuringRead = false;
     installArtifactReadHttpBoundary(body => {
       if (retireDuringRead && !ArtifactReadHeadersBatchInputV1Schema.safeParse(body).success) {
-        setActiveAccountSettingsSnapshot({ ...snapshot, scopeKey: resolveAccountSettingsScopeKey({ token: 'next-context-token', encryption: null }) });
+        setActiveAccountSettingsSnapshot({ ...snapshot, scopeKey: resolveAccountSettingsScopeKey({ token: 'next-context-token' }) });
         if (outcome === 'unavailable') return { status: 503, data: { error: 'unavailable' } };
       }
       return artifactReadResponse(body, artifactId => artifactId === 'current'

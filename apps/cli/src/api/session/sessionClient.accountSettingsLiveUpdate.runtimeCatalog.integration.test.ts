@@ -486,7 +486,7 @@ describe('ApiSessionClient live account settings convergence', () => {
         const credentials = { token: 'fake-token', encryption: null } as const;
         readStoredCredentialsMock.mockResolvedValue(credentials);
         const accountScope = resolveAccountSettingsScopeKey(credentials);
-        const installedScope = resolveAccountSettingsScopeKey({ token: 'installed-token', encryption: null });
+        const installedScope = resolveAccountSettingsScopeKey({ token: 'installed-token' });
         let version = 0;
         function publish(rawSettings: Record<string, unknown>, scopeKey = accountScope) {
             setActiveAccountSettingsSnapshot({ source: 'network', rawSettings, settings: accountSettingsParse(rawSettings),

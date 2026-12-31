@@ -121,7 +121,7 @@ async function createInventory(status: 'ready' | 'partial' | 'unavailable' = 're
   const address = server.address();
   if (!address || typeof address === 'string') throw new Error('Missing loopback address');
   setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), rawSettings: {}, settingsVersion: 99,
-    loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey({ token: 'daemon-acp', encryption: null }) });
+    loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey({ token: 'daemon-acp' }) });
   const incumbent = getActiveAccountSettingsSnapshot();
   const operationContext = createInvocationSavedSecretOperationContextV1({ credentials,
     serverHttpBaseUrl: `http://127.0.0.1:${address.port}`, isCurrent: async () => current,

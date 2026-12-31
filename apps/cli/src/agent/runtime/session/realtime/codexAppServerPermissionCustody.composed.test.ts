@@ -13,7 +13,7 @@ import { clearActiveAccountSettingsSnapshot, commitActivePromptLibraryCatalog, g
 import { createCodexNativeEventFixture } from '../../../../../../../packages/plugins/codex/src/agent/runtime/appServer/client.test-support';
 
 beforeEach(() => {
-    const scopeKey = resolveAccountSettingsScopeKey({ token: 'realtime-permission-account', encryption: null });
+    const scopeKey = resolveAccountSettingsScopeKey({ token: 'realtime-permission-account' });
     setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}),
         settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey });
     commitActivePromptLibraryCatalog({ scopeKey, lifetimeToken: getActiveAccountSettingsSnapshotLifetimeToken(),

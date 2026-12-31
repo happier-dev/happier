@@ -106,7 +106,7 @@ describe('resolveCliVoicePromptStackBlocks', () => {
       encryption: null };
     const makeSnapshot = (token: string) => ({ source: 'network' as const, settings: accountSettingsParse({}),
       rawSettings: {}, settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
-      scopeKey: resolveAccountSettingsScopeKey({ token, encryption: null }) });
+      scopeKey: resolveAccountSettingsScopeKey({ token }) });
     const installed = makeSnapshot('installed-account');
     setActiveAccountSettingsSnapshot(installed);
     let current = true;

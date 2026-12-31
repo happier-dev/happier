@@ -689,7 +689,7 @@ async function retireAdmittedPromptAccount() {
   const { resolveAccountSettingsScopeKey } = await import('@/settings/accountSettings/accountSettingsScopeKey');
   const snapshot = getActiveAccountSettingsSnapshot();
   if (!snapshot?.scopeKey) throw new Error('Account was not admitted');
-  setActiveAccountSettingsSnapshot({ ...snapshot, scopeKey: resolveAccountSettingsScopeKey({ token: 'replacement-account', encryption: null }) });
+  setActiveAccountSettingsSnapshot({ ...snapshot, scopeKey: resolveAccountSettingsScopeKey({ token: 'replacement-account' }) });
 }
 
 it('keeps a ready-empty plan current without a native startup instruction marker', async () => {

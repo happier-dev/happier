@@ -66,7 +66,7 @@ async function sendPermissionRequest(keys: PushContentKeys | undefined, encrypte
       channels: { expo_push: { events: { permission_request: { previewBehavior: 'include_preview' } } } },
     },
   });
-  setActiveAccountSettingsSnapshot({ source: 'network', scopeKey: resolveAccountSettingsScopeKey({ token, encryption: null }), settings,
+  setActiveAccountSettingsSnapshot({ source: 'network', scopeKey: resolveAccountSettingsScopeKey({ token }), settings,
     settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
     notificationChannelCatalog: notificationCatalogFixture(settings).notificationChannelCatalog });
   const pushSender = new PushNotificationClient(token, keys ?? {}, 'https://owner-home.example.test');

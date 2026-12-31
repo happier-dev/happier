@@ -163,7 +163,7 @@ describe('CLI skills.read real dependencies', () => {
     });
     const token = `header.${Buffer.from(JSON.stringify({ sub: 'account' })).toString('base64url')}.signature`;
     runWithServerHttpBaseUrl('https://home.example.test', () => setActiveAccountSettingsSnapshot({ source: 'network',
-      scopeKey: resolveAccountSettingsScopeKey({ token, encryption: null }), settings: accountSettingsParse({}), rawSettings: {},
+      scopeKey: resolveAccountSettingsScopeKey({ token }), settings: accountSettingsParse({}), rawSettings: {},
       settingsVersion: 1, settingsSecretsReadKeys: [], loadedAtMs: 1 }));
     const recorded: unknown[] = [];
     const daemon = createServer(async (request, response) => {

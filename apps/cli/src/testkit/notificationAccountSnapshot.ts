@@ -14,7 +14,7 @@ export function createNotificationAccountSnapshotFixture(
   return {
     source: 'network', settings: accountSettingsParse({}), settingsVersion: 1,
     loadedAtMs: 1, settingsSecretsReadKeys: [],
-    scopeKey: resolveAccountSettingsScopeKey({ token: 'notification-fixture-account', encryption: null }),
+    scopeKey: resolveAccountSettingsScopeKey({ token: 'notification-fixture-account' }),
     notificationChannelCatalog: { status: 'ready', revision: 1, diagnostics: [], channels: record.channels },
     ...overrides,
   };

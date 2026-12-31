@@ -252,7 +252,7 @@ it('reads and updates only the issued Home while preserving neighboring hosts an
       loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials) },
   }));
   setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), settingsVersion: 20,
-    loadedAtMs: 2, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey({ token: 'ambient-other-account', encryption: null }) });
+    loadedAtMs: 2, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey({ token: 'ambient-other-account' }) });
   // HTTP is the only substituted boundary; source loading, Account custody and sealing stay real.
   vi.spyOn(axios, 'get').mockImplementation(async input => {
     const url = new URL(String(input));

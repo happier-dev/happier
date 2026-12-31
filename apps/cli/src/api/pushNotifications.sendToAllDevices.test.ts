@@ -371,7 +371,7 @@ describe('PushNotificationClient.sendToAllDevicesAsync', () => {
     onTestFinished(() => { vi.unstubAllGlobals(); });
     const pushSender = new PushNotificationClient(token, {}, 'https://owner-home.example.test');
     const settings = accountSettingsParse({});
-    setActiveAccountSettingsSnapshot({ source: 'network', scopeKey: resolveAccountSettingsScopeKey({ token, encryption: null }), settings,
+    setActiveAccountSettingsSnapshot({ source: 'network', scopeKey: resolveAccountSettingsScopeKey({ token }), settings,
       settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
       notificationChannelCatalog: notificationCatalogFixture(settings).notificationChannelCatalog });
     const send = async () => {

@@ -71,7 +71,7 @@ beforeEach(() => {
 afterEach(() => { encrypted = false; vi.unstubAllEnvs(); resetActiveAccountSettingsSnapshotForTests(); });
 
 const snapshotOf = (accountId: string) => ({ source: 'network' as const, settings: accountSettingsParse({}), rawSettings: {},
-  settingsVersion: 7, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey({ token: tokenFor(accountId), encryption: null }) });
+  settingsVersion: 7, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey({ token: tokenFor(accountId) }) });
 
 function accountReader(accountId: string) {
   const operation = createInvocationSavedSecretOperationContextV1({ credentials: { token: tokenFor(accountId), encryption: null },

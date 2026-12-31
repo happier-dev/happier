@@ -191,7 +191,7 @@ describe('direct CLI and Action inventory purpose authority', () => {
         [...readCurrentContributionRegistry().agentDefinitionsById.values()].flatMap(entry => entry.identity
           ? listAgentExecutionTargetsV1(entry.identity).map(target => [buildBackendTargetKeyV2(target), entry.id === agentId]) : [])),
       }), rawSettings: {}, settingsVersion: 7, loadedAtMs: 1, settingsSecretsReadKeys: [] };
-    setActiveAccountSettingsSnapshot({ ...snapshot, scopeKey: resolveAccountSettingsScopeKey({ token: 'ambient-daemon', encryption: null }) });
+    setActiveAccountSettingsSnapshot({ ...snapshot, scopeKey: resolveAccountSettingsScopeKey({ token: 'ambient-daemon' }) });
     const incumbent = getActiveAccountSettingsSnapshot();
     let current = true;
     const operationContext = createInvocationSavedSecretOperationContextV1({ credentials, serverHttpBaseUrl: home,

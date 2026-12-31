@@ -508,7 +508,7 @@ describe('Session preset acquisition controller', () => {
     const sessionId = 'agent-session';
     const actionId = 'machines.managed.acquire';
     setActiveAccountSettingsSnapshot({ source: 'network', settings: AccountSettingsSchema.parse({}), settingsVersion: 1, loadedAtMs: 1,
-      settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey({ token, encryption: null }) });
+      settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey({ token }) });
     vi.spyOn(axios, 'get').mockImplementation(async url => {
       switch (new URL(String(url)).pathname) {
         case '/v1/account/profile': return { status: 200, data: { id: 'owner' } };

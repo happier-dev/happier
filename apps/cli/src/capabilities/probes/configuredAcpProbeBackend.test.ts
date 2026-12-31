@@ -25,7 +25,7 @@ import { withAgentPreflightCatalog } from './withAgentPreflightCatalog';
 await import('@/agent/acp/catalog/configured/createConfiguredAcpBackend');
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); resetActiveAccountSettingsSnapshotForTests(); });
-const scopeKey = resolveAccountSettingsScopeKey({ token: 'probe-backend-scope', encryption: null });
+const scopeKey = resolveAccountSettingsScopeKey({ token: 'probe-backend-scope' });
 
 function admitProbeSecret(home: string, removed: boolean) {
   // Only genuine Home HTTP boundaries are substituted; the catalog reader,

@@ -89,7 +89,7 @@ function hostParams(settings = accountSettingsParse({}), workflowAction?: Action
     // This suite begins with an admitted Account row, not a Settings root
     // manufacturing membership at dispatch time.
     setActiveAccountSettingsSnapshot({ settings, source: 'network', rawSettings: {}, settingsVersion: 1,
-      loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey({ token: accountToken, encryption: null }),
+      loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey({ token: accountToken }),
       notificationChannelCatalog: notificationCatalogFixture(settings).notificationChannelCatalog });
   }
   return {
@@ -357,7 +357,7 @@ describe('CLI Notify me host composition', () => {
   it('refuses unavailable channel discovery and Notify me without substituting registered push', async () => {
     const settings = accountSettingsParse({});
     setActiveAccountSettingsSnapshot({ settings, source: 'network', rawSettings: {}, settingsVersion: 4,
-      loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey({ token: accountToken, encryption: null }),
+      loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey({ token: accountToken }),
       notificationChannelCatalog: { status: 'unavailable', reason: 'invalid-stored-content' } });
     // A failed read is read again; the saved channels are still unreadable.
     vi.spyOn(persistenceBoundary, 'readStoredCredentials').mockResolvedValue({ token: accountToken, encryption: null });
@@ -380,7 +380,7 @@ describe('CLI Notify me host composition', () => {
   it('never borrows daemon notification channels for an unavailable finite requester catalog', async () => {
     const settings = accountSettingsParse({});
     setActiveAccountSettingsSnapshot({ settings, source: 'network', rawSettings: {}, settingsVersion: 4,
-      loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey({ token: 'daemon-token', encryption: null }),
+      loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey({ token: 'daemon-token' }),
       notificationChannelCatalog: { status: 'ready', revision: 9, diagnostics: [], channels: [
         NotificationChannelRecordV1Schema.parse({ v: 1, id: 'builtin:expo_push', kind: 'expo_push', topics: {} }),
       ] } });
@@ -477,7 +477,7 @@ describe('CLI Notify me host composition', () => {
       const settings = accountSettingsParse({ attentionDeliveryPolicyV1: { v: 1,
         channels: { webhook: { enabled: true, previewBehavior: 'status_only' } } } });
       setActiveAccountSettingsSnapshot({ source: 'network', settings, rawSettings: {}, settingsVersion: 4, loadedAtMs: 1,
-        settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey({ token: accountToken, encryption: null }),
+        settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey({ token: accountToken }),
         notificationChannelCatalog: { status: 'ready', revision: 8, diagnostics: [], channels: [NotificationChannelRecordV1Schema.parse({
           v: 1, kind: 'webhook', id: channelId, topics: {}, url: `http://127.0.0.1:${address.port}/notifications`,
           signingSecretRef: `happier:shared-secret:v1:${resourceId}`,

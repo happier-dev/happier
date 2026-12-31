@@ -20,7 +20,7 @@ const envScope = createEnvKeyScope(['HAPPIER_ACP_FS']);
 
 const sessions: MutableApiSessionClientFixture[] = [];
 function createPermissionSession() {
-  const scopeKey = resolveAccountSettingsScopeKey({ token: 'acp-fs-account', encryption: null });
+  const scopeKey = resolveAccountSettingsScopeKey({ token: 'acp-fs-account' });
   setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}),
     settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey });
   commitActivePromptLibraryCatalog({ scopeKey, lifetimeToken: getActiveAccountSettingsSnapshotLifetimeToken(),

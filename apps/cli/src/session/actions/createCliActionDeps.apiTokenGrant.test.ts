@@ -332,7 +332,7 @@ describe('CLI grant source attribution', () => {
     const daemonToken = `header.${Buffer.from(JSON.stringify({ sub: 'custodian' })).toString('base64url')}.signature`;
     setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), rawSettings: {},
       settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
-      scopeKey: resolveAccountSettingsScopeKey({ token: daemonToken, encryption: null }) });
+      scopeKey: resolveAccountSettingsScopeKey({ token: daemonToken }) });
     // The requester has no Action Automations; their own admission is not under test, and the Home's hosted index is not served here.
     const executor = createActionExecutor({ ...createCliActionDeps({ token: daemonToken, credentials: { token: daemonToken, encryption: null },
       sessionId: 'bound-session', mode: 'plain', ctx: null, serverIdentityId: 'home', admittedAccountEncryptionMode: 'plain',
