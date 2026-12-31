@@ -8,6 +8,7 @@
 import { describe, it, expect, beforeAll, beforeEach, afterAll, afterEach } from 'vitest';
 import { execSync, spawn } from 'child_process';
 import { randomUUID } from 'crypto';
+import { once } from 'events';
 import { existsSync, readFileSync, readdirSync } from 'fs';
 import { mkdtemp, rm, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
@@ -352,7 +353,10 @@ describe('Daemon Integration Tests', { timeout: 120_000 }, () => {
       prefix: 'happier-cli-daemon-int-',
       logCopyPrefix: 'daemon-int',
     });
-  });
+    // From source the first start also translates it, which takes longer than a start may. The tests measure the next ones.
+    await once(spawnHappyCLI(['daemon', 'start'], { cwd: process.cwd(), env: process.env, stdio: 'ignore' }), 'exit');
+    await stopDaemon();
+  }, 0);
 
   beforeEach(async () => {
     // Ensure previous daemon teardown has fully completed before starting another one.
