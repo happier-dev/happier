@@ -87,6 +87,8 @@ export type DeploymentVersionView = Readonly<DeploymentVersionPrivateFields & {
     /** Those whose rule is on. */
     audience: DeploymentVersionAudienceView;
     supportsSteps?: true;
+    /** The Home can look after a step and let it go on by itself. */
+    supportsStepGuards?: true;
     steps?: DeploymentVersionReadableItemV1['steps'];
     /** Those whose rule is off while its version stays saved; null when there is none. */
     offFor: DeploymentVersionAudienceView | null;

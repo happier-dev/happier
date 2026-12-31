@@ -5,7 +5,7 @@ import { createPostgresqlObservationNormalizer } from '@happier-dev/databases/po
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { DatabaseCaptureStatusResultV1Schema } from '@happier-dev/database-protocol';
 import { ANALYTICS_INGEST_LIMITS_V1, TELEMETRY_ANALYTICS_SCHEMAS_V1 } from '@happier-dev/plugin-sdk/database';
-import type { AnalyticsClient } from '@happier-dev/analytics';
+import { createAnalyticsClient, createDeploymentVersions, type AnalyticsClient } from '@happier-dev/analytics';
 import { createCaptureSelectedSourceReaders } from '../actions.js';
 import { createCaptureBackgroundOwner } from '../background.js';
 import { createCaptureRuntime } from '../runtime.js';
@@ -92,6 +92,74 @@ const origin = 'https://shop.example';
 const otherOrigin = 'https://other.example';
 const key = 'pub_shop';
 const jsonHeaders = { authorization: 'Bearer private-bearer', 'content-type': 'application/json' };
+
+it('reads SDK flag displays by version and forgets the linked anonymous display', async () => {
+    await withCollector(async ({ endpoint, store }) => {
+        const partition = 'environment:shop';
+        const since = Date.now();
+        const responses: number[] = [];
+        async function visit(version: string, visitorId: string | undefined, consent: 'allowed' | 'refused',
+            outcome?: 'shown' | 'couldnt_show', signedIn = false) {
+            const sdk = createAnalyticsClient({
+                url: `${endpoint}/v1/analytics/events?key=${key}`, key, flushOnPageHide: false,
+                readVersionContext: () => versions.readVersionContext(),
+                fetch: async (target, init) => {
+                    const headers = new Headers(init?.headers);
+                    headers.set('origin', origin);
+                    headers.set('user-agent', 'Mozilla/5.0');
+                    const response = await fetch(target, { ...init, headers });
+                    responses.push(response.status);
+                    return response;
+                },
+            });
+            const versions = createDeploymentVersions({
+                endpoint: 'https://shop.example/versions/answer', analytics: sdk,
+                fetch: async () => Response.json({
+                    ...(visitorId ? { visitorId } : {}),
+                    versions: [{ key: 'checkout', versionId: version, revision: 4, value: { kind: 'text', text: version } }],
+                }),
+            });
+            try {
+                await versions.load({ path: '/checkout', consent });
+                expect(versions.variant('checkout')).toBe(version);
+                if (outcome) {
+                    versions.reportOutcome('checkout', outcome);
+                    if (outcome === 'shown') versions.reportOutcome('checkout', outcome);
+                }
+                if (signedIn) sdk.identify('shopper');
+                if (version === 'good') sdk.capture('buy');
+                await sdk.flush();
+            } finally { sdk.dispose(); }
+        }
+        const read = () => {
+            const cutoff = Date.now() + 1;
+            return store.queryVersionComparison({
+                partition, flag: { key: 'checkout', firstRevision: 4, lastRevision: 4 },
+                readAt: cutoff, enrollmentStartsAt: since, enrollmentEndsAt: cutoff, evidenceEndsAt: cutoff,
+                versions: [{ version: 'good' }, { version: 'bad' }],
+                goal: { id: 'buy', kind: 'rate', direction: 'higher', unit: 'share', step: { event: 'buy' }, windowMs: 1_000 },
+                furtherGoals: [], limits: [], gaps: [],
+            });
+        };
+        await visit('good', 'buyer', 'allowed', 'shown', true);
+        await visit('bad', 'non-buyer', 'allowed', 'shown');
+        await visit('bad', 'failed', 'allowed', 'couldnt_show');
+        await visit('good', 'asked-only', 'allowed');
+        const beforeRefusal = responses.length;
+        await visit('bad', undefined, 'refused', 'shown');
+        expect(responses).toHaveLength(beforeRefusal);
+        await visit('bad', undefined, 'allowed', 'shown'); // The Only us answer carries no visitor ID.
+        expect(responses).toHaveLength(beforeRefusal);
+        expect(responses.length).toBeGreaterThan(0);
+        expect(responses).toEqual(responses.map(() => 200));
+        expect(await read()).toMatchObject({
+            versions: [{ displayed: 1, couldntShow: 0 }, { displayed: 1, couldntShow: 1 }],
+            goals: [{ versions: [{ n: 1, value: 1 }, { n: 1, value: 0 }] }],
+        });
+        expect((await store.deleteActor(partition, 'shopper')).deleted).toBeGreaterThan(2);
+        expect(await read()).toMatchObject({ versions: [{ displayed: 0 }, { displayed: 1, couldntShow: 1 }] });
+    });
+});
 
 it('counts a campaign landing and same-path SPA pageview as one referral entry', async () => {
     await withCollector(async ({ endpoint, analytics, store }) => {

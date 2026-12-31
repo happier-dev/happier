@@ -1,13 +1,11 @@
 import { PAGE_EDITOR_PICTURE_EVENT, PAGE_EDITOR_PICTURE_KEY } from '@happier-dev/protocol/browser/control/pageEditorPicture';
 import { deploymentPageAssetUrl, deploymentPageEnvironmentFromAnswer, deploymentPageFileBase, deploymentPageFileName } from '@happier-dev/protocol/deployments/deploymentPageFileAddressesV1';
 import { DeploymentPageEditRevisionV1Schema, type DeploymentPageEditRevisionV1 } from '@happier-dev/protocol/deployments/deploymentPageEditsV1';
-import { browserTrackingRefused, createDeploymentVersions, type AnalyticsVersionContext, type createAnalyticsClient } from '@happier-dev/analytics';
+import { browserTrackingRefused, createDeploymentVersions, type AnalyticsVersionOutcome, type createAnalyticsClient } from '@happier-dev/analytics';
 import { createPageEditLoader, type PageEditResult, type PageEditSelection } from './pageEdits.js';
 
 type Analytics = ReturnType<typeof createAnalyticsClient>;
 type Consent = 'allowed' | 'refused' | 'unknown';
-type VersionContext = ReadonlyMap<string, AnalyticsVersionContext>;
-type VersionOutcome = 'assigned' | 'shown' | 'couldnt_show';
 
 export function initBrowserPageVersions(options: {
   document: Document;
@@ -27,10 +25,10 @@ export function initBrowserPageVersions(options: {
     const filename = deploymentPageFileName(address, homeScope);
     return filename ? new URL(filename, deploymentPageFileBase(assetScope)).href : address;
   }
-  const versions = createDeploymentVersions({ endpoint: options.endpoint });
   const { client } = options;
+  const versions = createDeploymentVersions({ endpoint: options.endpoint, analytics: client });
   let active: AbortController | undefined;
-  let context: VersionContext = new Map();
+  let pageKeys = new Map<string, string>();
 
   function consent(): Consent {
     if (client ? !client.isTrackingAllowed() : browserTrackingRefused()) return 'refused';
@@ -38,15 +36,14 @@ export function initBrowserPageVersions(options: {
     return 'unknown';
   }
 
-  function outcome(id: string, value: VersionOutcome) {
-    const target = context.get(id);
-    if (target?.kind === 'flag' && target.key === PAGE_EDITOR_PICTURE_KEY && value !== 'assigned') {
+  function outcome(id: string, value: AnalyticsVersionOutcome) {
+    const key = pageKeys.get(id);
+    if (key === undefined) return;
+    if (key === PAGE_EDITOR_PICTURE_KEY && value !== 'assigned') {
       options.document.dispatchEvent(new CustomEvent(PAGE_EDITOR_PICTURE_EVENT, { detail: value }));
       return;
     }
-    if (target?.kind !== 'test') return;
-    const versionContext = [...context.values()].map(entry => entry === target ? { ...target, outcome: value } : entry);
-    client?.capture('$version', undefined, { versionContext });
+    versions.reportOutcome(key, value);
   }
 
   function report(result: PageEditResult) {
@@ -67,7 +64,7 @@ export function initBrowserPageVersions(options: {
   function end() {
     active?.abort();
     active = undefined;
-    context = new Map();
+    pageKeys.clear();
     void loader.apply([]);
   }
 
@@ -84,20 +81,8 @@ export function initBrowserPageVersions(options: {
         version,
         id: JSON.stringify([version.key, version.revision, version.versionId]),
       }));
-      const versionContext = new Map<string, AnalyticsVersionContext>();
-      for (const { id, version } of entries) {
-        const assignment = viewConsent === 'allowed' ? version.assignment : undefined;
-        if (assignment) {
-          versionContext.set(id, {
-            kind: 'test', testId: assignment.testId, round: assignment.round, allocationRevision: assignment.allocationRevision,
-            version: version.versionId, visitorId: assignment.visitorId,
-          });
-        } else {
-          versionContext.set(id, { kind: 'flag', key: version.key, revision: version.revision, version: version.versionId });
-        }
-      }
-      context = versionContext;
-      for (const [id, entry] of versionContext) if (entry.kind === 'test') outcome(id, 'assigned');
+      for (const { id, version } of entries) pageKeys.set(id, version.key);
+      for (const { id, version } of entries) if (version.assignment) outcome(id, 'assigned');
 
       const files = new Map<string, Promise<DeploymentPageEditRevisionV1 | undefined>>();
       async function loadRevision(address: string) {
@@ -143,7 +128,7 @@ export function initBrowserPageVersions(options: {
   return {
     begin,
     end,
-    readVersionContext: () => [...context.values()],
+    readVersionContext: versions.readVersionContext,
     dispose() {
       end();
       loader.dispose();

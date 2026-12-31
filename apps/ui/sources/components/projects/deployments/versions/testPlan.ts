@@ -24,6 +24,18 @@ export type TestLimitPlan = Readonly<{
     allowed: number;
 }>;
 
+const ERROR_WORDS = new Set(['error', 'errors', 'exception', 'exceptions', 'fail', 'fails', 'failed', 'failure', 'failures', 'crash', 'crashed', 'crashes']);
+
+/** Sites name their own events, so an error is known only by its name: "checkout_error", "paymentFailed". */
+export function isErrorEvent(name: string): boolean {
+    return name.replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase().split(/[^a-z]+/).some((word) => ERROR_WORDS.has(word));
+}
+
+/** An event that must not get worse: more of an error, less of anything else. */
+export function limitOfEvent({ name, title }: Pick<TestEventChoice, 'name' | 'title'>): TestLimitPlan & Readonly<{ event: string }> {
+    return { id: `event:${name}`, title, kind: isErrorEvent(name) ? 'errors' : 'event', event: name, allowed: 1 };
+}
+
 export type TestPlan = Readonly<{
     goal: TestGoalPlan;
     /** Also shown beside the goal; they decide nothing. */

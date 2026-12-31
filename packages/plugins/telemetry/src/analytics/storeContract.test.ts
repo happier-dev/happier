@@ -139,6 +139,80 @@ function storeContract(open: () => Promise<StoreFixture>) {
         });
     });
 
+    it('reads the displayed flag cohorts in the requested revision range and carries gaps', async () => {
+        const { store } = fixture;
+        const signal = (id: string, version: string, visitorId: string, at: number,
+            outcome?: 'assigned' | 'shown' | 'couldnt_show', revision = 4, name = '$version', key = 'checkout') => ({
+            id, name, at, versionContext: [{ kind: 'flag' as const, key, revision, version, visitorId, outcome }],
+        });
+        await store.ingest(partition, [
+            signal('bad-show', 'bad', 'bad-visitor', start + 1, 'shown'),
+            signal('bad-repeat', 'bad', 'bad-visitor', start + 2, 'shown', 5),
+            ...Array.from({ length: 9 }, (_, i) => [
+                signal(`good-show-${i}`, 'good', `visitor-${i}`, start + 1, 'shown'),
+                signal(`good-buy-${i}`, 'good', `visitor-${i}`, start + 3, undefined, 4, 'buy'),
+            ]).flat(),
+            signal('unshown-answer', 'bad', 'unshown', start + 1, 'assigned'),
+            signal('unshown-buy', 'bad', 'unshown', start + 3, undefined, 4, 'buy'),
+            signal('old-show', 'bad', 'old', start + 1, 'shown', 3),
+            signal('old-buy', 'bad', 'bad-visitor', start + 3, undefined, 3, 'buy'),
+            signal('other-flag', 'bad', 'wrong-flag', start + 1, 'shown', 4, '$version', 'upsell'),
+            signal('before-show', 'bad', 'bad-visitor', start, undefined, 4, 'buy'),
+            signal('after-window', 'bad', 'bad-visitor', now, undefined, 5, 'buy'),
+            signal('failed', 'bad', 'failed', start + 1, 'couldnt_show'),
+            signal('failed-buy', 'bad', 'failed', start + 3, undefined, 4, 'buy'),
+        ]);
+        const scope = { key: 'checkout', firstRevision: 4, lastRevision: 5 };
+        const gap = { reason: 'collector-away' as const, since: start + 10 };
+        const result = await store.queryVersionComparison({
+            partition, flag: scope, readAt: now, enrollmentStartsAt: start, enrollmentEndsAt: now, evidenceEndsAt: now,
+            versions: [{ version: 'good' }, { version: 'bad' }],
+            goal: { id: 'buy', kind: 'rate', direction: 'higher', unit: 'share', step: { event: 'buy' }, windowMs: minute },
+            furtherGoals: [], limits: [], gaps: [gap],
+        });
+        expect(result).toMatchObject({
+            flag: scope, gaps: [gap],
+            versions: [{ version: 'good', displayed: 9, couldntShow: 0 }, { version: 'bad', displayed: 1, couldntShow: 1 }],
+            goals: [{ versions: [{ version: 'good', n: 9, value: 1 }, { version: 'bad', n: 1, value: 0 }] }],
+        });
+    });
+
+    it.each([
+        { total: 14, errors: 5, judgment: 'worse' },
+        { total: 3, errors: 0, judgment: 'uncertain' },
+    ])('judges a rollout guard for $errors of $total visitors without whole-site errors', async ({ total, errors, judgment }) => {
+        const { store } = fixture;
+        const visits = (version: string, count: number, failed: number): AnalyticsEventV1[] =>
+            Array.from({ length: count }, (_, index) => {
+                const visitorId = version + index;
+                const context = { kind: 'flag' as const, key: 'checkout', revision: 4, version, visitorId };
+                const shown = { id: visitorId, name: '$version', at: start + 1,
+                    versionContext: [{ ...context, outcome: 'shown' as const }] };
+                const error = { id: visitorId + '-error', name: 'failed', at: start + 2, versionContext: [context] };
+                return index < failed ? [shown, error] : [shown];
+            }).flat();
+        await store.ingest(partition, [...visits('old', 1310, 6), ...visits('new', total, errors)]);
+        const input = {
+            partition, flag: { key: 'checkout', firstRevision: 4, lastRevision: 4 },
+            readAt: now, enrollmentStartsAt: start, enrollmentEndsAt: now, evidenceEndsAt: now,
+            versions: [{ version: 'old' }, { version: 'new' }], furtherGoals: [],
+            gaps: [{ reason: 'rollback' as const, since: start + 10 }],
+        };
+        const before = fixture.queryCount();
+        const reading = await store.queryVersionComparison({ ...input, limits: [{ permittedWorsening: 0,
+            measure: { id: 'errors', direction: 'lower', unit: 'share', kind: 'rate', step: { event: 'failed' }, windowMs: minute },
+        }] });
+        expect(fixture.queryCount() - before).toBe(1);
+        expect(reading).toMatchObject({ gaps: input.gaps,
+            limits: [{ judgment, versions: [{ version: 'old', n: 1310, value: 6 / 1310 },
+                { version: 'new', n: total, value: errors / total }] }],
+        });
+        expect(await store.queryVersionComparison({ ...input, limits: [] })).toMatchObject({
+            versions: [{ version: 'old', displayed: 1310 }, { version: 'new', displayed: total }],
+            limits: [],
+        });
+    });
+
     it('attributes accepted events across midnight and sign-in once per test and excludes the exact cutoff', async () => {
         const { store } = fixture;
         const midnight = Date.UTC(2026, 11, 2);
@@ -360,9 +434,11 @@ function storeContract(open: () => Promise<StoreFixture>) {
         expect(result.goals[0]?.versions.map(({ value }) => value)).toEqual([28 / 280, 93 / 168, 70 / 112]);
     });
 
-    it('erases pseudonymous browser arrivals and preserves a second person through HTTP ingest', async () => {
+    it.each(['test', 'flag'] as const)('erases pseudonymous %s arrivals and preserves a second person through HTTP ingest', async kind => {
         const { store } = fixture;
-        const pin = { kind: 'test' as const, testId: 'purchase', round: 1, allocationRevision: 1, version: 'A', visitorId: 'visitor' };
+        const pin = kind === 'test'
+            ? { kind, testId: 'purchase', round: 1, allocationRevision: 1, version: 'A', visitorId: 'visitor' }
+            : { kind, key: 'purchase', revision: 1, version: 'A', visitorId: 'visitor', outcome: 'assigned' as const };
         const actor = { id: 'signed', at: start + 3, name: '$identify', actorId: 'person', versionContext: [pin] };
         const second = { id: 'second', at: start + 4, name: 'buy', actorId: 'a'.repeat(64), versionContext: [pin] };
         const visits = [
@@ -392,10 +468,12 @@ function storeContract(open: () => Promise<StoreFixture>) {
             expect(await signedIn.json()).toMatchObject({ accepted: 2 });
 
             const before = await store.exportEvents({ ...window(), limit: 20 });
+            if (before.format !== 'json') throw new Error('Expected JSON export');
             expect(before.events.filter(({ id }) => visits.some(visit => visit.id === id)))
                 .toEqual(visits.map(({ id }) => expect.objectContaining({ id, actorId: expect.stringMatching(/^[a-f0-9]{64}$/u) })));
             const { deleted } = await store.deleteActor(partition, 'person');
             const remaining = await store.exportEvents({ ...window(), limit: 20 });
+            if (remaining.format !== 'json') throw new Error('Expected JSON export');
             expect({ deleted, actors: remaining.events.map(({ id, actorId }) => ({ id, actorId })) })
                 .toEqual({ deleted: 4, actors: [{ id: second.id, actorId: second.actorId }] });
             expect(await store.deleteActor(partition, 'person')).toEqual({ deleted: 0 });
@@ -424,6 +502,7 @@ function storeContract(open: () => Promise<StoreFixture>) {
 
         const result = await store.deleteActor(partition, 'first-person');
         const remaining = await store.exportEvents({ ...window(), limit: 20 });
+        if (remaining.format !== 'json') throw new Error('Expected JSON export');
         expect(remaining.events.map(({ id }) => id).sort()).toEqual(['anonymous-unlinked', 'second-linked', 'second-unlinked']);
         expect(result).toEqual({ deleted: 4 });
     });

@@ -12,10 +12,14 @@ export { ANALYTICS_CAMPAIGN_KEYS, campaignKeys, campaignLabel, sanitizeAnalytics
 export type AnalyticsScalar = string | number | boolean;
 export type AnalyticsProperties = Readonly<Record<string, unknown>>;
 
+export type AnalyticsVersionOutcome = 'assigned' | 'shown' | 'couldnt_show';
+
 export type AnalyticsVersionContext = Readonly<
   | { kind: 'test'; testId: string; round: number; allocationRevision: number; version: string; visitorId: string;
-      outcome?: 'assigned' | 'shown' | 'couldnt_show' }
-  | { kind: 'flag'; key: string; revision: number; version: string }
+      outcome?: AnalyticsVersionOutcome }
+  | ({ kind: 'flag'; key: string; revision: number; version: string } & (
+      { visitorId: string; outcome: AnalyticsVersionOutcome } | { visitorId?: never; outcome?: never }
+    ))
 >;
 export type AnalyticsCaptureOptions = Readonly<{ actorId?: string; versionContext?: readonly AnalyticsVersionContext[] }>;
 

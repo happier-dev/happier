@@ -1,4 +1,4 @@
-import { DEPLOYMENT_VERSION_TEST_RUNNING_REASON_V1 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
+import { DEPLOYMENT_VERSION_STEP_CHECK_UNAVAILABLE_REASON_V1, DEPLOYMENT_VERSION_TEST_RUNNING_REASON_V1 } from '@happier-dev/protocol/deployments/deploymentVersionRefusalsV1';
 import { ActionApprovalRequestCreatedResultSchema, isActionOutcomeUnknownErrorCodeV1, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import type { DeploymentVersionEffectResult, DeploymentVersionRefusal } from './deploymentVersionViews';
@@ -32,8 +32,9 @@ export async function settleDeploymentVersionActionResult(result: ActionExecuteR
     const code = result.errorCode;
     switch (code) {
         case 'deployment_conflict':
-            if (readRecord(result.details).reason === DEPLOYMENT_VERSION_TEST_RUNNING_REASON_V1) {
-                return { status: 'refused', reason: 'testRunning', code, failure: result };
+            switch (readRecord(result.details).reason) {
+                case DEPLOYMENT_VERSION_TEST_RUNNING_REASON_V1: return { status: 'refused', reason: 'testRunning', code, failure: result };
+                case DEPLOYMENT_VERSION_STEP_CHECK_UNAVAILABLE_REASON_V1: return { status: 'refused', reason: 'stepCheckAway', code, failure: result };
             }
             await refresh();
             return { status: 'changedMeanwhile', code, failure: result };

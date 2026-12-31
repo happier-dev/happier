@@ -49,6 +49,10 @@ describe('Home-qualified Inbox focus', () => {
             kind: 'environment', projectSourceId: 'source', environmentId: 'production', lens: 'tests',
             key: 'offer%/new', round: 2,
         });
+        // A step of a flag that went back by itself has no test to open.
+        const back = createAccountNoticeArtifactFixture({ header: { source: { ...source, warning: 'stepGuardRestored' }, page, type: 'update' } }).header;
+        expect(readDeploymentInsightsPath(new URL(resolveInboxItemPageRoute(focus, { notice: back }), 'https://happier.test').searchParams.get('deploymentInsights') ?? ''))
+            .toEqual({ kind: 'environment', projectSourceId: 'source', environmentId: 'production', lens: 'flags', key: 'offer%/new' });
         expect(resolveInboxItemPageRoute({ ...focus, serverId: 'other-home' }, { notice: header })).toContain('/inbox?item=');
         expect(AccountNoticeArtifactBodyV1Schema.safeParse({ v: 1, source, type: 'decision', resolved: false,
             page: { ...page, round: 0 } }).success).toBe(false);

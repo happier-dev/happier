@@ -51,7 +51,9 @@ const analyticsVersionOutcome = z.enum(['assigned', 'shown', 'couldnt_show']);
 const analyticsVersionContext = z.discriminatedUnion('kind', [
     z.strictObject({ kind: z.literal('test'), testId: text, round: integer, allocationRevision: integer,
         version: text, visitorId: text, outcome: z.optional(analyticsVersionOutcome) }),
-    z.strictObject({ kind: z.literal('flag'), key: text, version: text, revision: integer }),
+    z.strictObject({ kind: z.literal('flag'), key: text, version: text, revision: integer,
+        visitorId: z.optional(text), outcome: z.optional(analyticsVersionOutcome) })
+        .check(z.refine(entry => (entry.visitorId === undefined) === (entry.outcome === undefined))),
 ]);
 const versionContext = z.optional(z.array(analyticsVersionContext).check(z.refine(entries => {
     const keys = entries.map(entry => entry.kind === 'test' ? `test:${entry.testId}` : `flag:${entry.key}`);
@@ -240,14 +242,18 @@ export const AnalyticsVersionComparisonMeasureV1Schema = projectZodProtocolSchem
 export const AnalyticsVersionComparisonMeasureKindV1Schema = projectZodProtocolSchema(
     z.enum(versionMeasureKinds),
 );
-const versionGap = z.strictObject({
+export const AnalyticsVersionComparisonGapV1Schema = z.strictObject({
     reason: z.enum(['retention', 'monthly-allowance', 'collector-away', 'rollback', 'move', 'answer-refused']),
     since: integer, until: z.optional(integer),
 });
+export const AnalyticsVersionComparisonLimitV1Schema = z.strictObject({
+    measure: versionMeasure, permittedWorsening: z.number().check(z.nonnegative()),
+});
+export const AnalyticsVersionComparisonLimitJudgmentV1Schema = z.enum(['within', 'worse', 'uncertain']);
 const comparisonOperands = {
     versions: z.array(z.strictObject({ version: text, share: positive, needed: z.nullable(positive) })).check(z.minLength(2)),
     goal: versionMeasure, furtherGoals: z.array(versionMeasure),
-    limits: z.array(z.strictObject({ measure: versionMeasure, permittedWorsening: z.number().check(z.nonnegative()) })),
+    limits: z.array(AnalyticsVersionComparisonLimitV1Schema),
 };
 export const AnalyticsVersionComparisonOperandsV1Schema = projectZodProtocolSchema(z.strictObject(comparisonOperands));
 export type VersionComparisonOperandsV1 = ReturnType<typeof AnalyticsVersionComparisonOperandsV1Schema.parse>;
@@ -256,7 +262,7 @@ const versionComparisonFields = {
     enrollmentStartsAt: integer, enrollmentEndsAt: integer, evidenceEndsAt: integer,
     state: z.enum(['running', 'stopped']), mode: z.enum(['concurrent', 'sequential']),
     ...comparisonOperands,
-    gaps: z.array(versionGap),
+    gaps: z.array(AnalyticsVersionComparisonGapV1Schema),
 };
 const boundVersionComparison = z.strictObject(versionComparisonFields);
 const validComparison = z.refine<z.infer<typeof boundVersionComparison>>((input) => {
@@ -299,7 +305,7 @@ const comparisonResult = z.strictObject({
     testId: text, round: integer, allocationRevision: integer, readAt: integer,
     case: z.enum(['collecting', 'last-visitors', 'one-winner', 'several-winners', 'too-close', 'too-few',
         'limit-uncertain', 'limit-exceeded', 'stopped', 'uneven', 'display-gap', 'missing-evidence', 'in-order', 'exploratory']),
-    keepVersion: z.nullable(text), qualifyingVersions: z.array(text), gaps: z.array(versionGap),
+    keepVersion: z.nullable(text), qualifyingVersions: z.array(text), gaps: z.array(AnalyticsVersionComparisonGapV1Schema),
     versions: z.array(z.strictObject(versionCounts)),
     arrival: z.array(z.strictObject({ version: text, pValue: z.number(), threshold: z.number() })),
     display: z.array(z.strictObject(contrast)),
@@ -308,7 +314,7 @@ const comparisonResult = z.strictObject({
         series: z.optional(z.array(z.strictObject({ at: integer, evidence: cohortEvidence, versions: measureResult.versions }))),
     })),
     limits: z.array(z.strictObject({ ...measureResult, permittedWorsening: z.number(),
-        contrasts: z.array(z.strictObject({ ...contrast, judgment: z.enum(['within', 'worse', 'uncertain']) })) })),
+        contrasts: z.array(z.strictObject({ ...contrast, judgment: AnalyticsVersionComparisonLimitJudgmentV1Schema })) })),
     cohorts: z.array(z.strictObject({ at: integer, evidence: cohortEvidence,
         versions: z.array(z.strictObject({ ...versionCounts, waiting: integer, goal: z.nullable(z.number()) })) })),
 });

@@ -3,20 +3,29 @@ import { findLastIndex } from '../../../../utils/findLast';
 
 import type { DeploymentVersionAudienceChange, DeploymentVersionAudienceView, DeploymentVersionView } from './deploymentVersionViews';
 import { FLAG_PLACES, flagPlaceShare } from './flagPlaces';
+import { goesOnByItself, type FlagGuards } from './flagGuards';
 import { servedChangeId } from './servedChange';
+import { TEST_DAY_MS } from './testPlan';
 
 const audienceLinePercents = FLAG_PLACES.map(flagPlaceShare).filter(percent => percent > 0);
 
 export function planDeploymentVersionAudienceMove(
-    { serving }: Pick<DeploymentVersionView, 'serving'>,
+    version: Pick<DeploymentVersionView, 'serving' | 'steps'>,
     audience: DeploymentVersionAudienceView,
+    /** What looks after the step and whether it goes on by itself; without them it stays as it was saved. */
+    chosen: Readonly<{ guards?: FlagGuards; automatic?: boolean }> = {},
 ): DeploymentVersionAudienceChange {
+    const { serving, steps: saved } = version;
     if (audience.groups.length || !audienceLinePercents.includes(audience.share)) return { audience };
     const versionId = servedChangeId(serving);
     if (versionId === null) return { audience };
     const rules = projectDeploymentVersionAudienceRules(serving.rules, versionId, audience);
     const rule = rules.find(rule => !rule.off && rule.versionId === versionId && (rule.kind === 'share' || rule.kind === 'everyone'));
-    return rule ? { rules, steps: { ruleId: rule.id, versionId, percents: [...audienceLinePercents] } } : { rules };
+    if (!rule) return { rules };
+    const guards = chosen.guards ?? saved?.guards ?? [];
+    const steps = { ruleId: rule.id, versionId, percents: [...audienceLinePercents],
+        ...(guards.length > 0 ? { guards: guards.map(({ measure, permittedWorsening }) => ({ measure, permittedWorsening })) } : {}) };
+    return { rules, steps: chosen.automatic ?? goesOnByItself(version) ? { ...steps, advance: 'automatic', dueAtMs: Date.now() + TEST_DAY_MS } : steps };
 }
 
 export function readDeploymentVersionStepControls({ serving, steps }: Pick<DeploymentVersionView, 'serving' | 'steps'>) {

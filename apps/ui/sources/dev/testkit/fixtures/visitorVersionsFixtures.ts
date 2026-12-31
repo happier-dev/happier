@@ -1,5 +1,6 @@
 import { pictureBinding, type TakenPicture, type VersionPictureBinding } from '@/components/projects/deployments/versions/versionPictureBinding';
 import type { DeploymentVersionRuleV1 } from '@happier-dev/protocol';
+import type { DeploymentVersionStepsInputV1 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
 import { AnalyticsVersionComparisonResultV1Schema } from '@happier-dev/protocol/deployments/telemetryAnalyticsV1';
 
 import type { DeploymentChangeView, DeploymentVersionActions, DeploymentVersionChoiceView, DeploymentVersionDraftView, DeploymentVersionTestView, DeploymentVersionView } from '@/components/projects/deployments/versions/deploymentVersionViews';
@@ -48,6 +49,26 @@ export function createVisitorSteps(version: DeploymentVersionView, before: NonNu
     const percents = [10, 50, 100];
     const at = percents.indexOf(version.audience.share);
     return { ...version, steps: { ruleId: 'share', versionId: version.choices[1]!.id, percents, advance: 'manual', activeIndex: at < 0 ? null : at, restore: before, hold: null } };
+}
+
+const guardMeasure = (index: number, event: string, direction: 'higher' | 'lower') =>
+    ({ kind: 'rate' as const, id: `limit:${index}`, unit: 'rate', direction, windowMs: 7 * 24 * HOUR, step: { event } });
+
+/** A step that is looked after, or went back by itself: errors and orders of the people in it. */
+export function createGuardedSteps(version: DeploymentVersionView, input: Readonly<{ automatic?: boolean; hold?: NonNullable<DeploymentVersionView['steps']>['hold']; looked?: boolean; guards?: NonNullable<DeploymentVersionStepsInputV1['guards']> }> = {}): DeploymentVersionView {
+    const { automatic = false, hold = null, looked = true } = input, restored = hold === 'restored';
+    const [original, challenger] = [version.choices[0]!.id, version.choices[1]!.id];
+    const reading = (index: number, event: string, direction: 'higher' | 'lower', judgment: 'within' | 'worse' | 'uncertain', old: readonly [number, number], next: readonly [number, number]) => {
+        const measure = guardMeasure(index, event, direction);
+        return { measure, permittedWorsening: 0.01, last: looked && hold !== 'evidence_gap' ? { measure, judgment,
+            original: { versionId: original, value: old[0] / old[1], people: old[1] }, challenger: { versionId: challenger, value: next[0] / next[1], people: next[1] } } : null };
+    };
+    const { steps, ...rest } = createVisitorSteps(version, restored ? null : { kind: 'off' });
+    return { ...rest, supportsSteps: true, supportsStepGuards: true, publishedAtMs: VISITOR_VERSIONS_NOW - 48 * HOUR, steps: { ...steps!, hold, advance: automatic ? 'automatic' : 'manual',
+        ...(automatic && !restored ? { dueAtMs: VISITOR_VERSIONS_NOW + 23 * HOUR } : {}),
+        guards: input.guards ? input.guards.map((guard) => ({ ...guard, last: null })) : restored ? [reading(0, 'exception', 'lower', 'worse', [1, 129], [5, 14]), reading(1, 'order_placed', 'higher', 'uncertain', [37, 129], [4, 14])]
+            : [reading(0, 'exception', 'lower', 'uncertain', [1, 159], [0, 18]), reading(1, 'order_placed', 'higher', 'uncertain', [46, 159], [6, 18])],
+        lookedAtMs: looked ? VISITOR_VERSIONS_NOW - 0.4 * HOUR : null, nextLookAtMs: restored || (input.guards?.length === 0 && !automatic) ? null : VISITOR_VERSIONS_NOW + 0.6 * HOUR } };
 }
 
 export function createVisitorTest(state: DeploymentVersionTestView['state'], versions: readonly DeploymentVersionChoiceView[] = BASKET_WORDS): DeploymentVersionTestView {

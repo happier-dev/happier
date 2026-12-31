@@ -13,7 +13,7 @@ import type { CountedStartFilterRefusal, DeploymentVersionChoiceView } from './d
 import { SentenceLine, SentenceMenu } from './SentenceMenu';
 import { StartLine } from './StartLine';
 import { daysWords, TestLength, weeksWords } from './TestLength';
-import { LONG_TEST_WEEKS, type TestDates, type TestEstimate, type TestLimitPlan, type TestPlan, type TestStartNumbers, type TestTraffic } from './testPlan';
+import { limitOfEvent, LONG_TEST_WEEKS, type TestDates, type TestEstimate, type TestLimitPlan, type TestPlan, type TestStartNumbers, type TestTraffic } from './testPlan';
 import { VersionEffectLine, VersionNotes, type VersionNote } from './VersionNotes';
 import { versionLetter, versionName } from './versionWords';
 
@@ -150,7 +150,7 @@ export const TestStartPlan = React.memo(function TestStartPlan({ plan, numbers, 
                             items={numbers.events.filter((candidate) => candidate.name !== plan.goal.event && !plan.limits.some((limit) => limit.id === `event:${candidate.name}`)).map((candidate) => ({ id: candidate.name, title: candidate.title }))}
                             onSelect={(id) => {
                                 const added = numbers.events.find((candidate) => candidate.name === id);
-                                if (added) onChange({ ...plan, limits: [...plan.limits, { id: `event:${id}`, title: added.title, kind: 'event', event: id, allowed: 1 }] });
+                                if (added) onChange({ ...plan, limits: [...plan.limits, limitOfEvent(added)] });
                             }} />
                     </View>
                 </StartLine>

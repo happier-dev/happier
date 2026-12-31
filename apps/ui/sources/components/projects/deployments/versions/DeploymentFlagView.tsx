@@ -17,7 +17,7 @@ import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { Text } from '@/components/ui/text/Text';
 import { Modal } from '@/modal';
 import { t } from '@/text';
-import { formatCalendarDate } from '@/utils/datetime/cachedIntlFormatters';
+import { formatCalendarDate, formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { formatMoment } from '@/utils/datetime/formatMoment';
 
 import { Crowd } from './Crowd';
@@ -27,26 +27,33 @@ import { planDeploymentVersionAudienceMove, readDeploymentVersionStepControls } 
 import { audienceAt, FLAG_PLACES, flagPlaceEffect, flagPlaceName, flagPlaceShare, flagPosition, hasChosen, hasNames, type FlagPlace } from './flagPlaces';
 import { FlagAbout, type FlagCodeLine, type FlagPageChange } from './FlagAbout';
 import { FlagFaces } from './FlagFaces';
+import { FlagGuardBand, FlagGuardReport, FlagGuardSentence } from './FlagGuard';
+import { flagGuardChoices, goesOnByItself, guardTitles, stepLooksOn, type FlagGuards, nameInSentence } from './flagGuards';
 import { FlagPanel, SIDE_GAP_PHONE_PX, SIDE_GAP_PX } from './FlagPanel';
 import { flagTidy } from './flagTidy';
 import { servedChoice } from './servedChange';
 import { NumberStepper } from './NumberStepper';
 import { TestLinks, VersionDesignLink } from './TestLinks';
 import type { TestMakingFacts } from './TestMaking';
+import { TEST_DAY_MS, type TestStartNumbers } from './testPlan';
 import { testMakingLinks, TestNextStepLine, testNextStepAction } from './TestNextStepLine';
 import { useNarrowPage } from './useNarrowPage';
-import { useVersionEffect } from './useVersionEffect';
+import { useVersionEffect, versionEffectNote } from './useVersionEffect';
 import { VersionEffectLine, VersionNotes, type VersionNote } from './VersionNotes';
 import { Icon } from '@/components/ui/icons/Icon';
 import { audienceWords, backWords, changeTitle, offForWords, offInTest, ruleWords, versionLetter, versionName, versionTestHolds } from './versionWords';
 
-const DAY_MS = 86_400_000;
+/** When a step comes. On a phone the clock stands under the day, so two dates beside each other don't meet. */
+function stepMoment(atMs: number, phone: boolean): string {
+    if (!phone) return formatWithCachedDateTimeFormatter(atMs, undefined, { weekday: 'long', hour: 'numeric', minute: '2-digit' });
+    return `${formatWithCachedDateTimeFormatter(atMs, undefined, { weekday: 'short' })}\n${formatWithCachedDateTimeFormatter(atMs, undefined, { timeStyle: 'short' })}`;
+}
 
 function lastAskedWords(day: string | null, nowMs: number): string {
     if (day === null) return t('visitorVersions.notSeenYet');
     const today = new Date(nowMs).toISOString().slice(0, 10);
     if (day === today) return t('visitorVersions.lastAskedToday');
-    if (day === new Date(nowMs - DAY_MS).toISOString().slice(0, 10)) return t('visitorVersions.lastAskedYesterday');
+    if (day === new Date(nowMs - TEST_DAY_MS).toISOString().slice(0, 10)) return t('visitorVersions.lastAskedYesterday');
     return formatCalendarDate(new Date(`${day}T12:00:00`), undefined, nowMs);
 }
 
@@ -55,7 +62,7 @@ const NO_CLOSED: readonly DeploymentClosedEnvironmentView[] = [];
 const NO_HISTORY: readonly DeploymentVersionHistoryView[] = [];
 
 /** One flag: what it shows, who gets it in each Environment, and one line to move it on. */
-export const DeploymentFlagView = React.memo(function DeploymentFlagView({ change, environmentId, actions, nowMs, onBack, onSelectEnvironment, closedEnvironments = NO_CLOSED, complete = closedEnvironments.length === 0, groups = NO_GROUPS, groupsAgain, onSetUpGroups, us, history = NO_HISTORY, historyAgain, code = null, pageChange, onWhy, onTryWithVisitors, onRemoveFromCode, making: made, onOpenPage, onOpenTest, onOpenApproval }: Readonly<{
+export const DeploymentFlagView = React.memo(function DeploymentFlagView({ change, environmentId, actions, nowMs, onBack, onSelectEnvironment, closedEnvironments = NO_CLOSED, complete = closedEnvironments.length === 0, groups = NO_GROUPS, groupsAgain, onSetUpGroups, us, history = NO_HISTORY, historyAgain, code = null, pageChange, onWhy, onTryWithVisitors, onRemoveFromCode, guarding: looked, onLookInto, onTurnOnInsights, making: made, onOpenPage, onOpenTest, onOpenApproval }: Readonly<{
     change: DeploymentChangeView;
     environmentId: string;
     actions: Pick<DeploymentVersionActions, 'setAudience' | 'turnOff' | 'save' | 'keepOnPurpose'>;
@@ -83,6 +90,11 @@ export const DeploymentFlagView = React.memo(function DeploymentFlagView({ chang
     /** Opens a test from who sees it now. */
     onTryWithVisitors?: () => void;
     onRemoveFromCode?: () => void;
+    /** What a step can be checked with here; undefined while it is read, null where nothing can be read. */
+    guarding?: Readonly<{ counted: boolean; numbers: TestStartNumbers | null | undefined }>;
+    /** An agent finds out why a step went back or has no numbers. */
+    onLookInto?: () => void;
+    onTurnOnInsights?: () => void;
     /** Where the change is being made and what comes next. */
     making?: TestMakingFacts;
     /** Opens the page so that it knows this person on this device. */
@@ -167,9 +179,24 @@ export const DeploymentFlagView = React.memo(function DeploymentFlagView({ chang
         if (Number.isFinite(next)) tryNumber(next);
         else setNote({ tone: 'refused', text: t('visitorVersions.notANumber') });
     };
-    const apply = (place: FlagPlace) => void run('audience', () => place === 'nobody'
-        ? actions.turnOff({ environmentId: version.environmentId, key, expectedRevision: revision })
-        : actions.setAudience({ environmentId: version.environmentId, key, expectedRevision: revision, ...planDeploymentVersionAudienceMove(version, audienceAt(place, audience)) }));
+    // A page changed by hand has a line of its own, and an older Home can't look after a step.
+    const guarding = pageChange || !version.supportsStepGuards ? undefined : looked;
+    const numbers = guarding?.numbers;
+    const { choices: guardChoices, usual } = React.useMemo(() => flagGuardChoices(numbers), [numbers]);
+    const titles = React.useMemo(() => guardTitles(version, looked?.numbers), [looked?.numbers, version]);
+    // The first step is looked after without asking, as soon as it is known what can be.
+    const unasked = guarding?.counted && !version.steps ? usual : [];
+    const setLine = (next: DeploymentVersionAudienceView, chosen?: Readonly<{ guards?: FlagGuards; automatic?: boolean }>) =>
+        actions.setAudience({ environmentId: version.environmentId, key, expectedRevision: revision, ...planDeploymentVersionAudienceMove(version, next, chosen) });
+    const apply = (place: FlagPlace) => void run('audience', async () => {
+        if (place === 'nobody') return actions.turnOff({ environmentId: version.environmentId, key, expectedRevision: revision });
+        const next = audienceAt(place, audience);
+        return setLine(next, unasked.length > 0 ? { guards: unasked } : undefined);
+    }).then((result) => {
+        // Nobody asked for the check, so the step itself isn't held up by it.
+        if (unasked.length > 0 && result?.status === 'refused' && result.reason === 'stepCheckAway') return run('audience', () => setLine(audienceAt(place, audience), { guards: [] }))
+            .then((again) => { if (again?.status === 'done') setNote(versionEffectNote(result, version.environmentName)); });
+    });
     // The Home keeps the version and the share from before the last step. Going back to nobody is Turn off.
     const { restore } = readDeploymentVersionStepControls(version);
     const earlier = version.steps?.restore ?? null;
@@ -238,6 +265,16 @@ export const DeploymentFlagView = React.memo(function DeploymentFlagView({ chang
     const effect = target ? flagPlaceEffect(target, audience) : null;
     const testUntil = version.test?.state === 'running' ? version.test.resultOnMs : null;
     const oldName = versionName(original);
+    const old = nameInSentence(original);
+    const some = !version.off && !testRuns && audience.share > 0 && audience.share < 100;
+    const byItself = !testRuns && goesOnByItself(version);
+    // A share between the places, or one with groups, has no steps to look after.
+    const guarded = some && guarding?.counted && numbers !== null && !draft && number === null && planDeploymentVersionAudienceMove(version, audience).steps ? guarding : null;
+    const uncounted = some && guarding?.counted === false && !draft && number === null;
+    const dueAtMs = byItself && !draft && version.steps?.hold !== 'evidence_gap' && version.steps?.hold !== 'evidence_unavailable' ? version.steps?.dueAtMs ?? 0 : 0;
+    /** When it comes to a place by itself; each step waits a day. */
+    const comesAt = (index: number) => dueAtMs > nowMs && index > position
+        ? stepMoment(dueAtMs + (index - Math.floor(position) - 1) * TEST_DAY_MS, phone) : null;
     // While the change isn't online yet, that is the page's one button; moving the line makes that press the main one again.
     const nextStep = making && !draft ? testNextStepAction(making.nextStep) : undefined;
     const notes: VersionNote[] = [];
@@ -249,6 +286,7 @@ export const DeploymentFlagView = React.memo(function DeploymentFlagView({ chang
         notes.unshift({ id: `other:${rule.id}`, icon: 'users', text: `${ruleWords(rule, version)}: ${(choices[at] && versionName(choices[at])) || versionLetter(at)}` });
     }
     const offFor = offForWords(version);
+    if (uncounted) notes.unshift({ id: 'insights', icon: 'chart-line', text: t('visitorVersions.guardInsightsOff'), ...(onTurnOnInsights ? { action: { label: t('visitorVersions.turnOnInsights'), onPress: onTurnOnInsights } } : {}) });
     if (offFor) notes.unshift({ id: 'offFor', icon: 'minus-circle', text: t('visitorVersions.offForLine', { who: offFor }) });
     if (testRuns) notes.unshift({ id: 'off', icon: 'arrow-counter-clockwise', text: t(version.off ? 'visitorVersions.offBackAll' : 'visitorVersions.offBackThese') });
     if (onOpenPage && audience.us && !version.off && !testRuns && audience.share < 100) notes.unshift({ id: 'known', icon: 'user-circle', text: t('visitorVersions.openOnce'), ...(pageChange ? { action: { label: t('visitorVersions.openToLook'), onPress: onOpenPage } } : {}) });
@@ -262,6 +300,7 @@ export const DeploymentFlagView = React.memo(function DeploymentFlagView({ chang
                     {...(menu.length > 0 ? { menu: <PageHeaderMenu testID="visitor-flag.menu" actions={menu} /> } : {})} />
                 <ItemGroup surface="none" header="none"><BareSectionContent>
                     <View style={styles.page}>
+                        <FlagGuardBand version={version} nowMs={nowMs} titles={titles} old={old} onLookInto={onLookInto} />
                         {phone && (environments || somebody) ? <View style={styles.headPhone}>{environments}{somebody}</View> : null}
                         <VersionEffectLine note={note} onOpenApproval={onOpenApproval} />
                         {making ? <TestNextStepLine making={making} startable={Boolean(onTryWithVisitors) && !testRuns} action={phone ? nextStep : undefined} /> : null}
@@ -282,14 +321,16 @@ export const DeploymentFlagView = React.memo(function DeploymentFlagView({ chang
                                             onValueChange={(value) => pick(FLAG_PLACES[Math.round(value)]!)} disabled={busy !== null}
                                             accessibilityLabel={t('visitorVersions.whoSees', { name: changeTitle(change) })} formatValueText={(value) => flagPlaceName(FLAG_PLACES[Math.round(value)]!, named)} />
                                     </View>
-                                    <View style={phone ? styles.placesPhone : styles.places}>
+                                    <View style={[phone ? styles.placesPhone : styles.places, dueAtMs > nowMs ? phone ? styles.placesDatedPhone : styles.placesDated : null]}>
                                         {FLAG_PLACES.map((place, index) => {
                                             const now = draft ? draft === place : position === index;
+                                            const comes = comesAt(index);
                                             return (
                                                 <Pressable key={place} testID={`visitor-flag.place.${place}`} accessibilityRole="button" accessibilityState={{ selected: now }}
                                                     disabled={busy !== null} onPress={() => pick(place)}
-                                                    accessibilityLabel={flagPlaceName(place, named)} style={[styles.place, { left: `${index * 25}%` }]}>
+                                                    accessibilityLabel={[flagPlaceName(place, named), comes?.replace('\n', ' ')].filter(Boolean).join(', ')} style={[styles.place, { left: `${index * 25}%` }]}>
                                                     <Text variant="body" emphasis="medium" style={{ color: now ? theme.colors.text.primary : theme.colors.text.secondary }} numberOfLines={1}>{flagPlaceName(place, named, phone)}</Text>
+                                                    {comes ? <Text testID={`visitor-flag.comes.${place}`} variant="meta" style={[styles.comes, phone ? null : styles.comesWide, !phone && place === 'everybody' ? styles.comesLast : null]} numberOfLines={phone ? 2 : 1}>{comes}</Text> : null}
                                                 </Pressable>
                                             );
                                         })}
@@ -298,12 +339,15 @@ export const DeploymentFlagView = React.memo(function DeploymentFlagView({ chang
                             )}
                             <View style={styles.footer}>
                             <View style={[styles.foot, phone ? styles.footPhone : null]}>
-                                <Text testID="visitor-flag.sentence" variant={quiet ? 'body' : 'reading'} style={[styles.sentence, quiet ? styles.sentenceQuiet : null]}>
-                                    {tested ? t('visitorVersions.offTestRuns') : testRuns ? testUntil === null ? t('visitorVersions.testDecides', { environment: version.environmentName })
-                                        : t('visitorVersions.testDecidesUntil', { environment: version.environmentName, when: formatCalendarDate(new Date(testUntil), undefined, nowMs) })
+                                {guarded ? <FlagGuardSentence version={version} choices={guardChoices} titles={titles} old={old}
+                                    onChange={({ guards, automatic }) => void run('steps', () => setLine(audience, { guards, automatic }))} />
+                                : <Text testID="visitor-flag.sentence" variant={quiet ? 'body' : 'reading'} style={[styles.sentence, quiet ? styles.sentenceQuiet : null]}>
+                                    {tested ? t('visitorVersions.offTestRuns') : testRuns ? [testUntil === null ? t('visitorVersions.testDecides', { environment: version.environmentName })
+                                        : t('visitorVersions.testDecidesUntil', { environment: version.environmentName, when: formatCalendarDate(new Date(testUntil), undefined, nowMs) }),
+                                        version.steps?.advance === 'automatic' && stepLooksOn(version) ? t('visitorVersions.guardAfterTest') : null].filter(Boolean).join(' ')
                                         : removes ? `${t('visitorVersions.everybodySince', { when: formatCalendarDate(new Date(version.publishedAtMs ?? version.changedAtMs), undefined, nowMs) })} ${oldName ? t('visitorVersions.oldInCode', { name: oldName }) : t('visitorVersions.oldOneInCode')}`
-                                        : number !== null ? t('visitorVersions.numberDraft') : draft && effect ? effect.sentence : pageChange && position <= 1 ? t(chosenOnly ? 'visitorVersions.lookAsThey' : 'visitorVersions.keptHere') : pageChange && share >= 100 ? t('visitorVersions.everybodyOnPage') : position === 0 ? t(serverOnly ? 'visitorVersions.offLineServer' : 'visitorVersions.offLine') : position <= 1 ? t(!audience.us ? 'visitorVersions.onlyChosen' : 'visitorVersions.lookFirst') : share >= 100 ? t('visitorVersions.everybodyNow') : pageChange ? t('visitorVersions.pullShare', { count: share }) : t('visitorVersions.goesOn')}
-                                </Text>
+                                        : number !== null ? t('visitorVersions.numberDraft') : draft && effect ? effect.sentence : pageChange && position <= 1 ? t(chosenOnly ? 'visitorVersions.lookAsThey' : 'visitorVersions.keptHere') : pageChange && share >= 100 ? t('visitorVersions.everybodyOnPage') : position === 0 ? t(serverOnly ? 'visitorVersions.offLineServer' : 'visitorVersions.offLine') : position <= 1 ? t(!audience.us ? 'visitorVersions.onlyChosen' : 'visitorVersions.lookFirst') : share >= 100 ? t('visitorVersions.everybodyNow') : pageChange ? t('visitorVersions.pullShare', { count: share }) : uncounted ? t(version.steps?.advance === 'automatic' ? 'visitorVersions.uncountedStaysAuto' : 'visitorVersions.uncountedStays', { count: share }) : t('visitorVersions.goesOn')}
+                                </Text>}
                                 {testRuns ? <RoundButton testID="visitor-flag.test" display="secondary" title={t('visitorVersions.openTest')} leading={<Icon name="flask" size={16} />} onPress={onOpenTest} />
                                     : number !== null ? <View style={phone ? styles.buttonsPhone : styles.buttons}>
                                         <RoundButton testID="visitor-flag.undo" style={grow} display="inverted" title={t('visitorVersions.pullBack')} disabled={busy !== null} onPress={() => setNumber(null)} />
@@ -315,7 +359,7 @@ export const DeploymentFlagView = React.memo(function DeploymentFlagView({ chang
                                         {draft ? <RoundButton testID="visitor-flag.undo" style={grow} display="inverted" title={t('visitorVersions.pullBack')} disabled={busy !== null} onPress={() => setDraft(null)} /> : null}
                                         {copyTo ? <RoundButton testID="visitor-flag.copy" style={grow} display="secondary" title={t('visitorVersions.copyToProduction')} loading={busy === 'copy'} onPress={() => void copyToProduction(copyTo)} />
                                             : removes ? <RoundButton testID="visitor-flag.removeOld" style={grow} title={t('visitorVersions.removeFromCode')} onPress={removes} />
-                                            : target && effect ? <RoundButton testID="visitor-flag.apply" style={grow} display={!draft && (nextStep || making?.nextStep.kind === 'running' || position === 0 || (share <= 0 && !audience.us)) ? 'secondary' : 'default'} title={effect.button} loading={busy === 'audience'} onPress={() => apply(target)} /> : null}
+                                            : target && effect && (draft || !byItself) ? <RoundButton testID="visitor-flag.apply" style={grow} display={!draft && (nextStep || making?.nextStep.kind === 'running' || position === 0 || (share <= 0 && !audience.us)) ? 'secondary' : 'default'} title={effect.button} loading={busy === 'audience'} disabled={guarding?.counted === true && numbers === undefined && !version.steps} onPress={() => apply(target)} /> : null}
                                     </View>}
                             </View>
                             {pageMore || (goBack && !removes) ? <View style={[styles.beyond, phone ? styles.beyondPhone : null]}>
@@ -325,9 +369,10 @@ export const DeploymentFlagView = React.memo(function DeploymentFlagView({ chang
                             </View> : null}
                             </View>
                         </FlagPanel>
+                        {testRuns || draft || (uncounted && version.steps?.hold !== 'restored') ? null : <FlagGuardReport version={version} nowMs={nowMs} titles={titles} onLookInto={onLookInto} onTryWithVisitors={startsHere ? undefined : onTryWithVisitors} />}
                         {made ? <TestLinks links={testMakingLinks(made)} /> : null}
                         <VersionNotes notes={notes} />
-                        <FlagAbout history={history} historyAgain={historyAgain} code={code} page={pageChange} asked={version.environmentName === version.environmentId ? null : { where: version.environmentName, when: lastAskedWords(version.lastAskedOnDay, nowMs) }} flagKey={key} nowMs={nowMs} onWhy={onWhy} />
+                        <FlagAbout history={history} historyAgain={historyAgain} code={code} page={pageChange} asked={version.environmentName === version.environmentId ? null : { where: version.environmentName, when: lastAskedWords(version.lastAskedOnDay, nowMs) }} flagKey={key} nowMs={nowMs} onWhy={onWhy} eventTitles={titles} />
                     </View>
                 </BareSectionContent></ItemGroup>
             </ItemList>
@@ -347,6 +392,12 @@ const styles = StyleSheet.create((theme) => ({
     trackPhone: { marginHorizontal: 11 },
     places: { height: 32, marginHorizontal: 34 },
     placesPhone: { height: 32, marginHorizontal: 20 },
+    placesDated: { height: 48 },
+    placesDatedPhone: { height: 62 },
+    comes: { color: theme.colors.text.secondary, textAlign: 'center' },
+    comesWide: { width: 140 },
+    // The last date stays inside the panel.
+    comesLast: { right: 14 },
     place: { position: 'absolute', top: 0, width: 120, marginLeft: -60, minHeight: 32, alignItems: 'center', paddingVertical: theme.space.s2 },
     foot: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s16, borderTopWidth: 1, borderTopColor: theme.colors.border.divider, paddingTop: theme.space.s14 },
     footPhone: { flexDirection: 'column', alignItems: 'stretch' },

@@ -393,11 +393,14 @@ export const AutomationCloudDeploymentVersionEffectTargetSchema = lazyZodSchema(
   key: z.string().check(z.minLength(1)),
   allocationRevision: z.number().check(z.int(), z.positive()),
   expectedRevision: z.number().check(z.int(), z.positive()),
-  intent: z.strictObject({
-    kind: z.literal('close'),
-    newVisitorsUntilMs: z.number().check(z.int(), z.nonnegative()),
-    resultOnMs: z.number().check(z.int(), z.nonnegative()),
-  }),
+  intent: z.discriminatedUnion('kind', [
+    z.strictObject({
+      kind: z.literal('close'),
+      newVisitorsUntilMs: z.number().check(z.int(), z.nonnegative()),
+      resultOnMs: z.number().check(z.int(), z.nonnegative()),
+    }),
+    z.strictObject({ kind: z.literal('step'), lookAtMs: z.number().check(z.int(), z.nonnegative()) }),
+  ]),
 }));
 export type AutomationCloudDeploymentVersionEffectTarget = z.infer<typeof AutomationCloudDeploymentVersionEffectTargetSchema>;
 

@@ -3,11 +3,12 @@ import { deploymentVersionCountedMeasureIdV1 as measureId, deploymentVersionCoun
 import type { VersionComparisonOperandsV1 } from '@happier-dev/protocol/deployments/telemetryAnalyticsV1';
 
 import { areTestSharesValid, estimateTestEnrollment } from './testEstimate';
-import { TEST_DAY_MS, testPlanDates, type TestDates, type TestPlan, type TestTraffic } from './testPlan';
+import { TEST_DAY_MS, testPlanDates, type TestDates, type TestLimitPlan, type TestPlan, type TestTraffic } from './testPlan';
 import type { DeploymentChangeView, DeploymentVersionView } from './deploymentVersionViews';
 import type { DeploymentTestReading } from './testReading';
 
 type Measure = VersionComparisonInputV1['goal'];
+type Limit = VersionComparisonInputV1['limits'][number];
 type Share = Readonly<{ versionId: string; percent: number }>;
 
 export type PreparedTestStart = Readonly<{
@@ -28,6 +29,26 @@ export function privateTestDraft({ title, sentence }: Pick<DeploymentChangeView,
         ...(pageAddress ? { pageAddress } : {}), ...(links ? { links } : {}), ...(pageEvents ? { pageEvents: [...pageEvents] } : {}),
         ...(pageEditor ? { pageEditor } : {}),
     } satisfies DeploymentVersionDraftV1;
+}
+
+/** One limit in the unit the Home judges it in. */
+export function comparisonLimit(limit: TestLimitPlan, index: number, windowMs: number): Limit {
+    const id = measureId.limit(index);
+    if (limit.kind === 'speed') {
+        const hasMeasurement = limit.event && limit.valueProperty;
+        return {
+            measure: {
+                kind: 'latency', id, unit: measureUnit.latency, direction: 'lower', windowMs, summary: 'mean',
+                step: hasMeasurement ? { event: limit.event! } : null,
+                valueProperty: hasMeasurement ? limit.valueProperty! : null,
+            },
+            permittedWorsening: limit.allowed,
+        };
+    }
+    return {
+        measure: { kind: 'rate', id, unit: measureUnit.rate, direction: limit.kind === 'errors' ? 'lower' : 'higher', windowMs, step: { event: limit.event! } },
+        permittedWorsening: limit.allowed / 100,
+    };
 }
 
 /** The first share is the tested rule's ordinary version, and traffic is for this plan's selected audience. */
@@ -53,25 +74,9 @@ export function prepareDeploymentTestStart(
         measures[id] = { kind: 'rate', title };
         return { kind: 'rate', id, unit: measureUnit.rate, direction: 'higher', windowMs, step: { event } };
     });
-    const limits = plan.limits.map((limit, index): VersionComparisonInputV1['limits'][number] => {
-        const id = measureId.limit(index);
-        if (limit.kind === 'speed') {
-            measures[id] = { kind: 'latency', title: limit.title };
-            const hasMeasurement = limit.event && limit.valueProperty;
-            return {
-                measure: {
-                    kind: 'latency', id, unit: measureUnit.latency, direction: 'lower', windowMs, summary: 'mean',
-                    step: hasMeasurement ? { event: limit.event! } : null,
-                    valueProperty: hasMeasurement ? limit.valueProperty! : null,
-                },
-                permittedWorsening: limit.allowed,
-            };
-        }
-        measures[id] = { kind: 'rate', title: limit.title };
-        return {
-            measure: { kind: 'rate', id, unit: measureUnit.rate, direction: limit.kind === 'errors' ? 'lower' : 'higher', windowMs, step: { event: limit.event! } },
-            permittedWorsening: limit.allowed / 100,
-        };
+    const limits = plan.limits.map((limit, index) => {
+        measures[measureId.limit(index)] = { kind: limit.kind === 'speed' ? 'latency' : 'rate', title: limit.title };
+        return comparisonLimit(limit, index, windowMs);
     });
     const versions = shares.filter(share => share.percent > 0).map(({ versionId, percent }, index) => ({
         version: versionId, share: Math.round(percent * 100), needed: enrollment?.needed[index] ?? null,

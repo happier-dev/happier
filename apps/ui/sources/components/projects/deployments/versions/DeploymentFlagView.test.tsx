@@ -22,7 +22,7 @@ const { VersionPicture } = await import('./VersionPicture');
 const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
 const { SafeExpoImage } = await import('@/components/ui/media/SafeExpoImage');
 const { StyleSheet } = await import('react-native');
-const { createComingPictures, createVisitorSteps, createVisitorTest, UNSEEN_PAGES } = await import('@/dev/testkit/fixtures/visitorVersionsFixtures');
+const { createComingPictures, createGuardedSteps, createVisitorStartNumbers, createVisitorSteps, createVisitorTest, UNSEEN_PAGES } = await import('@/dev/testkit/fixtures/visitorVersionsFixtures');
 const { formatCalendarDate } = await import('@/utils/datetime/cachedIntlFormatters');
 
 afterEach(() => { standardCleanup(); router.resetParams(); });
@@ -235,4 +235,109 @@ it('keeps the place of a page’s picture and every name while the picture comes
 
     const unseen = await renderScreen(page(UNSEEN_PAGES.slice(0, 2)));
     expect(picturePlace(unseen.tree.findAllByType(VersionPicture)[0]!).aspectRatio).not.toBe(before.places[0]!.aspectRatio);
+});
+
+type Change = Parameters<DeploymentVersionActions['setAudience']>[0];
+const guardedPage = (version: ReturnType<typeof createVisitorVersion>, setAudience: DeploymentVersionActions['setAudience'], more: Partial<React.ComponentProps<typeof DeploymentFlagView>> = {}) =>
+    <DeploymentFlagView change={createVisitorChange({ environments: [version] })} environmentId={version.environmentId} nowMs={VISITOR_VERSIONS_NOW} guarding={{ counted: true, numbers: createVisitorStartNumbers() }} onTryWithVisitors={() => {}}
+        actions={{ ...createVisitorVersionActions(), setAudience }} onBack={() => {}} onSelectEnvironment={() => {}} onOpenTest={() => {}} onOpenApproval={() => {}} {...more} />;
+const shareOf = (share: number) => ({ us: true, people: [], groups: [], share });
+
+it('looks after the first step without asking, and changes what is checked and when it goes on in its sentence', async () => {
+    const given: Change[] = [];
+    const save = async (input: Change) => { given.push(input); return { status: 'done' as const }; };
+    const events = ({ steps }: Change) => steps?.guards?.map(({ measure }) => [measure.step?.event, measure.direction]) ?? null;
+    const both = [['exception', 'lower'], ['order_placed', 'higher']];
+    const screen = await renderScreen(guardedPage(createVisitorVersion({ audience: shareOf(0), supportsSteps: true, supportsStepGuards: true }), save));
+    const text = (id: string) => screen.getTextContent(screen.findByTestId(id)!);
+    const menu = (id: string) => screen.root.findAllByType(DropdownMenu).find(({ props }) => props.testID === id)!.props;
+    await screen.pressByTestIdAsync('visitor-flag.apply');
+    expect(events(given[0]!)).toEqual(both);
+    expect(given[0]!.steps).not.toHaveProperty('advance');
+
+    const ten = createGuardedSteps(createVisitorVersion({ audience: shareOf(10), revision: 2 }));
+    await screen.update(guardedPage(ten, save));
+    expect(menu('visitor-flag.guard').selectedId).toBe('both');
+    expect(text('visitor-flag.guard')).toBe('errors or orders');
+    await act(async () => menu('visitor-flag.when').onSelect('day'));
+    expect(events(given[1]!)).toEqual(both);
+    expect(given[1]!.steps).toMatchObject({ advance: 'automatic', dueAtMs: expect.any(Number) });
+    expect(given[1]!.rules).toEqual(ten.serving.rules);
+    await act(async () => menu('visitor-flag.guard').onSelect('errors'));
+    expect(events(given[2]!)).toEqual(both.slice(0, 1));
+    await act(async () => menu('visitor-flag.guard').onSelect('nothing'));
+    expect(events(given[3]!)).toBeNull();
+
+    // By itself it needs no press; the dates stand at the places to come.
+    await screen.update(guardedPage(createGuardedSteps(createVisitorVersion({ audience: shareOf(10), revision: 3 }), { automatic: true }), save));
+    expect(screen.findByTestId('visitor-flag.apply')).toBeNull();
+    expect(screen.findByTestId('visitor-flag.comes.ten')).toBeNull();
+    expect(screen.findByTestId('visitor-flag.comes.half')).not.toBeNull();
+    expect(text('visitor-flag.comes.half')).not.toBe(text('visitor-flag.comes.everybody'));
+    await screen.pressByTestIdAsync('visitor-flag.place.half');
+    await screen.pressByTestIdAsync('visitor-flag.apply');
+    expect(given[4]!.steps).toMatchObject({ advance: 'automatic' });
+    expect(events(given[4]!)).toEqual(both);
+
+    // A site that sends no error has none to offer.
+    const numbers = createVisitorStartNumbers();
+    await screen.update(guardedPage({ ...ten, revision: 4 }, save, { guarding: { counted: true, numbers: { ...numbers, limitChoices: [] } } }));
+    expect(menu('visitor-flag.guard').items.map(({ id }: { id: string }) => id)).toEqual([...numbers.events.map(({ name }) => `event:${name}`), 'nothing']);
+    // Without Insights nothing can be chosen, and the page says so.
+    await screen.update(guardedPage({ ...ten, revision: 5 }, save, { guarding: { counted: false, numbers: null } }));
+    expect(screen.findByTestId('visitor-flag.when')).toBeNull();
+    expect(text('visitor-flag.sentence')).toBe(t('visitorVersions.uncountedStays', { count: 10 }));
+});
+
+it('takes the first step without a check nobody asked for when the Home can’t look, and says so', async () => {
+    const given: Change[] = [];
+    const failure = { ok: false, errorCode: 'deployment_conflict', error: 'deployment_conflict' } as const;
+    const version = createVisitorVersion({ audience: shareOf(0), supportsSteps: true, supportsStepGuards: true });
+    const screen = await renderScreen(guardedPage(version, async (input) => {
+        given.push(input);
+        return input.steps?.guards ? { status: 'refused', reason: 'stepCheckAway', code: failure.errorCode, failure } : { status: 'done' };
+    }));
+    await screen.pressByTestIdAsync('visitor-flag.apply');
+    expect(given.map(({ steps }) => steps?.guards?.length ?? 0)).toEqual([2, 0]);
+    expect(screen.getTextContent(screen.findByTestId('visitor-versions.effect')!)).toBe(t('visitorVersions.stepCheckAway', { environment: version.environmentName }));
+});
+
+it('says why a step waits, and what got worse once it went back by itself', async () => {
+    const looks: string[] = [];
+    const more = { onLookInto: () => { looks.push('look'); } };
+    const at = createVisitorVersion({ audience: shareOf(10) });
+    const save = createVisitorVersionActions().setAudience;
+    const screen = await renderScreen(guardedPage(createGuardedSteps(at, { hold: 'uncertain' }), save, more));
+    const text = (id: string) => screen.getTextContent(screen.findByTestId(id)!);
+    expect(text('visitor-flag.guarded')).toContain(t('visitorVersions.guardCount', { count: 'None', people: '18', oldCount: '1', oldPeople: '159' }));
+    expect(text('visitor-flag.waits')).toBe(t('visitorVersions.guardTooFew'));
+    expect(screen.findByTestId('visitor-flag.guard.try')).not.toBeNull();
+    await screen.update(guardedPage(createGuardedSteps(at, { automatic: true, hold: 'evidence_gap' }), save, more));
+    expect(text('visitor-flag.waits')).toBe(`${t('visitorVersions.guardStays', { count: 10 })} ${t('visitorVersions.guardGap')}`);
+    expect(text('visitor-flag.guarded')).toContain(t('visitorVersions.guardNoNumber'));
+    expect(screen.findByTestId('visitor-flag.comes.half')).toBeNull();
+    await screen.pressByTestIdAsync('visitor-flag.guard.look');
+    for (const [hold, words] of [['no_reading', 'guardNotSeen'], ['evidence_unavailable', 'guardAway']] as const) {
+        await screen.update(guardedPage(createGuardedSteps(at, { hold }), save, more));
+        expect(text('visitor-flag.waits')).toBe(t(`visitorVersions.${words}`));
+    }
+    await screen.update(guardedPage(createGuardedSteps(at, { looked: false }), save, more));
+    expect(screen.findByTestId('visitor-flag.waits')).toBeNull();
+    await screen.update(guardedPage(createGuardedSteps(createVisitorVersion({ audience: shareOf(10), test: createVisitorTest('running') }), { automatic: true }), save, more));
+    expect(text('visitor-flag.sentence')).toContain(t('visitorVersions.guardAfterTest'));
+    expect(screen.findByTestId('visitor-flag.guarded')).toBeNull();
+
+    const names = at.choices.map((choice) => choice.original ? { ...choice, name: 'The old checkout' } : choice);
+    const back = createGuardedSteps(createVisitorVersion({ off: true, audience: shareOf(0), choices: names }), { hold: 'restored' });
+    const guardReading = back.steps!.guards![0]!.last!;
+    await screen.update(guardedPage(back, save, { ...more, history: [{ id: '1', atMs: VISITOR_VERSIONS_NOW, byName: 'Nora', kind: 'audience', stepKind: 'stepGuardRestored', audience: shareOf(0), guardReading }] }));
+    const reading = t('visitorVersions.guardCount', { count: '5', people: '14', oldCount: '1', oldPeople: '129' });
+    for (const id of ['visitor-flag.went-back', 'visitor-flag.history']) expect(text(id)).toContain(reading);
+    expect(text('visitor-flag.went-back')).toContain(t('visitorVersions.guardErrorsRose'));
+    expect(text('visitor-flag.went-back')).toContain('Everybody has the old checkout again');
+    expect(text('visitor-flag.happened')).toContain(t('visitorVersions.guardSaw', { count: '5', people: '14' }));
+    // Nobody pressed it, so it carries no name.
+    expect(text('visitor-flag.history')).not.toContain('Nora');
+    await screen.pressByTestIdAsync('visitor-flag.went-back.look');
+    expect(looks).toHaveLength(2);
 });

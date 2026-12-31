@@ -5,13 +5,13 @@ import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/pro
 import type { DeploymentEnvironmentInsightsV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import type { DeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/deployments/deploymentHeadersV1';
 import { DeploymentEventsPublicKeyV1Schema } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
-import { ANALYTICS_INGEST_LIMITS_V1, HostedAnalyticsFunnelReadInputV1Schema, HostedAnalyticsOverviewInputV1Schema, type VersionComparisonInputV1 } from '@happier-dev/protocol/deployments/telemetryAnalyticsV1';
+import { ANALYTICS_INGEST_LIMITS_V1, HostedAnalyticsFunnelReadInputV1Schema, HostedAnalyticsOverviewInputV1Schema, type VersionComparisonInputV1, type VersionComparisonResultV1 } from '@happier-dev/protocol/deployments/telemetryAnalyticsV1';
 import { resolveAnalyticsRetentionDays } from '@happier-dev/protocol/plugins/data/daemonDatabaseLimitsV1';
 import { HAPPIER_CLOUD_PLANS_CATALOG_V1 } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
 import type { ProjectSourceOwnerV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { readAnalyticsOverview, createAnalyticsEventNormalizer, createAnalyticsIngressBudget, createClickHouseAnalyticsStore,
     parseAnalyticsIngestBatch, readVersionAnalytics, resolveDeploymentTelemetryFunnelsV1, selectFunnel,
-    TELEMETRY_ANALYTICS_SCHEMAS_V1 as schemas } from '@happier-dev/plugins-telemetry/analytics';
+    TELEMETRY_ANALYTICS_SCHEMAS_V1 as schemas, type FlagVersionComparisonInput, type FlagVersionComparisonResult } from '@happier-dev/plugins-telemetry/analytics';
 import { requiresHappierCloudTerms } from '@/app/legal/termsAcceptance';
 import { readHostedAnalyticsIngestConfiguration } from './hostedAnalyticsConfiguration';
 import { readHostedAnalyticsEventsAllowanceInTx, formatUtcUsagePeriod, type HostedUsageBucketKey } from '@/app/plans/accountPlanEntitlement';
@@ -37,6 +37,11 @@ import {
 } from './hostedAnalyticsPartitionReads';
 import { admitHostedAnalyticsReadInTx } from './hostedAnalyticsReadAdmission';
 import { hostedAnalyticsInclusionOwnerKey, readHostedAnalyticsInclusionsInTx } from './hostedAnalyticsAdmission';
+
+type AdmittedVersionComparison<T> =
+    | { kind: 'finished'; result: T }
+    | { kind: 'pending'; cause: 'hosted_analytics_writes_pending' }
+    | { kind: 'unavailable'; cause: 'hosted_analytics_not_configured' | 'analytics_store_unavailable' };
 
 const unavailable = refuse(503, 'hosted_analytics_not_configured');
 const storeUnavailable = refuse(503, 'analytics_store_unavailable');
@@ -950,12 +955,17 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv, publishChan
         }
     }
 
+    function readAdmittedVersionComparison(projectSourceId: string, environmentId: string,
+        input: FlagVersionComparisonInput, readAt: number, signal: AbortSignal): Promise<AdmittedVersionComparison<FlagVersionComparisonResult>>;
+    function readAdmittedVersionComparison(projectSourceId: string, environmentId: string,
+        input: VersionComparisonInputV1, readAt: number, signal: AbortSignal): Promise<AdmittedVersionComparison<VersionComparisonResultV1>>;
     async function readAdmittedVersionComparison(projectSourceId: string, environmentId: string,
-        input: VersionComparisonInputV1, readAt: number, signal: AbortSignal) {
+        input: VersionComparisonInputV1 | FlagVersionComparisonInput, readAt: number, signal: AbortSignal):
+        Promise<AdmittedVersionComparison<VersionComparisonResultV1 | FlagVersionComparisonResult>> {
         if (!store) return { kind: 'unavailable', cause: 'hosted_analytics_not_configured' } as const;
         const partition = hostedAnalyticsPartition(projectSourceId, environmentId);
         // A partial round uses the store's existing request budget for the entire snapshot, including queueing.
-        const partial = input.state === 'stopped';
+        const partial = 'state' in input && input.state === 'stopped';
         const readSignal = partial ? AbortSignal.any([signal, store.startReadDeadline()]) : signal;
         const read = async () => {
             // Join any claim admission already holding this Environment before sampling its pre-cutoff batches.

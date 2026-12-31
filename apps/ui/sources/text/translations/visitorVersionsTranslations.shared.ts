@@ -330,6 +330,61 @@ export type VisitorVersionsCopy = Readonly<{
     backToChosen: string;
     backToNobody: string;
     histStepsEnded: string;
+    goesOnWhen: string;
+    whenMe: string;
+    whenDay: string;
+    whenLabel: string;
+    whenDayHint: string;
+    guardIf: string;
+    guardThenAll: string;
+    guardThenShare: string;
+    guardNone: string;
+    guardNamed: string;
+    guardNobody: string;
+    guardSawNone: string;
+    guardDidNone: string;
+    guardOld: string;
+    guardLabel: string;
+    guardErrors: string;
+    guardOnlyErrors: string;
+    guardFirst: string;
+    guardNothing: string;
+    guardNothingHint: string;
+    uncountedStays: string;
+    uncountedStaysAuto: string;
+    guardInsightsOff: string;
+    guardDays: CountedTranslation;
+    guardSince: string;
+    guardOnly: string;
+    guardCount: string;
+    guardShare: string;
+    guardNoNumber: string;
+    guardTooFew: string;
+    guardNotSeen: string;
+    guardGap: string;
+    guardAway: string;
+    guardStays: string;
+    guardLooks: string;
+    guardFirstLook: string;
+    guardAfterTest: string;
+    guardErrorsRose: string;
+    guardGotWorse: string;
+    guardBackAll: string;
+    guardBackShare: string;
+    guardLookInto: string;
+    guardHappened: string;
+    guardNew: string;
+    guardOldSide: string;
+    guardSaw: string;
+    guardDid: string;
+    guardWhy: string;
+    histGuard: string;
+    histGuardShare: string;
+    guardPrompt: string;
+    guardGapPrompt: string;
+    stepCheckAway: string;
+    guardNotice: string;
+    guardNoticeBody: string;
     releaseGapChecking: string;
     releaseGapNone: string;
     releaseGapOne: string;
@@ -879,6 +934,32 @@ export function createVisitorVersionsTranslations(copy: VisitorVersionsCopy) {
             releaseGapLine: fillTranslation<{ versions: string; flag: string }>(copy.releaseGapLine),
             releaseGapLineTest: fillTranslation<{ versions: string; flag: string }>(copy.releaseGapLineTest),
             releaseGapTest: fillTranslation<{ flag: string }>(copy.releaseGapTest),
+            goesOnWhen: fillTranslation<{ when: string }>(copy.goesOnWhen),
+            guardIf: fillTranslation<{ what: string; then: string }>(copy.guardIf),
+            guardNamed: fillTranslation<{ name: string }>(copy.guardNamed),
+            guardSawNone: fillTranslation<{ people: string }>(copy.guardSawNone),
+            guardDidNone: fillTranslation<{ what: string; people: string }>(copy.guardDidNone),
+            guardThenAll: fillTranslation<{ old: string }>(copy.guardThenAll),
+            guardThenShare: fillTranslation<{ count: number }>(copy.guardThenShare),
+            guardNone: fillTranslation<{ what: string }>(copy.guardNone),
+            uncountedStays: fillTranslation<{ count: number }>(copy.uncountedStays),
+            uncountedStaysAuto: fillTranslation<{ count: number }>(copy.uncountedStaysAuto),
+            guardSince: fillTranslation<{ when: string }>(copy.guardSince),
+            guardCount: fillTranslation<{ count: string; people: string; oldCount: string; oldPeople: string }>(copy.guardCount),
+            guardShare: fillTranslation<{ value: string; people: string; old: string; oldPeople: string }>(copy.guardShare),
+            guardStays: fillTranslation<{ count: number }>(copy.guardStays),
+            guardLooks: fillTranslation<{ last: string; next: string }>(copy.guardLooks),
+            guardFirstLook: fillTranslation<{ next: string }>(copy.guardFirstLook),
+            guardGotWorse: fillTranslation<{ what: string }>(copy.guardGotWorse),
+            guardBackAll: fillTranslation<{ old: string; when: string }>(copy.guardBackAll),
+            guardBackShare: fillTranslation<{ count: number; when: string }>(copy.guardBackShare),
+            guardSaw: fillTranslation<{ count: string; people: string }>(copy.guardSaw),
+            guardDid: fillTranslation<{ what: string; count: string; people: string }>(copy.guardDid),
+            histGuardShare: fillTranslation<{ count: number }>(copy.histGuardShare),
+            guardPrompt: fillTranslation<{ flag: string; environment: string; what: string }>(copy.guardPrompt),
+            guardGapPrompt: fillTranslation<{ flag: string; environment: string }>(copy.guardGapPrompt),
+            stepCheckAway: fillTranslation<{ environment: string }>(copy.stepCheckAway),
+            guardNotice: fillTranslation<{ change: string }>(copy.guardNotice),
             countOnServerPrompt: fillTranslation<{ sentence: string }>(copy.countOnServerPrompt),
             countInCodePrompt: fillTranslation<{ meaning: string; name: string; address: string }>(copy.countInCodePrompt),
         },

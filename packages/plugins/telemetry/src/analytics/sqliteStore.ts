@@ -10,10 +10,10 @@ import { liveActivePageLimit, projectAnalyticsExport, type AnalyticsExportEvent,
 import { projectRetention, retentionQuery, type RetentionRow } from './retention.js';
 import { discoveredReferralPostLimit, pageview, projectReferralAttribution, projectReferralChannels, referralAttributionSql, referralChannelSql, resolveReferralPostWindows,
     type ReferralAttributionRow, type ReferralChannelRow } from './attribution.js';
-import { compareVersions, evidenceThrough, withRetentionGap, type VersionComparisonQuery } from './versionComparison.js';
+import { projectVersionComparison, evidenceThrough, withRetentionGap, type ScopedVersionComparisonQuery } from './versionComparison.js';
 import { goalRateCohort } from './goalRate.js';
 import { comparisonArrivals, comparisonQuery, withComparisonArrivals, versionBreakdownQuery, versionCohortDayMs, versionEvidenceExpired, versionWayQuery,
-    type VersionBreakdownDimension } from './versionComparisonQuery.js';
+    versionContextScope, type VersionBreakdownDimension } from './versionComparisonQuery.js';
 import { botTrafficDayMs, botTrafficPageSize, botVisitEvent, productEventPredicate, projectBotTrafficPage, type BotTrafficRow } from './botTraffic.js';
 import { selectWebVitalSamples, webVitalEvent, webVitalMetricSql, webVitalPageSize, type WebVitalsRow } from './webVitals.js';
 import { projectVisits, visitMetricsSql, visitPageviewWindow, type AnalyticsVisitMetrics } from './visits.js';
@@ -62,9 +62,9 @@ function dimensionValue(dimension: AnalyticsBreakdownDimensionV1) {
     return { sql: column, params: [] };
 }
 
-function versionDialect(input: VersionComparisonQuery, dimension?: VersionBreakdownDimension) {
+function versionDialect(input: ScopedVersionComparisonQuery, dimension?: VersionBreakdownDimension) {
     const through = evidenceThrough(input);
-    const field = dimension === 'entry' || dimension === 'next' ? undefined : dimension ?? (input.visitorGroup ? 'device' : undefined);
+    const field = dimension === 'entry' || dimension === 'next' ? undefined : dimension ?? ('visitorGroup' in input && input.visitorGroup ? 'device' : undefined);
     // The attribution and arrival scopes reuse the same bound Environment and time window.
     const { where, params } = selection({ partition: input.partition, since: input.enrollmentStartsAt, until: through },
         'product', ['?1', '?2', '?3']);
@@ -81,9 +81,7 @@ function versionDialect(input: VersionComparisonQuery, dimension?: VersionBreakd
             ctx.value ->> 'outcome' AS outcome
             FROM (SELECT * FROM analyticsEvents WHERE ${where} AND versionContext IS NOT NULL) AS events
             CROSS JOIN json_each(events.versionContext) AS ctx
-            WHERE ctx.value ->> 'testId' = ${bind(input.testId)}
-                AND ctx.value ->> 'round' = ${bind(input.round)}
-                AND ctx.value ->> 'allocationRevision' = ${bind(input.allocationRevision)}`,
+            WHERE ${versionContextScope(input, bind, name => `ctx.value ->> '${name}'`)}`,
         bind,
         firstValue: (field: string, window: string) => `FIRST_VALUE(${field}) OVER (${window})`,
         day: (timestamp: string) => `(${timestamp} / ${versionCohortDayMs}) * ${versionCohortDayMs}`,
@@ -410,13 +408,13 @@ export function createSqliteAnalyticsStore(
             const cutoff = retainedSince(input.readAt);
             if (cutoff !== undefined) input = withRetentionGap(input, cutoff);
             const through = evidenceThrough(input);
-            if (through <= input.enrollmentStartsAt) return compareVersions(input, []);
+            if (through <= input.enrollmentStartsAt) return projectVersionComparison(input, []);
             const { dialect, params } = versionDialect(input);
             const query = comparisonQuery(input, dialect);
             type CohortPageRow = Parameters<typeof query.project>[0][number] & { hasOlder: 0 | 1 };
             const order = 'at, version';
             const cohortParams = params.slice();
-            const firstPage = withComparisonArrivals(input, dialect, query);
+            const firstPage = 'flag' in input ? { ...query, source: 'grouped' } : withComparisonArrivals(input, dialect, query);
             const pageSql = (spec: typeof query, source: string) => `${spec.grouped}, candidates AS (
                 SELECT * FROM ${source} WHERE (? IS NULL OR (at, version) > (?, ?))
                 ORDER BY ${order} LIMIT ?
@@ -433,13 +431,13 @@ export function createSqliteAnalyticsStore(
                         ...(cursor ? cohortParams : params), cursor?.at ?? null, cursor?.at ?? null, cursor?.version ?? null,
                         limits.maximumResultRows + 1, limits.maximumResultRows, limits.maximumResultBytes,
                     ], { signal: input.signal });
-                    if (!cursor) arrivals = comparisonArrivals(rows, input);
+                    if (!cursor && !('flag' in input)) arrivals = comparisonArrivals(rows, input);
                     cohorts.push(...query.project(rows));
                     if (!rows[0]?.hasOlder) return { cohorts, arrivals };
                     cursor = rows.at(-1)!;
                 }
             }, { signal: input.signal });
-            return compareVersions(input, cohorts, arrivals);
+            return projectVersionComparison(input, cohorts, arrivals);
         },
         async queryVersionBreakdown(input): ReturnType<AnalyticsStore['queryVersionBreakdown']> {
             input.signal?.throwIfAborted();
@@ -664,12 +662,12 @@ export function createSqliteAnalyticsStore(
             // Retain the actor's rows as the source of linkage until the anonymous rows are erased.
             const linked = await deleteMatching(`partition = ? AND EXISTS (
                 SELECT 1 FROM json_each(analyticsEvents.versionContext) candidate
-                WHERE candidate.value ->> 'kind' = 'test'
-                    AND (analyticsEvents.actorId IS NULL OR analyticsEvents.actorId = '' OR candidate.value -> 'anonymous' = 'true')
-                    AND (candidate.value ->> 'testId', candidate.value ->> 'visitorId') IN (
-                    SELECT known.value ->> 'testId', known.value ->> 'visitorId'
+                WHERE (analyticsEvents.actorId IS NULL OR analyticsEvents.actorId = '' OR candidate.value -> 'anonymous' = 'true')
+                    AND (candidate.value ->> 'kind', COALESCE(candidate.value ->> 'testId', candidate.value ->> 'key'),
+                        candidate.value ->> 'visitorId') IN (
+                    SELECT known.value ->> 'kind', COALESCE(known.value ->> 'testId', known.value ->> 'key'), known.value ->> 'visitorId'
                     FROM analyticsEvents AS identified, json_each(identified.versionContext) known
-                    WHERE identified.partition = ? AND identified.actorId = ? AND known.value ->> 'kind' = 'test'
+                    WHERE identified.partition = ? AND identified.actorId = ? AND known.value ->> 'visitorId' IS NOT NULL
                 )
             )`, [partition, partition, actorId]);
             return linked + await deleteMatching('partition = ? AND actorId = ?', [partition, actorId]);

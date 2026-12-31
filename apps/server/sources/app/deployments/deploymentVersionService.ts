@@ -1,7 +1,10 @@
 import { readProjectSourceContentReferencesInTx } from '@/app/projects/sources/projectSourceContentReferences';
 import { createHash, randomUUID } from 'node:crypto';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
-import { DEPLOYMENT_VERSION_ALLOCATION_CHANGED_REASON_V1 } from '@happier-dev/protocol/deployments/deploymentVersionRefusalsV1';
+import { DEPLOYMENT_VERSION_ALLOCATION_CHANGED_REASON_V1, DEPLOYMENT_VERSION_STEP_CHECK_UNAVAILABLE_REASON_V1 } from '@happier-dev/protocol/deployments/deploymentVersionRefusalsV1';
+import { z } from 'zod';
+import type { Prisma } from '@prisma/client';
+import type { FlagVersionComparisonInput, FlagVersionComparisonResult } from '@happier-dev/plugins-telemetry/analytics';
 import { isDeepStrictEqual } from 'node:util';
 import {
     ARTIFACT_PLAIN_DATA_KEY_MARKER, DEPLOYMENT_DOMAIN_ARTIFACT_STORED_KIND_V1,
@@ -14,7 +17,6 @@ import {
     type DeploymentVersionPauseInputV1Schema, type DeploymentVersionSetAudienceInputV1Schema, type DeploymentVersionStartInputV1Schema, type DeploymentVersionStopInputV1Schema, type DeploymentVersionTurnOffInputV1Schema,
 } from '@happier-dev/protocol';
 import type { DeploymentVisitorVersionCandidateV1, DeploymentVisitorVersionEvidenceV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
-import type { z } from 'zod';
 import { bindDeploymentVersionComparisonV1, deploymentVersionCountedMeasureIdV1, deploymentVersionCountedMeasureUnitV1,
     deploymentVersionStartAllocationRevisionV1, DeploymentVersionCountedResultsV1Schema, resolveDeploymentVersionContinuedShareV1, resolveDeploymentVersionTestRuleV1,
     deploymentVersionEnrollmentClosedV1, deploymentVersionOuterEndIsValidV1, deploymentVersionReadingReachedV1,
@@ -24,11 +26,12 @@ import { AnalyticsBoundVersionComparisonV1Schema, type AnalyticsEventV1, type Ve
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { readProjectSourceCustodyInTx, resolveProjectSourceAudienceInTx } from '@/app/projects/sources/projectSourceService';
 import { acquireAccountChangePublicationLocksInTx } from '@/app/changes/markAccountChanged';
-import { prepareDeploymentVersionNoticesInTx, refreshDeploymentVersionMorningInTx } from './deploymentVersionNoticePreferences';
+import { prepareDeploymentVersionNoticesInTx, refreshDeploymentVersionMorningInTx, writeVersionNoticeInTx } from './deploymentVersionNoticePreferences';
 import { isServerFeatureEnabledForHome } from '@/app/features/catalog/serverFeatureGate';
 import { prismaRuntime } from '@/storage/prisma';
 import { cancelHostedDeploymentVersionCloseInTx, hasHostedVersionComparisonFilter, readHostedVersionClosesInTx,
-    retargetHostedDeploymentVersionCloseInTx, scheduleHostedDeploymentVersionCloseInTx, type HostedDeploymentVersionCloseAddress } from '@/app/automations/deploymentVersionCloseOccurrence';
+    retargetHostedDeploymentVersionCloseInTx, scheduleHostedDeploymentVersionCloseInTx, scheduleHostedDeploymentVersionStepInTx,
+    type HostedDeploymentVersionStepAddress, type HostedDeploymentVersionCloseAddress } from '@/app/automations/deploymentVersionCloseOccurrence';
 import { admitHostedAnalyticsActivationInTx } from './hostedAnalyticsAdmission';
 import { createHostedAnalyticsService } from './hostedAnalyticsService';
 import { readDeploymentEnvironmentArtifactV1 } from '@happier-dev/deployments';
@@ -36,12 +39,13 @@ import { deploymentEnvironmentPrincipalSelect } from './deploymentEnvironmentDep
 import {
     DEPLOYMENT_VERSION_TEST_RUNNING_REASON_V1, DeploymentVersionHistoryKindV1Schema, DeploymentVersionAudienceViewV1Schema, projectDeploymentVersionAudiencesV1,
     DeploymentVersionStoredStepsV1Schema, DeploymentVersionStepHistoryKindV1Schema, DeploymentVersionAskerV1Schema,
+    DeploymentVersionStepGuardReadingV1Schema, type DeploymentVersionStepGuardReadingV1,
     type DeploymentVersionAskerV1, type DeploymentVersionDecisionAudienceV1, type DeploymentVersionHistoryKindV1,
     type DeploymentVersionHistoryInputV1Schema, type DeploymentVersionStepHistoryKindV1, type DeploymentVersionStoredStepsV1,
 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
 import { activeDeploymentVersionTest, deploymentVersionObservationReset, stopDeploymentVersionTest, turnOffDeploymentVersionServing } from './deploymentVersionLifecycle';
-import { changeDeploymentVersionSteps, projectDeploymentVersionSteps,
-    retainsDeploymentVersionSteps } from './deploymentVersionSteps';
+import { armDeploymentVersionStep, changeDeploymentVersionSteps, deploymentVersionStepRules, projectDeploymentVersionSteps,
+    readDeploymentVersionStepJudgment, retainsDeploymentVersionSteps } from './deploymentVersionSteps';
 import { publishDeploymentChangesInTx } from './deploymentPublication';
 import { resolveAccountDisplayLabelV1 } from '@/app/account/profile/accountDisplayProfile';
 import { createArtifactTx } from '@/app/artifacts/artifactWriteService';
@@ -366,16 +370,24 @@ export async function changeDeploymentVersionInTx(tx: Tx, actor: string, authent
             if (!stepChange) return deploymentFailure('deployment_invalid');
             ({ steps, kind: stepHistory, restoredRuleId } = stepChange);
         }
+        const stoppingStepsOnly = change.kind === 'stop' && storedSteps && !activeDeploymentVersionTest(retained.data.test);
+        if (stoppingStepsOnly) stepHistory = 'stepsEnded';
         const updated = change.kind === 'setAudience'
             ? changeOrdinaryServing(retained.data, { ...retained.data, rules: change.input.rules },
                 restoredRuleId === undefined ? undefined : { ruleId: restoredRuleId, nowMs })
             : change.kind === 'start' && running && !reweights && (active || running.endsAtMs !== undefined)
                 ? moveVersionDates(change.input, retained.data, running, active, nowMs)
-                : applyChange(change, retained.data, nowMs, lastRound, running, reweights);
+                : stoppingStepsOnly ? retained.data : applyChange(change, retained.data, nowMs, lastRound, running, reweights);
         if (!updated) return deploymentFailure('deployment_invalid');
         if ('error' in updated) return updated;
         if (!deploymentVersionTargetsExistV1(updated)) return deploymentFailure('deployment_invalid');
         serving = updated;
+    }
+    if (storedSteps?.look?.nextLookAtMs != null && steps === undefined && current && serving
+        && (change.kind === 'setAudience' || (change.kind === 'save' && change.input.serving))
+        && (!sameStrictJsonValue(current.rules, serving.rules) || !sameStrictJsonValue(current.versions, serving.versions))) {
+        steps = null;
+        stepHistory = 'stepsEnded';
     }
     if (storedSteps && current && serving && change.kind !== 'setAudience') {
         if (change.kind === 'stop' || change.kind === 'turnOff') steps = null;
@@ -385,6 +397,35 @@ export async function changeDeploymentVersionInTx(tx: Tx, actor: string, authent
         }
     }
     const revision = (previous?.revision ?? 0) + 1;
+    if (steps && serving && change.kind === 'setAudience') {
+        const protectedStep = steps.advance === 'automatic' || !!steps.guards?.length;
+        if (protectedStep && change.input.steps) {
+            const owner = loaded.admission.owner;
+            const accounts = new Set([actor, ...(owner.kind === 'account' ? [owner.accountId] : [])]);
+            publicationAccountIds = await resolveProjectSourceAudienceInTx(tx, [loaded.admission.source]);
+            await acquireAccountChangePublicationLocksInTx(tx, [...publicationAccountIds, ...accounts], { intent: 'content' });
+            const modes = await tx.account.findMany({ where: { id: { in: [...accounts] } }, select: { encryptionMode: true } });
+            if (modes.length !== accounts.size || modes.some(account => account.encryptionMode !== 'plain')
+                || !loaded.row.telemetryEventsEnabled || loaded.row.telemetryMachineId !== null
+                || !await isServerFeatureEnabledForHome('workflows', { tx })
+                || !(await admitHostedAnalyticsActivationInTx(tx, owner, process.env)).ok) {
+                return { ...deploymentFailure('deployment_conflict'), errorCode: 'deployment_conflict' as const,
+                    details: { reason: DEPLOYMENT_VERSION_STEP_CHECK_UNAVAILABLE_REASON_V1 } };
+            }
+            if (steps.advance === 'automatic' && steps.dueAtMs! <= nowMs) return deploymentFailure('deployment_invalid');
+            steps = { ...steps, requesterAccountId: actor };
+        }
+        steps = stepHistory === 'stepRestored' ? { ...steps, look: undefined }
+            : armDeploymentVersionStep(steps, serving, key, revision, nowMs, change.input.steps ? undefined : storedSteps);
+        if (steps.look?.baselineVersionId === steps.versionId) return deploymentFailure('deployment_invalid');
+    }
+    if (steps !== undefined && storedSteps?.look?.nextLookAtMs != null) {
+        await cancelHostedDeploymentVersionCloseInTx(tx, { ...where, allocationRevision: storedSteps.look.publishedRevision }, 'step');
+    }
+    if (steps?.look?.nextLookAtMs != null && steps.requesterAccountId) {
+        await scheduleHostedDeploymentVersionStepInTx(tx, { ...where, allocationRevision: steps.look.publishedRevision,
+            lookAtMs: steps.look.nextLookAtMs, requesterAccountId: steps.requesterAccountId });
+    }
     let countedPlan: HostedCountedPlan | typeof prismaRuntime.DbNull | undefined;
     let nextCloseDates: { newVisitorsUntilMs: number; resultOnMs: number } | undefined;
     const test = serving?.test;
@@ -498,14 +539,7 @@ export async function changeDeploymentVersionInTx(tx: Tx, actor: string, authent
     const data = { ...(serving ? { serving } : {}), revision, countedPlan, countedResults, steps: steps === null ? prismaRuntime.DbNull : steps, ...preparedContent?.content,
         ...(publishes ? deploymentVersionObservationReset : {}),
         keptOnPurpose: change.kind === 'save' ? change.input.keepOnPurpose : undefined };
-    let versionId: string;
-    if (!previous) {
-        const created = await tx.deploymentVersion.create({ data: { ...where, ...data, createdByAccountId: actor }, select: { id: true } });
-        versionId = created.id;
-    } else {
-        if (!await updateDeploymentVersionInTx(tx, previous, data)) throw new DeploymentVersionConflictError();
-        versionId = previous.id;
-    }
+    const versionId = await writeDeploymentVersionRecordInTx(tx, where, actor, previous, data);
     if (change.kind === 'start' && test?.state === 'running' && countedPlan && 'comparison' in countedPlan) {
         await refreshDeploymentVersionMorningInTx(tx, where, countedPlan.comparison,
             publicationAccountIds ?? await resolveProjectSourceAudienceInTx(tx, [loaded.admission.source]), nowMs);
@@ -524,9 +558,32 @@ export async function changeDeploymentVersionInTx(tx: Tx, actor: string, authent
     return { environmentId, key, revision, ...(change.kind === 'start' && test ? splitIdentity(test) : {}) };
 }
 
-async function writeVersionHistoryInTx(tx: Tx, { environmentId, versionId, revision, actor, nowMs, serving, kind }: {
+type DeploymentVersionRecordWrite = Pick<Prisma.DeploymentVersionUncheckedCreateInput,
+    'serving' | 'countedPlan' | 'countedResults' | 'steps' | 'keptOnPurpose' | 'lastAskedOnDay' | 'askedByMask'
+    | 'contentArtifactId' | 'contentHeaderVersion' | 'contentBodyVersion'> & { revision: number };
+
+async function writeDeploymentVersionRecordInTx(tx: Tx, where: { environmentId: string; key: string }, actor: string,
+    previous: { id: string; revision: number } | null,
+    data: DeploymentVersionRecordWrite) {
+    if (!previous) {
+        const created = await tx.deploymentVersion.create({ data: {
+            ...where, ...data, createdByAccountId: actor,
+        }, select: { id: true } });
+        return created.id;
+    }
+    if (!await updateDeploymentVersionInTx(tx, previous, data)) throw new DeploymentVersionConflictError();
+    return previous.id;
+}
+
+const guardedHistory = z.strictObject({
+    audience: DeploymentVersionAudienceViewV1Schema,
+    guardReading: DeploymentVersionStepGuardReadingV1Schema,
+});
+
+async function writeVersionHistoryInTx(tx: Tx, { environmentId, versionId, revision, actor, nowMs, serving, kind, guardReading }: {
     environmentId: string; versionId: string; revision: number; actor: string;
     nowMs: number; serving: DeploymentVersionServingV1; kind: DeploymentVersionHistoryKindV1 | DeploymentVersionStepHistoryKindV1;
+    guardReading?: DeploymentVersionStepGuardReadingV1;
 }) {
     const audience = kind === 'created' || kind === 'audience' || kind === 'started' || kind === 'kept'
         || DeploymentVersionStepHistoryKindV1Schema.safeParse(kind).success
@@ -535,7 +592,8 @@ async function writeVersionHistoryInTx(tx: Tx, { environmentId, versionId, revis
             : new Map()).audience
         : undefined;
     await tx.deploymentVersionHistory.create({ data: {
-        versionId, revision, actorAccountId: actor, createdAt: new Date(nowMs), kind, audience,
+        versionId, revision, actorAccountId: actor, createdAt: new Date(nowMs), kind,
+        audience: guardReading ? { audience: audience!, guardReading } : audience,
     } });
 }
 
@@ -562,10 +620,14 @@ export async function readDeploymentVersionHistoryInTx(tx: Tx, environmentId: st
     return { items: rows.map(row => {
         const stepKind = DeploymentVersionStepHistoryKindV1Schema.safeParse(row.kind).data;
         const kind = DeploymentVersionHistoryKindV1Schema.safeParse(stepKind ? 'audience' : row.kind);
-        const audience = DeploymentVersionAudienceViewV1Schema.safeParse(row.audience);
+        const guarded = stepKind === 'stepGuardRestored' ? guardedHistory.parse(row.audience) : undefined;
+        const audience = DeploymentVersionAudienceViewV1Schema.safeParse(guarded?.audience ?? row.audience);
         return { id: row.id, atMs: row.createdAt.getTime(), byName: row.actor ? resolveAccountDisplayLabelV1(row.actor) : null,
             kind: kind.success ? kind.data : 'other' as const, audience: audience.success ? audience.data : null,
-            ...(input.includeSteps && stepKind ? { stepKind } : {}) };
+            ...((input.includeSteps || input.includeStepGuards) && stepKind ? {
+                stepKind: guarded && !input.includeStepGuards ? 'stepRestored' as const : stepKind,
+                ...(guarded && input.includeStepGuards ? { guardReading: guarded.guardReading } : {}),
+            } : {}) };
     }) };
 }
 
@@ -607,87 +669,188 @@ async function updateDeploymentVersionInTx(tx: Tx, row: { id: string; revision: 
     return updated.count === 1;
 }
 
-/** Mark the first definitive allowance loss for each affected active round. */
+type VersionEvidenceGap = VersionComparisonInputV1['gaps'][number];
+type VersionEvidenceGaps = readonly VersionEvidenceGap[];
+
+const withVersionEvidence = { OR: [{ countedPlan: { not: prismaRuntime.DbNull } }, { steps: { not: prismaRuntime.DbNull } }] };
+
+function addVersionEvidenceGap(gaps: VersionEvidenceGaps, gap: VersionEvidenceGap): VersionEvidenceGaps | undefined {
+    return gaps.some(existing => existing.reason === gap.reason && (gap.reason !== 'rollback'
+        || existing.since < (gap.until ?? Infinity) && gap.since < (existing.until ?? Infinity))) ? undefined : [...gaps, gap];
+}
+
 export async function recordHostedVersionAllowanceGapInTx(tx: Tx, environmentId: string,
     events: readonly AnalyticsEventV1[]): Promise<void> {
-    const withTests = events.filter(event => event.versionContext?.some(context => context.kind === 'test'));
-    if (!withTests.length) return;
+    const byContext = events.filter(event => event.versionContext?.length);
+    if (!byContext.length) return;
     await lockDeploymentEnvironmentInTx(tx, environmentId);
+    await updateHostedVersionEvidenceGapsInTx(tx, environmentId, ({ key }, gaps, plan, steps) => {
+        let since = Infinity;
+        for (const event of byContext) {
+            if (event.versionContext?.some(context => context.kind === 'test'
+                ? !!plan && event.at >= plan.enrollmentStartsAt && event.at < plan.evidenceEndsAt && context.testId === plan.testId
+                    && context.round === plan.round && context.allocationRevision === plan.allocationRevision
+                : !!steps?.look && event.at >= steps.look.publishedAtMs && context.key === key
+                    && context.revision >= steps.look.publishedRevision)) {
+                since = Math.min(since, event.at);
+            }
+        }
+        return Number.isFinite(since) ? addVersionEvidenceGap(gaps, { reason: 'monthly-allowance', since }) : undefined;
+    });
+}
+
+export async function recordHostedVersionEvidenceGapInTx(tx: Tx, environmentId: string, gap: VersionEvidenceGap,
+    visitorVersions?: readonly DeploymentVisitorVersionEvidenceV1[]): Promise<void> {
+    // Successful release settlement already holds the Environment lock.
+    if (!visitorVersions) await lockDeploymentEnvironmentInTx(tx, environmentId);
+    const evidence = visitorVersions && Map.groupBy(visitorVersions, report => report.key);
+    await updateHostedVersionEvidenceGapsInTx(tx, environmentId, ({ key, serving }, gaps, plan, steps) => {
+        if (evidence) {
+            const compared = new Set(releaseComparedVersionIds(serving, plan, steps));
+            const active = evidence.get(key)?.filter(report => compared.has(report.versionId)) ?? [];
+            if (!active.length) return undefined;
+            if (active.every(report => report.contained)) {
+                const open = gaps.find(existing => existing.reason === gap.reason && existing.until === undefined);
+                return open && gaps.map(existing => existing === open ? { ...existing, until: gap.since } : existing);
+            }
+        }
+        const since = plan?.enrollmentStartsAt ?? steps?.look?.publishedAtMs ?? Infinity;
+        return gap.since < (plan?.evidenceEndsAt ?? Infinity) && (gap.until ?? Infinity) > since
+            ? addVersionEvidenceGap(gaps, gap) : undefined;
+    });
+}
+
+/** Changes the gaps of each counted test and each step that still waits for a look. */
+async function updateHostedVersionEvidenceGapsInTx(tx: Tx, environmentId: string, change: (
+    row: Readonly<{ key: string; serving: unknown }>, gaps: VersionEvidenceGaps,
+    plan?: HostedCountedPlan['comparison'], steps?: DeploymentVersionStoredStepsV1,
+) => VersionEvidenceGaps | undefined): Promise<void> {
     const rows = await tx.deploymentVersion.findMany({
-        where: { environmentId, countedPlan: { not: prismaRuntime.DbNull } },
-        select: { id: true, revision: true, countedPlan: true },
+        where: { environmentId, ...withVersionEvidence },
+        select: { id: true, key: true, revision: true, serving: true, countedPlan: true, steps: true },
     });
     for (const row of rows) {
-        const plan = hostedCountedPlan.parse(row.countedPlan);
-        const comparison = plan.comparison;
-        if (comparison.gaps.some(gap => gap.reason === 'monthly-allowance')) continue;
-        const lost = withTests.filter(event => event.at >= comparison.enrollmentStartsAt && event.at < comparison.evidenceEndsAt
-            && event.versionContext?.some(context => context.kind === 'test' && context.testId === comparison.testId
-                && context.round === comparison.round && context.allocationRevision === comparison.allocationRevision));
-        if (!lost.length) continue;
-        const since = Math.min(...lost.map(event => event.at));
-        const gaps = [...comparison.gaps, { reason: 'monthly-allowance' as const, since }];
-        await updateDeploymentVersionInTx(tx, { id: row.id, revision: row.revision }, {
-            countedPlan: { ...plan, comparison: { ...comparison, gaps } },
+        const plan = row.countedPlan === null ? undefined : hostedCountedPlan.parse(row.countedPlan);
+        const steps = row.steps === null ? undefined : DeploymentVersionStoredStepsV1Schema.parse(row.steps);
+        const look = steps?.look?.nextLookAtMs == null ? undefined : steps.look;
+        const testGaps = plan && change(row, plan.comparison.gaps, plan.comparison);
+        const stepGaps = look && change(row, look.gaps, undefined, steps);
+        if (testGaps || stepGaps) await updateDeploymentVersionInTx(tx, row, {
+            countedPlan: testGaps && plan ? { ...plan, comparison: { ...plan.comparison, gaps: [...testGaps] } } : undefined,
+            steps: stepGaps && steps && look ? { ...steps, look: { ...look, gaps: [...stepGaps] } } : undefined,
         });
     }
 }
 
-function releaseComparedVersionIds(storedServing: unknown, comparison: HostedCountedPlan['comparison']): string[] {
+/** Versions built into a release that a running test or a waiting step compares. */
+function releaseComparedVersionIds(storedServing: unknown, comparison: HostedCountedPlan['comparison'] | undefined,
+    steps: DeploymentVersionStoredStepsV1 | undefined): string[] {
     const { data: serving } = DeploymentVersionServingV1Schema.safeParse(storedServing);
-    if (!serving || serving.test?.state !== 'running') return [];
+    if (!serving) return [];
     const { test } = serving;
-    if (comparison.testId !== test.id || comparison.round !== test.round) return [];
-    const assigned = new Set(test.shares.filter(share => share.percent > 0).map(share => share.versionId));
+    const compared = new Set(comparison && test?.state === 'running' && comparison.testId === test.id && comparison.round === test.round
+        ? test.shares.filter(share => share.percent > 0).map(share => share.versionId) : []);
+    if (steps?.look?.nextLookAtMs != null) compared.add(steps.versionId);
     return serving.versions.filter(version => version.id !== serving.originalVersionId
-        && version.value.kind === 'branch' && assigned.has(version.id)).map(version => version.id);
+        && version.value.kind === 'branch' && compared.has(version.id)).map(version => version.id);
 }
 
 /** The admitted Machine gets sealed content coordinates. It reads the links with the requester's access. */
 export async function readDeploymentVisitorVersionCandidatesInTx(tx: Tx, environmentId: string): Promise<DeploymentVisitorVersionCandidateV1[]> {
     const rows = await tx.deploymentVersion.findMany({
-        where: { environmentId, countedPlan: { not: prismaRuntime.DbNull } },
-        select: { key: true, serving: true, countedPlan: true, contentArtifactId: true, contentHeaderVersion: true, contentBodyVersion: true },
+        where: { environmentId, ...withVersionEvidence },
+        select: { key: true, serving: true, countedPlan: true, steps: true, contentArtifactId: true, contentHeaderVersion: true, contentBodyVersion: true },
     });
     return rows.flatMap(row => {
-        const { data: plan } = hostedCountedPlan.safeParse(row.countedPlan);
-        if (!plan || row.contentArtifactId === null || row.contentHeaderVersion === null || row.contentBodyVersion === null) return [];
+        if (row.contentArtifactId === null || row.contentHeaderVersion === null || row.contentBodyVersion === null) return [];
         const content = { artifactId: row.contentArtifactId, headerVersion: row.contentHeaderVersion, bodyVersion: row.contentBodyVersion };
-        return releaseComparedVersionIds(row.serving, plan.comparison).map(versionId => ({ key: row.key, versionId, content }));
+        return releaseComparedVersionIds(row.serving, hostedCountedPlan.safeParse(row.countedPlan).data?.comparison,
+            DeploymentVersionStoredStepsV1Schema.safeParse(row.steps).data).map(versionId => ({ key: row.key, versionId, content }));
     });
 }
 
-export async function recordHostedVersionEvidenceGapInTx(tx: Tx, environmentId: string,
-    gap: VersionComparisonInputV1['gaps'][number], visitorVersions?: readonly DeploymentVisitorVersionEvidenceV1[]): Promise<void> {
-    // Successful release settlement already holds the Environment lock.
-    if (!visitorVersions) await lockDeploymentEnvironmentInTx(tx, environmentId);
-    const evidence = visitorVersions ? Map.groupBy(visitorVersions, report => report.key) : undefined;
-    const rows = await tx.deploymentVersion.findMany({
-        where: { environmentId, countedPlan: { not: prismaRuntime.DbNull } },
-        select: { id: true, revision: true, countedPlan: true, ...(evidence ? { key: true, serving: true } : {}) },
+function stepForOccurrence(row: { revision: number; steps: unknown; serving: unknown }, address: HostedDeploymentVersionStepAddress) {
+    if (row.revision < address.expectedRevision || row.steps === null || row.serving === null) return null;
+    const steps = DeploymentVersionStoredStepsV1Schema.parse(row.steps);
+    const look = steps.look;
+    if (!look || look.publishedRevision !== address.allocationRevision || look.nextLookAtMs !== address.intent.lookAtMs) return null;
+    const serving = DeploymentVersionServingV1Schema.parse(row.serving);
+    return sameStrictJsonValue(serving.rules.find(rule => rule.id === steps.ruleId), look.rule) ? { serving, steps, look } : null;
+}
+
+export async function readAdmittedDeploymentVersionStep(address: HostedDeploymentVersionStepAddress, nowMs: number) {
+    const { environmentId, key } = address;
+    const row = await db.deploymentVersion.findUnique({
+        where: { environmentId_key: { environmentId, key } },
+        select: { revision: true, steps: true, serving: true,
+            environment: { select: { deletedAt: true, projectSourceId: true } } },
     });
-    for (const row of rows) {
-        const reports = evidence?.get(row.key);
-        if (evidence && !reports) continue;
-        const plan = reports ? hostedCountedPlan.safeParse(row.countedPlan).data : hostedCountedPlan.parse(row.countedPlan);
-        if (!plan) continue;
-        const comparison = plan.comparison;
-        const activeIds = reports ? new Set(releaseComparedVersionIds(row.serving, comparison)) : undefined;
-        const active = reports?.filter(report => activeIds?.has(report.versionId));
-        if (active?.length === 0) continue;
-        let gaps = comparison.gaps;
-        if (active && active.every(report => report.contained)) {
-            const open = gaps.find(existing => existing.reason === gap.reason && existing.until === undefined);
-            if (!open) continue;
-            gaps = gaps.map(existing => existing === open ? { ...existing, until: gap.since } : existing);
-        } else {
-            if (gap.since >= comparison.evidenceEndsAt || (gap.until ?? Infinity) <= comparison.enrollmentStartsAt
-                || gaps.some(existing => existing.reason === gap.reason && (gap.reason !== 'rollback'
-                    || existing.since < (gap.until ?? Infinity) && gap.since < (existing.until ?? Infinity)))) continue;
-            gaps = [...gaps, gap];
+    const target = row && !row.environment.deletedAt && stepForOccurrence(row, address);
+    if (!target || !row) return null;
+    const { look, steps } = target;
+    const comparison: FlagVersionComparisonInput = {
+        flag: { key, firstRevision: look.publishedRevision, lastRevision: row.revision },
+        enrollmentStartsAt: look.publishedAtMs, enrollmentEndsAt: nowMs, evidenceEndsAt: nowMs,
+        versions: [{ version: look.baselineVersionId }, { version: steps.versionId }],
+        furtherGoals: [], limits: steps.guards ?? [], gaps: look.gaps,
+    };
+    return { steps, comparison, projectSourceId: row.environment.projectSourceId };
+}
+
+export async function prepareAdmittedDeploymentVersionStepInTx(tx: Tx, address: HostedDeploymentVersionStepAddress,
+    admitted: DeploymentVersionStoredStepsV1, result: FlagVersionComparisonResult | undefined, nowMs: number) {
+    const { environmentId, key, requesterAccountId } = address;
+    const where = { environmentId, key };
+    await lockDeploymentEnvironmentInTx(tx, environmentId);
+    const row = await tx.deploymentVersion.findFirst({
+        where: { ...where, environment: { deletedAt: null } },
+        select: { id: true, revision: true, serving: true, countedPlan: true, steps: true,
+            environment: { select: { projectSourceId: true, revision: true } } },
+    });
+    const target = row && stepForOccurrence(row, address);
+    if (!row || !target || !admitted.look) return null;
+    const { serving, steps, look } = target;
+    const sameRecord = sameStrictJsonValue(admitted, steps);
+    if (!sameRecord && !sameStrictJsonValue(admitted, { ...steps, look: { ...look, gaps: admitted.look.gaps } })) return null;
+    const reading = readDeploymentVersionStepJudgment(steps, sameRecord ? result : undefined, nowMs);
+    if (!sameRecord) reading.look.hold = 'evidence_gap';
+    const restore = reading.worse;
+    const openTest = activeDeploymentVersionTest(serving.test);
+    const advance = !restore && reading.due && !reading.look.hold && !openTest;
+    const rules = restore || advance ? deploymentVersionStepRules(steps, serving, restore ? 'restore' : 'advance') : null;
+    const stepChange = rules ? changeDeploymentVersionSteps(serving, rules, steps, undefined) : null;
+    const proposed = rules && stepChange ? changeOrdinaryServing(serving, { ...serving, rules },
+        restore ? { ruleId: steps.ruleId, nowMs } : undefined) : null;
+    const updated = proposed && !('error' in proposed) ? proposed : null;
+    if ((restore || advance) && !updated) return null;
+    const revision = row.revision + (updated ? 1 : 0);
+    const nextSteps = updated && stepChange?.steps
+        ? restore ? { ...stepChange.steps, look: { ...reading.look, nextLookAtMs: null, hold: 'restored' as const } }
+            : armDeploymentVersionStep(stepChange.steps, updated, key, revision, nowMs, steps)
+        : { ...steps, look: { ...reading.look,
+            hold: reading.due && openTest ? DEPLOYMENT_VERSION_TEST_RUNNING_REASON_V1 : reading.look.hold } };
+    const publication = await readProjectSourceCustodyInTx(tx, row.environment.projectSourceId);
+    if (!publication) return null;
+    const accountIds = await resolveProjectSourceAudienceInTx(tx, [publication.source]);
+    const serverId = restore && await readCurrentServerIdentityId(process.env, tx);
+    return { accountIds, apply: async () => {
+        const endedTest = !!(updated && openTest && updated.test?.state !== openTest.state && row.countedPlan !== null);
+        await writeDeploymentVersionRecordInTx(tx, where, requesterAccountId, row, {
+            revision, steps: nextSteps, ...(updated ? { serving: updated, ...deploymentVersionObservationReset } : {}),
+            ...(endedTest ? { countedPlan: prismaRuntime.DbNull } : {}),
+        });
+        if (endedTest) await cancelHostedDeploymentVersionCloseInTx(tx, { ...where, allocationRevision: openTest.allocationRevision });
+        if (nextSteps.look?.nextLookAtMs != null) {
+            await scheduleHostedDeploymentVersionStepInTx(tx, { ...where, allocationRevision: nextSteps.look.publishedRevision,
+                lookAtMs: nextSteps.look.nextLookAtMs, requesterAccountId });
         }
-        await updateDeploymentVersionInTx(tx, row, { countedPlan: { ...plan, comparison: { ...comparison, gaps } } });
-    }
+        if (updated) await writeVersionHistoryInTx(tx, { environmentId, versionId: row.id, actor: requesterAccountId, revision, nowMs,
+            serving: updated, kind: restore ? 'stepGuardRestored' : 'stepAdvanced', guardReading: restore });
+        if (restore && serverId) await writeVersionNoticeInTx(tx, requesterAccountId, {
+            serverId, projectSourceId: row.environment.projectSourceId, ...where,
+        }, look.publishedRevision, { kind: 'stepGuardRestored', type: 'update' });
+        await publishDeploymentChangesInTx(tx, publication, environmentId, row.environment.revision, undefined, false, accountIds);
+    } };
 }
 
 // Private edits advance the row revision without changing what the waiting Run closes.
@@ -776,6 +939,9 @@ export async function prepareAdmittedDeploymentVersionCloseInTx(tx: Tx, address:
             ...(clearsSteps ? { steps: prismaRuntime.DbNull } : {}),
         });
         if (!applied) return;
+        if (clearsSteps && steps.look?.nextLookAtMs != null) {
+            await cancelHostedDeploymentVersionCloseInTx(tx, { environmentId, key, allocationRevision: steps.look.publishedRevision }, 'step');
+        }
         if (choice.kind === 'keep') {
             await writeVersionHistoryInTx(tx, { environmentId, versionId: row.id, revision,
                 actor: requesterAccountId, nowMs, serving: next, kind: 'kept' });
@@ -854,8 +1020,8 @@ export async function listDeploymentVersionsInTx(tx: Tx, actor: string, authenti
         };
         const published = serving.data;
         const visibleTest = published?.test && projectDeploymentVersionTest(published.test);
-        const steps = input.includeSteps && published && row.steps !== null
-            ? projectDeploymentVersionSteps(DeploymentVersionStoredStepsV1Schema.parse(row.steps), published) : undefined;
+        const steps = (input.includeSteps || input.includeStepGuards) && published && row.steps !== null
+            ? projectDeploymentVersionSteps(DeploymentVersionStoredStepsV1Schema.parse(row.steps), published, input.includeStepGuards) : undefined;
         const item: DeploymentVersionReadableItemV1 = {
             ...address, mayChange: true, revision: row.revision,
             serving: published ? { ...published, test: visibleTest ?? null } : null,
@@ -884,7 +1050,7 @@ export async function listDeploymentVersionsInTx(tx: Tx, actor: string, authenti
         const keys = askable?.get(environmentId);
         return { environmentId, mayChange: false as const, ...(keys ? { askable: keys } : {}) };
     });
-    return { items: [...items, ...closed], ...(input.includeSteps ? { supportsSteps: true } : {}) } satisfies z.infer<typeof DeploymentVersionListResultV1Schema>;
+    return { items: [...items, ...closed], ...(input.includeSteps || input.includeStepGuards ? { supportsSteps: true } : {}) } satisfies z.infer<typeof DeploymentVersionListResultV1Schema>;
 }
 
 export async function answerDeploymentVersions(environmentId: string,

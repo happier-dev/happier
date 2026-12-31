@@ -54,6 +54,16 @@ import { createDeploymentAcceptedExecution, deploymentAcceptedExecutionColumns }
 import { deleteDeploymentEnvironmentInTx } from './deploymentDispositionService';
 import { createHostedDeploymentStoredContentInTx } from './deploymentStoredContent';
 
+import { createCaptureSqliteWalFixture } from '../../../../../packages/plugins/telemetry/src/testing/sqlite';
+import { createSqliteAnalyticsStore, analyticsDatabaseDefinition } from '../../../../../packages/plugins/telemetry/src/analytics/sqliteStore';
+
+const sqliteCollector = vi.hoisted(() => ({ current: undefined as typeof import('@happier-dev/plugins-telemetry/analytics').createClickHouseAnalyticsStore | undefined }));
+vi.mock('@happier-dev/plugins-telemetry/analytics', async importOriginal => {
+    const actual = await importOriginal<typeof import('@happier-dev/plugins-telemetry/analytics')>();
+    return { ...actual, createClickHouseAnalyticsStore: (options: Parameters<typeof actual.createClickHouseAnalyticsStore>[0]) =>
+        (sqliteCollector.current ?? actual.createClickHouseAnalyticsStore)(options) };
+});
+
 // Exercise the real alert policy and payload while replacing the external Expo boundary.
 type ExpoTestMessage = { to: string; body?: string; data?: Record<string, unknown> };
 const sendCountedNoticePush = vi.hoisted(() => vi.fn(async (messages: ExpoTestMessage[]) => messages.map(() => ({ status: 'ok' }))));
@@ -435,6 +445,297 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
     function usage(f: Fixture) {
         return db.hostedUsageBucket.findFirst({ where: { ownerKind: 'account', ownerId: f.ownerId, metric: 'analytics_events' } });
     }
+
+    it.each(['restore', 'restore Off', 'uncertain', 'automatic', 'automatic guarded with one failed display', 'gap', 'stale', 'stop', 'turn off', 'delete', 'encrypt', 'guard at final share'] as const)('settles a %s rollout through Home and the SQLite collector', async scenario => {
+        vi.stubEnv('HAPPIER_FEATURE_AUTOMATIONS__ENABLED', '1');
+        vi.stubEnv('HAPPIER_FEATURE_WORKFLOWS__ENABLED', '1');
+        const config = JSON.parse(env.HAPPIER_PLANS__CONFIG);
+        config.plans[0].limits.hostedAnalyticsEventsPerMonth = 3000;
+        vi.stubEnv('HAPPIER_PLANS__CONFIG', JSON.stringify(config));
+        const f = await fixture(scenario !== 'delete');
+        const other = await db.account.create({ data: { encryptionMode: 'plain', plan: 'pro' } });
+        const otherToken = await createAccountTokenForTests(other.id, { kind: 'account', authority: 'present_user' });
+        const saver = scenario === 'restore' ? other.id : f.ownerId;
+        if (saver !== f.ownerId) {
+            vi.stubEnv('HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY', 'optional');
+            const team = await db.team.create({ data: { name: 'Guarded rollout team', paidSeats: 2, memberships: { create: [
+                { accountId: f.ownerId, role: 'owner', status: 'active' },
+                { accountId: other.id, role: 'admin', status: 'active' },
+            ] } } });
+            await prepareAnalyticsMove(f, f.ownerId, team.id);
+            await db.projectSource.update({ where: { id: f.sourceId }, data: { owner: { kind: 'team', teamId: team.id } } });
+        }
+        const collector = await createCaptureSqliteWalFixture();
+        for (const migration of analyticsDatabaseDefinition.migrations) await migration.up(collector.db);
+        const store = createSqliteAnalyticsStore(collector.db, () => {});
+        const queries = vi.spyOn(collector.db, 'query');
+        let afterRead: (() => Promise<void>) | undefined;
+        const originalFactory = (await vi.importActual<typeof import('@happier-dev/plugins-telemetry/analytics')>('@happier-dev/plugins-telemetry/analytics')).createClickHouseAnalyticsStore;
+        sqliteCollector.current = options => ({ ...originalFactory(options),
+            // SQLite commits the insert before returning. Use its own rows as the external store's lookup.
+            hasQuiescentInserts: async () => true,
+            existingEventIds: async (partition, ids) => new Set((await collector.db.query<{ id: string }>(
+                `SELECT id FROM analyticsEvents WHERE partition = ? AND id IN (${ids.map(() => '?').join(', ')})`, [partition, ...ids],
+            )).map(row => row.id)),
+            ingest: (partition, events) => store.ingest(partition, events),
+            queryVersionComparison: async input => {
+                const result = await store.queryVersionComparison(input);
+                await afterRead?.();
+                return result;
+            },
+        });
+        const startAt = Date.now();
+        const hour = 60 * 60_000;
+        const key = 'guarded-checkout';
+        const rollout = (percent: number, versionId = 'new') => ({ id: 'rollout', kind: 'share', off: false, percent, versionId });
+        const originalRule = scenario === 'restore Off' ? { ...rollout(30, 'old'), off: true } : rollout(30, 'old');
+        const base = `/v1/deployments/environments/${f.environmentId}/versions`;
+        const write = (leaf: string, input: object, bearer = f.token) => app.inject({ method: 'POST', url: `${base}/${leaf}`,
+            headers: { authorization: `Bearer ${bearer}` }, payload: { serverId, environmentId: f.environmentId, key, ...input } });
+        const list = async (includeStepGuards: boolean) => {
+            const response = await app.inject({ method: 'POST', url: '/v1/deployments/versions/list', headers: { authorization: `Bearer ${f.token}` },
+                payload: { serverId, projectSourceId: f.sourceId, includeSteps: true, ...(includeStepGuards ? { includeStepGuards: true } : {}) } });
+            expect(response.statusCode, response.body).toBe(200);
+            for (const item of DeploymentVersionListResultV1Schema.parse(response.json()).items) {
+                if (item.mayChange && item.key === key) return item;
+            }
+            return undefined;
+        };
+        const workerId = `rollout-${scenario}`;
+        const { runAutomationScheduleWorkerPass } = await import('../automations/automationScheduleWorker');
+        const { claimNextCloudAutomationRun, startCloudAutomationRun } = await import('../automations/automationCloudClaimService');
+        const { executeHostedDeploymentVersionClose } = await import('./deploymentVersionCloseService');
+        const runAt = async (at: number) => {
+            vi.setSystemTime(at);
+            expect((await runAutomationScheduleWorkerPass({ now: new Date() })).failed).toBe(false);
+            const claim = await claimNextCloudAutomationRun({ workerId });
+            if (!claim) return undefined;
+            if (claim.jobKind !== 'deployment_version_effect') throw new Error('Expected the deployment version effect');
+            expect(claim).toMatchObject({ requesterAccountId: saver, target: { environmentId: f.environmentId, intent: { kind: 'step' } } });
+            expect(await startCloudAutomationRun({ runId: claim.runId, attempt: claim.attempt, workerId })).toBe(true);
+            await executeHostedDeploymentVersionClose(claim, { workerId, signal: new AbortController().signal });
+            return claim;
+        };
+        const counts = async () => Promise.all([
+            db.deploymentVersionHistory.count({ where: { version: { key, environmentId: f.environmentId } } }),
+            db.artifact.count({ where: { accountId: saver, kind: deriveArtifactStoredKindV1({ kind: ACCOUNT_NOTICE_ARTIFACT_KIND_V1 }) } }),
+        ]);
+        vi.useFakeTimers({ toFake: ['Date'] });
+        try {
+            vi.setSystemTime(startAt);
+            await start();
+            await registerDeploymentRoutes(app);
+            artifactsRoutes(app);
+            let saverToken = f.token;
+            if (saver !== f.ownerId) {
+                const { registerAccountSignInRoutes } = await import('../api/routes/auth/registerAccountSignInRoutes');
+                const { registerSessionCreateOrLoadRoute } = await import('../api/routes/session/registerSessionCreateOrLoadRoute');
+                const { ACCOUNT_SIGN_INS_OTHER_COMPUTER_HTTP_PATH_V1, AccountSignInForOtherComputerOutputSchema } =
+                    await import('@happier-dev/protocol/auth/accountSignIns');
+                const { admitAccountWritePolicy } = await import('@happier-dev/protocol/crypto/accountScopedCipher');
+                const { buildSessionMetadataEnvelopeFields } =
+                    await import('../../../../cli/src/session/metadata/buildSessionMetadataEnvelopeCreateFields');
+                registerAccountSignInRoutes(app);
+                registerSessionCreateOrLoadRoute(app);
+                const { controllerMachineId } = await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: f.environmentId } });
+                if (!controllerMachineId) throw new Error('Expected the installed controller Machine');
+                const signIn = await app.inject({ method: 'POST', url: ACCOUNT_SIGN_INS_OTHER_COMPUTER_HTTP_PATH_V1,
+                    headers: { authorization: `Bearer ${otherToken}` }, payload: { machineId: controllerMachineId } });
+                expect(signIn.statusCode, signIn.body).toBe(200);
+                saverToken = AccountSignInForOtherComputerOutputSchema.parse(signIn.json()).token;
+                const { ownerMetadataValue: _localMetadata, ...metadata } = buildSessionMetadataEnvelopeFields({
+                    credentials: { token: saverToken, encryption: null },
+                    writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }),
+                    accountEncryptionMode: 'plain', storedContentMode: 'plain', metadata: { machineId: controllerMachineId }, agentState: null,
+                });
+                const born = await app.inject({ method: 'POST', url: '/v1/sessions',
+                    headers: { authorization: `Bearer ${saverToken}`, ...currentAccountStoredContentCompatibilityHeaders },
+                    payload: { tag: randomUUID(), ...metadata, encryptionMode: 'plain', dataEncryptionKey: null } });
+                expect(born.statusCode, born.body).toBe(200);
+                expect(await db.session.findUnique({ where: { id: born.json().session.id }, select: { accountId: true } }))
+                    .toEqual({ accountId: saver });
+            }
+            const created = await write('save', { expectedRevision: null, serving: {
+                versions: ['old', 'new'].map(id => ({ id, value: scenario === 'gap' && id === 'new' ? { kind: 'branch', name: id } : { kind: 'text', text: id } })),
+                originalVersionId: 'old', rules: [originalRule], allowedOrigins: [],
+            } });
+            expect(created.statusCode, created.body).toBe(200);
+            const automaticGuarded = scenario === 'automatic guarded with one failed display';
+            const automatic = scenario === 'automatic' || scenario === 'gap' || automaticGuarded;
+            const percents = scenario === 'guard at final share' ? [10] : [10, 50, 100];
+            const plan = { expectedRevision: 1, rules: [rollout(10)], steps: { ruleId: 'rollout', versionId: 'new', percents,
+                ...(automatic ? { advance: 'automatic', dueAtMs: startAt + hour } : {}),
+                ...(!automatic || automaticGuarded ? { guards: [{ permittedWorsening: 0,
+                    measure: { id: 'errors', direction: 'lower', unit: 'share', kind: 'rate', step: { event: 'failed' }, windowMs: hour } }] } : {}),
+            } };
+            const outsider = saver === other.id ? await createAccountTokenForTests((await db.account.create({ data: { encryptionMode: 'plain' } })).id,
+                { kind: 'account', authority: 'present_user' }) : otherToken;
+            const denied = await write('set-audience', plan, outsider);
+            expect(denied.statusCode, denied.body).toBe(403);
+            const { DEPLOYMENT_VERSION_SET_AUDIENCE_ACTION_ID_V1 } =
+                await import('@happier-dev/protocol/deployments/deploymentActionIdsV1');
+            const action = bindHomeDomainActionHttpRequestV1(DEPLOYMENT_VERSION_SET_AUDIENCE_ACTION_ID_V1,
+                { serverId, environmentId: f.environmentId, key, ...plan });
+            const saved = await app.inject({ method: action.method, url: action.path, payload: action.body as object,
+                headers: { authorization: `Bearer ${saverToken}` } });
+            expect(saved.statusCode, saved.body).toBe(200);
+            expect((await list(false))?.steps).toEqual({ ruleId: 'rollout', versionId: 'new', percents,
+                advance: 'manual', activeIndex: 0, restore: { kind: originalRule.off ? 'off' : 'share', versionId: 'old', percent: 30 }, hold: null });
+            const readRevision = saved.json().revision;
+            if (scenario === 'stop' || scenario === 'turn off') {
+                const stopped = await write(scenario === 'stop' ? 'stop' : 'turn-off', { expectedRevision: readRevision });
+                expect(stopped.statusCode, stopped.body).toBe(200);
+                expect((await list(true))?.steps).toBeUndefined();
+                expect(await runAt(startAt + hour)).toBeUndefined();
+                return;
+            }
+            if (scenario === 'delete' || scenario === 'encrypt') {
+                expect((await list(true))?.steps?.nextLookAtMs).toBe(startAt + hour);
+                if (scenario === 'delete') {
+                    const environment = await db.deploymentEnvironment.update({ where: { id: f.environmentId }, data: { controllerMachineId: null } });
+                    expect(await inTx(tx => deleteDeploymentEnvironmentInTx(tx, f.ownerId, {
+                        serverId, environmentId: f.environmentId, expectedRevision: environment.revision,
+                        requestKey: randomUUID(), teardownDeploymentIds: [],
+                    }))).toMatchObject({ ok: true });
+                } else {
+                    const account = await db.account.findUniqueOrThrow({ where: { id: f.ownerId } });
+                    const { applyAccountEncryptionTransitionInTx } = await import('../encryption/accountEncryptionTransition');
+                    expect(await inTx(tx => applyAccountEncryptionTransitionInTx(tx, {
+                        accountId: f.ownerId, expectedVersion: account.seq, toMode: 'e2ee', contentKey: { kind: 'preserve' },
+                        accountPublicKeyHex: Buffer.from(tweetnacl.sign.keyPair().publicKey).toString('hex'),
+                    }))).toMatchObject({ mode: 'e2ee' });
+                    expect(await db.deploymentVersion.findFirst({ where: { key, environmentId: f.environmentId }, select: { steps: true } }))
+                        .toEqual({ steps: null });
+                }
+                expect(await runAt(startAt + hour)).toBeUndefined();
+                return;
+            }
+            if (scenario === 'restore' || scenario === 'gap') {
+                const { recordHostedVersionEvidenceGapInTx } = await import('./deploymentVersionService');
+                await inTx(tx => recordHostedVersionEvidenceGapInTx(tx, f.environmentId, { reason: 'rollback', since: startAt + 2 },
+                    // A live release that was built without the new version.
+                    scenario === 'gap' ? [{ key, versionId: 'new', contained: false }] : undefined));
+            }
+            // Send real display and goal events with the same visitor IDs under their actual flag publication.
+            vi.setSystemTime(startAt + 1_000);
+            const events = (version: string, total: number, failed: number) => Array.from({ length: total }, (_, index) => {
+                const visitorId = `${version}-${index}`;
+                const context = { kind: 'flag', key, revision: readRevision, version, visitorId };
+                return [{ id: `${visitorId}-shown`, name: '$version', actorId: visitorId, versionContext: [{ ...context, outcome: 'shown' }] },
+                    ...(index < failed ? [{ id: `${visitorId}-failed`, name: 'failed', actorId: visitorId, versionContext: [{ ...context, outcome: 'assigned' }] }] : [])];
+            }).flat();
+            const failedDisplay = { id: 'new-undisplayed', name: '$version', actorId: 'new-undisplayed',
+                versionContext: [{ kind: 'flag', key, revision: readRevision, version: 'new',
+                    visitorId: 'new-undisplayed', outcome: 'couldnt_show' }] };
+            const batch = automaticGuarded ? [...events('old', 100, 80), ...events('new', 80, 0), failedDisplay]
+                : [...events('old', automatic ? 1 : 1310, automatic ? 0 : 6),
+                    ...events('new', automatic ? 1 : scenario === 'uncertain' ? 3 : 14, automatic || scenario === 'uncertain' ? 0 : 5)];
+            for (let offset = 0; offset < batch.length; offset += limits.batchEvents) {
+                const events = batch.slice(offset, offset + limits.batchEvents);
+                const received = await ingest(f, { origin }, events);
+                expect(received.statusCode, received.body).toBe(200);
+                expect(received.json().accepted).toBe(events.length);
+            }
+            if (scenario === 'restore') {
+                const running = await write('start', { expectedRevision: readRevision, ruleId: 'rollout',
+                    shares: [{ versionId: 'old', percent: 90 }, { versionId: 'new', percent: 10 }],
+                    newVisitorsUntilMs: null, resultOnMs: null });
+                expect(running.statusCode, running.body).toBe(200);
+                expect((await list(true))?.serving?.test?.state).toBe('running');
+            }
+            const before = await counts();
+            if (scenario === 'stale') afterRead = async () => {
+                afterRead = undefined;
+                const manual = await write('set-audience', { expectedRevision: readRevision, rules: [rollout(20)] });
+                expect(manual.statusCode, manual.body).toBe(200);
+            };
+            expect(await runAt(startAt + hour - 1)).toBeUndefined();
+            queries.mockClear();
+            const claim = await runAt(startAt + hour);
+            expect(claim).toBeDefined();
+            expect(queries.mock.calls.filter(([statement]) => statement.trimStart().startsWith('WITH scoped AS')).length).toBe(1);
+            const flag = await list(true);
+            const written = await counts();
+            if (scenario === 'restore' || scenario === 'restore Off' || scenario === 'guard at final share') {
+                expect(flag?.serving?.rules).toEqual([originalRule]);
+                if (scenario === 'restore') expect(flag?.serving?.test?.state).toBe('stopped');
+                expect(flag?.steps).toMatchObject({ hold: 'restored', nextLookAtMs: null, guards: [{ last: {
+                    judgment: 'worse', original: { value: 6 / 1310, people: 1310 }, challenger: { value: 5 / 14, people: 14 },
+                } }] });
+                expect(written).toEqual([before[0]! + 1, before[1]! + 1]);
+                const notices = await db.artifact.findMany({
+                    where: { accountId: saver, kind: deriveArtifactStoredKindV1({ kind: ACCOUNT_NOTICE_ARTIFACT_KIND_V1 }) },
+                    select: { id: true },
+                });
+                const noticeHeaders = await Promise.all(notices.map(async ({ id }) => {
+                    const response = await app.inject({ method: 'GET', url: `/v1/artifacts/${id}`,
+                        headers: { authorization: `Bearer ${saver === other.id ? otherToken : f.token}` } });
+                    expect(response.statusCode, response.body).toBe(200);
+                    return AccountNoticeArtifactHeaderV1Schema.parse(decodePlainArtifactStoredContent(response.json().header));
+                }));
+                expect(noticeHeaders).toEqual([expect.objectContaining({
+                    title: 'A step went back because a number got worse',
+                    source: { kind: 'host', topic: 'deployment_version_result', warning: 'stepGuardRestored' },
+                })]);
+                const history = await app.inject({ method: 'POST', url: `${base}/history`,
+                    headers: { authorization: `Bearer ${f.token}` }, payload: { serverId, key, includeStepGuards: true } });
+                expect(history.statusCode, history.body).toBe(200);
+                expect(history.json().items[0]).toMatchObject({ stepKind: 'stepGuardRestored', guardReading: {
+                    measure: { id: 'errors' }, original: { value: 6 / 1310, people: 1310 }, challenger: { value: 5 / 14, people: 14 },
+                } });
+            } else if (scenario === 'uncertain') {
+                expect(flag?.serving?.rules).toEqual([rollout(10)]);
+                expect(flag?.steps).toMatchObject({ hold: 'uncertain', nextLookAtMs: startAt + 2 * hour,
+                    guards: [{ last: { judgment: 'uncertain', challenger: { value: 0, people: 3 } } }] });
+                expect(written).toEqual(before);
+            } else if (scenario === 'gap') {
+                expect(flag?.serving?.rules).toEqual([rollout(10)]);
+                expect(flag?.steps).toMatchObject({ hold: 'evidence_gap', nextLookAtMs: startAt + 2 * hour });
+                expect(written).toEqual(before);
+            } else if (automaticGuarded) {
+                expect(flag?.serving?.rules).toEqual([rollout(50)]);
+                expect(flag?.steps).toMatchObject({ advance: 'automatic', dueAtMs: startAt + 2 * hour, nextLookAtMs: startAt + 2 * hour,
+                    guards: [{ last: null }], hold: null });
+                expect(written).toEqual([before[0]! + 1, before[1]]);
+            } else if (scenario === 'automatic') {
+                expect(flag?.serving?.rules).toEqual([rollout(50)]);
+                expect(flag?.steps).toMatchObject({ advance: 'automatic', dueAtMs: startAt + 2 * hour });
+                expect(written).toEqual([before[0]! + 1, before[1]]);
+                vi.setSystemTime(startAt + hour + 1_000);
+                const withoutDisplay = await ingest(f, { origin }, [{ id: 'answered-without-display', actorId: 'new-next',
+                    name: 'failed', versionContext: [{ kind: 'flag', key, revision: flag?.revision, version: 'new',
+                        visitorId: 'new-next', outcome: 'assigned' }] }]);
+                expect(withoutDisplay.statusCode, withoutDisplay.body).toBe(200);
+                expect(withoutDisplay.json().accepted).toBe(1);
+                expect(await runAt(startAt + 2 * hour)).toBeDefined();
+                expect((await list(true))?.steps).toMatchObject({ hold: 'no_reading', activeIndex: 1 });
+                vi.setSystemTime(startAt + 2 * hour + 1_000);
+                const second = ['old', 'new'].map(version => ({ id: `${version}-next-display`, actorId: `${version}-next`,
+                    name: '$version', versionContext: [{ kind: 'flag', key, revision: flag?.revision, version,
+                        visitorId: `${version}-next`, outcome: 'shown' }] }));
+                const received = await ingest(f, { origin }, second);
+                expect(received.statusCode, received.body).toBe(200);
+                expect(received.json().accepted).toBe(2);
+                expect(await runAt(startAt + 3 * hour)).toBeDefined();
+                expect((await list(true))?.serving?.rules).toEqual([rollout(100)]);
+                expect((await list(true))?.steps).toMatchObject({ activeIndex: 2, hold: null });
+                expect(await runAt(startAt + 4 * hour)).toBeUndefined();
+                return;
+            } else {
+                expect(flag?.serving?.rules).toEqual([rollout(20)]);
+                expect(written).toEqual([before[0]! + 1, before[1]]);
+            }
+            const storedBeforeReplay = await db.deploymentVersion.findFirstOrThrow({ where: { key, environmentId: f.environmentId } });
+            await executeHostedDeploymentVersionClose(claim!, { workerId, signal: new AbortController().signal });
+            expect(await db.deploymentVersion.findFirstOrThrow({ where: { key, environmentId: f.environmentId } })).toEqual(storedBeforeReplay);
+            expect(await counts()).toEqual(written);
+        } finally {
+            vi.useRealTimers();
+            sqliteCollector.current = undefined;
+            await store.close();
+            await collector.dispose();
+        }
+    });
 
     it('sends each requested counted-test warning once and stops looking after Stop', async () => {
         vi.stubEnv('HAPPIER_FEATURE_AUTOMATIONS__ENABLED', '1');

@@ -6,6 +6,8 @@ import { DeploymentPageEditPayloadV1Schema, DeploymentPageEventRulePayloadV1Sche
     DeploymentPageTargetV1Schema } from './deploymentPageEditsV1.js';
 import { DeploymentPageVersionDraftV1Schema } from './deploymentPageFilesV1.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
+import { AnalyticsVersionComparisonGapV1Schema, AnalyticsVersionComparisonLimitV1Schema,
+    AnalyticsVersionComparisonLimitJudgmentV1Schema } from './telemetryAnalyticsV1.js';
 import { AnalyticsBoundVersionComparisonV1Schema, AnalyticsVersionComparisonMeasureKindV1Schema, AnalyticsVersionComparisonMeasureV1Schema, AnalyticsVersionComparisonOperandsV1Schema, AnalyticsVersionComparisonResultV1Schema,
     type VersionComparisonInputV1, type VersionComparisonOperandsV1 } from './telemetryAnalyticsV1.js';
 
@@ -269,9 +271,35 @@ export const DeploymentVersionTurnOffInputV1Schema = z.object(writeFields).stric
 const stepPercents = z.array(percent).min(1)
     .refine(items => items.every((value, index) => index === 0 || value > items[index - 1]!), 'Expected strictly increasing percents');
 const versionStepFields = { ruleId: identifier, versionId: identifier, percents: stepPercents };
-const versionStepsInput = z.strictObject({ ...versionStepFields, advance: z.enum(['manual', 'automatic']).optional() });
+const stepGuardFields = {
+    measure: AnalyticsVersionComparisonLimitV1Schema.shape.measure,
+    permittedWorsening: AnalyticsVersionComparisonLimitV1Schema.shape.permittedWorsening,
+};
+const stepGuards = z.array(AnalyticsVersionComparisonLimitV1Schema)
+    .refine(guards => new Set(guards.map(({ measure }) => measure.id)).size === guards.length);
+const stepSettings = { ...versionStepFields, guards: stepGuards.optional() };
+const versionStepsInput = z.union([
+    z.strictObject({ ...stepSettings, advance: z.literal('manual').optional() }),
+    z.strictObject({ ...stepSettings, advance: z.literal('automatic'), dueAtMs: time }),
+]);
 export type DeploymentVersionStepsInputV1 = z.infer<typeof versionStepsInput>;
 
+export const DeploymentVersionStepGuardReadingV1Schema = z.strictObject({
+    measure: stepGuardFields.measure,
+    judgment: AnalyticsVersionComparisonLimitJudgmentV1Schema,
+    original: z.strictObject({ versionId: identifier, value: z.number().nullable(), people: z.number().int().nonnegative() }),
+    challenger: z.strictObject({ versionId: identifier, value: z.number().nullable(), people: z.number().int().nonnegative() }),
+});
+export type DeploymentVersionStepGuardReadingV1 = z.infer<typeof DeploymentVersionStepGuardReadingV1Schema>;
+
+const stepHold = z.enum([DEPLOYMENT_VERSION_TEST_RUNNING_REASON_V1, 'no_reading', 'uncertain', 'evidence_gap',
+    'evidence_unavailable', 'restored']);
+const stepReading = {
+    lookedAtMs: time.nullable(),
+    nextLookAtMs: time.nullable(),
+    readings: z.array(DeploymentVersionStepGuardReadingV1Schema),
+    hold: stepHold.nullable(),
+};
 const versionStepAudience = z.union([
     z.strictObject({ kind: z.literal('share'), versionId: identifier, percent }),
     z.strictObject({ kind: z.literal('everyone'), versionId: identifier }),
@@ -280,13 +308,25 @@ const versionStepAudience = z.union([
 ]);
 export type DeploymentVersionStepAudienceV1 = z.infer<typeof versionStepAudience>;
 export const DeploymentVersionStoredStepsV1Schema = z.strictObject({
-    ...versionStepFields, previous: z.array(versionStepAudience),
+    ...stepSettings, previous: z.array(versionStepAudience),
+    advance: z.enum(['manual', 'automatic']).optional(), dueAtMs: time.optional(), requesterAccountId: identifier.optional(),
+    look: z.strictObject({
+        ...stepReading, publishedRevision: revision, publishedAtMs: time,
+        rule: DeploymentVersionRuleV1Schema, baselineVersionId: identifier,
+        gaps: z.array(AnalyticsVersionComparisonGapV1Schema),
+    }).optional(),
 });
 export type DeploymentVersionStoredStepsV1 = z.infer<typeof DeploymentVersionStoredStepsV1Schema>;
 export const DeploymentVersionStepsViewV1Schema = z.strictObject({
-    ...versionStepFields, advance: z.literal('manual'), activeIndex: z.number().int().nonnegative().nullable(),
-    restore: versionStepAudience.nullable(), hold: z.literal(DEPLOYMENT_VERSION_TEST_RUNNING_REASON_V1).nullable(),
+    ...versionStepFields, advance: z.enum(['manual', 'automatic']), activeIndex: z.number().int().nonnegative().nullable(),
+    restore: versionStepAudience.nullable(), hold: stepHold.nullable(), dueAtMs: time.optional(),
+    guards: z.array(z.strictObject({
+        ...stepGuardFields,
+        last: DeploymentVersionStepGuardReadingV1Schema.nullable(),
+    })).optional(),
+    lookedAtMs: time.nullable().optional(), nextLookAtMs: time.nullable().optional(),
 });
+export type DeploymentVersionStepsViewV1 = z.infer<typeof DeploymentVersionStepsViewV1Schema>;
 export const DeploymentVersionSetAudienceInputV1Schema = z.strictObject({
     ...writeFields, rules: z.array(DeploymentVersionRuleV1Schema), steps: versionStepsInput.optional(),
 });
@@ -302,6 +342,7 @@ export const DeploymentVersionAskResultV1Schema = z.object({ status: z.enum(['as
 export const DeploymentVersionListInputV1Schema = z.object({
     serverId: identifier, projectSourceId: identifier, includeAskable: z.literal(true).optional(),
     includeCountedDetails: z.literal(true).optional(), includeSteps: z.literal(true).optional(),
+    includeStepGuards: z.literal(true).optional(),
     includeAskedBy: z.literal(true).optional(),
 }).strict();
 
@@ -549,9 +590,9 @@ export const DeploymentVersionNoticePreferencesResultV1Schema = z.strictObject({
 
 export const DEPLOYMENT_VERSION_HISTORY_HTTP_PATH_V1 = '/v1/deployments/environments/:environmentId/versions/history';
 export const DeploymentVersionHistoryInputV1Schema = z.strictObject({
-    serverId: identifier, key: storedText, includeSteps: z.literal(true).optional(),
+    serverId: identifier, key: storedText, includeSteps: z.literal(true).optional(), includeStepGuards: z.literal(true).optional(),
 });
-export const DeploymentVersionStepHistoryKindV1Schema = z.enum(['stepAdvanced', 'stepRestored', 'stepsEnded']);
+export const DeploymentVersionStepHistoryKindV1Schema = z.enum(['stepAdvanced', 'stepRestored', 'stepsEnded', 'stepGuardRestored']);
 export type DeploymentVersionStepHistoryKindV1 = z.infer<typeof DeploymentVersionStepHistoryKindV1Schema>;
 export const DeploymentVersionHistoryKindV1Schema = z.enum([
     'created', 'started', 'paused', 'resumed', 'stopped', 'audience', 'turnedOff', 'kept', 'value', 'other',
@@ -560,7 +601,8 @@ export type DeploymentVersionHistoryKindV1 = z.infer<typeof DeploymentVersionHis
 export const DeploymentVersionHistoryResultV1Schema = z.object({
     items: z.array(z.object({ id: identifier, atMs: time, byName: z.string().nullable(),
         kind: DeploymentVersionHistoryKindV1Schema, audience: DeploymentVersionAudienceViewV1Schema.nullable(),
-        stepKind: DeploymentVersionStepHistoryKindV1Schema.optional() }).strict()),
+        stepKind: DeploymentVersionStepHistoryKindV1Schema.optional(),
+        guardReading: DeploymentVersionStepGuardReadingV1Schema.optional() }).strict()),
 }).strict();
 
 export const DEPLOYMENT_VERSION_ONLY_US_OPEN_HTTP_PATH_V1 = '/v1/deployments/environments/:environmentId/versions/only-us/open';

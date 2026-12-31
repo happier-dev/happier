@@ -834,6 +834,14 @@ describe('Deployment wording versions through the Home', () => {
             expect(history.json().items.map((item: { stepKind?: string }) => item.stepKind))
                 .toEqual(expect.arrayContaining(['stepAdvanced', 'stepRestored', 'stepsEnded']));
             expect(await db.deploymentVersionHistory.count({ where: { actorAccountId: requester.id } })).toBe(1);
+            const guards = [{ measure: { id: 'errors', kind: 'rate', direction: 'lower', unit: 'share',
+                step: { event: 'error' }, windowMs: 60_000 }, permittedWorsening: 0 }];
+            const unavailable = await audience(revision, rule(10), { ...steps, guards }, agentToken);
+            expect(unavailable.statusCode, unavailable.body).toBe(409);
+            expect(unavailable.json()).toMatchObject({ error: 'deployment_conflict',
+                details: { reason: 'deployment_version_step_check_unavailable' } });
+            expect(await reopen(false)).not.toHaveProperty('steps');
+
         }, { authentication: 'real' });
     });
 

@@ -12,6 +12,7 @@ function describeRefusal(reason: DeploymentVersionRefusal, environment: string):
     switch (reason) {
         case 'noRight': return `${t('visitorVersions.noRight', { environment })} ${t('visitorVersions.noRightNothing')}`;
         case 'testRunning': return t('visitorVersions.testDecides', { environment });
+        case 'stepCheckAway': return t('visitorVersions.stepCheckAway', { environment });
         case 'writesPending': return t('visitorVersions.writesPending');
         case 'numbersAway': return t('visitorVersions.numbersAway');
         case 'unavailable': return t('visitorVersions.unavailable');

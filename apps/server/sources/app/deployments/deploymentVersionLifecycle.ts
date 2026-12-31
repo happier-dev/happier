@@ -1,4 +1,4 @@
-import { DeploymentVersionServingV1Schema, type DeploymentVersionServingV1 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
+import { DeploymentVersionServingV1Schema, DeploymentVersionStoredStepsV1Schema, type DeploymentVersionServingV1 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
 import { copyPublishedDeploymentPageFiles, type DeploymentWriteEffect } from './deploymentPagePublication';
 import { TransactionReplayRequiredError, type Tx } from '@/storage/inTx';
 import { prismaRuntime } from '@/storage/prisma';
@@ -88,6 +88,11 @@ export async function endDeploymentVersionsInTx(tx: Tx, environmentId: string, a
         if (row.countedPlan !== null && test) {
             await cancelHostedDeploymentVersionCloseInTx(tx, { environmentId, key: row.key,
                 allocationRevision: test.allocationRevision });
+        }
+        const look = row.steps === null ? undefined : DeploymentVersionStoredStepsV1Schema.parse(row.steps).look;
+        if (look?.nextLookAtMs != null) {
+            await cancelHostedDeploymentVersionCloseInTx(tx, { environmentId, key: row.key,
+                allocationRevision: look.publishedRevision }, 'step');
         }
         await tx.deploymentVersionHistory.create({ data: {
             versionId: row.id, revision, actorAccountId, createdAt: now, kind: 'turnedOff',

@@ -7,3 +7,4 @@ export { createAnalyticsEventNormalizer, parseAnalyticsIngestBatch } from './ana
 export { readAnalyticsFunnel, readVersionAnalytics, selectFunnel } from './analytics/funnels.js';
 export { pageview as ANALYTICS_PAGEVIEW_EVENT } from './analytics/attribution.js';
 export { ANALYTICS_INGEST_LIMITS_V1, TELEMETRY_ANALYTICS_SCHEMAS_V1, resolveDeploymentTelemetryFunnelsV1 } from '@happier-dev/plugin-sdk/database';
+export type { FlagVersionComparisonInput, FlagVersionComparisonResult } from './analytics/versionComparison.js';

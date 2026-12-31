@@ -173,7 +173,9 @@ export function resolveInboxNoticeOwnPageRoute(notice?: InboxNoticePageSource | 
         && areServerProfileIdentifiersEquivalent(serverId, page.environment.serverId)) {
         const { environment, versionKey } = page;
         const address = { id: environment.environmentId, projectSourceId: environment.projectSourceId };
-        const target = page.page === 'deployment_version_result'
+        // A step that went back by itself belongs to a flag; no test ran.
+        const target = source.topic === 'deployment_version_result' && source.warning === 'stepGuardRestored' ? deploymentInsightsPath(address, 'flags', versionKey)
+            : page.page === 'deployment_version_result'
             ? deploymentInsightsPath(address, 'tests', versionKey, page.round)
             : deploymentInsightsPath(address, page.page === 'deployment_version_question' ? 'flags' : 'tests', versionKey);
         return buildDeploymentInsightsHref({ ...environment, serverId }, target);

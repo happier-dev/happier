@@ -174,7 +174,7 @@ export const AccountNoticeSourceV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ kind: z.literal('host'), topic: z.literal('team_usage_budget') }),
   z.strictObject({ kind: z.literal('host'), topic: z.literal('home_check') }),
   z.strictObject({ kind: z.literal('host'), topic: z.literal('deployment_version_result'),
-    warning: z.optional(z.enum(['worse', 'few'])) }),
+    warning: z.optional(z.enum(['worse', 'few', 'stepGuardRestored'])) }),
   z.strictObject({ kind: z.literal('host'), topic: z.literal('deployment_version_question') }),
   WorkSuggestionNoticeSourceV1Schema,
   z.strictObject({ kind: z.literal('host'), topic: z.literal('deployment_version_answer') }),
@@ -297,7 +297,7 @@ function validNoticeContent(value: z.infer<ReturnType<typeof noticeContentSchema
     const warning = value.source.topic === 'deployment_version_result' ? value.source.warning : undefined;
     return (value.type === 'decision' && !warning || value.type === 'update' && value.source.topic === 'deployment_version_result')
       && value.page !== undefined && 'kind' in value.page && value.page.page === value.source.topic
-      && (!warning || (value.page.page === 'deployment_version_result' && value.page.testId !== undefined))
+      && (!warning || warning === 'stepGuardRestored' || (value.page.page === 'deployment_version_result' && value.page.testId !== undefined))
       && !value.notice && !value.healthPhase && !value.investigation && !value.recoveryChoices && !value.reviewAttention;
   }
   if (value.source.topic !== 'service_health') return value.notice?.topic === value.source.topic

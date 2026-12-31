@@ -1,4 +1,4 @@
-import type { DeploymentVersionDraftV1, DeploymentVersionHistoryKindV1, DeploymentVersionPageEventV1, DeploymentVersionRuleV1, DeploymentVersionStepHistoryKindV1, DeploymentVersionStepsInputV1 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
+import type { DeploymentVersionDraftV1, DeploymentVersionHistoryKindV1, DeploymentVersionPageEventV1, DeploymentVersionRuleV1, DeploymentVersionStepGuardReadingV1, DeploymentVersionStepHistoryKindV1, DeploymentVersionStepsInputV1 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
 import type { DeploymentArtifactReadFailureV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
 import type { PreparedTestStart } from './testStartComparison';
 import type { DeploymentVersionAudienceView, DeploymentVersionDraftView, DeploymentVersionValueView } from '@happier-dev/deployments';
@@ -21,6 +21,8 @@ export type DeploymentVersionHistoryView = Readonly<{
     byName: string | null;
     kind: DeploymentVersionHistoryKindV1;
     stepKind?: DeploymentVersionStepHistoryKindV1;
+    /** What made the step go back by itself. */
+    guardReading?: DeploymentVersionStepGuardReadingV1;
     audience: DeploymentVersionAudienceView | null;
 }>;
 
@@ -28,7 +30,7 @@ export type CountedStartFilterRefusal = Readonly<{
     status: 'refused'; reason: 'countedFilterRequiresPlaintext'; code: 'counted_filter_requires_plaintext'; failure: ActionExecuteFailure;
 }>;
 
-export type DeploymentVersionRefusal = 'noRight' | 'testRunning' | 'unavailable' | 'writesPending' | 'numbersAway';
+export type DeploymentVersionRefusal = 'noRight' | 'testRunning' | 'stepCheckAway' | 'unavailable' | 'writesPending' | 'numbersAway';
 
 /** What came of a press. The page words each one. */
 export type DeploymentVersionEffectResult =

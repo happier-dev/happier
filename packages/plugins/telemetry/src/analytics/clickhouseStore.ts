@@ -6,10 +6,10 @@ import { liveActivePageLimit, projectAnalyticsExport, type AnalyticsExportEvent 
 import { projectRetention, retentionQuery, type RetentionRow } from './retention.js';
 import { discoveredReferralPostLimit, pageview, projectReferralAttribution, projectReferralChannels, referralAttributionSql, referralChannelSql, resolveReferralPostWindows,
     type ReferralAttributionRow, type ReferralChannelRow } from './attribution.js';
-import { compareVersions, evidenceThrough, withRetentionGap, type VersionComparisonQuery } from './versionComparison.js';
+import { projectVersionComparison, evidenceThrough, withRetentionGap, type ScopedVersionComparisonQuery } from './versionComparison.js';
 import { goalRateCohort } from './goalRate.js';
 import { comparisonArrivals, comparisonQuery, withComparisonArrivals, versionBreakdownQuery, versionCohortDayMs, versionEvidenceExpired, versionWayQuery,
-    type VersionBreakdownDimension } from './versionComparisonQuery.js';
+    versionContextScope, type VersionBreakdownDimension } from './versionComparisonQuery.js';
 import { botTrafficDayMs, botTrafficPageSize, botVisitEvent, productEventPredicate, projectBotTrafficPage, type BotTrafficRow } from './botTraffic.js';
 import { projectWebVitalsPage, selectWebVitalSamples, webVitalEvent, webVitalMetricSql, webVitalPageSize, type WebVitalsRow } from './webVitals.js';
 import { projectVisits, visitMetricsSql, visitPageviewWindow, type AnalyticsVisitMetrics } from './visits.js';
@@ -130,9 +130,9 @@ function matchesStep({ propertyFilter }: AnalyticsFunnelStepV1, index: number, e
     return `${name} AND ${storedProperty(`step${index}_key`)} = {step${index}_value:String}`;
 }
 
-function versionDialect(input: VersionComparisonQuery, dimension?: VersionBreakdownDimension) {
+function versionDialect(input: ScopedVersionComparisonQuery, dimension?: VersionBreakdownDimension) {
     const through = evidenceThrough(input);
-    const field = dimension === 'entry' || dimension === 'next' ? undefined : dimension ?? (input.visitorGroup ? 'device' : undefined);
+    const field = dimension === 'entry' || dimension === 'next' ? undefined : dimension ?? ('visitorGroup' in input && input.visitorGroup ? 'device' : undefined);
     const { where, params } = selection({ partition: input.partition, since: input.enrollmentStartsAt, until: through });
     let bindings = 0;
     const bind = (value: string | number) => {
@@ -149,9 +149,7 @@ function versionDialect(input: VersionComparisonQuery, dimension?: VersionBreakd
             JSONExtractString(ctx, 'outcome') AS outcome
             FROM (SELECT * FROM analytics_events FINAL WHERE ${where} AND version_context != '')
             ARRAY JOIN JSONExtractArrayRaw(version_context) AS ctx
-            WHERE JSONExtractString(ctx, 'testId') = ${bind(input.testId)}
-                AND JSONExtractInt(ctx, 'round') = ${bind(input.round)}
-                AND JSONExtractInt(ctx, 'allocationRevision') = ${bind(input.allocationRevision)}`,
+            WHERE ${versionContextScope(input, bind, (name, type) => `JSONExtract${type === 'text' ? 'String' : 'Int'}(ctx, '${name}')`)}`,
         bind,
         firstValue: (field: string, window: string) => `tupleElement(FIRST_VALUE(tuple(${field})) OVER (${window}), 1)`,
         day: (timestamp: string) => `intDiv(${timestamp}, ${versionCohortDayMs}) * ${versionCohortDayMs}`,
@@ -227,16 +225,18 @@ type ActorErasurePreparation = (findStoredEvents: (ids: readonly string[]) => Pr
 
 const erasureScope = 'partition = {partition:String} AND inserted_at < fromUnixTimestamp64Nano({beforeNs:Int64})';
 const erasureActor = `${erasureScope} AND actor_id = {actorId:String}`;
-const testVisitorIdentity = (ctx: string) => `toJSONString((JSONExtractString(${ctx}, 'testId'), JSONExtractString(${ctx}, 'visitorId')))`;
+const versionVisitorIdentity = (ctx: string) => `toJSONString((JSONExtractString(${ctx}, 'kind'),
+    if(JSONExtractString(${ctx}, 'kind') = 'test', JSONExtractString(${ctx}, 'testId'), JSONExtractString(${ctx}, 'key')),
+    JSONExtractString(${ctx}, 'visitorId')))`;
 const actorVisitorLinks = `
-    SELECT DISTINCT ${testVisitorIdentity('ctx')} AS identity
+    SELECT DISTINCT ${versionVisitorIdentity('ctx')} AS identity
     FROM (SELECT version_context FROM analytics_events FINAL WHERE ${erasureActor} AND version_context != '')
     ARRAY JOIN JSONExtractArrayRaw(version_context) AS ctx
-    WHERE JSONExtractString(ctx, 'kind') = 'test'`;
+    WHERE JSONExtractString(ctx, 'visitorId') != ''`;
 const linkedAnonymous = (identities: string) =>
-    `arrayExists(ctx -> JSONExtractString(ctx, 'kind') = 'test'
+    `arrayExists(ctx -> JSONExtractString(ctx, 'visitorId') != ''
         AND (actor_id = '' OR JSONExtractBool(ctx, 'anonymous'))
-        AND ${testVisitorIdentity('ctx')} IN ${identities}, JSONExtractArrayRaw(version_context))`;
+        AND ${versionVisitorIdentity('ctx')} IN ${identities}, JSONExtractArrayRaw(version_context))`;
 
 function httpError(status?: number, clickhouseCode?: string | null) {
     if (status === undefined || status >= 500) {
@@ -783,12 +783,13 @@ export function createClickHouseAnalyticsStore(options: {
             const cutoff = retainedSince(input.readAt);
             if (cutoff !== undefined) input = withRetentionGap(input, cutoff);
             const through = evidenceThrough(input);
-            if (through <= input.enrollmentStartsAt) return compareVersions(input, []);
+            if (through <= input.enrollmentStartsAt) return projectVersionComparison(input, []);
             const { dialect, params } = versionDialect(input);
-            const querySpec = withComparisonArrivals(input, dialect, comparisonQuery(input, dialect));
+            const comparison = comparisonQuery(input, dialect);
+            const querySpec = 'flag' in input ? { ...comparison, source: 'grouped' } : withComparisonArrivals(input, dialect, comparison);
             const rows = await query<Parameters<typeof querySpec.project>[0][number]>(
                 `${querySpec.grouped} SELECT * FROM ${querySpec.source} ORDER BY at, version`, params, input.signal);
-            return compareVersions(input, querySpec.project(rows), comparisonArrivals(rows, input));
+            return projectVersionComparison(input, querySpec.project(rows), 'flag' in input ? [] : comparisonArrivals(rows, input));
         },
         async queryVersionBreakdown(input): ReturnType<AnalyticsStore['queryVersionBreakdown']> {
             input.signal?.throwIfAborted();

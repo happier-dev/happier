@@ -833,7 +833,14 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
             };
             const counted = { ...askable, includeCountedDetails: true };
             const withSteps = { ...counted, includeSteps: true };
-            const response = await execute(DEPLOYMENT_VERSION_LIST_ACTION_ID_V1, { ...withSteps, includeAskedBy: true }, actionOptions)
+            const withAskedBy = { ...withSteps, includeAskedBy: true };
+            let supportsStepGuards: true | undefined = true;
+            const response = await execute(DEPLOYMENT_VERSION_LIST_ACTION_ID_V1, { ...withAskedBy, includeStepGuards: true }, actionOptions)
+                .catch((error: unknown) => {
+                    retryOlderHome(error);
+                    supportsStepGuards = undefined;
+                    return execute(DEPLOYMENT_VERSION_LIST_ACTION_ID_V1, withAskedBy, actionOptions);
+                })
                 .catch((error: unknown) => {
                     retryOlderHome(error);
                     return execute(DEPLOYMENT_VERSION_LIST_ACTION_ID_V1, withSteps, actionOptions);
@@ -877,7 +884,7 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
                     }
                 }
                 if (row.serving) {
-                    items.push(projectDeploymentVersionReadRow(row, row.serving, draft, privateContentFailure, parsed.data.supportsSteps));
+                    items.push(projectDeploymentVersionReadRow(row, row.serving, draft, privateContentFailure, parsed.data.supportsSteps, supportsStepGuards));
                 } else if (draft) {
                     const { key, environmentId, environmentName, production, revision, changedAtMs } = row;
                     drafts.push({ key, environmentId, environmentName, production, revision, changedAtMs, ...draft,

@@ -192,11 +192,13 @@ const noticeTitles = {
     answer: 'The result of your A/B test is there',
     worse: 'Something gets worse in your A/B test',
     few: 'Too few people come to your A/B test',
-} satisfies Record<Choice, string>;
+    stepGuardRestored: 'A step went back because a number got worse',
+} satisfies Record<Choice | 'stepGuardRestored', string>;
 const logModule = 'deployment-version-close';
 
-async function writeVersionNoticeInTx(tx: Tx, accountId: string, { key: versionKey, ...environment }: NoticeAddress,
-    round: number, notice: { kind: Choice; type: 'decision' | 'update'; testId?: string }) {
+export async function writeVersionNoticeInTx(tx: Tx, accountId: string, { key: versionKey, ...environment }: NoticeAddress,
+    round: number, notice: { kind: Choice; type: 'decision' | 'update'; testId?: string }
+        | { kind: 'stepGuardRestored'; type: 'update'; testId?: undefined }) {
     const { kind, type, testId } = notice;
     const title = noticeTitles[kind];
     const warning = kind === 'answer' ? undefined : kind;

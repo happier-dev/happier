@@ -1,3 +1,4 @@
+import { cancelHostedDeploymentVersionStepsForEnvironmentInTx } from '@/app/automations/deploymentVersionCloseOccurrence';
 import { endDeploymentVersionsInTx } from './deploymentVersionLifecycle';
 import { z } from 'zod/mini';
 import { scheduleDeploymentPageFileCleanupInTx } from './deploymentPagePublication';
@@ -583,6 +584,7 @@ export async function removeAdmittedDeploymentEnvironmentInTx(tx: Tx, input: Rea
             revision: { increment: 1 } } });
     if (changed.count !== 1) throw new TransactionReplayRequiredError('deployment-environment-revision-changed');
     scheduleDeploymentPageFileCleanupInTx(tx, [environment.id]);
+    await cancelHostedDeploymentVersionStepsForEnvironmentInTx(tx, environment.id);
     await tx.deploymentVersion.deleteMany({ where: { environmentId: environment.id } });
     await tx.deploymentVersionAudienceGroup.deleteMany({ where: { environmentId: environment.id } });
     await recordHostedAnalyticsEnvironmentErasureInTx(tx, environment, process.env);

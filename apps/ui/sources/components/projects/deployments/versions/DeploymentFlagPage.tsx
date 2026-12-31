@@ -1,5 +1,7 @@
 import * as React from 'react';
 
+import type { DeploymentReadDemandV1 } from '@happier-dev/deployments';
+
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { Modal } from '@/modal';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -9,16 +11,23 @@ import { openAppServerKey } from './AppServerKey';
 import { DeploymentFlagView } from './DeploymentFlagView';
 import type { FlagCodeLine } from './FlagAbout';
 import type { VersionVisitor } from './FlagWhy';
+import { guardReadingWords, guardTitle, guardTitles } from './flagGuards';
 import { loadFlagCodeLines } from './loadFlagCodeLines';
 import { openDeploymentOnlyUsPage } from './openDeploymentOnlyUsPage';
+import { openFlagAgentSession } from './openFlagAgentSession';
 import { openFlagWhy } from './openFlagWhy';
+import { useDeploymentTestStartNumbers } from './useDeploymentTestStartNumbers';
 import { useDeploymentAudienceChoices, useDeploymentVersionExplanation, useDeploymentVersionHistory } from './useDeploymentVersionPrivateReads';
 import { useFlagUs } from './useFlagUs';
 import { useShownPageChange } from './useShownPageChange';
+import { changeTitle } from './versionWords';
 
-type Props = Omit<React.ComponentProps<typeof DeploymentFlagView>, 'us' | 'groups' | 'groupsAgain' | 'onSetUpGroups' | 'history' | 'historyAgain' | 'code' | 'pageChange' | 'onWhy' | 'onOpenPage'> & Readonly<{
+type Props = Omit<React.ComponentProps<typeof DeploymentFlagView>, 'us' | 'groups' | 'groupsAgain' | 'onSetUpGroups' | 'history' | 'historyAgain' | 'code' | 'pageChange' | 'onWhy' | 'onOpenPage' | 'guarding' | 'onLookInto'> & Readonly<{
     lifetime: ServerAccountScopeLifetime;
     projectSourceId: string;
+    demand: DeploymentReadDemandV1;
+    /** Insights counts what happens in this Environment. */
+    counted: boolean;
     /** Where the app is served now; null when nothing is live. */
     pageAddress: string | null;
 }>;
@@ -26,7 +35,7 @@ type Props = Omit<React.ComponentProps<typeof DeploymentFlagView>, 'us' | 'group
 const notRead = (status: 'loading' | 'ready' | 'denied' | 'unavailable') => status === 'denied' || status === 'unavailable';
 
 /** One flag with what only its own page needs: the app's groups, what happened, and the places in the code. */
-export function DeploymentFlagPage({ lifetime, projectSourceId, pageAddress, ...view }: Props) {
+export function DeploymentFlagPage({ lifetime, projectSourceId, demand, counted, pageAddress, ...view }: Props) {
     const { change, environmentId, nowMs } = view;
     const { key } = change;
     const version = change.environments.find((candidate) => candidate.environmentId === environmentId)!;
@@ -35,6 +44,8 @@ export function DeploymentFlagPage({ lifetime, projectSourceId, pageAddress, ...
     const shown = useShownPageChange(lifetime, { projectSourceId, change, version, onOpenApproval: view.onOpenApproval });
     const choices = useDeploymentAudienceChoices(lifetime, { environmentId, revision });
     const history = useDeploymentVersionHistory(lifetime, { environmentId, key, revision });
+    const guards = version.supportsStepGuards === true && !shown;
+    const numbers = useDeploymentTestStartNumbers(lifetime, { projectSourceId, environmentId }, guards && counted ? version : null, demand);
     const us = useFlagUs(lifetime, projectSourceId, visible);
     const [code, setCode] = React.useState<readonly FlagCodeLine[] | null>(null);
     React.useEffect(() => {
@@ -51,7 +62,14 @@ export function DeploymentFlagPage({ lifetime, projectSourceId, pageAddress, ...
         const opened = await openDeploymentOnlyUsPage(lifetime, { environmentId, url }).catch(() => false);
         if (!opened) Modal.alert(t('visitorVersions.openToLook'), t('visitorVersions.pageNotOpened'));
     };
-    return <DeploymentFlagView {...view} us={us} {...(shown ? { pageChange: shown } : {})} groups={choices.groups} history={history.items} code={code}
+    const lookInto = async () => {
+        const worse = version.steps?.guards?.find(({ last }) => last?.judgment === 'worse')?.last, words = worse && guardReadingWords(worse);
+        const flag = `${changeTitle(change)} (${key})`, environment = version.environmentName;
+        const opened = await openFlagAgentSession(lifetime, { projectSourceId, prompt: worse && words
+            ? t('visitorVersions.guardPrompt', { flag, environment, what: `${guardTitle(worse.measure, guardTitles(version, numbers))}: ${words}` }) : t('visitorVersions.guardGapPrompt', { flag, environment }) });
+        if (opened.status === 'refused') Modal.alert(t('visitorVersions.guardLookInto'), t('visitorVersions.codeAway'));
+    };
+    return <DeploymentFlagView {...view} us={us} {...(guards ? { guarding: { counted, numbers } } : {})} onLookInto={() => void lookInto()} {...(shown ? { pageChange: shown } : {})} groups={choices.groups} history={history.items} code={code}
         {...(notRead(choices.status) ? { groupsAgain: choices.retry } : {})}
         {...(choices.status === 'ready' ? { onSetUpGroups: () => void openAppServerKey(lifetime, { id: environmentId, name: version.environmentName }) } : {})} {...(notRead(history.status) ? { historyAgain: history.retry } : {})}
         {...(pageAddress ? { onOpenPage: () => void openPage(pageAddress) } : {})}

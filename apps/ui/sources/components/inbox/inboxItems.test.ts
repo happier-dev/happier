@@ -851,7 +851,7 @@ describe('one Inbox row projection', () => {
         const reading = createVisitorReading('one-winner', ['original', 'b']);
         const subjects = new Map([[JSON.stringify(['production', 'gift-note']), { title: 'A note with a gift', environmentName: 'Shop', choices: [choice('original'), choice('b')],
             rounds: [{ state: 'settled' as const, choice: { kind: 'ask' as const }, measures: reading.measures, comparison: { ...reading.comparison, testId: 'test-1', round: 2, allocationRevision: 1, arrival: [], display: [] } }] }]]) as never;
-        const row = (warning?: 'worse' | 'few', deploymentQuestionSubjects = subjects, round = 2, type = warning ? 'update' : 'decision') => {
+        const row = (warning?: 'worse' | 'few' | 'stepGuardRestored', deploymentQuestionSubjects = subjects, round = 2, type = warning ? 'update' : 'decision') => {
             const artifact = createAccountNoticeArtifactFixture({ header: { title: 'gift-note', type,
                 source: { kind: 'host', topic: 'deployment_version_result', ...(warning ? { warning } : {}) },
                 page: { kind: 'host', page: 'deployment_version_result', versionKey: 'gift-note', round, testId: 'test-1', environment: { serverId: 'home', projectSourceId: 'site', environmentId: 'production' } } } });
@@ -863,6 +863,7 @@ describe('one Inbox row projection', () => {
         // The Home kept the winner itself: nothing is left to decide.
         expect(row(undefined, subjects, 2, 'update')?.view).toBe('updates');
         expect(row('worse')).toMatchObject({ view: 'updates', title: t('visitorVersions.resultNoticeWorse', { change: 'A note with a gift' }) });
+        expect(row('stepGuardRestored')).toMatchObject({ view: 'updates', title: t('visitorVersions.guardNotice', { change: 'A note with a gift' }), context: joinHappierFacts(t('visitorVersions.guardNoticeBody'), 'Shop') });
         expect(row('few', null as never)?.title).toBe(t('visitorVersions.resultNoticeFew', { change: 'gift-note' }));
     });
 

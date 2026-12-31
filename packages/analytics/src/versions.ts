@@ -1,3 +1,5 @@
+import type { AnalyticsClient, AnalyticsVersionContext, AnalyticsVersionOutcome } from './index.js';
+
 type Consent = 'allowed' | 'refused' | 'unknown';
 type Pin = Readonly<{
     testId: string;
@@ -219,6 +221,7 @@ export function createDeploymentVersions(options: Readonly<{
     endpoint: string;
     fetch?: typeof globalThis.fetch;
     initialAnswer?: DeploymentVersionAnswer;
+    analytics?: Pick<AnalyticsClient, 'capture'>;
 }>) {
     const storageKey = `happier-versions:${options.endpoint}`;
     const team = createBrowserTeamProof(options);
@@ -226,6 +229,10 @@ export function createDeploymentVersions(options: Readonly<{
     let hydrated = answer !== undefined;
     let hydrationView: object | undefined;
     let currentVisit: Visit | undefined;
+    let answeredVisit: Visit | undefined;
+    let trackedAnswer = false;
+    let cachedAnswer: DeploymentVersionAnswer | undefined;
+    let cachedContext: AnalyticsVersionContext[] = [];
     function readStored(): { visitorId?: string; pins?: Pin[] } {
         try {
             const saved = globalThis.localStorage?.getItem(storageKey);
@@ -257,11 +264,52 @@ export function createDeploymentVersions(options: Readonly<{
             // Access to local storage is optional, including in browsers.
         }
     }
+    function setAnswer(result: DeploymentVersionAnswer | undefined, visit: Visit, allow: boolean) {
+        answer = withoutExpiredVersions(result, Date.now());
+        if (trackedAnswer !== allow) cachedAnswer = undefined;
+        answeredVisit = visit;
+        trackedAnswer = allow;
+        remember(allow);
+        return answer;
+    }
+
+    function readVersionContext(): readonly AnalyticsVersionContext[] {
+        if (!answer || answeredVisit !== currentVisit || currentVisit?.signal?.aborted) return [];
+        if (answer !== cachedAnswer) {
+            cachedAnswer = answer;
+            const visitorId = trackedAnswer ? answer.visitorId : undefined;
+            cachedContext = answer.versions.map<AnalyticsVersionContext>(({ key, revision, versionId, assignment }) => {
+                if (trackedAnswer && assignment) {
+                    return { kind: 'test', testId: assignment.testId, round: assignment.round, allocationRevision: assignment.allocationRevision,
+                        visitorId: assignment.visitorId, version: versionId };
+                }
+                const flag = { kind: 'flag' as const, key, revision, version: versionId };
+                return visitorId ? { ...flag, visitorId, outcome: 'assigned' } : flag;
+            });
+        }
+        return cachedContext;
+    }
     return {
+        readVersionContext,
+        /** Report the result of applying the current choice. Loading or looking up a choice does not report a display. */
+        reportOutcome(key: string, outcome: AnalyticsVersionOutcome) {
+            if (!options.analytics || !trackedAnswer) return;
+            const context = readVersionContext();
+            const targetIndex = answer?.versions.findIndex(version => version.key === key) ?? -1;
+            const target = context[targetIndex];
+            if (!target?.visitorId) return;
+            options.analytics.capture('$version', undefined, {
+                versionContext: context.map((entry, index) => index === targetIndex ? { ...target, outcome } : entry),
+            });
+        },
         clearVisitor() {
             answer = undefined;
             hydrated = false;
             currentVisit = undefined;
+            answeredVisit = undefined;
+            cachedAnswer = undefined;
+            cachedContext = [];
+            trackedAnswer = false;
             remember(false);
         },
         async load(visit: Visit): Promise<DeploymentVersionAnswer | undefined> {
@@ -275,9 +323,7 @@ export function createDeploymentVersions(options: Readonly<{
             if ((hydrated || sameHydrationView) && (allow || ordinaryAnswer) && !visit.signal?.aborted) {
                 if (hydrated) hydrationView = visit.view;
                 hydrated = false;
-                answer = withoutExpiredVersions(answer, Date.now());
-                remember(allow);
-                return answer;
+                return setAnswer(answer, visit, allow);
             }
             hydrated = false;
             hydrationView = undefined;
@@ -294,9 +340,7 @@ export function createDeploymentVersions(options: Readonly<{
                 pins: allow ? visit.pins ?? previousPins ?? stored.pins ?? [] : [],
             });
             if (currentVisit !== visit || visit.signal?.aborted || !result) return undefined;
-            answer = withoutExpiredVersions(result, Date.now());
-            remember(allow);
-            return answer;
+            return setAnswer(result, visit, allow);
         },
         variant<T>(key: string, original?: T): string | number | T | undefined {
             if (currentVisit?.signal?.aborted) return original;

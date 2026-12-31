@@ -1,5 +1,5 @@
 import { comparisonMeasures, estimateValue, evidenceThrough, versionCohortDayMs, type VersionCohortRow, type VersionComparisonQuery,
-    type VersionMeasure } from './versionComparison.js';
+    type ScopedVersionComparisonQuery, type VersionMeasure } from './versionComparison.js';
 
 type Dialect = {
     scope: string;
@@ -13,6 +13,18 @@ type Dialect = {
 type RawRow = Omit<VersionCohortRow, 'measures'> & Record<`${'n' | 'sum' | 'sq' | 'missing'}${number}`, number>
     & Record<`unversioned${number}`, number>;
 
+
+export function versionContextScope(input: ScopedVersionComparisonQuery, bind: Dialect['bind'],
+    field: (name: string, type: 'text' | 'int') => string): string {
+    if ('flag' in input) {
+        const { key, firstRevision, lastRevision } = input.flag;
+        return `${field('kind', 'text')} = 'flag' AND ${field('key', 'text')} = ${bind(key)}
+            AND ${field('revision', 'int')} BETWEEN ${bind(firstRevision)} AND ${bind(lastRevision)}
+            AND ${field('visitorId', 'text')} != ''`;
+    }
+    return `${field('testId', 'text')} = ${bind(input.testId)} AND ${field('round', 'int')} = ${bind(input.round)}
+        AND ${field('allocationRevision', 'int')} = ${bind(input.allocationRevision)}`;
+}
 const afterAssignment = 'sampleAt >= assignedAt AND contextVersion = assignedVersion';
 
 function visitorMeasures(measures: readonly VersionMeasure[], dialect: Dialect) {
@@ -40,16 +52,22 @@ function visitorMeasures(measures: readonly VersionMeasure[], dialect: Dialect) 
     });
 }
 
-function attribution(input: VersionComparisonQuery, dialect: Dialect, extra: readonly string[] = []) {
-    const assignmentOrder = 'PARTITION BY visitorId ORDER BY CASE WHEN enrollmentAt IS NOT NULL THEN 0 ELSE 1 END, sampleAt, eventId';
-    const assignment = `outcome = 'assigned' AND sampleAt < ${dialect.bind(input.enrollmentEndsAt)}`;
+function attribution(input: ScopedVersionComparisonQuery, dialect: Dialect, extra: readonly string[] = []) {
+    const flag = 'flag' in input;
+    const visitor = flag ? 'PARTITION BY visitorId, contextVersion' : 'PARTITION BY visitorId';
+    const assignmentOrder = `${visitor} ORDER BY CASE WHEN enrollmentAt IS NOT NULL THEN 0 ELSE 1 END, sampleAt, eventId`;
+    const enrolledOutcome = flag ? "outcome IN ('shown', 'couldnt_show')" : "outcome = 'assigned'";
+    const assignment = `${enrolledOutcome} AND sampleAt < ${dialect.bind(input.enrollmentEndsAt)}`;
+    const firstReport = `MIN(enrollmentAt) OVER (${visitor})`;
+    const anchor = flag ? `COALESCE(MIN(CASE WHEN outcome = 'shown' THEN enrollmentAt END) OVER (${visitor}), ${firstReport})`
+        : firstReport;
     const versions = input.versions.map(({ version }) => dialect.bind(version)).join(', ');
     return {
         sql: `WITH scoped AS (${dialect.scope}),
         enrollment_candidates AS (
             SELECT *, CASE WHEN ${assignment} THEN sampleAt ELSE NULL END AS enrollmentAt FROM scoped
         ), attributed AS (
-            SELECT *, MIN(enrollmentAt) OVER (PARTITION BY visitorId) AS assignedAt,
+            SELECT *, ${anchor} AS assignedAt,
                 FIRST_VALUE(contextVersion) OVER (${assignmentOrder}) AS assignedVersion
                 ${extra.map(field => `, ${dialect.firstValue(field, assignmentOrder)} AS assigned_${field}`).join('')}
             FROM enrollment_candidates
@@ -97,18 +115,22 @@ export function comparisonArrivals(rows: readonly RawRow[], input: VersionCompar
     return evidence ? comparisonMeasures(input).map((_, i) => evidence[`unversioned${i}`] ?? 0) : [];
 }
 
-export function comparisonQuery(input: VersionComparisonQuery, dialect: Dialect) {
+export function comparisonQuery(input: ScopedVersionComparisonQuery, dialect: Dialect) {
+    const flag = 'flag' in input;
     const { bind } = dialect;
     const measures = comparisonMeasures(input);
     const visitColumns = visitorMeasures(measures, dialect);
-    const attributionQuery = attribution(input, dialect, input.visitorGroup ? ['device'] : []);
+    const visitorGroup = flag ? undefined : input.visitorGroup;
+    const attributionQuery = attribution(input, dialect, visitorGroup ? ['device'] : []);
+    const value = (i: number) => flag ? `CASE WHEN seen = 1 THEN value${i} ELSE NULL END` : `value${i}`;
     const output = measures.flatMap((_, i) => [
-        `COUNT(value${i}) AS n${i}`, `COALESCE(SUM(value${i} * 1.0), 0) AS sum${i}`,
-        `COALESCE(SUM((value${i} * 1.0) * value${i}), 0) AS sq${i}`, `SUM(absent${i}) AS missing${i}`,
+        `COUNT(${value(i)}) AS n${i}`, `COALESCE(SUM((${value(i)}) * 1.0), 0) AS sum${i}`,
+        `COALESCE(SUM(((${value(i)}) * 1.0) * (${value(i)})), 0) AS sq${i}`,
+        `SUM(${flag ? `CASE WHEN seen = 1 THEN absent${i} ELSE 0 END` : `absent${i}`}) AS missing${i}`,
     ]);
     const through = evidenceThrough(input);
-    const groupDevice = input.visitorGroup && bind(input.visitorGroup === 'phones' ? 'mobile' : 'desktop');
-    const windowMs = Math.max(...measures.map(({ windowMs }) => windowMs));
+    const groupDevice = visitorGroup && bind(visitorGroup === 'phones' ? 'mobile' : 'desktop');
+    const windowMs = Math.max(0, ...measures.map(({ windowMs }) => windowMs));
     const cohortFields = ['at', 'version', 'assigned', 'displayed', 'couldntShow', 'waiting',
         ...measures.flatMap((_, i) => [`n${i}`, `sum${i}`, `sq${i}`, `missing${i}`])];
     const statements = `
@@ -116,16 +138,15 @@ export function comparisonQuery(input: VersionComparisonQuery, dialect: Dialect)
         perVisitor AS (
             SELECT visitorId, ${dialect.day('assignedAt')} AS cohortAt, assignedVersion,
                 MAX(CASE WHEN ${afterAssignment} AND outcome = 'shown' THEN 1 ELSE 0 END) AS seen,
-                MAX(CASE WHEN ${afterAssignment} AND outcome = 'couldnt_show' THEN 1 ELSE 0 END) AS failed,
+                MAX(CASE WHEN ${flag ? '' : `${afterAssignment} AND `}outcome = 'couldnt_show' THEN 1 ELSE 0 END) AS failed,
                 MAX(CASE WHEN assignedAt + ${bind(windowMs)} > ${bind(through)} AND ${bind(through)} < ${bind(input.evidenceEndsAt)}
-                    THEN 1 ELSE 0 END) AS stillWaiting,
-                ${visitColumns.join(',\n                ')}
+                    THEN 1 ELSE 0 END) AS stillWaiting${visitColumns.length ? ',\n                ' + visitColumns.join(',\n                ') : ''}
             FROM attributed WHERE ${attributionQuery.enrolled} ${groupDevice ? `AND assigned_device = ${groupDevice}` : ''}
             GROUP BY visitorId, cohortAt, assignedVersion
         ), grouped AS (
         SELECT cohortAt AS at, assignedVersion AS version, COUNT(*) AS assigned,
-            SUM(CASE WHEN failed = 0 THEN seen ELSE 0 END) AS displayed, SUM(failed) AS couldntShow,
-            SUM(stillWaiting) AS waiting, ${output.join(', ')}
+            SUM(${flag ? 'seen' : 'CASE WHEN failed = 0 THEN seen ELSE 0 END'}) AS displayed, SUM(failed) AS couldntShow,
+            SUM(stillWaiting) AS waiting${output.length ? ', ' + output.join(', ') : ''}
         FROM perVisitor GROUP BY cohortAt, assignedVersion
         )`;
     return {

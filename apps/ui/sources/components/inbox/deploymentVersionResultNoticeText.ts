@@ -31,6 +31,7 @@ export function deploymentVersionResultNoticeText(header: AccountNoticeArtifactH
     const place = subject?.environmentName ?? null;
     if (result.warning === 'worse') return { title: t('visitorVersions.resultNoticeWorse', { change }), body: joinHappierFacts(t('visitorVersions.resultNoticeWorseBody'), place) };
     if (result.warning === 'few') return { title: t('visitorVersions.resultNoticeFew', { change }), body: joinHappierFacts(t('visitorVersions.resultNoticeFewBody'), place) };
+    if (result.warning === 'stepGuardRestored') return { title: t('visitorVersions.guardNotice', { change }), body: joinHappierFacts(t('visitorVersions.guardNoticeBody'), place) };
     const round = subject?.rounds?.find(({ comparison }) => comparison.round === result.round);
     const answer = round && subject?.choices ? testAnswer(round, subject.choices, testDayWords) : null;
     return { title: t('visitorVersions.resultNotice', { change }), body: joinHappierFacts(answer?.title ?? t('visitorVersions.resultNoticeOver'), place) };
