@@ -5,24 +5,31 @@ import { PluginManifestV2Schema } from '@happier-dev/protocol/plugins/manifest/v
 import { readIndexedBundledDeclarationManifest } from '../../../src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
 import { pluginPackageNameToPackageId, readBundledPluginPackageNames } from '../bundledPluginMembership.ts';
 
-/** What keeps generated plugin manifests from fitting the sources here. A direct daemon with any gets manifests of its own. */
-export function readBundledManifestFindings(cliRoot = fileURLToPath(new URL('../../../', import.meta.url))): string[] {
+type BundledManifest = { packageName: string } & ReturnType<typeof PluginManifestV2Schema.safeParse>;
+
+function readBundledManifests(cliRoot: string): BundledManifest[] {
   const repoRoot = fileURLToPath(new URL('../../../../../', import.meta.url));
   const directory = pathToFileURL(join(cliRoot, 'assets/bundled-plugin-manifests/'));
+  return readBundledPluginPackageNames(repoRoot).map(packageName => ({ packageName, ...PluginManifestV2Schema.safeParse(
+    readIndexedBundledDeclarationManifest(new URL(`${pluginPackageNameToPackageId(packageName)}.json`, directory))) }));
+}
+
+const ownCliRoot = fileURLToPath(new URL('../../../', import.meta.url));
+
+/** What the sources here can't load of the generated plugin manifests. A direct daemon with any gets manifests of its own. */
+export function readBundledManifestFindings(cliRoot = ownCliRoot): string[] {
+  return readBundledManifests(cliRoot).flatMap(({ packageName, error }) => error
+    ? [`${packageName} ${error.issues[0]?.path.join('.')}: ${error.issues[0]?.message}`] : []);
+}
+
+/** Actions offered to people but not to agents or plugins. They load all the same. */
+export function readActionSurfaceFindings(): string[] {
   const findings: string[] = [];
-  for (const packageName of readBundledPluginPackageNames(repoRoot)) {
-    const asset = new URL(`${pluginPackageNameToPackageId(packageName)}.json`, directory);
-    const parsed = PluginManifestV2Schema.safeParse(readIndexedBundledDeclarationManifest(asset));
-    if (!parsed.success) {
-      const [issue] = parsed.error.issues;
-      findings.push(`${packageName} ${issue?.path.join('.')}: ${issue?.message}`);
-      continue;
-    }
-    const manifest = parsed.data;
-    for (const { id, surfaces, personOnly } of manifest.contributes.actions ?? []) {
+  for (const { packageName, data: manifest } of readBundledManifests(ownCliRoot)) {
+    for (const { id, surfaces, personOnly } of manifest?.contributes.actions ?? []) {
       const ui = surfaces.includes('ui');
       const agent = surfaces.includes('agent');
-      const action = `${packageName} ${manifest.id}:${id}`;
+      const action = `${packageName} ${manifest?.id}:${id}`;
       if (ui && !agent && personOnly !== true) findings.push(`${action} lacks agent access`);
       if ((ui || agent) && !surfaces.includes('plugin')) findings.push(`${action} lacks plugin access`);
       if (personOnly === true && (!ui || agent)) findings.push(`${action} has a conflicting person-only declaration`);

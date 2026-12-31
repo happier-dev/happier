@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, realpathSync, rmSync } from 'node:fs';
-import { cp, mkdtemp, readFile, rename, rm } from 'node:fs/promises';
+import { existsSync, mkdirSync, readdirSync, realpathSync, rmSync, statSync } from 'node:fs';
+import { cp, mkdtemp, readFile, rename, rm, utimes } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, relative } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -91,7 +91,8 @@ export function resolveDirectSourceRuntimeLaunch({ repoDir, component, stackBase
 const PLUGIN_TOOLS = 'apps/cli/scripts/build-owned';
 
 /** The folder whose `assets/bundled-plugin-manifests` fit the source this daemon loads: the checkout's when they do, which
- * a schema edited or landed a moment ago prevents, else the Stack's own, which the generator writes when needed. That
+ * a schema edited or landed a moment ago prevents, else the Stack's own, which the generator writes when needed: also when
+ * the checkout's have changed since, because an old copy loads but lacks what was added after it. That
  * takes about three minutes, and the daemon that runs stays up meanwhile. */
 async function preparePluginManifestRoot({ repoDir, stackBaseDir, env, signal, logger }) {
   const checkout = join(repoDir, 'apps/cli');
@@ -107,12 +108,14 @@ async function preparePluginManifestRoot({ repoDir, stackBaseDir, env, signal, l
       try { return readBundledManifestFindings(root); } catch (error) { return [error.message]; }
     })));`;
   const made = `${output}.${process.pid}`;
+  const madeAt = new Date();
   try {
     const [stored, last] = JSON.parse(await runCapture(process.execPath,
       sourceBuildNodeArgs({ repoDir, scriptPath: '--input-type=module', args: ['-e', code] }), { cwd: repoDir, signal, env: nodeEnv }));
     if (!stored.length) return checkout;
     const behind = `the stored plugin manifests don't fit the source (${stored[0]}${stored.length > 1 ? `, ${stored.length - 1} more` : ''})`;
-    if (!last.length) {
+    const manifests = join(checkout, 'assets/bundled-plugin-manifests');
+    if (!last.length && readdirSync(manifests).every(name => statSync(join(manifests, name)).mtimeMs <= statSync(output).mtimeMs)) {
       logger.log(`[local] ${behind}; using this Stack's own`);
       return own;
     }
@@ -122,6 +125,8 @@ async function preparePluginManifestRoot({ repoDir, stackBaseDir, env, signal, l
       stdio: ['ignore', 'ignore', 'inherit'], captureFailureDiagnostic: true, terminateGroupOnExit: true });
     await rm(output, { recursive: true, force: true });
     await rename(made, output);
+    // Its sources were read from here on.
+    await utimes(output, madeAt, madeAt);
     return own;
   } catch (error) {
     signal?.throwIfAborted();

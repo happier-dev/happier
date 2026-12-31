@@ -139,6 +139,8 @@ test('a direct daemon gets plugin manifests of its own while the stored ones do 
     writeFileSync(root + '/findings', '[]');
     ${after}`);
   await generator('');
+  await mkdir(fixture.path('apps/cli/assets/bundled-plugin-manifests'), { recursive: true });
+  await write('apps/cli/assets/bundled-plugin-manifests/design.json', '{}');
   const env = { HAPPIER_STACK_RUNTIME_MODE: 'direct', HAPPIER_DB_PROVIDER: 'sqlite', RUN_MIGRATIONS: '0' };
   const said = [];
   const logger = { log: line => said.push(line), warn: line => said.push(line) };
@@ -162,6 +164,12 @@ test('a direct daemon gets plugin manifests of its own while the stored ones do 
   await writeFile(join(own, 'findings'), '["another field"]');
   assert.equal(await root(), own);
   assert.equal(await made(), 'xx');
+
+  await write('apps/cli/assets/bundled-plugin-manifests/design.json', '{"one":"more Action"}');
+  assert.equal(await root(), own);
+  assert.equal(await made(), 'xxx', 'an older copy that loads lacks what the checkout got since');
+  assert.equal(await root(), own);
+  assert.equal(await made(), 'xxx');
 
   await writeFile(join(own, 'findings'), '["another field"]');
   await generator("throw new Error('cannot generate');");
