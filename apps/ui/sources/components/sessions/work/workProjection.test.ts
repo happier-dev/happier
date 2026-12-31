@@ -3,6 +3,12 @@ import { describe, expect, it, vi } from 'vitest';
 import { SessionWorkflowRunHeadlineV1Schema, type SessionWorkflowRunHeadlineV1 } from '@happier-dev/protocol/sessions/work/workflow/sessionWorkflowActivityHeadlineV1';
 import { SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY, buildUsageLimitIssueFingerprint, type SessionUsageLimitRecoveryV1 } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { PLUGIN_MANIFEST as CLAUDE_MANIFEST } from '../../../../../../packages/plugins/claude/src/manifest';
+import { PLUGIN_MANIFEST as CODEX_MANIFEST } from '../../../../../../packages/plugins/codex/src/manifest';
+import { PLUGIN_MANIFEST as COPILOT_MANIFEST } from '../../../../../../packages/plugins/copilot/src/manifest';
+import { PLUGIN_MANIFEST as GEMINI_MANIFEST } from '../../../../../../packages/plugins/gemini/src/manifest';
+import { PLUGIN_MANIFEST as GROK_MANIFEST } from '../../../../../../packages/plugins/grok/src/manifest';
+import { PLUGIN_MANIFEST as KIMI_MANIFEST } from '../../../../../../packages/plugins/kimi/src/manifest';
 
 vi.mock('@/text', async () => {
     const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
@@ -214,6 +220,31 @@ describe('projectWork', () => {
             reportSessions: source.reportSessions.map(session => ({ ...session, canStop: false })),
         }, before);
         expect(reads(viewer)).toEqual(Array(6).fill(null));
+    });
+
+    it.each([
+        { agent: 'Claude', manifest: CLAUDE_MANIFEST, helperEffect: 'ends', commandEffect: 'ends' },
+        { agent: 'Codex', manifest: CODEX_MANIFEST, helperEffect: 'unknown', commandEffect: 'ends' },
+        { agent: 'Copilot', manifest: COPILOT_MANIFEST, helperEffect: 'unknown', commandEffect: 'unknown' },
+        { agent: 'Gemini', manifest: GEMINI_MANIFEST, helperEffect: 'unknown', commandEffect: 'unknown' },
+        { agent: 'Grok', manifest: GROK_MANIFEST, helperEffect: 'ends', commandEffect: 'ends' },
+        { agent: 'Kimi', manifest: KIMI_MANIFEST, helperEffect: 'ends', commandEffect: 'ends' },
+    ] as const)('says what ending a $agent Session ends: its own helpers $helperEffect, commands $commandEffect', ({ manifest, helperEffect, commandEffect }) => {
+        const agent = manifest.contributes.agents[0]!;
+        const lead = { sessionId: 'lead', serverId: 'home', expectedAccountId: 'writer' };
+        const projection = projectWork(input({
+            sessionId: lead.sessionId, serverId: lead.serverId, accountId: lead.expectedAccountId,
+            reportSessions: [report({
+                sessionId: 'worker', managerSessionId: lead.sessionId, agentId: agent.id,
+                canStop: true, stopEffects: agent.capabilities.sessions.stopScope,
+            })],
+        }));
+        const item = projection.sessions[0]!;
+        expect(readSelectedWorkStopTarget(item, lead)).toMatchObject({ kind: 'session', sessionId: 'worker' });
+        expect(describeWorkStopScope(item)).toMatchObject({
+            smallHelpers: { effect: helperEffect },
+            backgroundCommands: { effect: commandEffect },
+        });
     });
 
     it('keeps declared Stop effects separate from the independent workers it can see below each report', () => {

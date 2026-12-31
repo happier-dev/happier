@@ -180,6 +180,7 @@ export const KIMI_PLUGIN = definePlugin({
             nativeRoots: { user: [['.config', 'agents', 'skills'], ['.agents', 'skills'], ['.kimi', 'skills'], ['.claude', 'skills'], ['.codex', 'skills']], project: [['.agents', 'skills'], ['.kimi', 'skills'], ['.claude', 'skills'], ['.codex', 'skills']] } },
           surfaces: ['externalSessions'],
           sessions: {
+            stopScope: { smallHelpers: 'ends', backgroundCommands: 'ends' },
             open: ['create', 'resume'],
             delivery: ['newTurn', 'followUp'],
             cancel: true,
