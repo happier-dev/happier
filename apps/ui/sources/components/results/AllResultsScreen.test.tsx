@@ -13,12 +13,13 @@ import { createWorkflowDefinitionFixture, createWorkflowRunListStorageFixture, c
 import { encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 
 import { createDeferred, invokeTestInstanceHandler, pressTestInstanceAsync, renderScreen } from '@/dev/testkit';
-import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createPlainSessionCurrentProjectionRecordFixture, createSessionFixture, createSessionOwnerViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
 import { createLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createPlainProjectAccountRowListFixture } from '@/dev/testkit/fixtures/projectAccountRows';
 import { createArtifactInventoryDemandHarness, initializeArtifactInventoryDemandHarness } from '@/dev/testkit/harness/artifactInventoryDemandHarness';
 import { createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { createCompactSessionListFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { encodeBase64 } from '@/encryption/base64';
 import { SUPPORTED_LANGUAGE_CODES, t } from '@/text';
 import { allResultsTranslations } from '@/text/translations/allResultsTranslations';
@@ -42,6 +43,7 @@ const { AppPaneProvider } = await import('@/components/appShell/panes/AppPanePro
 const { DestinationInstanceContext } = await import('@/components/appShell/workspace/destinationInstanceContext');
 const { matchWorkspaceDestinationRoute } = await import('@/components/appShell/workspace/workspaceRoutes');
 const { artifactViewRoute, reviewViewRoute } = await import('@/components/artifacts/artifactViewRoute');
+const { getServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
 const { storage } = await import('@/sync/domains/state/storage');
 const { sealArtifactPrivateRevisionMetadata } = await import('@/sync/domains/artifacts/accountArtifactEnvelope');
 const { resolveUniqueServerProfileByUrl, resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
@@ -628,6 +630,47 @@ describe('/projects/results', () => {
         await vi.waitFor(() => expect(order()).toHaveLength(200));
         expect(order().slice(0, before.length)).toEqual(before);
         expect(byConversation().map(query => query.cursor ?? null)).toEqual([null, '50']);
+    });
+
+    it('lists the Reviews of a Project whose conversations nothing else has read, the later pages as the person reads on', async () => {
+        const asked = holdReviews([...Array.from({ length: 60 }, (_, index) => code(`code-${index}`, updatedAt - index * 1000)),
+            { ...code('earlier', updatedAt - 100_000), sourceSessionId: 'earlier-session' }]);
+        const reviews = answer!;
+        const sessionPages: Array<string | null> = [];
+        const features = createRootLayoutFeaturesResponse({ features: { sessions: { enabled: true, filteredListing: { enabled: true, projectSelectorVersion: 1 } },
+            workflows: { enabled: false }, automations: { enabled: false }, social: { friends: { enabled: false } } } });
+        const sessions = createCompactSessionListFetchBoundary(async (path, init) => {
+            const { pathname: asks } = new URL(path, 'https://home.test');
+            if (asks === '/v1/features' || asks === '/v1/features/authenticated') return Response.json(features);
+            if (asks !== '/v2/sessions/query') return null;
+            const { cursor = null } = JSON.parse(String(init.body)) as { cursor?: string | null };
+            sessionPages.push(cursor);
+            const conversation = cursor === null ? sessionId : 'earlier-session';
+            const session = createSessionFixture({ id: conversation });
+            const nextCursor = cursor === null ? 'cursor_v2_page:1' : null;
+            return Response.json({ sessions: [{ ...createPlainSessionCurrentProjectionRecordFixture({ id: conversation,
+                metadata: { path: '/repo/results', host: 'runner', machineId: 'results-machine' } }),
+                viewer: createSessionOwnerViewerFixture(session) }],
+            nextCursor, hasNext: nextCursor !== null, attentionNextCursor: null, attentionHasNext: false });
+        });
+        answer = async (url, init) => await reviews(url, init) ?? await sessions(url.href, init);
+        await getServerFeaturesSnapshot({ serverId: serverId(), force: true });
+        const page = await openPage({ serverId: serverId(), workspaceRefId }, 390);
+        await vi.waitFor(() => expect(page.findHostByTestId(reviewRow('code-49'))).not.toBeNull());
+        expect(asked).toMatchObject([{ sourceSessionIds: [sessionId] }]);
+        expect(sessionPages).toEqual([null]);
+        const readOn = async () => {
+            const list = page.findAll(node => typeof node.props.onEndReached === 'function')[0]!;
+            await act(async () => { list.props.onEndReached({ distanceFromEnd: 0 }); });
+        };
+        await readOn();
+        await vi.waitFor(() => expect(page.findHostByTestId(reviewRow('code-59'))).not.toBeNull());
+        await readOn();
+        await vi.waitFor(() => expect(page.findHostByTestId(reviewRow('earlier'))).not.toBeNull());
+        // What was on screen stayed: the Reviews are asked anew for both conversations up to where they were.
+        expect(page.findHostByTestId(reviewRow('code-59'))).not.toBeNull();
+        expect(sessionPages).toEqual([null, 'cursor_v2_page:1']);
+        expect(asked.at(-1)).toMatchObject({ sourceSessionIds: ['earlier-session', sessionId], cursor: '50' });
     });
 
     it('keeps the results when the Reviews could not be read, and reads them again on Retry', async () => {

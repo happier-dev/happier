@@ -36,7 +36,7 @@ import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessL
 import { Text } from '@/components/ui/text/Text';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { createProjectSessionListMatcher } from '@/sync/domains/session/listing/projectSessionList';
-import { useAccountSettingsScope, useSessionListRowsByServerId, useWorkspaceRefs } from '@/sync/domains/state/storage';
+import { useAccountSettingsScope, useProjectSessions, useSessionListRowsByServerId, useWorkspaceRefs } from '@/sync/domains/state/storage';
 import { t } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { formatShortRelativeTime } from '@/utils/time/formatShortRelativeTime';
@@ -86,25 +86,37 @@ function SessionResults({ scope, purpose }: Readonly<{ scope: Extract<ReturnedRe
     return <ScopedResults scope={scope} sessionIds={sessionIds} belongs={belongs} purpose={purpose} />;
 }
 
-/** The live pages and the Reviews of a Project are those of its conversations. */
+/** The live pages and the Reviews of a Project are those of its conversations, which are read on like the list itself. */
 function ProjectResults({ scope, workspaceRef, purpose }: Readonly<{ scope: ReturnedResultsScope; workspaceRef: WorkspaceRefV1; purpose: string | null }>) {
     const { serverId } = scope;
     const viewer = useAccountSettingsScope();
     const workspaceRefs = useWorkspaceRefs();
     const homes = React.useMemo(() => [serverId], [serverId]);
+    const project = React.useMemo(() => projectWorkspaceRefV1(workspaceRef), [workspaceRef]);
+    const { presentation, loadMore, query } = useProjectSessions(useIsFocused() ? project : null);
+    const [reading, setReading] = React.useState(false);
+    const conversations = React.useMemo((): ReadConversations => ({
+        loading: presentation.kind === 'initial_loading',
+        failed: presentation.kind === 'error',
+        more: loadMore ? { after: 0, busy: reading, load: () => { setReading(true); void loadMore().finally(() => setReading(false)); } } : null,
+        retry: () => { void query.retry(); },
+    }), [loadMore, presentation.kind, query.retry, reading]);
     const matches = React.useMemo(() => createProjectSessionListMatcher({
-        project: projectWorkspaceRefV1(workspaceRef), viewer, workspaceRefs, includeNonUserFacing: true,
-    }), [viewer, workspaceRef, workspaceRefs]);
+        project, viewer, workspaceRefs, includeNonUserFacing: true,
+    }), [project, viewer, workspaceRefs]);
     const sessionIds = useSessionListRowsByServerId(homes, useShallow((rowsByHome: ReturnType<typeof useSessionListRowsByServerId>) =>
         Object.entries(rowsByHome).flatMap(([home, rows]) => Object.values(rows).filter(row => matches(row, home) === 'match').map(row => row.id))));
     const belongs = React.useMemo(() => {
         const ids = new Set(sessionIds);
         return (sessionId: string) => ids.has(sessionId);
     }, [sessionIds]);
-    return <ScopedResults scope={scope} sessionIds={sessionIds} belongs={belongs} purpose={purpose} />;
+    return <ScopedResults scope={scope} sessionIds={sessionIds} conversations={conversations} belongs={belongs} purpose={purpose} />;
 }
 
-function ScopedResults({ scope, sessionIds, belongs, purpose }: Readonly<{ scope: ReturnedResultsScope; sessionIds: readonly string[]; belongs: (sessionId: string) => boolean; purpose: string | null }>) {
+/** How far a Project's conversations are read; the rest comes once their Reviews are all here. */
+type ReadConversations = Pick<ListedReviews, 'loading' | 'failed' | 'more' | 'retry'>;
+
+function ScopedResults({ scope, sessionIds, conversations, belongs, purpose }: Readonly<{ scope: ReturnedResultsScope; sessionIds: readonly string[]; conversations?: ReadConversations; belongs: (sessionId: string) => boolean; purpose: string | null }>) {
     const focused = useIsFocused();
     const { rows, loaded, failed, retry } = useReturnedResults(scope, { enabled: focused, reuseCurrent: true, snapshots: true });
     const kept = useKeptPages({ serverId: scope.serverId, belongs, enabled: focused });
@@ -114,10 +126,16 @@ function ScopedResults({ scope, sessionIds, belongs, purpose }: Readonly<{ scope
     const pagesReading = kept.loading || kept.entries.some(page => page.availability === 'loading');
     const reviews = useListedReviews({ serverId: scope.serverId, sessionIds, results: rows, enabled: focused });
     const retryReviews = reviews.retry;
-    const retryAll = React.useCallback(() => { retry(); retryReviews(); }, [retry, retryReviews]);
-    const held = rows.length + pages.length + reviews.rounds.length;
-    return <AllResults rows={rows} pages={pages} reviews={reviews} purpose={purpose} onRetry={retryAll}
-        state={failed || reviews.failed ? 'failed' : loaded && !((pagesReading || reviews.loading) && held === 0) ? 'ready' : 'reading'} />;
+    const retryConversations = conversations?.retry;
+    const retryAll = React.useCallback(() => { retry(); retryReviews(); retryConversations?.(); }, [retry, retryReviews, retryConversations]);
+    const more = reviews.more ?? (reviews.loading ? null : conversations?.more ?? null);
+    const listed = React.useMemo(() => ({ rounds: reviews.rounds, outcomes: reviews.outcomes, more }), [more, reviews.outcomes, reviews.rounds]);
+    const reads = pagesReading || reviews.loading || conversations?.loading === true || more !== null;
+    const nothingYet = rows.length + pages.length + reviews.rounds.length === 0;
+    const readsOn = focused && loaded && nothingYet && more !== null && !more.busy;
+    React.useEffect(() => { if (readsOn) more?.load(); }, [more, readsOn]);
+    return <AllResults rows={rows} pages={pages} reviews={listed} purpose={purpose} onRetry={retryAll}
+        state={failed || reviews.failed || conversations?.failed ? 'failed' : loaded && !(reads && nothingYet) ? 'ready' : 'reading'} />;
 }
 
 /** A page that changes by itself. It has no versions, and opens at its own place. */

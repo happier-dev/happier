@@ -68,15 +68,19 @@ export function useListedReviews({ serverId, sessionIds, results, enabled }: Rea
         const newest = readFinishedRounds(row, serverId)[0];
         return newest && !(newest.subject && documents.has(newest.subject.artifactId)) ? [{ ...newest, serverId }] : [];
     }), [documents, serverId]);
+    // Conversations that join ask anew. What was read stays until that answer reaches as far.
+    const [held, setHeld] = React.useState<Readonly<{ scope: ServerAccountScope | null; items: readonly OpenedReviewListRow[] | null; cursor: string | null }>>({ scope, items: null, cursor: null });
+    const read = held.scope === scope ? held.items?.length ?? 0 : 0;
     const here = useReviewsUntil(byConversation, scope, enabled && sessionIds.length > 0,
-        items => toRows(items).some(round => round.at >= lastChange(items)));
+        items => items.length >= read && toRows(items).some(round => round.at >= lastChange(items)));
     // No Review of a document is older than the document.
     const ofDocuments = useReviewsUntil(DOCUMENTS, scope, enabled && documents.size > 0, items => lastChange(items) < oldestDocument);
 
-    // A conversation that joins the project asks anew; what was read stays until the answer.
-    const [held, setHeld] = React.useState({ scope, items: here.items });
-    if (held.scope !== scope || (held.items !== here.items && (here.items !== null || here.error !== null))) setHeld({ scope, items: here.items });
-    const items = here.items ?? (held.scope === scope && here.error === null ? held.items : null) ?? NO_ROWS;
+    if (held.scope !== scope || (!here.loading && (held.items !== here.items || held.cursor !== here.cursor) && (here.items !== null || here.error !== null))) {
+        setHeld({ scope, items: here.items, cursor: here.cursor });
+    }
+    const items = (held.scope === scope ? held.items : null) ?? here.items ?? NO_ROWS;
+    const cursor = held.scope === scope && held.items ? held.cursor : here.cursor;
 
     const rounds = React.useMemo(() => toRows(items), [items, toRows]);
     const outcomes = React.useMemo(() => {
@@ -93,8 +97,8 @@ export function useListedReviews({ serverId, sessionIds, results, enabled }: Rea
         return newest;
     }, [documents, items, ofDocuments.items, serverId]);
 
-    const { cursor, loadMore, refresh } = here;
-    const busy = here.status === 'loading_more';
+    const { loadMore, refresh } = here;
+    const busy = here.loading || here.status === 'loading_more';
     const refreshDocuments = ofDocuments.refresh;
     return {
         rounds,
