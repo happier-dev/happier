@@ -373,8 +373,11 @@ async function prepareRunAdmissionFixture() {
     const serverUrl = editorAccount.home.serverUrl;
     runActionBoundary = await createExternalActionAccountHttpBoundary({
         serverUrl, serverIdentityId, accountId: 'account-a', machineId: 'machine-1',
-        actionId: 'workflow.run.start', tokenEpoch: 0,
-        execute: async (raw, context) => runStartSpy(WorkflowRunStartRequestV1Schema.parse(raw), { externalActionTarget: context.target }),
+        actionId: 'workflow.run.start', tokenEpoch: 0, requesterInvocation: 'optional',
+        execute: async (raw, context) => runStartSpy(WorkflowRunStartRequestV1Schema.parse(raw), {
+            externalActionTarget: context.target,
+            defaultSessionId: context.invocation?.defaultSessionId,
+        }),
     });
     await editorAccount.dispose();
     editorAccount = await restoreServerAccountForTest({ serverUrl, serverIdentityId, accountId: 'account-a',
@@ -10218,13 +10221,14 @@ it('takes an authored Group and Always step through Run admission into Debug', a
 
 describe('WorkflowEditorHostScreen Debug in editor (Plan D UD4)', () => {
     const fromOccurrencePath = { blockId: 'analyze', scope: [] };
+    const originSessionId = 'dd3ad843-eb23-4c3a-90af-474cb36e620f';
     const storeDebugSeed = async (occurrence = fromOccurrencePath) => {
         const { storeWorkflowDebugRunSeed } = await import('@/sync/domains/workflows/workflowDebugRunSeed');
         return storeWorkflowDebugRunSeed({ sourceRunId: 'source-run', definitionId: SAVED_TRIGGER_WORKFLOW_ID,
             fromOccurrencePath: occurrence, sourceAttemptId: 'source-attempt', stepLabel: 'Analyze',
             sourceStructure: { definition: createWorkflowDefinitionFixture(), frozenChildren: {} },
             inputs: { topic: 'Release notes' }, project: { machineId: 'machine-1', directory: '/repo' },
-            executionTarget: { kind: 'session' } as never });
+            executionTarget: { kind: 'session' } as never, originSessionId });
     };
 
     it.each(['analyze', 'explain'] as const)('offers Debug replay only from the eligible failed occurrence (%s)', async (blockId) => {
@@ -10402,6 +10406,7 @@ describe('WorkflowEditorHostScreen Debug in editor (Plan D UD4)', () => {
             replay: { intent: 'from_occurrence', runId: 'source-run', fromOccurrencePath, sourceAttemptId: 'source-attempt' },
         });
         expect(source).not.toHaveProperty('replay.targetRevision');
+        expect(runStartSpy.mock.calls[0]![1].defaultSessionId).toBe(originSessionId);
         expect(definitionActions.update).not.toHaveBeenCalled();
         expect(readBodyProps()?.saveStatus.kind).toBe('unsaved');
         await screen.unmount();

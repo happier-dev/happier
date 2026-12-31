@@ -2383,6 +2383,7 @@ describe('WorkflowRunScreen', () => {
     });
     it.each(['failed', 'skipped', 'cancelled'] as const)('opens Debug for a failed step on a terminal %s Run', async (state) => {
         const definitionId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+        const originSessionId = 'dd3ad843-eb23-4c3a-90af-474cb36e620f';
         const run = createWorkflowRunSummaryFixture({ state, workflowCustodyState: 'settled',
             sourceArtifactId: definitionId, ...(state === 'failed' ? { visibleTeamId: 'team-readable' } : {}) });
         const fromOccurrencePath = { blockId: state === 'failed' ? 'analyze' : 'cleanup', scope: [] };
@@ -2396,6 +2397,7 @@ describe('WorkflowRunScreen', () => {
         const failed = createWorkflowInvocationIndexFixture({ runId: run.id, lifecycle: 'failed', sequence: '1' });
         routeState.invocationId = failed.id;
         const screen = await renderRunScreen({ run, definition, invocations: [failed], failedInvocation: failed, canEdit: state !== 'failed',
+            acceptedContext: { ...ACCEPTED_CONTEXT, origin: { kind: 'direct', originSessionId } },
             failedInvocationDetails: [{ index: failed, parentRevision: run.revision, progress: WorkflowProgressEnvelopeV1Schema.parse({
                 kind: 'happier.workflow-progress.v1', blockKind: 'step', attempt: failed.attempt,
                 logicalInvocationRecordId: failed.id, invocationPath: fromOccurrencePath,
@@ -2408,7 +2410,7 @@ describe('WorkflowRunScreen', () => {
         const route = routerSpy.push.mock.calls.at(-1)?.[0] as { params: { debugRunSeedId: string } };
         const { readWorkflowDebugRunSeed } = await import('@/sync/domains/workflows/workflowDebugRunSeed');
         expect(readWorkflowDebugRunSeed(route.params.debugRunSeedId, storeState.state.profileScope)).toMatchObject({
-            sourceRunId: run.id, sourceAttemptId: failed.id, fromOccurrencePath,
+            sourceRunId: run.id, sourceAttemptId: failed.id, fromOccurrencePath, originSessionId,
         });
         await screen.unmount();
     });

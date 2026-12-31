@@ -2771,6 +2771,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                 executionTarget: debugRunSeed.executionTarget ?? undefined,
                 project: debugRunSeed.project,
                 inputs: debugRunSeed.inputs,
+                originSessionId: debugRunSeed.originSessionId,
                 source,
                 isInvocationCurrent: isCurrent,
                 refusal: 'inline',
