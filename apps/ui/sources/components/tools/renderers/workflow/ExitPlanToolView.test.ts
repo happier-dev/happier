@@ -185,17 +185,16 @@ describe('ExitPlanToolView', () => {
         expect(collectHostText(tree)).toEqual(expect.arrayContaining(['Prepare the project', 'Verify the result']));
     });
 
-    it('keeps the request open and reports a malformed Task graph when the person approves', async () => {
+    it('starts a plan without its Tasks when one waits for itself', async () => {
         const tree = await renderView(makeRunningTool({ input: {
             plan: 'Fix an issue.',
             tasks: [{ id: 'fix', title: 'Fix the issue', blockedBy: ['fix'] }],
         } }));
-        await tree.pressByTestIdAsync('plan-card-start');
-        expect(sessionAllow).not.toHaveBeenCalled();
-        expect(tree.findByTestId('exit-plan-request-changes')).toBeTruthy();
-        expect(tree.root.findByType(WebAlertModal).props.config).toMatchObject({
-            title: 'tools.names.todoList', message: 'errors.invalidFormat',
+        await act(async () => {
+            await tree.pressByTestIdAsync('plan-card-start');
         });
+        expect(sessionAllow).toHaveBeenCalledTimes(1);
+        expect(sessionAllow).toHaveBeenCalledWith({ id: 'perm1', approved: true, requestCreatedAt: 1 });
     });
 
     it('approves with acceptEdits via approve options menu', async () => {
