@@ -114,7 +114,7 @@ export const english = {
         signOutEverywhere: {
             title: 'Sign out everywhere',
             subtitle: 'Sign out of this Account on all devices.',
-            body: 'All browsers and devices will be signed out of this Account. Devices keep what they already downloaded, and your recovery key stays the same. Scheduled workflows that Happier starts on cloud computers stop until you save their triggers again.',
+            body: 'All browsers and devices will be signed out of this Account. Devices keep what they already downloaded, and your recovery key stays the same. Scheduled workflows on cloud or Restricted computers, and alerts Happier checks for you, stop until you save them again.',
             revokeApiTokens: 'Also revoke all API tokens',
             revokeApiTokensDescription: 'Scripts and integrations that use them stop working.',
             confirm: 'Sign out everywhere',

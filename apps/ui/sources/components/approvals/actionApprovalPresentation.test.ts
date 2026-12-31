@@ -436,7 +436,7 @@ describe('the shared Action approval presentation owner', () => {
             expect(confirmation.summary).toContain('requests waiting there can’t be answered');
             expect(confirmation.summary).toContain('Workflow triggers for these sessions stop');
         } else {
-            expect(confirmation.summary).toContain('ce Home peut lire le contenu de ton compte');
+            expect(confirmation.summary).toContain('ce Home peut lire le contenu de votre compte');
         }
         // A retained request keeps the localized consequence alongside its approval verb.
         expect(presentActionApproval({ actionId: 'settings.invoke', actionArgs }))
