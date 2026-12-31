@@ -99,6 +99,9 @@ import { writeSessionCapabilitySelectionToMetadataV1 } from '@happier-dev/protoc
 import { installEmptyProjectAccountRowsHttpBoundary } from '@/testkit/http/projectAccountRows';
 import { readAgentCatalogSnapshot } from '@/agent/catalog/snapshot';
 import { createAcpSessionRuntimeContextFixture } from '@/agent/acp/testkit/runtimeContextFixture';
+import { createPublicAcpSession } from '@/agent/acp/runtime/publicSession/createPublicAcpSession';
+import { writeAcpTestAgentScript } from '@/agent/acp/testkit/subprocessHarness';
+import { createNativeAgentSessionPublications } from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionPublications';
 import { createPublicAcpDiagnostic } from '@/agent/acp/runtime/publicSession/diagnostic';
 import { createPublicAcpRuntimeProtocols } from '@/agent/acp/runtime/publicSession/createPublicAcpRuntimeProtocols';
 import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
@@ -2089,6 +2092,188 @@ describe('runSessionLoopLifecycle daemon exact-turn custody', () => {
         action: 'complete',
       },
     );
+  });
+});
+
+describe('foreground quiet at real ACP prompt delivery', () => {
+  it.each(['silent', 'interrupt', 'progress', 'refused', 'ended'] as const)('handles the %s ACP case', async scenario => {
+    const registry = await pluginReloadController.acquireRuntimeRegistry({
+      resolveRuntimeRegistry: () => resolveExecutablePluginRuntimeRegistry({
+        contributes: getResolvedContributionRegistry(), pluginIds: [],
+      }),
+    });
+    onTestFinished(() => registry.release());
+    const dir = await mkdtemp(join(tmpdir(), 'quiet-acp-'));
+    const lifetime = new AbortController();
+    onTestFinished(async () => { lifetime.abort(); await rm(dir, { recursive: true, force: true }); });
+    const script = writeAcpTestAgentScript({
+      dir, fileName: 'quiet-agent.mjs', source: String.raw`
+        import { existsSync, watch, writeFileSync } from 'node:fs';
+        import { createInterface } from 'node:readline';
+        const dir = process.argv[2];
+        const send = payload => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...payload }) + '\n');
+        let pending;
+        let count = 0;
+        const watcher = watch(dir, (event, file) => {
+          if (event !== 'rename' || pending === undefined || !existsSync(dir + '/' + file)) return;
+          if (file === 'speak') {
+            send({ method: 'session/update', params: { sessionId: 'provider-session', update: {
+              sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'First words' },
+            } } });
+          } else if (file === 'finish') {
+            send({ id: pending, result: { stopReason: 'end_turn' } });
+            pending = undefined;
+          }
+        });
+        try {
+          for await (const line of createInterface({ input: process.stdin })) {
+            const request = JSON.parse(line);
+            if (request.method === 'initialize') {
+              send({ id: request.id, result: { protocolVersion: 1, agentInfo: { name: 'quiet-fixture', version: '1' }, agentCapabilities: {} } });
+            } else if (request.method === 'session/new') {
+              send({ id: request.id, result: { sessionId: 'provider-session' } });
+            } else if (request.method === 'session/prompt') {
+              writeFileSync(dir + '/prompt-' + ++count, '');
+              if (process.argv[3] === 'refused') send({ id: request.id, error: { code: -32602, message: 'Refused prompt' } });
+              else pending = request.id;
+            } else if (request.method === 'session/cancel') {
+              const cancelled = pending;
+              pending = undefined;
+              setTimeout(() => {
+                if (cancelled !== undefined) send({ id: cancelled, result: { stopReason: 'cancelled' } });
+              }, 50);
+            }
+          }
+        } finally {
+          watcher.close();
+        }
+      `,
+    });
+    const base = createLifecycleParams({ runPermissionModePromptLoopFn: runPermissionModePromptLoop });
+    const interval = 1_000;
+    const commit = vi.mocked(base.session.enqueueAgentMessageCommitted!);
+    const session = Object.assign(base.session, {
+      getMetadataSnapshot: () => ({ ...createMetadata(), path: dir, tellLeadWhenQuietAfterMs: interval }),
+      hasSessionManager: () => true,
+      getServerIdentityId: () => 'server-1',
+      isForegroundTurnWaitingForPerson: () => false,
+      getAgentStateRequestStore: () => null,
+    });
+    const quiet = () => commit.mock.calls.flatMap(([, body]) => body.type === 'helper-quiet-v1' ? [body] : []);
+    const declaration = readAgentCatalogSnapshot().agentDefinitionsById.get('codex');
+    if (!declaration?.richDefinition || !declaration.pluginId) throw new Error('Missing Codex Agent declaration');
+    const publications = createNativeAgentSessionPublications({
+      agentId: declaration.id, session, signal: lifetime.signal,
+      isCurrent: () => !lifetime.signal.aborted, supportsInFlightSteer: false,
+    });
+    const dependencies = {
+      pluginId: declaration.pluginId, agentId: declaration.id, signal: lifetime.signal,
+      isCurrent: () => !lifetime.signal.aborted,
+      systemTools: { resolve: async () => ({ toolId: 'quiet-fixture', launch: { kind: 'binary' as const, executablePath: process.execPath, args: [script, dir, scenario] } }) },
+      interactions: { async request() { throw new Error('Unexpected interaction'); } },
+      media: { async registerSourceRoot() { throw new Error('Unexpected media'); } },
+      models: publications.services.models, modes: publications.services.modes,
+    };
+    const contextFixture = createAcpSessionRuntimeContextFixture({
+      agent: declaration.richDefinition.definition, pluginId: declaration.pluginId,
+      publications, session, sessionId: session.sessionId, directory: dir,
+      signal: lifetime.signal, services: createUnavailablePluginServices(),
+      protocols: { acp: { open: (request, options) => createPublicAcpSession(request, options, dependencies) } },
+    });
+    const opened = await createPublicAcpSession({ kind: 'create', sessionId: session.sessionId, cwd: dir }, {
+      transport: { kind: 'stdio', executable: { kind: 'systemTool', id: 'quiet-fixture' }, timeouts: { initializeMs: 5_000, idleMs: 60_000 } },
+    }, dependencies);
+    if (!opened.cancel) throw new Error('Missing ACP cancellation');
+    const runtime = openAgentRuntime(opened, session.sessionId, undefined, undefined, undefined, undefined, undefined, {
+      context: contextFixture.context, cwd: dir, connectedAccounts: [],
+      capabilities: { open: ['create'], delivery: ['newTurn'], cancel: true },
+      cancellation: { declared: true, cancel: opened.cancel.bind(opened) },
+      configuration: { declared: false }, compaction: { capability: null },
+    }, publications);
+    const events: AgentSessionRuntimeEvent[] = [];
+    const unsubscribe = runtime.subscribeRuntimeEvents(event => events.push(event));
+    let terminate: ((event: RunnerTerminationEvent) => void) | undefined;
+    let interrupt: ((inputIds?: readonly string[]) => void | Promise<void>) | null = null;
+    const queue = base.permissionModeState.messageQueue;
+    const send = (n: number) => queue.pushIsolate({
+      text: `Prompt ${n}`, localId: `quiet-input-${n}`, userMessageSeq: n,
+    }, { permissionMode: 'default' });
+    // The subprocess uses real time. Polling its receipts must leave the fake deadline clock alone.
+    const pollWithClockStopped = { interval: 0 };
+    const waitForPrompt = (n: number) => expect.poll(async () =>
+      await readFile(join(dir, `prompt-${n}`), 'utf8').then(() => true, () => false),
+      pollWithClockStopped,
+    ).toBe(true);
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    const running = runSessionLoopLifecycle({
+      ...base, session, runtime, hookRuntime: runtime, runtimeDirectory: dir,
+      config: { ...base.config, startRuntimeBeforeFirstPrompt: true, lifecycleHooks: { createCheckpointLifecycle: () => ({}) } },
+      setAbortRequestedCallback: callback => { interrupt = callback; },
+      deps: { ...base.deps, registerRunnerTerminationHandlersFn: options => {
+        const handlers = registerRunnerTerminationHandlers({ ...options, processLifecycleOwnership: 'caller',
+          sessionExitReport: null, exit: () => undefined });
+        terminate = handlers.requestTermination;
+        return handlers;
+      } },
+    });
+    try {
+      send(1);
+      await waitForPrompt(1);
+      if (scenario === 'refused') {
+        await expect.poll(() => runtime.readActiveTurnAdmissionWitness?.(), pollWithClockStopped).toBeNull();
+        await vi.advanceTimersByTimeAsync(interval * 2);
+        expect(quiet()).toEqual([]);
+        return;
+      }
+      const firstTurn = runtime.readActiveTurnAdmissionWitness?.()?.turnId;
+      expect(firstTurn).toBeDefined();
+      let expectedTurn = firstTurn;
+      expect(events.some(event => event.kind === 'input-accepted' || event.kind === 'turn-start')).toBe(false);
+      if (scenario === 'interrupt') {
+        await vi.advanceTimersByTimeAsync(interval / 2);
+        if (!interrupt) throw new Error('Missing foreground interrupt handler');
+        await (interrupt as (ids: readonly string[]) => Promise<void>)(['quiet-input-2']);
+        send(2);
+        await waitForPrompt(2);
+        expectedTurn = runtime.readActiveTurnAdmissionWitness?.()?.turnId;
+        expect(expectedTurn).toBeDefined();
+        expect(expectedTurn).not.toBe(firstTurn);
+        expect(events).toContainEqual(expect.objectContaining({ kind: 'turn-cancelled', turnId: firstTurn }));
+        expect(events).not.toContainEqual(expect.objectContaining({ kind: 'turn-start', turnId: expectedTurn }));
+      } else if (scenario === 'progress') {
+        await vi.advanceTimersByTimeAsync(interval / 2);
+        await writeFile(join(dir, 'speak'), '');
+        await expect.poll(() => events.some(event => event.kind === 'message-delta' && event.text === 'First words'), pollWithClockStopped).toBe(true);
+      } else if (scenario === 'ended') {
+        await writeFile(join(dir, 'finish'), '');
+        await expect.poll(() => events.some(event => event.kind === 'turn-complete'), pollWithClockStopped).toBe(true);
+        await vi.advanceTimersByTimeAsync(interval * 2);
+        expect(quiet()).toEqual([]);
+        return;
+      }
+      await vi.advanceTimersByTimeAsync(interval - 1);
+      expect(quiet()).toEqual([]);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(quiet()).toEqual([expect.objectContaining({ requester: expect.objectContaining({ requestRef: expectedTurn }),
+        quietV1: { elapsedMs: interval } })]);
+      await vi.advanceTimersByTimeAsync(interval);
+      expect(quiet()).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+      const activeTurn = runtime.readActiveTurnAdmissionWitness?.()?.turnId;
+      try {
+        if (activeTurn) {
+          await writeFile(join(dir, 'finish'), '');
+          await expect.poll(() => events.some(event =>
+            event.kind === 'turn-complete' && event.turnId === activeTurn)).toBe(true);
+        }
+      } finally {
+        terminate?.({ kind: 'killSession' });
+        await running;
+        unsubscribe();
+        await contextFixture.dispose();
+      }
+    }
   });
 });
 

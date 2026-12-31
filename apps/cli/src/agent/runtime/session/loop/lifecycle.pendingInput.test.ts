@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { AgentSessionRuntime, AgentSessionRuntimeContext, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 import { AgentSessionRuntimeEventV1Schema } from '@happier-dev/protocol';
 
+import { ApiSessionClient } from '@/api/session/sessionClient';
 import { MessageQueue2 } from '@/agent/runtime/modeMessageQueue';
 import { combinePermissionModeQueuedPrompts, type PermissionModeQueuedPrompt, type PermissionModeQueuedPromptMode } from '@/agent/runtime/permissions/queuedPrompt';
 import { createNativeAgentSessionOperations } from '@/agent/runtime/registry/engineRegistry/nativeAgentSession';
@@ -14,10 +15,75 @@ import { installEmptyProjectAccountRowsHttpBoundary } from '@/testkit/http/proje
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { resolveExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import { getResolvedContributionRegistry } from '@/plugins/projection/registry/builtIn/snapshot';
+import { createDeferred } from '@/testkit/async/deferred';
 import { createLifecycleParams, createMetadata } from './lifecycle.testkit';
 import { runSessionLoopLifecycle } from './lifecycle';
 
 describe('native turn completion and Pending delivery', () => {
+  it.each(['normal', 'steered', 'waiting for a person'] as const)(
+    'handles foreground quiet on a %s provider turn', async scenario => {
+      vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+      const started = createDeferred<void>();
+      const promptLoop = createDeferred<void>();
+      const base = createLifecycleParams({ runPermissionModePromptLoopFn: async options => {
+        await options.onAfterStart?.();
+        return promptLoop.promise;
+      } });
+      let listener: ((event: AgentSessionRuntimeEvent) => void) | undefined;
+      let sequence = 0;
+      const runtime = {
+        ...base.runtime,
+        subscribeRuntimeEvents(handler: (event: AgentSessionRuntimeEvent) => void) {
+          listener = handler;
+          return () => { listener = undefined; };
+        },
+      };
+      const turnId = 'turn-1';
+      let questionTurnId: string | null = null;
+      const session = Object.assign(base.session, {
+        getMetadataSnapshot: () => ({ ...createMetadata(), tellLeadWhenQuietAfterMs: 100 }),
+        hasSessionManager: () => true,
+        readQuestionWaitTurnId: () => questionTurnId,
+        isForegroundTurnWaitingForPerson: ApiSessionClient.prototype.isForegroundTurnWaitingForPerson,
+        getAgentStateRequestStore: () => null,
+        getServerIdentityId: () => 'server-1',
+      });
+      const emit = (event: Readonly<Record<string, unknown>>) => listener?.(AgentSessionRuntimeEventV1Schema.parse({
+        sessionId: session.sessionId, sequence: ++sequence, emittedAtMs: Date.now(), ...event,
+      }));
+      const notices = () => vi.mocked(session.enqueueAgentMessageCommitted!).mock.calls.filter(
+        ([, body]) => body.type === 'helper-quiet-v1',
+      );
+      const running = runSessionLoopLifecycle({
+        ...base, session, runtime, hookRuntime: runtime,
+        config: { ...base.config, startRuntimeBeforeFirstPrompt: true, onAfterStart: () => {
+          emit({ kind: 'turn-start', turnId, startedBy: scenario === 'steered' ? 'host' : 'provider' });
+          started.resolve();
+        } },
+      });
+      try {
+        await started.promise;
+        await vi.advanceTimersByTimeAsync(50);
+        if (scenario === 'steered') {
+          emit({ kind: 'input-accepted', inputIds: ['input-2'], delivery: { kind: 'steer', turnId } });
+        } else if (scenario === 'waiting for a person') {
+          questionTurnId = turnId;
+        }
+        await vi.advanceTimersByTimeAsync(49);
+        expect(notices()).toHaveLength(0);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(notices()).toHaveLength(scenario === 'waiting for a person' ? 0 : 1);
+        emit({ kind: 'turn-complete', turnId });
+        await vi.advanceTimersByTimeAsync(100);
+        expect(notices()).toHaveLength(scenario === 'waiting for a person' ? 0 : 1);
+      } finally {
+        promptLoop.resolve();
+        await running;
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it.each(['during native turn', 'after native completion'] as const)(
     'drains a multiline Pending input arriving %s', async timing => {
     const restoreHttp = installEmptyProjectAccountRowsHttpBoundary();
