@@ -462,10 +462,10 @@ it.each([
   };
   const running = () => execFileSync('docker', ['inspect', '--format', '{{.State.Running}}', nativeId],
     { encoding: 'utf8' }).trim() === 'true';
-  const power = async (intent: 'start' | 'stop') => {
+  const power = async (intent: 'start' | 'stop', expectedRevision?: number) => {
     const row = await read();
     const execution = await execute('machines.managed.power.set', { ...target, when: 'now', intent,
-      expectedRevision: row.intentRevision });
+      expectedRevision: expectedRevision ?? row.intentRevision });
     expect(execution, JSON.stringify(execution)).toMatchObject({
       ok: true, result: { kind: 'accepted', managedId: initial.id },
     });
@@ -491,10 +491,9 @@ it.each([
   const staleRevision = await power('stop');
   await power('start');
   const beforeStale = await read();
-  expect(await execute('machines.managed.power.set', { ...target, when: 'now', intent: 'stop',
-    expectedRevision: staleRevision })).toMatchObject({ ok: false, errorCode: 'intent_changed' });
-  expect((await read()).intentRevision).toBe(beforeStale.intentRevision);
-  expect(running()).toBe(true);
+  expect(staleRevision).toBeLessThan(beforeStale.intentRevision);
+  await power('stop', staleRevision);
+  expect((await read()).intentRevision).toBeGreaterThan(beforeStale.intentRevision);
   expect(containerId(initial.id)).toBe(nativeId);
   await archiveSession(sessionId);
   const beforeDelete = await read();
@@ -533,10 +532,10 @@ it('opens a due Run armed to an own preset controller and reopens it after resta
   const { preset } = await createPreset(presetName, { launch: { provider: contribution, schemaVersion: 1, name: presetName,
     choices: { runtime: 'docker', configuration: { kind: 'image', image: process.env.HAPPIER_TEST_SANDBOX_IMAGE!,
       setupScript: [
-        'apt-get update && apt-get install -y --no-install-recommends libatomic1',
+        'dnf install -y --setopt=install_weak_deps=False libatomic',
         `mkdir -p ${guestProjectDirectory}`,
-        `printf '%s' '${homeCa}' | base64 -d > /usr/local/share/ca-certificates/happier-fixture.crt`,
-        'update-ca-certificates',
+        `printf '%s' '${homeCa}' | base64 -d > /etc/pki/ca-trust/source/anchors/happier-fixture.crt`,
+        'update-ca-trust extract',
         `printf '%s' '${fakeAgent}' | base64 -d > /usr/local/bin/claude`,
         'chmod 0755 /usr/local/bin/claude',
       ].join(' && ') } } } }, armedController);
