@@ -11,7 +11,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const source = dirname(fileURLToPath(import.meta.url));
 const tooling = join(source, '../..');
-const { diagnostics, importersOf, lastChecked, packagesToCheck, render, untried } = await import('./check.mjs');
+const { diagnostics, importersOf, lastChecked, nextCommit, packagesToCheck, render, untried } = await import('./check.mjs');
 const { madeByScript, refusedPlugins, whyFailed } = await import('./generated.mjs');
 const { resolveGeneratorHostProjectionOutPaths } = await import('../../apps/cli/scripts/build-owned/bundledPlugins/projectionPaths.mjs');
 
@@ -96,6 +96,29 @@ test('reads the small packages in one run, and one that ends early loses only wh
 });
 
 // Its packages print what a compiler would.
+test('who builds is told the last commit at which the command line and all packages were clean', () => {
+  const entry = { sha: 'x', failures: {}, packages: Object.fromEntries(['apps/cli', 'apps/ui', 'packages/protocol', 'packages/sdk', 'packages/tests', 'packages/a'].map(folder => [folder, {}])) };
+  const read = (large, newest) => { // one turn of a loop: the commit it takes, and that it was read
+    const sha = nextCommit(entry, large, newest, `v-${newest}`);
+    for (const [folder, one] of Object.entries(entry.packages)) if (large ? folder === large : folder === 'packages/a') Object.assign(one, { sha, tried: sha, read: 1 });
+    return sha;
+  };
+  assert.equal(read('packages/protocol', 'one'), 'one');
+  assert.equal(read('packages/protocol', 'two'), 'two', 'a quick one does not wait for the others');
+  assert.deepEqual(['apps/cli', 'packages/sdk', undefined].map(large => read(large, 'two')), ['one', 'one', 'one']);
+  assert.equal(read('apps/ui', 'three'), 'three', 'an app that nobody builds from here reads its newest');
+  assert.match(lastChecked(entry), /^# last clean of refs\/p03\/generated-current,.*: none yet\n/u);
+  entry.failures.ui = { folder: 'apps/ui', file: 'apps/ui/a.ts' };
+  entry.failures.test = { folder: 'packages/a', file: 'packages/a/src/a.test.ts' };
+  for (const large of ['apps/cli', 'packages/sdk', undefined, 'apps/cli']) read(large, 'four');
+  assert.match(lastChecked(entry), /: one, made of v-one\n/u);
+  assert.equal(read('packages/protocol', 'five'), 'four');
+  entry.failures.a = { folder: 'packages/a', file: 'packages/a/src/a.ts' };
+  entry.packages['packages/sdk'].sha = 'one'; // its reading was interrupted
+  for (const large of ['packages/protocol', 'packages/sdk', undefined, 'apps/cli']) read(large, 'six');
+  assert.match(lastChecked(entry), /: one, made of v-one\. The newest that was read whole is not clean: four, made of v-four, errors in packages\/sdk not read, packages\/a 1\n/u);
+});
+
 test('names new type errors with the commit that made them, and never calls an unfinished check green', async t => {
   const { repo, write, commit, start, types } = repository(t);
   const typecheck = 'cat messages; test ! -s messages';
@@ -331,7 +354,7 @@ test('reads each large package in a run of its own, before no other run, and all
   assert.match(lastChecked(first), new RegExp(`^# apps/ui: last checked \\d{4}[^\n]* UTC at ${first.sha.slice(0, 11)}$`, 'mu'));
   assert.deepEqual([first.checked, Object.keys(first.failures).length, first.events], [['apps/ui', 'apps/cli', 'packages/tests', 'packages/a'], 1, []], 'a first reading is where counting starts, not news');
   const asked = readFileSync(join(repo, 'asked'), 'utf8').trim().split('\n');
-  assert.ok(!asked.some(line => line.includes('--queue-first ')), 'no reading of the types goes before the runs that others wait for');
+  assert.ok(asked.every(line => line.includes('--queue-first ')), 'the readings of the types go before the runs that wait');
   assert.deepEqual(Object.keys(first.notes), ['apps/ui'], 'what did not get to its end has no counts');
   assert.match(first.notes['apps/ui'], new RegExp(`^1 different errors in product code, 0 in tests at ${first.sha.slice(0, 11)}.*LANDED-types\\.txt.*apps/ui/`, 'u'));
   for (const folder of ['apps/ui', 'apps/cli', 'packages/a']) write(`${folder}/src/own.ts`, "import 'node:fs';\nexport const own = 2;\n");

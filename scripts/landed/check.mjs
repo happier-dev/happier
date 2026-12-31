@@ -43,12 +43,14 @@ const FIRST_LOOK = 'c8fdbfb2cad'; // the last revision whose types were read bef
 // Each of these has a loop of its own: Server's five minutes don't wait for the App's half hour, and Protocol, which every
 // other package reads, doesn't wait for the round that all others share. The SDK builds half of the packages first, which
 // a slow worker did not manage in the time one package has there. The launcher gives the apps and the tests a large place.
-// They wait for their place in the order they came: with an hour's advance they stood before tests that others had waited
-// for since long before.
+// They go before the runs that wait: what they find late, others have built upon. On 31 December 2026 five builds were red
+// for it while the readings waited 33 to 44 minutes.
 const APPS = ['apps/server', 'apps/ui', 'apps/cli'];
 export const LARGE = [...APPS, 'packages/tests', 'packages/protocol', 'packages/sdk'];
 const LONGEST = 90; // minutes for a run of several packages: what it did not begin is the next one's
-const MEASURED = '--env=CI=true --env=HAPPIER_TYPESCRIPT_CLI_MEASURE_RSS=1';
+// Who builds needs these at one commit. So each reads that one first, and on its own newer ones until all have.
+const BUILT = ['apps/cli', 'packages/protocol', 'packages/sdk', undefined];
+const MEASURED = '--queue-first --env=CI=true --env=HAPPIER_TYPESCRIPT_CLI_MEASURE_RSS=1';
 const TEST_PLACES = 6; // loops of the ordinary tests: each takes its next files when its own are through, not when the slowest is
 const TESTS_AT_ONCE = 20; // files in one run of Vitest, with two processes: the workers have other work
 const INTEGRATION_AT_ONCE = 5; // one such file can take nine minutes
@@ -303,6 +305,28 @@ async function sourceRules({ entry, sha, tell, text }) {
   entry.ascii = sha;
   tellLanes([...failures.keys()].map(key => entry.failures[key]).filter(({ since }) => since === sha));
   tell({ events });
+}
+
+/** The commit a loop of the types reads next. Once every loop of BUILT is through with the common one, `whole` says how it is. */
+export function nextCommit(entry, large, newest, source) {
+  if (!BUILT.includes(large)) return newest;
+  const loop = large ?? 'small';
+  const { round } = entry;
+  if (round && !(loop in round.red)) {
+    const own = Object.entries(entry.packages ?? {}).filter(([folder]) => large ? folder === large : folder.startsWith('packages/') && !LARGE.includes(folder));
+    const tried = own.filter(([, one]) => one.sha === round.sha || one.tried === round.sha);
+    if (own.length && tried.length === own.length) round.red[loop] = own.flatMap(([folder, one]) => {
+      const errors = Object.values(entry.failures).filter(failure => failure.folder === folder && !inTests(failure) && !borrowed(entry, failure)).length;
+      return one.sha !== round.sha ? [`${folder} not read`] : errors ? [`${folder} ${errors}`] : [];
+    });
+  }
+  if (round && Object.keys(round.red).length < BUILT.length) return loop in round.red ? newest : round.sha;
+  if (round) {
+    entry.whole = { ...round, red: Object.values(round.red).flat() };
+    if (!entry.whole.red.length) entry.clean = entry.whole;
+  }
+  entry.round = { sha: newest, source, red: {} };
+  return newest;
 }
 
 /** Reads the types of one large package (`large`) in a run on whichever worker has room, or of all others in one run. The launcher brings the packages and the database clients. */
@@ -991,10 +1015,12 @@ function apart(name, entry, newest) {
 }
 
 /** A line of LANDED-types.txt stays until the next reading of its package has ended, so the file says how old each one is. */
-export function lastChecked({ packages = {}, failures = {} } = {}) {
+export function lastChecked({ packages = {}, failures = {}, clean, whole } = {}) {
+  const at = ({ sha, source }) => `${sha}, made of ${source}`;
+  const build = `# last clean of ${CURRENT}, product code of apps/cli and all packages: ${clean ? at(clean) : 'none yet'}${whole?.red.length ? `. The newest that was read whole is not clean: ${at(whole)}, errors in ${whole.red.join(', ')}` : ''}\n`;
   const named = new Set([...LARGE, ...Object.values(failures).map(({ folder }) => folder)]);
   const own = Object.entries(packages).filter(([folder, one]) => named.has(folder) && one.sha).sort(([, a], [, b]) => (a.read ?? 0) - (b.read ?? 0));
-  return own.map(([folder, one]) => `# ${folder}: last checked ${clock(one.read ?? one.began)} at ${one.sha.slice(0, 11)}${one.reason ? `; ${one.reason}` : ''}\n`).join('');
+  return build + own.map(([folder, one]) => `# ${folder}: last checked ${clock(one.read ?? one.began)} at ${one.sha.slice(0, 11)}${one.reason ? `; ${one.reason}` : ''}\n`).join('');
 }
 
 /** What people read: the state of each step, what is new, and older failures as numbers per folder. */
@@ -1188,9 +1214,9 @@ async function follow(folder) {
   const loops = { generated: () => remote('generated'), tests: () => Promise.all([...Object.keys(KINDS), ...Array(TEST_PLACES - 1).fill('ordinary')].map((only, i) => local('tests', options => tests({ ...options, only, busy }), () => git('rev-parse', NEWEST).trim(), `tests (${only}${i < Object.keys(KINDS).length ? '' : ` ${i}`})`))),
     // One that waits long for a place holds up no other.
     types: () => Promise.all([...LARGE, undefined, BUILD].map(large => local('types', options => large === BUILD ? builds(options) : types({ ...options, large }), () => {
-      const sha = git('ls-remote', '--exit-code', 'origin', CURRENT).split(MARK)[0];
-      state.types.source = git('merge-base', NEWEST, sha).slice(0, 11);
-      return sha;
+      const newest = git('ls-remote', '--exit-code', 'origin', CURRENT).split(MARK)[0];
+      state.types.source = git('merge-base', NEWEST, newest).slice(0, 11);
+      return large === BUILD ? newest : nextCommit(state.types, large, newest, state.types.source);
     }, large === BUILD ? 'types (builds of the packages)' : large ? `types (${large})` : 'types (small packages)'))) };
   // What Stacks built on a worker is none of the launcher's files, so no run cleans it up.
   const sweep = async worker => {
