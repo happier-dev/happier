@@ -141,7 +141,8 @@ export type WidgetAddTranslation = Readonly<{
 
 
 export function inSentence(label: string): string {
-    return /^[A-Z][a-z]/.test(label) ? label[0]!.toLowerCase() + label.slice(1) : label;
+    // A later capital marks a name ("Data View"), which keeps its own.
+    return /^[A-Z][a-z]/.test(label) && !/ [A-Z][a-z]/.test(label) ? label[0]!.toLowerCase() + label.slice(1) : label;
 }
 
 

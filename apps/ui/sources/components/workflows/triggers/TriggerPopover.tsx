@@ -809,7 +809,7 @@ export function TriggerPopover(props: TriggerPopoverProps): React.ReactElement {
                 // The floating theme surface every popover shares (DESIGN.md floating glass).
                 <FloatingOverlay maxHeight={maxHeight} scrollEnabled edgeFades={TRIGGER_POPOVER_EDGE_FADES} surfaceChrome="theme" arrow={placement ? { placement } : false} footer={<RoundButtonSizeScope size="small" presentation="uniform"><View style={styles.foot}>
                             {failureMessage === null ? null : <Text testID={`${props.testID}-failure`} accessibilityLiveRegion="polite" style={styles.failure}>{failureMessage}</Text>}
-                            {!isNew && failureMessage !== null && props.submitRefusal === undefined ? completion : null}
+                            {!isNew && failureMessage !== null && props.submitRefusal === undefined ? <View>{completion}</View> : null}
                             {isNew ? (
                                 <>
                                     <RoundButton size="small" display="inverted"

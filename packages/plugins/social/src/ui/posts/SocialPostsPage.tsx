@@ -1192,6 +1192,8 @@ export function SocialPostsPage(props: SocialPostsPageProps): ReactElement {
   const unanswered = countUnansweredReplies(props.replyPublications ?? props.published);
   const shared = {
     ...props,
+    // Taking a post back is moving on: "Scheduled 1 post." never stays above a queue without it.
+    intents: { ...props.intents, cancel: (post: SocialQueuedPost) => { setPosted(null); props.intents.cancel(post); } },
     query,
     onQuery: setQuery,
     conditions,

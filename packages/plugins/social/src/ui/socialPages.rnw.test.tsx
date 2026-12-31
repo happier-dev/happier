@@ -3083,6 +3083,10 @@ describe('Growth → Social → New post', () => {
     expect(byTestId('social.compose')).toBeNull();
     expect(byTestId('social.posted')?.textContent).toContain('Scheduled 2 posts.');
     expect(byTestId('social.posted')?.textContent).not.toContain('Posted');
+    // Taking a post back ends that sentence, so it never contradicts the queue under it.
+    await page.press(await buttonNamed(page, 'Queued post'));
+    await page.press(await page.getByRole('button', { name: 'Cancel post' }));
+    expect(byTestId('social.posted')).toBeNull();
   });
 
   it('defaults scheduled publishing to the Machine when a Cloud site is available', async () => {

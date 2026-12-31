@@ -342,8 +342,10 @@ export function HappierApprovalFieldEntries<TSource = never>(
   const page = props.density === 'page';
   if (props.entries.length === 0) return null;
   const lines = readApprovalFieldEntryLines(props.entries, props.rowLabel);
+  // Names under their own label stand on the edge of every other stacked value; only labelled lines step in.
+  const plainList = lines.length === 1 && lines[0]!.kind === 'list' && lines[0]!.label === null;
   return (
-    <View style={{ gap: space.s4, ...(props.stacked ? { paddingLeft: HAPPIER_APPROVAL_FIELDS_METRICS.entryIndentPx } : null) }}>
+    <View style={{ gap: space.s4, ...(props.stacked && !plainList ? { paddingLeft: HAPPIER_APPROVAL_FIELDS_METRICS.entryIndentPx } : null) }}>
       {lines.map((line, index) => line.kind === 'list' ? (
         <View
           key={`${index}:${line.label ?? ''}`}

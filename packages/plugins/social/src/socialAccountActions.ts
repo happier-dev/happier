@@ -26,8 +26,8 @@ const contributedAccountField = { path: 'contributedAccount', title: { key: 'plu
 const postsField = { path: 'parts', title: { key: 'plugins.social.text.posts', fallback: 'Posts' }, preview: { kind: 'postThread' as const } };
 /** The same facts when one press covers several accounts. */
 const targetFields = [
-    { ...accountField, path: 'targets.[].account' }, { ...contributedAccountField, path: 'targets.[].contributedAccount' },
     { ...postsField, path: 'targets.[].parts', preview: { ...postsField.preview, accountPaths: ['targets.[].account', 'targets.[].contributedAccount'] } },
+    { ...accountField, path: 'targets.[].account' }, { ...contributedAccountField, path: 'targets.[].contributedAccount' },
 ];
 const projectFields = [
     { path: 'project.machineId', title: { key: 'bundledPlugins.shared.machine', fallback: 'Machine' } },
@@ -35,7 +35,7 @@ const projectFields = [
 ];
 const scheduleQuestion = {
     title: { key: 'plugins.social.text.scheduleThesePostsQuestion', fallback: 'Schedule these posts?' },
-    inputFields: [accountField, contributedAccountField, postsField, ...targetFields,
+    inputFields: [postsField, accountField, contributedAccountField, ...targetFields,
         { path: 'scheduledAt', title: { key: 'plugins.social.text.scheduledTime', fallback: 'Scheduled time' } }, ...projectFields],
 };
 export const socialAccountActions = {

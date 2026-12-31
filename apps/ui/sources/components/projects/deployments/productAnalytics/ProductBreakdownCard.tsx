@@ -14,7 +14,7 @@ import { t } from '@/text';
 import { ANALYTICS_DIRECT_SOURCE_KEY } from '@happier-dev/plugins-telemetry/capture-views';
 
 import { isProductViewBreakdown, type ProductViewBreakdown } from './productAnalyticsReads';
-import { showDeploymentSheet } from '../deploymentSheet';
+import { deploymentSheetStyles, showDeploymentSheet } from '../deploymentSheet';
 import { telemetryCaptureFailure } from '../telemetryCaptureReads';
 import {
   formatProductChange,
@@ -714,7 +714,7 @@ function ProductBreakdownDrawer(
     [dimension, locale, max, mono, onClose, onFilter, showConversion, testID],
   );
   return (
-    <View style={styles.drawer} testID={testID}>
+    <View style={[deploymentSheetStyles.body, styles.drawer]} testID={testID}>
       <CompactSearchField
         value={query}
         onChangeText={setQuery}
