@@ -1,4 +1,5 @@
 import { approvalArtifactBodyMatchesHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
+import { isHistoricalPublishApprovalRequestV2, type ApprovalRequestV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { isRecord } from '@happier-dev/plugin-sdk';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { digestMachineTerminalMemberV1 } from '@happier-dev/protocol/approvals/approvalReceiptFactsV1';
@@ -11,11 +12,11 @@ import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/ser
 export function inspectMachineTerminalMemberApproval(input: Readonly<{
     artifact: DecryptedArtifact; pending: SessionTerminalPendingActionApprovalV1;
     machineId: string; request: DaemonTerminalEnsureRequest;
-}>) {
+}>): ApprovalRequestV2 | null {
     const { artifact, pending } = input;
     if (artifact.id !== pending.artifactId || typeof artifact.body !== 'string') return null;
     const matched = approvalArtifactBodyMatchesHeaderV1(artifact.header ?? {}, artifact.body);
-    if (matched?.family !== 'built_in' || matched.request.v !== 2) return null;
+    if (matched?.family !== 'built_in' || matched.request.v !== 2 || isHistoricalPublishApprovalRequestV2(matched.request)) return null;
     const request = matched.request;
     const origin = request.executionOriginV1;
     // A requester Action can be produced on the daemon, whose local profile id
