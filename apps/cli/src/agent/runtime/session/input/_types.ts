@@ -1,3 +1,4 @@
+import type { MessageQueueBatch } from '@/agent/runtime/modeMessageQueue';
 import type { HostRuntimeActivitySnapshot } from '@/agent/runtime/session/activity/createHostRuntimeActivityProjection';
 import type {
   MaterializeNextPendingOptions,
@@ -21,7 +22,7 @@ export type SessionInputLiveWork = Readonly<{
   needsHandover?: true;
 }>;
 
-export type { MessageQueueBatch as MessageBatch } from '@/agent/runtime/modeMessageQueue';
+export type MessageBatch<Mode, Message> = MessageQueueBatch<Mode, Message>;
 
 export type PendingMaterializationReconcileWhenEmpty = 'force' | 'throttled' | 'skip';
 

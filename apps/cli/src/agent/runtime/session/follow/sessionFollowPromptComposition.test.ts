@@ -371,6 +371,7 @@ describe('Session Follow prompt composition through the canonical owner', () => 
             pendingClaimUpdatedAt: claimUpdatedAt, followDeliveries: [follow],
             [claimedPendingInputOriginal]: [{ localId, readOriginal: () => undefined }],
           }, { permissionMode: 'default' });
+          return true;
         },
         reconcileSessionInputForProviderDispatch: async ({ localId }) => {
           if (localId !== missing) return 'admitted';

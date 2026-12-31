@@ -1260,7 +1260,7 @@ async function collectQueuedBatch<Mode, Message>(
       }
       if (!isLocalId(localId)(head.value)) break;
       collectedSessionMessageLocalIds.push(localId);
-      const next = await materializePendingMessage(opts, {
+      const next: MaterializeNextPendingResult | null = await materializePendingMessage(opts, {
         collectedSessionMessageLocalIds,
         collectionExpectedLocalId: expectedLocalId,
       });

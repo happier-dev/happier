@@ -36,7 +36,6 @@ export type ExecutionRunPendingInputPortLike = SessionProviderInputConsumerSessi
     runPendingInputWithAdmission?: <T>(signal: AbortSignal, operation: () => Promise<T>, canContinueWhilePaused?: () => boolean) => Promise<T | undefined>;
     /** Lets go of a claimed message the Agent never got. The Home hands it to this Run's next binding first. */
     releaseUndeliveredInput: (localId: string) => void;
-    returnInputForPreparation?: (localId: string, claimUpdatedAt: number, signal: AbortSignal) => Promise<void>;
     dispose: () => void;
 }>;
 

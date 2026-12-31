@@ -469,7 +469,7 @@ export type ExecutionRunPendingInputPort = SessionProviderInputConsumerSession &
     runPendingInputWithAdmission: <T>(signal: AbortSignal, operation: () => Promise<T>, canContinueWhilePaused?: () => boolean) => Promise<T | undefined>;
     /** Lets go of a claimed message the Agent never got. The Home hands it to this Run's next binding first. */
     releaseUndeliveredInput: (localId: string) => void;
-    returnInputForPreparation: (localId: string, claimUpdatedAt: number, signal: AbortSignal) => Promise<void>;
+    returnInputForPreparation: NonNullable<SessionProviderInputConsumerSession['returnInputForPreparation']>;
     dispose: () => void;
 }>;
 
@@ -7272,11 +7272,12 @@ export class ApiSessionClient extends EventEmitter {
             returnInputForPreparation: async (localId, claimUpdatedAt, signal) => {
                 try {
                     await waitForHomeConnection(signal);
-                    if (!binding.isCurrent() || !ownsLocalId(localId)) return;
+                    if (!binding.isCurrent() || !ownsLocalId(localId)) return false;
                     await blockPendingExecutionRunDelivery({
                         signal, socket: this.socket, sessionId: this.sessionId, recipient: binding.recipient,
                         localId, reason: 'preparation_pending', claimUpdatedAt,
                     });
+                    return true;
                 } finally {
                     releaseUndeliveredInput(localId);
                 }
