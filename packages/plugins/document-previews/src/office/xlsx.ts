@@ -212,19 +212,31 @@ async function evaluatedCells(run: BetterOffice, file: string, sheet: string, ce
     const evaluated = new Map<string, { value: XlsxValue | undefined; text: string | undefined; formula: string | undefined }>();
     const positions = cells.map(({ ref }) => ({ ref, ...cellPosition(ref) }))
         .sort((a, b) => a.row - b.row || a.column - b.column);
+    // Each read starts the engine, so touching cells are one block; the blank rectangle between sparse cells is never asked for.
+    const blocks: { start: typeof positions[number]; end: typeof positions[number] }[] = [];
+    const above = new Map<string, typeof blocks[number]>();
     for (let first = 0; first < positions.length;) {
         const start = positions[first]!;
         let last = first;
-        // Don't ask the engine to return the blank rectangle between sparse deltas.
         while (positions[last + 1]?.row === start.row && positions[last + 1]!.column === positions[last]!.column + 1) last++;
         const end = positions[last]!;
+        const columns = `${start.column}:${end.column}`;
+        const block = above.get(columns);
+        if (block?.end.row === start.row - 1) block.end = end;
+        else {
+            const opened = { start, end };
+            blocks.push(opened);
+            above.set(columns, opened);
+        }
+        first = last + 1;
+    }
+    for (const { start, end } of blocks) {
         for (const { a1, value, formula, displayText } of await readCells(run, file, escapedSheet, `${start.ref}:${end.ref}`)) {
             if (typeof a1 === 'string') evaluated.set(a1, {
                 value: engineCellScalar(value), text: typeof displayText === 'string' ? displayText : undefined,
                 formula: typeof formula === 'string' ? formula : undefined,
             });
         }
-        first = last + 1;
     }
     return evaluated;
 }

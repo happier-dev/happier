@@ -159,6 +159,23 @@ test('PRICE reports evaluated workbook consequences when the edit fills missing 
     } });
 });
 
+test('a whole column of prices starts the engine as often as one price', async ({ onTestFinished }) => {
+    const prices: Record<string, number> = { B4: 14, B5: 17, B6: 24, B7: 16, B8: 11, B9: 20 };
+    const change = async (refs: string[]) => {
+        const book = await fixture('workbook-review-before.xlsx', onTestFinished, 'Prices');
+        const result = await book.edit(randomUUID(), book.address, [{ kind: 'setCells', sheet: 'Prices',
+            cells: refs.map(ref => ({ ref, value: prices[ref]! + 1, was: prices[ref]! })) }]);
+        return { result, launches: book.launches() };
+    };
+    const one = await change(['B6']);
+    const all = await change(Object.keys(prices));
+    expect(all.result).toMatchObject({ change: { changes: Object.entries(prices).map(([ref, was]) => ({
+        place: { range: ref }, before: was, after: was + 1, beforeText: `€${was}`, afterText: `€${was + 1}`,
+    })) } });
+    // Apart from the prices themselves, the totals beside them stand in one column as well.
+    expect(all.launches).toBeLessThanOrEqual(one.launches);
+});
+
 test('an answered change is over once somebody puts the original back', async ({ onTestFinished }) => {
     const book = await fixture('sheet-plain.xlsx', onTestFinished);
     const id = randomUUID();
