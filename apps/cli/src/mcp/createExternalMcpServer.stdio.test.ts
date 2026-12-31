@@ -5,7 +5,7 @@ import { InMemoryTransport, ReadBuffer, serializeMessage } from "@modelcontextpr
 import type { Transport } from "@modelcontextprotocol/server";
 import { Client } from "@modelcontextprotocol/client";
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
-import { createActionExecutor, getActionSpec } from '@happier-dev/protocol';
+import { ActionsSettingsV1Schema, createActionExecutor, getActionSpec } from '@happier-dev/protocol';
 import { PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import { UsageQueryBatchResultSchema } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
@@ -104,9 +104,9 @@ describe('standalone MCP stdio startup', () => {
       const home = fastify();
       onTestFinished(() => home.close());
       registerAccountHomeHttp(home, { accountId, serverId: `srv_stdio_scope_${version}`, settings: {
-        actionsSettingsV1: { v: 1, actions: {
+        actionsSettingsV1: ActionsSettingsV1Schema.parse({ v: 1, actions: {
           'localServices.actions.openPreview': { enabled: !disabled, toolExposureModes: { mcp: 'direct' } },
-        } },
+        } }),
       } });
       return await home.listen({ port: 0, host: '127.0.0.1' });
     };

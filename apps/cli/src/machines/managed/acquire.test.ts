@@ -3406,7 +3406,7 @@ describe('opaque managed preset admission', () => {
                 const app = fastify();
                 registerDaemonExternalActionRoute(app, { receivingCustody: testAccountActionCustody, currentMachineId, currentServerId: 'daemon-local-profile',
                     currentServerHttpBaseUrl: 'https://home.example',
-                    verifyPat: async () => ({ ok: true, ...patIdentity, authority: 'account_automation', expiresAt: null }),
+                    verifyPat: async () => ({ ok: true, ...patIdentity, parentTokenId: null, authority: 'account_automation', expiresAt: null }),
                     mintExecutionAuthorization: async () => ({ ok: true, authorization }),
                     resolveInstallationId: () => controller.installationId,
                     externalActionMachineRequestPrivateKey: signing.secretKey, verifyExecutionAuthorization: async () => homeCurrent,

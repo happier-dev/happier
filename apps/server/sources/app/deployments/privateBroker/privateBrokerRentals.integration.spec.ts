@@ -429,9 +429,9 @@ it.each([
             return { digest, payload: await signed(action, { kind: 'rental-entry-save', enrollment,
                 ...(previousEntryDigest ? { previousEntryDigest } : {}) }, [digest], owner) };
         };
-        const rentalBinding = async (id: string) => (await storage.database.query(
+        const rentalBinding = async (id: string) => (await storage.database.query<{ entry_digest: string; gone: boolean }>(
             'SELECT entry_digest, gone FROM broker_rental WHERE managed_id = $1', [id],
-        )).rows[0];
+        )).rows[0]!;
         const publicOperationId = randomUUID();
         const callsBeforePublicAcquire = provider.calls.length;
         const existingProviders = process.env.HAPPIER_COMPUTE_PROVIDERS;
