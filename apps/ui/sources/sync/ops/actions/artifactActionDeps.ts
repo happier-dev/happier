@@ -602,6 +602,7 @@ export function createUiArtifactAction(account: LazyActionAccountContext, option
                         storageMode: artifact.storageMode,
                         provenance: artifact.provenance,
                         ...projectArtifactOwnerFacts(artifact), access: artifact.access, seq: artifact.seq,
+                        ...(artifact.ownerDisplayName === undefined ? {} : { ownerDisplayName: artifact.ownerDisplayName }),
                         publicAudience: artifact.publicAudience,
                         createdAt: artifact.createdAt, updatedAt: artifact.updatedAt,
                         revision: { headerVersion: artifact.headerVersion, bodyVersion: artifact.bodyVersion } }, artifact.bodySavedBy);

@@ -11,6 +11,7 @@ import { DESIGN_ACTION_IDS } from '../actions/designActionIds.js';
 import { DiscussionCreateInputV1Schema } from '@happier-dev/plugin-sdk/actions';
 import { createDesignPackageAssetV1, DESIGN_PACKAGE_MIME_V1, encodeDesignPackageV1 } from '../artifacts/designPackageV1.js';
 import { DesignWorkV1Schema } from '../artifacts/designWorkV1.js';
+import { blockSandboxedFormSubmission } from '../testkit/sandboxedFormSubmission.js';
 import { publishedDiscussions } from '../testkit/publishedDiscussions.js';
 import { mountDesignPageFixture } from '../testkit/mountDesignPageFixture.js';
 
@@ -132,6 +133,7 @@ it.each<[string, Way]>([
     ['edit', { access: 'edit' }],
     ['view from a signed-in link', { access: 'view', context: { launchInput: { signedInLink: true } } }],
 ])('takes one answer about the ticked photos from somebody who has the set with %s', async (_with, way) => {
+    onTestFinished(blockSandboxedFormSubmission().dispose);
     const page = await openDesign(album(EIGHT), { ...way, question: 'Which of these would you take again?' });
     expect(page.root.querySelector('h1')?.textContent).toBe('Which of these would you take again?');
     expect(page.root.textContent).toContain('Nora asks you');

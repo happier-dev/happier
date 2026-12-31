@@ -3,6 +3,7 @@ import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 
 import type { DesignWorkV1 } from '../../artifacts/designWorkV1.js';
 import { DesignFramePreview, type DesignPanelPreview } from '../designPanelCard.js';
 import { say } from '../designText.js';
+import { DesignForm } from '../DesignForm.js';
 import { DesignStylesheet } from '../DesignStylesheet.js';
 import { hostControlAnchor } from '../hostControlAnchor.js';
 import { designFace, type DesignCommentSubmissionResult, type DesignCommentThread } from './designCollaboration.js';
@@ -89,7 +90,7 @@ export function DesignPhotosAskPage(props: Pick<DesignPanelPreview, 'resolveAsse
             </li>;
           })}
         </ul>
-        <form onSubmit={event => { event.preventDefault(); void send(); }}>
+        <DesignForm onSubmit={() => void send()}>
           <textarea rows={2} value={text} readOnly={sending} aria-label={say('plugins.design.ui.yourAnswer', 'Your answer')}
             placeholder={question ? say('plugins.design.ui.yourAnswer', 'Your answer') : say('plugins.design.ui.writeAboutThem', 'Write something about them')}
             onChange={event => setText(event.currentTarget.value)} />
@@ -97,7 +98,7 @@ export function DesignPhotosAskPage(props: Pick<DesignPanelPreview, 'resolveAsse
             {owner ? say('plugins.design.ui.sendTo', 'Send to {name}', { name: owner }) : say('plugins.design.ui.send', 'Send')}</button>
           {props.reader && owner ? <p className="dpa-who">{say('plugins.design.ui.signedInAnswer',
             'You’re signed in as {reader}. Your answer stands with these photos, and {name} can pass it on.', { reader: props.reader, name: owner })}</p> : null}
-        </form>
+        </DesignForm>
         {answers.map(({ id, messages: [answer] }) => answer ? <div key={id} className="dpa-said">
           <span className="dce-av" style={{ background: answer.author.color }} aria-hidden="true">{answer.author.initials}</span>
           <span><b>{answer.author.name}</b><q>{answer.text}</q>

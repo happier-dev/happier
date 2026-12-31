@@ -1411,7 +1411,7 @@ describe('scoped Account workflow Artifact operations', () => {
             } } });
             if (path === '/v1/account/encryption') return json({ mode: 'plain', updatedAt: 0 });
             if (path === '/v1/account/encryption/currentness') return json(createPlainAccountEncryptionCurrentnessFixture());
-            if (path === `/v1/artifacts/${artifactId}`) return json({ ...row, publicAudience });
+            if (path === `/v1/artifacts/${artifactId}`) return json({ ...row, ownerDisplayName: 'Nora', publicAudience });
             if (path === `/v1/artifacts/${artifactId}/access/grants`) return json({ artifactId, ownerAccountId: 'artifact-account', access: 'owner', grants: [] });
             if (path === '/v1/public-shares') return json({ error: 'not_found' }, 404);
             throw new Error(`Unexpected route ${path}`);
@@ -1425,7 +1425,7 @@ describe('scoped Account workflow Artifact operations', () => {
             expect(storage.getState().artifacts[artifactId]).toMatchObject({ publicAudience: 'retained' });
             const ordinary = createUiArtifactAction(account);
             expect(ArtifactActionOutputSchemasV1['artifact.get'].parse(await ordinary({ actionId: 'artifact.get',
-                input: { artifactId }, context: { surface: 'ui' } }))).toMatchObject({ artifact: { publicAudience: 'retained' } });
+                input: { artifactId }, context: { surface: 'ui' } }))).toMatchObject({ artifact: { publicAudience: 'retained', ownerDisplayName: 'Nora' } });
             publicAudience = 'none';
             storage.setState({ artifacts: {} });
             await expect(account.readArtifactContent(artifactId)).resolves.toMatchObject({ shared: false });
