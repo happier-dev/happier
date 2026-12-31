@@ -150,10 +150,16 @@ export function createComingPictures(choices: readonly DeploymentVersionChoiceVi
 
 const DAY = 24 * HOUR;
 
+/** One week of enrollment for the example limited to a share of one group. */
+export function createScopedVisitorReading(): DeploymentTestReading {
+    return createVisitorReading('collecting', undefined, [17, 16, 17, 17]);
+}
+
 /** The four sign-up pages with their numbers: nine of 28 days in, or over. */
-export function createVisitorReading(found: TestComparison['case'], ids: readonly string[] = FOUR.map((choice) => choice.id)): DeploymentTestReading {
+export function createVisitorReading(found: TestComparison['case'], ids: readonly string[] = FOUR.map((choice) => choice.id), weeklyAssignments?: readonly number[]): DeploymentTestReading {
     const over = found !== 'collecting' && found !== 'last-visitors';
-    const n = over ? [7403, 7397, 7397, 7403] : [2369, 2369, 2367, 2369];
+    const n = weeklyAssignments ?? (over ? [7403, 7397, 7397, 7403] : [2369, 2369, 2367, 2369]);
+    const days = weeklyAssignments ? 7 : over ? 28 : 9;
     const close = found === 'too-close' || found === 'too-few';
     const rates = over ? close ? [0.03, 0.031, 0.033, 0.0295] : [0.03, 0.036, 0.05, 0.031] : [0.033, 0.038, 0.045, 0.027];
     const spread = over ? 0.0045 : 0.008;
@@ -163,10 +169,10 @@ export function createVisitorReading(found: TestComparison['case'], ids: readonl
         const difference = values[index + 1]! - values[0]!;
         return { version, difference, range: { lower: difference - range, upper: difference + range } };
     });
-    const start = VISITOR_VERSIONS_NOW - (over ? 35 : 9) * DAY;
+    const start = VISITOR_VERSIONS_NOW - (over ? 35 : days) * DAY;
     // Each day with everybody up to it: wide at first, and at the end what the whole test says.
-    const line = (values: readonly number[], range: number): TestSeries => Array.from({ length: over ? 28 : 9 }, (_, day) => {
-        const left = Math.sqrt((over ? 28 : 9) / (day + 1));
+    const line = (values: readonly number[], range: number): TestSeries => Array.from({ length: days }, (_, day) => {
+        const left = Math.sqrt(days / (day + 1));
         return { at: start + day * DAY, versions: ids.map((version, index) => {
             const value = values[index]! * (1 + (left - 1) * Math.sin(day * 1.7 + index * 2.1) * 0.12);
             return { version, value, range: { lower: Math.max(0, value - range * left), upper: value + range * left } };
@@ -180,14 +186,18 @@ export function createVisitorReading(found: TestComparison['case'], ids: readonl
             readAt: VISITOR_VERSIONS_NOW, case: found, keepVersion: found === 'one-winner' || found === 'several-winners' ? winner : null,
             qualifyingVersions: found === 'several-winners' ? ids.slice(1, 3) : winner ? [winner] : [],
             gaps: found === 'missing-evidence' ? [{ reason: 'monthly-allowance', since: VISITOR_VERSIONS_NOW - 6 * DAY }] : [],
-            versions: ids.map((version, index) => ({ version, assigned: n[index]!, displayed: n[index]! - 12, couldntShow: found === 'display-gap' && index === 1 ? 900 : 12 })),
+            versions: ids.map((version, index) => ({ version, assigned: n[index]!, displayed: weeklyAssignments ? n[index]! : n[index]! - 12, couldntShow: weeklyAssignments ? 0 : found === 'display-gap' && index === 1 ? 900 : 12 })),
             goals: [{ ...measured('signup', rates, spread), purpose: 'main', series: line(rates, spread), contrasts: contrast(rates, over ? 0.007 : 0.012) },
                 { ...measured('basket', basket, 0.006), purpose: 'exploratory', series: line(basket, 0.006), contrasts: contrast(basket, 0.009) },
                 { ...measured('loads', loads, 30), unit: 'ms', direction: 'lower', purpose: 'exploratory', series: line(loads, 30), contrasts: contrast(loads, 45) }],
             limits: [{ ...measured('orders', orders, 0.004), permittedWorsening: 0.005, contrasts: ids.slice(1).map((version) => ({ version,
                 judgment: version === winner && found === 'limit-uncertain' ? 'uncertain' as const : version === winner && found === 'limit-exceeded' ? 'worse' as const : 'within' as const })) }],
-            cohorts: Array.from({ length: over ? 28 : 9 }, (_, index) => ({ at: start + index * DAY, evidence: 'known' as const,
-                versions: ids.map((version) => ({ version, assigned: Math.round([250, 251, 285, 252, 288, 287, 215, 251, 250][index % 9]!), waiting: over || index < 2 ? 0 : 40 })) })),
+            cohorts: Array.from({ length: days }, (_, day) => ({ at: start + day * DAY, evidence: 'known' as const,
+                versions: ids.map((version, index) => ({
+                    version,
+                    assigned: weeklyAssignments ? Math.floor((n[index]! + day) / days) : [250, 251, 285, 252, 288, 287, 215, 251, 250][day % 9]!,
+                    waiting: weeklyAssignments || over || day < 2 ? 0 : 40,
+                })) })),
         },
     };
 }

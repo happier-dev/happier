@@ -13,15 +13,22 @@ export function rulesBesideTest({ rules, originalVersionId }: Pick<DeploymentVer
     return rules.filter((rule) => rule.id !== ruleId && rule.id !== continuedShareRuleId && !rule.off && rule.versionId !== originalVersionId);
 }
 
-/** Of 100 visitors, those who get another version than the original while `newShare` of 100 of the tested rule's visitors do; null when the rule reaches people by name only. */
-export function shareDuringTest({ rules, originalVersionId }: Pick<DeploymentVersionServingV1, 'rules' | 'originalVersionId'>, ruleId: string | null, newShare: number, continuedShareRuleId: string | undefined): number | null {
-    if (continuedShareRuleId !== undefined) return newShare;
+/** Of 100 general visitors, those who get another version than the original during the test. Named rules have no general estimate. */
+export function shareDuringTest({ rules, originalVersionId }: Pick<DeploymentVersionServingV1, 'rules' | 'originalVersionId'>, ruleId: string | null, newShare: number, continuedShareRuleId: string | undefined, participation = 100): number | null {
+    if (continuedShareRuleId !== undefined && participation === 100) return newShare;
     const tested = rules.find((rule) => rule.id === ruleId) ?? null;
     if (tested && !isWide(tested)) return null;
     // As the Home decides: the first share is asked before the rule for everybody.
     const share = rules.find((rule) => rule.kind === 'share') ?? null;
     const everyone = rules.find((rule) => rule.kind === 'everyone') ?? null;
     const reach = share?.kind === 'share' ? share.percent : 0;
-    const given = (rule: DeploymentVersionRuleV1 | null) => rule === null ? 0 : rule === tested ? newShare : !rule.off && rule.versionId !== originalVersionId ? 100 : 0;
-    return Math.round((reach * given(share) + (100 - reach) * given(everyone)) / 100);
+    const given = (rule: DeploymentVersionRuleV1 | null, withinTest: boolean) => {
+        if (!rule) return 0;
+        if (withinTest && rule === tested) return newShare;
+        return !rule.off && rule.versionId !== originalVersionId ? 100 : 0;
+    };
+    const broadShare = (withinTest: boolean) => (reach * given(share, withinTest) + (100 - reach) * given(everyone, withinTest)) / 100;
+    // Home skips the continued share rule only for visitors who take part.
+    const withinTest = continuedShareRuleId === undefined ? broadShare(true) : newShare;
+    return Math.round(((100 - participation) * broadShare(false) + participation * withinTest) / 100);
 }

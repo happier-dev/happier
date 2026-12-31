@@ -13,7 +13,7 @@ import { useNarrowPage } from './useNarrowPage';
 import { audienceWords, ruleWords } from './versionWords';
 
 /** For a flag that becomes a test: who sees the new one now, who will, and that the other Environments stay. */
-export const TestAudience = React.memo(function TestAudience({ version, ruleId, continuedShareRuleId, newShare, others, compared = false }: Readonly<{
+export const TestAudience = React.memo(function TestAudience({ version, ruleId, continuedShareRuleId, newShare, participation, others, compared = false }: Readonly<{
     version: DeploymentVersionView;
     /** The rule the test runs on. */
     ruleId: string | null;
@@ -21,6 +21,7 @@ export const TestAudience = React.memo(function TestAudience({ version, ruleId, 
     /** Of 100 people it runs on, those who get a new version. */
     /** Null while nobody takes part beside those who have it now. */
     newShare: number | null;
+    participation: number;
     others: readonly DeploymentVersionView[];
     /** Says how many more or fewer get it than now. */
     compared?: boolean;
@@ -29,7 +30,7 @@ export const TestAudience = React.memo(function TestAudience({ version, ruleId, 
     const { off, audience } = version;
     const now = off ? 0 : audience.share;
     const chosen = !off && hasChosen(audience);
-    const then = newShare === null ? now : shareDuringTest(version.serving, ruleId, newShare, continuedShareRuleId);
+    const then = newShare === null ? now : shareDuringTest(version.serving, ruleId, newShare, continuedShareRuleId, participation);
     const more = (then ?? now) - now;
     const difference = t(more > 0 ? 'visitorVersions.moreThanNow' : more < 0 ? 'visitorVersions.fewerThanNow' : 'visitorVersions.sameAsNow', { count: Math.abs(more) });
     const tested = version.serving.rules.find((rule) => rule.id === ruleId);

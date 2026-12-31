@@ -10,7 +10,7 @@ import { addSealingAccountHomeForTests } from '@/dev/testkit/harness/accountReso
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { encodeBase64 } from '@/encryption/base64';
 import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
-import { createUnvisitedReading, createVisitorChanges, createVisitorReading, createVisitorStartNumbers, createVisitorTest, createVisitorTestDates, createVisitorVersion, createVisitorVersionActions, UNSEEN_PAGES, VISITOR_VERSIONS_NOW } from '@/dev/testkit/fixtures/visitorVersionsFixtures';
+import { createScopedVisitorReading, createUnvisitedReading, createVisitorChanges, createVisitorReading, createVisitorStartNumbers, createVisitorTest, createVisitorTestDates, createVisitorVersion, createVisitorVersionActions, UNSEEN_PAGES, VISITOR_VERSIONS_NOW } from '@/dev/testkit/fixtures/visitorVersionsFixtures';
 
 import { scopedVisitorStartInput, scopedVisitorStartNow } from '../../../../../../../packages/protocol/src/testing/deploymentTestScopeFixtureV1';
 
@@ -267,6 +267,14 @@ describe('a test with visitors', () => {
         await act(async () => { expect(screen.tree.findAllByType(RouteRemovalStepConsumer)[0]!.props.consume()).toBe(true); });
         expect(screen.findByTestId('visitor-test.version-pane')).toBeNull();
         expect(onBack).not.toHaveBeenCalled();
+    });
+
+    it('shows the weekly rate already counted for the test audience', async () => {
+        const version = { ...running, test: { ...running.test!, participation: 10, groupIds: ['trade'], groups: [{ id: 'trade', name: 'Trade customers' }] } };
+        const screen = await renderScreen(<DeploymentTestView change={change} version={version} actions={createVisitorVersionActions()} counted
+            reading={createScopedVisitorReading()} nowMs={VISITOR_VERSIONS_NOW}
+            onBack={() => {}} onStart={() => {}} onTurnOnInsights={() => {}} onOpenApproval={() => {}} />);
+        expect(screen.getTextContent()).toContain(t('visitorVersions.visitorsPerWeek', { count: '67' }));
     });
 
     it('says on the reopened test who takes part, and names the page Back leads to', async () => {
