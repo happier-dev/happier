@@ -261,3 +261,94 @@ it('clicks the requested control when focusing it moves its neighbor into the ol
   expect(await managed('tap', { locator: '#target' })).toMatchObject({ status: 'succeeded' });
   expect(clicks).toEqual(['target']);
 });
+
+it.each(['id', 'data-testid'])('writes into the same item of a plain list after its rows change places, with a slot-based %s', async slotAttribute => {
+  const render = (rows: readonly string[], heading = false) => {
+    document.body.innerHTML = `<ul>${rows.map((name, slot) => `<li>${heading ? `<h3>Database</h3>` : ''}<span>${name}</span>
+      <label>Replicas <input ${slotAttribute}="slot-${slot}" value="0"></label></li>`).join('')}</ul>`;
+  };
+  const values = () => Object.fromEntries([...document.querySelectorAll('li')].map(item =>
+    [item.querySelector('span')!.textContent, item.querySelector('input')!.value]));
+  const { managed, linked } = await openPage('');
+  for (const carrier of ['managed', 'linked'] as const) {
+    for (const heading of [false, true]) {
+      render(['Staging', 'Production'], heading);
+      const observation = await managed('semanticSnapshot');
+      const [staging] = (observation.resultSummary.elements as Array<{ name: string; selector: string }>).filter(entry => entry.name === 'Replicas');
+      const set = async () => carrier === 'managed'
+        ? await managed('setValue', { locator: staging!.selector, value: 7 }) : linked('setValue', { locator: staging!.selector, value: 7 });
+      render(['Production', 'Staging'], heading);
+      expect.soft(await set(), carrier).toMatchObject(carrier === 'managed' ? { status: 'succeeded' } : { ok: true });
+      expect.soft(values(), carrier).toEqual({ Production: '0', Staging: '7' });
+      render(['Production', 'Preview'], heading);
+      expect.soft(await set(), carrier).toMatchObject({ errorCode: 'selector_not_found' });
+      expect.soft(values(), carrier).toEqual({ Production: '0', Preview: '0' });
+      render(['Same', 'Same'], heading);
+      const same = (await managed('semanticSnapshot')).resultSummary.elements as Array<{ name: string; selector: string }>;
+      expect.soft(same.filter(entry => entry.name === 'Replicas').map(entry => entry.selector)).toEqual([
+        expect.stringMatching(/^read-only=/u), expect.stringMatching(/^read-only=/u),
+      ]);
+    }
+  }
+});
+
+it.each(['table', 'list'])('refuses another visible row of a %s once the row it read is hidden under the same name', async kind => {
+  const { managed, linked } = await openPage('');
+  const row = (name: string, hidden: boolean) => kind === 'table'
+    ? `<tr ${hidden ? 'hidden' : ''}><th scope="row">Database</th><td>${name}</td><td><label>Replicas <input value="1"></label></td></tr>`
+    : `<li ${hidden ? 'hidden' : ''}><h3>Database</h3> ${name} <label>Replicas <input value="1"></label></li>`;
+  const render = (hidden: 'Staging' | 'Production') => {
+    const rows = ['Staging', 'Production'].map(name => row(name, name === hidden)).join('');
+    document.body.innerHTML = kind === 'table' ? `<table><tbody>${rows}</tbody></table>` : `<ul>${rows}</ul>`;
+  };
+  for (const carrier of ['managed', 'linked'] as const) {
+    render('Production');
+    const observation = await managed('semanticSnapshot');
+    const read = (observation.resultSummary.elements as Array<{ name: string; context?: string; selector: string }>)
+      .find(entry => entry.name === 'Replicas' && entry.context);
+    expect.soft(read?.context, carrier).toBe('Database Staging Replicas');
+    for (const locator of [read?.selector ?? '', 'role=textbox[name="Replicas"][context="Database"]']) {
+      render('Staging');
+      const payload = { locator, value: '7' };
+      const answer = carrier === 'managed' ? await managed('setValue', payload) : linked('setValue', payload);
+      expect.soft(answer, carrier).toMatchObject({ errorCode: expect.stringMatching(/^selector_(?:not_found|ambiguous)$/u) });
+      expect.soft([...document.querySelectorAll('input')].map(input => input.value), carrier).toEqual(['1', '1']);
+    }
+  }
+});
+
+it('takes a flat test ID as the target, enters zero and empty text, and refuses a missing value before any event', async () => {
+  const { managed, linked } = await openPage('');
+  const events: string[] = [];
+  const record = (event: Event) => events.push(event.type);
+  for (const type of ['focusin', 'input', 'change', 'keydown']) {
+    document.addEventListener(type, record);
+    disposals.push(() => document.removeEventListener(type, record));
+  }
+  for (const carrier of ['managed', 'linked'] as const) {
+    const run = async (kind: BrowserAutomationActionKindV1, payload: Record<string, unknown>) =>
+      carrier === 'managed' ? await managed(kind, payload) : linked(kind, payload);
+    document.body.innerHTML = '<input data-testid="staging" value="1"><input data-testid="production" value="1">';
+    const [staging, production] = document.querySelectorAll('input');
+    const target = { kind: 'testId', testId: 'staging' };
+    for (const [value, expected] of [['production', 'production'], [0, '0'], ['', ''], [5, '5']] as const) {
+      expect.soft(await run('setValue', { ...target, value }), carrier).toMatchObject(carrier === 'managed' ? { status: 'succeeded' } : { ok: true });
+      expect.soft([staging!.value, production!.value], carrier).toEqual([expected, '1']);
+    }
+    events.length = 0;
+    expect.soft(await run('setValue', target), carrier).toMatchObject({ errorCode: 'unsupported_action' });
+    expect.soft(await run('type', target), carrier).toMatchObject({ errorCode: 'unsupported_action' });
+    expect.soft([staging!.value, events.splice(0)], carrier).toEqual(['5', []]);
+
+    production!.focus();
+    events.length = 0;
+    for (const missing of [{ kind: 'testId', testId: 'absent' }, { kind: 'testId' }]) {
+      expect.soft(await run('press', { ...missing, key: 'Enter' }), carrier).toMatchObject({ errorCode: 'selector_not_found' });
+      expect.soft(await run('type', { ...missing, text: 'x' }), carrier).toMatchObject({ errorCode: 'selector_not_found' });
+    }
+    staging!.disabled = true;
+    expect.soft(await run('focus', target), carrier).toMatchObject({ errorCode: 'selector_not_found' });
+    expect.soft(await run('press', { ...target, key: 'Enter' }), carrier).toMatchObject({ errorCode: 'selector_not_found' });
+    expect.soft([staging!.value, production!.value, events.splice(0)], carrier).toEqual(['5', '1', []]);
+  }
+});

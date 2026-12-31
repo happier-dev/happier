@@ -3,7 +3,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { BrowserActiveTargetV1Schema, normalizeBrowserActiveTargetRect, readBrowserActiveTargetLabel } from '@happier-dev/protocol/browser/events/activeTarget';
 import { browserViewContextId, browserViewKey } from '@happier-dev/protocol/browser/view/key';
 import type { BrowserCheckExpectationV1 } from '@happier-dev/protocol/browser/automation/v1';
-import { isBrowserElementDisabled, normalizeBrowserAutomationLocator, parseLocator, prepareBrowserFieldValue, readBrowserFocusedElement, resolveBrowserPointerTarget, resolveBrowserTextEntryTarget, type ParsedLocator } from '@happier-dev/protocol/browser/automation/locators';
+import { isBrowserElementDisabled, namesBrowserAutomationTarget, normalizeBrowserAutomationLocator, parseLocator, prepareBrowserFieldValue, readBrowserAutomationFieldValue, readBrowserFocusedElement, resolveBrowserPointerTarget, resolveBrowserTextEntryTarget, type ParsedLocator } from '@happier-dev/protocol/browser/automation/locators';
 import { readBrowserCheckUrl, synthesizeBrowserCheckMatcher, synthesizeBrowserCheckPrivacyPredicate, synthesizeBrowserWaitMatcher } from '@happier-dev/protocol/browser/automation/waitFor';
 import type { BrowserAutomationSecretFillRequestV1, BrowserAutomationActionRequestV1, BrowserAutomationJavaScriptDialogSummaryV1 } from '@happier-dev/protocol/browser/automation/v1';
 import type { SecretFillSettlementV1 } from '@happier-dev/protocol/computer/v1';
@@ -913,6 +913,9 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
       return { ok: false, errorCode: 'view_closed' };
     }
     const selector = normalizeBrowserAutomationLocator(command.payload) ?? '';
+    if (!selector && ['type', 'press', 'scroll'].includes(command.actionKind) && namesBrowserAutomationTarget(command.payload)) {
+      return { ok: false, errorCode: 'selector_not_found' };
+    }
     const pointerKey = browserViewKey(command);
     const pointerPhase = command.actionKind === 'drag' && typeof command.payload.phase === 'string' ? command.payload.phase : null;
     // An input that looks for its element straight after Open waits for that page, as a read does.
@@ -1123,10 +1126,11 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
           return target.ok ? { ok: true } : target;
         }
         case 'type': {
+          const text = readBrowserAutomationFieldValue(command.payload, 'type');
+          if (text === null) return { ok: false, errorCode: 'unsupported_action' };
           // Optionally focus a target selector first, then insert text at the focused element.
           const target = selector ? await resolveTargetPoint(selector, true, true) : null;
           if (target && !target.ok) return target;
-          const text = typeof command.payload.text === 'string' ? command.payload.text : '';
           const { rejected, protection } = await observeOperand(target, true);
           if (rejected) return { ok: false, errorCode: 'field_value_rejected', ...protection };
           try {
@@ -1139,8 +1143,9 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
         case 'setValue':
         case 'select': {
           if (!selector) return { ok: false, errorCode: 'unsupported_action' };
-          const value = typeof command.payload.value === 'string' ? command.payload.value : '';
           const { actionKind } = command;
+          const value = readBrowserAutomationFieldValue(command.payload, actionKind);
+          if (value === null) return { ok: false, errorCode: 'unsupported_action' };
           const lookup = await lookWhileLoading(
             async () => evaluateValue(await read(fieldEditExpression(selector, value, actionKind), true)),
             edited => record(edited)?.result === 'selector_not_found' && record(edited)?.matched !== true);

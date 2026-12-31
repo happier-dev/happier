@@ -297,18 +297,20 @@ certification.
 In development source, injected and managed engines share the Protocol locator parser and
 page resolver. `selector` and string `locator` inputs accept CSS, `role=`, `text=` and test-id
 locators; retained structured locators normalize at that same boundary. Field contents never
-select the target. Queries return every match. Locator-based click, tap, hover, scroll, drag, type, focus, press,
+select the target: in a flat input the target is read from the field of its kind, never from `value`.
+An input that names a target it cannot resolve is refused instead of going to the focused element. Queries return every match. Locator-based click, tap, hover, scroll, drag, type, focus, press,
 `setValue` and managed `select` use the unique visible, rendered match. Several visible matches
 return `selector_ambiguous` before input or focus. Voice asks the person which element they meant.
 If none are visible, direct edits (`setValue` and managed `select`) can use a sole overall match,
 including a native select hidden behind a styled dropdown. Otherwise the result is `selector_not_found`.
 Managed pointer input uses a nonempty fragment of the match. `setValue` replaces existing content,
 while `type` appends by default. Both Browser engines reject invalid `setValue` input to a numeric
-field before changing its value or moving focus. An explicit empty value clears the field.
+field before changing its value or moving focus. An explicit empty value clears the field and
+zero is entered as `0`; without a value or text the input returns `unsupported_action` before any event.
 Targeted `type` on a native select returns `field_value_rejected` before scrolling, focusing, or
 dispatching input. Use `select` to choose an option on a CDP-owned page.
-Managed keyboard input establishes focus before dispatch and
-refuses an unfocusable target. Off-screen elements with rendered geometry remain eligible for
+Targeted focus and keyboard input establish focus before dispatch and
+refuse an unfocusable target. Off-screen elements with rendered geometry remain eligible for
 scrolling. Locator-based upload requires exactly one matching file input, including a hidden one.
 Several matching file inputs return `selector_ambiguous` before any files are attached. Injected uploads attach the
 complete admitted file set or return a typed refusal. `waitFor` uses the containing Action's deadline, and cancellation retires its page timer.
@@ -629,7 +631,8 @@ the control's disabled state. A unique explicit row label can identify the row o
 Other rows use the complete rendered cell text. Button, link and label text can identify a
 row. Control values stay out of the name. If the row name changes, read the page again before
 writing. List items and articles use an ARIA label or their first heading,
-otherwise the label of the row or section around them. The
+otherwise their complete rendered text, then the label of the row or section around them. A label
+that another row or item also bears, even a hidden one, does not identify either of them. The
 capture owner omits context containing a masked value and gives the control a read-only
 position when masking changes its name, context or selector. References prefer the element's
 own unique ID or test ID, then a projected element's role, name and context. This includes
@@ -647,7 +650,8 @@ the document and keep the full structural position when no path is unique. Exten
 yield a read-only tag reference with the element ID
 when it can be used as a CSS identifier without escaping. Managed queries of these positions apply
 the capture masker to the returned names. When hidden copies leave exactly one visible match, an explicitly written
-role and name can target that visible control. Two visible matches are refused. Read again
+role and name can target that visible control. A reference that names a row is
+refused when a hidden row bears that name too. Two visible matches are refused. Read again
 after the page changes or ask which control to use when its identity is unclear.
 Public semantic snapshot Action results retain `elements` and `interactiveElements`. Agent and Voice
 model delivery presents one list when both carry the same elements.

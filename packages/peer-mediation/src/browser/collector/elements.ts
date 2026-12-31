@@ -6,7 +6,7 @@ import { normalizeBrowserActiveTargetRect, readBrowserActiveTargetLabel } from '
 import { browserContextSensitiveElementPredicate } from '@happier-dev/protocol/browser/context/privacy';
 import { browserCaptureElements } from '@happier-dev/protocol/browser/context/sensitiveFieldRule';
 import { addBrowserSensitiveTextForms, collectBrowserSensitiveFieldValues } from '@happier-dev/protocol/browser/context/textMasking';
-import { BROWSER_ELEMENT_POSITION_RUNTIME, BROWSER_ELEMENT_REFERENCE_RUNTIME, BROWSER_LOCATOR_READERS_RUNTIME, safeBrowserElementReference, isBrowserElementDisabled, normalizeBrowserAutomationLocator, parseLocator, prepareBrowserFieldValue, readBrowserFocusedElement, resolveBrowserLocatorElements, resolveBrowserPointerTarget, resolveBrowserTextEntryTarget } from '@happier-dev/protocol/browser/automation/locators';
+import { BROWSER_ELEMENT_POSITION_RUNTIME, BROWSER_ELEMENT_REFERENCE_RUNTIME, BROWSER_LOCATOR_READERS_RUNTIME, safeBrowserElementReference, isBrowserElementDisabled, namesBrowserAutomationTarget, normalizeBrowserAutomationLocator, parseLocator, prepareBrowserFieldValue, readBrowserAutomationFieldValue, readBrowserFocusedElement, resolveBrowserLocatorElements, resolveBrowserPointerTarget, resolveBrowserTextEntryTarget } from '@happier-dev/protocol/browser/automation/locators';
 import { synthesizeBrowserCheckMatcher, synthesizeBrowserCheckPrivacyPredicate, synthesizeBrowserWaitMatcher } from '@happier-dev/protocol/browser/automation/waitFor';
 
 const ELEMENT_DESCRIPTION_RUNTIME = `
@@ -366,6 +366,8 @@ export const INJECTED_ELEMENTS_RUNTIME = `
   var parseLocator = ${parseLocator.toString()};
   var prepareBrowserFieldValue = ${prepareBrowserFieldValue.toString()};
   var normalizeBrowserAutomationLocator = ${normalizeBrowserAutomationLocator.toString()};
+  var namesBrowserAutomationTarget = ${namesBrowserAutomationTarget.toString()};
+  var readBrowserAutomationFieldValue = ${readBrowserAutomationFieldValue.toString()};
   var isBrowserElementDisabled = ${isBrowserElementDisabled.toString()};
   var readBrowserFocusedElement = ${readBrowserFocusedElement.toString()};
   var resolveBrowserTextEntryTarget = ${resolveBrowserTextEntryTarget.toString()};
@@ -494,8 +496,12 @@ export const INJECTED_ELEMENTS_RUNTIME = `
 
   function handleAutomationType(command, startedAt, node) {
     var payload = command.payload || {};
-    var text = typeof payload.text === 'string' ? payload.text : String(payload.value || '');
     var directEdit = command.commandName === 'setValue';
+    var text = readBrowserAutomationFieldValue(payload, directEdit ? 'setValue' : 'type');
+    if (text === null) {
+      postAutomationResult(command, startedAt, false, {}, 'unsupported_action');
+      return;
+    }
     var append = !directEdit && payload.append !== false;
     try {
       var focused = !node;
@@ -703,6 +709,11 @@ export const INJECTED_ELEMENTS_RUNTIME = `
         return;
       }
       node.focus();
+      // A following type or press without a locator goes to the focused element.
+      if (document.activeElement !== node) {
+        postAutomationResult(command, startedAt, false, {}, 'selector_not_found');
+        return;
+      }
       // An unfocused document can update activeElement without emitting focus.
       if (typeof document.hasFocus === 'function' && document.hasFocus() === false) {
         dispatchAutomationEvent(node, 'focus');
@@ -750,6 +761,10 @@ export const INJECTED_ELEMENTS_RUNTIME = `
     // how a caller follows 'type' with Enter.
     if (node && typeof node.focus === 'function') {
       try { node.focus(); } catch (_error) { /* page may refuse focus */ }
+      if (document.activeElement !== node) {
+        postAutomationResult(command, startedAt, false, {}, 'selector_not_found');
+        return;
+      }
     }
     var down = dispatchAutomationKeyEvent(node, 'keydown', payload);
     dispatchAutomationKeyEvent(node, 'keyup', payload);
@@ -768,8 +783,7 @@ export const INJECTED_ELEMENTS_RUNTIME = `
     var payload = command.payload || {};
     var deltaX = Number(payload.deltaX || 0);
     var deltaY = Number(payload.deltaY || payload.y || 0);
-    var locator = normalizeBrowserAutomationLocator(payload);
-    var target = locator ? resolveAutomationTarget(locator, 'rendered') : null;
+    var target = namesBrowserAutomationTarget(payload) ? automationEditTarget(payload, 'rendered') : null;
     if (target && target.errorCode) {
       postAutomationResult(command, startedAt, false, {}, target.errorCode);
       return;
@@ -882,11 +896,9 @@ export const INJECTED_ELEMENTS_RUNTIME = `
       if (${JSON.stringify(INJECTED_PAGE_AUTOMATION_ACTIONS.filter(({ action }) => isBrowserAutomationMutatingActionKind(action)).map(({ action }) => action))}.indexOf(message.commandName) !== -1) {
         var payload = message.payload || {};
         var visibleTarget = ${JSON.stringify(INJECTED_PAGE_AUTOMATION_ACTIONS.filter(({ handler }) => renderedTargetHandlers.has(handler)).map(({ action }) => action))}.indexOf(message.commandName) !== -1;
-        var focusedType = message.commandName === 'type' && payload.locator == null && payload.selector == null
-          && !normalizeBrowserAutomationLocator(payload);
-        var target = visibleTarget && !focusedType ? automationEditTarget(payload, message.commandName === 'setValue' ? 'allowHidden' : 'rendered') : null;
-        if (target && target.errorCode
-            && (target.errorCode === 'selector_ambiguous' || message.commandName !== 'press' || payload.locator || payload.selector)) {
+        var usesFocus = (message.commandName === 'type' || message.commandName === 'press') && !namesBrowserAutomationTarget(payload);
+        var target = visibleTarget && !usesFocus ? automationEditTarget(payload, message.commandName === 'setValue' ? 'allowHidden' : 'rendered') : null;
+        if (target && target.errorCode) {
           postAutomationResult(message, startedAt, false, {}, target.errorCode);
           return;
         }

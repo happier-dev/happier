@@ -53,7 +53,14 @@ export function normalizeBrowserAutomationLocator(payload: Readonly<Record<strin
     ? input as Readonly<Record<string, unknown>>
     : payload;
   const kind = locator.kind ?? locator.type;
-  const value = locator.selector ?? locator.value ?? locator.text ?? locator.testId ?? locator.role;
+  // Beside a flat target, `value` is what an edit enters. It never names the target.
+  const named: Readonly<Record<string, unknown>> = {
+    css: locator.selector, selector: locator.selector, text: locator.text,
+    testId: locator.testId, testid: locator.testId, role: locator.role,
+  };
+  const value = kind === undefined
+    ? locator.selector ?? locator.value ?? locator.text ?? locator.testId ?? locator.role
+    : named[String(kind)] ?? (locator === payload ? undefined : locator.value);
   if (typeof value !== 'string' || !value.trim()) return null;
   switch (kind) {
     case 'css':
@@ -74,6 +81,20 @@ export function normalizeBrowserAutomationLocator(payload: Readonly<Record<strin
   }
 }
 
+/** Whether an input asks for its own element. Without one, type and press go to the element that has the focus. */
+export function namesBrowserAutomationTarget(payload: Readonly<Record<string, unknown>>): boolean {
+  return (payload.locator ?? payload.selector ?? payload.kind ?? payload.type ?? null) !== null;
+}
+
+/** The text an edit enters. Zero and an explicit empty text are values; a missing one is not. */
+export function readBrowserAutomationFieldValue(
+  payload: Readonly<Record<string, unknown>>, action: 'type' | 'setValue' | 'select',
+): string | null {
+  const value = action === 'type' ? payload.text ?? payload.value : payload.value;
+  if (typeof value === 'string') return value;
+  return typeof value === 'number' && Number.isFinite(value) ? String(value) : null;
+}
+
 type BrowserNameNode = Readonly<{ tagName?: string; textContent: string | null; childNodes?: ArrayLike<BrowserNameNode> }>;
 
 type BrowserLabelNode = BrowserNameNode & Readonly<{
@@ -88,8 +109,12 @@ type BrowserLabelNode = BrowserNameNode & Readonly<{
 }>;
 
 /** Read page text without including hidden descendants or values owned by controls. */
-export function readBrowserLabelText(root: BrowserNameNode, mode: 'rendered' | 'reference' | 'row' = 'rendered'): string {
+export function readBrowserLabelText(
+  root: BrowserNameNode, mode: 'rendered' | 'reference' | 'row' | 'hiddenRow' = 'rendered',
+): string {
   const parts: string[] = [];
+  const readsHidden = mode === 'reference' || mode === 'hiddenRow';
+  const readsButtons = mode === 'row' || mode === 'hiddenRow';
   // Object methods keep these readers self-contained when serialized by a source loader with keepNames.
   const dom = {
     style(element: BrowserLabelNode) {
@@ -105,8 +130,8 @@ export function readBrowserLabelText(root: BrowserNameNode, mode: 'rendered' | '
         const tag = node.tagName.toLowerCase();
         if (/^(?:script|style|template|noscript|input|select|textarea)$/u.test(tag) || element.isContentEditable
           || element.getAttribute?.('role') === 'textbox'
-          || (mode !== 'row' && node !== root && tag === 'button')) return;
-        if (mode !== 'reference') {
+          || (!readsButtons && node !== root && tag === 'button')) return;
+        if (!readsHidden) {
           const style = dom.style(element);
           if (dom.hidden(element, style?.display)) return;
           visible = style ? style.visibility !== 'hidden' && style.visibility !== 'collapse' : visible;
@@ -119,7 +144,7 @@ export function readBrowserLabelText(root: BrowserNameNode, mode: 'rendered' | '
       }
     },
   };
-  if (mode !== 'reference') {
+  if (!readsHidden) {
     for (let ancestor = (root as BrowserLabelNode).parentElement; ancestor; ancestor = ancestor.parentElement) {
       if (dom.hidden(ancestor, dom.style(ancestor)?.display)) return '';
     }
@@ -144,6 +169,7 @@ type BrowserElementContext = Readonly<{
   labels: readonly string[];
   inRow: boolean;
   ambiguousName?: string;
+  /** The row or item around the element, also when nothing names it. */
   row?: BrowserLocatorScopeElement;
 }>;
 
@@ -154,58 +180,75 @@ export function createBrowserElementContextReader(readText: typeof readBrowserLa
   const rowHeaderSelector = ':scope > th[scope="row"],:scope > [role="rowheader"]';
   const cellSelector = 'td,th,[role="cell"],[role="gridcell"],[role="rowheader"],[role="columnheader"]';
   // These maps belong to one observation or locator lookup. A later write reads the current DOM.
-  let byRowName: Map<string, number> | undefined;
-  const rowContexts = new WeakMap<BrowserLocatorScopeElement, BrowserElementContext>();
+  const holdersByName = new Map<string, Map<string, Set<BrowserNameNode>>>();
+  const memberContexts = new WeakMap<BrowserLocatorScopeElement, BrowserElementContext>();
   const context = {
     normalize(text: string): string {
       return text.replace(/\s+/gu, ' ').trim();
     },
-    explicitName(scope: BrowserLocatorScopeElement, label: BrowserNameNode | null, row = false): string {
+    explicitName(scope: BrowserLocatorScopeElement, label: BrowserNameNode | null, mode: Parameters<typeof readText>[1] = 'rendered'): string {
       const ids = scope.getAttribute('aria-labelledby')?.trim();
       const referenced = ids ? ids.split(/\s+/u).map(id => scope.ownerDocument.getElementById(id))
         .map(node => node ? readText(node, 'reference') : '').join(' ') : '';
       return context.normalize(referenced) || context.normalize(scope.getAttribute('aria-label') || '')
-        || (label ? context.normalize(readText(label, row ? 'row' : 'rendered')) : '');
+        || (label ? context.normalize(readText(label, mode)) : '');
     },
-    row(scope: BrowserLocatorScopeElement): BrowserElementContext {
-      const known = rowContexts.get(scope);
+    /** What tells one row or item from the others: its own name while no other bears it, otherwise its whole text. */
+    member(scope: BrowserLocatorScopeElement): BrowserElementContext {
+      const known = memberContexts.get(scope);
       if (known) return known;
-      const header = scope.querySelector(rowHeaderSelector);
-      const name = context.explicitName(scope, header, true);
-      if (name && !byRowName) {
-        byRowName = new Map();
-        for (const row of Array.from(scope.ownerDocument.querySelectorAll?.(rowSelector) ?? [scope])) {
-          const name = context.explicitName(row, row.querySelector(rowHeaderSelector), true);
-          if (name) byRowName.set(name, (byRowName.get(name) ?? 0) + 1);
+      const isRow = scope.matches(rowSelector);
+      const members = isRow ? rowSelector : listOrArticleSelector;
+      const headerSelector = isRow ? rowHeaderSelector : 'h1,h2,h3,h4,h5,h6,[role="heading"]';
+      const mode = isRow ? 'row' : 'rendered';
+      const header = scope.querySelector(headerSelector);
+      const name = context.explicitName(scope, header, mode);
+      // A hidden row keeps its name, so another one cannot take its place under it.
+      const ownName = name || context.explicitName(scope, header, 'hiddenRow');
+      let holders = holdersByName.get(members);
+      if (ownName && !holders) {
+        holders = new Map();
+        for (const other of Array.from(scope.ownerDocument.querySelectorAll?.(members) ?? [scope])) {
+          const label = other.querySelector(headerSelector);
+          const otherName = context.explicitName(other, label, mode) || context.explicitName(other, label, 'hiddenRow');
+          if (!otherName) continue;
+          // Nested items can share one heading.
+          const sameName = holders.get(otherName) ?? new Set();
+          holders.set(otherName, sameName.add(label ?? other));
         }
+        holdersByName.set(members, holders);
       }
-      const cells = Array.from(scope.children)
-        .filter(cell => cell !== header && cell.matches(cellSelector))
-        .map(cell => context.normalize(readText(cell, 'row')));
-      const full = [name, ...cells].filter(Boolean).join(' ');
-      // An ambiguous explicit name can only contribute as part of the complete row.
-      const ambiguousName = name && byRowName?.get(name) !== 1 ? name : undefined;
-      const labels = [ambiguousName ? '' : name, full !== name ? full : ''].filter(Boolean);
-      const result = { labels, inRow: true, ambiguousName, row: scope };
-      rowContexts.set(scope, result);
+      const ambiguousName = ownName && holders?.get(ownName)?.size !== 1 ? ownName : undefined;
+      const whole = isRow
+        ? [name, ...Array.from(scope.children).filter(cell => cell !== header && cell.matches(cellSelector))
+          .map(cell => context.normalize(readText(cell, 'row')))].filter(Boolean).join(' ')
+        : name && !ambiguousName ? '' : context.normalize(readText(scope, 'row'));
+      const labels = [ambiguousName ? '' : name, whole !== name ? whole : ''].filter(Boolean);
+      const result = { labels, inRow: isRow || !!ownName, ambiguousName, row: scope };
+      memberContexts.set(scope, result);
       return result;
     },
   };
 
   return (element: BrowserLocatorScopeElement): BrowserElementContext => {
+    const itemTexts: string[] = [];
     const labels = new Set<string>();
+    let row: BrowserLocatorScopeElement | undefined;
     for (let scope = element.parentElement; scope; scope = scope.parentElement) {
       if (!scope.matches(scopeSelector)) continue;
-      if (scope.matches(rowSelector)) return context.row(scope);
-      const listOrArticle = scope.matches(listOrArticleSelector);
+      if (scope.matches(rowSelector + ',' + listOrArticleSelector)) {
+        const member = context.member(scope);
+        if (member.inRow) return row ? { ...member, labels: [...itemTexts, ...member.labels], row } : member;
+        // An item without a name of its own is known by its text, then by what is around it.
+        itemTexts.push(...member.labels);
+        row ??= scope;
+        continue;
+      }
       const heading = ':scope > h1,:scope > h2,:scope > h3,:scope > h4,:scope > h5,:scope > h6';
-      const own = scope.querySelector(listOrArticle ? 'h1,h2,h3,h4,h5,h6,[role="heading"]' : heading + ',:scope > legend');
-      const name = context.explicitName(scope, own);
-      if (!name) continue;
-      if (listOrArticle) return { labels: [name], inRow: true };
-      labels.add(name);
+      const name = context.explicitName(scope, scope.querySelector(heading + ',:scope > legend'));
+      if (name) labels.add(name);
     }
-    return { labels: [...labels], inRow: false };
+    return { labels: [...itemTexts, ...labels], inRow: false, row };
   };
 }
 
@@ -331,6 +374,7 @@ export function resolveBrowserPointerTarget<E extends Readonly<{
   getClientRects(): ArrayLike<Readonly<{ width: number; height: number }>>;
   tagName?: string;
   type?: string;
+  closest?(selector: string): unknown;
 }>>(elements: readonly E[], readVisibility: (element: E) => string, mode: BrowserAutomationTargetMode,
   locator?: ParsedLocator):
     | Readonly<{ element: E; fragmentIndex: number | null }>
@@ -348,6 +392,12 @@ export function resolveBrowserPointerTarget<E extends Readonly<{
     }
     if (target) return { errorCode: 'selector_ambiguous' };
     target = { element, fragmentIndex };
+  }
+  if (target && locator?.strategy === 'role' && locator.context !== undefined) {
+    const members = 'tr,li,article,[role="row"],[role="listitem"],[role="article"]';
+    const row = target.element.closest?.(members);
+    // Another row fits the same reference, only hidden. The visible one may be a different row.
+    if (elements.some(element => element.closest?.(members) !== row)) return { errorCode: 'selector_ambiguous' };
   }
   if (target) return target;
   if (mode === 'fileInput') return { errorCode: elements.length > 0 ? 'unsupported_action' : 'selector_not_found' };
@@ -517,10 +567,11 @@ export const BROWSER_ELEMENT_REFERENCE_RUNTIME = `
           entry.repeated = group.length > 1;
           const { labels, inRow, row } = readContext(entry.el);
           entry.row = row;
-          entry.labels = entry.repeated || inRow ? labels : [];
+          // The name of a unique control can already be all that its unnamed item says.
+          entry.labels = entry.repeated || inRow || (row && labels[0] !== entry.name) ? labels : [];
           // An ID inside a row or item that nothing tells apart may only number its place.
           entry.inRow = inRow;
-          entry.placeOnly = entry.repeated && inRow;
+          entry.placeOnly = entry.repeated && !!row;
           for (const label of entry.labels) {
             const matches = entriesByLabel.get(label);
             if (matches) matches.push(entry);

@@ -470,8 +470,9 @@ it.skipIf(!executable)('shows safe row identities in the serialized Agent Action
 
                     await evaluatePage("production.querySelector('th').textContent = 'Preview'; production.hidden = true");
                     await resetFocus();
-                    expect.soft(await run('focus', previewInput), target.viewId).toMatchObject({ ok: true });
-                    expect.soft(await observations(), target.viewId).toEqual(['1', '4', 'staging', [['focusin', 'staging']]]);
+                    // The name was read while one row bore it. The visible row may not be that one.
+                    expect.soft(await run('focus', previewInput), target.viewId).toMatchObject({ ok: false, errorCode: 'selector_not_found' });
+                    expect.soft(await observations(), target.viewId).toEqual(['1', '4', 'fixture-focus', []]);
 
                     await evaluatePage('production.hidden = false');
                     await resetFocus();
