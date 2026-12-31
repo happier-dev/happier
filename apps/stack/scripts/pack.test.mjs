@@ -237,6 +237,42 @@ async function createHoistedRuntimePackFixture({
   return monorepoRoot;
 }
 
+test('exportPackSandboxTarball packs the result of a single npm prepack lifecycle', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'pack-test-prepack-'));
+  const sandboxRoot = join(root, 'sandbox');
+  const sandboxPackDir = join(sandboxRoot, 'packages', 'fixture');
+  const destinationDir = join(root, 'destination');
+  try {
+    await mkdir(sandboxPackDir, { recursive: true });
+    await mkdir(destinationDir);
+    await writeFile(join(sandboxPackDir, 'package.json'), JSON.stringify({
+      name: '@happier-dev/fixture',
+      version: '0.0.0',
+      files: ['dist'],
+      scripts: { prepack: 'node build.cjs' },
+    }));
+    await writeFile(join(sandboxPackDir, 'build.cjs'), [
+      "const fs = require('node:fs');",
+      "fs.mkdirSync('dist', { recursive: true });",
+      "fs.appendFileSync('dist/build.txt', 'built\\n');",
+    ].join('\n'));
+
+    const metadata = await exportPackSandboxTarball({
+      monorepoRoot: root,
+      packageRelDir: 'packages/fixture',
+      destinationDir,
+      createPackSandboxImpl: async () => sandboxRoot,
+    });
+    const extracted = spawnSync('tar', [
+      '-xOf', join(destinationDir, metadata.tarball.name), 'package/dist/build.txt',
+    ], { encoding: 'utf8' });
+    assert.equal(extracted.status, 0, extracted.stderr);
+    assert.equal(extracted.stdout, 'built\n');
+  } finally {
+    await rm(root, { force: true, recursive: true });
+  }
+});
+
 test('exportPackSandboxTarball persists exact validated bytes and returns path-free bounded metadata', async () => {
   const root = await mkdtemp(join(tmpdir(), 'pack-test-export-'));
   const sandboxRoot = join(root, 'sandbox');

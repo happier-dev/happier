@@ -1688,7 +1688,7 @@ export async function exportPackSandboxTarball({
     if (publicationConfig?.apiGovernance) {
       // Public-package lifecycle scripts are candidate preparation owners. Run
       // that graph exactly once, then govern and pack the resulting bytes
-      // without allowing either npm pack invocation to rebuild the candidate.
+      // without allowing npm pack to rebuild the candidate.
       // The Plugin UI prepared check reads Plugin SDK's generated compatibility
       // projection. Its source facts were just transformed into candidate
       // versions, so regenerate that canonical projection in the sandbox
@@ -1732,13 +1732,6 @@ export async function exportPackSandboxTarball({
     const packArgs = publicationConfig?.apiGovernance
       ? ['pack', '--ignore-scripts']
       : ['pack'];
-    await runCaptureImpl('npm', [...packArgs, '--dry-run'], {
-      cwd: sandboxPackDir,
-      env: {
-        ...env,
-        npm_config_dry_run: 'true',
-      },
-    });
     const tarballNameRaw = await runCaptureImpl('npm', packArgs, {
       cwd: sandboxPackDir,
       env: {

@@ -433,9 +433,15 @@ jobs:
       - name: Install dependencies
         env:
           npm_config_production: "false"
+          HAPPIER_INSTALL_SCOPE: ${{ !inputs.publish_cli && (inputs.publish_plugin_sdk || inputs.publish_channels_protocol) && 'cli,plugin-sdk' || 'cli' }}
         uses: ./.github/actions/install-pnpm-dependencies
         with:
           args: --frozen-lockfile
+      - name: Build npm release tooling
+        run: node scripts/workspaces/ensureWorkspacePackagesBuiltCli.mjs --skip-plugin-publication @happier-dev/release-runtime
+      - name: Build what the release contract tests read
+        if: ${{ inputs.source_contracts_result != 'success' }}
+        run: node scripts/workspaces/ensureWorkspacePackagesBuiltCli.mjs --skip-plugin-publication @happier-dev/cli-common @happier-dev/iroh-native
       - name: Run release contract tests
         if: ${{ inputs.source_contracts_result != 'success' }}
         run: |
@@ -534,7 +540,7 @@ jobs:
             --github-output "$GITHUB_OUTPUT"
       - name: Stage process custody archives (cli)
         if: inputs.publish_cli
-        run: node apps/cli/scripts/stageManagedRuntimeArchives.mjs
+        run: node --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs apps/cli/scripts/stageManagedRuntimeArchives.mjs
       - name: Stage Session holders (cli)
         if: inputs.publish_cli
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
@@ -950,6 +956,7 @@ jobs:
       - name: Install dependencies
         env:
           npm_config_production: "false"
+          HAPPIER_INSTALL_SCOPE: none
         uses: ./trusted-control/.github/actions/install-pnpm-dependencies
         with:
           args: --frozen-lockfile

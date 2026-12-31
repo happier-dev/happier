@@ -119,6 +119,20 @@ test('npm node dispatch admits the exact source and refuses another actor', () =
   assert.throws(() => operation.admitNodeDispatch({ ...inputs, authorized_promotion_source_sha: 'd'.repeat(40) }, env), /admitted source/u);
 });
 
+test('npm packing prepares only the workspaces consumed by each step', async () => {
+  const publisher = await readFile(new URL('../../../.github/workflows/release-npm.yml', import.meta.url), 'utf8');
+  const pack = publisher.slice(publisher.indexOf('  release:'), publisher.indexOf('  publish-cli:'));
+  const plugins = publisher.slice(publisher.indexOf('  publish-plugins:'), publisher.indexOf('  collect-plugin-results:'));
+  assert.match(pack, /Install dependencies[^]*?HAPPIER_INSTALL_SCOPE: \$\{\{ !inputs\.publish_cli && \(inputs\.publish_plugin_sdk \|\| inputs\.publish_channels_protocol\) && 'cli,plugin-sdk' \|\| 'cli' \}\}[^]*?args: --frozen-lockfile/u);
+  const cli = JSON.parse(await readFile(new URL('../../../apps/cli/package.json', import.meta.url), 'utf8'));
+  assert.ok(cli.bundledDependencies.includes('@happier-dev/plugin-sdk'),
+    'the CLI publication build supplies the compiled Plugin SDK before public packs');
+  assert.match(pack, /Build npm release tooling[^]*?ensureWorkspacePackagesBuiltCli\.mjs --skip-plugin-publication @happier-dev\/release-runtime/u);
+  assert.match(pack, /Build what the release contract tests read[^]*?inputs\.source_contracts_result != 'success'[^]*?ensureWorkspacePackagesBuiltCli\.mjs --skip-plugin-publication @happier-dev\/cli-common @happier-dev\/iroh-native\n[^]*?Run release contract tests[^]*?pnpm run test:release:contracts/u);
+  assert.match(pack, /--conditions=happier-source --import \.\/packages\/cli-common\/registerSourceRuntime.mjs apps\/cli\/scripts\/stageManagedRuntimeArchives.mjs/u);
+  assert.match(plugins, /Install dependencies[^]*?HAPPIER_INSTALL_SCOPE: none[^]*?args: --frozen-lockfile[^]*?ensureWorkspacePackagesBuiltCli.mjs @happier-dev\/protocol/u);
+});
+
 const alphaTargets = () => selectNpmGraphTargets({ plan: { source_ref: 'v0.3' }, environment: 'alpha' });
 const alphaRequest = {
   sourceSha, environment: 'alpha', plan: { source_ref: 'v0.3' },
