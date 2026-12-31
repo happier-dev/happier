@@ -116,7 +116,7 @@ export function MetricChecksSpecimen(props: Readonly<{ state: MetricChecksState;
       stop: async (row) => { write(row.key, { kind: 'stopped' }); return { undo: async () => write(row.key, row.state) }; },
       checkNow: { accountLifetime: NEVER_RETIRES, canAsk: () => true, look: async (row) => {
         await new Promise<void>((resolve) => { setTimeout(resolve, 1_500); });
-        const last = source.find((check) => check.row.key === row.key)?.readings.findLast(({ value }) => value.kind === 'available');
+        const last = source.find((check) => check.row.key === row.key)?.readings.filter(({ value }) => value.kind === 'available').at(-1);
         if (last) setAsked((current) => new Map(current).set(row.key, { ...last, runId: 'asked', at: Date.now(), state: 'fine' }));
       } } };
   }, [state]);
