@@ -27841,6 +27841,7 @@ const es = translated(workflowValueReferenceTranslations.es, {
         testEventValueMissing: 'Este paso usa un valor de un evento. Elige un evento para probarlo o introduce el valor.',
         databaseFindingTriggerChanged: "Vuelve a iniciar el servicio para usar el disparador modificado",
         deploymentInvalid: "No se aceptaron los ajustes de despliegue.",
+        projectScriptNotFound: "Este proyecto no tiene ningún script con ese nombre. Añádelo a los scripts del proyecto o elige otro en este paso.",
         databaseFindingUnreadable: "Este ordenador no pudo abrir el hallazgo de la base de datos. Si has cambiado la clave de recuperación, vuelve a iniciar el servicio.",
         databaseFindingAlertsInactive: "Sus alertas no están activas esta vez.",
         databaseFindingRestartForTrigger: "Si este servicio se ejecuta en el ordenador de otra persona, vuelve a iniciarlo para usar este disparador.",

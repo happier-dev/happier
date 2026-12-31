@@ -942,6 +942,9 @@ export function describeKnownWorkflowRunFailure(
     if (code === 'database_finding_trigger_changed') return present(null, {
         ...GENERIC_RUN_FAILURE, messageKey: 'workflows.problem.databaseFindingTriggerChanged',
     });
+    if (code === 'project_script_not_found') return present(null, {
+        ...GENERIC_RUN_FAILURE, messageKey: 'workflows.problem.projectScriptNotFound',
+    });
     if (code === 'database_finding_unreadable') return present(null, {
         ...GENERIC_RUN_FAILURE, messageKey: 'workflows.problem.databaseFindingUnreadable',
     });

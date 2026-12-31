@@ -27799,6 +27799,7 @@ const zhHant = translated(workflowValueReferenceTranslations['zh-Hant'], {
         testEventValueMissing: '此步驟使用了事件中的值。請選擇一個事件來測試，或輸入該值。',
         databaseFindingTriggerChanged: "再次啟動服務以使用修改後的觸發條件",
         deploymentInvalid: "部署設定未被接受。",
+        projectScriptNotFound: "此專案沒有這個名稱的指令碼。請將它加入專案的指令碼，或在此步驟中選擇其他指令碼。",
         databaseFindingUnreadable: "這部電腦無法開啟資料庫偵測結果。如果你更改了復原金鑰，請再次啟動服務。",
         databaseFindingAlertsInactive: "這次服務的提醒未啟用。",
         databaseFindingRestartForTrigger: "如果此服務在他人的電腦上執行，請再次啟動服務以使用此觸發條件。",

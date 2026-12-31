@@ -74,6 +74,7 @@ describe('workflowProblemPresentation', () => {
         ['saved_secret_unavailable', undefined, 'workflows.problem.preExecution.savedSecretUnavailable'],
         ['role_target_unavailable', undefined, 'workflows.problem.roleTargetUnavailable'],
         ['database_finding_unreadable', undefined, 'workflows.problem.databaseFindingUnreadable'],
+        ['project_script_not_found', undefined, 'workflows.problem.projectScriptNotFound'],
         ['database_finding_filtered', undefined, 'workflows.problem.databaseFindingFiltered'],
         ['database_finding_trigger_changed', undefined, 'workflows.problem.databaseFindingTriggerChanged'],
     ] as const)('uses the recorded %s / %s cause when it is available', (errorCode, reason, message) => {

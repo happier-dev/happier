@@ -27930,6 +27930,7 @@ const pl = translated(workflowValueReferenceTranslations.pl, {
         testEventValueMissing: 'Ten krok używa wartości ze zdarzenia. Wybierz zdarzenie do testu albo wpisz wartość.',
         databaseFindingTriggerChanged: "Uruchom usługę ponownie, aby użyć zmienionego wyzwalacza",
         deploymentInvalid: "Ustawienia wdrożenia nie zostały przyjęte.",
+        projectScriptNotFound: "Ten projekt nie ma skryptu o tej nazwie. Dodaj go do skryptów projektu albo wybierz inny w tym kroku.",
         databaseFindingUnreadable: "Ten komputer nie mógł otworzyć wyniku analizy bazy danych. Jeśli zmieniono klucz odzyskiwania, uruchom usługę ponownie.",
         databaseFindingAlertsInactive: "Tym razem alerty tej usługi są nieaktywne.",
         databaseFindingRestartForTrigger: "Jeśli ta usługa działa na komputerze innej osoby, uruchom ją ponownie, aby użyć tego wyzwalacza.",

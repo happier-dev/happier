@@ -27410,6 +27410,7 @@ const de = translated(workflowValueReferenceTranslations.de, {
         testEventValueMissing: 'Dieser Schritt verwendet einen Wert aus einem Ereignis. Wähle ein Ereignis zum Testen oder gib den Wert ein.',
         databaseFindingTriggerChanged: "Starte den Dienst erneut, um den geänderten Auslöser zu verwenden",
         deploymentInvalid: "Die Deployment-Einstellungen konnten nicht übernommen werden.",
+        projectScriptNotFound: "Dieses Projekt hat kein Skript mit diesem Namen. Füge es zu den Skripten des Projekts hinzu oder wähle in diesem Schritt ein anderes.",
         databaseFindingUnreadable: "Dieser Computer konnte den Datenbankbefund nicht öffnen. Starte den Dienst erneut, wenn du deinen Wiederherstellungsschlüssel geändert hast.",
         databaseFindingAlertsInactive: "Die Benachrichtigungen für diesen Dienst sind diesmal nicht aktiv.",
         databaseFindingRestartForTrigger: "Wenn dieser Dienst auf dem Computer einer anderen Person läuft, starte ihn erneut, um diesen Auslöser zu verwenden.",

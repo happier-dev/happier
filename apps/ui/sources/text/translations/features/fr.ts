@@ -27979,6 +27979,7 @@ const fr = translated(workflowValueReferenceTranslations.fr, {
         testEventValueMissing: 'Cette étape utilise une valeur issue d’un événement. Choisissez un événement pour la tester ou saisissez la valeur.',
         databaseFindingTriggerChanged: "Redémarrez le service pour utiliser le déclencheur modifié",
         deploymentInvalid: "Les réglages de déploiement n’ont pas été acceptés.",
+        projectScriptNotFound: "Ce projet n’a pas de script portant ce nom. Ajoutez-le aux scripts du projet ou choisissez-en un autre dans cette étape.",
         databaseFindingUnreadable: "Cet ordinateur n’a pas pu ouvrir le constat de la base de données. Si vous avez changé votre clé de récupération, redémarrez le service.",
         databaseFindingAlertsInactive: "Ses alertes ne sont pas actives cette fois.",
         databaseFindingRestartForTrigger: "Si ce service s’exécute sur l’ordinateur d’une autre personne, redémarrez-le pour utiliser ce déclencheur.",

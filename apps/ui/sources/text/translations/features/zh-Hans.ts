@@ -27778,6 +27778,7 @@ const zhHans = translated(workflowValueReferenceTranslations.zh, {
         testEventValueMissing: '此步骤使用了事件中的值。请选择一个事件来测试，或输入该值。',
         databaseFindingTriggerChanged: "再次启动服务以使用修改后的触发器",
         deploymentInvalid: "部署设置未被接受。",
+        projectScriptNotFound: "此项目没有这个名称的脚本。请将它添加到项目的脚本中，或在此步骤中选择其他脚本。",
         databaseFindingUnreadable: "这台电脑无法打开数据库检测结果。如果你更改了恢复密钥，请再次启动服务。",
         databaseFindingAlertsInactive: "这次服务的提醒未启用。",
         databaseFindingRestartForTrigger: "如果此服务在他人的电脑上运行，请再次启动服务以使用此触发器。",

@@ -27838,6 +27838,7 @@ const ja = translated(workflowValueReferenceTranslations.ja, {
         testEventValueMissing: 'このステップはイベントの値を使います。テストに使うイベントを選択するか、値を入力してください。',
         databaseFindingTriggerChanged: "変更したトリガーを使用するには、サービスを再起動してください",
         deploymentInvalid: "デプロイ設定を受け付けられませんでした。",
+        projectScriptNotFound: "このプロジェクトには、その名前のスクリプトがありません。プロジェクトのスクリプトに追加するか、このステップで別のスクリプトを選んでください。",
         databaseFindingUnreadable: "このコンピューターではデータベースの検出結果を開けませんでした。復旧キーを変更した場合は、サービスを再起動してください。",
         databaseFindingAlertsInactive: "今回はこのサービスのアラートが無効です。",
         databaseFindingRestartForTrigger: "このサービスが他の人のコンピューターで動作している場合は、このトリガーを使用するためにサービスを再起動してください。",
