@@ -23,6 +23,7 @@ import {
     type LoadedLinkedExternalSession,
 } from '@/api/session/external/takeover/loadLinkedExternalSession';
 import { EXTERNAL_SESSIONS_INVOCATION_POLICY } from '@/session/external/agentExternalSessionsInvocation';
+import { preservesExternalSessionSourceIdentity } from '@/session/external/sourceIdentity';
 import { resolveOccurrenceBoundExternalSessionFollowSurface } from '@/session/actions/externalSessions/providerOpsResolution';
 import { logExternalSessionsInternalError } from '@/session/actions/externalSessions/responseErrors';
 import {
@@ -32,6 +33,7 @@ import {
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { readAccountEncryptionCurrentnessForRead } from '@/api/client/accountEncryptionCurrentnessObservation';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol';
+import { deepEqual } from '@/utils/deterministicJson';
 
 import type {
     ExternalSessionObservationDemand,
@@ -929,7 +931,7 @@ export function startExternalSessionPassiveObservation(params: Readonly<{
         const reconcileAccountScopeKey = observedAccountScopeKey;
         const previousRestore = activeRestore;
         releasedAtGenerationBySessionId.delete(sessionId);
-        return enqueueLifecycleTransition(async () => {
+        const reconcile = enqueueLifecycleTransition(async (): Promise<ExternalSessionPassiveReconcileResult> => {
             await previousRestore?.catch(() => undefined);
             const isStale = (): boolean => (
                 disposed
@@ -1137,6 +1139,44 @@ export function startExternalSessionPassiveObservation(params: Readonly<{
                     activeController = null;
                 }
             }
+        });
+        if (admission?.state !== 'active') return reconcile;
+        return reconcile.then(async (result): Promise<ExternalSessionPassiveReconcileResult> => {
+            const canJoinCredentialRestore = () => (
+                hardReleasedThroughGeneration >= reconcileGeneration
+                && localCustodyReleasedThroughGeneration < reconcileGeneration
+                && disabledThroughGeneration < reconcileGeneration
+            );
+            if (result.status !== 'stale' || !canJoinCredentialRestore()) return result;
+
+            // Wait outside the queue so the invalidation can release the old
+            // observer and restore from the current Account inventory.
+            let credentialGeneration: number;
+            do {
+                credentialGeneration = hardReleasedThroughGeneration;
+                await lifecycleTransition;
+                if (!canJoinCredentialRestore()) return result;
+            } while (hardReleasedThroughGeneration !== credentialGeneration);
+
+            const restored = trackedPolicies.get(sessionId);
+            const currentRevision = sessionReconcileRevisionBySessionId.get(sessionId);
+            if (
+                (currentRevision !== undefined && currentRevision !== reconcileRevision)
+                || wasReleasedForRestore(sessionId, reconcileGeneration)
+            ) {
+                return result;
+            }
+            if (
+                !restored
+                || !deepEqual(admission.observation.target, restored.target)
+                || !preservesExternalSessionSourceIdentity(
+                    admission.observation.link.linkedSource.source,
+                    restored.link.linkedSource.source,
+                )
+            ) {
+                return { status: 'unavailable' };
+            }
+            return { status: 'settled' };
         });
     };
 

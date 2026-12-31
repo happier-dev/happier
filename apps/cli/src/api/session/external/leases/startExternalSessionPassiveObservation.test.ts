@@ -90,6 +90,7 @@ import type { ExternalSessionObservationLinkInput } from './resolveExternalSessi
 import { createExternalSessionFollowLeaseManager } from './createExternalSessionFollowLeaseManager';
 import {
     listCurrentExternalSessionPassivePolicies,
+    type ExternalSessionPassiveFollowAdmission,
     startExternalSessionPassiveObservation as startPassiveObservation,
 } from './startExternalSessionPassiveObservation';
 
@@ -2709,6 +2710,108 @@ describe('startExternalSessionPassiveObservation', () => {
 
         await lifecycle.dispose();
         await manager.dispose();
+    });
+
+    it.each([
+        { scenario: 'unchanged', terminal: undefined, expected: 'settled', invalidations: 1 },
+        { scenario: 'withdrawn', terminal: undefined, expected: 'unavailable', invalidations: 1 },
+        { scenario: 'same slot, different provider account', terminal: undefined, expected: 'settled', invalidations: 1 },
+        { scenario: 'link moved to another profile', terminal: undefined, expected: 'unavailable', invalidations: 1 },
+        { scenario: 'invalidated twice', terminal: undefined, expected: 'settled', invalidations: 2 },
+        { scenario: 'paused', terminal: 'pause', expected: 'stale', invalidations: 1 },
+        { scenario: 'disposed', terminal: 'dispose', expected: 'stale', invalidations: 1 },
+    ] as const)('settles an admitted Follow after Account invalidation ($scenario)', async ({
+        scenario, terminal, expected, invalidations,
+    }) => {
+        const sessionId = 'session-follow-during-account-recovery';
+        const source = { kind: 'opencode.server', connectedServiceProfileId: 'work' };
+        const base = resolvedInput(sessionId);
+        const observation = {
+            ...base,
+            link: {
+                ...base.link,
+                linkedSource: { ...base.link.linkedSource, source },
+                changeObservation: 'watch_file_changes' as const,
+                watchFileChanges: { files: ['/fixture/account-recovery.jsonl'] },
+            },
+        };
+        const restoredObservation = scenario === 'link moved to another profile' ? {
+            ...observation,
+            link: {
+                ...observation.link,
+                linkedSource: {
+                    ...observation.link.linkedSource,
+                    source: { ...source, connectedServiceProfileId: 'backup' },
+                },
+            },
+        } : observation;
+
+        const initialFollow = Promise.withResolvers<void>();
+        const initialFollowStarted = Promise.withResolvers<void>();
+        const firstAccountRestore = Promise.withResolvers<void>();
+        const firstAccountRestoreStarted = Promise.withResolvers<void>();
+        let invalidateAccount!: () => void;
+        let loadCount = 0;
+        const removeLink = vi.fn(async () => ({ removed: true as const }));
+        const reconcileLink = vi.fn(async () => ({ state: 'observing' as const }));
+        const restoreFollowPolicy = vi.fn(async () => {
+            if (restoreFollowPolicy.mock.calls.length === 1) {
+                initialFollowStarted.resolve();
+                await initialFollow.promise;
+            }
+        });
+        const lifecycle = startExternalSessionPassiveObservation({
+            machineId: 'machine-1',
+            projection: {
+                reconcileLink,
+                clearPassiveDemand: async () => {},
+                removeLink,
+                releaseLink: async () => ({ removed: true }),
+            },
+            listCurrentLinks: async () => {
+                loadCount++;
+                if (loadCount === 1) return [];
+                if (loadCount === 2) {
+                    firstAccountRestoreStarted.resolve();
+                    await firstAccountRestore.promise;
+                }
+                return [{
+                    sessionId,
+                    observation: scenario === 'withdrawn' ? null : restoredObservation,
+                }];
+            },
+            restoreFollowPolicy,
+            startPaused: true,
+            isRestoreEnabled: () => true,
+            subscribeConnectedAccountInvalidations: (listener) => {
+                invalidateAccount = listener;
+                return () => {};
+            },
+        });
+        await lifecycle.resume();
+        // These capabilities are read by the injected Agent boundary in production.
+        const admission = { state: 'active', observation } as Extract<
+            ExternalSessionPassiveFollowAdmission, { state: 'active' }
+        >;
+        const exact = lifecycle.reconcileSession(sessionId, admission);
+        await initialFollowStarted.promise;
+        invalidateAccount();
+        initialFollow.resolve();
+        await firstAccountRestoreStarted.promise;
+        if (invalidations === 2) invalidateAccount();
+        const shutdown = terminal ? lifecycle[terminal]() : undefined;
+        firstAccountRestore.resolve();
+        await shutdown;
+        await expect(exact).resolves.toEqual({ status: expected });
+
+        expect(removeLink).toHaveBeenCalledWith(observation.link);
+        if (expected === 'settled') {
+            expect(restoreFollowPolicy).toHaveBeenCalledTimes(2);
+            expect(reconcileLink).toHaveBeenLastCalledWith(expect.objectContaining({ link: observation.link }));
+        } else if (terminal || scenario === 'withdrawn') {
+            expect(reconcileLink).toHaveBeenCalledOnce();
+        }
+        await lifecycle.dispose();
     });
 
     it('fences an exact-session completion invalidated by account generation', async () => {
