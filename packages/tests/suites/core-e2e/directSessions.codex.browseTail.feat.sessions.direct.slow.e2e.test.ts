@@ -7,9 +7,12 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
 import { createTestAuth } from '../../src/testkit/auth';
-import { seedCliAuthForTestAccount } from '../../src/testkit/cliAuth';
+import { decodeStoredCredentials } from '../../../../apps/cli/src/persistence';
+import { readExternalSessionLink } from '../../../../apps/ui/sources/sync/domains/session/external/readExternalSessionLink';
+import { buildTestAccountCliAuthCredentials, seedCliAuthForTestAccount } from '../../src/testkit/cliAuth';
 import { startTestDaemon, type StartedDaemon } from '../../src/testkit/daemon/daemon';
 import { createTestAccountMachineRpcClient, unwrapDataKeyRpcResult } from '../../src/testkit/syntheticAgent/rpcClient';
+import { fetchSessionMetadataV2 } from '../../src/testkit/sessionHandoffMetadata';
 import { waitFor } from '../../src/testkit/timing';
 
 const run = createRunDirs({ runLabel: 'core' });
@@ -41,12 +44,14 @@ describe('core e2e: direct Codex sessions browse/link/tail', () => {
   it('lists provider-backed Codex sessions, links one idempotently, and tails appended rollout lines', async () => {
     const testDir = run.testDir('direct-sessions-codex-browse-tail');
     const daemonHomeDir = resolve(join(testDir, 'daemon-home'));
+    const projectDir = resolve(join(testDir, 'direct-codex-core-project'));
     const codexHomeDir = resolve(join(testDir, '.codex'));
     const rolloutFile = resolve(
       join(codexHomeDir, 'sessions', '2026', '03', '06', 'rollout-2026-03-06T00-00-00-11111111-1111-1111-1111-111111111111.jsonl'),
     );
     const remoteSessionId = '11111111-1111-1111-1111-111111111111';
 
+    await mkdir(projectDir, { recursive: true });
     await mkdir(daemonHomeDir, { recursive: true });
     await mkdir(resolve(join(codexHomeDir, 'sessions', '2026', '03', '06')), { recursive: true });
     await writeFile(
@@ -57,7 +62,7 @@ describe('core e2e: direct Codex sessions browse/link/tail', () => {
           payload: {
             id: remoteSessionId,
             timestamp: '2026-03-06T00:00:00.000Z',
-            cwd: '/tmp/direct-codex-core-project',
+            cwd: projectDir,
           },
         }),
         responseItemLine({
@@ -131,27 +136,9 @@ describe('core e2e: direct Codex sessions browse/link/tail', () => {
       candidates: expect.arrayContaining([
         expect.objectContaining({
           remoteSessionId,
-          details: expect.objectContaining({
-            cwd: '/tmp/direct-codex-core-project',
-          }),
+          cwd: projectDir,
         }),
       ]),
-    }));
-
-    const status = await machineRpc.call(`${seeded.machineId}:${RPC_METHODS.DAEMON_EXTERNAL_SESSION_STATUS_GET}`, {
-      machineId: seeded.machineId,
-      sessionId: 'sess_placeholder',
-      providerId: 'codex',
-      remoteSessionId,
-      source: { kind: 'codexHome', home: 'user' },
-    });
-    const statusResult = unwrapDataKeyRpcResult(status, 'direct Codex session status');
-    expect(statusResult).toEqual(expect.objectContaining({
-      ok: true,
-      machineOnline: true,
-      runnerActive: false,
-      canTakeOverDirect: true,
-      canTakeOverPersist: false,
     }));
 
     const firstLink = await machineRpc.call(`${seeded.machineId}:${RPC_METHODS.DAEMON_EXTERNAL_SESSION_LINK_ENSURE}`, {
@@ -173,17 +160,49 @@ describe('core e2e: direct Codex sessions browse/link/tail', () => {
       source: { kind: 'codexHome', home: 'user' },
     });
     const secondLinkResult = unwrapDataKeyRpcResult(secondLink, 'direct Codex second link');
-    expect((secondLinkResult as any)?.sessionId).toBe((firstLinkResult as any)?.sessionId);
+    const sessionId = (firstLinkResult as { sessionId: string }).sessionId;
+    expect((secondLinkResult as { sessionId: string }).sessionId).toBe(sessionId);
     expect(secondLinkResult).toEqual(expect.objectContaining({
       ok: true,
       created: false,
     }));
 
+    const credentials = decodeStoredCredentials(buildTestAccountCliAuthCredentials({
+      auth: { ...auth, token: seeded.token },
+      mode: 'dataKey',
+    }));
+    if (!credentials) throw new Error('Expected the signed-in test Account credentials');
+    const linkedMetadata = await fetchSessionMetadataV2({
+      baseUrl: server.baseUrl,
+      token: auth.token,
+      sessionId,
+      credentials,
+    });
+    const linkForStatus = readExternalSessionLink(linkedMetadata);
+    if (!linkForStatus) throw new Error('Expected the persisted External Session link');
+
+    const status = await machineRpc.call(`${seeded.machineId}:${RPC_METHODS.DAEMON_EXTERNAL_SESSION_STATUS_GET}`, {
+      machineId: linkForStatus.machineId,
+      sessionId,
+      agentId: linkForStatus.agentId,
+      remoteSessionId: linkForStatus.remoteSessionId,
+      source: linkForStatus.source,
+    });
+    const statusResult = unwrapDataKeyRpcResult(status, 'direct Codex session status');
+    expect(statusResult).toEqual(expect.objectContaining({
+      ok: true,
+      machineOnline: true,
+      runnerActive: false,
+      // This file-backed Codex fixture has no running native background server.
+      canTakeOverDirect: false,
+      canTakeOverPersist: true,
+    }));
+
     const page = await machineRpc.call(`${seeded.machineId}:${RPC_METHODS.DAEMON_EXTERNAL_SESSION_TRANSCRIPT_PAGE}`, {
       machineId: seeded.machineId,
-      providerId: 'codex',
-      remoteSessionId,
-      source: { kind: 'codexHome', home: 'user' },
+      agentId: linkForStatus.agentId,
+      remoteSessionId: linkForStatus.remoteSessionId,
+      source: linkForStatus.source,
       direction: 'older',
     });
     const pageResult = unwrapDataKeyRpcResult(page, 'direct Codex transcript page');
@@ -202,18 +221,10 @@ describe('core e2e: direct Codex sessions browse/link/tail', () => {
     }));
     expect(((pageResult as any).items as any[]).some((item) => item?.raw?.content?.data?.message === 'latest direct codex reply')).toBe(true);
 
-    const tailStart = await machineRpc.call(`${seeded.machineId}:${RPC_METHODS.DAEMON_EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER}`, {
-      machineId: seeded.machineId,
-      providerId: 'codex',
-      remoteSessionId,
-      source: { kind: 'codexHome', home: 'user' },
-      cursor: 'tail',
-    });
-    const tailStartResult = unwrapDataKeyRpcResult(tailStart, 'direct Codex transcript tail start');
-    expect(tailStartResult).toEqual(expect.objectContaining({
-      ok: true,
-      items: [],
-    }));
+    const tailCursor = (pageResult as { tailCursor?: unknown }).tailCursor;
+    if (typeof tailCursor !== 'string' || tailCursor.length === 0) {
+      throw new Error('Expected the transcript page to supply a tail cursor');
+    }
 
     await appendFile(
       rolloutFile,
@@ -229,10 +240,10 @@ describe('core e2e: direct Codex sessions browse/link/tail', () => {
       async () => {
         const res = await machineRpc.call(`${seeded.machineId}:${RPC_METHODS.DAEMON_EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER}`, {
           machineId: seeded.machineId,
-          providerId: 'codex',
-          remoteSessionId,
-          source: { kind: 'codexHome', home: 'user' },
-          cursor: (tailStartResult as any)?.nextCursor ?? 'tail',
+          agentId: linkForStatus.agentId,
+          remoteSessionId: linkForStatus.remoteSessionId,
+          source: linkForStatus.source,
+          cursor: tailCursor,
         });
         if (!res.ok) return false;
         tailResult = unwrapDataKeyRpcResult(res, 'direct Codex transcript tail read_after');
@@ -255,5 +266,5 @@ describe('core e2e: direct Codex sessions browse/link/tail', () => {
         }),
       ]),
     }));
-  }, 120_000);
+  });
 });
