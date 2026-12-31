@@ -5,7 +5,7 @@ import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION } from '@happier-dev/protocol';
 import { InternalTaskCreateOutputSchema, InternalTaskListOutputSchema, InternalTaskReadOutputSchema } from '@happier-dev/protocol/actions/internalTaskActions';
-import { getUsageQueryKey, usageQueryToAnalyticsRequest } from '@happier-dev/protocol/inputs/usageQuery';
+import { getUsageQueryKey, usageQueryToAnalyticsRequest, type UsageQueryBatchInput } from '@happier-dev/protocol/inputs/usageQuery';
 import { UsageAnalyticsQueryBatchResponseSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { checkWorkSpendingLimitV1 } from '@happier-dev/protocol/usage/workSpendingLimitV1';
 import { createAccountKvCipher, type AccountKvCipher } from '@happier-dev/protocol/crypto/accountKvCipher';
@@ -319,15 +319,7 @@ describe('Saved plan through the Home', () => {
         await withAuthenticatedTestApp(app => { kvRoutes(app); taskRoutes(app); registerAccountUsageRoutes(app); }, async app => {
             const baseUrl = await app.listen({ port: 0, host: '127.0.0.1' });
             const decisions: Awaited<ReturnType<typeof checkWorkSpendingLimitV1>>[] = [];
-            const author = device(baseUrl, owner, baseUrl, { spending: {
-                check: async request => {
-                    const decision = await checkWorkSpendingLimitV1(request, readUsage);
-                    decisions.push(decision);
-                    return decision;
-                },
-                notice: async () => {},
-            } });
-            const readUsage: Parameters<typeof checkWorkSpendingLimitV1>[1] = async ({ queries }) => {
+            const readUsage = async ({ queries }: UsageQueryBatchInput) => {
                 const response = await app.inject({ method: 'POST', url: '/v2/usage/query-batch', headers: owner.headers,
                     payload: { queries: queries.map(query => usageQueryToAnalyticsRequest(query)) } });
                 expect(response.statusCode, response.body).toBe(200);
@@ -339,6 +331,14 @@ describe('Saved plan through the Home', () => {
                         pending: false, ...(slice && 'value' in slice ? { accounting: slice.value } : {}) };
                 }) };
             };
+            const author = device(baseUrl, owner, baseUrl, { spending: {
+                check: async request => {
+                    const decision = await checkWorkSpendingLimitV1(request, readUsage);
+                    decisions.push(decision);
+                    return decision;
+                },
+                notice: async () => {},
+            } });
             const linkedOnly = scenario === 'deleted linked member with unrelated gap';
             const saved = await author.save({ ...proposal(scenario), sessionId: lead.id, tasks: [
                 { id: 'worked', title: 'Worked', ...(!linkedOnly && { work: { state: 'working', attempt: { sessionId: helper.id } } }) },
@@ -449,7 +449,7 @@ describe('Saved plan through the Home', () => {
                 if (scan.kind !== 'complete' || exact.kind !== 'present') throw new Error(JSON.stringify({ scan, exact }));
                 const sharedChildren = { total: 1, entries: [{ source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(visible, owner.id) }] };
                 const listed = scan.observations.find(row => row.localRef.entryId === phaseId);
-                expect.soft(listed?.snapshot.relations?.children).toEqual(sharedChildren);
+                expect.soft(listed && 'snapshot' in listed ? listed.snapshot.relations?.children : undefined).toEqual(sharedChildren);
                 expect.soft(exact.snapshot.relations?.children).toEqual(sharedChildren);
                 const observations = scan.observations.map(observation => {
                     const qualified = qualifySourceObservation({ source: instance.instance.source, declaredKindIds: ['task'],
