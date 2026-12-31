@@ -1,4 +1,5 @@
 import { SessionRuntimeScheduledWakeSchema } from '@happier-dev/protocol/sessions/runtime/activity/sessionRuntimeActivity';
+import { isExecutionRunTerminalStatus } from '@happier-dev/protocol/execution/runs/waitForTerminal';
 import { db } from '@/storage/db';
 import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/sessionMachineStoredContent';
 import { AccountSessionFollowV1Schema, OtherAccountFollowV1Schema, EXPLICIT_SESSION_UNFOLLOW_STATE_V1, projectSessionFollowFactsV1, projectSessionFollowDefaultPolicyV1, projectSessionFollowDefaultRelationshipsV1, normalizeAccountFollowNotificationChoiceV1, projectAccountFollowNotificationLevelV1, SESSION_AUTO_FOLLOW_TRIGGERS_V1, type SessionAutoFollowPreferencesPatchV1, type AccountFollowRelationV1, type AccountSessionFollowV1, type OtherAccountFollowV1, type SessionAutoFollowPreferencesV1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
@@ -438,6 +439,8 @@ export async function setOtherAccountFollow(input: Readonly<{
             const frontier = input.executionRunFrontier;
             if (!frontier || !isDeepStrictEqual(frontier.source, input.source)
                 || !await isExecutionRunFollowFrontierWitnessCurrentInTx(tx, frontier))
+                return { ok: false, error: 'source_unavailable' };
+            if (isExecutionRunTerminalStatus(frontier.status) && newlyArmed.some(intent => intent.kind === 'first_needs_you'))
                 return { ok: false, error: 'source_unavailable' };
         }
         const persistentMutation = preferences.policy !== undefined;

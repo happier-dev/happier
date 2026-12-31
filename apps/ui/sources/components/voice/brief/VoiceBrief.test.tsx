@@ -953,6 +953,23 @@ describe('mounted Voice Brief request', () => {
         expect(lifecycle?.getSnapshot().status).toBe('connected');
     });
 
+    it('stops a queued Brief without interrupting the answer ahead of it', async () => {
+        const speech = await installTransport();
+        await selectService();
+        void lifecycle?.toggle(null);
+        await speech.connect();
+        screen = await renderScreen(renderHome());
+        await act(async () => speech.startOutput('ordinary-answer'));
+        await act(async () => { executeVoiceBriefOperation('request'); });
+        expect(speech.spoken).toHaveLength(0);
+
+        await pressBriefControl('voice-brief.stop');
+        expect.soft(speech.interrupted).toHaveLength(0);
+        expect.soft(lifecycle?.getSnapshot().mode).toBe('speaking');
+        await act(async () => speech.finishOutput('ordinary-answer'));
+        expect(speech.spoken).toHaveLength(0);
+    });
+
     it('keeps a later answer speaking when Stop comes from the earlier Brief', async () => {
         const speech = await installTransport();
         await selectService();
