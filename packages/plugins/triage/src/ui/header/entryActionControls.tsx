@@ -744,7 +744,8 @@ export function TriageEntryActionControls(
     ...(headReopen === undefined ? [] : [extraMenuItem(headReopen)]),
     // Ask that left the band is the menu's first row: it is still the one quiet question beside the primary.
     ...(askYields && asking !== null ? [actionMenuItem(asking)] : []),
-    ...(mergeChoices === null ? [] : mergeChoices.readinessItems),
+    // While a failed check leads, the line under the row opens the same rows.
+    ...(mergeChoices === null || checkFix !== null ? [] : mergeChoices.readinessItems),
     ...(!writeShown || write === undefined || writeMethods !== null ? [] : [createTriageSourceWriteMenuItem(write, {
       id: `${SOURCE_WRITE_ITEM_PREFIX}write`,
       label: write.methods?.length === 1 && !writeBlocked ? write.methods[0]!.title : write.title,
@@ -897,7 +898,9 @@ export function TriageEntryActionControls(
       {compact ? moreControl : null}
       {/* The source's own write follows the row's actions. It arrives with the source's body, after the row has painted,
           so in this place it joins the row without moving anything already there. */}
-      {props.sourceWrite === undefined || (compact && writeShown) ? null
+      {props.sourceWrite === undefined || (compact && writeShown)
+        // While the Agent has the failed check there is nothing to press here. The source's own queue or auto-merge stays.
+        || (checkFix !== null && !checkFixLeads && !triageSourceWriteReplacedByNativeStateV1(props.sourceWrite)) ? null
         : <TriageSourceWriteCluster write={props.sourceWrite} sourceLabel={props.sourceLabel} choices="host" held={checkFix !== null} />}
     </>
   );

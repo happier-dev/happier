@@ -1020,7 +1020,7 @@ describe("the source's own write in the header", () => {
     const fixture = await mountSourceWrite(checksWrite(), `checks-diagnostic-${compact}`, compact);
     expect((await fixture.getByRole('button', { name: 'Review' })).state?.disabled).not.toBe(true);
     await fixture.press(await fixture.getByRole('button', { name: 'More actions' }));
-    await fixture.getByText('Mara Chen approved');
+    await fixture.getByText('Approved by Mara Chen');
     await fixture.getByRole('menuitem', { name: 'Update branch' });
     await expectChecksDetails(fixture);
   });
@@ -1042,7 +1042,7 @@ describe("the source's own write in the header", () => {
     });
     mounted.push(fixture);
     await fixture.press(await fixture.getByRole('button', { name: 'Merge readiness: Status incomplete, GitLab sent only part of it' }));
-    await fixture.getByText('Mara Chen approved');
+    await fixture.getByText('Approved by Mara Chen');
     if (failedRead) await expectChecksDetails(fixture);
     else await expect(fixture.queryByRole('button', { name: 'Details' })).resolves.toBeUndefined();
   });

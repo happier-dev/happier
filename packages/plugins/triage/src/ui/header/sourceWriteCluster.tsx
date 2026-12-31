@@ -20,6 +20,7 @@ import { useTriagePluralCount } from '../pluralCount.js';
 import { formatTriageDateTime } from '../triageIntlCache.js';
 
 const TIME_SHORT_OPTIONS: Intl.DateTimeFormatOptions = { hour: 'numeric', minute: '2-digit' };
+const MONTH_DAY_OPTIONS: Intl.DateTimeFormatOptions = { month: 'short', day: 'numeric' };
 
 import {
   presentTriageMergeReadinessV1,
@@ -43,7 +44,7 @@ const ROW_GLYPH: Readonly<
     Readonly<{ icon: IconName; tone: HappierTone }>
   >
 > = Object.freeze({
-  met: { icon: 'check', tone: 'secondary' },
+  met: { icon: 'done', tone: 'success' },
   failed: { icon: 'failure', tone: 'danger' },
   needed: { icon: 'attention', tone: 'attention' },
   waiting: { icon: 'waiting', tone: 'secondary' },
@@ -83,22 +84,23 @@ export function triageSourceWriteReplacedByNativeStateV1(
 function ReadinessRows({
   rows,
 }: Readonly<{ rows: readonly TriageReadinessRowV1[] }>): React.ReactElement {
+  const { locale } = useSurfaceContext();
+  const today = new Date().toDateString();
   return (
-    <Stack gap="small">
+    <Stack gap="none">
       {rows.map((row) => {
         const glyph = ROW_GLYPH[row.state];
-        const met = row.state === 'met';
+        const at = row.atMs === undefined ? null : new Date(row.atMs);
         return (
-          <Row key={row.id} gap="small" align="flex-start">
+          <Row key={row.id} gap="small" align="center" style={ROW_STYLE}>
             <Icon name={glyph.icon} size="small" tone={glyph.tone} />
             <Stack style={ROW_TEXT_STYLE}>
-              <Text
-                variant="label"
-                tone={met ? 'secondary' : 'neutral'}
-                value={row.title}
-              />
-              <Text variant="meta" tone="secondary" value={row.detail} />
+              <Text variant="body" value={row.title} />
+              {row.detail === undefined ? null : <Text variant="meta" tone="secondary" value={row.detail} />}
             </Stack>
+            {at === null ? null : <Text variant="meta" tone="secondary" value={at.toDateString() === today
+              ? formatTriageDateTime(locale, 'timeShort', TIME_SHORT_OPTIONS, at)
+              : formatTriageDateTime(locale, 'monthDayShort', MONTH_DAY_OPTIONS, at)} />}
           </Row>
         );
       })}
@@ -145,7 +147,7 @@ function ReadinessLine({
       trigger={line.words}
       triggerAppearance="status"
       triggerTextTone={line.tone}
-      triggerTextVariant="meta"
+      triggerTextVariant="body"
       {...(line.detail === null ? {} : { triggerDetail: line.detail })}
       {...(line.marks.length === 0 ? {} : { triggerMarks: line.marks })}
       triggerAccessibilityLabel={text(
@@ -159,7 +161,7 @@ function ReadinessLine({
       // The content says its own head on a phone too, so the sheet only takes it as its name.
       sheet={{ title: view.head, header: 'none', ...(step === null ? {} : { footer: step }) }}
     >
-      <Stack gap="medium" style={POPOVER_STYLE}>
+      <Stack gap="small" style={POPOVER_STYLE}>
         <Stack gap="xsmall">
           <Text variant="heading" value={view.head} />
           {view.sub === null ? null : (
@@ -168,26 +170,30 @@ function ReadinessLine({
         </Stack>
         {view.rows.length === 0 ? null : <ReadinessRows rows={view.rows} />}
         {view.checksFailure === null ? null : <TriageSourceReadFailureDetails failures={[view.checksFailure]} />}
-        <Text variant="micro" tone="muted" value={footer} />
+        <Text variant="meta" tone="secondary" value={footer} />
       </Stack>
     </Popover>
   );
 }
 
-const READINESS_LINE_STYLE_V1 = { marginLeft: -8 } as const;
+const READINESS_LINE_STYLE_V1 = { marginLeft: -6 } as const;
+/** Its marks on the text edge itself, taking back the quiet trigger's own padding. */
+const READINESS_LINE_FLUSH_STYLE_V1 = { marginLeft: -14 } as const;
 
 /** The line that says what is left before a merge, where the entry shows it apart from Merge itself. */
-export function TriageMergeReadinessLine({ write, sourceLabel, foot }: Readonly<{
+export function TriageMergeReadinessLine({ write, sourceLabel, foot, flush = false }: Readonly<{
   write: TriageDetailPrimaryWriteV1;
   sourceLabel?: string | undefined;
   foot?: (close: () => void) => React.ReactNode;
+  /** On a phone the line starts exactly where the facts above it do. */
+  flush?: boolean;
 }>): React.ReactElement | null {
   const text = usePluginTranslation();
   const count = useTriagePluralCount();
   const source = sourceLabel ?? text('plugins.triage.surface.merge.sourceFallback', 'the source');
   const view = presentTriageMergeReadinessV1(write, text, count, source);
-  // At its own width from the start of the facts: its quiet trigger's padding reaches past the text edge.
-  return view === null ? null : <Row align="center" style={READINESS_LINE_STYLE_V1}><ReadinessLine view={view} source={source} foot={foot} /></Row>;
+  // At its own width from the start of the facts.
+  return view === null ? null : <Row align="center" style={flush ? READINESS_LINE_FLUSH_STYLE_V1 : READINESS_LINE_STYLE_V1}><ReadinessLine view={view} source={source} foot={foot} /></Row>;
 }
 
 /** One alternative row, or one group of method rows when the alternative asks how to merge. */
@@ -304,7 +310,7 @@ export function useTriageMergeChoicesV1(
   const view = presentTriageMergeReadinessV1(write, text, count, source);
   const readinessItems: MenuItem[] = view === null ? [] : [
     { id: 'triage-merge-readiness:head', label: view.head, disabled: true, ...(view.sub === null ? {} : { subtitle: view.sub }) },
-    ...view.rows.map((row) => ({ id: `triage-merge-readiness:${row.id}`, label: row.title, subtitle: row.detail, disabled: true })),
+    ...view.rows.map((row) => ({ id: `triage-merge-readiness:${row.id}`, label: row.title, ...(row.detail === undefined ? {} : { subtitle: row.detail }), disabled: true })),
   ];
   const bypassOffered = write.alternatives?.some((alternative) => alternative.id === 'withoutWaiting') === true;
   const refused = (write.unmetRequirements?.length ?? 0) > 0;
@@ -559,5 +565,6 @@ export function TriageSourceWriteCluster(
   );
 }
 
-const ROW_TEXT_STYLE = Object.freeze({ flexShrink: 1, minWidth: 0 });
-const POPOVER_STYLE = Object.freeze({ maxWidth: 420 });
+const ROW_STYLE = Object.freeze({ minHeight: 34 });
+const ROW_TEXT_STYLE = Object.freeze({ flex: 1, minWidth: 0 });
+const POPOVER_STYLE = Object.freeze({ minWidth: 304, maxWidth: 420 });

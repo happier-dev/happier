@@ -121,21 +121,22 @@ describe('Fix while a required check of a pull request is red', () => {
     await expect(page.queryByRole('button', { name: 'Fix' })).resolves.toBeUndefined();
     await pressFix(page);
     expect(send).toHaveBeenCalledOnce();
-    await said(page, 'Claude has it now. The checks run again once a fix is pushed.');
+    await said(page, 'Claude fixes what failed. The checks run again after that.');
     // It was handed over: nothing asks for it a second time.
     await expect(page.queryByRole('button', { name: 'Fix with Claude' })).resolves.toBeUndefined();
+    await expect(page.queryByRole('button', { name: 'Merge' })).resolves.toBeUndefined();
     expect(merge).not.toHaveBeenCalled();
   });
 
   it('offers the same step from the open merge readiness', async () => {
     const { page, send } = await mount();
     await page.findByRole('button', { name: 'Fix with Claude' });
-    await act(async () => { await page.press(await page.getByRole('button', { name: 'Merge readiness: 1 check failing' })); });
+    await act(async () => { await page.press(await page.getByRole('button', { name: 'Merge readiness: 1 check failed' })); });
     await page.getByText('1 thing before you can merge');
     expect([...document.querySelectorAll('[role="button"]')].filter((node) => node.textContent === 'Fix with Claude')).toHaveLength(2);
     // Pressed there it closes what it stands in, so the page can say what became of it.
     await act(async () => { [...document.querySelectorAll<HTMLElement>('[role="button"]')].filter((node) => node.textContent === 'Fix with Claude').at(-1)!.click(); });
-    await said(page, 'Claude has it now. The checks run again once a fix is pushed.');
+    await said(page, 'Claude fixes what failed. The checks run again after that.');
     expect(send).toHaveBeenCalledOnce();
     await expect(page.queryByText('1 thing before you can merge')).resolves.toBeUndefined();
   });
@@ -170,7 +171,7 @@ describe('Fix while a required check of a pull request is red', () => {
   });
 
   it.each([
-    ['the Agent is at work', { working: true }, 'Claude has it too, and takes it up after what it is doing now.', false],
+    ['the Agent is at work', { working: true }, 'Claude fixes what failed after what it is doing now.', false],
     ['the reply was lost', { reply: { status: 'outcomeUnknown', localId: 'm', code: 'receipt_unavailable' } },
       'It isn’t known whether Claude got it. Trying again never sends it twice.', true],
   ] as const)('says it plainly when %s', async (_case, given, sentence, again) => {

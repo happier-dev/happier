@@ -23,7 +23,10 @@ export type TriageReadinessRowV1 = Readonly<{
   id: string;
   state: TriageReadinessRowStateV1;
   title: string;
-  detail: string;
+  /** What the title alone doesn't say. A row that says it all is one line. */
+  detail?: string;
+  /** When it happened, at the end of the line. */
+  atMs?: number;
 }>;
 
 export type TriageMergeReadinessV1 = Readonly<{
@@ -96,6 +99,12 @@ function readRows(
         { source, base },
       ),
     });
+  } else if (merge?.conflicts === false) {
+    rows.push({
+      id: 'conflicts',
+      state: 'met',
+      title: text('plugins.triage.surface.merge.row.conflicts', 'No conflicts with {base}', { base }),
+    });
   }
   if (merge?.draft === true) {
     rows.push({
@@ -110,6 +119,10 @@ function readRows(
   }
   const checkRows = status.checks?.rows ?? [];
   const required = checkRows.filter((row) => row.required === true);
+  // "All" and "the other" are said only when every check that ran is known to have passed.
+  const allPassed = (ran: typeof checkRows) =>
+    status.checks?.incomplete !== true && ran.length > 0 && ran.every((row) => row.state === 'passed');
+  const ran = checkRows.filter((row) => row.state !== 'neutral');
   if (required.length > 0) {
     const failed = required.filter((row) => row.state === 'failed');
     const pending = required.filter((row) => row.state === 'pending');
@@ -118,13 +131,19 @@ function readRows(
       passed: String(passed),
       total: String(required.length),
     });
+    const others = ran.filter((row) => !failed.includes(row));
+    const othersPassed = allPassed(others);
+    const failedAtMs = failed.length === 1 ? failed[0]?.completedAtMs : undefined;
     rows.push(
       failed.length > 0
         ? {
             id: 'checks',
             state: 'failed',
-            title: text('plugins.triage.surface.merge.row.checks', 'Required checks'),
-            detail: `${of} · ${text('plugins.triage.surface.merge.row.checks.failedNames', '{names} failed', { names: failed.map((row) => row.name).join(', ') })}`,
+            title: failed.length === 1
+              ? text('plugins.triage.surface.merge.row.checks.failedName', '“{name}” failed', { name: failed[0]?.name ?? '' })
+              : text('plugins.triage.surface.merge.row.checks.failedNames', '{names} failed', { names: failed.map((row) => row.name).join(', ') }),
+            ...(failedAtMs === undefined ? {} : { atMs: failedAtMs }),
+            ...(othersPassed || required.length === failed.length ? {} : { detail: of }),
           }
         : pending.length > 0
           ? {
@@ -137,11 +156,12 @@ function readRows(
             ? {
                 id: 'checks',
                 state: 'met',
-                title: text('plugins.triage.surface.merge.row.checks', 'Required checks'),
-                detail: count('surface.merge.row.checks.allPassed', required.length, {
-                  one: 'The required check passed',
-                  other: 'All {count} passed',
-                }),
+                ...(allPassed(ran)
+                  ? { title: count('surface.merge.row.checks.allPassed', ran.length, {
+                      one: 'The check passed',
+                      other: 'All {count} checks passed',
+                    }) }
+                  : { title: text('plugins.triage.surface.merge.row.checks', 'Required checks'), detail: of }),
               }
             : {
                 id: 'checks',
@@ -150,6 +170,16 @@ function readRows(
                 detail: of,
               },
     );
+    if (failed.length > 0 && othersPassed) {
+      rows.push({
+        id: 'otherChecks',
+        state: 'met',
+        title: count('surface.merge.row.checks.othersPassed', others.length, {
+          one: 'The other check passed',
+          other: 'The other {count} checks passed',
+        }),
+      });
+    }
   } else if (
     checkRows.length > 0 &&
     checkRows.every(
@@ -178,10 +208,9 @@ function readRows(
     rows.push({
       id: 'review',
       state: 'met',
-      title: text('plugins.triage.surface.merge.row.review', 'Review'),
-      detail:
+      title:
         approvers.length > 0
-          ? text('plugins.triage.surface.merge.row.review.approvedBy', '{names} approved', {
+          ? text('plugins.triage.surface.merge.row.review.approvedBy', 'Approved by {names}', {
               names: approvers,
             })
           : text('plugins.triage.surface.merge.row.review.approved', 'Approved'),
@@ -225,6 +254,16 @@ function readRows(
         { source },
       ),
     });
+  } else if (
+    (status.operations?.readiness ?? 'unknown') !== 'unknown' &&
+    review?.reviewers.every((reviewer) => reviewer.verb === 'commented' || reviewer.verb === 'dismissed') === true
+  ) {
+    // The source judged the merge and named no review among what it needs.
+    rows.push({
+      id: 'review',
+      state: 'met',
+      title: text('plugins.triage.surface.merge.row.review.notNeeded', 'No approval needed'),
+    });
   }
   const needsUpdate = merge?.nativeState === 'BEHIND' && merge.upToDateRequired === true;
   if (merge?.nativeState === 'BEHIND') {
@@ -258,11 +297,6 @@ function readRows(
       id: 'upToDate',
       state: 'met',
       title: text('plugins.triage.surface.merge.row.upToDate', 'Up to date with {base}', { base }),
-      detail: text(
-        'plugins.triage.surface.merge.row.upToDate.detail',
-        '{source} reports the branch is current',
-        { source },
-      ),
     });
   }
   // A requirement the source named as unmet that none of the rows above explain (a policy, the queue).
@@ -412,8 +446,8 @@ export function presentTriageMergeReadinessV1(
       ...(failedChecks > 0
         ? [
             count('surface.merge.line.checksFailing', failedChecks, {
-              one: '{count} check failing',
-              other: '{count} checks failing',
+              one: '{count} check failed',
+              other: '{count} checks failed',
             }),
           ]
         : []),
@@ -441,10 +475,7 @@ export function presentTriageMergeReadinessV1(
         one: '1 thing before you can merge',
         other: '{count} things before you can merge',
       }),
-      sub: count('surface.merge.sub.blocked', blocking.length, {
-        one: 'Merge is refused until it’s done.',
-        other: 'Merge is refused until they’re done.',
-      }),
+      sub: null,
     };
   }
   const waiting = rows.find(

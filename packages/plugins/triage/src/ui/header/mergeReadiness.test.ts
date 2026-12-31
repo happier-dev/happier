@@ -189,15 +189,45 @@ describe('merge readiness beside Merge', () => {
     });
     const view = present(write(value));
     expect(view?.line).toMatchObject({
-      words: '1 check failing',
+      words: '1 check failed',
       detail: '1 approval needed',
       tone: 'danger',
     });
     expect(view?.head).toBe('2 things before you can merge');
     // An optional failure stays in Checks; it is never a blocker here.
-    expect(view?.rows.find((row) => row.id === 'checks')?.detail).toBe(
-      '1 of 2 passed · E2E · webkit failed',
-    );
+    expect(view?.rows.find((row) => row.id === 'checks')).toMatchObject({ title: '“E2E · webkit” failed', detail: '1 of 2 passed' });
+    expect(view?.rows.some((row) => row.id === 'otherChecks')).toBe(false);
+  });
+
+  it('says in one line each what failed and what is done, only as far as the source reported it', () => {
+    const red = (incomplete: boolean) => present(write(status({
+      checks: {
+        state: incomplete ? 'incomplete' : 'complete', passed: 2, failed: 1, pending: 0, total: 4, incomplete,
+        rows: [
+          { id: 'e2e', name: 'Checkout in a browser', state: 'failed', required: true, completedAtMs: 1_500 },
+          { id: 'lint', name: 'Lint', state: 'passed', required: true },
+          { id: 'docs', name: 'Docs', state: 'passed', required: false },
+          { id: 'nightly', name: 'Nightly', state: 'neutral', required: false },
+        ],
+      },
+      review: { decision: null, reviewers: [], incomplete: false },
+      merge: { state: 'blocked', blocker: null, conflicts: false, nativeState: 'BLOCKED' },
+      operations: { ...operationOffers, readiness: 'blocked' },
+    })));
+    expect(red(false)?.rows).toEqual([
+      { id: 'conflicts', state: 'met', title: 'No conflicts with v0.3' },
+      { id: 'checks', state: 'failed', title: '“Checkout in a browser” failed', atMs: 1_500 },
+      { id: 'otherChecks', state: 'met', title: 'The other 2 checks passed' },
+      { id: 'review', state: 'met', title: 'No approval needed' },
+    ]);
+    expect(red(true)?.rows.map((row) => row.id)).toEqual(['conflicts', 'checks', 'review']);
+  });
+
+  it('never says that no approval is needed when the source did not judge the merge', () => {
+    const view = present(write(status({
+      review: { decision: null, reviewers: [], incomplete: false }, operations: operationOffers,
+    })));
+    expect(view?.rows.some((row) => row.id === 'review')).toBe(false);
   });
 
   it('does not draw a branch that is only behind as a block', () => {

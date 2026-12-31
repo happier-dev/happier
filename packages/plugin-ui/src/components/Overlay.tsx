@@ -204,8 +204,8 @@ const disclosureTriggerStyle = { flexDirection: 'row', alignItems: 'center', gap
 
 /** A status trigger: marks, words and caret on one line, the words free to shrink before the caret does. */
 const statusTriggerStyle = { flexDirection: 'row', alignItems: 'center', gap: 6, minWidth: 0 } as const;
-const statusMarksStyle = { flexDirection: 'row', alignItems: 'center', gap: 2 } as const;
-const statusMarkStyle = { width: 4, height: 12, borderRadius: 2 } as const;
+const statusMarksStyle = { flexDirection: 'row', alignItems: 'center', gap: 3 } as const;
+const statusMarkStyle = { width: 6, height: 6, borderRadius: 3 } as const;
 const statusWordsStyle = { flexShrink: 1 } as const;
 const segmentAnchorStyle = { flexShrink: 1, minWidth: 0 } as const;
 /**
@@ -563,7 +563,10 @@ function PopoverPresentation({
             // open at their content's width.
             width: fieldTrigger?.menuWidth ?? 'content',
             autoFocusOnOpen: shouldAutoFocusOnOpen,
-            ...(sheet === undefined ? {} : { sheet }),
+            // The phone sheet pins the footer itself, outside `content`: its actions take the sheet's height here.
+            ...(sheet === undefined ? {} : { sheet: sheet.footer == null ? sheet : { ...sheet, footer: (
+              <PluginUiPhoneSheetActionContext.Provider value>{sheet.footer}</PluginUiPhoneSheetActionContext.Provider>
+            ) } }),
             onRequestClose: () => onOpenChange(false),
             content,
           })

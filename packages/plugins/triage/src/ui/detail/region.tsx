@@ -2386,7 +2386,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
       {/* The task's Status keeps its own width at the start of the facts (lab t1 phone), never a bar. */}
       {sessionFocus || (actionRegionShown && !pinned && !headActionEnabled) || task.lead === null ? null : task.lead()}
       {sessionFocus || !pinned || sourcePrimaryWrite?.failedChecks === undefined ? null
-        : <TriageFailedCheckReadiness write={sourcePrimaryWrite} sourceLabel={header.sourceLabel ?? undefined} />}
+        : <TriageFailedCheckReadiness write={sourcePrimaryWrite} sourceLabel={header.sourceLabel ?? undefined} flush />}
       {sessionFocus ? null : task.controls}
       {/* Without an action row there is no ⋯ to open the source's changes from: they stay under the facts. */}
       {sessionFocus || actionRegionShown ? null : sourceActions}
@@ -2567,7 +2567,8 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
           viewerIsResponsible={viewerIsResponsible}
           {...(props.exactRead?.taskFields?.body ? { taskNotes: props.exactRead.taskFields.body } : {})}
           {...(props.exactRead?.taskFields?.howTested ? { taskHowTested: props.exactRead.taskFields.howTested } : {})}
-          {...(sourceActions === undefined ? {} : { sourceActions, sourceLabel: header.sourceLabel })}
+          sourceLabel={header.sourceLabel}
+          {...(sourceActions === undefined ? {} : { sourceActions })}
           {...(pinned || headActionEnabled || task.lead === null ? {} : { leading: task.lead })}
           compact={pinned}
           {...(headActionEnabled ? { headActionPlace: props.headActionPlace } : {})}

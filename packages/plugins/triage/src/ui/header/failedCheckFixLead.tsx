@@ -33,8 +33,8 @@ function sentenceOf(control: Control, startDisabledReason: string | undefined, t
     case 'reading':
     case 'ready': return null;
     case 'sending': return text('plugins.triage.surface.checkFix.sending', 'Handing over what failed…');
-    case 'sent': return text('plugins.triage.surface.checkFix.sent', '{agent} has it now. The checks run again once a fix is pushed.', { agent });
-    case 'atWork': return text('plugins.triage.surface.checkFix.atWork', '{agent} has it too, and takes it up after what it is doing now.', { agent });
+    case 'sent': return text('plugins.triage.surface.checkFix.sent', '{agent} fixes what failed. The checks run again after that.', { agent });
+    case 'atWork': return text('plugins.triage.surface.checkFix.atWork', '{agent} fixes what failed after what it is doing now.', { agent });
     case 'choiceNeeded': return cause === null ? text('plugins.triage.surface.checkFix.choose', 'Choose who fixes it.')
       : text('plugins.triage.surface.checkFix.chooseBecause', '{cause} Choose who fixes it.', { cause });
     case 'failed': return phase.delivery === 'unknown'
@@ -102,13 +102,14 @@ export function TriageFailedCheckFixLine({ control, startDisabledReason }: Reado
 }
 
 /** What is left before a merge, where a red check is among it: what it opens ends with the step that fixes it. */
-export function TriageFailedCheckReadiness({ write, sourceLabel, expectedAgent }: Readonly<{
+export function TriageFailedCheckReadiness({ write, sourceLabel, expectedAgent, flush }: Readonly<{
   write: TriageDetailPrimaryWriteV1;
   sourceLabel?: string | undefined;
   expectedAgent?: string | undefined;
+  flush?: boolean;
 }>): React.ReactElement | null {
   const control = useTriageFailedCheckFixControl();
-  return <TriageMergeReadinessLine write={write} sourceLabel={sourceLabel}
+  return <TriageMergeReadinessLine write={write} sourceLabel={sourceLabel} {...(flush === undefined ? {} : { flush })}
     foot={(close) => control === null || isTriageFailedCheckHandedOver(control) ? null
       : <TriageFailedCheckFixButton control={control} expectedAgent={expectedAgent} onPressed={close} />} />;
 }
