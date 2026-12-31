@@ -32,6 +32,7 @@ export function selectPolarAccountPlanSubscription(
     subscriptions: readonly PolarSubscription[],
     config: PlansConfigV1,
     env: NodeJS.ProcessEnv,
+    status?: 'canceled',
 ): PolarPlanRefusal | Readonly<{ status: 'single'; subscription: PolarSubscription }> {
     const planProducts = new Set(listMappedPolarAccountPlanProducts(config).map(({ productId }) => productId));
     const voice = readVoicePacksConfig(env);
@@ -47,7 +48,7 @@ export function selectPolarAccountPlanSubscription(
     ]);
     const matches: PolarSubscription[] = [];
     for (const subscription of subscriptions) {
-        if (!LIVE_SUBSCRIPTION_STATUSES.has(subscription.status)) continue;
+        if (status ? subscription.status !== status : !LIVE_SUBSCRIPTION_STATUSES.has(subscription.status)) continue;
         const productId = subscription.product_id;
         if (!productId) return { status: 'unrecognized' };
         if (planProducts.has(productId) || (!otherProducts.has(productId)
@@ -262,10 +263,21 @@ export async function readEndedPolarAccountSubscription(
     polar: Pick<PolarClient, 'listSubscriptionsForRef'>,
     accountId: string,
     subscriptionId: string,
+    subscriptions?: readonly PolarSubscription[],
 ) {
-    return (await polar.listSubscriptionsForRef(accountId)).find(item =>
+    return (subscriptions ?? await polar.listSubscriptionsForRef(accountId)).find(item =>
         item.id === subscriptionId && item.status === 'canceled'
         && item.metadata?.reference_id === accountId && item.metadata.team_id == null);
+}
+
+function readPolarRevocation(ended: PolarSubscription | undefined, previousCustomerId?: string | null) {
+    if (!ended || (previousCustomerId !== undefined && (ended.customer_id ?? null) !== previousCustomerId)) return;
+    const canceledAt = Date.parse(ended.canceled_at ?? '');
+    const endedAt = Date.parse(ended.ended_at ?? '');
+    if (!Number.isFinite(canceledAt) || !Number.isFinite(endedAt)) return;
+    // Polar sets both timestamps together on immediate revocation. Period-end expiry retains the earlier cancellation time.
+    if (canceledAt !== endedAt) return { status: 'replaced' as const };
+    return { status: 'revocation_observed' as const, subscriptionId: ended.id, customerId: ended.customer_id ?? null };
 }
 
 export async function cancelPolarAccountPlanSubscription(
@@ -286,7 +298,11 @@ export async function cancelPolarAccountPlanSubscription(
     // A named subscription is that one, also while the person has a second one running.
     const found = selectPolarAccountPlanSubscription(shown?.subscriptionId === undefined ? subscriptions
         : subscriptions.filter(({ id }) => id === shown.subscriptionId), config, env);
-    if (found.status === 'none' && shown?.subscriptionId !== undefined) return { status: 'replaced' };
+    if (found.status === 'none' && shown?.subscriptionId !== undefined) {
+        const ended = timing === 'now' ? await readEndedPolarAccountSubscription(polar, accountId, shown.subscriptionId, subscriptions) : undefined;
+        if (!ended || selectPolarAccountPlanSubscription([ended], config, env, 'canceled').status !== 'single') return { status: 'replaced' };
+        return readPolarRevocation(ended) ?? { status: 'replaced' };
+    }
     if (found.status !== 'single') return found;
     const { id: subscriptionId, customer_id: customerId = null } = found.subscription;
     if (shown && shown.subscriptionId !== subscriptionId) return { status: 'replaced' };
@@ -305,13 +321,9 @@ export async function cancelPolarAccountPlanSubscription(
             if (readError instanceof PolarRequestError) throw error;
             throw readError;
         });
-        if (!ended || (ended.customer_id ?? null) !== customerId) throw error;
-        const canceledAt = Date.parse(ended.canceled_at ?? '');
-        const endedAt = Date.parse(ended.ended_at ?? '');
-        if (!Number.isFinite(canceledAt) || !Number.isFinite(endedAt)) throw error;
-        // Polar sets both timestamps together on immediate revocation. Period-end expiry retains the earlier cancellation time.
-        if (canceledAt !== endedAt) return { status: 'replaced' };
-        return { status: 'revocation_observed', subscriptionId, customerId };
+        const observed = readPolarRevocation(ended, customerId);
+        if (!observed) throw error;
+        return observed;
     }
     return { status: 'revoked', subscriptionId, customerId };
 }

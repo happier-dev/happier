@@ -76,6 +76,17 @@ export async function readHomePolarRefundRetrySubscriptionIdInTx(tx: Tx, account
     }
 }
 
+export async function hasHomePolarSubscriptionEndEventInTx(tx: Tx, accountId: string, subscriptionId: string): Promise<boolean> {
+    const action = "billing.plan.cancel";
+    const events = await tx.homeAdministrationEvent.findMany({
+        where: { action, targetKind: "account", targetId: accountId }, select: { summary: true },
+    });
+    return events.some(({ summary }) => {
+        const detail = parseHomeAdministrationEventDetailV1(action, summary);
+        return detail?.action === action && detail.summary.timing !== "period_end" && detail.summary.subscriptionId === subscriptionId;
+    });
+}
+
 /** Batches multiple Home administration audit rows within one transaction via chunked createMany. */
 export async function recordHomeAdministrationEventsBatchInTx(
     tx: Tx,
