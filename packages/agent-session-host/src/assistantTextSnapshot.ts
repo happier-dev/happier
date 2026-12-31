@@ -1,3 +1,5 @@
+import { readWorkerAnswerPreviewTextV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
+
 export type TurnAssistantTextSnapshotSource =
   | 'streaming'
   | 'ephemeral'
@@ -45,7 +47,7 @@ export function normalizeAssistantTextSnapshotText(
   params: Readonly<{ maxTextChars: number }>,
 ): string | null {
   if (typeof value !== 'string') return null;
-  const normalized = value.replace(/\s+/g, ' ').trim();
+  const normalized = readWorkerAnswerPreviewTextV1(value).replace(/\s+/g, ' ').trim();
   if (!normalized) return null;
   const maxTextChars = Math.max(1, Math.trunc(params.maxTextChars));
   return normalized.length > maxTextChars ? normalized.slice(0, maxTextChars) : normalized;

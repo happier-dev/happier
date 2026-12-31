@@ -1,3 +1,4 @@
+import { readWorkerAnswerPreviewTextV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 import { readHappierTextHead } from '@happier-dev/plugin-ui/presentation';
 import { buildAgentRequestSemanticSummary, hasSecretAgentRequestQuestion, type AgentRequestQuestionSummary } from "@happier-dev/protocol/activity/agentRequestSummary";
 import { resolveRequestToolLabel } from '@/components/tools/shell/permissions/presentation/permissionRequestDisplaySummary';
@@ -261,9 +262,8 @@ export function summarizeAssistantMessagesForVoiceHuman(
     // A Ready observation can contain no new text (for example after Stop).
     // Earlier progress is not an outcome of the later command or user turn.
     if (latestWorkCreatedAt > latestAssistantMessage.createdAt) return null;
-    return resolved.voiceShareFilePaths
-        ? latestAssistantMessage.text
-        : redactVoicePathLikeString(latestAssistantMessage.text);
+    const spoken = readWorkerAnswerPreviewTextV1(latestAssistantMessage.text);
+    return resolved.voiceShareFilePaths ? spoken : redactVoicePathLikeString(spoken);
 }
 
 export function summarizeMessagesForVoiceHuman(
@@ -413,7 +413,7 @@ function formatMessageWithResolvedPrefs(message: Message, resolved: ResolvedVoic
     // Lines
     let lines: string[] = [];
     if (message.kind === 'agent-text') {
-        const readable = prepareTranscriptMessageBody(message, { sessionRestart }).text ?? '';
+        const readable = readWorkerAnswerPreviewTextV1(prepareTranscriptMessageBody(message, { sessionRestart }).text ?? '');
         const text = resolved.voiceShareFilePaths ? readable : redactVoicePathLikeString(readable);
         lines.push(message.peer
             ? `${message.peer.handback ? 'Sub-agent report' : 'Agent message'} from ${JSON.stringify(message.peer.name ?? 'another agent')} to the coding assistant: \n${JSON.stringify(text)}`

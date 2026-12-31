@@ -11,6 +11,15 @@ const report: Message = { kind: 'agent-text', id: 'report', text: 'Subagent find
 const reply: Message = { kind: 'agent-text', id: 'reply', text: 'The fix is ready.', createdAt: 1, localId: null };
 
 describe('voice context (peer deliveries)', () => {
+    it('says the summary of a Workflow step that returned files, not its JSON', () => {
+        const text = JSON.stringify({ summary: 'The stock list is ready.', deliverables: [{ kind: 'workspace_file', sessionId: 'step', path: 'stock-list.html' }] });
+        const answer = { ...reply, text } as Message;
+        expect(summarizeAssistantMessagesForVoiceHuman([answer])).toBe('The stock list is ready.');
+        const context = formatMessage(answer);
+        expect(context).toContain('The stock list is ready.');
+        expect(context).not.toContain('deliverables');
+    });
+
     it('finds the latest assistant in an unsorted 2000-message transcript without sorting', () => {
         const messages: Message[] = Array.from({ length: 2000 }, (_, i) => ({
             ...reply, id: `reply-${i}`, createdAt: i % 1000, text: `Reply ${i}`,

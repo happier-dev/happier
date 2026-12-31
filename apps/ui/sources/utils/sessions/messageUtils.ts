@@ -1,11 +1,12 @@
 import { type DecryptedMessage } from '@/sync/domains/state/storageTypes';
 import { type ToolCall } from "@happier-dev/session-core/messages";
 import { stripMarkdown as stripMarkdownSource } from '@happier-dev/protocol/messages/markdownPlainText';
+import { readWorkerAnswerPreviewTextV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 import { readableMessageText } from '@/components/sessions/transcript/messageDisplayText';
 
 /** Preview callers can receive unbound token text, including inside literal code. */
 export function stripMarkdown(text: string, options?: Parameters<typeof stripMarkdownSource>[1]): string {
-  return stripMarkdownSource(readableMessageText(text), options);
+  return stripMarkdownSource(readableMessageText(readWorkerAnswerPreviewTextV1(text)), options);
 }
 
 /**

@@ -59,6 +59,12 @@ export function readWorkflowStepReportWords(report: SessionUpdatePostInputV1): s
     return [report.summary, report.deviations, report.nextStep, returned.join('\n')].filter(Boolean).join('\n\n');
 }
 
+/** An answer read outside its conversation (an export, the Inbox): a report in its words, any other text as it is. */
+export function readWorkflowStepReportText(message: AgentTextMessage): string {
+    const report = mayBeWorkflowStepReport(message) ? readWorkflowStepReport(message) : null;
+    return report ? readWorkflowStepReportWords(report) : message.text;
+}
+
 /**
  * A file of the report as the entry it was kept as, which is what the Run's results list. A step that ran again in the
  * same Session returned the file again: the first one kept after this answer belongs to it.

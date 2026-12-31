@@ -42,6 +42,27 @@ describe('ReturnedResults', () => {
         expect(onOpen).toHaveBeenCalledTimes(2);
     });
 
+    it('shows three of many results in a conversation, and all of them on a press', async () => {
+        const items = (count: number) => Array.from({ length: count }, (_, index) => ({ key: `${index}`, testID: `result-${index}`,
+            reference: { kind: 'preview_url', url: `https://preview-${index}.example.test/` } as const }));
+        const check = { key: 'check', testID: 'check', reference: { kind: 'check_outcome', name: 'Links open', outcome: 'passed' } as const };
+        const screen = await renderScreen(<ReturnedResults testID="results" serverId="home" items={[...items(24), check]} />);
+        expect(screen.findByTestId('result-2')).toBeTruthy();
+        expect(screen.findByTestId('result-3')).toBeNull();
+        expect(screen.findByTestId('check')).toBeTruthy();
+        await screen.pressByTestIdAsync('results-all');
+        expect(screen.findByTestId('result-23')).toBeTruthy();
+        expect(screen.findByTestId('results-all')).toBeNull();
+        // One that could not be kept is among the three.
+        const lost = { key: 'lost', testID: 'lost', reference: { kind: 'workspace_file', sessionId: 'step', path: 'lost.md', notKept: { code: 'ENOENT' } } as const };
+        const withLost = await renderScreen(<ReturnedResults testID="results" serverId="home" items={[...items(8), lost]} />);
+        expect(withLost.findByTestId('lost')).toBeTruthy();
+        expect(withLost.findByTestId('result-1')).toBeTruthy();
+        expect(withLost.findByTestId('result-2')).toBeNull();
+        const few = await renderScreen(<ReturnedResults testID="results" serverId="home" items={items(4)} />);
+        expect(few.findByTestId('results-all')).toBeNull();
+    });
+
     it('tells results of one name apart by the conversation they came back to and their age', async () => {
         const page = { kind: 'artifact', artifactId: 'page', title: 'Weekend itinerary', mime: 'text/html' } as const;
         const { storage } = await import('@/sync/domains/state/storageStore');

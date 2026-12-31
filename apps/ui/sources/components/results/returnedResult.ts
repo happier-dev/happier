@@ -97,8 +97,9 @@ export function presentReturnedResult(reference: ReturnedResultReference, stepFi
         }
         case 'workspace_file': {
             const kind = readResultKind(undefined, reference.path);
-            // Neither a missing file nor one outside the worker's folder can be read there now.
-            const unreadable = reference.notKept?.code === 'ENOENT' || reference.notKept?.code === 'artifact_source_forbidden';
+            // Neither a missing file nor one outside the worker's folder can be read there now. Why a step's file was not
+            // kept isn't known here, mostly it was missing: it leads nowhere rather than to a page that fails.
+            const unreadable = stepFile === 'not_kept' || reference.notKept?.code === 'ENOENT' || reference.notKept?.code === 'artifact_source_forbidden';
             return { icon: KIND_ICONS[kind], title: reference.title ?? readPathTitle(reference.path) ?? reference.path,
                 fact: stepFile ? null : t('sessionWork.cameBack.onWorkersComputer'), open: unreadable ? null : t(`sessionWork.cameBack.open.${kind}`),
                 problem: stepFile === 'not_kept' ? t('sessionWork.cameBack.notKept.step')

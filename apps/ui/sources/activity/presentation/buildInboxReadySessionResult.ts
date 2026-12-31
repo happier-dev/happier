@@ -5,6 +5,7 @@ import type { SessionActivityAttention } from '@/activity/attention/activityAtte
 import { isSessionAwarenessContentReadableV1 } from '@happier-dev/protocol/sessions/awareness/availability';
 import { buildActivityPreviewText } from '@/activity/attention/buildActivityPreviewText';
 import { readableMessageText } from '@/components/sessions/transcript/messageDisplayText';
+import { readWorkflowStepReportText } from '@/components/sessions/transcript/workflowStep/workflowStepReport';
 import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
 
 export type InboxReadySessionResult = Readonly<{
@@ -74,7 +75,7 @@ export function buildInboxReadySessionResult(params: Readonly<{
         workflowInvocation: invocation ? { ...invocation, ...(label ? { label } : {}) } : null,
         completedAt: turn?.terminalAt ?? params.candidate.lastTurnCompletedAt,
         ...(message?.kind === 'agent-text' && text && address ? { output: {
-            text: readableMessageText(message.text),
+            text: readableMessageText(readWorkflowStepReportText(message)),
             messageRef: { kind: 'session' as const, session: address, messageId: message.id },
         } } : {}),
     };

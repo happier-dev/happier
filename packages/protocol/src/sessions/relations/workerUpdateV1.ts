@@ -130,6 +130,13 @@ export function readWorkerReportTextV1(text: string): Readonly<{ report: Session
   if (!parsed.success) return { rejected: decoded.value };
   return parsed.data.deliverables ? { report: parsed.data } : null;
 }
+
+/** What a person reads or hears of an answer in a line or a notification: a report's summary, any other text as it is. */
+export function readWorkerAnswerPreviewTextV1(text: string): string {
+  // Only a text that can be one is parsed: previews are made for every message.
+  const answer = /^\s*[{`]/u.test(text) && text.includes('"deliverables"') ? readWorkerReportTextV1(text) : null;
+  return answer && 'report' in answer ? answer.report.summary : text;
+}
 export const SessionUpdatePostOutputV1Schema = lazyZodSchema(() => z.strictObject({
   sessionId: WorkerUpdateSessionIdV1Schema,
   localId: z.string().check(z.minLength(1)),

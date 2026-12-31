@@ -8,6 +8,8 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useWorkRelativeTime } from '@/components/sessions/agents/presentation/agentActivityClock';
 import { useReturnedRunName } from '@/components/results/returnedRunName';
 import { useConversationName } from '@/components/sessions/presentation/useConversationName';
+import { useTranscriptRowLayoutMutation } from '@/components/sessions/transcript/measurement/TranscriptRowLayoutMutationContext';
+import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { useActiveServerAccountScope, useStorage } from '@/sync/domains/state/storage';
@@ -32,6 +34,9 @@ export type ReturnedResultsItem = Readonly<{
 /** `sheet`: the results of one answer, on one sheet (a conversation). `cards`: things that came back by themselves (an Overview). */
 export type ReturnedResultsLayout = 'sheet' | 'cards';
 
+/** What a conversation shows of many results at first, as Came back does; "Show all" has the rest, never just one more. */
+const FOLDED_ROWS = 3;
+
 /**
  * What came back, small: each returned thing with its small picture, what it is and the press that opens it (lab
  * agents-at-work, stories 2 and 6). It draws only what the report says and has no empty places. A
@@ -49,9 +54,13 @@ export const ReturnedResults = React.memo(function ReturnedResults(props: Readon
     testID?: string;
 }>) {
     const layout = props.layout ?? 'sheet';
+    const [showsAll, setShowsAll] = React.useState(false);
+    const notifyLayoutMutation = useTranscriptRowLayoutMutation();
+    const testID = props.testID ?? 'returned-results';
     // What can be opened comes first; what was checked stands below it.
     const checks = props.items.flatMap(({ key, testID, reference }) => reference.kind === 'check_outcome' ? [{ key, testID, check: reference }] : []);
     const results = props.items.flatMap(({ reference, ...item }) => reference.kind === 'check_outcome' ? [] : [{ ...item, reference }]);
+    const folded = !showsAll && results.length > FOLDED_ROWS + 1;
     const row = (item: ReturnedItem, index: number) => {
         const shared = { item, serverId: props.serverId, layout, pictures: props.pictures, divided: layout === 'sheet' && index > 0 };
         return item.cameBack ? <DatedResultRow key={item.key} {...shared} cameBack={item.cameBack} /> : <ReturnedResultRow key={item.key} {...shared} />;
@@ -60,13 +69,26 @@ export const ReturnedResults = React.memo(function ReturnedResults(props: Readon
         return <View testID={props.testID} style={styles.cards}>{results.map((item, index) => <ResultSheet key={item.key}>{row(item, index)}</ResultSheet>)}</View>;
     }
     const sheet = <ResultSheet testID={props.testID} spaced>
-        {results.map(row)}
+        {(folded ? foldResults(results) : results).map(row)}
+        {folded ? <View style={[styles.all, styles.divided]}>
+            <TextLinkButton testID={`${testID}-all`} label={t('sessionCompanion.overview.showAll', { count: results.length })} size="body" onPress={() => {
+                notifyLayoutMutation({ reason: 'expand', sourceId: testID });
+                setShowsAll(true);
+            }} />
+        </View> : null}
         {checks.length ? <View style={[styles.checks, results.length ? styles.divided : null]}>
             {checks.map(({ key, testID, check }) => <ResultCheckLine key={key} testID={testID} check={check} />)}
         </View> : null}
     </ResultSheet>;
     return props.footer ? <View style={styles.withFooter}>{sheet}{props.footer}</View> : sheet;
 });
+
+/** The first three in their order; one that could not be kept goes before the others, so the fold never hides it alone. */
+function foldResults(results: readonly ReturnedItem[]): readonly ReturnedItem[] {
+    const problems = results.filter(({ reference, stepFile }) => presentReturnedResult(reference, stepFile).problem !== null);
+    const shown = new Set([...new Set([...problems, ...results])].slice(0, FOLDED_ROWS));
+    return results.filter(item => shown.has(item));
+}
 
 type ReturnedItem = ReturnedResultsItem & Readonly<{ reference: ReturnedResultReference }>;
 type ReturnedRowProps = Readonly<{ item: ReturnedItem; serverId: string | null | undefined; divided: boolean; layout: ReturnedResultsLayout; pictures?: ResultPictureSize }>;
@@ -197,6 +219,7 @@ const styles = StyleSheet.create((theme) => ({
         paddingVertical: theme.space.s12,
         paddingHorizontal: theme.space.s14,
     },
+    all: { alignItems: 'flex-start', paddingVertical: theme.space.s10, paddingHorizontal: theme.space.s14 },
     checks: { paddingVertical: theme.space.s4, paddingHorizontal: theme.space.s14 },
     divided: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border.default },
     hovered: { backgroundColor: theme.colors.surface.pressed },

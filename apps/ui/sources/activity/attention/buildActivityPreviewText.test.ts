@@ -98,3 +98,17 @@ describe('buildActivityPreviewText', () => {
         expect(buildActivityPreviewText({ messages })).toBeNull();
     });
 });
+
+describe('the answer of a Workflow step that returned files', () => {
+    const report = JSON.stringify({ summary: 'The **stock list** is ready.', deliverables: Array.from({ length: 24 }, (_, index) => (
+        { kind: 'workspace_file', sessionId: 'step', path: `shelf-${index}.html`, title: `Shelf ${index}` })) });
+    const answer = (text: string): Message => ({ kind: 'agent-text', id: 'answer', localId: null, createdAt: 1, text });
+    it.each([['as it is', report], ['in a code fence', `\`\`\`json\n${report}\n\`\`\``]])('previews its summary, written %s', (_, text) => {
+        expect(buildActivityPreviewText({ messages: [answer(text)] })).toBe('The stock list is ready.');
+        expect(readRecentActivityMessages({ messageIdsOldestFirst: ['answer'], messagesById: { answer: answer(text) } }, false))
+            .toMatchObject([{ text: 'The stock list is ready.' }]);
+    });
+    it.each(['{"summary":"ready"}', '{"summary":"ready","deliverables":[{"kind":"parcel"}]}', `Here: ${report}`])('leaves other text alone: %s', text => {
+        expect(buildActivityPreviewText({ messages: [answer(text)] })).toContain('"summary"');
+    });
+});

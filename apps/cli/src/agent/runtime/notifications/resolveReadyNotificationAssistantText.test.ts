@@ -4,6 +4,16 @@ import { createTurnAssistantTextSnapshotStore } from '@/api/session/turns/assist
 import { resolveReadyNotificationAssistantText } from './resolveReadyNotificationAssistantText';
 
 describe('resolveReadyNotificationAssistantText', () => {
+  it('gives the summary of a Workflow step that returned more files than a preview holds', () => {
+    const report = JSON.stringify({ summary: 'The stock list is ready.', deliverables: Array.from({ length: 24 }, (_, index) => (
+      { kind: 'workspace_file', sessionId: 'step', path: `shelf-${index}.html` })) });
+    const store = createTurnAssistantTextSnapshotStore({ maxTextChars: 200 });
+    store.beginTurn({ turnToken: 'turn-1', startSeqExclusive: 3, startedAtMs: 100 });
+    store.observe({ text: report, source: 'committed', seq: 4 });
+    expect(resolveReadyNotificationAssistantText({ snapshotStore: store, turnToken: 'turn-1', startSeqExclusive: 3 })).toBe('The stock list is ready.');
+    expect(resolveReadyNotificationAssistantText({ explicitAssistantText: report })).toBe('The stock list is ready.');
+  });
+
   it('returns null when assistant preview text is disabled', () => {
     const store = createTurnAssistantTextSnapshotStore({ maxTextChars: 200 });
     store.beginTurn({ turnToken: 'turn-1', startSeqExclusive: null, startedAtMs: 100 });

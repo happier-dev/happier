@@ -32,7 +32,7 @@ const answer = (text: string, extra: Partial<AgentTextMessage> = {}): AgentTextM
 const segment = (segmentState: 'streaming' | 'complete' | 'interrupted') => ({ happierStreamSegmentV1: { v: 1, segmentKind: 'assistant', segmentLocalId: 'segment', segmentState } });
 
 async function show(messages: readonly Message[], turns: readonly SessionTurnV1[] = []) {
-    const source = { ...createTestSessionTranscriptSource({ messages: [...messages], serverId: 'home' }), useSessionTurns: () => turns };
+    const source = { ...createTestSessionTranscriptSource({ messages: [...messages], serverId: 'home' }), useSessionTurns: () => turns, navigate: () => {} };
     const screen = await renderScreen(wrapWithSessionTranscriptSource(<>{messages.map(message => (
         <TurnView key={message.id} turn={{ id: `turn:${message.id}`, userMessageId: null, content: [{ kind: 'message', messageId: message.id }] }}
             sessionId={source.sessionId} metadata={null} activeThinkingMessageId={null}
@@ -57,6 +57,8 @@ describe('The answer of a Workflow step that returned files', () => {
         const put = async (state: object) => { await act(async () => { storage.setState(state as never); }); };
         const screen = await show([asked, answer(reportText)]);
         const says = () => screen.getTextContent();
+        const opens = () => screen.findByTestId('worker-deliverable:0')?.props.accessibilityRole === 'link';
+        expect(opens()).toBe(true);
         expect(says()).not.toContain('worker’s computer');
         expect(says()).not.toContain('Not kept');
         await put({ sessions: { s1: { id: 's1', accessLevel: null } }, settingsScope: { serverId: 'home', accountId: 'account' }, isDataReady: true, artifactBrowserLoaded: true,
@@ -65,13 +67,16 @@ describe('The answer of a Workflow step that returned files', () => {
         await put({ workflowRunInvocationsByRunId: run('waiting_for_review') });
         expect(says()).toContain('Not kept.');
         expect(says()).not.toContain('worker’s computer');
+        expect(opens()).toBe(false);
     });
 
-    it('shows every file of a long report', async () => {
+    it('reaches every file of a long report', async () => {
         const text = JSON.stringify({ summary: 'All shelves.', deliverables: Array.from({ length: 24 }, (_, index) => file(`shelf-${index}.md`, `Shelf ${index}`)) });
-        const shown = (await show([asked, answer(text)])).getTextContent();
-        expect(shown).toContain('Shelf 0');
-        expect(shown).toContain('Shelf 23');
+        const screen = await show([asked, answer(text)]);
+        expect(screen.getTextContent()).toContain('Shelf 0');
+        expect(screen.getTextContent()).not.toContain('Shelf 23');
+        await screen.pressByTestIdAsync('worker-deliverables-all');
+        expect(screen.getTextContent()).toContain('Shelf 23');
     });
 
     it.each([
