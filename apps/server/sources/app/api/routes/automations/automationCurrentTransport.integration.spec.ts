@@ -56,7 +56,6 @@ import { auth } from "@/app/auth/auth";
 import { createSignedPluginInstallationPublisherHeader, createTrustedMachineInstallation } from "@/testkit/pluginInstallationPublisherTestkit";
 import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
 import { preparePlainAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
-import { deriveAutomationOccurrenceKeyV1 } from "@happier-dev/protocol/automations/automationOccurrenceV1";
 import { encodeAutomationRunCause } from "@/app/automations/automationRunCauseCodec";
 import { AutomationStoredWorkflowDefinitionRecipeV2Schema } from "@happier-dev/protocol/automations/automationWorkflowRecipeV2";
 import { AUTOMATION_CHECK_NOW_SUBJECT_KIND } from "@happier-dev/protocol/automations/automationSubjectV1";
