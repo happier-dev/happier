@@ -54,6 +54,7 @@ import { viewChecks } from './features/viewChecks.es';
 import { repeatResult } from './features/repeatResult.es';
 import { waysToHelpTranslations } from './waysToHelpTranslations';
 import { morningBriefTranslations } from './morningBriefTranslations';
+import { sharedCheckTranslations } from './sharedCheckTranslations';
 import { bundledContentEs } from './bundledContent/es';
 import { sessionHooks } from './features/sessionHooks.es';
 import { mcpOAuthConsent } from './features/mcpOAuthConsent.es';
@@ -23889,6 +23890,7 @@ settingsSession: {
   ...repeatResult,
   ...waysToHelpTranslations('es'),
   ...morningBriefTranslations('es'),
+  ...sharedCheckTranslations('es'),
    ...bundledContentEs,
    sessionHooks,
    ...mcpOAuthConsent,

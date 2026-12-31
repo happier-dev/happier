@@ -54,6 +54,7 @@ import { viewChecks } from './features/viewChecks.ru';
 import { repeatResult } from './features/repeatResult.ru';
 import { waysToHelpTranslations } from './waysToHelpTranslations';
 import { morningBriefTranslations } from './morningBriefTranslations';
+import { sharedCheckTranslations } from './sharedCheckTranslations';
 import { bundledContentRu } from './bundledContent/ru';
 import { sessionHooks } from './features/sessionHooks.ru';
 import { mcpOAuthConsent } from './features/mcpOAuthConsent.ru';
@@ -23838,6 +23839,7 @@ settingsSession: {
   ...repeatResult,
   ...waysToHelpTranslations('ru'),
   ...morningBriefTranslations('ru'),
+  ...sharedCheckTranslations('ru'),
    ...bundledContentRu,
    sessionHooks,
    ...mcpOAuthConsent,

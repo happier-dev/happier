@@ -54,6 +54,7 @@ import { viewChecks } from './features/viewChecks.zh-Hans';
 import { repeatResult } from './features/repeatResult.zh-Hans';
 import { waysToHelpTranslations } from './waysToHelpTranslations';
 import { morningBriefTranslations } from './morningBriefTranslations';
+import { sharedCheckTranslations } from './sharedCheckTranslations';
 import { bundledContentZhHans } from './bundledContent/zh-Hans';
 import { sessionHooks } from './features/sessionHooks.zh-Hans';
 import { mcpOAuthConsent } from './features/mcpOAuthConsent.zh-Hans';
@@ -23520,6 +23521,7 @@ settingsSession: {
   ...repeatResult,
   ...waysToHelpTranslations('zh-Hans'),
   ...morningBriefTranslations('zh-Hans'),
+  ...sharedCheckTranslations('zh-Hans'),
    ...bundledContentZhHans,
    sessionHooks,
    ...mcpOAuthConsent,

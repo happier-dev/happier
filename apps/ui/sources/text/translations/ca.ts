@@ -54,6 +54,7 @@ import { viewChecks } from './features/viewChecks.ca';
 import { repeatResult } from './features/repeatResult.ca';
 import { waysToHelpTranslations } from './waysToHelpTranslations';
 import { morningBriefTranslations } from './morningBriefTranslations';
+import { sharedCheckTranslations } from './sharedCheckTranslations';
 import { bundledContentCa } from './bundledContent/ca';
 import { sessionHooks } from './features/sessionHooks.ca';
 import { mcpOAuthConsent } from './features/mcpOAuthConsent.ca';
@@ -22765,6 +22766,7 @@ La meva pregunta: `,
   ...repeatResult,
   ...waysToHelpTranslations('ca'),
   ...morningBriefTranslations('ca'),
+  ...sharedCheckTranslations('ca'),
    ...bundledContentCa,
    sessionHooks,
    ...mcpOAuthConsent,

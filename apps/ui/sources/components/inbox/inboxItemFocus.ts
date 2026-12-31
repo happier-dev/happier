@@ -23,6 +23,7 @@ import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '@happier-dev/pr
 import type { DiscussionAnchorV1 } from '@happier-dev/protocol/discussions/replyTargets';
 import { buildUsageSettingsRoutePath } from '@/components/settings/usage/usageRouteParams';
 import { createChartNoticeRoute, createNotifyMeOpenRoute } from '@/activity/actions/notifyMeOpenRoute';
+import { buildNumberCheckHref } from '@/components/workflows/checks/numberCheckRoute';
 
 export function inboxViewHref(view: InboxItemView): `/inbox?view=${InboxItemView}` {
     return `/inbox?view=${view}`;
@@ -146,6 +147,10 @@ export function resolveInboxNoticeOwnPageRoute(notice?: InboxNoticePageSource | 
     }
     if (source?.kind === 'host' && source.topic === 'shared_chart_check') {
         return createChartNoticeRoute(source.chartRef.artifactId, serverId);
+    }
+    // Who asks stands on the check they ask about, with the same answers.
+    if (source?.kind === 'host' && source.topic === 'shared_chart_check_consent' && source.event === 'asked') {
+        return buildNumberCheckHref({ ...source.checkRef, serverId });
     }
     if (serverId && source?.kind === 'host' && source.topic === 'managed_computer') {
         if (source.cause === 'spending_limit' || source.cause === 'unmatched_provider_resource') {

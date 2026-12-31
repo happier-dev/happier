@@ -49,11 +49,8 @@ export function useViewCheckBell(instance: WidgetInstanceV1 | null, name: string
                     }
                 }
             }
-            const [{ showViewCheckSheet }, { readSharedViewChecks }] = await Promise.all([
-                import('./ViewCheckSheet'), import('./sharedViewChecks'),
-            ]);
-            const shared = lifetime ? await readSharedViewChecks(artifactId, lifetime) : undefined;
-            if (!lifetime || lifetime.isCurrent()) showViewCheckSheet({ artifactId, name, shared });
+            const { showViewCheckSheet } = await import('./ViewCheckSheet');
+            if (!lifetime || lifetime.isCurrent()) showViewCheckSheet({ artifactId, name });
         },
     }, [artifactId, active, name, readCurrentSets, router]);
 }

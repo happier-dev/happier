@@ -52,6 +52,8 @@ import { CheckSendTo } from './CheckSendTo';
 import { CheckLooksChart } from './CheckToldChart';
 import { formatCheckNumber } from './checkFormat';
 import { CheckTells } from './CheckTells';
+import { CheckTellsOthers } from './CheckTellsOthers';
+import { SharedChecksOfChart } from './SharedCheckRows';
 import type { HostedCheckNowSigner } from './monitoringCheckNow';
 import { findMonitoringMetricCheck, monitoringMetricCheckActions, useMonitoringMetricCheckHistory, useMonitoringMetricChecks, type MetricCheckReading, type MetricCheckRow } from './monitoringMetricChecks';
 import { readNumberCheckDays, readNumberCheckFacts } from './numberCheckFacts';
@@ -131,6 +133,8 @@ function SavedNumberCheck(props: Readonly<{ metric: MetricCheckRow; lifetime: Se
         <NumberCheckDetail row={row} looks={looks} record={record} sealed={sealed} viewTitle={viewId ? viewTitle ?? metricCheckTitle(named) : null} looker={machine}
             channelOptions={channels.result?.kind === 'ready' ? channels.result.options : []}
             change={viewId ? { artifactId: viewId, lifetime, canApprove: readInstalledBrokerClient() !== null } : null}
+            others={viewId ? <><CheckTellsOthers checkRef={metric} scope={lifetime.scope} />
+                <SharedChecksOfChart artifactId={viewId} name={viewTitle ?? metricCheckTitle(named)} scope={lifetime.scope} /></> : null}
             onOpenView={viewId ? () => router.push(artifactViewRoute(viewId, { serverId })) : null}
             onOpenLook={route => router.push(admitInternalRouteHref(route))} onOpenWorkflow={() => router.push(resolveTriggerEditorHref({ automationId, triggerId, serverId }))} />
     </MetricCheckActionsContext.Provider>;
@@ -150,6 +154,8 @@ export function NumberCheckDetail(props: Readonly<{
     /** The computer that looks; null when the Home does. */
     looker: string | null;
     channelOptions: React.ComponentProps<typeof CheckSendTo>['options'];
+    /** Who else is told, and what other people keep on the same chart. */
+    others?: React.ReactNode;
     onOpenView: (() => void) | null;
     onOpenWorkflow: () => void;
     /** The Agent's own work on the crossing. */
@@ -320,6 +326,7 @@ export function NumberCheckDetail(props: Readonly<{
             </View>
             <View style={styles.workflow}><TextLinkButton testID="number-check.workflow" size="body" icon="tree-structure" trailingIcon="caret-right" label={t('viewChecks.openWorkflow')} onPress={props.onOpenWorkflow} /></View>
         </View></ItemGroup>
+        {props.others}
         {props.viewTitle || pause || goOn ? <ItemGroup title={t('viewChecks.settings')} testID="number-check.settings">
             {props.viewTitle ? <Item testID="number-check.view" title={t('viewChecks.looksAt')} subtitle={props.viewTitle} {...(props.onOpenView ? { onPress: props.onOpenView } : { mode: 'info' as const })} /> : null}
             {!stopped && (pause || goOn) ? <Item testID="number-check.paused-switch" title={t('viewChecks.paused')} showChevron={false} subtitle={paused ? pausedUntil ?? undefined : undefined}

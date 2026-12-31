@@ -6,7 +6,9 @@ import { afterEach, expect, it, vi } from 'vitest';
 
 import { encodeAnalyticsViewArtifact } from '@happier-dev/database-protocol/v1';
 import { ACP_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
+import { ANALYTICS_VIEW_ACTION_IDS, ANALYTICS_VIEWS_PLUGIN_ID } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
 import { WORKFLOW_ANOMALY_BACKTEST_ACTION_ID_V1, WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1 } from '@happier-dev/protocol/actions/actionIds';
+import type { AutomationSharedChartCheckV1 } from '@happier-dev/protocol/automations/automationApiV3';
 import { MachineAgentInventoryItemSchema } from '@happier-dev/protocol/capabilities/machineAgentInventory';
 import { PluginProjectedActionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionKey';
@@ -22,6 +24,7 @@ import { createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactSt
 import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { createProviderSettingsAccountHarness, createProviderSettingsHarness, installProviderSettingsRpcBoundary } from '@/dev/testkit/harness/providerSettingsHarness';
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
+import { createSharedChartCheckHttpBoundary } from '@/dev/testkit/harness/sharedChartCheckHttpBoundary';
 import { createWorkflowAutomationHttpBoundary } from '@/dev/testkit/harness/workflowAutomationHttpBoundary';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -93,10 +96,10 @@ async function restoreOrders(values: readonly number[], counted?: number, featur
         installedPackagesById: { [action.pluginId]: { id: action.pluginId, displayName: 'Data Views', version: '1.0.0', enabled: true,
             source: { kind: 'bundled', locator: action.pluginId }, occurrenceId, executionOrigin, sourceCustody, declaresContributionPoints: false } },
         agentsById: { claude: { id: 'claude', identity: BUNDLED_CANONICAL_AGENT_DECLARATIONS.claude!.identity } },
-        actionsById: { [buildQualifiedPluginContributionKey(action)]: PluginProjectedActionV2Schema.parse({ id: action.localId, pluginId: action.pluginId, occurrenceId, executionOrigin,
+        actionsById: Object.fromEntries([action, { pluginId: ANALYTICS_VIEWS_PLUGIN_ID, localId: ANALYTICS_VIEW_ACTION_IDS.readAdmission }].map(action => [buildQualifiedPluginContributionKey(action), PluginProjectedActionV2Schema.parse({ id: action.localId, pluginId: action.pluginId, occurrenceId, executionOrigin,
             title: 'Read series', scopes: ['global'], surfaces: ['ui', 'plugin'], execution: { target: 'daemon' }, dangerLevel: 'safe', readOnly: true, available: true,
             authorization: { generation: { targetGeneration: occurrenceId, desiredGeneration: occurrenceId, appliedGeneration: occurrenceId },
-                resourceSelections: [], scopedGrants: [], serviceAvailability: [], operatingSystemAuthorization: [] } }) } } }));
+                resourceSelections: [], scopedGrants: [], serviceAvailability: [], operatingSystemAuthorization: [] } })])) } }));
     rpc.intercept(RPC_METHODS.DAEMON_PLUGIN_ACTION_SCHEMAS_READ, () => ({ ok: true, inputSchema: { type: 'object' }, outputSchema: { type: 'object' } }));
     const availability = PluginAvailabilityActionHttpPathsV1;
     await account.restore({ accountId: 'orders-account', currentAccount: true, serverIdentityId: 'srv_orders', ...(features ? { features } : {}), httpAnswers: {
@@ -122,14 +125,33 @@ async function restoreOrders(values: readonly number[], counted?: number, featur
         return { status: response.status, body: await response.json() };
     } });
     for (const path of ['POST /v3/automations/query', 'GET /v3/automations', 'POST /v3/automations']) answer(path);
+    let shared: readonly AutomationSharedChartCheckV1[] = [];
+    let sharedRead: 'answers' | 'fails' | 'hangs' = 'answers';
+    account.home.answer(scope.serverId, 'GET /v3/automations/shared-chart-checks', { select: async () => {
+        if (sharedRead === 'hangs') await new Promise<never>(() => {});
+        return sharedRead === 'fails' ? { status: 500, body: { error: 'internal' } } : { body: { checks: shared } };
+    } });
     let unreadable = false;
+    let refusal: string | null = null;
     const boundary = await answerExternalActionAccountForHome(account.home, scope.serverId, { actionId: 'action.invoke', machineId: MACHINE, tokenEpoch: 0,
-        execute: () => { if (unreadable) throw new Error('The database is off'); return series; } });
+        execute: input => {
+            if (JSON.stringify(input).includes(`"${ANALYTICS_VIEW_ACTION_IDS.readAdmission}"`)) return refusal ? { kind: 'view-only', refusal } : { kind: 'runnable', requesterAccountId: scope.accountId };
+            if (unreadable) throw new Error('The database is off');
+            return series;
+        } });
     await answerExternalActionAccountForHome(account.home, scope.serverId, { actionId: 'action.options.resolve', machineId: MACHINE, tokenEpoch: 0,
         execute: () => ({ actionId: null, fieldPath: null, optionsSourceId: 'notifications.channels.available', options: [{ value: 'builtin:expo_push', label: 'Push notifications' }, { value: 'email', label: 'Email' }] }) });
     await account.publishMachines(scope.serverId, [createMachineFixture({ id: MACHINE, activeAt: Date.now(), accessClass: 'full', access: boundary.machine.access,
         installationId: boundary.machine.installationId, installationPublicKey: boundary.machine.installationPublicKey })]);
-    return { loseNumbers: () => { unreadable = true; }, answerSet: (id: string) => { for (const method of ['GET', 'PUT', 'PATCH', 'DELETE']) answer(`${method} /v3/automations/${id}`); } };
+    return { readShared: (next: typeof sharedRead) => { sharedRead = next; },
+        /** Somebody else keeps a check on this chart. */
+        shareCheck: (check: AutomationSharedChartCheckV1, readRefusal: string | null = null) => {
+            shared = [check];
+            refusal = readRefusal;
+            const consent = createSharedChartCheckHttpBoundary({ checkRef: check.checkRef, callerAccountId: scope.accountId, owns: false });
+            for (const [path, response] of Object.entries(consent.answers)) account.home.answer(scope.serverId, path, response);
+            return consent;
+        }, loseNumbers: () => { unreadable = true; }, answerSet: (id: string) => { for (const method of ['GET', 'PUT', 'PATCH', 'DELETE']) answer(`${method} /v3/automations/${id}`); } };
 }
 
 it('sets a check from the numbers it shows, and opens that same check again', async () => {
@@ -537,4 +559,97 @@ it('carries the statement preview reason from the Workflow Action to the caller'
     } finally {
         await hook.unmount();
     }
+});
+
+const SAMS_CHECK: AutomationSharedChartCheckV1 = { checkRef: { automationId: 'sams-check', triggerId: '5c1d5b1e-8f0e-4a53-9f0c-9a4f6a0f7f11' },
+    chartRef: { artifactId: ARTIFACT, revision: { headerVersion: 1, bodyVersion: 1 } }, checkOwner: { accountId: 'sam', displayName: 'Sam' } };
+const SAMS = `shared-check.${SAMS_CHECK.checkRef.triggerId}`;
+
+it('says whose check a shared chart has, lets the person ask to be told and stop it again, and make one of their own', async () => {
+    const orders = await restoreOrders([60, 62, 61, 64, 63, 47, 62]);
+    const consent = orders.shareCheck(SAMS_CHECK);
+    const app = await openApp();
+    await act(async () => showViewCheckSheet({ artifactId: ARTIFACT, name: 'Orders' }));
+    await app.until(() => app.text().includes('Tells only Sam'));
+    expect(app.find(SAMS)?.textContent).toContain('From Sam');
+    expect(app.find(`${SAMS}.words`)?.textContent).toBe('Only Sam can change it. You would hear that it happened, not the number.');
+    await app.press(`${SAMS}.ask`);
+    await app.until(() => app.text().includes('You asked Sam. No answer yet.'));
+    // Sam agreed meanwhile: the window reads it anew when it is opened again.
+    consent.set([{ accountId: 'orders-account', state: 'accepted', requestId: 'question-1' }]);
+    await act(async () => showViewCheckSheet({ artifactId: ARTIFACT, name: 'Orders' }));
+    await app.until(() => app.text().includes('Tells you too'));
+    const stops = () => [...document.querySelectorAll<HTMLElement>(`[data-testid="${SAMS}.stop"]`)];
+    await act(async () => stops().at(-1)!.click());
+    await app.until(() => consent.mutations.length === 2 && app.text().includes('Tells only Sam'));
+    expect(consent.mutations).toEqual([{ kind: 'ask' }, { kind: 'stop' }]);
+
+    const makeOwn = () => [...document.querySelectorAll<HTMLElement>(`[data-testid="${SAMS}.make-own"]`)].at(-1);
+    await app.until(() => makeOwn() && makeOwn()!.getAttribute('aria-disabled') !== 'true');
+    await act(async () => makeOwn()!.click());
+    await app.until(() => app.find('view-check.would'));
+    await app.type('view-check.limit-field', '55');
+    await app.press('view-check.submit');
+    await app.until(() => automations.creates.length === 1);
+    expect(automations.creates[0]).toMatchObject({ triggers: [{ trigger: { chartRef: SAMS_CHECK.chartRef } }] });
+});
+
+it('names nobody where the owner isn\'t shown, and says why there is no check of one\'s own', async () => {
+    const orders = await restoreOrders([60, 62, 61]);
+    const { checkOwner: _owner, ...unnamed } = SAMS_CHECK;
+    orders.shareCheck(unnamed, 'saved_query_access_denied');
+    const app = await openApp();
+    await act(async () => showViewCheckSheet({ artifactId: ARTIFACT, name: 'Orders' }));
+    await app.until(() => app.text().includes('its numbers can’t be read with your access'));
+    expect(app.text()).toContain('From somebody else');
+    expect(app.find(`${SAMS}.make-own`)).toBeNull();
+    expect(app.find(`${SAMS}.ask`)).not.toBeNull();
+});
+
+it('says what became of a question that didn\'t arrive, and of a check that is gone', async () => {
+    const orders = await restoreOrders([60, 62, 61]);
+    const consent = orders.shareCheck(SAMS_CHECK);
+    const app = await openApp();
+    await act(async () => showViewCheckSheet({ artifactId: ARTIFACT, name: 'Orders' }));
+    await app.until(() => app.text().includes('Tells only Sam'));
+    consent.refuse('notice_not_delivered');
+    await app.press(`${SAMS}.ask`);
+    await app.until(() => app.find(`${SAMS}.problem`));
+    expect(app.find(`${SAMS}.problem`)?.textContent).toBe('The question didn’t arrive. Try again.');
+    consent.refuse('check_not_found');
+    await app.press(`${SAMS}.ask`);
+    await app.until(() => app.text().includes('This check is gone.'));
+    expect(app.find(`${SAMS}.ask`)).toBeNull();
+});
+
+it.each(['fails', 'hangs'] as const)('opens and changes the person\'s own check while reading other people\'s %s', async sharedRead => {
+    const orders = await restoreOrders([60, 62, 61, 64, 63, 47, 62]);
+    orders.readShared(sharedRead);
+    const app = await openApp();
+    await act(async () => showViewCheckSheet({ artifactId: ARTIFACT, name: 'Orders' }));
+    if (sharedRead === 'hangs') {
+        await app.until(() => app.find('view-check.new'));
+        await app.press('view-check.new');
+    }
+    await app.until(() => app.find('view-check.would'));
+    await app.type('view-check.limit-field', '50');
+    await app.press('view-check.submit');
+    await app.until(() => automations.rows.size === 1 && !app.find('view-check.submit'));
+    const [id] = automations.rows.keys();
+    orders.answerSet(id!);
+
+    await act(async () => showViewCheckSheet({ artifactId: ARTIFACT, name: 'Orders' }));
+    await app.until(() => app.find('view-check.stop') && app.find('view-check.would'));
+    if (sharedRead === 'fails') {
+        await app.until(() => app.find('shared-checks.failed'));
+        expect(app.find('shared-checks.failed')?.textContent).toContain('Other people’s checks couldn’t be loaded');
+        orders.shareCheck(SAMS_CHECK);
+        orders.readShared('answers');
+        await app.press('shared-checks.retry');
+        await app.until(() => app.text().includes('Tells only Sam'));
+    }
+    await app.type('view-check.limit-field', '55');
+    await app.press('view-check.submit');
+    await app.until(() => automations.reconciles.length === 1 && !app.find('view-check.submit'));
+    expect(JSON.stringify(automations.rows.get(id!))).toContain('55');
 });

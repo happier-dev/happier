@@ -17,6 +17,7 @@ import { buildInboxItems, readFailedReceiptSession, selectInboxItemsForView, typ
 import { alertInboxNoticeDismissalFailure } from '@/components/inbox/noticeDismissalFailure';
 import { readDeploymentVersionAnswer, readDeploymentVersionQuestion } from '@/components/inbox/deploymentVersionQuestionNoticeText';
 import { reviewRequesterPrincipal } from '@/components/reviews/reviewRequesterPresentation';
+import { sharedCheckAskerAccountId } from '@/components/inbox/sharedCheckNoticeText';
 import { useSharePrincipalNames } from '@/components/sharing/sharePrincipalNames';
 import { useInboxApprovalTitles } from './useInboxApprovalTitles';
 import { useDeploymentVersionQuestionSubjects } from './useDeploymentVersionQuestionSubjects';
@@ -372,7 +373,8 @@ function useCreateInboxModel(
         for (const entry of openAccountNotices) {
             const accountId = reviewRequesterPrincipal(entry.header.reviewAttention?.requestedBy, profileScope?.serverId)?.accountId
                 ?? readDeploymentVersionQuestion(entry.header)?.askerAccountId
-                ?? readDeploymentVersionAnswer(entry.header)?.deciderAccountId;
+                ?? readDeploymentVersionAnswer(entry.header)?.deciderAccountId
+                ?? sharedCheckAskerAccountId(entry.header);
             if (accountId && accountId !== profileScope?.accountId) ids.add(accountId);
         }
         return [...ids].sort().map(accountId => ({ kind: 'account' as const, accountId }));

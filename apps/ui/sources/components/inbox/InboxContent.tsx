@@ -41,6 +41,7 @@ import { WayToHelpNotice } from '@/components/sessions/ways/WayToHelpNotice';
 import { readWayToHelp, wayQuestion } from '@/components/sessions/ways/wayToHelp';
 import { formatWorkSuggestionCopy } from '@/sync/ops/actions/workSuggestionCopy';
 import { MachineSignInAction, MachineSignInFailureLine, useMachineSignInConfirmation } from '@/components/inbox/cards/MachineSignInConfirm';
+import { SharedCheckAnswer, SharedCheckProblemLine, useSharedCheckQuestion, type SharedCheckQuestion } from '@/components/inbox/cards/SharedCheckAnswer';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
@@ -178,6 +179,8 @@ const InboxItemRow = React.memo(function InboxItemRow(props: Readonly<{
     /** A pending machine sign-in's answer; beneath the text on a phone's page, as the approval rows decide. */
     confirmMachineSignIn?: InboxModel['confirmMachineSignIn'];
     decideBelow?: boolean;
+    /** Somebody asks to be told by a check of this person: which check, and the two answers. */
+    sharedCheck?: SharedCheckQuestion;
     /** The page has room for a number's own curve under its row; the rail's popover keeps the row alone. */
     page: boolean;
     /** An Agent was asked to look into this row. */
@@ -221,9 +224,10 @@ const InboxItemRow = React.memo(function InboxItemRow(props: Readonly<{
     const source = item.sourceLabel ?? (item.source.displayName && item.source.displayName !== item.title ? item.source.displayName : null);
     const viewNotice = readNumberNoticeSource(noticeEntry?.header);
     const numberNotice = props.page ? viewNotice : null;
-    const numberScope = useActiveServerAccountScope(item.source.serverId, viewNotice !== null);
+    const numberScope = useActiveServerAccountScope(item.source.serverId, viewNotice !== null || item.sharedChartCheck !== undefined);
     // The Home can't name an encrypted Account's View in what it writes; this device can, so two alerts can be told apart.
-    const unnamedView = !said && viewNotice?.open?.kind === 'data_view' ? viewNotice.open.artifactId : undefined;
+    const unnamedView = item.sharedChartCheck?.chartRef.artifactId
+        ?? (!said && viewNotice?.open?.kind === 'data_view' ? viewNotice.open.artifactId : undefined);
     const [viewTitle] = useArtifactTitleProjections(numberScope, unnamedView === undefined ? NO_VIEWS : [unnamedView]);
     const fact = said ?? viewTitle;
     const curve = React.useMemo(() => numberNotice !== null && noticeEntry
@@ -243,12 +247,15 @@ const InboxItemRow = React.memo(function InboxItemRow(props: Readonly<{
             reminder={noticeEntry ? { entry: noticeEntry,
                 onSetReminder: (remindAt, signal) => props.setNoticeReminder(noticeEntry, remindAt, signal) } : undefined} />
     ) : undefined;
+    const sharedAnswer = props.sharedCheck ? <SharedCheckAnswer question={props.sharedCheck} testID={`inbox.item.${item.key}`} /> : null;
+    // Two answers need more room than the rail's popover or a phone has beside the words.
+    const answersBelow = props.decideBelow || !props.page;
     const openCheck = async (route: string) => { await markOpened(item); navigate(route); };
     const row = (onPress: () => unknown) => <InboxWorkRow testID={item.machineSignIn ? `inbox.machine-sign-in.${item.machineSignIn.managedId}`
         : item.focus.kind === 'execution_run' ? `inbox.run.${item.focus.id}`
         : item.focus.kind === 'managed_machine' ? `inbox.machine-deletion.${item.focus.id}` : `inbox.item.${item.key}`} title={way ? wayQuestion(way) : item.title}
         facts={[source, item.expectedDuring ? t('inbox.actionOperations.expectedDuring', { operation: item.expectedDuring.kind }) : null,
-            item.discussion && item.discussion.newMessageCount > 1 ? t('inbox.work.rows.newMessages', { count: item.discussion.newMessageCount }) : null, fact]}
+            item.discussion && item.discussion.newMessageCount > 1 ? t('inbox.work.rows.newMessages', { count: item.discussion.newMessageCount }) : null, props.sharedCheck?.chart, fact]}
         byline={byline}
         selected={props.selected} showDivider={props.showDivider && !framed} narrow={props.narrow}
         wrapNoticeCopy={framed ? true : item.wrapNoticeCopy}
@@ -263,8 +270,11 @@ const InboxItemRow = React.memo(function InboxItemRow(props: Readonly<{
         ) : curve ? <InboxNumberMark />
         : <Icon name={way ? 'eye' : item.focus.kind === 'execution_run' ? item.type === 'approval' ? 'hand' : 'play-circle' : GROUP_MARKS[inboxNeedsYouGroupOf(item) ?? item.type]} size={18}
             color={item.view === 'needs_you' ? theme.colors.state.attention.foreground : theme.colors.text.secondary} />}
-        trailingAccessory={noticeMenu ? framed ? undefined : noticeMenu : props.decideBelow ? undefined : signIn}
-        belowAccessory={signInFailure || (props.decideBelow && signIn) ? <>{signInFailure}{props.decideBelow ? signIn : null}</>
+        trailingAccessory={sharedAnswer && !answersBelow ? <>{sharedAnswer}{noticeMenu}</>
+            : noticeMenu ? framed ? undefined : noticeMenu : props.decideBelow ? undefined : signIn}
+        belowAccessory={props.sharedCheck?.problem || (sharedAnswer && answersBelow) ? <>
+            {props.sharedCheck?.problem ? <SharedCheckProblemLine problem={props.sharedCheck.problem} testID={`inbox.item.${item.key}.problem`} /> : null}
+            {answersBelow ? sharedAnswer : null}</> : signInFailure || (props.decideBelow && signIn) ? <>{signInFailure}{props.decideBelow ? signIn : null}</>
             : item.pluginSessionRows?.length ? (
             <InboxPluginSessionLines rows={item.pluginSessionRows} invoke={props.invokePluginSessionControl}
                 testID={`inbox.item.${item.key}.plugin_rows`} />
@@ -282,6 +292,12 @@ const InboxItemRow = React.memo(function InboxItemRow(props: Readonly<{
             itemKey={item.key} noticeId={item.source.id} actionRequestId={numberNotice.actionRequestId} sentence={fact ?? item.title} route={item.pageRoute} asked={props.investigated}
             serverId={item.source.serverId} phone={props.narrow} menu={noticeMenu} onOpen={() => { void open(); }} />
         : row(open);
+});
+
+/** Somebody asks to be told by one of this person's checks: only this row reads which check that is. */
+const InboxSharedCheckQuestionRow = React.memo(function InboxSharedCheckQuestionRow(props: React.ComponentProps<typeof InboxItemRow>) {
+    const question = props.item.sharedChartCheckConsent!;
+    return <InboxItemRow {...props} sharedCheck={useSharedCheckQuestion(question, props.item.source.serverId)} />;
 });
 
 /** Somebody asks this person: who and why as the row, then the questions to answer right here. */
@@ -545,8 +561,9 @@ function useInboxContentParts(props: InboxContentProps, segmentSize: number) {
             return <InboxAskedRequestRow key={item.key} item={item} request={asked} accountId={item.discussion.accountId} narrow={narrow}
                 selected={selected} showDivider={showDivider} navigate={navigate} onSelectItem={props.onSelectItem} />;
         }
+        const ItemRow = item.sharedChartCheckConsent?.event === 'asked' ? InboxSharedCheckQuestionRow : InboxItemRow;
         return (
-            <InboxItemRow key={item.key} item={item} narrow={narrow} page={page} investigated={investigatedKeys.has(item.key)} showDivider={showDivider}
+            <ItemRow key={item.key} item={item} narrow={narrow} page={page} investigated={investigatedKeys.has(item.key)} showDivider={showDivider}
                 selected={selected}
                 navigate={navigate} onSelectItem={props.onSelectItem} markOpened={model.markItemOpened} dismissNotice={dismissNotice}
                 setNoticeReminder={model.setAccountNoticeReminder}

@@ -8,6 +8,7 @@ import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import { classifyInboxSessionCandidate, readInboxSessionTopRequest, type InboxSessionPresentation } from '@/activity/presentation/buildInboxSessionPresentation';
 import { type AccountNoticeArtifact } from '@/sync/domains/artifacts/usageNoticeArtifacts';
 import { taskAskNoticeTitle } from './taskAskNoticeTitle';
+import { sharedCheckNoticeText, type SharedCheckNotice } from './sharedCheckNoticeText';
 import { isWorkSuggestionNoticeV1, projectAccountNoticeInboxItemV1, projectOpenUsageNoticeHeaderV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { rankPendingRequest, type PendingOccurrenceOrder, type PendingOccurrenceRank } from '@/activity/presentation/rankPendingOccurrences';
 import { compareInboxNeedsYouRanks, inboxNeedsYouRank } from './inboxItemSelection';
@@ -150,7 +151,7 @@ function classifyInboxExecutionRunWithOnceDeliveries(
 export function classifyInboxExecutionRunEntry(entry: InboxExecutionRun): InboxItemType | null {
     return classifyInboxExecutionRunWithOnceDeliveries(entry, readInboxExecutionRunOnceDeliveries(entry));
 }
-export type InboxItem = Readonly<{
+export type InboxItem = Readonly<SharedCheckNotice & {
     /** Exact readable operation explaining this existing health condition. */
     expectedDuring?: AccountNoticeArtifact['expectedDuring'];
     appearanceColor?: SessionAppearanceColor | null;
@@ -512,7 +513,8 @@ export function buildInboxItems(input: InboxItemsInput, previous: readonly Inbox
         const copy = entry.header.teamUsageBudget ? teamUsageBudgetNoticeText(entry.header.teamUsageBudget)
             : deploymentVersionQuestionNoticeText(entry.header, input.reviewRequesterNames, input.deploymentQuestionSubjects)
                 ?? deploymentVersionAnswerNoticeText(entry.header, input.reviewRequesterNames, input.deploymentQuestionSubjects)
-                ?? deploymentVersionResultNoticeText(entry.header, input.deploymentQuestionSubjects);
+                ?? deploymentVersionResultNoticeText(entry.header, input.deploymentQuestionSubjects)
+                ?? sharedCheckNoticeText(row, input.reviewRequesterNames);
         const limit = computer?.cause === 'spending_limit' ? computer.target : null;
         // A provider's own limit, else that of the Team or the Home which pays for all of them.
         const limitCopy = limit === null ? null : limit.period === 'month' && limit.providerId !== undefined ? 'monthlyLimit'
@@ -540,7 +542,7 @@ export function buildInboxItems(input: InboxItemsInput, previous: readonly Inbox
             ...(title ? { title } : {}),
             ...(copy ? { title: copy.title, context: copy.body, excerpt: copy.body } : {}),
             ...(computerContext ? { context: computerContext, excerpt: computerContext } : {}),
-            ...(computer ? { wrapNoticeCopy: true as const } : {}),
+            ...(computer || row.sharedChartCheckConsent ? { wrapNoticeCopy: true as const } : {}),
             ...(entry.expectedDuring ? { expectedDuring: entry.expectedDuring } : {}) });
     }
     if (input.discussions) {

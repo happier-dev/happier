@@ -47,7 +47,7 @@ import { CheckSendTo } from './CheckSendTo';
 import { CheckSettings, checkLooksText } from './CheckSettings';
 import { formatCheckDays, formatCheckNumber, formatCheckPeriod } from './checkFormat';
 import { stopMonitoringMetricCheck, type MetricCheckIdentity } from './monitoringMetricChecks';
-import type { SharedViewChecks } from './sharedViewChecks';
+import { SharedChecksPlace, useSharedViewChecks } from './SharedCheckRows';
 import { useCheckPreview, type CheckPreviewRead } from './useCheckPreview';
 import { checkMessageWith, defaultCheckTexts, useCheckEdit, type WindowCheckRecord } from './useCheckEdit';
 import { useHomeCheckLook, type HomeCheckLook } from './homeCheckLook';
@@ -63,7 +63,6 @@ type ViewCheckSheetProps = Readonly<{
     /** What the opening place calls the View, for one whose own name can't be read. */
     name?: string;
     existing?: ViewCheckSelection;
-    shared?: SharedViewChecks;
 }>;
 
 const ACCOUNT_INLINE = { scope: 'account_inline' } as const;
@@ -77,7 +76,7 @@ export const VIEW_CHECK_SHEET = {
 } as const satisfies Pick<CustomModalConfig, 'webPlacement' | 'chrome'>;
 
 /** The bell of a saved Data View: a new check, or the ones it already has. */
-export function showViewCheckSheet(props: Readonly<{ artifactId: string; name: string; shared?: SharedViewChecks }>): void {
+export function showViewCheckSheet(props: Readonly<{ artifactId: string; name: string }>): void {
     openViewCheckSheet(props);
 }
 
@@ -107,8 +106,8 @@ function ViewCheckSheet(props: ViewCheckSheetProps & CustomModalInjectedProps) {
     const opened = React.useRef<WindowCheckRecord | 'new' | null>(null);
     const routed = React.useRef(false);
     const router = useRouter();
-    const shared = props.shared?.checks ?? [];
-    const only = records.length === 1 && shared.length === 0 ? records[0]! : null;
+    const others = useSharedViewChecks(artifactId, activeLifetime?.scope ?? null, existing === undefined);
+    const only = records.length === 1 ? records[0]! : null;
     const listed = chosen === null ? only : records.find(({ set }) => set.automationId === chosen) ?? null;
     const picked = useOpenedHomeCheck(listed, artifactId, lifetime);
     const opening = listed !== null && picked === null;
@@ -122,18 +121,23 @@ function ViewCheckSheet(props: ViewCheckSheetProps & CustomModalInjectedProps) {
     }, [existing, read.status, picked, onClose, router]);
     const retired = existing ? !existing.accountLifetime.isCurrent() : false;
     const waitingForTitle = existing === undefined && title === undefined;
-    if (!retired && opened.current === null && read.status === 'ready' && !waitingForTitle) {
-        if (existing === undefined && (chosen === 'new' || (chosen === null && records.length === 0 && shared.length === 0))) opened.current = 'new';
+    // Somebody without a check of their own sees first whether there is one to be told by. They can start one meanwhile.
+    const waitingForOthers = existing === undefined && read.status === 'ready' && chosen === null && records.length === 0 && others.status === 'loading';
+    const place = (onMakeOwn?: () => void) => existing ? null
+        : <SharedChecksPlace others={others} name={name} scope={lifetime?.scope ?? null} offersOwn={records.length === 0} onMakeOwn={onMakeOwn} />;
+    if (!retired && opened.current === null && read.status === 'ready' && !waitingForOthers && !waitingForTitle) {
+        if (existing === undefined && (chosen === 'new' || (chosen === null && records.length === 0 && !others.shared?.checks.length))) opened.current = 'new';
         else if (picked?.kind === 'window') opened.current = picked;
     }
     if (retired || opened.current === null) {
         const status = retired || (existing && read.status === 'ready' && !listed) ? 'failed'
-            : read.status === 'ready' && (waitingForTitle || opening || existing) ? 'loading' : read.status;
-        return <CheckList {...props} name={name} status={status} retry={retired ? undefined : read.retry}
+            : read.status === 'ready' && (waitingForOthers || waitingForTitle || opening || existing) ? 'loading' : read.status;
+        return <CheckList {...props} others={place(() => choose('new'))} othersCount={others.shared?.checks.length ?? 0} canStart={waitingForOthers || records.length > 0} name={name} status={status}
+            retry={retired ? undefined : read.retry}
             records={picked?.kind === 'other' ? records.map(record => record.set.automationId === picked.set.automationId ? picked : record) : records} onChoose={choose} />;
     }
     const record = opened.current === 'new' ? null : opened.current;
-    return <CheckWindow key={record?.set.automationId ?? 'new'} {...props} name={name} record={record} lifetime={lifetime}
+    return <CheckWindow key={record?.set.automationId ?? 'new'} {...props} name={name} record={record} lifetime={lifetime} others={place()}
         onNew={existing ? undefined : () => { opened.current = 'new'; choose('new'); }} />;
 }
 
@@ -143,28 +147,29 @@ function CheckList(props: ViewCheckSheetProps & CustomModalInjectedProps & Reado
     status: 'loading' | 'ready' | 'failed';
     retry?: () => void;
     records: readonly ViewCheckRecord[];
+    /** What other people keep on this View, beneath the person's own. */
+    others?: React.ReactNode;
+    othersCount?: number;
+    canStart?: boolean;
     onChoose: (automationId: string) => void;
 }>) {
-    const { setChrome, onClose, status, retry, name, records } = props;
-    const sharedChecks = props.shared?.checks ?? [];
-    const count = records.length + sharedChecks.length;
+    const { setChrome, onClose, status, retry, name, records, othersCount = 0, canStart = false } = props;
+    const count = records.length + othersCount;
     const router = useRouter();
     const gutter = useFlowSheetGutterPx();
     React.useEffect(() => {
         setChrome?.({ kind: 'card', header: 'question', screenKey: 'list', title: status === 'ready' ? t('viewChecks.list') : t('viewChecks.open'),
             subtitle: status === 'ready' ? t('viewChecks.listLine', { name, count }) : name,
             footer: <ModalCardFooterActions cancel={{ onPress: onClose }} note={null}>
-                {status === 'ready' && sharedChecks.length === 0 ? <RoundButton testID="view-check.new" title={t('viewChecks.newCheck')} onPress={() => props.onChoose('new')} />
+                {canStart && status !== 'failed' ? <RoundButton testID="view-check.new" title={t('viewChecks.newCheck')} onPress={() => props.onChoose('new')} />
                     : status === 'failed' && retry ? <RoundButton testID="view-check.retry" title={t('common.retry')} onPress={retry} /> : null}
             </ModalCardFooterActions> });
-    }, [setChrome, onClose, status, retry, name, count, sharedChecks.length, props.onChoose]);
+    }, [setChrome, onClose, status, retry, name, count, canStart, props.onChoose]);
     if (status !== 'ready') return <View style={{ paddingHorizontal: gutter }}>
         <SurfaceStateCard testID="view-check.list-state" kind={status === 'failed' ? 'error' : 'loading'} size="line"
             title={t(status === 'failed' ? 'viewChecks.loadFailed' : 'common.loading')} />
     </View>;
-    return <ItemGroup header="none" surface="none">{sharedChecks.map(check => <Item
-        key={check.checkRef.triggerId} title={name} subtitle={check.checkOwner?.displayName} leftElement={<CheckBellGlyph />} />
-    )}{records.map(record => {
+    return <>{records.length === 0 ? null : <ItemGroup header="none" surface="none">{records.map(record => {
         const { set } = record;
         const title = record.kind === 'window' && record.value.limit !== null
             ? checkSentenceText(name, record.value.side, record.value.limit) : record.kind === 'sealed' ? name : describeAccountWorkflowLibraryRecord(set).name;
@@ -177,7 +182,7 @@ function CheckList(props: ViewCheckSheetProps & CustomModalInjectedProps & Reado
                 router.push({ pathname: '/workflows', params: { trigger: set.automationId,
                     ...(record.triggerId === null ? {} : { triggerId: record.triggerId }) } } as never);
             }} />;
-    })}</ItemGroup>;
+    })}</ItemGroup>}{props.others}</>;
 }
 
 function CheckBellGlyph() {
@@ -189,6 +194,7 @@ type CheckWindowProps = Pick<ViewCheckSheetProps, 'artifactId' | 'existing'> & C
     name: string;
     record: WindowCheckRecord | null;
     lifetime: ServerAccountScopeLifetime | null;
+    others?: React.ReactNode;
     onNew?: () => void;
 }>;
 
@@ -359,6 +365,7 @@ export function CheckForm(props: CheckWindowProps & Readonly<{
                 </View>
                 {record && props.onNew ? <TextLinkButton testID="view-check.another" size="meta" label={t('viewChecks.newCheck')} onPress={props.onNew} /> : null}
             </>}
+            {props.others}
         </View>
     </ListPresentationProvider></CorePluginUiPresentationScope>;
 }
