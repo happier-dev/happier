@@ -1,5 +1,6 @@
 import type { SessionFollowInputV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
-import { isHostAuthoredInputMeta } from '@happier-dev/session-core/messages';
+import { isHostAuthoredInputMeta, readHostFollowInputMeta } from '@happier-dev/session-core/messages';
+import { isSessionToolAnswerDeliveryMeta } from '@happier-dev/protocol/sessions/messages/sessionMessageMeta';
 import type { PendingMessage } from '@/sync/domains/state/storageTypes';
 import { readReturnedAnswerInputMeta } from './returnedAnswer';
 
@@ -22,6 +23,14 @@ export function followInputNeedsYou(input: SessionFollowInputV1): boolean {
 /** That a person wrote to a helper is told to the Agent; the person who did reads it in the App's own line. */
 export function isPersonWroteFollowInput(input: SessionFollowInputV1 | null): boolean {
     return input !== null && 'event' in input && input.event.kind === 'person_wrote';
+}
+
+/** What the App already says in a row of its own waits without a second one, until it can't be delivered. */
+export function isPendingToldElsewhere(message: PendingMessage): boolean {
+    return (isSessionToolAnswerDeliveryMeta(message.rawRecord?.meta)
+            || isPersonWroteFollowInput(readHostFollowInputMeta(message.rawRecord?.meta, message.pendingHostFollowInput)))
+        && message.pendingDeliveryStatus !== 'blocked'
+        && message.sendState !== 'failed';
 }
 
 /** An answer that goes along with the next turn and starts none itself. */

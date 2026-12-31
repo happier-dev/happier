@@ -1,4 +1,4 @@
-import { isNextTurnHostInput } from '@/sync/domains/session/input/hostAuthoredInput';
+import { isNextTurnHostInput, isPendingToldElsewhere } from '@/sync/domains/session/input/hostAuthoredInput';
 import { SCM_SESSION_REFRESH_INTERVAL_MS } from '@/scm/scmStatusSync';
 import { buildTeamCredentialModelPickerSections, retainedTeamModelUnavailableReason } from "@/components/sessions/modelPicker/buildTeamCredentialModelPickerSections";
 import { MachineRowMark } from '@/components/sessions/new/components/machineSelection/MachineSelectionRowAccessory';
@@ -6678,6 +6678,7 @@ export function useSessionComposerController({
             () => pendingMessages.filter((message) => isPendingMessageForRecipient(message, undefined)
                 // An answer the Home keeps stands on its request's own row.
                 && !message.pendingNativeAnswer
+                && !isPendingToldElsewhere(message)
                 && !isUnacknowledgedLocalPendingMessage(message)
                 && !isPendingTerminalTeamRefusal(message.pendingDeliveryStatus, message.pendingDeliveryBlockedReason)
                 && !isLaunchOwnedPendingMessage(message) && !isPendingMessageInDelivery(message)),

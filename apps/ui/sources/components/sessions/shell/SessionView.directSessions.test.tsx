@@ -8322,8 +8322,14 @@ describe('SessionView (direct sessions)', () => {
       { localId: 'queued-input', messageRole: 'user',
         content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Second' } } },
         status: 'queued', deliveryStatus: { status: 'queued' }, position: 1, createdAt: 3, updatedAt: 4 },
+      // The transcript says what the person wrote to a helper in a line of its own.
+      { localId: 'wrote-input', messageRole: 'user',
+        content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'for the Agent' } } },
+        hostFollowInput: { v: 1, delivery: 'wake', original: { sourceSessionId: 'page', sourceMessage: { localId: 'words', seq: 3 } }, event: { kind: 'person_wrote' } },
+        status: 'queued', deliveryStatus: { status: 'queued' }, position: 2, createdAt: 5, updatedAt: 6 },
     ] } });
     await act(async () => { await sync.fetchPendingMessages('s1'); });
+    expect(storage.getState().sessionPending.s1.messages).toHaveLength(3);
     await settleDirectSessionView();
     const { t } = await import('@/text');
     const text: string = findAgentInput(screen).props.connectionStatus?.text ?? '';
