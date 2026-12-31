@@ -75,7 +75,7 @@ import { projectSettledApprovalExecution } from '@happier-dev/protocol/actions/e
 import { PluginConnectedAccountAuthenticationV2Schema, type JsonValue } from '@happier-dev/protocol';
 import type { PluginServices, PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { PluginError } from '@happier-dev/plugin-sdk';
-import { ManagedBootstrapCredentialCreateV1Schema, ManagedControllerCurrentInputV1Schema, ManagedControllerReportV1Schema, ManagedControllerCredentialDeliveryReportV1Schema, ManagedControllerSubmitInputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { ManagedBootstrapCredentialCreateV1Schema, ManagedControllerCurrentInputV1Schema, ManagedControllerReportV1Schema, ManagedControllerCredentialDeliveryReportV1Schema, ManagedControllerResizeReportV1Schema, ManagedControllerSubmitInputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { MachineProvisionersListResultV1Schema } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { ManagedMachineV1Schema, ManagedMachinePublicFullV1Schema, ManagedOpaquePresetMachineV1Schema, type ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { AcquireResultV1Schema } from '@happier-dev/protocol/machines/managed/providerFactsV1';
@@ -2856,13 +2856,14 @@ describe('opaque managed preset admission', () => {
             result: { kind: 'refused', code: 'private_resize_refusal', nativeCause: { stderr: privateNativeResult } } },
             observation: { size: { cpuCores: 4 } }, nativeResult: { kind: 'bound', resource: {
                 value: { resource: privateInitialResource } } } });
-        await openManagedPresetCarrier({ machine: carrier.admission.machine,
-            presetContent: { content: prepared.report.presetContent, recipients: snapshot.recipients } }, hydrator);
+        const report = ManagedControllerResizeReportV1Schema.parse(prepared.report);
+        if (!('presetContent' in report)) throw new Error('Opaque resize report must retain its sealed snapshot');
+        const reported = { content: report.presetContent, recipients: snapshot.recipients };
+        await openManagedPresetCarrier({ machine: carrier.admission.machine, presetContent: reported }, hydrator);
 
         const restarted = createManagedPresetHydrator({ credentials: { token: carrier.token,
             encryption: { type: 'dataKey', machineKey: carrier.memberKey, publicKey: carrier.memberPublicKey } },
         serverUrl: 'https://home.example' });
-        const reported = { content: prepared.report.presetContent, recipients: snapshot.recipients };
         await openManagedPresetCarrier({ machine: carrier.admission.machine, presetContent: reported }, restarted);
 
         for (const [label, controllerHydrator, appSnapshot] of [
