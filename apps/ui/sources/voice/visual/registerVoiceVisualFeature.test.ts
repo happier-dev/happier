@@ -889,7 +889,6 @@ it.runIf(packagePresent)('ends the watch on the shared picture with Stop sharing
         binding.marks.present({ id: 'held', image: { width: 2, height: 1, scale: 1 }, uri: 'data:image/png;base64,AQID' });
         const started = feature.regionWatch.start(binding, () => () => {});
         expect(feature.regionWatch.read(binding)).toBeNull();
-        expect(feature.readWatches()).toEqual([]);
         feature.stopSharing();
         expect(await started).toBe('tool_cancelled');
         // The person ended it, so there is no result to announce.

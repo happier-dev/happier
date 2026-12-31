@@ -218,7 +218,6 @@ describe('shared Browser work in a Hosted call', () => {
                     })]);
                     await settleHostedVoiceEvents();
                     expect(outputs()).toBe(answered);
-                    expect(feature?.available && feature.readWatches()).toEqual([]);
                 } finally {
                     release.resolve();
                 }

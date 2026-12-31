@@ -974,7 +974,7 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
         expect(draft.feature.readWatches()).toEqual([]);
     });
 
-    it('lists a Browser tab Watch after its first text and stops only the named Watch', async () => {
+    it('names a Browser tab Watch before its first text and stops only the named Watch', async () => {
         storage.setState({ settingsScope: storage.getState().profileScope });
         expect(draft.shareAgain('see')).toBe(true);
         const build = createDeferred<{ status: 'finished'; runStatus: 'succeeded' }>();
@@ -984,7 +984,7 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
         const starting = start();
         await vi.waitFor(() => expect(draft.feature.browserWatch.isActive(selection)).toBe(true));
         expect(draft.feature.browserWatch.read(selection)).toBeNull();
-        expect(draft.feature.readWatches()).toEqual([{ id: 'build', kind: 'run' }]);
+        expect(draft.feature.readWatches()).toEqual([{ id: 'build', kind: 'run' }, { id: 'browser', kind: 'browser', label: 'Mail' }]);
         document.body.insertAdjacentHTML('beforeend', '<output id="boxes">12</output>');
         const boxes = document.querySelector('#boxes')!;
         expect((await starting).output).toMatchObject({ status: 'completed' });

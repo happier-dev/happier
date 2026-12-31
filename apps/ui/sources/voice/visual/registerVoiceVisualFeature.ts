@@ -957,11 +957,11 @@ export async function registerVoiceVisualFeature(
                 const label = about?.runTitle ?? (about?.address ? voiceHooks.readSessionName(about.address, 'requested') : undefined);
                 watches.push({ id, kind: session ? 'session' : 'run', ...(label ? { label } : {}) });
             }
-            if (browserWatchState && watchedBrowser && mounted.browserWatch.isActive(watchedBrowser)) {
+            if (watchedBrowser && mounted.browserWatch.isActive(watchedBrowser)) {
                 const label = resolveSharedBrowserViewName(readSharedBrowserView(watchedBrowser));
                 watches.push({ id: 'browser', kind: 'browser', label });
             }
-            if (regionWatchState && watchedRegion && regionWatch.isActive()) {
+            if (watchedRegion && regionWatch.isActive()) {
                 watches.push({ id: 'marked_region', kind: watchedRegion.area });
             }
             return watches;
