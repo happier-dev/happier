@@ -13939,6 +13939,7 @@ const machineDetailPageTranslations = { it: translated({
             },
             reasonsNumbered: {
                 open_pr: ({ number }: { number: number }) => `PR #${number} aperta`,
+                merged_clean: ({ number }) => `unito in #${number} · pulito`,
             },
             reasonsCounted: {
                 changed_files: ({ count }) => `${count} file ${count === 1 ? 'modificato' : 'modificati'}`,
@@ -14242,6 +14243,7 @@ const machineDetailPageTranslations = { it: translated({
             },
             worktrees: {
                 empty: "Nessun worktree su questa macchina.",
+                workingAgents: ({ agents, count }) => `${agents} ${count === 1 ? 'sta lavorando' : 'stanno lavorando'} qui`,
                 lead: ({ size,count }) => `${size} in ${count} worktree.`,
                 about: ({ count }) => `${count} ${count === 1 ? 'può essere eliminato' : 'possono essere eliminati'}. Ognuno dice perché resta o perché può andare.`,
                 find: "Trova un worktree o un branch",

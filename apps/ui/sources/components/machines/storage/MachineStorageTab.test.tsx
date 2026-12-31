@@ -1811,6 +1811,26 @@ describe('MachineStorageTab', () => {
         expect(screen.findByTestId('machine-storage-worktree-named')).not.toBeNull();
         expect(screen.findByTestId('machine-storage-worktree-unknown')).toBeNull();
     });
+    it('shows observed PR numbers and running Agent names on worktree rows with older rows still readable', async () => {
+        const tree = (id: string, reason: StorageItemV1['reason'], verdict: StorageItemV1['verdict']): StorageItemV1 => ({
+            ...item(id, id, GB, verdict, reason.code), reason,
+            kind: 'worktree', categoryId: 'worktrees', evidence: ['scm_registered_worktree'],
+            path: `/Users/leeroy/dev/project/.dev/worktree/${id}`,
+        });
+        const active = { code: 'in_use' as const, runningAgentIds: ['claude'] };
+        const multiple = { code: 'in_use' as const, runningAgentIds: ['claude', 'codex'] };
+        const { screen } = await mount({ id: 'storage', page: 'worktrees' }, {}, ({ method }) => method === RPC_METHODS.DAEMON_STORAGE_WORKTREES_LIST
+            ? { revision: 1, items: [tree('merged', { code: 'merged_clean', detail: { number: 309 } }, 'safe'),
+                tree('older-merge', { code: 'merged_clean' }, 'safe'), tree('active', active, 'keep'),
+                tree('multiple', multiple, 'keep'), tree('older-active', { code: 'in_use' }, 'keep')] } : undefined);
+        const row = (id: string) => screen.getTextContent(screen.findByTestId(`machine-storage-worktree-${id}`)!);
+        await vi.waitFor(async () => { await act(async () => {}); expect(screen.findByTestId('machine-storage-worktree-merged')).not.toBeNull(); });
+        expect(row('merged')).toContain('merged in #309 · clean');
+        expect(row('active')).toContain('Claude is working here');
+        expect(row('multiple')).toContain('Claude and Codex are working here');
+        expect(row('older-merge')).toContain(t('machineStorage.reasons.merged_clean'));
+        expect(row('older-active')).toContain(t('machineStorage.reasons.in_use'));
+    });
     it('refreshes mounted worktree evidence search when the language changes', async () => {
         await preloadTranslationsForSettings('fr');
         setPreferredLanguageFromSettings('fr');

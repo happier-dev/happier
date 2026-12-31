@@ -13975,6 +13975,7 @@ const machineDetailPageTranslations = { ru: translated({
             },
             reasonsNumbered: {
                 open_pr: ({ number }: { number: number }) => `открытый PR #${number}`,
+                merged_clean: ({ number }) => `влито в #${number} · чисто`,
             },
             reasonsCounted: {
                 changed_files: ({ count }) => `изменённые файлы: ${count}`,
@@ -14278,6 +14279,7 @@ const machineDetailPageTranslations = { ru: translated({
             },
             worktrees: {
                 empty: "На этой машине нет worktree.",
+                workingAgents: ({ agents, count }) => `${agents} ${count === 1 ? 'работает' : 'работают'} здесь`,
                 lead: ({ size, count }) => `${size} · worktree: ${count}.`,
                 about: ({ count }) => `Можно удалить: ${count}. У каждого указано, почему он остаётся или может уйти.`,
                 find: "Найти worktree или ветку",

@@ -44,12 +44,14 @@ export type StorageCleanupItem = Omit<StorageItemV1, 'size'> & Readonly<{
     referenceOwnerData?: JsonValue;
 }>;
 export type StorageCategoryItem = StorageCleanupItem & Readonly<{ categoryId: HappierStorageCategoryIdV1;
+    /** Private running Session attribution for the viewer-specific Worktrees row. */
+    runningWorktreeSessions?: readonly Readonly<{ requesterAccountId: string; agentId: string }>[];
     /** Category lifecycle presentation, stripped from the public item DTO. */
     categoryGroup?: Omit<StorageCategoryGroupV1, 'itemIds'>;
 }>;
 export type SizedStorageCategoryItem = StorageCategoryItem & Pick<StorageItemV1, 'size'>;
 export type StorageTrackedSession = Readonly<{ sessionId: string; cwd: string; running: boolean; stoppedAt?: number; archived?: boolean;
-    agentId?: string; nativeSessionId?: string }>;
+    agentId?: string; nativeSessionId?: string; requesterAccountId?: string }>;
 export type StoragePathUse = Readonly<{ reliable: boolean; paths: readonly string[];
     /** Cwd/workspace holds protect ordinary descendants; the worktree owner may exempt an exact child root. */
     cwdPaths?: readonly string[];

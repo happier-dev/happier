@@ -1,3 +1,4 @@
+import { z } from 'zod/mini';
 import { describe, expect, it } from 'vitest';
 import {
   HappierStorageSummaryV1Schema, MachineStorageCategoryListInputV1Schema, MachineStorageCategoryListResultV1Schema, MachineStorageSizeRefreshInputV1Schema,
@@ -23,6 +24,18 @@ const summary: HappierStorageSummaryV1 = {
 };
 
 describe('storage V1 contract', () => {
+  it('lets old and new Apps read Worktree rows from either Computer version', () => {
+    const oldReason = z.pick(storage.StorageReasonV1Schema, { code: true, detail: true });
+    const oldItem = z.strictObject({ ...StorageItemV1Schema.shape, reason: oldReason });
+    const older = { ...item, categoryId: 'worktrees', kind: 'worktree', verdict: 'keep', reason: { code: 'in_use' } };
+    const active = { ...older, reason: { ...older.reason, runningAgentIds: ['claude', 'codex'] } };
+    const merged = { ...older, verdict: 'safe', reason: { code: 'merged_clean', detail: { number: 309 } } };
+    expect(StorageItemV1Schema.parse(older)).toEqual(older);
+    expect(StorageItemV1Schema.parse(active)).toEqual(active);
+    expect(StorageItemV1Schema.parse(merged)).toEqual(merged);
+    expect(oldItem.parse(active)).toEqual(older);
+    expect(oldItem.parse(merged)).toEqual(merged);
+  });
   it('distinguishes a checked-out branch, a detached checkout, and an older Worktree row', () => {
     const worktree = { ...item, categoryId: 'worktrees', kind: 'worktree' };
     for (const worktreeBranch of ['feature/storage', null]) {

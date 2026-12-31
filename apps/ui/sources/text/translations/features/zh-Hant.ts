@@ -13847,6 +13847,7 @@ const machineDetailPageTranslations = { 'zh-Hant': translated({
             },
             reasonsNumbered: {
                 open_pr: ({ number }: { number: number }) => `未關閉的 PR #${number}`,
+                merged_clean: ({ number }) => `已合併至 #${number} · 無變更`,
             },
             reasonsCounted: {
                 changed_files: ({ count }) => `${count} 個已變更的檔案`,
@@ -14150,6 +14151,7 @@ const machineDetailPageTranslations = { 'zh-Hant': translated({
             },
             worktrees: {
                 empty: "這台機器上沒有工作樹。",
+                workingAgents: ({ agents }) => `${agents} 正在這裡工作`,
                 lead: ({ size, count }) => `${count} 個工作樹共 ${size}。`,
                 about: ({ count }) => `${count} 個可以刪除。每一個都說明了保留或可刪除的原因。`,
                 find: "尋找工作樹或分支",

@@ -32,7 +32,7 @@ import {
 import { StorageItemRow } from './StorageItemRow';
 import { StoragePileDock } from './StoragePileDock';
 import { renderStorageListState, StorageReadNotice } from './StorageReadNotice';
-import { describeStorageVerdict, storageEvidenceLabel } from './storageReasonPresentation';
+import { describeStorageVerdict, storageEvidenceLabel, storageWorktreeActivityLabel } from './storageReasonPresentation';
 import { StorageVolumeRow } from './StorageVolumes';
 import { describeStorageFailure, selectStorageHeadlineVolume } from './storageViewModel';
 
@@ -356,6 +356,8 @@ function WorktreeRow({ row, machineName, onCheckNow, ...layout }: Pick<
     ...(used === undefined ? [] : [t('machineStorage.page.used', { when: formatShortRelativeTimeAt(used, Date.now(), 'long') })]),
   ].join(' · ');
   const needsCheck = row.verdict === 'check';
+  const activity = row.reason.code === 'in_use' ? undefined : storageWorktreeActivityLabel(row.reason);
+  const notice = needsCheck ? failureText || reason || chip.detail : activity ? evidence : undefined;
   return (
     <StorageItemRow
       {...layout}
@@ -364,7 +366,7 @@ function WorktreeRow({ row, machineName, onCheckNow, ...layout }: Pick<
       qualifier={row.reason.code === 'main_checkout' ? t('machineStorage.reasons.main_checkout') : undefined}
       evidence={evidence}
       evidenceIcon={row.worktreeBranch === undefined ? undefined : 'git-branch'}
-      notice={needsCheck ? failureText || reason || chip.detail : undefined}
+      notice={activity ? [activity, notice].filter(Boolean).join(' · ') : notice}
       bytes={row.size.allocatedBytes}
       atLeast={row.size.atLeast}
       freesBytes={row.size.freesBytes}

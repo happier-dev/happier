@@ -1,5 +1,5 @@
 import type { ScmWorktreeEnrichmentEntry } from '@happier-dev/protocol/scm';
-import type { StorageCategoryVerdict } from '../categories/types';
+import type { StorageCategoryVerdict, StorageWorktree } from '../categories/types';
 import { check } from '../categories/filesystem';
 
 export type WorktreeVerdictFacts = Readonly<{
@@ -8,7 +8,7 @@ export type WorktreeVerdictFacts = Readonly<{
     inUse: boolean | 'unknown';
     scm?: ScmWorktreeEnrichmentEntry;
     draft: 'present' | 'absent' | 'unknown';
-    pullRequest: 'open' | 'none' | 'unknown';
+    pullRequest: StorageWorktree['pullRequestState'];
     pullRequestNumber?: number;
 }>;
 
@@ -35,18 +35,20 @@ export function worktreeVerdict(facts: WorktreeVerdictFacts): StorageCategoryVer
     const scm = facts.scm;
     if (facts.inUse === 'unknown') return unavailable('worktree_use_unavailable');
     if (facts.draft === 'unknown') return unavailable('worktree_draft_unavailable');
-    if (facts.pullRequest === 'unknown') return unavailable('worktree_pull_request_unavailable');
+    if (facts.pullRequest === undefined) return unavailable('worktree_pull_request_unavailable');
     if (!scm || scm.changeCount === undefined || scm.ahead === undefined || scm.upstream === undefined
         || scm.upstreamGone === undefined || !scm.headOid) return unavailable('worktree_git_unavailable');
     // Ahead is measured against a remote upstream or against remote refs. A default branch
     // can refine the reason to "merged"; it is unnecessary when every commit is published.
     const code = scm.mergedIntoDefault ? 'merged_clean' : scm.upstreamGone ? 'branch_gone' : 'clean_pushed';
+    const number = code === 'merged_clean' && facts.pullRequest === 'merged' ? facts.pullRequestNumber : undefined;
+    const detail = {
+        ...(mergedByPatchId ? { mergedByPatchId: true } : {}),
+        ...(number !== undefined ? { number } : {}),
+    };
     return {
         verdict: 'safe',
-        reason: {
-            code,
-            ...(mergedByPatchId && code === 'merged_clean' ? { detail: { mergedByPatchId: true } } : {}),
-        },
+        reason: { code, ...(Object.keys(detail).length > 0 ? { detail } : {}) },
         collectable: true,
     };
 }

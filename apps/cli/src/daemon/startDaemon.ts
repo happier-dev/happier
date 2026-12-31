@@ -154,7 +154,7 @@ import { createMachineSessionProjectReclassification, subscribeMachineSessionPro
 import { subscribeActiveProjectAccountRowsSnapshot } from '@/workspaces/projectAccountRows';
 import { getServerProfile, resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
 import { reconcileAgentRuntimeRestartDisposition } from './sessions/reconcileAgentRuntimeRestartDisposition';
-import { findTrackedSessionByHappySessionId } from './sessionEncryption/requesterSessionAccountContextCustody';
+import { findTrackedSessionByHappySessionId, readSessionAccountId } from './sessionEncryption/requesterSessionAccountContextCustody';
 import { createDaemonSessionHandoffMetadataBridge } from './sessions/createDaemonSessionHandoffMetadataBridge';
 import { startDaemonHeartbeatLoop } from './lifecycle/heartbeat';
 
@@ -4008,7 +4008,9 @@ export async function startDaemon(
           const agentId = resolveTrackedSessionRuntimeAgentId(tracked);
           const nativeSessionId = (agentId && resolveVendorResumeIdFromSessionMetadata(agentId, tracked.happySessionMetadataFromLocalWebhook))
             || tracked.vendorResumeId;
-          return [{ sessionId: tracked.happySessionId, cwd, running: true, ...(agentId ? { agentId } : {}),
+          return [{ sessionId: tracked.happySessionId, cwd, running: true,
+            requesterAccountId: readSessionAccountId(tracked) ?? target.custodianAccountId,
+            ...(agentId ? { agentId } : {}),
             ...(nativeSessionId ? { nativeSessionId } : {}) }];
         });
         const readProjects = () => {

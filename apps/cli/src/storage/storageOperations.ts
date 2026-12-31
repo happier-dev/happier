@@ -69,6 +69,13 @@ export function isListedStorageItem(
     return item.retirementKind !== 'common' && isStorageItemVisible(item, scope);
 }
 
+function publicWorktreeItem(item: SizedStorageCategoryItem, actor: StorageOperationActor): StorageItemV1 {
+    if (!item.runningWorktreeSessions) return publicStorageItem(item);
+    const runningAgentIds = [...new Set(item.runningWorktreeSessions.filter(session => isStorageItemVisible(session, actor))
+        .map(session => session.agentId))].sort();
+    return publicStorageItem(runningAgentIds.length > 0 ? { ...item, reason: { ...item.reason, runningAgentIds } } : item);
+}
+
 function assertStorageItemVisible(item: StorageCleanupItem, actor: StorageOperationActor): void {
     if (!isStorageItemVisible(item, actor)) throw Object.assign(new Error('Storage item is not owned by this Account'), { code: 'unauthorized' });
 }
@@ -649,7 +656,7 @@ export function createStorageOperations(input: Readonly<{
             const current = worktreeItems(input.readSizedItems(), actor).filter(item => (!request.projectId || item.projectIds?.includes(request.projectId))
                 && (!request.filter || item.verdict === request.filter));
             const incomplete = input.readIncomplete().filter(issue => issue.categoryId === 'worktrees');
-            await assertActor(actor); return { revision: input.revision(), items: current.map(publicStorageItem),
+            await assertActor(actor); return { revision: input.revision(), items: current.map(item => publicWorktreeItem(item, actor)),
                 ...(incomplete.length ? { incomplete } : {}) };
         },
         async suggestionsList(request: MachineStorageSuggestionsListInputV1, { actor }: ActorOptions) {
@@ -750,7 +757,7 @@ export function createStorageOperations(input: Readonly<{
             // must remain visible to the next watch rather than being consumed here.
             return { ...current, pile: projection.result.summary, pileRevision: projection.contentRevision,
                 itemsRevision: detailRevision(actor, 'items', {
-                    worktrees: worktreeItems(candidates, actor).map(item => ({ item: publicStorageItem(item), projectIds: item.projectIds })),
+                    worktrees: worktreeItems(candidates, actor).map(item => ({ item: publicWorktreeItem(item, actor), projectIds: item.projectIds })),
                     suggestions: eligibleSuggestions,
                 }),
                 ...summarySuggestionPreview(eligibleSuggestions),

@@ -13940,6 +13940,7 @@ const machineDetailPageTranslations = { de: translated({
             },
             reasonsNumbered: {
                 open_pr: ({ number }: { number: number }) => `offener PR #${number}`,
+                merged_clean: ({ number }) => `in #${number} gemergt · sauber`,
             },
             reasonsCounted: {
                 changed_files: ({ count }) => `${count} geänderte ${count === 1 ? 'Datei' : 'Dateien'}`,
@@ -14243,6 +14244,7 @@ const machineDetailPageTranslations = { de: translated({
             },
             worktrees: {
                 empty: "Keine Worktrees auf diesem Computer.",
+                workingAgents: ({ agents, count }) => `${agents} ${count === 1 ? 'arbeitet' : 'arbeiten'} hier`,
                 lead: ({ size, count }) => `${size} in ${count} ${count === 1 ? 'Worktree' : 'Worktrees'}.`,
                 about: ({ count }) => `${count} ${count === 1 ? 'kann' : 'können'} gelöscht werden. Bei jedem steht, warum er bleibt oder weg kann.`,
                 find: "Worktree oder Branch suchen",

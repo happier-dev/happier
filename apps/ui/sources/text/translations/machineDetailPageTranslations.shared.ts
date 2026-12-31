@@ -1554,6 +1554,7 @@ export const english = {
         /** A reason with the number the machine counted ("Keep · 3 changed files"). */
         reasonsNumbered: {
             open_pr: ({ number }: { number: number }) => `open PR #${number}`,
+            merged_clean: ({ number }: { number: number }) => `merged in #${number} · clean`,
         },
         reasonsCounted: {
             changed_files: ({ count }: { count: number }) => `${count} changed ${count === 1 ? 'file' : 'files'}`,
@@ -1857,6 +1858,7 @@ export const english = {
         },
         worktrees: {
             empty: "No worktrees on this machine.",
+            workingAgents: ({ agents, count }: { agents: string; count: number }) => `${agents} ${count === 1 ? 'is' : 'are'} working here`,
             lead: ({ size, count }: { size: string; count: number }) => `${size} in ${count} ${count === 1 ? 'worktree' : 'worktrees'}.`,
             about: ({ count }: { count: number }) => `${count} can be deleted. Each one says why it stays or why it can go.`,
             find: 'Find a worktree or branch',

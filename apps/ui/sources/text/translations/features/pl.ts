@@ -13966,6 +13966,7 @@ const machineDetailPageTranslations = { pl: translated({
             },
             reasonsNumbered: {
                 open_pr: ({ number }: { number: number }) => `otwarty PR #${number}`,
+                merged_clean: ({ number }) => `scalone w #${number} · czyste`,
             },
             reasonsCounted: {
                 changed_files: ({ count }) => `zmienione pliki: ${count}`,
@@ -14269,6 +14270,7 @@ const machineDetailPageTranslations = { pl: translated({
             },
             worktrees: {
                 empty: "Brak worktree na tej maszynie.",
+                workingAgents: ({ agents, count }) => `${agents} ${count === 1 ? 'pracuje' : 'pracują'} tutaj`,
                 lead: ({ size, count }) => `${size} · worktree: ${count}.`,
                 about: ({ count }) => `Do usunięcia: ${count}. Przy każdym widać, dlaczego zostaje lub może zniknąć.`,
                 find: "Znajdź worktree lub gałąź",

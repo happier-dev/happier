@@ -119,6 +119,8 @@ export const StorageReasonV1Schema = lazyZodSchema(() => z.object({
   ]),
   // Presentation-only structured facts, never provider-native or executable content.
   detail: z.optional(detailFacts()),
+  // Worktree rows carry only viewer-visible Agents. Older readers strip this presentation field.
+  runningAgentIds: z.optional(z.array(z.string().check(z.minLength(1)))),
 }));
 export type StorageReasonV1 = z.infer<typeof StorageReasonV1Schema>;
 

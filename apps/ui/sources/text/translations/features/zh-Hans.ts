@@ -13826,6 +13826,7 @@ const machineDetailPageTranslations = { 'zh-Hans': translated({
             },
             reasonsNumbered: {
                 open_pr: ({ number }: { number: number }) => `未关闭的 PR #${number}`,
+                merged_clean: ({ number }) => `已合并到 #${number} · 无更改`,
             },
             reasonsCounted: {
                 changed_files: ({ count }) => `${count} 个已更改的文件`,
@@ -14129,6 +14130,7 @@ const machineDetailPageTranslations = { 'zh-Hans': translated({
             },
             worktrees: {
                 empty: "此机器上没有工作树。",
+                workingAgents: ({ agents }) => `${agents} 正在此处工作`,
                 lead: ({ size, count }) => `${count} 个工作树共 ${size}。`,
                 about: ({ count }) => `${count} 个可以删除。每一个都说明了保留或可删除的原因。`,
                 find: "查找工作树或分支",

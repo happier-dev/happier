@@ -13964,6 +13964,7 @@ const machineDetailPageTranslations = { fr: translated({
             },
             reasonsNumbered: {
                 open_pr: ({ number }: { number: number }) => `PR #${number} ouverte`,
+                merged_clean: ({ number }) => `fusionné dans #${number} · propre`,
             },
             reasonsCounted: {
                 changed_files: ({ count }) => `${count} ${count < 2 ? 'fichier modifié' : 'fichiers modifiés'}`,
@@ -14267,6 +14268,7 @@ const machineDetailPageTranslations = { fr: translated({
             },
             worktrees: {
                 empty: "Aucun worktree sur cette machine.",
+                workingAgents: ({ agents, count }) => `${agents} ${count === 1 ? 'travaille' : 'travaillent'} ici`,
                 lead: ({ size, count }) => `${size} dans ${count} ${count < 2 ? 'worktree' : 'worktrees'}.`,
                 about: ({ count }) => `${count} ${count < 2 ? 'peut être supprimé' : 'peuvent être supprimés'}. Chacun indique pourquoi il reste ou peut partir.`,
                 find: "Trouver un worktree ou une branche",

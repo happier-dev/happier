@@ -13886,6 +13886,7 @@ const machineDetailPageTranslations = { ja: translated({
             },
             reasonsNumbered: {
                 open_pr: ({ number }: { number: number }) => `オープンな PR #${number}`,
+                merged_clean: ({ number }) => `#${number} でマージ済み · 変更なし`,
             },
             reasonsCounted: {
                 changed_files: ({ count }) => `変更されたファイル ${count} 件`,
@@ -14189,6 +14190,7 @@ const machineDetailPageTranslations = { ja: translated({
             },
             worktrees: {
                 empty: "このマシンにワークツリーはありません。",
+                workingAgents: ({ agents }) => `${agents} がここで作業中`,
                 lead: ({ size, count }) => `${count} 個のワークツリーに ${size}。`,
                 about: ({ count }) => `${count} 個を削除できます。それぞれに残す理由や削除できる理由が表示されます。`,
                 find: "ワークツリーまたはブランチを検索",

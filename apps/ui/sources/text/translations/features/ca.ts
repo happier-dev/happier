@@ -13931,6 +13931,7 @@ const machineDetailPageTranslations = { ca: translated({
             },
             reasonsNumbered: {
                 open_pr: ({ number }: { number: number }) => `PR #${number} oberta`,
+                merged_clean: ({ number }) => `fusionat al #${number} · net`,
             },
             reasonsCounted: {
                 changed_files: ({ count }) => `${count} ${count === 1 ? 'fitxer modificat' : 'fitxers modificats'}`,
@@ -14234,6 +14235,7 @@ const machineDetailPageTranslations = { ca: translated({
             },
             worktrees: {
                 empty: "No hi ha arbres de treball en aquesta màquina.",
+                workingAgents: ({ agents, count }) => `${agents} ${count === 1 ? 'treballa' : 'treballen'} aquí`,
                 lead: ({ size, count }) => `${size} en ${count} ${count === 1 ? 'worktree' : 'worktrees'}.`,
                 about: ({ count }) => `${count} es ${count === 1 ? 'pot' : 'poden'} eliminar. Cadascun diu per què es queda o per què pot marxar.`,
                 find: "Cerca un worktree o una branca",
