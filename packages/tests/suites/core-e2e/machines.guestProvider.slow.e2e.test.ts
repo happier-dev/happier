@@ -1,3 +1,4 @@
+import { PendingActivationFailureDetailsV1Schema } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
 // @happier-test-required-tools docker
 import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
@@ -21,18 +22,20 @@ import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessi
 import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
 import { enrollAtAppSignIn } from '../../src/testkit/enrollAtAppSignIn';
-import { createIsolatedFakeClaudeControlShim, FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS, waitForFakeClaudeInvocation, waitForFakeClaudeUserText } from '../../src/testkit/fakeClaude';
+import { createIsolatedFakeClaudeControlShim, FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS, fakeClaudeEchoResponseText, readFakeClaudeLogEvents, waitForFakeClaudeInvocation, waitForFakeClaudeUserText } from '../../src/testkit/fakeClaude';
 import { createTempDirHandle } from '../../src/testkit/fs/tempDir';
 import { joinSessionStart } from '../../src/testkit/joinSessionStart';
 import { createOwnAcpAgent } from '../../src/testkit/ownAcpAgent';
+import { listPendingQueueV2 } from '../../src/testkit/pendingQueueV2';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { fetchSessionV2 } from '../../src/testkit/sessions';
 import { createUserScopedSocketCollector } from '../../src/testkit/socketClient';
 import { startTeamSetupFFixture } from '../../src/testkit/teamSetupF';
-import { waitFor } from '../../src/testkit/timing';
+import { waitFor, waitForApi } from '../../src/testkit/timing';
 
 const MODEL_ID = 'guest-model';
 const SECOND_MODEL_ID = 'guest-second-model';
+const PUBLIC_MODEL_ID = 'guest-public-model';
 const PUBLIC_BASE_URL = 'https://1.1.1.1';
 const sha256 = (value: string) => createHash('sha256').update(value).digest('hex');
 const AGENT = { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } as const;
@@ -76,6 +79,7 @@ async function exerciseGuestProvider(mode: 'plain' | 'encrypted', journey: 'star
     observeActionRequests: true, advertiseRequestObservationEndpoint: true, captureUpgradedMessages: true });
   onTestFinished(() => fixture.stop());
   const vendor = await createIsolatedFakeClaudeControlShim({ testDir, logFullStdin: true,
+    ...(journey === 'provider' ? { scenario: 'echo-user-text' } : {}),
     captureEnvironmentKeys: ['ANTHROPIC_BASE_URL', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_API_KEY', 'HAPPIER_SESSION_PROVIDER_KEY_1'] });
 
   type Person = Awaited<ReturnType<typeof fixture.createAccount>>;
@@ -249,12 +253,12 @@ async function exerciseGuestProvider(mode: 'plain' | 'encrypted', journey: 'star
 
   const send = async (execute: Person['executeAsPerson'], sessionId: string, message: string) =>
     expect(await settle(execute('session.message.send', { sessionId, message, reply: 'none' }), message)).toMatchObject({ status: 'accepted' });
-  const start = async (execute: Person['executeAsPerson'], providerConnectionId?: typeof connectionId) => {
+  const start = async (execute: Person['executeAsPerson'], providerConnectionId?: typeof connectionId, modelId = MODEL_ID) => {
     const started = SessionSpawnNewActionResultV1Schema.parse(await settle(joinSessionStart({ executeAsPerson: execute }, machine.target.serverId,
       await execute('session.spawn_new', { executionTarget: machine.target, directory: { kind: 'path', path: machine.workspaceDir },
         agentTarget: AGENT, permissionMode: 'read-only', approvalProfileId: null,
         ...(providerConnectionId ? { modelSelection: { v: 2, updatedAt: Date.now(), ref: { source: 'account_provider_connection',
-          agentTargetKey: AGENT_TARGET_KEY, providerConnectionId, modelId: MODEL_ID } } } : {}),
+          agentTargetKey: AGENT_TARGET_KEY, providerConnectionId, modelId } } } : {}),
         connectedServices: { v: 2, bindingsByServiceId: {} }, terminal: { mode: 'plain' } })), 'Start'));
     if (started.type !== 'success') throw new Error(`Start returned ${JSON.stringify(started)}`);
     return started.sessionId;
@@ -265,6 +269,23 @@ async function exerciseGuestProvider(mode: 'plain' | 'encrypted', journey: 'star
     const texts = await Promise.all((await readdir(logs)).filter(name => name.endsWith('.log')).map(name => readFile(join(logs, name), 'utf8')));
     return texts.flatMap(text => text.split('\n').flatMap((line, index, lines) =>
       /selection unavailable|daemon service request failed/.test(line) ? [lines.slice(index, index + 12).join('\n')] : [])).slice(-4);
+  };
+  const scopedLaunchRefusalStages = async (sessionId: string) => {
+    const logs = join(machine.homeDir, 'logs');
+    const contents = await Promise.all([
+      machine.daemon.proc.stdoutPath, machine.daemon.proc.stderrPath,
+      ...(await readdir(logs)).filter(name => name.endsWith('.log')).map(name => join(logs, name)),
+    ].map(path => readFile(path, 'utf8').catch(() => '')));
+    const stages = contents.flatMap(text => text.split(/Scoped Session (?:launch refused|[^\n]*?could not be reopened)/)
+      .slice(1).flatMap(entry => [...entry.slice(0, 360).matchAll(/"(stage|reason|spawnErrorCode|refusal|status)"\s*:\s*"([a-z0-9._-]+)"/gi)]
+        .map(([, key, value]) => [key, value])));
+    const activation = fixture.requestProxy?.entries().flatMap(entry => {
+      const url = new URL(entry.path, fixture.server.baseUrl);
+      if (url.pathname !== `/v2/sessions/${sessionId}/pending/activation/fail`) return [];
+      const details: unknown = JSON.parse(url.searchParams.get('failureDetails') ?? 'null');
+      return [{ status: entry.statusCode, reason: PendingActivationFailureDetailsV1Schema.safeParse(details).data?.runtimeReason }];
+    });
+    return { stages, activation };
   };
   /** A background Agent of the guest's Session works on the guest's own Provider: the Session's, or the one chosen for it. */
   const delegate = async (execute: Person['executeAsPerson'], sessionId: string, seen: readonly string[], chosen?: typeof connectionId) => {
@@ -372,10 +393,39 @@ async function exerciseGuestProvider(mode: 'plain' | 'encrypted', journey: 'star
 
   // One with a public address, on for all of the guest's own computers. Its models are typed in, so nothing calls the address.
   const publicConnectionId = ProviderConnectionIdSchema.parse('pc_guest_public');
+  const publicKey = `guest-public-provider-key-${randomUUID()}`;
+  const publicSecret = PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1['secrets.create'].parse(
+    await settle(guest.executeAsPerson('secrets.create', { name: 'Guest public Provider key', kind: 'apiKey', value: publicKey }), 'Public key save'));
   expect(await settle(guest.executeAsPerson('providers.connections.create_custom', { action: 'createCustom', connectionId: publicConnectionId,
-    savedSecretId: secretRef, enable: true, manualModels: [{ id: MODEL_ID }], template: normalizeCustomProviderTemplateV1({ name: 'Guest public Provider',
+    savedSecretId: publicSecret.secretRef, enable: true, manualModels: [{ id: PUBLIC_MODEL_ID }], template: normalizeCustomProviderTemplateV1({ name: 'Guest public Provider',
       protocol: 'anthropic', baseUrl: PUBLIC_BASE_URL, credentialStyle: 'bearer', catalog: 'manual' }) }), 'Public Provider save'))
     .toMatchObject({ status: 'success' });
+
+  const privateProvider = { baseUrl: provider.baseUrl, key, modelId: MODEL_ID };
+  const publicProvider = { baseUrl: PUBLIC_BASE_URL, key: publicKey, modelId: PUBLIC_MODEL_ID };
+  // Match the exact input to its Agent invocation. A Provider being started does not prove that it received this turn.
+  const answerFromProvider = async (message: string, expected: typeof privateProvider) => {
+    const input = await waitForFakeClaudeUserText(vendor.logPath, text => text.includes(message));
+    const inputEvent = (await readFakeClaudeLogEvents(vendor.logPath)).find(event => event.type === 'sdk_stdin' && event.userText === input);
+    if (typeof inputEvent?.invocationId !== 'string') throw new Error(`No Agent invocation for "${message}"`);
+    const invocation = await waitForFakeClaudeInvocation(vendor.logPath, event => event.invocationId === inputEvent.invocationId);
+    expect(invocation.argv, message).toContain(expected.modelId);
+    const launch = JSON.stringify(invocation);
+    expect(launch, message).toContain(sha256(new URL(expected.baseUrl).href));
+    expect(launch.split(sha256(expected.key)), message).toHaveLength(2);
+    return { text: fakeClaudeEchoResponseText(input), invocationId: inputEvent.invocationId };
+  };
+  const showsAnswer = async (read: () => string, answer: string, context: string) => {
+    await waitFor(() => read().includes(answer), { timeoutMs: FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS, context });
+  };
+  const sendAndSee = async (execute: Person['executeAsPerson'], sessionId: string, read: () => string,
+    message: string, expected: typeof privateProvider) => {
+    await send(execute, sessionId, message);
+    const answer = await answerFromProvider(message, expected);
+    await showsAnswer(read, answer.text, message);
+    return answer;
+  };
+  const readSession = (sessionId: string) => fetchSessionV2(fixture.server.baseUrl, guest.credentials.token, sessionId);
 
   const { sessionId, seen } = await guest.withPersonActionClient(async execute => {
     // The picker for that computer: the Provider is there and not enabled yet.
@@ -403,18 +453,19 @@ async function exerciseGuestProvider(mode: 'plain' | 'encrypted', journey: 'star
     expect(await readModels(execute)).toContain(MODEL_ID);
 
     // The stand-in Agent calls nobody, so the public address only has to reach it.
-    expect(await readModels(execute, publicConnectionId)).toContain(MODEL_ID);
-    const publicSessionId = await start(execute, publicConnectionId);
-    await send(execute, publicSessionId, 'Message with my public Provider');
-    await agentWithProvider(PUBLIC_BASE_URL);
+    expect(await readModels(execute, publicConnectionId)).toContain(PUBLIC_MODEL_ID);
+    const publicSessionId = await start(execute, publicConnectionId, PUBLIC_MODEL_ID);
+    const publicMessage = 'First message in a new Session with my public Provider';
+    await send(execute, publicSessionId, publicMessage);
+    await answerFromProvider(publicMessage, publicProvider);
     await stop(execute, publicSessionId);
 
 
     const sessionId = await start(execute, connectionId);
     await send(execute, sessionId, 'First message with my own Provider');
     const first = await agentWithProvider(provider.baseUrl);
-    await waitForFakeClaudeUserText(vendor.logPath, text => text.includes('First message with my own Provider'));
-    if (!plain) await fixture.assertSessionAgentOutput(guest, sessionId);
+    const firstInput = await waitForFakeClaudeUserText(vendor.logPath, text => text.includes('First message with my own Provider'));
+    if (!plain) await fixture.assertSessionAgentOutput(guest, sessionId, fakeClaudeEchoResponseText(firstInput));
     const inherited = await delegate(execute, sessionId, [first.invocationId]);
     const seen = [first.invocationId, inherited, await delegate(execute, sessionId, [first.invocationId, inherited], connectionId)];
     expect(await filesContaining(testDir, key)).toEqual([]);
@@ -428,13 +479,29 @@ async function exerciseGuestProvider(mode: 'plain' | 'encrypted', journey: 'star
         await waitForFakeClaudeUserText(vendor.logPath, text => text.includes(message), { invocationId: first.invocationId });
       }
     } else {
+      await stop(execute, sessionId);
       await machine.restart();
       await waitFor(async () => !(await fetchSessionV2(fixture.server.baseUrl, guest.credentials.token, sessionId)).active,
         { timeoutMs: FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS, context: 'Session waits for the guest after service restart' });
       const message = 'Message after a restart';
       await send(execute, sessionId, message);
-      const continued = await agentWithProvider(provider.baseUrl, ...seen);
-      await waitForFakeClaudeUserText(vendor.logPath, text => text.includes(message), { invocationId: continued.invocationId });
+      const continued = await agentWithProvider(provider.baseUrl, ...seen).catch(async cause => {
+        const session = await readSession(sessionId);
+        const queue = await listPendingQueueV2({
+          baseUrl: fixture.server.baseUrl, token: guest.credentials.token, sessionId, includeDiscarded: true,
+        });
+        throw new Error(`The Session did not wake after daemon restart: ${JSON.stringify({
+          active: session.active,
+          activationReason: PendingActivationFailureDetailsV1Schema.safeParse(session.pendingActivationFailureDetails).data?.runtimeReason,
+          runtimeIssue: session.lastRuntimeIssue?.code,
+          queueStatus: queue.status,
+          launchRefusalStages: await scopedLaunchRefusalStages(sessionId),
+          messages: queue.data.pending?.map(row => row.deliveryStatus),
+        })}`, { cause });
+      });
+      const continuedInput = await waitForFakeClaudeUserText(vendor.logPath, text => text.includes(message),
+        { invocationId: continued.invocationId });
+      await fixture.assertSessionAgentOutput(guest, sessionId, fakeClaudeEchoResponseText(continuedInput));
       seen.push(continued.invocationId);
       seen.push(await delegate(execute, sessionId, seen));
     }
@@ -443,35 +510,150 @@ async function exerciseGuestProvider(mode: 'plain' | 'encrypted', journey: 'star
     return { sessionId, seen };
   });
 
-  // A new App connection opens the same conversation again.
-  await guest.withPersonActionClient(async (execute, _compose, openSession) => {
-    // An encrypted guest can't press Resume on somebody else's computer yet; their next message starts the Session again.
+  // A fresh App opens the same conversation and changes the Provider for its next turn.
+  const publicAnswer = await guest.withPersonActionClient(async (execute, _compose, openSession) => {
+    // An encrypted guest wakes the Session by sending the next message.
     if (plain) await settle(execute('session.open', { sessionId, intent: 'resume' }), 'Reopen');
     await send(execute, sessionId, 'Second message after reopening');
-    const reopened = await agentWithProvider(provider.baseUrl, ...seen);
+    const reopened = await agentWithProvider(provider.baseUrl, ...seen).catch(async cause => {
+      const session = await readSession(sessionId);
+      const queue = await listPendingQueueV2({
+        baseUrl: fixture.server.baseUrl, token: guest.credentials.token, sessionId, includeDiscarded: true,
+      });
+      throw new Error(`The Session did not wake for the pre-switch turn: ${JSON.stringify({
+        active: session.active,
+        activationReason: PendingActivationFailureDetailsV1Schema.safeParse(session.pendingActivationFailureDetails).data?.runtimeReason,
+        launch: await scopedLaunchRefusalStages(sessionId),
+        messages: queue.data.pending?.map(row => row.deliveryStatus),
+      })}`, { cause });
+    });
     await waitForFakeClaudeUserText(vendor.logPath, text => text.includes('Second message after reopening'),
       { invocationId: reopened.invocationId });
-    // The model is changed on the open page of the Session.
     const page = await openSession(sessionId);
-    if (!plain) {
-      expect(await settle(execute('session.model.set', { sessionId, modelId: MODEL_ID,
-        providerConnectionId: publicConnectionId }), 'Provider change')).toMatchObject({
+    try {
+      expect(await settle(execute('session.model.set', { sessionId, modelId: PUBLIC_MODEL_ID,
+        providerConnectionId: publicConnectionId }), 'Choose public Provider')).toMatchObject({
         ok: true, status: 'armed',
         activeSelection: { modelId: MODEL_ID, providerConnectionId: connectionId },
-        requestedSelection: { modelId: MODEL_ID, providerConnectionId: publicConnectionId },
+        requestedSelection: { modelId: PUBLIC_MODEL_ID, providerConnectionId: publicConnectionId },
       });
+      const answer = await sendAndSee(execute, sessionId, page.text,
+        'Next message with my public Provider in the same Session', publicProvider);
+      await stop(execute, sessionId);
+      return answer;
+    } finally {
+      page.close();
     }
-    // In the middle of the Session the guest picks another model of the same Provider. The next message goes to that one.
-    const agentLog = () => readFile(vendor.logPath, 'utf8');
-    expect(await agentLog()).not.toContain(SECOND_MODEL_ID);
-    const changed = await settle(execute('session.model.set', { sessionId, modelId: SECOND_MODEL_ID, providerConnectionId: connectionId }), 'Model change');
-    await send(execute, sessionId, 'Message on my second model');
-    await waitForFakeClaudeUserText(vendor.logPath, text => text.includes('Message on my second model'))
-      .catch(cause => { throw new Error(`The message never came on the second model: ${JSON.stringify(changed)}`, { cause }); });
-    expect(await agentLog()).toContain(SECOND_MODEL_ID);
-    page.close();
-    // After the refusals, and while the Agent the key was handed to still runs: no Session record, hand-over file or log has it.
-    expect(await filesContaining(testDir, key)).toEqual([]);
+  });
+
+  // Start the same Session in a fresh App after stopping its Agent.
+  const reopenedPublicAnswer = await guest.withPersonActionClient(async (execute, _compose, openSession) => {
+    const page = await openSession(sessionId);
+    try {
+      await showsAnswer(page.text, publicAnswer.text, 'A reopened Session shows the public Provider answer');
+      const answer = await sendAndSee(execute, sessionId, page.text,
+        'Message with my public Provider after stopping the Agent', publicProvider);
+      expect(answer.invocationId).not.toBe(publicAnswer.invocationId);
+      await stop(execute, sessionId);
+      return answer;
+    } finally {
+      page.close();
+    }
+  });
+
+  const previousPid = machine.daemon.state.pid;
+  await machine.restart();
+  expect(machine.daemon.state.pid).not.toBe(previousPid);
+
+  const switchedBackAnswer = await guest.withPersonActionClient(async (execute, _compose, openSession) => {
+    const page = await openSession(sessionId);
+    const ask = async (message: string, expected: typeof privateProvider) => {
+      const answer = await sendAndSee(execute, sessionId, page.text, message, expected);
+      await waitFor(async () => !(await page.status()).stop,
+        { timeoutMs: FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS, context: 'The Agent finishes the turn' });
+      return answer;
+    };
+    const enableOriginal = async (enabled: boolean) => {
+      expect(await settle(execute('providers.connections.enabled.set', { action: 'setEnabled', scope: 'machine', enabled,
+        connectionId, machineId }), enabled ? 'Enable the first Provider again' : 'Disable the first Provider'))
+        .toMatchObject({ status: 'success' });
+    };
+    try {
+      const answer = await ask('Message with my public Provider after restarting the daemon', publicProvider);
+      expect(answer.invocationId).not.toBe(reopenedPublicAnswer.invocationId);
+      await enableOriginal(false);
+      expect(await settle(execute('session.model.set', { sessionId, modelId: MODEL_ID, providerConnectionId: connectionId }),
+        'Choose the disabled Provider')).toMatchObject({ ok: true, status: 'armed' });
+      const refusedMessage = 'Try to talk to my disabled Provider';
+      const refusedLocalId = randomUUID();
+      expect(await settle(execute('session.message.send', { sessionId, message: refusedMessage, localId: refusedLocalId, reply: 'none' }),
+        'Send with the disabled Provider selected')).toMatchObject({ status: 'accepted' });
+      await waitForApi(async () => {
+        const { status, data } = await listPendingQueueV2({
+          baseUrl: fixture.server.baseUrl, token: guest.credentials.token, sessionId, includeDiscarded: true,
+        });
+        expect(status).toBe(200);
+        expect(data.pending?.find(row => row.localId === refusedLocalId)).toMatchObject({
+          deliveryStatus: { status: 'discarded', reason: 'session_model_transition_apply_failed' },
+        });
+        expect((await readSession(sessionId)).lastRuntimeIssue).toMatchObject({ code: 'provider_not_enabled_on_machine' });
+        return true;
+      }, { timeoutMs: FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS, context: 'The disabled Provider refuses this exact message' });
+      await ask('Message after my first Provider was refused', publicProvider);
+      expect(await readFile(vendor.logPath, 'utf8')).not.toContain(refusedMessage);
+
+      await enableOriginal(true);
+      expect(await settle(execute('session.model.set', { sessionId, modelId: MODEL_ID,
+        providerConnectionId: connectionId }), 'Choose the first Provider again')).toMatchObject({
+        ok: true, status: 'armed',
+        activeSelection: { modelId: PUBLIC_MODEL_ID, providerConnectionId: publicConnectionId },
+        requestedSelection: { modelId: MODEL_ID, providerConnectionId: connectionId },
+      });
+      const switchedBack = await ask('Message after switching back to my first Provider', privateProvider);
+      await stop(execute, sessionId);
+      return switchedBack;
+    } finally {
+      page.close();
+    }
+  });
+
+  const publicAnswerBeforeDeletion = await guest.withPersonActionClient(async (execute, _compose, openSession) => {
+    const page = await openSession(sessionId);
+    try {
+      await showsAnswer(page.text, switchedBackAnswer.text, 'A reopened Session shows the first Provider answer');
+      const answer = await sendAndSee(execute, sessionId, page.text,
+        'Message with my first Provider after stopping the Agent', privateProvider);
+      expect(answer.invocationId).not.toBe(switchedBackAnswer.invocationId);
+      await waitFor(async () => !(await page.status()).stop,
+        { timeoutMs: FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS, context: 'The Agent finishes the turn' });
+
+      const agentLog = () => readFile(vendor.logPath, 'utf8');
+      expect(await agentLog()).not.toContain(SECOND_MODEL_ID);
+      expect(await settle(execute('session.model.set', { sessionId, modelId: SECOND_MODEL_ID, providerConnectionId: connectionId }),
+        'Choose another model on the first Provider')).toMatchObject({ ok: true });
+      const otherModelMessage = 'Message on another model of my first Provider';
+      await send(execute, sessionId, otherModelMessage);
+      const otherModelInput = await waitForFakeClaudeUserText(vendor.logPath, text => text.includes(otherModelMessage));
+      expect(await agentLog()).toContain(SECOND_MODEL_ID);
+      if (plain) {
+        await stop(execute, sessionId);
+        return null;
+      }
+
+      await showsAnswer(page.text, fakeClaudeEchoResponseText(otherModelInput), 'The second model answers');
+      await waitFor(async () => !(await page.status()).stop,
+        { timeoutMs: FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS, context: 'The Agent finishes the turn' });
+      expect(await settle(execute('session.model.set', { sessionId, modelId: PUBLIC_MODEL_ID,
+        providerConnectionId: publicConnectionId }), 'Choose the public Provider again')).toMatchObject({
+        ok: true, status: 'armed', requestedSelection: { modelId: PUBLIC_MODEL_ID, providerConnectionId: publicConnectionId },
+      });
+      const publicAnswer = await sendAndSee(execute, sessionId, page.text,
+        'Message on my public Provider before deleting its key', publicProvider);
+      await stop(execute, sessionId);
+      return publicAnswer;
+    } finally {
+      page.close();
+    }
   });
 
   // The computer's owner neither sees nor may use it, and somebody who was not chosen reaches nothing there.
@@ -482,17 +664,51 @@ async function exerciseGuestProvider(mode: 'plain' | 'encrypted', journey: 'star
   expect(provider.listed).toHaveLength(requestsSoFar);
   expect(await stranger.executeAsPerson('providers.connections.describe', { machineId })).toMatchObject({ ok: false });
 
+  if (publicAnswerBeforeDeletion) {
+    await guest.withPersonActionClient(async (execute, _compose, openSession) => {
+      // The catalog must release the key before it can be deleted. This Session still holds the selected public Provider grant.
+      expect(await settle(execute('providers.connections.secrets.bind', { action: 'bindSecret', scope: 'account',
+        connectionId: publicConnectionId, credentialSlotId: 'apiKey', savedSecretId: secretRef }), 'Replace the public Provider key'))
+        .toMatchObject({ status: 'success' });
+      const { secretId } = publicSecret;
+      const { secrets: [secret] } = PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1['secrets.list'].parse(
+        await settle(execute('secrets.list', { secretId }), 'Read the public Saved Secret revision'));
+      if (!secret) throw new Error('The public Saved Secret is missing before deletion');
+      expect(await settle(execute('secrets.delete', { secretId, expectedUpdatedAt: secret.updatedAt }), 'Delete the public Saved Secret'))
+        .toMatchObject({ deleted: true });
+
+      const page = await openSession(sessionId);
+      try {
+        await showsAnswer(page.text, publicAnswerBeforeDeletion.text, 'The conversation is still readable after deleting the key');
+        const message = 'Try to reopen my Session after deleting my public Provider key';
+        await send(execute, sessionId, message);
+        await waitForApi(async () => {
+          expect(await readSession(sessionId)).toMatchObject({
+            active: false, pendingActivationFailureDetails: { reason: 'spawn-rejected', runtimeReason: 'saved_secret_unavailable' },
+          });
+          return true;
+        }, { timeoutMs: FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS, context: 'Reopening needs the deleted Saved Secret' });
+        expect(await readFile(vendor.logPath, 'utf8')).not.toContain(message);
+      } finally {
+        page.close();
+      }
+    });
+  }
+
   // Each key was for one request: once the guest turns the Provider off there, nothing there can use it any more.
   expect(await settle(guest.executeAsPerson('providers.connections.enabled.set', { action: 'setEnabled', scope: 'machine', enabled: false,
     connectionId, machineId }), 'Turn off')).toMatchObject({ status: 'success' });
-  expect(await settle(guest.executeAsPerson('providers.probe', { connectionId, machineId }), 'Test after turning off')).toMatchObject({ status: 'error' });
+  expect(await settle(guest.executeAsPerson('providers.probe', { connectionId, machineId }), 'Test after turning off'))
+    .toMatchObject({ status: 'error', error: { code: 'provider_not_enabled_on_machine' } });
   expect(provider.listed).toHaveLength(requestsSoFar);
 
   // Neither the guest's Provider key nor their Account key crossed the Home readably.
   // The key was for those uses only: no file, log or transcript on the computer or at the Home has it.
-  expect(await filesContaining(testDir, key)).toEqual([]);
   const crossed = fixture.requestProxy!.upgradedMessages().join('\n');
-  expect(crossed).not.toContain(key);
+  for (const secret of [key, publicKey]) {
+    expect(await filesContaining(testDir, secret)).toEqual([]);
+    expect(crossed).not.toContain(secret);
+  }
   if (!plain) {
     for (const secret of [guest.auth.accountSigningSeed, deriveAccountContentRootV2(guest.auth.accountSigningSeed)]) {
       for (const encoding of ['base64', 'base64url', 'hex'] as const) expect(crossed).not.toContain(Buffer.from(secret).toString(encoding));

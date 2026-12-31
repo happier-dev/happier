@@ -163,6 +163,7 @@ function bindReplaceableNativeAgentSessionOperations(params: Readonly<{
         intent: RuntimeTurnSessionOpenIntent,
         selection: HostSessionRuntimeFactoryParams['replacementPersonalModelSelection'],
         binding: HostSessionRuntimeFactoryParams['replacementConnectedAccountBinding'],
+        requesterProviderConnection: HostSessionRuntimeFactoryParams['replacementRequesterProviderConnection'],
         reason: RuntimeTurnDisposeReason | undefined,
         disposePredecessor: () => Promise<void>,
     ) => Promise<NativeAgentSessionRuntimeCreation>;
@@ -346,7 +347,8 @@ function bindReplaceableNativeAgentSessionOperations(params: Readonly<{
     ): Promise<boolean> => {
         const nextRuntime = await params.recreateOperations?.(
             intent, replacementLifecycle?.readPersonalModelSelection?.(),
-            replacementLifecycle?.readConnectedAccountBinding?.(), reason, disposePredecessor,
+            replacementLifecycle?.readConnectedAccountBinding?.(), replacementLifecycle?.readRequesterProviderConnection?.(),
+            reason, disposePredecessor,
         );
         if (!nextRuntime) return false;
         const nextOperations = nextRuntime.operations;
@@ -1318,13 +1320,17 @@ export async function createNativeAgentHostSessionRuntimePlan(params: Readonly<{
                     );
                     const operations = bindReplaceableNativeAgentSessionOperations({
                         initialRuntime,
-                        recreateOperations: async (intent, replacementPersonalModelSelection, replacementConnectedAccountBinding, reason, disposePredecessor) => {
+                        recreateOperations: async (
+                            intent, replacementPersonalModelSelection, replacementConnectedAccountBinding,
+                            replacementRequesterProviderConnection, reason, disposePredecessor,
+                        ) => {
                             const disposeAfterPreparation = params.prepareProviderBeforeReplacementDisposal ? disposePredecessor : undefined;
                             if (!disposeAfterPreparation) await disposePredecessor();
                             return normalizeNativeAgentSessionRuntimeCreation(
                                 await params.createSessionRuntime(
                                     Object.freeze({ ...intent }),
                                     { ...runtimeParams, replacementPersonalModelSelection, replacementConnectedAccountBinding,
+                                        replacementRequesterProviderConnection,
                                         metadata: runtimeParams.readConfigurationMetadata?.()
                                             ?? runtimeParams.session.getMetadataSnapshot() ?? runtimeParams.metadata },
                                     reason, disposeAfterPreparation,

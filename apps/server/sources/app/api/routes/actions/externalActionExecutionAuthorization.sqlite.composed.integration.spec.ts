@@ -7211,6 +7211,52 @@ describe("external Action execution authorization", () => {
                 expect(withoutTeam).toEqual({ ok: true, grants: expect.arrayContaining([connectedGrant, typedGrant, skillsGrant]), withheld: [{ subject: teamSubject, reason: 'access_removed' }] });
                 expect(withoutTeam.grants).toHaveLength(3);
 
+                if (custodianMode === 'plain') {
+                    const { createSavedSecretResourceInTx } = await import('@/app/account/savedSecrets/savedSecretResourceService');
+                    const { readCurrentAccountResourceRecipientsInTx } = await import('@/app/encryption/accountContentKeyAdmission');
+                    const { sealSavedSecretResourceStoredContentV1 } = await import('@happier-dev/protocol');
+                    const { sealAccountRecipientDataKey } = await import('@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1');
+                    const { createSessionDataKeyCipher } = await import('@/app/session/follow/sessionFollowGuestSourceKey.testkit');
+                    const ownResourceIds = [crypto.randomUUID(), crypto.randomUUID()];
+                    const foreignResourceId = crypto.randomUUID();
+                    const content = { v: 1 as const, name: 'Provider key', kind: 'apiKey' as const, value: 'selected-provider-key' };
+                    const recipients = await inTx(tx => readCurrentAccountResourceRecipientsInTx(tx, [requester.accountId]));
+                    const owner = recipients.get(requester.accountId);
+                    if (!owner) throw new Error('Expected an enrolled Saved Secret recipient');
+                    for (const resourceId of ownResourceIds) {
+                        const resourceDataKey = randomBytes(32);
+                        const ownerEnvelope = await sealAccountRecipientDataKey({ recipient: { kind: 'other', recipient: owner.recipient },
+                            purpose: 'saved-secret', dataKey: resourceDataKey, randomBytes });
+                        expect(await inTx(tx => createSavedSecretResourceInTx(tx, {
+                            accountId: requester.accountId, resourceId, displayName: content.name, kind: content.kind, encryptionMode: 'e2ee',
+                            storedContent: sealSavedSecretResourceStoredContentV1({ resourceId, mode: 'e2ee', resourceDataKey, content, randomBytes }),
+                            keyEnvelopes: [{ ...ownerEnvelope, encryptedDataKey: decodeBase64(ownerEnvelope.encryptedDataKey) }],
+                        }))).toEqual({ ok: true, value: { resourceId, revision: 1 } });
+                    }
+                    expect(await inTx(tx => createSavedSecretResourceInTx(tx, {
+                        accountId: fixture.account.id, resourceId: foreignResourceId, displayName: content.name, kind: content.kind, encryptionMode: 'plain',
+                        storedContent: { t: 'plain', v: { ...content, value: 'another-accounts-key' } },
+                    }))).toEqual({ ok: true, value: { resourceId: foreignResourceId, revision: 1 } });
+                    const sessionCipher = createSessionDataKeyCipher(dataKey);
+                    const sealSelection = (resourceId: string) => sealMachineSessionSecretGrantV1({ sessionCipher, randomBytes,
+                        issuer: { homeId, accountId: requester.accountId }, installationXWingPublicKey: shared.installation.publicKey,
+                        subject: { v: 1, kind: 'session', sessionId, machineId, installationId,
+                            credential: { kind: 'savedSecret', resourceId, resourceRevision: 1 } },
+                        content: { kind: 'savedSecret', value: content.value } });
+                    const selected = await Promise.all(ownResourceIds.map(sealSelection));
+                    const publishSelected = (grants: typeof selected) => send({ operation: 'set', grants }, null);
+                    const written = await publishSelected(selected);
+                    expect(written.statusCode, written.body).toBe(200);
+                    expect(written.json()).toEqual({ ok: true, grants: selected });
+                    const foreign = await sealSelection(foreignResourceId);
+                    const rejected = await publishSelected([...selected, foreign]);
+                    expect(rejected.statusCode, rejected.body).toBe(400);
+                    expect(rejected.json()).toEqual({ ok: false, error: 'grant_invalid' });
+                    const afterRefusal = await readTeam();
+                    expect(afterRefusal).toMatchObject({ ok: true, grants: expect.arrayContaining(selected) });
+                    expect(afterRefusal.grants).not.toContainEqual(foreign);
+                }
+
                 // Another person with Use on the same Machine reaches neither the Session nor its grants.
                 const other = await auth.createToken(classic.id, undefined, { signIn: 'new', kind: 'account', authority: 'present_user' });
                 expect((await publish(other, authorization.token)).json()).toEqual({ ok: false, error: 'session_unavailable' });

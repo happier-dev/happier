@@ -42,6 +42,56 @@ async function readTarget(account: Pick<LazyActionAccountContext, 'request' | 's
     return selected && selected.homeId === account.serverIdentityId && selected.custodianAccountId !== accountId ? selected : null;
 }
 
+export { readTarget as readSessionGuestInstallationTarget };
+
+export async function publishGuestSessionSavedSecretGrants(account: LazyActionAccountContext, accountSession: Readonly<{
+    sessionId: string;
+    target: SessionProjectSelectionV1;
+    installationXWingPublicKey: string;
+}>, credentials: readonly Readonly<{ resourceId: string; resourceRevision: number; value: string }>[], signal?: AbortSignal) {
+    const { sessionId, target, installationXWingPublicKey } = accountSession;
+    const { homeId, machineId, installationId } = target;
+    const { accountId, serverId, credentials: accountCredentials } = account;
+    const { accountMode, encryption } = await account.resolveAccountEncryption(signal);
+    if (accountMode !== 'e2ee' || !encryption) return null;
+    const session = await resolveScopedSessionCryptoContext({
+        sessionId, serverId, serverUrl: account.endpointUrl, token: accountCredentials.token,
+        credentials: accountCredentials, encryption, readTransport: account.readTransport, signal, requireOwnBoundKey: true,
+        decryptEncryptionKey: async (value, scope) => readEncryptedDataKeyEnvelopeV1Base64Tag(value) === ENCRYPTED_DATA_KEY_SELF_TAG
+            ? await encryption.decryptEncryptionKey(value, { ...scope, serverId, accountId, signal }) : null,
+    });
+    try {
+        if (session.encryptionMode !== 'e2ee') return null;
+        const sent = session.boundOwnerMetadata?.sentSecrets;
+        if (sent?.machineId !== machineId || sent.installationId !== installationId
+            || sent.installationXWingPublicKey !== installationXWingPublicKey) return null;
+        const recipientPublicKey = decodeBase64(installationXWingPublicKey, 'base64url');
+        const sessionCipher = createSessionDataKeyCipher(session.sessionDataKey);
+        const grants: Extract<SessionSecretGrantRequestV1, { operation: 'set' }>['grants'] = [];
+        for (const { resourceId, resourceRevision, value } of credentials) {
+            grants.push(await sealMachineSessionSecretGrantV1({
+                issuer: { homeId, accountId },
+                subject: { v: 1, kind: 'session', sessionId, machineId, installationId,
+                    credential: { kind: 'savedSecret', resourceId, resourceRevision } },
+                installationXWingPublicKey: recipientPublicKey,
+                sessionCipher,
+                content: { kind: 'savedSecret', value },
+                randomBytes: getRandomBytes,
+            }));
+        }
+        account.assertCurrent();
+        signal?.throwIfAborted();
+        const body = { operation: 'set', sessionId, machineId, installationId, grants } satisfies SessionSecretGrantRequestV1;
+        const response = await account.request(grantPath(sessionId), {
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, signal, body: JSON.stringify(body),
+        });
+        const result = SessionSecretGrantResultV1Schema.safeParse(await response.json().catch(() => null));
+        return result.success && (!result.data.ok || response.ok) ? result.data : null;
+    } finally {
+        session.sessionDataKey?.fill(0);
+    }
+}
+
 /** One read when the Session menu opens the Project picker. */
 export async function readSessionProjectSelection({ scope, sessionId, signal }: SessionProjectInput): Promise<SessionProjectSelection | null> {
     const account = await captureActionAccountTransport(scope, signal);

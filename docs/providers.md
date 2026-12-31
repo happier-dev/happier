@@ -1711,7 +1711,12 @@ provider-binding restart, then sends through the ordinary path. When an admitted
 message switches a retained native Session to an external Account Provider, its
 replacement opens with material prepared by the Machine daemon for that Session's
 Account and the exact selected model. The daemon owns the temporary material for
-the replacement lifetime. A refusal before the native turn leaves the input in
+the replacement lifetime. In an encrypted guest Session, the App seals the
+selected Provider and its API key to the Session's installation. Once the new
+Agent opens, the daemon keeps the Provider choice. A reopen obtains the current
+key from the Session's Saved Secret grant. OAuth subscription sign-in still
+requires the guest's own Machine.
+A refusal before the native turn leaves the input in
 Pending and preserves any typed Provider diagnostic from the failure. A replacement
 runner alone does not arm an unchanged model selection: the disposition owner
 compares intent with coherent applied history while the replacement's metadata

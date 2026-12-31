@@ -98,6 +98,7 @@ export type RunnerAgentSessionRuntimeSource = Readonly<{
     }>): Promise<void>;
     prepareProviderBindingReplacement?(params: Readonly<{
         selection: import('../../session/process/agentRuntimeDaemonPluginServicesProtocol').RunnerDaemonProviderTransitionSelection;
+        requesterProviderConnection?: import('../../session/process/agentRuntimeDaemonPluginServicesProtocol').RunnerDaemonRequesterProviderConnection;
         signal: AbortSignal;
     }>): Promise<Readonly<{
         handoff: ProviderBindingLaunchHandoffV1;

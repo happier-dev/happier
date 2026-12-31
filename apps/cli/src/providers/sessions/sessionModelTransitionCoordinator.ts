@@ -21,6 +21,7 @@ import { projectSessionRuntimeFailureCause, readSessionRuntimeFailureCause } fro
 import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
 import { isRuntimeConfigUpdateOutcomeApplied, isRuntimeConfigUpdateOutcomeDeferred } from '@happier-dev/agents/runtime/session/runtimeConfigUpdateOutcome';
 import type { AgentId, RuntimeConfigUpdateOutcomeV1 } from '@happier-dev/agents';
+import type { RunnerDaemonRequesterProviderConnection } from '@/agent/runtime/session/process/agentRuntimeDaemonPluginServicesProtocol';
 import { leavesConversationWithProvider } from '@happier-dev/agents/models';
 import { AGENT_CONVERSATION_STAYS_WITH_PROVIDER_REFUSAL } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 
@@ -154,6 +155,7 @@ export type HostedSessionModelTransitionResult = SessionModelTransitionResultV1 
 type Proposal = {
   modelRef: SessionModelRef;
   connectedAccountBinding?: QualifiedConnectedAccountPurposeBindingV1;
+  requesterProviderConnection?: RunnerDaemonRequesterProviderConnection;
   restartRuntime?: SessionModelTransitionRestart;
   callerInputConstraints?: CallerInputConstraintsV1;
   captureBefore?: boolean;
@@ -456,6 +458,7 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
     context: Readonly<{
       source: Proposal['source'];
       connectedAccountBinding?: QualifiedConnectedAccountPurposeBindingV1;
+      requesterProviderConnection?: RunnerDaemonRequesterProviderConnection;
       /** Startup echo of the validated launch handoff; other metadata reauthorizes. */
       reuseInitialAdmission?: boolean;
       refreshStartupProvider?: true;
@@ -480,6 +483,7 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
   isActivePromptModelSelection: (selection: SessionModelRef) => boolean;
   readReplacementTarget: () => AuthorizedSessionModelTransitionTarget;
   readReplacementPersonalModelSelection: () => SessionModelSelection | undefined;
+  readReplacementRequesterProviderConnection: () => RunnerDaemonRequesterProviderConnection | undefined;
   /** Pending command or Team model intent that needs the next prompt's transition custody. */
   readArmedSelection: () => SessionModelRef | null;
   /** The current Session model choice and the time it was chosen. */
@@ -560,6 +564,7 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
   let runtimeReplacement: {
     target: AuthorizedSessionModelTransitionTarget;
     personalSelection?: SessionModelSelection;
+    requesterProviderConnection?: RunnerDaemonRequesterProviderConnection;
   } | null = null;
   let observedAppliedTarget = params.initialActiveTargetConfirmed === false
     ? null : params.initialActiveTarget;
@@ -608,7 +613,11 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
   let publisherAuthorityUnavailable = false;
   // The Home didn't answer the last save of what runs. The restart or the next report writes what is current by then.
   let activeSaveOwed = false;
-  let armedSelection: Readonly<{ ref: SessionModelRef; connectedAccountBinding?: QualifiedConnectedAccountPurposeBindingV1 }> | null = null;
+  let armedSelection: Readonly<{
+    ref: SessionModelRef;
+    connectedAccountBinding?: QualifiedConnectedAccountPurposeBindingV1;
+    requesterProviderConnection?: RunnerDaemonRequesterProviderConnection;
+  }> | null = null;
   // An accepted configuration owns dispatch, but only runtime evidence owns
   // Running. Retain its prior materialization basis for model-only readback.
   let awaitingRuntimeConfirmation = params.initialActiveTargetConfirmed === false
@@ -1376,8 +1385,14 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
     // The durable intent names a purpose. The armed choice also knows the exact account the person picked.
     const connectedAccountBinding = proposal.connectedAccountBinding ?? (isDeepStrictEqual(armedSelection?.ref, connectedAccountSelection)
       ? armedSelection?.connectedAccountBinding : undefined);
+    const requesterProviderConnection = proposal.selection.providerConnectionId !== null
+      && proposal.selection.providerConnectionId !== activeTarget.selection.providerConnectionId
+      ? proposal.requesterProviderConnection
+        ?? (proposal.source !== 'command' && isDeepStrictEqual(armedSelection?.ref, proposal.modelRef)
+          ? armedSelection?.requesterProviderConnection : undefined)
+      : undefined;
     const armProposal = () => {
-      armedSelection = { ref: proposal.modelRef, connectedAccountBinding };
+      armedSelection = { ref: proposal.modelRef, connectedAccountBinding, requesterProviderConnection };
       params.onArmedModelSelection?.();
     };
     const matchesConnectedAccountRoute = (target: AuthorizedSessionModelTransitionTarget) => connectedAccountSelection !== null
@@ -1435,7 +1450,8 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
     const refreshSelection = proposal.source === 'command' || refreshStartupProvider
       ? projectSessionModelRefToExecutionModelSelection(proposal.modelRef).modelSelection
       : undefined;
-    if (refreshSelection && params.requestProviderRefresh && !staysOnOpenedExternalConnection
+    // A sealed Provider pick is admitted in native successor preparation, where the daemon can open it.
+    if (refreshSelection && params.requestProviderRefresh && !requesterProviderConnection && !staysOnOpenedExternalConnection
       && !carriesActiveConnectedAccountSelection && !proposal.expected && !proposal.captureBefore
       && !proposal.callerInputConstraints && activeTeam == null
       && (requiresConnectedAccountRestart || leavesConnectedAccountForNative
@@ -1857,7 +1873,7 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
         ? { status: 'requires_restart' as const }
         : await safelyApply(target);
       if (applied.status === 'requires_restart' && restart) {
-        runtimeReplacement = { target };
+        runtimeReplacement = { target, requesterProviderConnection };
         if (carriesAcceptedTeamIntent && explicitModel) {
           // Reopen with the admitted model as well as its grant. Retained
           // startup preferences can still name the previous model.
@@ -2601,6 +2617,7 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
     context: Readonly<{
       source: Proposal['source'];
       connectedAccountBinding?: QualifiedConnectedAccountPurposeBindingV1;
+      requesterProviderConnection?: RunnerDaemonRequesterProviderConnection;
       reuseInitialAdmission?: boolean;
       refreshStartupProvider?: true;
       applyTiming?: 'immediate' | 'next_prompt';
@@ -2663,6 +2680,7 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
         runWithActiveSelection === null
         && proposal.runWithActiveSelection === null
         && proposal.applyTiming === context.applyTiming
+        && isDeepStrictEqual(proposal.requesterProviderConnection, context.requesterProviderConnection)
         && !context.captureBefore && !context.expected
         && !proposal.captureBefore && !proposal.expected
       );
@@ -2707,6 +2725,7 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
     const proposal: Proposal = {
       modelRef,
       ...(context.connectedAccountBinding ? { connectedAccountBinding: context.connectedAccountBinding } : {}),
+      ...(context.requesterProviderConnection ? { requesterProviderConnection: context.requesterProviderConnection } : {}),
       ...(context.callerInputConstraints ? { callerInputConstraints: context.callerInputConstraints } : {}),
       ...(context.captureBefore ? { captureBefore: true } : {}),
       ...(context.expected ? { expected: context.expected } : {}),
@@ -2831,6 +2850,7 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
     readEffectiveModelSelection: () => activeTarget.connectedAccountSelection ?? activeTarget.selection,
     isActivePromptModelSelection,
     readReplacementTarget: () => runtimeReplacement?.target ?? activeTarget,
+    readReplacementRequesterProviderConnection: () => runtimeReplacement?.requesterProviderConnection,
     readReplacementPersonalModelSelection: (): SessionModelSelection | undefined => {
       if (runtimeReplacement) return runtimeReplacement.personalSelection;
       // Recovery reopens the admitted route before the prompt applies its

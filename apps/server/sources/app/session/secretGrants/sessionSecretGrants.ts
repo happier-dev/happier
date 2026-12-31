@@ -22,6 +22,7 @@ import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { readRestrictedSpawnSessionIdentityV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 
+import { readSessionMachineEnvelopeInTx } from '@/app/accessKeys/sessionMachineAccessKeyMutations';
 import { areSavedSecretRevisionsCurrentInTx } from '@/app/account/savedSecrets/savedSecretCurrentness';
 import { readQualifiedConnectedAccountSourceIdentitiesInTx } from '@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository';
 import { hasCurrentSessionScopedMachineAccessInTx, readCurrentAttachedRunMachineAdmissionInTx } from '@/app/api/socket/sessionScopedBinding';
@@ -38,6 +39,7 @@ import { verifyCurrentExternalActionPrincipalInTx } from '@/app/auth/externalAct
 import { eventRouter } from '@/app/events/eventRouter';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
+import { requiresDirectModelInstallationGrantInTx } from '@/app/session/secretGrants/directModelChange';
 import { readStoredSessionMachineBinding, writeSessionRuntimeMachineTargetInTx } from '@/app/session/messages/sessionInputAdmission';
 import { retirePendingNativeAnswersForPublisherInTx } from '@/app/session/pending/retainedPendingNativeAnswer';
 import { moveWaitingInputsToMachineInTx } from '@/app/session/pending/retainedPendingContext';
@@ -140,6 +142,8 @@ function readStoredSessionSubject(row: GrantRow, withoutLocator: MachineSessionS
 /** Proved installations can access grants only for their current Session binding. */
 export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
     accountId: string; presentUserIssuer: boolean; installedReaderAccountId?: string;
+    /** A verified present person at the App's own sign-in. */
+    attachedSavedSecretIssuer?: boolean;
     restrictedSpawnPublicationProof?: string;
     requesterSignInIssuerEpoch?: number;
     /**
@@ -198,12 +202,14 @@ export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
             || recipient.recipient.accountId !== admission.custodianAccountId) return failure('machine_unavailable');
         // A Follow relation and an invitation to a Discussion bring their own keys.
         if (issued.some(grant => grant.credential.kind === 'followSource' || grant.credential.kind === 'discussion' || !exactTarget(grant))) return failure('grant_invalid');
+        const selectsAttachedSavedSecrets = actor.attachedSavedSecretIssuer && !publicationProof
+            && session.originKind !== 'run_step' && session.encryptionMode === 'e2ee'
+            && issued.length > 0 && issued.every(({ credential }) => credential.kind === 'savedSecret');
+        const placement = changesAttachedSelection || selectsAttachedSavedSecrets ? readStoredSessionMachineBinding(session) : undefined;
+        const attachedForeignInstallation = admission.custodianAccountId !== actorAccountId && placement?.machineId === target.machineId
+            && placement.installationId === target.installationId && placement.homeId === recipient.recipient.homeId;
         if (changesAttachedSelection) {
-            const placement = readStoredSessionMachineBinding(session);
-            if (admission.custodianAccountId === actorAccountId || placement?.machineId !== target.machineId
-                || placement.installationId !== target.installationId || placement.homeId !== recipient.recipient.homeId) {
-                return failure('machine_unavailable');
-            }
+            if (!attachedForeignInstallation) return failure('machine_unavailable');
             if (request.operation !== 'set' || request.requesterSignInId !== undefined) return failure('grant_invalid');
             if (accountPick) {
                 const mode = session.account && resolveEffectiveAccountEncryptionModeFromAccountRow(session.account);
@@ -308,9 +314,14 @@ export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
                 expectedAccountMode: 'e2ee', signInId: requesterSignInId }))) return failure('grant_invalid');
         const renews = mayRenew && issued.every(grant => isSignIn(grant) || (grant.credential.kind === 'savedSecret' ? changedSecrets.has(grant.credential.resourceId)
             : isRenewed(grant) && stored.has(machineSecretGrantStorageKey(grant))));
-        // A Full Machine receives grants at birth, at renewal or when the person picks an exact account for their attached Session.
         if ((machine?.accessClass !== 'restricted' || !actor.presentUserIssuer) && !signedPublication && !renews && !picksConnectedAccount) {
-            return failure('machine_unavailable');
+            // The guest can lend a newly selected Saved Secret to the installation that holds their protected Session.
+            // A Workflow step's grant authority belongs to its finite Run.
+            if (!selectsAttachedSavedSecrets || !placement || !attachedForeignInstallation
+                || !await readSessionMachineEnvelopeInTx(tx, { accountId: actorAccountId, machineId, sessionId: session.id })
+                || !await requiresDirectModelInstallationGrantInTx(tx, placement)) {
+                return failure('machine_unavailable');
+            }
         }
         const takesAccounts = signedPublication || admission.custodianAccountId === actorAccountId || picksConnectedAccount;
         if (!takesAccounts && !renews && issued.some(({ credential }) => credential.kind !== 'savedSecret')) return failure('grant_invalid');

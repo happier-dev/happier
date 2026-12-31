@@ -2365,8 +2365,10 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                 if (!prepareReplacement) {
                     throw providerBindingLaunchFailure('provider_materialization_failed', 'Provider replacement requires runner custody');
                 }
+                const requesterProviderConnection = hostRuntimeParams.replacementRequesterProviderConnection;
                 const successor = await openPhases.measureHostService('provider_binding_replacement', () => prepareReplacement({
                     selection,
+                    ...(requesterProviderConnection ? { requesterProviderConnection } : {}),
                     signal,
                 }));
                 successorProviderBindingCleanup = successor.cleanup;
@@ -4657,7 +4659,13 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                 throw error;
             }
             } catch (error) {
-                if (!predecessorDisposed) throw error;
+                if (!predecessorDisposed) {
+                    const details = isPluginError(error) ? error.data.details : undefined;
+                    if (isPluginError(error) && details && typeof details === 'object' && 'providerError' in details) {
+                        throw new PluginError({ ...error.data, effectAttempted: false });
+                    }
+                    throw error;
+                }
                 const failure = unwrapTerminalHostCreationError(originalConstructionFailure ?? error);
                 const issue = classifyPrimarySessionRuntimeIssue({ cause: 'session_error', error: failure,
                     startupPhase: 'client_start' });

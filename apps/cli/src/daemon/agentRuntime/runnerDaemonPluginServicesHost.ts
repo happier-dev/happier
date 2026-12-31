@@ -645,6 +645,8 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
         providerTransition?: Readonly<{
             selection: NonNullable<Extract<RunnerDaemonPluginServiceOperationV1,
                 { kind: 'plugin_services.prepare_v1' }>['providerTransition']>;
+            requesterProviderConnection?: Extract<RunnerDaemonPluginServiceOperationV1,
+                { kind: 'plugin_services.prepare_v1' }>['requesterProviderConnection'];
             signal: AbortSignal;
         }>;
         signal: AbortSignal;
@@ -1201,6 +1203,7 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
                         : {}),
                     ...(operation.providerTransition ? { providerTransition: {
                         selection: operation.providerTransition,
+                        requesterProviderConnection: operation.requesterProviderConnection,
                         signal: controller.signal,
                     } } : {}),
                     signal: controller.signal,

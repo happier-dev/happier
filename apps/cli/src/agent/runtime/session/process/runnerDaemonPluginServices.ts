@@ -405,6 +405,7 @@ export async function prepareRunnerProviderBindingReplacement(
         const value = await input.dispatch({
             kind: 'plugin_services.prepare_v1', requestId: randomUUID(), invocationId,
             providerTransition: input.selection,
+            ...(input.requesterProviderConnection ? { requesterProviderConnection: input.requesterProviderConnection } : {}),
         }, { signal: input.signal });
         const preparation = RunnerDaemonProviderTransitionPreparationV1Schema.safeParse(
             isRecord(value) ? value.providerTransition : undefined,

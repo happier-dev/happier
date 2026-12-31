@@ -10,6 +10,7 @@ import { SavedSecretDisplayNameV1Schema, SharedSavedSecretCreateInputV1Schema } 
 import { ConnectedAccountMaterializationRequestSchema } from '@happier-dev/protocol/connect/connected-account-purposes';
 import { ConnectedAccountRequestAuthUsesV1Schema } from '@happier-dev/protocol/connect/connected-account-request-auth';
 import { AgentRuntimeJsonValueV1Schema } from '@happier-dev/protocol/runtime/agentSessionV1';
+import { SessionRequesterInstallationSealedBootstrapV1Schema } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapSchemasV1';
 import { ExternalSessionOperationReferenceV1Schema } from '@happier-dev/protocol/sessions/external/operationActionSchemasV1';
 import { ExternalSessionRefSchema } from '@happier-dev/protocol/sessions/external/sourceCatalog';
 import { ExternalSessionProducerReadDiagnosticsSchema } from '@happier-dev/protocol/sessions/external/secureRefreshV1';
@@ -68,6 +69,7 @@ const RunnerDaemonProviderTransitionSelectionSchema = lazyZodSchema(() => z.unio
     }),
 ]));
 export type RunnerDaemonProviderTransitionSelection = z.infer<typeof RunnerDaemonProviderTransitionSelectionSchema>;
+export type RunnerDaemonRequesterProviderConnection = z.infer<typeof SessionRequesterInstallationSealedBootstrapV1Schema>;
 const HostSessionIdSchema = lazyZodSchema(() => asHostProtocolZod(SessionIdSchema));
 const HostExternalSessionRefSchema = lazyZodSchema(() => asHostProtocolZod(ExternalSessionRefSchema));
 const HostExternalSessionOperationReferenceV1Schema = lazyZodSchema(() => asHostProtocolZod(
@@ -625,6 +627,7 @@ export const RUNNER_DAEMON_PLUGIN_SERVICE_OPERATION_V1_SCHEMAS = [
         managedProviderRetention:
             z.optional(RunnerDaemonProviderRetentionV1Schema),
         providerTransition: z.optional(RunnerDaemonProviderTransitionSelectionSchema),
+        requesterProviderConnection: z.optional(asHostProtocolZod(SessionRequesterInstallationSealedBootstrapV1Schema)),
     })),
     lazyZodSchema(() => z.strictObject({
         kind: z.literal(

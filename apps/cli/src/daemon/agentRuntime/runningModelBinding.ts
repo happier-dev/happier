@@ -10,11 +10,15 @@ import type { SessionModelTransitionProviderTargetAuthorization } from '@/provid
 import { usesConnectedAccountModel } from '../processSupervision/sparedHeldAgents';
 import { updateSessionMarkerModelBinding } from '../sessionRegistry';
 import type { TrackedSession } from '../types';
+import { projectScopedSessionRequesterProvider } from '../spawn/scopedSessionLaunch';
+
+export type AdmittedSessionProviderDelivery = NonNullable<TrackedSession['lentProvider']>;
 
 type ModelBinding = Pick<SpawnSessionOptions,
   'modelSelection' | 'providerBindingMetadataV1' | 'connectedAccountProviderAdmissionV1'>;
 
-const running = new WeakMap<TrackedSession, { launch: ModelBinding; replacements: ModelBinding[] }>();
+type RunningReplacement = { binding: ModelBinding; delivery?: AdmittedSessionProviderDelivery };
+const running = new WeakMap<TrackedSession, { launch: ModelBinding; replacements: RunningReplacement[] }>();
 const changedToConnectedAccount = new WeakSet<TrackedSession>();
 
 /** The Session's start opened a gateway of this computer, whose model it leaves by a full start. One opened by a change while running is left warm. */
@@ -32,6 +36,7 @@ export async function recordRunningModelBinding(
   tracked: TrackedSession,
   selection: SessionModelTransitionProviderTargetAuthorization['selection'] | ConnectedAccountSessionModelRefV2,
   providerBindingMetadataV1?: SessionProviderBindingMetadataV1,
+  delivery?: AdmittedSessionProviderDelivery,
 ): Promise<() => Promise<void>> {
   const custody = running.get(tracked) ?? {
     launch: {
@@ -45,16 +50,19 @@ export async function recordRunningModelBinding(
   if ('source' in selection) changedToConnectedAccount.add(tracked);
   // Not a new choice: it keeps the launch time, so a restart still prefers whatever was picked since.
   const updatedAt = custody.launch.modelSelection?.updatedAt ?? 0;
-  const replacement: ModelBinding = {
+  const binding: ModelBinding = {
     modelSelection: 'source' in selection ? { v: 2, updatedAt, ref: selection } : { v: 1, updatedAt, ref: selection },
     providerBindingMetadataV1,
     connectedAccountProviderAdmissionV1: undefined,
   };
+  const replacement: RunningReplacement = { binding, delivery };
   const apply = async () => {
     if (!tracked.spawnOptions) return;
-    tracked.spawnOptions = { ...tracked.spawnOptions, ...(custody.replacements.at(-1) ?? custody.launch) };
+    const latest = custody.replacements.at(-1);
+    tracked.spawnOptions = { ...tracked.spawnOptions, ...(latest?.binding ?? custody.launch) };
     if (custody.replacements.length === 0) running.delete(tracked);
-    if (tracked.happySessionId) {
+    // A prepared guest key and model become a durable pair only once the successor opens.
+    if (tracked.happySessionId && (!latest?.delivery || latest.binding === custody.launch)) {
       await updateSessionMarkerModelBinding({ trackingKey: tracked.trackingKey,
         sessionId: tracked.happySessionId, spawnOptions: tracked.spawnOptions });
     }
@@ -97,6 +105,7 @@ export async function keepOpenedModel(
   const updatedAt = launched?.updatedAt ?? 0;
 
   let launch: ModelBinding;
+  let delivery: AdmittedSessionProviderDelivery | undefined;
   let sharedModelPick: ReturnType<typeof sessionModelSelectionV2TeamBindingIntent> | null = null;
   const withoutProvider = { providerBindingMetadataV1: undefined, connectedAccountProviderAdmissionV1: undefined };
   if ('shared' in opened) {
@@ -107,17 +116,18 @@ export async function keepOpenedModel(
     sharedModelPick = sessionModelSelectionV2TeamBindingIntent(modelSelection);
   } else if ('connectedAccount' in opened) {
     const { purpose, modelId } = opened.connectedAccount;
-    const replacement = custody?.replacements.filter(({ modelSelection }) => modelSelection?.v === 2
+    const replacement = custody?.replacements.filter(({ binding: { modelSelection } }) => modelSelection?.v === 2
       && modelSelection.ref.source === 'connected_account' && modelSelection.ref.modelId === modelId
       && qualifiedPurposeKey(modelSelection.ref.purpose) === qualifiedPurposeKey(purpose)).at(-1);
     if (!replacement) return;
-    launch = replacement;
+    launch = replacement.binding;
   } else if (opened.own.providerConnectionId) {
     const { providerConnectionId, modelId } = opened.own;
-    const replacement = custody?.replacements.find(({ providerBindingMetadataV1: metadata }) =>
+    const replacement = custody?.replacements.findLast(({ binding: { providerBindingMetadataV1: metadata } }) =>
       metadata?.connectionId === providerConnectionId && metadata.model?.id === modelId);
     if (!replacement) return;
-    launch = replacement;
+    launch = replacement.binding;
+    delivery = replacement.delivery;
   } else {
     const { modelId } = opened.own;
     if (modelId === null && !launchedResourceId) return;
@@ -126,9 +136,15 @@ export async function keepOpenedModel(
       modelSelection: agentTargetKey && modelId !== null ? { v: 1, updatedAt, ref: { agentTargetKey, providerConnectionId: null, modelId } } : undefined };
   }
   if (custody) custody.launch = launch;
-  tracked.spawnOptions = { ...spawnOptions, ...launch, ...custody?.replacements.at(-1),
+  tracked.spawnOptions = { ...spawnOptions, ...launch, ...custody?.replacements.at(-1)?.binding,
     teamCredentialBindings: spawnOptions.teamCredentialBindings || sharedModelPick
       ? replaceProviderModelCredentialBinding(spawnOptions.teamCredentialBindings, sharedModelPick) : undefined };
+  const requester = tracked.scopedSessionRequester;
+  const provider = delivery && { catalog: delivery.catalog, machineId: delivery.machineId, revision: delivery.revision };
+  if (delivery && provider && requester) {
+    tracked.lentProvider = delivery;
+    tracked.scopedSessionRequester = projectScopedSessionRequesterProvider(requester, provider);
+  }
   await updateSessionMarkerModelBinding({ trackingKey: tracked.trackingKey, sessionId: happySessionId,
-    spawnOptions: tracked.spawnOptions, sharedModelPick });
+    spawnOptions: provider ? { ...tracked.spawnOptions, ...launch } : tracked.spawnOptions, sharedModelPick, provider });
 }

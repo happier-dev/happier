@@ -50,7 +50,8 @@ export function createSessionModelTransitionRpc(params: Readonly<{
       }
       if (rpcContext?.sharedSessionModelRequester) {
         const activeTarget = coordinator.readActiveTarget();
-        if (activeTarget.connectedAccountSelection || activeTarget.sessionBindingMetadata) {
+        if (activeTarget.connectedAccountSelection || activeTarget.sessionBindingMetadata
+          || ('selection' in request && request.requesterProviderConnection)) {
           return { error: SESSION_MODEL_CHOICE_BY_OWNER_MESSAGE_V1, errorCode: SESSION_MODEL_CHOICE_BY_OWNER_V1 };
         }
       }
@@ -59,6 +60,7 @@ export function createSessionModelTransitionRpc(params: Readonly<{
           : await coordinator.submit(request.selection, {
             source: 'command',
             ...(request.connectedAccountBinding ? { connectedAccountBinding: request.connectedAccountBinding } : {}),
+            ...(request.requesterProviderConnection ? { requesterProviderConnection: request.requesterProviderConnection } : {}),
             ...(request.applyTiming ? { applyTiming: request.applyTiming } : {}),
             ...(request.captureBefore !== undefined ? { captureBefore: request.captureBefore } : {}),
             ...(request.expected ? { expected: request.expected } : {}),

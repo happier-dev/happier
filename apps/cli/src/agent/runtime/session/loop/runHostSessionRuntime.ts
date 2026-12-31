@@ -536,10 +536,13 @@ function createScopedMachineAdmissionTransport(
   });
 }
 
+type RunnerDaemonRequesterProviderConnection = import('../process/agentRuntimeDaemonPluginServicesProtocol').RunnerDaemonRequesterProviderConnection;
+
 export type HostRuntimeReplacementLifecycle = Readonly<{
   beforeReplacement(): Promise<void>;
   readPersonalModelSelection?: () => SessionModelSelection | undefined;
   readConnectedAccountBinding?: () => ProviderBindingLaunchHandoffV1['connectedAccountBinding'];
+  readRequesterProviderConnection?: () => RunnerDaemonRequesterProviderConnection | undefined;
   onSuccessorProviderBindingAdmitted?: (
     handoff: ProviderBindingLaunchHandoffV1,
   ) => Promise<void>;
@@ -665,6 +668,7 @@ export type HostSessionRuntimeFactoryParams = Readonly<{
   providerBindingLaunchHandoff?: ProviderBindingLaunchHandoffV1;
   replacementPersonalModelSelection?: SessionModelSelection;
   replacementConnectedAccountBinding?: ProviderBindingLaunchHandoffV1['connectedAccountBinding'];
+  replacementRequesterProviderConnection?: RunnerDaemonRequesterProviderConnection;
   /** True only for the exact matching local cross-agent native-return record. */
   strictNativeResumeIdentity?: boolean;
   pendingQueueDeliveryTiming?: AccountSettings['sessionPendingQueueDeliveryTiming'];
@@ -4951,7 +4955,7 @@ async function runHostedSessionRuntime(
       connectedAccountSelection: activeTarget.connectedAccountSelection ?? undefined,
       handoff,
     });
-    const admittedTarget = authorizeModelTransition.bindCurrentAuthorizationProof({
+    const admittedTarget: AuthorizedSessionModelTransitionTarget = {
       selection: activeTarget.selection,
       ...(handoff.selection ? { connectedAccountSelection: handoff.selection } : {}),
       ...(handoff.connectedAccountBinding ? { connectedAccountBinding: handoff.connectedAccountBinding } : {}),
@@ -4964,12 +4968,15 @@ async function runHostedSessionRuntime(
       runtimeBindingBasis:
         handoff.sessionBindingMetadata?.runtimeBindingBasis ?? null,
       revalidateBeforeEffect: async () => true,
-    });
-    await coordinator.admitReplacementTarget(admittedTarget);
+    };
+    // The sealed pick already passed Provider admission when preparing this exact successor.
+    await coordinator.admitReplacementTarget(coordinator.readReplacementRequesterProviderConnection()
+      ? admittedTarget : authorizeModelTransition.bindCurrentAuthorizationProof(admittedTarget));
   };
   hookRuntime.setRuntimeReplacementLifecycle?.({
     readPersonalModelSelection: () => modelTransitionCoordinator?.readReplacementPersonalModelSelection(),
     readConnectedAccountBinding: () => modelTransitionCoordinator?.readReplacementTarget().connectedAccountBinding,
+    readRequesterProviderConnection: () => modelTransitionCoordinator?.readReplacementRequesterProviderConnection(),
     beforeReplacement: async () => {
       const epochId = `runtime-replacement:${++runtimeReplacementEpoch}`;
       activeRuntimeReplacementEpoch = epochId;

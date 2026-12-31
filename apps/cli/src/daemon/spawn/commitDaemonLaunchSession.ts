@@ -206,11 +206,23 @@ export async function commitDaemonLaunchSession(input: Readonly<{
     const connectedSelection = connectedChoices?.connectedSelection;
     if (!authority) return refuse('home_authorization');
     if (!selection) return refuse('secret_selection');
-    for (const { name, ref } of listRestrictedStartProviderSessionGrantsV1(authorization.binding.startProvider)) {
+    const originalProviderGrants = listRestrictedStartProviderSessionGrantsV1(authorization.binding.startProvider);
+    const keptProvider = scopedSessionReopen?.requester.startValues?.provider;
+    const providerGrants = keptProvider ? listRestrictedStartProviderSessionGrantsV1(keptProvider) : originalProviderGrants;
+    for (const { name, ref } of providerGrants) {
+      const original = originalProviderGrants.some(grant => grant.name === name && grant.ref === ref);
+      const existing = selection.find(grant => grant.name === name);
+      if (existing) {
+        // App starts already select the Provider's exact Saved Secret in their sealed launch picks.
+        if (keptProvider && existing.ref === ref) continue;
+        return refuse('secret_selection');
+      }
       const parsed = parseSavedSecretRefV1(ref);
       const picked = parsed.kind === 'shared_resource'
-        && authorization.binding.startSavedSecrets?.find(({ resourceId }) => resourceId === parsed.resourceId);
-      if (!picked || selection.some(item => item.name === name)) return refuse('secret_selection');
+        && (original ? authorization.binding.startSavedSecrets?.find(({ resourceId }) => resourceId === parsed.resourceId)
+          // Home serves the current grant for this exact Saved Secret and Session.
+          : { resourceId: parsed.resourceId, resourceRevision: 0 });
+      if (!picked) return refuse('secret_selection');
       selection.push({ name, ref, credential: { kind: 'savedSecret', ...picked } });
     }
     if (!connectedSelection) return refuse('connected_service_selection');

@@ -76,7 +76,7 @@ import type { CatalogAgentId } from '@/agent/catalog/ids';
 import type { RunnerDaemonProviderTransitionPreparationV1 } from '@/agent/runtime/session/process/agentRuntimeDaemonPluginServicesProtocol';
 import { readScopedSessionLaunchProject } from '../spawn/readScopedSessionStartProject';
 import { listSecretReferenceOverlayV1BindingNames } from '@happier-dev/protocol/profiles/secretReferenceOverlayV1';
-import { recordRunningModelBinding, startedOnManagedModel } from './runningModelBinding';
+import { recordRunningModelBinding, startedOnManagedModel, type AdmittedSessionProviderDelivery } from './runningModelBinding';
 
 type RunnerProviderTransitionInput = NonNullable<Parameters<
   Parameters<typeof createRunnerDaemonPluginServicesHost>[0]['createInvocation']
@@ -126,7 +126,10 @@ getApiMachineForSessions: () => ApiMachineClient | null;
     agentId: CatalogAgentId;
     lease: Awaited<ReturnType<typeof acquireAuthoritativePluginRuntimeRegistryLease>>;
     launchResourceScope: ReturnType<typeof createProviderLaunchResourceScope>;
-  }>) => Promise<RunnerDaemonProviderTransitionPreparationV1>;
+  }>) => Promise<Readonly<{
+    preparation: RunnerDaemonProviderTransitionPreparationV1;
+    delivery?: AdmittedSessionProviderDelivery;
+  }>>;
   runnerExecutionRunSnapshots: ReturnType<typeof createRunnerExecutionRunSnapshots>;
   acquireDaemonPluginRuntimeRegistryLease: () => ReturnType<typeof acquireAuthoritativePluginRuntimeRegistryLease>;
   createSessionManagedProviderCustodyDispatch: (scope: RunnerManagedProviderCustodyScopeV1) => Promise<RunnerManagedServicesCustodyDispatchV1>;
@@ -405,11 +408,12 @@ getApiMachineForSessions: () => ApiMachineClient | null;
               bootstrap: providerRequester.bootstrap,
             };
           }
-          const providerTransitionPreparation = providerTransition && providerTransitionScope
+          const preparedProviderTransition = providerTransition && providerTransitionScope
             ? await prepareProviderTransition({
               ...providerTransition, sessionId, tracked, requester: providerRequester,
               agentId: retainedAgent.agentId, lease, launchResourceScope: providerTransitionScope,
             }) : null;
+          const providerTransitionPreparation = preparedProviderTransition?.preparation ?? null;
           preparationStage = 'managed_provider';
           const savedSecretOperationContext = providerRequester?.bootstrap.savedSecretOperationContext;
           const requireRequesterProviderAuthority = () => {
@@ -1847,7 +1851,8 @@ getApiMachineForSessions: () => ApiMachineClient | null;
           const handoff = providerTransitionPreparation?.handoff;
           const releaseRunningModelBinding = providerTransition && 'providerConnectionId' in providerTransition.selection
             && handoff?.sessionBindingMetadata
-            ? await recordRunningModelBinding(tracked, providerTransition.selection, handoff.sessionBindingMetadata)
+            ? await recordRunningModelBinding(tracked, providerTransition.selection, handoff.sessionBindingMetadata,
+              preparedProviderTransition?.delivery)
             // Another person's stopped Session starts again from what is kept here.
             : tracked.scopedSessionRequester && handoff?.selection && !startedOnManagedModel(tracked)
               ? await recordRunningModelBinding(tracked, handoff.selection) : undefined;

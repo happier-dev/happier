@@ -1,4 +1,4 @@
-import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, installationXWingFixture, machineRowKeysFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { createOtherComputerSignInTokenForTests } from '@/dev/testkit/fixtures/otherComputerSignIn';
 import { PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -13,7 +13,7 @@ import { TeamCredentialResourceCatalogEntryV1Schema } from '@happier-dev/protoco
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
-import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createMachineFixture, createPlainSharedMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createSessionFixture, createSessionAccessFixture, createPlainSessionByIdResponseFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
@@ -311,6 +311,56 @@ describe('Provider Account source visibility Action', () => {
             expect(rowWrites).toBe(0);
         } finally { captured.dispose(); }
     });
+    it('keeps the Saved Secret reader diagnostic when preparing a guest Provider switch', async () => {
+        const machineId = 'guest-provider-machine';
+        const installationId = 'guest-provider-installation';
+        const custodianAccountId = 'machine-owner';
+        const homeId = 'srv_guest_provider';
+        const sessionId = 'guest-provider-session';
+        const resourceId = 'guest-provider-key';
+        const ref = formatSharedSavedSecretRefV1(resourceId);
+        const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(42));
+        const { installationXWingKeySignature: _signature, ...installation } = installationRecipientAnswerFixture(keys, installationId);
+        const machine = createPlainSharedMachineRowFixture({ id: machineId, custodianAccountId,
+            machine: createMachineFixture({ id: machineId, installationId, accessClass: 'full', access: {
+                custodian: { accountId: custodianAccountId, displayName: 'Owner' },
+                role: 'use', resourceMode: 'plain', accessState: 'ready', sessionStart: 'scoped',
+            } }),
+        });
+        const catalog = ProviderConnectionsCatalogV1Schema.parse({ ...catalogFixture(),
+            machineGrants: [{ v: 1, connectionId: 'pc_a', machineId,
+                connectionSecurityFingerprint: 'connection', endpointSetFingerprint: 'endpoints', confirmedAt: 1 }],
+            secretBindingsByConnectionId: { pc_a: { account: { apiKey: ref } } },
+        });
+        const { serverId, accountId } = await account.restore({ catalog, serverIdentityId: homeId,
+            currentAccount: true, e2eeSecret: new Uint8Array(32).fill(17),
+        });
+        account.home.answer(serverId, `GET /v1/machines/${machineId}`, { body: {
+            machine: { ...machine, ...machineRowKeysFixture(keys, installationId) },
+        } });
+        const grantPath = `/v1/sessions/${sessionId}/machine-secret-grants`;
+        account.home.answer(serverId, `GET ${grantPath}/lent?project=1`, { body: {
+            lent: null, projectSelection: { homeId, machineId, installationId, custodianAccountId,
+                installation: { ...installation, accessClass: 'full' }, workspaceRef: null, hasProject: false },
+        } });
+        account.home.answer(serverId, 'GET /v1/account/saved-secrets/resources/materials', { body: { resources: [{
+            resourceId, encryptionMode: 'plain', recipientEnvelope: null,
+            entry: { ref, source: 'shared_resource', relationship: 'owner', ownerAccountId: accountId,
+                name: 'Selected key', kind: 'apiKey', revision: 1, materialStatus: 'ready',
+                capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } },
+            storedContent: { t: 'plain', v: { v: 1, name: 'Different key', kind: 'apiKey', value: 'fixture-key' } },
+        }] } });
+        const { captureLazyActionAccountContext } = await import('./actionAccountContext');
+        const { prepareUiSessionModelTransitionProvider } = await import('@/sync/api/externalActionAccountTransport');
+        const captured = await captureLazyActionAccountContext(serverId);
+        try {
+            await expect(prepareUiSessionModelTransitionProvider({ account: captured, machineId, sessionId,
+                connectionId: 'pc_a', modelId: 'model-a',
+            })).resolves.toMatchObject({ ok: false, errorCode: 'saved_secret_material_identity_mismatch', effectAttempted: false });
+            expect(account.home.requestsFor(grantPath)).toHaveLength(0);
+        } finally { captured.dispose(); }
+    });
+
     it('keeps a cancelled Saved Secret read a cancellation', async () => {
         const { serverId, accountId } = await account.restore({ catalog: catalogFixture() });
         const controller = new AbortController();

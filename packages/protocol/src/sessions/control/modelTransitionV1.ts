@@ -4,6 +4,7 @@ import { z } from '../../zodRuntimePolicy.js';
 import { ProviderBoundModelRefSchema, type ProviderBoundModelRef } from '../../providers/selection/v1.js';
 import { PersonalSessionModelRefSchema, SessionModelRefSchema, SessionModelSelectionV2Schema, readSessionModelRefProviderConnectionId, type SessionModelRef } from '../../providers/selection/v2.js';
 import { QualifiedConnectedAccountPurposeBindingV1Schema, qualifiedPurposeKey } from '../../connect/connectedAccountPurposeBindings.js';
+import { SessionRequesterInstallationSealedBootstrapV1Schema } from '../creation/sessionRequesterBootstrapSchemasV1.js';
 import { SessionRuntimeFailureCauseV1Schema } from './runtimeIssueV1.js';
 
 const intentOrder = lazyZodSchema(() => z.number().check(z.nonnegative()));
@@ -29,12 +30,15 @@ export const SessionModelTransitionRequestV1Schema = lazyZodSchema(() => z.union
   v: z.literal(1),
   selection: PersonalSessionModelRefSchema,
   connectedAccountBinding: z.optional(QualifiedConnectedAccountPurposeBindingV1Schema),
+  requesterProviderConnection: z.optional(SessionRequesterInstallationSealedBootstrapV1Schema),
   applyTiming: z.optional(z.enum(['immediate', 'next_prompt'])),
   captureBefore: z.optional(z.boolean()),
   expected: z.optional(SessionModelMutationExpectedV1Schema),
 }).check(z.refine(request => !('source' in request.selection) || (!request.captureBefore && !request.expected)),
   z.refine(request => !request.connectedAccountBinding || ('source' in request.selection
-    && qualifiedPurposeKey(request.connectedAccountBinding.purpose) === qualifiedPurposeKey(request.selection.purpose)))),
+    && qualifiedPurposeKey(request.connectedAccountBinding.purpose) === qualifiedPurposeKey(request.selection.purpose))),
+  z.refine(request => !request.requesterProviderConnection || (!('source' in request.selection)
+    && request.selection.providerConnectionId !== null))),
 z.strictObject({ v: z.literal(1), unarm: z.literal(true) })]));
 export type SessionModelTransitionRequestV1 = z.infer<
   typeof SessionModelTransitionRequestV1Schema

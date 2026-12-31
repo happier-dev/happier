@@ -45,7 +45,7 @@ import { createHomeSessionPictureUpload, type HomeSessionPictureSubmission } fro
 import { projectRestrictedSpawnPublicationFailureV1, publishRestrictedSpawnSessionV1,
     projectSessionSentSecretsV1, readRestrictedSpawnConnectedServiceSelectionV1, readRestrictedSpawnSavedSecretSelectionV1, readRequesterRunTeamCredentialSelectionV1, readRestrictedSpawnTeamSelectionV1,
     type RestrictedSpawnSelectedGrantV1, verifyRestrictedSpawnSessionRecipientV1,
-    loadInstallationKeysV1, loadInstallationRecipientV1, loadMachineRowRecipientV1, readAuthorizationRecipientV1, readBackgroundStartRecipientV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
+    loadInstallationKeysV1, loadInstallationRecipientV1, loadMachineRowRecipientV1, readAuthorizationRecipientV1, readBackgroundStartRecipientV1, verifyGuestSessionInstallationRecipientV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { createSessionOwnerMetadataV1, nameSessionInOwnerMetadataV1, sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import type { SessionSentSecretsV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import {
@@ -144,14 +144,19 @@ import { readAuthTokenProvenance } from '@happier-dev/protocol/auth/authToken';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { PROVIDER_MODEL_PROJECTION_ACTION_ID_V1 } from '@happier-dev/protocol/providers/providerActionIdsV1';
 import { requesterProviderConnectionReaderV1 } from '@happier-dev/protocol/providers/providerActionOwnershipV1';
+import { sealSessionModelTransitionProviderV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { openSelectedProviderCredentialsV1, selectProviderConnectionForActionV1 } from '@happier-dev/protocol/providers/connections/selectedConnectionV1';
 import { readProviderCatalogForAction } from '@/sync/engine/settings/providerCatalogEngine';
+import { homeDomainFailureCode } from '@/sync/api/home/homeDomainActions';
+import { maySendSavedSecretToComputerV1 } from '@happier-dev/protocol/account/settings/savedSecretComputerV1';
+import { parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
+import { publishGuestSessionSavedSecretGrants, readSessionGuestInstallationTarget } from '@/sync/ops/connectedAccounts/sessionProjectSelection';
 import { artifactContentUnavailable, captureLazyActionAccountContext, withActionAccountRequestSignal, type LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
 import { parseTokenPayload } from '@/utils/auth/parseToken';
 import { isLegacyHomeAccountToken } from '@/auth/context/credentialAuthority';
 import { waitForAccountEncryptionObservation } from '@happier-dev/sync-client';
-import { listRestrictedStartProviderSessionGrantsV1, prepareRestrictedRunStartContentV1, prepareRestrictedSessionStartV1, projectSealedSessionStartSettingsV1, type RestrictedStartLaunchProfileV1, type RestrictedSessionStartValuesV1, type PreparedRestrictedSessionStartV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
+import { listRestrictedStartProviderSessionGrantsV1, prepareRestrictedRunStartContentV1, prepareRestrictedSessionStartV1, projectSealedSessionStartSettingsV1, projectRestrictedStartProviderV1, type RestrictedStartLaunchProfileV1, type RestrictedSessionStartValuesV1, type PreparedRestrictedSessionStartV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import { deriveScopedStartSessionIdV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { readUiStartProjectKey, readUiStartSkillRules } from '@/sync/ops/actions/readUiStartSkillRules';
 import { mergeSessionBirthMemoryV1, readSessionMemoryEnabledV1 } from '@happier-dev/protocol/sessions/context/sessionContextV1';
@@ -177,14 +182,14 @@ import { isMachineReportedOfflineV1 } from '@happier-dev/protocol/machines/machi
 import { MachinePublishedRowV1Schema, type MachinePublishedRowV1 } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
 import type { ManagedMachinePrivateCreationSetupV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import { readManagedCreationSetupSecrets } from '@/sync/api/machines/readManagedCreationSetupSecrets';
-import { readMachineRows } from '@/sync/api/machines/machineRowsApi';
+import { readMachineActionBootstrap, readMachineRows } from '@/sync/api/machines/machineRowsApi';
 import { readOwnMachineExecutorKeyPinV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { holdsReplacedAccountKeys } from '@/auth/encryption/createEncryptionFromAuthCredentials';
 import { readAccountE2eeCustody } from '@/auth/storage/tokenStorage';
 import { getCachedServerFeaturesSnapshot, getServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { readServerEnabledBit } from '@happier-dev/protocol/features/serverEnabledBit';
 import { createStartPoolReads } from '@/sync/ops/connectedAccounts/prepareForeignStartPools';
-import { createSavedSecretComputerInContext, readSavedSecretReferenceInContext, readSavedSecretValuesInContext, readSelectedSavedSecretRevisionsInContext } from '@/sync/api/account/apiSavedSecretCatalog';
+import { createSavedSecretComputerInContext, readSavedSecretContentsInContext, readSavedSecretReferenceInContext, readSavedSecretValuesInContext, readSelectedSavedSecretRevisionsInContext } from '@/sync/api/account/apiSavedSecretCatalog';
 import { projectConnectedServiceBindingsToQualifiedPurposeBindingSnapshot } from '@happier-dev/cli-common/connectedAccounts/sessionPurposeBindingProjection';
 import { createUiTeamDirectMaterialClient } from '@/sync/ops/connectedAccounts/teamDirectMaterial';
 import { createPickedAccountStartReads } from '@/sync/ops/connectedAccounts/pickedAccountStartReads';
@@ -903,6 +908,107 @@ function readCurrentOwnActionMachineEntry(account: LazyActionAccountContext, mac
 
 export function readCurrentOwnActionMachine(account: LazyActionAccountContext, machineId: string) {
     return readCurrentOwnActionMachineEntry(account, machineId)?.row ?? null;
+}
+
+
+
+async function selectUiStartProviderConnection(account: LazyActionAccountContext, machineId: string, connectionId: string, signal?: AbortSignal) {
+    return selectProviderConnectionForActionV1({ connectionId, machineId,
+        snapshot: await readProviderCatalogForAction(account.accountLifetime.scope, signal) });
+}
+
+export async function prepareUiSessionModelTransitionProvider(input: Readonly<{
+    account: LazyActionAccountContext;
+    sessionId: string;
+    machineId: string;
+    connectionId: string;
+    modelId: string;
+    signal?: AbortSignal;
+}>) {
+    const { account, sessionId, machineId, connectionId, modelId, signal } = input;
+    const homeId = account.serverIdentityId;
+    if (!homeId || account.credentialAuthorityKind !== 'account' || readCurrentOwnActionMachine(account, machineId)) {
+        return { ok: true as const };
+    }
+    const machine = await readMachineActionBootstrap({ request: account.request, machineId, includeAccessClass: true, signal });
+    const access = machine?.access;
+    if (!machine || !access || access.custodian.accountId === account.accountId || access.sessionStart !== 'scoped') return { ok: true as const };
+    if ((await account.resolveAccountEncryption(signal)).accountMode !== 'e2ee') return { ok: true as const };
+    const unavailable = () => ({ ...failure('provider_machine_unavailable'), effectAttempted: false });
+    if (access.accessState !== 'ready' || machine.revokedAt || machine.replacedByMachineId) return unavailable();
+    const placement = await readSessionGuestInstallationTarget(account, account.accountId, sessionId, signal);
+    if (!placement || placement.machineId !== machineId || placement.installationId !== machine.installationId
+        || placement.custodianAccountId !== access.custodian.accountId) return unavailable();
+    const { custodianAccountId, installationId, installation } = placement;
+    const verified = await verifyGuestSessionInstallationRecipientV1({
+        binding: { accountId: account.accountId, serverIdentityId: homeId, machineId, installationId, custodianAccountId },
+        installation,
+    });
+    if (!verified) return unavailable();
+    const recipient = await loadInstallationRecipientV1(verified);
+
+    const selected = await selectUiStartProviderConnection(account, machineId, connectionId, signal);
+    if (!selected.ok) return {
+        ...failure(selected.error.code), details: selected.error, failureCause: selected.error.failureCause, effectAttempted: false,
+    };
+    const provider = projectRestrictedStartProviderV1(selected.selectedProviderConnection, modelId);
+    // Managed Providers use the native account path. A Provider without a Machine grant has no key to disclose.
+    const nativeSignIn = provider.catalog.connections[0]?.deployment.kind === 'managedLocal';
+    const grants = nativeSignIn ? [] : listRestrictedStartProviderSessionGrantsV1(provider);
+    const secretUnavailable = () => ({ ...failure('provider_secret_unavailable'), effectAttempted: false });
+    const references = grants.map(({ ref }) => ref);
+    const saved = new Map<string, Readonly<{ resourceId: string; resourceRevision: number; value: string }>>();
+    if (references.length) {
+        const read = await readSavedSecretContentsInContext(account, references, signal);
+        if (!read.ok) {
+            const code = read.failure ? homeDomainFailureCode(read.failure) : read.diagnosticCode;
+            return code ? { ...failure(code), effectAttempted: false } : secretUnavailable();
+        }
+        for (const ref of references) {
+            let resource: ReturnType<typeof parseSavedSecretRefV1>;
+            try { resource = parseSavedSecretRefV1(ref); } catch { return secretUnavailable(); }
+            if (resource.kind !== 'shared_resource') return secretUnavailable();
+            const secret = read.contents.get(ref);
+            if (secret?.content.v !== 1 || !await maySendSavedSecretToComputerV1(secret.entry, undefined)) return secretUnavailable();
+            saved.set(ref, { resourceId: resource.resourceId, resourceRevision: secret.revision, value: secret.content.value });
+        }
+    }
+    const opened = await openSelectedProviderCredentialsV1({ selectedProviderConnection: provider },
+        async ref => saved.get(ref)?.value ?? null);
+    account.assertCurrent();
+    signal?.throwIfAborted();
+    const requesterProviderConnection = sealSessionModelTransitionProviderV1({
+        ...recipient, machineId, installationId, homeId, accountId: account.accountId, sessionId,
+        installationXWingKeySignature: machine.installationXWingKeySignature,
+        executorKeyPin: readOpenedExecutorKeyPin(account, machineId), randomBytes: getRandomBytes,
+        selectedProviderConnection: opened,
+    });
+    if (!requesterProviderConnection) return unavailable();
+
+    const installationXWingPublicKey = verified.expected.installationXWingPk;
+    if (!saved.size) return { ok: true as const, requesterProviderConnection };
+    const credentials = [...saved.values()];
+    const result = await publishGuestSessionSavedSecretGrants(account, { sessionId, target: placement, installationXWingPublicKey },
+        credentials, signal);
+    if (!result) return unavailable();
+    if (!result.ok) return { ...failure(result.error), details: result, effectAttempted: false };
+
+    const resourceIds = credentials.map(({ resourceId }) => resourceId);
+    return {
+        ok: true as const,
+        requesterProviderConnection,
+        projectSentSecrets: (current: SessionSentSecretsV1 | undefined) => {
+            if (current?.machineId !== machineId || current.installationId !== installationId
+                || current.installationXWingPublicKey !== installationXWingPublicKey) return undefined;
+            // An armed transition can still fail. Keep the keys the active Provider can renew.
+            const newResourceIds = resourceIds.filter(resourceId => !current.resourceIds.includes(resourceId));
+            return newResourceIds.length ? {
+                ...current,
+                resourceIds: [...current.resourceIds, ...newResourceIds],
+                providerOnlyResourceIds: [...(current.providerOnlyResourceIds ?? []), ...newResourceIds],
+            } : current;
+        },
+    };
 }
 
 type ApprovedAskForForeignMachine = CarriedAskV1['approvedAsk'];
@@ -2142,8 +2248,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             ...startAgentReads,
             readLaunchProfile: profileId => readSelectedProfileCatalogProfileInContext(account, profileId, { signal: params.signal }),
             readApprovalProfile: async id => (await readStartApprovalProfile(id)).profile,
-            selectProviderConnection: async connectionId => selectProviderConnectionForActionV1({ connectionId,
-                machineId: spawnMachineId, snapshot: await readProviderCatalogForAction(account.accountLifetime.scope, params.signal) }),
+            selectProviderConnection: connectionId => selectUiStartProviderConnection(account, spawnMachineId, connectionId, params.signal),
             readAgentSignInDefault: async (agentTarget, sessionSource) =>
                 Object.values(await readStartDefaults([agentTarget], sessionSource))[0] ?? null,
             ...createPickedAccountStartReads(account, spawnMachineId, params.signal),

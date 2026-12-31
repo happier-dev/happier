@@ -442,7 +442,7 @@ import { isValidConnectedServiceRunMaterializeToken } from '../connectedServices
 import { ConnectedAccountOwnMachineRequiredError } from '../connectedServices/connectedAccountMachinePlacement';
 import { createExecutionRunConnectedServicesBridge, registerExecutionRunConnectedServicesTarget, type CreateExecutionRunConnectedServicesBridgeDeps, type MaterializeMemberRunConnectedServices } from '../connectedServices/runs/executionRunMaterialization';
 import { createExecutionRunRequesterAccountAccess } from '../connectedServices/runs/requesterAccountContext';
-import { assertLentProviderKey, withLentProvider, withSelectedProvider } from '../providers/lentProvider';
+import { assertLentProviderKey, openSessionModelTransitionProvider, withLentProvider, withSelectedProvider } from '../providers/lentProvider';
 import { takePendingRunProvider } from '../connectedServices/runs/pendingRunTeamAccount';
 import { createSessionLentConnectedAccountsReader, LentConnectedAccountsRefusedError, openLentConnectedAccounts } from '../connectedServices/sessionGrants/lentConnectedAccounts';
 import { acknowledgeConnectedServiceLaunchGeneration, resolveConnectedServiceAuthForLaunch } from '../connectedServices/resolveConnectedServiceAuthForLaunch';
@@ -678,7 +678,8 @@ import { sendSessionContinuationMessage } from '@/daemon/connectedServices/conti
 import type { executeSpawnSessionRequest } from './executeSpawnSessionRequest';
 import { refreshAccountSettingsForDaemonRequest } from './accountSettingsFreshness';
 import { allowsNativeAccountCredentials, canPickScopedSessionConnectedAccount, isScopedSessionLaunch,
-  readScopedConnectedAccountChoices, readScopedSessionRequester } from '../spawn/scopedSessionLaunch';
+  projectScopedSessionRequesterProvider, readScopedConnectedAccountChoices, readScopedSessionRequester } from '../spawn/scopedSessionLaunch';
+import { listRestrictedStartProviderSessionGrantsV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import { keepScopedSessionRole } from '../sessions/scopedSessionRole';
 import { resolveOrdinaryNativeHome } from '@/agent/runtime/resolveAgentNativeHomeLaunchEnvironment';
 import { keepOpenedModel, startedOnManagedModel, type SharedSessionModelRef } from '../agentRuntime/runningModelBinding';
@@ -8638,6 +8639,7 @@ export async function startDaemonSessionControlRuntime(
       & { selection: SessionModelSelection },
     prepare: (input: Parameters<typeof prepareRunnerProviderTransition>[0]) => Promise<T>,
     refresh = false,
+    selectedProvider?: TrackedSession['lentProvider'],
   ): Promise<T> =>
       await withSessionAccountHome(requester, async () => {
         const options = tracked.spawnOptions;
@@ -8646,10 +8648,13 @@ export async function startDaemonSessionControlRuntime(
         const credentials = requester?.bootstrap.credentials ?? params.credentials;
         const settingsScopeKey = resolveForegroundAccountSettingsScopeKey(credentials);
         const settingsLifetime = getActiveAccountSettingsSnapshotLifetimeToken();
-        const savedSecretOperationContext = requester ? withLentProvider(requester.bootstrap.savedSecretOperationContext, tracked) : undefined;
+        const operationContext = requester?.bootstrap.savedSecretOperationContext;
+        const savedSecretOperationContext = operationContext && (selectedProvider
+          ? withSelectedProvider({ ...operationContext, accountMaterialWithheld: true }, selectedProvider)
+          : withLentProvider(operationContext, tracked));
         const selectionConnectionId = readSessionModelSelectionProviderConnectionId(selection);
         if (selectionConnectionId !== null) {
-          if (savedSecretOperationContext) {
+          if (savedSecretOperationContext && !selectedProvider) {
             assertLentProviderKey(savedSecretOperationContext, tracked, selectionConnectionId);
           }
           if (!savedSecretOperationContext?.settingsWithheld) {
@@ -8705,7 +8710,7 @@ export async function startDaemonSessionControlRuntime(
           } : {}),
           profileEnvironmentVariables: options.environmentVariables ?? {},
           daemonSpawnHooks: await catalogEntry?.getDaemonSpawnHooks?.() ?? null,
-          persistedProviderBinding: refresh ? null : options.providerBindingMetadataV1 ?? null,
+          persistedProviderBinding: refresh || selectedProvider ? null : options.providerBindingMetadataV1 ?? null,
           normalizedExistingSessionId: sessionId,
           pluginRuntimeLease: {
             currentRegistry: lease.registry,
@@ -8786,13 +8791,35 @@ export async function startDaemonSessionControlRuntime(
       };
     },
     readLentRunAccounts: input => executionRunConnectedServicesBridge.readLentRunAccounts(input),
-    prepareProviderTransition: async ({ selection, ...input }) => {
+    prepareProviderTransition: async ({ selection, requesterProviderConnection, ...input }) => {
       const connected = 'connectedAccountSelection' in selection ? selection : null;
       const modelSelection = 'connectedAccountSelection' in selection
         ? { v: 2 as const, updatedAt: Date.now(), ref: selection.connectedAccountSelection }
         : { v: 1 as const, updatedAt: Date.now(), ref: selection };
-      return await withProviderTransitionLaunch({ ...input, selection: modelSelection },
-        prepared => prepareRunnerProviderTransition({ ...prepared, connectedAccountBinding: connected?.connectedAccountBinding }));
+      let delivery;
+      if (requesterProviderConnection) {
+        const { scopedSessionRequester } = input.tracked;
+        const bootstrap = input.requester?.bootstrap;
+        if (!scopedSessionRequester || !bootstrap?.savedSecretOperationContext.settingsWithheld
+          || bootstrap.attribution.accountId !== scopedSessionRequester.attribution.accountId
+          || scopedSessionRequester.attribution.machineId !== params.machineId) {
+          throw createForegroundProviderError('provider_authorization_changed');
+        }
+        const selected = await openSessionModelTransitionProvider({
+          sealed: requesterProviderConnection, requester: scopedSessionRequester, sessionId: input.sessionId,
+        });
+        if (!selected || selected.catalog.connections[0]?.id !== readSessionModelSelectionProviderConnectionId(modelSelection)) {
+          throw createForegroundProviderError('provider_authorization_changed');
+        }
+        const kept = projectScopedSessionRequesterProvider(scopedSessionRequester, selected).picks?.secretReferenceOverlay;
+        const collides = listRestrictedStartProviderSessionGrantsV1(selected).some(({ name }) => kept?.bindings[name] !== undefined);
+        if (collides) throw createForegroundProviderError('provider_settings_invalid');
+        delivery = selected;
+      }
+      const preparation = await withProviderTransitionLaunch({ ...input, selection: modelSelection },
+        prepared => prepareRunnerProviderTransition({ ...prepared, connectedAccountBinding: connected?.connectedAccountBinding }),
+        false, delivery);
+      return { preparation, delivery };
     },
     managedProviderAccountAuthorityFor,
     createRequesterLaunchModelProjectionReader,

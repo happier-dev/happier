@@ -144,7 +144,7 @@ import { resolveScopedSessionCryptoContext } from '@/sync/runtime/orchestration/
 import { buildApprovalOriginFailure } from '@happier-dev/protocol/approvals/approvalStaleReason';
 import { verifyExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { bindSessionStateFieldBasisToApprovalInputV1 } from '@happier-dev/protocol/actions/sessionStateFieldActions';
-import { admitDirectTeamModelChange, readCurrentOwnActionMachine, readOriginalAccountActionMachine, executeOriginalAccountRequesterOperation, type CopiedSessionStart, type MovedSessionStart, type UiDirectTeamModelCommit } from '@/sync/api/externalActionAccountTransport';
+import { admitDirectTeamModelChange, prepareUiSessionModelTransitionProvider, readCurrentOwnActionMachine, readOriginalAccountActionMachine, executeOriginalAccountRequesterOperation, type CopiedSessionStart, type MovedSessionStart, type UiDirectTeamModelCommit } from '@/sync/api/externalActionAccountTransport';
 import { ACTION_OPERATION_CANCEL_ACTION_ID_V1, isRequesterOperationActionIdV1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { readSessionModelSelectionFromMetadata } from '@/sync/domains/models/readSessionModelSelectionIntent';
@@ -6797,32 +6797,72 @@ function deferActionPort<T>(create: () => T): () => T {
 
       const invokeActiveOwner = async (
         request: Extract<SessionModelTransitionRequestV1, { selection: unknown }>,
+        candidateSession: Session,
       ) => {
         if (args.expected?.owner === 'inactive') {
           return { ok: false, errorCode: 'superseded', error: 'superseded' };
         }
-        let transition: SessionModelTransitionResultV1;
-        try {
-          const result = await actionSessionRpc<
-            unknown,
-            SessionModelTransitionRequestV1
-          >({
-            sessionId: normalizedSessionId,
-            serverId,
-            method: SESSION_RPC_METHODS.SESSION_MODEL_TRANSITION,
-            payload: request,
-          });
-          const refusal = projectSessionModelChoiceByOwnerRefusal(result);
-          if (refusal) return refusal;
-          transition = SessionModelTransitionResultV1Schema.parse(result);
-        } catch (error) {
-          transition = SessionModelTransitionResultV1Schema.parse({
-            ok: false,
-            status: 'owner_unavailable',
-            activeSelection: null,
-            requestedSelection: projectSessionModelTransitionRequestedSelectionV1(request.selection),
-            reason: projectPluginFailureText(error),
-          });
+        const runTransition = async (payload: typeof request, scope?: ServerAccountScope) => {
+          try {
+            const result = await actionSessionRpc<unknown, SessionModelTransitionRequestV1>({
+              sessionId: normalizedSessionId,
+              serverId,
+              method: SESSION_RPC_METHODS.SESSION_MODEL_TRANSITION,
+              payload,
+              ...(scope ? { signal: args.context?.signal } : {}),
+            }, scope);
+            return projectSessionModelChoiceByOwnerRefusal(result) ?? SessionModelTransitionResultV1Schema.parse(result);
+          } catch (error) {
+            return SessionModelTransitionResultV1Schema.parse({
+              ok: false,
+              status: 'owner_unavailable',
+              activeSelection: null,
+              requestedSelection: projectSessionModelTransitionRequestedSelectionV1(payload.selection),
+              reason: projectPluginFailureText(error),
+            });
+          }
+        };
+        let transition = await runTransition(request);
+        if (!('status' in transition)) return transition;
+        const { selection } = request;
+        const connectionId = 'source' in selection ? null : selection.providerConnectionId;
+        let recordSentSecrets: (() => Promise<void>) | undefined;
+        // A protected runner can apply a Provider without publishing owner metadata. Only its
+        // typed no-delivery refusal identifies the running Provider before we prepare a key.
+        if (!transition.ok && transition.status === 'unsupported' && transition.reason === 'provider_switch_unsupported'
+          && transition.activeSelection?.providerConnectionId
+          && transition.activeSelection.providerConnectionId !== connectionId
+          && connectionId && accountContext && candidateSession.encryptionMode === 'e2ee'
+          && areServerProfileIdentifiersEquivalent(accountContext.serverId, candidateSession.serverId)
+          && isSessionAccessOwner(candidateSession.access, candidateSession.accessLevel)) {
+          const machineId = resolveSessionMessageMachineId(candidateSession,
+            readMachineControlTargetForSession({ sessionId: normalizedSessionId, serverId: accountContext.serverId }));
+          if (machineId) {
+            const prepared = await withAccountLifetime(args.context?.signal, signal => prepareUiSessionModelTransitionProvider({
+              account: accountContext, sessionId: normalizedSessionId, machineId,
+              connectionId, modelId: selection.modelId, signal,
+            })).catch(error => {
+              const refusal = parseActionExecuteFailure(error);
+              if (refusal) return refusal;
+              throw error;
+            });
+            if (!prepared.ok) return prepared;
+            if (prepared.requesterProviderConnection) {
+              const { accountLifetime } = accountContext;
+              transition = await runTransition(
+                { ...request, requesterProviderConnection: prepared.requesterProviderConnection }, accountLifetime.scope,
+              );
+              if (!('status' in transition)) return transition;
+              if (transition.ok) {
+                const { projectSentSecrets } = prepared;
+                if (projectSentSecrets) {
+                  recordSentSecrets = () => sync.patchSessionMetadataWithRetry(normalizedSessionId, metadata => metadata, {
+                    serverId: accountLifetime.scope.serverId, accountLifetime, sentSecrets: projectSentSecrets,
+                  });
+                }
+              }
+            }
+          }
         }
         const { unsavedIntent, ...settled } = transition;
         if (unsavedIntent && ownsSession(normalizedSessionId)) {
@@ -6832,6 +6872,9 @@ function deferActionPort<T>(create: () => T): () => T {
           return projectSessionModelTransitionFailure(settled);
         }
         if (unsavedIntent && !ownsSession(normalizedSessionId)) return modelNotSaved;
+        const recording = recordSentSecrets?.();
+        fireAndForget(recording, { tag: 'session.model.set.sentSecrets', logError: false });
+        await recording?.catch(() => undefined);
         return {
           ...settled,
           sessionId: normalizedSessionId,
@@ -6842,7 +6885,7 @@ function deferActionPort<T>(create: () => T): () => T {
       return await runModelIntentAtAuthoritativeDisposition({
         observedActive: session.active === true,
         invokeObservedActiveOwner: async () =>
-          await invokeActiveOwner(initialRequest.request),
+          await invokeActiveOwner(initialRequest.request, session),
         updateInactiveIntent: async () => {
           // Only its owner's accounts are saved in a Session.
           if (connectedAccountBinding && !ownsSession(normalizedSessionId)) return modelNotSaved;
@@ -6970,7 +7013,7 @@ function deferActionPort<T>(create: () => T): () => T {
               },
             };
           }
-          return await invokeActiveOwner(currentRequest.request);
+          return await invokeActiveOwner(currentRequest.request, currentSession);
         },
       });
     },

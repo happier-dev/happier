@@ -1501,6 +1501,38 @@ export function prepareInstallationSealer(input: InstallationSealerInput) {
   };
 }
 
+type SessionModelTransitionProviderScope = Readonly<{
+  homeId: string; accountId: string; sessionId: string; machineId: string; installationId: string;
+}>;
+
+function sessionModelTransitionProviderContext({ homeId, accountId, sessionId, machineId, installationId }:
+  SessionModelTransitionProviderScope): Uint8Array {
+  return installationBoxTextEncoder.encode(createCanonicalJsonSigningInput({
+    kind: 'session_model_transition_provider', homeId, accountId, sessionId, machineId, installationId,
+  }));
+}
+
+/** The Session owner sends just the chosen Provider and its keys to this installation. */
+export function sealSessionModelTransitionProviderV1(input: InstallationSealerInput & SessionModelTransitionProviderScope & Readonly<{
+  selectedProviderConnection: z.infer<typeof SelectedProviderConnectionV1Schema>;
+}>) {
+  const selected = SelectedProviderConnectionV1Schema.parse(input.selectedProviderConnection);
+  if (selected.machineId !== input.machineId) throw new Error('requester_provider_machine_mismatch');
+  return prepareInstallationSealer(input)(selected, sessionModelTransitionProviderContext(input));
+}
+
+/** Open for the owner-admitted transition on the Session and installation it addresses. */
+export function openSessionModelTransitionProviderV1(input: SessionModelTransitionProviderScope & Readonly<{
+  sealed: z.infer<typeof SessionRequesterInstallationSealedBootstrapV1Schema>;
+  installationXWing: InstallationXWingOpenerV1;
+}>) {
+  if (input.sealed.installationId !== input.installationId) return null;
+  const selected = SelectedProviderConnectionV1Schema.safeParse(openInstallationSealedValue(
+    input.sealed, sessionModelTransitionProviderContext(input), input.installationXWing,
+  ));
+  return selected.success && selected.data.machineId === input.machineId ? selected.data : null;
+}
+
 function projectRequesterAccountContextPurpose(input: ExternalActionRequesterAccountContextPurposeV1, machineId: string) {
   // Socket routing scopes methods with the Machine id already bound by the
   // signed root. Seal and open commit one unscoped method identity, never try
