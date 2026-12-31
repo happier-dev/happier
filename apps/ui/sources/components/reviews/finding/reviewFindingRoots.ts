@@ -94,10 +94,13 @@ export function projectReviewFindingThreadComments(
 ): readonly ReviewCommentV1[] {
     const laterRoundReasons = new Set(rounds?.flatMap(round =>
         round.ordinal > roundOrdinal ? [reviewFindingFoundAgainReasonV1(round.ordinal)] : []));
-    if (laterRoundReasons.size === 0) return comments;
-    return comments.filter(comment => {
+    const visible = comments.filter(comment => {
         if (!comment.parentCommentId || comment.author.kind === 'user') return true;
         const foundAgain = readReviewFindingFoundAgainReasonV1(comment);
-        return foundAgain === undefined || !laterRoundReasons.has(foundAgain);
+        if (foundAgain === undefined) return true;
+        const testOnly = comment.body === foundAgain
+            && comment.evidence?.some(entry => entry.kind === 'test' && 'expected' in entry);
+        return !testOnly && !laterRoundReasons.has(foundAgain);
     });
+    return visible.length === comments.length ? comments : visible;
 }

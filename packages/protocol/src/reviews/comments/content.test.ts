@@ -51,6 +51,19 @@ describe('canonical confidential structural indexes', () => {
     expect(openReviewCommentSensitiveEnvelopeV1({ structural: split.structural, envelope, mode: 'e2ee', material: root }))
       .toEqual({ status: 'available', comment: original });
   });
+  it('preserves both full and short test evidence when reopening a reply', () => {
+    const short = { kind: 'test' as const, testResultRef: 'smoke', status: 'passed' as const };
+    const full = { ...short, testResultRef: 'saved-filter', summary: 'Reloaded the saved filter',
+      expected: 'Saved filter', observed: 'All statuses',
+      picture: { mediaId: 'private-capture', mediaKind: 'image' as const, width: 800, height: 600, sizeBytes: 37,
+        file: { sessionId: 'test-session', storage: 'session' as const, path: 'media/private-browser-picture.png',
+          sha256: 'a'.repeat(64), mimeType: 'image/png' } } };
+    const reply = comment({ parentCommentId: 'parent-1', threadId: 'parent-1', evidence: [full, short] });
+    const { structural, sensitive } = splitReviewCommentV1(reply);
+    const envelope = sealReviewCommentSensitiveEnvelopeV1({ structural, sensitive, mode: 'plain' });
+    expect(openReviewCommentSensitiveEnvelopeV1({ structural, envelope, mode: 'plain' }))
+      .toMatchObject({ status: 'available', comment: { evidence: [full, short] } });
+  });
   it('refuses mismatched anchor kind, edit history, transition history and tombstone before disclosure', () => {
     const split = splitReviewCommentV1(comment({ edits: [{ editId: 'edit', editedAt: 1, editedBy: comment().author,
       previousBody: 'Before', nextBody: 'After' }], tombstone: { deletedAt: 1, deletedBy: comment().author, redacted: true } }));

@@ -2,6 +2,7 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, expect, it, vi } from 'vitest';
 import { REVIEW_FINDING_REVIEWER_CHECK_EXTENSION_V1, type ReviewCommentV1 } from '@happier-dev/protocol/reviews/comments/v1';
+import { reviewFindingFoundAgainEvidenceV1, reviewFindingFoundAgainReasonV1 } from '@happier-dev/protocol/reviews/comments/findingIdentity';
 import type { ReviewHumanStateV1 } from '@happier-dev/protocol/reviews/reviewHumanV1';
 import { standardCleanup } from '@/dev/testkit';
 import { chooseReviewRound } from '@/dev/testkit/harness/chooseReviewRound';
@@ -163,6 +164,41 @@ it('says how each finding is known, and never a reviewer’s own report as reall
     await screen.pressByTestIdAsync('review-finding-toggle:two');
     await vi.waitFor(() => expect(screen.getTextContent()).toContain('Codex says it ran a test'));
     for (const words of ['Renamed the filter', 'Six matches', 'All transactions']) expect(screen.getTextContent()).toContain(words);
+  } finally { await screen.unmount(); }
+});
+
+it('displays the test reported by the selected round’s reviewer when the same finding comes back', async () => {
+  const reviewId = 'head-test-again';
+  const original = { kind: 'test' as const, testResultRef: 'initial', status: 'failed' as const,
+    summary: 'Loaded a fresh checkout', expected: 'Leading zero kept', observed: 'Leading zero lost' };
+  const again = { ...original, testResultRef: 'later', status: 'mixed' as const,
+    summary: 'Reopened an existing draft', expected: 'Same zip code', observed: 'Zip code truncated on reopen' };
+  const firstRun = `run-${REVIEWER}`;
+  const laterRun = `run-${CHECKER}`;
+  const parent: ReviewCommentV1 = { ...finding(reviewId, 'returning', 'a', { foundBy: [REVIEWER] }), runId: firstRun,
+    author: { kind: 'workflow', runId: WORKFLOW }, appearances: [
+      { roundOrdinal: 1, reviewerId: REVIEWER, runId: firstRun }, { roundOrdinal: 4, reviewerId: CHECKER, runId: laterRun },
+    ],
+    extensions: { [REVIEW_FINDING_REVIEWER_CHECK_EXTENSION_V1]: { bodyVersion: 1, roundOrdinal: 1, evidence: original } } };
+  const reply = buildReviewCommentFixture({ id: 'later-test', reviewId, accountId: 'alice', threadId: parent.id, parentCommentId: parent.id,
+    createdAt: 4, updatedAt: 4, body: reviewFindingFoundAgainReasonV1(4), author: { kind: 'executionRun', runId: laterRun, agentId: 'claude' },
+    evidence: [reviewFindingFoundAgainEvidenceV1(4), again] });
+  const firstRound = { reviewerDisplayNames: { [REVIEWER]: 'Codex' }, reviewerIds: [REVIEWER],
+    reviewerOutcomes: [{ reviewerId: REVIEWER, outcome: 'completed', runId: firstRun, startedAt: 1, finishedAt: 2 }] };
+  const laterRound = { reviewerDisplayNames: { [CHECKER]: 'Claude' }, reviewerIds: [CHECKER],
+    reviewerOutcomes: [{ reviewerId: CHECKER, outcome: 'completed', runId: laterRun, startedAt: 3, finishedAt: 4 }] };
+  const { screen, view } = await open({ reviewId, needsDecision: 1, comments: [parent, reply], rounds: [firstRound, {}, {}, laterRound] });
+  try {
+    await screen.pressByTestIdAsync('review-finding-toggle:returning');
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain('Claude says it ran a test'));
+    for (const text of [again.summary, again.expected, again.observed]) expect(screen.getTextContent()).toContain(text);
+    expect(screen.getTextContent()).not.toContain(original.observed);
+
+    await act(async () => view().onSelectRound(1));
+    if (!screen.getTextContent().includes(original.observed)) await screen.pressByTestIdAsync('review-finding-toggle:returning');
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain('Codex says it ran a test'));
+    for (const text of [original.summary, original.expected, original.observed]) expect(screen.getTextContent()).toContain(text);
+    expect(screen.getTextContent()).not.toContain(again.observed);
   } finally { await screen.unmount(); }
 });
 

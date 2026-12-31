@@ -5,6 +5,7 @@ import {
     type ReviewCommentV1,
     type ReviewFindingCheckV1,
 } from '@happier-dev/protocol/reviews/comments/v1';
+import { isReviewFindingFoundAgainReplyV1 } from '@happier-dev/protocol/reviews/comments/findingIdentity';
 import type { ReviewArtifactV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { findReviewTryItStepV1, type ReviewTryItStepRefV1, type ReviewTryItStepResultV1 } from '@happier-dev/protocol/reviews/reviewTryItV1';
 
@@ -39,6 +40,7 @@ export type ReviewDetailRoundFindingChecks = Readonly<{
 
 export type RoundFindingCheckWindow = Readonly<{
     comments: readonly ReviewCommentV1[];
+    threadComments?: readonly ReviewCommentV1[];
     complete: boolean;
 }>;
 
@@ -75,8 +77,25 @@ export function projectReviewRoundFindingChecks(round: Round, window: RoundFindi
         }
     };
 
+    const roots = new Map(window.comments.map(comment => [comment.id, comment]));
+    const reported = new Map<string, Extract<ReviewDetailFindingCheck, { kind: 'tried' }>>();
+    for (const reply of window.threadComments ?? []) {
+        const { author, parentCommentId } = reply;
+        if (!parentCommentId || reply.flags.redacted || reply.tombstone || author.kind !== 'executionRun') continue;
+        const root = roots.get(parentCommentId);
+        if (!root || root.flags.redacted || root.tombstone || root.reviewId !== reply.reviewId || !isReviewFindingFoundAgainReplyV1(reply, round.ordinal)) continue;
+        const reviewerIds = new Set(root.appearances?.flatMap(entry =>
+            entry.roundOrdinal === round.ordinal && entry.runId === author.runId ? [entry.reviewerId] : []));
+        if (reviewerIds.size === 0 || reply.createdAt <= (reported.get(root.id)?.at ?? -1)) continue;
+        const reviewerId = reviewerIds.size === 1 ? reviewerIds.values().next().value : undefined;
+        const evidence = reply.evidence?.find(entry => entry.kind === 'test' && 'expected' in entry);
+        if (evidence) {
+            reported.set(root.id, { kind: 'tried', by: reviewerId ? reviewerActor(reviewerId) : author, at: reply.createdAt, evidence });
+        }
+    }
+
     for (const comment of window.comments) {
-        let tried: Extract<ReviewDetailFindingCheck, { kind: 'tried' }> | undefined;
+        let tried = reported.get(comment.id);
         let read: Extract<ReviewDetailFindingCheck, { kind: 'read' }> | undefined;
         for (const entry of readReviewFindingChecksV1(comment)) {
             const { at, by, check, comparison, roundOrdinal, source } = entry;

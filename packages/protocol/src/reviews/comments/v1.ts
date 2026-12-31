@@ -233,6 +233,7 @@ const ReviewCommentTryItEvidenceV1Schema = lazyZodSchema(() =>
 
 export const ReviewCommentEvidenceV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ kind: z.literal('diff'), diffRef: z.string().check(z.minLength(1)), summary: z.optional(z.string().check(z.minLength(1))) }),
+  ReviewFindingTestEvidenceV1Schema,
   ReviewCommentTestEvidenceV1Schema,
   z.strictObject({ kind: z.literal('reasoning'), message: z.string().check(z.minLength(1)) }),
   z.strictObject({ kind: z.literal('external'), url: z.string().check(z.url()), label: z.optional(z.string().check(z.minLength(1))) }),

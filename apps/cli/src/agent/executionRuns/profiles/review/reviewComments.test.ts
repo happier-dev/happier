@@ -2,6 +2,8 @@ import { DocPassageRefV1Schema } from '@happier-dev/protocol/artifacts/artifactC
 import { locateDocPassageV1 } from '@happier-dev/protocol/artifacts/artifactPassageV1';
 import { DEFAULT_AGENT_ID } from '@happier-dev/protocol/agents/defaultAgent';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { applyReviewCommentPreparedSensitiveMutationV1, projectReviewCommentStructuralMutationV1 } from '@happier-dev/protocol/reviews/comments/mutation';
+import { readReviewFindingChecksV1 } from '@happier-dev/protocol/reviews/comments/v1';
 import { readCapturedField } from '@/testkit/http/capturedRequest';
 import { runWithScmAccountScope } from '@/scm/accountScope';
 import { execFileSync } from 'node:child_process';
@@ -598,6 +600,84 @@ Repeat. Repeat.`;
     expect(await findAgain(3, 'Reworded')).toBe(1);
     expect(await findAgain(4, 'Reworded once more')).toBe(2);
     expect(await findAgain(5, 'Reworded')).toBe(3);
+  });
+
+  it.each(['plain', 'e2ee'] as const)('keeps each round’s reported test when another reviewer finds the same words again (%s)', async (mode) => {
+    const reviewId = 'review-test-again';
+    const original = { kind: 'test' as const, testResultRef: 'original', status: 'failed' as const,
+      summary: 'Loaded a fresh checkout', expected: 'Leading zero kept', observed: 'Leading zero lost' };
+    const again = { ...original, testResultRef: 'later', status: 'mixed' as const,
+      summary: 'Reopened an existing draft', expected: 'Same zip code', observed: 'Zip code truncated on reopen' };
+    const material = { type: 'legacy' as const, secret: new Uint8Array(32).fill(5) };
+    const crypto = mode === 'plain' ? { mode } : {
+      mode, material, writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At: null }),
+      randomBytes: tweetnacl.randomBytes,
+    };
+    let parent: ReviewCommentV1 | undefined;
+    let storedParent: ReturnType<typeof persist>['stored'] | undefined;
+    const replies: ReviewCommentV1[] = [];
+    let records = 0;
+    function persist(actionId: 'reviews.comments.create' | 'reviews.comments.reply', input: Record<string, unknown>, actor: ReviewCommentV1['author']) {
+      const mutation = projectReviewCommentStructuralMutationV1(actionId, input);
+      const previous = actionId === 'reviews.comments.reply' ? parent : undefined;
+      const prepared = deriveReviewCommentStructuralMutationV1({ mutation, accountId: 'account-1', actor,
+        current: previous ? [splitReviewCommentV1(previous).structural] : [],
+        runtime: { now: () => records + 1, createId: prefix => `${prefix}-${++records}` } }).records[0]!;
+      const { structural } = prepared;
+      const sensitive = applyReviewCommentPreparedSensitiveMutationV1({ mutation, input, prepared, previous });
+      const stored = sealReviewCommentSensitiveEnvelopeV1({ structural, sensitive, ...crypto });
+      if (mode === 'e2ee') {
+        expect(stored.t).toBe('encrypted');
+        expect(JSON.stringify(stored)).not.toContain(again.observed);
+      }
+      const opened = openReviewCommentSensitiveEnvelopeV1({ structural, envelope: stored, mode, material });
+      if (opened.status !== 'available') throw new Error('Review comment could not be opened');
+      return { comment: opened.comment, stored };
+    }
+    const execute: ReviewCommentActionExecutor = Object.assign(
+      async (actionId: string, input: unknown, options?: Parameters<ReviewCommentActionExecutor>[2]) => {
+        if (actionId === 'reviews.comments.list') return { items: [...(parent ? [parent] : []), ...replies], cursor: null };
+        if (actionId !== 'reviews.comments.reply' || !parent || !options?.principal) throw new Error(`Unexpected action ${actionId}`);
+        const { comment } = persist(actionId, ReviewCommentActionInputSchemasV1[actionId].parse(input), options.principal.actor);
+        replies.push(comment);
+        return { parent, comment };
+      }, {
+        createBatch: async (items: Parameters<NonNullable<ReviewCommentActionExecutor['createBatch']>>[0]) => items.map(({ input, principal }) => {
+          const replayed = Boolean(parent);
+          if (!parent) {
+            const saved = persist('reviews.comments.create', input, principal!.actor);
+            parent = saved.comment;
+            storedParent = saved.stored;
+          }
+          expect(input.findingIdentity).toBe(parent.findingIdentity);
+          if (input.appearance && !parent.appearances?.some(item => item.roundOrdinal === input.appearance?.roundOrdinal)) {
+            parent = { ...parent, appearances: [...(parent.appearances ?? []), input.appearance] };
+          }
+          return { ok: true as const, replayed, comment: parent };
+        }),
+      });
+    const service = createReviewRunCommentService({ cwd: root, scope: { workspace }, execute });
+    const report = (roundOrdinal: number, reviewerId: string, test: typeof original | typeof again) => service.materialize({
+      run: { ...run(), runId: `run-${reviewerId}`, intentInput: { reviewReviewerId: reviewerId } },
+      review: { reviewId, roundOrdinal }, reviewedFingerprint: null, findings: [{ ...findings[1]!, test }],
+    });
+    await expect(report(1, 'first-reviewer', original)).resolves.toMatchObject({ status: 'materialized' });
+    expect(replies).toHaveLength(0);
+    const originalEnvelope = storedParent;
+    const secret = 'fixture-token-not-for-review-comments';
+    const releaseSecret = registerTranscriptSecret(secret);
+    const laterTest = { ...again, observed: `${again.observed} with ${secret}` };
+    try {
+      await expect(report(4, 'later-reviewer', laterTest)).resolves.toMatchObject({ status: 'materialized' });
+      await expect(report(4, 'later-reviewer', laterTest)).resolves.toMatchObject({ status: 'materialized' });
+    } finally {
+      releaseSecret();
+    }
+    expect(replies).toHaveLength(1);
+    expect(replies[0]).toMatchObject({ parentCommentId: parent!.id, author: { kind: 'executionRun', runId: 'run-later-reviewer' },
+      evidence: [{ kind: 'reasoning', message: 'Found again in round 4' }, { ...again, observed: `${again.observed} with ${TRANSCRIPT_SECRET_REDACTED}` }] });
+    expect(storedParent).toBe(originalEnvelope);
+    expect(readReviewFindingChecksV1(parent!)).toMatchObject([{ roundOrdinal: 1, check: { kind: 'tried', evidence: original } }]);
   });
 
   it.each([

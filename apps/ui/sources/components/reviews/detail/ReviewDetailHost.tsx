@@ -938,9 +938,10 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
       const comment = commentById.get(row.rowId);
       return comment ? [comment] : [];
     }),
+    threadComments: comments.comments,
     complete: comments.status === 'loaded' && !comments.cursor && findings.unavailableFindings.length === 0,
     reviewerCounts: findingCounts,
-  }), [commentById, comments.cursor, comments.status, findingCounts, findings.rows, findings.unavailableFindings.length]);
+  }), [commentById, comments.comments, comments.cursor, comments.status, findingCounts, findings.rows, findings.unavailableFindings.length]);
   // Only the opened round uses the findings read, so arrivals don't project the other rounds again.
   const countedRounds = React.useMemo(() => round && selectedRoundProjection && (findingWindow.comments.length > 0 || findingWindow.reviewerCounts)
     ? projectedRounds.map(item => item.ordinal === round.ordinal
