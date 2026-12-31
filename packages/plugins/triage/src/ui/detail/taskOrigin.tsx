@@ -84,8 +84,11 @@ export function TriageTaskOrigin(props: Readonly<{ entryRef: TriageEntryRefV1; r
     }, { signal: controller.signal }).then(watch => { if (controller.signal.aborted) watch.dispose(); }, () => undefined);
     return () => controller.abort();
   }, [data, failed]);
-  if (failed) return <Row><Button variant="plain" size="small" title={text('plugins.triage.tasks.origin.retry', 'Retry origin link')}
-    onPress={() => setRetry(value => value + 1)} /></Row>;
+  // Whether it came from an error or a Review is what couldn't be read, so this names neither.
+  if (failed) return <Row align="center" wrap>
+    <Text variant="meta" tone="secondary" value={text('plugins.triage.tasks.origin.readFailed', 'Couldn’t read where this came from.')} />
+    <Button variant="plain" size="small" title={text('plugins.triage.tasks.origin.retry', 'Try again')} onPress={() => setRetry(value => value + 1)} />
+  </Row>;
   if (origin === null && originReview === null) return null;
   return <Stack gap="small" align="flex-start">
     {origin === null ? null : <TriageTaskOriginLink origin={origin} />}

@@ -168,10 +168,11 @@ it('presents a failed origin relationship read once and keeps its existing retry
       ] }; }, notify: async ({ message }) => { notifications.push(message); } },
   });
   mounted.push(fixture);
-  await fixture.findByRole('button', { name: 'Retry origin link' });
+  await fixture.findByRole('button', { name: 'Try again' });
+  await fixture.getByText('Couldn’t read where this came from.');
   expect(received).toEqual([expect.objectContaining({ errorCode: 'origin_read_unavailable', requestId: 'origin-read-17' })]);
   await vi.waitFor(() => expect(notifications.join(' ')).toContain('origin-read-17'));
-  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Retry origin link' })); });
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Try again' })); });
   expect(reads).toBe(2);
   expect(received).toHaveLength(1);
 });
@@ -193,12 +194,12 @@ it('reads the origin again by itself once the lost connection is back', async ()
       presentActionFailure: async () => ({ reason: 'Cannot read', nextStep: 'Try again', technicalDetails: [] }) },
   });
   mounted.push(fixture);
-  await fixture.findByRole('button', { name: 'Retry origin link' });
+  await fixture.findByRole('button', { name: 'Try again' });
   await vi.waitFor(() => expect(pushed).toBeDefined());
   online = true;
   await act(async () => { pushed!(); });
   await fixture.findByRole('button', { name: 'From error: Original error' });
-  expect(await fixture.queryByRole('button', { name: 'Retry origin link' })).toBeUndefined();
+  expect(await fixture.queryByRole('button', { name: 'Try again' })).toBeUndefined();
 });
 
 it('keeps a superseded origin relationship read quiet', async () => {
