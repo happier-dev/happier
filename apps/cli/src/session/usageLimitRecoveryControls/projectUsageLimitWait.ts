@@ -41,7 +41,9 @@ export function projectUsageLimitWait(value: unknown): SessionUsageLimitWaitStat
 }
 
 /** A tuple write publishes only the scheduling facts from the CAS attempt that actually won. */
-export function projectUsageLimitWaitChange(previous: Record<string, unknown>, next: Record<string, unknown>) {
+export function projectUsageLimitWaitChange(
+  previous: Record<string, unknown>, next: Record<string, unknown>,
+): SessionUsageLimitWaitStateV1 | undefined {
   const priorValue = previous[SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY];
   const nextValue = next[SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY];
   const previousIntent = priorValue == null ? undefined : recoverySchema.safeParse(priorValue);

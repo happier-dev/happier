@@ -1616,7 +1616,7 @@ async function resolveConnectedServiceSpawnBindings(params: Omit<SpawnAuthAdmiss
   if (borrowed) {
     selections = selections.map(selection =>
       selection.serviceId === borrowed.selection.serviceId ? borrowed.selection : selection);
-    qualifiedPurposeBindingSnapshot = resolvedBindings.unavailableSecondaryModelPools.length
+    qualifiedPurposeBindingSnapshot = borrowed.purposes && resolvedBindings.unavailableSecondaryModelPools.length
       ? {
           ...borrowed.purposes,
           bindings: borrowed.purposes.bindings.filter(binding => {
