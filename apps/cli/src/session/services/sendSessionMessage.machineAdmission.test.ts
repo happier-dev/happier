@@ -5,7 +5,7 @@ const mocks = vi.hoisted(() => ({
   resolveSessionTransportContext: vi.fn(),
   enqueuePendingQueueV2MessageViaHttp: vi.fn(),
   listPendingQueueV2DeliveryStatusesFromServer: vi.fn(),
-  tryDecryptSessionOwnerMetadataView: vi.fn(),
+  readSessionOwnerMetadataViewFromOpenedContent: vi.fn(),
   resolveSessionMessageModel: vi.fn(),
   requestInactiveSessionResume: vi.fn(),
 }));
@@ -24,7 +24,7 @@ vi.mock('./requestInactiveSessionResume', () => ({
 }));
 vi.mock('@/session/transport/encryption/sessionEncryptionContext', async (importOriginal) => ({
   ...await importOriginal<typeof import('@/session/transport/encryption/sessionEncryptionContext')>(),
-  tryDecryptSessionOwnerMetadataView: mocks.tryDecryptSessionOwnerMetadataView,
+  readSessionOwnerMetadataViewFromOpenedContent: mocks.readSessionOwnerMetadataViewFromOpenedContent,
 }));
 vi.mock('./resolveSessionMessageModel', async (importOriginal) => ({
   ...await importOriginal<typeof import('./resolveSessionMessageModel')>(),
@@ -88,7 +88,7 @@ describe('sendSessionMessage machine admission', () => {
     mocks.resolveSessionTransportContext.mockReset();
     mocks.enqueuePendingQueueV2MessageViaHttp.mockReset();
     mocks.listPendingQueueV2DeliveryStatusesFromServer.mockReset();
-    mocks.tryDecryptSessionOwnerMetadataView.mockReset();
+    mocks.readSessionOwnerMetadataViewFromOpenedContent.mockReset();
     mocks.resolveSessionMessageModel.mockReset();
     mocks.requestInactiveSessionResume.mockReset();
     mocks.resolveSessionTransportContext.mockResolvedValue({
@@ -99,7 +99,7 @@ describe('sendSessionMessage machine admission', () => {
       accountEncryptionCurrentness: { mode: 'plain' },
       rawSession: { id: 'session-1', active: true, archivedAt: null },
     });
-    mocks.tryDecryptSessionOwnerMetadataView.mockReturnValue({
+    mocks.readSessionOwnerMetadataViewFromOpenedContent.mockReturnValue({
       permissionMode: 'safe-yolo',
       permissionModeUpdatedAt: 1,
       sessionCreationCorrespondenceV1: {
@@ -228,7 +228,7 @@ describe('sendSessionMessage machine admission', () => {
   });
 
   it.each([['read-only', false], ['default', true]] as const)('refuses a Workflow message before it is sent when its Session allows less (Session %s)', async (permissionMode, sent) => {
-    mocks.tryDecryptSessionOwnerMetadataView.mockReturnValue({ ...mocks.tryDecryptSessionOwnerMetadataView(), permissionMode });
+    mocks.readSessionOwnerMetadataViewFromOpenedContent.mockReturnValue({ ...mocks.readSessionOwnerMetadataViewFromOpenedContent(), permissionMode });
     const machineAdmissionTransport = vi.fn(async (request: MachineAdmissionRequest) => ({ status: 'accepted' as const, localId: request.localId }));
     const workflow = { purpose: 'invocation' as const, runId: '018f2c43-8b7f-7f31-a8ee-7c0ac1ef3da2', invocationRecordId: 'fix' };
 
@@ -249,7 +249,7 @@ describe('sendSessionMessage machine admission', () => {
 
   it('admits a spawn first turn with its stable local id before E2EE owner metadata is visible', async () => {
     setInactiveE2eeSession();
-    mocks.tryDecryptSessionOwnerMetadataView.mockReturnValue({ permissionMode: 'default' });
+    mocks.readSessionOwnerMetadataViewFromOpenedContent.mockReturnValue({ permissionMode: 'default' });
     const sessionCreationTag = deriveSessionCreationTagV1({
       callerCreationNamespace: 'user',
       creationKey: 'spawn-before-metadata',
@@ -429,7 +429,7 @@ describe('sendSessionMessage machine admission', () => {
       accountEncryptionCurrentness: { mode: 'e2ee' },
       rawSession: { id: 'session-1', active: true, archivedAt: null },
     });
-    mocks.tryDecryptSessionOwnerMetadataView
+    mocks.readSessionOwnerMetadataViewFromOpenedContent
       .mockReturnValueOnce({
         permissionMode: 'default',
         sessionCreationCorrespondenceV1: {
@@ -794,7 +794,7 @@ describe('sendSessionMessage machine admission', () => {
   });
 
   it('rejoins a plain protected request across target policy and model-default drift', async () => {
-    mocks.tryDecryptSessionOwnerMetadataView
+    mocks.readSessionOwnerMetadataViewFromOpenedContent
       .mockReturnValueOnce({
         permissionMode: 'default',
         sessionCreationCorrespondenceV1: {
