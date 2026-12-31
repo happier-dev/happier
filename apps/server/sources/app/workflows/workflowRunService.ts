@@ -1972,7 +1972,7 @@ export async function setWorkflowRunReadState(params: Readonly<{ accountId: stri
         if (access.ownerAccountId !== params.accountId) throw new WorkflowRunServiceError('run_access_denied');
         await acquireWorkflowRunOwnerPublicationLocksInTx(tx, params);
         const row = await tx.automationRun.findFirst({ where: workflowRunIdentityWhere(params),
-            select: { id: true, causeKind: true, ...workflowRunSummaryTargetSelect, ...ORIGIN_DELIVERY_SIGNAL_ROW_SELECT, updatedAt: true } });
+            select: { id: true, ...workflowRunSummaryTargetSelect, ...ORIGIN_DELIVERY_SIGNAL_ROW_SELECT, updatedAt: true } });
         if (!row) throw new WorkflowRunServiceError('run_not_found');
         const index = workflowRunCanHaveInterruptedFailure(row, params.accountId)
             ? await readWorkflowRunAttentionIndexInTx(tx, [row], params.accountId) : null;

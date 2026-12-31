@@ -360,7 +360,7 @@ export const WorkflowRunSummaryV1Schema = lazyZodSchema(() => z.strictObject({
   /** Current server attention membership, combining the owner notice and genuine invocation holds. */
   attentionRequired: z.boolean(),
   failureUnseen: z.boolean(),
-  /** Owner-private timestamp of the current failed invocation of an interrupted manual Run. */
+  /** Owner-private timestamp of the current failed invocation of an interrupted Run. */
   interruptedFailureAt: z.optional(z.string().check(z.iso.datetime())),
   invocationAttentionRequired: z.boolean(),
   /** Owner-private acknowledgement; non-owner projections redact it to null. */

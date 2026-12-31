@@ -1,9 +1,12 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES, WorkflowRunSummaryV1Schema,
-    sealWorkflowAcceptedSnapshotStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from "@happier-dev/protocol";
+import { admitAccountWritePolicy, AutomationTriggerIdSchema, buildAutomationPluginEventOccurrenceEvidenceV1,
+    deriveAutomationOccurrenceKeyV1, deriveAutomationOccurrenceTriggerEvidenceEqualityTagV1, EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES,
+    sealAutomationOccurrenceTriggerEvidenceEnvelopeV1, sealWorkflowAcceptedSnapshotStoredEnvelopeV1,
+    serializeWorkflowStoredContentEnvelopeV1, WorkflowRunSummaryV1Schema } from "@happier-dev/protocol";
 import { db, prismaRuntime } from "@/storage/db";
 import { captureSqlTelemetry } from "@/utils/sqlTelemetry";
+import { createAutomationWorkflowRecipeFixture } from "@/testkit/automationWorkflowRecipe";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { materializeWorkflowAcceptedSnapshotFixture } from "@/testkit/workflowAcceptedSnapshot";
 import { buildInboxWorkGroups } from "../../../../ui/sources/activity/presentation/buildInboxWorkGroups";
@@ -12,7 +15,9 @@ import { workflowRunRowFromSummary } from "../../../../ui/sources/sync/store/dom
 import type { Session } from "../../../../ui/sources/sync/domains/state/storageTypes";
 import { projectSessionAwarenessV1 } from "@happier-dev/protocol/sessions/awareness/projectV1";
 import type { InboxSessionAttentionEntry } from "../../../../ui/sources/activity/presentation/buildInboxSessionPresentation";
-import { listAutomationRuns } from "../automations/automationCrudService";
+import { createAutomation, listAutomationRuns } from "../automations/automationCrudService";
+import { readAutomationRunClaimExclusionsInTx } from "../automations/automationRunClaimEligibility";
+import { runAutomationScheduleWorkerPass } from "../automations/automationScheduleWorker";
 import { workflowRunAttentionSql, workflowRunAttentionWhere, workflowRunSqlIdentifier } from "./workflowRunAttention";
 import { deleteWorkflowRun, listWorkflowRuns, setWorkflowRunReadState } from "./workflowRunService";
 
@@ -21,6 +26,44 @@ describe("workflow Run attention to Inbox through SQLite", () => {
     beforeAll(async () => { harness = await createLightSqliteHarness({ tempDirPrefix: "happier-workflow-attention-",
         env: { HAPPIER_SQL_TELEMETRY: "1", HAPPIER_SQL_TELEMETRY_FINGERPRINTS: "1" } }); }, 120_000);
     afterAll(async () => { await harness?.close(); });
+
+    it.each([undefined, "keep_latest", "allow_concurrent", "queue_all"] as const)(
+        "lets an interrupted Run release its schedule and its preset computer (%s)", async overlapPolicy => {
+            const { id: accountId } = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
+            const { id: machineId } = await db.machine.create({ data: { id: randomUUID(), accountId, metadata: "{}",
+                active: true, installationId: randomUUID() } });
+            const triggerId = AutomationTriggerIdSchema.parse(randomUUID());
+            const firstDue = new Date("2026-10-24T10:00:00.000Z");
+            const secondDue = new Date(firstDue.getTime() + 60_000);
+            const automation = await createAutomation({ accountId, input: {
+                automationId: randomUUID(), name: "Preset occupancy", enabled: true, assignments: [{ machineId }],
+                executionRecipe: createAutomationWorkflowRecipeFixture({ templateVersion: 1, directory: "/repo", prompt: "Check" }),
+                triggers: [{ triggerId, trigger: { kind: "schedule", enabled: true, ...(overlapPolicy ? { overlapPolicy } : {}),
+                    schedule: { kind: "interval", everyMs: 60_000, scheduleExpr: null, timezone: null } } }],
+            } });
+            await db.automationTrigger.update({ where: { id: triggerId }, data: { nextRunAt: firstDue,
+                ...(overlapPolicy === undefined ? { schedulePolicyEnvelope: null } : {}) } });
+            await runAutomationScheduleWorkerPass({ now: firstDue });
+            const first = await db.automationRun.findFirstOrThrow({ where: { automationId: automation.id, triggerId } });
+            const managed = await db.managedMachine.create({ data: { homeId: randomUUID(), custodianAccountId: accountId,
+                admittedActionRequestId: first.id, admittedInput: {}, launch: {}, enrolledMachineId: machineId,
+                retention: { kind: "unused", afterMs: 60_000, effect: "stop" }, wakeOnAcceptedMessage: true } });
+            await db.automationRun.update({ where: { id: first.id },
+                data: { state: "interrupted", workflowCustodyState: "pending", managedCreationId: managed.id } });
+            // An interruption wakes the worker to release the parked legacy cursor.
+            const wake = await runAutomationScheduleWorkerPass({ now: firstDue });
+            expect(wake.failed).toBe(false);
+            expect(wake.nextDueAt).toEqual(secondDue);
+            await runAutomationScheduleWorkerPass({ now: secondDue });
+            const next = await db.automationRun.findFirstOrThrow({ where: { triggerId, causeScheduledFor: secondDue } });
+            expect(next).toMatchObject({ state: "queued" });
+            await db.automationRun.update({ where: { id: next.id }, data: { managedCreationId: managed.id } });
+            const waiting = async () => (await readAutomationRunClaimExclusionsInTx(db, { accountId })).waitingRunIds;
+            expect(await waiting()).not.toContain(next.id);
+            await db.automationRun.update({ where: { id: first.id }, data: { state: "running" } });
+            expect(await waiting()).toContain(next.id);
+        },
+    );
 
     it("indexes only human attention and keeps SQL summaries consistent with relational membership", async () => {
         const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
@@ -95,7 +138,13 @@ describe("workflow Run attention to Inbox through SQLite", () => {
         expect(runItems.filter(item => item.row.summary?.heldCount === 1)).toHaveLength(1);
     });
 
-    it.each(["plain", "e2ee"] as const)("refreshes only the starter's current failed manual step in %s Accounts", async mode => {
+    it.each([
+        { mode: "plain", cause: "schedule" },
+        { mode: "e2ee", cause: "schedule" },
+        { mode: "plain", cause: "sessionLifecycle" },
+        { mode: "plain", cause: "issueEvent" },
+        { mode: "e2ee", cause: "webhook" },
+    ] as const)("refreshes only the owner's current $cause failure in a $mode Account", async ({ mode, cause }) => {
         const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: mode } });
         const other = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: mode } });
         const machine = await db.machine.create({ data: { id: randomUUID(), accountId: account.id, metadata: "{}" } });
@@ -109,21 +158,41 @@ describe("workflow Run attention to Inbox through SQLite", () => {
                     checkoutRootPath: "/repo" } }, authorization: { principal: { kind: "host" } } },
         });
         const failureAt = new Date("2026-10-23T10:00:00.000Z");
-        const createRun = async (cause: "manual" | "schedule" | "sessionLifecycle", lifecycle: "failed" | "running") => {
+        const createRun = async (cause: "manual" | "schedule" | "sessionLifecycle" | "issueEvent" | "webhook", lifecycle: "failed" | "running") => {
             const runId = randomUUID();
             const binding = { v: 1, purpose: "accepted_snapshot", accountId: account.id, runId } as const;
             const envelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1(
                 mode === "plain" ? { mode, acceptedSnapshot, binding }
                     : { mode, acceptedSnapshot, binding, runDataKey: randomBytes(32), randomBytes },
             ));
+            const triggerId = AutomationTriggerIdSchema.parse(randomUUID());
+            const evidence = cause === "issueEvent" || cause === "webhook" ? buildAutomationPluginEventOccurrenceEvidenceV1({
+                eventRef: { pluginId: "fixture.events", localId: cause === "issueEvent" ? "issue-opened" : "webhook-received" },
+                sourceSelectorId: randomUUID(), occurrenceId: randomUUID(), occurredAt: failureAt.getTime(), payload: {},
+            }) : null;
+            const material = { type: "legacy" as const, secret: randomBytes(32) };
+            const triggerEvidenceEnvelope = evidence === null ? null : JSON.stringify(mode === "plain" ? { t: "plain", v: evidence }
+                : sealAutomationOccurrenceTriggerEvidenceEnvelopeV1({
+                    writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At: null }), material, evidence, randomBytes,
+                }));
             const run = await db.automationRun.create({ data: { id: runId, accountId: account.id,
                 originKind: "automation", automationId: automation.id, causeOccurredAt: failureAt,
                 ...(cause === "manual" ? { causeKind: "manual" } : {
-                    causeKind: "trigger", triggerId: randomUUID(), causeTriggerKind: cause, causeTriggerRevision: 0,
-                    occurrenceKey: randomBytes(32).toString("base64url"),
-                    ...(cause === "schedule" ? { causeScheduledFor: failureAt } : {
+                    causeKind: "trigger", triggerId, causeTriggerRevision: 0,
+                    occurrenceKey: evidence === null ? randomBytes(32).toString("base64url")
+                        : deriveAutomationOccurrenceKeyV1({ triggerId, evidence }),
+                    ...(cause === "schedule" ? { causeTriggerKind: "schedule" as const, causeScheduledFor: failureAt } : cause === "sessionLifecycle" ? {
+                        causeTriggerKind: "sessionLifecycle" as const,
                         causeSessionLifecycleEvent: "sessionStarted", causeSourceSessionId: randomUUID(),
                         causeSessionLifecyclePolicyKind: "everyMatch",
+                    } : {
+                        causeTriggerKind: "pluginEvent" as const, causeEventPluginId: evidence?.eventRef.pluginId,
+                        causeEventLocalId: evidence?.eventRef.localId, causeSourceSelectorId: evidence?.sourceSelectorId,
+                        triggerEvidenceEnvelope,
+                        occurrenceEvidenceEqualityTag: evidence !== null && mode === "e2ee"
+                            ? deriveAutomationOccurrenceTriggerEvidenceEqualityTagV1({
+                                material, accountId: account.id, automationId: automation.id, triggerId, evidence,
+                            }) : null,
                     }),
                 }),
                 workflowAcceptedSnapshotEnvelope: envelope, workflowCustodyState: "pending", state: "interrupted",
@@ -134,9 +203,10 @@ describe("workflow Run attention to Inbox through SQLite", () => {
                 parentRecordId: root.id, memberOrdinal: 0n, lifecycle, contentEnvelope: "unopened-private-progress", updatedAt: failureAt } });
             return { run, step };
         };
-        const { run, step } = await createRun("manual", "failed");
-        await createRun("schedule", "failed");
-        await createRun("sessionLifecycle", "failed");
+        const manual = await createRun("manual", "failed");
+        const { run, step } = await createRun(cause, "failed");
+        const otherFailures = [manual.run.id];
+        const allFailures = [...otherFailures, run.id];
         await createRun("manual", "running");
 
         const request = { accountId: account.id, attention: "required" as const, projection: "membership" as const,
@@ -150,10 +220,10 @@ describe("workflow Run attention to Inbox through SQLite", () => {
         };
         const measured = await captureSqlTelemetry(attention);
         const firstPage = measured.result;
-        expect(firstPage.runs.map(row => row.id)).toEqual([run.id]);
-        const observed = WorkflowRunSummaryV1Schema.parse(firstPage.runs[0]);
+        expect(new Set(firstPage.runs.map(row => row.id))).toEqual(new Set(allFailures));
+        const observed = WorkflowRunSummaryV1Schema.parse(firstPage.runs.find(row => row.id === run.id));
         expect(observed.interruptedFailureAt).toBe(failureAt.toISOString());
-        expect(await sqlAttention()).toEqual([run.id]);
+        expect(new Set(await sqlAttention())).toEqual(new Set(allFailures));
         expect((await listWorkflowRuns({ ...request, accountId: other.id })).runs).toEqual([]);
 
         const workGroups = buildInboxWorkGroups({ workflowRuns: [workflowRunRowFromSummary(observed, null)],
@@ -167,27 +237,30 @@ describe("workflow Run attention to Inbox through SQLite", () => {
         const ack = { runId: run.id, revision: run.revision, failedAt: failureAt.toISOString() };
         expect(source).toMatchObject({ workflowFailureSeen: ack });
         const acknowledge = { accountId: account.id, ...ack };
+        const currentIds = async () => new Set((await attention()).runs.map(row => row.id));
+        await expect(setWorkflowRunReadState({ ...acknowledge, accountId: other.id })).rejects.toMatchObject({ code: "run_not_found" });
+        expect(await currentIds()).toEqual(new Set(allFailures));
         await setWorkflowRunReadState(acknowledge);
-        expect((await attention()).runs).toEqual([]);
-        expect(await sqlAttention()).toEqual([]);
+        expect(await currentIds()).toEqual(new Set(otherFailures));
+        expect(new Set(await sqlAttention())).toEqual(new Set(otherFailures));
         const persisted = await db.automationRun.findUniqueOrThrow({ where: { id: run.id }, select: { attentionSeenFailureAt: true } });
         expect(persisted.attentionSeenFailureAt!.getTime()).toBeGreaterThan(failureAt.getTime());
         const later = new Date(persisted.attentionSeenFailureAt!.getTime() + 1);
         await db.workflowRunInvocation.update({ where: { id: step.id }, data: { updatedAt: later } });
-        expect((await attention()).runs.map(row => row.id)).toEqual([run.id]);
+        expect(await currentIds()).toEqual(new Set(allFailures));
         await db.workflowRunInvocation.update({ where: { id: step.id }, data: { lifecycle: "superseded" } });
-        expect((await attention()).runs).toEqual([]);
+        expect(await currentIds()).toEqual(new Set(otherFailures));
         await db.workflowRunInvocation.create({ data: { id: randomUUID(), runId: run.id, sequence: 2n,
             parentRecordId: step.parentRecordId, memberOrdinal: 0n, attempt: 1n, lifecycle: "failed",
             contentEnvelope: "unopened-retry-progress", updatedAt: later } });
-        expect((await attention()).runs.map(row => row.id)).toEqual([run.id]);
-        expect(await sqlAttention()).toEqual([run.id]);
+        expect(await currentIds()).toEqual(new Set(allFailures));
+        expect(new Set(await sqlAttention())).toEqual(new Set(allFailures));
         await expect(setWorkflowRunReadState(acknowledge)).rejects.toMatchObject({ code: "currentness_conflict" });
-        expect((await attention()).runs.map(row => row.id)).toEqual([run.id]);
+        expect(await currentIds()).toEqual(new Set(allFailures));
 
-        for (let index = 0; index < 5; index++) await createRun("manual", "failed");
+        for (let index = 0; index < 5; index++) await createRun(cause, "failed");
         const crowded = await captureSqlTelemetry(attention);
-        expect(crowded.result.runs).toHaveLength(6);
+        expect(crowded.result.runs).toHaveLength(allFailures.length + 5);
         expect(measured.summary?.sqlCount).toBeGreaterThan(0);
         expect(crowded.summary?.sqlCount).toBe(measured.summary?.sqlCount);
     });
