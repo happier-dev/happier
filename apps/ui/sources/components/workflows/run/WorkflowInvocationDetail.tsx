@@ -1,3 +1,4 @@
+import { readWorkflowReturnedResultTextV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import { useUnistyles } from 'react-native-unistyles';
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
 import { readReturnedLines } from '@/components/results/returnedLines';
@@ -287,6 +288,7 @@ export function WorkflowInvocationDetail(props: WorkflowInvocationDetailProps): 
     [props.machineSetupStep, props.progress, props.resultShownAbove]);
     const visibleResult = actionStep !== null && recordedResult !== undefined && props.progress?.result !== undefined
         && sameStrictJsonValue(recordedResult, props.progress.result) ? actionStep.result : recordedResult;
+    const reportText = readWorkflowReturnedResultTextV1(visibleResult);
     // Only a structured result offers Copy; the copy owner demands its Home only then (as an Item's copy does).
     const resultCopyable = visibleResult !== undefined && visibleResult !== null && typeof visibleResult === 'object';
     const writeClipboard = useClipboardWrite(undefined, { enabled: resultCopyable });
@@ -1030,9 +1032,9 @@ export function WorkflowInvocationDetail(props: WorkflowInvocationDetailProps): 
                         })}>
                         {visibleResult !== undefined ? (
                             <>
-                                <WorkflowReviewValue value={typeof visibleResult === 'string' ? readReturnedLines(visibleResult) : visibleResult}
+                                <WorkflowReviewValue value={reportText === null ? visibleResult : readReturnedLines(reportText)}
                                     blockKind={props.finalResult != null ? undefined : props.progress?.blockKind}
-                                    contract={props.finalResult != null ? undefined : resultContract}
+                                    contract={props.finalResult != null || (reportText !== null && typeof visibleResult !== 'string') ? undefined : resultContract}
                                     testIDPrefix={`${testIDPrefix}-invocation-result`} />
                                 {answeredBy === null ? null : (
                                     <SectionContentRow testID={`${testIDPrefix}-invocation-answered-by`}>

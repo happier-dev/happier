@@ -1,4 +1,6 @@
 import { SUBAGENTS_DELEGATE_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { WORKFLOW_FINAL_REPORT_RESULT_V1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
+import { normalizeWorkflowRunResultPreview } from '@/components/workflows/presentation/resultPreview';
 import { MACHINE_SETUP_APPLY_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import type { WorkflowBlock } from '@happier-dev/protocol/workflows/workflowV1';
 import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
@@ -7056,7 +7058,7 @@ describe('WorkflowRunContent Report card (Plan D UD4)', () => {
     ...overrides,
   });
 
-  it('shows a Run what its steps gave back, once, and opens the version that came back', async () => {
+  it.each(['text', 'JSON report'] as const)('shows a Run what came back from a %s and opens the returned version', async (kind) => {
     const accountId = 'result-reader';
     const homes = await serveActionHomes({
       homes: [{ key: 'home', serverUrl: 'https://run-results.test', accountId, currentAccount: true }],
@@ -7077,7 +7079,11 @@ describe('WorkflowRunContent Report card (Plan D UD4)', () => {
     const definition = createWorkflowDefinitionFixture({ ...reportDefinition(), blocks: [{ kind: 'step', id: 'notes',
       document: { text: 'Make the list', references: [], attachments: [] }, input: [], result: { kind: 'text' } }] });
     const result = `The list is ready.\nStock list, version 1 (Artifact ${id(1)})\nPrices, version 1 (Artifact ${id(9)})`;
-    const screen = await finished({ definition, result, resultLabel: result, serverId, active: true });
+    const value = kind === 'text' ? result : { [WORKFLOW_FINAL_REPORT_RESULT_V1]: result, continuationRevision: 'b'.repeat(40) };
+    const screen = await finished({ definition: kind === 'text' ? definition : reportDefinition(),
+      result: value, resultLabel: normalizeWorkflowRunResultPreview(value)?.display, serverId, active: true });
+    expect(screen.findByTestId('workflow-run-result')?.props.children).toBe('The list is ready.');
+    expect(screen.findByTestId('workflow-run-report-fields-value')).not.toBeNull();
     // Until the results are known here, the report names them without their ids.
     expect(screen.findHostByTestId('workflow-run-came-back')).toBeNull();
     expect(screen.getTextContent()).toContain('Stock list, version 1');

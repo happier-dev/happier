@@ -126,7 +126,7 @@ function visitorRound(): WorkflowBlock[] {
     }, exists(result('visitor-admission-list'))),
     {
       kind: 'step', id: 'visitor-build', name: 'Make the versions for this round', onlyWhen: planned,
-      document: document('Build all supplied version names in one worktree and commit them together as one commit. Use the site’s existing version function for the supplied key. It returns one of those names. Keep the approved baseline as the fallback. Give each new version a private preview address. Keep prior versions available. Return the branch, default branch, pull request title and body, and the preview address for each version ID. Do not publish or change live traffic.'),
+      document: document('Build all supplied version names in one worktree and commit them together as one commit. Use the site’s existing version function for the supplied key. It returns one of those names. Keep the approved baseline as the fallback. Give each new version a private preview address. Keep prior versions available. Return the branch, default branch, pull request title and body, and the preview address for each version ID. If a version produced a finished file, save it as an Artifact and include a reports entry with its versionId and report. Give the report summary and deliverables, with each finished Artifact as kind: artifact, artifactId, and the exact bodyVersion. Do not publish or change live traffic.'),
       execution: { roleId: 'builder', workspace: { kind: 'new_worktree', source: { kind: 'original' } }, conversation: { kind: 'fresh' } },
       input: [input('objective'), input('conditions'), address, result('visitor-plan', ['versions']), result('visitor-plan', ['baselineVersionId']), input('note'), optional(reading(['tries']))],
       result: { kind: 'json', schema: { type: 'object', additionalProperties: false,
@@ -135,6 +135,8 @@ function visitorRound(): WorkflowBlock[] {
           title: { type: 'string', minLength: 1 }, body: { type: 'string' },
           previewAddresses: { type: 'array', items: { type: 'object', additionalProperties: false,
             required: ['versionId', 'address'], properties: { versionId: { type: 'string' }, address: { type: 'string' } } } },
+          reports: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['versionId', 'report'],
+            properties: { versionId: { type: 'string' }, report: { type: 'object' } } } },
         } } },
     },
     {
@@ -215,6 +217,7 @@ function visitorRound(): WorkflowBlock[] {
         endsAtMs: input('endsAtMs'), startRefusal: optional(result('visitor-plan', ['reason'])),
         keepRequested: optional(result('visitor-decision', ['keep', 'versionId'])),
         reading: optional(reading()), keep: optional(result('visitor-keep')),
+        planned: optional(result('visitor-plan', ['versions'])), reports: optional(result('visitor-build', ['reports'])),
         autoKeptVersionId: optional(reading(['autoKeptVersionId'])),
         release: optional(result('visitor-release')), view: optional(result('visitor-view')),
         round: { kind: 'iteration', field: 'position' }, previews: optional(result('visitor-previews')),

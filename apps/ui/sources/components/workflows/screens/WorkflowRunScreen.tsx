@@ -170,7 +170,7 @@ import { writeClipboardStringFromUi } from '@/utils/ui/clipboard';
 import { readManagedMachineNameReference } from '@/utils/sessions/machineDisplayNames';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { useMachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
-import { normalizeResultPreview } from '../presentation/resultPreview';
+import { normalizeWorkflowRunResultPreview } from '../presentation/resultPreview';
 import { useWorkflowRunSourceTitles } from '../presentation/useWorkflowRunSourceTitles';
 import { formatWorkflowUsageLabel } from '../presentation/workflowUsagePresentation';
 import {
@@ -1475,12 +1475,8 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
         : EMPTY_PROGRESS_BY_INVOCATION_ID;
     const visibleReplay = contentBelongsToActiveScope ? detail?.replay : undefined;
     const visibleTestStep = contentBelongsToActiveScope ? detail?.testStep : undefined;
-    const visibleResultLabel = React.useMemo(() => {
-        // A null output is a settled result with nothing to read; it never prints as "null".
-        if (visibleResult === undefined || visibleResult === null) return null;
-        const raw = typeof visibleResult === 'string' ? visibleResult : JSON.stringify(visibleResult);
-        return normalizeResultPreview(raw).display;
-    }, [visibleResult]);
+    // A null output is a settled result with nothing to read; it never prints as "null".
+    const visibleResultLabel = React.useMemo(() => normalizeWorkflowRunResultPreview(visibleResult)?.display ?? null, [visibleResult]);
     // A deep link selects an invocation; losing that query releases the selection
     // it made. Without this the previous link's row stayed selected — and after a
     // Run change it named a row this Run does not have.

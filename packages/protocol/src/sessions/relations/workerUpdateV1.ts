@@ -108,6 +108,12 @@ const WorkerReportContentFields = () => ({
   deviations: WorkerReportNote,
   nextStep: WorkerReportNote,
 });
+export type VersionedWorkerArtifactV1 = Extract<WorkerDeliverableReferenceV1, { kind: 'artifact' }> & Readonly<{ bodyVersion: number }>;
+
+export function isVersionedArtifact(item: WorkerDeliverableReferenceV1): item is VersionedWorkerArtifactV1 {
+  return item.kind === 'artifact' && item.bodyVersion !== undefined;
+}
+
 export const SessionUpdatePostInputV1Schema = lazyZodSchema(() => z.strictObject({
   ...WorkerReportContentFields(),
   reportsOccurrence: z.optional(WorkerDirectionOccurrenceV1Schema),
@@ -119,6 +125,12 @@ export const SessionWorkerReportV1Schema = lazyZodSchema(() => z.strictObject({
 }));
 export type SessionWorkerReportV1 = z.infer<typeof SessionWorkerReportV1Schema>;
 export type SessionUpdatePostInputV1 = z.infer<typeof SessionUpdatePostInputV1Schema>;
+
+export function readVersionedArtifactReportV1(value: unknown): SessionUpdatePostInputV1 | undefined {
+  const parsed = SessionUpdatePostInputV1Schema.safeParse(value);
+  return parsed.success && parsed.data.deliverables?.some(isVersionedArtifact) ? parsed.data : undefined;
+}
+
 /**
  * A worker's answer that is only text can be its report, written as one JSON object. `rejected` is an object that does
  * not hold up as a report. Every other answer is ordinary text, also JSON without the report's list: null.

@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { executeWorkflowVisitorPhaseV1 } from './workflowVisitorReleaseV1.js';
+import { executeWorkflowVisitorPhaseV1, WorkflowVisitorFinishInputV1Schema, WorkflowVisitorRecordInputV1Schema } from './workflowVisitorReleaseV1.js';
+import { executeWorkflowExperimentV1, WorkflowExperimentInputV1Schema } from './workflowExperimentV1.js';
+import { WORKFLOW_FINAL_REPORT_RESULT_V1 } from './workflowWorkspaceV1.js';
 
 const list = { items: [{
     environmentId: 'site', environmentName: 'Website', key: 'trial', production: true,
@@ -65,6 +67,34 @@ describe('visitor round release', () => {
 });
 
 describe('visitor recorded view', () => {
+    it.each(['results', 'person', 'refused'] as const)('returns only the chosen build in the final result (%s)', async by => {
+        const context = { nowMs: 100_000_000, runId: 'run-a' };
+        const endsAtMs = 200_000_000;
+        const earlier = { id: 'run-a-1-1', branch: 'earlier', share: 25 };
+        const later = { id: 'run-a-2-1', branch: 'later', share: 25 };
+        const earlierReport = { summary: 'Earlier page', deliverables: [{ kind: 'artifact',
+            artifactId: '00000000-0000-4000-8000-000000000ec0', bodyVersion: 3 }] };
+        const laterReport = { summary: 'Later page', deliverables: [{ kind: 'artifact',
+            artifactId: '00000000-0000-4000-8000-000000000ec1', bodyVersion: 2 }] };
+        const keep = { environmentId: address.environmentId, key: address.key, revision: 16 };
+        const record = (input: unknown) => executeWorkflowVisitorPhaseV1(WorkflowVisitorRecordInputV1Schema.parse(input), context);
+        const first = await record({ phase: 'visitor_record', address, endsAtMs, round: 1, planned: [earlier],
+            reports: [{ versionId: earlier.id, report: earlierReport }] });
+        const second = await record({ phase: 'visitor_record', address, endsAtMs, round: 2, planned: [later],
+            reports: [{ versionId: later.id, report: laterReport }],
+            ...(by === 'results' ? { autoKeptVersionId: later.id }
+                : { keepRequested: earlier.id, ...(by === 'person' ? { keep } : {}) }) });
+        const visitors = await executeWorkflowVisitorPhaseV1(WorkflowVisitorFinishInputV1Schema.parse({
+            phase: 'visitor_finish', address, endsAtMs, rounds: [{ 'visitor-record': first }, { 'visitor-record': second }],
+        }), context);
+        const result = await executeWorkflowExperimentV1(WorkflowExperimentInputV1Schema.parse({ phase: 'finish', mode: 'compare', visitors }),
+            async () => undefined, async () => undefined);
+        expect(result).toHaveProperty('visitors.keep', { by: by === 'results' ? 'results' : 'person',
+            versionId: by === 'results' ? later.id : earlier.id, state: by === 'refused' ? 'refused' : 'confirmed' });
+        expect(result).not.toHaveProperty('visitors.report');
+        if (by === 'refused') expect(result).not.toHaveProperty(WORKFLOW_FINAL_REPORT_RESULT_V1);
+        else expect(result).toHaveProperty(WORKFLOW_FINAL_REPORT_RESULT_V1, by === 'results' ? laterReport : earlierReport);
+    });
     it('reopens the named limits and the outcome of each non-qualifying version', async () => {
         const split = { serverId: address.serverId, environmentId: address.environmentId, key: address.key,
             testId: 'test', round: 1, allocationRevision: 15 };

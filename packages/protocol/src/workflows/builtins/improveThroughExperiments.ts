@@ -230,7 +230,7 @@ export const IMPROVE_THROUGH_EXPERIMENTS_WORKFLOW_V1: WorkflowDefinitionV1 = {
         },
         {
           kind: 'step', id: 'build', name: 'Build the candidate',
-          document: document('Build one isolated candidate. Use the admitted rule, the retained best and the lessons. For a different beginning, leave the best aside and take another approach from the original base. Commit the candidate in your assigned worktree. Record the idea, change and lesson. Do not run the measurement or confirmation suite.'),
+          document: document('Build one isolated candidate. Use the admitted rule, the retained best and the lessons. For a different beginning, leave the best aside and take another approach from the original base. Commit the candidate in your assigned worktree. Record the idea, change and lesson. If you made a finished file or page, save it as an Artifact and include report with summary and deliverables. In deliverables, give each finished Artifact as kind: artifact, artifactId, and the exact bodyVersion. Do not run the measurement or confirmation suite.'),
           execution: { roleId: 'builder', workspace: { ...original, baseRevision: optional(result('what-counts-now', ['baseRevision'])) },
             conversation: { kind: 'fresh' } },
           input: [
@@ -241,7 +241,7 @@ export const IMPROVE_THROUGH_EXPERIMENTS_WORKFLOW_V1: WorkflowDefinitionV1 = {
           ],
           onFailure: { then: 'continue' },
           result: { kind: 'json', schema: { type: 'object', required: ['idea', 'change', 'lesson'], additionalProperties: false,
-            properties: { idea: { type: 'string' }, change: { type: 'string' }, lesson: { type: 'string' } } } },
+            properties: { idea: { type: 'string' }, change: { type: 'string' }, lesson: { type: 'string' }, report: { type: 'object' } } } },
         },
         { ...repeatMeasure('repeat-measure', 'Repeat candidate measurements', result('what-counts-now', ['samples']),
           measure('measure', 'Measure the candidate', input('measurement'),
@@ -300,7 +300,7 @@ export const IMPROVE_THROUGH_EXPERIMENTS_WORKFLOW_V1: WorkflowDefinitionV1 = {
     { kind: 'action', id: 'experiment-result', name: 'Retain the experiment outcome', actionId, runWhen: 'always',
       input: { phase: literal('finish'), mode: input('mode'), outcome: optional(result('trials', ['outcome'])),
         baselineReason: optional(result('read-baseline', ['reason'])), visitors: optional(result('visitor-finish')),
-        keptVersion: optional(result('confirm', ['keptVersion'])),
+        keptVersion: optional(result('confirm', ['keptVersion'])), report: optional(result('confirm', ['report'])),
         confirmationCommand: optional(result('confirm', ['command'])), confirmationReason: optional(result('confirm', ['reason'])) } },
   ],
   finalOutput: result('experiment-result'),

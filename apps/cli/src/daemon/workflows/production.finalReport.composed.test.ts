@@ -4,7 +4,8 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { WorkflowApprovedOperationV1Schema } from '@happier-dev/protocol';
 import { ActionDefinitionV1Schema } from '@happier-dev/protocol/actions/actionDefinitionV1';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
-import { createActionExecutor, getActionSpec } from '@happier-dev/protocol/actions';
+import { createActionExecutor, createWorkflowAccountRunActionOwner, getActionSpec } from '@happier-dev/protocol/actions';
+import { WORKFLOW_RUN_INVOCATIONS_RETRY_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ArtifactJsonUpdateHttpInputV1Schema } from '@happier-dev/protocol/artifacts/artifactMutationHttpV1';
 import { ARTIFACT_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
 import { readArtifactReturnedV1 } from '@happier-dev/protocol/artifacts/artifactReturnedV1';
@@ -13,19 +14,24 @@ import { deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automatio
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { WorkflowActionOutputSchemasV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows';
+import { projectWorkflowFinalResultDeliverableTextV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { WORKFLOW_CONTINUATION_REVISION_RESULT_V1, WORKFLOW_FINAL_REPORT_RESULT_V1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import { openWorkflowFinalResultStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1,
   sealWorkflowAcceptedSnapshotStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 
 import { createAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { createPlainAccountArtifactHttpBoundary } from '@/api/artifacts/accountArtifactStore.testkit';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { projectContributedActionFailure } from '@/plugins/runtime/invocation/actions/contributedActionFailure';
 import { createCommittedContributedActionSchemaReader } from '@/plugins/runtime/invocation/actions/createCommittedContributedActionDeps';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { createRequesterHopFixture } from '@/testkit/auth/requesterHop';
 import { logger } from '@/ui/logger';
 
+import { observeWorkflowInvocationRecoveryEvidence } from './invocationRecoveryObserver';
 import { createProductionWorkflowRunCoordinator } from './production';
 import { buildWorkflowActionContext } from './workflowActionContext';
 import { createWorkflowApprovedOperationReader } from './workflowApprovedOperation';
@@ -47,21 +53,29 @@ const scheduledCause = AutomationRunCauseSchema.parse({
 const createDocument = { header: { title: 'The document' }, body: '# The document' };
 const accountCurrentness = { mode: 'plain', version: 1, contentKeyFingerprint: null } as const;
 const actionId = formatQualifiedPluginActionId({ pluginId: 'example.reports', localId: 'close' });
-const listDefinitions = () => [ActionDefinitionV1Schema.parse({
+const closeDefinitions = (declaresReport: boolean) => [ActionDefinitionV1Schema.parse({
   kindVersion: 1, id: actionId, title: 'Produce report', description: null, safety: 'safe', placements: [],
   slash: null, bindings: null, examples: null, surfaces: { agent: true }, inputHints: null,
   inputSchema: { type: 'object', properties: { artifactId: { type: 'string' } }, required: ['artifactId'], additionalProperties: false },
-  outputSchema: { type: 'object', additionalProperties: true },
+  outputSchema: declaresReport ? { type: 'object', properties: {
+    [WORKFLOW_FINAL_REPORT_RESULT_V1]: { type: 'object' },
+    [WORKFLOW_CONTINUATION_REVISION_RESULT_V1]: { type: 'string' },
+  }, required: [WORKFLOW_FINAL_REPORT_RESULT_V1, WORKFLOW_CONTINUATION_REVISION_RESULT_V1] }
+    : { type: 'object', additionalProperties: true },
 })];
 
 afterEach(() => vi.restoreAllMocks());
 
 it.each(['person', 'guest', 'automation manual', 'automation scheduled', 'no project', 'foreign', 'restart', 'lost claim', 'receipt', 'json',
-  'workspace file', 'wrong sign-in', 'null requester'] as const)(
+  'workspace file', 'wrong sign-in', 'null requester', 'returned report', 'returned report restart', 'returned report refused',
+  'returned report already settled', 'returned report invalid', 'returned report after Retry'] as const)(
   'settles a selected Action output through the Run result (%s)', async scenario => {
     const people = createRequesterHopFixture({ installed: { accountId: 'installed' }, requester: { accountId: 'guest' },
       foreign: { accountId: 'other-owner' }, sessionId: 'unrelated-session' });
-    const requester = scenario === 'guest' || scenario === 'wrong sign-in' ? people.requester : people.installed;
+    const reportInJson = scenario.startsWith('returned report');
+    const alreadySettled = scenario === 'returned report already settled';
+    const listDefinitions = () => closeDefinitions(reportInJson && !alreadySettled);
+    const requester = reportInJson || scenario === 'guest' || scenario === 'wrong sign-in' ? people.requester : people.installed;
     const { accountId } = requester;
     const artifacts = createPlainAccountArtifactHttpBoundary(accountId);
     const credentials = requester.credentials;
@@ -78,6 +92,11 @@ it.each(['person', 'guest', 'automation manual', 'automation scheduled', 'no pro
       return readHome(url, config);
     });
 
+    const restart = scenario === 'restart' || scenario === 'returned report restart';
+    const retry = scenario === 'returned report after Retry';
+    const refused = scenario === 'returned report refused';
+    const invalidReport = scenario === 'returned report invalid';
+    const continuation = { [WORKFLOW_CONTINUATION_REVISION_RESULT_V1]: '3'.repeat(40), counter: 2, outcomes: ['kept'] };
     const nullRequester = scenario === 'null requester';
     const existing = nullRequester ? await runWithServerHttpBaseUrl(serverHttpBaseUrl, async () => {
       const store = createAccountArtifactStore({ credentials, getAccountEncryptionMode: async () => 'plain' });
@@ -173,6 +192,7 @@ it.each(['person', 'guest', 'automation manual', 'automation scheduled', 'no pro
       { name: 'Compared its data with the source', outcome: 'failed' },
     ] as const;
     const ordinary = { summary: 'Ordinary JSON', deliverables: [{ kind: 'preview_url', url: 'https://report-home.test/' }], value: [7, null, 'x'] };
+    let needsRetry = retry;
     let artifactId = '';
     const invokeContributedAction = vi.fn(async ({ input, context }: Parameters<NonNullable<
       Parameters<typeof createActionExecutor>[0]['invokeContributedAction']>>[0]) => {
@@ -182,13 +202,22 @@ it.each(['person', 'guest', 'automation manual', 'automation scheduled', 'no pro
       if (scheduled || nullRequester) expect(context.actionCaller).not.toHaveProperty('authenticatedStarterV1');
       if (nullRequester) expect(context.actionRequestAttributionV1).toMatchObject({ requester: null });
       artifactId = String(Reflect.get(input as object, 'artifactId'));
-      if (scenario === 'foreign') {
+      if (needsRetry) {
+        needsRetry = false;
+        return projectContributedActionFailure({ errorCode: 'sourceUnavailable', error: 'Document source unavailable',
+          data: { effectAttempted: false } });
+      }
+      if (scenario === 'foreign' || refused) {
         artifacts.rows.set(artifactId, { ...artifacts.rows.get(artifactId), ownerAccountId: people.foreign.accountId, access: 'view' });
       }
-      return { ok: true as const, result: scenario === 'json' ? ordinary : { summary: 'Finished', deliverables: [
+      const report = { summary: 'Finished', deliverables: [
         { kind: 'artifact', artifactId, bodyVersion: 1, title: 'The document', checks },
         ...(scenario === 'workspace file' ? [{ kind: 'workspace_file', sessionId: people.agentSession.sessionId, path: 'report.md' }] : []),
-      ] } };
+      ] };
+      return { ok: true as const, result: reportInJson ? { ...continuation,
+        [WORKFLOW_FINAL_REPORT_RESULT_V1]: alreadySettled ? 'Earlier settled text'
+          : invalidReport ? { ...report, arbitrary: true } : report,
+      } : scenario === 'json' ? ordinary : report };
     });
     const executor = createActionExecutor({
       ...createCliActionDeps({ credentials, token: credentials.token, sessionId: '', mode: 'plain', ctx: null,
@@ -199,7 +228,7 @@ it.each(['person', 'guest', 'automation manual', 'automation scheduled', 'no pro
       readApprovedOperation: request => request.runId ? readApprovedOperation({ ...request, runId: request.runId }) : Promise.resolve(null),
     });
     const interrupted = new Error('test stopped before committing the Run result');
-    let interrupt = scenario === 'restart';
+    let interrupt = restart;
     const storage = { ...boundary, execute: async (...args: Parameters<typeof boundary.execute>) => {
       const [operation] = args;
       if (interrupt && operation.operation === 'transition' && operation.state === 'succeeded' && operation.resultEnvelope) {
@@ -229,7 +258,8 @@ it.each(['person', 'guest', 'automation manual', 'automation scheduled', 'no pro
       ],
       workspaceScm: { inspectLocation: async () => null, verifyRecordedWorkspace: async () => 'available' },
       })(claimed));
-    const claim = () => ({ runId, attempt: 0, expectedRevision: boundary.run().revision, acceptedEnvelope, accountCurrentness,
+    let attempt = 0;
+    const claim = () => ({ runId, attempt, expectedRevision: boundary.run().revision, acceptedEnvelope, accountCurrentness,
       ...(automationCause ? { automationId, automationCause, causeWorkDepth: 0 } : {}) });
     const header = (id = artifactId) => decodePlainArtifactStoredContent(String(artifacts.rows.get(id)?.header));
     const expectStoredChecks = () => {
@@ -240,7 +270,7 @@ it.each(['person', 'guest', 'automation manual', 'automation scheduled', 'no pro
       });
     };
     let firstReturn: ReturnType<typeof readArtifactReturnedV1> = null;
-    if (scenario === 'restart') {
+    if (restart) {
       await expect(coordinate(claim())).rejects.toBe(interrupted);
       expect(boundary.resultEnvelope()).toBeNull();
       firstReturn = readArtifactReturnedV1(header());
@@ -255,6 +285,40 @@ it.each(['person', 'guest', 'automation manual', 'automation scheduled', 'no pro
       expect(readArtifactReturnedV1(header())).toBeNull();
     }
 
+    if (retry) {
+      expect(await coordinate(claim())).toMatchObject({ state: 'interrupted' });
+      expect(boundary.resultEnvelope()).toBeNull();
+      expect(readArtifactReturnedV1(header())).toBeNull();
+      const failed = boundary.rows().find(row => row.index.lifecycle === 'failed');
+      if (!failed) throw new Error('Missing failed report Action');
+      const reader = createWorkflowAccountRunActionOwner({
+        resolveAccountId: async () => accountId,
+        resolveEncryption: async () => ({ kind: 'available', witness: accountCurrentness }),
+        storage: boundary,
+        observeRecovery: ({ progress }) => observeWorkflowInvocationRecoveryEvidence({
+          runId, credentials, machineId, progress,
+          getRun: async () => { throw new Error('Report Action does not start a child Run'); },
+        }),
+        normalizeAbsolutePath: path => path,
+        randomBytes: () => { throw new Error('Plain Account requires no keys'); },
+        definitions: { get: async () => { throw new Error('The accepted snapshot owns the Run definition'); } },
+      });
+      const context = { surface: 'ui', authority: 'present_user', callerPermissionMode: 'yolo' } as const;
+      const { invocation } = WorkflowActionOutputSchemasV1['workflow.run.invocations.get'].parse(await reader.execute({
+        actionId: 'workflow.run.invocations.get', input: { runId, invocationId: failed.index.id }, context,
+      }));
+      const availability = invocation.recoveryAvailability?.retry;
+      if (availability?.kind !== 'available') throw new Error(`Retry unavailable: ${JSON.stringify(availability)}`);
+      const recovery = WorkflowActionOutputSchemasV1[WORKFLOW_RUN_INVOCATIONS_RETRY_ACTION_ID_V1].parse(await reader.execute({
+        actionId: WORKFLOW_RUN_INVOCATIONS_RETRY_ACTION_ID_V1, context,
+        input: { runId, expectedRevision: boundary.run().revision, invocation: { recordId: failed.index.id },
+          causalInvocationIds: availability.causalInvocationIds, conversation: 'fresh_agent', input: { kind: 'original' } },
+      }));
+      expect(recovery.disposition).toBe('accepted');
+      attempt = 1;
+      await boundary.execute({ operation: 'transition', runId, parentAttempt: attempt, state: 'claimed',
+        expectedRevision: boundary.run().revision, checkpointEnvelope: boundary.checkpointEnvelope()! });
+    }
     const outcome = await coordinate(claim());
     expect(outcome).toMatchObject({ state: 'succeeded' });
     expect(boundary.run().state).toBe('succeeded');
@@ -264,9 +328,30 @@ it.each(['person', 'guest', 'automation manual', 'automation scheduled', 'no pro
     });
     if (persisted.kind !== 'available') throw new Error('missing committed Run result');
     expect(artifacts.rows.size).toBe(1);
-    expect(invokeContributedAction).toHaveBeenCalledTimes(scenario === 'receipt' ? 0 : 1);
+    expect(invokeContributedAction).toHaveBeenCalledTimes(scenario === 'receipt' ? 0 : retry ? 2 : 1);
     const id = [...artifacts.rows.keys()][0]!;
-    if (scenario === 'receipt' || scenario === 'json') {
+    if (reportInJson) {
+      const expectedText = alreadySettled ? 'Earlier settled text' : `Finished\nThe document, version 1 (Artifact ${artifactId})`
+        + (refused ? ': It couldn’t be added to the results.' : '');
+      const expectedValue = { ...continuation, [WORKFLOW_FINAL_REPORT_RESULT_V1]: invalidReport
+        ? { summary: 'Finished', deliverables: [{ kind: 'artifact', artifactId, bodyVersion: 1, title: 'The document', checks }],
+          arbitrary: true } : expectedText };
+      expect(outcome.finalOutput).toEqual(expectedValue);
+      expect(persisted.content.result).toEqual({ kind: 'json', value: expectedValue });
+      const reopened = await coordinate(claim());
+      expect(reopened).toMatchObject({ state: 'succeeded', finalOutput: expectedValue, finalResult: persisted.content });
+      expect(projectWorkflowFinalResultDeliverableTextV1(persisted.content)).toBe(invalidReport ? null : expectedText);
+      const returned = readArtifactReturnedV1(header());
+      if (refused || alreadySettled || invalidReport) {
+        expect(returned).toBeFalsy();
+        if (refused) expect(log).toHaveBeenCalledWith('[Artifacts] Could not record return', { code: 'artifact_owner_mismatch' });
+      } else {
+        expect(returned).toMatchObject({ by: { kind: 'workflow_run', id: runId }, bodyVersion: 1 });
+        expect(header()).toHaveProperty('projectKey', 'accepted-project');
+        expect(returned?.forSessionId).toBeUndefined();
+        if (restart) expect(returned).toEqual(firstReturn);
+      }
+    } else if (scenario === 'receipt' || scenario === 'json') {
       expect(JSON.stringify(persisted.content.result)).toBe(JSON.stringify({ kind: 'json', value: scenario === 'json' ? ordinary
         : { artifactId: id, revision: { headerVersion: 1, bodyVersion: 1 } } }));
       expect(readArtifactReturnedV1(header(id))).toBeFalsy();
@@ -293,15 +378,15 @@ it.each(['person', 'guest', 'automation manual', 'automation scheduled', 'no pro
       expect(readArtifactReturnedV1(header())?.by).toEqual({ kind: 'workflow_run', id: runId });
       expect(readArtifactReturnedV1(header())?.forSessionId).toBeUndefined();
       expectStoredChecks();
-      if (scenario === 'restart') {
+      if (restart) {
         expect(readArtifactReturnedV1(header())).toEqual(firstReturn);
         expect(artifacts.rows.get(artifactId)?.bodyVersion).toBe(1);
       }
     }
     const mutations = artifacts.writes.mock.calls.filter(([url]) => new URL(url).pathname.startsWith('/v1/artifacts') && new URL(url).pathname !== '/v1/artifacts/read');
     const expectedWrites = existing ? 0
-      : scenario === 'lost claim' || scenario === 'restart' ? 3
-        : ['receipt', 'json', 'foreign', 'wrong sign-in'].includes(scenario) ? 1 : 2;
+      : scenario === 'lost claim' || restart ? 3
+        : ['receipt', 'json', 'foreign', 'wrong sign-in'].includes(scenario) || refused || alreadySettled || invalidReport ? 1 : 2;
     expect(mutations).toHaveLength(expectedWrites);
     for (const [url, , config] of mutations) {
       expect(new URL(url).origin).toBe(serverHttpBaseUrl);

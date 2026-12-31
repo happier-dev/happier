@@ -1316,16 +1316,16 @@ function createWorkflowFinalResult(
   value: WorkflowJsonValue,
   producer: Pick<WorkflowCoordinatorInvocation, 'runId' | 'recordId'>,
   runId: string,
-  reportText?: string,
+  settledReport?: WorkflowFinalResultV1['result'],
 ): WorkflowFinalResultV1 {
-  const kind = reportText === undefined ? step?.result.kind ?? 'json' : 'text';
-  let result: WorkflowFinalResultV1['result'];
-  if (kind === 'json') {
-    result = { kind, value };
-  } else {
-    const text = reportText ?? value;
-    if (typeof text !== 'string') throw new WorkflowInputResolutionError('invalid_reference_scope');
-    result = { kind, value: text };
+  const kind = step?.result.kind ?? 'json';
+  let result = settledReport;
+  if (!result) {
+    if (kind === 'json') result = { kind, value };
+    else {
+      if (typeof value !== 'string') throw new WorkflowInputResolutionError('invalid_reference_scope');
+      result = { kind, value };
+    }
   }
   return {
     kind: 'happier.workflow-final-result.v1',
@@ -1494,7 +1494,7 @@ export type WorkflowCoordinatorDependencies = Readonly<{
     recordId: string;
     result: WorkflowJsonValue;
     signal?: AbortSignal;
-  }>) => Promise<string | undefined>;
+  }>) => Promise<WorkflowFinalResultV1['result'] | undefined>;
   action?: WorkflowActionExecutor;
   /** Opens this top-level source's newest completed look at the same Automation trigger. */
   readPriorWorkflowActionLook?: (blockId: string, actionId: string, input: Readonly<Record<string, WorkflowJsonValue>>,
@@ -1843,14 +1843,14 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
         const finalProducer = finalOutputRef
           ? await finalRuntime.producerBinding.resolve(finalOutputRef.producer)
           : undefined;
-        const reportText = selectedOutput !== undefined && finalProducer?.blockKind === 'action' && finalProducer.runId === runId
+        const settledReport = selectedOutput !== undefined && finalProducer?.blockKind === 'action' && finalProducer.runId === runId
           ? await deps.settleFinalActionReport?.({ runId, recordId: finalProducer.recordId, result: selectedOutput, signal })
           : undefined;
         signal?.throwIfAborted();
-        const finalOutput = reportText ?? selectedOutput;
         const finalResult = selectedOutput === undefined || !finalProducer
           ? undefined
-          : createWorkflowFinalResult(selectedStep, selectedOutput, finalProducer, runId, reportText);
+          : createWorkflowFinalResult(selectedStep, selectedOutput, finalProducer, runId, settledReport);
+        const finalOutput = finalResult ? finalResult.result.value : selectedOutput;
         const completedWithFailures = root.collectedFailures || await hasCurrentWorkflowFailure(context.runId, context.deps.store);
         fullyPassed = !completedWithFailures;
         if (deferFilmSettlement) await settlePreparedBrowsers(browserRun, fullyPassed);

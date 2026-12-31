@@ -95,6 +95,7 @@ import {
   WORKFLOW_PROJECT_FILES_COPY_SOURCE_OFFLINE_V1,
   WORKFLOW_PROJECT_FILES_COPY_SOURCE_UNREADABLE_V1,
   isWorkflowProjectFilesCopyRefusalV1,
+  readWorkflowReturnedResultTextV1,
   WorkflowProjectTargetV1Schema,
   WorkflowWorkspaceProgressV1Schema,
   type WorkflowWorkspaceDescriptorV1,
@@ -1957,15 +1958,7 @@ export function projectWorkflowFinalResultProducerV1(finalResult: WorkflowFinalR
 export function projectWorkflowFinalResultDeliverableTextV1(
   finalResult: WorkflowFinalResultV1,
 ): string | null {
-  switch (finalResult.result.kind) {
-    case 'text':
-    case 'decision':
-      return finalResult.result.value;
-    case 'json':
-      return typeof finalResult.result.value === 'string'
-        ? finalResult.result.value
-        : null;
-  }
+  return readWorkflowReturnedResultTextV1(finalResult.result.value);
 }
 
 export const WorkflowInvocationFilmDroppedReasonV1Schema = lazyZodSchema(() => z.literal('passed'));

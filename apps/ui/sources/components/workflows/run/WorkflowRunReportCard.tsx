@@ -1,3 +1,4 @@
+import { readWorkflowReturnedResultTextV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import * as React from 'react';
 import { WorkflowReadingV1Schema } from '@happier-dev/protocol/workflows/workflowReadingV1';
 import { View, type StyleProp, type ViewStyle } from 'react-native';
@@ -54,7 +55,9 @@ export function WorkflowRunReportCard(
   const [showsRaw, setShowsRaw] = React.useState(false);
   const [improving, setImproving] = React.useState(false);
   const writeClipboard = useClipboardWrite();
-  const { value, contract } = props.report;
+  const reportText = readWorkflowReturnedResultTextV1(props.report.value);
+  const value = reportText ?? props.report.value;
+  const contract = reportText !== null && typeof props.report.value !== 'string' ? undefined : props.report.contract;
   const prefix = props.testIDPrefix;
   const namesFiles = typeof value === 'string' && namesReturnedFile(value);
   const { rows: results } = useWorkflowRunResults(namesFiles && props.results ? props.results : NO_RESULTS);

@@ -77,6 +77,26 @@ describe('Keep it', () => {
         expect(inputs.versions).toMatchObject([{}, { invocations: [{ invocationRecordId: 'pictures-0' }, { invocationRecordId: 'pictures-1' }, opinion] }]);
     });
 
+    it('names the earlier build with a versioned report when keeping it', () => {
+        const earlier = first.attempts[0]!;
+        const later = first.attempts[1]!;
+        const address = { runId: first.runId, invocationRecordId: 'earlier-build', invocationAttempt: '2' };
+        const laterAddress = { ...address, invocationRecordId: 'later-build' };
+        const result = { report: { summary: 'Finished', deliverables: [
+            { kind: 'artifact', artifactId: '3031dd55-f18f-50de-a9ba-23c9adc4ffdf', bodyVersion: 3 },
+        ] } };
+        const inputs = writeExperimentKeepInputs({
+            ...first, attempts: [
+                { ...earlier, build: { address, lifecycle: 'completed', result } },
+                { ...later, build: { address: laterAddress, lifecycle: 'completed', result } },
+            ],
+        }, view, 'trials:0', original, 'Today')!;
+        expect(inputs.versions).toMatchObject([
+            { revision: 'a'.repeat(40) },
+            { revision: 'b'.repeat(40), invocations: [...earlier.readings.map(reading => reading.source.invocation), address] },
+        ]);
+    });
+
     it('has nothing to keep without a commit it was measured on', () => {
         expect(writeExperimentKeepInputs({ ...first, attempts: [attempt(1, [])] }, view, 'trials:1', original, 'Today')).toBeNull();
     });

@@ -1,3 +1,4 @@
+import { WORKFLOW_FINAL_REPORT_RESULT_V1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import * as React from 'react';
 import 'fake-indexeddb/auto';
 import { act } from 'react-test-renderer';
@@ -477,6 +478,20 @@ describe('WorkflowInvocationDetail canonical request cards', () => {
         expect(screen.root.findAllByType(Item).some((item) => item.props.testID === 'workflow-run-invocation-result-copy')).toBe(false);
         const { IconButton } = await import('@/components/ui/buttons/IconButton');
         expect(screen.root.findAllByType(IconButton).some((button) => button.props.testID === 'workflow-run-invocation-result-copy')).toBe(true);
+    });
+
+    it('shows the returned edition in a settled JSON result as report text', async () => {
+        const id = '3031dd55-f18f-50de-a9ba-23c9adc4ffdf';
+        const progress: WorkflowProgressEnvelopeV1 = { kind: 'happier.workflow-progress.v1', blockKind: 'action',
+            invocationPath: { blockId: 'inspect', scope: [] }, attempt: '0', logicalInvocationRecordId: 'reported',
+            timing: {}, result: { [WORKFLOW_FINAL_REPORT_RESULT_V1]: { summary: 'The stock list is ready.' } } };
+        const finalResult = { value: { [WORKFLOW_FINAL_REPORT_RESULT_V1]: `The stock list is ready.\nStock list, version 2 (Artifact ${id})`,
+            continuationRevision: 'b'.repeat(40) } };
+        const screen = await renderDetail({ progress, finalResult, lifecycle: 'completed' });
+        expect(screen.findByTestId('workflow-run-invocation-result-value')).not.toBeNull();
+        expect(screen.getTextContent()).toContain('Stock list, version 2');
+        expect(screen.getTextContent()).not.toContain(id);
+        expect(screen.getTextContent()).not.toContain(finalResult.value.continuationRevision);
     });
 
     it('reads a final output\'s fields as rows and keeps its nested records\' ids behind Technical details, one line each (DESIGN-REVIEW-DEPLOY-2 receipt)', async () => {

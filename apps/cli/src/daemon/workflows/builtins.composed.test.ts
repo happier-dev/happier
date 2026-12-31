@@ -1,3 +1,4 @@
+import { WORKFLOW_CONTINUATION_REVISION_RESULT_V1, WORKFLOW_FINAL_REPORT_RESULT_V1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import { supportsWorkflowAnotherRoundV1, WORKFLOW_PREVIOUS_ROUND_CONTEXT_INPUT_V1 } from '@happier-dev/protocol/workflows/workflowStartPreparationV1';
 import { projectWorkflowGoalCriterionV1 } from '@happier-dev/protocol/workflows/workflowGoalConditionsV1';
 import { buildImplementReviewFindingsWorkflowV1 } from '@happier-dev/protocol/workflows/builtins/implementReviewFindings';
@@ -8,6 +9,13 @@ import { createSessionMediaScreenshotWriter } from '@/daemon/browser/context/cdp
 import { createTransferPathAllowanceRegistry } from '@/transfers/targets/createTransferPathAllowanceRegistry';
 import { createTestWorkflowCoordinator as createWorkflowCoordinator } from './workflowCoordinator.testkit';
 import axios from 'axios';
+import { readArtifactReturnedV1 } from '@happier-dev/protocol/artifacts/artifactReturnedV1';
+import { createAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
+import { createKeepingArtifactHome } from '@/api/artifacts/accountArtifactStore.testkit';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { createAccountSealCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+import { createRequesterHopFixture } from '@/testkit/auth/requesterHop';
+import { createWorkflowFinalActionReportSettlement } from './workflowStepReports';
 import { z } from 'zod';
 import { areSameAgentRoutingIdentity } from '@happier-dev/agents/runtime/identity/routing';
 import { encodeBase64, encryptLegacy, encryptWithDataKey } from '@/api/encryption';
@@ -267,6 +275,7 @@ async function accepted(definition: WorkflowDefinitionV1, evidence: Record<strin
 
 type NativeRun = { localInputId: string; value: JsonValue; intent: string; failed?: boolean };
 type Fixtures = {
+  settleFinalActionReport?: Parameters<typeof createWorkflowCoordinator>[0]['settleFinalActionReport'];
   machineMaterialization?: ReturnType<typeof createWorkflowMaterializationHostV1>;
   beforeInvocationCommit?: (fact: Parameters<ReturnType<typeof createInMemoryWorkflowCoordinatorStore>['commitFact']>[0]) => void;
   beforeGoalCheckPublish?: (batch: SessionGoalCheckBatchV1) => void | Promise<void>;
@@ -980,6 +989,7 @@ function harness(fixtures: Fixtures = {}) {
       }),
     } : store,
     executeStep: createWorkflowStepExecutorDispatcher({ session, detachedRun }),
+    settleFinalActionReport: fixtures.settleFinalActionReport,
     settleStepResult: createWorkflowGoalCheckSettlement(async ({ originSessionId, batch }) => {
       expect(originSessionId).toBe('origin');
       await fixtures.beforeGoalCheckPublish?.(batch);
@@ -2053,6 +2063,8 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     { target: 'replacement', intent: 'another_round' },
     { target: 'replacement', intent: undefined },
     { target: 'same', intent: 'another_round' },
+    { target: 'same with a returned file', intent: 'another_round', keepEarlier: false },
+    { target: 'same after explicitly keeping the earlier file', intent: 'another_round', keepEarlier: true },
     { target: 'same', intent: undefined },
     { target: 'already kept', intent: 'another_round' },
     { target: 'same without kept', intent: 'another_round' },
@@ -2078,14 +2090,21 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     const nothingKept = target === 'nothing kept' || target === 'same without kept';
     const usesRetained = moved || (intent === 'another_round' && !nothingKept);
     const cannotMeasureRetained = target === 'missing commit';
+    const withReport = 'keepEarlier' in scenario;
+    const keepEarlier = withReport && scenario.keepEarlier;
+    const later = 'd'.repeat(40);
     const retainedRevision = nothingKept ? today : kept;
     const newMachine = moved ? 'other-machine' : workspace.machineId;
     const observed: Array<{ machineId: string; revision: string; value: number }> = [];
     const priorSamples = [{ revision: today, value: 9 }, { revision: kept, value: 3 },
-      { revision: kept, value: nothingKept ? 18 : 3 }];
+      ...(withReport ? [{ revision: later, value: keepEarlier ? 2 : 5 }] : []),
+      keepEarlier ? { revision: later, value: 2 } : { revision: kept, value: nothingKept ? 18 : 3 }];
     const sampleQueue = [...priorSamples];
     const realized: string[] = [];
     let projectHead = today;
+    const reports: Array<{ summary: string; deliverables: [{ kind: 'artifact'; artifactId: string; bodyVersion: number }] }> = [];
+    const reportHomeUrl = 'https://experiment-returns.test';
+    const reportHomeId = 'srv_experiment_returns';
     const priorLesson = 'The cache key must include the currency.';
     const secondLesson = 'Batching prices makes cold reads slower.';
     const rejectedConfirmation = { revision: kept, value: 20 };
@@ -2093,10 +2112,55 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     const confirmReleased = Promise.withResolvers<void>();
     let round = 1;
     const accountId = 'experiment-starter';
+    const reportHome = withReport ? createKeepingArtifactHome(accountId, {}) : undefined;
+    const credentials = createRequesterHopFixture({ installed: { accountId: 'installed' }, requester: { accountId },
+      foreign: { accountId: 'unrelated' }, sessionId: 'not-the-run-session' }).requester.credentials;
+    const encryptedCredentials = { ...credentials, encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(41) } };
+    const artifactStore = reportHome && createAccountArtifactStore({ credentials: encryptedCredentials, serverIdentityId: reportHomeId,
+      getAccountEncryptionMode: async () => 'e2ee' });
+    if (reportHome) {
+      const currentness = await createAccountSealCurrentnessFixture(encryptedCredentials, reportHomeId);
+      const get = vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
+        const { origin, pathname } = new URL(url);
+        expect(origin).toBe(reportHomeUrl);
+        if (pathname === '/v1/account/encryption') return { status: 200, data: { mode: 'e2ee', updatedAt: 1 } };
+        if (pathname === '/v1/account/encryption/currentness') return { status: 200, data: currentness };
+        return reportHome.handle('GET', pathname, undefined, config);
+      });
+      const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body, config) => {
+        const { origin, pathname } = new URL(url);
+        expect(origin).toBe(reportHomeUrl);
+        expect(config?.headers?.Authorization).toBe(`Bearer ${credentials.token}`);
+        return reportHome.handle('POST', pathname, body, config);
+      });
+      onTestFinished(() => { get.mockRestore(); post.mockRestore(); });
+    }
+    const reportSettlement = withReport ? createWorkflowFinalActionReportSettlement({ accountId,
+      credentials: encryptedCredentials, serverId: reportHomeId, serverIdentityId: reportHomeId, serverHttpBaseUrl: reportHomeUrl,
+      origin: { kind: 'direct', authenticatedStarterV1: { requestRef: 'experiment-request', requester: { accountId, serverId: reportHomeId } } },
+      buildContext: () => ({ surface: 'cli', authority: 'account_automation' }),
+      resolveProjectKey: async () => 'pricing-project',
+    }) : undefined;
+    const inReportHome = <T>(fn: () => T) => runWithServerHttpBaseUrl({ serverId: reportHomeId, serverApiUrl: reportHomeUrl }, fn);
     const h = harness({
       accountId, noDefaultAgent: true, originalCommittedRevision: today, bypassCommandApprovals: true,
-      session: () => ({ idea: 'Candidate', change: 'Changed the page',
-        lesson: round === 1 ? priorLesson : round === 2 ? secondLesson : 'Next lesson' }),
+      settleFinalActionReport: reportSettlement && (input => inReportHome(() => reportSettlement(input))),
+      session: async stepId => {
+        const answer = { idea: 'Candidate', change: 'Changed the page',
+          lesson: round === 1 ? priorLesson : round === 2 ? secondLesson : 'Next lesson' };
+        if (!artifactStore || stepId !== 'build' || round !== 1) return answer;
+        const summary = `Finished pricing page ${reports.length + 1}`;
+        const report = await inReportHome(async () => {
+          const header = { title: summary };
+          const { artifactId, revision } = await artifactStore.create({ header, body: 'Draft', savedBy: { kind: 'person', accountId } });
+          const saved = await artifactStore.update({ artifactId, expectedRevision: revision, header, body: summary,
+            savedBy: { kind: 'person', accountId } });
+          if (!saved.ok) throw new Error(JSON.stringify(saved));
+          return { summary, deliverables: [{ kind: 'artifact', artifactId, bodyVersion: saved.revision.bodyVersion }] } satisfies (typeof reports)[number];
+        });
+        reports.push(report);
+        return { ...answer, report };
+      },
       prepareWorkspace: input => prepareWorkflowAcceptedWorkspaceTarget({ ...input,
         pathIsDirectory: async () => true,
         inspectLocation: async () => ({ inspection: { rootPath: workspace.directory, committedRevision: projectHead } }),
@@ -2162,28 +2226,67 @@ describe('built-ins through accepted materialization and native leaf adapters', 
         .map(row => h.store.readInvocationBindingRow(row.recordId)));
       return projectExperimentRun(run, current.flatMap(row => row ? [row] : []));
     };
-    await start({ runId: priorId, source: { kind: 'catalog', workflow: 'builtin:improve-through-experiments' },
-      inputs: { objective: 'Reduce price page latency', conditions: [{ kind: 'measure', id: 'speed', name: 'Price page latency',
-        measure: 'p95', unit: 's', subject: 'price', comparator: 'lt', target: '12', precision: 2,
-        mustStay: false, proof: 'self' }], measurement: './latency-suite',
-      mode: 'try_one_change', maxTries: 1, maxElapsedMs: 60_000 },
-      roleOverrides: [
-        { roleId: 'builder', engine: { agentTargetKey: otherEngine } },
-        { roleId: 'second_opinion', engine: { agentTargetKey: engine } },
-      ],
-    }, firstBirth);
+    const source = { kind: 'catalog', workflow: 'builtin:improve-through-experiments' } as const;
+    const inputs = { objective: 'Reduce price page latency', conditions: [{ kind: 'measure', id: 'speed', name: 'Price page latency',
+      measure: 'p95', unit: 's', subject: 'price', comparator: 'lt', target: '12', precision: 2,
+      mustStay: false, proof: 'self' }], measurement: './latency-suite',
+    mode: withReport ? 'keep_trying' : 'try_one_change', maxTries: withReport ? 2 : 1, maxElapsedMs: 60_000 };
+    const roleOverrides = [
+      { roleId: 'builder', engine: { agentTargetKey: otherEngine } },
+      { roleId: 'second_opinion', engine: { agentTargetKey: engine } },
+    ];
+    await start({ runId: priorId, source, inputs, roleOverrides }, firstBirth);
     const first = await h.runRetained(priorId);
     expect(first, JSON.stringify(h.store.list().filter(row => row.lifecycle !== 'completed')
       .map(row => ({ blockId: row.blockId, reason: row.reason, issues: row.validationIssues }))))
       .toMatchObject({ state: 'succeeded' });
-    const opened = await open(priorId);
-    expect(opened.run.machineId).toBe(workspace.machineId);
-    expect(opened.result).toMatchObject({ keptVersion: nothingKept ? { status: 'none' } : { status: 'kept', revision: kept } });
-    if (nothingKept) expect(opened.result).not.toHaveProperty('continuationRevision');
-    const oldView = await project(opened.run);
+    const original = await open(priorId);
+    expect(original.run.machineId).toBe(workspace.machineId);
+    expect(original.result).toMatchObject({ keptVersion: nothingKept ? { status: 'none' } : { status: 'kept', revision: keepEarlier ? later : kept } });
+    if (nothingKept) expect(original.result).not.toHaveProperty(WORKFLOW_CONTINUATION_REVISION_RESULT_V1);
+    const oldView = await project(original.run);
     expect(oldView).toMatchObject({
       baselineReadings: [{ reading: { value: 9 }, source: { invocation: { runId: priorId } } }],
     });
+    if (artifactStore) {
+      const expectReturned = async (choice: number, runId: string, revision: string) => {
+        const { summary, deliverables: [{ artifactId, bodyVersion }] } = reports[choice]!;
+        const build = oldView.attempts[choice]?.build;
+        expect(build).toBeDefined();
+        const opened = await open(runId);
+        expect(opened.result).toMatchObject({
+          [WORKFLOW_FINAL_REPORT_RESULT_V1]: `${summary}\nArtifact, version ${bodyVersion} (Artifact ${artifactId})`,
+          [WORKFLOW_CONTINUATION_REVISION_RESULT_V1]: revision,
+          keptVersion: { invocation: build?.address },
+        });
+        const artifact = await inReportHome(() => artifactStore.read(artifactId));
+        expect(readArtifactReturnedV1(artifact?.header)).toMatchObject({ bodyVersion, by: { kind: 'workflow_run', id: runId } });
+      };
+      expect(reports).toHaveLength(2);
+      const automatic = keepEarlier ? 1 : 0;
+      await expectReturned(automatic, priorId, keepEarlier ? later : kept);
+      const unchosen = reports[1 - automatic]!.deliverables[0].artifactId;
+      expect(readArtifactReturnedV1((await inReportHome(() => artifactStore.read(unchosen)))?.header)).toBeNull();
+      if (keepEarlier) {
+        const keepId = '00000000-0000-4000-8000-000000000ec7';
+        const chosen = oldView.attempts[0]!;
+        const versions = [
+          { revision: today, invocations: oldView.baselineReadings.map(({ source }) => source.invocation) },
+          { revision: kept, invocations: [...chosen.readings.map(({ source }) => source.invocation), chosen.build!.address] },
+        ];
+        await start({ runId: keepId, source, inputs: { ...inputs, mode: 'compare', keepVersion: kept, versions }, roleOverrides }, firstBirth);
+        sampleQueue.push({ revision: kept, value: 3 });
+        await h.store.commitFrontier({ nextBlockOrdinal: 0 });
+        const keptEarlier = await h.runRetained(keepId);
+        expect(keptEarlier).toMatchObject({ state: 'succeeded' });
+        await expectReturned(0, keepId, kept);
+        expect(await open(priorId)).toEqual(original);
+        return;
+      }
+    } else {
+      expect(original.result).not.toHaveProperty(WORKFLOW_FINAL_REPORT_RESULT_V1);
+    }
+    const opened = original;
     const snapshot = h.openRetainedSnapshot(priorId);
     const replay = prepareWorkflowRunStartV1({ definition: snapshot.authoredDefinition, acceptedContext: snapshot,
       replay: { runId: priorId, ...(intent === undefined ? {} : { intent }) } });
@@ -2199,7 +2302,7 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     // Between the Project start and the kept reading: replay must reject this apparent gain.
     const nextOnTarget = { revision: next, value: usesRetained && !moved ? 10 : 5 };
     const expected = cannotMeasureRetained ? [todayOnTarget]
-      : usesRetained ? [todayOnTarget, retainedOnTarget, nextOnTarget, third ? rejectedConfirmation : !moved ? retainedOnTarget : nextOnTarget]
+      : usesRetained ? [todayOnTarget, retainedOnTarget, nextOnTarget, ...(withReport ? [nextOnTarget] : []), third ? rejectedConfirmation : !moved ? retainedOnTarget : nextOnTarget]
         : [todayOnTarget, nextOnTarget, nextOnTarget];
     sampleQueue.push(...expected);
     realized.length = 0;
@@ -2228,6 +2331,12 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     ]);
     expect(await open(priorId)).toEqual(opened);
     const reopened = await open(newId);
+    if (artifactStore) {
+      expect(reopened.result).not.toHaveProperty(WORKFLOW_FINAL_REPORT_RESULT_V1);
+      const { artifactId, bodyVersion } = reports[0]!.deliverables[0];
+      const artifact = await inReportHome(() => artifactStore.read(artifactId));
+      expect(readArtifactReturnedV1(artifact?.header)).toMatchObject({ bodyVersion, by: { kind: 'workflow_run', id: priorId } });
+    }
     expect(await project(opened.run)).toEqual(oldView);
     const newView = await project(reopened.run);
     expect(newView).toMatchObject({ machineId: newMachine,
@@ -2245,10 +2354,10 @@ describe('built-ins through accepted materialization and native leaf adapters', 
       expect(h.sessionInputs.filter(row => row.stepId === 'build')).toHaveLength(1);
     } else {
       expect(realized.slice(0, usesRetained ? 3 : 2)).toEqual(usesRetained ? [today, retainedRevision, retainedRevision] : [today, today]);
-      const nextBuild = h.sessionInputs.filter(row => row.stepId === 'build')[1]?.text;
+      const nextBuild = h.sessionInputs.filter(row => row.stepId === 'build')[withReport ? 2 : 1]?.text;
       if (intent === 'another_round') expect(nextBuild).toContain(priorLesson);
       else expect(nextBuild).not.toContain(priorLesson);
-      if (usesRetained && !moved) expect(newView.attempts).toHaveLength(1);
+      if (usesRetained && !moved) expect(newView.attempts).toHaveLength(withReport ? 2 : 1);
       if (third?.stop) {
         expect(reopened).toMatchObject({ run: { machineId: newMachine, state: 'cancelled' } });
         expect(reopened.result).toBeUndefined();
@@ -2299,7 +2408,8 @@ describe('built-ins through accepted materialization and native leaf adapters', 
       await start({ runId: againId, source: again.source, inputs: again.inputs }, birth(newMachine, 'replacement-computer'));
       expect(h.openRetainedSnapshot(againId).inputs[WORKFLOW_PREVIOUS_ROUND_CONTEXT_INPUT_V1]).toBeNull();
     }
-  });
+  // Plays up to three whole experiments with real Git worktrees: 32 to 53 seconds on a busy computer.
+  }, 90_000);
 
   it('refuses a visitor experiment without permission to publish before making versions', async () => {
     const environment = createDeploymentEnvironmentHeaderV1({ id: 'visitor-env', serverId: 'home', projectSourceId: 'visitor-source' });

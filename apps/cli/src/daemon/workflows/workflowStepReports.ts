@@ -5,6 +5,7 @@ import { ARTIFACT_PUBLISH_FROM_FILE_ACTION_ID_V1 } from '@happier-dev/protocol/a
 import {
   SessionUpdatePostInputV1Schema,
   WorkerDeliverableReferenceV1Schema,
+  readVersionedArtifactReportV1,
   readWorkerReportTextV1,
   workerDeliverablesBelongToSessionV1,
   type SessionUpdatePostInputV1,
@@ -15,12 +16,14 @@ import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import type { StoredCredentials } from '@/persistence';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { readSessionProjectKeyProjection } from '@/session/metadata/readSessionProjectKeyProjection';
-import { isVersionedArtifact, keepReportFiles, reportHasFilesToKeep } from '@/session/services/keepReportFiles';
+import { keepReportFiles, reportHasFilesToKeep } from '@/session/services/keepReportFiles';
 import { logger } from '@/ui/logger';
 import { resolveWorkflowAuthorizedSession } from './authorizedSession';
 import type { WorkflowAcceptedOriginV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import type { WorkflowStep } from '@happier-dev/protocol/workflows/workflowV1';
-import type { WorkflowJsonValue } from './workflowValues';
+import { isWorkflowJsonObject, type WorkflowJsonValue } from './workflowValues';
+import type { WorkflowFinalResultV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { WORKFLOW_FINAL_REPORT_RESULT_V1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import { readWorkflowOriginRequester } from './workflowOriginRequester';
 
 type ReportInput = Readonly<{
@@ -188,12 +191,13 @@ export function createWorkflowFinalActionReportSettlement(params: PublicationAcc
   buildContext: (input: ReportInput) => ActionExecutorContext;
   resolveProjectKey: (signal?: AbortSignal) => Promise<string | undefined>;
 }>) {
-  return async (input: ReportInput): Promise<string | undefined> => {
+  return async (input: ReportInput): Promise<WorkflowFinalResultV1['result'] | undefined> => {
     const { result, signal } = input;
-    if (result === null || typeof result !== 'object' || Array.isArray(result)) return undefined;
-    const parsed = SessionUpdatePostInputV1Schema.safeParse(result);
-    if (!parsed.success || !parsed.data.deliverables?.some(isVersionedArtifact)) return undefined;
-    return settleReport(parsed.data, input, async () => {
+    if (!isWorkflowJsonObject(result)) return undefined;
+    const nested = Object.hasOwn(result, WORKFLOW_FINAL_REPORT_RESULT_V1);
+    const report = readVersionedArtifactReportV1(nested ? result[WORKFLOW_FINAL_REPORT_RESULT_V1] : result);
+    if (!report) return undefined;
+    const text = await settleReport(report, input, async () => {
       const context = params.buildContext(input);
       const attribution = readWorkflowOriginRequester(params.origin);
       const requester = attribution ? attribution.requester?.accountId ?? null : params.origin?.authenticatedStarterV1?.requester.accountId;
@@ -209,6 +213,9 @@ export function createWorkflowFinalActionReportSettlement(params: PublicationAcc
         recordReturn: publication => actions.recordArtifactReturn(publication, { ...context, signal: publication.signal }),
       };
     });
+    return nested
+      ? { kind: 'json', value: { ...result, [WORKFLOW_FINAL_REPORT_RESULT_V1]: text } }
+      : { kind: 'text', value: text };
   };
 }
 

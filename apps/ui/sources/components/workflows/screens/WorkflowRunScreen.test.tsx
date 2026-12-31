@@ -4030,6 +4030,18 @@ describe('WorkflowRunScreen', () => {
         expect(readContentProps()?.resultLabel).toBe('Authoritative result preview');
     });
 
+    it.each([
+        ['text', '\n\nThe list is ready.'],
+        ['a report', { returnedReport: '\n\nThe list is ready.', continuationRevision: 'b'.repeat(40) }],
+    ])('labels a result that begins with blank lines by its first words (%s)', async (_kind, result) => {
+        await renderRunScreen({
+            run: createWorkflowRunSummaryFixture({ id: '11111111-1111-4111-8111-111111111111', state: 'succeeded' }),
+            result,
+            finalOutputInvocationId: 'final-text',
+        });
+        expect(readContentProps()?.resultLabel).toBe('The list is ready.');
+    });
+
     it('keeps an authoritative JSON null result distinct from no result', async () => {
         await renderRunScreen({
             run: createWorkflowRunSummaryFixture({ id: '11111111-1111-4111-8111-111111111111', state: 'succeeded' }),

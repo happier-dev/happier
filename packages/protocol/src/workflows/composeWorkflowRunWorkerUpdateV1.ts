@@ -1,5 +1,5 @@
 import { classifyWorkerUpdateEventV1, composeWorkflowRunWorkerUpdateHeadlineV1, resolveWorkerUpdateWakeV1, WorkerUpdateV1Schema, type WorkerUpdateV1 } from '../sessions/relations/workerUpdateV1.js';
-import { projectWorkflowFinalResultProducerV1, type WorkflowFinalResultV1, type WorkflowProgressEnvelopeV1,
+import { projectWorkflowFinalResultDeliverableTextV1, projectWorkflowFinalResultProducerV1, type WorkflowFinalResultV1, type WorkflowProgressEnvelopeV1,
   type WorkflowReviewV1, type WorkflowRunSummaryV1 } from './workflowProgressV1.js';
 import { EXECUTION_RUN_COMPLETION_SUMMARY_MAX_LENGTH } from '../execution/runs/completionInputV1.js';
 import type { WorkflowRunFollowEventV1 } from '../sessions/follow/sessionFollowInputV1.js';
@@ -28,7 +28,9 @@ export function composeWorkflowRunWorkerUpdateV1(input: Readonly<{
   if (!event) return null;
   const selected = input.finalResult?.result;
   const failure = event === 'failed_or_stopped' || event === 'needs_you' ? input.failure : undefined;
-  const text = selected?.kind === 'json' ? JSON.stringify(selected.value) : selected?.value
+  const delivered = input.finalResult && typeof selected?.value !== 'string'
+    ? projectWorkflowFinalResultDeliverableTextV1(input.finalResult) : undefined;
+  const text = selected?.kind === 'json' ? delivered ?? JSON.stringify(selected.value) : selected?.value
     ?? failure?.reason.runtimeIssueV1?.sanitizedPreview ?? failure?.reason.message ?? failure?.reason.code;
   const decision = input.finalProducerReview?.decision;
   const followUp = decision?.kind === 'use_result' ? decision.followUp : undefined;

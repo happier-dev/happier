@@ -13,6 +13,7 @@ import {
 import { AnalyticsVersionComparisonMeasureV1Schema } from '../deployments/telemetryAnalyticsV1.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
 import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
+import { readVersionedArtifactReportV1 } from '../sessions/relations/workerUpdateV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { ScmCommitOidSchema } from '../scm/commitPublication.js';
 import {
@@ -159,9 +160,11 @@ export const WorkflowVisitorPermissionInputV1Schema = lazyZodSchema(() => z.stri
     revision: z.number(), keep: z.optional(DeploymentVersionWriteResultV1Schema), decision: z.optional(visitorDecisionResult),
 }));
 
+const versionReports = lazyZodSchema(() => z.array(z.strictObject({ versionId: name, report: StrictJsonValueSchema })));
+
 /** What one round recorded: the row `visitor_record` leaves behind, which `visitor_finish` and a page read back. */
 export const WorkflowVisitorRoundRecordV1Schema = lazyZodSchema(() => z.object({
-    round: z.number(), keep: z.nullable(visitorKeep), startRefusal: z.optional(name),
+    round: z.number(), keep: z.nullable(visitorKeep), startRefusal: z.optional(name), reports: z.optional(versionReports),
     release: z.optional(StrictJsonValueSchema), reading: z.optional(visitorReading),
     view: z.optional(z.union([visitorView, z.object({ ok: z.literal(false) })])),
     previews: z.optional(visitorPreviews), question: z.optional(z.nullable(visitorQuestion)),
@@ -171,7 +174,8 @@ export const WorkflowVisitorFinishInputV1Schema = lazyZodSchema(() => z.strictOb
     rounds: z.optional(z.array(z.object({ 'visitor-record': z.optional(WorkflowVisitorRoundRecordV1Schema) }))),
 }));
 export const WorkflowVisitorRecordInputV1Schema = lazyZodSchema(() => z.strictObject({
-    phase: z.literal('visitor_record'), address, startRefusal: z.optional(name), keepRequested: z.optional(name), endsAtMs: z.number(),
+    phase: z.literal('visitor_record'), address, planned: z.optional(z.array(version)), reports: z.optional(versionReports),
+    startRefusal: z.optional(name), keepRequested: z.optional(name), endsAtMs: z.number(),
     release: z.optional(StrictJsonValueSchema), reading: z.optional(visitorReading),
     view: z.optional(z.union([visitorView, z.object({ ok: z.literal(false) })])),
     previews: z.optional(visitorPreviews), question: z.optional(z.nullable(visitorQuestion)),
@@ -257,7 +261,11 @@ export function recordWorkflowVisitorRoundsV1(rows: readonly WorkflowVisitorRoun
         const results = readings.get(round.round);
         return { ...round, ...(results === undefined ? {} : { results }) };
     });
+    const keptVersionId = keep?.state === 'confirmed' ? keep.versionId : undefined;
+    const report = keptVersionId === undefined ? undefined : readVersionedArtifactReportV1(
+        rows.flatMap(row => row.reports ?? []).find(row => row.versionId === keptVersionId)?.report);
     return { versions: [...versions.values()], rounds,
+        ...(report ? { report } : {}),
         ...(stage ? { stage } : {}), ...(keep ? { keep } : {}),
         ...(release === undefined ? {} : { release }),
         ...(readingProblem === undefined ? {} : { readingProblem }),
@@ -430,7 +438,9 @@ export async function executeWorkflowVisitorPhaseV1(
             const keep = versionId === undefined ? null : input.autoKeptVersionId || input.keep
                 ? { by: input.autoKeptVersionId ? 'results' as const : 'person' as const, versionId, state: 'confirmed' as const }
                 : { by: 'person' as const, versionId, state: 'refused' as const };
+            const reports = input.reports?.filter(({ versionId }) => input.planned?.some(candidate => candidate.id === versionId));
             return { round: input.round, keep,
+                ...(reports?.length ? { reports } : {}),
                 ...(input.startRefusal === undefined ? {} : { startRefusal: input.startRefusal }),
                 ...(input.previews === undefined ? {} : { previews: input.previews }),
                 ...(input.view === undefined ? {} : { view: input.view }),

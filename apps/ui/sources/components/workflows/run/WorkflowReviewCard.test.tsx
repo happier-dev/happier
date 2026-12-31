@@ -1,3 +1,4 @@
+import { WORKFLOW_FINAL_REPORT_RESULT_V1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import * as React from 'react';
 import * as Clipboard from 'expo-clipboard';
 import { act } from 'react-test-renderer';
@@ -148,6 +149,21 @@ describe('WorkflowReviewCard', () => {
         const plain = await mount({ contract: undefined, progress: progress({ result: 'No files.' }) });
         expect(plain.screen.getTextContent()).toContain('workflows.review.useBody');
     });
+    it('reads the returned edition from a settled JSON result', async () => {
+        const id = '3031dd55-f18f-50de-a9ba-23c9adc4ffdf';
+        const words = `The stock list is ready.\nStock list, version 2 (Artifact ${id})`;
+        const { screen } = await mount({
+            contract: { kind: 'json', schema: { type: 'object', properties: { [WORKFLOW_FINAL_REPORT_RESULT_V1]: { type: 'object' } } } },
+            progress: progress({ result: { [WORKFLOW_FINAL_REPORT_RESULT_V1]: words, continuationRevision: 'b'.repeat(40) } }),
+            readOnly: true, lifecycle: 'completed',
+        });
+        expect(screen.findByTestId('review-value')).not.toBeNull();
+        expect(screen.getTextContent()).toContain('The stock list is ready.');
+        expect(screen.getTextContent()).toContain('Stock list, version 2');
+        expect(screen.getTextContent()).not.toContain(id);
+        expect(screen.findAllHostsByTestId(`review-files:${id}`)).not.toHaveLength(0);
+    });
+
     it('retains intermediate decimal text in the invocation draft across a remount', async () => {
         const numeric: WorkflowResultContract = { kind: 'json', schema: { type: 'object', properties: { amount: { type: 'number' } }, required: ['amount'] } };
         const { screen, readDraft, onComplete } = await mount({ contract: numeric, progress: progress({ result: { amount: 0 } }), waitForYou: true });

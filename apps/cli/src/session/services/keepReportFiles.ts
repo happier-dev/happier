@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { raceWithAbort } from '@happier-dev/cli-common/plugins/http';
-import type { SessionUpdatePostOutputV1, WorkerDeliverableReferenceV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
+import { isVersionedArtifact, type VersionedWorkerArtifactV1, type SessionUpdatePostOutputV1, type WorkerDeliverableReferenceV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 import type { ArtifactReturnedV1, ArtifactReturnPublicationV1, ReturnedCheckV1 } from '@happier-dev/protocol/artifacts/artifactReturnedV1';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -12,13 +12,9 @@ const readErrorCode = (error: unknown): string | undefined => {
   return typeof code === 'string' && code ? code : undefined;
 };
 
-type ListedArtifact = Extract<WorkerDeliverableReferenceV1, { kind: 'artifact' }> & Readonly<{ bodyVersion: number }>;
+export { isVersionedArtifact };
 
-export function isVersionedArtifact(item: WorkerDeliverableReferenceV1): item is ListedArtifact {
-  return item.kind === 'artifact' && item.bodyVersion !== undefined;
-}
-
-const checked = ({ checks }: Pick<ListedArtifact, 'checks'>) => checks?.length ? { checks } : {};
+const checked = ({ checks }: Pick<VersionedWorkerArtifactV1, 'checks'>) => checks?.length ? { checks } : {};
 
 type WorkspaceFile = Extract<WorkerDeliverableReferenceV1, { kind: 'workspace_file' }>;
 type FileNotKept = NonNullable<SessionUpdatePostOutputV1['filesNotKept']>[number];

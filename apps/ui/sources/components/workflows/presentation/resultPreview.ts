@@ -1,4 +1,5 @@
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { readWorkflowReturnedResultTextV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 
 /**
  * Single owner of workflow agent result/summary normalization (U-9/#11/U-20).
@@ -45,10 +46,10 @@ export function normalizeResultPreview(raw: string): NormalizedResultPreview {
     return { kind: 'text', display: trimmed };
 }
 
-/** The selected Run output is nullable before it becomes display text. */
+/** The selected Run output is nullable before it becomes display text. A result that carries a report reads as that report. */
 export function normalizeWorkflowRunResultPreview(value: JsonValue | undefined): NormalizedResultPreview | null {
     if (value === null || value === undefined) return null;
-    return normalizeResultPreview(typeof value === 'string' ? value : JSON.stringify(value));
+    return normalizeResultPreview(readWorkflowReturnedResultTextV1(value) ?? JSON.stringify(value));
 }
 
 export type ClampedPreviewLines = Readonly<{

@@ -61,6 +61,16 @@ export type WorkflowWorkspaceSelection = z.infer<typeof WorkflowWorkspaceSelecti
 const WorkflowWorkspacePathSchema = lazyZodSchema(() => z.string().check(z.minLength(1)));
 /** A terminal Workflow result may publish the committed revision for a replay on another computer. */
 export const WORKFLOW_CONTINUATION_REVISION_RESULT_V1 = 'continuationRevision';
+/** An authored terminal Action can carry its report alongside its typed result. Settlement replaces the report with display text. */
+export const WORKFLOW_FINAL_REPORT_RESULT_V1 = 'returnedReport';
+
+/** Text shown for legacy results and for the report inside a settled JSON result. */
+export function readWorkflowReturnedResultTextV1(value: unknown): string | null {
+  if (typeof value === 'string') return value;
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return null;
+  const report: unknown = Object.getOwnPropertyDescriptor(value, WORKFLOW_FINAL_REPORT_RESULT_V1)?.value;
+  return typeof report === 'string' ? report : null;
+}
 
 export const WorkflowCommittedRevisionV1Schema = lazyZodSchema(() => z.string().check(z.regex(/^[0-9a-f]{40,64}$/)));
 
