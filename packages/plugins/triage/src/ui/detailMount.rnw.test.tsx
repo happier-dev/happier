@@ -1048,7 +1048,7 @@ async function mountShell(
         subPath?: string;
         launchInput?: JsonValue;
         deliveredLaunch?: { current: JsonValue | undefined };
-        explicitOpen?: boolean;
+        explicitOpen?: boolean | (() => boolean);
         deferSourceDescriptor?: boolean;
         absentEntryIds?: readonly string[];
         /** The host's private-work door, as the app binds it. */
@@ -1188,7 +1188,9 @@ async function mountShell(
     });
     const admittedSurface = surfaceContext(options);
     // The host retains one delivered launch object until navigation retires it.
-    const pageLaunch = options.explicitOpen ? { kind: 'explicit' as const } : undefined;
+    const pageLaunch = { kind: 'explicit' as const };
+    const { explicitOpen } = options;
+    const isExplicitOpen = typeof explicitOpen === 'function' ? explicitOpen : () => explicitOpen === true;
     const resource = { kind: 'pullRequest' as const, url: 'https://example.test/pull/17' };
     const resourceSurface = defineUiSurface(() => <TriageResourceSurface resource={resource} />);
     const { targetedContributions: _targetedContributions, ...accountSurface } = admittedSurface;
@@ -1209,7 +1211,7 @@ async function mountShell(
                             hostApi: heldGraphDeleteHost(context.hostApi, options.taskGraph.host, options.holdGraphDelete),
                         } : {}),
                         ...(options.deliveredLaunch === undefined ? {} : { launchInput: options.deliveredLaunch.current }),
-                        ...(pageLaunch === undefined ? {} : { launch: pageLaunch }),
+                        ...(isExplicitOpen() ? { launch: pageLaunch } : {}),
                         activity: { active: options.activeSurface ?? true } });
                 const shown = dataClient === undefined ? entry
                     : React.cloneElement(entry as unknown as React.ReactElement<{ dataClient?: PluginUiDataClient }>, { dataClient });
@@ -5392,6 +5394,7 @@ async function openGraphPage(taskGraph: TaskGraphFixture, id: string, options: {
     taskPin?: Readonly<{ entryRef: ReturnType<TaskGraphFixture['ref']>; title: string }>;
     watchAccountData?: PluginUiDataClient['watchAccountData'];
     onOpenTaskGraphDestination?: (subPath: string) => void;
+    explicitOpen?: () => boolean;
     executeAction?: (request: PluginUiTestkitExecuteActionInput) => Promise<JsonValue | undefined>;
     presentActionFailure?: PluginUiTestkitHostHandlers['presentActionFailure'];
     subPath?: string;
@@ -5410,6 +5413,7 @@ async function openGraphPage(taskGraph: TaskGraphFixture, id: string, options: {
         renderSessionQuestion: options.renderSessionQuestion,
         renderSessionPart: options.renderSessionPart,
         graphPageScope: options.scope,
+        explicitOpen: options.explicitOpen,
         holdGraphDelete: options.holdDelete === true ? () => undefined : options.holdDelete,
         subPath: options.subPath ?? buildTriageRouteSubPathV1({
             ...(taskGraph.viewer.accountId === 'guest' ? TRIAGE_ROUTE_DEFAULT_LENS_V1 : TRIAGE_MY_TASKS_ROUTE_LENS_V1),
@@ -6372,7 +6376,7 @@ it.each(['undo', 'expiry'] as const)('holds own phase deletion on its job until 
     } finally { await graph.kit.dispose(); }
 }, 18_000);
 
-it('holds a whole job on the Tasks list and restores the job on Undo', async () => {
+it.each(['same page', 'new page'] as const)('holds a whole job on the Tasks list (%s) and restores the job on Undo', async destination => {
     const graph = await graphFixture({ conflictOnDelete: false });
     const scope = createTriageEphemeralSharedScopeFixture();
     try {
@@ -6380,12 +6384,16 @@ it('holds a whole job on the Tasks list and restores the job on Undo', async () 
         graph.rows.get('todo.other')!.value = { ...graph.readStored('other'), group: true, createdBy: graph.viewer.accountId };
         graph.rows.get('todo.destination')!.value = { ...graph.readStored('destination'), createdBy: graph.viewer.accountId };
         const job = await openGraphPage(graph, 'other', { scope, holdDelete: true,
+            // The host answers an open with a launch, also where the page is already mounted.
+            explicitOpen: () => destinations.length > 0,
             onOpenTaskGraphDestination: subPath => destinations.push(subPath) });
         await pressGraphMenu(job, 'Delete the job');
         await vi.waitFor(() => expect(destinations).toEqual([buildTriageRouteSubPathV1(TRIAGE_MY_TASKS_ROUTE_LENS_V1)]));
         expect(graph.previews).toHaveLength(0);
-        await leaveGraphPage(job);
-        const list = await openGraphPage(graph, 'other', { scope, holdDelete: true, subPath: destinations[0] });
+        if (destination === 'same page') await act(async () => { await job.updatePageLocation(destinations[0]!); });
+        else await leaveGraphPage(job);
+        const list = destination === 'same page' ? job
+            : await openGraphPage(graph, 'other', { scope, holdDelete: true, subPath: destinations[0] });
         await measureFillRegion(1200);
         await list.findByRole('button', { name: 'Undo' });
         await vi.waitFor(() => list.getByText('Destination job'));
