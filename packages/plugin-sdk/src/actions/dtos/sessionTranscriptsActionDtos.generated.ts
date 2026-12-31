@@ -16,6 +16,7 @@ export type SessionTranscriptsActionInputById = {
     readonly "session.transcript.get": {
         sessionId: string;
         projection: 'externalShareableV1';
+        localId?: string | undefined;
         limit?: number | undefined;
         cursor?: null | string | undefined;
     };
