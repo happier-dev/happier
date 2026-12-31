@@ -1276,6 +1276,26 @@ it('says beside its button why the ask stopped, and asks another reviewer in the
 });
 
 it.each([
+  ['access_denied', 'gone', () => t('session.accessWithdrawnBody', { machine: t('machine.thisMachineInSentence') })],
+  ['machine_unavailable', 'gone', () => t('session.startFailure.cause.machine_revoked_or_replaced')],
+  ['machine_unavailable', 'listed', () => t('errors.daemonUnavailableBody')],
+  ['content_unpublished', 'locked', () => t('machine.lockedReason.unpublished')],
+] as const)('says in the computer\'s own words why a new reviewer cannot start there (%s, %s)', async (errorCode, place, words) => {
+  await setUpBoundary();
+  const { SecondOpinionNotice } = await import('./DiscussionSecondOpinionSheet');
+  const serverId = boundary.serverIds[1]!;
+  const listed = createMachineFixture({ id: 'review-machine',
+    ...(place === 'locked' ? { metadata: null, availability: { kind: 'locked', reason: 'content_unpublished' } } : {}) });
+  storage.setState({ machineListByServerId: { ...storage.getState().machineListByServerId, [serverId]: place === 'gone' ? [] : [listed] } });
+  const screen = await renderScreen(<SecondOpinionNotice serverId={serverId} working={false}
+    result={{ operation: 'second_opinion', outcome: { kind: 'failed', errorCode } }}
+    reviewers={[{ kind: 'agent', choice: { kind: 'preset', presetId: 'builtin:work', presetName: 'Code' },
+      placement: { executionTarget: { serverId, machineId: 'review-machine' }, directory: { kind: 'managed' } } }]} />);
+  expect(screen.findByType(SurfaceStateCard).props.title).toBe(words());
+  await screen.unmount();
+});
+
+it.each([
   ['agent_signed_out', { ok: false, errorCode: 'agent_signed_out', error: 'agent_signed_out',
     details: { type: 'error', code: 'agent_signed_out', retryable: false, agentId: 'claude' } },
     () => `${t('machineAgents.spawnSignedOut', { agent: 'Claude', machine: 'Review computer' })} ${t('machineAgents.signInOrSwitchMachine', { agent: 'Claude' })}`, true],

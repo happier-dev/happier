@@ -43,7 +43,8 @@ import { SessionStoredMessageContentSchema } from '@happier-dev/protocol/session
 import { makeShareEligibleForTest } from '@/testkit/shareEligibility.testkit';
 import { createSecondOpinionSourceFixture, discussionSecondOpinionSecurityContracts } from './secondOpinionSecurity.testkit';
 import { writeSessionPublicShare } from '@/app/share/storedContentPublicShare';
-import { MACHINE_PLAIN_DATA_KEY_MARKER, createPlainSessionOwnerMetadataEnvelopeV1, encodePlainMachineStoredContent } from '@happier-dev/protocol';
+import tweetnacl from 'tweetnacl';
+import { MACHINE_PLAIN_DATA_KEY_MARKER, createPlainSessionOwnerMetadataEnvelopeV1, encodePlainMachineStoredContent, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol';
 import { setMachineAccessGrantInTx } from '@/app/machines/machineAccess';
 
 const authentication = createPresentUserSessionAccessAuthentication();
@@ -737,12 +738,20 @@ describe('Second opinion source admission (SQLite)', () => {
         { mode: 'e2ee', place: 'colleague', caller: 'ui', refused: true }, { mode: 'e2ee', place: 'colleague', caller: 'agent', refused: true },
         { mode: 'e2ee', place: 'own', caller: 'ui', refused: false }, { mode: 'e2ee', place: 'own', caller: 'agent', refused: false },
         { mode: 'plain', place: 'colleague', caller: 'ui', refused: false }, { mode: 'plain', place: 'colleague', caller: 'agent', refused: false },
-    ] as const)('says before the Ask whether a new reviewer can start on the chosen computer ($mode Account, $place computer, asked by $caller)', async ({ mode, place, caller, refused }) => {
+        { mode: 'plain', place: 'colleague', caller: 'ui', refused: false, lost: 'access_denied' }, { mode: 'plain', place: 'colleague', caller: 'agent', refused: false, lost: 'access_denied' },
+        { mode: 'plain', place: 'own', caller: 'ui', refused: false, lost: 'machine_unavailable' }, { mode: 'e2ee', place: 'own', caller: 'agent', refused: false, lost: 'machine_unavailable' },
+    ] as const)('says before the Ask whether a new reviewer can start on the chosen computer ($mode Account, $place computer, asked by $caller, then lost: $lost)', async row => {
+        const { mode, place, caller, refused } = row;
         const { owner, reader, source, answer } = await fixture();
         if (mode === 'e2ee') await createRotatedE2eeAccount({ existingAccountId: owner.id });
+        // A computer's stored details follow its own owner's Account.
+        const stored = mode === 'e2ee' && place === 'own'
+            ? { metadata: 'encrypted', daemonState: 'encrypted', dataEncryptionKey: new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy',
+                dataKey: new Uint8Array(randomBytes(32)), recipientPublicKey: tweetnacl.box.keyPair().publicKey, randomBytes: tweetnacl.randomBytes })) }
+            : { metadata: encodePlainMachineStoredContent({ host: 'host', platform: 'linux', happyCliVersion: 'test', homeDir: '/home/test', happyHomeDir: '/home/test/.happier' }),
+                daemonState: encodePlainMachineStoredContent({ status: 'running' }), dataEncryptionKey: new Uint8Array(Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64')) };
         const machine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: place === 'own' ? owner.id : reader.id, installationId: crypto.randomUUID(),
-            metadata: encodePlainMachineStoredContent({ host: 'host', platform: 'linux', happyCliVersion: 'test', homeDir: '/home/test', happyHomeDir: '/home/test/.happier' }),
-            daemonState: encodePlainMachineStoredContent({ status: 'running' }), active: true, dataEncryptionKey: new Uint8Array(Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64')),
+            ...stored, active: true,
             operationProtocolCapabilities: { requesterExecutionIsolation: { protocolVersions: [1] } }, operationProtocolCapabilitiesRevision: 1 } });
         if (place === 'colleague') expect(await inTx(tx => setMachineAccessGrantInTx(tx, { actorAccountId: reader.id, machineId: machine.id,
             principal: { kind: 'account', accountId: owner.id }, level: 'view' }))).toMatchObject({ kind: 'saved' });
@@ -783,6 +792,17 @@ describe('Second opinion source admission (SQLite)', () => {
         const shown = DiscussionSecondOpinionStartResultV1Schema.parse(previewed.result);
         if (shown.status !== 'preview') throw new Error('Expected the preview');
         const one = { ...request, reviewers: request.reviewers.slice(0, 1), intent: 'ask', confirmedPreview: { ...shown.preview, reviewers: shown.preview.reviewers.slice(0, 1) } };
+        if ('lost' in row) {
+            if (row.lost === 'access_denied') await db.machineGrant.deleteMany({ where: { machineId: machine.id } });
+            else await db.machine.update({ where: { id: machine.id }, data: { revokedAt: new Date() } });
+            // The computer's own refusal, as the start would give it.
+            expect(await executor.execute('discussion.second_opinion.start', request, context)).toMatchObject({ ok: false, errorCode: row.lost });
+            if (caller === 'ui') expect(await executor.execute('discussion.second_opinion.start', one, context))
+                .toMatchObject({ ok: true, result: { status: 'pending', stage: 'grant', errorCode: row.lost, grantedAccountIds: [] } });
+            expect(mutations).toEqual([]);
+            expect(await db.discussion.count({ where: { ownerAccountId: owner.id } })).toBe(0);
+            return;
+        }
         const asked = await executor.execute('discussion.second_opinion.start', one, context);
         if (!refused) {
             expect(mutations, JSON.stringify(asked)).toEqual([caller === 'agent' ? 'approval' : 'discussion.create']);
@@ -809,10 +829,14 @@ describe('Second opinion source admission (SQLite)', () => {
             request.authTokenKind = 'account';
         });
         registerDiscussionRoutes(app);
+        // Registered without an installation: the older start route still serves it.
+        const machine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: owner.id,
+            metadata: encodePlainMachineStoredContent({ host: 'host', platform: 'linux', happyCliVersion: 'test', homeDir: '/home/test', happyHomeDir: '/home/test/.happier' }),
+            dataEncryptionKey: new Uint8Array(Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64')) } });
         const payload = { source: { kind: 'session', message: { kind: 'session', session: { serverId: 'home', sessionId: source.id }, messageId: answer.id } },
             publisherSessionId: source.id,
             reviewers: [{ selection: { kind: 'model', launch: {
-                executionTarget: { serverId: 'home', machineId: 'machine' }, directory: { kind: 'path', path: '/work' },
+                executionTarget: { serverId: 'home', machineId: machine.id }, directory: { kind: 'path', path: '/work' },
                 agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
             } }, participantSlotId: 'slot' }] };
         const before = await db.session.count();

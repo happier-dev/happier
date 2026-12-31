@@ -45,6 +45,7 @@ import { executableParticipantOptionId } from './useExecutableParticipantSection
 import { HappierBodyEdgeContext } from '@happier-dev/plugin-ui/presentation';
 import { discussionFailureLabel } from './discussionFailureLabel';
 import { DiscussionErrorCodeV1Schema } from '@happier-dev/protocol/discussions/api';
+import { MachineAccessRefusalCodeV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { SessionAccessErrorCodeV1Schema } from '@happier-dev/protocol/sessions/access/sessionAccessOperationsV1';
 import { presentSessionAccessReason } from '@/components/sessions/access/presentSessionAccessFailure';
 import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/spawnSession';
@@ -54,7 +55,7 @@ import { machinePageHref } from '@/components/machines/page/machinePageHref';
 import { useMachineListForServer } from '@/sync/domains/state/storage';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { readSessionSpawnNewFailure } from '@/sync/ops/actions/sessionSpawnFailurePresentation';
-import { getMachineSentenceName } from '@/utils/sessions/machineDisplayNames';
+import { describeMachineLockedReason, getMachineSentenceName } from '@/utils/sessions/machineDisplayNames';
 import { useAccountEncryptionMode } from '@/components/settings/account/useAccountEncryptionMode';
 import { useExecutableParticipantLabel } from '@/components/sessions/authoring/useExecutableParticipantLabel';
 import { useDiscussionParticipantProfiles } from './useDiscussionParticipantProfiles';
@@ -747,8 +748,8 @@ export function SecondOpinionNotice(props: Readonly<{
   const failure = pending ? pending.failure ?? { errorCode: pending.errorCode }
     : outcome?.kind === 'failed' ? { ...outcome, details: outcome.sessionStart } : null;
   const machineId = newReviewerMachineId(props.reviewers);
-  const machine = useMachineListForServer(props.serverId, failure !== null && machineId !== null, true, 'launch')
-    ?.find(candidate => candidate.id === machineId);
+  const machines = useMachineListForServer(props.serverId, failure !== null && machineId !== null, true, 'launch');
+  const machine = machines?.find(candidate => candidate.id === machineId);
   const router = useRouter();
   if (!failure) {
     if (outcome?.kind !== 'succeeded' || !('status' in outcome.value) || outcome.value.status !== 'preview_changed') return null;
@@ -761,11 +762,17 @@ export function SecondOpinionNotice(props: Readonly<{
   const agentId = start && 'agentId' in start && typeof start.agentId === 'string' ? start.agentId : null;
   const machineName = getMachineSentenceName(machine);
   const needsAgent = isMachineAgentStartRefusalCode(errorCode) && agentId !== null;
+  // The new reviewer's computer can't take them: said as everywhere else that computer refuses.
+  const machineWords = machineId === null || !MachineAccessRefusalCodeV1Schema.safeParse(errorCode).success ? null
+    : errorCode === 'access_denied' ? t('session.accessWithdrawnBody', { machine: machineName })
+    // A removed or replaced computer has left the list; any other one that isn't available is only out of reach.
+    : errorCode === 'machine_unavailable' && machines && !machine ? t('session.startFailure.cause.machine_revoked_or_replaced')
+    : describeMachineLockedReason(machine, 'page');
   const words = needsAgent
     ? describeInlineMachineAgentStartRefusal({ code: errorCode, failureCause: start && 'launchError' in start ? start.launchError?.failureCause : undefined,
         agentTitle: resolveAgentCatalogProjection(agentId, { enabledAgentIds: [] }).title, machineName })
     // The question may already stand in the Discussion; without a known cause that is what the person needs to hear.
-    : resolveActionExecutionErrorMessage(failure, DiscussionErrorCodeV1Schema.safeParse(errorCode).success ? discussionFailureLabel(errorCode)
+    : machineWords ?? resolveActionExecutionErrorMessage(failure, DiscussionErrorCodeV1Schema.safeParse(errorCode).success ? discussionFailureLabel(errorCode)
         : accessRefusal.success ? presentSessionAccessReason(accessRefusal.data).message
         : pending && (pending.stage === 'ask' || pending.stage === 'workflow' || errorCode === 'outcome_unknown')
           ? t('session.collaboration.discussion.secondOpinion.pending') : t('session.collaboration.discussion.secondOpinion.failed'),

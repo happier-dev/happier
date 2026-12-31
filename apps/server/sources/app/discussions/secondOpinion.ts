@@ -276,15 +276,16 @@ export async function previewDiscussionSecondOpinionInTx(tx: Tx, input: Actor & 
             }) };
     }
 
-    // An encrypted Account's new reviewer can't start on another person's computer. Its later start asks this same owner.
+    // A new reviewer's start asks this same owner. The person or Agent reads its refusal here, before a Discussion exists.
     const foreignMachineIds = new Set<string>();
-    if (actorEncryptionMode === 'e2ee') {
-        for (const machineId of new Set(request.reviewers.flatMap(({ selection }) => selection.kind === 'session' ? []
-            : [(selection.kind === 'agent' ? selection.placement : selection.launch).executionTarget.machineId]))) {
-            const admission = await resolveMachineAdmissionInTx(tx, { actorAccountId: input.actorAccountId, machineId,
-                rpcMethod: RPC_METHODS.SESSION_SPAWN_NEW });
-            if (admission.kind === 'denied' && admission.code === PQ_ACCOUNT_FOREIGN_MACHINE) foreignMachineIds.add(machineId);
-        }
+    for (const machineId of new Set(request.reviewers.flatMap(({ selection }) => selection.kind === 'session' ? []
+        : [(selection.kind === 'agent' ? selection.placement : selection.launch).executionTarget.machineId]))) {
+        const admission = await resolveMachineAdmissionInTx(tx, { actorAccountId: input.actorAccountId, machineId,
+            requiredRole: 'use', operationRpcMethod: RPC_METHODS.SESSION_SPAWN_NEW });
+        // A computer that never registered an installation still starts over the older route.
+        if (admission.kind === 'admitted' || admission.diagnostic?.reason === 'machine_installation_missing') continue;
+        if (admission.code !== PQ_ACCOUNT_FOREIGN_MACHINE) return discussionFailure(admission.code);
+        foreignMachineIds.add(machineId);
     }
 
     const preparedReviewers = request.reviewers.map(reviewer => {
