@@ -44,35 +44,6 @@ installToolShellCommonModuleMocks({
         (await import('@/dev/testkit/mocks/text')).createTextModuleMock({
             translate: (key) => key,
         }),
-    unistyles: async () =>
-        (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock({
-            theme: {
-                colors: {
-                    text: '#000',
-                    textSecondary: '#666',
-                    textLink: '#08f',
-                    warning: '#f90',
-                    surface: '#fff',
-                    surfaceHigh: '#eee',
-                    surfaceHighest: '#eee',
-                    divider: '#ddd',
-                    diff: {
-                        addedBg: '#e6ffed',
-                        addedBorder: '#b7eb8f',
-                        addedText: '#135200',
-                        removedBg: '#ffecec',
-                        removedBorder: '#ffa39e',
-                        removedText: '#a8071a',
-                        hunkHeaderBg: '#f5f5f5',
-                        hunkHeaderText: '#666',
-                        contextText: '#333',
-                    },
-                    box: {
-                        warning: { background: '#fff7e6', border: '#ffd591', text: '#ad6800' },
-                    },
-                },
-            },
-        }),
 });
 
 vi.mock('@/sync/sync', () => ({
