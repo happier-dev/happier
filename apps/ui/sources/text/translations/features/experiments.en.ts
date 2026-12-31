@@ -244,13 +244,13 @@ export const experiments = {
   askAgent: "Ask an agent",
   /** Between two tries, after the last one, and when a next experiment starts. */
   rounds: {
-    afterTitle: "After each try",
+    afterTitle: "Who picks",
     after: {
-      continue: { title: "Go on", line: "Until it’s good enough or a limit is reached" },
-      ask_me: { title: "Ask me first", line: "The next try waits for your answer" },
+      continue: { title: "The best one", line: "Only one that breaks nothing" },
+      ask_me: { title: "I choose", line: "It asks before it builds on one" },
     },
-    askTitle: ({ name, value }: Readonly<{ name: string; value: string }>) => `${name}: ${value}`,
-    fromThis: "Go on from this one?",
+    askTitle: ({ name, value, times }: Readonly<{ name: string; value: string; times: number }>) => `${name}: ${value}${times < 2 ? "" : times === 2 ? ", measured twice" : `, measured ${times} times`}`,
+    fromThis: "Build on this one?",
     next: ({ reason }: Readonly<{ reason: string }>) => `${reason}. Go on with the next try?`,
     finish: "Finish",
     unresolved: "Not decided",

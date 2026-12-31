@@ -146,7 +146,9 @@ export function describeExperimentRequest(subject: ExperimentStartSubject, draft
     const value = readExperimentAim(subject, draft);
     const times = readExperimentAimTimes(draft.aim);
     const goesOn = draft.way === 'keep_trying' && draft.whenEnough === 'go_on';
-    const limits = `${describeExperimentLimits(draft, nowMs, true)}${goesOn ? ` · ${t('experiments.whenEnoughTitle')}: ${t('experiments.whenEnough.go_on.title')}` : ''}`;
+    const limits = [describeExperimentLimits(draft, nowMs, true),
+        ...(goesOn ? [`${t('experiments.whenEnoughTitle')}: ${t('experiments.whenEnough.go_on.title')}`] : []),
+        ...(draft.way === 'keep_trying' && draft.afterRound === 'ask_me' ? [`${t('experiments.rounds.afterTitle')}: ${t('experiments.rounds.after.ask_me.title')}`] : [])].join(' · ');
     return t('experiments.request', {
         objective: draft.objective.trim(),
         enough: `${t(`experiments.comparators.${draft.comparator}`)} ${draft.goodEnough.trim()} ${unit}`,

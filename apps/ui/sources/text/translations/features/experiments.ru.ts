@@ -237,13 +237,13 @@ export const experiments: ExperimentsCopy = {
   askAgent: "Попросить агента",
   /** Between two tries, after the last one, and when a next experiment starts. */
   rounds: {
-    afterTitle: "После каждой попытки",
+    afterTitle: "Кто выбирает",
     after: {
-      continue: { title: "Продолжать", line: "Пока не станет достаточно хорошо или не закончится предел" },
-      ask_me: { title: "Сначала спросить меня", line: "Следующая попытка ждёт вашего ответа" },
+      continue: { title: "Лучшая попытка", line: "Только та, что ничего не ломает" },
+      ask_me: { title: "Я выбираю", line: "Перед тем как строить на попытке, спросят вас" },
     },
-    askTitle: ({ name, value }) => `${name}: ${value}`,
-    fromThis: "Продолжить с этой попытки?",
+    askTitle: ({ name, value, times }) => `${name}: ${value}${times < 2 ? "" : times === 2 ? ", измерено дважды" : `, измерено ${times} ${pluralRu(times, "раз", "раза", "раз")}`}`,
+    fromThis: "Строить на этой попытке?",
     next: ({ reason }) => `${reason}. Перейти к следующей попытке?`,
     finish: "Завершить",
     unresolved: "Не решено",

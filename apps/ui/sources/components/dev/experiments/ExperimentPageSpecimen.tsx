@@ -46,6 +46,7 @@ const SCENES: Readonly<Record<string, ExperimentView>> = {
     running: { ...base, tries: [pictures, reviews, prices, cache, memory], bestId: reviews.id, spending: '€2.04 of €6',
         current: { id: 'try-6', order: 6, name: ready.name, change: ready.change, baseId: null, begunDifferently: true, stage: 'measuring', readingsDone: 2, readingsTotal: 5, readings: [around(2.8, 'before'), { label: 'with', value: 2, values: [2, 2.1] }] } },
     ended: { ...base, tries: [pictures, reviews, prices, cache, memory, ready, script, code], bestId: code.id, current: null, reached: true, end: 'reached', confirmed: 'held', spending: '€3.61 of €6' },
+    left_out: { ...base, tries: [pictures, { ...reviews, outcome: 'left_out' }], bestId: pictures.id },
     asking: { ...base, tries: [pictures, reviews], bestId: reviews.id, asksAfterId: reviews.id, spending: '€0.84 of €6', current: null },
     unresolved: { ...base, tries: [pictures, reviews, { ...prices, outcome: 'unresolved', reason: t('experiments.rounds.unresolvedName', { name: 'Paying with a card works' }), mustStay: [{ id: 'pay', name: 'Paying with a card works', state: 'unknown' }, ...stays().slice(1)] }], bestId: reviews.id, asksAfterId: prices.id, spending: '€1.26 of €6', current: null },
     limit: { ...base, tries: [pictures, reviews, prices, cache, memory], bestId: reviews.id, current: null, end: 'tries', confirmed: 'held', maxTries: 5, spending: '€3.16 of €6' },
@@ -120,7 +121,7 @@ const SOURCE_EXPERIMENT: ExperimentRun = {
     })),
 };
 
-/** Dev-only: the page of one experiment. `?scene=running|asking|unresolved|limit|ended|fell|first|nothing|measuring|compared|compared_reviews|reviewing|reviewed|source|moved|moved_same|moved_start|moved_unmeasured|start_unmeasured|compared_none|away|stopping`, `?view=path|list`, `?open=try-3`, `?paused=1`. */
+/** Dev-only: the page of one experiment. `?scene=running|asking|left_out|unresolved|limit|ended|fell|first|nothing|measuring|compared|compared_reviews|reviewing|reviewed|source|moved|moved_same|moved_start|moved_unmeasured|start_unmeasured|compared_none|away|stopping`, `?view=path|list`, `?open=try-3`, `?paused=1`. */
 export function ExperimentPageSpecimen(props: Readonly<{ scene?: string; view?: string; open?: string; paused?: boolean; names?: readonly string[] }>) {
     const scene = SCENES[props.scene ?? 'running'] ?? SCENES.running!;
     const view = React.useMemo((): ExperimentView => {

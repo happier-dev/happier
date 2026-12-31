@@ -240,7 +240,7 @@ export function ExperimentStartForm(props: Readonly<{
                         </FieldItem>
                         <FieldItem label={t('experiments.rounds.afterTitle')}>
                             <ValueFieldSelect testID="experiment-start-after" label={t('experiments.rounds.afterTitle')} fill selectedId={draft.afterRound}
-                                items={AFTER_ROUND.map((id) => ({ id, title: t(`experiments.rounds.after.${id}.title`), subtitle: id === 'continue' && draft.whenEnough === 'go_on' ? t('experiments.whenEnough.go_on.line') : t(`experiments.rounds.after.${id}.line`) }))}
+                                items={AFTER_ROUND.map((id) => ({ id, title: t(`experiments.rounds.after.${id}.title`), subtitle: t(`experiments.rounds.after.${id}.line`) }))}
                                 onSelect={(id) => { const next = AFTER_ROUND.find((item) => item === id); if (next) onChange({ afterRound: next }); }} />
                         </FieldItem>
                     </> : null}

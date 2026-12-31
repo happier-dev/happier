@@ -232,13 +232,13 @@ export const experiments: ExperimentsCopy = {
   askAgent: "エージェントに頼む",
   /** Between two tries, after the last one, and when a next experiment starts. */
   rounds: {
-    afterTitle: "1回試すたびに",
+    afterTitle: "誰が選ぶか",
     after: {
-      continue: { title: "続ける", line: "十分になるか上限に達するまで" },
-      ask_me: { title: "先に確認する", line: "次の試行はあなたの返事を待ちます" },
+      continue: { title: "いちばん良いもの", line: "何も壊さないものだけ" },
+      ask_me: { title: "自分で選ぶ", line: "土台にする前に確認します" },
     },
-    askTitle: ({ name, value }) => `${name}：${value}`,
-    fromThis: "ここから続けますか？",
+    askTitle: ({ name, value, times }) => `${name}：${value}${times < 2 ? "" : times === 2 ? "、2回測定" : `、${times}回測定`}`,
+    fromThis: "これを土台にしますか？",
     next: ({ reason }) => `${reason}。次を試しますか？`,
     finish: "終了",
     unresolved: "未決定",

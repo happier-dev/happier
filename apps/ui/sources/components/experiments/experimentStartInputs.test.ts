@@ -93,6 +93,7 @@ describe('the window and the inputs of the experiment', () => {
         expect(readExperimentStart(unsaid)!.draft.whenEnough).toBe('stop');
         // An agent that works out the measurement first proposes the start; it has to hear of the choice.
         expect(describeExperimentRequest(start.subject, { ...start.draft, whenEnough: 'go_on' })).toContain('Go on towards the aim');
+        expect(describeExperimentRequest(start.subject, { ...start.draft, afterRound: 'ask_me' })).toContain('Who picks: I choose');
     });
 
     it('drops a check only when the person took it away', () => {

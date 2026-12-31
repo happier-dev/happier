@@ -23,12 +23,21 @@ describe('the page of one experiment', () => {
         expect(text).toContain('Customers can still write to you');
     });
 
-    it('asks after a try whether it goes on, and hands over the answer once', async () => {
+    it('asks whether to build on a better try, and hands over the answer once', async () => {
         const { ExperimentPageSpecimen } = await import('@/components/dev/experiments/ExperimentPageSpecimen');
         const screen = await renderScreen(<AppPaneProvider><ExperimentPageSpecimen scene="asking" /></AppPaneProvider>);
         expect(screen.getTextContent()).toContain('Load the reviews later: 2.8 s');
-        await screen.pressByTestIdAsync('experiment-continue');
-        expect(screen.findByTestId('experiment-finish')?.props.disabled).toBe(true);
+        expect(screen.findAllByTestId('experiment-finish')).toHaveLength(0);
+        await screen.pressByTestIdAsync('experiment-leave-out');
+        expect(screen.findByTestId('experiment-continue')?.props.disabled).toBe(true);
+    });
+
+    it('asks whether to go on after a try nobody could decide, and offers no way to leave it out', async () => {
+        const { ExperimentPageSpecimen } = await import('@/components/dev/experiments/ExperimentPageSpecimen');
+        const screen = await renderScreen(<AppPaneProvider><ExperimentPageSpecimen scene="unresolved" /></AppPaneProvider>);
+        expect(screen.findAllByTestId('experiment-leave-out')).toHaveLength(0);
+        await screen.pressByTestIdAsync('experiment-finish');
+        expect(screen.findByTestId('experiment-continue')?.props.disabled).toBe(true);
     });
 
     it('says that a version stayed because the person chose it, and does not offer it a second time', async () => {

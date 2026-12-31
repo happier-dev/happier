@@ -235,13 +235,13 @@ export const experiments: ExperimentsCopy = {
   askAgent: "Pregunta a un agent",
   /** Between two tries, after the last one, and when a next experiment starts. */
   rounds: {
-    afterTitle: "Després de cada intent",
+    afterTitle: "Qui tria",
     after: {
-      continue: { title: "Continua", line: "Fins que sigui prou bo o s’arribi a un límit" },
-      ask_me: { title: "Pregunta’m abans", line: "L’intent següent espera la teva resposta" },
+      continue: { title: "El millor", line: "Només un que no trenqui res" },
+      ask_me: { title: "Trio jo", line: "Et pregunta abans de partir d’un intent" },
     },
-    askTitle: ({ name, value }) => `${name}: ${value}`,
-    fromThis: "Continuar a partir d’aquest?",
+    askTitle: ({ name, value, times }) => `${name}: ${value}${times < 2 ? "" : times === 2 ? ", mesurat dues vegades" : `, mesurat ${times} vegades`}`,
+    fromThis: "Partir d’aquest?",
     next: ({ reason }) => `${reason}. Continuar amb l’intent següent?`,
     finish: "Acaba",
     unresolved: "Sense decidir",

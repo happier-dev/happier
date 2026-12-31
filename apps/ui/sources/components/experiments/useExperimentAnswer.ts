@@ -8,8 +8,8 @@ import type { ExperimentRun } from '@/sync/domains/workflows/experimentRun';
 import { workflowRunDetailActions } from '@/sync/domains/workflows/workflowRunDetailActions';
 import { workflowRunRowFromSummary } from '@/sync/store/domains/workflowRuns';
 
-/** The two choices of the starter's own question after a try. */
-export type ExperimentAnswer = 'continue' | 'finish';
+/** The choices of the starter's own question after a try. */
+export type ExperimentAnswer = 'continue' | 'leave_out' | 'finish';
 
 export type ExperimentAnswering = Readonly<{
     /** Missing for somebody who may only read. */

@@ -232,13 +232,13 @@ export const experiments: ExperimentsCopy = {
   askAgent: "交给智能体",
   /** Between two tries, after the last one, and when a next experiment starts. */
   rounds: {
-    afterTitle: "每次尝试之后",
+    afterTitle: "由谁选择",
     after: {
-      continue: { title: "继续", line: "直到足够好或达到上限" },
-      ask_me: { title: "先问我", line: "下一次尝试会等你回答" },
+      continue: { title: "最好的一次", line: "只选没有破坏任何功能的" },
+      ask_me: { title: "我来选", line: "以某次尝试为基础之前会先问你" },
     },
-    askTitle: ({ name, value }) => `${name}：${value}`,
-    fromThis: "从这一次继续吗？",
+    askTitle: ({ name, value, times }) => `${name}：${value}${times < 2 ? "" : times === 2 ? "，测量了两次" : `，测量了${times}次`}`,
+    fromThis: "以这一次为基础吗？",
     next: ({ reason }) => `${reason}。继续下一次尝试吗？`,
     finish: "结束",
     unresolved: "尚未确定",
