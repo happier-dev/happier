@@ -156,6 +156,11 @@ beforeEach(() => {
   });
 });
 
+// Account setup launches metadata-upgrade discovery in the background.
+// Its census may arrive after a Usage assertion starts counting requests.
+const isUsageMeasuredRequest = (request: ServedHomeRequest) =>
+  request.method !== 'GET' || request.path !== '/v2/sessions/metadata-upgrades';
+
 let home: Awaited<ReturnType<typeof serveAccountHomes>> | undefined;
 let homeSequence = 0;
 let sessionBatchBoundary: ReturnType<typeof createUsageSessionEvidenceHttpBoundary> | undefined;
@@ -1944,7 +1949,7 @@ describe('usage query captured Resource adapter', () => {
       && UsageSessionEvidenceRequestSchema.parse(request.body).requests.some(demand => demand.query.includeTranscriptEvidence));
     expect(transcriptReads).toHaveLength(compact || notRead ? 0 : 1);
     expect(factWrites).toHaveLength(0);
-    expect(home!.requests.slice(before).filter(request => request.path === '/v2/sessions/read-batch'
+    expect(home!.requests.slice(before).filter(isUsageMeasuredRequest).filter(request => request.path === '/v2/sessions/read-batch'
       || /^\/v[12]\/sessions\/[^/]+(?:\/|$)/.test(request.path) && request.method === 'GET')).toEqual([]);
     if (notRead) {
       const { readUiUsageHistory } = await import('./usageQueryResource');
@@ -2298,7 +2303,7 @@ describe('usage query captured Resource adapter', () => {
     expect.soft(sessionKeyVisits, 'Closed Usage visits no Session keys').toBe(0);
     expect.soft(evidenceVisits, 'Closed Usage visits no evidence versions').toBe(0);
     expect.soft(machineVisits, 'Closed Usage visits no Machine keys').toBe(0);
-    expect.soft(home!.httpRequests.length - before, 'Closed Usage issues no HTTP').toBe(0);
+    expect.soft(home!.httpRequests.slice(before).filter(isUsageMeasuredRequest), 'Closed Usage issues no HTTP').toEqual([]);
     sessionKeyVisits = 0;
     await store.getEntry({ hostRead: 'usage.query', input: projectNativeJsonValueForTransport({ queries: [normalizeUsageQuery({ ...query,
       includeAccounting: false, includeSessionEvidence: false })] }) }).refresh();
@@ -2660,12 +2665,13 @@ describe('usage query captured Resource adapter', () => {
       releaseAccounting = accounting.subscribe(() => {}, true);
       await settle();
       expect.soft(accounting.getSnapshot().value, 'Unchanged accounting reopens with its admitted bytes and no recomposition').toBe(retained);
-      expect.soft(home!.httpRequests.length - beforeHttp, 'Session-only publications require no HTTP from an accounting-only reopen').toBe(0);
+      expect.soft(home!.httpRequests.slice(beforeHttp).filter(isUsageMeasuredRequest),
+        'Session-only publications require no HTTP from an accounting-only reopen').toEqual([]);
       expect.soft(factReads, 'Unchanged accounting reopens without walking admitted facts').toBe(0);
       for (let index = 47; index < 94; index++) publishStatus(index);
       await settle();
       expect.soft(accounting.getSnapshot().value, 'A live accounting view also ignores private-only status changes').toBe(retained);
-      expect.soft(home!.httpRequests.length - beforeHttp).toBe(0);
+      expect.soft(home!.httpRequests.slice(beforeHttp).filter(isUsageMeasuredRequest)).toEqual([]);
       expect.soft(factReads).toBe(0);
       const beforeAccounting = home!.httpRequests.filter(row => row.path === '/v2/usage/query-batch').length;
       releaseEvidence = evidence.subscribe(() => {}, true);
@@ -4678,7 +4684,7 @@ describe('usage query captured Resource adapter', () => {
         expect(entry.getSnapshot().value).toBe(retained);
       }
       expect(home!.requests.filter(row => row.path === '/v2/usage/query')).toHaveLength(initialPosts);
-      expect(home!.requests.slice(initialHttpReads).map(request => request.path),
+      expect(home!.requests.slice(initialHttpReads).filter(isUsageMeasuredRequest).map(request => request.path),
         'unchanged warm demand must not issue any HTTP reads').toEqual([]);
       expect(factReads, 'reopening an unchanged entry must consume its admitted bytes without walking its facts').toBe(0);
       eventCount = 2;
@@ -14793,7 +14799,7 @@ describe('Usage compact fact publication', () => {
       publish(id);
       expect((await read())?.sessionCoverage).toMatchObject({ selected: 1, admitted: 1, notRead: 1 });
       expect(demands().filter(demand => demand.query.includeTranscriptEvidence)).toEqual([]);
-      expect(home!.requests.slice(requestStart).filter(request => request.path === '/v2/sessions/read-batch'
+      expect(home!.requests.slice(requestStart).filter(isUsageMeasuredRequest).filter(request => request.path === '/v2/sessions/read-batch'
         || request.method === 'GET' && /^\/v2\/sessions\//.test(request.path))).toEqual([]);
       expect(accountingReads() - admittedAccounting - 1,
         'Private compact-fact publications refresh evidence without replacing accounting').toBe(0);
