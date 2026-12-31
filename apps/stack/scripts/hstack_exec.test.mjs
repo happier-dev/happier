@@ -627,6 +627,28 @@ test('a run that lost a process to its memory limit says so instead of failing l
   assert.equal(run('--large', '--', 'node', '-e', 'Buffer.alloc(6e8, 1)').status, 0, 'a large run may use more');
 });
 
+test('a local run waits at the worker load limit and resumes above one task per core', { skip, timeout: 30_000 }, async t => {
+  const { base, repo, env, launcher } = checkout(t);
+  execFileSync('git', ['config', 'happier.directTests', 'true'], { cwd: repo });
+  writeFileSync(join(base, 'bin/nproc'), '#!/bin/sh\necho 4\n', { mode: 0o755 });
+  writeFileSync(join(base, 'bin/cut'), `#!/bin/sh
+case "$*" in *loadavg*) cat ${base}/load ;; *) PATH="\${PATH#*:}"; exec cut "$@" ;; esac
+`, { mode: 0o755 });
+  writeFileSync(join(base, 'load'), '10');
+  const child = spawn(launcher, ['--local', '--', 'echo', 'ran'], { cwd: repo, env });
+  t.after(() => child.kill());
+  const ended = once(child, 'close');
+  let out = '', err = '';
+  child.stdout.on('data', data => { out += data; });
+  child.stderr.on('data', data => {
+    err += data;
+    if (err.includes('load 10')) writeFileSync(join(base, 'load'), '6');
+  });
+  assert.deepEqual(await ended, [0, null], err);
+  assert.match(err, /load 10/);
+  assert.equal(out, 'ran\n');
+});
+
 test('a large run that waits for memory lets the small ones behind it go first', { skip, timeout: 60_000 }, async t => {
   const { repo, base, env, launcher: command } = checkout(t);
   for (const [name, value] of [['directTests', 'true'], ['directTestFreeMemory', '0']]) {

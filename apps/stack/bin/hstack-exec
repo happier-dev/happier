@@ -275,8 +275,12 @@ run_scoped() { # memory-limit folders(newline separated) command...
   return "$status"
 }
 
-# Idle time of all CPU cores since the start of the host.
-idle_ticks() { awk '/^cpu / { print $5 }' /proc/stat; }
+# Use the worker overload threshold here too. A busy core need not hold up the next run.
+cpu_room() {
+  load=$(cut -d. -f1 /proc/loadavg 2>/dev/null) || return 0
+  load_limit=$(($(nproc) * 5 / 2))
+  [ "$load" -lt "$load_limit" ]
+}
 
 # Vitest ends green when it left out a test file that was named. A reporter of the checkout makes such a run red.
 name_tests() { # checkout command...
@@ -299,7 +303,7 @@ run_here() {
   keep=$(git -C "$root" config --int happier.directTestFreeMemory) || keep=10
   mkdir -p "$state/cache"
   # One after the other, in order of arrival: whoever holds the turn starts once 3 GB more than the reserve
-  # (a large run: 13 GB, what the largest builds use) and one CPU core are free.
+  # (a large run: 13 GB, what the largest builds use) are free and the host isn't overloaded.
   if [ -n "$large" ]; then need=13 limit=16G; else need=3 limit=$(git -C "$root" config happier.directTestMemory || echo 8G); fi
   exec 8>"$state/turn"
   if ! flock -n 8; then
@@ -309,16 +313,15 @@ run_here() {
   fi
   said=-120
   while
-    idle=$(idle_ticks); sleep 1; idle=$(($(idle_ticks) - idle))
     free_memory
-    [ "$memory" -lt $((keep + need)) ] || [ "$idle" -lt "$(getconf CLK_TCK)" ]
+    ! cpu_room || [ "$memory" -lt $((keep + need)) ]
   do
     if [ $((SECONDS - said)) -ge 120 ]; then
-      say "you are next; waiting for $need GB of memory and a CPU core ($memory GB $what, $keep GB stay reserved; $idle% of a core idle)"
+      say "you are next; waiting for $need GB of memory and load below $load_limit ($memory GB $what, $keep GB stay free; load $load)"
       said=$SECONDS
     fi
     # A large run waits outside the turn, so the small ones behind it go on.
-    [ -z "$large" ] || { flock -u 8; sleep 5; flock 8; }
+    if [ -z "$large" ]; then sleep 1; else flock -u 8; sleep 5; flock 8; fi
   done
   # A test takes a few seconds to reach its size. When memory is short, the next one waits for that.
   if [ "$memory" -lt $((keep + 30)) ]; then (sleep 4) >/dev/null 2>&1 & fi
@@ -536,7 +539,7 @@ probe_worker() { # caller size needs places
   disk=$(($(free_disk_mb "$HOME") / 1000)); [ "$disk" -ge "$needed_disk" ] || { echo "$disk GB of disk free, needs $needed_disk"; return; }
   why=$(lacks "$3"); [ -z "$why" ] || { echo "$why"; return; }
   # Only against a collapse: more runs than cores still finish sooner than runs that wait.
-  load=$(cut -d. -f1 /proc/loadavg); [ "$load" -lt $(($(nproc) * 5 / 2)) ] || { echo "load $load, takes runs below $(($(nproc) * 5 / 2))"; return; }
+  cpu_room || { echo "load $load, takes runs below $load_limit"; return; }
   mkdir -p "$HOME/.happier-stack/run/places" || return
   free_memory "$(emergency_memory)"
   if [ "${memory:-0}" -lt "$needed_memory" ]; then echo "$memory GB $what, needs $needed_memory"; return; fi
@@ -787,7 +790,7 @@ run_there() {
   # Launchers that wait share what a worker answered.
   answers=$id/direct-tests/answers-13; mkdir -p "$answers" || exit 1; id=${id%/.git}
   id=${id##*/}-$(printf %s "$(hostname):$id" | cksum | cut -d' ' -f1)
-  functions=$(declare -p needed_memory needed_disk test_files; declare -f say discard tidy made_files end_programs after_me end_run link_modules lock writes_sources kept_files free_disk_mb trim_cache trim_kept memory_gb free_memory emergency_memory default_places free_here count_room lacks probe_worker name_tests run_scoped build_native serve)
+  functions=$(declare -p needed_memory needed_disk test_files; declare -f say discard tidy made_files end_programs after_me end_run link_modules lock writes_sources kept_files free_disk_mb trim_cache trim_kept memory_gb free_memory emergency_memory default_places free_here count_room lacks cpu_room probe_worker name_tests run_scoped build_native serve)
   # Runs that wait for the same thing go in the order they came. Each holds a lock on its mark, so one that was killed counts no more.
   turn=
   if [ -z "$target" ]; then

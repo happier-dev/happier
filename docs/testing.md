@@ -10,7 +10,8 @@ apps/stack/bin/hstack-exec -- pnpm --dir apps/cli exec vitest run src/a.test.ts
 
 - Name the files. Write the test first, see it fail, repair the code, see it pass.
 - More than three named files go to another computer by themselves, with your open edits. `--local` keeps them here.
-- Runs take turns, and one starts when enough memory is free at that moment. One that grows past its own limit is stopped and says so. Start one at a time.
+- Submit independent runs together. Keep the handle of a queued run instead of submitting it again.
+- For ordinary CLI integration tests, use `--config vitest.source.integration.config.ts`. It builds only the packages the selected tests read, as listed in `apps/cli/src/test-setup.integration.ts`. Use `vitest.integration.config.ts` for tests that need the packaged CLI. It can trigger a full build.
 - If somebody else's unfinished edit breaks your test, tell them and test another part meanwhile.
 - `NOT RUN: <file>` or `NOT RUN: no test has a name that matches -t <text>`: the run is red, because Vitest left out something you named. The line says with which `--config` the file runs, where that is known.
 - `<command> | tail` hides a failure. Put `set -o pipefail;` before it.
@@ -42,9 +43,9 @@ Whoever broke it repairs it first. A fault you meet in your own live try you fol
 apps/stack/bin/hstack-exec --worker -- pnpm --dir apps/server run test:db-contract
 ```
 
-- It takes your open edits along, prints the output here and cleans up after itself. `--target=<name>` picks the computer.
+- It takes your open edits along, prints the output here and cleans up after itself. Jobs wait for any eligible worker. Use `--target=<name>` only when the job needs that particular computer. Use `--required-tools=docker` or `--arch=x64` / `--arch=arm64` when only the capability matters.
 - `OUT OF MEMORY` (exit code 137) means the run reached its memory limit; it says nothing about your test.
-  Runs that name their tests and type checks of one package get 8 GB. Others, and those with `--large`, get 20 GB on another computer and 16 on this one; they may wait longer for a place.
+  The usual memory ceiling for a small run is 8 GB. A large run has a ceiling of 20 GB on a worker and 16 GB here. These are limits on actual use. Starting a run does not allocate that much memory.
 - For builds, browsers, containers, whole groups, and once before landing a database, encryption, access or payment change.
 - A patch on a commit, without your open edits and without a worktree of its own:
   `apps/stack/bin/hstack-exec --base=<commit> --patch=<file> -- pnpm --dir apps/cli exec vitest run src/a.test.ts`.
@@ -52,7 +53,6 @@ apps/stack/bin/hstack-exec --worker -- pnpm --dir apps/server run test:db-contra
 - To move a patch to a newer commit, without a copy of the code (about 2 GB each, and many at once have filled the disk):
   `export GIT_INDEX_FILE=<new file in your own folder>; git read-tree <commit>; git apply --cached --3way <patch>; git diff --cached <commit>` prints the moved patch.
   Run it in a shell of its own, so that the variable doesn't reach other Git commands. Read another commit with `git show <commit>:<path>` and `git grep <word> <commit>`.
-  Built packages are not there: run the CLI's integration tests with `vitest.source.integration.config.ts`; it builds only what a test needs, as named in `apps/cli/src/test-setup.integration.ts`. `vitest.integration.config.ts` first builds everything.
 - `--repo=<folder>` runs a command in another worktree of this repository. One without `node_modules` uses the packages of the main checkout.
 - To check the types of one package before you land: `apps/stack/bin/hstack-exec -- pnpm --dir packages/<name> run typecheck`, without `--worker`: it runs at once on this computer, in about a minute. `packages/tests` needs `--worker`. Don't check `apps/cli`, `apps/ui` or `apps/server` whole: they are checked after each landing, read `LANDED-types.txt` in `.project/tmp/P03-ASSESS-1223`. Always use the repository's scripts or `pnpm run tsc`, never a bare `tsc`.
 
