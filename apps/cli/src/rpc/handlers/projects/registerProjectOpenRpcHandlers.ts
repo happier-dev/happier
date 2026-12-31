@@ -127,7 +127,7 @@ export function registerProjectOpenRpcHandlers(registrar: RpcHandlerRegistrar, i
       const settled = SessionRetainedCopyLookupResultV1Schema.safeParse(result);
       return settled.success ? settled.data : { kind: 'not_known' } as const;
     } catch (error) {
-      if (!context?.signal?.aborted) logger.debug('[Retained copy lookup] unavailable', { error });
+      logger.debug('[Retained copy lookup] unavailable', { error });
       return { kind: 'not_known' } as const;
     }
   });
