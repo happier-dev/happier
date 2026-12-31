@@ -167,7 +167,7 @@ describe('WorkflowBlockOptions & StepIoOutputPane Plan D/D.1 parity (group, code
             return <WorkflowBlockOptions draft={current} block={current.blocks[0]!} subject={{ kind: 'block', blockId: agent.id }}
                 groupDisclosure={new Map([['block:' + agent.id + ':where', true]])}
                 runAsTargets={[{ kind: 'session', available: true }, { kind: 'detached_run', available: true }]}
-                onChange={next => { draft = next; setCurrent(next); }} testIDPrefix="opts" />;
+                presentation="popover" onChange={next => { draft = next; setCurrent(next); }} testIDPrefix="opts" />;
         }
         const screen = await renderScreen(<Options />);
         expect(screen.findByTestId('opts-control-quiet-helper')).not.toBeNull();

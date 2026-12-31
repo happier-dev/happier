@@ -197,7 +197,7 @@ describe('Workflow approved operation private custody', () => {
         listDetails: async () => ({ automations: automation ? [automation] : [], nextCursor: null }),
         create: async request => {
           const selected = request.triggers[0];
-          if (selected?.trigger.kind !== 'pluginEvent' || 'triggerDefinitionEnvelope' in selected.trigger) {
+          if (selected?.trigger.kind !== 'pluginEvent' || 'triggerDefinitionEnvelope' in selected.trigger || 'homeViewCheck' in selected.trigger) {
             throw new Error('Expected a Plain deployment Event input');
           }
           // Plain Accounts put raw Event inputs on the wire. The persistence endpoint seals them for detail reads.

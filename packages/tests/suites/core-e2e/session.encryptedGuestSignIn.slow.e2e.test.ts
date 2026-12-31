@@ -1295,7 +1295,7 @@ it.runIf(process.platform === 'linux').each(['plain', 'e2ee'] as const)(
           sessionStartSettingsV1: { coordinationHelperQuietReport: { value: { afterMinutes: 8 }, source: 'policy', fixed: true } },
         });
       } else {
-        expect(inherited.work?.sessionStartSettingsV1?.coordinationHelperQuietReport).toBeUndefined();
+        expect(inherited).not.toHaveProperty('work.sessionStartSettingsV1.coordinationHelperQuietReport');
       }
       const value = { afterMinutes: 8 };
       const chosen = await assertInterval(await start({ ...helperStart, startSettings: { coordinationHelperQuietReport: value } }));

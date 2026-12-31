@@ -1813,13 +1813,13 @@ describe('workflow and step settings (round 1116b)', () => {
 
     it('shows an Agent step’s Session as chips at its foot: inherited quiet, changed marked (WF-REDESIGN-1116)', async () => {
         const { WorkflowStepOptionChips } = await import('./WorkflowStepCardChips');
-        const { resolveEffectiveWorkflowStepExecution } = await import('@/sync/domains/workflows/workflowAuthoring');
+        const { readWorkflowStepRunsIn, resolveEffectiveWorkflowStepExecution } = await import('@/sync/domains/workflows/workflowAuthoring');
         const render = async (stepExecution: Record<string, unknown>) => {
             const draft = draftWith(stepExecution);
             const step = draft.blocks.find((block) => block.kind === 'step');
             if (step?.kind !== 'step') throw new Error('fixture has no step');
             return renderScreen(<WorkflowStepOptionChips editable step={step} effective={resolveEffectiveWorkflowStepExecution(draft, step)}
-                workflowSettings={draft.defaults.settings} changes={[]} onOpenOptions={() => {}} authoringFacts={facts()} inheritedWorkspaceLabel="Same as the workflow"
+                runsIn={readWorkflowStepRunsIn(draft, step)} workflowSettings={draft.defaults.settings} changes={[]} onOpenOptions={() => {}} authoringFacts={facts()} inheritedWorkspaceLabel="Same as the workflow"
                 blockLabel="Analyze" testIDPrefix="foot" />);
         };
         // A step that changes nothing still shows who runs it and where it works.
