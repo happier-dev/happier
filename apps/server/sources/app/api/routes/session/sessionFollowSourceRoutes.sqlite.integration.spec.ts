@@ -212,7 +212,7 @@ describe('Session Follow source routes', () => {
             const route = observed.routes.find(row => row.destinationSessionId === sessionId);
             if (!route) throw new Error('Missing authorized Run route');
             const delivery = SessionFollowInputV1Schema.parse({ v: 1, original: observed.original, event: observed.event,
-                delivery: kind === 'permission' ? 'wake' : 'next_turn' });
+                delivery: 'next_turn' });
             const input = { sessionId, followSourceApp: app,
                 localId: deriveSessionFollowInputLocalIdV1({ destinationSessionId: sessionId, original: delivery.original }),
                 content: { t: 'plain' as const, v: { role: 'user', content: { type: 'text', text: 'Followed Run' } } },
