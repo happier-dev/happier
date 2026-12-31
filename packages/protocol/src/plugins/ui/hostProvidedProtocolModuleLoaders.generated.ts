@@ -3358,6 +3358,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/sessions/organization/tags': () => require('@happier-dev/protocol/sessions/organization/tags'),
     '@happier-dev/protocol/sessions/pending/acceptedPendingSettlementV1': () => require('@happier-dev/protocol/sessions/pending/acceptedPendingSettlementV1'),
     '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1': () => require('@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1'),
+    '@happier-dev/protocol/sessions/pending/pendingClaimCollectionV1': () => require('@happier-dev/protocol/sessions/pending/pendingClaimCollectionV1'),
     '@happier-dev/protocol/sessions/pending/pendingLocalId': () => require('@happier-dev/protocol/sessions/pending/pendingLocalId'),
     '@happier-dev/protocol/sessions/pending/pendingMessageMutationFingerprintV1': () => require('@happier-dev/protocol/sessions/pending/pendingMessageMutationFingerprintV1'),
     '@happier-dev/protocol/sessions/pending/pendingProviderAction': () => require('@happier-dev/protocol/sessions/pending/pendingProviderAction'),

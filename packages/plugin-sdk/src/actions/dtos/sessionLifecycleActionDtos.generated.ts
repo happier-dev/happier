@@ -150,6 +150,9 @@ export type SessionLifecycleActionInputById = {
         title?: string | undefined;
         initialInput?: ActionDtoShape_65bf451fc25a7b61;
         deferInitialInput?: true | undefined;
+        sessionMessageCollect?: undefined | {
+            afterMinutes: null | number;
+        };
         permissionMode?: 'default' | 'plan' | 'read-only' | 'safe-yolo' | 'yolo' | undefined;
         allowedTools?: string[] | undefined;
         unlistedTools?: 'ask' | 'deny' | undefined;

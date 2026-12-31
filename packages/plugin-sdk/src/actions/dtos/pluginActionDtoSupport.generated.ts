@@ -140,15 +140,15 @@ export type SessionServerStartSpawnDraftV1 = {
     agentTarget: ActionDtoShape_b219889d3bedadb8;
     roleId?: string | undefined;
     sessionPlacement?: ActionDtoShape_6b3aed6bb5458e02;
-    modelSelection?: ActionDtoShape_4685e08d92e0e4b6;
-    connectedServices?: ActionDtoShape_79cba83f81f119b1;
     unlistedTools?: 'ask' | 'deny' | undefined;
     capabilitySelection?: ActionDtoShape_2f4d08f4b1dd834b;
     crewId?: string | undefined;
     codingPromptBehaviorOverrides?: ActionDtoShape_37f329a0f10a822d;
     promptStack?: ActionDtoShape_455403265fc74056;
+    connectedServices?: ActionDtoShape_79cba83f81f119b1;
     placementOrigin?: ActionDtoShape_7422862546408acd;
     projectContext?: ActionDtoShape_332d7bf5230aed05;
+    modelSelection?: ActionDtoShape_4685e08d92e0e4b6;
     secretReferenceOverlay?: ActionDtoShape_161712a45994bb6d;
     agentModeId?: string | undefined;
     multiProviderPoolId?: null | string | undefined;
@@ -778,6 +778,8 @@ export type ExecutionRunStartFailureDetailsV1 = {
     presetId?: string | undefined;
     presetName?: string | undefined;
     roleLeftOut?: undefined | ActionDtoShape_75da57637b28b496;
+    missing?: 'directory' | undefined;
+    directory?: string | undefined;
 };
 export type PluginMachineExecutionOriginV1 = ActionDtoShape_0320584ffd6049cf | ActionDtoShape_76b7b65f319795f5;
 export type PluginActionContributionV2 = {
