@@ -303,30 +303,17 @@ run_here() {
   state=$(git -C "$root" rev-parse --path-format=absolute --git-common-dir)/direct-tests
   keep=$(git -C "$root" config --int happier.directTestFreeMemory) || keep=10
   mkdir -p "$state/cache"
-  # One after the other, in order of arrival: whoever holds the turn starts once 3 GB more than the reserve
-  # (a large run: 13 GB, what the largest builds use) are free and the host isn't overloaded.
-  if [ -n "$large" ]; then need=13 limit=16G; else need=3 limit=$(git -C "$root" config happier.directTestMemory || echo 8G); fi
-  exec 8>"$state/turn"
-  if ! flock -n 8; then
-    say 'waiting for the runs before you; keep this one, a second one goes to the end of the line'
-    (while sleep 120 >/dev/null 2>&1; kill -0 $$ 2>/dev/null; do say 'still waiting for the runs before you'; done) 8>&- &
-    reminder=$!; flock 8; kill "$reminder"; wait "$reminder" 2>/dev/null
-  fi
+  # As on a worker: a run starts while memory is free beyond the reserve and the host isn't overloaded.
+  if [ -n "$large" ]; then limit=16G; else limit=$(git -C "$root" config happier.directTestMemory || echo 8G); fi
   said=-120
-  while
-    free_memory
-    ! cpu_room || [ "$memory" -lt $((keep + need)) ]
-  do
+  while free_memory "$keep"; ! cpu_room || [ "${memory:-1}" -le 0 ]; do
     if [ $((SECONDS - said)) -ge 120 ]; then
-      say "you are next; waiting for $need GB of memory and load below $load_limit ($memory GB $what, $keep GB stay free; load $load)"
+      say "waiting for memory and a load below $load_limit ($memory GB $what; load $load); keep this one, a second one is no faster"
       said=$SECONDS
     fi
-    # A large run waits outside the turn, so the small ones behind it go on.
-    if [ -z "$large" ]; then sleep 1; else flock -u 8; sleep 5; flock 8; fi
+    # Not all at the same moment.
+    sleep $((RANDOM % 5 + 1))
   done
-  # A test takes a few seconds to reach its size. When memory is short, the next one waits for that.
-  if [ "$memory" -lt $((keep + 30)) ]; then (sleep 4) >/dev/null 2>&1 & fi
-  exec 8>&-
   # All runs share the modules Vitest transformed, one folder per installed set of dependencies. The folder in
   # place of _metadata.json stops Vitest from emptying the cache when a test runs a Vitest of its own.
   VITEST_FS_MODULE_CACHE_PATH="$state/cache/$(cksum 2>/dev/null <"$root/node_modules/.pnpm/lock.yaml" | tr ' ' -)"

@@ -668,27 +668,30 @@ case "$*" in *loadavg*) cat ${base}/load ;; *) PATH="\${PATH#*:}"; exec cut "$@"
   assert.equal(out, 'ran\n');
 });
 
-test('a large run that waits for memory lets the small ones behind it go first', { skip, timeout: 60_000 }, async t => {
+test('local runs of both sizes start as soon as memory is free beyond the reserve', { skip, timeout: 60_000 }, async t => {
   const { repo, base, env, launcher: command } = checkout(t);
-  for (const [name, value] of [['directTests', 'true'], ['directTestFreeMemory', '0']]) {
+  for (const [name, value] of [['directTests', 'true'], ['directTestFreeMemory', '10']]) {
     execFileSync('git', ['config', `happier.${name}`, value], { cwd: repo });
   }
-  // This host has 5 GB of free memory: enough for a small run, too little for a large one.
-  writeFileSync(join(base, 'free'), '5');
+  writeFileSync(join(base, 'free'), '10');
   writeFileSync(join(base, 'bin/awk'), `#!/bin/bash
 case "$*" in *MemAvailable*/proc/meminfo) cat ${join(base, 'free')} ;; *) PATH="\${PATH#*:}" exec awk "$@" ;; esac
 `, { mode: 0o755 });
-  const large = spawn(command, ['--large', '--', 'echo', 'large'], { cwd: repo, env });
-  t.after(() => large.kill());
-  let said = '', printed = '';
-  large.stdout.on('data', data => { printed += data; });
-  await new Promise(resolve => large.stderr.on('data', data => { said += data; if (said.includes('waiting for 13 GB')) resolve(); }));
-  const small = spawnSync(command, ['--', 'echo', 'small'], { cwd: repo, env, encoding: 'utf8', timeout: 20_000 });
-  assert.equal(small.stdout, 'small\n', small.stderr);
-  assert.equal(printed, '', 'the large one still waits');
-  writeFileSync(join(base, 'free'), '20');
-  assert.deepEqual(await once(large, 'close'), [0, null], said);
-  assert.equal(printed, 'large\n');
+  const runs = [['--large'], ['--local']].map(size => {
+    const child = spawn(command, [...size, '--', 'echo', 'ran'], { cwd: repo, env });
+    t.after(() => child.kill());
+    const run = { ended: once(child, 'close'), printed: '', said: '' };
+    child.stdout.on('data', data => { run.printed += data; });
+    run.waits = new Promise(resolve => child.stderr.on('data', data => { run.said += data; if (run.said.includes('waiting for memory')) resolve(); }));
+    return run;
+  });
+  for (const run of runs) await run.waits;
+  assert.deepEqual(runs.map(run => run.printed), ['', '']);
+  writeFileSync(join(base, 'free'), '11');
+  for (const run of runs) {
+    assert.deepEqual(await run.ended, [0, null], run.said);
+    assert.equal(run.printed, 'ran\n');
+  }
 });
 
 test('a worker uses the pnpm set up for it, and one without pnpm says so before anything is copied', {
@@ -894,8 +897,8 @@ case "$*" in *MemAvailable*/proc/meminfo|*MemTotal*/proc/meminfo) echo 64 ;; *) 
   for (const [name, value] of [['directTests', 'true'], ['directTestFreeMemory', '0']]) {
     execFileSync('git', ['config', `happier.${name}`, value], { cwd: repo });
   }
-  for (const [where, ...said] of [['--worker', 'no worker has room for this run now', 'w: 0 GB left for jobs'], ['--local', 'waiting for 13 GB', '(4 GB left for jobs']]) {
-    slice(48 * 2 ** 30, where === '--worker' ? 51 : 47);
+  for (const [where, ...said] of [['--worker', 'no worker has room for this run now', 'w: 0 GB left for jobs'], ['--local', 'waiting for memory', '(0 GB left for jobs']]) {
+    slice(48 * 2 ** 30, 51);
     const waiting = spawn(command, [where, '--large', '--', 'echo', 'ran'], { cwd: repo, env });
     t.after(() => waiting.kill());
     let stderr = '', stdout = '';
