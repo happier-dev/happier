@@ -11292,6 +11292,72 @@ describe('PluginSurfacePlacementHost', () => {
         } finally { await screen.unmount(); }
     });
 
+    it('gives a kept page its current address while the Home is offline', async () => {
+        const { PluginSurfacePlacementHost } = await import('./PluginSurfaceHost');
+        const { storage } = await import('@/sync/domains/state/storage');
+        const { invalidateAccountEncryptionModeCache } = await import('@/sync/api/account/apiAccountEncryptionMode');
+        const { invalidateAllServerReachabilitySupervisors } = await import('@/sync/runtime/connectivity/serverReachabilitySupervisorPool');
+        const mounts: string[] = [];
+        let context: RenderContext | null = null;
+        function AddressedPage(props: Readonly<{ context: RenderContext }>) {
+            context = props.context;
+            React.useEffect(() => { mounts.push('mount'); return () => { mounts.push('unmount'); }; }, []);
+            return React.createElement('Text', { testID: `kept-page:${props.context.subPath}` }, 'Page');
+        }
+        reactNativeSurfaceRuntime.enabled = true;
+        reactNativeSurfaceRuntime.module = {
+            renderSurface: (value: RenderContext) => React.createElement(AddressedPage, { context: value }),
+        };
+        let offline = false;
+        await pluginSurfaceAccountLifetime.setScope({ serverId: 'server_1', accountId: 'account-a' }, path => {
+            if (path === '/health' || path === '/v1/auth/ping') {
+                return offline ? Promise.reject(new TypeError('Failed to fetch')) : Response.json({});
+            }
+            return offline && path === '/v1/account/encryption/currentness'
+                ? Response.json({ error: 'unavailable' }, { status: 503 }) : undefined;
+        }, { serverIdentityId: 'srv_server_1', requestOwnsReachabilityProbes: true });
+        const changeHome = async (next: 'offline' | 'online') => {
+            offline = next === 'offline';
+            await act(async () => {
+                await invalidateAllServerReachabilitySupervisors();
+                invalidateAccountEncryptionModeCache();
+            });
+            await waitForHomeGovernance(() => expect(storage.getState().endpointStatus).toBe(next));
+        };
+        const projection = withExactGeneratedMountedTarget({
+            projection: generatedReactNativeProjection, pluginId: 'acme.browser',
+            occurrenceId: 'browser-kept-address-generation-44', projectionGeneration: 44,
+            displayName: 'Browser Inspector', version: '3.2.1',
+            declaresContributionPoints: false,
+        }).projection;
+        const renderPage = (subPath: string) => <PluginSurfacePlacementHost
+            placement={generatedReactNativePlacement({ occurrenceId: 'browser-kept-address-generation-44' })}
+            resourceBrowserTarget={target} machineId="machine_1" serverId="server_1"
+            pluginUiProjection={projection} platform="web" subPath={subPath} />;
+        const waiting = () => screen.findAll(node => typeof node.props.testID === 'string'
+            && node.props.testID.startsWith('plugin-surface-unavailable-diagnostic-account_encryption_mode')).length > 0;
+        const screen = await renderScreen(renderPage('notes/a'));
+        try {
+            await vi.waitFor(() => expect(screen.findByTestId('kept-page:notes/a')).not.toBeNull());
+            const admitted = context!;
+            await changeHome('offline');
+            await vi.waitFor(() => expect(waiting()).toBe(true));
+
+            await screen.update(renderPage('notes/b'));
+            expect(waiting()).toBe(true);
+            expect(screen.findByTestId('kept-page:notes/a')).toBeNull();
+            expect(screen.findByTestId('kept-page:notes/b')).not.toBeNull();
+            // The address alone is new: the page keeps the Host API it was admitted with.
+            expect(context!.hostApi).toBe(admitted.hostApi);
+            expect(context!.surface).toBe(admitted.surface);
+
+            await changeHome('online');
+            await vi.waitFor(() => expect(waiting()).toBe(false));
+            expect(screen.findByTestId('kept-page:notes/b')).not.toBeNull();
+            expect(mounts).toEqual(['mount']);
+        } finally { await screen.unmount(); }
+    });
+
     it('withholds a generated mount and Host API context until the current Account mode resolves', async () => {
         reactNativeSurfaceProps.length = 0;
         let resolveAccountEncryptionMode!: (value: AccountEncryptionModeResult) => void;

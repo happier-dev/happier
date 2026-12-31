@@ -1027,6 +1027,9 @@ function PluginSecretRecovery({ path }: Readonly<{ path: string }>) {
             onPress: () => { router.push(path as never); } }} />;
 }
 
+/** The page's current address. It reaches a retained page too, whose element is the last one that was ready. */
+const PluginSurfaceSubPathContext = React.createContext<PluginUiSubPathV1 | undefined>(undefined);
+
 function PluginReactNativeSurfaceHost(props: Readonly<{
     openableSqliteTarget?: BoundPluginSurfaceController['openableSqliteTarget'];
     openableContentViewer?: boolean;
@@ -1100,7 +1103,6 @@ function PluginReactNativeSurfaceHost(props: Readonly<{
     ) => () => void;
     launchInput?: PluginUiLaunchInputV1;
     launch?: RenderContext['launch'];
-    subPath?: PluginUiSubPathV1;
     canonicalRenderIdentity: Readonly<{
         pluginId: string;
         pluginVersion: string;
@@ -1632,6 +1634,7 @@ function PluginReactNativeSurfaceHost(props: Readonly<{
         canonicalEphemeralSharedScope,
     ]);
     const widgetPresentation = useWidgetPresentation();
+    const subPath = React.useContext(PluginSurfaceSubPathContext);
     const canonicalRenderContext = React.useMemo<RenderContext>(() => {
         const identity = canonicalRenderIdentity;
         const context = {
@@ -1650,7 +1653,7 @@ function PluginReactNativeSurfaceHost(props: Readonly<{
             ...(widgetPresentation === undefined ? {} : { widgetPresentation }),
             // EU-5b: the page's own location. Absent on every placement that is
             // not a page, and `''` at a page root — the two are different facts.
-            ...(props.subPath === undefined ? {} : { subPath: props.subPath }),
+            ...(subPath === undefined ? {} : { subPath }),
         } satisfies RenderContext;
         return Object.freeze(context);
     }, [
@@ -1662,7 +1665,7 @@ function PluginReactNativeSurfaceHost(props: Readonly<{
         props.launchInput,
         props.launch,
         widgetPresentation,
-        props.subPath,
+        subPath,
     ]);
 
     useUiSurfaceOwnerLifetime(canonicalHostApiAdapter);
@@ -1899,6 +1902,7 @@ function renderTargetedChildPending(): React.ReactElement {
  */
 function PluginSurfacePresentation(props: Readonly<{
     lifetime: BoundPluginSurfaceMountLifetime;
+    subPath: PluginUiSubPathV1 | undefined;
     children?: React.ReactElement;
     notice?: (retained: boolean) => React.ReactNode;
 }>): React.ReactElement {
@@ -1917,7 +1921,9 @@ function PluginSurfacePresentation(props: Readonly<{
     const retained = committed.current?.lifetime === props.lifetime && props.lifetime.isCurrent()
         ? committed.current.content : null;
     const content = props.children ?? retained;
-    return <>{props.notice?.(content !== null)}<React.Fragment key="surface">{content}</React.Fragment></>;
+    return <>{props.notice?.(content !== null)}<PluginSurfaceSubPathContext.Provider key="surface" value={props.subPath}>
+        {content}
+    </PluginSurfaceSubPathContext.Provider></>;
 }
 
 /**
@@ -4263,6 +4269,7 @@ function PluginSurfaceHostMount(props: Readonly<(
             mountedTargetRetryable ? retryMountedTargetProjection : undefined,
         );
     };
+    const mountSubPath = hasEmbeddedRendererMount ? undefined : props.subPath;
     if (pluginDisabled) {
         return renderUnavailable('plugin_disabled');
     }
@@ -4271,7 +4278,7 @@ function PluginSurfaceHostMount(props: Readonly<(
         if (props.optionalContent) return optionalContentFallback;
         if (renderGate.state === 'loading') {
             const { reason, state } = renderGate;
-            return <PluginSurfacePresentation lifetime={controller}
+            return <PluginSurfacePresentation lifetime={controller} subPath={mountSubPath}
                 notice={(retained) => retained ? <PluginSurfaceLoadingMarker reason={reason} /> : renderUnavailable(reason, state)} />;
         }
         return renderUnavailable(renderGate.reason, renderGate.state);
@@ -4314,7 +4321,7 @@ function PluginSurfaceHostMount(props: Readonly<(
         // An offline Home is an outage, not a refusal: the open page and its form stay until it returns.
         return accountModePending || accountEncryptionModeReadiness.status === 'loading' || accountModeReadRetrying
             || accountModeHomeEndpoint === 'offline'
-            ? <PluginSurfacePresentation lifetime={controller}
+            ? <PluginSurfacePresentation lifetime={controller} subPath={mountSubPath}
                 notice={(retained) => retained
                     ? <PluginSurfaceLoadingMarker reason={accountEncryptionModeReadiness.status === 'loading'
                         ? 'account_encryption_mode_pending' : 'account_encryption_mode_unavailable'} />
@@ -4352,7 +4359,6 @@ function PluginSurfaceHostMount(props: Readonly<(
             : ephemeralBinding
                 ? props.launchInput ?? null
             : ordinaryLaunchInput;
-    const mountSubPath = hasEmbeddedRendererMount ? undefined : props.subPath;
     const mountLaunch = hasEmbeddedRendererMount ? undefined : ordinaryLaunch;
     const mountInstanceKey = targetedBinding
         ? targetedRequest!.instanceKey
@@ -4974,7 +4980,6 @@ function PluginSurfaceHostMount(props: Readonly<(
                 canonicalRenderIdentity={canonicalRenderIdentity}
                 launchInput={mountLaunchInput}
                 launch={mountLaunch}
-                subPath={mountSubPath}
                 {...(composerBinding ? { composerRef: composerBinding.mount.composer } : {})}
                 {...(physicalComposerSubscriptionPublisherSetter
                     ? { setComposerSubscriptionPublisher: physicalComposerSubscriptionPublisherSetter }
@@ -5001,7 +5006,7 @@ function PluginSurfaceHostMount(props: Readonly<(
     // read and keep updating the physical renderer's presentation props.
     if (renderer.kind === 'reactNative' && accountExecutionOrigin && layoutPresented
         && mountedTargetSnapshotRequired && !targetedContributions) {
-        return <PluginSurfacePresentation lifetime={controller}
+        return <PluginSurfacePresentation lifetime={controller} subPath={mountSubPath}
             notice={(retained) => retained ? null : renderMountedTargetProjectionFallback()} />;
     }
     const rendererHost = (
@@ -5033,7 +5038,7 @@ function PluginSurfaceHostMount(props: Readonly<(
             )}</WidgetFrameHeaderAction>
         ) : null;
     return (
-        <PluginSurfacePresentation lifetime={controller}>
+        <PluginSurfacePresentation lifetime={controller} subPath={mountSubPath}>
         <InputTypePickerHostProvider enabled={renderer.kind === 'reactNative'}
             machineId={machineId ?? undefined} serverId={serverId} sessionId={props.sessionId}
             pluginUiProjection={mountedPresentationUiProjection} pluginUiMachineId={machineId ?? null}
