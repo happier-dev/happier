@@ -11,6 +11,7 @@ import { isKeepGoingTriggerTargetV1 } from '@happier-dev/protocol/workflows/trig
 import { WorkflowSessionContextV1Schema } from '@happier-dev/protocol/workflows/workflowSessionContextV1';
 import type { WorkflowGoalCheckPublication } from '@/session/goalControls/publishWorkflowGoalCheck';
 import { logger } from '@/ui/logger';
+import { WorkflowMetricPeriodV1Schema } from '@happier-dev/protocol/workflows/workflowMetricSeriesV1';
 import { resolveWorkflowReadingV1 } from '@happier-dev/protocol/workflows/workflowReadingV1';
 import type { WorkflowCoordinatorDependencies, WorkflowCoordinatorInvocation, WorkflowCoordinatorStore } from './coordinator';
 import { isWorkflowJsonObject, type WorkflowJsonValue } from './workflowValues';
@@ -106,9 +107,12 @@ export function createWorkflowGoalCheckSettlement(
       blockId: KEEP_GOING_GOAL_SOURCES_BLOCK_ID, scope: second ? { kind: 'outer', levels: 1 } : { kind: 'current' },
     }) : undefined;
     const sourceRow = sourceGroup?.row;
+    const sourceBlock = sourceGroup?.block;
+    const sourceLeaves = sourceBlock && 'kind' in sourceBlock && sourceBlock.kind === 'if' ? sourceBlock.then : [];
     const evaluatedSources = admitted && sourceRow?.container?.kind === 'if' && sourceRow.container.selected === 'then'
       ? await Promise.all(admitted.sources.map(async (selected, index) => ({
           selected,
+          leaf: sourceLeaves[index],
           row: await store.readCurrent({ runId: check.runId, blockId: selected.blockId, scope: sourceRow.path.scope,
             parentKey: sourceRow.key, memberOrdinal: String(index) }),
         })))
@@ -145,10 +149,24 @@ export function createWorkflowGoalCheckSettlement(
       const readingAddress = row ? address(row) : undefined;
       const addressed = row?.reading;
       const requested = measured?.selected.reading;
+      let requestedPeriod = requested?.range;
+      if (requested && !requestedPeriod && row?.execution?.kind === 'action') {
+        // Use the range resolved for this invocation, even if a period closed while the check ran.
+        const leaf = measured?.leaf;
+        const binding = leaf?.kind === 'action' && leaf.id === row.blockId ? leaf.input.input : undefined;
+        const rangeField = binding?.kind === 'object'
+          ? Object.entries(binding.fields).find(([, operand]) => operand.kind === 'metric_series_range')?.[0]
+          : undefined;
+        if (rangeField !== undefined) {
+          requestedPeriod = WorkflowMetricPeriodV1Schema.safeParse(asObject(row.execution.input.input)?.[rangeField]).data;
+        }
+      }
       const reading = addressed && (requested
-        ? resolveWorkflowReadingV1(addressed.reading, requested, requested.range)
+        ? resolveWorkflowReadingV1(addressed.reading, requested, requestedPeriod)
         : addressed.reading);
-      const period = requested?.range ?? (reading?.kind === 'value' || reading?.kind === 'series' ? reading.period : undefined);
+      const period = requested
+        ? requestedPeriod
+        : (reading?.kind === 'value' || reading?.kind === 'series' ? reading.period : undefined);
 
       if (period && !condition.caseIds) periodByCondition.set(condition.id, period);
 

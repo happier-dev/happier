@@ -58,6 +58,9 @@ import { invalidateActiveAutomationRun, type ActiveAutomationRun } from '@/daemo
 import { writeExecutableShim } from '@/testkit/fs/executableShim';
 import { withAdmittedSessionRun } from '@/agent/runtime/bridges/executionRun/testkit/admittedSessionRun.composed';
 import { createExecutionRunRpcActionDeps } from '@/rpc/handlers/executionRuns/dispatchExecutionRunRpcAction';
+import { bindProductAnalyticsReadingV1, ProductAnalyticsReadingInputV1Schema } from '@happier-dev/database-protocol/v1';
+import type { ActionsService } from '@happier-dev/plugin-sdk/actions';
+import { readProductAnalyticsSelection } from '../../../../../packages/plugins/analytics-views/src/viewProductAnalytics';
 import { DEEPSEC_PLUGIN } from '../../../../../packages/plugins/review-deepsec/src/manifest';
 import type { ReviewEngineListItem } from '@happier-dev/protocol/reviews/reviewEngines';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
@@ -7006,6 +7009,89 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     expect(goal).toMatchObject({ status: 'complete', conditionAnswers: [
       { conditionId: 'checkout', verdict: 'met', value: { value: 1.8 }, evidence: [{ kind: 'invocation', invocation }] },
     ] });
+  });
+
+  it.each([
+    { mode: 'latest', secondValue: 12, verdict: 'met', status: 'complete' },
+    { mode: 'gap', secondValue: undefined, verdict: 'not_known', status: 'active' },
+    { mode: 'fixed', secondValue: 3, verdict: 'not_met', status: 'active' },
+  ] as const)('reads the $mode Analytics period through Keep going and reopens its Goal evidence', async ({
+    mode, secondValue, verdict, status,
+  }) => {
+    const week = 7 * 86_400_000;
+    const start = Date.UTC(2026, 11, 7);
+    const first = { from: start, to: start + week };
+    const second = { from: first.to, to: first.to + week };
+    let now = first.to + week / 2;
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    onTestFinished(() => { clock.mockRestore(); });
+
+    const binding = bindProductAnalyticsReadingV1({
+      source: { kind: 'product-analytics', query: { operation: 'trend', input: {
+        serverId: 'home', environmentId: 'checkout-production', since: first.from,
+        until: first.to, bucketMs: week, event: 'checkout_started',
+      } } },
+      presentation: { kind: 'chart', measure: 'uniqueActors' },
+    });
+    if (!binding?.rangeInput) throw new Error('Expected the Analytics chart to offer a ranged reading');
+    const range = mode === 'fixed' ? { range: first } : {};
+    const condition = {
+      id: 'checkout-actors', kind: 'measure', name: 'Checkout actors', proof: 'self', mustStay: false,
+      measure: binding.measure, unit: binding.unit, subject: binding.subject,
+      comparator: 'gte', target: '10', precision: 0,
+      source: { kind: 'reading', binding: { ...binding, rangeInput: binding.rangeInput }, ...range },
+    } as const;
+    const definition = ActionDefinitionV1Schema.parse({
+      kindVersion: 1, id: `${binding.action.pluginId}/actions/${binding.action.localId}`,
+      title: 'Read selected Analytics', description: null, safety: 'safe',
+      placements: [], slash: null, bindings: null, examples: null, surfaces: { agent: true }, inputHints: null,
+      inputSchema: { type: 'object' }, outputSchema: { type: 'object' },
+    });
+    const queried = vi.fn(async (_action: string, input: unknown) => {
+      const { since, until } = (input as { input: { since: number; until: number } }).input;
+      return { result: { totalEvents: 100, uniqueActors: 100, buckets: [
+        { at: first.from, events: 3, uniqueActors: 3 },
+        ...(mode === 'gap' ? [] : [{ at: second.from, events: 12, uniqueActors: 12 }]),
+        { at: second.to, events: 99, uniqueActors: 99 },
+      ].filter(bucket => bucket.at >= since && bucket.at < until) } };
+    });
+    const publish = vi.fn<(batch: SessionGoalCheckBatchV1) => void>();
+    const h = harness({
+      happierGoal: true, contributedActions: [definition],
+      invokeContributedAction: async ({ input, signal }) => {
+        const result = await readProductAnalyticsSelection(ProductAnalyticsReadingInputV1Schema.parse(input), {
+          invokedAtMs: Date.now(), signal: signal ?? new AbortController().signal,
+          // The stub serves only the hosted Analytics Action from this reader.
+          services: { actions: { execute: queried as ActionsService['execute'] } },
+        });
+        // The stored evidence must still use the period requested before the boundary.
+        if (queried.mock.calls.length === 1) now += week;
+        return { ok: true, result };
+      },
+      checks: [{ verdict: 'done' }, { verdict: 'done' }], rawAgentOutput: result => JSON.stringify(result),
+      beforeGoalCheckPublish: publish,
+    });
+    const saved = SessionGoalGetResponseV1Schema.parse(await h.saveGoal({
+      objective: 'Reach weekly checkout activity', conditions: [condition],
+    })).workState?.items[0];
+    expect(saved).toMatchObject({ status: 'active' });
+
+    await expect(h.run(builtin('keep-going'), { maxRounds: 2 })).resolves.toMatchObject({ state: 'succeeded' });
+    const finalPeriod = mode === 'fixed' ? first : second;
+    expect(queried.mock.calls.map(([, input]) => input)).toMatchObject([first, finalPeriod].map(period => ({
+      operation: 'trend', input: { since: period.from, until: period.to, event: 'checkout_started' },
+    })));
+    expect(publish.mock.calls.map(([batch]) => batch.answers)).toMatchObject([
+      [{ verdict: 'not_met', value: { value: 3, unit: 'count', period: first } }],
+      [{ verdict, ...(secondValue === undefined
+        ? { evidenceReason: 'reading_partial' }
+        : { value: { value: secondValue, unit: 'count', period: finalPeriod } }) }],
+    ]);
+    const reopened = SessionGoalGetResponseV1Schema.parse(await h.readGoal()).workState?.items[0];
+    expect(reopened).toMatchObject({
+      revision: saved?.revision, status, conditions: [condition], conditionAnswers: publish.mock.calls[1]?.[0].answers,
+    });
+    if (secondValue === undefined) expect(reopened?.conditionAnswers?.[0]).not.toHaveProperty('value');
   });
 
   it('runs each admitted Goal source once again in the next check round', async () => {

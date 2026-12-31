@@ -12,7 +12,8 @@ import { WorkflowMachineCommandInputV1Schema } from './workflowMachineCommandInp
 const catalogReadingSource = lazyZodSchema(() => z.strictObject({
   kind: z.literal('reading'),
   binding: WorkflowRangedReadingBindingV1Schema,
-  range: WorkflowMetricPeriodV1Schema,
+  // An omitted range selects the latest complete period at each check.
+  range: z.optional(WorkflowMetricPeriodV1Schema),
 }));
 const commandSource = lazyZodSchema(() => z.strictObject({
   kind: z.literal('command'),

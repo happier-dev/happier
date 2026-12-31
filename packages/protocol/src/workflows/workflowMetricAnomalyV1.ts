@@ -108,6 +108,13 @@ export function metricPeriodAlignment(granularity: WorkflowMetricGranularityV1) 
   return { duration, epoch, floor };
 }
 
+/** The single aligned bucket that closed most recently at the observation time. */
+export function deriveLatestCompleteMetricPeriod(anchorMs: number, granularity: WorkflowMetricGranularityV1) {
+  const { duration, floor } = metricPeriodAlignment(granularity);
+  const to = floor(anchorMs);
+  return { from: to - duration, to };
+}
+
 function comparableHistoryMs(periodMs: number, seasonality: MetricAnomalyPolicy['seasonality'], recordedMs: number): number {
   if (seasonality === 'none') return COMPARISON_SLOTS * periodMs;
   const cycleMs = seasonality === 'hour' ? DAY_MS : WEEK_MS;

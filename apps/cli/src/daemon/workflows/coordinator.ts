@@ -5088,9 +5088,9 @@ async function executeActionBlock(
   };
   if (row.lifecycle === 'pending' || setupConsentHold || settlesRoundAgain) {
     const authoredInput = omitWorkflowReadingReportInputV1(actionId, leaf.input);
-    const needsMetricSeriesRange = Object.values(authoredInput).some(binding =>
-      listWorkflowActionFieldReferencesV1(binding).some(reference => reference.kind === 'metric_series_range'));
-    const metricSeriesAnchorMs = needsMetricSeriesRange
+    const needsMetricSeriesHistory = Object.values(authoredInput).some(binding =>
+      listWorkflowActionFieldReferencesV1(binding).some(reference => reference.kind === 'metric_series_range' && reference.seasonality !== undefined));
+    const metricSeriesAnchorMs = needsMetricSeriesHistory
       ? context.automationCause?.kind === 'trigger' && context.automationCause.triggerKind === 'schedule'
         ? context.automationCause.evidence.scheduledFor
         : (await context.deps.store.read(workflowInvocationKey({ runId: context.runId, blockId: '$root', scope: [], attempt: 0 })))?.acceptedAtMs

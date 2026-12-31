@@ -18,6 +18,32 @@ const goal: SessionWorkStateItem = {
     conditions: [words, orders],
 };
 
+describe('a condition whose number a connected source reads', () => {
+    const from = { kind: 'reading' as const, binding: { action: { pluginId: 'happier.analytics-views', localId: 'read-analytics-selection' }, inputs: { selection: 'signups' },
+        measure: 'conversionFromStart', unit: 'ratio', subject: 'env-1', granularity: 'week' as const, rangeInput: 'range' } };
+    const draft = { id: 'signups', name: 'Signups', target: '5.5', proof: 'self' as const,
+        source: { from, comparator: 'gte' as const, unit: 'ratio', measures: null, chosen: true as const, called: 'Signups per week' } };
+
+    it('is written in percent, stored as the source reports it, and opens again unchanged', () => {
+        const [condition] = goalConditionsFromDrafts([], [draft])!;
+        expect(condition).toMatchObject({ kind: 'measure', target: '0.055', unit: 'ratio', measure: 'conversionFromStart', subject: 'env-1', source: from });
+        // Every check reads the latest complete period, so no period is stored.
+        expect(condition).not.toHaveProperty('source.range');
+        const saved = { ...goal, conditions: [condition!] };
+        expect(buildSessionGoalConditionViews(saved, () => {}).items[0]!.target).toBe(t('goalControl.conditions.targetGte', { value: '5.5%' }));
+        const [reopened] = goalConditionDrafts(saved);
+        expect(reopened).toMatchObject({ target: '5.5', source: { unit: 'ratio', comparator: 'gte' } });
+        expect(goalConditionsFromDrafts([condition!], [reopened!])).toBeNull();
+        expect(goalConditionsFromDrafts([condition!], [{ ...reopened!, target: '6' }])).toMatchObject([{ target: '0.06', source: from }]);
+    });
+
+    it('keeps a measured share with no source a measure when its number is edited', () => {
+        const share: WorkflowGoalConditionV1 = { ...orders, unit: 'ratio', target: '0.05' };
+        const [shown] = goalConditionDrafts({ ...goal, conditions: [share] });
+        expect(goalConditionsFromDrafts([share], [{ ...shown!, target: shown!.target.replace('5', '7') }])).toMatchObject([{ kind: 'measure', target: '0.07' }]);
+    });
+});
+
 describe('the conditions of a Goal', () => {
     it('keeps showing what was said about a condition nobody changed, and says that it has to be said again', () => {
         const mine: WorkflowGoalConditionV1 = { ...words, id: 'mine', proof: 'person' };

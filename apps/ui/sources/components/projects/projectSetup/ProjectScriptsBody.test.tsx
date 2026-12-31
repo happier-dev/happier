@@ -734,7 +734,7 @@ describe('a Goal condition that reads its number from a project script', () => {
       metadata: { machineId: 'm1', path: '/repo', host: 'h' } }) } });
     const screen = await render('rail', 'session-goal-conditions-editor', { surface: <Goal /> });
     const choice = () => screen.findAllByType(DropdownMenu).find(node => node.props.testID === 'session-goal-condition-edit-fast-proof-menu')!;
-    await vi.waitFor(() => expect(choice().props.items.map((item: { id: string }) => item.id)).toEqual(['self', 'person', 'script:bench']));
+    await vi.waitFor(() => expect(choice().props.items.map((item: { id: string }) => item.id)).toEqual(['self', 'person', 'script:bench', 'saved-number']));
 
     await act(async () => { choice().props.onSelect('script:bench'); });
     await vi.waitFor(() => expect(screen.findByTestId('session-goal-script-read')?.props.disabled).toBeFalsy());

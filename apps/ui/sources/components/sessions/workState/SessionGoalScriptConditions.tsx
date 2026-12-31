@@ -4,6 +4,8 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
+import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
+
 import { openProjectScriptPicker } from '@/components/projects/projectSetup/ProjectScriptPicker';
 import { readProjectManifestInEffect } from '@/components/projects/projectSetup/projectEffectiveDefinition';
 import { useProjectDefinitionInspection } from '@/components/projects/projectSetup/useProjectDefinitionInspection';
@@ -11,14 +13,17 @@ import { readReportingScripts, useProjectScriptReading } from '@/components/proj
 import { useSessionProjectCheckout } from '@/components/sessions/panes/scripts/SessionRightPanelScriptsView';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { Text } from '@/components/ui/text/Text';
+import { formatCheckPeriod } from '@/components/workflows/checks/checkFormat';
+import { resolveWorkflowProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { Typography } from '@/constants/Typography';
 import { useServerCredentialAccountScopeBindings, type ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { useSession } from '@/sync/domains/state/storage';
 import { t } from '@/text';
+import { fireAndForget } from '@/utils/system/fireAndForget';
 import { formatRelativeTime } from '@/utils/time/formatShortRelativeTime';
 
-import { SessionGoalConditionsEditor, type SessionGoalReadingMeaning, type SessionGoalScriptSource } from './SessionGoalConditions';
-import { describeGoalReadingProblem } from './sessionGoalConditionViews';
+import { SessionGoalConditionsEditor, type SessionGoalCatalogSource, type SessionGoalReadingMeaning, type SessionGoalScriptSource } from './SessionGoalConditions';
+import { describeGoalNumber, describeGoalReadingProblem } from './sessionGoalConditionViews';
 
 /** The Goal's conditions while they are edited, with the project's reporting scripts as a place a number can come from. */
 export function SessionGoalScriptConditions({ sessionId, serverId, ...editor }: Readonly<{
@@ -38,7 +43,11 @@ export function SessionGoalScriptConditions({ sessionId, serverId, ...editor }: 
         <SessionGoalConditionsEditor
             {...editor}
             scripts={scripts}
-            renderReading={({ source, ...line }) => source.input.selection.kind === 'named' ? (
+            pickSavedNumber={binding ? onPick => fireAndForget(import('@/components/workflows/checks/CheckNumberPickSheet')
+                .then(({ showCheckNumberPickSheet }) => showCheckNumberPickSheet({ lifetime: binding, onPickReading: onPick }))) : undefined}
+            renderReading={({ source, ...line }) => source.kind === 'reading' ? (
+                <SavedNumberReading key={createCanonicalJsonSigningInput(source.binding)} source={source} binding={binding} disabled={line.disabled} />
+            ) : source.input.selection.kind === 'named' ? (
                 <ScriptReading
                     key={source.input.selection.name}
                     workspace={source.input.workspace}
@@ -54,6 +63,48 @@ export function SessionGoalScriptConditions({ sessionId, serverId, ...editor }: 
             ) : null}
         />
     );
+}
+
+type SavedNumberState = Exclude<SessionGoalScriptReadingState, { kind: 'needsPerson' }>;
+
+/** A saved number: nothing is read before the person asks, and one read is all a press does. */
+function SavedNumberReading({ source, binding, disabled }: Readonly<{
+    source: SessionGoalCatalogSource;
+    binding: ServerCredentialAccountScopeBinding | null;
+    disabled: boolean;
+}>) {
+    const [state, setState] = React.useState<SavedNumberState>({ kind: 'unread', again: false });
+    const active = React.useRef<AbortController | null>(null);
+    React.useEffect(() => () => active.current?.abort(), [binding]);
+    const read = async (lifetime: ServerCredentialAccountScopeBinding) => {
+        const controller = new AbortController();
+        active.current = controller;
+        const retirement = lifetime.onRetire(() => controller.abort());
+        setState({ kind: 'reading' });
+        let next: SavedNumberState;
+        try {
+            const { readLatestCompleteReading } = await import('@/sync/domains/workflows/hostedDataViewAutomation');
+            const found = await readLatestCompleteReading(source.binding, { accountLifetime: lifetime, signal: controller.signal });
+            next = found.kind === 'unavailable'
+                ? { kind: 'problem', reason: describeGoalReadingProblem(found.reason) ?? t('goalControl.conditions.readingFailed') }
+                : { kind: 'read', at: Date.now(), value: `${describeGoalNumber(found.value, source.binding.unit)} (${describePeriod(found.period)})` };
+        } catch (error) {
+            next = { kind: 'problem', reason: resolveWorkflowProblemPresentation(error).message };
+        } finally {
+            retirement.dispose();
+        }
+        setState(controller.signal.aborted ? { kind: 'unread', again: false } : next);
+    };
+    return <SessionGoalScriptReadingLine state={state} disabled={disabled || binding === null}
+        onRead={() => { if (binding) fireAndForget(read(binding)); }} />;
+}
+
+/** "30 Dec", "22 Dec – 28 Dec" or "30 Dec, 14:00 – 15:00": the period the number was counted for. */
+function describePeriod({ from, to }: Readonly<{ from: number; to: number }>): string {
+    const day = 86_400_000;
+    if ((to - from) % day !== 0) return `${formatCheckPeriod(from, false, 'tick')}, ${formatCheckPeriod(from, false, 'hourTick')} – ${formatCheckPeriod(to, false, 'hourTick')}`;
+    const first = formatCheckPeriod(from, true, 'tick');
+    return to - from === day ? first : `${first} – ${formatCheckPeriod(to - day, true, 'tick')}`;
 }
 
 /** Why a script's number couldn't be read, once nothing else stands in its way. */
@@ -96,7 +147,7 @@ function ScriptReading(props: Readonly<{
         <SessionGoalScriptReadingLine
             state={needsPerson ? { kind: 'needsPerson' } : reads ? { kind: 'reading' }
                 : problem ? { kind: 'problem', reason: problem }
-                : found?.kind === 'value' ? { kind: 'read', value: `${found.value} ${found.unit}`, at: reading.settledAt ?? Date.now() }
+                : found?.kind === 'value' ? { kind: 'read', value: describeGoalNumber(found.value, found.unit), at: reading.settledAt ?? Date.now() }
                 : { kind: 'unread', again: meaning !== null }}
             disabled={props.disabled || !reading.ready}
             onRead={reading.read}
@@ -116,12 +167,13 @@ export function SessionGoalScriptReadingLine({ state, disabled, onRead, onOpenSc
     state: SessionGoalScriptReadingState;
     disabled: boolean;
     onRead: () => void;
-    onOpenScripts: () => void;
+    /** Only where a script stands behind the number. */
+    onOpenScripts?: () => void;
 }>) {
     const words = state.kind === 'needsPerson' ? t('goalControl.conditions.needsYou')
         : state.kind === 'reading' ? t('goalControl.conditions.readingNow')
         : state.kind === 'read' ? t('goalControl.conditions.lastRead', { value: state.value, when: formatRelativeTime(state.at, Date.now()) })
-        : state.kind === 'problem' ? `${state.reason.slice(0, 1).toLocaleUpperCase()}${state.reason.slice(1)}.` : null;
+        : state.kind === 'problem' ? `${state.reason.slice(0, 1).toLocaleUpperCase()}${state.reason.slice(1)}${/[.!?\u3002]$/u.test(state.reason) ? '' : '.'}` : null;
     const again = state.kind === 'read' || state.kind === 'problem' || (state.kind === 'unread' && state.again);
     return (
         <View testID="session-goal-script-reading" style={styles.line} accessibilityLiveRegion="polite">
@@ -135,7 +187,7 @@ export function SessionGoalScriptReadingLine({ state, disabled, onRead, onOpenSc
                     onPress={onRead}
                 />
             )}
-            {state.kind === 'problem' || state.kind === 'needsPerson' ? (
+            {onOpenScripts && (state.kind === 'problem' || state.kind === 'needsPerson') ? (
                 <TextLinkButton testID="session-goal-script-open" size="meta" label={t('goalControl.conditions.openScripts')} onPress={onOpenScripts} />
             ) : null}
         </View>

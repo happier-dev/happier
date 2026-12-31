@@ -234,8 +234,10 @@ export type WorkflowValueReference =
   | Readonly<{ kind: 'session_context_field'; field: 'goal.revision'; producer: WorkflowAuthoredProducerRef }>
   | Readonly<{ kind: 'item'; field: 'value' | 'index' | 'position' | 'count'; path?: (string | number)[] }>
   | Readonly<{ kind: 'iteration'; field: 'index' | 'position' | 'count' | 'stopReason' }>
-  | Readonly<{ kind: 'metric_series_range'; granularity: WorkflowMetricGranularityV1;
-    seasonality: 'none' | 'weekday' | 'hour' | 'weekday_hour'; previewDays: 30 }>;
+  | Readonly<{ kind: 'metric_series_range'; granularity: WorkflowMetricGranularityV1 } & (
+    { seasonality?: never; previewDays?: never }
+    | { seasonality: 'none' | 'weekday' | 'hour' | 'weekday_hour'; previewDays: 30 }
+  )>;
 
 /** Shared path selection for frozen admission facts and invocation-time inputs. */
 export function readWorkflowValuePathV1(value: JsonValue, path: readonly (string | number)[]): JsonValue | undefined {
@@ -272,7 +274,11 @@ export const WORKFLOW_SESSION_CONTEXT_FIELD_TYPES_V1 = {
   'goal.revision': 'string',
 } as const satisfies Readonly<Record<Extract<WorkflowValueReference, { kind: 'session_context_field' }>['field'], 'number' | 'string'>>;
 
-export const WorkflowValueReferenceSchema: z.ZodMiniType<WorkflowValueReference> = lazyZodSchema(() => (z.discriminatedUnion('kind', [
+const metricSeriesRangeReferenceShape = {
+  kind: z.literal('metric_series_range'), granularity: WorkflowMetricGranularityV1Schema,
+};
+
+export const WorkflowValueReferenceSchema: z.ZodMiniType<WorkflowValueReference> = lazyZodSchema(() => (z.union([z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('literal'), value: StrictJsonValueSchema }),
   WorkflowInputReferenceV1Schema,
   WorkflowTriggerEventReferenceV1Schema,
@@ -295,9 +301,9 @@ export const WorkflowValueReferenceSchema: z.ZodMiniType<WorkflowValueReference>
       }
     })),
   z.strictObject({ kind: z.literal('iteration'), field: z.enum(['index', 'position', 'count', 'stopReason']) }),
-  z.strictObject({ kind: z.literal('metric_series_range'), granularity: WorkflowMetricGranularityV1Schema,
+  z.strictObject({ ...metricSeriesRangeReferenceShape,
     seasonality: z.enum(['none', 'weekday', 'hour', 'weekday_hour']), previewDays: z.literal(30) }),
-]) as unknown as z.ZodMiniType<WorkflowValueReference>));
+]), z.strictObject(metricSeriesRangeReferenceShape)]) as unknown as z.ZodMiniType<WorkflowValueReference>));
 
 export const WORKFLOW_COMPARE_OPERATORS = ['eq', 'neq', 'lt', 'lte', 'gt', 'gte'] as const;
 export type WorkflowCompareOperator = (typeof WORKFLOW_COMPARE_OPERATORS)[number];

@@ -1,5 +1,5 @@
 import {
-    openAnalyticsViewArtifact, AnalyticsViewReadAdmissionV1Schema, resolveAnalyticsViewAlertSeriesV1,
+    bindProductAnalyticsReadingV1, isDatabaseQueryAnalyticsViewV1, openAnalyticsViewArtifact, AnalyticsViewReadAdmissionV1Schema, resolveAnalyticsViewAlertSeriesV1,
     resolveAnalyticsViewHostedSourceV1, type AnalyticsViewHostedConsentInputV1, type SavedAnalyticsViewV1,
 } from '@happier-dev/database-protocol/v1';
 import type { ConversationNotificationDestinationV1 } from '@happier-dev/channels-protocol/v1';
@@ -19,7 +19,8 @@ import type { HostedWorkerSecretPinV1 } from '@happier-dev/protocol/account/sett
 import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import { deriveWorkflowObservationTriggerIdentityV1, deriveWorkflowReplacementId } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
 import type { WorkflowSeriesCondition } from '@happier-dev/protocol/workflows/workflowReferenceV1';
-import { deriveMetricSeriesRange } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
+import { deriveLatestCompleteMetricPeriod, deriveMetricSeriesRange, readCompleteWorkflowMetricWindowV1 } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
+import { prepareWorkflowReadingInvocationV1, resolveWorkflowReadingV1, WorkflowReadingV1Schema, type WorkflowReadingBindingV1 } from '@happier-dev/protocol/workflows/workflowReadingV1';
 import { workflowSeriesConditionBacktestPolicy } from '@happier-dev/protocol/workflows/workflowAnomalyBacktestV1';
 
 import { requestHostedTermsAcceptance } from '@/components/account/auth/requestHostedTermsAcceptance';
@@ -125,6 +126,34 @@ async function readDataViewSeriesMachine(sourceKind: SavedAnalyticsViewV1['sourc
         machineId = viewAuthoringContext(operation.accountLifetime, WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1).externalActionTarget?.machineId;
     }
     return machineId;
+}
+
+type RangedReadingBinding = Extract<WorkflowReadingBindingV1, { rangeInput: string }>;
+
+/** How a View's number is read for any period, or null for a View whose number can't be. Reads the definition, never the number. */
+export async function readDataViewReadingBinding(artifactId: string, operation: ViewOperation): Promise<RangedReadingBinding | null> {
+    const artifact = await readViewArtifact(artifactId, operation);
+    let view: SavedAnalyticsViewV1;
+    // A View this App can't open isn't offered; the others still are.
+    try { view = openAnalyticsViewArtifact(artifact); } catch { return null; }
+    if (isDatabaseQueryAnalyticsViewV1(view)) return null;
+    const binding = bindProductAnalyticsReadingV1({ source: view.source, presentation: view.presentation });
+    return binding && 'rangeInput' in binding ? binding : null;
+}
+
+/** One read of the latest complete period, by the same call a Goal's check makes. */
+export async function readLatestCompleteReading(binding: RangedReadingBinding, operation: ViewOperation) {
+    const period = deriveLatestCompleteMetricPeriod(Date.now(), binding.granularity);
+    const reading = resolveWorkflowReadingV1(await callWorkflowAction({
+        actionId: ACTION_INVOKE_ACTION_ID_V1, input: prepareWorkflowReadingInvocationV1(binding, period), ...operation,
+        context: viewAuthoringContext(operation.accountLifetime, binding.action), parseResult: WorkflowReadingV1Schema.parse,
+    }), binding, period);
+    if (reading.kind === 'unavailable') return reading;
+    if (reading.kind === 'value') return reading.coverage === 'complete' ? { kind: 'read', value: reading.value, period } as const
+        : { kind: 'unavailable', reason: 'reading_partial' } as const;
+    const window = readCompleteWorkflowMetricWindowV1(reading.series, period);
+    return window.kind === 'complete' ? { kind: 'read', value: window.latest.value, period } as const
+        : { kind: 'unavailable', reason: window.kind === 'truncated' ? 'reading_truncated' : 'reading_partial' } as const;
 }
 
 export async function readDataViewCheckAdmission(chartRef: AutomationCheckChartRefV1, operation: ViewOperation, chosenMachineId?: string) {

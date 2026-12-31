@@ -81,7 +81,7 @@ import { AutomationSessionLifecycleTriggerSchema } from '@happier-dev/protocol/a
 import { readAutomationTriggerDefinitionStoredPayloadV1 } from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
 import { isHomeMonitorEventV1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 import { HOME_VIEW_CHECK_BINDING_MISMATCH_V1, HomeViewCheckReachedEvidenceV1Schema, isHomeViewCheckReachedEventV1 } from '@happier-dev/protocol/dataViews/homeViewCheckV1';
-import { metricPeriodAlignment, readCompleteWorkflowMetricWindowV1 } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
+import { deriveLatestCompleteMetricPeriod, readCompleteWorkflowMetricWindowV1 } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
 import { WorkflowMetricSeriesUnavailableV1Schema, WorkflowMetricSeriesV1Schema } from '@happier-dev/protocol/workflows/workflowMetricSeriesV1';
 import { readAdmittedEventTriageEntryV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
 import { AutomationPullRequestTriggerSchema } from '@happier-dev/protocol/automations/pullRequestTrigger';
@@ -4510,9 +4510,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         try {
           const context = await params.resolveControllerContext({ runId: claim.runId, accepted: created.snapshot,
             automation: { id: claim.automationId, cause }, ...atHome });
-          const alignment = metricPeriodAlignment(homeViewCheck.granularity);
-          const to = alignment.floor(Date.now());
-          const range = { from: to - alignment.duration, to };
+          const range = deriveLatestCompleteMetricPeriod(Date.now(), homeViewCheck.granularity);
           const result = await params.execution.detachedRun.actionExecutor.execute(ACTION_INVOKE_ACTION_ID_V1, {
             action: WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1, requiredReadOnly: true,
             input: { viewRef: homeViewCheck.viewRef, range, pricing: { kind: 'free' } },

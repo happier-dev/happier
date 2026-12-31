@@ -68,7 +68,7 @@ export const KeepGoingGoalSourceSnapshotV1Schema = lazyZodSchema(() => z.strictO
     conditionId: WorkflowGoalConditionIdV1Schema,
     blockId: asProtocolZod(WorkflowBlockIdProtocolSchema),
     reading: z.optional(z.extend(z.omit(WorkflowReadingMetadataV1Schema, { period: true }), {
-      range: WorkflowMetricPeriodV1Schema, action: asProtocolZod(PluginContributionIdentityV1Schema),
+      range: z.optional(WorkflowMetricPeriodV1Schema), action: asProtocolZod(PluginContributionIdentityV1Schema),
     })),
   })),
 }));
@@ -96,9 +96,15 @@ export function bindKeepGoingGoalSourcesV1(
   const leaves = sources.map(({ blockId, name, source }): WorkflowActionLeafV1 => {
     const common = { kind: 'action', id: blockId, name: `Measure ${name}`, onFailure: { then: 'continue' } } as const;
     if (source.kind === 'reading') {
-      const { action, input: nativeInput, requiredReadOnly } = prepareWorkflowReadingInvocationV1(source.binding, source.range);
+      const { binding, range } = source;
+      const readingInput: WorkflowActionLeafV1['input'][string] = range
+        ? literal(prepareWorkflowReadingInvocationV1(binding, range).input)
+        : { kind: 'object', fields: {
+            ...Object.fromEntries(Object.entries(binding.inputs).map(([field, value]) => [field, literal(value)])),
+            [binding.rangeInput]: { kind: 'metric_series_range', granularity: binding.granularity },
+          } };
       return { ...common, actionId: ACTION_INVOKE_ACTION_ID_V1, report: { kind: 'reading' },
-        input: { action: literal(action), input: literal(nativeInput), requiredReadOnly: literal(requiredReadOnly) } };
+        input: { action: literal(binding.action), input: readingInput, requiredReadOnly: literal(true) } };
     }
     const input: Readonly<Record<string, JsonValue | undefined>> = source.input;
     return {
@@ -118,7 +124,7 @@ export function bindKeepGoingGoalSourcesV1(
     goalId: goal.id, revision: goal.revision, conditions: goal.conditions.map(projectWorkflowGoalCriterionV1),
     sources: sources.map(({ conditionId, blockId, source }) => ({ conditionId, blockId,
       ...(source.kind === 'reading' ? { reading: {
-        range: source.range, action: source.binding.action,
+        ...(source.range === undefined ? {} : { range: source.range }), action: source.binding.action,
         measure: source.binding.measure, subject: source.binding.subject, unit: source.binding.unit,
       } } : {}),
     })),

@@ -2,7 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
-import { useSavedDataViews, type HostedDataViewSelection } from '@/components/workflows/triggers/useSavedDataViews';
+import { useSavedDataViews, type HostedDataViewSelection, type SavedReading } from '@/components/workflows/triggers/useSavedDataViews';
 import { CompactSearchField } from '@/components/ui/forms/CompactSearchField';
 import { SkeletonRows } from '@/components/ui/lists/SkeletonRows';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
@@ -22,10 +22,18 @@ const TEST_ID = 'check-number';
 
 type CheckNumberPickSheetProps = Readonly<{
     lifetime: ServerAccountScopeLifetime;
+}> & (Readonly<{
     onPick: (view: HostedDataViewSelection) => void;
     onPickScript: React.ComponentProps<typeof CheckScriptRows>['onPick'];
     onPickDiscussion: React.ComponentProps<typeof CheckDiscussionRows>['onPick'];
-}>;
+    onPickReading?: undefined;
+}> | Readonly<{
+    /** Only saved numbers that can be read for any period, with what reads them. */
+    onPickReading: (reading: SavedReading) => void;
+    onPick?: undefined;
+    onPickScript?: undefined;
+    onPickDiscussion?: undefined;
+}>);
 
 /** "What should I look at?": the person's saved numbers; picking one goes on to its check. */
 export function showCheckNumberPickSheet(props: CheckNumberPickSheetProps): string {
@@ -35,9 +43,9 @@ export function showCheckNumberPickSheet(props: CheckNumberPickSheetProps): stri
 }
 
 export function CheckNumberPickSheet(props: CheckNumberPickSheetProps & CustomModalInjectedProps) {
-    const { lifetime, onClose, onPick, onPickScript, onPickDiscussion, setChrome } = props;
+    const { lifetime, onClose, onPick, onPickReading, onPickScript, onPickDiscussion, setChrome } = props;
     const gutter = useFlowSheetGutterPx();
-    const { views, nextCursor, failed, loading, loadPage } = useSavedDataViews({ accountLifetime: lifetime });
+    const { views, nextCursor, failed, loading, loadPage } = useSavedDataViews({ accountLifetime: lifetime, readings: onPickReading !== undefined });
     const [query, setQuery] = React.useState('');
     const [scripts, setScripts] = React.useState(0);
     const [discussions, setDiscussions] = React.useState(0);
@@ -67,7 +75,7 @@ export function CheckNumberPickSheet(props: CheckNumberPickSheetProps & CustomMo
                         <CheckSourceGroup>
                             {shown.map(view => (
                                 <CheckSourceRow key={view.artifactId} testID={`${TEST_ID}.pick.${view.artifactId}`} title={view.title} icon="chart-line"
-                                    onPress={() => { onClose(); onPick(view); }} />
+                                    onPress={() => { onClose(); if (view.binding) onPickReading?.({ title: view.title, binding: view.binding }); onPick?.(view); }} />
                             ))}
                         </CheckSourceGroup>
                     ) : views !== null && !loading && !failed && others === 0 ? (
@@ -78,10 +86,10 @@ export function CheckNumberPickSheet(props: CheckNumberPickSheetProps & CustomMo
             {failed ? <SurfaceStateCard testID={`${TEST_ID}.failed`} kind="error" size="line" title={t(`${n}.pickFailed`)}
                 action={{ label: t('common.retry'), onPress: () => loadPage(nextCursor), testID: `${TEST_ID}.retry` }} />
                 : views === null || loading ? <SkeletonRows rows={3} testID={`${TEST_ID}.loading`} /> : null}
-            <CheckScriptRows lifetime={lifetime} wanted={wanted} onCount={setScripts}
-                onPick={(source, once) => { onClose(); onPickScript(source, once); }} />
-            <CheckDiscussionRows lifetime={lifetime} wanted={wanted} onCount={setDiscussions}
-                onPick={discussion => { onClose(); onPickDiscussion(discussion); }} />
+            {onPickScript ? <CheckScriptRows lifetime={lifetime} wanted={wanted} onCount={setScripts}
+                onPick={(source, once) => { onClose(); onPickScript(source, once); }} /> : null}
+            {onPickDiscussion ? <CheckDiscussionRows lifetime={lifetime} wanted={wanted} onCount={setDiscussions}
+                onPick={discussion => { onClose(); onPickDiscussion(discussion); }} /> : null}
         </View>
     );
 }

@@ -4,7 +4,7 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
 
-import { encodeAnalyticsViewArtifact } from '@happier-dev/database-protocol/v1';
+import { ANALYTICS_SELECTION_READING_ACTION_V1, encodeAnalyticsViewArtifact } from '@happier-dev/database-protocol/v1';
 import { ACP_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { ANALYTICS_VIEW_ACTION_IDS, ANALYTICS_VIEWS_PLUGIN_ID } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
 import { WORKFLOW_ANOMALY_BACKTEST_ACTION_ID_V1, WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1 } from '@happier-dev/protocol/actions/actionIds';
@@ -49,6 +49,7 @@ const { BUNDLED_CANONICAL_AGENT_DECLARATIONS } = await import('@/agents/registry
 const { machineAgentInventoryStore } = await import('@/agents/machineAgents/machineAgentInventoryStore');
 const { serverAccountScopedResourceKey } = await import('@/sync/domains/scope/serverAccountScope');
 const { refreshAcpCatalog } = await import('@/sync/engine/settings/acpCatalogEngine');
+const { SessionGoalScriptConditions } = await import('@/components/sessions/workState/SessionGoalScriptConditions');
 const { showScriptCheckSheet } = await import('./ScriptCheckSheet');
 const { openMonitoringMetricCheck, projectMonitoringMetricChecks } = await import('./monitoringMetricChecks');
 const { showCheckNumberPickSheet } = await import('./CheckNumberPickSheet');
@@ -62,11 +63,11 @@ let close: (() => Promise<void>) | null = null;
 afterEach(async () => { await close?.(); close = null; automations.clear(); await account.reset(); });
 
 /** The App's own window layer, with nothing drawn behind it. */
-async function openApp() {
+async function openApp(page?: React.ReactNode) {
     const container = document.createElement('div');
     document.body.append(container);
     const root = createRoot(container);
-    await act(async () => root.render(<ModalProvider />));
+    await act(async () => root.render(<ModalProvider>{page}</ModalProvider>));
     close = async () => { await act(async () => root.unmount()); container.remove(); };
     const find = (id: string) => document.querySelector<HTMLElement>(`[data-testid="${id}"]`);
     const until = (condition: () => unknown) => vi.waitFor(async () => { await act(async () => {}); expect(condition(), document.body.textContent ?? '').toBeTruthy(); }, { timeout: 15_000 });
@@ -97,7 +98,7 @@ async function restoreOrders(values: readonly number[], counted?: number, featur
         installedPackagesById: { [action.pluginId]: { id: action.pluginId, displayName: 'Data Views', version: '1.0.0', enabled: true,
             source: { kind: 'bundled', locator: action.pluginId }, occurrenceId, executionOrigin, sourceCustody, declaresContributionPoints: false } },
         agentsById: { claude: { id: 'claude', identity: BUNDLED_CANONICAL_AGENT_DECLARATIONS.claude!.identity } },
-        actionsById: Object.fromEntries([action, { pluginId: ANALYTICS_VIEWS_PLUGIN_ID, localId: ANALYTICS_VIEW_ACTION_IDS.readAdmission }].map(action => [buildQualifiedPluginContributionKey(action), PluginProjectedActionV2Schema.parse({ id: action.localId, pluginId: action.pluginId, occurrenceId, executionOrigin,
+        actionsById: Object.fromEntries([action, ANALYTICS_SELECTION_READING_ACTION_V1, { pluginId: ANALYTICS_VIEWS_PLUGIN_ID, localId: ANALYTICS_VIEW_ACTION_IDS.readAdmission }].map(action => [buildQualifiedPluginContributionKey(action), PluginProjectedActionV2Schema.parse({ id: action.localId, pluginId: action.pluginId, occurrenceId, executionOrigin,
             title: 'Read series', scopes: ['global'], surfaces: ['ui', 'plugin'], execution: { target: 'daemon' }, dangerLevel: 'safe', readOnly: true, available: true,
             authorization: { generation: { targetGeneration: occurrenceId, desiredGeneration: occurrenceId, appliedGeneration: occurrenceId },
                 resourceSelections: [], scopedGrants: [], serviceAvailability: [], operatingSystemAuthorization: [] } })])) } }));
@@ -133,18 +134,26 @@ async function restoreOrders(values: readonly number[], counted?: number, featur
         return sharedRead === 'fails' ? { status: 500, body: { error: 'internal' } } : { body: { checks: shared } };
     } });
     let unreadable = false;
+    const invoked: unknown[] = [];
+    const answers: unknown[] = [];
     let refusal: string | null = null;
     const boundary = await answerExternalActionAccountForHome(account.home, scope.serverId, { actionId: 'action.invoke', machineId: MACHINE, tokenEpoch: 0,
         execute: input => {
             if (JSON.stringify(input).includes(`"${ANALYTICS_VIEW_ACTION_IDS.readAdmission}"`)) return refusal ? { kind: 'view-only', refusal } : { kind: 'runnable', requesterAccountId: scope.accountId };
             if (unreadable) throw new Error('The database is off');
-            return series;
+            invoked.push(input);
+            return answers.length > 0 ? answers.shift() : series;
         } });
     await answerExternalActionAccountForHome(account.home, scope.serverId, { actionId: 'action.options.resolve', machineId: MACHINE, tokenEpoch: 0,
         execute: () => ({ actionId: null, fieldPath: null, optionsSourceId: 'notifications.channels.available', options: [{ value: 'builtin:expo_push', label: 'Push notifications' }, { value: 'email', label: 'Email' }] }) });
     await account.publishMachines(scope.serverId, [createMachineFixture({ id: MACHINE, activeAt: Date.now(), accessClass: 'full', access: boundary.machine.access,
         installationId: boundary.machine.installationId, installationPublicKey: boundary.machine.installationPublicKey })]);
-    return { readShared: (next: typeof sharedRead) => { sharedRead = next; },
+    return { invoked, answers,
+        saveChart: (id: string, title: string, query: Extract<Parameters<typeof encodeAnalyticsViewArtifact>[0]['source'], { kind: 'product-analytics' }>['query']) =>
+            account.home.artifacts(scope.serverId).replaceStoredRow(createPlainArtifactHttpFixture({ ...encodeAnalyticsViewArtifact({ title,
+                source: { kind: 'product-analytics', query }, presentation: { kind: 'chart', measure: 'uniqueActors' } }), id, sourceServerId: scope.serverId, title,
+                isDecrypted: true, ownerAccountId: scope.accountId, access: 'owner', storageMode: 'plain', headerVersion: 1, bodyVersion: 1, seq: 2, createdAt: 2, updatedAt: 2 }, scope.accountId)),
+        readShared: (next: typeof sharedRead) => { sharedRead = next; },
         /** Somebody else keeps a check on this chart. */
         shareCheck: (check: AutomationSharedChartCheckV1, readRefusal: string | null = null) => {
             shared = [check];
@@ -653,4 +662,44 @@ it.each(['fails', 'hangs'] as const)('opens and changes the person\'s own check 
     await app.press('view-check.submit');
     await app.until(() => automations.reconciles.length === 1 && !app.find('view-check.submit'));
     expect(JSON.stringify(automations.rows.get(id!))).toContain('55');
+});
+
+it('gives a Goal condition a saved chart\u2019s number, reads it only when asked, and says why it can\u2019t', async () => {
+    const orders = await restoreOrders([60, 62]);
+    const { scope } = captureActiveServerAccountScopeLifetime()!;
+    const input = { serverId: scope.serverId, environmentId: 'shop', since: 0, until: 7 * DAY };
+    orders.saveChart('visitors', 'Visitors per day', { operation: 'trend', input: { ...input, bucketMs: DAY } });
+    orders.saveChart('sources', 'Top sources', { operation: 'breakdown', input: { ...input, dimension: { kind: 'path' }, limit: 5 } });
+    let drafts: React.ComponentProps<typeof SessionGoalScriptConditions>['drafts'] = [{ id: 'more', name: '', target: '', proof: 'self' }];
+    function Goal() {
+        const [value, setValue] = React.useState(drafts);
+        drafts = value;
+        return <SessionGoalScriptConditions sessionId="no-session" serverId={scope.serverId} drafts={value} onChange={setValue} />;
+    }
+    const app = await openApp(<Goal />);
+    await app.press('session-goal-condition-edit-more-proof');
+    await app.press('session-goal-condition-edit-more-saved-number');
+    await app.until(() => app.find('check-number.pick.visitors'));
+    // A table has no number a check could read again, and a list of sources has no single one.
+    await app.until(() => !app.find('check-number.loading'));
+    expect(app.find('check-number.pick.sources')).toBeNull();
+    expect(app.find(`check-number.pick.${ARTIFACT}`)).toBeNull();
+    await app.press('check-number.pick.visitors');
+    await app.until(() => app.find('session-goal-script-read'));
+    expect(drafts[0]).toMatchObject({ name: 'Visitors per day', proof: 'self', source: { unit: 'count', from: { kind: 'reading', binding: { measure: 'uniqueActors', subject: 'shop' } } } });
+    expect(drafts[0]!.source!.from).not.toHaveProperty('range');
+    expect(orders.invoked).toEqual([]);
+
+    const today = Math.floor(Date.now() / DAY) * DAY;
+    const period = { from: today - DAY, to: today };
+    const meaning = { measure: 'uniqueActors', unit: 'count', subject: 'shop', period };
+    const series = { periods: [{ period, value: 412 }], provenance: { queryRef: 'visitors', completeness: { complete: true } } };
+    orders.answers.push({ kind: 'series', ...meaning, series }, { kind: 'series', ...meaning, unit: 'ratio', series });
+    await app.press('session-goal-script-read');
+    await app.until(() => app.text().includes('412'));
+    expect(JSON.stringify(orders.invoked)).toContain(JSON.stringify(period));
+    await app.press('session-goal-script-read');
+    await app.until(() => app.text().includes('something else is reported now') || app.text().includes('Something else is reported now'));
+    expect(app.find('session-goal-script-open')).toBeNull();
+    expect(app.text()).not.toContain('412');
 });
