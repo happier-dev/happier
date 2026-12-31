@@ -458,6 +458,22 @@ describe('connected-service catalog hooks', () => {
       },
       fromBindings: { v: 2 as const, bindingsByServiceId: { 'happier.agent.codex/openai-codex': { source: 'connected' as const, selection: 'profile' as const, profileId: 'old' } } },
     })).resolves.toEqual({ mode: 'hot_apply' });
+    await expect(resolveConnectedServiceSwitchContinuity('codex', {
+      ...codexNativeToConnectedParams,
+      previousBinding: {
+        source: 'connected' as const,
+        selection: 'profile' as const,
+        serviceId: 'happier.agent.codex/openai-codex' as const,
+        profileId: 'old',
+        groupId: null,
+      },
+      nextBinding: {
+        source: 'native' as const,
+        serviceId: 'happier.agent.codex/openai-codex' as const,
+      },
+      fromBindings: { v: 2 as const, bindingsByServiceId: { 'happier.agent.codex/openai-codex': { source: 'connected' as const, selection: 'profile' as const, profileId: 'old' } } },
+      toBindings: { v: 2 as const, bindingsByServiceId: { 'happier.agent.codex/openai-codex': { source: 'native' as const } } },
+    })).resolves.toEqual({ mode: 'restart_shared_state_required' });
   });
 
   it('classifies Gemini numeric provider failure through the declared runtime auth adapter', async () => {

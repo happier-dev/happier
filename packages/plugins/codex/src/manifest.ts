@@ -462,10 +462,12 @@ export const CODEX_PLUGIN = definePlugin({
           continuityMode: 'hot_apply',
           supportedTransitions: [
             'native_to_connected',
-            'connected_to_native',
             'connected_to_connected',
             'same_connected_group',
           ],
+          providerStateSharingRequired: {
+            supportedTransitions: ['connected_to_native'],
+          },
         },
         stateSharingDescriptor: AGENT_STATE_SHARING_DESCRIPTOR,
         continuity: {

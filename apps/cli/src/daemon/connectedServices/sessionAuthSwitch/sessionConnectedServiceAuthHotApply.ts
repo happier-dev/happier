@@ -275,6 +275,29 @@ export function createSessionConnectedServiceAuthHotApply(deps: Readonly<{
       }
     }
 
+    if (input.serviceIds) {
+      const missingServiceId = [...input.serviceIds].find(
+        serviceId => serviceResultsByServiceId[serviceId] === undefined,
+      );
+      if (missingServiceId) {
+        serviceResultsByServiceId[missingServiceId] = {
+          status: 'failed',
+          errorCode: 'hot_apply_restart_required',
+        };
+        for (const remainingServiceId of input.serviceIds) {
+          if (serviceResultsByServiceId[remainingServiceId] === undefined) {
+            serviceResultsByServiceId[remainingServiceId] = { status: 'not_attempted' };
+          }
+        }
+        return {
+          ok: false,
+          errorCode: 'hot_apply_restart_required',
+          serviceId: missingServiceId,
+          serviceResultsByServiceId,
+        };
+      }
+    }
+
     return {
       ok: true,
       ...(groupApplicationTarget ? { groupApplicationTarget } : {}),
