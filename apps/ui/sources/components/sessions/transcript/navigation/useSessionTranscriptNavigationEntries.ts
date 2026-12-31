@@ -9,7 +9,7 @@ import {
 } from '@/components/sessions/transcript/navigation/buildTranscriptNavigationLoadedMessages';
 import type { TranscriptNavigationEntry } from '@/components/sessions/transcript/navigation/transcriptNavigationTypes';
 import { useTranscriptRootMessages } from '@/components/sessions/transcript/items/useTranscriptRootMessages';
-import { useUserMessageHistoryRemoteEntries } from '@/hooks/session/useUserMessageHistory';
+import { useUserMessageHistoryRemoteEntries, type UserMessageHistoryRemoteEntriesSnapshot } from '@/hooks/session/useUserMessageHistory';
 import {
     readPersistedSessionMessagePins,
     readSessionMessagePinsRevision,
@@ -32,6 +32,7 @@ export type SessionTranscriptNavigationEntriesState = Readonly<{
     sessionMessagePins: readonly PersistedSessionMessagePinV1[];
     togglePersistedSessionMessagePin: (pin: PersistedSessionMessagePinV1) => void;
     transcriptNavigationEntries: readonly TranscriptNavigationEntry[];
+    remoteHistory: Pick<UserMessageHistoryRemoteEntriesSnapshot, 'available' | 'hasMore' | 'requestNextPage'>;
 }>;
 
 /** Enough prior anchors for the rail/panel to feel complete without downloading whole sessions. */
@@ -196,12 +197,14 @@ export function useSessionTranscriptNavigationEntriesFromMessages(params: Readon
         sessionMessagePins,
         togglePersistedSessionMessagePin,
         transcriptNavigationEntries,
+        remoteHistory: transcriptNavigationRemoteHistory,
     };
 }
 
 export type SessionTranscriptNavigationEntriesResult = SessionTranscriptNavigationEntriesState & Readonly<{
     /** False while the session transcript has not produced its first page yet. */
     isLoaded: boolean;
+    forkedTranscriptEnabled: boolean;
 }>;
 
 /**
@@ -227,5 +230,6 @@ export function useSessionTranscriptNavigationEntries(sessionId: string): Sessio
     return {
         ...state,
         isLoaded,
+        forkedTranscriptEnabled,
     };
 }

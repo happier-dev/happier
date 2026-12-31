@@ -1,4 +1,5 @@
 import { Platform } from 'react-native';
+import type { OlderSessionMessagesResult } from '@/sync/sync';
 import type { TranscriptPrependHost } from './useTranscriptPrependHost';
 
 type MutableRef<T> = { current: T };
@@ -9,11 +10,7 @@ export type TranscriptPrependOlderLoadOptions = Readonly<{
     showLoadingIndicator?: boolean;
 }>;
 
-export type TranscriptPrependOlderLoadResult = Readonly<{
-    loaded: number;
-    hasMore: boolean;
-    status: 'loaded' | 'no_more' | 'not_ready' | 'in_flight';
-}>;
+export type TranscriptPrependOlderLoadResult = OlderSessionMessagesResult;
 
 export type TranscriptPrependOlderLoadSyncOptions = Readonly<{
     limit: number;

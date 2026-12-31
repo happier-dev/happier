@@ -76,13 +76,20 @@ test('installed packages are reused only by jobs that opt in, for one exact inst
     .filter((entry) => entry.isDirectory()).map((entry) => `${parent}/${entry.name}`))
     .filter((workspace) => existsSync(join(repoRoot, workspace, 'package.json'))
       && JSON.parse(readFileSync(join(repoRoot, workspace, 'package.json'), 'utf8')).scripts?.postinstall);
-  assert.deepEqual(calls.trim().split('\n').sort(), withPostinstall.filter((workspace) => workspace !== 'apps/ui').sort());
+  assert.deepEqual(calls.trim().split('\n').sort(), withPostinstall.sort());
   const save = steps.find((step) => step.name === 'Save installed packages');
   assert.match(save.if, /github\.event_name == 'push' && github\.ref == 'refs\/heads\/dev'/);
   assert.equal(save.with.path, steps.find((step) => step.id === 'installed').with.path);
   const optedIn = readdirSync(join(repoRoot, '.github/workflows')).filter((file) => /\.ya?ml$/.test(file)
     && readFileSync(join(repoRoot, '.github/workflows', file), 'utf8').includes('HAPPIER_CI_REUSE_INSTALLED_PACKAGES'));
   assert.deepEqual(optedIn, ['tests.yml'], 'jobs that publish or build a release install fresh');
+});
+
+test('reused UI packages rebuild the UI postinstall outputs', () => {
+  const steps = loadInstallActionSteps();
+  const prepare = steps.find((step) => step.name === 'Prepare the workspaces of reused packages');
+  assert.ok(prepare, 'installed-package cache hits must prepare workspace outputs');
+  assert.match(prepare.run, /yarn --cwd apps\/ui -s postinstall:real/);
 });
 
 test('Yarn download keys survive checkout line endings and change for a new tracked lockfile', () => {

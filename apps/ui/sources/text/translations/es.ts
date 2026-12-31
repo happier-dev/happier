@@ -5803,6 +5803,7 @@ export const es: TranslationStructure = {
   session: {
     inputPlaceholder: "Escriba un mensaje ...",
     transcriptNavigation: {
+        loadEarlierTurns: 'Cargar turnos anteriores',
       title: "Navegar",
       modeAll: "Todo",
       modePinned: "Fijados",

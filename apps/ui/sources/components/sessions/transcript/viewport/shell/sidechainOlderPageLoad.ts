@@ -1,13 +1,10 @@
 import type { WebDomScrollObservation } from '@/components/sessions/transcript/viewport/driver/webDomObservation';
 import type { WebTranscriptScrollMetrics } from '@/components/sessions/transcript/webTranscriptScrollMetrics';
+import type { OlderSessionMessagesResult } from '@/sync/sync';
 
 import { applySidechainWebPrependGrowthRestore } from './sidechainWebPrependGrowthRestore';
 
-export type SidechainOlderPageLoadResult = Readonly<{
-    loaded: number;
-    hasMore: boolean;
-    status: 'loaded' | 'no_more' | 'not_ready' | 'in_flight';
-}>;
+export type SidechainOlderPageLoadResult = OlderSessionMessagesResult;
 
 export type SidechainOlderPageLoadFn = () => Promise<SidechainOlderPageLoadResult>;
 

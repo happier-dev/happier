@@ -1,6 +1,7 @@
 import * as React from 'react';
 
 import { useCommittedTranscriptRef } from '@/components/sessions/transcript/viewport/lifecycle/host/useCommittedTranscriptRef';
+import type { OlderSessionMessagesResult } from '@/sync/sync';
 
 import {
     createInitialOlderPaginationState,
@@ -14,13 +15,7 @@ import {
     type OlderPaginationSuspendReason,
 } from './olderPaginationMachine';
 
-export type TranscriptOlderPaginationLoadStatus = 'loaded' | 'no_more' | 'not_ready' | 'in_flight';
-
-export type TranscriptOlderPaginationLoadResult = Readonly<{
-    status: TranscriptOlderPaginationLoadStatus;
-    loaded: number;
-    hasMore: boolean;
-}>;
+export type TranscriptOlderPaginationLoadResult = OlderSessionMessagesResult;
 
 export type TranscriptOlderPaginationLoadTrigger = 'threshold-enter' | 'post-cooldown' | 'readiness-open' | 'explicit-continuation';
 
@@ -87,7 +82,7 @@ function mapLoadResultToFinishedEvent(result: TranscriptOlderPaginationLoadResul
             hasMore: result.hasMore !== false,
         };
     }
-    // 'not_ready' | 'in_flight': nothing was loaded; back off through the cooldown.
+    // Nothing was loaded. Keep the older cursor available and back off through the cooldown.
     return { type: 'loadFinished', loaded: 0, hasMore: true, error: true };
 }
 
