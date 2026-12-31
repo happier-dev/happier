@@ -12,7 +12,7 @@ import {
   writeSecureTempTextFileSyncWithDeps,
 } from './tempTextFile.js';
 import type { WindowsProtectedAclBoundarySync } from '@happier-dev/cli-common/fs/windowsProtectedAcl';
-import { readProcessInstanceFingerprintSync } from '@happier-dev/cli-common/processInstance';
+import { readProcessHostIdentitySync, readProcessInstanceFingerprintSync } from '@happier-dev/cli-common/processInstance';
 
 function mode(path: string): number {
   return statSync(path).mode & 0o777;
@@ -29,11 +29,13 @@ describe('createSecureTempDirectorySync', () => {
       expect(dirname(dirname(directory.path))).toBe(realpathSync(root));
       expect(basename(dirname(directory.path))).toMatch(/^happier-/);
       expect(readdirSync(directory.path)).toEqual([]);
+      const pidNamespace = readProcessHostIdentitySync()?.pidNamespace;
       expect(JSON.parse(readFileSync(`${directory.path}.owner.json`, 'utf8'))).toEqual({
         v: 1,
         purpose: 'happier-provider-config',
         pid: process.pid,
         processInstanceFingerprint: readProcessInstanceFingerprintSync(process.pid),
+        ...(pidNamespace ? { pidNamespace } : {}),
       });
       if (process.platform !== 'win32') expect(mode(directory.path)).toBe(0o700);
       directory.cleanup();
