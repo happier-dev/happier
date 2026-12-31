@@ -15,7 +15,7 @@ import { useLeadAgent } from './useLeadAgent';
 import { WorkTasksSaved, type WorkTasksCounts } from './WorkTasksSaved';
 import { useWorkSelection } from './workSelection';
 import { useWorkTasksPress, type WorkTasksPlace, type WorkTasksPress } from './workTasksPress';
-import { hasWorkTasksToSave, projectWorkTasksToSave, readWorkTaskKeysAlreadyOnTasks, type WorkTasksToSaveInput } from './workTasksToSave';
+import { hasWorkTasksToSave, projectWorkTasksToSave, readWorkTasksAlreadyRepresented, type WorkTasksToSaveInput } from './workTasksToSave';
 import { useWorkShowPreference, useWorkViewPreference } from './workViewPreference';
 
 type Sources = Pick<SessionWorkSources, 'projection' | 'agentActivity' | 'operationBinding' | 'taskItems'>;
@@ -24,8 +24,8 @@ type Offer = WorkTasksPress['offer'];
 
 function countParts(parts: Offer['parts']): WorkTasksCounts {
     const count = (group: Offer['parts'][number]['group']) => parts.filter(part => part.group === group).length;
-    const [needsYou, review, working] = [count('needs_you'), count('ready_for_review'), count('working')];
-    return { needsYou, review, working, open: parts.length - needsYou - review - working };
+    return { needsYou: count('needs_you'), review: count('ready_for_review'), working: count('working'),
+        waiting: count('waiting'), open: count('can_start') };
 }
 
 /** Saves what stood there at the press, once. A lost reply is checked with exactly that, never with newer work. */
@@ -35,10 +35,14 @@ function SaveWorkOnce(props: Readonly<{
     const { press: { sessionId, serverId, account, offer }, finished, onAdded } = props;
     const router = useRouter();
     const { name: leadName } = useLeadAgent(sessionId, serverId);
-    const tasks = React.useMemo(() => offer.parts.map(({ key, title, work }) => ({ id: key, title, ...(work ? { work } : {}) })), [offer]);
+    const tasks = React.useMemo(() => offer.parts.map(({ key, title, work, endedAttempt }) => ({ id: key, title, ...(work ? { work } : {}), ...(endedAttempt ? { endedAttempt } : {}) })), [offer]);
     const selectTasksBeforeSave = React.useCallback((list: Extract<InternalTaskListOutput, { status: 'ok' }>) => {
-        const represented = readWorkTaskKeysAlreadyOnTasks(sessionId, offer.projection, offer.parts, list);
-        return tasks.filter(({ id }) => !represented.has(id));
+        const represented = readWorkTasksAlreadyRepresented(sessionId, offer.projection, offer.parts, list);
+        if (tasks.every(({ id }) => represented.has(id))) return [];
+        return tasks.map(task => {
+            const representedBy = represented.get(task.id);
+            return representedBy === undefined ? task : { ...task, representedBy };
+        });
     }, [sessionId, offer, tasks]);
     const { state, saved, account: saveAccount, ready, openHref, save, check, saveAsNew } = usePlanTaskSave({
         sessionId, serverId, source: { kind: 'session_work', id: offer.sourceId ?? sessionId },
@@ -105,7 +109,6 @@ export function useSaveWorkAsTasks(input: Readonly<{
     const offered = React.useMemo(() => work !== null && (hasWorkTasksToSave(work)
         || work.projection.pieces.some(piece => piece.ref.kind === 'task' && piece.workerKeys.length > 0)), [work]);
 
-    // Several become a job, which can be paused and carry a limit; one becomes a Task of its own.
     const makesJob = React.useMemo(() => work !== null && hasWorkTasksToSave(work, 2), [work]);
 
     const save = React.useCallback(() => {
@@ -113,7 +116,7 @@ export function useSaveWorkAsTasks(input: Readonly<{
         const transcript = readStoredSessionTranscriptForAddress(storage.getState(), normalizeSessionAddress(serverId, sessionId));
         const offer = projectWorkTasksToSave({
             ...work, latestWorkerUpdates: transcript?.latestWorkerUpdates, readMessage: id => transcript?.messagesById[id],
-        });
+        }, true);
         setPress(current => {
             const here = current && current.sessionId === sessionId && current.serverId === serverId && current.account === account;
             if (here && !finished.current) return current;

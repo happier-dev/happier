@@ -11498,8 +11498,8 @@ localTailscale: {
       saveWorkAsTasks: 'タスクとして保存',
       workGoesOn: ({ job }: { job: boolean }) => `進行中の作業はそのまま続きます${job ? '。その後、新しい作業を一時停止したり、上限を設定したりできます' : ''}`,
       workAlreadySaved: 'これらはすべてタスクとして保存済みです。追加されたものはありません。',
-      workSaved: ({ count, needsYou, review, working, open, job }: { count: number; needsYou: number; review: number; working: number; open: number; job: boolean }) => {
-          const stands = [needsYou > 0 && `対応待ち${needsYou}件`, review > 0 && `レビュー待ち${review}件`, working > 0 && `作業中${working}件`, open > 0 && `未着手${open}件`].filter(Boolean).join('、');
+      workSaved: ({ count, needsYou, review, working, open, waitingPart, job }: { count: number; needsYou: number; review: number; working: number; open: number; waitingPart?: string; job: boolean }) => {
+          const stands = [needsYou > 0 && `対応待ち${needsYou}件`, review > 0 && `レビュー待ち${review}件`, working > 0 && `作業中${working}件`, open > 0 && `未着手${open}件`, waitingPart].filter(Boolean).join('、');
           return `${count}件のタスクとして現在の状態のまま保存しました：${stands}。最初からやり直すものはありません。${job ? '新しい作業を一時停止したり、上限を設定したりできます。' : ''}`;
       },
       savedWorkJobDeleted: 'この作業から保存したジョブは削除されました',

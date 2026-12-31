@@ -9823,8 +9823,8 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             saveWorkAsTasks: '儲存為任務',
             workGoesOn: ({ job }: { job: boolean }) => `進行中的工作會繼續${job ? '。之後可以暫停新工作，也可以設定上限' : ''}`,
             workAlreadySaved: '這些都已儲存為任務，沒有新增內容。',
-            workSaved: ({ count, needsYou, review, working, open, job }: { count: number; needsYou: number; review: number; working: number; open: number; job: boolean }) => {
-                const stands = [needsYou > 0 && `${needsYou} 個需要你處理`, review > 0 && `${review} 個待審核`, working > 0 && `${working} 個進行中`, open > 0 && `${open} 個未開始`].filter(Boolean).join('、');
+            workSaved: ({ count, needsYou, review, working, open, waitingPart, job }: { count: number; needsYou: number; review: number; working: number; open: number; waitingPart?: string; job: boolean }) => {
+                const stands = [needsYou > 0 && `${needsYou} 個需要你處理`, review > 0 && `${review} 個待審核`, working > 0 && `${working} 個進行中`, open > 0 && `${open} 個未開始`, waitingPart].filter(Boolean).join('、');
                 return `已按目前狀態儲存為 ${count} 個任務：${stands}。不會重新開始任何工作。${job ? '現在可以暫停新工作，也可以設定上限。' : ''}`;
             },
             savedWorkJobDeleted: '由此工作儲存的任務已刪除',

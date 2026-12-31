@@ -9,6 +9,8 @@ import {
     type InternalTaskPlanCreateAppliedSchema,
     type InternalTaskPlanCreateInputSchema,
 } from '@happier-dev/protocol/actions/internalTaskActions';
+import { ActionInputIssueSchema } from '@happier-dev/protocol/actions/executor/actionInputValidation';
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { INTERNAL_TASK_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/internalTaskActionIdsV1';
 import { buildTriageEntryPageV1, INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1, TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1 } from '@happier-dev/triage-protocol/v1';
 
@@ -19,6 +21,7 @@ import { areServerAccountScopesEqual, readServerAccountScopeOwnerLifetime } from
 import { selectSessionDisplayNameSource, storage, useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { resolveSessionOwnedByViewer } from '@/components/sessions/shell/sessionViewStableSession';
 import { resolveServerIdForSessionIdFromLocalCache } from '@/sync/runtime/orchestration/serverScopedRpc/resolveServerIdForSessionIdFromLocalCache';
+import { HappyError } from '@/utils/errors/errors';
 import { readSessionOwnTitle } from '@/utils/sessions/sessionUtils';
 import { createFrontDoorActionExecute, requireActionSuccess } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { recordSessionWorkEvent } from '@/sync/ops/sessions/sessionWorkEvents';
@@ -185,7 +188,14 @@ export function usePlanTaskSave({ sessionId, serverId, source: { kind, id }, tit
                 ? InternalTaskReadOutputSchema.parse(await executeValue('tasks.internal.read', { plan }))
                 : InternalTaskCreateOutputSchema.parse(await executeValue('tasks.internal.create', { plan },
                     { confirmed: true, retainEffectResult: true }));
-        } catch {
+        } catch (error) {
+            if (error instanceof HappyError && error.code) {
+                const { issues } = readRecord(error.details);
+                // Older Action owners sent schema validation issues before dispatch without an effect flag.
+                const rejectedInput = error.effectAttempted === undefined && error.code === 'invalid_parameters'
+                    && Array.isArray(issues) && issues.length > 0 && issues.every(issue => ActionInputIssueSchema.safeParse(issue).success);
+                if (error.effectAttempted === false || rejectedInput) return { status: 'refused', reason: error.code };
+            }
             // The Task owner may have committed even when its reply could not be read.
             return null;
         }

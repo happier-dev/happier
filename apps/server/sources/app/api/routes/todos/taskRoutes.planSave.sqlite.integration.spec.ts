@@ -157,7 +157,7 @@ describe('Saved plan through the Home', () => {
             const saved = await laptop.save({ ...offer, tasks: [...old, next] });
             expect(saved).toMatchObject({ status: 'plan_applied', alreadySaved: old.map(task => task.id), tasks: [{ planTaskId: next.id }] });
             if (saved.status !== 'plan_applied') throw new Error(JSON.stringify(saved));
-            expect(saved.jobTaskId).toBeUndefined();
+            expect(saved.jobTaskId).toBe(first.jobTaskId);
             expect(laptop.state.conflicts).toEqual([expect.arrayContaining(first.tasks.map(({ taskId }) =>
                 expect.objectContaining({ key: `todo.${taskId}`, version: 1, value: null })))]);
             const persisted = await db.userKVStore.findMany({ where: { accountId: owner.id, key: { in: first.tasks.map(({ taskId }) => `todo.${taskId}`) } } });
@@ -165,7 +165,7 @@ describe('Saved plan through the Home', () => {
         }, { authentication: 'real' });
     });
 
-    it('does not expose a released helper Session in the shared Task or its exact read', async () => {
+    it.each(['release', 'save an ended attempt'] as const)('keeps the former Session private in a shared Task after %s', async mode => {
         const owner = await signedInAccount('plain');
         const reader = await signedInAccount('plain');
         await makeShareEligibleForTest(owner.id, reader.id);
@@ -174,13 +174,17 @@ describe('Saved plan through the Home', () => {
             const author = device(baseUrl, owner);
             const viewer = device(baseUrl, reader);
             const helperSessionId = 'builder-session';
+            const attempt = { sessionId: helperSessionId, runId: 'builder-run' };
             const saved = await author.save({ source: { kind: 'session_work', id: `session:${helperSessionId}` }, sessionId: 'lead', tasks: [
-                { id: `session:${helperSessionId}`, title: 'Build', work: { state: 'working', attempt: { sessionId: helperSessionId } } },
+                { id: `session:${helperSessionId}`, title: 'Build',
+                    ...(mode === 'release' ? { work: { state: 'working', attempt } } : { endedAttempt: attempt }) },
             ] });
             if (saved.status !== 'plan_applied') throw new Error(JSON.stringify(saved));
             const { taskId } = saved.tasks[0]!;
-            expect(await author.run('tasks.internal.transition', { taskId, expectedVersion: 0, state: 'unstarted',
-                claim: { kind: 'release' } }, { sessionId: helperSessionId })).toMatchObject({ status: 'applied' });
+            if (mode === 'release') {
+                expect(await author.run('tasks.internal.transition', { taskId, expectedVersion: 0, state: 'unstarted',
+                    claim: { kind: 'release' } }, attempt)).toMatchObject({ status: 'applied' });
+            }
 
             const url = `/v1/tasks/${owner.id}/${taskId}`;
             const share = await app.inject({ method: 'PUT', url: `${url}/grants`, headers: owner.headers,
@@ -191,8 +195,9 @@ describe('Saved plan through the Home', () => {
             expect(resource.json()).toMatchObject({ content: { t: 'plain', v: { id: taskId } } });
             expect(resource.body).not.toContain(helperSessionId);
             const exact = await viewer.run('tasks.internal.read', { ownerAccountId: owner.id, taskId });
-            expect(exact).toMatchObject({ status: 'applied', todo: { id: taskId } });
+            expect(exact).toMatchObject({ status: 'applied', todo: { id: taskId, hadEarlierWorker: true } });
             expect(JSON.stringify(exact)).not.toContain(helperSessionId);
+            expect(JSON.stringify(exact)).not.toContain('formerWorkers');
         }, { authentication: 'real' });
     });
 
@@ -704,6 +709,61 @@ describe('Saved plan through the Home', () => {
         if (answer.status !== 'refused' || !('comparison' in answer) || !answer.comparison) throw new Error(JSON.stringify(answer));
         return answer.comparison;
     };
+
+    it('grows a taken Work Task into one job and recovers its append from another device', async () => {
+        const owner = await signedInAccount('plain');
+        await withAuthenticatedTestApp(app => { kvRoutes(app); taskRoutes(app); }, async app => {
+            const url = await app.listen({ port: 0, host: '127.0.0.1' });
+            const phone = device(url, owner);
+            const desktop = device(url, owner);
+            const first = { id: 'session:worker', title: 'Build' };
+            const plan = { sessionId: 'lead', source: { kind: 'session_work' as const, id: first.id }, title: 'Release job' };
+            const solo = await phone.save({ ...plan, tasks: [first] });
+            if (solo.status !== 'plan_applied') throw new Error(JSON.stringify(solo));
+            const originalId = solo.tasks[0]!.taskId;
+            const edited = await phone.run('tasks.internal.edit', { taskId: originalId,
+                fields: { title: 'My build', notes: 'Keep my notes' } });
+            if (edited.status !== 'applied' || !('todo' in edited)) throw new Error(JSON.stringify(edited));
+            const taken = await phone.run('tasks.internal.transition', { taskId: originalId, expectedVersion: edited.todo.version,
+                state: 'started', claim: { kind: 'take' } }, { sessionId: 'worker' });
+            expect(taken, JSON.stringify(taken)).toMatchObject({ status: 'applied' });
+
+            const authentication = createPresentUserSessionAccessAuthentication();
+            const message = { v: 1 as const, parts: [{ t: 'text' as const, text: 'Keep my Discussion' }] };
+            const discussion = await createDiscussion({ actorAccountId: owner.id, authentication, request: buildDiscussionMutationRequestBodyV1({
+                kind: 'create', creationLocalId: 'original-work-discussion',
+                titleContent: { t: 'plain', v: { v: 1, title: 'Build notes' } },
+                anchor: { kind: 'task', entry: { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(originalId, owner.id) } },
+                firstMessage: { localId: 'first-comment', content: { t: 'plain', v: message }, authoredContent: message, mentionedAccountIds: [] },
+            }) });
+            if (!discussion.ok) throw new Error(discussion.error);
+
+            const offer = { ...plan, tasks: [first, { id: 'session:checks', title: 'Checks' }] };
+            phone.state.dropReply = true;
+            expect(await phone.save(offer)).toMatchObject({ status: 'uncertain' });
+            const recovered = await desktop.lookUp(offer);
+            if (recovered.status !== 'plan_applied' || !recovered.jobTaskId) throw new Error(JSON.stringify(recovered));
+            const jobId = recovered.jobTaskId;
+            expect(recovered.tasks[0]?.taskId).toBe(originalId);
+            // By the next press the first two helpers have left the mounted Work list.
+            const docs = { id: 'session:docs', title: 'Docs' };
+            const appended = await desktop.save({ ...offer, source: { ...offer.source, id: docs.id }, tasks: [docs] });
+            if (appended.status !== 'plan_applied') throw new Error(JSON.stringify(appended));
+            expect(appended.jobTaskId).toBe(jobId);
+            const tasks = [...recovered.tasks, ...appended.tasks];
+            const latest = { ...offer, tasks: [...offer.tasks, docs] };
+            expect(await phone.save(latest)).toEqual({ ...appended, tasks, alreadySaved: latest.tasks.map(task => task.id) });
+            expect(await getDiscussion({ discussionId: discussion.value.discussion.id, actorAccountId: owner.id, authentication }))
+                .toMatchObject({ ok: true });
+            expect((await desktop.port.read(`todo.${originalId}`)).value).toMatchObject({
+                title: 'My build', notes: 'Keep my notes', parentId: jobId, state: 'started', attemptBinding: { sessionId: 'worker' },
+            });
+            expect((await desktop.port.read(`todo.${jobId}`)).value).toMatchObject({ title: 'Release job', group: true });
+            expect((await desktop.port.read('todo.index')).value).toMatchObject({
+                undoneOrder: [jobId, ...tasks.map(task => task.taskId)],
+            });
+        }, { authentication: 'real' });
+    });
 
     it('compares and revises a joined job without rewriting its original Task', async () => {
         const owner = await signedInAccount('plain');

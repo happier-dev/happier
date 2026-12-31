@@ -47,6 +47,7 @@ function readOwnedTodoSavedLeadSessionId(todo: TodoItemV1, requesterAccountId: s
 const project = (item: TodoItemV1, version: number, requesterAccountId: string, ownerAccountId = requesterAccountId) => {
   const savedLeadSessionId = readOwnedTodoSavedLeadSessionId(item, requesterAccountId, ownerAccountId);
   const { settledClaim, takeReceipt: _takeReceipt, planOrigin: _planOrigin, formerWorkers, workSpendingAllowedAmount: _allowedAmount,
+    workSaveEndedAttempt: _workSaveEndedAttempt,
     runLink, owner, assignee, ...todo } = item;
   const lastReturned = projectTodoLastReturnV1(settledClaim);
   const returnedBy = lastReturned?.by;
@@ -54,7 +55,7 @@ const project = (item: TodoItemV1, version: number, requesterAccountId: string, 
   const returnedRun = returnedBy === undefined ? runLink : returnedBy.runId === undefined
     ? undefined : { sessionId: returnedBy.sessionId, runId: returnedBy.runId };
   const responsible = readTodoResponsibleAccountIdV1({ owner, assignee });
-  return { ...todo, state: resolveTodoStateV1(todo), version,
+  return { ...todo, state: resolveTodoStateV1(item), version,
     ...(responsible === undefined ? {} : { owner: responsible }),
     ...(assignee === undefined || assignee.kind === 'person' ? {} : { assignee }),
     ...(savedLeadSessionId === undefined ? {} : { savedLeadSessionId }),
@@ -408,7 +409,7 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
       return { status: 'applied', scope: args.scope, labelCatalog: projectTodoLabelColorsV1(Object.keys(colors), { v: 1, colors }) };
     }
     if (args.actionId === 'tasks.internal.list') {
-      const { selection: listed, parent, descendantsOf, state, owner, label, ready, admitStarts } = InternalTaskListInputSchema.parse(args.input);
+      const { selection: listed, parent, descendantsOf, state, owner, label, ready, includeAutomationReadiness, admitStarts } = InternalTaskListInputSchema.parse(args.input);
       if (descendantsOf !== undefined && (listed !== undefined || parent !== undefined)) {
         return { status: 'refused', reason: 'invalid_input' };
       }
@@ -441,6 +442,9 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
         const matching = todos.filter(todo =>
           (owner === undefined || owner === readTodoResponsibleAccountIdV1(todo))
           && (label === undefined || todo.labels?.includes(label)));
+        const reportAutomationReadiness = ready !== undefined || includeAutomationReadiness;
+        const manualStarts = new Set(reportAutomationReadiness ? inventory.rows.flatMap(({ ownerAccountId, todo }) =>
+          todo.workSaveEndedAttempt ? [buildTaskAddressKeyV1({ ownerAccountId, taskId: todo.id })] : []) : []);
         const graphRows = matching.map(todo => ({ todo, ownerAccountId: todo.ownerAccountId ?? args.scope.accountId }));
         const graph = await readTodoReadinessGraphV1(graphRows, inventory, args.scope.accountId,
           partial ? graphLoader(useResources) : undefined, true, partial && selection !== undefined);
@@ -457,7 +461,9 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
             const ancestors = spendingJobs(row, graph);
             if (ancestors.length === 0) continue;
             const readiness = graph.readiness(row);
-            if (readiness.ready || (admitStarts !== undefined && readTodoOutsideTakeWorkBlockV1(readiness))) {
+            const manualOnly = admitStarts === undefined
+              && manualStarts.has(buildTaskAddressKeyV1({ ownerAccountId: row.ownerAccountId, taskId: row.todo.id }));
+            if ((readiness.ready || (admitStarts !== undefined && readTodoOutsideTakeWorkBlockV1(readiness))) && !manualOnly) {
               for (const job of ancestors) jobs.set(job.id, job);
             }
           }
@@ -481,7 +487,13 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
           if (state !== undefined && state !== presented.state) return [];
           return [withColors({ ...presented, readiness: graph.readiness(changed ? { ...row, todo: changed.todo } : row) })];
         });
-        const displayed = ready === undefined ? projected : projected.filter(todo => todo.readiness.ready === ready);
+        const manualStartOnlyTasks: TaskResourceAddressV1[] = [];
+        const displayed = reportAutomationReadiness ? projected.filter(todo => {
+          const address = { ownerAccountId: todo.ownerAccountId ?? args.scope.accountId, taskId: todo.id };
+          const manualOnly = todo.readiness.ready && manualStarts.has(buildTaskAddressKeyV1(address));
+          if (manualOnly && includeAutomationReadiness) manualStartOnlyTasks.push(address);
+          return ready === undefined || ready === (todo.readiness.ready && !manualOnly);
+        }) : projected;
         const notReadyTasks = ready !== true ? [] : projected.flatMap(todo => todo.readiness.ready ? [] : [{
           ownerAccountId: todo.ownerAccountId ?? args.scope.accountId, taskId: todo.id, reason: todo.readiness.reason,
         }]);
@@ -496,7 +508,8 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
         return { status: 'ok' as const, scope: args.scope, todos: ordered, undoneOrder, completedOrder, labelCatalog,
           ...(descendantsOf && descendants ? { descendantsOf: { ...descendantsOf, complete: descendants.complete } } : {}),
           ...(unknownSpendingLimits.length ? { unknownSpendingLimits } : {}),
-          ...(notReadyTasks.length ? { notReadyTasks } : {}) };
+          ...(notReadyTasks.length ? { notReadyTasks } : {}),
+          ...(manualStartOnlyTasks.length ? { manualStartOnlyTasks } : {}) };
       };
       if (resources) {
         try {

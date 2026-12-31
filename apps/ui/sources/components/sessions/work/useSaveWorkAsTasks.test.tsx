@@ -27,6 +27,8 @@ import {
 import { storage } from '@/sync/domains/state/storage';
 import { t } from '@/text';
 
+import { describePieceGroup } from '@/components/work/status/workStatusBuckets';
+
 import { projectSessionWorkTaskPieces, type PresentedSessionTaskItems } from './sessionWorkTaskItems';
 import { useSaveWorkAsTasks } from './useSaveWorkAsTasks';
 import { projectWork, type WorkProjection, type WorkProjectionInput } from './workProjection';
@@ -130,13 +132,14 @@ async function setup() {
     storage.getState().applySessions([lead, next]);
     const success = (raw: unknown, accountId = 'owner'): ActionExecuteResult => {
         const { plan } = InternalTaskPlanCreateInputSchema.parse(raw);
+        const tasks = plan.tasks.filter(task => task.representedBy === undefined);
         return {
             ok: true,
             result: InternalTaskPlanCreateAppliedSchema.parse({
                 status: 'plan_applied', scope: { serverId, accountId },
                 // One piece is a Task of its own: no job stands above it.
-                ...(plan.tasks.length > 1 ? { jobTaskId: 'job' } : {}),
-                tasks: plan.tasks.map(task => ({ planTaskId: task.id, taskId: `saved-${task.id}` })),
+                ...(tasks.length > 1 ? { jobTaskId: 'job' } : {}),
+                tasks: tasks.map(task => ({ planTaskId: task.id, taskId: `saved-${task.id}` })),
             }),
         };
     };
@@ -163,8 +166,9 @@ async function setup() {
     return { home, lead, next, mount, success, listed };
 }
 
-function savedText(counts: { count: number; needsYou: number; review: number; working: number; open: number }, job = counts.count > 1) {
-    return t('session.planOutput.workSaved', { ...counts, job });
+function savedText(counts: { count: number; needsYou: number; review: number; working: number; open: number; waiting?: number }, job = counts.count > 1) {
+    return t('session.planOutput.workSaved', { ...counts, job,
+        waitingPart: counts.waiting ? `${counts.waiting} ${describePieceGroup('waiting')}` : undefined });
 }
 
 it('writes all Work parts as they stand and shows the counts, including the waiting helper', async () => {
@@ -185,7 +189,7 @@ it('writes all Work parts as they stand and shows the counts, including the wait
     }));
     expect(write).not.toHaveBeenCalled();
     await screen.save();
-    await vi.waitFor(() => expect(screen.lineText()).toContain(savedText({ count: 4, needsYou: 1, review: 1, working: 1, open: 1 })));
+    await vi.waitFor(() => expect(screen.lineText()).toContain(savedText({ count: 4, needsYou: 1, review: 1, working: 1, open: 0, waiting: 1 })));
     expect(screen.lineText()).toContain('Claude');
     expect(write.mock.calls).toEqual([[{
         plan: {
@@ -194,7 +198,7 @@ it('writes all Work parts as they stand and shows the counts, including the wait
                 { id: 'session:build', title: 'Build', work: { state: 'working', attempt: { sessionId: 'build' } } },
                 { id: 'agent:question', title: 'Ask about the deploy', work: { state: 'working', attempt: { sessionId: 'lead' } } },
                 { id: 'session:notes', title: 'Write notes', work: { state: 'returned', attempt: { sessionId: 'notes' }, report: 'Wrote the release notes.' } },
-                { id: 'session:retry', title: 'Re-run the checks' },
+                { id: 'session:retry', title: 'Re-run the checks', endedAttempt: { sessionId: 'retry' } },
             ],
         },
     }, 'owner']]);
@@ -224,7 +228,9 @@ it('checks a lost reply using the original offer without writing a second time',
     const screen = await mount(work('lead', { reportSessions: TWO_HELPERS }));
     await screen.save();
     await vi.waitFor(() => expect(screen.lineText()).toContain(t('session.planOutput.saveUnsure')));
-    expect(InternalTaskPlanCreateInputSchema.parse(write.mock.calls[0]?.[0]).plan.tasks.map(({ id }) => id)).toEqual(['session:build']);
+    expect(InternalTaskPlanCreateInputSchema.parse(write.mock.calls[0]?.[0]).plan.tasks).toMatchObject([
+        { id: 'session:build' }, { id: 'session:checks', representedBy: { ownerAccountId: 'owner', taskId: 'outside-task' } },
+    ]);
     expect(screen.findHostByTestId(CLOSE)).toBeNull();
     expect(screen.findHostByTestId(CHECK)).toBeTruthy();
 
@@ -301,24 +307,31 @@ it('reads the saved review Task into the mounted Work inventory when Check save 
 });
 
 it('does not count a failed helper offered again after another helper was saved', async () => {
-    const { mount, success } = await setup();
+    const { mount, success, listed } = await setup();
     const retry = report('retry', 'Retry', 'failed', 2);
     const screen = await mount(work('lead', { reportSessions: [report('build', 'Build', 'in_progress', 1), retry] }));
     await screen.save();
-    await vi.waitFor(() => expect(screen.lineText()).toContain(savedText({ count: 2, needsYou: 0, review: 0, working: 1, open: 1 })));
+    await vi.waitFor(() => expect(screen.lineText()).toContain(savedText({ count: 2, needsYou: 0, review: 0, working: 1, open: 0, waiting: 1 })));
     const build = { ref: { kind: 'task', ownerAccountId: 'owner', taskId: 'saved-session:build' },
         title: 'Build', classification: { state: 'started' }, workerKeys: ['session:build'] } as const;
     const deploy = { ref: { kind: 'task', ownerAccountId: 'owner', taskId: 'saved-session:deploy' },
         title: 'Deploy', classification: { state: 'started' }, workerKeys: ['session:deploy'] } as const;
     const reportSessions = [report('build', 'Build', 'in_progress', 1), retry, report('deploy', 'Deploy', 'in_progress', 4)];
+    const savedBuild = task('saved-session:build', { state: 'started', attemptBinding: { sessionId: 'build' } });
+    const savedDeploy = task('saved-session:deploy', { state: 'started', attemptBinding: { sessionId: 'deploy' } });
+    list.mockResolvedValueOnce(listed([savedBuild])).mockResolvedValueOnce(listed([savedBuild, savedDeploy]));
     write.mockImplementation(input => {
         const reply = success(input);
-        return { ...reply, result: { ...InternalTaskPlanCreateAppliedSchema.parse(reply.ok && reply.result), alreadySaved: ['session:retry'] } };
+        return { ...reply, result: { ...InternalTaskPlanCreateAppliedSchema.parse(reply.ok && reply.result),
+            jobTaskId: 'job', alreadySaved: ['session:retry'] } };
     });
     await screen.show(work('lead', { reportSessions, pieceSources: [build] }));
     await screen.save();
-    await vi.waitFor(() => expect(screen.lineText()).toContain(savedText({ count: 1, needsYou: 0, review: 0, working: 1, open: 0 })));
-    expect(InternalTaskPlanCreateInputSchema.parse(write.mock.calls[1]?.[0]).plan.tasks.map(task => task.id)).toEqual(['session:retry', 'session:deploy']);
+    await vi.waitFor(() => expect(screen.lineText()).toContain(savedText({ count: 1, needsYou: 0, review: 0, working: 1, open: 0 }, true)));
+    expect(InternalTaskPlanCreateInputSchema.parse(write.mock.calls[1]?.[0]).plan.tasks).toMatchObject([
+        { id: 'session:build', representedBy: { ownerAccountId: 'owner', taskId: 'saved-session:build' } },
+        { id: 'session:retry' }, { id: 'session:deploy' },
+    ]);
 
     await screen.show(work('lead', { reportSessions, pieceSources: [build, deploy] }));
     await screen.save();
@@ -357,15 +370,28 @@ it('drops the line on both Session and Account changes while a reply is in fligh
     expect(write.mock.calls.map(([, accountId]) => accountId)).toEqual(['owner', 'owner', 'colleague']);
 });
 
+it('shows an older Action owner rejecting an unsupported Work save field as a refusal', async () => {
+    const { mount } = await setup();
+    write.mockResolvedValueOnce({ ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters',
+        details: { issues: [{ code: 'unrecognized_keys', path: ['plan', 'tasks', 0] }] } });
+    const screen = await mount();
+    await screen.save();
+    await vi.waitFor(() => expect(screen.lineText()).toContain(t('session.planOutput.nothingAdded')));
+    expect(screen.findHostByTestId(CHECK)).toBeNull();
+    expect(write).toHaveBeenCalledTimes(1);
+});
+
 it('lets the person press Save tasks again after a refusal or a Check save that finds nothing', async () => {
     const { mount } = await setup();
-    write.mockResolvedValueOnce({ ok: true, result: { status: 'refused', reason: 'task_conflict' } });
+    write.mockResolvedValueOnce({ ok: false, errorCode: 'task_conflict', error: 'Request declined', effectAttempted: false });
     write.mockRejectedValueOnce(new TypeError('Connection lost before the Task Action committed'));
     read.mockResolvedValueOnce({ ok: true, result: { status: 'refused', reason: 'task_plan_not_saved' } });
     const screen = await mount();
     await screen.save();
     await vi.waitFor(() => expect(screen.lineText()).toContain(t('session.planOutput.saveConflict')));
     expect(write).toHaveBeenCalledTimes(1);
+    expect(screen.lineText()).toContain(t('session.planOutput.nothingAdded'));
+    expect(screen.findHostByTestId(CHECK)).toBeNull();
 
     await screen.pressByTestIdAsync(AGAIN);
     await vi.waitFor(() => expect(screen.lineText()).toContain(t('session.planOutput.saveUnsure')));
@@ -448,7 +474,9 @@ it.each(['unloaded', 'stale'] as const)('reads current Tasks on press when Workâ
 
     await vi.waitFor(() => expect(screen.lineText()).toContain(savedText({ count: 1, needsYou: 0, review: 0, working: 1, open: 0 })));
     expect(write).toHaveBeenCalledTimes(1);
-    expect(InternalTaskPlanCreateInputSchema.parse(write.mock.calls[0]?.[0]).plan.tasks.map(({ id }) => id)).toEqual(['session:build']);
+    expect(InternalTaskPlanCreateInputSchema.parse(write.mock.calls[0]?.[0]).plan.tasks).toMatchObject([
+        { id: 'session:build' }, { id: 'session:checks', representedBy: { ownerAccountId: 'owner', taskId: 'outside-task' } },
+    ]);
 });
 
 it.each(['failed', 'refused'] as const)('refuses to write after a %s Task read and reads again on retry', async failure => {

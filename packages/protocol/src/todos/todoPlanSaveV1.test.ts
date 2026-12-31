@@ -3,9 +3,9 @@ import { InternalTaskCreateOutputSchema, InternalTaskListOutputSchema, InternalT
 import type { TaskResourceClientOptionsV1 } from './taskResourceClientV1.js';
 import { executeInternalTaskAction, type AccountJsonKvCollectionPort, type AccountJsonKvMutation } from './todoActionOperationsV1.js';
 import { planTodoRemovalV1 } from './todoRemovalV1.js';
-import { createTodoItemV1, type TodoItemV1 } from './todoSessionLinkV1.js';
+import { createTodoItemV1, hasTodoEarlierWorkV1, matchTodoFormerWorkerSessionsV1, type TodoItemV1 } from './todoSessionLinkV1.js';
 
-type PlanTask = { id: string; title: string; details?: string; howTested?: string; blockedBy?: string[]; baseFromTaskId?: string; work?: unknown };
+type PlanTask = { id: string; title: string; details?: string; howTested?: string; blockedBy?: string[]; baseFromTaskId?: string; work?: unknown; endedAttempt?: unknown; representedBy?: unknown };
 const workSource = { kind: 'session_work', id: 'oldest-part' };
 const working = { sessionId: 'worker', runId: 'working-run' };
 const returned = { sessionId: 'finished-worker', runId: 'returned-run' };
@@ -127,6 +127,81 @@ describe('Saving work underway', () => {
       notReadyTasks: expect.arrayContaining([{ taskId: jobTaskId, ownerAccountId: scope.accountId, reason: 'task_group' }]) });
   });
 
+  it('keeps a failed worker attempt without offering it to Ready Automation', async () => {
+    const home = planHome();
+    const attempt = { sessionId: 'stopped-worker', runId: 'stopped-run' };
+    const fields = { source: workSource };
+    const offer = [...underway('a'), { id: 'stopped', title: 'Run the tests', endedAttempt: attempt }];
+    home.dropReply = true;
+    expect(await home.save(offer, fields)).toMatchObject({ status: 'uncertain' });
+    const recovered = await home.check(offer, fields);
+    if (recovered.status !== 'plan_applied') throw new Error(JSON.stringify(recovered));
+    const [open, , , stopped] = recovered.tasks.map(task => task.taskId);
+    const stoppedTask = home.todo(stopped!)!;
+    expect(stoppedTask).toMatchObject({ state: 'unstarted', parentId: recovered.jobTaskId });
+    expect(hasTodoEarlierWorkV1(stoppedTask)).toBe(true);
+    expect(matchTodoFormerWorkerSessionsV1(stoppedTask, ['unrelated', attempt.sessionId])).toEqual([attempt.sessionId]);
+    expect(JSON.stringify(stoppedTask)).not.toContain(attempt.sessionId);
+    expect(stoppedTask).not.toHaveProperty('attemptBinding');
+    expect(stoppedTask).not.toHaveProperty('settledClaim');
+    expect(await home.run('tasks.internal.list', { ready: true })).toMatchObject({ status: 'ok', todos: [{ id: open }] });
+    const inventory = await home.run('tasks.internal.list', { includeAutomationReadiness: true });
+    expect(inventory).toMatchObject({
+      status: 'ok', todos: expect.arrayContaining([expect.objectContaining({ id: stopped, state: 'backlog', hadEarlierWorker: true,
+        readiness: { ready: true } })]),
+      manualStartOnlyTasks: [{ ownerAccountId: scope.accountId, taskId: stopped }],
+    });
+    expect(JSON.stringify(inventory)).not.toContain(attempt.sessionId);
+    expect(JSON.stringify(inventory)).not.toContain('formerWorkers');
+    expect(JSON.stringify(inventory)).not.toContain('workSaveEndedAttempt');
+    const taken = await home.run('tasks.internal.transition', { taskId: stopped, expectedVersion: 0, state: 'started', claim: { kind: 'take' } });
+    expect(taken, JSON.stringify(taken)).toMatchObject({ status: 'applied', todo: { state: 'started', attemptBinding: { sessionId: 'worker' } } });
+  });
+
+  it.each(['send to To do', 'finish and reopen'] as const)('offers a saved ended Task to Ready Automation after a person chooses to %s', async choice => {
+    const home = planHome();
+    const [task] = (await home.saved([{
+      id: 'stopped', title: 'Run the tests', endedAttempt: { sessionId: 'stopped-worker' },
+    }], { source: workSource })).tasks;
+    const { taskId } = task!;
+    expect(await home.run('tasks.internal.read', { taskId })).toMatchObject({
+      status: 'applied', todo: { state: 'backlog', hadEarlierWorker: true },
+    });
+    if (choice === 'finish and reopen') {
+      expect(await home.run('tasks.internal.transition', { taskId, expectedVersion: 0, state: 'completed' })).toMatchObject({
+        status: 'applied', todo: { state: 'completed' },
+      });
+    }
+    const expectedVersion = choice === 'finish and reopen' ? 1 : 0;
+    expect(await home.run('tasks.internal.transition', { taskId, expectedVersion, state: 'unstarted' })).toMatchObject({
+      status: 'applied', todo: { state: 'unstarted', hadEarlierWorker: true },
+    });
+    expect(await home.run('tasks.internal.list', { ready: true })).toMatchObject({
+      status: 'ok', todos: [{ id: taskId, state: 'unstarted' }],
+    });
+  });
+
+  it('grows a standalone Work Task after its helper has left Work', async () => {
+    const home = planHome();
+    const [first] = (await home.saved([{ id: 'first', title: 'Build' }], { source: workSource })).tasks;
+    const second = await home.saved([{ id: 'second', title: 'Check' }], { source: { ...workSource, id: 'second' } });
+    expect(second.jobTaskId).toBeDefined();
+    expect(home.todo(first!.taskId)).toMatchObject({ parentId: second.jobTaskId });
+  });
+
+  it('still offers an ordinary Task again after its worker releases it', async () => {
+    const home = planHome();
+    const [task] = (await home.saved([{ id: 'existing', title: 'Build' }])).tasks;
+    const taskId = task!.taskId;
+    const taken = await home.run('tasks.internal.transition', { taskId, expectedVersion: 0, state: 'started',
+      claim: { kind: 'take' } });
+    expect(taken, JSON.stringify(taken)).toMatchObject({ status: 'applied' });
+    const released = await home.run('tasks.internal.transition', { taskId, expectedVersion: 1, state: 'unstarted',
+      claim: { kind: 'release' } });
+    expect(released, JSON.stringify(released)).toMatchObject({ status: 'applied' });
+    expect(await home.run('tasks.internal.list', { ready: true })).toMatchObject({ status: 'ok', todos: [{ id: taskId }] });
+  });
+
   it('compares a new version without changing the dependencies of finished work', async () => {
     const home = planHome();
     const [build, review, verify] = plan('a');
@@ -153,10 +228,13 @@ describe('Saving work underway', () => {
     expect(await home.check([next, old], fields)).toMatchObject({ status: 'refused', reason: 'task_plan_not_saved' });
     const partial = await home.saved([next, { ...old, title: 'New attempt' }], fields);
     expect(partial.alreadySaved).toEqual([old.id]);
-    expect(partial.jobTaskId).toBeUndefined();
+    expect(partial.jobTaskId).toEqual(expect.any(String));
+    expect(home.todo(first.tasks[0]!.taskId).parentId).toBe(partial.jobTaskId);
     expect(partial.tasks[1]).toEqual(first.tasks[0]);
     expect(home.todo(first.tasks[0]!.taskId).title).toBe(old.title);
-    expect(home.writes[1]?.map(row => row.key)).toEqual([`todo.${partial.tasks[0]!.taskId}`, 'todo.index']);
+    expect(home.writes[1]?.map(row => row.key)).toEqual([
+      `todo.${partial.jobTaskId}`, `todo.${partial.tasks[0]!.taskId}`, `todo.${first.tasks[0]!.taskId}`, 'todo.index',
+    ]);
     expect(await home.saved([next, old], fields)).toEqual({ ...partial, alreadySaved: [next.id, old.id] });
     expect(home.writes).toHaveLength(2);
   });
@@ -170,9 +248,9 @@ describe('Saving work underway', () => {
     home.beforeWrite = async () => { winner = await home.saved([other, common], { source: workSource }); };
     const saved = await home.saved([common, own], { source: { ...workSource, id: common.id } });
     expect(saved).toMatchObject({ alreadySaved: [common.id] });
-    expect(saved.jobTaskId).toBeUndefined();
+    expect(saved.jobTaskId).toBe(winner?.jobTaskId);
     expect(saved.tasks[0]).toEqual(winner?.tasks[1]);
-    expect(home.todo(saved.tasks[1]!.taskId).parentId).toBeUndefined();
+    expect(home.todo(saved.tasks[1]!.taskId).parentId).toBe(winner?.jobTaskId);
     expect(home.rows.size).toBe(5);
   });
 
@@ -185,9 +263,12 @@ describe('Saving work underway', () => {
     const next = { id: 'run:new', title: 'The new task' };
     const saved = await home.saved(rollbackConflict ? [next, ...old] : [...old, next], fields);
     expect(saved).toMatchObject({ alreadySaved: old.map(task => task.id), tasks: [{ planTaskId: next.id }] });
-    expect(saved.jobTaskId).toBeUndefined();
+    expect(saved.jobTaskId).toBe(first.jobTaskId);
+    expect(home.todo(saved.tasks[0]!.taskId).parentId).toBe(first.jobTaskId);
     expect(home.writes).toHaveLength(rollbackConflict ? 4 : 3);
-    expect(home.writes.at(-1)?.map(row => row.key)).toEqual([`todo.${saved.tasks[0]!.taskId}`, 'todo.index']);
+    expect(home.writes.at(-1)?.map(row => row.key)).toEqual([
+      `todo.${first.jobTaskId}`, `todo.${saved.tasks[0]!.taskId}`, 'todo.index',
+    ]);
     for (const { taskId } of first.tasks) expect(home.todo(taskId)).toBeNull();
 
     // The Home names one key only in a race; its ordinary answer names them all.

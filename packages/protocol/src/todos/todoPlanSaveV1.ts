@@ -6,7 +6,7 @@ import { readRecord } from '../inputs/inputRecords.js';
 import { retainStoredFields } from '../json/retainStoredFields.js';
 import { TaskResourceClientErrorV1, type OpenedTaskResourceV1, type TaskResourceClientV1 } from './taskResourceClientV1.js';
 import type { AccountJsonKvCollectionPort, AccountJsonKvMutation } from './todoActionOperationsV1.js';
-import { bindTodoClaimV1, createTodoItemV1, resolveTodoStateV1, TodoIndexV1StoredSchema, TodoItemV1StoredSchema, type TodoItemV1 } from './todoSessionLinkV1.js';
+import { bindTodoClaimV1, createTodoItemV1, hasTodoEarlierWorkV1, rememberTodoWorker, resolveTodoStateV1, TodoIndexV1StoredSchema, TodoItemV1StoredSchema, type TodoItemV1 } from './todoSessionLinkV1.js';
 
 type TodoPlan = z.infer<typeof InternalTaskPlanCreateInputSchema>['plan'];
 type Applied = z.infer<typeof InternalTaskPlanCreateAppliedSchema>;
@@ -17,6 +17,7 @@ type TodoPlanSaveOutput = Applied | Changed | { status: 'refused' | 'uncertain';
 
 const LOOK_UP_IDS_PER_REQUEST = 50;
 const INDEX_KEY = 'todo.index';
+const workSessionKey = (sessionId: string) => digest('work-session', sessionId);
 const taskKey = (id: string) => ACCOUNT_JSON_KV_PREFIXES.todo + id;
 const digest = (domain: string, value: unknown) =>
   computeCanonicalDomainSeparatedDigest(`happier.task.plan.${domain}.v1`, [JSON.stringify(value)]);
@@ -105,6 +106,10 @@ function buildParts(plan: TodoPlan, rootId: string, grouped: boolean, owner: str
       }, now),
       ...(draft?.baseFromTaskId === undefined ? {} : { planWorker: { baseFromTaskId: taskIds.get(draft.baseFromTaskId)! } }),
     };
+    if (draft?.endedAttempt) {
+      rememberTodoWorker(todo, draft.endedAttempt);
+      todo.workSaveEndedAttempt = true;
+    }
     if (work?.state === 'working') return { id, kind, signature, previous, todo: bindTodoClaimV1(todo, work.attempt, now) };
     if (work?.state === 'returned') {
       const { state: _state, attempt, ...result } = work;
@@ -120,7 +125,7 @@ function buildParts(plan: TodoPlan, rootId: string, grouped: boolean, owner: str
 function underWay(todo: TodoItemV1) {
   const state = resolveTodoStateV1(todo);
   return (state !== 'unstarted' && state !== 'backlog') || todo.attemptBinding !== undefined
-    || todo.settledClaim !== undefined || Object.keys(todo.linkedSessions ?? {}).length > 0;
+    || hasTodoEarlierWorkV1(todo) || Object.keys(todo.linkedSessions ?? {}).length > 0;
 }
 
 type PlanRow = { todo: TodoItemV1; storedTodo: unknown; version: number; opened?: OpenedTaskResourceV1 };
@@ -266,27 +271,29 @@ export async function executeTodoPlanSaveV1({ plan, lookUpOnly, scope, port, res
   };
 
   type IndexRow = Awaited<ReturnType<AccountJsonKvCollectionPort['read']>>;
-  const prepareInitialWrite = async ({ draft, address, initial, indexRow, privatePlans, joined }: {
+  const prepareInitialWrite = async ({ draft, address, initial, indexRow, privatePlans, joined, existingJob }: {
     draft: TodoPlan; address: ReturnType<typeof addressTodoPlan>; initial: ReturnType<typeof buildParts>; indexRow: IndexRow;
-    privatePlans?: Record<string, unknown>; joined?: PlanRow | null;
+    privatePlans?: Record<string, unknown>; joined?: PlanRow | null; existingJob?: PlanRow;
   }) => {
     const { rootId, jobTaskId, proposal } = address;
     const initialIds = [...new Set([rootId, ...initial.parts.map(({ id }) => id)])];
     const index = indexRow.value === null ? { undoneOrder: [], completedOrder: [] } : TodoIndexV1StoredSchema.parse(indexRow.value);
     const rows = initial.parts.map(part => part.todo);
-    if (jobTaskId !== undefined) rows.unshift(createTodoItemV1({ id: rootId, title: draft.title ?? draft.tasks[0]?.title
+    if (jobTaskId !== undefined) rows.unshift(existingJob?.todo ?? createTodoItemV1({ id: rootId, title: draft.title ?? draft.tasks[0]?.title
       ?? draft.milestones![0]!.title, group: true, createdBy: scope.accountId, owner: draft.owner ?? pressingPerson }, now));
     const root = rows[0]!;
-    const origin = joined?.todo.planOrigin;
+    const origin = (existingJob ?? joined)?.todo.planOrigin;
     const source = origin?.source ?? draft.source;
-    rows[0] = { ...root, title: draft.copy ? `${root.title} (2)` : root.title,
+    if (!existingJob) rows[0] = { ...root, title: draft.copy ? `${root.title} (2)` : root.title,
       planOrigin: { sessionId: origin?.sessionId ?? draft.sessionId,
         source: source.kind === 'session_work' ? { ...source, id: rootId } : source, digest: proposal } };
     const joinedPart = joined && { ...joined.todo, parentId: rootId };
     const refusal = await validate(joinedPart ? [...rows, joinedPart] : rows, joined ? { joined: joined.todo } : undefined);
     if (refusal) return { refusal };
-    const mutations: AccountJsonKvMutation[] = rows.map(todo => ({ key: taskKey(todo.id), value: todo, version: -1 }));
-    let undoneOrder = [...index.undoneOrder, ...initialIds];
+    const mutations: AccountJsonKvMutation[] = rows.map(todo => existingJob && todo.id === rootId
+      ? { key: taskKey(rootId), version: existingJob.version, value: retainStoredFields(existingJob.storedTodo, existingJob.todo, todo) }
+      : { key: taskKey(todo.id), value: todo, version: -1 });
+    let undoneOrder = [...index.undoneOrder, ...initialIds.filter(id => id !== existingJob?.todo.id)];
     const parts = privatePlans === undefined ? [] : initial.parts.map(part => recordPart(part, 0));
     if (joined && joinedPart) {
       const id = joinedPart.id;
@@ -296,7 +303,10 @@ export async function executeTodoPlanSaveV1({ plan, lookUpOnly, scope, port, res
       // This part came from the person, outside authored matching and removal.
       parts.push({ ...recordPart({ id, signature: signature('joined', id), todo: joinedPart }, joined.version + 1), retained: true });
     }
-    const indexValue = retainStoredFields(indexRow.value, index, { ...index, undoneOrder });
+    // A previous helper can leave Work before the next save. Keep its saved address in the private index.
+    const workRoot = draft.source.kind === 'session_work' && !draft.copy && draft.joins === undefined
+      ? { savedWorkRoots: { ...readRecord(readRecord(indexRow.value).savedWorkRoots), [workSessionKey(draft.sessionId)]: rootId } } : {};
+    const indexValue = retainStoredFields(indexRow.value, index, { ...index, undoneOrder, ...workRoot });
     const saved: SavedPlan = { digest: proposal, nextTask: initial.nextTask, nextPhase: initial.nextPhase, parts };
     mutations.push({ key: INDEX_KEY, version: indexRow.version, value: privatePlans === undefined || jobTaskId === undefined ? indexValue
       : { ...indexValue, savedPlans: { ...privatePlans, [rootId]: saved } } });
@@ -309,49 +319,86 @@ export async function executeTodoPlanSaveV1({ plan, lookUpOnly, scope, port, res
   // A Work offer identifies each helper independently. Copies and explicit joins keep their addressing.
   if (workSource && !plan.copy && joins === undefined && plan.tasks.length > 0) {
     const workIds = new Map(plan.tasks.map(({ id }) => [id, planRootId(plan.sessionId, plan.source.kind, id)]));
-    const saved = new Map<string, PlanRow | 'deleted'>();
+    const known = new Map<string, PlanRow | 'deleted'>();
     const pending = new Map(plan.tasks.map(task => [taskKey(workIds.get(task.id)!), task]));
     const workReply = (phases?: Applied['phases'], jobTaskId?: string): Applied => {
-      const tasks = plan.tasks.flatMap(({ id }) => {
+      const tasks = plan.tasks.flatMap(({ id, representedBy }) => {
         const taskId = workIds.get(id)!;
-        return saved.get(id) === 'deleted' ? [] : [{ planTaskId: id, taskId }];
+        const row = known.get(id);
+        return row === 'deleted' || (row === undefined && representedBy !== undefined) ? [] : [{ planTaskId: id, taskId }];
       });
-      const alreadySaved = plan.tasks.filter(({ id }) => saved.has(id)).map(({ id }) => id);
+      const alreadySaved = plan.tasks.filter(({ id }) => known.has(id)).map(({ id }) => id);
       return {
         status: 'plan_applied', scope, tasks,
         ...(jobTaskId === undefined ? {} : { jobTaskId }), ...(phases === undefined ? {} : { phases }),
         ...(!lookUpOnly && alreadySaved.length ? { alreadySaved } : {}),
       };
     };
-    const seen = await readRows([...workIds.values()]);
-    requireCurrent();
-    for (const [key, task] of pending) {
-      const row = seen.get(workIds.get(task.id)!);
-      if (row === null) return refuse('task_content_unavailable');
-      if (row === undefined) continue;
-      saved.set(task.id, row);
-      pending.delete(key);
-    }
-    const finishKnownWork = () => {
-      const liveRows = [...saved.values()].filter(row => row !== 'deleted');
-      if (lookUpOnly && liveRows.length !== plan.tasks.length) return refuse('task_plan_not_saved');
-      if (liveRows.length === 0) return refuse('task_plan_deleted');
-      const parentId = liveRows[0]?.todo.parentId;
-      return workReply(undefined, liveRows.every(row => row.todo.parentId === parentId) ? parentId : undefined);
+    const remember = (task: TodoPlan['tasks'][number], row: PlanRow | 'deleted') => {
+      known.set(task.id, row);
+      pending.delete(taskKey(workIds.get(task.id)!));
     };
-    if (pending.size === 0) return finishKnownWork();
-    if (lookUpOnly) return refuse('task_plan_not_saved');
+    const isSavedWork = (todo: TodoItemV1) => todo.createdBy === scope.accountId
+      && todo.planOrigin?.sessionId === plan.sessionId && todo.planOrigin.source.kind === 'session_work'
+      && todo.planOrigin.source.id === todo.id;
 
+    const sessionKey = workSessionKey(plan.sessionId);
     let indexRow = await port.read(INDEX_KEY);
     let conflictsWithoutProgress = 0;
-    while (pending.size > 0) {
-      const tasks = [...pending.values()];
+    for (;;) {
+      const mappedRoot = readRecord(readRecord(indexRow.value).savedWorkRoots)[sessionKey];
+      const rootId = typeof mappedRoot === 'string' ? mappedRoot : undefined;
+      const seen = await readRows([...new Set([...workIds.values(), ...(rootId === undefined ? [] : [rootId])])]);
+      requireCurrent();
+      for (const task of plan.tasks) {
+        const row = seen.get(workIds.get(task.id)!);
+        if (row === null) return refuse('task_content_unavailable');
+        if (row !== undefined) remember(task, row);
+        else if (known.get(task.id) !== 'deleted') {
+          known.delete(task.id);
+          const key = taskKey(workIds.get(task.id)!);
+          if (task.representedBy === undefined) pending.set(key, task);
+          else pending.delete(key);
+        }
+      }
+
+      const liveRows = [...known.values()].filter(row => row !== 'deleted');
+      const parentIds = new Set(liveRows.flatMap(({ todo }) => todo.parentId === undefined ? [] : [todo.parentId]));
+      const possibleRoot = rootId ?? parentIds.values().next().value;
+      let root = possibleRoot === undefined ? undefined : seen.get(possibleRoot);
+      if (possibleRoot !== undefined && !seen.has(possibleRoot) && rootId === undefined) {
+        root = (await readRows([possibleRoot])).get(possibleRoot);
+        requireCurrent();
+      }
+      if (root === null) return refuse('task_content_unavailable');
+      if (root === 'deleted' || (rootId !== undefined && root === undefined)) return refuse('task_plan_deleted');
+      if (root !== undefined && !isSavedWork(root.todo)) return refuse('task_join_already_parented');
+      if (root === undefined && parentIds.size > 0) return refuse('task_plan_deleted');
+      const job = root?.todo.group ? root : undefined;
+      const standalone = job ? undefined : root ?? liveRows.find(row => !row.todo.parentId && isSavedWork(row.todo));
+      if ((root !== undefined && root.todo.parentId !== undefined)
+        || liveRows.some(({ todo }) => todo.parentId === undefined ? todo.id !== standalone?.todo.id : todo.parentId !== job?.todo.id)) {
+        return refuse('task_join_already_parented');
+      }
+      if (liveRows.some(({ todo }) => todo.parentId === undefined && !isSavedWork(todo))) return refuse('task_plan_deleted');
+
+      if (pending.size === 0) {
+        if (liveRows.length === 0 && known.size > 0) return refuse(lookUpOnly ? 'task_plan_not_saved' : 'task_plan_deleted');
+        return workReply(undefined, liveRows.length > 0 ? job?.todo.id : undefined);
+      }
+      if (lookUpOnly) return refuse('task_plan_not_saved');
+      if (job?.opened?.dataKey || standalone?.opened?.dataKey) return refuse('task_join_shared_encrypted');
+
+      const tasks = plan.tasks.filter(task => pending.has(taskKey(workIds.get(task.id)!)));
       const draft = { ...plan, tasks };
       const firstId = workIds.get(tasks[0]!.id)!;
-      const jobTaskId = tasks.length > 1 || phaseCount > 0 ? partId(firstId, 'job', 0) : undefined;
-      const address = { ...addressTodoPlan(draft), rootId: jobTaskId ?? firstId, jobTaskId };
+      const joined = job === undefined ? standalone : undefined;
+      const authored = addressTodoPlan(draft);
+      const jobTaskId = job?.todo.id ?? (joined || tasks.length > 1 || phaseCount > 0
+        ? partId(joined?.todo.id ?? firstId, 'job', 0) : undefined);
+      const address = { ...authored, rootId: jobTaskId ?? firstId, jobTaskId };
       const initial = buildParts(draft, address.rootId, jobTaskId !== undefined, scope.accountId, now, undefined, workIds);
-      const prepared = await prepareInitialWrite({ draft, address, initial, indexRow });
+      const prepared = await prepareInitialWrite({ draft, address, initial, indexRow, joined, existingJob: job });
       if (prepared.refusal) return { status: 'refused', ...prepared.refusal };
       const written = await mutate(prepared.mutations);
       if (written.success) {
@@ -363,20 +410,17 @@ export async function executeTodoPlanSaveV1({ plan, lookUpOnly, scope, port, res
 
       const previousSize = pending.size;
       for (const conflict of written.errors) {
-        if (conflict.key === INDEX_KEY) indexRow = conflict;
         const task = pending.get(conflict.key);
         if (!task) continue;
         const row = openPlanKvRow(workIds.get(task.id)!, conflict);
         if (row === null) return refuse('task_content_unavailable');
-        if (row === undefined) continue;
-        saved.set(task.id, row);
-        pending.delete(conflict.key);
+        if (row !== undefined) remember(task, row);
       }
-      // Preflight returns every mismatched row. A rollback race can name just one.
+      // Preflight can report every mismatched row, while an atomic rollback can name just one.
       if (pending.size < previousSize) conflictsWithoutProgress = 0;
       else if (++conflictsWithoutProgress === 2) return refuse('task_conflict');
+      indexRow = written.errors.find(row => row.key === INDEX_KEY) ?? await port.read(INDEX_KEY);
     }
-    return finishKnownWork();
   }
 
   const address = addressTodoPlan(plan);

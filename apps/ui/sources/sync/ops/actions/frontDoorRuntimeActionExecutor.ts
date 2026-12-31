@@ -75,11 +75,11 @@ export function createFrontDoorActionExecute(
       // Use the approval-digest owner's JSON projection, including optional native members.
       let confirmedInput: unknown;
       try { confirmedInput = projectNativeJsonValueForTransport(input); }
-      catch { return { ok: false as const, errorCode: 'invalid_parameters', error: 'invalid_parameters' }; }
+      catch { return { ok: false as const, errorCode: 'invalid_parameters', error: 'invalid_parameters', effectAttempted: false }; }
       const lifetime = !resolved && !context?.serverId ? captureActiveServerAccountScopeLifetime() : null;
       const target = resolved ?? await resolve();
       if (lifetime && !lifetime.isCurrent()) return {
-        ok: false as const, errorCode: 'action_account_scope_changed', error: 'action_account_scope_changed',
+        ok: false as const, errorCode: 'action_account_scope_changed', error: 'action_account_scope_changed', effectAttempted: false,
       };
       if (!target.executeConfirmed) throw new Error('The injected Action executor does not implement confirmed dispatch');
       return target.executeConfirmed(actionId, confirmedInput, context);

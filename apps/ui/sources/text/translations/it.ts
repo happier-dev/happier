@@ -11418,8 +11418,8 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
       saveWorkAsTasks: 'Salva come attività',
       workGoesOn: ({ job }: { job: boolean }) => `Ciò che è in corso continua${job ? '. Poi puoi mettere in pausa il nuovo lavoro o impostare un limite' : ''}`,
       workAlreadySaved: 'Tutto questo è già salvato come attività. Non è stato aggiunto nulla.',
-      workSaved: ({ count, needsYou, review, working, open, job }: { count: number; needsYou: number; review: number; working: number; open: number; job: boolean }) => {
-          const stands = [needsYou > 0 && (needsYou === 1 ? `${needsYou} ha bisogno di te` : `${needsYou} hanno bisogno di te`), review > 0 && `${review} da rivedere`, working > 0 && `${working} in corso`, open > 0 && `${open} da iniziare`].filter(Boolean).join(', ');
+      workSaved: ({ count, needsYou, review, working, open, waitingPart, job }: { count: number; needsYou: number; review: number; working: number; open: number; waitingPart?: string; job: boolean }) => {
+          const stands = [needsYou > 0 && (needsYou === 1 ? `${needsYou} ha bisogno di te` : `${needsYou} hanno bisogno di te`), review > 0 && `${review} da rivedere`, working > 0 && `${working} in corso`, open > 0 && `${open} da iniziare`, waitingPart].filter(Boolean).join(', ');
           return `Salvato come ${count === 1 ? '1 attività' : `${count} attività`}, così com’è: ${stands}. Nulla ricomincia.${job ? ' Ora puoi mettere in pausa il nuovo lavoro o impostare un limite.' : ''}`;
       },
       savedWorkJobDeleted: 'Il lavoro salvato da qui è stato eliminato',

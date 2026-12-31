@@ -4462,7 +4462,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     if (!bound.ok) {
       return actionId === 'execution.run.start'
         ? classifyExecutionRunStartFailure(bound, 'noRunCreated')
-        : bound;
+        : actionId === 'tasks.internal.create' ? { ...bound, effectAttempted: false } : bound;
     }
     // Resolve declared operands before exact domain schemas parse them. The
     // snapshot is also the sole selection used by preparation and replay.
@@ -4567,7 +4567,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       const invalid = actionInputValidationFailure(parsed.error);
       return actionId === 'execution.run.start'
         ? classifyExecutionRunStartFailure(invalid, 'noRunCreated')
-        : invalid;
+        : actionId === 'tasks.internal.create' ? { ...invalid, effectAttempted: false } : invalid;
     }
     if (actionId === 'tasks.internal.create' && readRecord(parsed.data).claim !== undefined) {
       // Only Triage admits the exact outside source read before the Task owner looks up candidates.
@@ -10050,7 +10050,10 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         }
 
         if (isActionFamilyId(actionId, InternalTaskActionIdSchema)) {
-          if (!deps.internalTaskAction) return { ok: true, result: { status: 'unavailable' } };
+          const savesPlan = actionId === 'tasks.internal.create' && 'plan' in readRecord(admittedInput);
+          if (!deps.internalTaskAction) return savesPlan
+            ? { ok: false, errorCode: 'task_storage_unavailable', error: 'task_storage_unavailable', effectAttempted: false }
+            : { ok: true, result: { status: 'unavailable' } };
           if (actionId === INTERNAL_TASK_EDIT_ACTION_ID_V1) {
             const edit = parsed.data as AdmittedActionInputById[typeof actionId];
             if ('expectedLeadSessionId' in edit) {
@@ -10085,7 +10088,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
               }),
               ...(ctx.signal ? { signal: ctx.signal } : {}) }) });
           if ('ok' in result) return result;
-          if (result.status === 'refused' && (result.reason === 'task_version_conflict'
+          if (!savesPlan && result.status === 'refused' && (result.reason === 'task_version_conflict'
             || result.reason === 'task_claim_lost' || result.reason === 'task_not_ready')) {
             return { ok: false, errorCode: result.reason, error: result.reason };
           }

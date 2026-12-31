@@ -21,7 +21,7 @@ export * from '../todos/taskResourceV1.js';
 export const InternalTaskActionIdSchema = lazyZodSchema(() => z.enum(INTERNAL_TASK_ACTION_IDS));
 export type InternalTaskActionId = z.infer<typeof InternalTaskActionIdSchema>;
 export const InternalTaskScopeSchema = lazyZodSchema(() => z.strictObject({ serverId: z.string().check(z.minLength(1)), accountId: z.string().check(z.minLength(1)) }));
-export const InternalTaskSnapshotSchema = lazyZodSchema(() => z.extend(z.omit(TodoItemV1Schema, { settledClaim: true, planOrigin: true, formerWorkers: true, workSpendingAllowedAmount: true }), { state: TodoStateV1Schema,
+export const InternalTaskSnapshotSchema = lazyZodSchema(() => z.extend(z.omit(TodoItemV1Schema, { settledClaim: true, planOrigin: true, formerWorkers: true, workSaveEndedAttempt: true, workSpendingAllowedAmount: true }), { state: TodoStateV1Schema,
   version: z.optional(TaskResourceV1Schema.shape.version),
   savedLeadSessionId: z.optional(asProtocolZod(SessionIdSchema)),
   lastReturned: z.optional(z.strictObject({ by: asProtocolZod(TodoClaimAttemptBindingV1ProtocolSchema),
@@ -42,6 +42,7 @@ export const InternalTaskListInputSchema = lazyZodSchema(() => z.strictObject({
   owner: z.optional(z.string().check(z.minLength(1))),
   label: z.optional(z.string().check(z.minLength(1))),
   ready: z.optional(z.boolean()),
+  includeAutomationReadiness: z.optional(z.literal(true)),
   admitStarts: z.optional(z.array(z.union([z.strictObject(taskAddress), asProtocolZod(TriageEntryRefV1Schema)]))),
 }));
 export const InternalTaskLabelClearColorInputSchema = lazyZodSchema(() => z.strictObject({
@@ -62,7 +63,11 @@ const planTaskWork = lazyZodSchema(() => z.discriminatedUnion('state', [
 ]));
 const planTasksToSave = lazyZodSchema(() => {
   const { element, checks } = PlanOutputTasksV1Schema.def;
-  const tasks = z.array(z.extend(element, { work: z.optional(planTaskWork) }));
+  const tasks = z.array(z.extend(element, {
+    work: z.optional(planTaskWork),
+    endedAttempt: z.optional(asProtocolZod(TodoClaimAttemptBindingV1ProtocolSchema)),
+    representedBy: z.optional(TaskResourceAddressV1Schema),
+  }));
   return z.core.clone(tasks, { ...tasks.def, checks });
 });
 export const InternalTaskPlanCreateInputSchema = lazyZodSchema(() => z.strictObject({ plan: z.strictObject({
@@ -80,7 +85,9 @@ export const InternalTaskPlanCreateInputSchema = lazyZodSchema(() => z.strictObj
   title: z.optional(z.string().check(z.minLength(1))),
   /** Saves these Tasks once more beside a job that changed or was deleted. */
   copy: z.optional(z.literal(true)),
-}).check(z.refine(plan => validPlanMilestoneReferences(plan) && !(plan.copy && plan.revision))) }));
+}).check(z.refine(plan => validPlanMilestoneReferences(plan) && !(plan.copy && plan.revision)
+  && plan.tasks.every(task => (task.endedAttempt === undefined || (plan.source.kind === 'session_work' && task.work === undefined))
+    && (task.representedBy === undefined || plan.source.kind === 'session_work')))) }));
 export const InternalTaskCreateInputSchema = lazyZodSchema(() => z.union([singleTaskCreate, InternalTaskPlanCreateInputSchema]));
 export const InternalTaskEditInputSchema = lazyZodSchema(() => z.union([z.strictObject({ scope: z.optional(InternalTaskScopeSchema), ...taskAddress,
   expectedVersion, ask: z.optional(TodoAskChangeV1Schema), fields: z.optional(z.extend(TodoItemPatchV1Schema, {
@@ -124,6 +131,7 @@ export const InternalTaskListOutputSchema = lazyZodSchema(() => z.discriminatedU
     descendantsOf: z.optional(z.extend(TaskResourceAddressV1Schema, { complete: z.boolean() })),
     unavailableTasks: z.optional(z.array(TaskResourceUnavailableV1Schema)), labelCatalog: z.optional(z.array(TodoLabelColorV1Schema)),
     unknownSpendingLimits: z.optional(z.array(TaskResourceAddressV1Schema)),
+    manualStartOnlyTasks: z.optional(z.array(TaskResourceAddressV1Schema)),
     notReadyTasks: z.optional(z.array(z.extend(TaskResourceAddressV1Schema, { reason: asProtocolZod(TodoReadinessReasonV1ProtocolSchema) }))) }),
   unavailable, failed, refused,
 ]));

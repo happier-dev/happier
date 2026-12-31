@@ -11024,8 +11024,8 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
       saveWorkAsTasks: 'Zapisz jako zadania',
       workGoesOn: ({ job }: { job: boolean }) => `To, co trwa, toczy się dalej${job ? '. Potem możesz wstrzymać nową pracę lub ustawić limit' : ''}`,
       workAlreadySaved: 'Wszystko to jest już zapisane jako zadania. Niczego nie dodano.',
-      workSaved: ({ count, needsYou, review, working, open, job }: { count: number; needsYou: number; review: number; working: number; open: number; job: boolean }) => {
-          const stands = [needsYou > 0 && `czekają na ciebie: ${needsYou}`, review > 0 && `do sprawdzenia: ${review}`, working > 0 && `w toku: ${working}`, open > 0 && `nierozpoczęte: ${open}`].filter(Boolean).join(', ');
+      workSaved: ({ count, needsYou, review, working, open, waitingPart, job }: { count: number; needsYou: number; review: number; working: number; open: number; waitingPart?: string; job: boolean }) => {
+          const stands = [needsYou > 0 && `czekają na ciebie: ${needsYou}`, review > 0 && `do sprawdzenia: ${review}`, working > 0 && `w toku: ${working}`, open > 0 && `nierozpoczęte: ${open}`, waitingPart].filter(Boolean).join(', ');
           return `Zapisano w obecnym stanie, liczba zadań: ${count} (${stands}). Nic nie zaczyna się od nowa.${job ? ' Teraz możesz wstrzymać nową pracę lub ustawić limit.' : ''}`;
       },
       savedWorkJobDeleted: 'Praca zapisana na tej podstawie została usunięta',

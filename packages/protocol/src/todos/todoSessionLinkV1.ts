@@ -192,6 +192,8 @@ const TodoItemBodyV1Schema = lazyZodSchema(() => z.strictObject({
   attemptBinding: z.optional(todoClaimAttempt), claimedAt: z.optional(z.number()),
   // Outgoing workers still count toward Usage after the active claim or last return is replaced.
   formerWorkers: z.optional(z.array(z.string().check(z.minLength(1)))),
+  /** A Work save retained a released attempt before anybody could take this Task. */
+  workSaveEndedAttempt: z.optional(z.literal(true)),
   takeReceipt: z.optional(z.strictObject({ key: z.string().check(z.minLength(1)), requester: z.string().check(z.minLength(1)) })),
   runLink: z.optional(z.strictObject({ sessionId: z.string().check(z.minLength(1)), runId: z.string().check(z.minLength(1)) })),
   report: z.optional(z.string()), branch: z.optional(z.string().check(z.minLength(1))), results: z.optional(asProtocolZod(taskResults)),
@@ -254,10 +256,11 @@ export const TodoItemPatchV1Schema = lazyZodSchema(() => z.strictObject({
 export type TodoItemPatchV1 = z.infer<typeof TodoItemPatchV1Schema>;
 
 /** Predecessor toggles preserve unknown refinements, so done owns the terminal branch. */
-export function resolveTodoStateV1(todo: Pick<TodoItemV1, 'done' | 'state'>): TodoStateV1 {
+export function resolveTodoStateV1(todo: Pick<TodoItemV1, 'done' | 'state' | 'workSaveEndedAttempt'>): TodoStateV1 {
   if (todo.done) return todo.state === 'canceled' ? 'canceled' : 'completed';
   const terminal = todo.state === 'completed' || todo.state === 'canceled';
-  return terminal ? 'unstarted' : (todo.state ?? 'unstarted');
+  const state = terminal ? 'unstarted' : (todo.state ?? 'unstarted');
+  return state === 'unstarted' && todo.workSaveEndedAttempt ? 'backlog' : state;
 }
 
 export function isTodoBlockerFinishedV1(state: TodoStateV1 | undefined): boolean {
@@ -534,7 +537,8 @@ export function matchTodoFormerWorkerSessionsV1(
   });
 }
 
-function rememberTodoWorker(todo: TodoItemV1, attempt: TodoClaimAttemptBindingV1 | undefined): void {
+/** Record an outgoing worker through the Task owner. */
+export function rememberTodoWorker(todo: TodoItemV1, attempt: TodoClaimAttemptBindingV1 | undefined): void {
   if (!attempt) return;
   const digest = digestTodoWorkerSessionIdV1(attempt.sessionId);
   const remembered = todo.formerWorkers ?? [];
@@ -762,6 +766,7 @@ export function updateTodoItemV1(todo: TodoItemV1, patch: TodoItemPatchV1, now: 
 }
 export function transitionTodoItemV1(todo: TodoItemV1, state: TodoStateV1, now: number): TodoItemV1 {
   const updated = { ...normalizeTodoResponsiblePerson(TodoItemV1StoredSchema.parse(todo)), state: TodoStateV1Schema.parse(state), updatedAt: now };
+  delete updated.workSaveEndedAttempt;
   updated.done = state === 'completed' || state === 'canceled';
   if (state === 'canceled') clearTodoWorkerAssignee(updated, todo.attemptBinding ?? todo.settledClaim?.attempt);
   if (updated.done || state === 'ready_for_review') {

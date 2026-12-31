@@ -57,7 +57,8 @@ it('offers direct assignments and preserves their identity through return and la
         { key: 'run:run-oldest', workerKey: 'agent:oldest', title: 'oldest', group: 'working', work: { state: 'working', attempt: { sessionId: 'lead', runId: 'run-oldest' } } },
         { key: 'agent:waiting', workerKey: 'agent:waiting', title: 'waiting', group: 'needs_you', work: { state: 'working', attempt: { sessionId: 'lead' } } },
         { key: 'session:working', workerKey: 'session:working', title: 'working', group: 'working', work: { state: 'working', attempt: { sessionId: 'working' } } },
-        { key: 'run:run-failed', workerKey: 'agent:retry', title: 'retry', group: 'can_start' },
+        { key: 'run:run-failed', workerKey: 'agent:retry', title: 'retry', group: 'waiting',
+            endedAttempt: { sessionId: 'lead', runId: 'run-failed' } },
         { key: 'run:assigned-workflow', workerKey: 'run:assigned-workflow', title: 'Assigned Work', group: 'working',
             work: { state: 'working', attempt: { sessionId: 'lead', runId: 'assigned-workflow' } } },
     ] });
