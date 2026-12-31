@@ -791,7 +791,7 @@ function CollectionBoard<Item>(props: CollectionCardsProps<Item>): ReactElement 
               scrollable
               segments={sections.map((candidate, candidateIndex) => ({
                 key: columnKeys[candidateIndex]!,
-                label: `${candidate.group?.title ?? ''} ${candidate.items.length}`,
+                label: `${candidate.group?.title ?? ''} ${candidate.group?.count ?? candidate.items.length}`,
                 selected: candidateIndex === index,
                 disabled: false,
               }))}

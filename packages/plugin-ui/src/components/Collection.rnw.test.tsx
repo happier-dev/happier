@@ -3026,6 +3026,16 @@ describe('Collection table', () => {
     }
   });
 
+  it('counts a phone board’s page as its column does where the caller shows only some of a group', () => {
+    const view = mount({ presentation: 'board', detail: 'none',
+      grouping: { ...groups, axis: groups.axis.map((group, index) => (index === 0 ? { ...group, count: 14 } : group)) } });
+    view.measure(390);
+    const pages = [...view.query('collection:pager')!.querySelectorAll('[role="radio"]')].map((page) => page.textContent);
+    expect(pages[0]).toBe(`${groups.axis[0]!.title} 14`);
+    expect(pages[1]).not.toContain('14');
+    view.unmount();
+  });
+
   it('has one board tab stop and retains the logical cursor across presentations and phone pages', async () => {
     const view = mount({ presentation: 'board', detail: 'none' });
     view.measure(1440);
