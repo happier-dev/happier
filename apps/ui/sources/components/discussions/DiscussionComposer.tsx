@@ -481,7 +481,7 @@ export function DiscussionComposer(props: Readonly<{
         const active = sending.current;
         // Until this device's stored files are read, the tray is empty although the text names one.
         const hasFiles = getDraftsSnapshot().length > 0 || (draftsLoading && (latest.mentions ?? []).some(mention =>
-            parseMentionRefV1(mention.ref)?.scheme === INLINE_REFERENCE_ATTACHMENT_SCHEME_V1));
+            'ref' in mention && mention.ref !== undefined && parseMentionRefV1(mention.ref)?.scheme === INLINE_REFERENCE_ATTACHMENT_SCHEME_V1));
         if (disabled || (active?.accountLifetime === accountLifetime && active.discussionId === props.discussionId)
             || !accountLifetime.isCurrent()) return;
         if (externalComment) {

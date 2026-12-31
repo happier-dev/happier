@@ -625,8 +625,9 @@ describe('DiscussionComposer (the one composer with the discussion adapter)', ()
         expect(composer().value).toBe(value.text);
         expect(Modal.alert).toHaveBeenCalledWith(t('common.error'), t('attachments.alerts.recoveryFailedBody'));
 
-        // Without the file's name, the text is a message of its own.
-        await screen.update(<DiscussionComposer {...props} value={{ text: 'here it is', mentions: [] }} />);
+        // Without the file's name, the text is a message of its own, also when it names a skill, which has no reference.
+        await screen.update(<DiscussionComposer {...props} value={{ text: '$review here it is', mentions: [
+            { kind: 'skill', name: 'review', tokenText: '$review', start: 0, end: 7 }] } as unknown as DiscussionComposerValue} />);
         await act(async () => { composer().onSend?.(); });
         await settle();
         expect(onSend).toHaveBeenCalledTimes(1);
