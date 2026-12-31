@@ -3,23 +3,15 @@ import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import type { TodoClaimAttemptBindingV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
-import { readSessionProviderBindingMetadataV1 } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
-import { readBuiltInLegacyConnectedAccountServiceKeyIngress } from '@happier-dev/protocol/connect/connected-service-bindings';
-import { parseQualifiedPluginContributionKey, type PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 
-import { getAgentCore } from '@/agents/catalog/catalog';
-import { resolveBundledAgentIdFromContributionIdentity } from '@/agents/catalog/resolveBundledAgentIdFromContributionIdentity';
-import { useProjectedConnectedServicesRegistry, useProjectedPluginLocalizedTextResolver } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { readSessionAgentLabel } from '@/components/sessions/companion/summary/useSessionSummaryModel';
 import { useSessionMachinePresenceId } from '@/components/sessions/model/useSessionMachineTarget';
-import { resolveQualifiedConnectedServiceRegistryDisplayName } from '@/components/settings/connectedServices/model/resolveConnectedServiceDisplayName';
+import { useSessionOwnAccountName } from '@/components/sessions/model/useSessionOwnAccountName';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { useNavigateToSession } from '@/hooks/session/useNavigateToSession';
-import { resolveSessionUsageAccount } from '@/sync/domains/connectedServices/resolveSessionUsageAccount';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import { readSessionPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { useServerScopedMachine, useServerScopedMachineLabelState, useSession } from '@/sync/store/hooks';
@@ -67,32 +59,12 @@ function WorkPlace({ session, serverId, mine }: Readonly<{ session: Session; ser
         : !machineId ? host
         : opening && !machine ? machineId === ownMachineId ? host : null
         : getSessionMachineLabel({ machineId, machine, session: { machineId: ownMachineId, host } });
-    const line = joinHappierFacts(computer, useOwnAccount(session, mine));
+    const account = useSessionOwnAccountName(mine ? session : null);
+    const line = joinHappierFacts(computer, account ? t('sessionWork.cameBack.person.yourAccount', { account }) : null);
     return line ? <View testID="task-agent-work:place" style={styles.place}>
         <Icon name="laptop" size={14} color={theme.colors.text.secondary} />
         <Text variant="meta" style={styles.words}>{line}</Text>
     </View> : null;
-}
-
-/** The Session's own account, for its owner. Nothing while somebody else may pay (a pool, a Team's key, a model Provider) or it isn't recorded. */
-function useOwnAccount(session: Session, mine: boolean): string | null {
-    const registry = useProjectedConnectedServicesRegistry();
-    const localize = useProjectedPluginLocalizedTextResolver();
-    const metadata = mine ? readSessionOwnerMetadataView(session) : null;
-    const agentId = readSessionPresentationAgentId(session);
-    if (!metadata || !agentId || readSessionProviderBindingMetadataV1(metadata)) return null;
-    const account = resolveSessionUsageAccount({ metadata, agentId });
-    // An Agent whose plugin brings the account goes by one name with it; OpenCode signs in with somebody else's.
-    const isItsOwn = (service: PluginContributionIdentityV1 | null) => service !== null
-        && resolveBundledAgentIdFromContributionIdentity({ pluginId: service.pluginId, localId: agentId }) !== null;
-    if (account.status === 'known' && account.groupId === null) {
-        const { service } = account.account;
-        return t('sessionWork.cameBack.person.yourAccount', { account: (isItsOwn(service) ? readSessionAgentLabel(session) : null)
-            ?? resolveQualifiedConnectedServiceRegistryDisplayName(registry, service, t, localize) });
-    }
-    const agent = account.status === 'not_connected' && getAgentCore(agentId)?.connectedServices?.supportedServiceIds
-        .some(id => isItsOwn(parseQualifiedPluginContributionKey(readBuiltInLegacyConnectedAccountServiceKeyIngress(id)))) ? readSessionAgentLabel(session) : null;
-    return agent ? t('sessionWork.cameBack.person.yourAccount', { account: agent }) : null;
 }
 
 const styles = StyleSheet.create(theme => ({

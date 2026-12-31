@@ -38,3 +38,24 @@ export function readSessionInputPromptTitleTextV1(text: string): string {
 
 export const PAGE_EDITOR_NEEDS_CODE_OPEN = '<needs_code>';
 export const PAGE_EDITOR_NEEDS_CODE_CLOSE = '</needs_code>';
+
+/**
+ * How an Agent says that it answered the same thing before in this Discussion: a line with a link to the request it
+ * answered then, and one sentence on whether anything is newer. An ordinary link, so it also reads and opens where
+ * nothing else is known about it.
+ */
+export function answeredBeforeLinkV1(discussionId: string, requestMessageId: string): string {
+  return `/discussions/${encodeURIComponent(discussionId)}?messageId=${encodeURIComponent(requestMessageId)}`;
+}
+
+/** The request that was answered before and the sentence under it; null for every other answer. */
+export function readAnsweredBeforeV1(text: string, discussionId: string): Readonly<{ requestMessageId: string; newer: string }> | null {
+  const [, link, newer] = /^\s*\[[^\]\n]+\]\(([^)\s]+)\)[.:]?[^\S\n]*(?:\n([\s\S]*))?$/u.exec(text) ?? [];
+  const lead = answeredBeforeLinkV1(discussionId, '');
+  if (!link?.startsWith(lead) || link.length === lead.length) return null;
+  try {
+    return { requestMessageId: decodeURIComponent(link.slice(lead.length)), newer: newer?.trim() ?? '' };
+  } catch {
+    return null;
+  }
+}

@@ -1,3 +1,4 @@
+import { readAnsweredBeforeV1 } from './sessionInputPromptFramesV1.js';
 import { describe, expect, it } from 'vitest';
 import { PendingLocalIdSchema } from '../pending/pendingLocalId.js';
 import { SessionIdSchema, DiscussionIdSchema } from '../idsV1.js';
@@ -382,6 +383,24 @@ describe('session input prompt context V1', () => {
     // Only a returned answer is posted in the Discussion by itself.
     expect(rendered.includes('reply_delivery=')).toBe(mode === 'return');
     expect(block).not.toContain('reply_delivery=');
+  });
+
+  it('tells an Agent how to point a person to the answer it already gave, and reads that answer back', () => {
+    const render = (kind: 'person' | 'agent_session', mode: 'wait' | 'return' = 'return') => renderSessionInputContextBlockV1({
+      provenance: { v: 1, kind: 'host', producer: 'sessionAction' },
+      discussionRequest: { discussionId: 'discussion-1', messageId: 'question-2', throughSeq: 4, sender: { kind } },
+      replyObligation: { mode, sessionId: 'answerer', requestLocalId: 'request' },
+    });
+    // What the Agent writes is what the prompt showed it, with the earlier request's id in place of ID.
+    const shown = /\[[^\]]+\]\([^)]+\)/u.exec(render('person'))![0];
+    const written = `${shown.replace('ID', 'question-1')}\n\nNothing newer has come in since then.\n`;
+    expect(readAnsweredBeforeV1(written, 'discussion-1')).toEqual({ requestMessageId: 'question-1', newer: 'Nothing newer has come in since then.' });
+    // An answer that only mentions the earlier one, or points into another Discussion, is an ordinary answer.
+    expect(readAnsweredBeforeV1(`As I said: ${written}`, 'discussion-1')).toBeNull();
+    expect(readAnsweredBeforeV1(written, 'discussion-2')).toBeNull();
+    // Another Agent, or an asker who waits for the answer, gets the answer itself.
+    expect(render('agent_session')).not.toContain('answered_before=');
+    expect(render('person', 'wait')).not.toContain('answered_before=');
   });
 
   it('preserves all escaped Discussion context facts beyond the former block cutoff', () => {

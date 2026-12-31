@@ -15,12 +15,15 @@ export function ReplyQuote(props: Readonly<{
     source: HappierReplyQuoteSource;
     /** `passage` quotes the words alone, under the quote mark, where the surface names the source. */
     form?: 'reply' | 'passage';
+    /** The earlier answer an answer points to: its source over its words in the passage box, with this mark at the end. */
+    pointer?: IconName;
 }>) {
     const { theme } = useUnistyles();
     // A passage quotes the words alone in the shared passage box (lab T3-A), under the quote mark; a reply keeps its source mark.
     const passage = props.form === 'passage';
     const mark = passage ? 'quotes' : sourceMarks[props.kind];
-    return <HappierReplyQuote testID={props.testID} source={props.source} Text={QuoteText} form={props.form}
+    return <HappierReplyQuote testID={props.testID} source={props.source} Text={QuoteText} form={props.pointer ? 'full' : props.form} boxed={props.pointer !== undefined}
+        trailing={props.pointer ? <Icon name={props.pointer} size={ICON_SIZE.sm} color={theme.colors.text.secondary} /> : undefined}
         leading={mark ? <Icon name={mark} size={ICON_SIZE.sm} color={theme.colors.text.secondary} /> : undefined}
         colors={{ text: theme.colors.text.primary, secondaryText: theme.colors.text.secondary,
             border: theme.colors.border.default, focus: theme.colors.border.focus, passage: theme.colors.surface.inset }}
@@ -28,6 +31,6 @@ export function ReplyQuote(props: Readonly<{
 }
 
 function QuoteText(props: HappierReplyQuoteTextProps) {
-    return <Text testID={props.testID} variant="meta" emphasis={props.role === 'source' ? 'semiBold' : undefined}
+    return <Text testID={props.testID} variant={props.role === 'words' ? 'reading' : 'meta'} emphasis={props.role === 'source' || props.role === 'author' ? 'semiBold' : undefined}
         numberOfLines={props.numberOfLines} style={[{ color: props.color }, props.style]}>{props.children}</Text>;
 }

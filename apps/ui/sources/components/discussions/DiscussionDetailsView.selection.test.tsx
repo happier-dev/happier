@@ -93,6 +93,9 @@ const repositoryCreate = vi.hoisted(() =>
 const repositoryPost = vi.hoisted(() =>
   vi.fn(async () => ({ kind: 'failed', errorCode: 'test-stop' })),
 );
+const repositoryReply = vi.hoisted(() =>
+  vi.fn(async (): Promise<{ kind: string; errorCode?: string }> => ({ kind: 'failed', errorCode: 'discussion_read_denied' })),
+);
 const repositoryDismiss = vi.hoisted(() => vi.fn(() => true));
 const repositoryInviteMissing = vi.hoisted(() => vi.fn(async () => ({ kind: 'succeeded' })));
 const launchability = vi.hoisted(() => ({ current: true }));
@@ -380,6 +383,7 @@ vi.mock('@/sync/ops/discussions/discussionRepositoryRegistry', async (importOrig
       })),
       create: repositoryCreate,
       post: repositoryPost,
+      reply: repositoryReply,
       adoptPendingIntent: repositoryAdoptPendingIntent,
       dismissFailure: repositoryDismiss,
       inviteMissingAndRetry: repositoryInviteMissing,
@@ -1170,6 +1174,59 @@ describe('DiscussionDetailsView selection', () => {
       messages[0] = parent;
       messages[1] = reply;
       snapshot.threads['discussion-a'].messages = messages;
+    }
+  });
+
+  it('points an answer that was given before to the earlier one, says what is newer and asks again once', async () => {
+    const thread = snapshot.threads['discussion-a'];
+    const original = thread.messages;
+    const agent = original[1]!;
+    const { messageRef: _ref, ...base } = agent;
+    const row = (id: string, seq: number, text: string, answers: string | null, change: object = {}) => openedMessage({ ...base, id, seq, createdAt: seq,
+      content: { v: 1, parts: [{ t: 'text', text }] }, ...(answers ? { replyTarget: { kind: 'message', messageId: answers } } : {}), ...change });
+    const asked = (id: string, seq: number, text: string, answers: string | null = null) => row(id, seq, text, answers, { producerV1: null });
+    const pointer = '[I answered that before](/discussions/discussion-a?messageId=q1)\n\nNothing newer has come in since then.';
+    const messages = [asked('q1', 3, 'Why did orders fall?'),
+      // Another Agent answered the same question later: its answer is not the one that is meant.
+      row('a1', 4, 'As many visitors as before. **Fewer** of them bought.', 'q1'),
+      row('a1-other', 5, 'I think it was the weather.', 'q1', { producerV1: { v: 1, kind: 'agent', sessionId: 'session-other' } }),
+      asked('q2', 6, 'Did fewer people come?'), row('a2', 7, pointer, 'q2'),
+      asked('q3', 8, 'And were there fewer visitors?'), row('a3', 9, pointer.replace('q1', 'q2'), 'q3'),
+      asked('q4', 10, 'Something else'), row('a4', 11, pointer.replace('q1', 'gone'), 'q4')];
+    thread.messages = [...original, ...messages] as typeof original;
+    const view = <DiscussionDetailsView target={{ kind: 'discussion', address: { serverId: 'srv_discussion_selection_a' }, discussionId: 'discussion-a' }} active />;
+    readParticipants.mockResolvedValue({ kind: 'succeeded', value: DiscussionParticipantsListResponseV1Schema.parse({ discussionId: 'discussion-a',
+      ownerAccountId: 'viewer', access: 'owner', grants: [],
+      participants: [{ participant: { kind: 'session', sessionId: 'session-a' }, answerPolicy: 'when_addressed', createdAt: 1 }] }) });
+    try {
+      const screen = await renderScreen(view);
+      for (const id of ['a2', 'a3']) {
+        const quote = screen.findByTestId(`discussion-earlier-answer-${id}-quote.text`)?.props.children;
+        expect(quote).toBe('As many visitors as before. Fewer of them bought.');
+        expect(screen.findByTestId(`discussion-earlier-answer-${id}-newer`)?.props.children).toBe('Nothing newer has come in since then.');
+      }
+      // The earlier answer isn't here: the message stays readable as it was written.
+      expect(screen.findByTestId('discussion-earlier-answer-a4')).toBeNull();
+      await press(screen, 'discussion-earlier-answer-a2-quote');
+      expect(routerPush).toHaveBeenCalledWith(expect.stringContaining('messageId=a1'));
+
+      await press(screen, 'discussion-earlier-answer-a2-look-again');
+      await press(screen, 'discussion-earlier-answer-a2-look-again');
+      expect(screen.findByTestId('discussion-earlier-answer-a2-look-again-failure')).not.toBeNull();
+      const sent = repositoryReply.mock.calls as unknown as Array<[Record<string, unknown>]>;
+      expect(sent).toHaveLength(2);
+      expect(sent[1]![0]).toEqual(sent[0]![0]);
+      expect(sent[0]![0]).toMatchObject({ discussionId: 'discussion-a', replyTarget: { kind: 'message', messageId: 'a2' },
+        content: { parts: [{ t: 'mention', participant: { kind: 'session', sessionId: 'session-a' } }, { t: 'text' }] } });
+
+      thread.messages = [...thread.messages, asked('again', 12, 'Please look at this again.', 'a2')] as typeof original;
+      await screen.update(<DiscussionDetailsView {...view.props} />);
+      expect(screen.findByTestId('discussion-earlier-answer-a2-quote')).not.toBeNull();
+      expect(screen.findByTestId('discussion-earlier-answer-a2-look-again')).toBeNull();
+      expect(screen.findByTestId('discussion-earlier-answer-a3-look-again')).not.toBeNull();
+    } finally {
+      thread.messages = original;
+      repositoryReply.mockClear();
     }
   });
 

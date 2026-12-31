@@ -211,6 +211,12 @@ An agent may still be waiting, unavailable, failed, stopped, or have passed.
 an empty successful reply. A permission request must be handled through the
 owning Session’s normal request surface, by someone entitled to decide it.
 
+In unreleased 0.3 source, an agent that is asked something it already answered
+in the same Discussion can point to that answer instead of working it out again.
+Its message shows the earlier answer and says whether anything newer has come
+in. Select **Look again** to ask the same agent for a new answer. This sends one
+ordinary message, which the agent's account pays for as usual.
+
 Happier binds a question to the Discussion context through that message.
 The development work has not yet established independent answers for every
 reused native Session, especially one already exposed to a later peer answer.

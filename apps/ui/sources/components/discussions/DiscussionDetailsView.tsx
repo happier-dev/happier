@@ -115,6 +115,7 @@ import { MessageQuickReactionPopover, MessageReactionPickerPopover, MessageReact
 import { resolveMessageReactorPresentation } from '@/components/sessions/transcript/reactions/messageReactorPresentation';
 import { DISCUSSION_QUICK_REACTIONS } from '@/components/expressions/quickReactions';
 import { DiscussionCheckInBanner } from './DiscussionCheckInBanner';
+import { DiscussionEarlierAnswer, readDiscussionEarlierAnswer } from './DiscussionEarlierAnswer';
 import { DiscussionReplySendToSession } from './DiscussionReplySendToSession';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { useSessionExecutionRunLaunchability } from '@/hooks/session/useSessionExecutionRunLaunchability';
@@ -224,7 +225,7 @@ import { answerPolicyLabel } from './discussionAnswerPolicyLabels';
 import { collectDiscussionRosterPeopleAccountIds, DiscussionAgentsPanel, DiscussionParticipantsPanel, DiscussionParticipantsPopover, DiscussionRosterFaces, formatDiscussionRosterLine, ParticipantAgentMark, summarizeDiscussionRoster } from '@/components/discussions/DiscussionParticipantsPopover';
 import { readDiscussionAnchorArtifactIdV1 } from '@happier-dev/protocol/discussions/artifactCommentRecipientsV1';
 import { discussionAllowsDefaultResponderV1 } from '@happier-dev/protocol/discussions/settings';
-import { DiscussionRoomReplyPolicyV1Schema } from '@happier-dev/protocol/discussions/participants';
+import { discussionParticipantCanAnswerV1, DiscussionRoomReplyPolicyV1Schema } from '@happier-dev/protocol/discussions/participants';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { DiscussionInviteButton, DiscussionParticipantOperationLine, type DiscussionInviteHandle } from '@/components/discussions/DiscussionInviteSheet';
 import { carryDraftDiscussionAgents, readCrewDraftLaunch, useDraftDiscussionAgents, useInviteDraftDiscussionAgents } from './draftDiscussionAgents';
@@ -2109,12 +2110,21 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
             ? workflowInvocations.byInvocationId.get(workflow.runId)?.get(workflow.invocationRecordId) : undefined;
         const asked = discussion.archivedAt === null && discussion.capabilities.postMessages && isCommittedDisplayMessage(item.message)
             ? readOpenedAskedRequest(item.message, props.scope.accountId) : null;
+        const earlier = isCommittedDisplayMessage(item.message) ? readDiscussionEarlierAnswer(item.message, messages) : null;
+        // It can be asked while it still answers here, once: the message that asks it again then stands under this one.
+        const canLookAgain = earlier !== null && discussion.archivedAt === null && discussion.capabilities.postMessages
+            && !archivedSessionIds.has(earlier.sessionId)
+            && (!roster || roster.participants.some(row => discussionParticipantSessionId(row) === earlier.sessionId && discussionParticipantCanAnswerV1(row.answerPolicy)))
+            && !messages.some(({ replyTarget }) => replyTarget?.kind === 'message' && replyTarget.messageId === item.message.id);
         return <DiscussionMessageRow
             askedRequest={asked && isCommittedDisplayMessage(item.message) && !isAnswered(item.message) ? asked : null}
             workflowRetry={workflowRun && invocation ? <DiscussionWorkflowInvocationRetry messageId={item.message.id}
                 run={workflowRun} invocation={invocation} accountLifetime={props.accountLifetime}
                 canEdit={canEditRun(workflowRun.id)} /> : undefined}
             message={item.message}
+            earlierAnswer={earlier ? <DiscussionEarlierAnswer scope={props.scope} message={{ id: item.message.id, discussionId }} sessionId={earlier.sessionId}
+                answer={{ id: earlier.answer.id, createdAt: earlier.answer.createdAt, text: textOf(earlier.answer, resolveAccountLabel, resolveSessionLabel) }}
+                newer={earlier.newer} onOpenMessage={openQuotedMessage} repository={canLookAgain ? repository : undefined} /> : undefined}
             parentMessage={parentMessage}
             quotedAnswerSpeaker={item.message.seq === 1 ? quotedSpeaker : null}
             anchor={item.message.seq === 1 ? discussion.anchor : null}
@@ -2542,6 +2552,8 @@ const DiscussionMessageRow = React.memo((props: Readonly<{
     message: DiscussionDisplayMessage;
     /** Somebody asks this person and still waits: the message is the form to answer it. */
     askedRequest: AskedRequest | null;
+    /** Takes the words' place when they only point to what the same Agent answered before. */
+    earlierAnswer?: React.ReactNode;
     workflowRetry?: React.ReactNode;
     /** P3: the page's Send-to-Session row for a finished agent reply (CL-B owns it); absent where it can't send. */
     renderReplySend?: (message: DiscussionDisplayMessage, placement: Readonly<{ shown: boolean; returned: boolean; sendRequested: boolean }>) => React.ReactNode;
@@ -2850,7 +2862,7 @@ const DiscussionMessageRow = React.memo((props: Readonly<{
                     <AskedRequestForm serverId={props.serverId} accountId={props.viewerAccountId} discussionId={message.discussionId} messageId={message.id}
                         request={props.askedRequest} name={speaker} />
                 </View>
-                : renderContent(message)}
+                : props.earlierAnswer ?? renderContent(message)}
             {committedAttachments ? <DiscussionMessageAttachments reader={props.attachmentReader} messageId={message.id}
                 attachments={attachments} removedAttachments={message.removedAttachments} photos={forwardedGuest !== null} /> : null}
             {reactionPills.length > 0 ? <View ref={reactorsAnchorRef} collapsable={false}>

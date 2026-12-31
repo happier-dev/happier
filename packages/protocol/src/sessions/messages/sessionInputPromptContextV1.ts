@@ -5,7 +5,7 @@ import { BrowserContextMessagePayloadV1Schema, type BrowserContextMessagePayload
 import { ARTIFACT_GET_ACTION_ID_V1 } from '../../artifacts/artifactActionIdsV1.js';
 import { DEPLOYMENT_VERSION_LIST_ACTION_ID_V1, DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1 } from '../../deployments/deploymentActionIdsV1.js';
 import { PageEditorDraftPromptContextV1Schema, type PageEditorDraftPromptContextV1 } from '../../deployments/deploymentVersionsV1.js';
-import { INPUT_CONTEXT_CLOSE, INPUT_CONTEXT_OPEN, PAGE_EDITOR_NEEDS_CODE_CLOSE, PAGE_EDITOR_NEEDS_CODE_OPEN, readLeadingInputContextSuffix } from './sessionInputPromptFramesV1.js';
+import { answeredBeforeLinkV1, INPUT_CONTEXT_CLOSE, INPUT_CONTEXT_OPEN, PAGE_EDITOR_NEEDS_CODE_CLOSE, PAGE_EDITOR_NEEDS_CODE_OPEN, readLeadingInputContextSuffix } from './sessionInputPromptFramesV1.js';
 export { readSessionInputPromptTitleTextV1 } from './sessionInputPromptFramesV1.js';
 
 import { SessionIdSchema } from '../idsV1.js';
@@ -244,6 +244,11 @@ export function renderSessionInputContextBlockV1(params: Readonly<{
       'reply_fallback="turn_final"');
     // Without this an agent also files the same answer through the reply Action, which asks the person who just asked.
     if (params.discussionRequest && obligation.mode === 'return') lines.push('reply_delivery="Your final answer is posted in this Discussion. Write it as your answer; do not call an Action to post it."');
+    if (params.discussionRequest?.sender.kind === 'person' && obligation.mode === 'return') lines.push(`answered_before=${encodeContextIdentifier(
+      'If you already answered the same thing in this Discussion, check whether anything newer changes that answer. If nothing does, do not work it out again or repeat it. '
+      + `Your final answer is then only two lines, in the language of the request: [I answered that before](${answeredBeforeLinkV1(params.discussionRequest.discussionId, 'ID')}), `
+      + 'where ID is the discussion_message_id of the request you answered then, and under it one short sentence saying whether anything newer has come in. '
+      + 'Answer anew if something newer changes it, or if you are asked to look again.')}`);
   }
   if (provenance.kind === 'automation') {
     lines.push(`automation_id=${encodeContextIdentifier(provenance.automationId)}`);
