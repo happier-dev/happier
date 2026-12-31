@@ -1275,7 +1275,7 @@ export async function openCodexNativeAppServerConversation(
           : {}),
       });
     }
-    if (session?.request.kind === 'create' && !request.backgroundTask) {
+    if (session?.request.kind === 'create' && request.backgroundTask !== true) {
       // Persist the zero-turn thread for attachment and later inactive controls.
       await runtime.prepareProviderCliAttach();
     }

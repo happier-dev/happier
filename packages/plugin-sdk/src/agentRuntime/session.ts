@@ -783,9 +783,10 @@ export type AgentSessionOpenRequest =
     /** Conversation carriers omit project instructions and automatic skill catalogs.
      * Advisory prompt delivery only; omission preserves the Agent's coding defaults. */
     promptProfile?: 'conversation';
-    /** Happier's own small text task (a title, a commit message). Its empty tool list asks for
-     * plain text; it is no limit that a person set. Omission keeps the list a limit to enforce. */
-    backgroundTask?: true;
+    /** The host's own text task. The empty tool list requests plain text. Without the mark,
+     * providers must enforce the requested tool limit. True marks a short task whose native thread
+     * may be ephemeral; 'retained' keeps the normal conversation lifetime and continuation. */
+    backgroundTask?: true | 'retained';
     /** Machine-local arguments authored for this Session's native CLI. Treat values as private launch data. */
     nativeArgs?: readonly string[];
     launchEnvironment?: AgentLaunchEnvironment;

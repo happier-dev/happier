@@ -6,6 +6,7 @@ import {
     createCodexInjectedMcpServerKey,
     isFirstPartyHappierMcpBridgeServerName,
 } from '../../../mcp/serverKeys.js';
+import { isCodexTextOnlyToolRestriction } from '../client/toolRestriction.js';
 import { readCodexAppServerStartupRpcTimeoutMs } from '../client/timeout.js';
 import { buildCodexReasoningSummaryConfig, type CodexReasoningSummaries } from '../../../../agentSettings/reasoningSummaries.js';
 import { readCodexMcpServerKeysFromConfigToml, readCodexShellIncludeOnlyFromConfigToml } from '../../../mcp/configServers.js';
@@ -54,8 +55,7 @@ export function listCodexAppServerMcpServerNames(
     mcpServers: Readonly<Record<string, CodexAppServerMcpServerConfig>>,
     configuration?: CodexToolRestrictionConfiguration,
 ): string[] {
-    return configuration?.unlistedTools === 'deny' && configuration.allowedTools?.length === 0
-        ? [] : Object.keys(mcpServers);
+    return isCodexTextOnlyToolRestriction(configuration) ? [] : Object.keys(mcpServers);
 }
 
 function buildCodexUnlistedToolConfigRecord(configuration?: CodexToolRestrictionConfiguration): Record<string, JsonValue> {
@@ -77,6 +77,7 @@ function buildCodexUnlistedToolConfigRecord(configuration?: CodexToolRestriction
         'features.code_mode.excluded_tool_namespaces': ['functions'],
         'features.image_generation': false,
         'features.hooks': false,
+        ...(isCodexTextOnlyToolRestriction(configuration) ? { 'skills.include_instructions': false } : {}),
         notify: [],
         'features.workspace_dependencies': false,
         approval_policy: policy.approvalPolicy,

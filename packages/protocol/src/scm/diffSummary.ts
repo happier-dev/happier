@@ -309,7 +309,7 @@ export const ScmDiffSummaryFailureReasonCodeSchema = lazyZodSchema(() => z.union
   z.enum(['generation_cancelled', 'invalid_output', 'RPC_CLIENT_NOT_AVAILABLE', 'DIFF_UNAVAILABLE', 'MODEL_UNAVAILABLE', 'SUMMARY_FAILED',
     'action_failed', 'approval_required', 'provider_input_too_large', 'provider_request_rejected', 'agent_context_window_exceeded', 'FreeUsageLimitError',
     // Auto found nothing ready on the Session's (or default) Agent.
-    'LLM_TASK_RUNNER_UNAVAILABLE', 'native_sign_in_required']),
+    'LLM_TASK_RUNNER_UNAVAILABLE', 'native_sign_in_required', 'codex_tool_restriction_unsupported_runtime']),
 ]));
 
 function progress<T extends z.ZodMiniType>(value: T) {

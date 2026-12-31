@@ -17783,13 +17783,19 @@ single literal with no nested object or unknown-field preservation. Matching
 host and Codex source reload together under the unpublished 0.3 direct cut;
 there is no wire epoch, package version, capability or persisted-format change.
 
-Unreleased 0.3 in-process Session and Run open requests add optional
-`backgroundTask: true`. The Run host sets it for Happier's own bounded text tasks
+Unreleased 0.3 in-process Session and Run open requests add the optional
+`backgroundTask` mark. The Run host sets it for Happier's own bounded text tasks
 (Session title, dictation cleanup, commit message, memory hints, deployment suggestion,
 summary of an older Session), read once by `readExecutionRunOwnTaskIdV1`. The last two are new
 `intentInput.taskId` values: an older daemon refuses them, so update it before the App.
-The mark says that the empty tool list is no limit a person set. Only the Codex adapter reads it; an adapter that ignores it keeps treating the
-list as a limit, so an older Codex plugin refuses these tasks as before.
+The Run host sets `backgroundTask: 'retained'` for a captured change comparison
+that requests text only and has no separately admitted tool denial. Codex uses
+the same read-only, no-approval launch for both marks. The bounded form
+(`true`) may open an ephemeral native thread. The retained form keeps normal
+thread persistence and resume. Adapters that ignore the mark retain their tool
+restriction checks. The SDK request remains closed with no nested shape change
+or wire epoch, capability, or persisted field. The host and adapter ship together
+in the unpublished 0.3 direct cut.
 
 Unreleased 0.3 in-process `ExecService` adds optional `readEnvironment(keys)`.
 The invocation factory captures the existing Session environment reference;

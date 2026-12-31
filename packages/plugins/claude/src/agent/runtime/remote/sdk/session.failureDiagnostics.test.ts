@@ -828,6 +828,40 @@ describe('Claude SDK turn failure diagnostics', () => {
         } finally { await conversation.dispose(); }
     });
 
+    it('sends the selected Claude Fast speed on a retained text Run', async () => {
+        const model = 'claude-opus-5-5';
+        const sdk = createSdkExecFixture({ initializeModels: [{ value: model, supportsFastMode: true }] });
+        const exec = createDetachedClaudeExec(sdk);
+        const boundary = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service);
+        const signal = new AbortController().signal;
+        const runtime = createClaudeAgentRuntime({
+            plugin: { id: 'happier.agent.claude', version: '0.0.0' }, agent: { id: 'claude' }, signal,
+        });
+        const runId = 'claude-retained-speed';
+        const conversation = await runtime.sessions.open({
+            kind: 'create', runId, cwd: '/tmp/claude-diagnostics',
+            profile: { pluginId: 'happier.agent.claude', localId: 'claude' }, input: { text: 'explain changes' },
+            backgroundTask: 'retained',
+            configuration: AgentSessionConfigurationSnapshotV1Schema.parse({
+                mode: { value: null, updatedAtMs: 1 }, model: { value: model, updatedAtMs: 1 },
+                permissionIntent: { value: 'read-only', updatedAtMs: 1 },
+                allowedTools: [], unlistedTools: 'deny',
+                options: { service_tier: { value: 'fast', updatedAtMs: 1 } },
+            }),
+        }, {
+            services: { exec, logger: boundary.logger, settings: boundary.settings, storage: boundary.storage, interactions: {} },
+            signal, scope: { kind: 'execution_run', executionRunId: runId }, executionRun: { id: runId, services: {} },
+        } as unknown as AgentExecutionRunRuntimeContextV1);
+        try {
+            await conversation.send({ inputIds: ['input'], input: { text: 'explain changes' },
+                delivery: { kind: 'newTurn', turnId: 'turn' } });
+            await vi.waitFor(() => expect(sdk.written).toContainEqual(expect.objectContaining({ type: 'user' })));
+            expect(sdk.written).toContainEqual(expect.objectContaining({
+                type: 'control_request', request: { subtype: 'apply_flag_settings', settings: { fastMode: true } },
+            }));
+        } finally { await conversation.dispose(); }
+    });
+
     it.each([
         {
             failure: { type: 'result', subtype: 'error_during_execution', is_error: true,

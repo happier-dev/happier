@@ -107,7 +107,7 @@ import {
 } from './client/timeout.js';
 import { readCodexMcpServerKeysFromConfigToml } from '../../mcp/configServers.js';
 import { assignInjectedServerKeys, buildCodexAppServerConfigOverrides, buildCodexNativeHelperConfig, buildCodexPromptProfileConfig, buildCodexUserMcpServerDisableConfig, resolveCodexHostFunctionNamespace, listCodexAppServerMcpServerNames } from './config/overrides.js';
-import { mustProveCodexToolRestriction } from './client/toolRestriction.js';
+import { isCodexTextOnlyToolRestriction, mustProveCodexToolRestriction } from './client/toolRestriction.js';
 import type { CodexCodeModePreference } from './config/overrides.js';
 import { requestWithPermissionFallback } from './threadOpen.js';
 import { isFirstPartyHappierMcpBridgeServerName, resolveCodexMcpWireServerName } from '../../mcp/serverKeys.js';
@@ -1047,8 +1047,10 @@ export function createCodexAppServerRuntime(
   let client: DisposableCodexAppServerClient | null = null;
   /** The current client's Session config overrides, bound on every thread/start and thread/resume. */
   let clientThreadConfig: Record<string, JsonValue> = {};
-  let currentSkills = params.skills;
-  let skillsDelivered = params.appServerTransport === 'daemonProxy' || params.skills ? false : undefined;
+  // Keep native disable entries in the launch config while withholding host skill roots from text tasks.
+  const withholdSkills = isCodexTextOnlyToolRestriction(params.toolRestriction);
+  let currentSkills = withholdSkills ? undefined : params.skills;
+  let skillsDelivered = !withholdSkills && (params.appServerTransport === 'daemonProxy' || currentSkills) ? false : undefined;
   let handleAsyncQuestionNotification: ((raw: unknown) => boolean) | null = null;
   let threadId: string | null = readExactCodexProviderSessionId(params.initialProviderSessionId);
   let goalObservationState: 'reading' | 'unobserved' | 'observed' = 'reading';
@@ -4735,7 +4737,9 @@ export function createCodexAppServerRuntime(
         cwd: params.directory,
       });
     },
-    async prepareSkillDelivery() { await ensureClient(); },
+    async prepareSkillDelivery() {
+      if (currentSkills) await ensureClient();
+    },
     async refreshSkills(request, options) {
       options?.signal?.throwIfAborted();
       if (params.appServerTransport === 'daemonProxy') {

@@ -1938,7 +1938,7 @@ async function openClaudeNativeAgentSdkConversation(input: ClaudeNativeSdkOpenIn
   const speedChoice = request.configuration?.options[CLAUDE_SPEED_OPTION_ID];
   // Attached Runs use a Session-shaped context but still carry a single admitted launch choice.
   const isRun = input.scope === 'execution_run' || Boolean(input.context.session.executionRunId);
-  const initialSpeed = providerModel || launchSettings.providerSettingsEnv || request.backgroundTask
+  const initialSpeed = providerModel || launchSettings.providerSettingsEnv || request.backgroundTask === true
     ? undefined
     : speedChoice && (isRun || speedChoice.updatedAtMs >= (request.configuration?.model.updatedAtMs ?? 0))
       ? readClaudeSpeed(speedChoice.value) ?? 'standard' : 'standard';

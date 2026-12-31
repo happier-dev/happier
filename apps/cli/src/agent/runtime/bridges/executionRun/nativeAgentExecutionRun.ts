@@ -1102,7 +1102,14 @@ export function buildLaunchEnvironment(
 }
 
 function markBackgroundTask(options: CreateCliExecutionRunBackendParams): Pick<AgentSessionOpenRequest, 'backgroundTask'> {
-    return options.start && readExecutionRunOwnTaskIdV1(options.start) ? { backgroundTask: true } : {};
+    const start = options.start;
+    if (!start) return {};
+    if (readExecutionRunOwnTaskIdV1(start)) return { backgroundTask: true };
+    // A comparison with investigation disabled asks for text. A separately admitted tool policy still needs proof.
+    if (start.intent === 'scm_diff_summary' && options.permissionMode === 'no_tools' && start.unlistedTools !== 'deny') {
+        return { backgroundTask: 'retained' };
+    }
+    return {};
 }
 
 /**

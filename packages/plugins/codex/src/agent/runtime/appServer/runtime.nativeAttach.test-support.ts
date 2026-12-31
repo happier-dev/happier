@@ -98,7 +98,7 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
   failResume(message: string, code?: number, data?: unknown): void;
   emitNotification(method: string, params: Record<string, unknown>): void;
   startGoalTurn(threadId: string): Readonly<{ settings: Record<string, unknown>; turnId: string }>;
-  requestNativeTool(params: Record<string, unknown>): Promise<Record<string, unknown>>;
+  requestNativeTool(params: Record<string, unknown>, method?: string): Promise<Record<string, unknown>>;
   failNextRevert(outcome: 'methodNotFound' | 'applied' | 'notApplied'): void;
   openConfiguredSession(providerSessionId?: string, mcpServers?: AgentSessionOpenRequest['mcpServers']): Promise<AgentSessionRuntime>;
   openConfiguredRun(providerSessionId?: string): Promise<AgentExecutionRunConversationRuntimeV1>;
@@ -251,7 +251,7 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
   const nativeServers = new Set([ws]);
   let sessionSocket: WebSocket | undefined;
   let nativeToolRequestId = 0;
-  const requestNativeTool = (params: Record<string, unknown>): Promise<Record<string, unknown>> => {
+  const requestNativeTool = (params: Record<string, unknown>, method = 'item/tool/call'): Promise<Record<string, unknown>> => {
     const socket = sessionSocket;
     if (!socket) throw new Error('No native Session socket has opened a thread');
     const id = `fixture-dynamic-tool-${++nativeToolRequestId}`;
@@ -263,7 +263,7 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
         resolve(response);
       };
       socket.on('message', onMessage);
-      socket.send(JSON.stringify({ id, method: 'item/tool/call', params }));
+      socket.send(JSON.stringify({ id, method, params }));
     });
   };
   const turns: Array<{ id: string; status: string }> = [];
