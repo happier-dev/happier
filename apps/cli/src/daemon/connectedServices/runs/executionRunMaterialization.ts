@@ -550,7 +550,7 @@ export function createExecutionRunConnectedServicesBridge(
         return previousEntry ? await cleanupEntry(previousEntry) : true;
     };
 
-    const unregisterPreservedRecoveryTarget = async (entry: RunReleaseEntry | null): Promise<void> => {
+    const unregisterPreservedRecoveryTarget = async (entry: RunReleaseEntry | null | undefined): Promise<void> => {
         if (!entry?.targetsMayBeRegistered) return;
         entry.targetsMayBeRegistered = false;
         await deps.unregisterRunTargets(entry.runKey);
