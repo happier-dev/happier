@@ -851,7 +851,8 @@ describe('admitted targeted-operation currentness through production Actions', (
             input: { sessionIds },
         });
         const failures = ['foreign', 'missing'].map(sessionId => ({ sessionId,
-            result: { ok: false, errorCode: 'session_target_unavailable', error: 'session_target_unavailable' } }));
+            result: { ok: false, errorCode: 'session_target_unavailable', error: 'session_target_unavailable',
+                ...(sessionId === 'missing' ? { details: { cause: 'session_not_found' } } : {}) } }));
         try {
             await expect(execute(['healthy', 'foreign', 'missing', 'healthy'])).resolves.toEqual({
                 matched: true, result: { ok: true, result: { kind: 'sessionReadSet', result: { sessionIds: ['healthy'] }, failures } },

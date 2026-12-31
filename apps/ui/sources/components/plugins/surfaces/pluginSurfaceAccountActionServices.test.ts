@@ -1206,7 +1206,8 @@ describe('Account Action targeted-contribution services', () => {
                 const snapshot = await observation.readCurrent();
                 const operation = snapshot.contributions[0]!.operations.readSessions;
                 const failures = ['foreign', 'missing'].map(sessionId => ({ sessionId,
-                    result: { ok: false, errorCode: 'session_target_unavailable', error: 'session_target_unavailable' } }));
+                    result: { ok: false, errorCode: 'session_target_unavailable', error: 'session_target_unavailable',
+                        ...(sessionId === 'missing' ? { details: { cause: 'session_not_found' } } : {}) } }));
                 await expect(owner.services.actions.executeAdmittedTargetedOperation(operation, { sessionIds: ['healthy', 'foreign', 'missing'] }))
                     .resolves.toEqual({ kind: 'sessionReadSet', result: { accepted: ['healthy'] }, failures });
                 await expect(owner.services.actions.executeAdmittedTargetedOperation(operation, { sessionIds: ['foreign', 'missing'] }))

@@ -69,9 +69,10 @@ it('admits each exact Session in a contributed read set once and preserves reada
   expect(reads).toEqual([{ input: { sessionIds: ['a', 'b'] }, targets, lookups: ['a', 'foreign', 'missing', 'b'] }]);
   expect(lookups).toEqual(['a', 'foreign', 'missing', 'b']);
   const unavailable = { ok: false, errorCode: 'session_target_unavailable', error: 'session_target_unavailable' };
+  const absent = { ...unavailable, details: { cause: 'session_not_found' } };
   expect(result).toEqual({ ok: true, result: { kind: 'sessionReadSet',
     result: { slices: [{ sessionId: 'a', value: 1 }, { sessionId: 'b', value: 2 }] },
-    failures: [{ sessionId: 'foreign', result: unavailable }, { sessionId: 'missing', result: unavailable }],
+    failures: [{ sessionId: 'foreign', result: unavailable }, { sessionId: 'missing', result: absent }],
   } });
 
   const entryInput = { localRef: 'pull-request:7' };

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { InternalTaskListOutputSchema } from '@happier-dev/protocol/actions/internalTaskActions';
-import { projectDetailTaskLinks } from '../../internalTasks/source.js';
+import { projectDetailTaskLinks, readInternalTaskList } from '../../internalTasks/source.js';
 import {
   TriageFixPullRequestV1Schema,
   TriagePullRequestStatusV1Schema,
@@ -317,6 +317,30 @@ describe('the issue fix’s admitted Task return', () => {
       id: 'ongoing', title: 'More work', done: false, state: 'started',
       createdAt: 12, updatedAt: 20, version: 2, links: [{ url: issueUrl }],
     }], fixes(merged))).toBe(false);
+  });
+
+  it('uses the authorized Task list to offer closure after manual Done with a merged fix', async () => {
+    const manual = { id: 'manual', title: 'Reviewed by a person', done: true, state: 'completed',
+      createdAt: 12, updatedAt: 20, version: 2, about: issueRef };
+    const canceled = { ...manual, id: 'canceled', done: false, state: 'canceled' };
+    const ongoing = { ...manual, id: 'ongoing', done: false, state: 'started' };
+    const merged = { ...fix('48', 'merged'), sourceContext: {
+      sourceInstanceId: fixture.configuredInstance.instance.sourceInstanceId,
+      lastKnownLocator: { ...fixture.detailInput.observation.locator, webUrl: fixUrl },
+    } };
+    const advise = async (tasks: unknown[], fixRead = fixes(merged)) => {
+      const pass = await readInternalTaskList({ signal: new AbortController().signal, services: {
+        actions: { execute: async () => authorizedList(tasks) },
+      } });
+      return projectTriageDeliveryFacts({
+        header: header('issue', 'active'), fixes: fixRead,
+        issueEndings: projectDetailTaskLinks(pass, issueUrl, issueRef).issueEndings,
+      }).suggestSourceCompletion;
+    };
+    expect(await advise([canceled])).toBe(false);
+    expect(await advise([manual, ongoing])).toBe(false);
+    expect(await advise([manual], fixes(merged, fix('49', 'open')))).toBe(false);
+    expect(await advise([manual])).toBe(true);
   });
 
   it('ignores canceled Tasks and requires at least one completed Task', () => {

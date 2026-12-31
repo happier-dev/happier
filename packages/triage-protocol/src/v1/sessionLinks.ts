@@ -87,19 +87,24 @@ function isRecord(value: unknown): value is Record<string, unknown> {
     return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+type SessionReadSetRefusal = Extract<TriageSourceSessionLinksSliceV1, { kind: 'complete' | 'failed' }>;
+
 /** The host owns admission and validates its refusal envelope at the Action boundary. */
 export function readTriageSessionSetEnvelopeV1(value: unknown): {
     result: unknown;
-    refusals: ReadonlyMap<string, 'session_target_unavailable'>;
+    refusals: ReadonlyMap<string, SessionReadSetRefusal>;
 } {
-    const refusals = new Map<string, 'session_target_unavailable'>();
+    const refusals = new Map<string, SessionReadSetRefusal>();
     if (!isRecord(value) || value.kind !== 'sessionReadSet' || !Array.isArray(value.failures)) {
         return { result: value, refusals };
     }
     for (const failure of value.failures) {
         if (isRecord(failure) && typeof failure.sessionId === 'string' && isRecord(failure.result)
-            && failure.result.errorCode === 'session_target_unavailable') {
-            refusals.set(failure.sessionId, failure.result.errorCode);
+            && failure.result.ok === false && failure.result.errorCode === 'session_target_unavailable') {
+            const { errorCode, details } = failure.result;
+            refusals.set(failure.sessionId, isRecord(details) && details.cause === 'session_not_found'
+                ? { kind: 'complete', links: [] }
+                : { kind: 'failed', failure: { class: 'permission', code: errorCode } });
         }
     }
     return { result: value.result, refusals };
@@ -120,10 +125,8 @@ export function resolveTriageSourceSessionLinkSlicesV1(
     }
     return { kind: 'sessionSet', slices: [...new Set(sessionIds)].map(id => {
         const sessionId = SessionIdSchema.parse(id);
-        const code = refusals.get(sessionId);
-        const result: TriageSourceSessionLinksSliceV1 = code !== undefined
-            ? { kind: 'failed', failure: { class: 'permission', code } }
-            : bySession.get(sessionId) ?? { kind: 'failed', failure: { class: 'transient', code: 'sessionLinksIncomplete' } };
+        const result: TriageSourceSessionLinksSliceV1 = refusals.get(sessionId) ?? bySession.get(sessionId)
+            ?? { kind: 'failed', failure: { class: 'transient', code: 'sessionLinksIncomplete' } };
         return { sessionId, result };
     }) };
 }

@@ -160,18 +160,23 @@ describe('GitHub PR source relationship adapter', () => {
 
   it('projects a mixed read-set with one Channels call, leaving foreign and out-of-set links hidden', async () => {
     const state = fixture(() => ({ kind: 'sessionReadSet',
-      result: { kind: 'relations', links: [state.relation, { ...state.relation, sessionId: 'outside' }],
+      result: { kind: 'relations', links: [state.relation, { ...state.relation, sessionId: 'outside' }, { ...state.relation, sessionId: 'absent' }],
         failures: [{ sessionId: 'unreadable', code: 'channels_pr_link_connection_missing', requestId: 'pr-relation-request' }] },
-      failures: [{ sessionId: 'refused', result: { ok: false, errorCode: 'session_target_unavailable', error: 'session_target_unavailable' } }],
+      failures: [
+        { sessionId: 'refused', result: { ok: false, errorCode: 'session_target_unavailable', error: 'session_target_unavailable' } },
+        { sessionId: 'absent', result: { ok: false, errorCode: 'session_target_unavailable', error: 'session_target_unavailable',
+          details: { cause: 'session_not_found' } } },
+      ],
     }));
     const result = await readGithubTriageSessionLinks({ v: 1, instance: state.instance,
-      sessionIds: ['session-1', 'empty', 'refused', 'unreadable', 'session-1'] }, state.context);
+      sessionIds: ['session-1', 'empty', 'refused', 'absent', 'unreadable', 'session-1'] }, state.context);
     expect(state.calls).toEqual([{ kind: 'readRelations', credentialRef: GITHUB_TEST_ACCOUNT,
-      sessionIds: ['session-1', 'empty', 'refused', 'unreadable'] }]);
+      sessionIds: ['session-1', 'empty', 'refused', 'absent', 'unreadable'] }]);
     expect(result).toMatchObject({ kind: 'sessionSet', slices: [
       { sessionId: 'session-1', result: { kind: 'complete', links: [{ localRef: state.localRef, sessionId: 'session-1', linkedAtMs: 42 }] } },
       { sessionId: 'empty', result: { kind: 'complete', links: [] } },
       { sessionId: 'refused', result: { kind: 'failed', failure: { class: 'permission', code: 'session_target_unavailable' } } },
+      { sessionId: 'absent', result: { kind: 'complete', links: [] } },
       { sessionId: 'unreadable', result: { kind: 'failed', failure: { class: 'transient', code: 'channels_pr_link_connection_missing', requestId: 'pr-relation-request' } } },
     ] });
   });

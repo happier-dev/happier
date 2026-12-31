@@ -195,8 +195,7 @@ export function projectDetailTaskLinks(pass: TaskList | null, webUrl: string | u
       ? handoff : undefined;
     if ((isAbout || linked) && task.state !== 'canceled') {
       issueEndings.push({
-        completed: task.state === 'completed' && lastReturned !== undefined
-          && (handoff === undefined || currentHandoff !== undefined),
+        completed: task.state === 'completed' && (handoff === undefined || currentHandoff !== undefined),
         ...(currentHandoff === undefined ? {} : { pullRequestUrl: currentHandoff.prRef.url }),
       });
     }

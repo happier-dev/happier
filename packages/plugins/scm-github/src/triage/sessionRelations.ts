@@ -147,12 +147,10 @@ async function readSessionLinks(input: unknown, signal: AbortSignal, execute: Re
       kind: 'failed', failure: { class: 'transient', code: failure.code,
         ...(failure.requestId === undefined ? {} : { requestId: failure.requestId }) },
     });
-    for (const [sessionId, code] of refusals) failures.set(sessionId, {
-      kind: 'failed', failure: { class: 'permission', code },
-    });
     type Link = Extract<TriageSourceSessionLinksSliceV1, { kind: 'complete' }>['links'][number];
     const links = new Map<string, Link>();
     for (const relation of relations?.links ?? []) {
+      if (refusals.has(relation.sessionId)) continue;
       const request = prepared.request;
       if ('pullRequest' in request && (relation.repositoryId !== request.pullRequest.repositoryId
         || relation.pullRequest.number !== request.pullRequest.number)) return unavailable;
@@ -182,7 +180,7 @@ async function readSessionLinks(input: unknown, signal: AbortSignal, execute: Re
       else current.push(link);
     }
     return { kind: 'sessionSet', slices: ids.map(sessionId => ({ sessionId,
-      result: failures.get(sessionId) ?? (relations === undefined ? unavailable : { kind: 'complete', links: bySession.get(sessionId) ?? [] }),
+      result: refusals.get(sessionId) ?? failures.get(sessionId) ?? (relations === undefined ? unavailable : { kind: 'complete', links: bySession.get(sessionId) ?? [] }),
     })) };
   } catch (error) {
     signal.throwIfAborted();
