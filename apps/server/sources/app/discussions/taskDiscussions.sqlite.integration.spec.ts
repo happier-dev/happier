@@ -3,7 +3,7 @@ import { buildDiscussionMutationRequestBodyV1, DiscussionCreateResponseV1Schema,
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { sealSessionDataKeyBundleV0 } from '@happier-dev/protocol';
-import { buildReturnedTaskEditionPart, DiscussionMessageContentV1Schema } from '@happier-dev/protocol/discussions/content';
+import { buildReturnedTaskEditionPart, DiscussionTextMessageContentV1Schema } from '@happier-dev/protocol/discussions/content';
 import { createArtifact } from '@/app/artifacts/artifactWriteService';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import {
@@ -126,7 +126,7 @@ describe('Task Discussion first comment', () => {
         const followUpArtifactId = await newEdition();
         const grantsOf = (id: string) => db.artifactGrant.findMany({ where: { artifactId: id },
             select: { accountId: true, accessLevel: true }, orderBy: { accessLevel: 'asc' } });
-        const ownerGrant = { accountId: owner.id, accessLevel: 'edit' };
+        const ownerGrant = { accountId: owner.id, accessLevel: 'edit' as const };
         const readerGrant = { accountId: reader.id, accessLevel: 'view' };
         await db.artifactGrant.create({ data: { ...ownerGrant, artifactId, principalKind: 'account', createdByAccountId: editor.id } });
         const recipients = [owner, reader].map(({ id }) => ({ kind: 'account' as const, accountId: id }));
@@ -153,7 +153,7 @@ describe('Task Discussion first comment', () => {
         const anchor = { kind: 'task' as const, entry: { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(taskId, owner.id) } };
         const evidence = () => ({ kind: 'e2eeTag' as const, tag: createHash('sha256').update(crypto.randomUUID()).digest('base64url') });
         const plain = requestFor(anchor, readTodoResponsibleAccountIdV1(todo));
-        const firstContent = DiscussionMessageContentV1Schema.parse(plain.firstMessage.content.t === 'plain' && plain.firstMessage.content.v);
+        const firstContent = DiscussionTextMessageContentV1Schema.parse(plain.firstMessage.content.t === 'plain' && plain.firstMessage.content.v);
         const authoredReturn = { ...firstContent, parts: [...firstContent.parts, buildReturnedTaskEditionPart(artifactId)] };
         const body = mode === 'plain' ? { ...plain,
             firstMessage: { ...plain.firstMessage, content: { t: 'plain' as const, v: authoredReturn }, returnedEdition },
