@@ -510,6 +510,9 @@ function resolveRowAvailability<TMachine extends MachineDisplayRenderable>(
     workerSubject: MachineDestinationWorkerSubject | undefined,
     scope: MachineReachabilityScope | null | undefined,
 ): Readonly<{ selectable: boolean; reason?: string; copySetupAction?: MachineDestinationCopySetupAction }> {
+    if (machine.pairingRequired === true) {
+        return { selectable: false, reason: t('machineDetailPage.pairAgain.signedOut') };
+    }
     const eligibility = resolveMachineDestinationPurposeEligibility(purpose, resolveMachinePlacementFacts?.(machine, serverId), machine, scope);
     const presence = resolveMachinePickerPresence(machine, undefined, scope);
     // An asleep row that Send does not start says what does, from the power presenter (not a failure).

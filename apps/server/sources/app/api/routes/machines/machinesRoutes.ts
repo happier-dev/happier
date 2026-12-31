@@ -16,7 +16,7 @@ import { db, isPrismaErrorCode } from "@/storage/db";
 import { log } from "@/utils/logging/log";
 import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
 import { auth } from "@/app/auth/auth";
-import { isMachineCliSignIn, readEndedMachineSignInIdsInTx } from "@/app/auth/accountSignIns";
+import { isMachineCliSignIn } from "@/app/auth/accountSignIns";
 import { MACHINE_PAIRING_STATUS_QUERY_V1, MACHINE_RENTAL_WAKE_OWNER_QUERY_V1 } from "@happier-dev/protocol/machines/machineContentKeyTransitionV1";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { markAccountChanged } from "@/app/changes/markAccountChanged";
@@ -102,7 +102,7 @@ import { MachineEnrollmentCorrelationV1Schema } from '@happier-dev/protocol/mach
 import { registerManagedMachineRoutes } from "@/app/machines/managed/managedRoutes";
 import { requireMachineEnrollmentInTx, linkMachineEnrollmentInTx } from "@/app/machines/machineEnrollment";
 import { revokeUnboundManagedPairingSignInInTx } from '@/app/machines/managed/managedRead';
-import { requiresLegacyMachineRegistrationRePairInTx } from "@/app/machines/machineContentRootReadiness";
+import { listMachinePairingRequiredIdsInTx, requiresLegacyMachineRegistrationRePairInTx } from "@/app/machines/machineContentRootReadiness";
 import { ManagedMachineError, projectMachineDevcontainerChildrenInTx, readManagedEnrollmentAccountId,
     type StoredManagedMachine } from "@/app/machines/managed/managedRows";
 import { MachineContentKeyTransitionInputV1Schema, MachineContentKeyTransitionResultV1Schema, MachineContentKeyTransitionSnapshotV1Schema, MachinePublishedRowV1Schema } from "@happier-dev/protocol/machines/machineContentKeyTransitionV1";
@@ -223,10 +223,9 @@ async function readAccessibleMachineProjectionsInTx(
         owned && isPersistentMachine(machine)
         && !machine.managedResource && !machine.deploymentAppDeploymentId && machine.accessClass !== 'restricted'
         && classifyMachineAvailabilityState(machine) === 'available') : [];
-    const endedSignIns = pairingCandidates.length ? await readEndedMachineSignInIdsInTx(tx, input.actorAccountId,
-        pairingCandidates[0]?.machine.account.legacySignInsRevoked === true, pairingCandidates.map(({ machine }) => machine.signInId)) : null;
-    const pairingRequiredIds = new Set(pairingCandidates.flatMap(({ machine }) =>
-        endedSignIns?.has(machine.signInId) ? [machine.id] : []));
+    const pairingRequiredIds = await listMachinePairingRequiredIdsInTx(tx, input.actorAccountId,
+        pairingCandidates.map(({ machine }) => ({ id: machine.id, signInId: machine.signInId,
+            legacySignInsRevoked: machine.account.legacySignInsRevoked })));
     const accessClasses = wantAccessClass
         ? input.admission
             ? await resolveEffectiveMachineAccessClassesInTx(tx, [...openings.keys()], input.actorAccountId)

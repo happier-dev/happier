@@ -201,6 +201,26 @@ describe('NewSessionMachineSelectionContent', () => {
         expect((option.rightAccessory.props as Readonly<{ showCliGlyphs: boolean }>).showCliGlyphs).toBe(false);
     });
 
+    it('shows Pair again for a computer whose pairing ended', async () => {
+        const { NewSessionMachineSelectionContent } = await import('./NewSessionMachineSelectionContent');
+        const machine = createMachine({ id: 'm-pair-again', pairingRequired: true });
+        await renderScreen(<NewSessionMachineSelectionContent
+            groups={[{ serverId: 'server-a', serverName: 'Server A', loading: false, signedOut: false,
+                machines: [createScopedMachine(machine, { serverId: 'server-a', serverName: 'Server A' })] }]}
+            selectedMachine={null}
+            selectedServerId="server-a"
+            recentMachines={[]}
+            favoriteMachines={[]}
+            onSelectMachine={() => {}}
+            onSelectScopedMachine={() => {}}
+            serverId="server-a"
+            showSearch={false}
+        />);
+        const option = getOption(getSection(getLastSelectionList(), 'all'), 'm-pair-again');
+        expect(option.disabled).toBe(true);
+        expect(option.subtitle).toContain('machineDetailPage.pairAgain.signedOut');
+    });
+
     it('leaves focus alone and draws page rows when the wizard lays the list out in its page', async () => {
         const { NewSessionMachineSelectionContent } = await import('./NewSessionMachineSelectionContent');
         const base = {

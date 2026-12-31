@@ -657,7 +657,8 @@ describe("Machine installation registration at the 0.3 cutover", () => {
         await first.storePredecessor(first.installation.publicKey);
         const accountId = first.account.id;
         const daysAgo = (days: number) => new Date(enrollmentTime - days * dayMs);
-        await db.machine.create({ data: { id: randomUUID(), accountId, metadata: "long unused", active: false,
+        const longUnusedMachineId = randomUUID();
+        await db.machine.create({ data: { id: longUnusedMachineId, accountId, metadata: "long unused", active: false,
             installationKeyIsPredecessor: true, installationId: randomUUID(),
             installationPublicKey: tweetnacl.sign.keyPair().publicKey, lastActiveAt: daysAgo(45) } });
         const issuer = await createPersistentTokenGenerator({ service: "handy", seed });
@@ -712,12 +713,21 @@ describe("Machine installation registration at the 0.3 cutover", () => {
         const connect = (computer: Readonly<{ id: string; installationId: string; installation: tweetnacl.SignKeyPair; legacyBearer: string }>) =>
             first.register(computer.legacyBearer, first.proposal(computer.installation, computer.id, computer.installationId));
         const readWriteRule = async () => (await db.account.findUniqueOrThrow({ where: { id: accountId } })).accountScopedWriteV2At;
+        const readPairingStatus = async () => {
+            const response = await app.inject({ method: "POST", url: `/v1/machines/read-batch?${MACHINE_PAIRING_STATUS_QUERY_V1}=1`,
+                headers: { authorization: `Bearer ${holder}` }, payload: { machineIds: [longUnusedMachineId] } });
+            expect(response.statusCode, response.body).toBe(200);
+            const [result] = MachineReadBatchResponseV1Schema.parse(response.json()).results;
+            if (!result || result.status !== "found") throw new Error("Expected the long-unused Machine");
+            return result.machine.pairingRequired;
+        };
         const on = { id: first.id, installationId: first.proposal().installationId, installation: first.installation, legacyBearer: first.legacyBearer };
 
         await receiveKey(on);
         expect((await connect(on)).statusCode).toBe(200);
         // Content stays readable for the computer that is off: the Account keeps its older write rule until that one has the key.
         expect(await readWriteRule()).toBeNull();
+        expect(await readPairingStatus()).toBeUndefined();
 
         const readBlockers = () => app.inject({
             method: "POST", url: ACCOUNT_SIGN_INS_LIST_HTTP_PATH_V1,
@@ -739,6 +749,7 @@ describe("Machine installation registration at the 0.3 cutover", () => {
         expect(late.statusCode, late.body).toBe(200);
         await receiveKey(second);
         expect.soft(await readWriteRule()).toEqual(expect.any(Date));
+        expect(await readPairingStatus()).toBe(true);
         for (const computer of [on, second]) expect((await connect(computer)).statusCode, "both keep their sign-in").toBe(200);
     });
 
