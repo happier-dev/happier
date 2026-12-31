@@ -162,8 +162,14 @@ export function useContextualStartComposer(source: ContextualStartSource, admiss
     rootStep: SelectionListStep;
     selectedIds: ContextualStartSource['selectedIds'];
 } {
+    const browsing = !source.search?.value.trim();
     const rootStep = React.useMemo<SelectionListStep>(() => {
-        const sections = source.sections.filter(entry => admissible.who.includes(entry.category)).map(entry => entry.section);
+        const sections = source.sections.filter(entry => admissible.who.includes(entry.category)).map(({ section }) => {
+            if (!browsing || section.kind !== 'static') return section;
+            const options = section.options.filter((option: SelectionListOption & WhoChoiceFacts) =>
+                !option.searchOnly || source.selectedIds.has(option.id));
+            return options.length === section.options.length ? section : { ...section, options };
+        });
         return { id: 'contextual-start-who', sections,
             inputPlaceholder: sections.some(section => section.kind === 'dynamic')
                 ? t('session.collaboration.discussion.manage.invitePlaceholder') : undefined,
@@ -172,7 +178,7 @@ export function useContextualStartComposer(source: ContextualStartSource, admiss
             emptyStateLabel: t(source.loading ? 'common.loading' : 'session.collaboration.discussion.controls.whoEmpty'),
             emptyStateForQuery: () => ({ label: t(source.loading ? 'common.loading' : 'selectionList.emptyMatch') }),
         };
-    }, [admissible.who, source.loading, source.sections]);
+    }, [admissible.who, browsing, source.loading, source.sections, source.selectedIds]);
     const previousWhere = React.useRef(source.where);
     const where = source.where === null ? null : retainShallow(previousWhere.current ?? undefined, source.where);
     React.useLayoutEffect(() => { previousWhere.current = where; }, [where]);
@@ -226,7 +232,7 @@ const WHO_PREVIEW = { picks: 4, whole: 6 } as const;
  * What a kind's owner already knows about its choice: `pick: false` says it isn't ready, or that this start can't tell
  * it is one for the job. It then waits in Show all instead of standing among the folded picks.
  */
-export type WhoChoiceFacts = Readonly<{ pick?: boolean; /** Somebody else's: its owner reads along. */ borrowed?: boolean }>;
+export type WhoChoiceFacts = Readonly<{ pick?: boolean; searchOnly?: boolean; /** Somebody else's: its owner reads along. */ borrowed?: boolean }>;
 const isReadyPick = (option: SelectionListOption & WhoChoiceFacts) => option.pick !== false;
 
 /** One row's kind in words, where the short list mixes kinds without their headings (lab T3-A). */

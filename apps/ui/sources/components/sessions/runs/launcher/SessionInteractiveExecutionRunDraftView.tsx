@@ -1501,6 +1501,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
             return {
                 id: choice.targetKey, testID: `contextual-start-agent:${choice.agentId}`,
                 label: choice.title, disabled: choice.disabled, pick: isFreshExecutionRunBackendChoice(choice) && !reason,
+                ...(choice.searchOnly ? { searchOnly: true } : {}),
                 ...(reason ? { subtitle: reason } : {}),
                 icon: <SessionAgentCatalogIdentityIcon agentId={choice.agentId} machineId={machineId} serverId={serverId} size={ICON_SIZE.md} />,
                 ...(choice.setup ? presentMachineAgentSetupListRow(choice.setup) : {}),

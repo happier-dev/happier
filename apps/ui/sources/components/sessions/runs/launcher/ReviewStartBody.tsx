@@ -422,7 +422,8 @@ function TesterStepWho(props: Omit<React.ComponentProps<typeof StepWho>, 'step'>
 }
 
 function EngineStepWho(props: Readonly<{ source: ContextualStartSource; stepIndex: number; details: Props['details']; whoLabel?: string }>) {
-    const model = useContextualStartComposer(props.source, ADMISSIBLE);
+    const [query, setQuery] = React.useState('');
+    const model = useContextualStartComposer({ ...props.source, search: { value: query, onChange: setQuery } }, ADMISSIBLE);
     return <ContextualStartComposerBody model={model} presentationKey={`review-step:${props.stepIndex}`}
         whoCommandScope={`review.start.step.${props.stepIndex}.who`}
         whoLabel={props.whoLabel ?? t('reviewWalkthrough.start.whoReviews')} details={props.details} />;

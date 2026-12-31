@@ -248,6 +248,22 @@ describe('resolveExecutionRunLauncherBackendChoices', () => {
         expect(choices[0]).toMatchObject({ disabled: true, unavailableReason: expect.any(String) });
     });
 
+    it('keeps a reviewer switched off by the Full guest out of fresh picks', () => {
+        const codex = 'agent:happier.agent.codex/codex';
+        const claude = 'agent:happier.agent.claude/claude';
+        const capabilities = { structuredNarration: false };
+        const choices = resolveExecutionRunLauncherBackendChoices({ intent: 'review', enabledAgentIds: ['claude'],
+            bringsOwnAgents: true, backendEnabledByTargetKey: { [codex]: false }, reviewEngines: [
+                { engineId: 'codex', value: codex, label: 'Codex', enabled: true, capabilities },
+                { engineId: 'claude', value: claude, label: 'Claude', enabled: true, capabilities },
+            ] });
+        expect(choices).toEqual([
+            expect.objectContaining({ targetKey: codex, disabled: true, searchOnly: true }),
+            expect.objectContaining({ targetKey: claude, disabled: false }),
+        ]);
+        expect(resolveInitialExecutionRunBackendTargetKey(choices[0]!.backendTarget, choices)).toBeNull();
+    });
+
     describe('Machine facts', () => {
         const machineAgent = (overrides: Partial<MachineAgent>): MachineAgent => ({
             agentId: 'claude', title: 'Claude', state: 'ready', installed: true, version: '1.0.0', latestVersion: null, update: null,

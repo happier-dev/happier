@@ -6,6 +6,7 @@ import type { AcpCatalogSnapshotV1 } from '@happier-dev/protocol/acp/catalog/cat
 import { isMachineAgentExecutionStateBlockingV1 } from '@happier-dev/protocol/capabilities/machineAgentInventory';
 import { t } from '@/text';
 import { formatMachineAgentExecutionState } from '@/components/machines/agents/machineAgentCopy';
+import { isBackendTargetDisabledByAccountSettings } from '@happier-dev/protocol/account/settings/accountSettings';
 import { REVIEW_ENGINE_SCOPE_UNSUPPORTED, type ReviewEngineListItem } from '@happier-dev/protocol/reviews/reviewEngines';
 
 import {
@@ -41,6 +42,7 @@ export type ExecutionRunLauncherBackendChoice = Readonly<{
     agentCatalogEntry?: ResolvedAgentCatalogEntry;
     title: string;
     disabled: boolean;
+    searchOnly?: true;
     /** The daemon inventory's prerequisite reason, even without a MachineAgent setup descriptor. */
     unavailableReason?: string;
     /**
@@ -138,6 +140,9 @@ export function resolveExecutionRunLauncherBackendChoices(params: ResolveBackend
         return (params.reviewEngines ?? []).map((item) => {
             const backendTarget = resolveReviewEngineTarget(item.value ?? item.engineId);
             const targetKey = resolveBackendTargetKeyV2(backendTarget);
+            const accountDisabled = params.bringsOwnAgents
+                ? isBackendTargetDisabledByAccountSettings({ backendEnabledByTargetKey: params.backendEnabledByTargetKey }, backendTarget)
+                : item.unavailableCode === 'account_disabled';
             const canonicalTarget = parseBackendTargetKeyV2(targetKey);
             const backendId = item.backendId ?? (backendTarget.kind === 'backend'
                 ? backendTarget.backendId : backendTarget.definitionId ?? item.engineId);
@@ -176,7 +181,8 @@ export function resolveExecutionRunLauncherBackendChoices(params: ResolveBackend
                     mergedProviderProjectionById: params.mergedProviderProjectionById,
                 }),
                 title: item.label,
-                disabled: !item.enabled,
+                disabled: !item.enabled || accountDisabled,
+                ...(accountDisabled ? { searchOnly: true as const } : {}),
                 ...(item.unavailableCode === REVIEW_ENGINE_SCOPE_UNSUPPORTED
                     // The engine's declared scopes say where it can be chosen instead (U8 R9 P4).
                     ? { unavailableReason: item.reviewScopes?.includes('repository') && item.reviewScopes.every(scope => scope === 'repository')
