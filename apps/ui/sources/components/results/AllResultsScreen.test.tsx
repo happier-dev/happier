@@ -3,6 +3,7 @@ import * as ReactNative from 'react-native';
 import { act, type ReactTestInstance } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { projectWorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
+import type { ArtifactAcceptedVersionsV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import type { ArtifactReturnedV1 } from '@happier-dev/protocol/artifacts/artifactReturnedV1';
 import { WORKFLOW_RUN_STORAGE_HTTP_PATH } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { ReviewListHttpBodyV1Schema, type ReviewListRequestV1 } from '@happier-dev/protocol/reviews/reviewListV1';
@@ -170,10 +171,10 @@ describe('/projects/results', () => {
         }
     });
 
-    const person = (bodyVersion: number, displayName: string | null) => ({ bodyVersion, acceptedAt: 30, acceptedBy: { bodyVersion, displayName }, actor: { kind: 'person' } });
+    const person = (bodyVersion: number, displayName: string | null) => ({ bodyVersion, acceptedAt: 30, acceptedBy: { bodyVersion, displayName }, actor: { kind: 'person' as const } });
     it.each([1440, 390])('says beside each result whether somebody accepted it, and who, at width %i', async width => {
         const standing = (index: number) => page.findHostByTestId(`${row(index)}:standing`);
-        const accepted: ReadonlyArray<readonly [readonly unknown[] | undefined, string | null, number?, number?]> = [
+        const accepted: ReadonlyArray<readonly [ArtifactAcceptedVersionsV1 | undefined, string | null, number?, number?]> = [
             [[person(1, null)], 'You accepted it'],
             [[person(1, 'Sam')], 'Sam accepted it'],
             [[{ ...person(1, null), actor: { kind: 'session', sessionId } }], 'Accepted by an agent'],

@@ -139,6 +139,9 @@ type WorkflowFacts = Readonly<{
     workflowCustodyState?: WorkflowRunSummaryV1['workflowCustodyState'];
 }>;
 
+/** Where a worker stands, per kind: a Workflow Run keeps its own states apart from a Session's. */
+type WorkerUpdateStanding<Update = WorkerUpdateV1> = Update extends WorkerUpdateV1 ? Pick<Update, 'workerKind' | 'ownerState' | 'wake'> : never;
+
 export type WorkStatusInput =
     | Readonly<{ kind: 'task'; facts: Readonly<{
         category: PluginWorkItemCategoryV1 | null;
@@ -161,7 +164,7 @@ export type WorkStatusInput =
         word: string;
     }> }>
     | Readonly<{ kind: 'worker_update'; facts: Readonly<{
-        update: Pick<WorkerUpdateV1, 'workerKind' | 'ownerState' | 'wake'>;
+        update: WorkerUpdateStanding;
         /** A needs-you notice the transcript has moved past, or whose ask is over: told in the past tense, no longer asking. */
         earlier?: boolean;
     }> }>

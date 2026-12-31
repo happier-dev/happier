@@ -95,7 +95,7 @@ describe('ArtifactCardPreview', () => {
 async function drawnTexts(body: string): Promise<readonly Readonly<{ text: string; right: boolean; bold: boolean }>[]> {
     const screen = await renderScreen(<ArtifactCardPreview testID="preview" kind="document" artifact={{ id: 'doc', title: 'Delivery prices', header: { title: 'Delivery prices' }, body }} />);
     try {
-        return screen.tree.findByTestId('preview')!.findAll(node => node.type === 'Text').map(node => {
+        return screen.tree.findByTestId('preview')!.findAll(node => String(node.type) === 'Text').map(node => {
             const style = Object.assign({}, ...[node.props.style].flat(Infinity));
             return { text: [node.props.children].flat(Infinity).join(''), right: style.textAlign === 'right', bold: style.fontWeight === '600' || /semi/i.test(style.fontFamily ?? '') };
         });
