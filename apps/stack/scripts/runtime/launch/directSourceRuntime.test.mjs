@@ -10,7 +10,8 @@ import { createInterface } from 'node:readline';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import {
-  directSourceEditsReach, isDirectSourceRuntimeMode, prepareDirectSourceServerDatabase, resolveDirectSourceRuntimeLaunch,
+  directSourceEditsReach, isDirectSourceRuntimeMode, prepareDirectSourceDaemonLaunch, prepareDirectSourceServerDatabase,
+  resolveDirectSourceRuntimeLaunch,
 } from './directSourceRuntime.mjs';
 import { resolveCliRuntimeLaunchSpec } from './resolveCliRuntimeLaunchSpec.mjs';
 import { resolveServerRuntimeLaunchSpec } from './resolveServerRuntimeLaunchSpec.mjs';
@@ -427,18 +428,23 @@ else fs.copyFileSync('main.go', args[args.indexOf('-o') + 1]);
 const fs = require('node:fs');
 const path = require('node:path');
 const args = process.argv.slice(2);
+const target = args[args.indexOf('--target') + 1];
+if (target.endsWith('-linux-musl') && process.env.FAKE_MUSL_UNAVAILABLE) {
+  console.error('fixture musl toolchain unavailable');
+  process.exit(1);
+}
 if (process.env.FAKE_CARGO_FAIL) {
   console.error('fixture compiler refused source');
   process.exit(1);
 }
-const output = path.join(process.env.CARGO_TARGET_DIR, args[args.indexOf('--target') + 1], 'release');
+const output = path.join(process.env.CARGO_TARGET_DIR, target, 'release');
 fs.mkdirSync(output, { recursive: true });
 if (args.some(arg => arg.includes('happier-iroh-node'))) fs.copyFileSync('rust/happier-iroh-node/src/lib.rs', path.join(output, 'libhappier_iroh_node.so'));
 else fs.copyFileSync('rust/happier-session-holder/src/main.rs', path.join(output, 'happier-session-holder'));
 `, { mode: 0o755 });
   const env = { ...process.env, PATH: [fixture.path('bin'), process.env.PATH].join(delimiter),
     HAPPIER_STACK_STACK: 'direct-native', HAPPIER_STACK_STORAGE_DIR: fixture.path('stacks'),
-    HAPPIER_STACK_REPO_DIR: fixture.root, HAPPIER_STACK_RUNTIME_MODE: 'direct' };
+    HAPPIER_STACK_REPO_DIR: fixture.root, HAPPIER_STACK_RUNTIME_MODE: 'direct', HAPPIER_DEV_GUEST_CLI_EXPORT: undefined };
   const prepare = overrides => resolveStackRuntimeLaunchContext({ env: { ...env, ...overrides }, purpose: 'daemon-start' });
   const custody = fixture.path('apps/cli/tools/unpacked/happier-process-custody');
   const holder = fixture.path(`packages/iroh-native/native/happier-session-holder.linux-${process.arch}`);
@@ -468,6 +474,42 @@ else fs.copyFileSync('rust/happier-session-holder/src/main.rs', path.join(output
   assert.ok(diagnostics.mock.calls.some(call => /iroh-node-addon.*fixture compiler refused source/i.test(call.arguments.join(' '))));
   await prepare();
   assert.equal(await readFile(addon, 'utf8'), 'addon-v2');
+
+  const arches = ['x64', 'arm64'];
+  const targets = arches.map(arch =>
+    fixture.path(`packages/iroh-native/native/targets/happier-session-holder.linux-${arch}-musl`));
+  const targetHelpers = arches.map(arch =>
+    fixture.path(`apps/cli/tools/unpacked/targets/happier-process-custody.linux-${arch}`));
+  await prepare({ HAPPIER_DEV_GUEST_CLI_EXPORT: 'true' });
+  for (const target of [...targets, ...targetHelpers]) await assert.rejects(stat(target), { code: 'ENOENT' });
+
+  const withGuestExport = { HAPPIER_DEV_GUEST_CLI_EXPORT: '1' };
+  await t.test('missing musl tools are logged without refusing the daemon start', async () => {
+    diagnostics.mock.resetCalls();
+    const context = await prepare({ ...withGuestExport, FAKE_MUSL_UNAVAILABLE: '1' });
+    assert.equal(context.cliLaunchSpec.entrypoint, fixture.path('apps/cli/src/index.ts'));
+    assert.ok(diagnostics.mock.calls.some(call =>
+      /session-holder target linux-.*-musl.*fixture musl toolchain unavailable/i.test(call.arguments.join(' '))),
+    'the optional target failure is logged with the compiler diagnostic');
+  });
+
+  await t.test('guest export prepares both Session target holders', async () => {
+    await prepare(withGuestExport);
+    for (const target of targets) assert.equal(await readFile(target, 'utf8'), 'rust-v2');
+  });
+
+  await t.test('guest export prepares both Session target custody helpers', async () => {
+    await prepare(withGuestExport);
+    for (const helper of targetHelpers) assert.equal(await readFile(helper, 'utf8'), 'go-v2');
+  });
+
+  await t.test('an aborted start still refuses launch with current native artifacts', async () => {
+    const reason = new Error('test daemon start aborted');
+    await assert.rejects(prepareDirectSourceDaemonLaunch({
+      repoDir: fixture.root, stackBaseDir: fixture.path('stacks/direct-native'),
+      env: { ...env, ...withGuestExport }, signal: AbortSignal.abort(reason),
+    }), error => error === reason);
+  });
 });
 
 test('direct commands select the checkout even when the previous daemon came from a retained selection', async t => {

@@ -143,7 +143,8 @@ export async function prepareDirectSourceDaemonLaunch({ repoDir, stackBaseDir, e
   const manifests = { HAPPIER_SOURCE_RUNTIME_PLUGIN_MANIFEST_ROOT: await preparePluginManifestRoot({ repoDir, stackBaseDir, env, signal, logger }) };
   // Source-runtime fixtures can omit the entire native source closure.
   if (existsSync(join(repoDir, PROCESS_CUSTODY_ROOT)) || existsSync(join(repoDir, IROH_NATIVE_ROOT, 'rust'))) {
-    const { prepareNativeCustody, prepareIrohNodeAddon } = await import('../../../../cli/scripts/prepareNativeCustody.ts');
+    const { prepareNativeCustody, prepareSessionTargetCustody, prepareIrohNodeAddon } =
+      await import('../../../../cli/scripts/prepareNativeCustody.ts');
     const { runCapture, redactFailureDiagnostic } = await import('../../utils/proc/proc.mjs');
     const { readSourceRuntimeIrohInputDigests } = await import('../../utils/fs/workspaceBuildInputs.mjs');
     const readIrohInputDigest = () => sourceRuntimeIrohInputDigest(readSourceRuntimeIrohInputDigests(repoDir));
@@ -162,6 +163,17 @@ export async function prepareDirectSourceDaemonLaunch({ repoDir, stackBaseDir, e
       });
     } catch (error) {
       throw new Error(describeFailure(error), { cause: error });
+    }
+    if (env.HAPPIER_DEV_GUEST_CLI_EXPORT === '1') {
+      try {
+        signal?.throwIfAborted();
+        await prepareSessionTargetCustody(join(repoDir, 'apps/cli'), run, { env, log });
+        signal?.throwIfAborted();
+      } catch (error) {
+        if (signal?.aborted) throw error;
+        // A missing musl toolchain only affects Sessions placed on an SSH target.
+        console.error(describeFailure(error));
+      }
     }
     try {
       await prepareIrohNodeAddon(join(repoDir, 'apps/cli'), run,
