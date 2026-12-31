@@ -18,6 +18,23 @@ const secret = 'fixture-provider-credential';
 const unreadable = presentExecutionRunFailure({ code: 'invalid_output' })?.message;
 const brokenJson = '{ "deliverables": ["' + 'unfinished JSON '.repeat(600);
 
+it('completes a plain delegated answer and sends it back to the Session', () => {
+  const answer = 'ACP_STUB_COMMAND_DONE';
+  return withRecordedCopilotEngine(() => [
+    { update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: answer }, messageId: 'native-model-answer' } },
+    { stopReason: 'end_turn' },
+  ])(async engine => {
+    const run = await startRun(engine, 'Give a short answer in plain words.', {
+      bounded: true, attached: createRunParentSession(engine), delegatedByParent: true,
+    });
+    try {
+      await run.waitForRunTerminal();
+      expect(await run.readAppRun()).toMatchObject({ run: { status: 'succeeded' } });
+      expect((await run.takeParentWorkerUpdate())?.update).toMatchObject({ result: answer });
+    } finally { await run.dispose(); }
+  });
+});
+
 describe('the reason a bounded Copilot Run failed', () => {
   it.each([
     { title: 'redacts and shows a model answer quoting a provider refusal', reply: `${refusal} ${secret}`, reason: `${refusal} ${TRANSCRIPT_SECRET_REDACTED}`,
@@ -39,6 +56,7 @@ describe('the reason a bounded Copilot Run failed', () => {
         const run = await startRun(engine, 'Inspect the workspace and report back.', {
           bounded: true, attached: createRunParentSession(engine),
           delegatedByParent: true,
+          ...(reply ? { resultContract: { kind: 'json', schema: { type: 'object' } } } as const : {}),
         });
         try {
           await run.waitForRunTerminal();

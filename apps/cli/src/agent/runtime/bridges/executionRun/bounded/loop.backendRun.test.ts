@@ -374,6 +374,7 @@ describe('executeBoundedBackendRun', () => {
         params: {
           sessionId: 'parent_session_delegate_repair',
           intent: 'delegate',
+          resultContract: { kind: 'json', schema: { type: 'object', properties: { summary: { type: 'string' } }, required: ['summary'] } },
           backendTarget: { kind: 'builtInAgent', agentId: mode === 'account notice repeats' ? 'antigravity' : 'pi' },
           instructions: 'do the thing',
           permissionMode: 'read_only',
@@ -391,7 +392,7 @@ describe('executeBoundedBackendRun', () => {
     } finally { unregisterSecret(); }
 
     expect(prompts).toHaveLength(2);
-    expect(prompts[1]).toContain('Return ONLY valid JSON');
+    expect(prompts[1]).toContain('Return only one strict JSON value');
     if (mode === 'account notice repeats') {
       expect(finishRun).toHaveBeenCalledWith(
         runId,
@@ -405,9 +406,9 @@ describe('executeBoundedBackendRun', () => {
       runId,
       expect.objectContaining({ status: 'succeeded' }),
       expect.objectContaining({
-        output: expect.objectContaining({ status: 'succeeded' }),
+        output: expect.objectContaining({ summary: 'Ok' }),
       }),
-      expect.objectContaining({ kind: 'delegate_output.v1' }),
+      undefined,
     );
   });
 
@@ -471,7 +472,7 @@ describe('executeBoundedBackendRun', () => {
         prompts.push(prompt);
         sendPromptCount += 1;
         if (sendPromptCount === 1) {
-          ctrl.buffer = 'Here are the deliverables in prose, but not JSON.';
+          ctrl.buffer = '';
           return;
         }
         ctrl.buffer = extractFirstJsonObject(prompt);
@@ -529,7 +530,7 @@ describe('executeBoundedBackendRun', () => {
     });
 
     expect(prompts).toHaveLength(2);
-    expect(prompts[1]).toContain('Return ONLY valid JSON');
+    expect(prompts[1]).toContain('A plain answer is fine.');
     expect(finishRun).toHaveBeenCalledWith(
       runId,
       expect.objectContaining({ status: 'succeeded' }),

@@ -174,7 +174,11 @@ describe('executeBoundedBackendRun', () => {
         readActiveTurnAdmissionWitness: () => null,
       });
       const run = executeBoundedBackendRun({
-        ...state, params: ending === 'invalid result' ? state : { ...state, localInputId: 'delegated-task' }, runs, controllers, sendAcp, parentProvider: 'codex', getNowMs: () => now, boundedTimeoutMs: null,
+        ...state, params: {
+          ...state,
+          ...(ending === 'invalid result' ? {} : { localInputId: 'delegated-task' }),
+          ...(ending.startsWith('invalid result') ? { resultContract: { kind: 'json' as const, schema: { type: 'object' as const } } } : {}),
+        }, runs, controllers, sendAcp, parentProvider: 'codex', getNowMs: () => now, boundedTimeoutMs: null,
         attachFollowUpInput: () => {
           stopObserving = observeRetainedExecutionRunTurns({ controller: ctrl, runId: state.runId }).dispose;
         },

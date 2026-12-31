@@ -3,15 +3,19 @@ import { z } from 'zod/mini';
 import { DelegateOutputV1Schema } from '@happier-dev/protocol/messages/structured/delegateOutputV1';
 import { SessionUpdatePostInputV1Schema, workerDeliverableResultMaxLengthV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 import type { BackendTargetRefV1 } from '@happier-dev/protocol';
+import { buildExecutionRunResultContractPrompt, decodeExecutionRunProfileResult } from '@happier-dev/protocol/execution/runs/resultContract';
 
 import type {
   ExecutionRunIntentProfile,
+  ExecutionRunProfileBoundedCompleteParams,
   ExecutionRunProfileBoundedCompleteResult,
+  ExecutionRunProfileStartParams,
   ExecutionRunStructuredMeta,
   ExecutionRunStructuredOutputRecovery,
 } from '../ExecutionRunIntentProfile';
 import { redactTranscriptSecrets, redactTranscriptSecretsExcept } from '@/api/session/client/transport/transcriptSecretRedaction';
-import { buildMissingResultPrompt, describeUnreadableAnswer } from '../shared/invalidResultOutput';
+import { describeInvalidProfileResult, describeUnreadableAnswer } from '../shared/invalidResultOutput';
+import { redactExecutionRunResultValue } from '../shared/redactExecutionRunResultValue';
 import { parseTrailingJsonObject } from '../shared/parseTrailingJsonObject';
 import { deriveLooseDelegateDeliverables } from '../shared/deriveLooseDelegateDeliverables';
 import { stripTrailingJsonObjectFromText } from '../shared/stripTrailingJsonObjectFromText';
@@ -26,12 +30,12 @@ function redactDelegateProse<D extends Readonly<{ id: string }>>(output: Readonl
 
 function buildDelegateGuidanceBlock(hasSession: boolean): string {
   return [
-    'Return a delegation result with clear deliverables.',
+    'Return your answer. Include any deliverables from the task.',
     '',
-    'Output requirements (MANDATORY):',
+    'A plain answer is fine. To return a structured report, use this form:',
     '- End your response with a single JSON object (no markdown fences).',
     '- The JSON must be the last thing in the output.',
-    '- Only this JSON object reaches whoever asked, so put your complete answer in it. Longer text goes in `details`, at most 20,000 characters each.',
+    '- When using this form, put your complete answer in the JSON object. Longer text goes in `details`, at most 20,000 characters each.',
     '',
     'JSON schema (required keys):',
     '{',
@@ -92,13 +96,13 @@ function normalizeDelegateBoundedCompletion(params: Readonly<{
     backendTarget: params.backendTarget,
   };
   const delegateRecovery = params.structuredOutputRecovery?.delegate;
-  const model = parsedModel.success ? parsedModel.data
+  const recoveredModel = parsedModel.success ? parsedModel.data
     : delegateRecovery === 'loose-deliverables' || delegateRecovery === 'loose-deliverables-with-single-fallback'
       ? deriveLooseDelegateDeliverables(trimmed)
         ?? (delegateRecovery === 'loose-deliverables-with-single-fallback' ? deriveSingleDeliverableFallback(trimmed) : null)
       : null;
   const report = parsedModel.success ? parsedModel.data : null;
-  const prose = model ? redactDelegateProse(model) : null;
+  const prose = recoveredModel ? redactDelegateProse(recoveredModel) : null;
   const evidence = redactTranscriptSecrets(report?.evidence);
   const unkeptFiles: { id: string; title: string; details: string }[] = [];
   const deliverables = Array.isArray(evidence) ? evidence.flatMap((item: unknown, index) => {
@@ -119,7 +123,7 @@ function normalizeDelegateBoundedCompletion(params: Readonly<{
         deviations: redactTranscriptSecrets(report.deviations),
         nextStep: redactTranscriptSecrets(report.nextStep),
       }) : null;
-  const parsed = prose && DelegateOutputV1Schema.safeParse({
+  const parsedReport = prose && DelegateOutputV1Schema.safeParse({
     runRef,
     ...prose,
     ...(unkeptFiles.length ? { deliverables: [...prose.deliverables, ...unkeptFiles].slice(0, 200) } : {}),
@@ -129,6 +133,13 @@ function normalizeDelegateBoundedCompletion(params: Readonly<{
     } } : {}),
     generatedAtMs: params.finishedAtMs,
   });
+  const summaryText = redactTranscriptSecrets(trimmed).slice(0, 20_000);
+  const parsed = parsedReport ?? (summaryText ? DelegateOutputV1Schema.safeParse({
+    runRef,
+    summary: summaryText,
+    deliverables: [],
+    generatedAtMs: params.finishedAtMs,
+  }) : null);
   if (!parsed || !parsed.success) {
     const summary = describeUnreadableAnswer('delegate', trimmed);
     return {
@@ -179,19 +190,57 @@ function normalizeDelegateBoundedCompletion(params: Readonly<{
   };
 }
 
-const buildDelegatePrompt = (instructions: string, sessionId: string | null) =>
-  `${instructions}\n\n${buildDelegateGuidanceBlock(sessionId !== null)}`;
+function buildDelegatePrompt(
+  instructions: string,
+  sessionId: string | null,
+  resultContract?: ExecutionRunProfileStartParams['resultContract'],
+): string {
+  const guidance = resultContract
+    ? buildExecutionRunResultContractPrompt(resultContract)
+    : buildDelegateGuidanceBlock(sessionId !== null);
+  return guidance ? `${instructions}\n\n${guidance}` : instructions;
+}
+
+function completeDeclaredDelegateTurn({ start, rawText }: ExecutionRunProfileBoundedCompleteParams): ExecutionRunProfileBoundedCompleteResult {
+  const contract = start.resultContract;
+  const result = decodeExecutionRunProfileResult(rawText, contract);
+  if (!result.ok) {
+    const { message, ...error } = describeInvalidProfileResult(result, 'Delegate output did not match the required result contract');
+    return {
+      status: 'failed',
+      summary: message,
+      toolResultOutput: { status: 'failed', backendId: start.backendId, error },
+    };
+  }
+  const value = redactExecutionRunResultValue(result.value, contract);
+  return {
+    status: 'succeeded',
+    summary: typeof value === 'string' ? value : JSON.stringify(value),
+    toolResultOutput: value,
+  };
+}
 
 export const DelegateProfile: ExecutionRunIntentProfile = {
   intent: 'delegate',
   transcriptMaterialization: 'full',
   permitsBoundedFollowUp: ({ resultContract }) => resultContract === undefined,
-  buildPrompt: ({ instructions, sessionId }) => buildDelegatePrompt(instructions, sessionId),
+  buildPrompt: ({ instructions, sessionId, resultContract }) => buildDelegatePrompt(instructions, sessionId, resultContract),
   buildFollowUpPrompt: (message, { sessionId }) => buildDelegatePrompt(message, sessionId),
   computeSidechainStreamText: ({ fullText }) => stripTrailingJsonObjectFromText(fullText),
-  buildInvalidOutputRepairPrompt: ({ start, rawText }) => buildMissingResultPrompt(buildDelegateGuidanceBlock(start.sessionId !== null), rawText),
-  onBoundedComplete: ({ start, rawText, finishedAtMs, structuredOutputRecovery }) =>
-    normalizeDelegateBoundedCompletion({
+  buildInvalidOutputRepairPrompt: ({ start, rawText }) => {
+    const guidance = buildExecutionRunResultContractPrompt(start.resultContract) ?? buildDelegateGuidanceBlock(start.sessionId !== null);
+    return [
+      'If the task is unfinished, finish it first with the tools you may use.',
+      guidance,
+      ...(rawText ? ['', 'Previous answer:', rawText] : []),
+    ].join('\n');
+  },
+  onBoundedComplete: (params) => {
+    const { start, rawText, finishedAtMs, structuredOutputRecovery } = params;
+    if (start.resultContract && (start.resultContract.kind !== 'text' || rawText.trim())) {
+      return completeDeclaredDelegateTurn(params);
+    }
+    return normalizeDelegateBoundedCompletion({
       runId: start.runId,
       callId: start.callId,
       sidechainId: start.sidechainId,
@@ -202,5 +251,6 @@ export const DelegateProfile: ExecutionRunIntentProfile = {
       rawText,
       sessionId: start.sessionId,
       structuredOutputRecovery,
-    }),
+    });
+  },
 };
