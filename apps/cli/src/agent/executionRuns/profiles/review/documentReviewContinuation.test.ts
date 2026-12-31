@@ -64,7 +64,7 @@ async function setup(mode: 'plain' | 'e2ee') {
   vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
     const path = new URL(url).pathname;
     if (path === '/v1/reviews/comments') {
-      const { stored: _stored, ...query } = config?.params ?? {};
+      const { stored: _stored, ...query }: Record<string, unknown> = config?.params ?? {};
       const input = ReviewCommentActionInputSchemasV1['reviews.comments.list'].parse(query);
       return { status: 200, data: await operations.listStored({ ...principal(input.reviewId!), input }) };
     }

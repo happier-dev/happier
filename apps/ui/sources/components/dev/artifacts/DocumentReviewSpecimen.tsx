@@ -100,10 +100,10 @@ function DocumentScene(props: Readonly<{ scene: Exclude<DocumentReviewScene, 'fi
     const [pending, setPending] = React.useState<Readonly<Record<string, ReviewTriageStatus>>>(scene === 'left' || earlier || scene === 'again' ? { login: 'reject' } : {});
     const [written, setWritten] = React.useState('');
     const findings = React.useMemo(() => found.length === 0 ? null : {
-        comments: found, versionOf: () => READ_REVISION.bodyVersion, readerOf: () => CLAUDE, pending, shownRead,
+        comments: found, versionOf: () => READ_REVISION.bodyVersion, reported: new Set(version === READ_REVISION.bodyVersion ? found.map(({ id }) => id) : []), readerOf: () => CLAUDE, pending, shownRead,
         onLeave: earlier ? null : (comment: ReviewCommentV1) => setPending(current => ({ ...current, [comment.id]: 'reject' })),
         onUndo: earlier ? null : (comment: ReviewCommentV1) => () => setPending(({ [comment.id]: _undone, ...rest }) => rest),
-    }, [earlier, found, pending, shownRead]);
+    }, [earlier, found, pending, shownRead, version]);
     const margin = useDocumentReviewMargin({
         threads: undefined, findings, source, revision: shown, onOpenVersion: noop,
     });
