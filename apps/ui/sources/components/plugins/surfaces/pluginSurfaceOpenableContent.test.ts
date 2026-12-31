@@ -7,6 +7,7 @@ vi.mock('socket.io-client', async (importOriginal) =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
 
 import { HARD_OPENABLE_CONTENT_MAX_BYTES_V1, OpenableContentStatResultV1Schema } from '@happier-dev/protocol/plugins/openableContent';
+import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import {
     cleanupWorkspaceFileDetailsActionBoundary,
     getWorkspaceFileDetailsActionBoundary,
@@ -27,7 +28,8 @@ import { readPluginProjectTarget } from './pluginSurfaceContext';
 const workspaceStatFileMock = vi.hoisted(() => vi.fn());
 const randomUUIDMock = vi.hoisted(() => vi.fn(() => 'a4a01e88-0000-4000-8000-000000000001'));
 
-vi.mock('@/sync/domains/transfers/runtime/transferRuntime', () => ({
+vi.mock('@/sync/domains/transfers/runtime/transferRuntime', async importOriginal => ({
+    ...(await importOriginal()),
     callDaemonWorkspaceStatFileRpc: (...args: unknown[]) => workspaceStatFileMock(...args),
 }));
 installWorkspaceFileDetailsActionBoundary();
@@ -794,4 +796,47 @@ describe('plugin surface openable content', () => {
             diagnostics: ['plugin_surface_retired'],
         });
     });
+
+    it.each([
+        ['RPC_METHOD_NOT_AVAILABLE', RPC_ERROR_CODES.METHOD_NOT_AVAILABLE, 'unavailable'],
+        ['EACCES', 'EACCES', 'permission'],
+    ] as const)('maps a refused inline workspace write from the real Action path (%s)', async (_label, errorCode, expected) => {
+        workspaceReadFileMock.mockImplementation(async (call: { method: string }) => {
+            if (call.method === 'daemon.filesystem.writeFile') {
+                return { success: false, error: 'write failed', errorCode };
+            }
+            return { success: true, content: 'aGVsbG8=' };
+        });
+        const binding = createWorkspaceFileOpenableContentBinding({ target: TARGET, filePath: 'notes/README.md' });
+        const handlers = createPluginSurfaceOpenableContentHandlers({ binding });
+        const result = await handlers.saveOpenableContent!(request('saveOpenableContent', {
+            ref: binding.ref, as: 'replace', base64: 'd29ybGQ=', expectedRevision: `workspace-file:5:${HELLO_HASH}`,
+        }));
+        expect(result).toEqual(expected === 'unavailable'
+            ? { status: 'unavailable' }
+            : { status: 'refused', errorCode: 'permission_denied' });
+    });
+
+    it.each([
+        ['unchanged', { success: true, exists: true, kind: 'file', sizeBytes: 5, modifiedMs: 100, changedMs: 100, contentHash: HELLO_HASH },
+            { status: 'unconfirmed', current: 'original', canApplyAgain: false }],
+        ['new bytes on disk', { success: true, exists: true, kind: 'file', sizeBytes: 5, modifiedMs: 101, changedMs: 101, contentHash: WORLD_HASH },
+            { status: 'saved', revision: `workspace-file:5:${WORLD_HASH}` }],
+        ['computer still away', { success: false, error: 'computer away', errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE },
+            { status: 'unconfirmed', current: 'unknown', canApplyAgain: false }],
+    ] as const)('reconciles an issued RPC_OUTCOME_UNKNOWN write when the post-write stat is %s', async (_label, statResult, expected) => {
+        workspaceReadFileMock.mockImplementation(async (call: { method: string }) => {
+            if (call.method === 'daemon.filesystem.writeFile') {
+                return { success: false, error: 'ack lost', errorCode: RPC_ERROR_CODES.OUTCOME_UNKNOWN };
+            }
+            return { success: true, content: 'aGVsbG8=' };
+        });
+        workspaceStatFileMock.mockResolvedValue(statResult);
+        const binding = createWorkspaceFileOpenableContentBinding({ target: TARGET, filePath: 'notes/README.md' });
+        const handlers = createPluginSurfaceOpenableContentHandlers({ binding });
+        await expect(handlers.saveOpenableContent!(request('saveOpenableContent', {
+            ref: binding.ref, as: 'replace', base64: 'd29ybGQ=', expectedRevision: `workspace-file:5:${HELLO_HASH}`,
+        }))).resolves.toEqual(expected);
+    });
+
 });

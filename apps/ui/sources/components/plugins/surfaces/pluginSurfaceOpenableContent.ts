@@ -584,8 +584,10 @@ function createWorkspaceOpenableContentSave(input: Readonly<{
                     copy = 0;
                     continue;
                 }
-                if (!recovery && classifyTransferFailure(written) !== 'unconfirmed') {
-                    return openableSaveRefusal(written.errorCode, written.approvalArtifactId);
+                const failureReason = classifyTransferFailure(written);
+                if (!recovery && failureReason !== 'carrierInterrupted') {
+                    if (written.kind === 'unreachable') return { status: 'unavailable' };
+                    if (failureReason !== 'unconfirmed') return openableSaveRefusal(written.errorCode, written.approvalArtifactId);
                 }
                 const result = await compareAfterFinalize(path, original, prepared, recovery, signal, copied);
                 if (recovery && result.status === 'unconfirmed' && result.canApplyAgain) {
