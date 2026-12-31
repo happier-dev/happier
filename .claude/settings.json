@@ -1,4 +1,5 @@
 {
+  "autoCompactWindow": 400000,
   "cleanupPeriodDays": 120,
   "enableAllProjectMcpServers": true,
   "env": {
