@@ -2,6 +2,9 @@ import { locateDocPassageV1 } from '@happier-dev/protocol/artifacts/artifactPass
 import type { DocPassageRefV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationV1';
 import type { ReviewCommentV1 } from '@happier-dev/protocol/reviews/comments/v1';
 import type { ReviewArtifactV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
+import type { ReviewTriageStatus } from '@happier-dev/protocol/reviews/reviewTriageStatus';
+
+import { isOpenReviewFinding, projectReviewFindingRoots, readReviewFindingStanding } from '../../reviews/finding/reviewFindingRoots';
 
 import type { ArtifactMarginPassage } from '../ArtifactPassageSelection';
 import type { DocPassageMarginLocation } from '../docPassageMargin';
@@ -36,6 +39,28 @@ export function documentFindingVersion(comment: ReviewCommentV1, artifactId: str
     const ordinal = comment.appearances?.[0]?.roundOrdinal ?? comment.roundOrdinal;
     const subject = rounds.find(round => round.ordinal === ordinal)?.subject;
     return subject?.artifactId === artifactId ? subject.bodyVersion : undefined;
+}
+
+type Round = ReviewArtifactV1['rounds'][number];
+
+export function projectDocumentReviewFindings(comments: readonly ReviewCommentV1[],
+    reading: Readonly<{ reviewId: string; round: Round; rounds: readonly Round[] }>,
+    pending: Readonly<Record<string, ReviewTriageStatus>>) {
+    const { reviewId, round, rounds } = reading;
+    const context = { ...round, reviewId, roundOrdinal: round.ordinal };
+    const subject = round.subject!;
+    const ordinals = new Set(rounds.filter(candidate => candidate.ordinal <= round.ordinal
+        && candidate.subject?.bodyVersion === subject.bodyVersion).map(candidate => candidate.ordinal));
+    const { roots } = projectReviewFindingRoots(reviewId, comments, round.ordinal);
+    const reported = new Set<string>();
+    const open: ReviewCommentV1[] = [];
+    for (const comment of roots) {
+        if (comment.tombstone || comment.flags.redacted || !comment.finding) continue;
+        if (comment.appearances?.some(appearance => ordinals.has(appearance.roundOrdinal))
+            || documentFindingVersion(comment, subject.artifactId, rounds) === subject.bodyVersion) reported.add(comment.id);
+        if (isOpenReviewFinding(readReviewFindingStanding(comment, context, rounds, pending[comment.id]))) open.push(comment);
+    }
+    return { reported, open };
 }
 
 export function placeDocumentFindings(input: Readonly<{

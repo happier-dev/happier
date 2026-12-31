@@ -37,6 +37,7 @@ export function DocumentFindingCard(props: Readonly<{
     shownVersion: number;
     /** Somebody has read the version on screen to its end. */
     shownRead: boolean;
+    reportedInShownEdition: boolean;
     reader: Readonly<{ name: string; agentId: string | null }>;
     left: boolean;
     focused: boolean;
@@ -54,7 +55,7 @@ export function DocumentFindingCard(props: Readonly<{
     const gone = passage !== null && location.state === 'detached';
     const putRight = changed && props.shownRead;
     const quiet = { color: theme.colors.text.secondary };
-    const carried = props.shownRead && readVersion !== props.shownVersion;
+    const carried = props.shownRead && !props.reportedInShownEdition;
     const action = changed || gone || carried
         ? { id: 'version', title: t('artifacts.browser.history.version', { n: readVersion }), onPress: () => props.onOpenVersion(readVersion) }
         : props.left ? props.onUndo && { id: 'undo', title: t('common.undo'), onPress: props.onUndo }

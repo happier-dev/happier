@@ -1,6 +1,6 @@
 import type { ReviewCommentV1 } from '@happier-dev/protocol/reviews/comments/v1';
 import { projectReviewFindingRoundStatusV1, readReviewFindingFoundAgainReasonV1, reviewCommentFindingScopeV1, reviewFindingFoundAgainReasonV1, type ReviewFindingRoundStatusV1 } from '@happier-dev/protocol/reviews/comments/findingIdentity';
-import { isReviewFindingFixedV1, readReviewFindingDecisionV1, reviewTriageNeedsDecisionV1, type ReviewFindingDecisionV1 } from '@happier-dev/protocol/reviews/reviewTriageStatus';
+import { isReviewFindingFixedV1, readReviewFindingDecisionV1, reviewTriageNeedsDecisionV1, type ReviewFindingDecisionV1, type ReviewTriageStatus } from '@happier-dev/protocol/reviews/reviewTriageStatus';
 import { sortReviewFindingRows } from '@/components/sessions/reviews/findings/reviewFindingsMerge';
 
 export function isOpenReviewFinding(finding: Readonly<{
@@ -42,10 +42,10 @@ export function countOpenReviewFindings(findings: readonly Parameters<typeof isO
 /** Where a saved finding stands after a round, from its stored comment alone. */
 export function readReviewFindingStanding(comment: ReviewCommentV1,
     round: Parameters<typeof projectReviewFindingRoundStatusV1>[1] & Readonly<{ startedAt: number }>,
-    rounds: Parameters<typeof projectReviewFindingRoundStatusV1>[2]) {
+    rounds: Parameters<typeof projectReviewFindingRoundStatusV1>[2], pendingDecision?: ReviewTriageStatus) {
     const appearance = projectReviewFindingRoundStatusV1(comment, round, rounds);
-    return { appearance, decision: readReviewFindingDecisionV1(comment.reviewTriageStatus, comment.state),
-        fixed: isReviewFindingFixedV1(comment.state), foundAgain: wasFixedFindingFoundAgain(comment, appearance, round) };
+    return { appearance, decision: readReviewFindingDecisionV1(comment.reviewTriageStatus, comment.state, pendingDecision),
+        fixed: isReviewFindingFixedV1(comment.state, pendingDecision), foundAgain: wasFixedFindingFoundAgain(comment, appearance, round) };
 }
 
 export function buildReviewFindingTaskDraft(rows: readonly Readonly<{

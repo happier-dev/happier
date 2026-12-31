@@ -11,7 +11,6 @@ import { useReviewNewRound } from '@/components/reviews/detail/useReviewNewRound
 import type { ReviewNewRoundReviewer } from '@/components/reviews/detail/ReviewNewRoundDialog';
 import { useReviewDetail } from '@/components/reviews/useReviewDetail';
 import { useReviewList } from '@/components/reviews/useReviewList';
-import { readReviewFindingDecision } from '@/components/sessions/reviews/findings/reviewFindingComment';
 import { useReviewComments } from '@/components/sessions/reviews/findings/useReviewRunComments';
 import { useSharePrincipalNames } from '@/components/sharing/sharePrincipalNames';
 import { Modal } from '@/modal';
@@ -24,7 +23,7 @@ import { alertActionExecutionFailure } from '@/sync/ops/actions/alertActionExecu
 import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
-import { documentFindingVersion } from './documentFindings';
+import { documentFindingVersion, projectDocumentReviewFindings } from './documentFindings';
 import type { DocumentReviewFindings } from './useDocumentReviewMargin';
 
 type Round = ReviewArtifactV1['rounds'][number];
@@ -152,25 +151,25 @@ export function useDocumentReview(input: Readonly<{
     const readVersion = reading?.round.subject!.bodyVersion;
     const rounds = reading?.rounds;
     const versionOf = React.useCallback((comment: ReviewCommentV1) => rounds && documentFindingVersion(comment, artifactId, rounds), [artifactId, rounds]);
-    // One count here and on the Review's own page: a finding about the whole Document is one of them.
-    const found = React.useMemo(() => readVersion === undefined ? NOTHING : comments.comments.filter(comment => versionOf(comment) === readVersion),
-        [comments.comments, readVersion, versionOf]);
-    /** What of it the person hasn't left as it is, in the order of the text; what is about all of it comes last. */
-    const open = React.useMemo(() => found.filter(comment =>
-        readReviewFindingDecision(comment.reviewTriageStatus, comment.state, pending[comment.id]) !== 'reject')
-        .sort((left, right) => (left.anchor.kind === 'doc_passage' ? left.anchor.passage.range.start : Number.MAX_SAFE_INTEGER)
-            - (right.anchor.kind === 'doc_passage' ? right.anchor.passage.range.start : Number.MAX_SAFE_INTEGER)), [found, pending]);
+    const projected = React.useMemo(() => reading && projectDocumentReviewFindings(comments.comments, reading, pending),
+        [comments.comments, pending, reading]);
+    // What can be put right, in reading order. Findings about the whole Document come last.
+    const open = React.useMemo(() => projected ? projected.open.slice().sort((left, right) =>
+        (left.anchor.kind === 'doc_passage' ? left.anchor.passage.range.start : Number.MAX_SAFE_INTEGER)
+            - (right.anchor.kind === 'doc_passage' ? right.anchor.passage.range.start : Number.MAX_SAFE_INTEGER)) : NOTHING, [projected]);
+    const found = projected?.reported.size ?? 0;
     const edition = React.useMemo((): ReviewedEdition | null => reading === null ? null : {
         version: reading.round.subject!.bodyVersion, state: reading.round.state, at: reading.round.finishedAt ?? reading.round.startedAt,
         readers: reading.round.reviewerIds.map(id => readBy(reading.round, id)),
-        findings: loaded ? found.length : null, open: loaded ? open.length : null }, [found.length, loaded, open.length, readBy, reading]);
+        findings: loaded ? found : null, open: loaded ? open.length : null }, [found, loaded, open.length, readBy, reading]);
 
     const { lifetime } = detail;
     const findings = React.useMemo((): DocumentReviewFindings | null => {
-        if (!reading || comments.comments.length === 0) return null;
+        if (!reading || !projected || comments.comments.length === 0) return null;
         return {
             comments: comments.comments,
             versionOf,
+            reported: projected.reported,
             readerOf: (comment) => {
                 const seen = comment.appearances?.[0];
                 const round = reading.rounds.find(item => item.ordinal === (seen?.roundOrdinal ?? comment.roundOrdinal)) ?? reading.round;
@@ -184,7 +183,7 @@ export function useDocumentReview(input: Readonly<{
                 return undo ? () => { saves(undoDecision(comment.id, undo.serverRevision), lifetime); } : null;
             } : null,
         };
-    }, [accountId, canEdit, comments.comments, decide, lifetime, pending, readBy, readVersion, reading, shownVersion, undoDecision, versionOf]);
+    }, [accountId, canEdit, comments.comments, decide, lifetime, pending, projected, readBy, readVersion, reading, shownVersion, undoDecision, versionOf]);
     return {
         /** Who read this Document isn't known yet. */
         settling: list.settling,

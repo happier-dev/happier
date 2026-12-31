@@ -49,7 +49,7 @@ const READ = 'Dear hosts,\n\nNothing is lost. We will move everything over for y
 const NEWEST = 'Dear hosts,\n\nNothing is lost. We move your bookings on the night of 14 March.\n\nYour old login keeps working.';
 
 /** A Home with a letter and one Review whose round read version 2 of it. */
-async function openLetter(input: Readonly<{ name: string; newest: 2 | 3; bodyVersion?: number; rounds?: readonly Record<string, unknown>[];
+async function openLetter(input: Readonly<{ name: string; newest: 2 | 3; bodyVersion?: number; rounds?: readonly Record<string, unknown>[]; reportedAgain?: boolean;
     /** Another page over the same Home, and a finding somebody took on there. */
     page?: React.ReactElement; accepted?: string; leftByAnother?: boolean; shared?: boolean; /** Stored as a saved prompt: the words lie in an envelope. */ prompt?: boolean; /** One more finding, about no single sentence. */ whole?: boolean; /** Its newest version waits to be accepted. */ onAccept?: (path: string) => void; /** Version 2 was accepted before anything was opened here. */ acceptedBefore?: boolean; reviewMissing?: boolean; offlineDecision?: boolean; loseDecisionReply?: boolean; onCommit?: (comment: ReviewCommentV1) => void }>) {
     const serverUrl = `https://${input.name}.test`;
@@ -68,6 +68,8 @@ async function openLetter(input: Readonly<{ name: string; newest: 2 | 3; bodyVer
                 ...comment, state: 'dismissed', reviewTriageStatus: 'reject', serverRevision: 2,
                 transitions: [{ transitionId: 'other-leave', fromState: 'open', toState: 'dismissed', transitionedAt: 2,
                     transitionedBy: { kind: 'user', userId: 'another-account' }, reviewTriageStatus: 'reject' }],
+            } : comment.id === 'bb' && input.reportedAgain ? {
+                ...comment, appearances: [...comment.appearances!, { roundOrdinal: 2, runId: 'run-2', reviewerId: 'reviewer-1' }],
             } : comment);
     if (input.whole) comments.push({ ...finding('dd', 'Dear hosts,', 'It ends without a name.'), anchor: { kind: 'finding', runId: 'run-1', findingId: 'dd' } });
     const stored = (text: string) => input.prompt ? JSON.stringify({ v: 1, markdown: text, createdAtMs: 1, updatedAtMs: 1 }) : text;
@@ -358,6 +360,21 @@ it('links a carried finding to its own edition after a newer edition also gets r
         await vi.waitFor(() => expect(screen.findHostByTestId('document-finding:bb')).not.toBeNull(), { timeout: 10_000 });
         expect(screen.findHostByTestId('document-finding:bb.version')).not.toBeNull();
         expect(screen.findHostByTestId('document-finding:bb.leave')).toBeNull();
+    } finally { await screen.unmount(); }
+});
+
+it('lets the reader leave a finding reported again in a newer edition', async () => {
+    const rounds = [2, 3].map(version => ({ ordinal: version - 1, state: 'completed', startedAt: version, finishedAt: version + 1,
+        reviewerIds: ['reviewer-1'], runs: [], reviewerDisplayNames: { 'reviewer-1': 'Claude' },
+        subject: { kind: 'document', artifactId: 'letter', bodyVersion: version } }));
+    const screen = await openLetter({ name: 'letter-found-again', newest: 3, rounds, reportedAgain: true });
+    try {
+        await vi.waitFor(() => expect(screen.findHostByTestId('document-finding:bb')).not.toBeNull(), { timeout: 10_000 });
+        expect(screen.findHostByTestId('document-finding:bb.leave')).not.toBeNull();
+        expect(screen.getTextContent()).toContain(t('documentReview.fix', { count: 1 }));
+        await screen.pressByTestIdAsync('document-finding:bb.leave');
+        await vi.waitFor(() => expect(screen.findHostByTestId('document-finding:bb.left')).not.toBeNull());
+        expect(screen.findHostByTestId('document-review:fix')).toBeNull();
     } finally { await screen.unmount(); }
 });
 

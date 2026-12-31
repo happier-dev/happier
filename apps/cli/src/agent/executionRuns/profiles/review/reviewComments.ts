@@ -224,7 +224,7 @@ function findingExplanation(finding: Pick<ReviewFinding, 'title' | 'summary' | '
 }
 
 /** The finding its own words name: the same place, title and explanation as before, or a new one. */
-function exactFindingIdentity(finding: ReviewFinding, documentSubject?: ReviewDocumentSubjectV1) {
+function exactFindingIdentity(finding: Pick<ReviewFinding, 'filePath' | 'title' | 'summary'>, documentSubject?: ReviewDocumentSubjectV1) {
   return createReviewFindingIdentityV1({ path: finding.filePath, title: finding.title, documentSubject,
     fingerprint: { normalizedMessageHash: createReviewFindingMessageHashV1(finding.summary) } });
 }
@@ -313,7 +313,7 @@ export function createReviewRunCommentService(deps: Readonly<{
         roundKeys.set(key, roundKeys.has(key) ? null : finding);
       }
     }
-    if (![...roundKeys.values()].some(Boolean)
+    if (!(documentSubject && review.roundOrdinal > 1 && findings.length > 0) && ![...roundKeys.values()].some(Boolean)
       && !findings.some(finding => finding.earlierFindingId || (review.roundOrdinal > 1 && finding.test))) return foundAgain;
     const listed = ReviewCommentActionOutputSchemasV1['reviews.comments.list'].parse(await execute('reviews.comments.list', {
       reviewId: review.reviewId, includeHistory: true, allPages: true,
@@ -321,7 +321,11 @@ export function createReviewRunCommentService(deps: Readonly<{
     const earlier = new Map<string, ReviewCommentV1>();
     const earlierKeys = new Map<string, ReviewCommentV1 | null>();
     const lastReplies = new Map<string, ReviewCommentV1>();
-    const exact = new Map(findings.map(finding => [finding, exactFindingIdentity(finding, documentSubject)]));
+    // A bound Review stays with one Document. Compare the opened finding's words
+    // across editions, then reuse the root's stored identity and original anchor.
+    const comparisonIdentity = (comment: ReviewCommentV1) => documentSubject && comment.finding
+      ? exactFindingIdentity(comment.finding) : comment.findingIdentity!;
+    const exact = new Map(findings.map(finding => [finding, exactFindingIdentity(finding)]));
     const reported = new Set(exact.values());
     const known = new Map<string, ReviewCommentV1>();
     const savedReplies = new Set<string>();
@@ -341,11 +345,17 @@ export function createReviewRunCommentService(deps: Readonly<{
         continue;
       }
       if (!comment.findingIdentity || comment.tombstone) continue;
-      if (documentSubject && (comment.anchor.kind !== 'doc_passage'
-        || comment.anchor.passage.ref.artifactId !== documentSubject.artifactId
-        || comment.anchor.passage.revision.bodyVersion !== documentSubject.bodyVersion)) continue;
+      if (documentSubject && (comment.reviewId !== review.reviewId || !comment.finding
+        || (comment.anchor.kind !== 'finding' && (comment.anchor.kind !== 'doc_passage'
+          || comment.anchor.passage.ref.artifactId !== documentSubject.artifactId))
+        || (comment.roundOrdinal !== undefined && comment.roundOrdinal > review.roundOrdinal))) continue;
       earlier.set(comment.id, comment);
-      if (reported.has(comment.findingIdentity)) known.set(comment.findingIdentity, comment);
+      const identity = comparisonIdentity(comment);
+      if (reported.has(identity)) {
+        const previous = known.get(identity);
+        const exactEdition = documentSubject && exactFindingIdentity(comment.finding!, documentSubject);
+        if (!previous || !documentSubject || comment.findingIdentity === exactEdition) known.set(identity, comment);
+      }
       if (comment.finding?.toolFindingKey && comment.appearances?.some(appearance =>
         appearance.reviewerId === reviewerId && appearance.roundOrdinal < review.roundOrdinal)) {
         const key = createReviewFindingIdentityV1({ toolFindingKey: comment.finding.toolFindingKey });
@@ -362,18 +372,19 @@ export function createReviewRunCommentService(deps: Readonly<{
       if (!finding || !comment?.findingIdentity) continue;
       const ownExact = exact.get(finding);
       // A second, differently reported occurrence still owns its existing exact match.
-      if (ownExact !== comment.findingIdentity && !reported.has(comment.findingIdentity)) match(finding, comment);
+      const identity = comparisonIdentity(comment);
+      if (ownExact !== identity && !reported.has(identity)) match(finding, comment);
     }
     for (const finding of findings) {
       if (foundAgain.has(finding) || !finding.earlierFindingId) continue;
       const comment = earlier.get(finding.earlierFindingId);
-      if (!comment?.findingIdentity || known.has(comment.findingIdentity) || known.has(exact.get(finding)!)
+      if (!comment?.findingIdentity || known.has(comparisonIdentity(comment)) || known.has(exact.get(finding)!)
         || normalizeReviewFindingPathV1(comment.finding?.filePath) !== normalizeReviewFindingPathV1(finding.filePath)) continue;
       match(finding, comment);
     }
     if (review.roundOrdinal > 1) {
       for (const [finding, identity] of exact) {
-        if (!finding.test || foundAgain.has(finding)) continue;
+        if ((!documentSubject && !finding.test) || foundAgain.has(finding)) continue;
         const comment = known.get(identity);
         if (comment?.appearances?.some(appearance => appearance.roundOrdinal < review.roundOrdinal)) {
           match(finding, comment, false);
@@ -592,8 +603,9 @@ export function createReviewRunCommentService(deps: Readonly<{
       const foundAgain = review && reviewerId
         ? await readFoundAgain(execute, review, reviewerId, params.findings, producingRunId, replyMutation, subject).catch(error => {
         const failure = normalizeActionExecutorThrownError(error, 'review.comments.materialize');
+        const needsDocumentHistory = subject !== undefined && review.roundOrdinal > 1;
         for (const finding of params.findings) {
-          if (finding.earlierFindingId || finding.toolFindingKey || (review.roundOrdinal > 1 && finding.test)) {
+          if (needsDocumentHistory || finding.earlierFindingId || finding.toolFindingKey || (review.roundOrdinal > 1 && finding.test)) {
             failures.push({ findingId: finding.id, ...failure, error: redactTranscriptSecrets(failure.error) });
           }
         }

@@ -14,6 +14,7 @@ export type DocumentReviewFindings = Readonly<{
     comments: readonly ReviewCommentV1[];
     /** The version of this Document a comment is about, when it is a finding about it. */
     versionOf: (comment: ReviewCommentV1) => number | undefined;
+    reported: ReadonlySet<string>;
     readerOf: (comment: ReviewCommentV1) => Readonly<{ name: string; agentId: string | null }>;
     /** Somebody has read the version on screen to its end. */
     shownRead: boolean;
@@ -74,7 +75,7 @@ export function useDocumentReviewMargin(input: Readonly<{
                 if (!finding) return null;
                 const { comment } = finding;
                 return <DocumentFindingCard finding={finding} shownVersion={bodyVersion} reader={findings.readerOf(comment)}
-                    shownRead={findings.shownRead}
+                    shownRead={findings.shownRead} reportedInShownEdition={findings.reported.has(commentId)}
                     left={readReviewFindingDecision(comment.reviewTriageStatus, comment.state, findings.pending[comment.id]) === 'reject'}
                     focused={focusedFinding === commentId}
                     onFocus={() => setFocusedFinding(current => current === commentId ? null : commentId)}

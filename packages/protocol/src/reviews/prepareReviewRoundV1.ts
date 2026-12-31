@@ -308,7 +308,7 @@ export function preparedReviewTitleV1(input: ReviewStartInput, comparison?: ScmC
   return folder ?? (input.scope === 'repository' ? 'Whole repository' : 'Changes');
 }
 
-/** A list that can't be read never stops the round: its findings are then matched by their exact words only. */
+/** The round may still proceed when earlier-finding hints cannot be read. */
 async function readEarlierFindings(reviewId: string,
   listComments: (input: ReviewCommentListActionRequestV1) => Promise<unknown>): Promise<ReviewEarlierFindingV1[]> {
   try {
@@ -458,11 +458,7 @@ export async function prepareReviewRoundV1(input: ReviewRoundPreparationInputV1,
     startedAt: deps.startedAt, newRound: true, signal: deps.signal,
   }) : { reviewRound: input.reviewRound, updateHandle: undefined, retryFromRuns: undefined, tryItRetry: undefined };
   const reviewRound = started.reviewRound;
-  const previousRunId = readRecord(input.previousRoundContext).runId;
-  const previousDocumentSubject = subject && deps.previousReview?.rounds.find(round => round.runs
-    .some(run => run.kind === 'workflow' && run.runId === previousRunId))?.subject;
-  const editionChanged = previousDocumentSubject && subject?.bodyVersion !== previousDocumentSubject.bodyVersion;
-  const earlierFindings = isNewRound && !editionChanged && deps.listComments
+  const earlierFindings = isNewRound && deps.listComments
     ? await readEarlierFindings(reviewRound.reviewId, deps.listComments) : [];
   const retry = started.tryItRetry;
   const notRetried = retry ? roster.filter(id => !Object.hasOwn(retry, id)) : [];
