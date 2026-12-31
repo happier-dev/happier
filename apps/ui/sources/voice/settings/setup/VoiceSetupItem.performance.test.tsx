@@ -78,7 +78,7 @@ describe('Home Voice setup demand', () => {
         expect(account.writes).toHaveLength(0);
     });
 
-    it('reads a cold saved dismissal before mounting setup work and observes its removal', async () => {
+    it.each([2, 200])('reads no history rows with a saved dismissal and %i Home Sessions', async (count) => {
         const platform = Object.getOwnPropertyDescriptor(Platform, 'OS')!;
         Object.defineProperty(Platform, 'OS', { ...platform, value: 'ios' });
         onTestFinished(() => { Object.defineProperty(Platform, 'OS', platform); });
@@ -101,6 +101,14 @@ describe('Home Voice setup demand', () => {
         const request = account.request.getMockImplementation()!;
         account.request.mockImplementation(async (input, init) =>
             artifacts.handle(new URL(String(input)).pathname, init) ?? request(input, init));
+        const { buildSessionListRenderableFromSession } = await import('@/sync/domains/session/listing/sessionListRenderable');
+        const readRow = vi.fn(() => false);
+        const rows = Object.fromEntries(Array.from({ length: count }, (_, index) => {
+            const id = 'home-row-' + index;
+            const row = buildSessionListRenderableFromSession(createSessionFixture({ id, serverId: account.scope.serverId }));
+            return [id, { ...row, metadata: { ...row.metadata, get hiddenSystemSession() { return readRow(); } } }];
+        }));
+        storage.setState({ sessionListRowsByServerId: { [account.scope.serverId]: rows } });
         let status = 'loading';
         const publish = vi.fn();
         const appState = vi.spyOn(AppState, 'addEventListener');
@@ -113,6 +121,7 @@ describe('Home Voice setup demand', () => {
         const screen = await renderScreen(<InjectedAuthProvider credentials={account.credentials}><Harness /></InjectedAuthProvider>);
         onTestFinished(screen.unmount);
         await vi.waitFor(() => expect(status).toBe('ready'));
+        expect.soft(readRow).toHaveBeenCalledTimes(0);
         expect(microphone.read).toHaveBeenCalledTimes(0);
         expect(appState).toHaveBeenCalledTimes(0);
         expect(catalog).toHaveBeenCalledTimes(0);
@@ -120,6 +129,7 @@ describe('Home Voice setup demand', () => {
         const { act } = await import('react-test-renderer');
         artifacts.replaceStoredRow(createPlainArtifactHttpFixture(readable(false), account.scope.accountId));
         await act(async () => storage.getState().applyArtifacts([readable(false)]));
+        expect(readRow.mock.calls.length).toBeGreaterThanOrEqual(count);
         await vi.waitFor(() => expect(publish.mock.calls.some(([item]) => item?.id === 'setup:voice')).toBe(true));
         expect(microphone.read).toHaveBeenCalledTimes(1);
         expect(account.writes).toHaveLength(0);
@@ -289,7 +299,7 @@ describe('Home Voice setup demand', () => {
                 sessionListRowsByServerId: { ...state.sessionListRowsByServerId,
                     [serverId]: { ...state.sessionListRowsByServerId[serverId], [session.id]: buildSessionListRenderableFromSession(session) } } }));
         };
-        const hook = await renderHook(() => useFinishedVoiceCall(), {
+        const hook = await renderHook(() => useFinishedVoiceCall(true), {
             wrapper: ({ children }) => <InjectedAuthProvider credentials={account.credentials}>{children}</InjectedAuthProvider>,
         });
         onTestFinished(hook.unmount);

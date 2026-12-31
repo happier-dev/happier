@@ -1,3 +1,4 @@
+import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { CODEX_REALTIME_SHARED_ACCOUNT_UNAVAILABLE } from '@happier-dev/protocol/voice/realtime/agentSession';
 import type { VoiceMachineErrorKind } from '@/voice/runtime/machine/voiceConversationRuntimeTypes';
 import type { VoiceAdapterConversationBinding } from '@/voice/session/types';
@@ -29,7 +30,7 @@ export type AgentRealtimeVoiceBindingDeclineCode = Extract<
  */
 export type AgentRealtimeSessionAvailability =
   | Readonly<{ available: true }>
-  | Readonly<{ available: false; code: AgentRealtimeVoiceBindingDeclineCode | null }>;
+  | Readonly<{ available: false; code: AgentRealtimeVoiceBindingDeclineCode | null; failureCause?: ActionFailureCauseV1 }>;
 
 type InspectAgentRealtimeSession = (input: Readonly<{
   sessionAddress: SessionAddress;
@@ -42,10 +43,11 @@ type InspectAgentRealtimeSession = (input: Readonly<{
  * reads. The controller recovers a Start failure code from `error.code`, so the
  * typed reason survives only when it is carried there.
  */
-function agentRealtimeVoiceBindingDeclined(
+export function agentRealtimeVoiceBindingDeclined(
   code: AgentRealtimeVoiceBindingDeclineCode,
-): Error & Readonly<{ code: AgentRealtimeVoiceBindingDeclineCode }> {
-  return Object.assign(new Error(code), { code });
+  failureCause?: ActionFailureCauseV1,
+) {
+  return Object.assign(new Error(code), { code, failureCause });
 }
 
 /** Exact Session Voice continues that Session; only Global Voice creates another Agent Session. */
@@ -78,7 +80,7 @@ export async function resolveAgentRealtimeVoiceConversationBinding(input: Readon
     availability: AgentRealtimeSessionAvailability,
   ): VoiceAdapterConversationBinding | null => {
     if (availability.available) return bind(conversationSessionAddress);
-    if (availability.code) throw agentRealtimeVoiceBindingDeclined(availability.code);
+    if (availability.code) throw agentRealtimeVoiceBindingDeclined(availability.code, availability.failureCause);
     return null;
   };
 

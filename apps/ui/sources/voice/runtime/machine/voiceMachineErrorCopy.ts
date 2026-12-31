@@ -101,6 +101,7 @@ export const VOICE_MACHINE_ERROR_REASON_TRANSLATION_KEYS = {
     daemon_voice_inference_runtime_unavailable: 'settingsVoice.local.daemonInference.states.runtimeUnavailable',
     voice_previous_session_stop_failed: 'settingsVoice.local.machineErrors.previous_session_stop_failed',
     too_many_sessions: 'settingsVoice.local.machineErrors.voice_in_use',
+    voice_agent_realtime_busy: 'settingsVoice.local.machineErrors.voice_in_use',
     rate_limited: 'settingsAccount.nativePassword.rateLimited',
     voice_agent_selection_unavailable: 'settingsVoice.local.machineErrors.agent_selection_unavailable',
     voice_provider_agent_unavailable: 'settingsVoice.local.machineErrors.provider_agent_unavailable',
@@ -155,7 +156,7 @@ export function resolveVoiceMachineErrorTranslationKey(
         || kind === 'service_temporarily_unavailable' || kind === 'provider_setup_required'
         || (kind === 'transport_disconnect' && (copyReason === 'voice_capture_recovered' || copyReason === 'daemon_speech_relay_disconnected'))
         || (kind === 'provider_error' && (copyReason === 'empty_transcript'
-            || copyReason === 'usage_limit' || copyReason === 'billing_error' || copyReason === 'too_many_sessions' || copyReason === 'rate_limited'
+            || copyReason === 'usage_limit' || copyReason === 'billing_error' || copyReason === 'too_many_sessions' || copyReason === 'voice_agent_realtime_busy' || copyReason === 'rate_limited'
             || copyReason === SERVER_UNREACHABLE_ERROR_CODE
             || copyReason?.startsWith('stt_')
             || copyReason === 'voice_response_incomplete'

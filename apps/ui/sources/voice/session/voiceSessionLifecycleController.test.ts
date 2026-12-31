@@ -737,6 +737,94 @@ describe('createVoiceSessionLifecycleController', () => {
         } finally { cleanup.resolve(); await fixture.dispose(); }
     });
 
+    it('holds manual Start and a subsequent retry until the old provider Stop settles', async () => {
+        const { createVoiceSessionLifecycleController } = await import('./voiceSessionLifecycleController');
+        const { setVoiceSessionSnapshot } = await import('./voiceSessionStore');
+
+        const stopDeferred = createDeferred<void>();
+        const sourceAdapter = createAdapter({
+            id: 'local_direct',
+            snapshot: {
+                adapterId: 'local_direct',
+                sessionId: 'session-1',
+                status: 'connected',
+                mode: 'listening',
+                canStop: true,
+            },
+            stop: async () => {
+                sourceAdapter.setSnapshot({
+                    adapterId: 'local_direct',
+                    sessionId: null,
+                    status: 'disconnected',
+                    mode: 'idle',
+                    canStop: false,
+                });
+                await stopDeferred.promise;
+            },
+        });
+        const targetStartDeferred = createDeferred<void>();
+        const targetAdapter = createAdapter({
+            id: 'local_conversation',
+            snapshot: {
+                adapterId: 'local_conversation',
+                sessionId: null,
+                status: 'disconnected',
+                mode: 'idle',
+                canStop: false,
+            },
+            start: async () => {
+                await targetStartDeferred.promise;
+            },
+        });
+        const registry: VoiceAdapterRegistry = {
+            get: (id) => {
+                if (id === sourceAdapter.controller.id) return sourceAdapter.controller;
+                if (id === targetAdapter.controller.id) return targetAdapter.controller;
+                return null;
+            },
+            list: () => [sourceAdapter.controller, targetAdapter.controller],
+        };
+
+        setVoiceSessionSnapshot({
+            adapterId: 'local_direct',
+            sessionId: 'session-1',
+            status: 'connected',
+            mode: 'listening',
+            canStop: true,
+        });
+
+        const controller = createVoiceSessionLifecycleController({
+            getRegistry: () => registry,
+        });
+
+        controller.setConfiguredProviderId('local_conversation');
+        expect(sourceAdapter.stop).toHaveBeenCalledTimes(1);
+        expect(targetAdapter.start).not.toHaveBeenCalled();
+        expect(controller.getSnapshot()).toMatchObject({
+            adapterId: null,
+            sessionId: null,
+            status: 'disconnected',
+            mode: 'idle',
+            canStop: false,
+        });
+
+        const manualStart = controller.toggle(null);
+        let restarted: Promise<void> | undefined;
+        try {
+            expect(targetAdapter.start).not.toHaveBeenCalled();
+            await controller.toggle(null);
+            expect(controller.getSnapshot().status).toBe('disconnected');
+            restarted = controller.toggle(null);
+            expect(targetAdapter.start).not.toHaveBeenCalled();
+        } finally {
+            stopDeferred.resolve();
+            targetStartDeferred.resolve();
+            await Promise.all([manualStart, restarted]);
+            controller.dispose();
+        }
+        expect(targetAdapter.start).toHaveBeenCalledTimes(1);
+    });
+
     it('keeps ownership disconnected while a provider switch is pending and ignores stale source reconnects', async () => {
         const { createVoiceSessionLifecycleController } = await import('./voiceSessionLifecycleController');
         const { getVoiceSessionSnapshot, setVoiceSessionSnapshot } = await import('./voiceSessionStore');

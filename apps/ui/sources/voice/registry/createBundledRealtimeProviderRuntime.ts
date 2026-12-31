@@ -1036,37 +1036,39 @@ export function createBundledRealtimeProviderRuntime(
           executionLifetime = lifetime;
           const abortLifetime = (): void => lifetime.abort();
           signal.addEventListener('abort', abortLifetime, { once: true });
-          const service = await host.createAgentSessionRealtimeService?.({
-            provider,
-            agent,
-            adapterId: providerId,
-            controlSessionId,
-            applicationAttemptId: `voice:${attemptId}`,
-            signal: lifetime.signal,
-            onStarted(handle, preparedInstructionsFor) {
-              if (resourceAttempt && !signal.aborted && !lifetime.signal.aborted && !disposed && isCurrentGeneration()
-                && resourceAttempts.get(attemptId) === resourceAttempt && resourceAttempt.releasePromise === null
-                && runtime?.getOwnedAttemptId() === attemptId) {
-                resourceAttempt.preparedInstructionsFor = preparedInstructionsFor;
-              }
-              handle.watch((event) => {
-                if (signal.aborted || lifetime.signal.aborted) return;
-                fireAndForget(runtime?.fail(
-                  event.diagnostic?.code ?? `agent_realtime_${event.reason}`,
-                ), { tag: 'VoiceConversation.agentRealtimeFailure' });
-              });
-            },
-          });
-          if (!service) {
+          try {
+            const service = await host.createAgentSessionRealtimeService?.({
+              provider,
+              agent,
+              adapterId: providerId,
+              controlSessionId,
+              applicationAttemptId: `voice:${attemptId}`,
+              signal: lifetime.signal,
+              onStarted(handle, preparedInstructionsFor) {
+                if (resourceAttempt && !signal.aborted && !lifetime.signal.aborted && !disposed && isCurrentGeneration()
+                  && resourceAttempts.get(attemptId) === resourceAttempt && resourceAttempt.releasePromise === null
+                  && runtime?.getOwnedAttemptId() === attemptId) {
+                  resourceAttempt.preparedInstructionsFor = preparedInstructionsFor;
+                }
+                handle.watch((event) => {
+                  if (signal.aborted || lifetime.signal.aborted) return;
+                  fireAndForget(runtime?.fail(
+                    event.diagnostic?.code ?? `agent_realtime_${event.reason}`,
+                  ), { tag: 'VoiceConversation.agentRealtimeFailure' });
+                });
+              },
+            });
+            if (!service) throw new Error('voice_agent_realtime_execution_authority_unavailable');
+            agentSessionRealtimeService = service;
+            return Object.freeze({
+              kind: 'experimental_agent_session_realtime' as const,
+              agentSessionRealtime: service,
+            });
+          } catch (error) {
             signal.removeEventListener('abort', abortLifetime);
             lifetime.abort();
-            throw new Error('voice_agent_realtime_execution_authority_unavailable');
+            throw error;
           }
-          agentSessionRealtimeService = service;
-          return Object.freeze({
-            kind: 'experimental_agent_session_realtime' as const,
-            agentSessionRealtime: service,
-          });
         })();
       }
       const readMediaConnection = (): VoiceRealtimeConnection | null => mediaConnection;

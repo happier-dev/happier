@@ -1244,13 +1244,18 @@ export function createVoiceSessionLifecycleController(deps?: Readonly<{
             && !areSessionAddressesEqual(startingAdapter.requestedTargetSessionAddress, requestedTargetSessionAddress)) {
             void endAdapterAttempt(startingAdapter.adapter, startingAdapter.sessionId).catch(() => undefined);
         }
-        const retiringStops = [...adapterStopPromises.values()].filter((stop) => stop.retireAttempt)
+        // A provider can publish disconnected before its physical Stop settles.
+        // The Stop record stays authoritative even if the person cancels a waiting Start.
+        const startingFromIdle = publishedSnapshot.status === 'disconnected' && !startingAdapter;
+        const retiringStops = [...adapterStopPromises.values()]
+            .filter((stop) => stop.retireAttempt || (startingFromIdle && !stop.failed))
             .map((stop) => stop.failed
                 ? stopAdapter(stop.adapter, stop.sessionId, true, stop.reason)
                 : stop.completion);
         if (retiringAttempt) retiringStops.push(retiringAttempt);
         if (retiringStops.length > 0) {
             if (configuredProviderId === null || configuredProviderId === 'off') return;
+            if (startingFromIdle) cancelPendingAdapterSwitch();
             const request = {
                 waitingFor: 'retirement' as const,
                 conversationSelection,

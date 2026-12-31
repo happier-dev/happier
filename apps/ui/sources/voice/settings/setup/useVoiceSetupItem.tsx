@@ -37,14 +37,14 @@ export function useVoiceSetupItem(input: Omit<VoiceSetupInput, 'messages' | 'fin
     renderTile?: (controls: Parameters<SetupBlockItem['renderTile']>[0] & SetupRendererFacts) => React.ReactNode;
     renderPanel?: (controls: Readonly<{ close: () => void }> & SetupRendererFacts) => React.ReactNode;
 }>) {
-    const { messages } = useVoiceSetupConversationMessages(input.conversationSessionAddress);
-    const finishedCall = useFinishedVoiceCall();
+    const dismissals = useHomeSetupDismissals();
+    const hidden = dismissals.hidden.has(VOICE_SETUP_STEP_ID);
+    const { messages } = useVoiceSetupConversationMessages(hidden ? null : input.conversationSessionAddress);
+    const finishedCall = useFinishedVoiceCall(!hidden);
     const facts = React.useMemo(() => deriveVoiceSetupFacts({
         providerId: input.providerId, readiness: input.readiness, microphonePermission: input.microphonePermission, messages, finishedCall,
     }), [input.providerId, input.readiness, input.microphonePermission, messages, finishedCall]);
-    const dismissals = useHomeSetupDismissals();
     const dismiss = React.useCallback(() => dismissals.dismiss(VOICE_SETUP_STEP_ID), [dismissals.dismiss]);
-    const hidden = dismissals.hidden.has(VOICE_SETUP_STEP_ID);
     const item = React.useMemo((): SetupBlockItem | null => hidden || !input.renderTile ? null : {
         id: VOICE_SETUP_STEP_ID,
         renderTile: (controls) => input.renderTile!({ ...controls, facts, dismiss }),

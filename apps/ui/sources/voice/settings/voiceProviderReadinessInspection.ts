@@ -52,7 +52,11 @@ import { DaemonVoiceInferenceClient } from '@/voice/runtime/daemonInference/Daem
 import { resolveDaemonSpeechPcmCaptureAvailability } from '@/voice/runtime/daemonInference/resolveDaemonSpeechPcmCaptureAvailability';
 import { readPassiveBrowserWebSpeechCapability } from './browserWebSpeechCapability';
 import { resolveVoiceProviderAvailability } from './resolveVoiceProviderAvailability';
-import { projectVoiceConversationAgentSelection, projectVoiceConversationReadiness } from './projectVoiceConversationReadiness';
+import {
+    projectVoiceConversationAgentSelection, projectVoiceConversationReadiness,
+    projectVoiceProviderConnectionSettings, readVoiceProviderConnectionSelection,
+} from './projectVoiceConversationReadiness';
+import { readProviderCatalogForAction } from '@/sync/engine/settings/providerCatalogEngine';
 import { resolveVoiceDaemonDirectRouteAvailability, resolveVoiceDaemonModelAvailabilityFromCatalogState, resolveVoiceDaemonModelKindAvailabilityFromCatalogState, resolveVoiceProviderLocalAvailability } from './voiceProviderLocalAvailability';
 import type { VoiceExecutionMachinePresentation } from '@/voice/credentials/useExecutionMachinePresentation';
 import { captureDaemonVoiceModelCatalogObservation, readDaemonVoiceModelCatalogErrorCode } from './panels/modelCatalog/daemonVoiceModelCatalogObservation';
@@ -242,6 +246,9 @@ export async function inspectVoiceSettingsSemanticReadiness(input: Readonly<{
     const projection = entry ? projectVoiceProviderSettings(entry, voice.providers[entry.providerId] ?? null) : null;
     const execution = entry?.kind === 'voice.conversation-provider.v1' && entry.declaration?.kind === 'conversation' ? entry.declaration.execution ?? null : null;
     const config = entry ? readVoiceProviderSettingsConfig(voice, entry.providerId) ?? entry.providerSettings?.defaultConfig ?? null : null;
+    const providerConnection = readVoiceProviderConnectionSelection(entry, config);
+    const providerCatalogPromise = providerConnection && scope
+        ? readProviderCatalogForAction(scope, context.signal) : null;
     const inspectionPromise = inspectVoiceProviderReadiness({ machineId: machine.machineId,
         passiveSetup: projectVoiceProviderAgentRealtimePassiveSetup(execution),
         connectedServices: readVoiceProviderConnectedServicesBinding({ providerSettings: entry?.providerSettings ?? null, providerConfig: config }),
@@ -311,8 +318,8 @@ export async function inspectVoiceSettingsSemanticReadiness(input: Readonly<{
         const [, modelRoute] = await Promise.all([refreshPromise, modelRoutePromise]);
         return { agentMachineId, agentLifetime, agentSelection, modelRoute };
     })();
-    const [inspection, { agentMachineId, agentLifetime, agentSelection, modelRoute }] = await Promise.all([
-        inspectionPromise, agentReadinessPromise,
+    const [inspection, { agentMachineId, agentLifetime, agentSelection, modelRoute }, providerCatalog] = await Promise.all([
+        inspectionPromise, agentReadinessPromise, providerCatalogPromise,
     ]);
     const observedAgents = agentMachineId && agentLifetime
         ? readMachineAgentsForScope(agentLifetime, agentMachineId) : EMPTY_MACHINE_AGENTS;
@@ -330,6 +337,8 @@ export async function inspectVoiceSettingsSemanticReadiness(input: Readonly<{
             groups: state.profile.connectedAccountGroupsV4 ?? [], resolveAuthentication: getConnectedAccountAuthentication }),
         connectedServices: { accountProfileConnectedServicesV2: state.profile.connectedServicesV2 ?? [],
             labelsByKey: getConnectedMetadataCatalog(scope).labelsByKey, accountGroupsEnabled },
+        providerConnectionSettings: projectVoiceProviderConnectionSettings(
+            providerConnection, providerCatalog?.status === 'ready' ? providerCatalog.catalog : null),
         passiveRealtimeSetupResult: inspection.passive });
     const { localFacts, readiness: selectedReadiness } = projected;
     return { providerId: voice.providerId, machineId: machine.machineId, settings: projection,

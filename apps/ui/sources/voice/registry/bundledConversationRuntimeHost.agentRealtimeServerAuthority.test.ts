@@ -1,3 +1,4 @@
+import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createSessionFixture } from '@/dev/testkit';
 import { createSessionMetadataHttpBoundary } from '@/dev/testkit/harness/sessionMetadataHttpBoundary';
@@ -76,6 +77,25 @@ describe('Agent-realtime voice RPCs keep the server they were bound to', () => {
       method: 'session.agentRealtime.inspect', serverUrl: homeA.serverUrl, token: homeA.token })]);
   });
 
+  it('preserves the daemon failure cause when Codex refuses Start during inspection', async () => {
+    installSessionOn(homeA.id);
+    const failureCause = projectActionFailureCauseV1(Object.assign(new Error('private upstream response'), { status: 401 }),
+      'codex.app_server_initialize');
+    network.setRpcResponder(async () => ({
+      ok: false, status: 'unavailable', reason: 'authentication_required',
+      code: 'codex_realtime_authentication_required', message: 'Codex authentication is required', failureCause,
+    }));
+    const lease = createBundledConversationRuntimeHostLease();
+    try {
+      await expect(lease.host.resolveAgentRealtimeVoiceConversationBinding!({
+        provider: PROVIDER, agent: AGENT, controlSessionId: SESSION_ID,
+        requestedTargetSessionAddress: { serverId: homeA.id, sessionId: SESSION_ID }, settings: {},
+      })).rejects.toMatchObject({ code: 'authentication_required', failureCause });
+    } finally {
+      lease.revoke();
+    }
+  });
+
   it('does not inspect a configured ACP Session as its stale bundled flavor', async () => {
     const session = agentSessionOn(homeA.id);
     storage.setState({ sessions: { [SESSION_ID]: createSessionFixture({ ...session,
@@ -126,6 +146,33 @@ describe('Agent-realtime voice RPCs keep the server they were bound to', () => {
     expect(network.requests.some(request => request.method === 'session.agentRealtime.inspect')).toBe(true);
     lease.revoke();
     expect(await reading).toBe('settled');
+  });
+
+  it('preserves update required when the bound Session becomes unreadable before Start', async () => {
+    installSessionOn(homeA.id);
+    const lease = createBundledConversationRuntimeHostLease();
+    const attempt = new AbortController();
+    try {
+      const selection = await lease.host.resolveAgentRealtimeVoiceConversationBinding!({
+        provider: PROVIDER, agent: AGENT, controlSessionId: SESSION_ID,
+        requestedTargetSessionAddress: { serverId: homeA.id, sessionId: SESSION_ID }, settings: {},
+      });
+      if (!selection) throw new Error('Expected an admitted Agent conversation');
+      bindVoiceRuntimeAttemptBinding({ owner: createVoiceRuntimeAttemptBindingOwner(), binding: {
+        ...selection, adapterId: ADAPTER_ID, controlSessionId: SESSION_ID, conversationSessionId: SESSION_ID,
+        lifetime: 'runtime_attempt', updatedAt: 1,
+      } });
+      storage.setState({ sessions: { [SESSION_ID]: {
+        ...agentSessionOn(homeA.id), metadataLayoutVersion: 2, ownerMetadataView: null,
+      } } });
+      await expect(lease.host.createAgentSessionRealtimeService!({
+        provider: PROVIDER, agent: AGENT, adapterId: ADAPTER_ID, controlSessionId: SESSION_ID,
+        applicationAttemptId: 'attempt-1', signal: attempt.signal, onStarted: () => {},
+      })).rejects.toMatchObject({ code: 'update_required' });
+    } finally {
+      attempt.abort();
+      lease.revoke();
+    }
   });
 
   it('keeps start, watch and cleanup stop on the server captured when the attempt bound', async () => {

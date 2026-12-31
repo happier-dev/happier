@@ -252,9 +252,12 @@ export const VoiceSetupBlockProjection = React.memo(function VoiceSetupBlockProj
     const voiceEnabled = useFeatureEnabled('voice');
     const dismissed = useVoiceSetupDismissed();
     const homeLayout = useHomeHubArtifactLayout();
+    // Saved dismissals settle first; a failed Home read retains the owner's visible default layout.
+    const dismissalSettled = homeLayout.hasSnapshot || homeLayout.status !== 'loading';
+    const observeHistory = voiceEnabled && dismissalSettled && !dismissed && props.shared === undefined;
     const conversation = useVoiceHomeConversationAddress();
-    const { messages } = useVoiceSetupConversationMessages(conversation);
-    const finishedCall = useFinishedVoiceCall();
+    const { messages } = useVoiceSetupConversationMessages(observeHistory ? conversation : null);
+    const finishedCall = useFinishedVoiceCall(observeHistory);
     const complete = React.useMemo(() => finishedCall || hasRetainedVoiceInputAndReply(messages), [finishedCall, messages]);
     const [panelOpen, setPanelOpen] = React.useState(false);
     const presentation = React.useMemo(
@@ -262,8 +265,6 @@ export const VoiceSetupBlockProjection = React.memo(function VoiceSetupBlockProj
         [props.presentation, panelOpen],
     );
     const layoutPresented = useLayoutPresentationActive();
-    // Saved dismissals settle first; a failed Home read retains the owner's visible default layout.
-    const dismissalSettled = homeLayout.hasSnapshot || homeLayout.status !== 'loading';
     // The Settings page already projects readiness. Let setup observe current permission there,
     // while Home can use retained history to stay idle until its panel opens.
     const active = voiceEnabled && dismissalSettled && !dismissed && (props.shared !== undefined || !complete || presentation.panelOpen);

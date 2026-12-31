@@ -177,6 +177,7 @@ import {
 } from '@/voice/runtime/agentRealtime/createAgentSessionRealtimeService';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import {
+  agentRealtimeVoiceBindingDeclined,
   resolveAgentRealtimeVoiceConversationBinding,
   type AgentRealtimeSessionAvailability,
   type AgentRealtimeVoiceBindingDeclineCode,
@@ -489,10 +490,6 @@ async function readAgentRealtimeSessionCandidacy(
     : Object.freeze({ available: false as const, code: 'feature_unavailable' as const });
 }
 
-async function isCandidateAgentSession(sessionAddress: SessionAddress, agent: ContributionRef, signal?: AbortSignal): Promise<boolean> {
-  return (await readAgentRealtimeSessionCandidacy(sessionAddress, agent, signal)).available;
-}
-
 async function inspectAgentRealtimeSession(input: Readonly<{
   sessionAddress: SessionAddress;
   provider: ContributionRef;
@@ -526,10 +523,10 @@ async function inspectAgentRealtimeSession(input: Readonly<{
     const parsed = AgentSessionRealtimeInspectResultV1Schema.safeParse(raw);
     if (!parsed.success) return Object.freeze({ available: false as const, code: null });
     if (parsed.data.ok) return AGENT_REALTIME_SESSION_AVAILABLE;
-    const { reason, code } = parsed.data;
+    const { reason, code, failureCause } = parsed.data;
     const refusal = reason === 'feature_unavailable' && code === CODEX_REALTIME_SHARED_ACCOUNT_UNAVAILABLE
       ? code : reason ?? null;
-    return Object.freeze({ available: false as const, code: refusal });
+    return Object.freeze({ available: false as const, code: refusal, failureCause });
   } catch {
     input.signal.throwIfAborted();
     return isOffline() ? AGENT_REALTIME_SESSION_MACHINE_OFFLINE : Object.freeze({ available: false as const, code: null });
@@ -1176,20 +1173,23 @@ export function createBundledConversationRuntimeHostLease(input: Readonly<{
         });
       const conversationSessionAddress = binding?.conversationSessionAddress ?? null;
       if (!conversationSessionAddress) return null;
-      const isCandidate = await isCandidateAgentSession(conversationSessionAddress, input.agent, input.signal);
+      const candidacy = await readAgentRealtimeSessionCandidacy(conversationSessionAddress, input.agent, input.signal);
       const liveBinding = voiceConversationBindingResolver.resolveByControlSessionId({
           controlSessionId: input.controlSessionId,
           adapterId: input.adapterId,
         });
       if (
-        !isCandidate
-        || !generation.isCurrent()
+        !generation.isCurrent()
         || input.signal.aborted
         || !areSessionAddressesEqual(
           liveBinding?.conversationSessionAddress,
           conversationSessionAddress,
         )
       ) return null;
+      if (!candidacy.available) {
+        if (candidacy.code) throw agentRealtimeVoiceBindingDeclined(candidacy.code, candidacy.failureCause);
+        return null;
+      }
       const boundApplicationAttemptId =
         `${input.applicationAttemptId}:${randomUUID()}`;
       return createAgentSessionRealtimeService({

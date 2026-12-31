@@ -92,6 +92,8 @@ describe('voiceMachineErrorCopy', () => {
             .toBe('settingsVoice.local.machineErrors.speech_connection_lost');
         expect(resolveVoiceMachineErrorTranslationKey('provider_error', 'too_many_sessions'))
             .toBe('settingsVoice.local.machineErrors.voice_in_use');
+        expect(resolveVoiceMachineErrorTranslationKey('provider_error', 'voice_agent_realtime_busy'))
+            .toBe('settingsVoice.local.machineErrors.voice_in_use');
     });
 
     it('gives the previous-session Stop failure its own sentence and keeps other reasons on the kind copy', () => {

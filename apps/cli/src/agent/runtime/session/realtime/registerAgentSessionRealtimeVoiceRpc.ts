@@ -468,8 +468,13 @@ export function registerAgentSessionRealtimeVoiceRpc(input: Readonly<{
         parsed.data.provider,
         parsed.data.applicationAttemptId,
       );
+      // Native input belongs to one conversation of the Session: another device is told so.
+      const inputHeld = input.admitNativeInput !== undefined && (
+        [...pendingAttempts.values()].some(other => other.happierSessionId === happierSessionId && !other.stopRequested)
+        || [...attempts.values()].some(other => other.happierSessionId === happierSessionId && !other.terminal));
       if (
-        pendingAttempts.has(authorityKey)
+        inputHeld
+        || pendingAttempts.has(authorityKey)
         || attempts.has(authorityKey)
       ) {
         return { ok: true as const, status: 'busy' as const };

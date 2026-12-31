@@ -124,7 +124,12 @@ import { type projectLocalConversationReadinessFacts } from '@/voice/settings/pr
 import { useDaemonMergedProjectionInputs } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
 import { DAEMON_AGENT_CATALOG_SECTIONS } from '@/agents/backendCatalog/agentCatalogSections';
 import { getAcpCatalogSnapshot, subscribeAcpCatalogSnapshots } from '@/sync/store/settings/acpCatalogSnapshot';
-import { projectVoiceConversationAgentSelection, projectVoiceConversationReadiness } from '@/voice/settings/projectVoiceConversationReadiness';
+import {
+  projectVoiceConversationAgentSelection, projectVoiceConversationReadiness,
+  projectVoiceProviderConnectionSettings, readVoiceProviderConnectionSelection,
+} from '@/voice/settings/projectVoiceConversationReadiness';
+import { useProviderCatalogSelection } from '@/sync/store/useProviderCatalog';
+import type { ProviderCatalogSnapshot } from '@/sync/store/settings/providerCatalogSnapshot';
 import {
   projectVoiceProviderAgentRealtimePassiveSetup,
   readVoiceProviderConnectedServicesBinding,
@@ -300,6 +305,8 @@ type VoiceReadinessSelectionRow = {
 type ConversationDeclaration = Extract<VoiceProviderContribution, { kind: 'conversation' }>;
 
 /** Read-only projection until a returned user operation is invoked; the gallery and hub share it. */
+const selectVoiceProviderCatalog = (snapshot: ProviderCatalogSnapshot | null) => snapshot?.data ?? null;
+
 export function useVoiceConversationsReadinessModel(props: {
   voice: VoiceSettings;
   /** `before` is the Voice settings `next` was made from (see useVoiceSettingsMutable). */
@@ -532,6 +539,18 @@ export function useVoiceConversationsReadinessModel(props: {
   const selectedProviderConfig = selectedProviderDescriptor
     ? readVoiceProviderSettingsConfig(voice, selectedProviderDescriptor.providerId)
     : null;
+  const selectedProviderEntry = selectedProviderDescriptor?.entry ?? null;
+  const providerConnection = React.useMemo(
+    () => readVoiceProviderConnectionSelection(selectedProviderEntry, selectedProviderConfig),
+    [selectedProviderEntry, selectedProviderConfig],
+  );
+  const providerCatalog = useProviderCatalogSelection(
+    selectVoiceProviderCatalog, providerConnection ? settingsScope : null, { enabled: providerConnection !== null },
+  );
+  const providerConnectionSettings = React.useMemo(
+    () => projectVoiceProviderConnectionSettings(providerConnection, providerCatalog),
+    [providerConnection, providerCatalog],
+  );
   const selectedPassiveConnectedServicesBinding = selectedProviderDescriptor
     ? readVoiceProviderConnectedServicesBinding({
         providerSettings: selectedProviderDescriptor.entry.providerSettings ?? null,
@@ -609,7 +628,7 @@ export function useVoiceConversationsReadinessModel(props: {
     resolveSavedSecret: savedSecretReferences.resolve,
     resolveConnectedAccountEligibility,
     connectedServices: { accountProfileConnectedServicesV2: accountProfile.connectedServicesV2 ?? [], labelsByKey, accountGroupsEnabled },
-    runtimeCapabilityResult, passiveRealtimeSetupResult, selectionRows };
+    runtimeCapabilityResult, passiveRealtimeSetupResult, providerConnectionSettings, selectionRows };
   // Reconcile the model's structural facts once, before projecting all provider rows.
   // Registry entries and credential resolver functions remain identity-bound inputs.
   const previousReadinessInputs = React.useRef<typeof nextReadinessInputs | undefined>(undefined);
