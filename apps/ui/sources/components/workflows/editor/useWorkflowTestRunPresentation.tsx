@@ -221,9 +221,9 @@ function WorkflowTestStepOutput(props: StepProps & Readonly<{ serverId: string |
     const fact = useWorkflowStepOccurrenceRead(props);
     if (!fact?.opened || fact.opened.index.contentRevision !== fact.contentRevision) return null;
     const progress = fact.opened.progress;
-    const output = progress.result === undefined
-        ? describeWorkflowResultContractFailure(progress.reason?.code) ?? describeWorkflowActionInputFailure(progress) ?? describeWorkflowStepEnding(progress) ?? progress.reason?.message
-        : typeof progress.result === 'string' ? progress.result : JSON.stringify(progress.result);
+    const output = describeWorkflowStepEnding(progress) ?? (progress.result === undefined
+        ? describeWorkflowResultContractFailure(progress.reason?.code) ?? describeWorkflowActionInputFailure(progress) ?? progress.reason?.message
+        : typeof progress.result === 'string' ? progress.result : JSON.stringify(progress.result));
     // The invocation index records creation and last update, not worker CPU
     // time. Say what is measured, including admission/waiting, without inventing
     // a clock or an execution-only duration the producer does not record.

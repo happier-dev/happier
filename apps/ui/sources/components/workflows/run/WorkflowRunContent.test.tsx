@@ -1214,6 +1214,21 @@ describe('WorkflowRunContent', () => {
     expect(screen.findByTestId('workflow-run-cancel')).toBeTruthy();
   });
 
+  it('reports the Session that could not resume when delegation could not start', async () => {
+    const invocation = createWorkflowInvocationIndexFixture({ id: 'failed', parentRecordId: 'root', lifecycle: 'failed' });
+    const progress = WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1',
+      invocationPath: { blockId: 'analyze', scope: [] }, blockKind: 'step', attempt: '0', logicalInvocationRecordId: invocation.id,
+      reason: { code: 'execution_run_target_unavailable', message: 'Inactive session resume identity is incomplete' },
+      result: { executionRunStart: { v: 1, runCreation: 'noRunCreated' }, reason: 'session_resume_failed' },
+    });
+    const screen = await renderContent({
+      run: createWorkflowRunSummaryFixture({ state: 'interrupted' }),
+      invocations: [invocation], invocationProgressById: new Map([[invocation.id, progress]]),
+      selectedInvocationId: null, firstFailedInvocationId: invocation.id, firstFailedInvocationResolution: 'resolved',
+    });
+    expect(screen.findByTestId('workflow-run-failure-reason')?.props.children).toBe('session.inactiveNotResumableNoticeTitle');
+  });
+
   it('does not tell the person to stop and run again beside the recovery choice that keeps completed steps (RUN1109-1)', async () => {
     const invocation = createWorkflowInvocationIndexFixture({ id: 'failed', parentRecordId: 'root', lifecycle: 'failed' });
     const progress = WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1',

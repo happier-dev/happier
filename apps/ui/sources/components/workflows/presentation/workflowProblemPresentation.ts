@@ -45,6 +45,7 @@ import { DiscussionErrorCodeV1Schema } from '@happier-dev/protocol/discussions/a
 import { discussionFailureLabel } from '@/components/discussions/discussionFailureLabel';
 import { formatExactTurnAutomationError, readWorkflowAuthorizationProblemCopy } from '@/components/automations/automationErrorFormatting';
 import { ExternalActionHttpErrorSchema } from '@happier-dev/protocol/actions/externalActionHttpError';
+import { ExecutionRunStartFailureDetailsV1Schema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { presentMissingPresetSecret } from '@/sync/ops/actions/sessionSpawnFailurePresentation';
 import { presentSessionStartupFailureCause } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { isActionApprovalDeclinedErrorCode, isActionExecuteFailure, isActionTurnedOffErrorCode, SAVED_CONTENT_AUTHORSHIP_REQUIRED } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -1014,10 +1015,14 @@ export function formatWorkflowReasonDetails(details: WorkflowReasonDetailsV1): s
 
 /**
  * What a step's own record says beyond its code: a Code step that ran out of time before it could answer anything, and
- * an answer whose question was closed or replaced before the answer arrived.
+ * an answer whose question was closed or replaced, or a delegation whose Session could not resume.
  */
-export function describeWorkflowStepEnding(progress: Pick<WorkflowProgressEnvelopeV1, 'reason' | 'execution'>): string | null {
+export function describeWorkflowStepEnding(progress: Pick<WorkflowProgressEnvelopeV1, 'reason' | 'execution' | 'result'>): string | null {
     const { reason, execution } = progress;
+    if (reason?.code === 'execution_run_target_unavailable'
+        && ExecutionRunStartFailureDetailsV1Schema.safeParse(progress.result).data?.reason === 'session_resume_failed') {
+        return t('session.inactiveNotResumableNoticeTitle');
+    }
     if (reason?.code === 'code_step_timeout') {
         const cause = reason.failureCause;
         return cause?.phase === WORKFLOW_CODE_TIMEOUT_PHASE_V1 && 'nativeErrorReason' in cause
