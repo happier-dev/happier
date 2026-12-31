@@ -345,6 +345,7 @@ export function registerTeamCredentialProviderBrokerRoutes(app: Fastify, persona
             const result = await openTeamCredentialActionBroker({
                 actorAccountId: request.userId, rootActionId: admission.rootActionId,
                 initiatorInstallation: { accountId: binding.custodianAccountId, installationId: binding.installationId },
+                admittedInvokedActionId: binding.contributedActionId,
                 ...(admission.admittedReviewedChildActionId ? { admittedReviewedChildActionId: admission.admittedReviewedChildActionId } : {}),
                 ...(admission.acceptedDeployment ? { acceptedDeployment: admission.acceptedDeployment } : {}),
                 ...(teamPicker ? { teamPicker } : {}),

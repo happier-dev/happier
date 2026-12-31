@@ -16,6 +16,15 @@ import { manifest as railwayManifest } from '@happier-dev/plugins-deploy-railway
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { PluginManifestV2Schema } from '@happier-dev/protocol/plugins/manifest/v2';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
+import Fastify from 'fastify';
+import type { ZodTypeProvider } from 'fastify-type-provider-zod';
+import {
+    EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
+    EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, EXTERNAL_ACTION_RESOLVED_TARGET_HEADER,
+} from '@happier-dev/protocol/actions/externalActionApi';
+import { enableAuthentication } from '@/app/api/utils/enableAuthentication';
+import { enableSchemaValidation } from '@/app/api/utils/enableSchemaValidation';
+import { registerTeamCredentialProviderBrokerRoutes } from './providerBrokerRoutes';
 import { auth } from '@/app/auth/auth';
 import { resolveExternalActionExecutionMachineAdmissionInTx, verifyExternalActionDomainExecutionRequest } from '@/app/auth/externalActionExecutionAuthorization';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
@@ -39,6 +48,9 @@ describe('finite Team Action single-use Home admission', () => {
         harness = await createLightSqliteHarness({ tempDirPrefix: 'finite-action-replay-', initAuth: true, initEncrypt: true, env: {
             HAPPIER_FEATURE_TEAMS__ENABLED: '1', HAPPIER_FEATURE_TEAMS_CREDENTIAL_RESOURCES__ENABLED: '1',
             HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional', HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED: '1',
+            HAPPIER_FEATURE_PROVIDERS__ENABLED: '1',
+            HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_KEY_ID: 'test-home',
+            HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PRIVATE_KEY: Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64url'),
         } });
     }, 180_000);
     afterAll(async () => { await harness?.close(); });
@@ -391,6 +403,83 @@ describe('finite Team Action single-use Home admission', () => {
         expect(withdrawn).toMatchObject({ ok: true });
         expect(await listOptions(shared.recipient.id)).toEqual([]);
         expectRefused(await run(shared.recipient.id));
+    });
+
+    it.each([
+        { platform: 'Vercel', manifest: vercelManifest, purposeId: 'deploy.manage', servicePluginId: 'happier.machine.vercel', serviceId: 'vercel-account' },
+        { platform: 'Railway', manifest: railwayManifest, purposeId: 'cloud-api', servicePluginId: 'happier.machine.railway', serviceId: 'railway-account' },
+    ])('opens the Team $platform inspection for the signed action.invoke operand only', async ({ manifest, purposeId, servicePluginId, serviceId }) => {
+        const inspect = 'targets-inspect-v1';
+        const create = 'project-create';
+        const shared = await createTeamDirectActionMaterialFixture({
+            manifest: PluginManifestV2Schema.parse(manifest),
+            actionId: inspect, purposeId, servicePluginId, serviceId,
+            deliveryMode: 'brokered',
+        });
+        if (!shared.broker) throw new Error('Missing fixture broker');
+        const keys = nacl.sign.keyPair();
+        const installationId = crypto.randomUUID();
+        await db.machine.update({ where: { id: shared.machine.id }, data: {
+            installationId, installationPublicKey: new Uint8Array(keys.publicKey),
+        } });
+        const serverId = await getOrCreateServerIdentityId();
+        const target = { kind: 'machine' as const, machineId: shared.machine.id };
+        const actor = shared.recipient;
+        const app = Fastify().withTypeProvider<ZodTypeProvider>();
+        enableSchemaValidation(app);
+        enableAuthentication(app);
+        app.decorate('forwardRpcForUser', async () => { throw new Error('Broker placement must use the published Machine'); });
+        const onlineMachines = [shared.machine, shared.broker];
+        app.decorate('machineDaemonPresence', { in: () => ({ fetchSockets: async () => onlineMachines.map(machine => ({
+            data: { clientType: 'machine-scoped', userId: machine.accountId, machineId: machine.id },
+        })) }) });
+        registerTeamCredentialProviderBrokerRoutes(app);
+
+        const open = async (invoked: string, consumer: string) => {
+            const actionId = ACTION_INVOKE_ACTION_ID_V1;
+            const requested = { pluginId: shared.manifest.id, localId: consumer };
+            const input = { credentialRef: { teamId: shared.team.id,
+                selection: { source: 'team_resource', resourceId: shared.resource.id, deliveryMode: 'brokered' } } };
+            const request = { v: 1 as const, requestId: crypto.randomUUID(), target,
+                input: { action: { ...requested, localId: invoked }, input } };
+            const authorization = await auth.mintExternalActionExecutionAuthorization({
+                accountId: actor.id, authentication: { kind: 'account', tokenEpoch: actor.tokenEpoch },
+                serverIdentityId: serverId, actionId, machineId: shared.machine.id, target, requestId: request.requestId,
+                requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(request),
+            }, { input: request.input });
+            const consumerActionId = formatQualifiedPluginActionId(requested);
+            const payload = { v: 3, resourceId: shared.resource.id, initiatorMachineId: shared.machine.id,
+                consumer: { ...shared.consumer, operationId: request.requestId, actionId: consumerActionId,
+                    purpose: { ...shared.purpose, consumer: requested } },
+                inputDigest: computeActionInputApprovalDigestV1(consumerActionId, input) };
+            const url = PROVIDER_BROKER_OPEN_HTTP_PATH_V1;
+            const response = await app.inject({ method: 'POST', url, payload, headers: {
+                [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: authorization.token,
+                [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: actionId,
+                [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: encodeExternalActionResolvedTargetV1(target),
+                [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: signExternalActionMachineRequestV1({
+                    authorizationToken: authorization.token, effectActionId: actionId, target, installationId,
+                    requestId: request.requestId, privateKey: keys.secretKey, method: 'POST', path: url, body: payload,
+                }),
+            } });
+            return { status: response.statusCode, body: response.json() };
+        };
+
+        try {
+            await expect(open(create, inspect)).resolves.toMatchObject({ status: 200, body: { ok: false, reasonCode: 'action_not_declared' } });
+            await expect(open(create, create)).resolves.toMatchObject({ status: 200, body: { ok: false, reasonCode: 'action_not_declared' } });
+            await expect.soft(open(inspect, inspect)).resolves.toMatchObject({ status: 200, body: { ok: true, authority: { payload: {
+                initiator: { accountId: actor.id }, target: { custodianAccountId: shared.custodian.id },
+            } } } });
+            await expect(inTx(tx => setTeamCredentialAudienceInTx(tx, {
+                actorAccountId: shared.custodian.id, authentication: shared.input.authentication,
+                input: { resourceId: shared.resource.id, expectedRevision: shared.resource.revision,
+                    allMembersAllowedRoutes: null, groupGrants: [], memberGrants: [], accountGrants: [] },
+            }))).resolves.toMatchObject({ ok: true });
+            await expect(open(inspect, inspect)).resolves.toMatchObject({ status: 200, body: { ok: false, reasonCode: 'resource_forbidden' } });
+        } finally {
+            await app.close();
+        }
     });
 
     it('lets the sharer select and use a Vercel brokered Team grant when it includes them', async () => {

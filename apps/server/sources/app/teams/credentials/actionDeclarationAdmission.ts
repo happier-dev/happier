@@ -1,7 +1,7 @@
 import { qualifyPluginContributionReferenceV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import type { DeploymentTeamPickerAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { DEPLOYMENT_ROOT_ACTION_ROLES_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DEPLOYMENT_ROOT_ACTION_ROLES_V1, DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { isProjectFiniteActionIdV1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import { isManagedProvisionerOperationActionForRootV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { readDeploymentTargetActionRolesV1 } from '@happier-dev/protocol/plugins/contributions/deploymentTargets';
@@ -35,6 +35,7 @@ type TeamCredentialDeclarationRead = Readonly<{
 type TeamCredentialDeclarationAdmissionInput = TeamCredentialDeclarationRead & Readonly<{
     rootActionId: string;
     admittedReviewedChildActionId?: string;
+    admittedInvokedActionId?: string;
     requireDeploymentObservation?: boolean;
     teamPicker?: DeploymentTeamPickerAdmissionV1['teamPicker'];
     pluginVersion: string;
@@ -200,6 +201,11 @@ export async function admitTeamCredentialActionDeclarationInTx(tx: Tx, input: Te
             input.consumer.actionId, identity, declaration.manifest, 'observe')
         : input.rootActionId === input.consumer.actionId
             || (input.rootActionId === ACTION_INVOKE_ACTION_ID_V1 && input.admittedReviewedChildActionId === input.consumer.actionId)
+            // The App's platform check invokes the target's declared inspect Action directly on the Machine.
+            || (input.rootActionId === ACTION_INVOKE_ACTION_ID_V1 && input.admittedReviewedChildActionId === undefined
+                && input.admittedInvokedActionId === input.consumer.actionId
+                && isDeploymentTargetActionForRoot(DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1, undefined,
+                    input.consumer.actionId, identity, declaration.manifest))
             || isDeploymentTargetActionForRoot(input.rootActionId, input.admittedReviewedChildActionId,
                 input.consumer.actionId, identity, declaration.manifest)
             || isDeclaredOptionsReadActionForRoot(input.rootActionId, identity, declaration.manifest)

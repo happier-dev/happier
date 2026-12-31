@@ -35,6 +35,7 @@ export type TeamCredentialActionBrokerOpenInput = Readonly<{
     initiatorInstallation: Readonly<{ accountId: string; installationId: string }>;
     rootActionId: string;
     admittedReviewedChildActionId?: string;
+    admittedInvokedActionId?: string;
     teamPicker?: DeploymentTeamPickerAdmissionV1['teamPicker'];
     /** Active admitted deployment verified by Home's signed execution owner (never observe roots). */
     acceptedDeployment?: Readonly<{ deploymentId: string; environmentId: string; reviewedChildRole?: string }>;
@@ -73,6 +74,7 @@ export async function openTeamCredentialActionBroker(input: TeamCredentialAction
         ...declarationHost, rootActionId: input.rootActionId, consumer: request.consumer,
         pluginVersion: request.consumer.pluginVersion,
         ...(input.admittedReviewedChildActionId ? { admittedReviewedChildActionId: input.admittedReviewedChildActionId } : {}),
+        admittedInvokedActionId: input.admittedInvokedActionId,
         requireDeploymentObservation: input.acceptedDeployment?.reviewedChildRole === 'observe',
         teamPicker: input.teamPicker,
     };
