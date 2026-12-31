@@ -720,6 +720,7 @@ const ProfileDetail = React.memo(function ProfileDetail(props: Readonly<{
             profile={profile}
             sourcePreservingClone={props.legacyCloneSource !== undefined}
             draftSecretBindings={props.draftSecretBindings}
+            isDraft={isDraft}
             folderChanged={props.folderChanged}
             legacyCloneSource={props.legacyCloneSource}
             machineId={null}

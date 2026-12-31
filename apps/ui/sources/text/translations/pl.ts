@@ -21215,8 +21215,8 @@ settingsSession: {
           title: 'Kopia robocza',
           footer: 'Jak sesja uzyskuje kopię roboczą, gdy działa w projekcie.',
           none: 'Bez preferencji',
-          reuseWorkspace: 'Użyj kopii projektu',
-          createWorktree: 'Utwórz worktree',
+          reuseWorkspace: 'Ten sam folder',
+          createWorktree: 'Nowy worktree',
           ask: 'Zawsze pytaj',
       },
     // Profile management feature

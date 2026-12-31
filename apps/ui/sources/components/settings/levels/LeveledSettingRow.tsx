@@ -116,10 +116,7 @@ export function LeveledSettingRow<Id extends LeveledSettingIdV1>(props: Readonly
         {fan && ask.box ? <LeveledSettingAskBox testID={testID} box={ask.box} /> : null}
         {state.failure ? <LeveledSettingFailure testID={testID} failure={state.failure} retry={state.retry} /> : null}
     </>;
-    const cross = takeOut ? <View style={takeOut.at === 'title' ? styles.crossByTitle : styles.crossByField}>
-        <IconButton testID={`${testID}.takeOut`} icon={<Icon name="x" size={QUIET_ICON_PX} color={theme.colors.text.secondary} />} variant="plain" size={CROSS_PX} disabled={state.saving} interactiveTargetEdgesPx={takeOut.at === 'title' ? CROSS_REACH : undefined}
-            accessibilityLabel={t('leveledSettings.takeOut', { name: props.title })} onPress={state.reset} />
-    </View> : null;
+    const cross = takeOut ? <TakeOutCross testID={`${testID}.takeOut`} at={takeOut.at} name={props.title} disabled={state.saving} onPress={state.reset} /> : null;
     const crossByField = takeOut?.at === 'field' ? CROSS_PX + CROSS_GAP_PX : undefined;
     const selectedId = (shared ? optionId(chosen) : optionId(shown)) ?? extra[0]?.id ?? null;
 
@@ -139,6 +136,15 @@ export function LeveledSettingRow<Id extends LeveledSettingIdV1>(props: Readonly
                 onSelect={select} /> : <PlainValue text={detail} set={shown !== undefined} />}
             {lines}
         </FieldColumn>} />;
+}
+
+/** The cross that takes a setting somebody added out of a list again. */
+export function TakeOutCross(props: Readonly<{ testID: string; at: 'field' | 'title'; name: string; disabled?: boolean; onPress: () => void }>) {
+    const { theme } = useUnistyles();
+    return <View style={props.at === 'title' ? styles.crossByTitle : styles.crossByField}>
+        <IconButton testID={props.testID} icon={<Icon name="x" size={QUIET_ICON_PX} color={theme.colors.text.secondary} />} variant="plain" size={CROSS_PX} disabled={props.disabled} interactiveTargetEdgesPx={props.at === 'title' ? CROSS_REACH : undefined}
+            accessibilityLabel={t('leveledSettings.takeOut', { name: props.name })} onPress={props.onPress} />
+    </View>;
 }
 
 /** The field with its lines under it: a fixed column beside the words, the whole row on a phone. */

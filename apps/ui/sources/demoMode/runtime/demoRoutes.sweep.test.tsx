@@ -320,7 +320,8 @@ function rendersRouteControls(route: string, body: Element, content: string): bo
             // The Demo's Project starts with no terminal open and offers one.
             return has('project-terminal-workspace-empty') && has('project-terminal-workspace-new-shell');
         case 'settings/crews/new':
-            return has('crew.editor') && has('crew.name') && has('crew.create');
+            // "Create crew" stands in the page's bar, beside this body.
+            return has('crew.editor') && has('crew.name');
         case 'settings/pets':
             return has('settings-pets-disabled') && content.includes(t('settingsPets.disabledTitle'));
         case 'settings/plugins/webhooks':

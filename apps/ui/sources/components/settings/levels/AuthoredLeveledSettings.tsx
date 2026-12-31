@@ -41,32 +41,43 @@ function AuthoredRow<Id extends OfferedLeveledSettingId>(props: Readonly<{
         botMark={bot?.mark} popoverBoundaryRef={props.popoverBoundaryRef} />;
 }
 
+/** A setting of the document around these, which the same "Add a setting" offers first. */
+export type AuthoredSettingOffer = Readonly<{ id: string; title: string; subtitle?: string; disabled?: boolean }>;
+const NO_OFFERS: readonly AuthoredSettingOffer[] = [];
+
 /** What somebody set on a Preset or a Bot, and only that, with one way to add more. */
 export const AuthoredLeveledSettings = React.memo(function AuthoredLeveledSettings(props: Readonly<{
     testID: string; title: string; settings: LeveledSettingChoicesV1 | undefined; bot?: LeveledSettingsOfBot;
     onChange: Change; popoverBoundaryRef?: React.RefObject<ScrollView | null>;
+    /** The rest of a Preset: its page ends with the "Add a setting" line, which names no section until one of these is set. */
+    others?: Readonly<{ offers: readonly AuthoredSettingOffer[]; onAdd: (id: string) => void }>;
 }>) {
     const { bot, settings = {}, testID } = props;
+    const offers = props.others?.offers ?? NO_OFFERS;
     const [adding, setAdding] = React.useState(false);
     const set = OFFERED_LEVELED_SETTING_IDS.filter(id => Object.hasOwn(settings, id));
     const open = OFFERED_LEVELED_SETTING_IDS.filter(id => !Object.hasOwn(settings, id));
     const others = Object.keys(settings).length - set.length;
     const filled = set.length + others > 0;
-    return <ItemGroup title={props.title} description={t(bot ? filled ? 'leveledSettings.bot.counts' : 'leveledSettings.bot.empty'
-        : filled ? 'leveledSettings.authored.counts' : 'leveledSettings.authored.empty')}>
+    return <ItemGroup {...(props.others && !filled ? {} : { title: props.title, description: t(bot ? filled ? 'leveledSettings.bot.counts' : 'leveledSettings.bot.empty'
+        : filled ? 'leveledSettings.authored.counts' : 'leveledSettings.authored.empty') })}>
         {set.map(id => <AuthoredRow key={id} id={id} testID={`${testID}-${id}`} settings={settings} bot={bot} onChange={props.onChange}
             popoverBoundaryRef={props.popoverBoundaryRef} />)}
         {others > 0 ? <Item testID={`${testID}-others`} title={t('leveledSettings.authored.others', { count: others })}
             mode="info" showChevron={false} /> : null}
-        {open.length > 0 ? <DropdownMenu
+        {open.length + offers.length > 0 ? <DropdownMenu
             open={adding} onOpenChange={setAdding} variant="selectable" matchTriggerWidth connectToTrigger rowKind="item"
             popoverBoundaryRef={props.popoverBoundaryRef}
             search={open.length > 6}
-            items={open.map(id => ({ id, testID: `${testID}-add:${id}`, title: t(OFFERED_LEVELED_SETTINGS[id].title), subtitle: t(OFFERED_LEVELED_SETTINGS[id].description) }))}
+            items={[
+                ...offers.map(offer => ({ ...offer, testID: `${testID}-add:${offer.id}` })),
+                ...open.map(id => ({ id, testID: `${testID}-add:${id}`, title: t(OFFERED_LEVELED_SETTINGS[id].title), subtitle: t(OFFERED_LEVELED_SETTINGS[id].description) })),
+            ]}
             trigger={({ open: expanded, toggle }) => <ItemAddRow testID={`${testID}-add`} expanded={expanded}
                 title={t('leveledSettings.authored.add')} onPress={toggle} />}
             onSelect={selected => {
                 setAdding(false);
+                if (offers.some(offer => offer.id === selected)) return props.others?.onAdd(selected);
                 const id = open.find(candidate => candidate === selected);
                 const shipped = id ? resolveLeveledSettingV1({ id }) : null;
                 if (id && shipped?.status === 'available') props.onChange({ ...settings, [id]: shipped.value }, id);

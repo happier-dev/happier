@@ -21561,8 +21561,8 @@ settingsSession: {
             title: 'Arbeitskopie',
             footer: 'Wie eine Session ihre Arbeitskopie erhält, wenn sie in einem Projekt läuft.',
             none: 'Keine Präferenz',
-            reuseWorkspace: 'Projektkopie wiederverwenden',
-            createWorktree: 'Worktree erstellen',
+            reuseWorkspace: 'Gleicher Ordner',
+            createWorktree: 'Neuer Worktree',
             ask: 'Immer fragen',
         },
         // Profile management feature

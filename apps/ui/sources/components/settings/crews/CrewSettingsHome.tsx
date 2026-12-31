@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { HappierCollectionListMark, joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_PAGE_METRICS, HappierCollectionListMark, joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 
 import { CrewMark } from '@/agents/presentation/CrewMark';
 import { readArtifactRowOwnerCaption, type ArtifactOwnerGroupId } from '@/components/artifacts/owner/groupArtifactsByOwner';
@@ -97,8 +97,13 @@ export function CrewSettingsHome() {
             primaryAction={{ label: t('crews.newCrew'), testID: 'settings.crews.empty.new', onPress: add }}
             secondaryAction={{ label: t('crews.describe'), testID: 'settings.crews.empty.describe', onPress: describe }} /> :
             <PageHeader title={t('crews.title')} description={t('crews.homeDescription')} alwaysShowTitle actionsPlacement="page"
-                actions={<CrewDescribeAction onNew={add} />}
-                primaryAction={{ testID: 'settings.crews.new', title: t('crews.newCrew'), onPress: add }} />}
+                {...(phone ? {} : { actions: <CrewDescribeAction onNew={add} />,
+                    primaryAction: { testID: 'settings.crews.new', title: t('crews.newCrew'), onPress: add } })} />}
+        {/* A phone stacks both under the sentence, the main one first (lab crewsHome:p). */}
+        {phone && !empty ? <View style={styles.phoneActions}>
+            <RoundButton testID="settings.crews.new" title={t('crews.newCrew')} onPress={add} style={styles.phoneAction} />
+            <CrewDescribeAction wide onNew={add} />
+        </View> : null}
         {failure || catalog.pending && catalog.items.length === 0 ? <SurfaceStateCard testID="settings.crews.state"
             kind={failure ? 'error' : 'loading'} title={failure?.reason ?? t('common.loading')}
             action={failure ? { label: t('common.retry'), onPress: catalog.refresh } : undefined} /> : null}
@@ -154,6 +159,8 @@ function FromHappierSeal() {
 
 const styles = StyleSheet.create(theme => ({
     roster: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s6, minWidth: 0, flexShrink: 1 },
+    phoneActions: { gap: theme.space.s8, marginTop: theme.space.s12, paddingHorizontal: HAPPIER_PAGE_METRICS.sheetInsetPx },
+    phoneAction: { alignSelf: 'stretch' },
     names: { flexShrink: 1, minWidth: 0, color: theme.colors.text.secondary },
 }));
 
@@ -230,7 +237,7 @@ export function CrewCollectionRail(props: Readonly<{ selectedId: string | null; 
             testID: 'settings.crews.rail.search' } : null}>
         {picker}
         {props.selectedId === NEW_CREW_SEGMENT ? <CollectionDraftRow rowRole="item" testID="settings.crews.rail.draft"
-            titles={draftTitle} placeholder={t('crews.newCrew')}
+            titles={draftTitle} placeholder={t('crews.newCrew')} subtitle={t('crews.notSavedYet')}
             mark={<HappierCollectionListMark><CrewMark agentIds={[]} size={20} /></HappierCollectionListMark>} /> : null}
         {groups.length === 0 && searchable && query.trim() ? <EmptyState testID="settings.crews.rail.noMatches"
             layout="line" title={t('common.noMatches')} /> : null}

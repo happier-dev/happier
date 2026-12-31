@@ -21267,8 +21267,8 @@ settingsSession: {
           title: 'Copie de travail',
           footer: 'Comment une session obtient sa copie de travail quand elle s’exécute dans un projet.',
           none: 'Aucune préférence',
-          reuseWorkspace: 'Réutiliser la copie du projet',
-          createWorktree: 'Créer un worktree',
+          reuseWorkspace: 'Même dossier',
+          createWorktree: 'Nouveau worktree',
           ask: 'Toujours demander',
       },
     // Profile management feature

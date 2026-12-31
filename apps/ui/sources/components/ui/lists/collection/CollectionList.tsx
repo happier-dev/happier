@@ -1107,6 +1107,8 @@ export const CollectionDraftRow = React.memo(function CollectionDraftRow(props: 
     placeholder: string;
     /** The kind's mark; a disclosed child (an account being added under its service) has none. */
     mark?: React.ReactNode;
+    /** What the row is until it is saved. */
+    subtitle?: string;
     /** Drawn as a disclosed child of its group's parent row, on the parent's title edge. */
     child?: boolean;
     rowRole?: HappierCollectionRowRole;
@@ -1119,7 +1121,7 @@ export const CollectionDraftRow = React.memo(function CollectionDraftRow(props: 
             title={draft.title}
             titleStyle={draft.untitled ? styles.dimmedTitle : undefined}
             // Says what the row is: an item being added that is not saved yet.
-            subtitle={t('common.draft')}
+            subtitle={props.subtitle ?? t('common.draft')}
             icon={props.mark}
             selected
             density="compact"

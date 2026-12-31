@@ -17101,8 +17101,8 @@ settingsSession: {
             title: '工作副本',
             footer: '工作階段在專案中執行時如何取得工作副本。',
             none: '無偏好',
-            reuseWorkspace: '重複使用專案的檢出',
-            createWorktree: '建立 worktree',
+            reuseWorkspace: '同一資料夾',
+            createWorktree: '新 worktree',
             ask: '總是詢問',
         },
         // Profile management feature

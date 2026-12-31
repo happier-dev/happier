@@ -111,6 +111,7 @@ export const RoleCollectionRail = React.memo(function RoleCollectionRail() {
                                 testID="settings.roles.rail.draft"
                                 titles={roleDraftTitle}
                                 placeholder={t('roles.settings.newRole')}
+                                subtitle={t('crews.notSavedYet')}
                                 mark={(
                                     <HappierCollectionListMark>
                                         {roleMark(DRAFT_ROLE_MARK, 20)}

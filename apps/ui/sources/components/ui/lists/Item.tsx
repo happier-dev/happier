@@ -2023,8 +2023,9 @@ function ItemRow(props: ItemProps & Readonly<{
         || (Boolean(bottomElement) && bottomElementOutsidePressable));
     const fillMargins = ruleOutsideFill ? readHorizontalMargins(pressableStyle) : NO_MARGINS;
     // A bare section's row bleeds into the margin; its rule still stops on the content's trailing edge (TH-VISUAL-ACCEPT-16 D2).
-    const listRule = listRuleShown ? <HappierListRowRule startPx={listRuleStartPx + fillMargins.start}
-        endPx={Math.max(fillMargins.end, rowBleedPx)} color={theme.colors.border.divider} /> : null;
+    const listRuleWithin = (margins: typeof fillMargins) => listRuleShown ? <HappierListRowRule startPx={listRuleStartPx + margins.start}
+        endPx={Math.max(margins.end, rowBleedPx)} color={theme.colors.border.divider} /> : null;
+    const listRule = listRuleWithin(fillMargins);
     const dividerNode = listRuleRow ? listRule : (sharedItemBehavior.dividerVisible ? (
         <HappierDivider
             color={flatDividerColor ?? theme.colors.border.default}
@@ -2545,6 +2546,11 @@ function ItemRow(props: ItemProps & Readonly<{
     const bottom = bottomElement ? <View style={[{ paddingHorizontal: rowEdgePx, paddingLeft: bottomPaddingLeft, paddingBottom: PAGE_LIST_METRICS.rowPaddingVerticalPx }, disabledPartFade]}>{treeBelow}{bottomElement}</View> : null;
     // The row's own activation covers the row alone; its bottom content and divider follow it as siblings.
     const bottomBelowPressable = Boolean(bottom && bottomElementOutsidePressable && isInteractive);
+    // The rule overlays the foot of the frame around it: a row drawn as siblings keeps it in its own last frame, or it
+    // falls to the foot of the page the row stands on.
+    const siblingFoot = listRuleRow
+        ? bottom ? <View>{bottom}{listRule}</View> : null
+        : <>{bottom}{dividerNode}</>;
     const treeIndentNode = React.useMemo(() => {
         if (!treeGuide && !treeHasChildren) return treeStartPx ? <View style={{ width: treeStartPx }} /> : null;
         // Each level is one tree step; a line runs under its parent's glyph centre and turns into this row's glyph.
@@ -2814,9 +2820,10 @@ function ItemRow(props: ItemProps & Readonly<{
                     </View> : null}
                     {isWeb && flatRow && resolveHappierFocusRingVisible(isSplitPrimaryFocused)
                         ? <FlatRowFocusRing color={theme.colors.border.focus} /> : null}
+                    {/* This frame has the fill's margins itself. */}
+                    {bottom ? null : listRuleWithin(NO_MARGINS)}
                 </View>
-                {bottom}
-                {dividerNode}
+                {siblingFoot}
             </>
         );
     }
@@ -2896,7 +2903,7 @@ function ItemRow(props: ItemProps & Readonly<{
                 ) : content}
             </ListOptionPressable>
         );
-        return bottomBelowPressable ? <>{pressable}{bottom}{dividerNode}</> : pressable;
+        return bottomBelowPressable ? <>{pressable}{siblingFoot}</> : pressable;
     }
 
     return (

@@ -117,9 +117,10 @@ describe('role engine exact Home qualification', () => {
         const focused = await renderHook(() => useRoleMark());
         const other = await renderHook(() => useRoleMark('another-home'));
         const drawn = (mark: ReturnType<typeof useRoleMark>) =>
-            mark({ engine, runsAs: { kind: 'session' } }, 16) as React.ReactElement<{ agentMark: React.ReactNode }>;
-        expect(drawn(focused.getCurrent()).props.agentMark).not.toBeNull();
-        expect(drawn(other.getCurrent()).props.agentMark).toBeNull();
+            mark({ engine, runsAs: { kind: 'session' } }, 16) as React.ReactElement<{ name?: string }>;
+        // Elsewhere it is the plain person every Role without an Agent has.
+        expect(drawn(focused.getCurrent()).props.name).toBeUndefined();
+        expect(drawn(other.getCurrent()).props.name).toBe('person');
     });
 
     it('names the agent a role without an engine runs on, with that agent\'s own mark', async () => {

@@ -12,7 +12,7 @@ export type StartAsKind = 'preset' | 'role' | 'crew';
 
 /** The glyph a Preset or Role draws in its row and on the composer's chip. A Crew draws its own mark. */
 export const START_AS_ICONS = {
-    role: 'user-circle',
+    role: 'person',
 } as const satisfies Readonly<Record<string, IconName>>;
 
 export type StartAsChoice = Readonly<{ kind: StartAsKind; id: string }>;

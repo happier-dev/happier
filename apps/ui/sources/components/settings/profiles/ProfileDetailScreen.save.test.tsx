@@ -29,6 +29,7 @@ import { listBuiltInSessionPresets } from '@happier-dev/protocol/profiles/visibi
 import { PROFILE_TRANSFER_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileTransferV1';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import type { AlertButton } from '@/modal/types';
+import { chooseDropdownMenuItem } from '@/dev/testkit/harness/dropdownMenuHarness';
 import { HeaderHeightContext } from 'expo-router/build/react-navigation/elements/index';
 import type { ProfileRecordV1 } from '@happier-dev/protocol/profiles/profileRecordV1';
 import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
@@ -92,6 +93,10 @@ const { default: ProfileEditScreen } = await import('@/app/(app)/new/pick/profil
 const { LaunchProfileEditForm } = await import('@/components/profiles/edit');
 const { createFrontDoorActionExecute } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
 const { createEmptyCustomProfile } = await import('@/sync/domains/profiles/profileMutations');
+
+/** A Preset's page lists what it sets; the rest comes in through its one "Add a setting" line. */
+const addPresetSetting = (screen: Awaited<ReturnType<typeof renderScreen>>, setting: string) =>
+    chooseDropdownMenuItem(screen, 'profile-slim-settings-add', setting);
 
 async function setupAcknowledgedSave(options: Readonly<{
     artifacts?: Pick<ArtifactStoreBoundary, 'handle'>;
@@ -335,6 +340,7 @@ describe('Profile editor acknowledged save', () => {
         await vi.waitFor(() => expect(resolveServerScopedMachine(storage.getState(), save.scope.serverId, managedMachine.id)
             ?.metadata?.organizationPolicySummaryV1).toMatchObject({ status: 'managed', organization: 'Acme' }));
         const screen = await renderScreen(<ProfileDetailScreen target={{ kind: 'profile', profileId: profile.id }} />);
+        await addPresetSetting(screen, 'perAgent');
         await vi.waitFor(() => expect(screen.getTextContent()).toContain(
             t('profilesPage.permissionLimit', { organization: 'Acme', mode: getPermissionModeLabel('default') })));
         await screen.pressByTestIdAsync('profile-routing.permissions.header');
@@ -509,8 +515,51 @@ describe('Profile editor acknowledged save', () => {
             onSave={() => true} onCancel={() => {}} />);
 
         expect(screen.findByTestId('profile-slim-placement-directory')).not.toBeNull();
+        await addPresetSetting(screen, 'tools');
         expect(screen.findByTestId('profile-slim-tools')).not.toBeNull();
         expect(screen.findByTestId('profile-skill-seeds:add')).toBeNull();
+    });
+
+    it('starts with who and what runs, adds each other setting by name, and lets a checkout go again', async () => {
+        const save = await setupAcknowledgedSave();
+        const saveRef: React.ComponentProps<typeof LaunchProfileEditForm>['saveRef'] = { current: null };
+        const saved: unknown[] = [];
+        const screen = await renderScreen(<LaunchProfileEditForm profile={{ ...createEmptyCustomProfile(), name: 'Release prep' }} machineId={null}
+            scope={save.scope} saveRef={saveRef} onSave={profile => { saved.push(profile); return true; }} onCancel={() => {}} />);
+        const parts = ['profile-slim-placement', 'profile-slim-checkout', 'settings.presets.detail.automations.open', 'profile-prompt-title-updates-trigger'];
+        for (const part of parts) expect(screen.findHostByTestId(part), part).toBeNull();
+
+        await addPresetSetting(screen, 'checkout');
+        expect(screen.findHostByTestId('profile-slim-placement')).toBeNull();
+        await screen.pressByTestIdAsync('profile-slim-checkout:create_worktree');
+        await act(async () => { await saveRef.current?.(); });
+        expect(saved.at(-1)).toMatchObject({ checkout: 'create_worktree' });
+
+        await screen.pressByTestIdAsync('profile-slim-checkout.takeOut');
+        expect(screen.findHostByTestId('profile-slim-checkout')).toBeNull();
+        await act(async () => { await saveRef.current?.(); });
+        expect(saved.at(-1)).toHaveProperty('checkout', undefined);
+
+        await addPresetSetting(screen, 'machine');
+        expect(screen.findHostByTestId('profile-slim-placement')).not.toBeNull();
+    });
+
+    it('names what a Preset changes about the Tools and lets all of it go with one press', async () => {
+        const save = await setupAcknowledgedSave();
+        const saveRef: React.ComponentProps<typeof LaunchProfileEditForm>['saveRef'] = { current: null };
+        const saved: unknown[] = [];
+        const profile = { ...createEmptyCustomProfile(), name: 'Release prep', preferredAgentTargetKey: 'agent:happier.agent.claude/claude',
+            capabilitySelection: { mcp: { v: 1 as const, managedServersEnabled: true, forceIncludeServerIds: ['linear'], forceExcludeServerIds: ['browser', 'files'] } } };
+        const screen = await renderScreen(<LaunchProfileEditForm profile={profile} machineId={null} scope={save.scope} saveRef={saveRef}
+            onSave={next => { saved.push(next); return true; }} onCancel={() => {}} />);
+        // Until the catalog names them, the row says how many.
+        expect(screen.getTextContent()).toContain(t('profilesPage.toolsAdds', { names: '1' }));
+        expect(screen.getTextContent()).toContain(t('profilesPage.toolsLeavesOut', { names: '2' }));
+
+        await screen.pressByTestIdAsync('profile-slim-tools:all');
+        expect(screen.findHostByTestId('profile-slim-tools.changes')).toBeNull();
+        await act(async () => { await saveRef.current?.(); });
+        expect(saved.at(-1)).toHaveProperty('capabilitySelection', undefined);
     });
 
     it('opens a cold built-in Work Preset without loading Account catalog rows until Duplicate opens the editor', async () => {
@@ -870,6 +919,7 @@ describe('Profile editor acknowledged save', () => {
         const screen = await renderScreen(<NewProfileRoute />);
         await vi.waitFor(() => expect(screen.findByTestId('profile-slim-name')).not.toBeNull());
         expect(screen.findByType(LaunchProfileEditForm).props.scope).toEqual(scope);
+        await addPresetSetting(screen, 'promptBehavior');
         const promptDefault = (testID: string) => screen.findAllByType(DropdownMenu)
             .find(node => node.props.itemTrigger?.itemProps?.testID === testID)?.props.itemTrigger?.subtitle;
         await vi.waitFor(() => {
@@ -893,6 +943,7 @@ describe('Profile editor acknowledged save', () => {
         ));
         expect(menu()?.props.items).not.toContainEqual(expect.objectContaining({ id: `role:${focusedRole.id}` }));
         await act(async () => menu()?.props.onSelect(choice));
+        await addPresetSetting(screen, 'environment');
         await screen.pressByTestIdAsync('profile-environment-add');
         await act(async () => screen.changeTextByTestId('profile-environment-add-name', 'ORIGIN_TOKEN'));
         await act(async () => screen.findByTestId('profile-environment-add-vault')!.props.onValueChange(true));
@@ -1130,7 +1181,8 @@ describe('Profile editor acknowledged save', () => {
             enabled: true, promptStack: [], skillSeeds: [], secretBindings: {} };
         const save = await setupAcknowledgedSave({ initialRecord: record });
         const screen = await renderScreen(<ProfileDetailScreen target={{ kind: 'profile', profileId: source.id }} />);
-        await vi.waitFor(() => expect(screen.findByTestId('profile-environment-add')).not.toBeNull());
+        await vi.waitFor(() => expect(screen.findByTestId('profile-slim-settings-add')).not.toBeNull());
+        await addPresetSetting(screen, 'environment');
         await screen.pressByTestIdAsync('profile-environment-add');
         expect(navigation.dirty).toBe(false);
         await act(async () => screen.changeTextByTestId('profile-environment-add-name', 'RELEASE_CHANNEL'));
@@ -1150,6 +1202,7 @@ describe('Profile editor acknowledged save', () => {
         const save = await setupAcknowledgedSave();
         const screen = await renderScreen(<ProfileDetailScreen target={{ kind: 'draft', cloneFrom: null }} />);
         await act(async () => screen.changeTextByTestId('profile-slim-name', 'Release setup'));
+        await addPresetSetting(screen, 'environment');
         await screen.pressByTestIdAsync('profile-environment-add');
         await act(async () => screen.changeTextByTestId('profile-environment-add-name', 'RELEASE_CHANNEL'));
 
@@ -1176,6 +1229,7 @@ describe('Profile editor acknowledged save', () => {
         const save = await setupAcknowledgedSave({ teams: true, artifacts });
         const screen = await renderScreen(<ProfileDetailScreen target={{ kind: 'draft', cloneFrom: null }} />);
         await act(async () => { screen.tree.changeTextByTestId('profile-slim-name', 'Release setup'); });
+        await addPresetSetting(screen, 'environment');
         await screen.pressByTestIdAsync('profile-environment-add');
         await act(async () => screen.changeTextByTestId('profile-environment-add-name', 'DEPLOY_TOKEN'));
         await act(async () => screen.findByTestId('profile-environment-add-vault')!.props.onValueChange(true));
@@ -1370,6 +1424,7 @@ describe('Profile editor acknowledged save', () => {
         artifacts.seedAccountGrant(stored.id, 'alice', 'admin');
         await setupAcknowledgedSave({ teams: true, artifacts });
         const screen = await renderScreen(<ProfileDetailScreen target={{ kind: 'profile', profileId: shared.id }} />);
+        await addPresetSetting(screen, 'environment');
         await screen.pressByTestIdAsync('profile-environment-add');
         const requirementName = kind === 'secret' ? 'DEPLOY_TOKEN' : 'RELEASE_CHANNEL';
         await act(async () => screen.changeTextByTestId('profile-environment-add-name', requirementName));
@@ -1799,6 +1854,8 @@ describe('Profile editor acknowledged save', () => {
         } });
         const screen = await renderScreen(<ProfileDetailScreen target={target} />);
         const openAutomation = 'settings.presets.detail.automations.open';
+        expect(screen.findHostByTestId(openAutomation)).toBeNull();
+        await addPresetSetting(screen, 'automations');
         expect(screen.findHostByTestId(openAutomation)).not.toBeNull();
         await screen.pressByTestIdAsync(openAutomation);
         const prompt = 'Summarize what changed';

@@ -23796,8 +23796,8 @@ const enProfiles = {
     title: 'Checkout',
     footer: 'How a session obtains its checkout when it runs in a project.',
     none: 'No preference',
-    reuseWorkspace: 'Reuse the project checkout',
-    createWorktree: 'Create a worktree',
+    reuseWorkspace: 'Same folder',
+    createWorktree: 'New worktree',
     ask: 'Always ask',
   },
   // Profile management feature

@@ -104,10 +104,10 @@ export const ProfileCollectionRail = React.memo(function ProfileCollectionRail()
         ...(!owner.owner ? [{
             id: 'favorites', title: t('profiles.groups.favorites'), profiles: model.groups.favoriteProfiles, defaultEnvironment: defaultEnvironmentFavorite,
         }] : []),
-        ...owner.visibleGroups.map(group => ({ id: group.key, title: group.title, profiles: group.items, defaultEnvironment: false })),
         ...(!owner.owner ? [{
-            id: 'builtIn', title: t('profiles.groups.builtIn'), profiles: model.groups.builtInProfiles, defaultEnvironment: !defaultEnvironmentFavorite,
+            id: 'builtIn', title: t('profiles.builtIn'), profiles: model.groups.builtInProfiles, defaultEnvironment: !defaultEnvironmentFavorite,
         }] : []),
+        ...owner.visibleGroups.map(group => ({ id: group.key, title: group.title, profiles: group.items, defaultEnvironment: false })),
     ].map((section) => ({
         ...section,
         profiles: searchable ? section.profiles.filter((profile) => matchesQuery(profile, query)) : section.profiles,
@@ -125,7 +125,7 @@ export const ProfileCollectionRail = React.memo(function ProfileCollectionRail()
         <CollectionRowSelectionScope store={selectionStore}>
         <CollectionList
             testID="settings.profiles.rail"
-            title={t('settings.profiles')}
+            title={t('profiles.title')}
             // The machine environment and an open draft are collection choices too.
             // Unknown is not zero: a failed first read leaves the count open.
             count={collection.isInitialLoading || collection.isReadFailed ? undefined : total + 1 + (selection.kind === 'draft' ? 1 : 0)}
@@ -284,6 +284,7 @@ const ProfileDraftRow = React.memo(function ProfileDraftRow() {
             testID="settings.profiles.rail.draft"
             titles={titles}
             placeholder={t('profilesPage.newProfileTitle')}
+            subtitle={t('crews.notSavedYet')}
             mark={(
                 <HappierCollectionListMark>
                     <PresetMark size={20} />

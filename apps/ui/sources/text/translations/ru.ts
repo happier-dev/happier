@@ -21344,8 +21344,8 @@ settingsSession: {
           title: 'Рабочая копия',
           footer: 'Как сессия получает рабочую копию, когда запускается в проекте.',
           none: 'Без предпочтения',
-          reuseWorkspace: 'Использовать копию проекта',
-          createWorktree: 'Создать worktree',
+          reuseWorkspace: 'Та же папка',
+          createWorktree: 'Новый worktree',
           ask: 'Всегда спрашивать',
       },
     // Profile management feature
