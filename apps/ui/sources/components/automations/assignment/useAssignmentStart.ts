@@ -26,6 +26,11 @@ type WorkflowRead =
     | Readonly<{ status: 'ready'; workflow: Workflow }>
     | Readonly<{ status: 'failed'; failure: unknown }>;
 
+type AssignmentStartState =
+    | Readonly<{ status: 'loading' }>
+    | Readonly<{ status: 'ready' }>
+    | Readonly<{ status: 'failed'; failure: unknown; retry: () => void }>;
+
 function useAssignmentWorkflow(accountLifetime: ServerAccountScopeLifetime, title: string) {
     const [read, setRead] = useState<Readonly<{ accountLifetime: ServerAccountScopeLifetime; value: WorkflowRead }>>();
     const request = useRef<() => void>(() => {});
@@ -139,20 +144,24 @@ export function useAssignmentStart({
     const saving = useRef<AbortController | null>(null);
     useEffect(() => () => saving.current?.abort(), [accountLifetime]);
 
-    const state = value.status === 'failed' ? { ...value, retry: retryWorkflow }
+    const state: AssignmentStartState = value.status === 'failed' ? { ...value, retry: retryWorkflow }
         : workflow && (automation.status === 'failed' || automation.unavailable)
-            ? { status: 'failed' satisfies WorkflowRead['status'], failure: automation.failure ?? automation.unavailable, retry: automation.retry }
+            ? { status: 'failed', failure: automation.failure ?? automation.unavailable, retry: automation.retry }
             : value.status === 'ready' && (!workflow || automation.status === 'ready') && sources !== null
-                ? { status: 'ready' satisfies WorkflowRead['status'] }
-                : { status: 'loading' satisfies WorkflowRead['status'] };
+                ? { status: 'ready' }
+                : { status: 'loading' };
 
     const apply = async (input: AssignmentStartInput) => {
-        const refused = (failure: unknown) => ({ kind: 'refused' satisfies 'refused', failure, sentence: t('errors.operationFailed') });
+        const refused = (failure: unknown): { kind: 'refused'; failure: unknown; sentence: string } =>
+            ({ kind: 'refused', failure, sentence: t('errors.operationFailed') });
         if (state.status !== 'ready' || saving.current || !sources || !accountLifetime.isCurrent()) {
             return refused({ kind: 'assignmentUnavailable' });
         }
         let current = workflow;
-        if (!input.on && !current) return { kind: 'saved' satisfies 'saved', set: null };
+        if (!input.on && !current) {
+            const unchanged: { kind: 'saved'; set: null } = { kind: 'saved', set: null };
+            return unchanged;
+        }
         if (!selectedProject) return refused({ kind: 'projectUnavailable' });
         const controller = new AbortController();
         const signal = controller.signal;
@@ -210,7 +219,7 @@ export function useAssignmentStart({
 
     return {
         state, problem, workflowRoute: workflow?.workflowRoute ?? null,
-        on: automation.set?.enabled ?? false, atOnce: automation.set ? automation.set.maxActiveRuns : defaultAtOnce,
+        on: automation.set?.enabled ?? false, atOnce: automation.set ? automation.set.maxActiveRuns ?? null : defaultAtOnce,
         responderId: readResponderId(automation.set?.context?.roleOverrides ?? []),
         project: selectedProject, computer: selectedComputer, responders,
         sources: sources?.map(source => {

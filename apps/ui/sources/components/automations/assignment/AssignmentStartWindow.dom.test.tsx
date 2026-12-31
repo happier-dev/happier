@@ -32,8 +32,8 @@ const FRESH: Ready = {
     computer: { machineId: 'studio', name: 'Studio Mac' }, computerStaysAwake: false,
     project: { machineId: 'studio', directory: '/shop' }, workflowRoute: null,
     sources: [
-        { id: 'gh', pluginId: 'happier.scm.forge.github', sourceName: 'GitHub', place: 'octo-org/example-app', you: '@nora', on: false, unavailable: null },
-        { id: 'li', pluginId: 'happier.linear', sourceName: 'Linear', place: 'Shop', you: null, on: false, unavailable: linearUnavailable },
+        { id: 'gh', pluginId: 'happier.scm.forge.github', sourceName: 'GitHub', place: 'octo-org/example-app', you: '@nora', computerLogin: undefined, checkout: undefined, on: false, unavailable: null },
+        { id: 'li', pluginId: 'happier.linear', sourceName: 'Linear', place: 'Shop', you: null, computerLogin: undefined, checkout: undefined, on: false, unavailable: linearUnavailable },
     ],
     examples: [{ id: '1', sourceId: 'gh', label: '#26', title: 'Checkout loses the postcode' }, { id: '2', sourceId: 'gh', label: '#45', title: 'Open on Sunday' },
         { id: '3', sourceId: 'gh', label: '#51', title: 'Search finds no jugs' }, { id: '4', sourceId: 'li', label: 'SHOP-18', title: 'Old sale' }],

@@ -136,7 +136,7 @@ export async function applyAssignmentStart({
 
     const result = await saveAssignmentAutomation({
         workflow, project, previousSet: set, enabled: input.on, sources: changes,
-        maxActiveRuns: input.on || !set ? input.atOnce : set.maxActiveRuns,
+        maxActiveRuns: input.on || !set ? input.atOnce : set.maxActiveRuns ?? null,
         roleOverrides: input.on ? roleOverrides : set?.context?.roleOverrides ?? roleOverrides,
     }, options);
     if (result.kind !== 'saved') {

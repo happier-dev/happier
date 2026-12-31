@@ -27,6 +27,11 @@ const listSourceDirectory = createTriageListSourceDirectoryReaderV1({
 
 const EXAMPLE_COUNT = 4;
 type ListDirectory = ReturnType<typeof listSourceDirectory.parse>;
+
+function readAssignmentChoices(value: unknown) {
+    const parsed = TriageSessionHandoffChoicesV1Schema.safeParse(value);
+    return parsed.success && parsed.data.kind === 'choices' ? parsed.data.assignment : undefined;
+}
 type ExampleObservation = Readonly<{
     sourceInstanceId: string;
     outcome: Readonly<{ kind: 'present'; locator: { displayPath?: string }; snapshot: { title: string };
@@ -76,8 +81,8 @@ export async function readAssignmentWindowSources(accountLifetime: ServerAccount
     }
     const configuredRead = read(TRIAGE_SOURCES_READ_CONFIGURED_ACTION_REF_V1, { v: 1 });
     const listRead = async (limit: number) => {
-        const configuredSources: ListDirectory['configuredSources'] = [];
-        const rows: ListDirectory['rows'] = [];
+        const configuredSources: ListDirectory['configuredSources'][number][] = [];
+        const rows: ListDirectory['rows'][number][] = [];
         let cursor: ListDirectory['configuredSourcesNextCursor'];
         do {
             const response = await read(TRIAGE_LIST_ENTRIES_ACTION_REF_V1, {
@@ -119,8 +124,8 @@ export async function readAssignmentWindowSources(accountLifetime: ServerAccount
     const choices = await read(TRIAGE_READ_SESSION_HANDOFF_CHOICES_ACTION_REF_V1,
         TriageReadSessionHandoffChoicesInputV1Schema.parse({
             v: 1, projection: 'sessionHandoff', task: 'fix', button: true, assignmentRepositories,
-        })).then(value => TriageSessionHandoffChoicesV1Schema.safeParse(value).data, () => undefined);
-    return { sources, rows: list.rows, choices: choices?.kind === 'choices' ? choices.assignment : undefined };
+        })).then(readAssignmentChoices, () => undefined);
+    return { sources, rows: list.rows, choices };
 }
 
 export async function readAssignmentStartDecision(
@@ -139,6 +144,5 @@ export async function readAssignmentStartDecision(
         }),
     }, { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, signal });
     if (!response.ok) throw response;
-    const value = TriageSessionHandoffChoicesV1Schema.safeParse(response.result).data;
-    return value?.kind === 'choices' ? value.assignment?.startDecision : undefined;
+    return readAssignmentChoices(response.result)?.startDecision;
 }

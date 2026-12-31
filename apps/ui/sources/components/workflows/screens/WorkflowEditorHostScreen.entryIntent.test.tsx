@@ -1673,7 +1673,9 @@ it.each([
             if (typeof payload === 'object' && payload !== null && 'since' in payload) return new Promise(() => {});
             return { changed: true, since: 0, view: guard };
         });
-        onTestFinished(() => machineRpc.mockReset());
+        onTestFinished(() => {
+            machineRpc.mockReset();
+        });
         const key = { machineId: machine.id, serverId: scope.serverId, expectedAccountId: scope.accountId };
         let metadataVersion = machine.metadataVersion;
         updateGuard = async keepAwake => {
@@ -1775,7 +1777,7 @@ it('reopens one assignment Automation with both sources and the editor’s saved
     const { createWorkflowAutomationHttpBoundary } = await import('@/dev/testkit/harness/workflowAutomationHttpBoundary');
     const { loadAssignmentAutomation, loadAssignmentSource, saveAssignmentAutomation } =
         await import('@/components/automations/editor/assignmentAutomationActions');
-    const { updateWorkflowTrigger } = await import('@/sync/domains/workflows/workflowTriggerActions');
+    const { addWorkflowTrigger, updateWorkflowTrigger } = await import('@/sync/domains/workflows/workflowTriggerActions');
     const accountLifetime = captureActiveServerAccountScopeLifetime();
     if (!accountLifetime) throw new Error('Expected the signed-in Account');
 
@@ -1840,16 +1842,6 @@ it('reopens one assignment Automation with both sources and the editor’s saved
     const initial = await loadAssignmentAutomation(workflow, editorOptions);
     expect(initial.set).toBeNull();
 
-    const saved = await saveAssignmentAutomation({
-        workflow, previousSet: initial.set, enabled: true, project,
-        maxActiveRuns: 2, roleOverrides,
-        sources: [github, tracker].map(({ triggerId, trigger }) => ({ kind: 'add', triggerId, trigger })),
-    }, editorOptions);
-    expect(saved.kind, JSON.stringify(saved)).toBe('saved');
-    if (saved.kind !== 'saved' || !saved.set) throw new Error('Expected the saved Automation');
-    expect(automation.rows.size).toBe(1);
-    expect(automation.rows.get(saved.set.automationId)?.maxConcurrentRuns).toBe(2);
-
     const choices = { workflow, project, roleOverrides, accountLifetime };
     const windowSources: Parameters<typeof useAssignmentStart>[0]['sources'] = [
         { id: 'github', sourceName: 'GitHub', place: 'Tools', kind: 'unavailable', pluginId: GITHUB_CONNECTED_ACCOUNT_SERVICE.pluginId,
@@ -1861,6 +1853,30 @@ it('reopens one assignment Automation with both sources and the editor’s saved
         accountLifetime, workflowTitle, sources: windowSources, computer: { machineId: machine.id, name: 'Watcher' },
         project: null, responders: [], defaultAtOnce: 1,
     }));
+    const withoutLimit = await addWorkflowTrigger({
+        workflow, project, trigger: github.trigger, roleOverrides,
+    }, { ...editorOptions, newTriggerId: github.triggerId });
+    expect(withoutLimit.set).not.toHaveProperty('maxActiveRuns');
+    const beforeLimit = await open();
+    await waitForHomeGovernance(() => expect(beforeLimit.getCurrent()).toMatchObject({
+        state: { status: 'ready' }, on: true,
+    }));
+    expect(beforeLimit.getCurrent().atOnce).toBeNull();
+    const disabledWithoutLimit = await beforeLimit.getCurrent().apply({ on: false, atOnce: 1, responderId: null, sources: {} });
+    expect(disabledWithoutLimit).toMatchObject({ kind: 'saved', set: { enabled: false, maxActiveRuns: null } });
+    if (disabledWithoutLimit.kind !== 'saved' || !disabledWithoutLimit.set) throw new Error('Expected the disabled Automation');
+    await beforeLimit.unmount();
+
+    const saved = await saveAssignmentAutomation({
+        workflow, previousSet: disabledWithoutLimit.set, enabled: true, project,
+        maxActiveRuns: 2, roleOverrides,
+        sources: [{ kind: 'add', ...tracker }],
+    }, editorOptions);
+    expect(saved.kind, JSON.stringify(saved)).toBe('saved');
+    if (saved.kind !== 'saved' || !saved.set) throw new Error('Expected the saved Automation');
+    expect(automation.rows.size).toBe(1);
+    expect(automation.rows.get(saved.set.automationId)?.maxConcurrentRuns).toBe(2);
+
     const beforeEdit = await open();
     await waitForHomeGovernance(() => expect(beforeEdit.getCurrent()).toMatchObject({
         state: { status: 'ready' }, on: true, atOnce: 2, responderId,
@@ -1951,7 +1967,7 @@ it('reopens one assignment Automation with both sources and the editor’s saved
     await second.unmount();
 
     if (on.kind !== 'saved' || !on.set) throw new Error('Expected the same Automation to resume');
-    const retryMissing = (set: NonNullable<typeof on.set>) => applyAssignmentStart({
+    const retryMissing = (set: NonNullable<Parameters<typeof applyAssignmentStart>[0]['set']>) => applyAssignmentStart({
         ...choices, set, input: { on: true, atOnce: 4, responderId: null, sources: { tracker: true, linear: true } },
         sources: [
             { id: 'tracker', sourceName: 'Tracker', place: 'Tools', kind: 'unavailable', pluginId: 'example.tracker',

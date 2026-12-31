@@ -471,7 +471,7 @@ describe('Plugin Event Automation setup orchestration', () => {
             providerIdentity: { accountId: 'github-viewer' } };
         const other = { ...viewer, ref: { ...viewer.ref, accountId: 'other' } };
         const differentService = { ...other, ref: { ...other.ref, service: { ...nativeService, localId: 'different' } } };
-        const read = (profiles: readonly (typeof viewer)[]) => buildAssignmentStartSource({
+        const read = (profiles: Parameters<typeof resolveAssignmentSourceAccount>[1]) => buildAssignmentStartSource({
             instance, sourceName: 'GitHub', selectedScope: { kind: 'repository', repository: 'acme/widgets', label: 'acme/widgets' },
             account: resolveAssignmentSourceAccount(instance, profiles), editor: durablePushSetupParams(event),
         });

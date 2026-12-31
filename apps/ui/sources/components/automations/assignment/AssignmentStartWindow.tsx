@@ -28,7 +28,7 @@ type Unavailable = NonNullable<Ready['sources'][number]['unavailable']>;
 type WindowProps = Readonly<{ accountLifetime: ServerAccountScopeLifetime; machineId?: string }> & CustomModalInjectedProps;
 
 /** Where the owner's repair is another sign-in, its own button opens the one connect sheet. */
-function connectAccount({ remediation, remediationLabel }: Pick<Unavailable, 'remediation' | 'remediationLabel'>) {
+function connectAccount({ remediation, remediationLabel }: Partial<Pick<Unavailable, 'remediation' | 'remediationLabel'>>) {
     return remediation?.kind === 'selectAccount' && remediationLabel
         ? { label: remediationLabel, onPress: () => fireAndForget(presentConnectSheet({ intent: 'link', service: remediation.service }), { tag: 'AssignmentStartWindow.connect' }) }
         : undefined;
