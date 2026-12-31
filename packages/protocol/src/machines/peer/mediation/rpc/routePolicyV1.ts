@@ -846,7 +846,7 @@ export const MACHINE_RPC_ROUTE_POLICIES = Object.freeze([
   serverRequired(RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT, 'durable_session_write',
     'Session and execution-run lifecycle/state methods remain server-required; detached Runs use exact Machine admission while attached Runs retain Session authority.', 'use', undefined, undefined, true),
   serverRequired(RPC_METHODS.DAEMON_SESSION_CREATION_RETAINED_COPY_LOOKUP, 'auth',
-    'Session retained-copy preview reads only the requester-owned selected Machine and never creates or starts a target.', 'use', undefined, undefined, true),
+    'Session retained-copy preview reads only the requester-owned selected Machine and never creates or starts a target.', 'custodian_only', undefined, undefined, true),
   serverRequired(RPC_METHODS.SPAWN_HAPPY_SESSION, 'durable_session_write',
     'Session and execution-run lifecycle/state methods remain server-required; detached Runs use exact Machine admission while attached Runs retain Session authority.', 'custodian_only', undefined, undefined, true),
   serverRequired(RPC_METHODS.SPAWN_HAPPY_SESSION_PROVIDER_SAFE, 'durable_session_write',

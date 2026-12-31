@@ -5836,6 +5836,23 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "agentMachineReach": "outside",
+    "method": "daemon.sessionCreation.retainedCopyLookup.v1",
+    "ownerPacket": "PMS-5",
+    "rationale": "Session retained-copy preview reads only the requester-owned selected Machine and never creates or starts a target.",
+    "readOnly": true,
+    "requesterExecutionIsolationRequired": true,
+    "routeClass": "server_required",
+    "rpcClassification": "internal_only",
+    "scope": {
+      "accountRequired": true,
+      "machineRequired": true,
+      "serverRequired": true,
+    },
+    "serverRequiredReason": "auth",
+    "sharedMachineAccess": "custodian_only",
+  },
+  {
     "agentMachineReach": "drive",
     "method": "spawn-happy-session",
     "ownerPacket": "PMS-5",
