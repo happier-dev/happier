@@ -108,7 +108,7 @@ describe('changing a page in the Browser', () => {
 
     it('reopens a missing editor page through its original managed open', async () => {
         const refresh = vi.fn();
-        const absent = { machineName: null, playerState: null, terminal: true, missingView: true, onRetry: refresh };
+        const absent = { machineName: null, playerState: null, terminal: true, missingView: true as const, onRetry: refresh };
         const operations: string[] = [];
         const screen = await browser({ streamedBrowserRuntime: absent });
         try {
