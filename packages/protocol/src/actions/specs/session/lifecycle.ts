@@ -6,6 +6,7 @@ import { sessionProjectFilesConsumeRequesterAccountContentV1 } from '../../../se
 import { selectTeamCredentialSourcesForApproval } from '../teamCredentialApproval.js';
 import { phrase } from '../approvalPhrase.js';
 import { admitSessionSpawnNewTargetedAuthoringInputV2, hasSessionSpawnFirstInputV1, projectSessionSpawnNewActionInputV2 } from '../../../sessions/creation/sessionSpawnNewInputV2.js';
+import { ManagedSessionDirectoryIntentV1Schema, SessionDirectoryPathIntentV1Schema } from '../../../sessions/creation/sessionDirectoryIntentV1.js';
 import { SessionSpawnNewResultV1Schema, SessionSpawnNewActionResultV1Schema, SessionSpawnNewMachineActionResultV1Schema, isSessionStartOutcomeUnknownV1, readSessionSpawnNewActionResultV1 } from '../../../sessions/creation/sessionSpawnNewResultV1.js';
 import type { ActionSpecProjectionMetadata, ActionSpecSurfaceBindings, ActionSurfaceBindingContext, PreNormalizedActionSpec } from '../definition.js';
 import { actionInputServerId } from '../definition.js';
@@ -879,10 +880,16 @@ function createSessionSpawnActionSpecs(): readonly [SessionSpawnActionSpec] {
     surfaceBindings: {
       voice: {
         inputSchema: SessionSpawnNewActionVoiceInputV2Schema,
-        toolInputSchema: lazyZodSchema(() => z.pick(SessionSpawnNewActionInputV2BaseSchema, {
-          executionTarget: true, directory: true, spokenAgentName: true, spokenModelName: true,
+        toolInputSchema: lazyZodSchema(() => z.extend(z.pick(SessionSpawnNewActionInputV2BaseSchema, {
+          executionTarget: true, spokenAgentName: true, spokenModelName: true,
           title: true, initialInput: true, permissionMode: true, modelSelection: true,
           connectedServicesAuthIntent: true, teamCredentialBindings: true,
+        }), {
+          // Voice can't create a Dev Container, so it isn't told about the container's own project folder.
+          directory: z.optional(z.discriminatedUnion('kind', [
+            z.strictObject({ kind: z.literal('path'), path: SessionDirectoryPathIntentV1Schema }),
+            ManagedSessionDirectoryIntentV1Schema,
+          ])),
         })),
         toolDescription: 'Start a separate coding Session. Put the computer IDs in executionTarget {serverId,machineId}, the Agent name in spokenAgentName, and a model explicitly named by the person in spokenModelName. Use directory {kind:"path",path} or {kind:"managed"}; ask which folder if needed. Use initialInput {text} only for a task the person asks the new Agent to do. Read Session status for the outcome.',
         inputHints: { ...SessionSpawnNewInputHints, fields: [...SessionSpawnNewInputHints.fields.map(field => field.path === 'agentTarget'
