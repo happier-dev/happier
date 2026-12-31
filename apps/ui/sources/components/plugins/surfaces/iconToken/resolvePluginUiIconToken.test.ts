@@ -92,6 +92,8 @@ const EXPECTED_PRIVATE_ICON_NAMES: Readonly<Record<string, IconName>> = Object.f
     calendar: 'calendar',
     image: 'image',
     robot: 'robot',
+    people: 'users',
+    done: 'check-circle',
 });
 
 describe('resolvePluginUiIconToken', () => {

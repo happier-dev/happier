@@ -103,6 +103,8 @@ const PLUGIN_UI_ICON_TOKEN_TO_ICON_NAME: Readonly<Record<PluginUiIconTokenV1, Ic
     calendar: 'calendar',
     image: 'image',
     robot: 'robot',
+    people: 'users',
+    done: 'check-circle',
 });
 
 /** Glyph rendered for a missing or non-canonical semantic icon token. */
