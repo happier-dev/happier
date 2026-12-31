@@ -19,7 +19,7 @@ const products = CANDIDATE_VERSION_PRODUCTS;
 const repository = 'happier-dev/happier';
 const workflow = '.github/workflows/nightly-alpha.yml';
 const shaPattern = /^[a-f0-9]{40}$/u;
-const git = (args, cwd = process.cwd()) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+const git = (args, cwd = process.cwd()) => execFileSync('git', args, { cwd, encoding: 'utf8', maxBuffer: Infinity }).trim();
 
 function assertAlphaControl(env) {
   if (env.GITHUB_REPOSITORY !== repository || env.WORKFLOW_REPOSITORY !== repository

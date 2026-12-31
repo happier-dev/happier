@@ -180,6 +180,11 @@ for (const rehearsal of [false, true]) test(rehearsal
   git('init', '-q', '-b', 'v0.3');
   git('add', '.');
   git('commit', '-qm', 'source');
+  // The files changed since the first alpha base list several MB; Node stops a child's output at 1 MB by default.
+  const blob = git('rev-parse', 'HEAD:apps/cli/package.json');
+  execFileSync('git', ['update-index', '--index-info'], { cwd: dir, input: Array.from({ length: 8_000 },
+    (_, index) => `100644 ${blob}\tdocs/${'long-directory-name/'.repeat(8)}${index}.json\n`).join('') });
+  git('commit', '-qm', 'many files');
   git('remote', 'add', 'origin', dir);
   const sourceSha = git('rev-parse', 'HEAD');
   const controlSha = 'c'.repeat(40);

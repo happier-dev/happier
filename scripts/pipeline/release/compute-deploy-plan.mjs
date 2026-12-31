@@ -55,6 +55,7 @@ function run(cmd, args, opts) {
       cwd: opts.cwd,
       env: process.env,
       encoding: 'utf8',
+      maxBuffer: Infinity,
       stdio: ['ignore', opts.stdio ?? 'pipe', opts.stdio ?? 'pipe'],
       timeout: 30_000,
     }).trim();

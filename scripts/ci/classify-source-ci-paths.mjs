@@ -11,7 +11,7 @@ function readAncestorChanges(repoRoot, baseSha, sourceSha) {
   if (!/^[0-9a-f]{40}$/u.test(baseSha) || /^0+$/u.test(baseSha)
     || !/^[0-9a-f]{40}$/u.test(sourceSha) || baseSha === sourceSha) return null;
   if (spawnSync('git', ['merge-base', '--is-ancestor', baseSha, sourceSha], { cwd: repoRoot }).status !== 0) return null;
-  const diff = spawnSync('git', ['diff', '--no-renames', '--name-only', '-z', baseSha, sourceSha], { cwd: repoRoot, encoding: 'utf8' });
+  const diff = spawnSync('git', ['diff', '--no-renames', '--name-only', '-z', baseSha, sourceSha], { cwd: repoRoot, encoding: 'utf8', maxBuffer: Infinity });
   return diff.error || diff.status !== 0 ? null : diff.stdout.split('\0').filter(Boolean);
 }
 
