@@ -210,10 +210,10 @@ it.each([
   const record = await serveAcceptedReview(scope, [{ kind: 'engine', engineId: 'opencode' }]);
   const launches: unknown[] = [];
   await answerExternalActionAccountForHome(account.home, scope.serverId, {
-    machineId: 'selected-machine', actionId: 'workflow.run.start', tokenEpoch: 0,
+    machineId: 'selected-machine', actionId: 'review.new_round', tokenEpoch: 0,
     execute(input) {
       launches.push(input);
-      return errorCode ? null : { run: createWorkflowRunSummaryFixture({ id: (input as { runId: string }).runId, ownerAccountId: scope.accountId,
+      return errorCode ? null : { run: createWorkflowRunSummaryFixture({ id: '22222222-2222-4222-8222-222222222222', ownerAccountId: scope.accountId,
         origin: { kind: 'direct' }, machineId: 'selected-machine' }), admission: 'created' };
     },
     ...(errorCode ? { failure: () => ({ errorCode, error: errorCode, effectAttempted: false }) } : {}),
@@ -224,7 +224,7 @@ it.each([
     let result: Awaited<ReturnType<NonNullable<ReturnType<typeof useReviewNewRound>['tryAgain']>>> | undefined;
     await act(async () => { result = await hook.getCurrent().tryAgain!('failed_only'); });
     expect(launches).toHaveLength(1);
-    expect(launches[0]).toMatchObject({ source: { replay: { runId: record.rounds[0]!.runs[0]!.runId, tryItScope: 'failed_only' } } });
+    expect(launches[0]).toMatchObject({ runId: record.rounds[0]!.runs[0]!.runId, continuedReviewId: record.reviewId, tryItScope: 'failed_only' });
     if (errorCode === null) {
       expect(result).toEqual({ ok: true });
       expect(hook.getCurrent().starting).toBe(true);
