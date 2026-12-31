@@ -118,7 +118,7 @@ const LIMIT_HISTORY_WINDOW: WorkflowRunWindow = {
         const at = new Date(updatedAt).toISOString();
         const summary = createWorkflowRunSummaryFixture({
             id: `limit-${day}`, state, createdAt: at, updatedAt: at, finishedAt: at,
-            ...(state === 'skipped' ? { errorCode: WORK_SPENDING_LIMIT_REACHED_V1 } : { startedAt: at }),
+            ...(state === 'skipped' ? { errorCode: WORK_SPENDING_LIMIT_REACHED_V1 } : {}),
         });
         return { id: summary.id, revision: summary.revision, updatedAt, summary, metadata: null, automation: null };
     }),

@@ -12,6 +12,8 @@ import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/Cor
 import { WorkSpendingLimitAmount } from '@/components/sessions/stayInCharge/WorkSpendingLimit';
 import { describeMonthlySpendingLimit, describeMonthlySpendingUsed, firstMonthlySpendingLimit } from '@/components/sessions/stayInCharge/spendingLimitTerms';
 import { Icon } from '@/components/ui/icons/Icon';
+import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
 import { Text } from '@/components/ui/text/Text';
 import { RepeatResultOptions } from '@/components/workflows/repeat/RepeatResultOptions';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
@@ -135,17 +137,18 @@ export function ScheduleSpendingLimit(props: Readonly<{
         automationId={usageSource.automationId} triggerId={usageSource.triggerId} accountLifetime={usageSource.accountLifetime}
         basis={savedLimit.basis} timeZoneOffsetMinutes={savedLimit.period.timeZoneOffsetMinutes}
         testID={`${props.testID}-limit`} limit={limit} /> : null;
+    const field = <FieldSelect listsNames testID={`${props.testID}-limit`} title={t('stayInCharge.limitMonthly')} selectedId={limit?.basis ?? 'none'}
+        items={[{ id: 'none', title: t('stayInCharge.limitMonthlyNone') },
+            ...BASES.map(basis => ({ id: basis.id, title: t(basis.title), ...('what' in basis ? { subtitle: t(basis.what) } : {}) }))]}
+        onSelect={id => {
+            const basis = BASES.find(candidate => candidate.id === id)?.id;
+            if (basis === limit?.basis) return;
+            onChange(basis === undefined ? null : firstMonthlySpendingLimit(basis, -new Date().getTimezoneOffset()));
+        }} />;
     // The trigger editor is no modal card, so nothing above it brings the shared disclosure its theme.
     return <CorePluginUiPresentationScope inherit><View style={props.flush ? styles.flush : styles.options}>
         <RepeatResultOptions testID={props.testID} facts={computerTime} moreSummary={words} more={<View>
-            <FieldSelect listsNames testID={`${props.testID}-limit`} title={t('stayInCharge.limitMonthly')} selectedId={limit?.basis ?? 'none'}
-                items={[{ id: 'none', title: t('stayInCharge.limitMonthlyNone') },
-                    ...BASES.map(basis => ({ id: basis.id, title: t(basis.title), ...('what' in basis ? { subtitle: t(basis.what) } : {}) }))]}
-                onSelect={id => {
-                    const basis = BASES.find(candidate => candidate.id === id)?.id;
-                    if (basis === limit?.basis) return;
-                    onChange(basis === undefined ? null : firstMonthlySpendingLimit(basis, -new Date().getTimezoneOffset()));
-                }} />
+            {props.flush ? <ListPresentationProvider value="page" pageInsets="contained"><ItemGroup surface="none">{field}</ItemGroup></ListPresentationProvider> : field}
             {limit ? <>
                 <WorkSpendingLimitAmount testID={`${props.testID}-limit`} limit={limit} words={words ?? ''} onChange={onChange} />
                 <View style={styles.notes}>
@@ -159,8 +162,8 @@ export function ScheduleSpendingLimit(props: Readonly<{
 
 const styles = StyleSheet.create(theme => ({
     options: { paddingBottom: theme.space.s8 },
-    // Its host's own row gap stands above it already.
-    flush: { marginTop: -theme.space.s12 },
+    // Its host's own row gap stands above it already; as wide as in the trigger window, so the field stays by its label.
+    flush: { marginTop: -theme.space.s12, maxWidth: 440 },
     notes: { gap: theme.space.s8 },
     line: { color: theme.colors.text.secondary },
     place: { opacity: 0 },
