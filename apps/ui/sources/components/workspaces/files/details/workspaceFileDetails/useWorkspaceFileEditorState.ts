@@ -22,6 +22,7 @@ import { readRpcErrorCode } from '@/sync/runtime/rpcErrors';
 import { useWorkspaceFileEditorComparison, type EditorComparisonResolution, type WorkspaceFileEditorComparisonController } from './useWorkspaceFileEditorComparison';
 import type { SavedWorkspaceFileDetails } from './reconcileWorkspaceFileDetails';
 import type { WorkspaceFileDetailsFileContent } from './refreshWorkspaceFileDetails';
+import { useDeviceType } from '@/utils/platform/responsive';
 import { subscribeAppStateChange } from '@/utils/runtime/isRuntimeActive';
 
 /** Where Edit starts: the caret line and, from View, the row to keep at the top of the editor. */
@@ -199,8 +200,10 @@ export function useWorkspaceFileEditorState(input: Input): WorkspaceFileEditorSt
         publishDebounce.flush();
         persist();
     }, [isCurrentOwner, persist, publishDebounce]);
-    // Checkpoint while the outgoing engine's handle still owns the exact buffer.
-    React.useLayoutEffect(() => checkpoint, [checkpoint]);
+    const deviceType = useDeviceType(editorDirty && input.readPersistedDraft !== undefined);
+    // A Session editor can stay mounted while its replacement starts. Checkpoint
+    // in the outgoing layout's commit while its engine still has the exact buffer.
+    React.useLayoutEffect(() => checkpoint, [checkpoint, deviceType]);
     useWebLifecycleFlush(Platform.OS === 'web', checkpoint);
     React.useEffect(() => {
         if (Platform.OS === 'web') return;

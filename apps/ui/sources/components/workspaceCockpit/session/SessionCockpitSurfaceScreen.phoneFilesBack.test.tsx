@@ -32,6 +32,7 @@ function isRouteHref(value: unknown): value is Parameters<typeof resolveHref>[0]
 vi.mock('socket.io-client', async importOriginal =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
 installSessionFilesViewBoundaries();
+vi.doMock('@/components/ui/code/editor/CodeEditor', () => import('@/components/ui/code/editor/CodeEditor.web'));
 vi.doMock('expo-router', async () => {
     const mock = (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({
         pathname: () => new URL(React.useSyncExternalStore(listener => {
@@ -95,13 +96,13 @@ function isPresented(nodes: readonly ReactTestInstance[]): boolean {
     });
 }
 
-it.each(['clean', 'file', 'retained', 'retained-pane-pressure', 'stash', 'chat-file', 'chat-reopen', 'message-link', 'file-chat-file', 'split-files', 'board-retained-files', 'board-explicit-files', 'wide-reload-files'] as const)('preserves the opened Session surface and its Back destination (%s)', async (entry) => {
+it.each(['clean', 'file', 'retained', 'retained-pane-pressure', 'stash', 'chat-file', 'chat-reopen', 'message-link', 'file-chat-file', 'split-files', 'resize-file-draft', 'board-retained-files', 'board-explicit-files', 'wide-reload-files'] as const)('preserves the opened Session surface and its Back destination (%s)', async (entry) => {
     const { Platform } = await import('react-native');
     const platform = Platform.OS;
     Object.assign(Platform, { OS: 'web' });
     onTestFinished(() => { Object.assign(Platform, { OS: platform }); });
 
-    const { getPreferredLanguage, preloadTranslations, setPreferredLanguageFromSettings } = await import('@/text');
+    const { getPreferredLanguage, preloadTranslations, setPreferredLanguageFromSettings, t } = await import('@/text');
     const previousLanguage = getPreferredLanguage();
     await preloadTranslations('de');
     setPreferredLanguageFromSettings('de');
@@ -110,16 +111,17 @@ it.each(['clean', 'file', 'retained', 'retained-pane-pressure', 'stash', 'chat-f
     const rootPath = '/tmp/repo';
     const fromChat = entry === 'chat-file' || entry === 'chat-reopen';
     const resize = entry === 'split-files';
+    const resizeDraft = entry === 'resize-file-draft';
     const reloadFromWide = entry === 'wide-reload-files';
     const fromBoard = entry === 'board-retained-files' || entry === 'board-explicit-files';
     const retainedSurface = entry === 'board-retained-files' ? 'browse' : 'chat';
     const boardHref = '/boards/release';
-    if (resize || reloadFromWide) {
+    if (resize || resizeDraft || reloadFromWide) {
         const { installReactDomPortalBoundaryForTests } = await import('@/dev/testkit/mocks/reactDom');
         onTestFinished(installReactDomPortalBoundaryForTests().restore);
         setViewportWidth(1440);
     }
-    const fileName = entry === 'retained' ? 'untracked.txt' : fromChat ? 'note-a.txt' : 'README.md';
+    const fileName = entry === 'retained' ? 'untracked.txt' : fromChat || resizeDraft ? 'note-a.txt' : 'README.md';
     const filePath = fromChat ? `notes/${fileName}` : fileName;
     const { toTestIdSafeValue } = await import('@/utils/ui/toTestIdSafeValue');
     const fileRowTestId = `repository-tree-row-${toTestIdSafeValue(filePath)}`;
@@ -136,6 +138,7 @@ it.each(['clean', 'file', 'retained', 'retained-pane-pressure', 'stash', 'chat-f
         serverUrl: 'https://phone-intents.test',
         serverIdentityId: 'srv_phone_intents',
         rootPath,
+        settings: resizeDraft ? { featureToggles: { 'files.editor': true }, filesEditorWebMonacoEnabled: true, filesEditorAutoSave: false } : undefined,
         rpc: request => {
             if (request.method === RPC_METHODS.DAEMON_FILESYSTEM_READ_FILE || request.method === RPC_METHODS.READ_FILE) {
                 return { success: true, content: Buffer.from('Session note contents').toString('base64') };
@@ -167,7 +170,7 @@ it.each(['clean', 'file', 'retained', 'retained-pane-pressure', 'stash', 'chat-f
         await standardCleanup();
         await fixture.dispose();
         resetRouteParams();
-        if (resize) setViewportWidth(390);
+        if (resize || resizeDraft) setViewportWidth(390);
     });
     fixture.setSnapshot(snapshot);
     if (fromChat) {
@@ -193,6 +196,12 @@ it.each(['clean', 'file', 'retained', 'retained-pane-pressure', 'stash', 'chat-f
     route.replace.mockClear();
     const browser = await installBrowserRuntimeForTests({ url: 'https://happier.test/sessions' });
     onTestFinished(() => browser.restore());
+    if (resizeDraft) {
+        // The test DOM cannot run the external AMD engine. Use the real fallback editor.
+        window.require = Object.assign((_dependencies: unknown, _loaded: unknown, fail: (error: Error) => void) => {
+            fail(new Error('Monaco assets are unavailable in the test DOM'));
+        }, { config: () => {} });
+    }
 
     const { WorkspaceShell } = await import('@/components/appShell/workspace/WorkspaceShell');
     const { registerWorkspaceRouteContext } = await import('@/components/appShell/workspace/workspaceRouteContext');
@@ -203,6 +212,7 @@ it.each(['clean', 'file', 'retained', 'retained-pane-pressure', 'stash', 'chat-f
         throw new Error(`Unexpected workspace route: ${key}`);
     });
     const { WorkspaceProvider } = await import('@/components/appShell/workspace/WorkspaceProvider');
+    const { useWorkspacePresentation } = await import('@/components/appShell/workspace/useWorkspaceShellEnabled');
     const { useNavigateToSession } = await import('@/hooks/session/useNavigateToSession');
     const { usePersistSessionLastMobileSurface } = await import('@/sync/store/hooks');
     const { sessionLastMobileSurfaceState } = await import('@/sync/domains/state/navigationUiState');
@@ -251,9 +261,12 @@ it.each(['clean', 'file', 'retained', 'retained-pane-pressure', 'stash', 'chat-f
     }
     function ResponsiveWorkspace() {
         const { width } = useTestViewport();
-        return <WorkspaceProvider enabled={width === 1440} phone={width === 390} catalog={catalog}>{navigation => {
+        const presentation = useWorkspacePresentation();
+        const shell = resizeDraft ? presentation === 'shell' : width === 1440;
+        const phone = resizeDraft ? presentation === 'phone' : width === 390;
+        return <WorkspaceProvider enabled={shell} phone={phone} catalog={catalog}>{navigation => {
             workspace = navigation;
-            return <><WorkspaceShell catalog={catalog} />{width === 390 && <PhoneChrome />}{fromBoard && <BoardSearchResult />}</>;
+            return <><WorkspaceShell catalog={catalog} />{phone && <PhoneChrome />}{fromBoard && <BoardSearchResult />}</>;
         }}</WorkspaceProvider>;
     }
     const page = <InboxSummaryProvider><MainAppTabStateProvider><SessionCockpitChromeRegistryProvider>
@@ -263,7 +276,9 @@ it.each(['clean', 'file', 'retained', 'retained-pane-pressure', 'stash', 'chat-f
     const settle = async () => {
         await act(async () => {
             for (const host of screen.tree.findAll(node => typeof node.type === 'string' && typeof node.props.onLayout === 'function')) {
-                invokeTestInstanceHandler(host, 'onLayout', { nativeEvent: { layout: { x: 0, y: 0, width: viewport.width, height: viewport.height } } });
+                // The header measures its icon row separately from its available width.
+                const width = resizeDraft && host.props.testID === 'file-details-header.icons' ? 100 : viewport.width;
+                invokeTestInstanceHandler(host, 'onLayout', { nativeEvent: { layout: { x: 0, y: 0, width, height: viewport.height } } });
             }
         });
         await flushHookEffects({ cycles: 20 });
@@ -345,6 +360,64 @@ it.each(['clean', 'file', 'retained', 'retained-pane-pressure', 'stash', 'chat-f
     }
     await act(async () => { workspace.openHref(`/session/s1?${params}`); });
     await settle();
+    if (resizeDraft) {
+        await act(async () => { workspace.openHref(`/session/s1?${params}&details=file&path=${filePath}&fileOpenAs=preview`); });
+        await settle();
+        const { FilePageHeader } = await import('@/components/workspaces/files/file/FilePageHeader');
+        const fileHeaders = () => screen.findAllByType(FilePageHeader).filter(header => isPresented([header]));
+        await vi.waitFor(() => expect(fileHeaders()).toHaveLength(1));
+        const { getActiveUnsavedChangesGuard, runUnsavedChangesGuard } = await import('@/utils/navigation/runGuardedNavigation');
+        const { Modal } = await import('@/modal');
+        const { StatusPill } = await import('@/components/ui/status/StatusPill');
+        const { FileEditorPanel } = await import('@/components/workspaces/files/file/editor/FileEditorPanel');
+        const { MonacoFallbackSurface } = await import('@/components/ui/code/editor/surfaces/MonacoFallbackSurface.web');
+        const edit = () => fileHeaders().find(header => header.props.fileName === fileName)?.props.edit;
+        const editor = () => screen.findAllByType(FileEditorPanel).find(node => isPresented([node]));
+        const typeDraft = async (value: string) => {
+            const field = () => screen.findAllByType(MonacoFallbackSurface).find(node => isPresented([node]));
+            await vi.waitFor(() => expect(field(), JSON.stringify({ editor: !!editor(), action: edit()?.kind, width: viewport.width })).toBeDefined());
+            await act(async () => { field()!.props.onChangeText(value); });
+        };
+        const expectDraft = async (value: string) => {
+            await vi.waitFor(() => {
+                expect(editor()?.props.editorRef.current?.getValue()).toBe(value);
+                const unsaved = screen.findAllByType(StatusPill).filter(pill => pill.props.testID === 'file-editor-status-pill'
+                    && pill.props.label === t('files.editing.statusUnsaved'));
+                expect(isPresented(unsaved), `Unsaved status at ${viewport.width}px`).toBe(true);
+                expect(getActiveUnsavedChangesGuard()?.isDirtyRef.current).toBe(true);
+            });
+        };
+        await vi.waitFor(() => expect(edit()?.kind).toBe('edit'));
+        await act(async () => { const action = edit(); if (action?.kind === 'edit') action.onPress(); });
+        const wideDraft = 'An unsaved note from the wide editor';
+        await typeDraft('First wide edit');
+        await typeDraft(wideDraft);
+        await expectDraft(wideDraft);
+
+        await act(async () => { setViewportWidth(390); });
+        await settle();
+        await expectDraft(wideDraft);
+        const phoneDraft = 'A second unsaved edit from the phone layout';
+        await typeDraft('First narrow edit');
+        await typeDraft(phoneDraft);
+        await expectDraft(phoneDraft);
+
+        await act(async () => { setViewportWidth(1440); });
+        await settle();
+        await expectDraft(phoneDraft);
+        const navigate = vi.fn();
+        const guard = getActiveUnsavedChangesGuard()!;
+        const prompt = vi.mocked(Modal.alert);
+        prompt.mockClear();
+        let departure!: ReturnType<typeof runUnsavedChangesGuard>;
+        await act(async () => { departure = runUnsavedChangesGuard(guard, navigate); });
+        await vi.waitFor(() => expect(prompt).toHaveBeenCalledOnce());
+        await act(async () => { prompt.mock.calls[0][2]?.find(button => button.style === 'cancel')?.onPress?.(); });
+        expect(await departure).toBe(false);
+        expect(navigate).not.toHaveBeenCalled();
+        await expectDraft(phoneDraft);
+        return;
+    }
     if (resize) {
         const href = (path: string) => `/session/s1/details?${params}&details=file&path=${path}&view=changes`;
         await act(async () => { workspace.openHref(href('note-a.txt'), { mode: 'newTab' }); });
