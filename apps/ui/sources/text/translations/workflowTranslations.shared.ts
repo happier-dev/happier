@@ -183,7 +183,7 @@ export type WorkflowTranslatedLocale = Omit<typeof en, 'bi' | 'condition' | 'inp
     condition: Omit<typeof en.condition, keyof typeof anomalyConditionCopy> & Partial<typeof anomalyConditionCopy>;
     review: Omit<typeof en.review, keyof typeof prAdmissionReviewCopy> & Partial<typeof prAdmissionReviewCopy>;
     problem: Omit<typeof en.problem, 'preExecution' | keyof typeof defaultWorkflowProblemCopy> & Partial<typeof defaultWorkflowProblemCopy> & {
-        preExecution?: Readonly<Partial<Record<keyof typeof preExecutionProblemCopy, string>>>;
+        preExecution?: Readonly<Partial<typeof preExecutionProblemCopy>>;
     };
     input: Omit<typeof en.input, keyof typeof workflowReferenceScopeTranslations | keyof typeof workflowValueReferenceTranslations.en>
         & Partial<typeof workflowReferenceScopeTranslations>;
