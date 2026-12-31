@@ -18900,7 +18900,7 @@ settingsSession: {
   setupOnboarding: {
     progressQuietLabel: ({ current, total }: { current: number; total: number }) => `Шаг ${current} из ${total}`,
     relayCloudSubtitle: 'Готовый к работе Home. Ничего не нужно устанавливать',
-    personalHomeOfferSubtitle: 'Хранит данные на этом компьютере.',
+    personalHomeOfferSubtitle: 'Ваши данные остаются на этом компьютере и хранятся без сквозного шифрования.',
     relayOnThisComputerSubtitle: 'Создайте личный Home на этой машине',
     relayOnYourComputerSubtitle: 'Создайте личный Home на своей машине',
     relayOnRemoteComputerTitle: 'Создать личный Home на удалённой машине',

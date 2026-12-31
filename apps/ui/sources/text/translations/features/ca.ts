@@ -4123,7 +4123,7 @@ const addFlowsTranslations = { ca: {
         homeSshNote: 'No s’instal·la res fins que es connecta',
         linkOrAddressLabel: 'Enllaç o adreça',
         linkOrAddressPlaceholder: 'Enganxa un enllaç d’emparellament o https://home.example.com',
-        homeOnThisComputerSubtitle: 'Les teves dades es queden en aquest ordinador',
+        homeOnThisComputerSubtitle: 'Les teves dades es queden en aquest ordinador i no tenen xifratge d’extrem a extrem',
         homeOverSshSubtitle: 'Una màquina de desenvolupament o un VPS que controles, configurat per SSH',
         homeThisComputerNote: 'Res no surt d’aquest ordinador',
         homeSignInTitle: ({ home }) => `Com iniciaràs la sessió a ${home}?`,

@@ -4082,7 +4082,7 @@ const addFlowsTranslations = { ja: {
         homeSshNote: '接続するまで何もインストールされません',
         linkOrAddressLabel: 'リンクまたはアドレス',
         linkOrAddressPlaceholder: 'ペアリングリンクまたは https://home.example.com を貼り付け',
-        homeOnThisComputerSubtitle: 'データはこのコンピューターに保存されます',
+        homeOnThisComputerSubtitle: 'データはこのコンピューターに保存され、エンドツーエンド暗号化はされません',
         homeOverSshSubtitle: 'SSH で設定する、自分で管理する開発マシンまたは VPS',
         homeThisComputerNote: 'このコンピューターの外には何も送られません',
         homeSignInTitle: ({ home }) => `${home} にどの方法でサインインしますか？`,

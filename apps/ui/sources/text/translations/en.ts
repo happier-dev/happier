@@ -21316,7 +21316,7 @@ const enSetupOnboarding = {
   relayCloudTitle: 'Happier Cloud',
   relayCloudSubtitle: 'A Home that’s ready to use. Nothing to install',
   relayOnThisComputerTitle: 'On this machine',
-  personalHomeOfferSubtitle: 'Keeps your data on this computer.',
+  personalHomeOfferSubtitle: 'Your data stays on this computer and isn’t end‑to‑end encrypted.',
   relayOnThisComputerSubtitle: 'Create a Personal Home on this machine',
   relayOnYourComputerTitle: 'On your machine',
   relayOnYourComputerSubtitle: 'Create a Personal Home on your machine',

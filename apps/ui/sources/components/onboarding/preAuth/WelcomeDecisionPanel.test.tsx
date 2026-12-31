@@ -156,6 +156,16 @@ it.each([
     expect((await screenPromise).findByTestId('welcome-trust')?.props.children).toBe(line());
 });
 
+it('promises no end-to-end encryption before a Home is known, beside the offer of a Personal Home', async () => {
+    const screen = await renderScreen(
+        <WelcomeDecisionPanel authEntryOptions={{ ...baseOptions, homeTarget: undefined, serverUrlForCopy: '', homeAddress: null, authenticationActions: [] }}
+            canCreatePersonalHome onCreatePersonalHome={vi.fn()} onOpenRestore={vi.fn()} onChangeRelay={vi.fn()}
+            onContinueWithHomeAuthentication={vi.fn()} />,
+    );
+    expect(screen.findByTestId('welcome-create-personal-home')).toBeTruthy();
+    expect(screen.findByTestId('welcome-trust')?.props.children).toBe(t('welcome.welcomeTrustLinePlain'));
+});
+
 it.each([
     ['a Home is known', {}, () => t('welcome.useDifferentHome')],
     ['no Home is known', { homeTarget: undefined, serverUrlForCopy: '', homeAddress: null }, () => t('connect.addPhoneChooseHomeTitle')],

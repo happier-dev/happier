@@ -18016,7 +18016,7 @@ settingsSession: {
 	        welcomeBody: 'Happier connecta el teu telèfon i les teves màquines mitjançant un Home, perquè les sessions et segueixin a tot arreu.',
         letsStart: 'Comencem',
 	        relayCloudTitle: 'Happier Cloud',
-	        personalHomeOfferSubtitle: 'Conserva les teves dades en aquest ordinador.',
+	        personalHomeOfferSubtitle: 'Les teves dades es queden en aquest ordinador i no tenen xifratge d’extrem a extrem.',
 	        relayOnThisComputerTitle: 'En aquesta màquina',
 	        relayOnYourComputerTitle: 'A la teva màquina',
 	        relayAccessWizardTitle: 'Com ha d’accedir el teu telèfon a aquest Home?',

@@ -4136,7 +4136,7 @@ const addFlowsTranslations = { pl: {
         homeSshNote: 'Nic nie zostanie zainstalowane, dopóki się nie połączy',
         linkOrAddressLabel: 'Link lub adres',
         linkOrAddressPlaceholder: 'Wklej link parowania lub https://home.example.com',
-        homeOnThisComputerSubtitle: 'Twoje dane zostają na tym komputerze',
+        homeOnThisComputerSubtitle: 'Twoje dane zostają na tym komputerze i nie są szyfrowane end‑to‑end',
         homeOverSshSubtitle: 'Maszyna deweloperska lub VPS pod Twoją kontrolą, skonfigurowana przez SSH',
         homeThisComputerNote: 'Nic nie opuszcza tego komputera',
         homeSignInTitle: ({ home }) => `Jak zalogujesz się do ${home}?`,

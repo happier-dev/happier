@@ -278,7 +278,7 @@ export const addFlowsTranslationsEnglish = { en: {
         homeSshNote: 'Nothing is installed until it connects',
         linkOrAddressLabel: 'Link or address',
         linkOrAddressPlaceholder: 'Paste a pairing link or https://home.example.com',
-        homeOnThisComputerSubtitle: 'Keeps your data on this computer',
+        homeOnThisComputerSubtitle: 'Your data stays on this computer and isn’t end‑to‑end encrypted',
         homeOverSshSubtitle: 'A dev box or VPS you control, set up over SSH',
         homeThisComputerNote: 'Nothing leaves this computer',
         homeSignInTitle: ({ home }) => `How will you sign in to ${home}?`,

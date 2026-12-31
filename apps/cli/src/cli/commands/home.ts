@@ -895,7 +895,7 @@ export async function handleHomeCommand(
       const place = sshFlag.value ?? 'this computer';
       console.log([
         `Creating a Personal Home on ${place} (${createTarget.mode} mode, ${createTarget.channel} channel).`,
-        `What it stores is readable on ${place}.`,
+        `What it stores isn't end-to-end encrypted and is readable on ${place}.`,
         linkAccountMode === 'never'
           ? 'Your other devices will not find it by themselves.'
           : serviceDisplayName

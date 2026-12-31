@@ -4135,7 +4135,7 @@ const addFlowsTranslations = { ru: {
         homeSshNote: 'Ничего не устанавливается, пока нет подключения',
         linkOrAddressLabel: 'Ссылка или адрес',
         linkOrAddressPlaceholder: 'Вставьте ссылку для привязки или https://home.example.com',
-        homeOnThisComputerSubtitle: 'Ваши данные остаются на этом компьютере',
+        homeOnThisComputerSubtitle: 'Ваши данные остаются на этом компьютере и хранятся без сквозного шифрования',
         homeOverSshSubtitle: 'Машина для разработки или VPS под вашим управлением, настроенные по SSH',
         homeThisComputerNote: 'Ничего не покидает этот компьютер',
         homeSignInTitle: ({ home }) => `Как вы войдёте в ${home}?`,

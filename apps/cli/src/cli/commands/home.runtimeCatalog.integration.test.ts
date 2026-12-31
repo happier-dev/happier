@@ -324,7 +324,7 @@ describe('handleHomeCommand', () => {
     await handleHomeCommand(['create', ...flags], deps);
 
     const text = output.mock.calls.flat().join('\n');
-    expect(text).toContain('readable on this computer');
+    expect(text).toContain("isn't end-to-end encrypted and is readable on this computer");
     expect(text).toContain('Work Accounts (https://accounts.example.test)');
     expect(createPersonalHome).toHaveBeenCalledOnce();
     expect(promptInput).not.toHaveBeenCalled();
@@ -744,7 +744,7 @@ describe('handleHomeCommand', () => {
 
     await handleHomeCommand(['create', '--ssh', 'dev@example.test'], deps);
 
-    expect(output.mock.calls.flat().join('\n')).toContain('readable on dev@example.test');
+    expect(output.mock.calls.flat().join('\n')).toContain("isn't end-to-end encrypted and is readable on dev@example.test");
     expect(start).toHaveBeenCalledWith({ spec: {
       protocolVersion: SYSTEM_TASK_PROTOCOL_VERSION,
       kind: 'remote.ssh.manageHost.v1',

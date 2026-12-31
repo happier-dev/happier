@@ -18656,7 +18656,7 @@ settingsSession: {
   setupOnboarding: {
     progressQuietLabel: ({ current, total }: { current: number; total: number }) => `第 ${current} 步，共 ${total} 步`,
     relayCloudSubtitle: '现成的 Home，无需安装',
-    personalHomeOfferSubtitle: '数据保存在这台电脑上。',
+    personalHomeOfferSubtitle: '你的数据保留在这台电脑上，没有端到端加密。',
     relayOnThisComputerSubtitle: '在这台机器上创建个人 Home',
     relayOnYourComputerSubtitle: '在你的机器上创建个人 Home',
     relayOnRemoteComputerTitle: '在远程机器上创建个人 Home',

@@ -4027,7 +4027,7 @@ const addFlowsTranslations = { 'zh-Hans': {
         homeSshNote: '连接之前不会安装任何内容',
         linkOrAddressLabel: '链接或地址',
         linkOrAddressPlaceholder: '粘贴配对链接或 https://home.example.com',
-        homeOnThisComputerSubtitle: '你的数据保留在这台电脑上',
+        homeOnThisComputerSubtitle: '你的数据保留在这台电脑上，没有端到端加密',
         homeOverSshSubtitle: '你掌控的开发机或 VPS，通过 SSH 设置',
         homeThisComputerNote: '不会有任何数据离开这台电脑',
         homeSignInTitle: ({ home }) => `你将如何登录 ${home}？`,

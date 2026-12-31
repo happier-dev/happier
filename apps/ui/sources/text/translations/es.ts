@@ -18984,7 +18984,7 @@ settingsSession: {
   setupOnboarding: {
     progressQuietLabel: ({ current, total }: { current: number; total: number }) => `Paso ${current} de ${total}`,
     relayCloudSubtitle: 'Un Home listo para usar. No hay que instalar nada',
-    personalHomeOfferSubtitle: 'Guarda tus datos en este ordenador.',
+    personalHomeOfferSubtitle: 'Tus datos se quedan en este ordenador y no tienen cifrado de extremo a extremo.',
     relayOnThisComputerSubtitle: 'Crea un Home personal en esta máquina',
     relayOnYourComputerSubtitle: 'Crea un Home personal en tu máquina',
     relayOnRemoteComputerTitle: 'Crear un Home personal en una máquina remota',

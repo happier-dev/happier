@@ -19271,7 +19271,7 @@ settingsSession: {
   setupOnboarding: {
     progressQuietLabel: ({ current, total }: { current: number; total: number }) => `ステップ ${current}/${total}`,
     relayCloudSubtitle: 'すぐに使える Home。インストール不要',
-    personalHomeOfferSubtitle: 'データをこのコンピューターに保存します。',
+    personalHomeOfferSubtitle: 'データはこのコンピューターに保存され、エンドツーエンド暗号化はされません。',
     relayOnThisComputerSubtitle: 'このマシンにパーソナル Home を作成',
     relayOnYourComputerSubtitle: 'あなたのマシンにパーソナル Home を作成',
     relayOnRemoteComputerTitle: 'リモートマシンにパーソナル Home を作成',

@@ -4135,7 +4135,7 @@ const addFlowsTranslations = { de: {
         homeSshNote: 'Nichts wird installiert, bis die Verbindung steht',
         linkOrAddressLabel: 'Link oder Adresse',
         linkOrAddressPlaceholder: 'Kopplungslink oder https://home.example.com einfügen',
-        homeOnThisComputerSubtitle: 'Deine Daten bleiben auf diesem Computer',
+        homeOnThisComputerSubtitle: 'Deine Daten bleiben auf diesem Computer und sind nicht Ende-zu-Ende-verschlüsselt',
         homeOverSshSubtitle: 'Ein Dev-Rechner oder VPS unter deiner Kontrolle, eingerichtet über SSH',
         homeThisComputerNote: 'Nichts verlässt diesen Computer',
         homeSignInTitle: ({ home }) => `Wie meldest du dich bei ${home} an?`,

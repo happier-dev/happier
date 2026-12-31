@@ -19370,7 +19370,7 @@ settingsSession: {
 	          relayCloudTitle: 'Happier Cloud',
           relayCloudSubtitle: 'Un Home pronto all’uso. Niente da installare',
 	          relayOnThisComputerTitle: 'Su questa macchina',
-          personalHomeOfferSubtitle: 'Conserva i tuoi dati su questo computer.',
+          personalHomeOfferSubtitle: 'I tuoi dati restano su questo computer, senza crittografia end‑to‑end.',
           relayOnThisComputerSubtitle: 'Crea un Home personale su questa macchina',
 	          relayOnYourComputerTitle: 'Sulla tua macchina',
           relayOnYourComputerSubtitle: 'Crea un Home personale sulla tua macchina',

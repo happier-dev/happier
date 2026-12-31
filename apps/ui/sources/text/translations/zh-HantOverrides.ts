@@ -16043,7 +16043,7 @@ settingsSession: {
 			        welcomeBody: 'Happier 透過 Home 連接你的手機與機器，讓你的會話隨處可用。',
 	        letsStart: '開始吧',
 	        relayCloudTitle: 'Happier 雲端',
-	        personalHomeOfferSubtitle: '資料保存在這台電腦上。',
+	        personalHomeOfferSubtitle: '你的資料保留在這台電腦上，沒有端對端加密。',
 	        relayOnThisComputerTitle: '在這台機器上',
 	        relayOnYourComputerTitle: '在你的機器上',
 	        relayAccessWizardTitle: '你的手機應如何連線到此 Home？',
