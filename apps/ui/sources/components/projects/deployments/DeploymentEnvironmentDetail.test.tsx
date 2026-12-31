@@ -7600,7 +7600,8 @@ it.each(Object.keys(PUSH_REFUSALS) as (keyof typeof PUSH_REFUSALS)[])(
     scope.serverId = await restoreDeploymentPlatformFixtureHome('https://environment-navigation.test', 'srv_environment_navigation');
     const features = createRootLayoutFeaturesResponse({ capabilities: {
       serverIdentity: { serverIdentityId: 'srv_environment_navigation' },
-      plugins: { homeChannelApps: situation === 'a Home without a GitHub App' ? [] : [HOME_CHANNEL_APP_PLUGIN_IDS_V1.github] },
+      plugins: { uiArtifactHosting: { enabled: false },
+        homeChannelApps: situation === 'a Home without a GitHub App' ? [] : [HOME_CHANNEL_APP_PLUGIN_IDS_V1.github] },
     } });
     for (const path of ['/v1/features', '/v1/features/authenticated']) homes.answer(scope.serverId, path, { body: features });
     primeServerFeaturesSnapshot({ serverId: scope.serverId, snapshot: { status: 'ready', features } });

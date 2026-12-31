@@ -228,7 +228,8 @@ describe('installed Restricted Session birth', () => {
     const managedId = 'ac65d270-0da8-4734-a083-42598d4bdf73';
     const machineId = deriveManagedRestrictedMachineIdV1({ homeId, accountId: custodianAccountId, managedId, installationId });
     const target = { kind: 'machine', machineId } as const;
-    const signed = { ...binding, machineId, target, accountEncryptionMode: 'plain' } as const;
+    const signed = { ...binding, machineId, target, accountEncryptionMode: 'plain',
+      authentication: { kind: 'account', tokenEpoch: 1 } } as const;
     const authorization = { v: 1, token: 'fixture-action', binding: signed } satisfies ExternalActionExecutionAuthorizationV1;
     const sessionId = 'rented-session';
     const facts = { installationId, installationPublicKey: Buffer.from(installation.publicKey).toString('base64url'),
