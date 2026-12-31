@@ -8412,11 +8412,16 @@ const zhHans: typeof en = {
         description: '按计划或触发执行的代理任务。',
     },
     workflows: {
+        group: '工作流',
         title: '工作流',
         description: '多步骤的代理流水线。',
         hostedEscrow: {
             title: '电脑离线时的工作流',
             description: '某人的电脑离线时，在此 Home 上保留其加密的工作流。',
+        },
+        reviewOriginRun: {
+            title: '从工作流启动的审查',
+            description: '在实验或检查处显示从那里启动的审查。',
         },
     },
     pets: {

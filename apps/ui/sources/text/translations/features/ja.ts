@@ -8472,11 +8472,16 @@ const ja: typeof en = {
         description: 'スケジュールやトリガーで動くエージェントの作業。',
     },
     workflows: {
+        group: 'ワークフロー',
         title: 'ワークフロー',
         description: '複数ステップのエージェントパイプライン。',
         hostedEscrow: {
             title: 'オフライン中のコンピューター向けワークフロー',
             description: 'コンピューターがオフラインの間、本人の暗号化されたワークフローをこの Home に保管します。',
+        },
+        reviewOriginRun: {
+            title: 'ワークフローから始めたレビュー',
+            description: '実験やチェックの画面に、そこから始めたレビューを表示します。',
         },
     },
     pets: {

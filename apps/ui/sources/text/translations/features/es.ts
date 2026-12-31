@@ -8410,11 +8410,16 @@ const es: typeof en = {
         description: 'Trabajo de agentes programado y activado por eventos.',
     },
     workflows: {
+        group: 'Flujos de trabajo',
         title: 'Flujos de trabajo',
         description: 'Pipelines de agentes de varios pasos.',
         hostedEscrow: {
             title: 'Flujos de trabajo para ordenadores sin conexión',
             description: 'Guarda en este Home los flujos de trabajo cifrados de una persona mientras sus ordenadores están sin conexión.',
+        },
+        reviewOriginRun: {
+            title: 'Revisiones iniciadas desde un flujo de trabajo',
+            description: 'Muestra en un experimento o una comprobación qué revisiones se iniciaron desde allí.',
         },
     },
     pets: {

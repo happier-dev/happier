@@ -8509,11 +8509,16 @@ const pt: typeof en = {
         description: 'Trabalho de agentes agendado e acionado por eventos.',
     },
     workflows: {
+        group: 'Fluxos de trabalho',
         title: 'Fluxos de trabalho',
         description: 'Pipelines de agentes com vários passos.',
         hostedEscrow: {
             title: 'Fluxos de trabalho para computadores offline',
             description: 'Guarda neste Home os fluxos de trabalho cifrados de uma pessoa enquanto os computadores dela estão offline.',
+        },
+        reviewOriginRun: {
+            title: 'Revisões iniciadas a partir de um fluxo de trabalho',
+            description: 'Mostra numa experiência ou numa verificação que revisões foram iniciadas a partir dela.',
         },
     },
     pets: {

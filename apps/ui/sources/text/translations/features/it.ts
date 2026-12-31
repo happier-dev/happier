@@ -8523,11 +8523,16 @@ const it: typeof en = {
         description: 'Lavoro degli agenti pianificato e attivato da eventi.',
     },
     workflows: {
+        group: 'Flussi di lavoro',
         title: 'Flussi di lavoro',
         description: 'Pipeline di agenti in più passaggi.',
         hostedEscrow: {
             title: 'Workflow per computer offline',
             description: 'Conserva su questo Home i workflow cifrati di una persona mentre i suoi computer sono offline.',
+        },
+        reviewOriginRun: {
+            title: 'Revisioni avviate da un flusso di lavoro',
+            description: 'Mostra in un esperimento o in un controllo quali revisioni sono partite da lì.',
         },
     },
     pets: {

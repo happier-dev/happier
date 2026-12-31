@@ -8524,11 +8524,16 @@ const de: typeof en = {
         description: 'Geplante und ausgelöste Agentenarbeit.',
     },
     workflows: {
+        group: 'Workflows',
         title: 'Workflows',
         description: 'Mehrstufige Agenten-Pipelines.',
         hostedEscrow: {
             title: 'Workflows für ausgeschaltete Rechner',
             description: 'Verschlüsselte Workflows einer Person auf diesem Home aufbewahren, solange ihre Rechner offline sind.',
+        },
+        reviewOriginRun: {
+            title: 'Reviews aus einem Workflow',
+            description: 'Zeigt bei einem Experiment oder einer Prüfung, welche Reviews davon gestartet wurden.',
         },
     },
     pets: {

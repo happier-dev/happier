@@ -8515,11 +8515,16 @@ const ca: typeof en = {
         description: 'Feina d’agents programada i activada per esdeveniments.',
     },
     workflows: {
+        group: 'Fluxos de treball',
         title: 'Fluxos de treball',
         description: 'Pipelines d’agents de diversos passos.',
         hostedEscrow: {
             title: 'Workflows per a ordinadors fora de línia',
             description: 'Desa en aquest Home els workflows xifrats d’una persona mentre els seus ordinadors són fora de línia.',
+        },
+        reviewOriginRun: {
+            title: 'Revisions iniciades des d’un flux de treball',
+            description: 'Mostra en un experiment o una comprovació quines revisions s’hi han iniciat.',
         },
     },
     pets: {

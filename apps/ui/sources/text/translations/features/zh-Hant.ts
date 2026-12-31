@@ -8433,11 +8433,16 @@ const zhHant: typeof en = {
         description: '依排程或觸發執行的代理工作。',
     },
     workflows: {
+        group: '工作流程',
         title: '工作流程',
         description: '多步驟的代理管線。',
         hostedEscrow: {
             title: '電腦離線時的工作流程',
             description: '某人的電腦離線時，在此 Home 上保留其加密的工作流程。',
+        },
+        reviewOriginRun: {
+            title: '從工作流程啟動的審查',
+            description: '在實驗或檢查處顯示從那裡啟動的審查。',
         },
     },
     pets: {

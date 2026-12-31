@@ -58,11 +58,16 @@ export const en = {
         description: 'Scheduled and triggered agent work.',
     },
     workflows: {
+        group: 'Workflows',
         title: 'Workflows',
         description: 'Multi-step agent pipelines.',
         hostedEscrow: {
             title: 'Workflows for offline computers',
             description: 'Keep a person’s encrypted Workflows on this Home while their computers are offline.',
+        },
+        reviewOriginRun: {
+            title: 'Reviews started by a Workflow',
+            description: 'Shows at an experiment or a check which Reviews were started from it.',
         },
     },
     pets: {

@@ -8548,11 +8548,16 @@ const fr: typeof en = {
         description: 'Du travail d’agent planifié et déclenché.',
     },
     workflows: {
+        group: 'Workflows',
         title: 'Workflows',
         description: 'Des pipelines d’agents en plusieurs étapes.',
         hostedEscrow: {
             title: 'Workflows pour ordinateurs hors ligne',
             description: 'Garde les workflows chiffrés d’une personne sur ce Home tant que ses ordinateurs sont hors ligne.',
+        },
+        reviewOriginRun: {
+            title: 'Revues lancées depuis un workflow',
+            description: 'Affiche, sur une expérience ou un contrôle, les revues qui en sont parties.',
         },
     },
     pets: {

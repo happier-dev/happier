@@ -8539,11 +8539,16 @@ const pl: typeof en = {
         description: 'Zaplanowana i wyzwalana praca agentów.',
     },
     workflows: {
+        group: 'Przepływy pracy',
         title: 'Przepływy pracy',
         description: 'Wieloetapowe potoki agentów.',
         hostedEscrow: {
             title: 'Przepływy pracy dla komputerów offline',
             description: 'Przechowuj zaszyfrowane przepływy pracy osoby w tym Home, gdy jej komputery są offline.',
+        },
+        reviewOriginRun: {
+            title: 'Przeglądy uruchomione z przepływu pracy',
+            description: 'Pokazuje przy eksperymencie lub kontroli, które przeglądy z nich uruchomiono.',
         },
     },
     pets: {
