@@ -147,3 +147,17 @@ it('reuses the newest retained matching reference bytes and still uploads fresh 
     expect(uploads[2]!.blobs[0]).toMatchObject({ upload: { t: 'plain' } });
     expect(blobs.size).toBe(5);
 });
+
+it.each([
+    { response: { newestBuildNumber: 20, builds: [] }, newest: 20 },
+    { response: { builds: [{ number: 2, createdAt: 1, bytes: 42 }] }, newest: 2 },
+    { response: { newestBuildNumber: null, builds: [] }, newest: undefined },
+])('asks for one newest number and handles a Home returning summaries', async ({ response, newest }) => {
+    const get = vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: response });
+    const post = vi.spyOn(axios, 'post');
+    await expect(buildService(new Map()).newestNumber(design)).resolves.toBe(newest);
+    expect(get).toHaveBeenCalledOnce();
+    expect(new URL(get.mock.calls[0]![0]).pathname).toBe(`/v1/artifacts/${design.artifactId}/design-builds/summaries`);
+    expect(new URL(get.mock.calls[0]![0]).searchParams.get('projection')).toBe('newest');
+    expect(post).not.toHaveBeenCalled();
+});

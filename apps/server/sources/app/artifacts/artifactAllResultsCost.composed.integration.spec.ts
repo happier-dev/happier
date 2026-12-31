@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
 import * as privacyKit from 'privacy-kit';
 import { expect, it, vi } from 'vitest';
@@ -183,4 +183,147 @@ it('reads All results with page-bounded HTTP and SQL work and without transferri
     } finally {
         observeSQLite?.mockRestore();
     }
+}, 180_000);
+
+it('measures a cold Built pair through the App action, Home routes and SQLite', async () => {
+    const { createPluginSurfaceDesignBuildsService } = await import('../../../../ui/sources/components/plugins/surfaces/pluginSurfaceDesignBuildsService');
+    const { designBuildActions } = await import('../../../../../packages/plugins/design/src/actions/designBuildActions');
+    const { DESIGN_ACTION_IDS } = await import('@happier-dev/plugins-design/action-ids');
+    const { loadDesignBuildPairModel } = await import('@happier-dev/plugins-design/build-result');
+    const { designBuiltPairPicture } = await import('@happier-dev/plugins-design/build-pair');
+    const { designBuiltActions, createDesignBuiltSource } = await import('../../../../../packages/plugins/design/src/ui/built/designBuiltSource');
+    const { createPricingWork } = await import('../../../../../packages/plugins/design/src/testkit/pricingWork');
+    const { iterateBinaryUploadFrameV1, ARTIFACT_UPLOAD_CONTENT_TYPE_V1 } = await import('@happier-dev/transfers');
+    const { createArtifact } = await import('@/app/artifacts/artifactWriteService');
+    let activeStatements: string[] | undefined;
+    const record = (sql: string) => activeStatements?.push(sql);
+    const createClient = clientConstruction.createGeneratedPrismaClient;
+    const spy = vi.spyOn(clientConstruction, 'createGeneratedPrismaClient').mockImplementation((provider, url, options) =>
+        createClient(provider, url, { ...options, onSqliteStatementAttempt: record }));
+    const harness = await createDatabaseIntegrationHarness({
+        tempDirPrefix: 'built-pair-cost-', initEncrypt: true, initAuth: true, initFiles: true,
+        env: { HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional', HAPPIER_SQL_TELEMETRY: '1' },
+        onSqliteStatementAttempt: record,
+    });
+    try {
+        await prepareWarmCacheStorage();
+        const { enableMonitoring } = await import('@/app/api/utils/enableMonitoring');
+        await withAuthenticatedTestApp(app => { enableMonitoring(app); artifactsRoutes(app); }, async app => {
+            const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+            const artifactId = randomUUID();
+            const base = `/v1/artifacts/${artifactId}`;
+            let observation: Array<{ route: string; bytes: number; sql: number; status: number; ms: number }> | undefined;
+            const home = await serveSessionActionHome({
+                homes: [{ key: 'built', currentAccount: true, accountId: account.id, serverUrl: 'https://built-cost.test' }],
+                route: async request => {
+                    const { method, path } = request;
+                    if (!(method === 'GET' && path.startsWith(base)) && !(method === 'POST' && path === '/v1/artifacts/read')) return undefined;
+                    const reads = observation;
+                    const start = performance.now();
+                    const reply = await app.inject({
+                        method,
+                        ...(method === 'POST' ? { payload: request.body } : {}),
+                        url: request.url.pathname + request.url.search,
+                        headers: { ...Object.fromEntries(request.headers), 'x-test-user-id': request.accountId ?? '' },
+                    });
+                    const sql = Number(String(reply.headers['x-happier-sql-stats'] ?? '').match(/sql=(\d+)/)?.[1] ?? 0);
+                    reads?.push({ route: (path.startsWith(base) ? path.slice(base.length) : path) + request.url.search,
+                        bytes: reply.rawPayload.byteLength, status: reply.statusCode, sql, ms: performance.now() - start });
+                    return new Response(reply.rawPayload, { status: reply.statusCode, headers: { 'Content-Type': 'application/json' } });
+                },
+            });
+            try {
+                const designArtifactRef = { kind: 'artifact' as const, serverId: home.serverId, artifactId };
+                const stored = (value: unknown) => privacyKit.decodeBase64(encodePlainArtifactStoredContent(value));
+                expect(await createArtifact({
+                    artifactId, actorUserId: account.id,
+                    header: stored({ kind: 'design_work.v1', title: 'Cost fixture' }),
+                    body: stored({ body: 'Design' }), dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER),
+                })).toMatchObject({ ok: true });
+                const bytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLttAAAAABJRU5ErkJggg==', 'base64');
+                const reference = { blobId: randomUUID(), width: 1, height: 1, mime: 'image/png', sizeBytes: bytes.length,
+                    sha256: createHash('sha256').update(bytes).digest('hex') };
+                const built = { ...reference, blobId: randomUUID() };
+                const work = createPricingWork();
+                const manifest = { v: 1, design: designArtifactRef, author: { kind: 'person', accountId: account.id },
+                    selection: { kind: 'revision', revision: { headerVersion: 1, bodyVersion: 1 } }, views: [{
+                        id: 'phone', frameId: Object.keys(work.frames)[0]!, viewportId: 'narrow', modeId: 'light', reference, built,
+                    }] };
+                const chunks = [];
+                for await (const chunk of iterateBinaryUploadFrameV1({
+                    requestId: randomUUID(), manifest: { t: 'plain', v: manifest },
+                    blobs: [reference, built].map(({ blobId }) => ({ blobId, upload: { t: 'plain', storedSizeBytes: bytes.length } })),
+                }, [reference, built].map(() => ({ bytes, storedSizeBytes: bytes.length })))) chunks.push(chunk);
+                const saved = await app.inject({ method: 'POST', url: `${base}/design-builds`, payload: Buffer.concat(chunks),
+                    headers: { 'x-test-user-id': account.id, 'content-type': ARTIFACT_UPLOAD_CONTENT_TYPE_V1 } });
+                expect(saved.statusCode, saved.body).toBe(200);
+                expect(saved.json()).toEqual({ number: 1 });
+                const signal = new AbortController().signal;
+                const service = createPluginSurfaceDesignBuildsService({ serverId: home.serverId, accountId: account.id }, signal);
+                const context = { services: { designBuilds: service }, signal } as import('@happier-dev/plugin-sdk/actions').PluginAccountActionContext;
+                const action = designBuildActions[DESIGN_ACTION_IDS.builtRead];
+                const actions = designBuiltActions((id, input) => {
+                    if (id !== DESIGN_ACTION_IDS.builtRead) throw Error(id);
+                    return Promise.resolve(action.run(input, context));
+                }, designArtifactRef, { mayDelete: false, mayAnswer: false,
+                    readList: () => Promise.resolve({ builds: [{ number: 1, createdAt: 1, bytes: 1 }] }),
+                });
+                const page = createDesignBuiltSource({ actions, work: () => work, signal, onChange: () => {} });
+                await page.refresh();
+                for (const surface of ['page', 'card'] as const) {
+                    const openPair = async () => {
+                        if (surface === 'page') {
+                            const controls = page.controls()!;
+                            const opened = await controls.open(1, signal);
+                            const pair = opened.pairs[0]!;
+                            return Promise.all((['design', 'built'] as const).map(side => controls.picture(1, pair.id,
+                                side, signal, pair.references?.[side])));
+                        }
+                        const model = await loadDesignBuildPairModel({ designArtifactRef, number: 1 }, {
+                            readBuild: input => Promise.resolve(action.run(input, context)), canOpenDesign: async () => true,
+                        });
+                        expect(model.kind).toBe('ready');
+                        if (model.kind !== 'ready' || !model.build) throw Error('Card unavailable');
+                        const pair = designBuiltPairPicture(model.build)!;
+                        return Promise.all((['reference', 'built'] as const).map(kind => action.run({
+                            designArtifactRef, number: 1, picture: { viewId: pair.viewId, kind, reference: pair.references?.[kind] },
+                        }, context)));
+                    };
+                    const samples = [];
+                    for (let i = 0; i < 7; i++) {
+                        const requests: NonNullable<typeof observation> = [];
+                        observation = requests;
+                        const statements: string[] = [];
+                        activeStatements = statements;
+                        const start = performance.now();
+                        const pictures = await openPair();
+                        expect(pictures).toHaveLength(2);
+                        const data = bytes.toString('base64');
+                        for (const picture of pictures) {
+                            if (surface === 'page') expect(picture).toBe(`data:image/png;base64,${data}`);
+                            else expect(picture).toMatchObject({ picture: { data, mime: 'image/png' } });
+                        }
+                        const wallMs = performance.now() - start;
+                        observation = undefined;
+                        activeStatements = undefined;
+                        expect.soft(requests).toHaveLength(5);
+                        expect.soft(requests.filter(({ route }) => route === '')).toHaveLength(2);
+                        expect.soft(requests.reduce((sum, item) => sum + item.sql, 0)).toBe(statements.length);
+                        expect.soft(statements.filter(sql => /ArtifactDesignBuild/.test(sql)
+                            && /SELECT/i.test(sql) && /manifest/i.test(sql))).toHaveLength(surface === 'page' ? 3 : 1);
+                        expect.soft(requests.filter(({ route }) => /^\/design-builds\/1(?:$|\?includeDecisions)/.test(route))).toHaveLength(1);
+                        expect.soft(requests.filter(({ route }) => route.startsWith('/blobs/'))).toHaveLength(2);
+                        expect.soft(requests.every(({ status }) => status === 200)).toBe(true);
+                        samples.push(Number(wallMs.toFixed(2)));
+                        if (i === 0) console.info('BUILT_PAIR_COST', JSON.stringify({
+                            surface, requests: requests.length, sql: requests.reduce((sum, item) => sum + item.sql, 0), observedSql: statements.length,
+                            bytes: requests.reduce((sum, item) => sum + item.bytes, 0), wallMs: Number(wallMs.toFixed(2)),
+                            reads: requests.map(({ route, bytes, sql, status, ms }) => [route, status, bytes, sql, Number(ms.toFixed(2))]),
+                        }));
+                    }
+                    console.info('BUILT_PAIR_TIMES', JSON.stringify({ surface, samples }));
+                }
+            } finally { await home.dispose(); }
+        });
+    } finally { await harness.close(); spy.mockRestore(); }
 }, 180_000);

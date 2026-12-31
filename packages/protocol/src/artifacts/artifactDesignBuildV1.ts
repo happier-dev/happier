@@ -80,6 +80,7 @@ const storedBuild = {
 
 export const ArtifactDesignBuildSummariesV1Schema = lazyZodSchema(() => z.strictObject({
   builds: z.array(z.strictObject(storedBuild)),
+  newestBuildNumber: z.optional(z.nullable(ArtifactDesignBuildNumberV1Schema)),
 }));
 export type ArtifactDesignBuildSummaryV1 = z.infer<typeof ArtifactDesignBuildSummariesV1Schema>['builds'][number];
 

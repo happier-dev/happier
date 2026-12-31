@@ -120,7 +120,12 @@ it.each([
     const frameId = Object.keys(work.frames)[0]!;
     const reads: unknown[] = [];
     const readResource = builtHistorySummary([8, 5]);
-    const picture = { mime: 'image/png', sizeBytes: 3, sha256: 'a'.repeat(64), width: 1440, height: 900 };
+    const stored = () => ({ mime: 'image/png', sizeBytes: 3, sha256: 'a'.repeat(64), blobId: crypto.randomUUID() });
+    const size = { width: 1440, height: 900 };
+    const views = ['desktop', 'phone'].map(id => ({
+        id, frameId, viewportId: id, modeId: 'light', label: id, reference: stored(), built: stored(),
+    }));
+    const selected = views.find(view => view.id === viewId)!;
     await act(() => mountDesignPageFixture({
         ...context,
         subPath, launchInput,
@@ -137,10 +142,8 @@ it.each([
                 return { number: input.number, manifest: {
                     v: 1, design: { serverId: 'home', artifactId: 'work' }, author: { kind: 'person', accountId: 'owner' },
                     selection: { kind: 'revision', revision: { headerVersion: 1, bodyVersion: 1 } }, source: { workFolder: '/work/shop' },
-                    views: ['desktop', 'phone'].map(id => ({
-                        id, frameId, viewportId: id, modeId: 'light', label: id,
-                        reference: { ...picture, blobId: crypto.randomUUID() },
-                        built: { ...picture, blobId: crypto.randomUUID(), capture: { kind: 'browser' } },
+                    views: views.map(view => ({ ...view,
+                        reference: { ...view.reference, ...size }, built: { ...view.built, ...size, capture: { kind: 'browser' } },
                     })),
                 } };
             },
@@ -150,7 +153,9 @@ it.each([
         expect(root.querySelector(`section[aria-label="Built ${number}"]`)).not.toBeNull();
         expect(readResource).toHaveBeenCalledTimes(1);
         expect(reads).toEqual([
-            [number, undefined], [number, { viewId, kind: 'reference' }], [number, { viewId, kind: 'built' }],
+            [number, undefined],
+            [number, { viewId, kind: 'reference', reference: selected.reference }],
+            [number, { viewId, kind: 'built', reference: selected.built }],
         ]);
     }));
 });

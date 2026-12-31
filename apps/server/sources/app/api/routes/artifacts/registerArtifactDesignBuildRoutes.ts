@@ -51,11 +51,14 @@ export function registerArtifactDesignBuildRoutes(app: Fastify): void {
     });
 
     app.get('/v1/artifacts/:id/design-builds/summaries', {
-        preHandler, config, schema: { params, response: { 200: ArtifactDesignBuildSummariesV1Schema, ...refusalResponses } },
+        preHandler, config, schema: { params,
+            querystring: z.object({ projection: z.optional(z.literal('newest')) }),
+            response: { 200: ArtifactDesignBuildSummariesV1Schema, ...refusalResponses } },
     }, async (request, reply) => {
-        const result = await listArtifactDesignBuildSummaries(buildRequest(request));
-        return result.ok ? reply.send({ builds: result.builds })
-            : reply.code(statusFor(result.error)).send({ error: result.error });
+        const result = await listArtifactDesignBuildSummaries({ ...buildRequest(request), projection: request.query.projection });
+        if (!result.ok) return reply.code(statusFor(result.error)).send({ error: result.error });
+        const { ok: _ok, ...summaries } = result;
+        return reply.send(summaries);
     });
 
     app.get('/v1/artifacts/:id/design-builds/:number', {

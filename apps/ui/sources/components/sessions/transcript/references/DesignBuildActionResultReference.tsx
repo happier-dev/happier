@@ -86,7 +86,9 @@ const WAITING: DesignBuiltPairPicture = { viewId: '', design: { width: 1, height
 function Pair({ design, number, picture, binding, demand }: Readonly<{
     design: Design; number: number; picture: DesignBuiltPairPicture | null; binding: ServerCredentialAccountScopeBinding; demand: boolean;
 }>) {
-    const read = (kind: 'reference' | 'built') => ({ design, number, viewId: picture?.viewId ?? null, kind, binding, demand });
+    const read = (kind: 'reference' | 'built') => ({
+        design, number, viewId: picture?.viewId ?? null, kind, binding, demand, reference: picture?.references?.[kind],
+    });
     const drawn = useBuildPicture(read('reference'));
     const built = useBuildPicture(read('built'));
     const { look, designLook, shape, ...sizes } = picture ?? WAITING;
@@ -120,18 +122,21 @@ function Small({ shape, ...props }: Pick<React.ComponentProps<typeof HappierPict
 }
 
 /** One stored picture of a saved build. It never changes, so the App's picture cache holds it. */
-function useBuildPicture({ design, number, viewId, kind, binding, demand }: Readonly<{
+function useBuildPicture({ design, number, viewId, kind, binding, demand, reference }: Readonly<{
     design: Design; number: number; viewId: string | null; kind: 'reference' | 'built'; binding: ServerCredentialAccountScopeBinding; demand: boolean;
+    reference?: NonNullable<DesignBuiltPairPicture['references']>['reference'];
 }>): string | undefined {
     const { serverId, artifactId } = design;
     const source = React.useMemo(() => ({
         kind: 'resource' as const, name: kind, lifetime: binding,
         id: JSON.stringify(['design-build', binding.scope.serverId, binding.scope.accountId, artifactId, number, viewId, kind]),
         async readBytes(signal: AbortSignal) {
-            const { picture } = pictureResult.parse(await run(binding, 'builtRead', { designArtifactRef: { serverId, artifactId }, number, picture: { viewId, kind } }, signal));
+            const { picture } = pictureResult.parse(await run(binding, 'builtRead', {
+                designArtifactRef: { serverId, artifactId }, number, picture: { viewId, kind, ...(reference ? { reference } : {}) },
+            }, signal));
             return { bytes: decodeBase64(picture.data), mimeType: picture.mime };
         },
-    }), [artifactId, binding, kind, number, serverId, viewId]);
+    }), [artifactId, binding, kind, number, reference, serverId, viewId]);
     const preview = useFilePreviewSource({ enabled: viewId !== null, cacheOnly: !demand, source, cacheKey: 'saved' });
     return preview.status === 'loaded' ? preview.uri : undefined;
 }

@@ -4759,7 +4759,11 @@ describe('Studio tools on a brand-new Work', () => {
         const lifetime = new AbortController();
         const work = createPricingWork();
         const frameId = Object.keys(work.frames)[0]!;
-        const stored = () => ({ blobId: crypto.randomUUID(), mime: 'image/png', sizeBytes: 3, sha256: 'a'.repeat(64), width: 1440, height: 900 });
+        const stored = () => ({ blobId: crypto.randomUUID(), mime: 'image/png', sizeBytes: 3, sha256: 'a'.repeat(64) });
+        const size = { width: 1440, height: 900 };
+        const views = ['desktop', 'mobile'].map(viewportId => ({
+            id: viewportId, frameId, viewportId, modeId: 'light', label: viewportId, reference: stored(), built: stored(),
+        }));
         const built: unknown[] = [];
         const readSession = vi.fn(async () => null);
         const watchSession = vi.fn(async () => ({ dispose() {} }));
@@ -4787,8 +4791,8 @@ describe('Studio tools on a brand-new Work', () => {
             if (input.picture) return { picture: { data: 'AA==', mime: 'image/png' } };
             return { manifest: { v: 1, design: { serverId: 'home', artifactId: 'work' }, author: { kind: 'person', accountId: 'me' },
                 selection: { kind: 'revision', revision: { headerVersion: 1, bodyVersion: 1 } },
-                views: ['desktop', 'mobile'].map(viewportId => ({ id: viewportId, frameId, viewportId, modeId: 'light', label: viewportId,
-                    reference: stored(), built: { ...stored(), capture: { kind: 'browser' } } })),
+                views: views.map(view => ({ ...view,
+                    reference: { ...view.reference, ...size }, built: { ...view.built, ...size, capture: { kind: 'browser' } } })),
                 observations: [{ id: 'colour', number: 1, viewId: 'desktop', text: 'The shop has a fifth colour' }] } };
         });
         let detach: (() => void) | undefined;
@@ -4816,7 +4820,11 @@ describe('Studio tools on a brand-new Work', () => {
         const page = host.querySelector(`section[aria-label="Built 3"]`)!;
         expect(page.querySelector('[role=heading]')?.textContent).toBe('One thing is left');
         expect(page.textContent).toContain('The shop has a fifth colour');
-        expect(built).toEqual([3, { viewId: 'desktop', kind: 'reference' }, { viewId: 'desktop', kind: 'built' }]);
+        const desktop = views[0]!;
+        expect(built).toEqual([3,
+            { viewId: desktop.id, kind: 'reference', reference: desktop.reference },
+            { viewId: desktop.id, kind: 'built', reference: desktop.built },
+        ]);
     });
 
     it('opens the historical Built breakpoint and uses the edited breakpoint only for today’s design', async () => {

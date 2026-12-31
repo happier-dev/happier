@@ -46,6 +46,29 @@ it('opens the newest version from the bar and reads the two pictures of the show
     expect(page.picture.mock.calls.slice(2).map((call) => call.slice(0, 3))).toEqual([[3, 'phone', 'design'], [3, 'phone', 'built']]);
 });
 
+it('drops late pictures after switching pairs and shows only the final pair', async () => {
+    const reference = (blobId: string) => ({ blobId, mime: 'image/png', sha256: 'a'.repeat(64), sizeBytes: 3 });
+    const selections = pairs.map(item => ({ ...item, references: {
+        design: reference(`${item.id}-design`), built: reference(`${item.id}-built`),
+    } }));
+    const done = new Map<string, () => void>();
+    const picture = vi.fn<DesignBuiltControls['picture']>((_number, id, side, _signal, ref) => new Promise(resolve => {
+        expect(ref?.blobId).toBe(`${id}-${side}`);
+        done.set(`${id}-${side}`, () => resolve(`blob:${id}-${side}`));
+    }));
+    const page = await open({ open: async () => ({ pairs: selections, observations: [] }), picture }, { initialBuilt: 3 });
+    await page.press('Phone');
+    await act(async () => {
+        done.get('phone-built')!();
+        done.get('phone-design')!();
+        done.get('desk-built')!();
+        done.get('desk-design')!();
+    });
+    expect(picture.mock.calls.slice(0, 2).every(call => call[3].aborted)).toBe(true);
+    expect([...page.container.querySelectorAll('img[src^="blob:"]')].map(img => img.getAttribute('src')).sort())
+        .toEqual(['blob:phone-built', 'blob:phone-design']);
+});
+
 it.each(['picker', 'link'])('shows and comments on the exact saved picture chosen by %s', async (entry) => {
     const another = { ...pairs[0]!, id: 'alternate', label: 'Desktop alternate' };
     const onSay = vi.fn(async () => {});

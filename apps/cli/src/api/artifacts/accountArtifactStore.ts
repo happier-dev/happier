@@ -41,7 +41,8 @@ import { normalizeStrictJsonValue, projectNativeJsonValueForTransport } from '@h
 import { PluginError } from '@happier-dev/cli-common/plugins/errors';
 import {
   ArtifactDesignBuildDecisionWriteV1Schema, ArtifactDesignBuildListV1Schema,
-  ArtifactDesignBuildNumberResultV1Schema, ArtifactDesignBuildStoredV1Schema, openArtifactDesignBuildDecisionData,
+  ArtifactDesignBuildNumberResultV1Schema, ArtifactDesignBuildStoredV1Schema,
+  ArtifactDesignBuildSummariesV1Schema, openArtifactDesignBuildDecisionData,
 } from '@happier-dev/protocol/artifacts/artifactDesignBuildV1';
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { mayRecognizeOwnedResourceIdV1 } from '@happier-dev/protocol/crypto/keyDerivation';
@@ -257,8 +258,8 @@ export type DesignBuildSaveImage = DesignBuildSaveInput['images'][number];
 export type DesignBuildAdmission = ReturnType<typeof ArtifactDesignBuildAdmissionResultV1Schema.parse> | (Pick<
   ReturnType<typeof ArtifactDesignBuildAudienceWidenedV1Schema.parse>, 'buildNumber' | 'readers'
 > & { designTitle: string | null });
-/** Named, so the store's own type stays readable outside this package. Only the App saves a picked picture. */
-export interface CliDesignBuilds extends Required<Omit<NonNullable<PluginAccountActionContext['services']['designBuilds']>, 'savePicked'>> {
+/** The command host uses the numbered manifest for picture selection. */
+export interface CliDesignBuilds extends Required<Omit<NonNullable<PluginAccountActionContext['services']['designBuilds']>, 'savePicked' | 'readPicture'>> {
   admit(input: Pick<DesignBuildSaveInput, 'design' | 'requestId' | 'sessionId'>): Promise<DesignBuildAdmission>;
 }
 
@@ -2816,11 +2817,14 @@ export function createAccountArtifactStore(params: Readonly<{
           && typeof response.data.error === 'string' ? response.data.error : 'artifact_content_unavailable';
         throw new PluginError({ code });
       };
-      const readBuildData = async (artifactId: string, number?: number, readOptions?: Readonly<{ includeDecisions?: boolean; includeLaterBuilds?: boolean }>) => {
-        const leaf = number === undefined ? 'design-builds' : `design-builds/${number}`;
-        const url = artifactContentUrl(artifactId, readOptions?.includeDecisions ? `${leaf}?includeDecisions=${readOptions.includeLaterBuilds ? 'withLaterBuilds' : 'true'}` : leaf);
+      const readBuildResource = async (artifactId: string, leaf: string) => {
+        const url = artifactContentUrl(artifactId, leaf);
         const config = await authorizedArtifactRequestConfig(url, 'GET', options.signal, options.authorizationHeaders);
         return checkedData(await axios.get<unknown>(url, config));
+      };
+      const readBuildData = (artifactId: string, number?: number, readOptions?: Readonly<{ includeDecisions?: boolean; includeLaterBuilds?: boolean }>) => {
+        const leaf = number === undefined ? 'design-builds' : `design-builds/${number}`;
+        return readBuildResource(artifactId, readOptions?.includeDecisions ? `${leaf}?includeDecisions=${readOptions.includeLaterBuilds ? 'withLaterBuilds' : 'true'}` : leaf);
       };
       const listStoredBuilds = async (artifactId: string) =>
         ArtifactDesignBuildListV1Schema.parse(await readBuildData(artifactId)).builds;
@@ -2916,6 +2920,12 @@ export function createAccountArtifactStore(params: Readonly<{
             headers: { ...requestHeaders, 'Content-Type': ARTIFACT_UPLOAD_CONTENT_TYPE_V1,
               ...(!audienceApproval && options.authorityCeiling ? { [AUTHORITY_CEILING_HEADER_V1]: options.authorityCeiling } : {}) } });
           return ArtifactDesignBuildNumberResultV1Schema.parse(checkedData(response));
+        },
+        async newestNumber(design) {
+          await options.verifyHome(design.serverId);
+          const { builds, newestBuildNumber } = ArtifactDesignBuildSummariesV1Schema.parse(
+            await readBuildResource(design.artifactId, 'design-builds/summaries?projection=newest'));
+          return newestBuildNumber ?? builds[0]?.number;
         },
         async list(design) {
           await options.verifyHome(design.serverId);

@@ -267,12 +267,16 @@ async function projectBuildsInTx(tx: Tx, artifact: ArtifactListItemForCaller, ro
 }
 
 /** The live Design canvas only needs the version picker facts. */
-export async function listArtifactDesignBuildSummaries(input: BuildRequest) {
+export async function listArtifactDesignBuildSummaries(input: BuildRequest & Readonly<{ projection?: 'newest' }>) {
     return inReadSnapshot(async tx => {
         const admitted = await admitDesignInTx(tx, input);
         if (!admitted.ok) return admitted;
-        const rows = await tx.artifactDesignBuild.findMany({ where: { artifactId: input.artifactId, deletedAt: null },
-            orderBy: { number: 'desc' }, select: buildSummaryProjection });
+        const where = { artifactId: input.artifactId, deletedAt: null };
+        if (input.projection === 'newest') {
+            const row = await tx.artifactDesignBuild.findFirst({ where, orderBy: { number: 'desc' }, select: { number: true } });
+            return { ok: true as const, builds: [], newestBuildNumber: row?.number ?? null };
+        }
+        const rows = await tx.artifactDesignBuild.findMany({ where, orderBy: { number: 'desc' }, select: buildSummaryProjection });
         return projectBuildSummariesInTx(tx, admitted.artifact, rows);
     });
 }

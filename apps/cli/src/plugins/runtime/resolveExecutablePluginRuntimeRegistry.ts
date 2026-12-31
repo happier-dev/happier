@@ -6067,6 +6067,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
                     if (hostScope?.savedBuildNumber !== undefined) return { number: hostScope.savedBuildNumber };
                     return run(service => service.save(input));
                 },
+                newestNumber: design => run(service => service.newestNumber(design)),
                 list: design => run(service => service.list(design)),
                 read: (design, number, selectPicture, options) => run(service => service.read(design, number, selectPicture, options)),
                 putDecisions: input => run(service => service.putDecisions(input)),

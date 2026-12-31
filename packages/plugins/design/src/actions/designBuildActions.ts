@@ -2,6 +2,7 @@ import { z } from 'zod/v4';
 import { DesignBuildChangeV1Schema, DesignBuildDecisionsV1Schema, DesignBuildFailedLookV1Schema, DesignBuildRepairV1Schema } from '@happier-dev/plugin-sdk/actions';
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
+import { ArtifactBlobReferenceV1Schema } from '@happier-dev/plugin-sdk/resources';
 import { decodeBase64, encodeBase64, pluginJsonValuesEqual, readPaddedBase64DecodedLength } from '@happier-dev/plugin-sdk/protocol';
 import { DESIGN_ACTION_IDS as ids } from './designActionIds.js';
 import { defineDesignAccountAction } from './designActions.js';
@@ -19,7 +20,8 @@ export type DesignBuildChangeSource = z.output<typeof sourceInputSchema>;
 const readInput = DesignBuildNumberAddressV1Schema.extend({
     projection: z.literal('manifest').optional(),
     sourceInput: sourceInputSchema.optional(),
-    picture: z.strictObject({ viewId: designId, kind: z.enum(['reference', 'built']) }).optional(),
+    picture: z.strictObject({ viewId: designId, kind: z.enum(['reference', 'built']),
+        reference: z.object(ArtifactBlobReferenceV1Schema.shape).optional() }).optional(),
 });
 
 const acceptInput = z.union([
@@ -35,6 +37,11 @@ type BuildHost = NonNullable<PluginAccountActionContext['services']['designBuild
 function buildHost(context: PluginAccountActionContext): BuildHost {
     if (!context.services.designBuilds) fail('artifact_content_unavailable');
     return context.services.designBuilds;
+}
+
+async function readNewestBuildNumber(host: BuildHost, design: Parameters<BuildHost['list']>[0]) {
+    if (host.newestNumber) return host.newestNumber(design);
+    return (await host.list(design))[0]?.number;
 }
 
 function readManifest(value: unknown) {
@@ -138,14 +145,14 @@ async function saveDesignBuild(input: z.infer<typeof DesignBuildSaveInputV1Schem
     }
     if (!hasDesignBuildPicturePair(views)) {
         if (failedLook && failedLook.viewIds.every(id => viewIds.has(id))) {
-            const [newest] = await buildHost(context).list(designArtifactRef);
-            if (newest) {
+            const number = await readNewestBuildNumber(buildHost(context), designArtifactRef);
+            if (number !== undefined) {
                 await writeDesignBuildDecision({
-                    designArtifactRef, number: newest.number,
+                    designArtifactRef, number,
                     update: { ...failedLook, kind: 'failedLook', sessionId, at: Date.now() },
                 }, context);
             }
-            return { ...(newest ? { number: newest.number } : {}), failedLook };
+            return { ...(number === undefined ? {} : { number }), failedLook };
         }
         fail('artifact_design_build_input_invalid');
     }
@@ -316,8 +323,8 @@ export async function writeDesignBuildDecision(input: z.output<typeof acceptInpu
 
 export async function isOlderDesignBuild({ designArtifactRef, number }: z.output<typeof DesignBuildNumberAddressV1Schema>,
     context: PluginAccountActionContext): Promise<boolean> {
-    const [newest] = await buildHost(context).list(designArtifactRef);
-    return newest !== undefined && newest.number > number;
+    const newest = await readNewestBuildNumber(buildHost(context), designArtifactRef);
+    return newest !== undefined && newest > number;
 }
 
 export const designBuildActions = {
@@ -333,7 +340,15 @@ export const designBuildActions = {
     [ids.builtList]: defineDesignAccountAction(ids.builtList, 'List Builds', DesignBuildAddressV1Schema, false, listDesignBuilds,
         { returnsContent: 'files' }),
     [ids.builtRead]: defineDesignAccountAction(ids.builtRead, 'Open Build', readInput, false,
-        (input, context) => readDesignBuild(input, context, input.projection !== 'manifest'), { returnsContent: 'files' }),
+        async (input, context) => {
+            const { picture, designArtifactRef, number } = input;
+            const host = buildHost(context);
+            if (picture?.reference && host.readPicture) {
+                const bytes = await host.readPicture(designArtifactRef, picture.reference);
+                return { number, picture: { data: encodeBase64(bytes), mime: 'image/png' as const } };
+            }
+            return readDesignBuild(input, context, input.projection !== 'manifest');
+        }, { returnsContent: 'files' }),
     [ids.builtAccept]: defineDesignAccountAction(ids.builtAccept, 'Save this answer about what was built', acceptInput, true, writeDesignBuildDecision,
         { changesAccount: true, editsRefArtifact: 'designArtifactRef' }),
     [ids.builtDelete]: defineDesignAccountAction(ids.builtDelete, 'Delete Build', DesignBuildNumberAddressV1Schema, true,

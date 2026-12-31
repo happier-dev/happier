@@ -86,10 +86,13 @@ afterEach(async () => {
 it('stands as one pair under the save, and opens the comparison at that build and size', async () => {
     builds = { 1: build(1), 2: build(2, [{ id: 'gap', number: 1, viewId: 'phone', text: 'The gap is wider' }]) };
     const screen = await renderCard({ number: 2 });
+    const { blobId, sha256, sizeBytes, mime } = picture;
+    const reference = { blobId, sha256, sizeBytes, mime };
     await vi.waitFor(() => expect(reads.filter(read => read.picture)).toEqual(expect.arrayContaining([
-        expect.objectContaining({ number: 2, picture: { viewId: 'phone', kind: 'reference' } }),
-        expect.objectContaining({ number: 2, picture: { viewId: 'phone', kind: 'built' } }),
+        expect.objectContaining({ number: 2, picture: { viewId: 'phone', kind: 'reference', reference } }),
+        expect.objectContaining({ number: 2, picture: { viewId: 'phone', kind: 'built', reference } }),
     ])));
+    expect(reads.filter(read => read.picture)).toHaveLength(2);
     expect(screen.getTextContent()).toContain('artifacts.browser.designBuild.design');
     expect(screen.getTextContent()).toContain('artifacts.browser.designBuild.built {"n":2}');
     expect(screen.findByTestId(CARD)?.props.accessibilityLabel).toBe(`${COMPARE} {"n":2}`);

@@ -25,8 +25,11 @@ async function readBuildResponse(response: Response): Promise<unknown> {
 
 const designBuildsPath = (artifactId: string) => `/v1/artifacts/${encodeURIComponent(artifactId)}/design-builds`;
 
-export async function readPluginSurfaceDesignBuildSummaries(account: LazyActionAccountContext, artifactId: string, signal?: AbortSignal) {
-    const response = await account.request(`${designBuildsPath(artifactId)}/summaries`, { signal }, { includeAuth: true });
+export async function readPluginSurfaceDesignBuildSummaries(
+    account: LazyActionAccountContext, artifactId: string, signal?: AbortSignal, projection?: 'newest',
+) {
+    const response = await account.request(
+        `${designBuildsPath(artifactId)}/summaries${projection ? `?projection=${projection}` : ''}`, { signal }, { includeAuth: true });
     return ArtifactDesignBuildSummariesV1Schema.parse(await readBuildResponse(response));
 }
 
@@ -91,11 +94,19 @@ export function createPluginSurfaceDesignBuildsService(
     });
     return {
         ...(presentDesignPicturePress ? { savePicked } : {}),
+        newestNumber: design => withAccount(design, async account => {
+            const { builds, newestBuildNumber } = await readPluginSurfaceDesignBuildSummaries(account, design.artifactId, signal, 'newest');
+            return newestBuildNumber ?? builds[0]?.number;
+        }),
         list: design => withAccount(design, async account => {
             const { builds } = ArtifactDesignBuildListV1Schema.parse(await readData(account, design));
             if (!builds.length) return [];
             const { open } = await openParent(account, design);
             return Promise.all(builds.map(async build => ({ ...build, manifest: await open(build.manifest) })));
+        }),
+        readPicture: (design, reference) => withAccount(design, async account => {
+            const { artifact } = await openParent(account, design);
+            return account.readArtifactBinary(design.artifactId, reference, signal, artifact);
         }),
         read: (design, number, selectPicture, options) => withAccount(design, async account => {
             const stored = ArtifactDesignBuildStoredV1Schema.parse(

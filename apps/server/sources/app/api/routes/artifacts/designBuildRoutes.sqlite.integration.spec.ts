@@ -21,7 +21,7 @@ import { openSessionDataKeyBundleV0, sealAesGcmPayloadWebCrypto, sealSessionData
 import { frameSessionDataKeyBundleV0 } from '@happier-dev/protocol/crypto/sessionDataKeyBundleV0';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
-import { ArtifactDesignBuildStoredV1Schema, openArtifactDesignBuildDecisionData } from '@happier-dev/protocol/artifacts/artifactDesignBuildV1';
+import { ArtifactDesignBuildStoredV1Schema, ArtifactDesignBuildSummariesV1Schema, openArtifactDesignBuildDecisionData } from '@happier-dev/protocol/artifacts/artifactDesignBuildV1';
 import { deriveArtifactStoredKindV1, DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { ARTIFACT_UPLOAD_CONTENT_TYPE_V1, iterateBinaryUploadFrameV1 } from '@happier-dev/transfers';
@@ -32,9 +32,11 @@ import { createAuthenticatedTestApp, withAuthenticatedTestApp } from '@/app/api/
 import { artifactKeyFields, createEncryptionFixtureAccount, sealEnrolledRecipientKey } from '@/app/deployments/deploymentAccountRecipient.testkit';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { db } from '@/storage/db';
+import * as clientConstruction from '@/storage/prismaClientConstruction';
 import { prismaRuntime } from '@/storage/prisma';
 import { resolveLocalPrivateFilesDir } from '@/storage/privateFiles/privateFilesLocal';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { artifactsRoutes } from './artifactsRoutes';
 import { registerArtifactDesignBuildRoutes } from './registerArtifactDesignBuildRoutes';
 import { registerArtifactUploadRoutes } from './registerArtifactUploadRoutes';
 
@@ -45,7 +47,7 @@ function registerBuildRoutes(app: ReturnType<typeof createAuthenticatedTestApp>)
 
 function fixtureApp(accountId: () => string, present = () => true) {
     const app = createAuthenticatedTestApp();
-    registerBuildRoutes(app);
+    artifactsRoutes(app);
     return {
         app,
         inject: (options: InjectOptions) => app.inject({ ...options, headers: {
@@ -55,11 +57,20 @@ function fixtureApp(accountId: () => string, present = () => true) {
 }
 
 let harness: LightSqliteHarness;
+let observedSql: string[] | undefined;
+const createClient = clientConstruction.createGeneratedPrismaClient;
+let observeSql: { mockRestore(): void };
 beforeAll(async () => {
+    // The read snapshot has its own SQLite client.
+    observeSql = vi.spyOn(clientConstruction, 'createGeneratedPrismaClient').mockImplementation((provider, url, options) =>
+        createClient(provider, url, { ...options, onSqliteStatementAttempt: sql => observedSql?.push(sql) }));
     harness = await createLightSqliteHarness({ tempDirPrefix: 'aaw-built-save-routes-', initAuth: true, initEncrypt: true, initFiles: true,
         env: { HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional' } });
 }, 180_000);
-afterAll(async () => { await harness?.close(); });
+afterAll(async () => {
+    await harness?.close();
+    observeSql?.mockRestore();
+});
 it('refuses widening before writes and returns typed states when the owner saves, reopens and deletes', async () => {
     const [owner, reader] = await Promise.all([
         db.account.create({ data: { encryptionMode: 'plain' } }),
@@ -90,6 +101,23 @@ it('refuses widening before writes and returns typed states when the owner saves
     const append = () => inject({ method: 'POST', url, headers: { 'content-type': ARTIFACT_UPLOAD_CONTENT_TYPE_V1 }, payload });
 
     try {
+        const newestUrl = `${url}/summaries?projection=newest`;
+        const expectNewest = async (number: number | null) => {
+            const sql: string[] = [];
+            observedSql = sql;
+            try {
+                const answer = await inject({ url: newestUrl });
+                expect(answer.statusCode, answer.body).toBe(200);
+                expect.soft(answer.json()).toEqual({ builds: [], newestBuildNumber: number });
+                expect.soft(ArtifactDesignBuildSummariesV1Schema.safeParse(answer.json()).success).toBe(true);
+                const builtQueries = sql.filter(statement => /["`]ArtifactDesignBuild["`]/i.test(statement));
+                expect.soft(builtQueries).toHaveLength(1);
+                expect.soft(builtQueries.join(' ')).not.toMatch(/["`](manifest|blobIds|storedSizeBytes)["`]/i);
+                expect.soft(sql.some(statement => /["`]ArtifactBlob["`]/i.test(statement))).toBe(false);
+                console.info('BUILT_NEWEST_COST', { number, requests: 1, bytes: answer.rawPayload.byteLength, sql: sql.length });
+            } finally { observedSql = undefined; }
+        };
+        await expectNewest(null);
         const preview = await inject({ method: 'POST', url: `${url}/admission`,
             payload: { sessionId: session.id, requestId: metadata.requestId } });
         expect(preview.statusCode, preview.body).toBe(200);
@@ -225,16 +253,41 @@ it('refuses widening before writes and returns typed states when the owner saves
         const summary = await inject({ url: `${url}/summaries` });
         expect(summary.statusCode, summary.body).toBe(200);
         expect.soft(summary.json()).toEqual({ builds: [{ number, createdAt, bytes: buildBytes }] });
+        await expectNewest(1);
         actionAccountId = reader.id;
         expect((await inject({ url: `${url}/summaries` })).statusCode).toBe(404);
+        expect((await inject({ url: newestUrl })).statusCode).toBe(404);
         actionAccountId = owner.id;
+
+        // A live lookup returns only the newest number regardless of history length.
+        const existing = await db.artifactDesignBuild.findUniqueOrThrow({ where: { artifactId_number: { artifactId, number: 1 } } });
+        for (const number of [2, 20]) {
+            const first = number === 2 ? 2 : 3;
+            await db.artifactDesignBuild.createMany({ data: Array.from({ length: number - first + 1 }, (_, index) => ({
+                artifactId, number: first + index, requestId: randomUUID(), manifest: existing.manifest,
+                blobIds: existing.blobIds as string[], storedSizeBytes: existing.storedSizeBytes,
+            })) });
+            await expectNewest(number);
+        }
+        expect((await inject({ method: 'DELETE', url: `${url}/20` })).statusCode).toBe(200);
+        await expectNewest(19);
+        await db.artifactDesignBuild.deleteMany({ where: { artifactId, number: { gt: 1 } } });
+
+        const picture = () => inject({ url: `/v1/artifacts/${artifactId}/blobs/${built.blobId}` });
+        const storedPicture = await picture();
+        expect(storedPicture.statusCode, storedPicture.body).toBe(200);
+        expect(storedPicture.json()).toEqual({ blobId: built.blobId, content: { t: 'plain', v: bytes.toString('base64') } });
 
         const deleted = await inject({ method: 'DELETE', url: `${url}/1` });
         expect(deleted.statusCode, deleted.body).toBe(200);
         const reopened = await inject({ url: `${url}/1` });
         expect(reopened.statusCode, reopened.body).toBe(410);
         expect(reopened.json()).toEqual({ error: 'artifact_design_build_deleted' });
+        const deletedPicture = await picture();
+        expect(deletedPicture.statusCode).toBe(404);
+        expect(deletedPicture.json()).toEqual({ error: 'Artifact not found' });
         expect((await inject({ url })).json()).toEqual({ builds: [] });
+        await expectNewest(null);
         expect(await db.artifactBlob.count({ where: { artifactId } })).toBe(0);
     } finally {
         await app.close();
@@ -331,6 +384,16 @@ it.each(['plain', 'e2ee'] as const)('preserves a %s Built change record across a
             return opened.status === 'authenticated' ? opened.value : undefined;
         });
         expect(read).toHaveProperty('decisionHistory', { incomplete: false, earlier: [{ number: 1, manifest, decisions: change }] });
+
+        const picture = () => inject({ url: `/v1/artifacts/${artifactId}/blobs/${pictures[1]!.blobId}` });
+        const storedPicture = await picture();
+        expect(storedPicture.statusCode, storedPicture.body).toBe(200);
+        expect(storedPicture.json()).toEqual({ blobId: pictures[1]!.blobId, content: mode === 'plain'
+            ? { t: 'plain', v: encodeBase64(payloadBytes) } : { t: 'encrypted', c: encodeBase64(payloadBytes) } });
+        await db.artifactGrant.deleteMany({ where: { artifactId, accountId: viewer.id } });
+        const revoked = await picture();
+        expect(revoked.statusCode).toBe(404);
+        expect(revoked.json()).toEqual({ error: 'Artifact not found' });
     } finally {
         await app.close();
     }

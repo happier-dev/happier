@@ -143,8 +143,8 @@ function usePictures(controls: DesignBuiltControls, number: number, pair: Design
     const [, show] = useState(0);
     const [attempt, setAttempt] = useState(0);
     const { picture } = controls;
-    const load = useRef(picture);
-    load.current = picture;
+    const load = useRef({ picture, references: pair?.references });
+    load.current = { picture, references: pair?.references };
     const id = pair?.id;
     const hasDesign = pair?.design !== undefined;
     const hasBuilt = pair?.built !== undefined;
@@ -157,7 +157,13 @@ function usePictures(controls: DesignBuiltControls, number: number, pair: Design
             show((count) => count + 1);
         };
         const fetch = async (side: DesignBuiltSide) => {
-            try { keep({ [side]: await load.current(number, id, side, stop.signal) }); } catch { keep({ failed: true }); }
+            const { picture, references } = load.current;
+            const reference = references?.[side];
+            try {
+                const address = await (reference ? picture(number, id, side, stop.signal, reference)
+                    : picture(number, id, side, stop.signal));
+                keep({ [side]: address });
+            } catch { keep({ failed: true }); }
         };
         if (hasDesign) void fetch('design');
         if (hasBuilt) void fetch('built');
