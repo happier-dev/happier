@@ -22,6 +22,7 @@ const { Modal } = await import('@/modal');
 const { t } = await import('@/text');
 const { AssignmentStartReady, AssignmentStartView } = await import('./AssignmentStartWindow');
 
+const SCOPE = { serverId: 'home', accountId: 'nora' };
 const LINEAR_SENTENCE = 'Source setup is unavailable.';
 const linearUnavailable: NonNullable<Ready['sources'][number]['unavailable']> = {
     failure: { kind: 'assignmentUnavailable' }, pluginId: 'happier.linear', sentence: LINEAR_SENTENCE, remediation: null, remediationLabel: null,
@@ -48,10 +49,10 @@ async function openWindow(start: Ready, answer: (input: AssignmentStartInput) =>
     const pressed: AssignmentStartInput[] = [];
     function Account(props: CustomModalInjectedProps) {
         const [saved, setSaved] = React.useState(start);
-        return <AssignmentStartReady {...props} data={{ ...saved, apply: async input => {
+        return <AssignmentStartReady {...props} scope={SCOPE} data={{ ...saved, apply: async input => {
             pressed.push(input);
             const result = answer(input);
-            if (result.kind !== 'refused') setSaved(current => ({ ...current, on: input.on, atOnce: input.atOnce, workflowRoute: '/workflows/fix',
+            if (result.kind === 'saved' || result.kind === 'partly') setSaved(current => ({ ...current, on: input.on, atOnce: input.atOnce, workflowRoute: '/workflows/fix',
                 sources: current.sources.map(source => ({ ...source, on: input.sources[source.id] === true && source.unavailable === null })) }));
             return result;
         } }} />;
@@ -117,6 +118,34 @@ it('says where the work happens, and leaves out a source whose Preset asks for t
     expect(app.find('assignment-start.source.asks.on')).toBeNull();
 });
 
+it('asks how work from a public repository runs instead of refusing, and presses again with the answer', async () => {
+    const outgoing = { kind: 'sometimes' as const, mode: 'default' as const, agentId: 'codex' };
+    const app = await openWindow({ ...FRESH, outgoing, outgoingWhenAsked: { ...outgoing, kind: 'asks' } }, input =>
+        input.approvals?.gh === undefined ? { kind: 'strangerChoiceRequired', sourceIds: ['gh'] } : { kind: 'saved', set: null });
+    const question = 'assignment-start.source.gh.strangers';
+    await app.press('assignment-start.apply');
+    // The press led to the question: Options opened on it, nothing is chosen for the person, and nothing says it failed.
+    await app.until(() => app.find(`${question}:ask`));
+    expect(document.activeElement?.contains(app.find(`${question}:ask`))).toBe(true);
+    expect(document.activeElement?.textContent).not.toContain('octo-org/example-app');
+    expect(document.querySelector('[role="radio"][aria-checked="true"]')).toBeNull();
+    expect(app.text()).not.toContain(t('errors.operationFailed'));
+    expect(app.text()).not.toContain(t('assignmentStart.asksFirst'));
+
+    // Unanswered, the button leads there again.
+    await act(async () => (document.activeElement as HTMLElement).blur());
+    await app.press('assignment-start.apply');
+    await app.until(() => document.activeElement !== document.body && document.activeElement?.contains(app.find(`${question}:ask`)));
+
+    await app.press(`${question}:ask`);
+    expect(app.text()).toContain(t('assignmentStart.asksFirst'));
+    await app.press(`${question}:run`);
+    expect(app.text()).not.toContain(t('assignmentStart.asksFirst'));
+    await app.press('assignment-start.apply');
+    expect(app.pressed.map(input => input.approvals)).toEqual([undefined, {}, { gh: null }]);
+    await app.until(() => app.find('assignment-start.done'));
+});
+
 it('keeps the window and says why when nothing was turned on', async () => {
     const app = await openWindow(FRESH, () => ({ kind: 'refused', failure: { kind: 'projectUnavailable' }, sentence: 'That didn’t work.' }));
     await app.press('assignment-start.apply');
@@ -132,7 +161,7 @@ it('keeps the choices and the answer while the first press creates the Workflow'
         const [loading, setLoading] = React.useState(false);
         reading = setLoading;
         // The hook answers with a new value on every render, as here.
-        return <AssignmentStartView {...props} data={loading ? { status: 'loading' } : { ...FRESH, apply: () => new Promise(resolve => { answer = resolve; }) }} />;
+        return <AssignmentStartView {...props} scope={SCOPE} data={loading ? { status: 'loading' } : { ...FRESH, apply: () => new Promise(resolve => { answer = resolve; }) }} />;
     }
     const app = await show(Account);
     await app.press('assignment-start.options');

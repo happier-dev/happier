@@ -1270,7 +1270,7 @@ describe('Plugin Event Automation setup orchestration', () => {
         });
     });
 
-    it('saves GitHub when the same Apply cannot set up Linear, and retries only Linear', async () => {
+    it.each(['window', 'Home'] as const)('asks once where the %s knows strangers can write, then saves GitHub although Linear cannot be set up, and retries only Linear', async knows => {
         const { renderHook, standardCleanup } = await import('@/dev/testkit');
         const { waitForHomeGovernance } = await import('@/dev/testkit/harness/homeGovernanceHarness');
         const { createWorkflowAutomationHttpBoundary } = await import('@/dev/testkit/harness/workflowAutomationHttpBoundary');
@@ -1316,6 +1316,11 @@ describe('Plugin Event Automation setup orchestration', () => {
         const answerAutomation = (route: string) => home.answer(serverId, route, { select: async (_input, request) => {
             const response = await automation.handle(new URL(request.url), request.init);
             if (!response) throw new Error('Expected an Automation HTTP request');
+            const declared: unknown = JSON.parse(String(request.init?.body ?? 'null'));
+            if (declared && typeof declared === 'object' && 'triggerEventDeclarations' in declared) {
+                const { triggerEvents } = await response.json();
+                return { status: 200, body: { triggerEvents: triggerEvents.map((event: object) => ({ ...event, strangersCanWrite: true })) } };
+            }
             if (route === 'POST /v3/automations' && response.ok) {
                 for (const id of automation.rows.keys()) {
                     answerAutomation(`GET /v3/automations/${id}`);
@@ -1338,6 +1343,7 @@ describe('Plugin Event Automation setup orchestration', () => {
                 ...base,
                 event: { ...base.event, id: `${pluginId}/${eventRef.localId}`, identity: eventRef,
                     automation: { ...base.event.automation, source: { ...base.event.automation.source, setupActionRef: actionRef,
+                        ...(!push && knows === 'window' ? { strangersCanWrite: true } : {}),
                         ...(push ? { webhookContributionRef: { pluginId, localId: WEBHOOK_LOCAL_ID } } : {}),
                         assignment: { connectedAccountInputPath: 'credentialRef',
                             assignee: { kind: 'filter', field: '/eventId', viewer: 'providerAccountId' } },
@@ -1399,7 +1405,10 @@ describe('Plugin Event Automation setup orchestration', () => {
         await waitForHomeGovernance(() => expect(window.getCurrent()).toMatchObject({ state: { status: 'ready' }, on: false }));
         expect(await readOrCreateAssignmentWorkflow({ accountLifetime, title: workflowTitle })).toBeNull();
         const choices = { on: true, atOnce: 2, responderId: 'agent:happier.agent.codex/codex', sources: { [githubId]: true, [linearId]: true } };
-        const partial = await window.getCurrent().apply(choices);
+        // The Workflow exists after this press, but nothing starts anything before the person has answered.
+        expect(await window.getCurrent().apply(choices)).toEqual({ kind: 'strangerChoiceRequired', sourceIds: [githubId] });
+        expect(automation.rows.size).toBe(0);
+        const partial = await window.getCurrent().apply({ ...choices, approvals: { [githubId]: EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID } });
         expect(partial).toMatchObject({ kind: 'partly', set: { enabled: true, maxActiveRuns: 2 },
             failures: [{ id: linearId, failure: { reason: 'route_unavailable' } }],
             sources: [{ id: githubId, on: true }, { id: linearId, on: false }] });
@@ -1412,13 +1421,13 @@ describe('Plugin Event Automation setup orchestration', () => {
         }));
         expect(await reopened.getCurrent().apply(choices)).toMatchObject({ kind: 'partly',
             failures: [{ id: linearId, failure: { reason: 'route_unavailable' } }] });
-        expect(github.dispatch).toHaveBeenCalledTimes(1);
-        expect(linear.dispatch).toHaveBeenCalledTimes(2);
-        expect(webhookRequest).toHaveBeenCalledTimes(2);
+        expect(github.dispatch).toHaveBeenCalledTimes(2);
+        expect(linear.dispatch).toHaveBeenCalledTimes(3);
+        expect(webhookRequest).toHaveBeenCalledTimes(3);
         const starter = await readOrCreateAssignmentWorkflow({ accountLifetime, title: workflowTitle });
         if (!starter) throw new Error('Expected the Workflow created by Apply');
         expect(await loadAssignmentAutomation(starter.workflow, { accountLifetime })).toMatchObject({
-            set: { maxActiveRuns: 2, triggers: [{ eventRef: { pluginId: PLUGIN_ID }, enabled: true }] },
+            set: { maxActiveRuns: 2, triggers: [{ eventRef: { pluginId: PLUGIN_ID }, enabled: true, defaultApprovalProfileId: EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID }] },
         });
         expect(automation.rows.size).toBe(1);
         await reopened.unmount();

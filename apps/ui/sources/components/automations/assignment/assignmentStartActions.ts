@@ -4,6 +4,8 @@ import { v5 as uuidV5 } from 'uuid';
 
 import type { TriageSessionHandoffChoicesV1 } from '@happier-dev/triage-protocol/v1';
 
+import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
+
 import { configureAssignmentSource, saveAssignmentAutomation } from '../editor/assignmentAutomationActions';
 
 type SetupInput = Parameters<typeof configureAssignmentSource>[0];
@@ -19,6 +21,8 @@ export type AssignmentStartInput = Readonly<{
     atOnce: number | null;
     responderId: string | null;
     sources: Readonly<Record<string, boolean>>;
+    /** The person's answer for a source strangers can write to, by source: null runs by itself. */
+    approvals?: Readonly<Record<string, string | null>>;
 }>;
 
 export type AssignmentStartSourceFailure =
@@ -55,6 +59,14 @@ export function assignmentStartTriggerId(workflow: SaveInput['workflow'], source
     return AutomationTriggerIdSchema.parse(uuidV5(JSON.stringify([workflow, sourceId]), uuidV5.URL));
 }
 
+/** The Home's own refusal to save a source strangers can write to without the person's answer. */
+function asksForStrangerChoice(error: unknown) {
+    const details = error instanceof WorkflowActionError ? error.rawDetails : null;
+    return typeof details === 'object' && details !== null && 'code' in details && details.code === 'trigger_stranger_choice_required';
+}
+
+const strangerChoiceRequired = (sourceIds: readonly string[]) => ({ kind: 'strangerChoiceRequired' as const, sourceIds });
+
 export async function applyAssignmentStart({
     workflow, project, set, input, sources, roleOverrides, accountLifetime, signal, confirmWebhookSetup,
 }: Readonly<{
@@ -72,6 +84,7 @@ export async function applyAssignmentStart({
     const options: WriteOptions = { accountLifetime, signal, context: { surface: 'ui', interactivePresentation: 'unavailable' } };
     const changes: SaveInput['sources'][number][] = [];
     const failures: { id: string; failure: AssignmentStartSourceFailure }[] = [];
+    const unanswered: string[] = [];
     const unavailable = () => signal?.aborted || !accountLifetime.isCurrent();
 
     // Off pauses the Automation. Its saved choices come back on the next press.
@@ -122,12 +135,21 @@ export async function applyAssignmentStart({
                         continue;
                     }
                 }
-                changes.push({ kind: 'add', triggerId, trigger: setup.trigger, surfaceHold: setup.surfaceHold });
+                const answer = input.approvals?.[source.id];
+                const trigger = answer === undefined ? setup.trigger : { ...setup.trigger, defaultApprovalProfileId: answer };
+                // Setup has already answered for a source strangers can't write to.
+                if (trigger.defaultApprovalProfileId === undefined
+                    && source.setup.eligibleEvent.event.automation.source.strangersCanWrite === true) unanswered.push(source.id);
+                changes.push({ kind: 'add', triggerId, trigger, surfaceHold: setup.surfaceHold });
             }
         }
         if (unavailable()) {
             for (const change of changes) if ('surfaceHold' in change) change.surfaceHold?.close();
             return { kind: 'refused', failure: { kind: 'accountUnavailable' } } satisfies { kind: 'refused'; failure: { kind: 'accountUnavailable' } };
+        }
+        if (unanswered.length > 0) {
+            for (const change of changes) if ('surfaceHold' in change) change.surfaceHold?.close();
+            return strangerChoiceRequired(unanswered);
         }
         if (!set && changes.length === 0) {
             return { kind: 'partly', set, failures } satisfies { kind: 'partly'; set: SavedSet; failures: typeof failures };
@@ -140,6 +162,10 @@ export async function applyAssignmentStart({
         roleOverrides: input.on ? roleOverrides : set?.context?.roleOverrides ?? roleOverrides,
     }, options);
     if (result.kind !== 'saved') {
+        const first = changes[0];
+        if (first?.kind === 'add' && result.kind === 'writeFailed' && result.appliedTriggerIds.length === 0 && asksForStrangerChoice(result.error)) {
+            return strangerChoiceRequired(sources.filter(source => assignmentStartTriggerId(workflow, source.id) === first.triggerId).map(source => source.id));
+        }
         if (result.kind === 'postWriteFailure' || result.set?.revision !== set?.revision) {
             return { kind: 'partly', set: result.set, failures, failure: result } satisfies {
                 kind: 'partly'; set: SavedSet; failures: typeof failures; failure: typeof result;

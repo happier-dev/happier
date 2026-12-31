@@ -33,6 +33,8 @@ export type AssignmentStartSource = Readonly<{
     /** The work reads this connection with the computer's own login, not with the person's. */
     computerLogin?: boolean;
     on: boolean;
+    /** What only the person can say about it, once turning it on asked. */
+    question?: React.ReactNode;
     /** Why it can't be used here. */
     unavailable?: AssignmentStartProblem;
 }>;
@@ -75,6 +77,8 @@ export function AssignmentStartForm(props: Readonly<{
     outgoing?: AssignmentOutgoingLine;
     disabled?: boolean;
     initialOptionsOpen?: boolean;
+    /** Counts the presses that found a question open: each one leads the person to it. */
+    asked?: number;
     onChange: (change: Partial<AssignmentStartValue>) => void;
     onSource: (id: string, on: boolean) => void;
     /** Present once the Workflow exists. */
@@ -86,9 +90,24 @@ export function AssignmentStartForm(props: Readonly<{
     const disclosure = useCoreDisclosureToggleBinding();
     const { value, sources, onChange } = props;
     const used = sources.filter(source => source.on && !source.unavailable);
+    const firstQuestion = sources.find(source => source.question)?.id;
     const usedNames = [...new Set(used.map(source => source.name))];
     const names = joinList(usedNames);
     const [optionsOpen, setOptionsOpen] = React.useState(props.initialOptionsOpen === true || used.length === 0);
+    const question = React.useRef<View>(null);
+    const { asked } = props;
+    const [openedFor, setOpenedFor] = React.useState(asked);
+    if (asked !== openedFor) {
+        setOpenedFor(asked);
+        setOptionsOpen(true);
+    }
+    React.useEffect(() => {
+        if (!asked) return;
+        // The question itself takes the focus: its control still changes shape while it measures its room.
+        const node = question.current as unknown as Partial<Pick<HTMLElement, 'scrollIntoView' | 'focus'>> | null;
+        node?.scrollIntoView?.({ block: 'nearest' });
+        node?.focus?.({ preventScroll: true });
+    }, [asked]);
     const responder = props.responders.find(entry => entry.id === value.responderId) ?? null;
     const examples = props.examples.filter(example => used.some(source => source.id === example.sourceId));
     const places = value.atOnce ?? examples.length;
@@ -161,7 +180,7 @@ export function AssignmentStartForm(props: Readonly<{
                         {props.outgoing.note ? <Text variant="meta" style={styles.quiet}>{props.outgoing.note}</Text> : null}
                     </View>
                 </View> : null}
-                {sources.map(source => <View key={source.id} testID={`assignment-start.source.${source.id}`} style={styles.source}>
+                {sources.map(source => <React.Fragment key={source.id}><View testID={`assignment-start.source.${source.id}`} style={styles.source}>
                     <View style={[styles.mark, !source.on || source.unavailable ? styles.dimmed : null]}>{source.mark('column')}</View>
                     <View style={styles.grow}>
                         <Text variant="reading" style={source.unavailable ? styles.quiet : null}>{t('assignmentStart.issuesIn', { place: source.place })}</Text>
@@ -173,7 +192,9 @@ export function AssignmentStartForm(props: Readonly<{
                     </View>
                     {source.unavailable ? null : <Switch testID={`assignment-start.source.${source.id}.on`} value={source.on} disabled={props.disabled}
                         accessibilityLabel={`${source.name}, ${source.place}`} onValueChange={on => props.onSource(source.id, on)} />}
-                </View>)}
+                </View>
+                {source.question ? <View ref={source.id === firstQuestion ? question : undefined} tabIndex={-1} style={styles.question}>{source.question}</View> : null}
+                </React.Fragment>)}
                 {props.onOpenWorkflow ? <View style={styles.link}><TextLinkButton testID="assignment-start.workflow" size="meta" label={t('boards.digest.openWorkflow')}
                     disabled={props.disabled} onPress={props.onOpenWorkflow} /></View> : null}
             </View> : null}
@@ -206,6 +227,8 @@ const styles = StyleSheet.create((theme) => ({
     source: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s12, paddingVertical: theme.space.s8 },
     // A fact's icon stands beside its first line; a switch's row is centred.
     fact: { alignItems: 'flex-start' },
+    // It belongs to the source above it, so it starts under that source's words.
+    question: { paddingLeft: ICON_SIZE.md + theme.space.s12, paddingBottom: theme.space.s8 },
     link: { alignItems: 'flex-start', paddingTop: theme.space.s8 },
     mark: { width: ICON_SIZE.md, alignItems: 'center' },
     dimmed: { opacity: 0.5 },

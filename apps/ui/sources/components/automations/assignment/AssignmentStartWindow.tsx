@@ -18,6 +18,7 @@ import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { joinList } from '@/utils/text/joinList';
 
+import { EventSourceApprovalProfile } from '../editor/EventSourceApprovalProfile';
 import { AssignmentStartForm, OnlyYours, type AssignmentStartSource, type AssignmentStartValue } from './AssignmentStartForm';
 import { presentAssignmentOutgoing } from './assignmentOutgoingLine';
 import { isGithubAssignmentSource } from './assignmentWindowSources';
@@ -51,7 +52,7 @@ const FIRST_AT_ONCE = 2;
 function AssignmentStartWindow(props: WindowProps) {
     const [agentTargetKey, setAgentTargetKey] = React.useState<string>();
     const data = useAssignmentStartWindow(props.accountLifetime, agentTargetKey, props.machineId);
-    return <AssignmentStartView {...props} data={data} onAgentTargetKeyChange={setAgentTargetKey} />;
+    return <AssignmentStartView {...props} data={data} scope={props.accountLifetime.scope} onAgentTargetKeyChange={setAgentTargetKey} />;
 }
 
 /** The first press creates the Workflow and reads it again. The form stays through that, so its choices and the answer aren't lost. */
@@ -77,7 +78,7 @@ function AssignmentStartWaiting({ retry, setChrome, onClose }: CustomModalInject
 }
 
 /** The settled window, drawn from what the Account has saved. */
-export function AssignmentStartReady({ data, setChrome, onClose, onAgentTargetKeyChange }: Omit<WindowProps, 'accountLifetime' | 'machineId'> & Readonly<{ data: Ready; onAgentTargetKeyChange?: (targetKey: string) => void }>) {
+export function AssignmentStartReady({ data, setChrome, onClose, scope, onAgentTargetKeyChange }: CustomModalInjectedProps & Readonly<{ data: Ready; scope: ServerAccountScopeLifetime['scope']; onAgentTargetKeyChange?: (targetKey: string) => void }>) {
     const router = useRouter();
     const gutter = useFlowSheetGutterPx();
     const [choices, setChoices] = React.useState<Partial<AssignmentStartValue>>({});
@@ -86,6 +87,10 @@ export function AssignmentStartReady({ data, setChrome, onClose, onAgentTargetKe
     const [refusal, setRefusal] = React.useState<string | null>(null);
     // What the last press couldn't turn on, by source, until the person changes that source.
     const [failures, setFailures] = React.useState<Readonly<Record<string, Unavailable>>>({});
+
+    // Sources whose text strangers can write, and what the person answered for each. Nothing is preselected.
+    const [asked, setAsked] = React.useState<Readonly<{ sourceIds: readonly string[]; press: number }>>({ sourceIds: [], press: 0 });
+    const [approvals, setApprovals] = React.useState<Readonly<Record<string, string | null>>>({});
 
     // Nothing was ever chosen: every source that can say it takes part, as the lab opens.
     const first = !data.sources.some(source => source.on);
@@ -111,6 +116,9 @@ export function AssignmentStartReady({ data, setChrome, onClose, onAgentTargetKe
             id: source.id, name: source.sourceName, place: source.place, you: source.you, computerLogin: source.computerLogin, on: isOn(source),
             mark: size => <ConnectedServiceMark legacyServiceId={null} pluginId={source.pluginId} size={size}
                 service={isGithubAssignmentSource(source.pluginId) ? GITHUB_CONNECTED_ACCOUNT_SERVICE : null} />,
+            ...(asked.sourceIds.includes(source.id) && !unavailable && isOn(source) ? { question: <EventSourceApprovalProfile
+                testID={`assignment-start.source.${source.id}.strangers`} presentation="flow" scope={scope} strangersCanWrite value={approvals[source.id]}
+                onChange={answer => setApprovals(current => ({ ...current, [source.id]: answer ?? null }))} /> } : {}),
             ...(unavailable ? { unavailable: {
                 sentence: sentenceOf(unavailable),
                 repair: repairOf(unavailable),
@@ -118,7 +126,11 @@ export function AssignmentStartReady({ data, setChrome, onClose, onAgentTargetKe
         };
     });
     const place = data.sources.find(source => isOn(source) && source.checkout)?.checkout;
-    const usedNames = [...new Set(sources.filter(source => source.on && !source.unavailable).map(source => source.name))];
+    const used = sources.filter(source => source.on && !source.unavailable);
+    // One line speaks for every source, so it follows the answer only where each of them asks.
+    const asksFirst = used.length > 0 && used.every(source => approvals[source.id] != null);
+    const outgoing = asksFirst ? data.outgoingWhenAsked : data.outgoing;
+    const usedNames = [...new Set(used.map(source => source.name))];
     // Nobody is there to choose later, so without an Agent there is nothing to turn on.
     const canStart = (responderId ?? data.defaultResponderId) !== null && sources.some(source => source.on && !source.unavailable);
 
@@ -127,10 +139,15 @@ export function AssignmentStartReady({ data, setChrome, onClose, onAgentTargetKe
         setRefusal(null);
         const result = await data.apply({
             on, atOnce, responderId,
+            ...(asked.sourceIds.length > 0 ? { approvals } : {}),
             sources: Object.fromEntries(data.sources.map(source => [source.id, isOn(source) && (source.unavailable === null || source.on)])),
         });
         setSaving(false);
         if (result.kind === 'refused') { setRefusal(result.sentence); return; }
+        if (result.kind === 'strangerChoiceRequired') {
+            setAsked(current => ({ sourceIds: [...new Set([...current.sourceIds, ...result.sourceIds])], press: current.press + 1 }));
+            return;
+        }
         setChoices({});
         setChosenSources({});
         setFailures(result.kind === 'partly' ? Object.fromEntries(result.failures.map(failure => [failure.id, failure])) : {});
@@ -160,7 +177,7 @@ export function AssignmentStartReady({ data, setChrome, onClose, onAgentTargetKe
             value={{ atOnce, responderId: responderId ?? data.defaultResponderId }} computer={data.computer?.name ?? null}
             checkout={place === 'ask' ? undefined : place} staysOn={data.computerStaysAwake}
             responders={data.responders.map(({ id, name, mark }) => ({ id, name, mark: mark ? <AgentIcon agentId={mark} size={ICON_SIZE.sm} /> : null }))}
-            {...(data.outgoing ? { outgoing: presentAssignmentOutgoing(data.outgoing) } : {})}
+            {...(outgoing ? { outgoing: presentAssignmentOutgoing(outgoing) } : {})} asked={asked.press}
             onChange={onChange}
             onSource={(id, on) => {
                 setChosenSources(current => ({ ...current, [id]: on }));

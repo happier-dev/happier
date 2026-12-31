@@ -157,7 +157,13 @@ export function useAssignmentStartWindow(accountLifetime: ServerAccountScopeLife
     const selectedTargetKey = agentTargetKey ?? value.responderId ?? snapshot?.choices?.defaultResponderId;
     const selectedResponder = snapshot?.choices?.responders.find(responder => responder.id === selectedTargetKey);
     const startDecision = useAssignmentStartDecision(accountLifetime, snapshot, project, selectedTargetKey, selectedResponder?.agentId);
-    const outgoing = startDecision && resolveAssignmentStartOutgoing(startDecision);
+    const outgoingOf = (decision: typeof startDecision) => {
+        const resolved = decision && resolveAssignmentStartOutgoing(decision);
+        return resolved && selectedResponder?.agentId ? { ...resolved, agentId: selectedResponder.agentId } : undefined;
+    };
+    const outgoing = outgoingOf(startDecision);
+    // Where strangers can write and the person wants to be asked, no outgoing Action runs unasked.
+    const outgoingWhenAsked = outgoingOf(startDecision && { ...startDecision, outgoingAllowed: false });
     const machineId = value.project && 'machineId' in value.project ? value.project.machineId : null;
     const name = useServerScopedMachineLabel(serverId, machineId);
     const computerStaysAwake = useMachineStaysAwake({
@@ -169,7 +175,7 @@ export function useAssignmentStartWindow(accountLifetime: ServerAccountScopeLife
     return {
         status: 'ready' as const, ...value, computer: machineId && name ? { machineId, name } : null, computerStaysAwake,
         defaultResponderId: snapshot?.choices?.defaultResponderId ?? null,
-        ...(outgoing === undefined || !selectedResponder?.agentId ? {} : { outgoing: { ...outgoing, agentId: selectedResponder.agentId } }),
+        ...(outgoing ? { outgoing } : {}), ...(outgoingWhenAsked ? { outgoingWhenAsked } : {}),
         examples: collectAssignmentExamples(snapshot?.rows ?? [], new Set(value.sources.map(row => row.id))),
     };
 }

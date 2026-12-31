@@ -16,8 +16,8 @@ const readableId = (id: string | null | undefined) => id == null || getBuiltInAp
  * How the runs of one trigger start. Where strangers can write to its source the person chooses once, with nothing
  * preselected, and what they choose holds. A profile chosen before is named until they pick one of the two.
  */
-export function EventSourceApprovalProfile({ scope, value, strangersCanWrite, onChange, testID }: NonNullable<PluginEventAutomationComposerModel['approvalProfileChoice']>
-    & Readonly<{ testID?: string }>) {
+export function EventSourceApprovalProfile({ scope, value, strangersCanWrite, onChange, testID, presentation }: NonNullable<PluginEventAutomationComposerModel['approvalProfileChoice']>
+    & Readonly<{ testID?: string; presentation?: 'item' | 'flow' }>) {
     const { applied, existing } = useTriggerApprovalHost(value);
     const overridden = applied.from === 'workflow' ? 'workflow' : applied.from === 'trigger' && applied.profileId !== value ? 'trigger' : null;
     const appliedId = readableId(applied.profileId);
@@ -44,6 +44,7 @@ export function EventSourceApprovalProfile({ scope, value, strangersCanWrite, on
     return <SegmentedChoiceItem<'run' | 'ask'>
         testID={prefix}
         testIDPrefix={prefix}
+        presentation={presentation}
         title={t('workflows.triggers.guided.profile.stranger.title')}
         subtitle={[strangersCanWrite ? t('workflows.triggers.guided.profile.stranger.reaches') : undefined, outcome, existingSessionNotice]
             .filter((line) => line !== undefined).join(' ') || undefined}
