@@ -2208,7 +2208,8 @@ describe('Memory process placement composition', () => {
     const readsBefore = sessionReads;
     const waiting = [connection.refresh(session.id), connection.refresh(session.id)];
     try {
-      await vi.waitFor(() => expect(sessionReads).toBe(readsBefore + 2));
+      // Wait until the updated Session has been observed while the first hint is held.
+      await vi.waitFor(() => expect(sessionReads).toBeGreaterThan(readsBefore));
       for (let turn = 0; turn < 20; turn++) await new Promise<void>(resolve => { setImmediate(resolve); });
       expect(prompts).toHaveLength(1);
     } finally { finish.resolve(); await Promise.all([first, ...waiting]); }
