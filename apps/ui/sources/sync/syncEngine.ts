@@ -8762,7 +8762,7 @@ class Sync {
     ) => {
         const initialState = storage.getState();
         const activeServerId = appliedTransportTarget.serverId || null;
-        const cachedSessionListEntries = this.captureSessionListCacheEntriesForFetch(activeServerId)(null);
+        const cachedSessionListEntries = this.captureSessionListCacheEntriesForFetch(activeServerId);
         const activeHydrationSessionIds = this.getActiveSessionHydrationIds();
         const activeHydrationSessionIdSet = new Set(activeHydrationSessionIds);
         const explicitPrioritizedHydrationIds = options?.prioritizeSessionIds ?? [];

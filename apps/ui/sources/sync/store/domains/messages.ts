@@ -58,7 +58,11 @@ import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/ser
 import { persistSessionPermissionData } from './sessionPermissionPersistence';
 import type { SessionPending } from './pending';
 import type { StoreGet, StoreSet } from './_shared';
-import { buildNextSessionListRenderableDelta, finalizeSessionListIndexUpdate } from './sessionListIndexFinalization';
+import {
+    buildNextSessionListRenderableDelta,
+    finalizeSessionListIndexUpdate,
+    type SessionListIndexFinalizationWarmCache,
+} from './sessionListIndexFinalization';
 import { resolveSessionListRenderableChangeImpact } from './sessionListRenderableChange';
 import { hasSessionMessageToolChanges, publishSessionMessageChanges, type SessionMessageChange } from '../sessionMessageChanges';
 import { applyLatestWorkerUpdateChanges, EMPTY_LATEST_WORKER_UPDATES, type LatestWorkerUpdates } from '../latestWorkerUpdates';
@@ -643,9 +647,11 @@ function createEmptySessionMessages(): SessionMessages {
 export function createMessagesDomain<S extends MessagesDomain & MessagesDomainDependencies>({
     set,
     get,
+    sessionListWarmCache,
 }: {
     set: StoreSet<S>;
     get: StoreGet<S>;
+    sessionListWarmCache?: SessionListIndexFinalizationWarmCache<S>;
 }): MessagesDomain {
     return {
         sessionMessages: {},
@@ -1243,7 +1249,7 @@ export function createMessagesDomain<S extends MessagesDomain & MessagesDomainDe
                     didAnyImmediateWarmCacheRelevantRenderableChange,
                     false,
                     undefined,
-                    undefined,
+                    sessionListWarmCache,
                     {
                         changedSessionIds: [sessionId],
                         removedSessionIds: [],

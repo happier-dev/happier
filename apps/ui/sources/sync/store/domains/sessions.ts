@@ -107,6 +107,7 @@ import {
     finalizeSessionListRenderablePublication,
     saveWarmSessionCacheForState,
     type OrdinarySessionMembershipChange,
+    type SessionListIndexFinalizationWarmCache,
 } from './sessionListIndexFinalization';
 import { resolveSessionListRenderableChangeImpact } from './sessionListRenderableChange';
 import { publishSessionListBotSelection, type SessionListBotRowsByServerId } from './sessionListBotSelection';
@@ -801,7 +802,7 @@ export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDe
 }: {
     set: StoreSet<S>;
     get: StoreGet<S>;
-}): SessionsDomain {
+}): SessionsDomain & { sessionListWarmCache: SessionListIndexFinalizationWarmCache<S> } {
     let sessionLocalStateScope: ServerAccountScope | null = null;
     let sessionPermissionModes = loadSessionPermissionModes();
     let sessionModelModes = loadSessionModelModes();
@@ -860,6 +861,12 @@ export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDe
             );
         }, SESSION_LIST_WARM_CACHE_PROGRESS_SAVE_DEBOUNCE_MS);
     };
+    const sessionListWarmCache: SessionListIndexFinalizationWarmCache<S> = {
+        deferImmediateSaveWhenAlreadyWarm: true,
+        scheduleDeferredSave: scheduleWarmSessionCacheSave,
+        saveImmediately: saveWarmSessionCacheImmediately,
+    };
+
     const hydrateSessionLocalStateScope = (scope: ServerAccountScope) => {
         sessionLocalStateScope = scope;
         sessionPermissionModes = loadSessionPermissionModes(scope);
@@ -1045,6 +1052,7 @@ export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDe
     });
 
     return {
+        sessionListWarmCache,
         sessionArchiveOperations: {},
         beginSessionArchive: (address) => {
             const captured = resolveSessionArchiveAddress(address);
@@ -1967,11 +1975,7 @@ export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDe
                 didAnyImmediateWarmCacheRelevantRenderableChange,
                 didAnyDeferredWarmCacheRelevantRenderableChange,
                 undefined,
-                {
-                    deferImmediateSaveWhenAlreadyWarm: true,
-                    scheduleDeferredSave: scheduleWarmSessionCacheSave,
-                    saveImmediately: saveWarmSessionCacheImmediately,
-                },
+                sessionListWarmCache,
                 {
                     changedSessionIds: Array.from(changedRenderableSessionIds),
                     removedSessionIds: [],
