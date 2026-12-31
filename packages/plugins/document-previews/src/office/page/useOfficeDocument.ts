@@ -20,7 +20,8 @@ export type OfficeDocumentOptions = {
         & Partial<Pick<PluginUiHostApi, 'saveOpenableContent' | 'deviceState'>>;
     file: Readonly<{
         ref: OpenableContentRef;
-        source: OfficeSource;
+        /** Absent for a file that is only there to read. */
+        source?: OfficeSource;
         format: HostedOfficeFormat;
         changeId?: string;
         beforeRef?: OpenableContentRef;
@@ -105,7 +106,8 @@ export function useOfficeDocument({ host, file, container, loadAdapter, makeTrac
         let adapter: OfficeAdapter | undefined;
         let typing: OfficeTyping | null = null;
         let typingEdition: AbortController | undefined;
-        const onDevice = typedWordsOnDevice(host, file.source);
+        const onDevice = file.source ? typedWordsOnDevice(host, file.source) : undefined;
+        const keepWords = () => onDevice?.flush();
         let openedRef = file.ref;
         let revision: string | undefined;
         let changeId = file.changeId;
@@ -130,7 +132,7 @@ export function useOfficeDocument({ host, file, container, loadAdapter, makeTrac
         }
 
         function lostWorkspaceConnection(code: string | undefined): boolean {
-            return file.source.kind === 'workspaceFile' && revision !== undefined
+            return file.source?.kind === 'workspaceFile' && revision !== undefined
                 && (isMachineRequestReachabilityFailureV1({ code }) || isMachineTransferReachabilityFailureCodeV1(code));
         }
 
@@ -175,7 +177,7 @@ export function useOfficeDocument({ host, file, container, loadAdapter, makeTrac
         }
 
         async function inspectReview(requested: string | undefined) {
-            if (signal.aborted || file.readOnlySnapshot || computerAway) return;
+            if (signal.aborted || !file.source || file.readOnlySnapshot || computerAway) return;
             const artifact = file.source.kind === 'artifact';
             if (artifact && (!file.inspectArtifactReview || !file.change || file.change.after.sha256 !== observedSha256)) return;
             const previous = changeId;
@@ -296,7 +298,7 @@ export function useOfficeDocument({ host, file, container, loadAdapter, makeTrac
                 }
                 await adapter.open(edition.bytes);
                 if (signal.aborted || revision !== edition.revision) return;
-                if (!file.readOnlySnapshot && adapter.read && adapter.following) {
+                if (onDevice && !file.readOnlySnapshot && adapter.read && adapter.following) {
                     const typedWords = host.saveOpenableContent ? await onDevice.read() : null;
                     if (signal.aborted || revision !== edition.revision) return;
                     typingEdition = new AbortController();
@@ -365,7 +367,7 @@ export function useOfficeDocument({ host, file, container, loadAdapter, makeTrac
                     );
                     if (signal.aborted || changeId !== requested) return;
                     if (result.kind === 'kept' || result.kind === 'undone') {
-                        changeId = result.kind === 'kept' && file.source.kind === 'workspaceFile' && file.format === 'docx'
+                        changeId = result.kind === 'kept' && file.source?.kind === 'workspaceFile' && file.format === 'docx'
                             ? requested : undefined;
                         if (result.kind === 'undone') undoing = review;
                         showReview(null);
@@ -379,7 +381,7 @@ export function useOfficeDocument({ host, file, container, loadAdapter, makeTrac
                         const code = documentFailureCode(error, 'office_edit_unavailable');
                         if (lostWorkspaceConnection(code)) return;
                         const change = review.change;
-                        if (kind === 'undo' && file.source.kind === 'artifact' && code === 'not_found'
+                        if (kind === 'undo' && file.source?.kind === 'artifact' && code === 'not_found'
                             && !change.notices.includes('earlier_version_gone')) {
                             showReview({ ...review, code, change: { ...change, notices: [...change.notices, 'earlier_version_gone'] } });
                         } else {
@@ -406,7 +408,7 @@ export function useOfficeDocument({ host, file, container, loadAdapter, makeTrac
                 const ref = openedRef;
                 let before: Uint8Array;
                 let after: Uint8Array;
-                if (file.source.kind === 'artifact') {
+                if (file.source?.kind === 'artifact') {
                     if (!file.beforeRef || !file.change) return copyFailed;
                     const [earlier, current] = await Promise.all([
                         readDocumentBytes(host, file.beforeRef, signal),
@@ -439,13 +441,13 @@ export function useOfficeDocument({ host, file, container, loadAdapter, makeTrac
             },
         };
         const unwatch = watchFile?.(id => { void refresh(id); });
-        container.ownerDocument.addEventListener('focusout', onDevice.flush);
-        window.addEventListener('pagehide', onDevice.flush);
+        container.ownerDocument.addEventListener('focusout', keepWords);
+        window.addEventListener('pagehide', keepWords);
         void refresh();
         return () => {
-            container.ownerDocument.removeEventListener('focusout', onDevice.flush);
-            window.removeEventListener('pagehide', onDevice.flush);
-            onDevice.flush();
+            container.ownerDocument.removeEventListener('focusout', keepWords);
+            window.removeEventListener('pagehide', keepWords);
+            keepWords();
             active.current = null;
             controller.abort();
             closeTyping();
@@ -455,7 +457,7 @@ export function useOfficeDocument({ host, file, container, loadAdapter, makeTrac
         };
     }, [container, fileKey]);
 
-    const keptChange = file.source.kind === 'artifact' && state.content.status === 'ready'
+    const keptChange = file.source?.kind === 'artifact' && state.content.status === 'ready'
         && file.change?.after.sha256 === state.content.sha256 ? file.change : undefined;
     const keptNotices = keptChange?.notices ?? [];
     const earlierVersionGone = (keptChange !== undefined && file.beforeFailure === 'earlier_version_gone') || keptNotices.includes('earlier_version_gone')
@@ -465,7 +467,7 @@ export function useOfficeDocument({ host, file, container, loadAdapter, makeTrac
             hadPriorRevisions: keptNotices.includes('tracked_marks_present'),
         } : null;
     const trackedCopy = !makeTrackedCopy || !host.saveOpenableContent || earlierVersionGone
-        ? null : file.source.kind === 'artifact' ? artifactCopy : state.trackedCopy;
+        ? null : file.source?.kind === 'artifact' ? artifactCopy : state.trackedCopy;
     return {
         ...state,
         trackedCopy,

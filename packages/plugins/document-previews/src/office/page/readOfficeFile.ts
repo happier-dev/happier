@@ -13,7 +13,7 @@ export const officeFileExtensions = {
 export type HostedOfficeFormat = keyof typeof officeFileExtensions;
 
 /** Reads the opaque ref and exact checkout operand from the mounted Files launch. */
-export function readOfficeFile({ launchInput }: Pick<RenderContext, 'launchInput'>): OfficeDocumentOptions['file'] | null {
+export function readOfficeFile({ launchInput }: Pick<RenderContext, 'launchInput'>, pageFormat?: HostedOfficeFormat): OfficeDocumentOptions['file'] | null {
     if (!launchInput || typeof launchInput !== 'object' || !('ref' in launchInput)) return null;
     const ref = OpenableContentRefV1Schema.safeParse(launchInput.ref);
     if (!ref.success) return null;
@@ -36,7 +36,12 @@ export function readOfficeFile({ launchInput }: Pick<RenderContext, 'launchInput
             ...(beforeFailure ? { beforeFailure } : {}),
         };
     }
+    const readOnly = 'readOnlySnapshot' in launchInput && launchInput.readOnlySnapshot === true ? { readOnlySnapshot: true as const } : {};
     const workspace = 'workspaceFile' in launchInput ? launchInput.workspaceFile : undefined;
+    // A file without a Project address is there to read. Files opened this page for its kind of file.
+    if (ref.data.kind === 'workspaceFile' && !workspace && pageFormat && readOnly.readOnlySnapshot) {
+        return { ref: ref.data, format: pageFormat, ...author, ...readOnly };
+    }
     if (ref.data.kind !== 'workspaceFile' || !workspace || typeof workspace !== 'object' || Array.isArray(workspace)) return null;
     const source = OfficeSourceSchema.safeParse({ ...workspace, kind: 'workspaceFile' });
     if (!source.success || source.data.kind !== 'workspaceFile') return null;
@@ -45,10 +50,10 @@ export function readOfficeFile({ launchInput }: Pick<RenderContext, 'launchInput
         .find(candidate => officeFileExtensions[candidate].some(extension => path.endsWith(extension)));
     if (!format) return null;
     return { ref: ref.data, source: source.data, format, ...author,
-        ...('readOnlySnapshot' in launchInput && launchInput.readOnlySnapshot === true ? { readOnlySnapshot: true } : {}) };
+        ...readOnly };
 }
 
 export function watchOfficeFile(context: RenderContext, file: OfficeDocumentOptions['file']): OfficeDocumentOptions['watchFile'] {
-    if (file.source.kind !== 'workspaceFile' || file.readOnlySnapshot) return undefined;
+    if (file.source?.kind !== 'workspaceFile' || file.readOnlySnapshot) return undefined;
     return listener => watchWorkspaceDocument(context, file.ref, listener);
 }

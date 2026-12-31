@@ -155,13 +155,14 @@ export function OfficePage({ context, file, loadAdapter, watchFile, makeTrackedC
     }, [pointed, typeable?.editing != null]);
 
     const add = async () => {
-        if (computerAway || !pointed || content.status !== 'ready') return;
+        const fileSource = file.source;
+        if (computerAway || !fileSource || !pointed || content.status !== 'ready') return;
         const label = officePlaceWords(copy, pointed.place, pointed.kind, pointed.paragraph);
         setMessage({ of: pointed, adding: true, status: null });
         const host = context.hostApi;
         const result = await (async () => {
             // A further correction in a copy belongs to the same letter.
-            let source: OfficeSource = review?.change?.source.kind === 'workspaceFile' ? review.change.source : file.source;
+            let source: OfficeSource = review?.change?.source.kind === 'workspaceFile' ? review.change.source : fileSource;
             let target: { kind: 'session'; sessionId: string } | undefined;
             const launch = context.launchInput;
             const letter = launch && typeof launch === 'object' && 'name' in launch && typeof launch.name === 'string'

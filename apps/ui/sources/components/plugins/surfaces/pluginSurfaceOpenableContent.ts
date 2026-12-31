@@ -79,6 +79,8 @@ type OpenableContentEditionBinding = Readonly<{
 
 export type PluginSurfaceOpenableContentBinding = OpenableContentEditionBinding & Readonly<{
     workspaceFile?: PluginSurfaceOpenableWorkspaceFile;
+    /** No Project of this person holds the file: its page shows it to read. */
+    withoutCheckout?: true;
     knownSize?: Readonly<{ read: () => number | null; subscribe: (listener: () => void) => () => void }>;
     readOpenedEdition?: () => OpenedWorkspaceFileEdition | null;
     watchOpenedEdition?: (listener: () => void) => () => void;
@@ -151,14 +153,12 @@ export function readMountedOpaqueWorkspaceFileViewerLaunch(input: Readonly<{
     pageCodeForeign: boolean;
 }>) {
     const { target, account, binding, pageCodeForeign } = input;
-    if (pageCodeForeign) return binding.ref;
+    const toRead = { ...binding.ref, ref: binding.ref, readOnlySnapshot: true as const };
+    if (pageCodeForeign) return Object.freeze(toRead);
     const checkout = readMountedWorkspaceFileViewerLaunch({ target, account, file: binding.workspaceFile, allowNestedRoot: true });
-    return checkout ? Object.freeze({
-        ...binding.ref,
-        ref: binding.ref,
-        ...checkout,
-        ...(input.fileViewerPosition === undefined ? {} : { fileViewerPosition: input.fileViewerPosition }),
-    }) : binding.ref;
+    const position = input.fileViewerPosition === undefined ? {} : { fileViewerPosition: input.fileViewerPosition };
+    if (checkout) return Object.freeze({ ...binding.ref, ref: binding.ref, ...checkout, ...position });
+    return binding.withoutCheckout ? Object.freeze({ ...toRead, ...position }) : binding.ref;
 }
 
 /** Give the Workbench the file selected by the mounted Files view. */

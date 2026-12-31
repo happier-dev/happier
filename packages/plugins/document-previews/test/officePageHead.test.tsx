@@ -172,6 +172,20 @@ it.each([undefined, 'Sam'])('publishes the Office typing journey and reopens the
     expect(reopened.element<HTMLInputElement>('office-typing-field')?.value).toBe('24');
 });
 
+it('shows a file without a Project address to read, without Edit and without asking about changes', async () => {
+    const executeAction = vi.fn(async () => ({ kind: 'no_review' }));
+    const setHead = vi.fn(async (_head: HostedFileHead | null) => {});
+    const file = fileFixture(undefined, { bytes: workbook('12'), makeTrackedCopy: undefined,
+        file: { ref: { kind: 'workspaceFile', handle: 'opaque' }, format: 'xlsx', readOnlySnapshot: true } });
+    const page = await file.open({ setHead, executeAction, onHeadPress: async () => ({ dispose() {} }) });
+    await file.select();
+    expect(setHead.mock.calls.some(([head]) => head && 'edit' in head && head.edit)).toBe(false);
+    expect(page.element('office-edit')).toBeNull();
+    expect(page.element('office-add-to-message')).toBeNull();
+    expect(executeAction).not.toHaveBeenCalled();
+    await page.close();
+});
+
 it('says so where somebody types when the device has no room for the newest words, also after a refused save', async () => {
     const lost = 'What you typed last is lost when you close this page.';
     const file = fileFixture();

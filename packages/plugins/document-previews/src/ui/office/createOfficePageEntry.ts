@@ -37,7 +37,7 @@ export function createOfficePageEntry(format: HostedOfficeFormat, loadAdapter: (
     const renderOffice = defineUiSurface(function OfficeMount(context: RenderContext) {
         const surface = useSurfaceContext();
         const [bound] = useState(() => {
-            const file = readOfficeFile(context);
+            const file = readOfficeFile(context, format);
             return file?.format === format ? { file, watchFile: watchOfficeFile(context, file) } : { file };
         });
         const { file, watchFile } = bound;

@@ -176,6 +176,9 @@ export type FilesPaneTranslations = Readonly<{
         computerOffRead: string;
         computerOffWaits: string;
         chooseComputerToChange: string;
+        toReadNoProject: string;
+        toReadOnServer: string;
+        projectsNotRead: string;
         chooseComputerTitle: string;
         chooseComputerAnother: (params: { machine: string }) => string;
         chooseComputerOn: string;
@@ -477,6 +480,9 @@ export const filesPaneTranslationsEnglish = { en: {
             computerOffRead: "You can read, share and download.",
             computerOffWaits: "The file is on that computer. It opens here by itself when the computer is back.",
             chooseComputerToChange: "Choose a computer to change it",
+            toReadNoProject: "This file isn’t in one of your Projects, so it can only be read here.",
+            toReadOnServer: "This file is on a server, so it can only be read here.",
+            projectsNotRead: "Your Projects couldn’t be loaded.",
             chooseComputerTitle: "Where should it be changed?",
             chooseComputerAnother: ({ machine }) => machine + " is off. Another computer can do it.",
             chooseComputerOn: "On now. It gets this file and gives it back.",

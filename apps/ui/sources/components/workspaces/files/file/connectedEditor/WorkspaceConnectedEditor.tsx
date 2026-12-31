@@ -19,11 +19,16 @@ import type { WorkspaceFileOpenableContentViewerHost } from '@/components/worksp
 import type { WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
+import { selectHomeQualifiedSession } from '@/sync/domains/session/selectHomeQualifiedSession';
+import { readSessionCheckoutLookup } from '@/sync/domains/session/sessionAcceptedWorkspace';
+import { useStorage } from '@/sync/domains/state/storage';
+import { readProjectAccountCensusLookup } from '@/sync/domains/workspaces/projectAccountRows';
 import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
 import { desktopHostKind } from '@/utils/platform/desktopHost';
 
 import { useCheckoutReachability } from '@/components/workspaces/reachability/checkoutReachabilityModel';
 import { OfficeComputerAwayLine, OfficeComputerAwayState } from '../OfficeComputerAway';
+import { OfficeFileLookupFailedState, OfficeFileToReadLine } from '../OfficeFileToRead';
 import { OfficeFileComputerAway } from '../OfficeFileComputerChoice';
 import { showFilePageConnectedEditorReview, type FilePageConnectedEditorReview } from '../FilePageHeader';
 import { useConnectedOfficeEditor, type ConnectedOfficeEditorSelection } from '../useConnectedOfficeEditor';
@@ -68,18 +73,29 @@ export function WorkspaceConnectedEditor(props: Readonly<{
     const kind = deriveWorkspaceFileOpenableContentKind(fileName);
     const format = OFFICE_EDITOR_FORMATS.find(candidate => kind.extension === `.${candidate}`);
     const enabled = Boolean(binding.save && format);
-    const active = useActiveServerAccountScopeLifetime(enabled);
-    const requester = active && areServerAccountScopesEqual(active.scope, { serverId: scope.serverId, accountId: active.scope.accountId }) ? active : null;
+    const active = useActiveServerAccountScopeLifetime();
+    const reader = active && areServerAccountScopesEqual(active.scope, { serverId: scope.serverId, accountId: active.scope.accountId }) ? active : null;
+    const requester = enabled ? reader : null;
     const sessionId = host.targetKind === 'session' ? props.sessionId : null;
     const project = usePluginSurfaceProjectContext({
         serverId: scope.serverId, sessionId, projectRefId: host.targetKind === 'project' ? props.workspaceRefId : null,
-        projectContext: host.projectContext, enabled: requester !== null,
+        projectContext: host.projectContext, enabled: reader !== null,
     })?.target;
     const target = resolvePluginSurfaceTarget({ targetKind: host.targetKind, sessionId, project });
     const mounted = target.resolved ? readMountedWorkspaceFileViewerLaunch({
-        target: target.target, account: requester?.scope, file: binding.workspaceFile, allowNestedRoot: true,
+        target: target.target, account: reader?.scope, file: binding.workspaceFile, allowNestedRoot: true,
     }) : undefined;
     const source = mounted ? { kind: 'workspaceFile' as const, ...mounted.workspaceFile } : null;
+    const onServer = binding.workspaceFile?.target.kind === 'managed';
+    const lookup = useStorage(state => {
+        if (source !== null || onServer || !reader) return null;
+        return sessionId
+            ? readSessionCheckoutLookup(selectHomeQualifiedSession(state, sessionId, scope.serverId, reader.scope.serverId), reader.scope, state)
+            : readProjectAccountCensusLookup(state);
+    }, { sessions: sessionId ? [sessionId] : [], projectAccountRows: true, profileScope: true });
+    const withoutCheckout = source === null && active !== null && (onServer || reader === null || lookup === 'read');
+    const lookupFailed = lookup === 'failed';
+    const toRead = React.useMemo(() => withoutCheckout ? { binding: { ...binding, withoutCheckout } } : undefined, [binding, withoutCheckout]);
     const origin = requester && readParentOrigin(requester.scope.serverId);
     const opened = React.useSyncExternalStore(binding.watchOpenedEdition ?? noSubscription, binding.readOpenedEdition ?? noEdition, noEdition);
     const edition = opened && { revision: revisionFromWorkspaceStat(opened.bytes.byteLength, opened.sha256), sha256: opened.sha256 };
@@ -133,10 +149,11 @@ export function WorkspaceConnectedEditor(props: Readonly<{
         ? <OfficeFileComputerAway reachability={reachability} scope={scope} readCopySource={chrome.readCopyToChange} />
         : <OfficeComputerAwayLine computer={reachability.machineName} />;
     const ordinary = (notice: React.ReactNode) => render.frame(
-        <>{chrome.header(reviews, savedAt)}{awayLine}{notice}</>,
+        <>{chrome.header(reviews, savedAt)}{awayLine ?? (withoutCheckout && !waits ? <OfficeFileToReadLine onServer={onServer} /> : null)}{notice}</>,
         waits ? <OfficeComputerAwayState reachability={reachability} />
+            : lookupFailed ? <OfficeFileLookupFailedState fileName={fileName} />
             // The line above says it for the file; the viewer doesn't say it again.
-            : <PluginSurfaceCompanionContext.Provider value={awayLine !== null}>{render.viewer(undefined, String(viewerEpoch), true)}</PluginSurfaceCompanionContext.Provider>,
+            : <PluginSurfaceCompanionContext.Provider value={awayLine !== null}>{render.viewer(toRead, String(viewerEpoch), true)}</PluginSurfaceCompanionContext.Provider>,
     );
     const choiceFailure = recover.error?.choiceFailure;
     const recoveryNotice = recover.error && <ConnectedEditorNewsLine

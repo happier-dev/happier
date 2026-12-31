@@ -4,17 +4,29 @@ import { resolveSessionProjectContextSourceV1 } from '@happier-dev/protocol/proj
 import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { admitProjectWorkspaceCensusForSubject } from '@/sync/domains/workspaces/projectWorkspaceCensusAdmission';
-import { readCurrentProjectAccountRows, readProjectAccountWorkspaceRefs, type ProjectAccountRowsSnapshot } from '@/sync/domains/workspaces/projectAccountRows';
+import { readCurrentProjectAccountRows, readProjectAccountCensusLookup, readProjectAccountWorkspaceRefs, type ProjectAccountCensusLookup, type ProjectAccountRowsSnapshot } from '@/sync/domains/workspaces/projectAccountRows';
 import { workspaceRefResolutionContextV1 } from '@/sync/domains/workspaces/workspaceRefs';
 import { readSessionListRenderableOwnerMetadataView } from './listing/sessionListRenderableSessionProjection';
 import type { SessionListRenderableSession } from './listing/sessionListRenderable';
-import { readSessionOwnerMetadataView } from './readSessionOwnerMetadataView';
+import { readSessionOwnerMetadataView, resolveSessionOwnerMetadataViewRead } from './readSessionOwnerMetadataView';
 
 /** Reuses the opened Account's admitted, indexed census; never inventories or guesses from paths. */
 export function readSessionAcceptedWorkspaceRef(session: Pick<Session, 'ownerAccountId' | 'access' | 'accessLevel'
     | 'metadataLayoutVersion' | 'metadata' | 'ownerMetadataView'>, scope: ServerAccountScope | null,
     state: Parameters<typeof readCurrentProjectAccountRows>[0]): WorkspaceRefV1 | null {
     return resolveAcceptedWorkspaceRef(session, scope, state, readSessionOwnerMetadataView(session));
+}
+
+/** Why a Session has no accepted checkout: there is none, or that isn't known yet. Somebody else's Session has none here. */
+export function readSessionCheckoutLookup(session: Parameters<typeof readSessionAcceptedWorkspaceRef>[0] | null, scope: ServerAccountScope,
+    state: Parameters<typeof readCurrentProjectAccountRows>[0]): ProjectAccountCensusLookup {
+    if (!session) return 'reading';
+    const { admitted } = admitProjectWorkspaceCensusForSubject({
+        subject: { kind: 'session', ownerAccountId: session.ownerAccountId, access: session.access, accessLevel: session.accessLevel },
+        rowServerId: scope.serverId, censusServerId: scope.serverId, viewerAccountId: scope.accountId, workspaceRefs: undefined,
+    });
+    if (!admitted) return 'read';
+    return resolveSessionOwnerMetadataViewRead(session).kind === 'not_projected' ? 'reading' : readProjectAccountCensusLookup(state);
 }
 
 /** The picker borrows the same Account checkout resolution using the admitted list projection. */

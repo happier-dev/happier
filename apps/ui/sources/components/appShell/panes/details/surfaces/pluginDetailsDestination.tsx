@@ -138,7 +138,7 @@ type DetailsFilePageBody = NonNullable<BoundPluginSurfaceBinding['openableConten
 /** The parts a host page places around, or beside, the viewer it opened. */
 export type PluginDetailsFilePageRender = Readonly<{
     viewerChoiceMenu?: PluginDetailsViewerChoiceModel;
-    viewer: (edition?: Readonly<{ binding: DetailsFilePageBody; launchInput: PluginUiLaunchInputV1 }>, key?: string, withFileHead?: boolean) => React.ReactNode;
+    viewer: (edition?: Readonly<{ binding: DetailsFilePageBody; launchInput?: PluginUiLaunchInputV1 }>, key?: string, withFileHead?: boolean) => React.ReactNode;
     head?: PluginSurfaceHostedFileHead;
     frame: (header: React.ReactNode, body: React.ReactNode) => React.ReactNode;
 }>;
@@ -1316,9 +1316,10 @@ function PluginDetailsDestinationSurfaceMount(props: Readonly<{
                 projectionInteractionEnabled={props.mount.projectionPhase === 'current'
                     && props.mount.projectionInteractionEnabled === true}
                 key={key}
-                binding={edition ? { openableContent: edition.binding } : withFileHead ? fileHeadBinding : surfaceBinding}
+                binding={withFileHead ? edition ? { ...fileHeadBinding, openableContent: edition.binding } : fileHeadBinding
+                    : edition ? { openableContent: edition.binding } : surfaceBinding}
                 launchInput={edition?.launchInput ?? launch?.input}
-                mountInstanceKey={edition ? undefined : resource.instanceKey}
+                mountInstanceKey={edition && !withFileHead ? undefined : resource.instanceKey}
                 subPath={undefined}
             />
             </PluginPageColumnEdges>

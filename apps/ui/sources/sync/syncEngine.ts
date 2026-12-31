@@ -12659,6 +12659,9 @@ class Sync {
             this.projectAccountRowsRuntime = null;
             if (areAccountSettingsScopesEqual(storage.getState().projectAccountRows?.scope, scope)) {
                 storage.getState().clearProjectAccountRowsScope();
+                // Nothing reads any more: without this, readers would wait for these rows for good.
+                storage.getState().activateProjectAccountRowsScope(scope);
+                storage.getState().setProjectAccountRowsStatusForScope(scope, 'refused');
             }
         };
         const task = Promise.resolve().then(async () => {

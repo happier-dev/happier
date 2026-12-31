@@ -97,7 +97,13 @@ describe('plugin surface openable content', () => {
             fileViewerPosition,
             workspaceFile: { workspaceId: 'my-checkout', machineId: TARGET.machineId, path: rootPath + '/selected.xlsx' },
         });
-        expect(readMountedOpaqueWorkspaceFileViewerLaunch({ target, account, binding, fileViewerPosition, pageCodeForeign: true })).toEqual(binding.ref);
+        expect(readMountedOpaqueWorkspaceFileViewerLaunch({ target, account, binding, fileViewerPosition, pageCodeForeign: true }))
+            .toEqual({ ...binding.ref, ref: binding.ref, readOnlySnapshot: true });
+        // Without a checkout the page waits, or shows the file to read once the App knows that there is none.
+        const alone = { account, fileViewerPosition, pageCodeForeign: false, target: { kind: 'session' as const, sessionId: 'session-1' } };
+        expect(readMountedOpaqueWorkspaceFileViewerLaunch({ ...alone, binding })).toEqual(binding.ref);
+        expect(readMountedOpaqueWorkspaceFileViewerLaunch({ ...alone, binding: { ...binding, withoutCheckout: true } }))
+            .toEqual({ ...binding.ref, ref: binding.ref, readOnlySnapshot: true, fileViewerPosition });
     });
 
     it('observes the mounted file only and releases that observation', async () => {

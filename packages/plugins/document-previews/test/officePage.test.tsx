@@ -21,10 +21,11 @@ vi.mock('@happier-dev/plugin-sdk/ui/client', async importOriginal => ({
     createPluginUiRenderContext: createHostedContext,
 }));
 
-async function openHostedPage(launchInput?: RenderContext['launchInput'], fail = false) {
+async function openHostedPage(launchInput?: RenderContext['launchInput'], fail = false, host: Partial<RenderContext['hostApi']> = {}) {
     const { openOffice } = await import('../src/ui/hosted-web/office-xlsx/entry.js');
     dom = new JSDOM('<main id="office"></main>');
     vi.stubGlobal('window', dom.window);
+    window.matchMedia = vi.fn(() => ({ matches: false, addEventListener() {}, removeEventListener() {} }) as MediaQueryList);
     vi.stubGlobal('document', dom.window.document);
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     const controller = new AbortController();
@@ -35,6 +36,7 @@ async function openHostedPage(launchInput?: RenderContext['launchInput'], fail =
         plugin: { id: 'com.acme.fixture', version: '1' }, hostApi: {
             async readResource() { throw new Error('Unexpected Resource read'); },
             async watchContext(listener: (value: SurfaceContext) => void) { update = listener; return { async dispose() {} }; },
+            ...host,
         } as RenderContext['hostApi'],
     });
     await act(async () => { await openOffice(); });
@@ -70,6 +72,17 @@ it.each([
     const page = await openHostedPage(input, failure);
     try { expect(document.getElementById('office')?.textContent).toContain(text); }
     finally { await page.close(); }
+});
+
+it('reads a file that has no Project address through its reference', async () => {
+    const ref = { kind: 'workspaceFile', handle: 'opaque' } as const;
+    const statOpenableContent = vi.fn(async () => ({ status: 'unavailable' as const }));
+    const page = await openHostedPage({ ...ref, ref, readOnlySnapshot: true }, false, { statOpenableContent });
+    try {
+        await vi.waitFor(() => expect(statOpenableContent).toHaveBeenCalledWith(ref, expect.anything()));
+        expect(document.querySelector('.office-page')).not.toBeNull();
+        expect(document.querySelector('[data-testid="document-preview-loading"]')).toBeNull();
+    } finally { await page.close(); }
 });
 
 const source = { kind: 'workspaceFile', workspaceId: 'ws', machineId: 'machine', path: 'prices.xlsx' } as const;
