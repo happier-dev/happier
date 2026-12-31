@@ -331,7 +331,10 @@ native permission callback for app approvals. Lifecycle hooks continue observing
 the session. Claude evaluates native modes, rules, and the Auto classifier before
 requesting host input. The remote permission handler can reuse an existing session
 grant only when Claude offers a matching reusable rule for the call. A request
-without that offer waits for its own answer.
+without that offer waits for its own answer. In YOLO (`bypassPermissions`), the
+handler refuses the removals that Claude's own `rm`/`rmdir` safety check flags and
+returns the reason to Claude, so the turn continues without waiting for the user.
+`utils/claudeRemovalSafetyCheck.ts` recognizes that check by its reason text.
 
 The local permission bridge uses `utils/buildClaudePermissionHookResponse.ts`.
 Its `PermissionRequest` approvals include `updatedInput` only for changed

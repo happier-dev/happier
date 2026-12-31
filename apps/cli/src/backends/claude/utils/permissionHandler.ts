@@ -18,7 +18,7 @@ import { getToolDescriptor } from "./getToolDescriptor";
 import { delay } from "@/utils/time";
 import { recordToolTraceEvent } from '@/agent/tools/trace/toolTrace';
 import { extractAgentIdFromTaskResultText } from '@/backends/claude/remote/sidechains/extractAgentIdFromTaskResult';
-import { resolveClaudeSdkPermissionModeFromEnhancedMode } from '@/backends/claude/utils/permissionMode';
+import { resolveClaudeSdkPermissionModeFromEnhancedMode, type ClaudeSdkPermissionMode } from '@/backends/claude/utils/permissionMode';
 import { syncClaudePermissionModeFromMetadata } from '@/backends/claude/utils/syncPermissionModeFromMetadata';
 import type { PermissionRpcPayload } from './permissionRpc';
 import { updateAgentStateBestEffort } from '@/api/session/sessionWritesBestEffort';
@@ -55,6 +55,7 @@ import {
     type StructuredQuestionLike,
 } from '@/agent/questions/normalizeStructuredQuestionAnswersV1';
 import { buildAskUserQuestionAnswersForClaude } from './askUserQuestionAnswersForClaude';
+import { buildClaudeRemovalSafetyDenial } from './claudeRemovalSafetyCheck';
 import { normalizeClaudeAskUserQuestionInputForPublication } from './normalizeClaudeAskUserQuestionInput';
 import { clearClaudePlanModeMetadataBestEffort } from './clearPlanModeMetadataBestEffort';
 
@@ -635,6 +636,12 @@ export class PermissionHandler {
             return { behavior: 'allow', updatedInput: rewrittenInput as Record<string, unknown> };
         }
 
+        // YOLO promises not to wait for the user. Claude can correct these commands itself.
+        const removalSafetyDenial = buildClaudeRemovalSafetyDenial(options.decisionReason);
+        if (removalSafetyDenial && this.resolveEffectiveClaudeModeForToolCall(mode) === 'bypassPermissions') {
+            return { behavior: 'deny', message: removalSafetyDenial };
+        }
+
         let toolCallId = providedToolUseId.length > 0 ? providedToolUseId : this.resolveToolCallId(toolName, input);
         if (!toolCallId) { // What if we got permission before tool call
             await delay(1000);
@@ -661,18 +668,22 @@ export class PermissionHandler {
         return isToolAllowedForSession(suggestedRules, toolName, input) ? 'session-grant' : 'explicit';
     }
 
-    private canAutoApproveToolCall(toolName: string, input: unknown, mode: EnhancedMode): boolean {
-        if (this.isToolExplicitlyAllowed(toolName, input) || isChangeTitleToolLikeName(toolName)) return true;
-
+    private resolveEffectiveClaudeModeForToolCall(mode: EnhancedMode): ClaudeSdkPermissionMode {
         // The per-message mode may precede the corresponding metadata update.
         const agentModeId =
             mode?.agentModeId === 'plan' && this.shouldIgnorePlanModeForCall(mode?.localId ?? null)
                 ? null
                 : mode?.agentModeId;
-        const effectiveMode = resolveClaudeSdkPermissionModeFromEnhancedMode({
+        return resolveClaudeSdkPermissionModeFromEnhancedMode({
             permissionMode: this.resolveEffectivePermissionModeForToolCall(mode),
             agentModeId,
         });
+    }
+
+    private canAutoApproveToolCall(toolName: string, input: unknown, mode: EnhancedMode): boolean {
+        if (this.isToolExplicitlyAllowed(toolName, input) || isChangeTitleToolLikeName(toolName)) return true;
+
+        const effectiveMode = this.resolveEffectiveClaudeModeForToolCall(mode);
         if (effectiveMode === 'acceptEdits' && getToolDescriptor(toolName).edit) return true;
         if (isInteractiveTool(toolName)) return false;
         return effectiveMode === 'bypassPermissions'
