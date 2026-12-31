@@ -4879,6 +4879,52 @@ describe('Account Action placement through the executable dispatcher', () => {
         }
     });
 
+    it('maps an unreachable client Artifact refusal to the selected offline Machine', async () => {
+        const accountLifetime = clientAccountLifetime();
+        await publishManageMachine(accountLifetime.scope);
+        const activation = createClientActionActivation({ accountPlacement: true, accountClient: true, accountLifetime, accountHandler: async () => {
+            throw new Error('A refused target must not execute');
+        } });
+        await activation.composition.unload();
+        const attempts = await activation.composition.reconcile([activation.activation]);
+        expect(attempts[0]?.result).toEqual({ ok: true });
+        await activation.composition.invalidateActivation(activation.activation, {
+            ok: false, code: 'artifact_source_unavailable', diagnostics: ['artifact_source_unavailable'],
+            layer: 'artifact', phase: 'preparation', retryable: false,
+        });
+        const hook = await renderHook(() => useBoundPluginSurfaceController({ facts: {
+            pluginId: CALLER_PLUGIN_ID, contributionId: 'panel', surfaceId: 'offline-client-artifact', placement: 'appSurface',
+            platform: 'web', channel: 'internal', machineId: CLIENT_ACTION_ORIGIN.materializationRef.machineId,
+            serverId: accountLifetime.scope.serverId, occurrenceId: activation.action.occurrenceId,
+            executionOrigin: CLIENT_ACTION_ORIGIN, accountLifetime, actionInputSelectionFactsKey:
+                createPluginActionInputSelectionFactsPublication().publish({ targetPluginId: CALLER_PLUGIN_ID }),
+            interactionEnabled: true, daemonInteractionEnabled: false, daemonReachable: false,
+            homeMachineOutage: { kind: 'offline', sentence: 'Studio Mac is offline.' }, machineDisplayName: 'Studio Mac',
+            pluginUiProjection: activation.projection, resolveContributedAction: resolveExactClientAction(activation.action),
+            readClientExecutableAdmission: () => ({ projection: activation.projection, platform: 'web', activation: { status: 'ready' }, accountLifetime }),
+        } }));
+        const controller = hook.getCurrent();
+        try {
+            const invocation = {
+                version: 1 as const, requestId: 'offline-client-artifact', surface: controller.surfaceContext,
+                method: 'executeAction' as const,
+                payload: { action: { pluginId: activation.action.pluginId, localId: activation.action.id }, input: {} },
+            };
+            await expect((await import('./createPluginSurfaceHostApi')).settlePluginSurfaceHostApiRequest(
+                invocation, () => controller.hostApi.handleRequest(invocation),
+            )).resolves.toMatchObject({
+                kind: 'error', payload: {
+                    code: 'machine_offline', diagnostics: expect.arrayContaining(['artifact_source_unavailable']),
+                    message: 'Studio Mac is offline.',
+                },
+            });
+        } finally {
+            await hook.unmount();
+            await activation.composition.unload();
+            accountLifetime.retire();
+        }
+    });
+
     it('delivers a real Artifact refusal through the mounted dispatcher and native author API while peer activation is pending', async () => {
         const { createPluginAccountAvailabilityReaderStore } = await import('@/sync/domains/plugins/availability/reader');
         const { reconcileProjectedPluginUiClientExecutables } = await import('@/components/plugins/reactNative/clientExecutableActivation');

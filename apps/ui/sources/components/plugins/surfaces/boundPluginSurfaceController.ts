@@ -98,7 +98,7 @@ import { storage } from '@/sync/domains/state/storageStore';
 import { canManageMachine } from '@/sync/domains/machines/canManageMachine';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import type { PluginMachineExecutionOriginStateV1, PluginMachineOriginRejectionReasonV1 } from '@/sync/domains/machines/administration/pluginExecutionOrigin';
-import { describePluginCollectionWriterRefusal, describePluginExecutionOriginRefusal, resolveReasonCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
+import { describePluginCollectionWriterRefusal, describePluginExecutionOriginRefusal, isPluginSurfaceCodeUnreachable, resolveReasonCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 import type { HomeMachineAvailability, HomeMachineOutage } from '@/sync/domains/machines/reachability/useHomeMachineReachability';
 import { getActiveServerAccountScope, type ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import type { ActionApprovalRegistration } from '@/components/approvals/actionApprovalContinuation';
@@ -1833,12 +1833,17 @@ export function createBoundPluginSurfaceController(input: Readonly<{
         if (request?.method === 'executeAction') {
             // Account/local host Actions share caller custody, but Machine
             // readiness is not their lifecycle.
+            const requestedAction = readRequestedAction(request);
+            const actionFacts = readActionInputFacts();
+            if (requestedAction && actionFacts.resolveContributedAction?.(requestedAction)?.execution.target === 'client'
+                && actionFacts.daemonReachable !== true && Boolean(actionFacts.homeMachineOutage)
+                && diagnostics.some(isPluginSurfaceCodeUnreachable)) return true;
             const payload = PluginUiExecuteActionRequestV1Schema.safeParse(request.payload);
             if (payload.success && PluginInvocableActionIdSchema.safeParse(payload.data.action).success) return false;
-            // The page's own Action is not executable while its Machine cannot answer: unprojected, or a daemon Action
-            // projected unavailable. A client Action's projected refusal is its own, not the Machine's.
-            const identity = diagnostics.includes('plugin_surface_action_projection_unavailable') ? readRequestedAction(request) : null;
-            if (identity && input.facts.resolveContributedAction?.(identity)?.execution.target !== 'client') return true;
+            // The page's own Action is not executable while its Machine cannot answer: unprojected, a daemon Action
+            // projected unavailable, or an unreachable client Artifact while Home reports the Machine offline.
+            const identity = diagnostics.includes('plugin_surface_action_projection_unavailable') ? requestedAction : null;
+            if (identity && actionFacts.resolveContributedAction?.(identity)?.execution.target !== 'client') return true;
         }
         return diagnostics.includes('plugin_mounted_caller_unavailable')
             || diagnostics.includes('plugin_surface_contributed_action_unavailable')
@@ -2040,11 +2045,13 @@ export function createBoundPluginSurfaceController(input: Readonly<{
                 ...(failure.phase === undefined ? {} : { phase: failure.phase }),
                 ...(failure.retryable === undefined ? {} : { retryable: failure.retryable }),
                 ...(sentence ? { message: sentence } : {}) };
-            if (settledMachineRefusal && request.method === 'executeAction' && error.code === 'unavailable') {
+            if (settledMachineRefusal && request.method === 'executeAction'
+                && (error.code === 'unavailable' || isPluginSurfaceCodeUnreachable(error.code))) {
                 const { machineId, daemonReachable, homeMachineOutage } = readActionInputFacts();
                 if (machineId && daemonReachable !== true && homeMachineOutage) {
                     return { ...error, code: homeMachineOutage.kind === 'offline' ? 'machine_offline' : 'machine_unreachable',
-                        message: error.message ?? sentence ?? homeMachineOutage.sentence };
+                        message: isPluginSurfaceCodeUnreachable(error.code)
+                            ? homeMachineOutage.sentence : error.message ?? sentence ?? homeMachineOutage.sentence };
                 }
             }
             if (request.method === 'executeAction' && notice?.addMachine && error.remediation === undefined) {
