@@ -1,3 +1,4 @@
+import { isActionOutcomeUnknownErrorCodeV1, readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionOperationListV2Request, ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { MACHINE_RPC_UNREACHABLE_ERROR_CODE, RPC_ERROR_CODES, readRpcErrorCode } from '@happier-dev/protocol/rpc/errors';
 import { getActionOperation, getRequesterActionOperation, listActionOperations, listRequesterActionOperations } from '@/sync/ops/actionOperations';
@@ -49,6 +50,7 @@ export function observeActionOperation(input: OperationObservation & (
         let reading = false;
         let activeWaitOperationId: string | null = null;
         let changedWhileReading = false;
+        let rereadAfterUnknown = false;
         let retained: ActionOperationSnapshotV1 | null = null;
         let retainedComplete = false;
         const readController = new AbortController();
@@ -135,6 +137,14 @@ export function observeActionOperation(input: OperationObservation & (
             } catch (error) {
                 if (finished) return;
                 const code = readRpcErrorCode(error);
+                if (isActionOutcomeUnknownErrorCodeV1(readActionErrorCodeV1(error) ?? code)) {
+                    // The operation may have published before this read lost its reply.
+                    if (!rereadAfterUnknown) {
+                        rereadAfterUnknown = true;
+                        changedWhileReading = true;
+                    }
+                    return;
+                }
                 // The existing connection owner supplies the wake; never replay the effect or start a timer.
                 if (!isMachineRequestReachabilityFailure(error) && !isMachineStoppedAnsweringError(error)
                     && !readServerUnreachableFetchCode(error) && code !== SERVER_UNREACHABLE_ERROR_CODE

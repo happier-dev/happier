@@ -64,7 +64,7 @@ afterEach(async () => {
 
 type GuestOperation = {
     snapshot: ActionOperationSnapshotV1 | null;
-    terminal: Promise<ActionOperationSnapshotV1>;
+    terminal: Promise<ActionOperationSnapshotV1 | null>;
     unavailable?: true;
     refusedRead?: string;
 };
@@ -137,7 +137,8 @@ async function arrange(value: unknown, guest?: GuestOperation) {
             if (guest?.refusedRead) { joining.resolve(); return null; }
             if (!guest) return await new Promise(() => {});
             joining.resolve();
-            return { kind: 'found', operation: await guest.terminal };
+            const operation = await guest.terminal;
+            return operation ? { kind: 'found', operation } : { kind: 'not_found' };
         } });
     await publishMachineInventoryForTest({ serverId, accountId }, [
         createHydratedPlainMachineFixture({ id: machineId, accountId, machine: {
@@ -329,21 +330,31 @@ it.each([
     { os: 'ios', terminalAnswer: 'saved' },
     { os: 'web', terminalAnswer: 'empty List' },
     { os: 'web', terminalAnswer: 'lost reply during closing' },
+    { os: 'web', terminalAnswer: 'terminal push after two lost replies' },
+    { os: 'web', terminalAnswer: 'computer removed during closing' },
 ] as const)('keeps the $os editor open after a lost read and handles a $terminalAnswer close', async ({ os, terminalAnswer }) => {
     platform.os = os;
     const reply = createDeferred<typeof launch>();
-    const terminal = createDeferred<ActionOperationSnapshotV1>();
+    const terminal = createDeferred<ActionOperationSnapshotV1 | null>();
     const guest: GuestOperation = { snapshot: null, terminal: terminal.promise };
     const fixture = await arrange(reply.promise, guest);
     const hook = await renderHook(useConnectedOfficeEditor, { initialProps: fixture.input });
     const disconnect = createDeferred<void>();
-    let loseFirstRead = true;
-    const lostRead = vi.fn(async () => {
-        await disconnect.promise;
-        return new Response(null, { status: 502 });
+    const afterClose = terminalAnswer !== 'saved' && terminalAnswer !== 'empty List';
+    const lostReplies = terminalAnswer === 'terminal push after two lost replies' ? 2 : 1;
+    const secondLost = createDeferred<void>();
+    const get = vi.fn(async (input: Parameters<typeof homes.request>[0], init: Parameters<typeof homes.request>[1]) => {
+        if (get.mock.calls.length > lostReplies) return homes.request(input, init);
+        if (get.mock.calls.length === 2) await secondLost.promise;
+        else await disconnect.promise;
+        return afterClose ? Response.json({
+            error: 'invalid_request',
+            code: 'action_outcome_unknown',
+            diagnostic: { reason: 'daemon_acknowledgement_lost' },
+        }, { status: 502 }) : new Response(null, { status: 502 });
     });
-    setRuntimeFetch((input, init) => loseFirstRead && new URL(String(input)).pathname === '/v1/actions/action.operations.get'
-        ? lostRead() : homes.request(input, init));
+    setRuntimeFetch((input, init) => new URL(String(input)).pathname === '/v1/actions/action.operations.get'
+        ? get(input, init) : homes.request(input, init));
     try {
         await act(async () => {
             const opening = hook.getCurrent().open(connection);
@@ -357,13 +368,12 @@ it.each([
         });
         const open = hook.getCurrent().state;
         expect(open.kind).toBe('open');
-        await waitFor(() => expect(lostRead).toHaveBeenCalledOnce());
+        await waitFor(() => expect(get).toHaveBeenCalledOnce());
         const deliverLostReply = async () => {
-            loseFirstRead = false;
             disconnect.resolve();
-            await lostRead.mock.results[0]?.value;
+            await get.mock.results[0]?.value;
         };
-        if (terminalAnswer !== 'lost reply during closing') {
+        if (!afterClose) {
             await act(deliverLostReply);
             expect(hook.getCurrent().state).toBe(open);
         }
@@ -373,24 +383,44 @@ it.each([
             hook.getCurrent().reportFrameEvent({ kind: 'loaded', origin: 'https://office.example' });
             await hook.getCurrent().close();
         });
-        if (terminalAnswer === 'lost reply during closing') {
-            expect(hook.getCurrent().state).toEqual({ kind: 'closing', review: recordedReview });
-            await act(deliverLostReply);
-        } else if (terminalAnswer === 'saved') {
-            expect(hook.getCurrent().state).toEqual({ kind: 'closing', review: recordedReview });
-            await fixture.joining.promise;
+        if (terminalAnswer !== 'empty List') {
+            const closing = { kind: 'closing', review: recordedReview };
+            expect(hook.getCurrent().state).toEqual(closing);
             const requestId = await fixture.admitted.promise;
-            await act(async () => { terminal.resolve(operationSnapshot(requestId)); });
+            if (afterClose) {
+                if (terminalAnswer === 'computer removed during closing') {
+                    await act(async () => { await publishMachineInventoryForTest(fixture.input, []); });
+                }
+                await act(deliverLostReply);
+                expect(hook.getCurrent().state).toEqual(closing);
+            }
+            if (terminalAnswer === 'terminal push after two lost replies') {
+                await waitFor(() => expect(get).toHaveBeenCalledTimes(2));
+                await act(async () => {
+                    secondLost.resolve();
+                    await get.mock.results[1]?.value;
+                });
+                expect(hook.getCurrent().state).toEqual(closing);
+                expect(get).toHaveBeenCalledTimes(2);
+                await act(async () => { fixture.publish(requestId, 'document-operation'); });
+                expect(get).toHaveBeenCalledTimes(2);
+            } else {
+                await waitFor(() => expect(get).toHaveBeenCalledTimes(2));
+                await act(async () => {
+                    terminal.resolve(terminalAnswer === 'computer removed during closing' ? null : operationSnapshot(requestId));
+                });
+            }
         }
-        await waitFor(() => expect(hook.getCurrent().state).toEqual(terminalAnswer === 'saved'
-            ? { kind: 'ended', review: recordedReview, outcome: { kind: 'saved', edition: savedEdition } }
-            : { kind: 'unreachable', wasOpen: true }));
-        // Never "your file is unchanged": a save may have arrived.
-        if (terminalAnswer !== 'saved') expect(resolveConnectedEditorView(hook.getCurrent().state)).toEqual(
+        const unconfirmed = terminalAnswer === 'empty List' || terminalAnswer === 'computer removed during closing';
+        await waitFor(() => expect(hook.getCurrent().state).toEqual(unconfirmed
+            ? { kind: 'unreachable', wasOpen: true }
+            : { kind: 'ended', review: recordedReview, outcome: { kind: 'saved', edition: savedEdition } }));
+        if (unconfirmed) expect(resolveConnectedEditorView(hook.getCurrent().state)).toEqual(
             { kind: 'viewer', news: { kind: 'unconfirmed' } });
         expect(homes.requestsFor('/v1/actions/action.operations.cancel')).toHaveLength(0);
     } finally {
         disconnect.resolve();
+        secondLost.resolve();
         setRuntimeFetch((input, init) => homes.request(input, init));
         fixture.withdraw();
     }

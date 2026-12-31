@@ -220,7 +220,7 @@ export function useConnectedOfficeEditor(input: ConnectedOfficeEditorInput | nul
                 },
                 onUnavailable(code) {
                     // Once the editor has opened, a read that can't be made is no result of the editing.
-                    if (current.editorOrigin !== null || isActionOutcomeUnknownErrorCodeV1(code)) return;
+                    if (current.editorOrigin !== null) return;
                     refuse(code);
                 },
             }).then(operation => {
