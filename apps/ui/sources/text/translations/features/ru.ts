@@ -17985,6 +17985,7 @@ const runPageTranslations = { ru: {
             reviewerNotStarted: ({ reviewer }) => `${reviewer} не удалось запустить.`,
             notSaved: 'Это замечание не сохранено, поэтому решение пока нельзя записать.',
             decisionsUnavailable: 'Не удалось загрузить ваши решения.',
+            findingsUnavailable: 'Не удалось загрузить замечания.',
             followUpUnavailable: {
                 notResumable: 'Это ревью завершено; для вопросов нужно ревью, которое остаётся открытым.',
                 ended: 'Это ревью не завершилось, поэтому не принимает вопросы.',

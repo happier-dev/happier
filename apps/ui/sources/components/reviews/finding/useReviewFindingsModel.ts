@@ -51,8 +51,7 @@ import { describeReviewFollowUpFailure, type ReviewFollowUpAvailability } from '
 import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
-import { isFetchTransportFailure } from '@/sync/runtime/connectivity/transientConnectivityErrors';
-import { isHomeUnreachableFailureCode, isUncausedFailureCode, resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { isFailureOfHomeItself, isFailureToReachHome, isUncausedFailureCode, resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { buildProjectNewSessionSeed } from '@/components/projects/detail/projectRouteState';
 import { readPluginNewSessionSeedV1 } from '@/components/sessions/new/newSessionSeedComposer';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
@@ -191,11 +190,12 @@ function waitingLabelOf(members: readonly ReviewFindingsMember[]): string {
         : t('runPage.review.waitingForAnswers');
 }
 
-/** The Home never got the action: its connection said so, or the request itself was turned away before one was open. */
-function missedHome(failure: ActionExecuteFailure | null): boolean {
-    return failure !== null && (isHomeUnreachableFailureCode(failure.errorCode)
-        || isFetchTransportFailure(failure.error, failure.failureCause?.errorClass === 'TypeError'));
-}
+type FindingChoice = ReviewFindingDecision | 'reopen';
+type LostChoices = Readonly<Record<string, Readonly<{ choice: FindingChoice; cause: ActionExecuteFailure | null }>>>;
+/** A choice on one finding that wasn't saved. `retry` makes the same choice again, unless its cause asks for something else. */
+export type ReviewUnsavedChoice = Readonly<{ failure: ActionExecuteFailure | null; retry: (() => void) | null }>;
+const NO_LOST_CHOICES: LostChoices = Object.freeze({});
+const NO_UNSAVED_CHOICES: ReadonlyMap<string, ReviewUnsavedChoice> = new Map();
 
 /** One decision, reviewer conversation, and verify-and-fix model for the Run and Review surfaces. */
 export function useReviewFindingsModel<const Member extends ReviewFindingsMember>(params: Readonly<{
@@ -315,8 +315,8 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
         accountLifetime: ServerAccountScopeLifetime; reviewId: string; selection: string;
     }> & ReviewApplyPreview | null>(null);
     const [errorState, setError] = React.useState<string | ActionExecuteFailure | null>(null);
-    // A choice on one finding that wasn't saved; it can be made again as it was.
-    const [unsavedChoice, setUnsavedChoice] = React.useState<Readonly<{ rowId: string; choice: ReviewFindingDecision | 'reopen'; cause: string | ActionExecuteFailure }> | null>(null);
+    // Each stays with its finding until it is made again, made otherwise or the finding shows it.
+    const [lostChoices, setLostChoices] = React.useState(NO_LOST_CHOICES);
     const failure = typeof errorState === 'object' ? errorState : null;
     const changed = failure?.errorCode === REVIEW_APPLY_FINDINGS_CHANGED_V1
         ? ReviewApplyFindingsChangedDetailsV1Schema.safeParse(failure.details).data : undefined;
@@ -331,13 +331,18 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
         setError(failure ?? fallback);
         return failure;
     }, []);
-    const recordUnsavedChoice = React.useCallback((rowId: string, choice: ReviewFindingDecision | 'reopen', error?: unknown) => {
-        const cause = recordFailure(error) ?? t('runPage.review.couldNotSaveChoice');
-        setUnsavedChoice({ rowId, choice, cause });
-    }, [recordFailure]);
-    /** Once the Home answers again, "can't reach this Home" is no longer true; what it didn't keep is still undecided. */
+    const recordLostChoice = React.useCallback((rowId: string, choice: FindingChoice, error?: unknown) => {
+        const cause = readActionFailureEnvelope(error) ?? readActionFailureEnvelope(error instanceof Error ? error.cause : null);
+        setLostChoices(current => ({ ...current, [rowId]: { choice, cause } }));
+    }, []);
+    const forgetLostChoice = React.useCallback((rowId: string) => setLostChoices(current => {
+        if (!(rowId in current)) return current;
+        const { [rowId]: _made, ...others } = current;
+        return others;
+    }), []);
+    /** Once the Home answers again, "can't reach this Home" is no longer true. */
     const dismissHomeUnreachable = React.useCallback(() => setError(current =>
-        typeof current === 'object' && missedHome(current) ? null : current), []);
+        typeof current === 'object' && isFailureToReachHome(current) ? null : current), []);
     const [isApplying, setIsApplying] = React.useState(false);
     const implementationInteraction = React.useRef(false);
     const [pendingApply, setPendingApply] = React.useState<(Readonly<{
@@ -412,55 +417,60 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
 
     const decide = React.useCallback((rowId: string, decision: ReviewFindingDecision) => {
         if (!canActRef.current) return;
+        // A choice the person has made otherwise since is no longer theirs to make again.
+        const notSaved = (commentId: string, error?: unknown) => {
+            const later = pendingRef.current[commentId];
+            if (later === undefined || later === decision) recordLostChoice(rowId, decision, error);
+        };
         const root = rootById.get(rowId);
         if (root) {
             if (readReviewFindingDecision(root.reviewTriageStatus, root.state, pendingRef.current[root.id]) === decision) return;
             setError(null);
+            forgetLostChoice(rowId);
             fireAndForget(onDecideComment({ comment: root }, decision).then(saved => {
-                if (!saved) recordUnsavedChoice(rowId, decision);
-            }).catch(error => { recordUnsavedChoice(rowId, decision, error); }), { tag: 'useReviewFindingsModel.decide' });
+                if (!saved) notSaved(root.id);
+            }).catch(error => { notSaved(root.id, error); }), { tag: 'useReviewFindingsModel.decide' });
             return;
         }
         const row = rowById.get(rowId);
         if (!row) return;
         setError(null);
+        forgetLostChoice(rowId);
         // A merged row's decision is recorded on every reviewer's comment for it.
         const decidedIds = new Set<string>();
         for (const source of row.sources) {
             if (!source.comment || sourceDecision(source, pendingRef.current) === decision) continue;
             if (decidedIds.has(source.comment.id)) continue;
-            decidedIds.add(source.comment.id);
+            const commentId = source.comment.id;
+            decidedIds.add(commentId);
             fireAndForget(
                 onDecideComment({ comment: source.comment, runId: source.member.runId }, decision).then((saved) => {
-                    if (!saved) recordUnsavedChoice(rowId, decision);
-                }).catch(error => { recordUnsavedChoice(rowId, decision, error); }),
+                    if (!saved) notSaved(commentId);
+                }).catch(error => { notSaved(commentId, error); }),
                 { tag: 'useReviewFindingsModel.decide' },
             );
         }
-    }, [onDecideComment, recordUnsavedChoice, rootById, rowById]);
+    }, [forgetLostChoice, onDecideComment, recordLostChoice, rootById, rowById]);
 
     const { onReopenComment, onUndoDecision } = params;
     const undoDecision = React.useCallback(async (rowId: string, expectedServerRevision: number): Promise<boolean> => {
         if (!canActRef.current || !onUndoDecision || !rootById.has(rowId)) return false;
         setError(null);
+        forgetLostChoice(rowId);
         try {
             return await onUndoDecision(rowId, expectedServerRevision);
         } catch (error) {
             recordFailure(error);
             return false;
         }
-    }, [onUndoDecision, recordFailure, rootById]);
+    }, [forgetLostChoice, onUndoDecision, recordFailure, rootById]);
     const reopen = React.useCallback((rowId: string) => {
         const root = rootById.get(rowId);
         if (!root || !canActRef.current || !onReopenComment) return;
         setError(null);
-        fireAndForget(onReopenComment({ comment: root }).catch(error => { recordUnsavedChoice(rowId, 'reopen', error); }), { tag: 'useReviewFindingsModel.reopen' });
-    }, [onReopenComment, recordUnsavedChoice, rootById]);
-    // Any later failure or action replaces it. A refusal with a cause of its own needs something else than the same again.
-    const choiceNotSaved = unsavedChoice && errorState === unsavedChoice.cause ? unsavedChoice : null;
-    const retryChoice = choiceNotSaved && (typeof choiceNotSaved.cause === 'string' || missedHome(choiceNotSaved.cause) || isUncausedFailureCode(choiceNotSaved.cause.errorCode))
-        ? () => choiceNotSaved.choice === 'reopen' ? reopen(choiceNotSaved.rowId) : decide(choiceNotSaved.rowId, choiceNotSaved.choice) : null;
-
+        forgetLostChoice(rowId);
+        fireAndForget(onReopenComment({ comment: root }).catch(error => { recordLostChoice(rowId, 'reopen', error); }), { tag: 'useReviewFindingsModel.reopen' });
+    }, [forgetLostChoice, onReopenComment, recordLostChoice, rootById]);
     const bulkDecide = React.useCallback(async (rowIds: readonly string[], decision: ReviewTriageStatus): Promise<ReviewFindingBulkDecisionResult> => {
         const ids = [...new Set(rowIds)];
         if (!canActRef.current || !params.onBulkDecideComments) return { updated: [], failed: ids };
@@ -1110,6 +1120,19 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
         return retained;
     }, [baseRowViews, canAct, pending, rootById, rowById]);
 
+    // The Home can have kept a choice whose reply was lost: a finding that shows the choice has nothing to say. A refusal
+    // with a cause of its own needs something else than the same again.
+    const unsavedChoiceByRowId = React.useMemo(() => {
+        const unsaved = rowViews.flatMap((row): readonly (readonly [string, ReviewUnsavedChoice])[] => {
+            const lost = lostChoices[row.rowId];
+            if (!lost || (lost.choice === 'reopen' ? !row.fixed : row.decision === lost.choice)) return [];
+            const { choice, cause } = lost;
+            return [[row.rowId, { failure: cause, retry: cause === null || isFailureToReachHome(cause) || isFailureOfHomeItself(cause) || isUncausedFailureCode(cause.errorCode)
+                ? () => choice === 'reopen' ? reopen(row.rowId) : decide(row.rowId, choice) : null }]];
+        });
+        return unsaved.length > 0 ? new Map(unsaved) : NO_UNSAVED_CHOICES;
+    }, [decide, lostChoices, reopen, rowViews]);
+
     const createTask = React.useCallback(async (rowIds: readonly string[]): Promise<boolean> => {
         if (!canActRef.current) return false;
         const draft = buildReviewFindingTaskDraft(baseRowViews, rowIds);
@@ -1176,10 +1199,10 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
         approval: followUpExecution.approval,
         error,
         failure,
-        /** `error` was a choice on one finding that wasn't saved: the same choice again, unless its cause asks for something else. */
-        unsavedChoice: choiceNotSaved ? { retry: retryChoice } : null,
+        /** The choices that weren't saved, each at its finding. */
+        unsavedChoiceByRowId,
         /** The last action found no Home to answer it. */
-        failedToReachHome: missedHome(failure),
+        failedToReachHome: isFailureToReachHome(failure),
         dismissHomeUnreachable,
     };
 }

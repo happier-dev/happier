@@ -17945,6 +17945,7 @@ const runPageTranslations = { de: {
             reviewerNotStarted: ({ reviewer }) => `${reviewer} konnte nicht starten.`,
             notSaved: 'Dieser Befund wurde nicht gespeichert und kann noch keine Entscheidung aufnehmen.',
             decisionsUnavailable: 'Deine Entscheidungen konnten nicht geladen werden.',
+            findingsUnavailable: 'Die Befunde konnten nicht geladen werden.',
             followUpUnavailable: {
                 notResumable: 'Diese Prüfung ist beendet; Rückfragen brauchen eine Prüfung, die offen bleibt.',
                 ended: 'Diese Prüfung wurde nicht abgeschlossen und nimmt keine Rückfragen an.',

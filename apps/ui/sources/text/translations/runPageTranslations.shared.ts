@@ -108,6 +108,7 @@ export type RunPageTranslations = Readonly<{
         reviewerNotStarted: (params: Reviewer) => string;
         notSaved: string;
         decisionsUnavailable: string;
+        findingsUnavailable: string;
         followUpUnavailable: Readonly<{
             notResumable: string;
             ended: string;
@@ -240,6 +241,7 @@ export const runPageTranslationsEnglish = { en: {
             reviewerNotStarted: ({ reviewer }) => `${reviewer} couldn’t start.`,
             notSaved: 'This finding wasn’t saved, so it can’t take a decision yet.',
             decisionsUnavailable: 'Couldn’t load your decisions.',
+            findingsUnavailable: 'Couldn’t load the findings.',
             followUpUnavailable: {
                 notResumable: 'This review ended; follow-ups need a review that stays open.',
                 ended: 'This review didn’t finish, so it can’t take follow-ups.',

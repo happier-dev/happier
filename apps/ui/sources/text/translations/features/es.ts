@@ -17843,6 +17843,7 @@ const runPageTranslations = { es: {
             reviewerNotStarted: ({ reviewer }) => `${reviewer} no pudo empezar.`,
             notSaved: 'Este hallazgo no se guardó, así que aún no admite una decisión.',
             decisionsUnavailable: 'No se pudieron cargar tus decisiones.',
+            findingsUnavailable: 'No se pudieron cargar los hallazgos.',
             followUpUnavailable: {
                 notResumable: 'Esta revisión terminó; las preguntas necesitan una revisión que siga abierta.',
                 ended: 'Esta revisión no terminó bien, así que no admite preguntas.',

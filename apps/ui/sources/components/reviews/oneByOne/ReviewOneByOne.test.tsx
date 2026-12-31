@@ -29,9 +29,10 @@ vi.mock('@/sync/runtime/orchestration/connectionManager', async (importOriginal)
   return { ...actual, getAppliedActiveServerSnapshot: () => getActiveServerSnapshot(),
     getAppliedActiveServerId: () => getActiveServerSnapshot().serverId, isAppliedActiveServerRuntimeAvailable: () => true };
 });
+let width = 390;
 installSessionFilesViewBoundaries({
   platformOS: 'web',
-  reactNativeOverrides: { useWindowDimensions: () => ({ width: 390, height: 844, scale: 2, fontScale: 1 }) },
+  reactNativeOverrides: { useWindowDimensions: () => ({ width, height: 844, scale: 2, fontScale: 1 }) },
 });
 await prepareSessionFilesViewTestkit();
 const { ReviewDetailHost } = await import('@/components/reviews/detail/ReviewDetailHost');
@@ -41,6 +42,7 @@ afterEach(async () => {
   standardCleanup();
   await fixture?.dispose();
   fixture = undefined;
+  width = 390;
 });
 
 const FINDINGS = [
@@ -79,6 +81,9 @@ async function openReview(reviewId: string, withSecondRound = false,
   let answers = true;
   let losesReply = false;
   let refuses = false;
+  let refusesSaves = false;
+  let losesReads = 0;
+  let reads = 0;
   let projectRows: Parameters<typeof createPlainProjectAccountRowListFixture>[0] = {};
   const open = await createSessionFilesViewFixture({ serverUrl: `https://${reviewId}.test`, request: async (url, init) => {
     if (!answers) throw new TypeError('Failed to fetch');
@@ -88,6 +93,8 @@ async function openReview(reviewId: string, withSecondRound = false,
     if (path === '/v1/reviews/history/list') return Response.json({ matches: [] });
     if (refuses && path.startsWith('/v1/reviews')) return Response.json({ error: 'forbidden' }, { status: 403 });
     if (path === '/v1/reviews/comments') {
+      reads += 1;
+      if (losesReads > 0) { losesReads -= 1; throw new TypeError('Failed to fetch'); }
       const selected = requestUrl.searchParams.get('commentIds');
       const ids: string[] | null = selected ? JSON.parse(selected) : null;
       return Response.json({ items: [...stored.values()].filter(item => !ids || ids.includes(item.structural.id)), cursor: null });
@@ -97,6 +104,7 @@ async function openReview(reviewId: string, withSecondRound = false,
       return comment ? Response.json({ comment }) : Response.json({}, { status: 404 });
     }
     if (path.endsWith('/mutations/prepare')) {
+      if (refusesSaves) return Response.json({ error: 'database_transaction_conflict_exhausted', statusCode: 503 }, { status: 503 });
       const request = ReviewCommentPrepareMutationRequestV1Schema.parse(JSON.parse(String(init?.body)));
       const { mutation } = request;
       const ids = mutation.actionId === 'reviews.comments.bulkTransition' ? mutation.input.commentIds
@@ -167,11 +175,11 @@ async function openReview(reviewId: string, withSecondRound = false,
   const dropHome = () => { answers = false; };
   const reread = async () => act(async () => publishHomeAccountChange(open.scope.serverId, undefined, { changeKinds: ['artifact'], artifactKinds: ['review.v1'] }));
   let show: (id: string) => void = () => {};
-  function Page(props: { oneByOne: boolean }) {
+  function Page(props: { oneByOne: boolean; focus?: string }) {
     const [id, setId] = React.useState(reviewId);
     show = setId;
     const shown = React.useMemo(() => id === reviewId ? artifact : artifactOf(id), [id]);
-    return <ReviewDetailHost artifact={shown} bodyState="ready" onRetry={() => {}} roundOrdinal={1} oneByOne={props.oneByOne} />;
+    return <ReviewDetailHost artifact={shown} bodyState="ready" onRetry={() => {}} roundOrdinal={1} oneByOne={props.oneByOne} focusThreadId={props.focus} />;
   }
   /** The Home stores the next answer, and the connection breaks before its reply is back. */
   const loseNextReply = () => { losesReply = true; };
@@ -194,7 +202,8 @@ async function openReview(reviewId: string, withSecondRound = false,
     open.artifacts.replaceStoredRow({ ...open.artifacts.read('instructions')!, ownerAccountId: 'bob' });
     open.artifacts.seedAccountGrant('instructions', 'alice', 'view');
   };
-  return { haveProject, instructions, takeInstructionsAway, mutations: () => saves, showOther: async (id: string) => act(async () => show(id)), reread, loseNextReply, refuse, decision, pushChangesFromAnotherPerson, setHomeAnswers, dropHome, render: (oneByOne: boolean) => open.render(<Page oneByOne={oneByOne} />) };
+  return { haveProject, instructions, takeInstructionsAway, mutations: () => saves, showOther: async (id: string) => act(async () => show(id)), reread, loseNextReply, refuse, decision, pushChangesFromAnotherPerson, setHomeAnswers, dropHome, render: (oneByOne: boolean, focus?: string) => open.render(<Page oneByOne={oneByOne} focus={focus} />),
+    refuseSaves: (next: boolean) => { refusesSaves = next; }, loseReads: (count: number) => { losesReads = count; reads = 0; }, reads: () => reads };
 }
 
 it('walks the undecided findings, stops after the blockers and goes on there when it is opened again', async () => {
@@ -565,5 +574,114 @@ it('offers nothing to keep when the reviewed folder is no Project here', async (
   const screen = await leaveAll(review, ['should-one']);
   expect(screen.findHostByTestId('review-one:rest')).not.toBeNull();
   expect(screen.findHostByTestId('review-one:leave-kind')).toBeNull();
+  await screen.unmount();
+});
+
+const NOT_SAVED = 'review-findings:choice-not-saved';
+const expectWithin = (screen: { findAllHostsByTestId: (id: string) => { parent: unknown }[] }, place: string, count = 1) => {
+  const said = screen.findAllHostsByTestId(NOT_SAVED);
+  expect(said).toHaveLength(count);
+  const places = said.map(node => {
+    for (let at = node as { parent: unknown; props?: { testID?: string } } | null; at; at = at.parent as typeof at) if (at.props?.testID === place) return place;
+    return 'elsewhere';
+  });
+  expect(places).toContain(place);
+};
+
+it.each([
+  { name: 'in the list', wide: 1440, press: 'review-finding-triage:blocker-two:reject', place: 'review-finding:blocker-two' },
+  { name: 'on its own page', wide: 390, press: 'review-detail:decision:reject', place: 'review-detail:finding-page' },
+])('says $name that the connection lost a choice, and still says it after the Home answers', async ({ name, wide, press, place }) => {
+  width = wide;
+  const review = await openReview(`choice-lost-${name.replaceAll(' ', '-')}`);
+  const screen = await review.render(false, 'blocker-two');
+  await vi.waitFor(() => expect(screen.findHostByTestId(press)).not.toBeNull());
+  review.dropHome();
+  await screen.pressByTestIdAsync(press);
+  await vi.waitFor(() => expectWithin(screen, place));
+  await review.setHomeAnswers(false);
+  // The page names the unreachable Home once; the finding says only what became of its choice.
+  await vi.waitFor(() => expect(screen.findAllHostsByTestId('home-unreachable')).toHaveLength(1));
+  expectWithin(screen, place);
+  expect(screen.getTextContent()).not.toContain(t('settingsPlugins.targetSelection.unreachableThisHome'));
+  expect(screen.findHostByTestId('review-detail:comments-retry')).toBeNull();
+
+  await review.setHomeAnswers(true);
+  await vi.waitFor(() => expect(screen.findHostByTestId('home-unreachable')).toBeNull());
+  expectWithin(screen, place);
+  // Nothing was sent again by itself.
+  expect(review.mutations()).toBe(0);
+  await screen.pressByTestIdAsync('review-findings:choice-retry');
+  await vi.waitFor(() => expect(review.decision('blocker-two')).toBe('reject'));
+  await vi.waitFor(() => expect(screen.findHostByTestId(NOT_SAVED)).toBeNull());
+  await screen.unmount();
+});
+
+it('says each choice the Home refused to save at its own finding, opened or not, until the person chooses otherwise', async () => {
+  width = 1440;
+  const review = await openReview('choice-refused');
+  const screen = await review.render(false, 'blocker-one');
+  const decide = (id: string, decision: string) => screen.pressByTestIdAsync(`review-finding-triage:${id}:${decision}`);
+  const toggle = (id: string) => screen.pressByTestIdAsync(`review-finding-toggle:${id}`);
+  await vi.waitFor(() => expect(screen.findHostByTestId('review-finding-triage:blocker-one:reject')).not.toBeNull());
+  review.refuseSaves(true);
+  await decide('blocker-one', 'reject');
+  await vi.waitFor(() => expectWithin(screen, 'review-finding:blocker-one'));
+  await toggle('blocker-two');
+  await vi.waitFor(() => expect(screen.findHostByTestId('review-finding-triage:blocker-two:reject')).not.toBeNull());
+  await decide('blocker-two', 'defer');
+  await vi.waitFor(() => expectWithin(screen, 'review-finding:blocker-two', 2));
+  review.refuseSaves(false);
+  await decide('blocker-two', 'accept');
+  await vi.waitFor(() => expect(review.decision('blocker-two')).toBe('accept'));
+  await vi.waitFor(() => expect(screen.findAllHostsByTestId(NOT_SAVED)).toHaveLength(1));
+  expect(review.decision('blocker-one')).not.toBe('reject');
+  await screen.unmount();
+});
+
+it('names the finding whose choice was lost while the next card is shown', async () => {
+  const review = await openReview('walk-choice-refused');
+  const screen = await review.render(true);
+  await vi.waitFor(() => expect(screen.findHostByTestId('review-one:card:blocker-one')).not.toBeNull());
+  review.refuseSaves(true);
+  await screen.pressByTestIdAsync('review-one:accept');
+  await vi.waitFor(() => expect(screen.findHostByTestId('review-one:card:blocker-two')).not.toBeNull());
+  await vi.waitFor(() => expect(screen.findAllHostsByTestId(NOT_SAVED)).toHaveLength(1));
+  expect(screen.getTextContent()).toContain(FINDINGS[0][2]);
+  review.refuseSaves(false);
+  await screen.pressByTestIdAsync('review-findings:choice-retry');
+  await vi.waitFor(() => expect(review.decision('blocker-one')).toBe('accept'));
+  await vi.waitFor(() => expect(screen.findHostByTestId(NOT_SAVED)).toBeNull());
+  await screen.unmount();
+});
+
+it('reads the findings again by itself once after the connection lost them, and otherwise says in words what is missing', async () => {
+  width = 1440;
+  const review = await openReview('read-lost');
+  const screen = await review.render(false, 'blocker-one');
+  await vi.waitFor(() => expect(screen.findHostByTestId('review-finding-triage:blocker-one:reject')).not.toBeNull());
+  review.dropHome();
+  await review.reread();
+  await review.setHomeAnswers(false);
+  await vi.waitFor(() => expect(screen.findHostByTestId('home-unreachable')).not.toBeNull());
+  expect(screen.findHostByTestId('review-detail:comments-retry')).toBeNull();
+  await review.setHomeAnswers(true);
+  await vi.waitFor(() => {
+    expect(screen.findHostByTestId('home-unreachable')).toBeNull();
+    expect(screen.findHostByTestId('review-detail:comments-retry')).toBeNull();
+  });
+  // A Home that answers but keeps losing this read is the person's to ask again; the opened finding stays.
+  review.loseReads(99);
+  await review.reread();
+  await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('runPage.review.findingsUnavailable')));
+  const settle = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 600)); });
+  await settle();
+  const asked = review.reads();
+  await settle();
+  expect(review.reads()).toBe(asked);
+  expect(screen.findHostByTestId('review-finding-triage:blocker-one:reject')).not.toBeNull();
+  review.loseReads(0);
+  await screen.pressByTestIdAsync('review-detail:comments-retry');
+  await vi.waitFor(() => expect(screen.findHostByTestId('review-detail:comments-retry')).toBeNull());
   await screen.unmount();
 });

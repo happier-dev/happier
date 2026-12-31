@@ -17833,6 +17833,7 @@ const runPageTranslations = { 'zh-Hans': {
             reviewerNotStarted: ({ reviewer }) => `${reviewer} 无法开始。`,
             notSaved: '这条发现未保存，暂时无法记录决定。',
             decisionsUnavailable: '无法加载你的决定。',
+            findingsUnavailable: '无法加载发现。',
             followUpUnavailable: {
                 notResumable: '此审查已结束；提问需要保持开启的审查。',
                 ended: '此审查未完成，因此无法接受提问。',

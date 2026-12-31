@@ -17893,6 +17893,7 @@ const runPageTranslations = { ja: {
             reviewerNotStarted: ({ reviewer }) => `${reviewer}を開始できませんでした。`,
             notSaved: 'この指摘は保存されていないため、まだ判断を記録できません。',
             decisionsUnavailable: '判断を読み込めませんでした。',
+            findingsUnavailable: '指摘を読み込めませんでした。',
             followUpUnavailable: {
                 notResumable: 'このレビューは終了しています。質問するには開いたままのレビューが必要です。',
                 ended: 'このレビューは完了しなかったため、質問を受け付けません。',

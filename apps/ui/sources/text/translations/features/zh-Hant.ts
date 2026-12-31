@@ -17854,6 +17854,7 @@ const runPageTranslations = { 'zh-Hant': {
             reviewerNotStarted: ({ reviewer }) => `${reviewer} 無法開始。`,
             notSaved: '這條發現未儲存，暫時無法記錄決定。',
             decisionsUnavailable: '無法載入你的決定。',
+            findingsUnavailable: '無法載入發現。',
             followUpUnavailable: {
                 notResumable: '此審查已結束；提問需要保持開啟的審查。',
                 ended: '此審查未完成，因此無法接受提問。',

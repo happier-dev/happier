@@ -17980,6 +17980,7 @@ const runPageTranslations = { fr: {
             reviewerNotStarted: ({ reviewer }) => `${reviewer} n’a pas pu démarrer.`,
             notSaved: 'Ce constat n’a pas été enregistré ; il ne peut pas encore recevoir de décision.',
             decisionsUnavailable: 'Impossible de charger tes décisions.',
+            findingsUnavailable: 'Impossible de charger les constats.',
             followUpUnavailable: {
                 notResumable: 'Cette relecture est terminée ; les questions exigent une relecture qui reste ouverte.',
                 ended: 'Cette relecture ne s’est pas terminée ; elle n’accepte pas de questions.',

@@ -17944,6 +17944,7 @@ const runPageTranslations = { ca: {
             reviewerNotStarted: ({ reviewer }) => `${reviewer} no ha pogut començar.`,
             notSaved: 'Aquesta troballa no s’ha desat, així que encara no pot rebre cap decisió.',
             decisionsUnavailable: 'No s’han pogut carregar les teves decisions.',
+            findingsUnavailable: 'No s’han pogut carregar les troballes.',
             followUpUnavailable: {
                 notResumable: 'Aquesta revisió ha acabat; les preguntes necessiten una revisió que es mantingui oberta.',
                 ended: 'Aquesta revisió no ha acabat bé, així que no admet preguntes.',

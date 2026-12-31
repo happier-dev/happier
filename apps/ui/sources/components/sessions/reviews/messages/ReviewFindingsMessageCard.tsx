@@ -444,6 +444,7 @@ function ReviewFindingsCardContent(props: ReviewFindingsMessageCardProps & Reado
                                     decisionDisabled={!row.decidable}
                                     decisionNote={commentsComplete && !row.decidable ? t('runPage.review.notSaved') : null}
                                     onDecide={model.onDecide}
+                                    unsavedChoice={model.unsavedChoiceByRowId.get(row.rowId)}
                                     followUp={row.followUp}
                                     threadEntries={row.threadEntries}
                                     pendingQuestion={model.pendingQuestionByRowId[row.rowId] ?? null}

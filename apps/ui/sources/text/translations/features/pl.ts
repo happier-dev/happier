@@ -17975,6 +17975,7 @@ const runPageTranslations = { pl: {
             reviewerNotStarted: ({ reviewer }) => `Nie udało się uruchomić: ${reviewer}.`,
             notSaved: 'Ta uwaga nie została zapisana, więc nie można jeszcze podjąć decyzji.',
             decisionsUnavailable: 'Nie udało się wczytać twoich decyzji.',
+            findingsUnavailable: 'Nie udało się wczytać uwag.',
             followUpUnavailable: {
                 notResumable: 'Ta recenzja się zakończyła; pytania wymagają recenzji, która pozostaje otwarta.',
                 ended: 'Ta recenzja się nie zakończyła, więc nie przyjmuje pytań.',

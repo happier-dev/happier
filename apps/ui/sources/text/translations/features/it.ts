@@ -17952,6 +17952,7 @@ const runPageTranslations = { it: {
             reviewerNotStarted: ({ reviewer }) => `${reviewer} non è riuscito a partire.`,
             notSaved: 'Questo rilievo non è stato salvato, quindi non può ancora ricevere una decisione.',
             decisionsUnavailable: 'Impossibile caricare le tue decisioni.',
+            findingsUnavailable: 'Impossibile caricare i rilievi.',
             followUpUnavailable: {
                 notResumable: 'Questa revisione è terminata; le domande richiedono una revisione che resti aperta.',
                 ended: 'Questa revisione non è terminata, quindi non accetta domande.',

@@ -205,6 +205,18 @@ export function isHomeUnreachableFailureCode(code: unknown): boolean {
         || code === 'transport_unavailable';
 }
 
+/** The Home never got the action: its connection said so, or the request itself was turned away before one was open. */
+export function isFailureToReachHome(failure: Readonly<{ errorCode: string; error: string; failureCause?: Readonly<{ errorClass?: string | null }> | undefined }> | null | undefined): boolean {
+    return failure != null && (isHomeUnreachableFailureCode(failure.errorCode)
+        || isFetchTransportFailure(failure.error, failure.failureCause?.errorClass === 'TypeError'));
+}
+
+/** The Home answered that it couldn't do this now (a 5xx): nothing about the request was wrong, so the same can be asked again. */
+export function isFailureOfHomeItself(failure: Readonly<{ details?: unknown; failureCause?: Readonly<{ httpStatus?: number | null }> | undefined }>): boolean {
+    const status = asRecord(failure.details)?.httpStatus ?? failure.failureCause?.httpStatus;
+    return typeof status === 'number' && status >= 500;
+}
+
 /** The Machine itself did not answer: its daemon is offline or its socket is gone. */
 export function isMachineUnreachableFailureCode(code: unknown): boolean {
     return code === 'machine_unavailable' || code === 'machine_unreachable' || code === 'machine_offline' || code === 'machine_socket_unavailable'
