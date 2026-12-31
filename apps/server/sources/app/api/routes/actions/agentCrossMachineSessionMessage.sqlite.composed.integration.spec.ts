@@ -1,3 +1,5 @@
+import { createSessionTurnLifecycle } from '@happier-dev/agent-session-host/sessionTurnLifecycle';
+import { readStoredSessionTurnAuthorityInput } from '@/app/session/turns/parseSessionTurnState';
 import { resolveNativeSteerAuthority } from '@happier-dev/agent-session-host/nativeSessionInput';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -32,6 +34,8 @@ import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER } from '@happier-dev/pro
 import { deriveSessionInputActionRequestAttributionV1, OTHER_PERSON_MACHINE_REACH_ERROR_V1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { COMPOSER_EXPRESSION_ATTACHMENT_V1 } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
+import { FILE_REVIEW_NOTE_KIND, formatFileReviewNoteV1 } from '@happier-dev/protocol/messages/structured/fileReviewNoteV1';
+import { withParticipantRecipientV1 } from '@happier-dev/protocol/messages/structured/participantMessageV1';
 import { HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1 } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { buildAccountStoredContentCompatibilitySocketAuthV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
@@ -61,7 +65,7 @@ import { setSessionFollowSource, observePendingSessionFollowForDestinationInTx }
 import { setSessionManager } from '@/app/session/follow/sessionManagerService';
 import { materializeNextPendingMessage } from '@/app/session/pending/materializeNextPendingMessage';
 import { readPendingCollectionRights, samePendingCollectionRights } from '@/app/session/pending/pendingSessionMessageCollection';
-import { blockPendingDelivery, resolveAcceptedPendingDelivery, updatePendingRequestedAction } from '@/app/session/pending/pendingMessageService';
+import { blockPendingDelivery, enqueuePendingMessage, resolveAcceptedPendingDelivery, updatePendingRequestedAction } from '@/app/session/pending/pendingMessageService';
 import { captureSqlTelemetry } from '@/utils/sqlTelemetry';
 import { VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY } from '@/app/api/socket/machineSocketInstallationProof';
 import {
@@ -90,6 +94,7 @@ import { bootstrapAccountSettingsContext } from '../../../../../../cli/src/setti
 import { createApiSessionSocketStub, resolveApiSessionSocketDefaultAck } from '../../../../../../cli/src/testkit/backends/apiSessionSocketHarness';
 import { createPlainSessionFixture } from '../../../../../../cli/src/testkit/backends/sessionFixtures';
 import { registerPermissionModeMessageQueueBinding } from '../../../../../../cli/src/agent/runtime/permissions/bindModeQueue';
+import { createPermissionModeQueueState } from '../../../../../../cli/src/agent/runtime/createPermissionModeQueueState';
 import { MessageQueue2 } from '../../../../../../cli/src/agent/runtime/modeMessageQueue';
 import type { PermissionModeQueuedPrompt, PermissionModeQueuedPromptMode } from '../../../../../../cli/src/agent/runtime/permissions/queuedPrompt';
 import { UserMessageSchema, type UserMessage } from '../../../../../../cli/src/api/types';
@@ -106,6 +111,8 @@ import { prepareExternalActionRequesterAccountAuthorizationResult } from '../../
 import { projectSessionActionIssuerRefusal } from '../../../../../../cli/src/api/externalActionIssuerRefusal';
 import { createActionToolExecutorBridge } from '../../../../../../cli/src/agent/tools/happierTools/createActionToolExecutorBridge';
 import type { AgentRuntimeDaemonServiceRequestV1 } from '../../../../../../cli/src/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
+import { createSessionAccountActionExecutor } from '../../../../../../cli/src/mcp/runtime/createSessionAccountActionExecutor';
+import { createSessionDaemonAuthorityFixture } from '../../../../../../cli/src/mcp/runtime/sessionDaemonAuthority.testkit';
 import { createDaemonSessionAccountActionExecutor } from '../../../../../../cli/src/daemon/agentRuntime/createDaemonSessionAccountActionExecutor';
 import { readMachineSelectorIds } from '../../../../../../cli/src/daemon/externalActions/reconcileExternalActionTarget';
 import * as installationStore from '../../../../../../cli/src/daemon/identity/store';
@@ -208,7 +215,7 @@ describe('Agent Session message to a Session on another Machine', () => {
           operationProtocolCapabilitiesRevision: 1,
         },
       });
-      return { ...machine, installationId: machine.installationId!, keys };
+      return { ...machine, installationId: machine.installationId!, keys, machineKey };
     };
     const createSession = async (
       owner: string,
@@ -276,8 +283,8 @@ describe('Agent Session message to a Session on another Machine', () => {
     const m1 = await createMachine(account.id, 'm1');
     const m2 = options?.sameMachine ? m1 : await createMachine(account.id, 'm2');
     const foreignMachine = await createMachine(otherAccount.id, 'foreign');
-    const s1 = await createSession(options?.borrowedSource ? otherAccount.id : account.id, m1,
-      accountKeys ? nacl.randomBytes(32) : null);
+    const sourceSessionKey = accountKeys ? nacl.randomBytes(32) : null;
+    const s1 = await createSession(options?.borrowedSource ? otherAccount.id : account.id, m1, sourceSessionKey);
     if (options?.borrowedSource) {
       await db.machineGrant.create({ data: { principalKind: 'account', machineId: m1.id,
         accountId: otherAccount.id, accessLevel: 'view', createdByAccountId: account.id } });
@@ -395,7 +402,8 @@ describe('Agent Session message to a Session on another Machine', () => {
     const admissions: unknown[] = [];
     const machineClient = new ApiMachineClient(token, {
       id: m1.id,
-      encryptionMode: 'plain',
+      ...(m1.machineKey ? { encryptionMode: 'e2ee' as const, encryptionKey: m1.machineKey, encryptionVariant: 'dataKey' as const }
+        : { encryptionMode: 'plain' as const }),
       metadata: null,
       metadataVersion: 0,
       daemonState: null,
@@ -437,7 +445,8 @@ describe('Agent Session message to a Session on another Machine', () => {
     const senderToken = options?.borrowedSource
       ? await auth.createToken(s1.accountId, undefined, { signIn: { none: 'readiness' }, kind: 'terminal', authority: 'account_automation' })
       : token;
-    const senderCredentials = { token: senderToken, encryption: null };
+    const senderCredentials = { token: senderToken, encryption: accountKeys
+      ? { type: 'dataKey' as const, publicKey: accountKeys.publicKey, machineKey: accountKeys.secretKey } : null };
     const execute = createDaemonSessionAccountActionExecutor({
       serverId,
       serverHttpBaseUrl,
@@ -463,9 +472,14 @@ describe('Agent Session message to a Session on another Machine', () => {
             machineId,
             sourceMachineId: m1.id,
             accountId: s1.accountId,
-            accountEncryptionMode: 'plain',
+            accountEncryptionMode: options?.borrowedSource ? 'plain' : mode,
             tokenEpochHint: options?.borrowedSource ? otherAccount.tokenEpoch : account.tokenEpoch,
             token: senderToken,
+            ...(senderCredentials.encryption ? {
+              credentials: senderCredentials,
+              actionCrypto: { material: senderCredentials.encryption,
+                writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At: null }) },
+            } : {}),
             serverId,
             serverIdentityId: homeId,
             serverHttpBaseUrl,
@@ -590,6 +604,10 @@ describe('Agent Session message to a Session on another Machine', () => {
       app,
       serverHttpBaseUrl,
       enqueueCollectionMachineInput,
+      firstActClientCrypto: (source: boolean) => ({
+        encryption: senderCredentials.encryption,
+        key: source ? sourceSessionKey : sessionKey,
+      }),
       async enqueueEncryptedCollectionOriginal(options?: { reply?: SessionPendingEnqueueByMachineRequestV1['reply'] }) {
         if (!sessionKey) throw new Error('A ciphertext original needs the receiving Session data key');
         const host = buildTrustedHostSessionInputAdmissionV1('agent');
@@ -616,6 +634,9 @@ describe('Agent Session message to a Session on another Machine', () => {
         const localId = options?.localId ?? crypto.randomUUID();
         const [targetSession, targetMachine] = options?.reverse ? [s1, m1] : [s2, m2];
         const admission = options?.admission ?? (source ? buildTrustedHostSessionInputAdmissionV1('agent') : undefined);
+        const original = admission ? buildProtectedSessionInputTextRecordV1({ text, admission })
+          : { role: 'user', content: { type: 'text', text } };
+        const targetKey = options?.reverse ? sourceSessionKey : sessionKey;
         const response = await app.inject({
           method: 'POST', url: `/v2/sessions/${targetSession.id}/pending`,
           headers: { authorization: `Bearer ${callerToken}`, 'x-happier-account-stored-content-protocol': '4',
@@ -624,8 +645,8 @@ describe('Agent Session message to a Session on another Machine', () => {
             requestedAction: { v: 1, kind: 'enqueue' },
             ...(source ? { mayWait: true } : {}),
             ...(options?.reply ? { reply: options.reply } : {}),
-            content: { t: 'plain', v: admission ? buildProtectedSessionInputTextRecordV1({ text, admission })
-              : { role: 'user', content: { type: 'text', text } } } },
+            content: targetKey ? { t: 'encrypted', c: encodeBase64(encryptWithDataKey(original, targetKey)) }
+              : { t: 'plain', v: original } },
         });
         expect(response.statusCode, response.body).toBe(200);
         expect(response.json()).toMatchObject({ didWrite: true });
@@ -671,7 +692,8 @@ describe('Agent Session message to a Session on another Machine', () => {
         return callIn({ ...witness, agentStartCaller: { kind: 'session', sessionId,
           starterDepth: 0, turnDepth: 0 } }, actionId, input, sessionId);
       },
-      async dispatchReceiverFollow(sourceSessionId: string) {
+      async dispatchReceiverFollow(sourceSessionId: string, reverse = false) {
+        const [destination, machine] = reverse ? [s1, m1] : [s2, m2];
         const channel = await createRequesterCurrentnessSocketHarness();
         const signal = new AbortController();
         const followToken = await auth.createToken(account.id, undefined, {
@@ -679,7 +701,7 @@ describe('Agent Session message to a Session on another Machine', () => {
         });
         const dispatcher = createSessionFollowOccurrenceDispatcher({
           accountId: account.id, credentials: { token: followToken, encryption: null },
-          serverId: homeId, serverHttpBaseUrl, machineId: m2.id, installationId: m2.installationId,
+          serverId: homeId, serverHttpBaseUrl, machineId: machine.id, installationId: machine.installationId,
           signal: signal.signal, isCurrent: async () => true, isPersonalCurrent: () => false,
           subscribeInvalidation: () => () => {}, resolveSourceKeyContext: async () => null,
           dispatchPersonal: async () => {},
@@ -688,9 +710,9 @@ describe('Agent Session message to a Session on another Machine', () => {
           const { observations } = await inTx(tx => observePendingSessionFollowForDestinationInTx(tx, {
             principal: { kind: 'destination_runtime', destinationRuntimeAccountId: account.id,
               authentication: createPresentUserSessionAccessAuthentication() },
-            destinationSessionId: s2.id,
+            destinationSessionId: destination.id,
           }));
-          await dispatcher.dispatchReceiverRange({ destinationSessionId: s2.id, sourceSessionId,
+          await dispatcher.dispatchReceiverRange({ destinationSessionId: destination.id, sourceSessionId,
             observations: observations.filter(row => 'sourceSessionId' in row) });
         } finally {
           signal.abort();
@@ -1004,6 +1026,485 @@ describe('Agent Session message to a Session on another Machine', () => {
     }
   }
 
+  async function connectFirstActAgent(
+    f: Awaited<ReturnType<typeof journey>>,
+    publisher: Awaited<ReturnType<typeof registerCollectionPublisher>>,
+    active = false,
+    beforeTurnPublication?: () => Promise<'publish' | 'reject'>,
+  ) {
+    const { encryption, key } = f.firstActClientCrypto(publisher.sessionId === f.s1.id);
+    const credentials = { token: await auth.createToken(f.account.id, undefined, {
+      signIn: 'new', kind: 'account', authority: 'present_user',
+    }), encryption, credentialProvenance: 'stored_session' as const };
+    const features = { status: 'ready' as const, features: FeaturesResponseSchema.parse(
+      (await f.app.inject({ method: 'GET', url: '/v1/features' })).json(),
+    ) };
+    const machineId = publisher.publisherAuthority.machineId;
+    const agentState = active ? { capabilities: { inFlightSteerAvailable: true } } : null;
+    const agentStateVersion = active ? (await db.session.update({
+      where: { id: publisher.sessionId },
+      data: { agentState: key ? encodeBase64(encryptWithDataKey(agentState, key)) : JSON.stringify(agentState),
+        agentStateVersion: { increment: 1 } },
+      select: { agentStateVersion: true },
+    })).agentStateVersion : 0;
+    let claim: unknown;
+    let claimInput: unknown;
+    let settlement: unknown;
+    const messages: UserMessage[] = [];
+    const socket = createApiSessionSocketStub({ connected: true, emitWithAck: async (event, input) => {
+      if (event === 'pending-materialize-next') {
+        claimInput = input;
+        claim = await publisher.requestThroughSocket(event, input);
+        return claim;
+      }
+      if (event === SESSION_PENDING_ADMISSION_SETTLEMENT_EVENT_V1) {
+        settlement = await publisher.requestThroughSocket(event, input);
+        return settlement;
+      }
+      if (event === 'session-turn-mutation' && beforeTurnPublication) {
+        if (await beforeTurnPublication() === 'reject') return { result: 'error', code: 'concurrent_interactive_runs_limit' };
+        return await publisher.requestThroughSocket(event, input);
+      }
+      return resolveApiSessionSocketDefaultAck(event, input);
+    } });
+    const fixture = createPlainSessionFixture({
+      id: publisher.sessionId, metadata: createTestMetadata({ machineId }),
+      latestTurnStatus: active ? 'in_progress' : null,
+      latestTurnStatusObservedAt: Date.now(),
+      agentState, agentStateVersion,
+    });
+    const client = new ApiSessionClient(credentials.token, key
+      ? { ...fixture, encryptionMode: 'e2ee', encryptionKey: key, encryptionVariant: 'dataKey' }
+      : fixture, {
+      localMachineId: machineId, metadataAuthority: { kind: 'owner', credentials },
+      durableMutationDeliveryInitiallyActive: false,
+      actionsSettingsProvider: createActionSettingsProvider({ credentials }),
+      getServerFeaturesSnapshot: () => features,
+      transport: {
+        serverId: await getOrCreateServerIdentityId(), serverUrl: f.serverHttpBaseUrl,
+        createAccountUpdatesSocket: () => createApiSessionSocketStub({ connected: true }),
+        createSessionSocketTransport: () => ({ socket, transport: createSocketTransportAdapter(socket) }),
+      },
+    });
+    try {
+      await new Promise<void>(resolve => client.once('session-sync-server-contract', resolve));
+      client.onUserMessage(message => { messages.push(message); });
+      return {
+        client,
+        messages,
+        async claim(marker?: string) {
+          claim = undefined;
+          settlement = undefined;
+          const result = await client.materializeNextPendingMessageSafely({
+            deliveryTiming: 'after_foreground_ready', collectAfterMinutes: 0,
+            ...(marker ? { togetherTurn: { localId: marker, signal: new AbortController().signal } } : {}),
+          });
+          expect(claim, JSON.stringify(result)).toBeDefined();
+          if (marker) expect(claimInput).toMatchObject({
+            foregroundState: 'active_steerable', togetherWithLocalId: marker,
+          });
+          return { claim, settlement, claimInput };
+        },
+        close: () => client.close(),
+      };
+    } catch (error) {
+      await client.close();
+      throw error;
+    }
+  }
+
+  function firstActTurn(publisher: Awaited<ReturnType<typeof registerCollectionPublisher>>, input: Pick<UserMessage, 'localId'>) {
+    if (!input.localId) throw new Error('The CLI did not give the Agent its input id');
+    const inputId = input.localId;
+    const turnId = randomUUID();
+    const lifecycle = createSessionTurnLifecycle({
+      session: {
+        sessionId: publisher.sessionId,
+        enqueueSessionTurnMutation: async mutation => {
+          if (mutation.action === 'begin') {
+            expect(mutation).toMatchObject({ currentAuthorityInputId: inputId });
+            expect(mutation).not.toHaveProperty('startingInputId');
+          }
+          expect(await publisher.requestThroughSocket('session-turn-mutation', mutation)).toMatchObject({
+            result: 'success', applied: true,
+          });
+        },
+      },
+      classifyTurnFailure: () => { throw new Error('The Agent stand-in did not report a failure'); },
+      readCurrentTurnInput: () => ({ inputId, turnId }),
+    });
+    return {
+      inputId, turnId,
+      async start() {
+        lifecycle.beginHandedOverTurn(turnId);
+        await lifecycle.drainHomeLifecycle();
+      },
+      async finish() {
+        lifecycle.observeRuntimeEvent({ kind: 'turn-complete', sessionId: publisher.sessionId, turnId,
+          sequence: 1, emittedAtMs: Date.now() });
+        await lifecycle.drainHomeLifecycle();
+      },
+      close: () => lifecycle.dispose(),
+    };
+  }
+
+  it.each([
+    ['plain', 'idle'], ['e2ee', 'idle'], ['plain', 'running'], ['e2ee', 'running'],
+    ['plain', 'other turn'], ['e2ee', 'other turn'],
+    ['plain', 'older turn'], ['plain', 'another input'], ['plain', 'colleague'], ['plain', 'visitor'],
+  ] as const)('settles an Agent first-act send (%s, %s)', async (mode, receiverState) => {
+    const f = await journey(mode, { sameMachine: false, allowAgentSend: true });
+    const close: Array<() => void | Promise<void>> = [];
+    try {
+      const source = await registerCollectionPublisher(f, true);
+      const destination = await registerCollectionPublisher(f);
+      const sender = await connectFirstActAgent(f, source);
+      close.push(sender.close);
+      async function claimTurn(cause?: 'colleague' | 'visitor') {
+        const message = 'Check the schedule';
+        let opening: string;
+        if (cause === 'visitor') {
+          opening = randomUUID();
+          // Substitute the authenticated Embed context at the HTTP boundary.
+          // Home still admits the input, writes its receipt, and settles it through the CLI claim.
+          expect(await enqueuePendingMessage({
+            actorUserId: f.account.id, sessionId: source.sessionId, localId: opening, messageRole: 'user',
+            targetMachineId: f.m1.id,
+            authentication: { ...createPresentUserSessionAccessAuthentication(), sentByEmbedVisitor: { sentByEmbedVisitor: true } },
+            requestedAction: { v: 1, kind: 'enqueue' },
+            content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: message } } },
+          })).toMatchObject({ ok: true, didWrite: true });
+        } else {
+          if (cause === 'colleague') await grantSharedCollectionAccess(f, source.sessionId);
+          opening = await f.enqueueCollectionHttpInput(null, message, { reverse: true,
+            ...(cause === 'colleague' ? { personAccountId: f.foreign.accountId } : {}),
+          });
+        }
+        expect((await sender.claim()).claim).toMatchObject({ didMaterialize: true, message: { localId: opening, providerAction: 'send' } });
+        const input = sender.messages.at(-1);
+        expect(input).toMatchObject({ localId: opening, content: { text: 'Check the schedule' } });
+        if (!input) throw new Error('The Agent did not receive the opening');
+        const turn = firstActTurn(source, input);
+        close.push(turn.close);
+        await turn.start();
+        const row = await db.sessionMessage.findUniqueOrThrow({ where: {
+          sessionId_localId: { sessionId: source.sessionId, localId: turn.inputId },
+        } });
+        expect(row).toMatchObject({ acceptedTurnId: null, turnStartWitnessId: null });
+        if (cause === 'colleague') expect(row.inputAdmissionReceipt).toMatchObject({ actorAccountId: f.foreign.accountId });
+        if (cause === 'visitor') expect(row.inputAdmissionReceipt).toMatchObject({ actorAccountId: f.account.id, sentByEmbedVisitor: true });
+        const stored = await db.sessionTurn.findUniqueOrThrow({ where: {
+          sessionId_turnId: { sessionId: source.sessionId, turnId: turn.turnId },
+        } });
+        expect(readStoredSessionTurnAuthorityInput(stored.transcriptAnchorsJson))
+          .toMatchObject({ localId: turn.inputId, turnId: turn.turnId });
+        return { turn, seq: row.seq };
+      }
+      const first = await claimTurn(receiverState === 'colleague' || receiverState === 'visitor' ? receiverState : undefined);
+      let sending = first;
+      let claimed = first;
+      if (receiverState === 'other turn' || receiverState === 'older turn' || receiverState === 'another input') {
+        expect(await resolveAcceptedPendingDelivery({ ...source, localId: first.turn.inputId,
+          // Clear the delivery queue without recording a Turn against the input in the input-only mismatch case.
+          ...(receiverState === 'another input' ? {} : { acceptedTurn: { kind: 'newTurn', turnId: first.turn.turnId } }),
+        })).toMatchObject({ ok: true, didResolve: true });
+        if (receiverState === 'another input') {
+          expect(await db.sessionMessage.findUniqueOrThrow({ where: {
+            sessionId_localId: { sessionId: source.sessionId, localId: first.turn.inputId },
+          } })).toMatchObject({ acceptedTurnId: null, turnStartWitnessId: null });
+        }
+        await first.turn.finish();
+        const latest = await claimTurn();
+        if (receiverState === 'older turn') claimed = latest;
+        else sending = latest;
+      }
+      let marker: string | undefined;
+      if (receiverState === 'running') {
+        const idle = await connectFirstActAgent(f, destination);
+        close.push(idle.close);
+        marker = await f.enqueueCollectionHttpInput(null, 'Start working');
+        expect((await idle.claim()).claim).toMatchObject({ didMaterialize: true, message: { localId: marker } });
+        const [opening] = idle.messages;
+        if (!opening) throw new Error('The receiver Agent did not receive the opening');
+        const running = firstActTurn(destination, opening);
+        close.push(running.close);
+        await running.start();
+        expect(await resolveAcceptedPendingDelivery({ ...destination, localId: marker,
+          acceptedTurn: { kind: 'newTurn', turnId: running.turnId } })).toMatchObject({ ok: true, didResolve: true });
+        await idle.close();
+      }
+      const receiver = await connectFirstActAgent(f, destination, receiverState === 'running');
+      close.push(receiver.close);
+      const message = 'The schedule is ready';
+      const sent = await f.sendForTurn({
+        turnId: sending.turn.turnId, inputId: claimed.turn.inputId,
+        userMessageSeq: claimed.seq, userMessageSeqs: [claimed.seq],
+      }, { sessionId: destination.sessionId, message });
+      expect(sent, JSON.stringify({ sent, refusals: f.requests.filter(request => request.status >= 400) }))
+        .toMatchObject({ ok: true, result: { status: 'accepted' } });
+      // One sender ends without writing or acknowledging provider acceptance.
+      if (receiverState === 'idle') await sending.turn.finish();
+      const { claim, settlement, claimInput } = await receiver.claim(marker);
+      if (receiverState !== 'idle' && receiverState !== 'running') {
+        expect(settlement).toMatchObject({ result: { status: 'rejected', code: 'session_input_invalid' } });
+        expect(receiver.messages).toEqual([]);
+        expect(await f.pending(destination.sessionId)).toEqual(expect.arrayContaining([
+          expect.objectContaining({ status: 'discarded', discardedReason: 'session_input_invalid' }),
+        ]));
+      } else {
+        const pending = (await f.pending(destination.sessionId)).map(row => ({
+          localId: row.localId, status: row.status, requestedAction: row.requestedAction,
+          discardedReason: row.discardedReason,
+        }));
+        expect(claim, JSON.stringify({ claim, claimInput, pending })).toMatchObject({ ok: true, didMaterialize: true, message: {
+          providerAction: receiverState === 'running' ? 'steer' : 'send',
+        } });
+        expect(settlement, JSON.stringify(settlement)).toMatchObject({ result: { status: 'accepted' } });
+        expect(receiver.messages).toMatchObject([{ content: { text: message } }]);
+      }
+    } finally {
+      for (const teardown of close.reverse()) await teardown();
+      await f.close();
+    }
+  });
+
+  it.each([
+    'colleague quiet Follow', 'owner only', 'visitor note', 'earlier turn', 'Run',
+  ] as const)('marks a first-act message for its claimed context (%s)', async context => {
+    const f = await journey('plain', { sameMachine: false, allowAgentSend: true });
+    const close: Array<() => void | Promise<void>> = [];
+    try {
+      const source = await registerCollectionPublisher(f, true);
+      let sender = await connectFirstActAgent(f, source);
+      close.push(sender.close);
+      const createPromptQueue = (session: ApiSessionClient) => createPermissionModeQueueState({
+        session, agentTargetKey: 'agent:happier.agent.codex/codex', initialPermissionMode: 'default',
+      }).messageQueue;
+      let messageQueue = createPromptQueue(sender.client);
+      const expectsMark = context === 'colleague quiet Follow' || context === 'visitor note';
+      let contextId: string | undefined;
+      if (context === 'colleague quiet Follow' || context === 'earlier turn') {
+        await grantSharedCollectionAccess(f, source.sessionId);
+        await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: f.foreign.id,
+          createdByAccountId: f.foreign.accountId, accountId: f.account.id, accessLevel: 'view', canApprovePermissions: false } });
+        expect(await setSessionFollowSource({ accountId: f.foreign.accountId, sourceSessionId: f.foreign.id,
+          destinationSessionId: source.sessionId, policy: { preset: 'quiet' },
+          authentication: createPresentUserSessionAccessAuthentication() })).toMatchObject({ ok: true });
+        const reportId = randomUUID();
+        await db.sessionMessage.create({ data: { sessionId: f.foreign.id, localId: reportId, seq: 1,
+          messageRole: 'event',
+          content: { t: 'plain', v: { role: 'agent', content: { type: 'event', id: reportId,
+            data: { type: 'worker-report', summary: 'Quiet Follow update' } } } },
+          transcriptObservationProvenance: { kind: 'non_dependent', source: 'external' } } });
+        await db.session.update({ where: { id: f.foreign.id }, data: { seq: 1 } });
+        await f.dispatchReceiverFollow(f.foreign.id, true);
+        const [quiet] = await f.pending(source.sessionId);
+        expect(quiet?.inputAdmissionReceipt).toMatchObject({
+          followDeliveryV1: { delivery: 'next_turn' }, followSetByAnotherPerson: true,
+        });
+        if (!quiet) throw new Error('Home did not queue the Follow');
+        contextId = quiet.localId;
+      } else if (context === 'visitor note') {
+        contextId = randomUUID();
+        const payload = { action: 'discard' as const, paths: ['src/app.ts'] };
+        // Substitute the authenticated Embed context at the same admission boundary as the visitor opening test.
+        expect(await enqueuePendingMessage({
+          actorUserId: f.account.id, sessionId: source.sessionId, localId: contextId, messageRole: 'user',
+          targetMachineId: f.m1.id,
+          authentication: { ...createPresentUserSessionAccessAuthentication(), sentByEmbedVisitor: { sentByEmbedVisitor: true } },
+          requestedAction: { v: 1, kind: 'enqueue' }, nextTurnNote: FILE_REVIEW_NOTE_KIND,
+          content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: formatFileReviewNoteV1(payload) },
+            meta: { happier: { kind: FILE_REVIEW_NOTE_KIND, payload } } } },
+        })).toMatchObject({ ok: true, didWrite: true });
+        expect((await f.pending(source.sessionId))[0]?.inputAdmissionReceipt).toMatchObject({
+          actorAccountId: f.account.id, sentByEmbedVisitor: true,
+        });
+      } else if (context === 'Run') {
+        await grantSharedCollectionAccess(f, source.sessionId);
+        const runId = randomUUID();
+        const localId = randomUUID();
+        expect(await enqueuePendingMessage({
+          actorUserId: f.foreign.accountId, sessionId: source.sessionId, localId, messageRole: 'user',
+          targetMachineId: f.m1.id, targetExecutionRunId: runId,
+          authentication: createPresentUserSessionAccessAuthentication(),
+          requestedAction: { v: 1, kind: 'enqueue' },
+          content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Check the Run' },
+            meta: withParticipantRecipientV1({}, { kind: 'execution_run', runId }) } },
+        })).toMatchObject({ ok: true, didWrite: true });
+        expect(await materializeNextPendingMessage({ ...source, ...readyForPending, targetExecutionRunId: runId,
+          expectedSidechainId: randomUUID() })).toMatchObject({ ok: true, didMaterialize: true, message: { localId } });
+        expect((await f.pending(source.sessionId))[0]).toMatchObject({
+          localId, status: 'queued', deliveryState: 'delivering', targetExecutionRunId: runId,
+          inputAdmissionReceipt: { actorAccountId: f.foreign.accountId },
+        });
+      }
+
+      if (contextId) {
+        expect((await sender.claim()).claim).toMatchObject({ didMaterialize: true, message: { localId: contextId } });
+        expect(messageQueue.getContextOnlyMessages()).toMatchObject([{ localId: contextId }]);
+      }
+      async function claimOwner(retainedId?: string) {
+        const ownerId = await f.enqueueCollectionHttpInput(null, 'Check the schedule', { reverse: true });
+        const { claim, claimInput } = await sender.claim();
+        expect(claim).toMatchObject({ didMaterialize: true, message: { localId: ownerId } });
+        if (retainedId) expect(claimInput).toMatchObject({ retainedContext: { localIds: [retainedId] } });
+        expect(messageQueue.size()).toBe(1);
+        const batch = await messageQueue.waitForMessagesAndGetAsString();
+        if (!batch) throw new Error('The Agent did not receive an input');
+        expect(batch.message.localId).toBe(ownerId);
+        return batch.message;
+      }
+      if (context === 'earlier turn' && contextId) {
+        const earlier = firstActTurn(source, await claimOwner(contextId));
+        close.push(earlier.close);
+        await earlier.start();
+        for (const localId of [contextId, earlier.inputId]) {
+          expect(await resolveAcceptedPendingDelivery({ ...source, localId,
+            acceptedTurn: { kind: 'newTurn', turnId: earlier.turnId } })).toMatchObject({ ok: true, didResolve: true });
+          expect(await db.sessionMessage.findUniqueOrThrow({ where: {
+            sessionId_localId: { sessionId: source.sessionId, localId },
+          } })).toMatchObject({ acceptedTurnId: earlier.turnId });
+        }
+        await earlier.finish();
+        // Settlement was driven through Home directly. Rejoin with a fresh CLI queue for the next turn.
+        sender = await connectFirstActAgent(f, source);
+        close.push(sender.close);
+        messageQueue = createPromptQueue(sender.client);
+        contextId = undefined;
+      }
+      const prompt = await claimOwner(contextId);
+      if (contextId) {
+        if (context === 'visitor note') expect(prompt.fileReviewNoteContext).toMatchObject([{ localId: contextId }]);
+        else expect(prompt.followDeliveries).toMatchObject([{ localInputId: contextId }]);
+        expect(await f.pending(source.sessionId)).toEqual(expect.arrayContaining([
+          expect.objectContaining({ localId: contextId, status: 'queued', deliveryState: 'delivering', targetExecutionRunId: null }),
+        ]));
+      }
+      const turn = firstActTurn(source, prompt);
+      close.push(turn.close);
+      await turn.start();
+      const opening = await db.sessionMessage.findUniqueOrThrow({ where: {
+        sessionId_localId: { sessionId: source.sessionId, localId: turn.inputId },
+      } });
+      expect(opening.acceptedTurnId).toBeNull();
+
+      const destination = await registerCollectionPublisher(f);
+      const receiver = await connectFirstActAgent(f, destination);
+      close.push(receiver.close);
+      const message = 'The schedule is ready';
+      expect(await f.sendForTurn({
+        turnId: turn.turnId, inputId: turn.inputId, userMessageSeq: opening.seq, userMessageSeqs: [opening.seq],
+      }, { sessionId: destination.sessionId, message })).toMatchObject({ ok: true, result: { status: 'accepted' } });
+      expect((await receiver.claim()).settlement).toMatchObject({ result: { status: 'accepted' } });
+      const [delivered] = receiver.messages;
+      expect(delivered).toMatchObject({ content: { text: message } });
+      if (!delivered?.localId) throw new Error('The receiver Agent did not receive the message');
+      const stored = await db.sessionMessage.findUniqueOrThrow({ where: {
+        sessionId_localId: { sessionId: destination.sessionId, localId: delivered.localId },
+      } });
+      expect(stored.inputAdmissionReceipt).not.toBeNull();
+      if (expectsMark) expect(stored.inputAdmissionReceipt).toMatchObject({ followSetByAnotherPerson: true });
+      else expect(stored.inputAdmissionReceipt).not.toHaveProperty('followSetByAnotherPerson');
+    } finally {
+      for (const teardown of close.reverse()) await teardown();
+      await f.close();
+    }
+  });
+
+  it.each(['publish', 'reject', 'cancel'] as const)('settles a first-act Action after the blocked Turn begin (%s)', async outcome => {
+    await withConfiguredDaemonTestHome({ prefix: 'first-act-publication-' }, async () => {
+      const f = await journey('plain', { sameMachine: false, allowAgentSend: true });
+      const offered = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<'publish' | 'reject'>();
+      const readPublication = Promise.withResolvers<void>();
+      const cancellation = new AbortController();
+      const close: Array<() => void | Promise<void>> = [];
+      try {
+        const source = await registerCollectionPublisher(f, true);
+        const destination = await registerCollectionPublisher(f);
+        const sender = await connectFirstActAgent(f, source, false, () => {
+          offered.resolve();
+          return release.promise;
+        });
+        close.push(sender.close);
+        const inputId = await f.enqueueCollectionHttpInput(null, 'Check the schedule', { reverse: true });
+        expect((await sender.claim()).claim).toMatchObject({ didMaterialize: true, message: { localId: inputId } });
+        const openingId = sender.messages.at(-1)?.localId;
+        if (!openingId) throw new Error('The Agent did not receive the opening');
+        const turnId = randomUUID();
+        const lifecycle = createSessionTurnLifecycle({
+          session: sender.client,
+          classifyTurnFailure: () => { throw new Error('The Agent stand-in did not report a failure'); },
+          readCurrentTurnInput: () => ({ inputId: openingId, turnId }),
+        });
+        close.push(() => lifecycle.dispose());
+        await sender.client.activateDurableMutationDelivery();
+        lifecycle.beginHandedOverTurn(turnId);
+        await offered.promise;
+        const turnKey = { sessionId_turnId: { sessionId: source.sessionId, turnId } };
+        expect(await db.sessionTurn.findUnique({ where: turnKey })).toBeNull();
+
+        const daemon = await createSessionDaemonAuthorityFixture({
+          sessionId: source.sessionId,
+          execute: async operation => {
+            const stored = await db.sessionTurn.findUnique({ where: turnKey });
+            return { ok: true, result: { authorityInput: readStoredSessionTurnAuthorityInput(stored?.transcriptAnchorsJson) ?? null,
+              witness: operation.witness } };
+          },
+        });
+        close.push(daemon.close);
+        const row = await db.sessionMessage.findUniqueOrThrow({ where: {
+          sessionId_localId: { sessionId: source.sessionId, localId: openingId },
+        } });
+        const client = {
+          sessionId: source.sessionId,
+          getServerBinding: () => sender.client.getServerBinding(),
+          rpcHandlerManager: sender.client.rpcHandlerManager,
+          updateMetadata: sender.client.updateMetadata.bind(sender.client),
+          getActiveTurnAdmissionWitness: () => ({ turnId, inputId: openingId,
+            userMessageSeq: row.seq, userMessageSeqs: [row.seq],
+            agentStartCaller: { kind: 'session' as const, sessionId: source.sessionId, starterDepth: 0, turnDepth: 0 },
+          }),
+          readTurnStartPublication: (id: string) => {
+            const publication = sender.client.readTurnStartPublication(id);
+            if (publication) readPublication.resolve();
+            return publication;
+          },
+        };
+        const executor = createSessionAccountActionExecutor({ client, base: {
+          execute: async () => { throw new Error('Expected the daemon Send path'); },
+        } });
+        const action = executor.execute('session.message.send', { sessionId: destination.sessionId, message: 'The schedule is ready' },
+          { surface: 'agent', signal: cancellation.signal });
+        close.push(async () => { await action; });
+        expect(await Promise.race([
+          readPublication.promise.then(() => 'waiting for Home'),
+          action.then(result => ({ dispatchedBeforeHome: result })),
+        ])).toBe('waiting for Home');
+        expect(daemon.actionRequestCount).toBe(0);
+        if (outcome === 'cancel') {
+          cancellation.abort();
+          await expect(action).resolves.toMatchObject({ ok: false, errorCode: 'cancelled' });
+        } else {
+          release.resolve(outcome);
+          if (outcome === 'publish') {
+            await expect(action).resolves.toMatchObject({ ok: true, result: {
+              authorityInput: { localId: inputId, turnId }, witness: { inputId, turnId },
+            } });
+          } else {
+            await expect(action).resolves.toMatchObject({ ok: false, errorCode: 'concurrent_interactive_runs_limit' });
+          }
+        }
+        expect(daemon.actionRequestCount).toBe(outcome === 'publish' ? 1 : 0);
+      } finally {
+        release.resolve('publish');
+        try {
+          for (const teardown of close.reverse()) await teardown();
+        } finally { await f.close(); }
+      }
+    });
+  });
+
   async function enqueueTogetherQuestion(f: Awaited<ReturnType<typeof journey>>) {
     const sourceSession = { sourceSessionId: f.s1.id, sourceTurnId, sourceInputId, via: 'action' } as const;
     const mode = 'return';
@@ -1013,9 +1514,9 @@ describe('Agent Session message to a Session on another Machine', () => {
     }) }, { reply: { mode, sourceSession } });
   }
 
-  async function grantSharedCollectionAccess(f: Awaited<ReturnType<typeof journey>>) {
+  async function grantSharedCollectionAccess(f: Awaited<ReturnType<typeof journey>>, sessionId = f.s2.id) {
     await db.sessionGrant.create({
-      data: { principalKind: 'account', sessionId: f.s2.id, createdByAccountId: f.account.id,
+      data: { principalKind: 'account', sessionId, createdByAccountId: f.account.id,
         accountId: f.foreign.accountId, accessLevel: 'edit', canApprovePermissions: true },
     });
   }

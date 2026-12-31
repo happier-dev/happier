@@ -118,6 +118,7 @@ export type HappyMcpSessionClient = {
     /** Host-stamped Run caller, independent of confirmation/active-turn UI state. */
     getAgentStartRunCaller?(): import('@/session/actions/resolveCliAgentStartContextV1').AgentStartRunCallerBinding | null;
     getActiveTurnPermissionWitness?(): RuntimeActiveTurnPermissionWitness | null | undefined;
+    readTurnStartPublication?: import('@/api/session/sessionClient').ApiSessionClient['readTurnStartPublication'];
     /** Full host admission identity for the existing authenticated daemon channel. */
     getActiveTurnAdmissionWitness?(): import('@/plugins/runtime/invocation/services/types').AgentInvocationTurnAdmissionWitness | null;
     returnedFollowAnswers?: Pick<import('@/agent/runtime/session/follow/returnedFollowAnswers').ReturnedFollowAnswers, 'wrapActionExecutor'>;

@@ -1,3 +1,5 @@
+import { SessionTurnPublicationRejectedError } from '@happier-dev/agent-session-host/sessionTurnPublication';
+import { raceWithAbort } from '@happier-dev/cli-common/plugins/http';
 import { actionTargetUnavailable as sessionActionTargetUnavailable } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createHash, randomUUID } from 'node:crypto';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
@@ -267,6 +269,20 @@ export function createSessionAccountActionExecutor(params: Readonly<{
             executionRun?.runId, executionRun?.occurrenceId, browserRequest.data.automationRequestId,
             computeActionInputApprovalDigestV1(actionId, browserRequest.data)])).digest('hex')
           : context?.actionRequestId ?? randomUUID();
+      if (actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1) {
+        const publication = params.client.readTurnStartPublication?.(hostWitness.turnId);
+        if (publication) {
+          try {
+            await raceWithAbort(publication, signal);
+          } catch (error) {
+            if (signal?.aborted) return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
+            if (error instanceof SessionTurnPublicationRejectedError) {
+              return { ok: false, errorCode: error.failureCause.code, error: error.message, details: error.failureCause };
+            }
+            return { ok: false, errorCode: 'session_input_source_authority_mismatch', error: 'session_input_source_authority_mismatch' };
+          }
+        }
+      }
       try {
         const response = await dispatchAgentRuntimeDaemonServiceRequestForCurrentRunner({
           authority: { happyHomeDir: configuration.happyHomeDir, publicReleaseRing: configuration.publicReleaseRing,

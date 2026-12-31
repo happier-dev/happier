@@ -149,7 +149,7 @@ import {
 import { resolveEncryptionWriteRejectionCode, type EncryptionPolicyRejectionCode } from "@/app/session/encryptionRejectionCodes";
 import { inPendingQueuePositionTx, peekNextPendingQueuePosition, reserveNextPendingQueuePosition } from "@/app/session/pending/reserveNextPendingQueuePosition";
 import { endSessionUsageLimitWaitInTx } from '@/app/session/metadata/sessionUsageLimitWait';
-import { parseStoredSessionRuntimeIssue, parseStoredSessionTurnTranscriptAnchors } from '@/app/session/turns/parseSessionTurnState';
+import { parseStoredSessionRuntimeIssue, parseStoredSessionTurnTranscriptAnchors, readStoredSessionTurnAuthorityInput } from '@/app/session/turns/parseSessionTurnState';
 import { acquireSessionAccountCursorLocksInTx } from "@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx";
 import { parseSessionMessageRole, readSuppliedMessageRole, resolveSessionMessageRole } from "@/app/session/messageRole/resolveSessionMessageRole";
 import { hasExactCurrentPublisherAuthorityInTx, readExactCurrentPublisherSessionInTx, type HomeSessionPublisherAuthority } from "@/app/session/pending/hasExactCurrentPublisherAuthorityInTx";
@@ -3317,21 +3317,20 @@ async function validateInputSettlementDomainFactsInTx(params: Readonly<{
         });
         if (!source) return { ok: false };
         let sourceTurnInitiator: string | undefined;
+        let sourceTurnAnchors: string | null | undefined;
         if (params.targetExecutionRunId === null && source.accountId === params.accountId) {
             const sourceTurn = await params.tx.sessionTurn.findUnique({ where: { sessionId_turnId: {
                 sessionId: sourceSession.sourceSessionId, turnId: sourceSession.sourceTurnId,
-            } }, select: { initiator: true } });
+            } }, select: { initiator: true, transcriptAnchorsJson: true } });
             if (!sourceTurn) return { ok: false };
             sourceTurnInitiator = sourceTurn.initiator;
+            sourceTurnAnchors = sourceTurn.transcriptAnchorsJson;
         }
-        // A Follow delivery got this fact when it was admitted. The receiver's own reports read it from its receipt.
-        askedByAnotherPerson = params.targetExecutionRunId === null && !followDelivery && (source.accountId !== params.accountId
-            || await isOwnWorkAskedByColleagueInTx(params.tx, { accountId: params.accountId,
-                sourceSessionId: sourceSession.sourceSessionId, turnId: sourceSession.sourceTurnId }));
         // Foreign causes use only the receiving side's existing facts. In
         // particular a private source Run need not manufacture a SessionTurn.
         // Exact Run targets have their own lifecycle and no Session allowance.
         if (params.targetExecutionRunId === null && source.accountId !== params.accountId) {
+            askedByAnotherPerson = !followDelivery;
             exchangeRoot = await readReceiverAutonomousExchangeRootInTx(params.tx, {
                 accountId: params.accountId, sessionId: params.targetSessionId,
             }) ?? { sessionId: params.targetSessionId, localId: params.localId };
@@ -3340,7 +3339,7 @@ async function validateInputSettlementDomainFactsInTx(params: Readonly<{
                 ? await params.tx.sessionMessage.findMany({
                     where: { sessionId: sourceSession.sourceSessionId,
                         localId: sourceSession.sourceInputId },
-                    select: AUTONOMOUS_EXCHANGE_SOURCE_INPUT_SELECT,
+                    select: { ...AUTONOMOUS_EXCHANGE_SOURCE_INPUT_SELECT, replyProgress: true },
                 })
                 : await params.tx.sessionMessage.findMany({
                     where: { sessionId: sourceSession.sourceSessionId,
@@ -3356,6 +3355,9 @@ async function validateInputSettlementDomainFactsInTx(params: Readonly<{
                 sourceSessionId: sourceSession.sourceSessionId,
                 actorAccountId: params.accountId,
                 expectedTurnId: sourceSession.sourceTurnId,
+                ...(sourceSession.sourceInputId ? {
+                    currentAuthorityInput: readStoredSessionTurnAuthorityInput(sourceTurnAnchors),
+                } : {}),
                 sourceInputs,
             });
             if (resolved.status === 'colleague') {
@@ -3370,6 +3372,13 @@ async function validateInputSettlementDomainFactsInTx(params: Readonly<{
                     sourceSessionId: sourceSession.sourceSessionId, sourceTurnId: sourceSession.sourceTurnId });
                 return { ok: false, failureCause: projectActionFailureCauseV1(undefined, 'session.input.follow_source_turn_root'), holdReason: 'session_input_target_unavailable' };
             } else exchangeRoot = resolved.root;
+            // A Follow delivery already received this fact at admission.
+            if (!followDelivery) {
+                askedByAnotherPerson = await isOwnWorkAskedByColleagueInTx(params.tx, {
+                    accountId: params.accountId, sourceSessionId: sourceSession.sourceSessionId, turnId: sourceSession.sourceTurnId,
+                    includeClaimedInputs: Boolean(sourceSession.sourceInputId) && sourceInputs[0]?.acceptedTurnId === null,
+                });
+            }
         }
     }
     const returnedAnswer = runDelivery ? undefined : params.validation?.returnedAnswer;
