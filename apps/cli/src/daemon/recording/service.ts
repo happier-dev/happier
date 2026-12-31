@@ -223,6 +223,7 @@ export type BrowserRecordingCaptureStartInput<R extends RecordingSession = Brows
 export type BrowserRecordingCaptureStopInput<R extends RecordingSession = BrowserRecordingSessionV1> = Readonly<{
   recordingId: string;
   recording: R;
+  onSourceStopped?(): void;
 }>;
 
 export type BrowserRecordingCaptureDiscardInput<R extends RecordingSession = BrowserRecordingSessionV1> = Readonly<{
@@ -238,6 +239,7 @@ export type BrowserRecordingRuntimeStopInput = Readonly<{
   navigationGenerationEnd?: number;
   expiresAtMs?: number;
   automatic?: true;
+  onSourceStopped?(): void;
 }>;
 
 export type BrowserRecordingRuntimeCancelInput = Readonly<{
@@ -333,7 +335,7 @@ export function createRecordingDaemonService<R extends RecordingSession, S exten
     readonly releaseCustody?: () => Promise<void>;
     terminal?:
       | Readonly<{ kind: 'discard'; result: Promise<BrowserRecordingRuntimeTerminalResult<R>> }>
-      | Readonly<{ kind: 'stop'; result: Promise<BrowserRecordingRuntimeStopResult<R>> }>;
+      | Readonly<{ kind: 'stop'; result: Promise<BrowserRecordingRuntimeStopResult<R>>; sourceStopped: Promise<void> }>;
     durationTimer?: ReturnType<typeof setTimeout>;
   }>();
 
@@ -493,7 +495,7 @@ export function createRecordingDaemonService<R extends RecordingSession, S exten
   }
 
   const failedStopResults = new Map<string, BrowserRecordingRuntimeStopResult<R>>();
-  type FinalizeInput = Pick<BrowserRecordingRuntimeStopInput, 'expiresAtMs' | 'navigationGenerationEnd' | 'automatic'>
+  type FinalizeInput = Pick<BrowserRecordingRuntimeStopInput, 'expiresAtMs' | 'navigationGenerationEnd' | 'automatic' | 'onSourceStopped'>
     & Readonly<{ sourceEnded?: true }>;
 
   function finalizeRecording(
@@ -519,17 +521,23 @@ export function createRecordingDaemonService<R extends RecordingSession, S exten
     if (active.terminal?.kind === 'discard') {
       return active.terminal.result.then(terminalInProgress);
     }
-    if (active.terminal) return active.terminal.result;
-    active.unsubscribeActionChapters?.();
-    const result = Promise.resolve().then(() => finishRecording(recording, adapter, stopInput, control, context));
-    active.terminal = { kind: 'stop', result };
-    return result;
+    if (!active.terminal) {
+      active.unsubscribeActionChapters?.();
+      const sourceStopped = Promise.withResolvers<void>();
+      const result = Promise.resolve()
+        .then(() => finishRecording(recording, adapter, stopInput, sourceStopped.resolve, control, context))
+        .finally(sourceStopped.resolve);
+      active.terminal = { kind: 'stop', result, sourceStopped: sourceStopped.promise };
+    }
+    if (stopInput.onSourceStopped) void active.terminal.sourceStopped.then(stopInput.onSourceStopped);
+    return active.terminal.result;
   }
 
   async function finishRecording(
     recording: R,
     adapter: BrowserRecordingCaptureAdapter<R>,
     stopInput: FinalizeInput,
+    onSourceStopped: () => void,
     control?: SurfaceInputControl,
     context?: RecordingStopContext,
   ): Promise<BrowserRecordingRuntimeStopResult<R>> {
@@ -537,7 +545,7 @@ export function createRecordingDaemonService<R extends RecordingSession, S exten
     let artifact: BrowserRecordingCapturedArtifact | null = null;
     let stoppedAtMs: number | undefined;
     try {
-      artifact = await adapter.stop({ recordingId: recording.recordingId, recording });
+      artifact = await adapter.stop({ recordingId: recording.recordingId, recording, onSourceStopped });
       stoppedAtMs = now();
       const { originMs, lastOffsetMs } = artifact.playbackClock ?? {
         originMs: recording.startedAtMs,

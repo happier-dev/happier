@@ -3039,7 +3039,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
   // Scoped Workflow execution has no Continue path.
   const cannotBeContinued = params.execution.enrolledRunAdmission?.pressed !== undefined
     || readRestrictedMachineCredentialScope(params.token) !== undefined;
-  const coordinate = async (claim: WorkflowClaimForCoordination, cancellation?: Readonly<{
+  const coordinate = async (claim: WorkflowClaimForCoordination, films: Set<Promise<void>>, cancellation?: Readonly<{
     snapshot: RunStorageSnapshot;
     originalFailure?: Pick<WorkflowCoordinatorResult, 'reason' | 'reasonMessage'>;
     pullRequestPublication?: WorkflowPullRequestPublicationHandle;
@@ -5284,12 +5284,18 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       keepPassedTestFilms: accepted.keepPassedTestFilms,
       finishPassedTestFilms: wantsTestStills && pullRequestPictures === 'all',
       ...(storage.writeFilm ? { publishTestFilm: ({ invocationId, keep, fullyPassed, failedAtMs, capture }) => {
-        const still = wantsTestStills && (pullRequestPictures === 'all' || !fullyPassed)
-          ? takeWorkflowTestStill({ capture, failedAtMs, signal: claim.storageSignal }) : undefined;
-        if (still) testStills.set(invocationId, still);
-        return publishWorkflowTestFilm({ invocationId, keep, capture, still,
+        const publication = publishWorkflowTestFilm({ invocationId, keep, capture, signal: claim.storageSignal,
+          ...(wantsTestStills && (pullRequestPictures === 'all' || !fullyPassed) ? { readStill: recording => {
+            const still = takeWorkflowTestStill({ capture: recording, failedAtMs, signal: claim.storageSignal });
+            testStills.set(invocationId, still);
+            return still;
+          } } : {}),
           accountId: initial.keyCensus.ownerAccountId, runId: claim.runId, parentAttempt: claim.attempt,
           crypto: encryption.runCrypto, writeFilm: storage.writeFilm!, executeStorage: storage.execute });
+        films.add(publication);
+        const forget = () => { films.delete(publication); };
+        void publication.then(forget, forget);
+        return publication;
       } } : {}),
       storageSignal: settlementSignal,
       cannotBeContinued,
@@ -5943,7 +5949,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         // cancellation signal that just stopped ordinary work.
         if (durableStore.rootIndex?.lifecycle === 'cancel_requested') {
           const original = result.state === 'failed' ? result : purposeResult;
-          return await coordinate({ ...claim, signal: claim.storageSignal }, {
+          return await coordinate({ ...claim, signal: claim.storageSignal }, films, {
             snapshot, pullRequestPublication,
             ...(original?.reason ? { originalFailure: { reason: original.reason, reasonMessage: original.reasonMessage } } : {}),
           });
@@ -6142,5 +6148,10 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       return await handOverFinishedPublication(committed, result, durableStore);
     }
   };
-  return coordinate;
+  return async (claim: WorkflowClaimForCoordination): Promise<WorkflowClaimCoordinationResult> => {
+    const films = new Set<Promise<void>>();
+    const result = await coordinate(claim, films);
+    if (films.size === 0) return result;
+    return { ...result, followUps: Promise.allSettled([...films, result.followUps]).then(() => {}) };
+  };
 }

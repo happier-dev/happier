@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { encodeBase64 } from '@/api/encryption';
 import { openResourceBinaryContent } from '@/api/encryption/resourceBinaryContent';
 import { openWorkflowInvocationFilmStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1, sealWorkflowInvocationFilmStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
@@ -100,7 +100,7 @@ it('keeps the local film until its picture is taken', async () => {
   let discarded = false;
   const publication = publisher.publishWorkflowTestFilm({
     accountId: 'requester', runId: 'run', invocationId: '2a43c257-b58f-4fa9-9ff6-933c4be8035c', parentAttempt: 1, crypto: { mode: 'plain' },
-    writeFilm: async (_target, upload) => { if (upload.previousEnvelope) stored.resolve(); return 'saved'; }, keep: true, still: still.promise, executeStorage: async () => undefined,
+    writeFilm: async (_target, upload) => { if (upload.previousEnvelope) stored.resolve(); return 'saved'; }, keep: true, readStill: () => still.promise, executeStorage: async () => undefined,
     capture: Promise.resolve({ kind: 'captured', recordingId: 'recording', mime: 'video/mp4', path: '/missing/film.mp4', originMs: 0,
       chapters: [], discard: async () => { discarded = true; } }),
   });
@@ -148,4 +148,39 @@ it.each([
     : predecessor });
   if (predecessor.status !== 'saving') expect(stored).toBe(before);
   expect(reads).toBe(1);
+});
+it('records a missing film when the worker ends before its encoder finishes', async () => {
+  const worker = new AbortController();
+  const encode = Promise.withResolvers<Awaited<Parameters<typeof publisher.publishWorkflowTestFilm>[0]['capture']>>();
+  const saving = Promise.withResolvers<void>();
+  const discarded = Promise.withResolvers<void>();
+  const binding = { v: 1, purpose: 'invocation_film', accountId: 'requester', runId: 'run',
+    recordId: '2a43c257-b58f-4fa9-9ff6-933c4be8035c' } as const;
+  const crypto = { mode: 'plain' } as const;
+  const films: unknown[] = [];
+  const publication = publisher.publishWorkflowTestFilm({
+    accountId: binding.accountId, runId: binding.runId, invocationId: binding.recordId, parentAttempt: 1,
+    crypto, keep: true, capture: encode.promise, signal: worker.signal,
+    executeStorage: async () => undefined,
+    writeFilm: async (_target, upload, bytes) => {
+      expect(bytes).toBeUndefined();
+      films.push(openWorkflowInvocationFilmStoredEnvelopeV1({ ...crypto, binding,
+        envelope: parseWorkflowStoredContentEnvelopeV1(upload.filmEnvelope) }));
+      saving.resolve();
+      return 'saved';
+    },
+  });
+  try {
+    await saving.promise;
+    worker.abort();
+    await vi.waitFor(() => expect(films).toMatchObject([
+      { kind: 'available', content: { status: 'saving' } },
+      { kind: 'available', content: { status: 'not_kept', reason: 'session_closed' } },
+    ]));
+  } finally {
+    encode.resolve({ kind: 'captured', recordingId: 'recording', mime: 'video/mp4',
+      path: '/late/film.mp4', originMs: 0, chapters: [], discard: async () => discarded.resolve() });
+    await publication;
+    await discarded.promise;
+  }
 });

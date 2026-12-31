@@ -403,7 +403,7 @@ async function executeBrowserControlAction(
       return undefined;
     });
     film.retainFinish({
-      finish: async () => (await handle)?.finish() ?? { kind: 'unavailable', reason: 'capture_unavailable' },
+      finish: async onSourceStopped => (await handle)?.finish(onSourceStopped) ?? { kind: 'unavailable', reason: 'capture_unavailable' },
       discard: async () => (await handle)?.discard(),
     });
     return result;

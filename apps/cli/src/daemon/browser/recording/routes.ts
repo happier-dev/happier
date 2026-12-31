@@ -32,7 +32,7 @@ export type RunBrowserFilm = RunFilmFailure | Readonly<{
   discard(): Promise<void>;
 }>;
 export type RunBrowserFilmHandle = Readonly<{
-  finish(): Promise<RunBrowserFilm>;
+  finish(onSourceStopped?: () => void): Promise<RunBrowserFilm>;
   discard(): Promise<void>;
 }>;
 
@@ -88,8 +88,8 @@ export function createBrowserRecordingRoutes(input: Readonly<{
         return { finish: async () => captureUnavailable, discard: async () => {} };
       }
       const { recordingId } = started.recording;
-      const finish = async (): Promise<RunBrowserFilm> => {
-        const result = await input.service.stopRecording({ recordingId, automatic: true });
+      const finish = async (onSourceStopped?: () => void): Promise<RunBrowserFilm> => {
+        const result = await input.service.stopRecording({ recordingId, automatic: true, onSourceStopped });
         if (result.status === 'failed' || result.status === 'unavailable') {
           logger.warn('[recording] Run film stop refused', { recordingId,
             reasonCode: result.status === 'failed' ? result.reason : result.reason.code });

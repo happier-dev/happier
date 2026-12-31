@@ -1,4 +1,5 @@
-import { readdir } from "node:fs/promises";
+import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { getHappierTempRoot, readHappierTempDirOwner } from "@happier-dev/cli-common/tempDirs";
 import { createHash } from "node:crypto";
@@ -38,7 +39,7 @@ import { WorkflowRunSummaryV1Schema } from "@happier-dev/protocol/workflows/work
 import { db } from "@/storage/db";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { observeSqliteRequests } from "@/testkit/observeSqliteRequests";
-import { admitWorkflowRun, getWorkflowRun, listWorkflowRuns, pauseWorkflowRun, setQueuedWorkflowRunWaitInTx, resolveAssignedWorkflowRunCredentialContext, resolveAutomationWorkflowAcceptedSnapshot, summarizeWorkflowRuns, setWorkflowRunReadState } from "./workflowRunService";
+import { admitWorkflowRun, deleteWorkflowRun, getWorkflowRun, listWorkflowRuns, pauseWorkflowRun, setQueuedWorkflowRunWaitInTx, resolveAssignedWorkflowRunCredentialContext, resolveAutomationWorkflowAcceptedSnapshot, summarizeWorkflowRuns, setWorkflowRunReadState } from "./workflowRunService";
 import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { executeHomeAccountRead, resolveHomeAccountRead } from "@/app/api/routes/actions/executeHomeAccountRead";
 import { registerWorkflowRunStorageRoutes } from "@/app/api/routes/automations/registerWorkflowRunStorageRoutes";
@@ -1150,7 +1151,16 @@ describe("Workflow Run live Team access (real SQLite)", () => {
         }));
         await db.workflowRunInvocation.create({ data: { id: invocationId, runId, sequence: 1n, memberOrdinal: 0n,
             lifecycle: 'completed', contentEnvelope } });
-        const bytes = Buffer.from([7, 11, 13]);
+        const filmFixture = usesRecorder ? await import('../../../../cli/src/daemon/workflows/workflowRunFilm.testkit') : undefined;
+        let bytes: Buffer = Buffer.from([7, 11, 13]);
+        if (filmFixture) {
+            const directory = await mkdtemp(join(tmpdir(), 'happier-workflow-film-playback-'));
+            try {
+                const film = await filmFixture.createColourFilm(join(directory, 'film.mp4'));
+                if (!film) throw new Error('The playback fixture requires FFmpeg');
+                bytes = film;
+            } finally { await rm(directory, { recursive: true, force: true }); }
+        }
         const filmEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowInvocationFilmStoredEnvelopeV1({
             mode: 'plain', binding: { v: 1, purpose: 'invocation_film', accountId: owner.id, runId, recordId: invocationId },
             film: { status: 'kept', chapters: [], download: { blobId: fileId, mime: 'video/webm',
@@ -1202,7 +1212,7 @@ describe("Workflow Run live Team access (real SQLite)", () => {
                 return;
             }
             if (usesRecorder) {
-                const { runFailingTestWithRecorder } = await import('../../../../cli/src/daemon/workflows/workflowRunFilm.testkit');
+                const { runFailingTestWithRecorder } = filmFixture!;
                 const serverHttpBaseUrl = await app.listen({ host: '127.0.0.1', port: 0 });
                 const createPublisherHeader: CreatePluginInstallationPublisherHeader = request => createSignedPluginInstallationPublisherHeader({
                     ...request, keyPair, machineId: machine.id, installationId: machine.installationId!, nonce: crypto.randomUUID(),
@@ -1251,7 +1261,28 @@ describe("Workflow Run live Team access (real SQLite)", () => {
                 headers: await bearer(viewer.id) });
             expect(downloaded.statusCode, downloaded.body).toBe(200);
             expect(downloaded.rawPayload).toEqual(bytes);
-            expect(await db.automationRun.findUnique({ where: { id: runId } })).toMatchObject({ state: 'failed', attempt: 1 });
+            const run = await db.automationRun.findUniqueOrThrow({ where: { id: runId } });
+            expect(run).toMatchObject({ state: 'failed', attempt: 1 });
+            if (filmFixture) {
+                const { takeWorkflowTestStill } = await import('../../../../cli/src/daemon/workflows/workflowRunFilms');
+                const directory = await mkdtemp(join(tmpdir(), 'happier-reopened-workflow-film-'));
+                try {
+                    const path = join(directory, 'film.mp4');
+                    await writeFile(path, downloaded.rawPayload);
+                    const last = await takeWorkflowTestStill({ failedAtMs: 6_000, capture: Promise.resolve({
+                        kind: 'captured', recordingId: 'film', originMs: 0, path, mime: 'video/mp4',
+                        chapters: [], discard: async () => {},
+                    }) });
+                    expect(last && await filmFixture.readPictureColour(last)).toBe('blue');
+                } finally { await rm(directory, { recursive: true, force: true }); }
+
+                await expect(deleteWorkflowRun({ accountId: owner.id, runId, expectedRevision: run.revision }))
+                    .resolves.toMatchObject({ deleted: true });
+                expect(await db.workflowRunFile.count({ where: { runId } })).toBe(0);
+                const reopened = await app.inject({ method: 'GET', url: `/v3/workflow-runs/${runId}/files/${downloadableId}`,
+                    headers: await bearer(viewer.id) });
+                expect(reopened.statusCode, reopened.body).toBe(404);
+            }
         }, { authentication: 'real' });
     });
 

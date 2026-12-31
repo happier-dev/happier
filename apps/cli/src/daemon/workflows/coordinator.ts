@@ -2112,16 +2112,17 @@ async function settlePreparedBrowsers(browser: ExecutionContext['browserRun'], d
         try { await film.discard(); }
         catch { logger.warn('[workflows] Local test film cleanup failed.'); }
       } else {
-        // The capture source stays alive until Recorder has saved its final frames.
-        browser.film.capture = Promise.resolve().then(film.finish).catch(error => {
+        // Keep the Browser until Recorder has received its final frames.
+        const sourceStopped = Promise.withResolvers<void>();
+        browser.film.capture = Promise.resolve().then(() => film.finish(sourceStopped.resolve)).catch(error => {
           logger.warn('[recording] Run film finish failed', { invocationId: browser.invocationId,
             failureCause: projectActionFailureCauseV1(error, 'recording.capture_finish') });
           return unavailableTestFilm;
-        });
-        await browser.film.capture;
+        }).finally(sourceStopped.resolve);
+        await sourceStopped.promise;
       }
     }
-    // The next test can need this sign-in or this Browser place. Only the film's upload may outlast the test.
+    // The next test can need this sign-in or this Browser place. Encoding and upload can continue after cleanup.
     await close();
   }
   return settlePreparedBrowserRules(browser.rulesFinishes);

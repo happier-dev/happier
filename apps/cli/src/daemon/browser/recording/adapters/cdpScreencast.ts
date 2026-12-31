@@ -199,6 +199,7 @@ export function createBrowserRecordingCdpScreencastCaptureAdapter(
         active.frames.closed = true;
         // A page that is gone can't confirm its own stop.
         await active.session.stop().catch((error: unknown) => { if (!active.frames.sourceEnded) throw error; });
+        input.onSourceStopped?.();
         if (active.frames.fatalError) {
           throw active.frames.fatalError;
         }
@@ -216,6 +217,7 @@ export function createBrowserRecordingCdpScreencastCaptureAdapter(
           fps: Math.min(active.recording.fps, calculateFps(active.frames.frameCount, durationMs)),
           mimeType: output.source.mimeType ?? active.recording.mimeType,
           source: output.source,
+          ...(output.playbackClock ? { playbackClock: output.playbackClock } : {}),
           ...(output.cleanup ? { cleanup: output.cleanup } : {}),
         } satisfies BrowserRecordingCapturedArtifact;
       } catch (error) {

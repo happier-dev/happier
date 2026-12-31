@@ -754,7 +754,7 @@ export type ActionExecutorContext = Readonly<{
         requesterAccountId: string;
         noteUnavailable?(reasonCode: string): void;
         retainFinish(handle: Readonly<{
-          finish(): Promise<
+          finish(onSourceStopped: () => void): Promise<
             | Readonly<{ kind: 'unavailable'; reason: import('../../browser/recording/v1.js').BrowserRecordingOutcomeReasonV1 }>
             | Readonly<{ kind: 'captured'; recordingId: string; mime: string; path: string; originMs: number;
               chapters: readonly import('../../browser/recording/v1.js').BrowserWorkflowFilmActionChapterV1[];

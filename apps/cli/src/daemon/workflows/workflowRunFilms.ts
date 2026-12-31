@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { addAbortListener } from 'node:events';
 import { readFile } from 'node:fs/promises';
 import { isRecord } from '@happier-dev/protocol/common/records';
 import {
@@ -34,6 +35,25 @@ export async function takeWorkflowTestStill(input: Readonly<{
   }
 }
 
+/** The worker can report the lost film even if Recorder has not finished unwinding. */
+async function settleWorkflowTestFilmCapture(capture: Promise<RunBrowserFilm>, signal?: AbortSignal): Promise<RunBrowserFilm> {
+  if (!signal) return await capture;
+  const closed = { kind: 'unavailable', reason: 'session_closed' } as const;
+  const ended = Promise.withResolvers<typeof closed>();
+  const onAbort = signal.aborted ? undefined : addAbortListener(signal, () => ended.resolve(closed));
+  try {
+    const result = signal.aborted ? closed : await Promise.race([capture, ended.promise]);
+    if (result === closed) {
+      void capture.then(async film => {
+        if (film.kind === 'captured') await film.discard();
+      }).catch(() => logger.warn('[workflows] Local test film cleanup failed.'));
+    }
+    return result;
+  } finally {
+    onAbort?.[Symbol.dispose]();
+  }
+}
+
 export async function publishWorkflowTestFilm(input: Readonly<{
   accountId: string;
   runId: string;
@@ -45,7 +65,8 @@ export async function publishWorkflowTestFilm(input: Readonly<{
   keep: boolean;
   capture: Promise<RunBrowserFilm>;
   /** Settles when nobody else reads the local film any more. */
-  still?: Promise<unknown>;
+  readStill?(capture: Promise<RunBrowserFilm>): Promise<unknown>;
+  signal?: AbortSignal;
 }>): Promise<void> {
   const { accountId, runId, invocationId, parentAttempt, crypto } = input;
   const target = { runId, invocationId };
@@ -56,7 +77,9 @@ export async function publishWorkflowTestFilm(input: Readonly<{
   );
   const saving = serialized({ status: 'saving' });
   const start = input.writeFilm(target, { parentAttempt, filmEnvelope: saving });
-  const capture = await input.capture;
+  const recording = settleWorkflowTestFilmCapture(input.capture, input.signal);
+  const still = input.readStill?.(recording);
+  const capture = await recording;
   try {
     const logPublicationFailure = (phase: string, reasonCode: string) =>
       logger.warn('[recording] Run film publication refused', { ...target, phase, reasonCode });
@@ -103,17 +126,17 @@ export async function publishWorkflowTestFilm(input: Readonly<{
       uploadResult = await input.writeFilm(target, {
         parentAttempt, previousEnvelope, filmEnvelope,
         file: { id: download.blobId, t: crypto.mode === 'plain' ? 'plain' : 'encrypted', storedSizeBytes: stored.byteLength },
-      }, stored);
+      }, stored, input.signal);
     } catch {
       uploadResult = 'storage_unavailable';
     }
     if (uploadResult !== 'saved') {
       logPublicationFailure('upload', uploadResult);
-      await finish({ status: 'not_kept', reason: uploadResult === 'quota_exceeded' ? uploadResult : 'storage_unavailable' });
+      await finish({ status: 'not_kept', reason: input.signal?.aborted ? 'session_closed' : uploadResult === 'quota_exceeded' ? uploadResult : 'storage_unavailable' });
     }
   } finally {
     if (capture.kind === 'captured') {
-      await input.still;
+      await still;
       await capture.discard().catch(() => logger.warn('[workflows] Local test film cleanup failed.'));
     }
   }

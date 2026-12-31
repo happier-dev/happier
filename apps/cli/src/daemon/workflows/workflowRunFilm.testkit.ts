@@ -13,6 +13,7 @@ import { createBrowserDaemonRuntimeActionExecutor } from '../browser/actions/run
 import { createBrowserDaemonControlBroker } from '../browser/control/broker';
 import { createBrowserDaemonControlRoutes } from '../browser/control/routes';
 import { createBrowserRecordingRoutes } from '../browser/recording/routes';
+import { createBrowserRecordingCdpScreencastCaptureAdapter } from '../browser/recording/adapters/cdpScreencast';
 import { createBrowserRecordingDaemonService } from '../browser/recording/service';
 import { createBrowserSidecarCdpControlAdapter } from '../browser/sidecar/controlAdapter';
 import { resolveFfmpegStaticBinaryPath } from '../runtime/ffmpegStatic';
@@ -57,24 +58,32 @@ export async function createFilmedBrowser(input: Readonly<{
     bytes: Uint8Array;
     /** How long the film had been running when it stopped. */
     stoppedAtOffsetMs?: number;
+    beforeEncoderFinish?: () => Promise<void>;
     /** The host's other boundaries, such as its approvals. */
     host?: Parameters<typeof createActionExecutorBoundaryFixture>[0];
 }>) {
     const directory = await mkdtemp(join(tmpdir(), 'happier-run-film-'));
     let films = 0;
     const recorder = createBrowserRecordingDaemonService({
-        captureAdapters: [{
-            captureKind: 'cdpScreencast',
-            start: async () => ({ status: 'started' }),
-            async stop() {
-                const path = join(directory, `film-${films++}.mp4`);
-                await writeFile(path, input.bytes);
-                return { durationMs: 1000, byteSize: input.bytes.byteLength, frameCount: 12, fps: 12, mimeType: RECORDING_VIDEO_MIME_TYPE,
-                    ...(input.stoppedAtOffsetMs === undefined ? {} : { playbackClock: { originMs: Date.now() - input.stoppedAtOffsetMs, lastOffsetMs: 6000 } }),
-                    source: { kind: 'local-file', path, mimeType: RECORDING_VIDEO_MIME_TYPE }, cleanup: async () => { await rm(path); } };
-            },
-            discard: async () => {},
-        }],
+        captureAdapters: [createBrowserRecordingCdpScreencastCaptureAdapter({
+            transport: { async start({ onFrame }) {
+                onFrame({ sessionId: 1, dataBase64: 'AA==', timestampMs: Date.now() });
+                return { stop: async () => {} };
+            } },
+            encoderFactory: async () => ({
+                appendFrame() {},
+                async finish({ frameCount }) {
+                    if (frameCount !== 1) throw new Error('Expected the Browser frame to reach the encoder');
+                    await input.beforeEncoderFinish?.();
+                    const path = join(directory, `film-${films++}.mp4`);
+                    await writeFile(path, input.bytes);
+                    return { byteSize: input.bytes.byteLength,
+                        ...(input.stoppedAtOffsetMs === undefined ? {} : { playbackClock: { originMs: Date.now() - input.stoppedAtOffsetMs, lastOffsetMs: 6000 } }),
+                        source: { kind: 'local-file', path, mimeType: RECORDING_VIDEO_MIME_TYPE }, cleanup: async () => { await rm(path); } };
+                },
+                discard: async () => {},
+            }),
+        })],
         mediaWriter: { persistRecording: async () => { throw new Error('Unexpected Session media save'); }, discardRecording: async () => {} },
     });
     const routes = createBrowserRecordingRoutes({ service: recorder, resolveStartContext: () => ({

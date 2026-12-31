@@ -589,6 +589,7 @@ export function startAutomationWorker(params: {
       });
     }
     await Promise.allSettled(executionUnwinds);
+    await Promise.allSettled(liveFollowUps.keys());
     await waitForWorkflowRequesterCredentialWrites();
   };
 
