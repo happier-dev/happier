@@ -653,8 +653,6 @@ export const AccountEncryptionMigrateSessionItemSchema = lazyZodSchema(() => z.s
     sessionId: z.string().check(z.minLength(1), z.maxLength(256)),
     expectedMetadataLayoutVersion:
       z.literal(SESSION_METADATA_LAYOUT_VERSION_V1),
-    expectedMetadataVersion: NonNegativeSafeIntegerSchema,
-    expectedAgentStateVersion: NonNegativeSafeIntegerSchema,
     expectedOwnerMetadata: SessionOwnerMetadataEnvelopeV1Schema,
     expectedOwnerDisplay: z.optional(SessionOwnerDisplayEnvelopeV1Schema),
     ownerMetadata: SessionOwnerMetadataEnvelopeV1Schema,

@@ -920,10 +920,6 @@ function buildMigrationRequest(
                 sessionId: session.id,
                 expectedMetadataLayoutVersion:
                     1 as const,
-                expectedMetadataVersion:
-                    session.metadataVersion,
-                expectedAgentStateVersion:
-                    session.agentStateVersion,
                 expectedOwnerMetadata:
                     SOURCE_SESSION_OWNER_METADATA,
                 ownerMetadata:

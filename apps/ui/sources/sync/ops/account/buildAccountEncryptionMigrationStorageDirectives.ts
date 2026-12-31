@@ -764,8 +764,6 @@ async function buildSessionDirective(params: Readonly<{
             sessionId: row.id,
             ...(expectedOwnerDisplay !== undefined ? { expectedOwnerDisplay } : {}),
             expectedMetadataLayoutVersion: row.metadataLayoutVersion,
-            expectedMetadataVersion: row.metadataVersion,
-            expectedAgentStateVersion: row.agentStateVersion,
         };
         let owner;
         if (ownerRead.kind === 'owner') {

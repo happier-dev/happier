@@ -1647,8 +1647,6 @@ describe('buildAccountEncryptionMigrationStorageDirectives', () => {
             items: [{
                 sessionId: 'session-active',
                 expectedMetadataLayoutVersion: 1,
-                expectedMetadataVersion: 7,
-                expectedAgentStateVersion: 8,
                 expectedOwnerMetadata: {
                     t: 'plain',
                     v: { v: 1, sessionId: 'session-active', workspace: { machineId: 'machine-1' } },
@@ -1739,7 +1737,7 @@ describe('buildAccountEncryptionMigrationStorageDirectives', () => {
             targetAccountRecipient: await targetRecipient(7),
         });
         expect(reenabled.sessions).toEqual({ action: 'migrate', items: [{ sessionId: 'run-gone',
-            expectedMetadataLayoutVersion: 1, expectedMetadataVersion: 1, expectedAgentStateVersion: 1,
+            expectedMetadataLayoutVersion: 1,
             expectedOwnerMetadata: foreign, ownerMetadata: foreign,
         }] });
         await expect(convert([ordinary])).rejects.toMatchObject({ name: 'HappyError', canTryAgain: true });

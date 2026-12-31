@@ -5329,7 +5329,7 @@ describe("registerAccountEncryptionMigrateRoutes (integration)", () => {
                 await acquireAccountSessionOwnerMetadataFenceInTx(tx, owner.id, 'content');
                 return migrateSessionAccountEncryptionInTx({ tx, accountId: owner.id,
                     fromMode: 'plain', toMode: 'e2ee', directive: { action: 'migrate', items: [{ sessionId: session.id,
-                        expectedMetadataLayoutVersion: 1, expectedMetadataVersion: 0, expectedAgentStateVersion: 0,
+                        expectedMetadataLayoutVersion: 1,
                         expectedOwnerMetadata: sourceEnvelope, ownerMetadata: targetEnvelope, ownerDisplay }] } });
             });
             expect(result).toEqual({ status: 'invalid_content' });
@@ -5400,8 +5400,7 @@ describe("registerAccountEncryptionMigrateRoutes (integration)", () => {
         } });
         const omittedProducer = await companion('owner-display-omitted', JSON.stringify(displayProjectionV1));
         const unavailableShared = await companion('owner-display-unavailable-shared', '{invalid-display');
-        const migrationItem = (sessionId: string) => ({ sessionId, expectedMetadataLayoutVersion: 1 as const,
-            expectedMetadataVersion: 4, expectedAgentStateVersion: 7, expectedOwnerMetadata: sourceEnvelope,
+        const migrationItem = (sessionId: string) => ({ sessionId, expectedMetadataLayoutVersion: 1 as const, expectedOwnerMetadata: sourceEnvelope,
             ownerMetadata: targetEnvelope });
         const sessions = { action: 'migrate' as const, items: [
             { ...migrationItem(session.id), expectedOwnerDisplay: ownerDisplay.envelope, ownerDisplay: targetOwnerDisplay.envelope },
@@ -5579,8 +5578,6 @@ describe("registerAccountEncryptionMigrateRoutes (integration)", () => {
                         items: [{
                             sessionId: session.id,
                             expectedMetadataLayoutVersion: 1,
-                            expectedMetadataVersion: 2,
-                            expectedAgentStateVersion: 3,
                             expectedOwnerMetadata: sourceEnvelope,
                             ownerMetadata: targetEnvelope,
                         }],

@@ -94,8 +94,6 @@ describe("migrateSessionAccountEncryptionInTx", () => {
                 items: rows.map((row) => ({
                     sessionId: row.id,
                     expectedMetadataLayoutVersion: 1,
-                    expectedMetadataVersion: row.metadataVersion,
-                    expectedAgentStateVersion: row.agentStateVersion,
                     expectedOwnerMetadata: encryptedSource,
                     ownerMetadata: plainTarget,
                 })),
@@ -145,10 +143,6 @@ describe("migrateSessionAccountEncryptionInTx", () => {
                         items: rows.map((row) => ({
                             sessionId: row.id,
                             expectedMetadataLayoutVersion: 1 as const,
-                            expectedMetadataVersion:
-                                row.metadataVersion,
-                            expectedAgentStateVersion:
-                                row.agentStateVersion,
                             expectedOwnerMetadata:
                                 encryptedSource,
                             ownerMetadata: plainTarget,
@@ -234,8 +228,6 @@ describe("migrateSessionAccountEncryptionInTx", () => {
         const baseItem = {
             sessionId: row.id,
             expectedMetadataLayoutVersion: 1 as const,
-            expectedMetadataVersion: row.metadataVersion,
-            expectedAgentStateVersion: row.agentStateVersion,
             expectedOwnerMetadata: encryptedSource,
             ownerMetadata: plainTarget,
         };
@@ -353,10 +345,6 @@ describe("migrateSessionAccountEncryptionInTx", () => {
                     items: [{
                         sessionId: row.id,
                         expectedMetadataLayoutVersion: 1,
-                        expectedMetadataVersion:
-                            row.metadataVersion,
-                        expectedAgentStateVersion:
-                            row.agentStateVersion,
                         expectedOwnerMetadata:
                             encryptedSource,
                         ownerMetadata: plainTarget,
@@ -388,10 +376,6 @@ describe("migrateSessionAccountEncryptionInTx", () => {
             items: [{
                 sessionId: targetRow.id,
                 expectedMetadataLayoutVersion: 1,
-                expectedMetadataVersion:
-                    targetRow.metadataVersion,
-                expectedAgentStateVersion:
-                    targetRow.agentStateVersion,
                 expectedOwnerMetadata:
                     encryptedSource,
                 ownerMetadata: plainTarget,

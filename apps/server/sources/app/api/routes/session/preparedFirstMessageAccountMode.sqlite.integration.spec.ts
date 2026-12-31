@@ -169,8 +169,7 @@ describe('Account mode conversion with a waiting first message', () => {
                     ...machineContent[toMode], daemonState: null, contentPublicKeyFingerprint: null,
                 }] },
                 sessions: { action: 'migrate', items: [{
-                    sessionId, expectedMetadataLayoutVersion: 1, expectedMetadataVersion: session.metadataVersion,
-                    expectedAgentStateVersion: session.agentStateVersion, expectedOwnerMetadata: ownerEnvelopes[fromMode],
+                    sessionId, expectedMetadataLayoutVersion: 1, expectedOwnerMetadata: ownerEnvelopes[fromMode],
                     ownerMetadata: ownerEnvelopes[toMode],
                 }] },
             } satisfies AccountEncryptionMigrateUnsignedRequest;

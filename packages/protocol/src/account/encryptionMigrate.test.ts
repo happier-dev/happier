@@ -37,6 +37,18 @@ import {
 } from './encryptionMigrate.js';
 
 describe('account/encryptionMigrate', () => {
+  it('rejects retired Session version witnesses', () => {
+    const item = {
+      sessionId: 'session-1',
+      expectedMetadataLayoutVersion: 1,
+      expectedOwnerMetadata: { t: 'plain', v: { v: 1 } },
+      ownerMetadata: { t: 'plain', v: { v: 1 } },
+    };
+    expect(migrationContract.AccountEncryptionMigrateSessionItemSchema.safeParse({
+      ...item, expectedMetadataVersion: 1, expectedAgentStateVersion: 1,
+    }).success).toBe(false);
+    expect(migrationContract.AccountEncryptionMigrateSessionItemSchema.safeParse(item).success).toBe(true);
+  });
   it('binds Coach suppression replacements and confines them to their Account KV namespace', () => {
     const request = createPlainRequest();
     const workspace = { action: 'migrate', items: [{ key: 'workspace:usage-coach:suppressions', expectedVersion: 7, value: 'c3RhdGU=' }] };
@@ -744,8 +756,6 @@ describe('account/encryptionMigrate', () => {
         items: [{
           sessionId: 'session-1',
           expectedMetadataLayoutVersion: 1,
-          expectedMetadataVersion: 7,
-          expectedAgentStateVersion: 8,
           expectedOwnerMetadata: encryptedSessionOwnerMetadata,
           ownerMetadata: {
             t: 'plain',
@@ -797,8 +807,6 @@ describe('account/encryptionMigrate', () => {
         items: [{
           sessionId: 'session-1',
           expectedMetadataLayoutVersion: 1,
-          expectedMetadataVersion: 0,
-          expectedAgentStateVersion: 0,
           expectedOwnerMetadata: encryptedSessionOwnerMetadata,
           ownerMetadata: { t: 'plain', v: { v: 1 } },
         }],
@@ -1465,8 +1473,6 @@ describe('account/encryptionMigrate', () => {
           items: [{
             sessionId: 'session-1',
             expectedMetadataLayoutVersion: 1,
-            expectedMetadataVersion: 2,
-            expectedAgentStateVersion: 3,
             expectedOwnerMetadata: { t: 'plain', v: { v: 1 } },
             ownerMetadata: encryptedSessionOwnerMetadata,
           }],
@@ -1764,8 +1770,6 @@ describe('account/encryptionMigrate', () => {
           items: [{
             sessionId: 'session-1',
             expectedMetadataLayoutVersion: 1,
-            expectedMetadataVersion: 2,
-            expectedAgentStateVersion: 3,
             expectedOwnerMetadata: { t: 'plain', v: { v: 1 } },
             ownerMetadata: encryptedSessionOwnerMetadata,
           }],

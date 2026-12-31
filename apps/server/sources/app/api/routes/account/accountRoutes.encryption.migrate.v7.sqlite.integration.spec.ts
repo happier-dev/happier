@@ -410,9 +410,6 @@ async function createE2eeSessionInventoryFixture() {
             items: sessions.map((session) => ({
                 sessionId: session.id,
                 expectedMetadataLayoutVersion: 1 as const,
-                expectedMetadataVersion: session.metadataVersion,
-                expectedAgentStateVersion:
-                    session.agentStateVersion,
                 expectedOwnerMetadata: sourceOwnerMetadata,
                 ownerMetadata: targetOwnerMetadata,
             })),
@@ -3416,10 +3413,6 @@ describe("account encryption migration .7 SQLite matrix", () => {
                         items: sessions.map((session) => ({
                             sessionId: session.id,
                             expectedMetadataLayoutVersion: 1,
-                            expectedMetadataVersion:
-                                session.metadataVersion,
-                            expectedAgentStateVersion:
-                                session.agentStateVersion,
                             expectedOwnerMetadata:
                                 sourceOwnerMetadata,
                             ownerMetadata: targetOwnerMetadata,
@@ -3606,8 +3599,6 @@ describe("account encryption migration .7 SQLite matrix", () => {
             ...overflowSessions.map((session) => ({
                 sessionId: session.id,
                 expectedMetadataLayoutVersion: 1 as const,
-                expectedMetadataVersion: session.metadataVersion,
-                expectedAgentStateVersion: session.agentStateVersion,
                 expectedOwnerMetadata: fixture.sourceOwnerMetadata,
                 ownerMetadata: fixture.targetOwnerMetadata,
             })),
@@ -3713,10 +3704,6 @@ describe("account encryption migration .7 SQLite matrix", () => {
                 items: sessions.map((session) => ({
                     sessionId: session.id,
                     expectedMetadataLayoutVersion: 1 as const,
-                    expectedMetadataVersion:
-                        session.metadataVersion,
-                    expectedAgentStateVersion:
-                        session.agentStateVersion,
                     expectedOwnerMetadata:
                         sourceOwnerMetadata,
                     ownerMetadata: targetOwnerMetadata,
@@ -4070,9 +4057,7 @@ describe("account encryption migration .7 SQLite matrix", () => {
                                 index === 0
                                     ? {
                                         ...item,
-                                        expectedMetadataVersion:
-                                            item.expectedMetadataVersion
-                                            + 1,
+                                        sessionId: `${item.sessionId}-changed`,
                                     }
                                     : item,
                         ),

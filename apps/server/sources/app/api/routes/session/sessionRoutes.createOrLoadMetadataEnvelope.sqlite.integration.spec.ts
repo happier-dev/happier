@@ -197,7 +197,6 @@ describe("session create-or-load metadata envelope (SQLite integration)", () => 
         }
         const current = await readAdmittedHomeCloudOwnerMetadata({ sessionId, ownerAccountId: owner.id });
         const directive = { action: 'migrate', items: [{ sessionId, expectedMetadataLayoutVersion: 1,
-            expectedMetadataVersion: current.sharedMetadata.expectedVersion, expectedAgentStateVersion: current.agentState.expectedVersion,
             expectedOwnerMetadata: current.ownerEnvelope, ownerMetadata: current.ownerEnvelope }] } as const;
         await expect(inTx(tx => migrateSessionAccountEncryptionInTx({
             tx, accountId: owner.id, fromMode: 'e2ee', toMode: 'plain', directive,

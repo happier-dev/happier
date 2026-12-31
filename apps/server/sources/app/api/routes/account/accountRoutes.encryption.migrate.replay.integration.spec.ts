@@ -275,7 +275,6 @@ describe("Account encryption migration exact replay", () => {
             connectedServices: { action: "assert_empty" }, automations: { action: "assert_empty" },
             machines: { action: "assert_empty" }, todos: { action: "assert_empty" }, artifacts: { action: "assert_empty" },
             sessions: { action: "migrate", items: [{ sessionId: session.id, expectedMetadataLayoutVersion: 1,
-                expectedMetadataVersion: session.metadataVersion, expectedAgentStateVersion: session.agentStateVersion,
                 expectedOwnerMetadata: sourceOwnerMetadata, ownerMetadata: createPlainSessionOwnerMetadataEnvelopeV1({ v: 1 }) }] },
             reviewComments: { action: "assert_empty" },
             sessionOrganization: { action: "assert_empty" }, pets: { action: "assert_empty" },
