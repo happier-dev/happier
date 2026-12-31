@@ -32,6 +32,25 @@ describe('prepareComposerTaskStartV1', () => {
         }
     });
 
+    it('starts anew after changes were asked for', async () => {
+        const scope = { accountId: 'owner', serverId: 'home' };
+        const task = { ownerAccountId: 'owner', taskId: 'task-1' };
+        const execute = vi.fn(async (_actionId: 'tasks.internal.read', _input: unknown) => ({
+            ok: true as const, result: { status: 'applied', scope,
+                todo: { ...createTodoItemV1({ id: task.taskId, title: 'Task' }, 1), version: 4 },
+                start: { task, scope, version: 4, base: { source: 'project' } } },
+        }));
+
+        const result = await prepareComposerTaskStartV1({
+            entryRef, accountId: 'owner',
+            take: { expectedVersion: 4, replaceAttempt: { sessionId: 'earlier' }, requestChanges: true },
+            checkoutCreation: { kind: 'git_worktree', displayName: 'session', baseRef: null }, execute,
+        });
+
+        expect(result).toMatchObject({ ok: true });
+        expect(execute).toHaveBeenCalledOnce();
+    });
+
     it('passes the owner admission refusal through before native start', async () => {
         const refusal = { status: 'refused' as const, reason: 'task_base_unavailable',
             baseUnavailable: { predecessor: { ownerAccountId: 'owner', taskId: 'task-1' }, choices: ['branch', 'default'] as const } };

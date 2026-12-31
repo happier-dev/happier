@@ -114,60 +114,70 @@ export async function reobserveTriageEntry(
       return { kind: 'unavailable', ...(failure === undefined ? {} : { failure }) };
     }
 
-    const observed = await deps.executeGet(contribution.operations.get, {
-      v: 1,
-      instance: configured,
-      localRef: {
-        kindId: input.entryRef.kindId,
-        collisionScope: input.entryRef.collisionScope,
-        entryId: input.entryRef.entryId,
-      },
-      ...(input.lastKnownLocator === undefined
-        ? {}
-        : { lastKnownLocator: input.lastKnownLocator }),
-      ...(input.includeTaskFieldChoices === true ? { includeTaskFieldChoices: true as const } : {}),
-      ...(input.summaryOnly === true
-        && contribution.descriptor.kinds.find((kind) => kind.id === input.entryRef.kindId)?.summaryRead === true
-        ? { summaryOnly: true as const } : {}),
-      ...(input.comparisonHeadSha === undefined ? {} : { comparisonHeadSha: input.comparisonHeadSha }),
-    }, options);
-    const identity = {
-      source: input.entryRef.source,
-      declaredKindIds: contribution.descriptor.kinds.map((kind) => kind.id),
-      requestedEntryRef: input.entryRef,
-    };
-    if (observed.kind === 'present_content_withheld') {
-      const qualified = qualifyEntryLocalRef({ ...identity, localRef: observed.localRef });
-      return qualified.status === 'qualified'
-        ? { kind: observed.kind, entryRef: qualified.entryRef, reason: observed.reason }
-        : { kind: 'rejected', reason: qualified.reason };
-    }
-    const qualified = qualifySourceObservation({
-      ...identity,
-      sourceInstanceId: input.sourceInstanceId,
-      observedAtMs: deps.nowMs(),
-      observation: observed,
-    });
-    return qualified.status === 'qualified'
-      ? { kind: 'observed', observation: qualified.observation, instance: configured,
-          ...(input.includeTaskFields === true && observed.kind === 'present' && observed.taskFields !== undefined
-            ? { taskFields: observed.taskFields } : {}),
-          ...(input.includeTaskFieldChoices === true && observed.kind === 'present' && observed.taskFieldChoices !== undefined
-            ? { taskFieldChoices: observed.taskFieldChoices } : {}),
-          ...(input.includeComparisonSource === true && observed.kind === 'present' && observed.comparisonSource !== undefined
-            ? { comparisonSource: observed.comparisonSource } : {}),
-          ...(observed.kind === 'present' && observed.comparisonRevision !== undefined
-            ? { comparisonRevision: observed.comparisonRevision } : {}),
-          ...(observed.kind === 'present' && observed.detailData !== undefined ? { detailData: observed.detailData } : {}),
-          ...(observed.kind === 'present' && observed.investigationDefaults !== undefined
-            ? { investigationDefaults: observed.investigationDefaults } : {}) }
-      : { kind: 'rejected', reason: qualified.reason };
+    return await readAdmittedTriageEntryV1(input, contribution, configured, deps, options);
   })();
   try {
     return await invocation;
   } finally {
     invocationController.abort();
   }
+}
+
+export async function readAdmittedTriageEntryV1(
+  input: TriageReobserveEntryInputV1,
+  contribution: TriageSourceSnapshotV1['contributions'][number],
+  configured: TriageConfiguredSourceInstanceV1,
+  deps: Pick<TriageReobserveEntryDepsV1, 'executeGet' | 'nowMs'>,
+  options: PluginCancellationOptions,
+): Promise<TriageReobserveEntryResultV1> {
+  const observed = await deps.executeGet(contribution.operations.get, {
+    v: 1,
+    instance: configured,
+    localRef: {
+      kindId: input.entryRef.kindId,
+      collisionScope: input.entryRef.collisionScope,
+      entryId: input.entryRef.entryId,
+    },
+    ...(input.lastKnownLocator === undefined
+      ? {}
+      : { lastKnownLocator: input.lastKnownLocator }),
+    ...(input.includeTaskFieldChoices === true ? { includeTaskFieldChoices: true as const } : {}),
+    ...(input.summaryOnly === true
+      && contribution.descriptor.kinds.find((kind) => kind.id === input.entryRef.kindId)?.summaryRead === true
+      ? { summaryOnly: true as const } : {}),
+    ...(input.comparisonHeadSha === undefined ? {} : { comparisonHeadSha: input.comparisonHeadSha }),
+  }, options);
+  const identity = {
+    source: input.entryRef.source,
+    declaredKindIds: contribution.descriptor.kinds.map((kind) => kind.id),
+    requestedEntryRef: input.entryRef,
+  };
+  if (observed.kind === 'present_content_withheld') {
+    const qualified = qualifyEntryLocalRef({ ...identity, localRef: observed.localRef });
+    return qualified.status === 'qualified'
+      ? { kind: observed.kind, entryRef: qualified.entryRef, reason: observed.reason }
+      : { kind: 'rejected', reason: qualified.reason };
+  }
+  const qualified = qualifySourceObservation({
+    ...identity,
+    sourceInstanceId: input.sourceInstanceId,
+    observedAtMs: deps.nowMs(),
+    observation: observed,
+  });
+  return qualified.status === 'qualified'
+    ? { kind: 'observed', observation: qualified.observation, instance: configured,
+        ...(input.includeTaskFields === true && observed.kind === 'present' && observed.taskFields !== undefined
+          ? { taskFields: observed.taskFields } : {}),
+        ...(input.includeTaskFieldChoices === true && observed.kind === 'present' && observed.taskFieldChoices !== undefined
+          ? { taskFieldChoices: observed.taskFieldChoices } : {}),
+        ...(input.includeComparisonSource === true && observed.kind === 'present' && observed.comparisonSource !== undefined
+          ? { comparisonSource: observed.comparisonSource } : {}),
+        ...(observed.kind === 'present' && observed.comparisonRevision !== undefined
+          ? { comparisonRevision: observed.comparisonRevision } : {}),
+        ...(observed.kind === 'present' && observed.detailData !== undefined ? { detailData: observed.detailData } : {}),
+        ...(observed.kind === 'present' && observed.investigationDefaults !== undefined
+          ? { investigationDefaults: observed.investigationDefaults } : {}) }
+    : { kind: 'rejected', reason: qualified.reason };
 }
 
 type TriageReobserveEntryContext = Pick<TriageDataActionContext, 'requestId' | 'signal'> & Readonly<{

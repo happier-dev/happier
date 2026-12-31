@@ -20,7 +20,7 @@ import { TriageTaskOriginErrorV1Schema } from './taskOriginProtocol.js';
 
 export const TRIAGE_TASKS_LIST_ACTION_LOCAL_ID_V1 = 'tasks/list-v1';
 export const TRIAGE_TASKS_EDIT_ACTION_LOCAL_ID_V1 = 'tasks/edit-v1';
-export const TRIAGE_TASKS_TRANSITION_ACTION_LOCAL_ID_V1 = 'tasks/transition-v1';
+export { TRIAGE_TASKS_TRANSITION_ACTION_LOCAL_ID_V1 } from '@happier-dev/plugin-sdk/protocol';
 export const TRIAGE_TASKS_LINK_ACTION_LOCAL_ID_V1 = 'tasks/link-v1';
 export const TRIAGE_TASKS_OPEN_CREATE_ACTION_LOCAL_ID_V1 = 'tasks/open-create-v1';
 export const TRIAGE_TASKS_CHECK_WRITE_ACTION_LOCAL_ID_V1 = 'tasks/check-write-v1';

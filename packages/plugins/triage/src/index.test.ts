@@ -1,11 +1,6 @@
 import { parsePluginManifest } from '@happier-dev/plugin-sdk/manifest';
 import { describe, expect, it } from 'vitest';
 
-import {
-  CORPUS_SESSION_LINKS_COLLECTION_ID,
-  CORPUS_SOURCE_INSTANCES_COLLECTION_ID,
-  CORPUS_USER_MARKS_COLLECTION_ID,
-} from './corpus/collections/ids.js';
 import * as entry from './index.js';
 import { PLUGIN_MANIFEST } from './manifest.js';
 
@@ -35,14 +30,10 @@ describe('Triage plugin daemon entry', () => {
 
     const projection = entry.collectionMigrations;
 
-    // All three declared Collections are present, and each carries exactly the
-    // migration edges the manifest declares — today none, because none of them
-    // declares a readable schema version below its current one.
-    expect(Object.keys(projection).sort()).toEqual([
-      CORPUS_SESSION_LINKS_COLLECTION_ID,
-      CORPUS_SOURCE_INSTANCES_COLLECTION_ID,
-      CORPUS_USER_MARKS_COLLECTION_ID,
-    ].sort());
+    // The executable projection must cover each declared Collection.
+    expect(Object.keys(projection).sort()).toEqual(
+      parsed.manifest.contributes.accountCollections.map(({ id }) => id).sort(),
+    );
     for (const declaration of parsed.manifest.contributes.accountCollections) {
       expect(projection[declaration.id]?.map((migration) => migration.id))
         .toEqual(declaration.migrations.map((migration) => migration.id));

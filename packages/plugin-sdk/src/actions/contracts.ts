@@ -100,6 +100,8 @@ export type PluginAccountActionContext = Readonly<{
     requestId?: PluginInvocationContext['requestId'];
     admittedTaskStart?: PluginInvocationContext['admittedTaskStart'];
     caller?: PluginInvocationContext['caller'];
+    /** A field reader bound to the executing Workflow step’s admitted trigger event. */
+    readAcceptedWorkflowTriggerEventValue?: PluginInvocationContext['readAcceptedWorkflowTriggerEventValue'];
     signal: AbortSignal;
     /** Authenticated invoking Account, never derived from Action input. */
     accountScope?: Awaited<ReturnType<PluginClientActionUi['context']>>['accountScope'];

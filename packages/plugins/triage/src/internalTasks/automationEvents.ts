@@ -12,6 +12,8 @@ import {
   readTaskBlockerAddressV1,
   readTaskIdFromAccountKvKeyV1,
   readTaskResourceChangeEntityIdV1,
+  TASK_LIFECYCLE_EVENTS_V1, TaskLifecycleEventPayloadV1Schema, TaskLifecycleFactsV1Schema, TaskSubjectIdentityV1Schema,
+  type TaskLifecycleEventPayloadV1,
   type HostEvents,
   type PluginEventObservationV1,
 } from '@happier-dev/plugin-sdk/events';
@@ -24,8 +26,10 @@ import {
   defineProtocolUnion,
 } from '@happier-dev/plugin-sdk/protocol';
 import { TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1 } from '@happier-dev/triage-protocol/v1';
-import { readOwnedTaskAutomationInventory, TASK_SUBJECT_KIND, TaskSubjectIdentityV1Schema } from './automationSubject.js';
+import { readOwnedTaskAutomationInventory, TASK_SUBJECT_KIND } from './automationSubject.js';
 import type { TaskList } from './source.js';
+import { readTriageEventCheckpointsV1, writeTriageEventCheckpointsV1 } from '@happier-dev/triage-sources/runtime';
+import { taskEventCheckpointCollection, taskEventCheckpointRowId, type TaskEventCheckpointPut } from './eventCheckpoints.js';
 
 const pluginId = TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1;
 const closed = { policy: 'closed' } as const;
@@ -57,6 +61,26 @@ const facts = {
     title: { key: 'plugins.triage.text.taskBecomesReady', fallback: 'Task becomes Ready' },
     description: { key: 'plugins.triage.text.aTaskYouOwnIsReadyTo', fallback: 'A Task you own is ready to start, for example after a blocker completes.' },
     schema: taskPayload,
+  },
+  [TASK_LIFECYCLE_EVENTS_V1.started]: {
+    title: { key: 'plugins.triage.text.taskStarted', fallback: 'Task started' },
+    description: { key: 'plugins.triage.text.aTaskYouOwnIsTaken', fallback: 'An agent starts a Task you own.' },
+    schema: TaskLifecycleEventPayloadV1Schema, fact: 'started',
+  },
+  [TASK_LIFECYCLE_EVENTS_V1.returned]: {
+    title: { key: 'plugins.triage.text.taskReturned', fallback: 'Task result returned' },
+    description: { key: 'plugins.triage.text.aTaskYouOwnHasAResult', fallback: 'An agent returns a result for a Task you own.' },
+    schema: TaskLifecycleEventPayloadV1Schema, fact: 'returned',
+  },
+  [TASK_LIFECYCLE_EVENTS_V1.changesRequested]: {
+    title: { key: 'plugins.triage.text.taskChangesRequested', fallback: 'Task changes requested' },
+    description: { key: 'plugins.triage.text.aTaskYouOwnWasReopened', fallback: 'A Task you own reopens for changes after review.' },
+    schema: TaskLifecycleEventPayloadV1Schema, fact: 'changesRequested',
+  },
+  [TASK_LIFECYCLE_EVENTS_V1.completed]: {
+    title: { key: 'plugins.triage.text.taskCompleted', fallback: 'Task completed' },
+    description: { key: 'plugins.triage.text.aTaskYouOwnWasCompleted', fallback: 'A Task you own meets its completion requirements.' },
+    schema: TaskLifecycleEventPayloadV1Schema, fact: 'completed',
   },
 } as const;
 type TaskEvent = keyof typeof facts;
@@ -112,6 +136,7 @@ export const taskEventActions = Object.fromEntries(eventIds.map(event => [`${eve
 type Checkpoint = {
   observations: PluginEventObservationV1[];
   markers: Map<string, string>;
+  puts: TaskEventCheckpointPut[];
   missing: string[];
   incomplete: boolean;
 };
@@ -299,7 +324,7 @@ export function createTaskEventSourceAdapter(
       }
 
       state.accountId = list.scope.accountId;
-      const observations: PluginEventObservationV1[] = [];
+      let observations: PluginEventObservationV1[] = [];
       const receivedAt = now();
       const unavailable = list.unavailableTasks;
       const present = new Set(unavailable.map(task => task.taskId));
@@ -320,12 +345,17 @@ export function createTaskEventSourceAdapter(
             for (const id of affected) if (!pending.has(id)) state.pending.add(id);
           }
         }
-        let fact: { occurredAt: number; version: number } | undefined;
+        const declaration = facts[event];
+        type Fact = { occurredAt: number; version: number; about?: TaskLifecycleEventPayloadV1['about'] };
+        let fact: Fact | undefined;
         if (event === taskCreated) {
           if (item.about === undefined) fact = { occurredAt: item.createdAt, version: 0 };
         }
         else if (event === taskLabeled) {
           if (!workExisting || (item.state === 'unstarted' && ready === true)) fact = item.labelChange;
+        } else if ('fact' in declaration) {
+          const lifecycle = TaskLifecycleFactsV1Schema.optional().parse('lifecycle' in item ? item.lifecycle : undefined);
+          fact = lifecycle?.[declaration.fact];
         } else {
           if (ready) {
             if (previous === false) fact = { occurredAt: receivedAt, version: item.version ?? 0 };
@@ -334,7 +364,7 @@ export function createTaskEventSourceAdapter(
             }
           }
         }
-        if (!fact || (!workExisting && fact.occurredAt <= config.observingSince)) continue;
+        if (fact === undefined || !workExisting && fact.occurredAt <= config.observingSince) continue;
         const occurrenceId = computeCanonicalDomainSeparatedDigest('happier.triage.task-event.v1',
           [config.serverId, ownerAccountId, item.id, event, String(fact.version), String(fact.occurredAt)]);
         if (state.settled.get(item.id) === occurrenceId) continue;
@@ -344,18 +374,53 @@ export function createTaskEventSourceAdapter(
           eventRef: { pluginId, localId: event }, sourceInstanceId: id, sourceContractVersion: 1,
           occurrenceId, occurredAt: fact.occurredAt, observationReceivedAt: receivedAt, observedDelta: 1,
           // Equal membership needs identical evidence after adoption/reconnect.
-          payload: event === taskLabeled ? { task, labels: [...new Set(item.labels)].sort() } : { task },
+          payload: event === taskLabeled ? { task, labels: [...new Set(item.labels)].sort() }
+            : { task, ...(fact.about === undefined ? {} : { about: fact.about }) },
         });
+      }
+      const puts: TaskEventCheckpointPut[] = [];
+      // Readiness is an edge of the live dependency graph. The remaining
+      // events have an occurrence owned by the persisted Task fact.
+      if (event !== taskReady && observations.length > 0) {
+        const sourceInstanceId = computeCanonicalDomainSeparatedDigest('happier.triage.task-event-checkpoint-source.v1', [key]);
+        const candidates = [...markers].map(([taskId, occurrenceId]) => ({
+          id: taskEventCheckpointRowId(sourceInstanceId, taskId), sourceInstanceId, occurrenceId,
+        }));
+        try {
+          const retained = await readTriageEventCheckpointsV1(taskEventCheckpointCollection(context),
+            sourceInstanceId, candidates.map(candidate => candidate.id), context.signal);
+          const alreadySettled = new Set<string>();
+          for (const candidate of candidates) {
+            const row = retained.get(candidate.id);
+            if (row?.value.occurrenceId === candidate.occurrenceId) alreadySettled.add(candidate.occurrenceId);
+            else puts.push({ kind: 'put', value: candidate, expectedRevision: row?.revision ?? 'absent' });
+          }
+          observations = observations.filter(observation => !alreadySettled.has(observation.occurrenceId));
+        } catch (error) {
+          state.full ||= full;
+          for (const taskId of pending) state.pending.add(taskId);
+          throw error;
+        }
       }
       const missing = [...(full ? new Set([...state.settled.keys(), ...(state.readiness?.tasks.keys() ?? [])]) : pending)]
         .filter(taskId => !present.has(taskId));
       if (state.readiness !== undefined) for (const taskId of missing) updateReadinessIndex(state.readiness, taskId);
-      state.attempt = { observations, markers, missing, incomplete: unavailable.length > 0 };
+      state.attempt = { observations, markers, puts, missing, incomplete: unavailable.length > 0 };
       return resultFor(state.attempt);
     },
-    async save({ definition, checkpoint }) {
+    async save({ context, definition, checkpoint }) {
       const state = active.get(stateKey(definition));
       if (!state || state.attempt !== checkpoint) return;
+      if (checkpoint.puts.length > 0) {
+        try {
+          await writeTriageEventCheckpointsV1(taskEventCheckpointCollection(context), checkpoint.puts, context.signal, 'task');
+        } catch (error) {
+          // A later wake re-reads the revisions, including any batches that landed.
+          state.full = true;
+          delete state.attempt;
+          throw error;
+        }
+      }
       for (const id of checkpoint.missing) state.settled.delete(id);
       for (const [id, occurrence] of checkpoint.markers) state.settled.set(id, occurrence);
       delete state.attempt;

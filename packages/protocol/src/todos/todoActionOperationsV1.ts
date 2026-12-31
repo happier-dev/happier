@@ -59,7 +59,7 @@ const project = (item: TodoItemV1, version: number, requesterAccountId: string |
   ownerDisplayName?: string | null) => {
   const savedLeadSessionId = requesterAccountId === ownerAccountId ? readSavedLead(item, ownerAccountId) : undefined;
   const { settledClaim, takeReceipt: _takeReceipt, planOrigin: _planOrigin, formerWorkers, workSpendingAllowedAmount: _allowedAmount,
-    workSaveEndedAttempt: _workSaveEndedAttempt,
+    workSaveEndedAttempt: _workSaveEndedAttempt, changesRequested,
     ask: itemAsk,
     runLink, owner, assignee, completedBy, ...todo } = item;
   const ask = itemAsk?.by === requesterAccountId ? itemAsk : itemAsk === undefined ? undefined : (() => {
@@ -72,6 +72,20 @@ const project = (item: TodoItemV1, version: number, requesterAccountId: string |
       && (completedBy.accountId === requesterAccountId || (completedBy.accountId === ownerAccountId && Boolean(ownerDisplayName)))));
   const lastReturned = projectTodoLastReturnV1(settledClaim);
   const returnedBy = lastReturned?.by;
+  const returnReceipt = settledClaim?.returnReceipt?.todo;
+  const returnedAt = lastReturned?.addedAtSave === true ? item.createdAt : projectTodoReturnTimeV1(settledClaim).returnedAtMs;
+  const currentAbout = item.about === undefined ? {} : { about: item.about };
+  const returnAbout = returnReceipt?.about === undefined ? {} : { about: returnReceipt.about };
+  const lifecycle = {
+    ...(item.claimedAt === undefined || item.attemptBinding === undefined
+      ? {} : { started: { version: 0, occurredAt: item.claimedAt, ...currentAbout } }),
+    ...(lastReturned === undefined || returnedAt === undefined
+      ? {} : { returned: { version: lastReturned.version, occurredAt: returnedAt, ...returnAbout } }),
+    ...(changesRequested === undefined ? {} : { changesRequested }),
+    ...(state !== 'completed' || item.completedAt === undefined
+      ? {} : { completed: { version: 0, occurredAt: item.completedAt, ...currentAbout } }),
+  };
+
   // Older Takes wrote the new worker's Run here even when the report came from the prior worker.
   const returnedRun = returnedBy === undefined ? runLink : returnedBy.runId === undefined
     ? undefined : { sessionId: returnedBy.sessionId, runId: returnedBy.runId };
@@ -80,6 +94,7 @@ const project = (item: TodoItemV1, version: number, requesterAccountId: string |
     && (item.planOrigin?.sessionId === assignee.sessionId || formerWorkers?.includes(digestTodoWorkerSessionIdV1(assignee.sessionId)));
   return { ...todo, state, version,
     ...(ask === undefined ? {} : { ask }),
+    ...(ownerAccountId === requesterAccountId && Object.keys(lifecycle).length > 0 ? { lifecycle } : {}),
     ...(canSeeCompletedBy ? { completedBy } : {}),
     ...(responsible === undefined ? {} : { owner: responsible }),
     ...(assignee === undefined || assignee.kind === 'person' || hiddenLead ? {} : { assignee }),
@@ -957,22 +972,29 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
         && (nextState === 'started' || nextState === 'ready_for_review' || nextState === 'completed')
         ? changeTodoAskV1(todo, 'take', args.scope.accountId, now) : result;
       if (!accepted.ok) return accepted;
+      const previousState = resolveTodoStateV1(existing);
+      const asksForChanges = transition?.requestChanges === true
+        || (claim?.kind === 'take' && claim.requestChanges === true && claim.replaceAttempt !== undefined);
+      const acceptedTodo = asksForChanges && (previousState === 'ready_for_review' || previousState === 'completed')
+        ? { ...accepted.todo, changesRequested: { version: version + 1, occurredAt: now,
+            ...(todo.about === undefined ? {} : { about: todo.about }) } }
+        : accepted.todo;
       if (claim?.kind === 'take') {
         const beforeTake = giveBackSupported && claim.takeKey !== undefined ? readTodoBeforeTakeV1(existing, claim.takeKey) : undefined;
         return { ok: true as const, parentVisible, ...(beforeTake === undefined ? {} : { beforeTake }),
           ...(startBase ? { taskStartBase: startBase } : {}),
           ...(unknownSpendingLimits === undefined ? {} : { unknownSpendingLimits }), todo: claim.takeKey !== undefined
-          ? { ...accepted.todo, takeReceipt: { key: claim.takeKey, requester: args.scope.accountId,
-            ...(startBase ? { base: startBase } : {}) } } : accepted.todo };
+          ? { ...acceptedTodo, takeReceipt: { key: claim.takeKey, requester: args.scope.accountId,
+            ...(startBase ? { base: startBase } : {}) } } : acceptedTodo };
       }
-      if (claim?.kind !== 'result' || !args.claimant || !state) return accepted;
-      const settled = claim.finish ? await writeTodoPullRequestHandoffV1({ todo: accepted.todo, claimant: args.claimant,
-        finish: claim.finish, returnVersion: version + 1, branch: claim.branch, evidence: args.linkedEvidence }) : accepted;
+      if (claim?.kind !== 'result' || !args.claimant || !state) return { ok: true as const, todo: acceptedTodo };
+      const settled = claim.finish ? await writeTodoPullRequestHandoffV1({ todo: acceptedTodo, claimant: args.claimant,
+        finish: claim.finish, returnVersion: version + 1, branch: claim.branch, evidence: args.linkedEvidence }) : { ok: true as const, todo: acceptedTodo };
       if (!settled.ok) return settled;
-      const snapshot = settled.todo;
+
       const { results: _addresses, ...request } = claim;
-      return { ok: true as const, todo: { ...snapshot, settledClaim: {
-        attempt: args.claimant, expectedVersion: version, returnReceipt: { state, claim: request, todo: snapshot },
+      return { ok: true as const, todo: { ...settled.todo, settledClaim: {
+        attempt: args.claimant, expectedVersion: version, returnReceipt: { state, claim: request, todo: settled.todo },
       } } };
     };
     let writesAsk = false;

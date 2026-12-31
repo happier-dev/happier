@@ -1,4 +1,5 @@
 import {
+  defineProtocolNumber,
   defineProtocolObject,
   defineProtocolString,
   defineProtocolUtf8String,
@@ -72,6 +73,33 @@ export function sameTriageEntryReference(left: TriageEntryRefV1, right: TriageEn
 
 /** Personal aliases use the authenticated viewer; explicit owners remain stable across viewers. */
 export const INTERNAL_TASK_SOURCE_V1 = Object.freeze({ pluginId: 'happier.triage', localId: 'internal' });
+export const TASK_LIFECYCLE_EVENTS_V1 = {
+  started: 'task-started',
+  returned: 'task-returned',
+  changesRequested: 'task-changes-requested',
+  completed: 'task-completed',
+} as const;
+export const TASK_RETURNED_EVENT_REF_V1 = Object.freeze({
+  pluginId: INTERNAL_TASK_SOURCE_V1.pluginId, localId: TASK_LIFECYCLE_EVENTS_V1.returned,
+});
+const taskIdentity = defineProtocolString({ minLength: 1 });
+export const TaskSubjectIdentityV1Schema = defineProtocolObject({
+  ownerAccountId: taskIdentity, taskId: taskIdentity,
+}, { policy: 'closed' });
+export const TaskLifecycleEventPayloadV1Schema = defineProtocolObject({
+  task: TaskSubjectIdentityV1Schema, about: TriageEntryRefV1Schema.optional(),
+}, { policy: 'closed' });
+export type TaskLifecycleEventPayloadV1 = ReturnType<typeof TaskLifecycleEventPayloadV1Schema.parse>;
+
+const factNumber = defineProtocolNumber({ integer: true, minimum: 0 });
+export const TaskLifecycleFactV1Schema = defineProtocolObject({
+  version: factNumber, occurredAt: factNumber, about: TriageEntryRefV1Schema.optional(),
+}, { policy: 'closed' });
+export const TaskLifecycleFactsV1Schema = defineProtocolObject({
+  started: TaskLifecycleFactV1Schema.optional(), returned: TaskLifecycleFactV1Schema.optional(),
+  changesRequested: TaskLifecycleFactV1Schema.optional(), completed: TaskLifecycleFactV1Schema.optional(),
+}, { policy: 'closed' });
+
 export function internalTaskLocalRefV1(taskId: string, ownerAccountId?: string): Omit<TriageEntryRefV1, 'source'> {
   return { kindId: 'task', collisionScope: ownerAccountId === undefined ? 'personal' : `account:${ownerAccountId}`, entryId: taskId };
 }

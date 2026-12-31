@@ -234,7 +234,7 @@ export function createTriageTaskChangeRequestV1(
             const input: OpenTaskInput = {
                 taskId: edition.taskId ?? edition.anchorTask.entryId,
                 ...(edition.ownerAccountId === undefined ? {} : { ownerAccountId: edition.ownerAccountId }),
-                expectedVersion: edition.version, state: 'unstarted',
+                expectedVersion: edition.version, state: 'unstarted', requestChanges: true,
             };
             opened = await (commitOpen === undefined
                 ? host.executeAction('tasks.internal.transition', projectNativeJsonValueForTransport(input))
@@ -280,7 +280,7 @@ export function createTriageTaskChangeRequestV1(
         if (edition.attempt === undefined) return { kind: 'refused', reason: 'invalid_input' };
         const take = planTriageEntryTaskTakeV1(fix, { ...edition.entry, take: {
             expectedVersion: version,
-            ...(edition.kind === 'finished' ? {} : { replaceAttempt: edition.attempt }),
+            ...(edition.kind === 'finished' ? {} : { replaceAttempt: edition.attempt, requestChanges: true }),
         } });
         if (take == null || !('expectedVersion' in take)) return { kind: 'refused', reason: 'invalid_input' };
         const internalTake = take;

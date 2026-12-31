@@ -46,7 +46,7 @@ describe('asking for a change on the returned Task edition', () => {
         await expect(first).resolves.toMatchObject({ kind: 'sent' });
         await expect(second).resolves.toMatchObject({ kind: 'sent' });
         expect(start).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-            take: { expectedVersion: 12, replaceAttempt: attempt },
+            take: { expectedVersion: 12, replaceAttempt: attempt, requestChanges: true },
             destination: { kind: 'existing', sessionId: 'original' },
             delivery: expect.objectContaining({ kind: 'send', text: 'Keep the title' }),
         }));
@@ -175,7 +175,7 @@ describe('asking for a change on the returned Task edition', () => {
             expect(openNewSession.mock.lastCall?.[0]).toMatchObject({
                 prompt: 'Change it',
                 postCreateAction: expect.objectContaining({ input: expect.objectContaining({
-                    entryRef, take: { expectedVersion: 14, replaceAttempt: attempt },
+                    entryRef, take: { expectedVersion: 14, replaceAttempt: attempt, requestChanges: true },
                 }) }),
             });
         });
@@ -207,7 +207,7 @@ describe('asking for a change on the returned Task edition', () => {
         const result = await createTriageTaskChangeRequestV1(host, person)('Please revisit this');
         expect(result).toMatchObject({ kind: 'sent', undo: expect.any(Function) });
         expect(transition).toHaveBeenNthCalledWith(1, expect.objectContaining({
-            taskId: 'task', ownerAccountId: 'owner', expectedVersion: 12, state: 'unstarted',
+            taskId: 'task', ownerAccountId: 'owner', expectedVersion: 12, state: 'unstarted', requestChanges: true,
         }));
         expect(post).toHaveBeenCalledWith(expect.objectContaining({
             content: { v: 1, parts: [{ t: 'text', text: 'Please revisit this' }], taskChangeRequest: true },

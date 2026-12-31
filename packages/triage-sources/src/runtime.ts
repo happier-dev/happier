@@ -21,6 +21,9 @@ export { createTriageIssueWatchOptionsV1 } from './observations/issueWatchOption
 export type { TriageIssueEventSourceConfigV1, TriageIssueTransitionV1 } from './observations/issueSource.js';
 export { createTriageIssueEventSourceAdapterV1, createTriageIssueHistoryGapResetV1 } from './observations/issueObserver.js';
 export { TRIAGE_ISSUE_CHECKPOINT_COLLECTION_V1 } from './observations/issueCheckpoint.js';
+export {
+  TRIAGE_EVENT_CHECKPOINT_SOURCE_INDEX_V1, readTriageEventCheckpointsV1, writeTriageEventCheckpointsV1,
+} from './observations/eventCheckpointRows.js';
 export type { TriageIssueObserverProviderV1 } from './observations/issueObserver.js';
 export { scanTriageSelectedScopeUnitsV1 } from './paging/selectedScopes.js';
 export { listTriageIssueSubjectPageV1 } from './paging/issueSubjects.js';

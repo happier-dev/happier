@@ -49,7 +49,8 @@ export async function takeInternalTaskForSession(
         v: 1, instance: INTERNAL_TASK_SOURCE_RECORD_V1.value.configured, localRef, transitionId: 'started',
         expectedVersion: take.expectedVersion,
         claim: { kind: 'take', attemptBinding: attempt, ...(takeKey === undefined ? {} : { takeKey: makeTodoGiveBackTakeKeyV1(takeKey) }),
-            ...(take.replaceAttempt === undefined ? {} : { replaceAttempt: take.replaceAttempt }) },
+            ...(take.replaceAttempt === undefined ? {} : { replaceAttempt: take.replaceAttempt }),
+            ...(take.requestChanges === true ? { requestChanges: true } : {}) },
     }, context, start?.kind === 'new' ? { admission: start.admission }
         : start?.kind === 'existing'
             ? start.admission === undefined ? { choice: take.base === undefined ? {} : { base: take.base } } : { admission: start.admission }

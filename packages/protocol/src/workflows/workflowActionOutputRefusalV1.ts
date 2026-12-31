@@ -1,4 +1,6 @@
 import { ACTION_ID_FAMILIES_V1, COMPUTER_INPUT_ACTION_ID, EXECUTION_RUN_START_ACTION_ID_V1, isScmActionIdV1, LOCAL_SERVICE_START_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '../actions/actionIds.js';
+import { TRIAGE_TASKS_TRANSITION_ACTION_REF_V1 } from '../actions/internalTaskActionIdsV1.js';
+import { formatQualifiedPluginActionId } from '../plugins/actions/qualifiedActionId.js';
 import { BROWSER_AUTOMATION_CHECK_ACTION_ID_V1 } from '../actions/actionIdsBrowser.js';
 import { BrowserAutomationActionResultV1Schema } from '../browser/automation/v1.js';
 import { ComputerActionResultV1Schema } from '../computer/v1.js';
@@ -191,8 +193,15 @@ export function readWorkflowActionOutputRefusalV1(
       }
     }
   }
+  const invokedActionId = readWorkflowActionInvocationEffect({ kind: 'action', actionId, input })?.actionId;
+  const isTriageTransition = invokedActionId === formatQualifiedPluginActionId(TRIAGE_TASKS_TRANSITION_ACTION_REF_V1);
+  if (isTriageTransition && record.kind === 'refused' && typeof record.reason === 'string') {
+    const detail = readRecord(readRecord(record.details).failure).detail;
+    const message = typeof record.message === 'string' ? record.message : detail;
+    return { code: record.reason, ...(typeof message === 'string' ? { message } : {}) };
+  }
   if ((record.kind === 'failed' || record.kind === 'uncertain')
-    && readWorkflowActionInvocationEffect({ kind: 'action', actionId, input })?.actionId === GITHUB_CONVERSATION_COMMENT_CREATE_ACTION_ID_V1) {
+    && (isTriageTransition || invokedActionId === GITHUB_CONVERSATION_COMMENT_CREATE_ACTION_ID_V1)) {
     const { code, detail } = readRecord(record.failure);
     const uncertain = record.kind === 'uncertain';
     return {

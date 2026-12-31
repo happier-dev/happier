@@ -221,6 +221,10 @@ describe('Keep going measurement sources', () => {
   });
 });
 
+it('withholds the return starter until the editor offers its source choices', () => {
+  expect(WORKFLOW_STARTER_EXAMPLES_V1.some(example => example.key === String('move-issue-on-return'))).toBe(false);
+});
+
 describe('built-in workflow catalog', () => {
   it('offers a schedulable Hunt through one repository-scoped review admission', () => {
     const entry = catalog.getBuiltinWorkflowCatalogV1().find(entry => entry.id === 'builtin:repository-review');

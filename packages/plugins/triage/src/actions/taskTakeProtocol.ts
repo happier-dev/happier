@@ -7,6 +7,7 @@ export const TriageTakeTaskV1Schema = defineProtocolObject({
     /** The ended attempt whose claim this one replaces. */
     replaceAttempt: TodoClaimAttemptBindingV1ProtocolSchema.optional(),
     base: InternalTaskStartChoiceV1ProtocolSchema.optional(),
+    requestChanges: defineProtocolLiteral(true).optional(),
 }, { policy: 'closed' });
 export type TriageTakeTaskV1 = ReturnType<typeof TriageTakeTaskV1Schema.parse>;
 

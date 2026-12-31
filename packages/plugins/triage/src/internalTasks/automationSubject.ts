@@ -4,17 +4,12 @@ import {
   PluginSubjectKindListResultV1Schema,
 } from '@happier-dev/plugin-sdk/automations';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
-import { defineProtocolObject, defineProtocolString } from '@happier-dev/plugin-sdk/protocol';
+import { TaskSubjectIdentityV1Schema } from '@happier-dev/plugin-sdk/events';
 import { TRIAGE_DATA_ACTION_EXECUTION_V1 } from '../accountExecution.js';
 import type { TaskList } from './source.js';
 
 export const TASK_SUBJECT_KIND = 'task';
 export const LIST_TASK_SUBJECTS_ACTION = 'internal/tasks/list-subjects-v1';
-const identifier = defineProtocolString({ minLength: 1 });
-export const TaskSubjectIdentityV1Schema = defineProtocolObject({
-  ownerAccountId: identifier,
-  taskId: identifier,
-}, { policy: 'closed' });
 
 export const taskSubjectKinds = {
   [TASK_SUBJECT_KIND]: {

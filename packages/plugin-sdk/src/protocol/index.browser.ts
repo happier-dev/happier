@@ -298,6 +298,7 @@ export { TRIAGE_SESSION_HANDOFF_ACTION_REF_V1 } from './triageEntryRef.js';
 export { TRIAGE_SINGLE_LINE_STRING_PATTERN_V1 } from './triageEntryRef.js';
 export { TRIAGE_SOURCE_INSTANCE_ID_PATTERN_V1 } from './triageEntryRef.js';
 export { TRIAGE_TASKS_READ_ORIGIN_ERROR_ACTION_LOCAL_ID_V1 } from './triageEntryRef.js';
+export { TRIAGE_TASKS_TRANSITION_ACTION_LOCAL_ID_V1 } from './triageEntryRef.js';
 export { TodoAcceptanceActorV1ProtocolSchema } from './taskClaims.js';
 export { TodoAssigneeV1ProtocolSchema } from './taskClaims.js';
 export { TodoBeforeTakeV1ProtocolSchema } from './taskClaims.js';

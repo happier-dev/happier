@@ -11,7 +11,7 @@ import type { PreNormalizedActionSpec } from './actionSpecs.js';
 import { ResourceAccessLevelV1Schema, ResourceCallerAccessV1Schema } from '../teams/resourceGrantAccessV1.js';
 import { PrincipalRefV1Schema } from '../teams/principal.js';
 import { TASK_EXACT_READ_CONTENT_WITHHELD_REASON_V1, TaskResourceUnavailableV1Schema, TaskResourceV1Schema, TaskAccessGrantRowV1Schema, TaskResourceAddressV1Schema, TaskResourceSelectionV1Schema } from '../todos/taskResourceV1.js';
-import { TriageEntryRefV1Schema, type TriageEntryRefV1 } from '../tasks/entryRefV1.js';
+import { TaskLifecycleFactsV1Schema, TriageEntryRefV1Schema, type TriageEntryRefV1 } from '../tasks/entryRefV1.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
 import { TodoLabelColorV1Schema, TodoLabelColorTokenV1Schema } from '../todos/todoLabelColoursV1.js';
 import { PlanOutputMilestonesV1Schema, PlanOutputTasksV1Schema, validPlanMilestoneReferences } from '../messages/structured/planOutputV1.js';
@@ -30,7 +30,8 @@ export {
 
 export const InternalTaskActionIdSchema = lazyZodSchema(() => z.enum(INTERNAL_TASK_ACTION_IDS));
 export type InternalTaskActionId = z.infer<typeof InternalTaskActionIdSchema>;
-export const InternalTaskSnapshotSchema = lazyZodSchema(() => z.extend(z.omit(TodoItemV1Schema, { settledClaim: true, planOrigin: true, formerWorkers: true, workSaveEndedAttempt: true, workSpendingAllowedAmount: true }), { state: TodoStateV1Schema,
+export const InternalTaskSnapshotSchema = lazyZodSchema(() => z.extend(z.omit(TodoItemV1Schema, { settledClaim: true, planOrigin: true, formerWorkers: true, workSaveEndedAttempt: true, workSpendingAllowedAmount: true, changesRequested: true }), { state: TodoStateV1Schema,
+  lifecycle: z.optional(asProtocolZod(TaskLifecycleFactsV1Schema)),
   version: z.optional(TaskResourceV1Schema.shape.version),
   canChooseSavedLead: z.optional(z.literal(true)),
   start: z.optional(InternalTaskStartAdmissionV1Schema),
@@ -115,7 +116,10 @@ export const InternalTaskEditInputSchema = lazyZodSchema(() => z.union([z.strict
 })]));
 export const InternalTaskTransitionInputSchema = lazyZodSchema(() => z.strictObject({ scope: z.optional(InternalTaskScopeSchema), ...taskAddress,
   expectedVersion, start: z.optional(z.strictObject({ base: z.optional(InternalTaskStartChoiceV1Schema) })),
-  state: z.optional(TodoStateV1Schema), claim: z.optional(asProtocolZod(TodoClaimMutationV1ProtocolSchema)) }).check(
+  state: z.optional(TodoStateV1Schema), claim: z.optional(asProtocolZod(TodoClaimMutationV1ProtocolSchema)),
+  requestChanges: z.optional(z.literal(true)) }).check(
+    z.refine(({ state, claim, expectedVersion, requestChanges }) =>
+      requestChanges === undefined || (state === 'unstarted' && claim === undefined && expectedVersion !== undefined)),
     z.refine(({ state, claim, start }) => start !== undefined ? claim?.kind === 'take' && state === 'started'
       : claim?.kind === 'accept' ? state === undefined || state === 'completed'
       : state !== undefined || claim?.kind === 'merge' || claim?.kind === 'deployment'),
@@ -133,7 +137,8 @@ export const InternalTaskDeleteInputSchema = lazyZodSchema(() => z.strictObject(
 export const InternalTaskReadInputSchema = lazyZodSchema(() => z.strictObject({
   ...taskAddress, preview: z.optional(taskGraphPreviewInput), sharePreview: z.optional(z.literal(true)),
   start: z.optional(z.strictObject({ base: z.optional(InternalTaskStartChoiceV1Schema), expectedVersion,
-    replaceAttempt: z.optional(asProtocolZod(TodoClaimAttemptBindingV1ProtocolSchema)) })),
+    replaceAttempt: z.optional(asProtocolZod(TodoClaimAttemptBindingV1ProtocolSchema)),
+    requestChanges: z.optional(z.literal(true)) })),
 }).check(z.refine(({ start, preview, sharePreview }) => start === undefined || (preview === undefined && sharePreview === undefined))));
 /** The exact read of one Task, or the look-up of a saved plan by the plan itself. */
 export const InternalTaskReadActionInputSchema = lazyZodSchema(() => z.union([InternalTaskReadInputSchema, InternalTaskPlanCreateInputSchema]));

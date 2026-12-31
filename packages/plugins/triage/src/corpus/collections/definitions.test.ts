@@ -12,6 +12,7 @@ import {
 } from '@happier-dev/triage-protocol/v1';
 import { SessionIndexedIdentifierMaxLengthV1 } from '@happier-dev/plugin-sdk/sessions';
 import { PluginContributionIdentityV1Schema } from '@happier-dev/plugin-sdk/manifest';
+import { TASK_EVENT_CHECKPOINTS } from '../../internalTasks/eventCheckpoints.js';
 import { projectPluginAccountCollectionDeclaration } from '@happier-dev/plugin-sdk/collections';
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
@@ -234,22 +235,14 @@ describe('durable Collection declarations', () => {
         for (const [schema, value] of results) expect(schema.parse(value)).toEqual(value);
     });
 
-    it('declares exactly three Account Collections and no provider-derived durable store', () => {
-        // Asserted over the manifest's declared contract rather than over sample
-        // data: an unused-today collection is still an admitted durable store.
-        const declared = PLUGIN_MANIFEST.contributes?.accountCollections ?? [];
-
-        // An exact list, so declaring any further durable store — a provider
-        // entry row, an observation row, a refresh-health row, a detail cache —
-        // fails here rather than passing as an addition.
-        expect(declared.map((definition) => definition.id)).toEqual([
-            'source-instances',
-            'session-links',
-            'user-marks',
-        ]);
+    it('declares corpus Collections and the Task event checkpoint without a provider data mirror', () => {
+        expect(PLUGIN_MANIFEST.contributes?.accountCollections).toEqual(
+            [...CORPUS_ACCOUNT_COLLECTIONS, TASK_EVENT_CHECKPOINTS]
+                .map(definition => projectPluginAccountCollectionDeclaration(definition.id, definition)),
+        );
     });
 
-    it('admits every declared collection through the canonical contract normalizer', () => {
+    it('admits every corpus collection through the canonical contract normalizer', () => {
         const admitted = CORPUS_ACCOUNT_COLLECTIONS.map((definition) => admit(definition));
 
         expect(admitted.map((contract) => contract.collectionId)).toEqual([
@@ -331,7 +324,6 @@ describe('durable Collection declarations', () => {
             id: definition.id,
             fields: definition.identityFields,
         }))).toEqual(expectedIdentityFields);
-        expect(PLUGIN_MANIFEST.contributes?.accountCollections).toEqual(CORPUS_ACCOUNT_COLLECTIONS.map((definition) => projectPluginAccountCollectionDeclaration(definition.id, definition)));
 
         for (const definition of CORPUS_ACCOUNT_COLLECTIONS) {
             const declared = admit(definition);

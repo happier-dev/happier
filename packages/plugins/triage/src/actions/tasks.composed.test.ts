@@ -1,4 +1,6 @@
 import { PluginError, type JsonValue, type PluginAccountApi, type PluginServices } from '@happier-dev/plugin-sdk';
+import { TASK_RETURNED_EVENT_REF_V1 } from '@happier-dev/plugin-sdk/events';
+import { createTriageTransitionTaskActionHandler } from './tasks.js';
 import type { StorageService } from '@happier-dev/plugin-sdk/storage';
 import { createPluginClientTestkit, createPluginTestkit, type PluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import {
@@ -233,6 +235,30 @@ describe('Tasks through a separately authored source and registered aggregate Ac
             }, { surface: 'agent' })).toEqual({ kind: 'refused', reason: 'unsupportedField' });
             expect(writes).toEqual([]);
         }, { declaresDiscussion });
+    });
+
+    it('moves only the issue named by the admitted Task return', async () => {
+        await withExternalTaskSource(async ({ withContext, writes }) => {
+            await withContext(async context => {
+                const transition = createTriageTransitionTaskActionHandler();
+                const runContext: PluginAccountActionContext = {
+                    ...context,
+                    caller: { kind: 'automationRun', automationId: 'auto', runId: 'run', cause: {
+                        kind: 'trigger', triggerKind: 'pluginEvent', triggerId: 'trigger', triggerRevision: 1,
+                        occurrenceKey: 'return', occurredAt: 1,
+                        evidence: { eventRef: TASK_RETURNED_EVENT_REF_V1, sourceSelectorId: 'source' },
+                    } },
+                    readAcceptedWorkflowTriggerEventValue: () => entryRef,
+                };
+                const input = { v: 1 as const, sourceInstanceId: instanceId, entryRef, transitionId: 'finish' };
+                expect(await transition({ ...input, entryRef: { ...entryRef, entryId: 'other' } }, runContext))
+                    .toMatchObject({ kind: 'failed', failure: { class: 'permission', code: 'invalidCaller' } });
+                expect(await transition(input, runContext)).toMatchObject({ kind: 'applied' });
+                expect(writes).toMatchObject([{ role: 'transition', input: {
+                    localRef: { entryId: entryRef.entryId }, lastKnownLocator: initialTask.locator,
+                } }]);
+            });
+        });
     });
 
     it('refuses a Happier revision on an external task before dispatching an unconditional write', async () => {

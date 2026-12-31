@@ -4,7 +4,7 @@ import { z } from '../zodRuntimePolicy.js';
 import { createStoredReadSchema } from '../json/storedReadSchema.js';
 import { retainStoredFields } from '../json/retainStoredFields.js';
 import { sameStrictJsonValue } from '../json/strictJsonValue.js';
-import { sameTriageEntryReference, TriageEntryRefV1Schema, type TriageEntryRefV1 } from '../tasks/entryRefV1.js';
+import { sameTriageEntryReference, TaskLifecycleFactV1Schema, TriageEntryRefV1Schema, type TriageEntryRefV1 } from '../tasks/entryRefV1.js';
 import { asProtocolZod, projectZodProtocolSchema } from '../plugins/actions/internalProtocolZodAdapter.js';
 import { defineProtocolArray, defineProtocolLiteral, defineProtocolNumber, defineProtocolObject, defineProtocolString, defineProtocolUnion, type ProtocolComposableSchema } from '../plugins/actions/protocolComposableSchema.js';
 import { buildTaskAddressKeyV1, TaskResourceAddressV1Schema, TaskResourceErrorV1Schema, TaskResourceVersionV1Schema, type TaskResourceV1 } from './taskResourceV1.js';
@@ -128,7 +128,8 @@ export const TodoBeforeTakeV1ProtocolSchema = defineProtocolObject({
 type TodoBeforeTakeV1 = ReturnType<typeof TodoBeforeTakeV1ProtocolSchema.parse>;
 export const TodoClaimMutationV1ProtocolSchema = defineProtocolUnion([
   defineProtocolObject({ kind: defineProtocolLiteral('take'), attemptBinding: TodoClaimAttemptBindingV1ProtocolSchema.optional(),
-    replaceAttempt: TodoClaimAttemptBindingV1ProtocolSchema.optional(), takeKey: taskIdentity.optional() }, { policy: 'closed' }),
+    replaceAttempt: TodoClaimAttemptBindingV1ProtocolSchema.optional(), takeKey: taskIdentity.optional(),
+    requestChanges: defineProtocolLiteral(true).optional() }, { policy: 'closed' }),
   defineProtocolObject({ kind: defineProtocolLiteral('release'), attemptBinding: TodoClaimAttemptBindingV1ProtocolSchema.optional(),
     beforeTake: TodoBeforeTakeV1ProtocolSchema.optional() }, { policy: 'closed' }),
   taskReturnClaim,
@@ -221,6 +222,7 @@ const TodoItemBodyV1Schema = lazyZodSchema(() => z.strictObject({
   workSpendingLimitReachedAt: z.optional(z.number().check(z.int(), z.minimum(0))),
   workSpendingAllowedAmount: z.optional(z.number().check(z.nonnegative())),
   ...taskFields, ...taskCreateFacts, state: z.optional(TodoStateV1Schema), createdBy: z.optional(z.string().check(z.minLength(1))),
+  changesRequested: z.optional(asProtocolZod(TaskLifecycleFactV1Schema)),
   labelChange: z.optional(z.strictObject({
     version: z.number().check(z.int(), z.nonnegative()), occurredAt: z.number().check(z.int(), z.nonnegative()),
   })),

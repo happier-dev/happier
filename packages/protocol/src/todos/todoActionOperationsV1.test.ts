@@ -2412,6 +2412,17 @@ describe('Internal Task Action revisions', () => {
     });
   });
 
+  it('publishes the completion of a Task returned with an already merged pull request', async () => {
+    const handoff = linkedTaskFixture();
+    handoff.pr = { ...handoff.pr, state: 'merged', mergeCommitSha: handoff.sha };
+    await expect(handoff.transition(1, 'ready_for_review', {
+      kind: 'result', report: 'Already merged',
+      finish: { kind: 'mark_completed_on_merge', prRef: { ...handoff.prRef, headSha: handoff.pr.headSha! } },
+    })).resolves.toMatchObject({ status: 'applied', todo: {
+      state: 'completed', lifecycle: { completed: { occurredAt: expect.any(Number) } },
+    } });
+  });
+
   it('hands off only the claimed Task to an open PR and completes it only after that PR is verified merged', async () => {
     const handoff = linkedTaskFixture();
     const deployTo = { environmentId: 'production', projectSourceId: 'project-source' };
