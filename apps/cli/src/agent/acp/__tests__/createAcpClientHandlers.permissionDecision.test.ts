@@ -1,10 +1,17 @@
 import type { PermissionOption } from '@agentclientprotocol/sdk/unstable';
+import { buildAgentRequestSemanticSummary, formatPermissionRequestSummary } from '@happier-dev/protocol/activity/agentRequestSummary';
 import { describe, expect, it, vi } from 'vitest';
 
+import { ProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/handler';
+import { createNativeAgentCurrentSessionUiServices } from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionInteractions';
 import { DefaultTransport } from '@/agent/transport';
+import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
+
+import { buildGeminiAcpToolNameResolver, GEMINI_TOOL_NAME_INFERENCE } from '../../../../../../packages/plugins/gemini/src/agent/acp/toolNames';
 
 import { createAcpClientHandlers } from '../createAcpClientHandlers';
 import { createAcpTransportHandlerFromDefinition } from '../runtime/definition/transport';
+import { createPublicAcpPermissionHandler } from '../runtime/publicSession/createPublicAcpPermissionHandler';
 import type { AcpPermissionHandler } from '../permissions/acpPermissionHandler';
 import { handleToolCall, type HandlerContext } from '../sessionUpdateHandlers';
 import { createLegacyHandlerContextFixture } from './legacyToolRuntimeFixture';
@@ -500,4 +507,115 @@ describe('createAcpClientHandlers permission pre-prompt decisions', () => {
   });
 
 
+});
+
+describe('Gemini ACP permission publication', () => {
+  it.each([
+    {
+      scenario: 'shows the current shell title as the exact command',
+      kind: 'execute',
+      title: 'npm test -- --run',
+      command: 'npm test -- --run',
+      heading: 'Run: npm test -- --run',
+    },
+    {
+      scenario: 'shows the legacy shell title as Agent words with a missing-command label',
+      kind: 'execute',
+      title: 'npm test [current working directory /x] (Runs the tests)',
+      command: null,
+      heading: 'Command unstated',
+    },
+    {
+      scenario: 'shows a non-shell title as Agent words with a missing-details label',
+      kind: 'read',
+      title: 'Inspect configuration',
+      command: null,
+      heading: 'Permission required without details',
+    },
+  ] as const)('$scenario', async ({ kind, title, command, heading }) => {
+    const sessionId = 'session-1';
+    const turnId = 'turn-1';
+    const toolCallId = 'gemini-tool-call';
+    const turn = new AbortController();
+    const isCurrent = () => !turn.signal.aborted;
+    const session = createMutableApiSessionClientFixture({ sessionId });
+    const publisher = new ProviderEnforcedPermissionHandler(session, {
+      logPrefix: '[Gemini permission test]',
+      getWorkspaceWrites: () => 'allow',
+    });
+    const { interactions } = createNativeAgentCurrentSessionUiServices({
+      permissionHandler: publisher,
+      pluginId: 'happier.agent.gemini',
+      contributionId: 'gemini',
+      runtimeId: 'gemini',
+      occurrenceId: 'gemini-session-occurrence',
+      sessionId, isCurrent, signal: turn.signal,
+    });
+    const permissionHandler = createPublicAcpPermissionHandler({
+      interactions, signal: turn.signal,
+      resolveRequestId: (id) => `acp:${JSON.stringify([turnId, id])}`,
+      resolveTurnId: () => turnId,
+      resolveCausalPermissionAuthority: () => ({ kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' }),
+      resolveFollowsSessionPolicy: () => true,
+    });
+    const resolveToolName = buildGeminiAcpToolNameResolver({});
+    const transport = createAcpTransportHandlerFromDefinition({ backendId: 'gemini', toolNameInference: GEMINI_TOOL_NAME_INFERENCE });
+    const handlerContext = createLegacyHandlerContextFixture({ transport });
+    const client = createAcpClientHandlers({
+      transport, permissionHandler,
+      resolveToolNameAwaitable: async (request) => resolveToolName(request),
+      onSessionUpdate: () => undefined,
+      emit: () => undefined,
+      createHandlerContext: () => handlerContext,
+      getToolNameContext: () => ({ recentPromptHadChangeTitle: false, toolCallCountSincePrompt: 0 }),
+      getActiveSessionId: () => sessionId,
+      capturePermissionRequest: () => ({
+        scope: 'turn', isCurrent, signal: turn.signal, cancel: async () => undefined,
+      }),
+      emitPermissionResponse: async () => undefined,
+      clearTrackedToolCall: () => undefined,
+      incrementToolCallCountSincePrompt: () => undefined,
+      toolCalls: handlerContext.toolCalls,
+      lastSelectedPermissionOptionIdByToolCallId: new Map(),
+    });
+    const answer = client.requestPermission({
+      sessionId,
+      toolCall: { toolCallId, kind, title },
+      options: [
+        { optionId: 'allow_once', kind: 'allow_once', name: 'Allow once' },
+        { optionId: 'reject_once', kind: 'reject_once', name: 'Reject' },
+      ],
+    });
+    try {
+      const offer = await Promise.race([
+        vi.waitFor(() => {
+          const pending = Object.values(session.getAgentStateSnapshot()?.requests ?? {});
+          expect(pending).toHaveLength(1);
+          return pending[0]!;
+        }),
+        answer.then((response) => {
+          throw new Error(`The provider received an answer before publication: ${JSON.stringify(response.outcome)}`);
+        }),
+      ]);
+      const request = { toolName: offer.tool, toolInput: offer.arguments };
+      const summary = buildAgentRequestSemanticSummary({ ...request, kind: 'permission' });
+      expect(summary.shellCommand).toBe(command);
+      expect(summary.agentWords).toBe(command === null ? title : null);
+      expect(formatPermissionRequestSummary({
+        ...request,
+        labels: {
+          commandUnstated: () => 'Command unstated',
+          requiredWithoutDetails: () => 'Permission required without details',
+        },
+      })).toBe(heading);
+    } finally {
+      turn.abort();
+      try {
+        await answer;
+        await publisher.reset();
+      } finally {
+        await session.close();
+      }
+    }
+  });
 });
