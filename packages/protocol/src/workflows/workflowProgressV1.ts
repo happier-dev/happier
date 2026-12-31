@@ -789,7 +789,9 @@ export const WorkflowAlertConditionStateV1Schema = lazyZodSchema(() => z.strictO
   lastObservedPeriodTo: z.number().check(z.int(), z.nonnegative()),
   consecutiveFailures: z.optional(z.number().check(z.int(), z.nonnegative())),
   severeNotified: z.optional(z.literal(true)),
-  /** The current lapse's selected availability notice, independent of the last numeric observation. */
+  /** Beginning of the current observed lapse, even when notices are disabled. */
+  unavailableSince: z.optional(z.number().check(z.int(), z.nonnegative())),
+  /** The current lapse's selected availability notice. */
   missingUpdatesSince: z.optional(z.number().check(z.int(), z.nonnegative())),
   /** Chosen recipients reached by an active alarm, or recipients still owed a recovery notice after partial delivery. */
   reachedDestinations: z.optional(z.array(HealthCheckAlertChannelV1Schema)),

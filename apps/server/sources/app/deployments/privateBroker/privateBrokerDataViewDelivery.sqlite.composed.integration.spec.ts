@@ -1122,7 +1122,7 @@ it.each([
             } } as const;
             const analyticsRule = {
                 kind: 'alert', condition: { kind: 'threshold', seasonality: 'none', direction: 'below', threshold: limit, severeThreshold: severeLimit,
-                    cooldownMs: hourMs, ...(correctClosedPeriod && { notifyOnMissingUpdates: true }),
+                    cooldownMs: hourMs, ...(correctClosedPeriod && encryptionMode === 'plain' && { notifyOnMissingUpdates: true }),
                     series: { kind: 'result', producer: { blockId: 'readSeries', scope: { kind: 'current' } }, path: [] } },
                 ...(encryptionMode === 'plain' ? { includeFacts: true } : {}),
             } as const;
@@ -1937,14 +1937,21 @@ it.each([
                     const run = await runDue(analyticsAutomation, due, 'failed');
                     expect(run.errorCode).toBe('analytics_store_unavailable');
                     expect(retainedJobs.get(approval.ref.permissionId)).toMatchObject({ ok: false });
+                    if (due === firstRefusal) {
+                        expect(retainedJobs.get(approval.ref.permissionId)).toHaveProperty(
+                            'details.alertAvailability.observation.unavailableSince', firstRefusal,
+                        );
+                    }
                     expect(retainedJobs.get(approval.ref.permissionId)).not.toHaveProperty('result.investigationPeriod');
                     if (lapseInvestigation) expect(await investigationPeriods(lapseInvestigation)).toEqual([]);
                     expect(await readSettledReading(analyticsTrigger, run.id)).toMatchObject({ at: due, outcome: 'failed' });
                 }
                 analyticsUnavailable = false;
                 const lapse = (await inbox()).filter(({ id }) => !priorNotices.includes(id));
-                expect(lapse).toHaveLength(1);
-                expect((await openNotice(lapse[0]!)).header).toMatchObject({ title: expect.stringContaining('stopped updating') });
+                expect(lapse).toHaveLength(encryptionMode === 'plain' ? 1 : 0);
+                if (lapse[0]) {
+                    expect((await openNotice(lapse[0])).header).toMatchObject({ title: expect.stringContaining('stopped updating') });
+                }
                 const resumed = secondRefusal + analyticsCadence;
                 const normal = await runDue(analyticsAutomation, resumed, 'succeeded');
                 expect(await readSettledReading(analyticsTrigger, normal.id)).toMatchObject({ outcome: 'good', told: false });
@@ -1955,7 +1962,7 @@ it.each([
                 await runDue(analyticsAutomation, resumed + 4 * analyticsCadence, 'succeeded');
                 const relapse = await runDue(analyticsAutomation, relapseBucket + hourMs, 'succeeded');
                 expect(await readSettledReading(analyticsTrigger, relapse.id)).toMatchObject({ outcome: 'crossed' });
-                expect(await inbox()).toHaveLength(priorNotices.length + 2);
+                expect(await inbox()).toHaveLength(priorNotices.length + lapse.length + 1);
                 if (lapseInvestigation) {
                     const crossingPeriod = relapseBucket + hourMs;
                     expect(retainedJobs.get(approval.ref.permissionId)).toHaveProperty('result.investigationPeriod', crossingPeriod);

@@ -448,16 +448,21 @@ function fingerprintAlertCondition(condition: AlertCondition, viewId?: string): 
   ));
 }
 
-/** Apply a lapse stamp to the last usable numeric observation, if it belongs to this condition. */
+/** Keep availability alongside the last usable numeric observation for this condition. */
 export function projectWorkflowMetricAvailabilityState(
   conditionFingerprint: string,
   previous: WorkflowAlertConditionStateV1 | null,
+  unavailableSince?: number,
   missingUpdatesSince?: number,
 ): WorkflowAlertConditionStateV1 {
   const prior = previous?.conditionFingerprint === conditionFingerprint ? previous : null;
-  const { missingUpdatesSince: _previousLapse, ...numeric } = prior
+  const { unavailableSince: _previousLapse, missingUpdatesSince: _previousNotice, ...numeric } = prior
     ?? { conditionFingerprint, signal: 'recovered' as const, lastObservedPeriodTo: 0, lastDeliveredAt: null };
-  return missingUpdatesSince === undefined ? numeric : { ...numeric, missingUpdatesSince };
+  return {
+    ...numeric,
+    ...(unavailableSince === undefined ? {} : { unavailableSince }),
+    ...(missingUpdatesSince === undefined ? {} : { missingUpdatesSince }),
+  };
 }
 
 /** Keep source availability alongside the numeric observation. A refused scheduled read supplies no series. */
@@ -478,13 +483,18 @@ export function observeWorkflowMetricAvailability(input: Readonly<{
   const { series, condition, measured, now, viewId, approvedConditionIdentity } = input;
   const conditionFingerprint = approvedConditionIdentity ?? measured?.conditionFingerprint ?? fingerprintAlertCondition(condition, viewId);
   const prior = input.prior?.conditionFingerprint === conditionFingerprint ? input.prior : null;
+  let unavailableSince = prior?.unavailableSince;
   let missingUpdatesSince = prior?.missingUpdatesSince;
   let missedSince: number | undefined;
   if (series === null) {
     missedSince = now;
   } else if (series.provenance.completeness.complete && !series.truncatedTail) {
     const latest = series.periods.at(-1)?.period.to ?? 0;
-    if (missingUpdatesSince !== undefined && latest > missingUpdatesSince && latest <= now) missingUpdatesSince = undefined;
+    if (unavailableSince !== undefined && latest >= unavailableSince
+      && latest > (prior?.lastObservedPeriodTo ?? 0) && latest <= now) {
+      unavailableSince = undefined;
+      missingUpdatesSince = undefined;
+    }
     const lastKnown = Math.max(latest, prior?.lastObservedPeriodTo ?? 0);
     for (const period of series.missingPeriods ?? []) {
       if (period.to <= lastKnown || period.to > now) continue;
@@ -492,15 +502,17 @@ export function observeWorkflowMetricAvailability(input: Readonly<{
       break;
     }
   }
-  const noticeSince = condition.notifyOnMissingUpdates === true && missingUpdatesSince === undefined ? missedSince : undefined;
+  unavailableSince ??= missedSince;
+  const noticeSince = missedSince !== undefined && condition.notifyOnMissingUpdates === true && missingUpdatesSince === undefined
+    ? unavailableSince : undefined;
   if (noticeSince !== undefined) missingUpdatesSince = noticeSince;
   const current = missedSince === undefined ? {} : { missedUpdate: true as const };
-  const changed = missingUpdatesSince !== prior?.missingUpdatesSince;
+  const changed = unavailableSince !== prior?.unavailableSince || missingUpdatesSince !== prior?.missingUpdatesSince;
   if (!measured && !changed) return current;
   return {
     ...current,
-    state: projectWorkflowMetricAvailabilityState(conditionFingerprint, measured ?? prior, missingUpdatesSince),
-    ...(changed ? { stateBeforeDelivery: projectWorkflowMetricAvailabilityState(conditionFingerprint, prior, missingUpdatesSince) } : {}),
+    state: projectWorkflowMetricAvailabilityState(conditionFingerprint, measured ?? prior, unavailableSince, missingUpdatesSince),
+    ...(changed ? { stateBeforeDelivery: projectWorkflowMetricAvailabilityState(conditionFingerprint, prior, unavailableSince, missingUpdatesSince) } : {}),
     ...(noticeSince !== undefined ? { notice: { since: noticeSince } } : {}),
   };
 }
@@ -666,7 +678,8 @@ export function foldWorkflowMetricAlertObservations(
   const earlierReadings: WorkflowMetricNoticeObservation[] = [];
   const crossings: number[] = [];
   let previousState = prior;
-  let comparable = input.priorComparable ?? (prior?.signal === 'recovered' && prior.lastObservedPeriodTo > 0);
+  let comparable = prior?.unavailableSince === undefined
+    && (input.priorComparable ?? (prior?.signal === 'recovered' && prior.lastObservedPeriodTo > 0));
   let investigationCrossing: Readonly<{ period: CompleteMetricPeriod['period']; value: number; limit: number | null; from: number }> | undefined;
   let latestReading: WorkflowMetricNoticeObservation | undefined;
   let latest: Exclude<AlertDecision, { kind: 'skip' }> | undefined;

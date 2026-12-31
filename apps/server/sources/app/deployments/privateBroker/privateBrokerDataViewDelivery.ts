@@ -125,8 +125,7 @@ export async function runPrivateBrokerDataViewDelivery(input: Input): Promise<
     }
 
     function failSourceLook(code: string, cleanupCode?: string): ActionExecuteFailure {
-        if (input.readingOperation.kind !== 'scheduled' || delivery.kind !== 'alert'
-            || delivery.condition.notifyOnMissingUpdates !== true) return failLook(code, cleanupCode);
+        if (input.readingOperation.kind !== 'scheduled' || delivery.kind !== 'alert') return failLook(code, cleanupCode);
         const { condition } = delivery;
         const availability = observeWorkflowMetricAvailability({
             ...readComparison(condition), condition, series: null, now: scheduledFor, measured: undefined,
