@@ -66,3 +66,14 @@ it('keeps the Task of an exact read a required text field beside the saved-plan 
   expect(getActionSpec('tasks.internal.read').inputHints?.fields.find(field => field.path === 'taskId'))
     .toMatchObject({ widget: 'text', required: true });
 });
+
+it('rejects the saved work marker in a public Task list response', () => {
+  const output = {
+    status: 'ok', scope: { serverId: 'home', accountId: 'viewer' }, undoneOrder: [], completedOrder: [],
+    todos: [{ id: 'task', title: 'Saved work', state: 'backlog', done: false, createdAt: 1, updatedAt: 1 }],
+  };
+  expect(InternalTaskListOutputSchema.safeParse(output).success).toBe(true);
+  expect(InternalTaskListOutputSchema.safeParse({
+    ...output, todos: [{ ...output.todos[0], workSaveEndedAttempt: true }],
+  }).success).toBe(false);
+});

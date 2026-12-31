@@ -555,6 +555,7 @@ export function rewriteWorkflowBlockReferences(block: WorkflowBlock, rewrite: Wo
       ...(selection.workspace.source.kind === 'step' ? { source: {
         ...selection.workspace.source, producer: producer(selection.workspace.source.producer),
       } } : {}),
+      ...(selection.workspace.taskStart ? { taskStart: producer(selection.workspace.taskStart) } : {}),
       ...(selection.workspace.baseRevision ? { baseRevision: {
         ...selection.workspace.baseRevision, producer: producer(selection.workspace.baseRevision.producer),
       } } : {}),

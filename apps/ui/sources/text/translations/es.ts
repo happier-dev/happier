@@ -3136,6 +3136,8 @@ export const es: TranslationStructure = {
             dismiss: "Descartar",
             followUpNeedsAttention: "Sesión creada; la configuración necesita atención",
             taskAlreadyClaimed: "Ya hay alguien trabajando en esta tarea. No se ha enviado nada.",
+            taskBaseUnavailable: "La rama de la que parte esta tarea no se puede usar aquí. No se envió nada. Elige la rama desde la que empezar y vuelve a enviar.",
+            taskBaseUnavailableNamed: ({ name }: { name: string }) => `«${name}» no tiene ninguna rama de la que partir. No se envió nada. Elige la rama desde la que empezar y vuelve a enviar.`,
             observation: {
                 reconnecting: "Reconectando",
                 unavailable: "Estado no disponible",

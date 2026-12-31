@@ -734,6 +734,10 @@ export type RetainWorkflowBrowserRules = (
 export type ActionExecutorContext = Readonly<{
   /** Workspace prepared by the receiving daemon for this execution. */
   admittedArtifactWorkspace?: Readonly<{ sessionId: string; machineId: string; directory: string; requiresManagedTarget: boolean }>;
+  /** Base source already chosen by the hosted Start before native Session placement. */
+  sessionStartBaseProvenance?: import('../../sessions/creation/sessionStartProvenanceV1.js').SessionStartProvenanceV1['base'];
+  /** Task owner's start already admitted for this host invocation, never an Action argument. */
+  admittedTaskStart?: import('../internalTaskActions.js').InternalTaskStartAdmissionV1;
   /** The executed preparation an approved Browser effect must still find alive. */
   preparedBrowserRules?: BrowserRequestRulesV1;
   /** The originating App card must deliver its marked question through the active Session. */
@@ -3966,6 +3970,7 @@ export type ActionExecutorDeps = Readonly<{
     /** The daemon reports this only when a portable Home passed its own currentness check. */
     onVerifiedDaemonReplayHome?: (homeId: string) => void;
     onVerifiedPreparedBrowserReplay?: (rules: BrowserRequestRulesV1) => void;
+    onVerifiedWorkflowTaskStart?: (start: NonNullable<ActionExecutorContext['admittedTaskStart']>) => void;
     onVerifiedWorkflowDeploymentOwners?: (owners: Pick<ActionExecutorContext, 'automaticDeploymentOwner' | 'automaticDeploymentSourceOwner'>) => void;
     /** Verified native Discussion replay retains the same admitted result in host-private context. */
     onVerifiedCanvasDiscussionReplay?: (bind: <T extends ActionExecutorContext>(context: T) => T) => void;

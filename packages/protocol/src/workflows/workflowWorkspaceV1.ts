@@ -1,3 +1,4 @@
+import { InternalTaskBaseUnavailableV1Schema, InternalTaskStartAdmissionV1Schema } from '../todos/todoStartV1.js';
 import { WORKSPACE_FILE_UNSUPPORTED } from '../workspaces/manifestSchema.js';
 import * as zMini from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
@@ -54,6 +55,8 @@ export const WorkflowWorkspaceSelectionSchema = lazyZodSchema(() => z.discrimina
     baseRef: z.optional(z.nullable(z.string().check(z.trim(), z.minLength(1)))),
     /** An absent optional result uses the ordinary configured base. A present result must be a committed revision. */
     baseRevision: z.optional(WorkflowAuthoredResultReferenceSchema),
+    /** The native Task read or Job list that admitted this work. */
+    taskStart: z.optional(WorkflowAuthoredProducerRefSchema),
   }),
 ]));
 export type WorkflowWorkspaceSelection = z.infer<typeof WorkflowWorkspaceSelectionSchema>;
@@ -227,6 +230,7 @@ export const WorkflowWorkspaceCreationIntentV1Schema = lazyZodSchema(() => z.str
   baseRef: z.string().check(z.trim(), z.minLength(1)),
   displayName: z.string().check(z.minLength(1)),
   branchMode: z.literal('new'),
+  taskStart: z.optional(InternalTaskStartAdmissionV1Schema),
 }));
 export type WorkflowWorkspaceCreationIntentV1 = z.infer<typeof WorkflowWorkspaceCreationIntentV1Schema>;
 
@@ -245,7 +249,7 @@ export const WorkflowWorkspaceProgressV1Schema = lazyZodSchema(() => z.strictObj
 })));
 export type WorkflowWorkspaceProgressV1 = z.infer<typeof WorkflowWorkspaceProgressV1Schema>;
 
-export const WorkflowWorkspaceResolutionV1Schema = lazyZodSchema(() => z.discriminatedUnion('ok', [
+export const WorkflowWorkspaceResolutionV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ ok: z.literal(true), workspace: WorkflowWorkspaceDescriptorV1Schema }),
   z.strictObject({
     ok: z.literal(false),
@@ -258,6 +262,15 @@ export const WorkflowWorkspaceResolutionV1Schema = lazyZodSchema(() => z.discrim
       SCM_OPERATION_ERROR_CODES.COMMAND_FAILED, SCM_OPERATION_ERROR_CODES.COMMAND_TIMEOUT,
       SCM_OPERATION_ERROR_CODES.COMMAND_OUTPUT_LIMIT_EXCEEDED, SCM_OPERATION_ERROR_CODES.COMMAND_OUTCOME_UNKNOWN,
     ]),
+  }),
+  z.strictObject({
+    ok: z.literal(false),
+    code: z.literal('task_base_unavailable'),
+    refusal: z.strictObject({
+      status: z.literal('refused'),
+      reason: z.literal('task_base_unavailable'),
+      baseUnavailable: InternalTaskBaseUnavailableV1Schema,
+    }),
   }),
 ]));
 export type WorkflowWorkspaceResolutionV1 = z.infer<typeof WorkflowWorkspaceResolutionV1Schema>;

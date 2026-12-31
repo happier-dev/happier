@@ -9,6 +9,7 @@ import { InternalTaskCreateInputSchema, InternalTaskEditInputSchema, InternalTas
   InternalTaskDeleteInputSchema,
   InternalTaskReadActionInputSchema, InternalTaskListInputSchema, InternalTaskShareInputSchema, InternalTaskUnshareInputSchema, InternalTaskGrantsInputSchema, InternalTaskPrepareInputSchema,
   InternalTaskLabelSetColorInputSchema, InternalTaskLabelClearColorInputSchema,
+  internalTaskBaseUnavailableV1, type InternalTaskStartAdmissionV1, type InternalTaskStartChoiceV1,
   type InternalTaskActionId, type InternalTaskActionOutput, type InternalTaskReadOutput, type InternalTaskScope } from '../actions/internalTaskActions.js';
 import { createTaskResourceClientV1, projectTaskResourceAskEventV1, TaskResourceClientErrorV1, type TaskResourceClientOptionsV1, type OpenedTaskResourceV1, type TaskResourceClientV1 } from './taskResourceClientV1.js';
 import { internalTaskAddressFromRefV1, internalTaskLocalRefV1, internalTaskOwnerAccountIdV1, isInternalTaskReferenceV1, sameTriageEntryReference, type TriageEntryRefV1 } from '../tasks/entryRefV1.js';
@@ -19,7 +20,7 @@ import { addsTodoGraphEdgesV1, validateTodoGraphV1 } from './todoGraphValidation
 import { planTodoRemovalV1, previewTodoMoveV1, type VersionedTodoV1 } from './todoRemovalV1.js';
 import { sameStrictJsonValue } from '../json/sameStrictJsonValue.js';
 import type { PrincipalRefV1 } from '../teams/principal.js';
-import { hasResourceAccessLevelV1 } from '../teams/resourceGrantAccessV1.js';
+import { hasResourceAccessLevelV1, type ResourceCallerAccessV1 } from '../teams/resourceGrantAccessV1.js';
 import { admitItemRecipientsV1, type ItemSharesV1 } from '../teams/itemShareRecordV1.js';
 import { executeTodoPlanSaveV1 } from './todoPlanSaveV1.js';
 import { isTodoLinkedMutationV1, matchesTodoLinkedFactReplayV1, projectTodoLastReturnV1, projectTodoReturnTimeV1, readTodoCompletionAcceptanceV1, settleTodoLinkedWorkV1, writeTodoPullRequestHandoffV1, type TodoLinkedEvidenceReaderV1 } from './todoLinkedTaskV1.js';
@@ -219,6 +220,7 @@ type InternalTaskActionArgs = Readonly<{
   acceptanceAuthor?: TodoAcceptanceActorV1;
   readAcceptanceBasis?: ReturnType<typeof createTaskAcceptanceSelectionV1>;
   spending?: TodoWorkSpendingPortV1;
+  admittedTaskStart?: InternalTaskStartAdmissionV1;
   /** Whom this person chose for their Tasks, as the press step hands it over. Without it a share delivers no key. */
   shares?: ItemSharesV1;
 }>;
@@ -366,8 +368,28 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
       if (!result.results.some(row => row.key === TODO_LABEL_CATALOG_KEY_V1)) return { status: 'uncertain', reason: 'task_receipt_incomplete' };
       return { status: 'applied', scope: args.scope, labelCatalog: projectTodoLabelColorsV1(Object.keys(colors), { v: 1, colors }) };
     }
+    const taskStart = (graph: Awaited<ReturnType<typeof readTodoReadinessGraphV1>>, row: TaskGraphRow,
+      version: number, choice?: InternalTaskStartChoiceV1, replaceAttempt?: TodoClaimAttemptBindingV1,
+      unknownSpendingLimits?: TaskResourceAddressV1[], decision = graph.start(row, choice)) => {
+      const refused = (reason: string) => ({ status: 'refused' as const, reason });
+      if (replaceAttempt && !sameTodoAttempt(replaceAttempt, row.todo.attemptBinding ?? row.todo.settledClaim?.attempt)) {
+        return refused('task_claim_lost');
+      }
+      if (!decision.readiness.ready && !(replaceAttempt && (decision.readiness.reason === 'task_claimed'
+        || decision.readiness.reason === 'task_review_pending'))) return refused(decision.readiness.reason);
+      if (decision.missingBase) {
+        return internalTaskBaseUnavailableV1(decision.missingBase.predecessor, decision.missingBase.title);
+      }
+      return { status: 'admitted' as const, admission: {
+        task: { ownerAccountId: row.ownerAccountId, taskId: row.todo.id }, scope: args.scope,
+        version,
+        ...(decision.base ? { base: decision.base } : {}),
+        ...(replaceAttempt ? { replaceAttempt } : {}),
+        ...(unknownSpendingLimits?.length ? { unknownSpendingLimits } : {}),
+      } satisfies InternalTaskStartAdmissionV1 };
+    };
     if (args.actionId === 'tasks.internal.list') {
-      const { selection: listed, parent, descendantsOf, state, owner, label, ready, includeAutomationReadiness, admitStarts } = InternalTaskListInputSchema.parse(args.input);
+      const { selection: listed, parent, descendantsOf, state, owner, label, ready, includeAutomationReadiness, admitStarts, includeStartAdmissions } = InternalTaskListInputSchema.parse(args.input);
       if (descendantsOf !== undefined && (listed !== undefined || parent !== undefined)) {
         return { status: 'refused', reason: 'invalid_input' };
       }
@@ -394,7 +416,7 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
       }
       const labelCatalog = projectTodoLabelColorsV1(Object.keys(catalog.colors), catalog);
       const withColors = <T extends TodoItemV1>(todo: T) => ({ ...todo, labelColors: projectTodoLabelColorsV1(todo.labels ?? [], catalog) });
-      const finishList = async <T extends ReturnType<typeof project> & { ownerAccountId?: string }>(
+      const finishList = async <T extends ReturnType<typeof project> & { ownerAccountId?: string; access?: ResourceCallerAccessV1 }>(
         todos: readonly T[], index: TodoIndexV1, inventory: TaskGraphInventory, partial: boolean, useResources: boolean,
       ) => {
         const matching = todos.filter(todo =>
@@ -412,7 +434,7 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
           && (parent === undefined || graph.canReadParent(row)));
         const unknownSpendingLimits: TaskResourceAddressV1[] = [];
         const changedJobs = new Map<string, VersionedTodoV1>();
-        if (args.spending && (ready === true || admitStarts !== undefined)) {
+        if (args.spending && (ready === true || admitStarts !== undefined || includeStartAdmissions)) {
           const jobs = new Map<string, TodoItemV1>();
           for (const row of visibleRows) {
             if (state !== undefined && state !== (graph.state(row)?.state ?? row.todo.state)) continue;
@@ -443,7 +465,15 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
           const todo = changed ? { ...row.todo, ...projectOwned(changed.todo, changed.version) } : row.todo;
           const presented = withReadState(includeVisibleParent(todo, graph.canReadParent(row)), graph.state(row));
           if (state !== undefined && state !== presented.state) return [];
-          return [withColors({ ...presented, readiness: graph.readiness(changed ? { ...row, todo: changed.todo } : row) })];
+          const effectiveRow = changed ? { ...row, todo: changed.todo } : row;
+          const decision = graph.start(effectiveRow);
+          const readiness = graph.projectReadiness(decision);
+          const admission = includeStartAdmissions && readiness.ready && todo.version !== undefined
+            && (todo.access === undefined || hasResourceAccessLevelV1(todo.access, 'edit'))
+            ? taskStart(graph, effectiveRow, todo.version, undefined, undefined, unknownSpendingLimits, decision)
+            : undefined;
+          return [withColors({ ...presented, readiness,
+            ...(admission?.status === 'admitted' ? { start: admission.admission } : {}) })];
         });
         const manualStartOnlyTasks: TaskResourceAddressV1[] = [];
         const displayed = reportAutomationReadiness ? projected.filter(todo => {
@@ -617,12 +647,19 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
       ? { state: transition.state, claim: transition.claim, claimant: args.claimant, expectedVersion } : null;
     const takeClaim = transition?.claim?.kind === 'take' ? transition.claim : undefined;
     const takeAttempt = takeClaim?.attemptBinding ?? args.claimant;
+    const admittedTaskStart = takeClaim ? args.admittedTaskStart : undefined;
+    if (admittedTaskStart && (admittedTaskStart.task.ownerAccountId !== ownerAccountId
+      || admittedTaskStart.task.taskId !== taskId || admittedTaskStart.scope.serverId !== args.scope.serverId
+      || admittedTaskStart.scope.accountId !== args.scope.accountId || admittedTaskStart.version !== expectedVersion
+      || !sameStrictJsonValue(admittedTaskStart.replaceAttempt ?? null, takeClaim?.replaceAttempt ?? null))) {
+      return { status: 'refused', reason: 'task_scope_mismatch' };
+    }
     const callTakeKey = (initialTake ?? takeClaim)?.takeKey;
     const callTakeAttempt = initialTake?.attemptBinding ?? takeAttempt;
     const claimOwnership = (todo: TodoItemV1) => (
       callTakeKey !== undefined && callTakeAttempt
         && matchesTodoTakeIdentityV1({ todo, key: callTakeKey, requester: args.scope.accountId, attempt: callTakeAttempt })
-        ? { claimOwnedByCall: true as const } : {}
+        ? { claimOwnedByCall: true as const, ...(todo.takeReceipt?.base ? { taskStartBase: todo.takeReceipt.base } : {}) } : {}
     );
     const takeReplay = takeClaim?.takeKey !== undefined && takeAttempt && expectedVersion !== undefined
       ? { key: takeClaim.takeKey, requester: args.scope.accountId, attempt: takeAttempt, expectedVersion } : null;
@@ -786,6 +823,40 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
         ...withReadState(includeVisibleParent(todo, graph.canReadParent(row)), graph.state(row)), readiness: graph.readiness(row), labelColors,
       } };
     };
+    const admitExactStart = async (todo: TodoItemV1, version: number, useResources: boolean,
+      request: NonNullable<NonNullable<typeof read>['start']>) => {
+      if (request.expectedVersion !== undefined && request.expectedVersion !== version) {
+        return { status: 'refused' as const, reason: 'task_version_conflict' };
+      }
+      const row = { todo, ownerAccountId };
+      const graph = await graphFor(todo, useResources);
+      const admitted = taskStart(graph, row, version, request.base, request.replaceAttempt);
+      if (admitted.status !== 'admitted') return admitted;
+      let unknownSpendingLimits: TaskResourceAddressV1[] | undefined;
+      let changed = false;
+      if (args.spending) {
+        let loaded: Promise<TaskGraphInventory | undefined> | undefined;
+        const membership = () => loaded ??= graphLoader(useResources).membership();
+        for (const job of spendingJobs(row, graph)) {
+          const settled = await admitSpending(job, useResources, 'take', membership);
+          if (settled.status === 'conflict') return { status: 'refused' as const, reason: 'task_version_conflict' };
+          if (settled.status === 'limit_not_known_here') (unknownSpendingLimits ??= []).push(settled.job);
+          if (settled.status === 'changed') {
+            graph.replace({ ownerAccountId, todo: settled.job.todo });
+            changed = true;
+          }
+        }
+      }
+      const decision = changed ? taskStart(graph, row, version, request.base, request.replaceAttempt, unknownSpendingLimits) : admitted;
+      if (decision.status !== 'admitted') return decision;
+      return { status: 'admitted' as const, parentVisible: graph.canReadParent(row),
+        admission: unknownSpendingLimits ? { ...decision.admission, unknownSpendingLimits } : decision.admission };
+    };
+    const projectMutationRefusal = (failure: Readonly<{
+      reason: string;
+      startRefusal?: Exclude<Awaited<ReturnType<typeof admitExactStart>>, { status: 'admitted' }>;
+    }>, todo?: TodoItemV1): InternalTaskActionOutput =>
+      failure.startRefusal ?? refuseTransition(failure.reason, todo);
     const applyMutation = async (existing: TodoItemV1, version: number, useResources: boolean) => {
       const now = Date.now();
       if (handover) {
@@ -841,8 +912,16 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
       }
       let readiness;
       let unknownSpendingLimits: TaskResourceAddressV1[] | undefined;
-      let parentVisible = true;
-      if (claim?.kind === 'take') {
+      let parentVisible: boolean | undefined;
+      let startBase = admittedTaskStart?.base;
+      if (claim?.kind === 'take' && (admittedTaskStart || transition?.start)) {
+        const admitted = admittedTaskStart ? { status: 'admitted' as const, admission: admittedTaskStart }
+          : await admitExactStart(existing, version, useResources, { ...transition?.start, replaceAttempt: claim.replaceAttempt });
+        if (admitted.status !== 'admitted') return { ok: false as const, reason: admitted.reason, startRefusal: admitted };
+        readiness = { ready: true as const };
+        unknownSpendingLimits = admitted.admission.unknownSpendingLimits;
+        startBase = admitted.admission.base;
+      } else if (claim?.kind === 'take') {
         const currentClaim = existing.attemptBinding;
         const callerSessionId = args.claimant?.sessionId;
         const replacesOwnClaim = callerSessionId !== undefined && callerSessionId === currentClaim?.sessionId
@@ -851,7 +930,7 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
         const checksSpending = !replacesOwnClaim && state === 'started' && args.spending !== undefined && isTodoWorkSpendingTakerV1(args.acceptanceAuthor);
         const graph = await graphFor(existing, useResources, !replacesOwnClaim);
         const row = { todo: existing, ownerAccountId };
-        readiness = graph.readiness(row);
+        readiness = graph.takeReadiness(row);
         if (checksSpending && (readiness.ready || (claim.replaceAttempt && readTodoOutsideTakeWorkBlockV1(readiness)))) {
           let loaded: Promise<TaskGraphInventory | undefined> | undefined;
           const membership = () => loaded ??= graphLoader(useResources).membership();
@@ -861,7 +940,7 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
             if (settled.status === 'limit_not_known_here') (unknownSpendingLimits ??= []).push(settled.job);
             if (settled.status === 'changed') graph.replace({ ownerAccountId, todo: settled.job.todo });
           }
-          readiness = graph.readiness(row);
+          readiness = graph.takeReadiness(row);
         }
         parentVisible = graph.canReadParent(row);
       }
@@ -881,9 +960,10 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
       if (claim?.kind === 'take') {
         const beforeTake = giveBackSupported && claim.takeKey !== undefined ? readTodoBeforeTakeV1(existing, claim.takeKey) : undefined;
         return { ok: true as const, parentVisible, ...(beforeTake === undefined ? {} : { beforeTake }),
-          ...(unknownSpendingLimits === undefined ? {} : { unknownSpendingLimits }),
-          todo: claim.takeKey !== undefined
-          ? { ...accepted.todo, takeReceipt: { key: claim.takeKey, requester: args.scope.accountId } } : accepted.todo };
+          ...(startBase ? { taskStartBase: startBase } : {}),
+          ...(unknownSpendingLimits === undefined ? {} : { unknownSpendingLimits }), todo: claim.takeKey !== undefined
+          ? { ...accepted.todo, takeReceipt: { key: claim.takeKey, requester: args.scope.accountId,
+            ...(startBase ? { base: startBase } : {}) } } : accepted.todo };
       }
       if (claim?.kind !== 'result' || !args.claimant || !state) return accepted;
       const settled = claim.finish ? await writeTodoPullRequestHandoffV1({ todo: accepted.todo, claimant: args.claimant,
@@ -924,6 +1004,14 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
           const result = await resources.readExact(address);
           if (result.kind === 'present_content_withheld') return { status: result.kind, address: result.address, reason: result.reason };
           const current = result.task;
+          if (read.start) {
+            if (!hasResourceAccessLevelV1(current.resource.access, 'edit')) return { status: 'refused', reason: 'task_access_forbidden' };
+            const admitted = await admitExactStart(current.todo, current.resource.version, true, read.start);
+            if (admitted.status !== 'admitted') return admitted;
+            return { status: 'applied', scope: args.scope, todo: {
+              ...includeVisibleParent(projectResource(current), admitted.parentVisible), readiness: { ready: true },
+            }, start: admitted.admission };
+          }
           let preview;
           if (previewRequest) {
             const { other, unavailable, inventory } = graphSnapshot(await resources.list());
@@ -956,8 +1044,11 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
           return refuseStale(current.todo);
         }
         // Linked facts derive the next state at the owner. The index writer consumes that result.
+        if ((admittedTaskStart || transition?.start) && !hasResourceAccessLevelV1(current.resource.access, 'edit')) {
+          return { status: 'refused', reason: 'task_access_forbidden' };
+        }
         const next = await applyMutation(current.todo, current.resource.version, true);
-        if (!next.ok) return refuseTransition(next.reason, current.todo);
+        if (!next.ok) return projectMutationRefusal(next, current.todo);
         const changesBucket = current.todo.done !== next.todo.done;
         const askEvent = projectTaskResourceAskEventV1(current.todo.ask, next.todo.ask, ordinaryEdit?.ask === 'take_back');
         writesAsk = askEvent !== undefined;
@@ -978,6 +1069,7 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
           return { status: 'applied', scope: args.scope, todo: includeVisibleParent(projectResource(result), parentVisible),
             ...claimOwnership(result.todo),
             ...('beforeTake' in next ? { beforeTake: next.beforeTake } : {}),
+            ...('taskStartBase' in next && next.taskStartBase ? { taskStartBase: next.taskStartBase } : {}),
             ...('clearedHold' in next ? { clearedHold: next.clearedHold } : {}),
             ...('unknownSpendingLimits' in next ? { unknownSpendingLimits: next.unknownSpendingLimits } : {}) };
         }
@@ -1004,6 +1096,13 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
       const todo = read.sharePreview
         ? project(stored, row.version, null, ownerAccountId)
         : projectOwned(stored, row.version);
+      if (read.start) {
+        const admitted = await admitExactStart(stored, row.version, false, read.start);
+        if (admitted.status !== 'admitted') return admitted;
+        return { status: 'applied', scope: args.scope, todo: {
+          ...includeVisibleParent(todo, admitted.parentVisible), readiness: { ready: true },
+        }, start: admitted.admission };
+      }
       let preview;
       if (previewRequest) {
         const target = { todo: stored, version: row.version };
@@ -1054,7 +1153,7 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
     const next = created
       ? initialTake ? await applyMutation(created, row.version, resources !== null) : { ok: true as const, todo: created }
       : preparedMutation?.version === row.version ? preparedMutation.next : await applyMutation(existing!, row.version, false);
-    if (!next.ok) return refuseTransition(next.reason, existing ?? undefined);
+    if (!next.ok) return projectMutationRefusal(next, existing ?? undefined);
     const todo = created ? retainTaskLabelChange(next.todo, null, row.version + 1) : next.todo;
     if (created) {
       const reason = await graphRefusal(null, todo, ownerAccountId);
@@ -1134,6 +1233,7 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
     return { status: 'applied', scope: args.scope, todo: projectOwned(todo, written.version),
       ...claimOwnership(todo),
       ...('beforeTake' in next ? { beforeTake: next.beforeTake } : {}),
+      ...('taskStartBase' in next && next.taskStartBase ? { taskStartBase: next.taskStartBase } : {}),
       ...('clearedHold' in next ? { clearedHold: next.clearedHold } : {}),
       ...('unknownSpendingLimits' in next ? { unknownSpendingLimits: next.unknownSpendingLimits } : {}) };
   } catch (error) {

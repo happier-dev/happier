@@ -14,6 +14,7 @@ export function readTriageCreationResumeV1(result: TriageStartEntrySessionResult
     && (result.preparedReviewWorkspace !== undefined || result.committedSessionId !== undefined))) return undefined;
   return {
     phase: 'creationPending',
+    ...(result.taskStart === undefined ? {} : { taskStart: result.taskStart }),
     ...(result.preparedReviewWorkspace === undefined ? {} : { preparedReviewWorkspace: result.preparedReviewWorkspace }),
   };
 }

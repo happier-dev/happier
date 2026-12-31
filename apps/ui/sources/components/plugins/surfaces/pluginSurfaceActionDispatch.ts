@@ -30,6 +30,7 @@ import { arePluginMachineExecutionOriginsEqual, getPluginMachineExecutionOriginR
 import { projectActionFailureCauseV1, withActionAutomationNoticesV1, type ActionExecuteFailure, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecutorContext, ActionExecutorDeps, ActionPrepareResult } from '@happier-dev/protocol/actions/executor/types';
 import { createPluginActionCallerContext, PLUGIN_ACTION_CALLER_AUTHORITY } from './pluginActionCallerContext';
+import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/sessionSpawnNewActionIdV1';
 import { INTERNAL_TASK_TRANSITION_ACTION_ID_V1 } from '@happier-dev/protocol/actions/internalTaskActionIdsV1';
 import { createActionAutomationInvocationV1, readActionAutomationExecutionMachineV1 } from '@happier-dev/protocol/actions/executor/actionSettlement';
 import { projectPluginActionApprovalScopeV1 } from '@happier-dev/protocol/plugins/actions/approvalScope';
@@ -2300,8 +2301,17 @@ async function executeClientContributedAction(
                     } } : {}),
                     execute: async (action, value, options) => {
                         const hostActionChild = typeof action === 'string' && PluginInvocableActionIdSchema.safeParse(action).success;
-                        const hostAction = nestedClientHostAction(nestedHostAction, hostActionChild,
+                        const childHost = nestedClientHostAction(nestedHostAction, hostActionChild,
                             options.sessionAddress === undefined ? undefined : accountLifetime.scope.accountId);
+                        const hostAction = childHost && (action === INTERNAL_TASK_TRANSITION_ACTION_ID_V1
+                            || action === SESSION_SPAWN_NEW_ACTION_ID_V1) ? {
+                            ...childHost, context: { ...childHost.context,
+                                ...(action === INTERNAL_TASK_TRANSITION_ACTION_ID_V1 && options.admittedTaskStart
+                                    ? { admittedTaskStart: options.admittedTaskStart } : {}),
+                                ...(action === SESSION_SPAWN_NEW_ACTION_ID_V1 && options.sessionStartBaseProvenance
+                                    ? { sessionStartBaseProvenance: options.sessionStartBaseProvenance } : {}),
+                            },
+                        } : childHost;
                         const artifactBinaryTransfer = typeof action === 'string' && isArtifactLocalBinaryTransferActionIdV1(action)
                             ? options.artifactBinaryTransfer : undefined;
                         const cloudSocialPost = typeof action === 'string' && isSocialScheduledPostActionIdV1(action)
@@ -2519,6 +2529,7 @@ async function executeClientContributedAction(
                             ...(input.actionRequestId === undefined ? {} : { invocationId: input.actionRequestId, requestId: input.actionRequestId }),
                             ...(caller ? { caller } : {}),
                             accountScope: accountLifetime!.scope,
+                            admittedTaskStart: hostContext.admittedTaskStart,
                             ...(input.hostAction?.context?.sessionTargetsV1 ? { sessionTargetsV1: input.hostAction.context.sessionTargetsV1 } : {}),
                             ...(clientCapability ? { ui: clientCapability.ui } : {}),
                             services: personDecisionContext ? {

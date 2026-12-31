@@ -147,6 +147,8 @@ export interface PluginInvocationContext {
     readonly invocationId?: string;
     /** Originating host request identity for diagnostics only; absent when none was issued. */
     readonly requestId?: string;
+    /** Task start chosen by the Task owner for this invocation. */
+    readonly admittedTaskStart?: import('@happier-dev/protocol/actions').ActionExecutorContext['admittedTaskStart'];
     readonly caller?: PluginInvocationCaller;
     /** Read one field of the qualifying Event retained by the executing Workflow step's host admission. */
     readonly readAcceptedWorkflowTriggerEventValue?: (path: readonly (string | number)[]) => JsonValue | undefined;

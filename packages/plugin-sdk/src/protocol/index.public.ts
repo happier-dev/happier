@@ -359,7 +359,13 @@ export {
     TRIAGE_COMPOSITE_IDENTIFIER_PATTERN_V1,
 } from './triageEntryRef.js';
 
-export { TASK_EXACT_READ_CONTENT_WITHHELD_REASON_V1 } from './taskClaims.js';
+export {
+    TASK_EXACT_READ_CONTENT_WITHHELD_REASON_V1, internalTaskBaseUnavailableV1,
+    InternalTaskStartChoiceV1ProtocolSchema, InternalTaskStartAdmissionV1ProtocolSchema, InternalTaskBaseUnavailableV1ProtocolSchema,
+    type InternalTaskStartAdmissionV1, type InternalTaskStartChoiceV1, type InternalTaskStartBaseV1,
+    InternalTaskStartBaseV1ProtocolSchema, type InternalTaskBaseUnavailableV1,
+    type InternalTaskStartReadInputV1, type InternalTaskStartTransitionInputV1,
+} from './taskClaims.js';
 export { DiscussionAddressV1ProtocolSchema, stripMarkdown } from './taskClaims.js';
 /** Deployment target choice readers embed the same preparation custody schema. */
 export { DeploymentTargetPreparationBaseV1ProtocolSchema } from '../deploymentTargets.js';

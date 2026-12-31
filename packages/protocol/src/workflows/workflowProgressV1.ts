@@ -3,6 +3,7 @@ import { AutomaticCheckStartRefusalV1Schema } from '../actions/actionFailurePres
 import { AccountNoticeListItemsV1Schema } from '../activity/usageNoticeArtifactV1.js';
 import { WorkflowTurnPurposeV1Schema } from './workflowTurnPurposeV1.js';
 import { BrowserRecordingOutcomeReasonV1Schema, BrowserWorkflowFilmActionChapterV1Schema } from '../browser/recording/v1.js';
+import { InternalTaskStartAdmissionV1Schema } from '../todos/todoStartV1.js';
 import { BinaryBlobReferenceV1Schema } from '../storage/binaryBlobV1.js';
 import { WorkflowStarterOriginV1Schema } from './workflowStarterOriginV1.js';
 import { WORKFLOW_REPOSITORY_CHECKOUT_REQUIRED_V1, WORKFLOW_REPOSITORY_SCHEDULE_REQUIRED_V1, WORKFLOW_REPOSITORY_SIGN_IN_REQUIRED_V1 } from './workflowDefinitionRefV1.js';
@@ -563,6 +564,8 @@ export const WorkflowExecutionCorrespondenceV1Schema = lazyZodSchema(() => z.dis
     noticeListItems: zMini.optional(AccountNoticeListItemsV1Schema),
     /** A public provider locator for a compact branch create whose reply may be lost. */
     deploymentBranchProjectId: zMini.optional(z.string().check(z.minLength(1))),
+    /** The Task owner admission bound to this Take, including during approval replay. */
+    admittedTaskStart: zMini.optional(InternalTaskStartAdmissionV1Schema),
     output: zMini.optional(ActionCompletionStateV1Schema.shape.output),
     awaitedRuns: zMini.optional(ActionCompletionStateV1Schema.shape.awaitedRuns),
     awaitedOperations: zMini.optional(ActionCompletionStateV1Schema.shape.awaitedOperations),

@@ -42,6 +42,7 @@ export const SessionStartProvenanceV1Schema = lazyZodSchema(() => z.strictObject
   placement: z.optional(StartSourceV1Schema),
   directory: z.optional(StartSourceV1Schema),
   configuration: z.optional(StartSourceV1Schema),
+  base: z.optional(z.enum(['composer', 'predecessor', 'project'])),
 }));
 export type SessionStartProvenanceV1 = z.infer<typeof SessionStartProvenanceV1Schema>;
 
@@ -50,8 +51,9 @@ export function projectSessionStartProvenanceForMachineVersionV1(
   protocolVersion: 1 | 2 | undefined,
 ): SessionStartProvenanceV1 | undefined {
   if (protocolVersion === undefined) return undefined;
-  if (protocolVersion === 2 || provenance.profileRevision === undefined) return provenance;
-  const { profileRevision: _revision, ...original } = provenance;
+  const { base: _base, ...machineProvenance } = provenance;
+  if (protocolVersion === 2) return machineProvenance;
+  const { profileRevision: _revision, ...original } = machineProvenance;
   return original;
 }
 

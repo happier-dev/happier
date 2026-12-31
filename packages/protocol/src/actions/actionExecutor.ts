@@ -2138,6 +2138,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     reportStale?: ReportApprovalOriginStale;
     onVerifiedDaemonReplayHome?: (homeId: string) => void;
     onVerifiedPreparedBrowserReplay?: Parameters<NonNullable<ActionExecutorDeps['isApprovalExecutionOriginCurrent']>>[0]['onVerifiedPreparedBrowserReplay'];
+    onVerifiedWorkflowTaskStart?: Parameters<NonNullable<ActionExecutorDeps['isApprovalExecutionOriginCurrent']>>[0]['onVerifiedWorkflowTaskStart'];
     onVerifiedWorkflowDeploymentOwners?: Parameters<NonNullable<ActionExecutorDeps['isApprovalExecutionOriginCurrent']>>[0]['onVerifiedWorkflowDeploymentOwners'];
     onVerifiedCanvasDiscussionReplay?: Parameters<NonNullable<ActionExecutorDeps['isApprovalExecutionOriginCurrent']>>[0]['onVerifiedCanvasDiscussionReplay'];
   }>): Promise<boolean> {
@@ -2167,6 +2168,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         reportStale,
         onVerifiedDaemonReplayHome: args.onVerifiedDaemonReplayHome,
         onVerifiedPreparedBrowserReplay: args.onVerifiedPreparedBrowserReplay,
+        onVerifiedWorkflowTaskStart: args.onVerifiedWorkflowTaskStart,
         onVerifiedWorkflowDeploymentOwners: args.onVerifiedWorkflowDeploymentOwners,
         onVerifiedCanvasDiscussionReplay: args.onVerifiedCanvasDiscussionReplay,
       }),
@@ -2684,6 +2686,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       ? { context: args.ctx, lifetime } : null;
     let replayHome: string | undefined;
     let preparedBrowserRules: ActionExecutorContext['preparedBrowserRules'];
+    let verifiedWorkflowTaskStart: ActionExecutorContext['admittedTaskStart'];
     let verifiedWorkflowDeploymentOwners: Pick<ActionExecutorContext, 'automaticDeploymentOwner' | 'automaticDeploymentSourceOwner'> | undefined;
     let bindCanvasDiscussionReplay: (<T extends ActionExecutorContext>(context: T) => T) | undefined;
     const isOriginCurrent = async (request: ApprovalRequest, reportStale: ReportApprovalOriginStale) => {
@@ -2702,6 +2705,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         expectedOriginServerId: args.expectedOriginServerId ?? args.artifactServerId,
         onVerifiedDaemonReplayHome: homeId => { replayHome = homeId; },
         ...(!args.continuesLiveWorkflow ? { onVerifiedPreparedBrowserReplay: rules => { preparedBrowserRules = rules; } } : {}),
+        onVerifiedWorkflowTaskStart: start => { verifiedWorkflowTaskStart = start; },
         onVerifiedWorkflowDeploymentOwners: owners => { verifiedWorkflowDeploymentOwners = owners; },
         onVerifiedCanvasDiscussionReplay: bind => { bindCanvasDiscussionReplay = bind; },
         ...(args.expectedServerIdentityId !== undefined ? { expectedServerIdentityId: args.expectedServerIdentityId } : {}),
@@ -3605,6 +3609,10 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     };
     if (originIsCurrent && preparedBrowserRules) executionContext = { ...executionContext, preparedBrowserRules };
     if (originIsCurrent && bindCanvasDiscussionReplay) executionContext = bindCanvasDiscussionReplay(executionContext);
+    const admittedTaskStart = liveWorkflowContext?.admittedTaskStart ?? verifiedWorkflowTaskStart;
+    if (originIsCurrent && admittedTaskStart) {
+      executionContext = { ...executionContext, admittedTaskStart };
+    }
     if (originIsCurrent && verifiedWorkflowDeploymentOwners) {
       executionContext = { ...executionContext, ...verifiedWorkflowDeploymentOwners };
     }

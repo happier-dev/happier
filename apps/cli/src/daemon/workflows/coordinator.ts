@@ -10,6 +10,12 @@ import { PROJECT_SCRIPT_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/p
 import { ProjectScriptRunInputV1Schema } from '@happier-dev/protocol/actions/projectScriptRunInputV1';
 import { declaresWorkflowReadingReportV1, omitWorkflowReadingReportInputV1, projectWorkflowReadingReportInputV1,
   WORKFLOW_READING_RESULT_FIELD_V1 } from '@happier-dev/protocol/workflows/workflowReportDeclarationV1';
+import {
+  InternalTaskReadOutputSchema, InternalTaskStartAdmissionV1Schema, type InternalTaskStartAdmissionV1,
+} from '@happier-dev/protocol/actions/internalTaskActions';
+import {
+  INTERNAL_TASK_LIST_ACTION_ID_V1, INTERNAL_TASK_READ_ACTION_ID_V1, INTERNAL_TASK_TRANSITION_ACTION_ID_V1,
+} from '@happier-dev/protocol/actions/internalTaskActionIdsV1';
 import { workflowActionOnStop } from './workflowActionOnStop';
 import { materializeWorkflowContainerResult } from './workflowContainerResult';
 import {
@@ -131,6 +137,7 @@ import { validateExecutionRunProfileResult } from '@happier-dev/protocol/executi
 import type { ExecutionRunResultDecodeResult } from '@happier-dev/protocol/execution/runs/resultContract';
 import { isAuthoritativeAutomationRunCancellation } from '@/daemon/automation/automationRunCancellation';
 import type { WorkflowCleanupStop } from './workflowCleanupStop';
+import { readWorkflowOriginRequester } from './workflowOriginRequester';
 import type { AutomationRunCause } from '@happier-dev/protocol/automations/run-cause';
 import type { LiveWorkProducerV1 } from '../lifecycle/managedActivity';
 import { RequesterWorkAttributionV1Schema, type RequesterWorkAttributionV1 } from '../lifecycle/requesterWorkAttribution';
@@ -399,6 +406,7 @@ export type WorkflowStepExecutor = (params: Readonly<{
   /** One immutable execution placement frozen at Run admission. */
   executionTarget: WorkflowRunExecutionTargetV1;
   workspace: WorkflowWorkspaceDescriptorV1;
+  sessionStartBaseProvenance?: ActionExecutorContext['sessionStartBaseProvenance'];
   /** Explicit empty tool list enforced by the coordinator for tool-free decisionMode steps. */
   tools?: readonly [];
   /** Opaque preparation produced by the target's canonical conversation owner before workspace effects. */
@@ -484,6 +492,7 @@ export type WorkflowWorkspaceResolver = (params: Readonly<{
   invocation: WorkflowCoordinatorInvocation;
   scope: WorkflowInvocationPath['scope'];
   producerBinding: WorkflowProducerBinding;
+  taskStart?: InternalTaskStartAdmissionV1;
   resolveBaseRevision?: (reference: Extract<WorkflowValueReference, { kind: 'result' }>) => Promise<WorkflowJsonValue>;
   conversationBinding?: WorkflowConversationBinding;
   defaultWorkspaceOwner?: WorkflowCoordinatorInvocation;
@@ -494,7 +503,10 @@ export type WorkflowWorkspaceResolver = (params: Readonly<{
   projectWorkspace?: WorkflowWorkspaceSource;
   publishProjectWorkspaceWithAdmission?: true;
   ensurePersisted?: () => Promise<WorkflowCoordinatorInvocation>;
-}>) => Promise<WorkflowWorkspaceResolutionV1 & { publishWithAdmission?: true }>;
+}>) => Promise<WorkflowWorkspaceResolutionV1 & {
+  publishWithAdmission?: true;
+  sessionStartBaseProvenance?: ActionExecutorContext['sessionStartBaseProvenance'];
+}>;
 
 export type WorkflowActionStepReview = Readonly<{
   actionRecordId: string;
@@ -1013,6 +1025,48 @@ async function resolveCompletedProducerSession(binding: WorkflowProducerBinding,
   const row = await binding.resolve(producer);
   const sessionId = row && readStepWorkSessionId(row);
   return row && sessionId !== undefined ? { row, sessionId } : undefined;
+}
+
+async function resolveWorkflowTaskStart(
+  binding: WorkflowStepProducerBinding,
+  producer: WorkflowAuthoredProducerRef,
+  frame: Frame,
+  context: Pick<ExecutionContext, 'origin' | 'deps'>,
+): Promise<InternalTaskStartAdmissionV1 | undefined> {
+  const { row, block } = await binding.resolveWithBlock(producer);
+  if (!row || row.lifecycle !== 'completed' || row.review) return undefined;
+  const seed = frame.resultContext.seed;
+  const seeded = seed?.isSeeded(row.recordId) ? seed : undefined;
+  const replay = seeded?.kind === 'replay';
+  const executed = row.execution?.kind === 'action' && isWorkflowJsonObject(row.execution.input)
+    ? { actionId: row.execution.actionId, input: row.execution.input } : undefined;
+  // Replay projects the output of the same authored Action occurrence without the execution input.
+  const action = seeded
+    ? replay && !seeded.isMock(row.recordId) && row.blockKind === 'action' && block?.kind === 'action' ? block : undefined
+    : executed;
+  if (!action) return undefined;
+  const requester = replay ? context.deps.requesterWorkAttributionV1
+    ?? readWorkflowOriginRequester(context.origin)?.requester ?? context.origin?.authenticatedStarterV1?.requester
+    : undefined;
+  const replayAccountId = requester?.accountId ?? context.deps.browserAccountId;
+  // Replay facts come from the requester's Home-bound run storage.
+  const forRequester = (admission: InternalTaskStartAdmissionV1 | undefined) =>
+    !replay || admission?.scope.accountId === replayAccountId ? admission : undefined;
+  if (action.actionId === INTERNAL_TASK_READ_ACTION_ID_V1 && (replay || action.input?.start !== undefined)) {
+    const result = InternalTaskReadOutputSchema.safeParse(row.result);
+    return result.success && result.data.status === 'applied' ? forRequester(result.data.start) : undefined;
+  }
+  const item = frame.item;
+  if (action.actionId === INTERNAL_TASK_LIST_ACTION_ID_V1 && (replay || action.input?.includeStartAdmissions === true)
+    && item && isWorkflowJsonObject(item.value) && isWorkflowJsonObject(row.result) && row.result.status === 'ok'
+    && Array.isArray(row.result.todos) && isWorkflowJsonObject(row.result.descendantsOf)) {
+    const listed = row.result.todos[item.index];
+    if (!isWorkflowJsonObject(listed) || listed.id !== item.value.id || listed.version !== item.value.version) return undefined;
+    const admitted = InternalTaskStartAdmissionV1Schema.safeParse(listed.start);
+    if (admitted.success && admitted.data.task.ownerAccountId === row.result.descendantsOf.ownerAccountId
+      && admitted.data.task.taskId === listed.id && admitted.data.version === listed.version) return forRequester(admitted.data);
+  }
+  return undefined;
 }
 
 function projectWorkflowComparisonOperand(
@@ -4302,7 +4356,9 @@ async function requireWorkflowWorkspace(
   if (!resolution.ok) {
     // Workflow frames publish through their container lifecycle owner.
     if (row.blockKind !== 'workflow') {
-      await context.deps.store.commitFact({ key: row.key, lifecycle: 'needs_attention', reason: resolution.code });
+      await context.deps.store.commitFact({ key: row.key, lifecycle: 'needs_attention', reason: resolution.code,
+        ...('refusal' in resolution ? { result: resolution.refusal } : {}),
+      });
     }
     throw new WorkflowLeafFailure('interrupted', resolution.code);
   }
@@ -5317,9 +5373,15 @@ async function executeActionBlock(
       ? projectMachineSetupAcceptedAppBlockIds(input, context.materializedLeaves) : undefined;
     const conversation = leaf.execution?.conversation;
     let actionSessionId: string | undefined;
+    let admittedTaskStart: InternalTaskStartAdmissionV1 | undefined;
     if (conversation?.kind === 'from_step') {
-      actionSessionId = (await resolveCompletedProducerSession(runtime.producerBinding, conversation.producer))?.sessionId;
-      if (actionSessionId === undefined) return await fail('target_unavailable');
+      const session = await resolveCompletedProducerSession(runtime.producerBinding, conversation.producer);
+      if (!session) return await fail('target_unavailable');
+      actionSessionId = session.sessionId;
+      if (builtinActionId.success && builtinActionId.data === INTERNAL_TASK_TRANSITION_ACTION_ID_V1 && isWorkflowJsonObject(input.claim)
+        && input.claim.kind === 'take' && !frame.resultContext.seed?.isSeeded(session.row.recordId)) {
+        admittedTaskStart = session.row.workspace?.creationIntent?.taskStart;
+      }
     }
     const targetId = target ? formatQualifiedPluginActionId(target) : actionId;
     const localDatabase = actionId === LOCAL_SERVICE_LAUNCHER_START_ACTION_ID_V1 && Object.hasOwn(input, 'runDatabase');
@@ -5401,6 +5463,7 @@ async function executeActionBlock(
       ...(context.deps.settleActionObservation && actionId === REPORTS_BOARD_DIGEST_ACTION_ID_V1
         ? { retainBoardDigestSourceUsage: (usage: Promise<WorkflowPaidWorkSourceV1 | undefined>) => { boardSourceReceipts.push(usage); } } : {}),
       ...(reviewVerification ? { reviewVerification } : {}),
+      ...(admittedTaskStart ? { admittedTaskStart } : {}),
       ...(triggeringQuestionApprovalProfileId !== undefined ? { triggeringQuestionApprovalProfileId } : {}),
       ...(triggeringQuestionDecision ? { triggeringQuestionDecision } : {}),
       ...automaticDeploymentOwners,
@@ -5580,6 +5643,7 @@ async function executeActionBlock(
       presentedInput = projection.input;
     }
     const execution = { kind: 'action' as const, actionId, actionRequestId, localInputId, input: presentedInput,
+      ...(admittedTaskStart ? { admittedTaskStart } : {}),
       ...(canvasDiscussion ? { canvasDiscussionCreation: canvasDiscussion } : {}),
       ...(privateNotice?.kind === 'list' ? { noticeListItems: [...privateNotice.items] } : {}) };
     // This CAS is the last asynchronous boundary before the one-shot effect.
@@ -6578,6 +6642,13 @@ async function executeStepBlock(
           ? { replacesExecution: recoveryPrevious.execution } : {}),
       });
     }
+    const workspaceSelection = selectedLeaf.authoredStep.execution?.workspace;
+    let taskStart: InternalTaskStartAdmissionV1 | undefined;
+    if (workspaceSelection?.kind === 'new_worktree' && workspaceSelection.taskStart
+      && !admitted.workspace?.creationIntent && !admitted.workspace?.descriptor) {
+      taskStart = await resolveWorkflowTaskStart(valueRuntime.producerBinding, workspaceSelection.taskStart, frame, context);
+      if (!taskStart) await requireWorkflowWorkspace({ ok: false, code: 'source_workspace_unavailable' }, admitted, context);
+    }
     let preparedStep: Awaited<ReturnType<WorkflowStepPreparer>> | undefined;
     if (!admitted.execution || (isOriginInput && !rejoining)) {
       if (!rejoining) await context.deps.waitForNewWorkAdmission?.(context.signal);
@@ -6665,6 +6736,7 @@ async function executeStepBlock(
       producerBinding,
       resolveBaseRevision: reference => resolveWorkflowValueReference(reference,
         createResolutionRuntime(context.inputs, frame, context.deps.store, context.deps.sessionContext)),
+      ...(taskStart ? { taskStart } : {}),
       conversationBinding,
       ...(canPublishWorkspaceWithAdmission ? { publishProjectWorkspaceWithAdmission: true } : {}),
       ...(context.projectWorkspace ? { projectWorkspace: context.projectWorkspace } : {}),
@@ -6742,6 +6814,9 @@ async function executeStepBlock(
       ...(selectedLeaf.participant ? { participant: selectedLeaf.participant } : {}),
       executionTarget,
       workspace: resolvedWorkspace,
+      ...(workspaceResolution.sessionStartBaseProvenance ? {
+        sessionStartBaseProvenance: workspaceResolution.sessionStartBaseProvenance,
+      } : {}),
       ...(preparedStep?.preparedStep !== undefined
         ? { preparedStep: preparedStep.preparedStep }
         : {}),

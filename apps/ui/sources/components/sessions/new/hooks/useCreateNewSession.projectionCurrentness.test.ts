@@ -186,7 +186,8 @@ installNewSessionScreenModelCommonModuleMocks({
 });
 const unservedReads = createUnservedHttpReadLedger();
 /** The Home keeps what the person was already told, so one press is asked once. */
-const accountKv = createAccountKvHttpFixture();
+const accountKvRows = new Map<string, import('@/sync/api/account/apiKv').KvItem>();
+const accountKv = createAccountKvHttpFixture({ rows: accountKvRows });
 // Use the browser's real asynchronous adapter beneath the pane transport fixture.
 vi.doUnmock('@/sync/domains/state/browserRecordStorage');
 const runtime = installSessionPaneRuntimeTestHarness({
@@ -647,6 +648,7 @@ describe('useCreateNewSession (projection currentness admission)', () => {
     });
 
     it.each([
+        { mode: 'Task with a predecessor branch on Home', prompt: 'Start on this Task', retry: false, taskScenario: 'home-task-base' },
         { mode: 'Task before caption and picture', prompt: 'Describe the picture', retry: false, taskScenario: 'caption' },
         { mode: 'Task with unsupported structured input and picture', prompt: 'Describe the picture', retry: false, taskScenario: 'structured' },
         { mode: 'Task composer retries an unanswered Take after reload', prompt: 'Do this and show me what came out.', retry: false, taskScenario: 'reload-take' },
@@ -977,7 +979,7 @@ describe('useCreateNewSession (projection currentness admission)', () => {
                         kindId: 'task', collisionScope: 'personal', entryId: taskId },
                     display: TESTKIT_LINK_DISPLAY,
                 },
-                take: { expectedVersion: taskScenario === 'refused' ? 3 : 4, replaceAttempt: { sessionId: 'earlier-session' } },
+                take: { expectedVersion: 4, replaceAttempt: { sessionId: 'earlier-session' } },
                 promptText: 'Original Task instructions', profileId: null, agentTarget: target,
                 checkoutIntent: 'none', placement: null,
             })).toEqual({ status: 'seeded' });
@@ -1018,9 +1020,28 @@ describe('useCreateNewSession (projection currentness admission)', () => {
                 [taskKey, { key: taskKey, version: 4, value: {
                     id: taskId, title: 'The Task', done: false, state: 'started', createdAt: 1, updatedAt: 1,
                     attemptBinding: { sessionId: 'earlier-session' }, assignee: { kind: 'session', sessionId: 'earlier-session' },
+                    ...(taskScenario === 'home-task-base' ? { blockedBy: ['predecessor'], planWorker: { baseFromTaskId: 'predecessor' } } : {}),
                 } }],
                 ['todo.index', { key: 'todo.index', version: 1, value: { undoneOrder: [taskId], completedOrder: [] } }],
+                ...(taskScenario === 'home-task-base' ? [['todo.predecessor', {
+                    key: 'todo.predecessor', version: 1, value: {
+                        id: 'predecessor', title: 'Earlier Task', done: false, state: 'ready_for_review',
+                        branch: 'earlier-work', createdAt: 1, updatedAt: 1,
+                    },
+                }] as const] : []),
             ]);
+            const { encodeBase64StoredJsonContentEnvelope } = await import('@/sync/encryption/base64StoredJsonContent');
+            const publishTaskRows = () => {
+                for (const [key, row] of rows) accountKvRows.set(key, {
+                    ...row, value: encodeBase64StoredJsonContentEnvelope({ t: 'plain', v: row.value }),
+                });
+            };
+            publishTaskRows();
+            const pictureHttp = homePictureHttp;
+            homePictureHttp = async (url, init) => url.pathname.startsWith('/v1/tasks/')
+                ? Response.json({ error: 'Not found', method: 'GET', path: url.pathname }, { status: 404 })
+                : pictureHttp?.(url, init) ?? null;
+            let firstTake = true;
             const port = {
                 read: async (key: string) => rows.get(key) ?? { value: null, version: -1 },
                 list: async (prefix: string) => [...rows.values()].filter(row => row.key.startsWith(prefix)),
@@ -1030,6 +1051,7 @@ describe('useCreateNewSession (projection currentness admission)', () => {
                     if (errors.length) return { success: false as const, errors };
                     const results = updates.map(row => ({ ...row, version: row.version + 1 }));
                     for (const row of results) rows.set(row.key, row);
+                    publishTaskRows();
                     const task = results.find(row => row.key === taskKey);
                     if (task && (messageRefused || taskScenario === 'upload-retry')
                         && !Object.hasOwn(task.value as object, 'attemptBinding')) {
@@ -1066,10 +1088,17 @@ describe('useCreateNewSession (projection currentness admission)', () => {
                                 }
                                 const execute = new Proxy(context.services.actions.execute, {
                                     apply(target, receiver, args: unknown[]) {
-                                        const [actionId, input] = args;
-                                        return actionId === 'tasks.internal.transition'
-                                            ? executeInternalTaskAction({ actionId, input, scope, port, requireCurrent: () => {}, createId: () => 'unused' })
-                                            : Reflect.apply(target, receiver, args);
+                                        const [actionId, input, options] = args;
+                                        if (actionId !== 'tasks.internal.transition') return Reflect.apply(target, receiver, args);
+                                        if (firstTake && taskScenario === 'refused') {
+                                            firstTake = false;
+                                            const row = rows.get(taskKey)!;
+                                            rows.set(row.key, { ...row, version: row.version + 1 });
+                                            publishTaskRows();
+                                        }
+                                        return executeInternalTaskAction({ actionId, input, scope, port, requireCurrent: () => {},
+                                            createId: () => 'unused', ...(options as { admittedTaskStart?: import('@happier-dev/protocol/actions/internalTaskActions').InternalTaskStartAdmissionV1 }),
+                                        });
                                     },
                                 });
                                 const result = await handler(value, { ...context, services: {
@@ -1111,6 +1140,7 @@ describe('useCreateNewSession (projection currentness admission)', () => {
         const structuredInput = { v: 1 as const, mentions: [
             { kind: 'happier.session' as const, ref: 'session:source', token: '@source' },
         ] };
+        const reportTaskBaseSettlement = vi.fn();
         const mountComposer = (composerDraftId: string, promptStore: ReturnType<typeof createNewSessionPromptStore>,
             creationHook: typeof creation, showSeedAttachments = false) => renderHook(() => {
             const draft = showSeedAttachments ? readNewSessionDraftFromRepository({ scope, draftId: composerDraftId }) : null;
@@ -1129,6 +1159,7 @@ describe('useCreateNewSession (projection currentness admission)', () => {
                     ...opts,
                     ...(taskScenario === 'structured' ? { initialInputStructuredInput: structuredInput } : {}),
                     ...(taskScenario === 'caption' ? { initialInputReviewComments: reviewComments } : {}),
+                    ...(taskScenario === 'home-task-base' ? { onAfterCreatedSettled: reportTaskBaseSettlement } : {}),
                 }),
             });
             return { document, controller };
@@ -1372,8 +1403,20 @@ describe('useCreateNewSession (projection currentness admission)', () => {
             await act(async () => { composer.getCurrent().controller.handleSend(); });
             if (taskScenario) {
                 const { Modal } = await import('@/modal');
-                if (taskScenario === 'structured') {
-                    await vi.waitFor(() => expect(vi.mocked(Modal.alert).mock.lastCall?.join(' ') ?? '').toContain('unsupported_operation'));
+                if (taskScenario === 'structured' || taskScenario === 'home-task-base') {
+                    if (taskScenario === 'structured') {
+                        await vi.waitFor(() => expect(vi.mocked(Modal.alert).mock.lastCall?.join(' ') ?? '').toContain('unsupported_operation'));
+                    } else {
+                        await vi.waitFor(() => expect(reportTaskBaseSettlement).toHaveBeenCalled());
+                        expect(reportTaskBaseSettlement).toHaveBeenCalledWith(expect.objectContaining({
+                            status: 'rejected', errorCode: 'task_base_unavailable',
+                            failure: expect.objectContaining({ details: {
+                                status: 'refused', reason: 'task_base_unavailable',
+                                baseUnavailable: { predecessor: { ownerAccountId: scope.accountId, taskId: 'predecessor' },
+                                    choices: ['branch', 'default'] },
+                            } }),
+                        }));
+                    }
                     expect(received).toEqual([]);
                     expect(taskEvents).toEqual([]);
                     expect(takeRequestIds).toEqual([]);

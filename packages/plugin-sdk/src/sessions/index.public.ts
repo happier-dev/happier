@@ -51,6 +51,7 @@ export type { MentionRefV1 } from '../services/sessions.js';
 export { MentionRefV1Schema } from '../services/sessions.js';
 export { SPAWN_SESSION_ERROR_CODES } from '../services/sessions.js';
 export type { SessionAuthoringCheckoutCreationDraftV1 } from '../services/sessions.js';
+export { prepareSessionStartV1 } from './authoring.js';
 export { SessionAuthoringCheckoutCreationDraftV1Schema } from '../services/sessions.js';
 export type { SessionSpawnNewInputV2, SessionSpawnManagerV1 } from '../services/sessions.js';
 export { SessionSpawnNewInputV2Schema } from '../services/sessions.js';

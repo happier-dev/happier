@@ -2729,6 +2729,8 @@ export const de: TranslationStructure = {
             dismiss: "Ausblenden",
             followUpNeedsAttention: "Session erstellt; die Einrichtung braucht Aufmerksamkeit",
             taskAlreadyClaimed: "Jemand arbeitet bereits an dieser Aufgabe. Es wurde nichts gesendet.",
+            taskBaseUnavailable: "Der Branch, auf dem diese Aufgabe aufbaut, kann hier nicht verwendet werden. Es wurde nichts gesendet. Wähle den Branch zum Starten und sende dann noch einmal.",
+            taskBaseUnavailableNamed: ({ name }: { name: string }) => `„${name}“ hat keinen Branch, auf dem man aufbauen kann. Es wurde nichts gesendet. Wähle den Branch zum Starten und sende dann noch einmal.`,
             observation: {
                 reconnecting: "Verbindung wird wiederhergestellt",
                 unavailable: "Status nicht verfügbar",

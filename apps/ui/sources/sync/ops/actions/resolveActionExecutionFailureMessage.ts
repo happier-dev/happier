@@ -381,6 +381,11 @@ function readFailureMessage(value: unknown, options?: FailureMessageOptions): st
     if (code === 'task_claimed') return t('inbox.actionOperations.taskAlreadyClaimed');
     if (code === 'task_choices') return t('plugins.triage.surface.actions.severalTasks');
     if (code === 'on_hold') return t('plugins.triage.tasks.hold.startDisabled');
+    if (code === 'task_base_unavailable') {
+        const name = asRecord(asRecord(record.details)?.baseUnavailable)?.title;
+        return typeof name === 'string' && name.trim() !== ''
+            ? t('inbox.actionOperations.taskBaseUnavailableNamed', { name }) : t('inbox.actionOperations.taskBaseUnavailable');
+    }
     const archiveShareFailure = describePresetArchiveShareRecordFailure(code, record.details);
     if (archiveShareFailure) return archiveShareFailure;
     const databaseRefusal = DatabaseAccessRefusalV1Schema.safeParse(code);

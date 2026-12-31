@@ -385,10 +385,13 @@ export function createPrepareSessionSpawnInput(params: CliActionDepsParams, home
         : selected.placement.value && !retainsReviewedMachineTarget ? { sessionPlacement: selected.placement.value } : {}),
       ...(connectedServices ? { connectedServices } : {}),
     });
+    const startProvenance = context.sessionStartBaseProvenance
+      ? { ...decision.provenance, base: context.sessionStartBaseProvenance }
+      : decision.provenance;
     const unavailableDefaults = retainSessionBirthSettingHoldV1(memberDefaultsUnavailable
       ? [...captured.unavailableDefaults ?? [], memberDefaultsUnavailable] : captured.unavailableDefaults,
       decision.quietReport, decision.sessionMessageCollect);
-    const defaults = { context: completeContext, multiProviderPool, startProvenance: decision.provenance,
+    const defaults = { context: completeContext, multiProviderPool, startProvenance,
       startSettingsApplied: decision.startSettingsApplied ?? {}, quietReport: decision.quietReport, sessionMessageCollect: decision.sessionMessageCollect,
       ...(decision.fields.permissionMode ? { defaultPermissionMode: decision.fields.permissionMode } : {}),
       ...(memberSnapshot ? { [sessionCreationAccountSettingsContext]: memberSnapshot } : {}),

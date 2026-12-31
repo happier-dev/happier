@@ -203,6 +203,10 @@ export type ActionExecutionOptions = PluginCancellationOptions & Readonly<{
     import('@happier-dev/protocol/actions').ActionExecutorContext['externalActionTarget'],
     { kind: 'machine' }
   >;
+  /** Base source chosen by the hosted Start. */
+  sessionStartBaseProvenance?: import('@happier-dev/protocol/actions').ActionExecutorContext['sessionStartBaseProvenance'];
+  /** The Task owner admitted this Start on the same host. */
+  admittedTaskStart?: import('@happier-dev/protocol/actions').ActionExecutorContext['admittedTaskStart'];
   /** Private byte custody for the current host's Artifact effect. Never sent to a different executor. */
   artifactBinaryTransfer?: import('@happier-dev/protocol/actions').ActionExecutorContext['artifactBinaryTransfer'];
   /** Private Cloud Social post body transfer; never serialized as Action input. */

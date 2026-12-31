@@ -1553,11 +1553,13 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
     'agent', 'linked', 'refused', 'confirmation', 'account-mismatch',
     'docked-fix-start', 'docked-add-instructions', 'docked-outside-issue', 'docked-investigate', 'docked-refused', 'docked-plain',
     'docked-fix-review', 'docked-add-instructions-review', 'docked-walkthrough',
-    'docked-task', 'docked-task-deferred-input-refused', 'docked-task-file-input-refused', 'docked-task-home-input-rejected',
+    'docked-task', 'docked-task-base-unavailable', 'docked-task-ref-unavailable', 'docked-task-deferred-input-refused', 'docked-task-file-input-refused', 'docked-task-home-input-rejected',
     'docked-task-home-release-refused', 'docked-task-home-input-unknown', 'docked-task-conflict', 'docked-task-claimed', 'docked-task-claimed-handoff', 'docked-task-hold', 'docked-task-lost-reply',
   ] as const)('settles a New Session draft with an ordinary Triage Action (%s)', async scenario => {
     const docked = scenario.startsWith('docked-');
     const task = scenario.startsWith('docked-task');
+    const missingTaskBase = scenario === 'docked-task-base-unavailable';
+    const missingMachineRef = scenario === 'docked-task-ref-unavailable';
     const outsideIssue = scenario === 'docked-outside-issue';
     const issueMachineId = outsideIssue ? 'issue-session-machine' : undefined;
     const composerMachineId = issueMachineId ?? 'm1';
@@ -1636,7 +1638,10 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
     const taskRows = new Map<string, { key: string; version: number; value: unknown }>([
       ['todo.task-1', { key: 'todo.task-1', version: 4, value: {
         id: 'task-1', title: 'The Task', done: false, state: 'started', createdAt: 1, updatedAt: 1,
-        attemptBinding: { sessionId: 'earlier-session' }, assignee: { kind: 'session', sessionId: 'earlier-session' },
+        ...(!alreadyClaimed ? { attemptBinding: { sessionId: 'earlier-session' }, assignee: { kind: 'session', sessionId: 'earlier-session' } } : {}),
+        ...(alreadyClaimed ? { state: 'unstarted' } : {}),
+        ...(missingTaskBase || missingMachineRef
+          ? { blockedBy: ['predecessor'], planWorker: { baseFromTaskId: 'predecessor' } } : {}),
       } }],
       ['todo.index', { key: 'todo.index', version: 1, value: { undoneOrder: ['task-1'], completedOrder: [] } }],
     ]);
@@ -1725,8 +1730,32 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
         }));
       };
     }
+    if (missingTaskBase || missingMachineRef) {
+      taskRows.set('todo.predecessor', { key: 'todo.predecessor', version: 1, value: {
+        id: 'predecessor', title: 'The predecessor', done: false, state: 'ready_for_review', createdAt: 1, updatedAt: 1,
+        ...(missingMachineRef ? { branch: 'the-returned-branch' } : {}),
+      } });
+    }
+    if (task) {
+      const { encodeBase64StoredJsonContentEnvelope } = await import('@/sync/encryption/base64StoredJsonContent');
+      const homeBoundary = taskHomeHttp.handle;
+      taskHomeHttp.handle = (url, init) => {
+        if (url.pathname.startsWith('/v1/tasks/') && (init?.method ?? 'GET') === 'GET') {
+          return Response.json({ error: 'Not found', method: 'GET', path: url.pathname }, { status: 404 });
+        }
+        if (url.pathname === '/v1/kv/bulk') {
+          const { keys } = JSON.parse(String(init?.body)) as { keys: string[] };
+          return Response.json({ values: keys.flatMap(key => {
+            const row = taskRows.get(key);
+            return row ? [{ ...row, value: encodeBase64StoredJsonContentEnvelope({ t: 'plain', v: row.value }) }] : [];
+          }) });
+        }
+        return homeBoundary?.(url, init);
+      };
+    }
     let loseTaskReply = scenario === 'docked-task-lost-reply';
     let refusedRelease = false;
+    let firstTake = true;
     const port = {
       read: async (key: string) => taskRows.get(key) ?? { value: null, version: -1 },
       list: async (prefix: string) => [...taskRows.values()].filter(row => row.key.startsWith(prefix)),
@@ -1958,7 +1987,18 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
                   }
                   // FIRST predates the Hold writer. Exercise its typed refusal at the Account Action boundary.
                   if (scenario === 'docked-task-hold') return { status: 'refused', reason: 'on_hold' };
-                  return executeInternalTaskAction({ actionId: id, input, scope, port, requireCurrent: () => {}, createId: () => 'unused' });
+                  if (firstTake && (competingTake || alreadyClaimed)) {
+                    firstTake = false;
+                    const row = taskRows.get('todo.task-1')!;
+                    taskRows.set(row.key, { ...row, version: row.version + 1,
+                      value: { ...(row.value as Record<string, unknown>), ...(alreadyClaimed ? {
+                        state: 'started', attemptBinding: { sessionId: 'competing-session' },
+                        assignee: { kind: 'session', sessionId: 'competing-session' },
+                      } : {}) },
+                    });
+                  }
+                  return executeInternalTaskAction({ actionId: id, input, scope, port, requireCurrent: () => {},
+                    createId: () => 'unused', ...(args[0] as { admittedTaskStart?: import('@happier-dev/protocol/actions/internalTaskActions').InternalTaskStartAdmissionV1 }), });
                 }
                 return Reflect.apply(context.services.actions.execute, context.services.actions, [id, input, ...args]);
               }) as typeof context.services.actions.execute;
@@ -2037,7 +2077,7 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
           }] : [],
           linkEntry: { entryRef, display: TESTKIT_LINK_DISPLAY, ...(task ? {} : { sourceInstance: configured.instance }) },
           ...(outsideIssue ? { take: { kind: 'outside' as const, title: 'Fix GitHub issue 36' } } : {}),
-          ...(task ? { take: { expectedVersion: competingTake ? 3 : 4,
+          ...(task ? { take: { expectedVersion: 4,
             ...(!alreadyClaimed ? { replaceAttempt: { sessionId: 'earlier-session' } } : {}) } } : {}),
           ...(scenario === 'docked-walkthrough' ? {
             comparisonDestination: { kind: 'scmReview', comparison, view: 'walkthrough' } as const,
@@ -2087,8 +2127,13 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
       const { NewSessionEmbeddedHostProvider } = await import('../navigation/newSessionHost');
       const host = { kind: 'docked' as const, params: {}, demanded: true, createdSessionPresentation: 'inPlace' as const,
         setParams: vi.fn(), openDraft: vi.fn(), onHandedOff: vi.fn() };
+      const terminal = sessionSpawnNewRpcSpy.getMockImplementation()!;
+      if (missingMachineRef) {
+        sessionSpawnNewRpcSpy.mockResolvedValueOnce({ type: 'error', code: 'spawn_failed', retryable: false,
+          failureCause: { phase: 'session.target_preparation', errorClass: 'Error', errorCode: 'ref_unavailable', httpStatus: null },
+        });
+      }
       if (docked && !homeId && !outsideIssue) {
-        const terminal = sessionSpawnNewRpcSpy.getMockImplementation()!;
         sessionSpawnNewRpcSpy.mockImplementationOnce(async input => {
           const result = await terminal(input);
           if (result.type !== 'success' || !input.observeSessionCommit) return result;
@@ -2098,7 +2143,8 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
             kind: 'found', operation: {
               version: 1, operationId, revision: 2, actionId: 'session.spawn_new', state: 'succeeded',
               scope: { accountId: scope.accountId, machineId: input.executionTarget.machineId }, title: 'Create session',
-              requestId: createRequestId, createdAt: 1, startedAt: 1, settledAt: 2, cancellation: 'supported', result,
+              requestId: input.creationKey?.slice('manual:'.length) ?? createRequestId,
+              createdAt: 1, startedAt: 1, settledAt: 2, cancellation: 'supported', result,
             },
           }));
           return { type: 'pending', outcome: 'accepted', retryWithSameCreationKey: true, operation, sessionId: result.sessionId };
@@ -2119,7 +2165,7 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
       const hook = await renderHook(() => {
         // The screen holds the launch id and draws itself again as soon as this start lets go of it.
         const [launchUserAttemptId, setLaunchUserAttemptId] = React.useState(params.launchUserAttemptId);
-        return useCreateNewSession((fileInputRefused ? { ...params, launchUserAttemptId,
+        return useCreateNewSession((fileInputRefused || missingMachineRef ? { ...params, launchUserAttemptId,
           onLaunchUserAttemptIdChange: (next: string | null) => drawNow?.(() => setLaunchUserAttemptId(next)) } : params) as never);
       }, docked ? {
         wrapper: ({ children }: React.PropsWithChildren) => React.createElement(NewSessionEmbeddedHostProvider, { host, children }),
@@ -2161,7 +2207,9 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
             messageLocalId: launchAttempt.attachmentMessageLocalId,
           }),
         } satisfies Parameters<ReturnType<typeof useCreateNewSession>['handleCreateSession']>[0];
-        const openSend = { afterSend: 'open' as const, ...(fileInputRefused ? fileSend : {}) };
+        const reportSettlement = vi.fn();
+        const openSend = { afterSend: 'open' as const, ...(fileInputRefused ? fileSend : {}),
+          ...(missingTaskBase || missingMachineRef ? { onAfterCreatedSettled: reportSettlement } : {}) };
         await act(async () => {
           const creation = hook.getCurrent().handleCreateSession(docked && !startsAnother ? openSend : undefined);
           if (handoff) {
@@ -2171,6 +2219,47 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
           }
           await creation;
         });
+        if (missingTaskBase) {
+          expect(sessionSpawnNewRpcSpy).not.toHaveBeenCalled();
+          expect(reportSettlement).toHaveBeenCalledWith(expect.objectContaining({
+            status: 'rejected', errorCode: 'task_base_unavailable',
+            failure: expect.objectContaining({ details: {
+              status: 'refused', reason: 'task_base_unavailable',
+              baseUnavailable: {
+                predecessor: { ownerAccountId: scope.accountId, taskId: 'predecessor' },
+                title: 'The predecessor', choices: ['branch', 'default'],
+              },
+            } }),
+          }));
+          expect(admittedMessages).toEqual([]);
+          expect(promptStore.getPrompt()).toBe(editedRequest);
+          expect(readNewSessionDraftFromRepository({ scope, draftId })?.postCreateAction).toEqual(postCreateAction);
+          return;
+        }
+        if (missingMachineRef) {
+          const first = sessionSpawnNewRpcSpy.mock.calls[0]?.[0];
+          expect(first?.checkoutCreationDraft).toMatchObject({ baseRef: 'the-returned-branch', required: true });
+          expect(reportSettlement).toHaveBeenLastCalledWith(expect.objectContaining({
+            status: 'rejected', errorCode: 'task_base_unavailable',
+            failure: expect.objectContaining({ details: {
+              status: 'refused', reason: 'task_base_unavailable',
+              baseUnavailable: {
+                predecessor: { ownerAccountId: scope.accountId, taskId: 'predecessor' }, choices: ['branch', 'default'],
+              },
+            } }),
+          }));
+          expect(admittedMessages).toEqual([]);
+          expect(promptStore.getPrompt()).toBe(editedRequest);
+          expect(readNewSessionDraftFromRepository({ scope, draftId })?.postCreateAction).toEqual(postCreateAction);
+          await act(async () => { await hook.getCurrent().handleCreateSession(openSend); });
+          expect(sessionSpawnNewRpcSpy).toHaveBeenCalledTimes(2);
+          expect(sessionSpawnNewRpcSpy.mock.calls[1]?.[0].creationKey).not.toBe(first?.creationKey);
+          expect(taskRows.get('todo.task-1')?.value, JSON.stringify({
+            alerts: modalAlertSpy.mock.calls, settlement: reportSettlement.mock.calls,
+          })).toMatchObject({ attemptBinding: { sessionId: 'sess_new' } });
+          expect(admittedMessages).toHaveLength(1);
+          return;
+        }
         if (reviewCopy) {
           expect(modalShowSpy).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
             chrome: expect.objectContaining({ testID: 'actions.confirmation-review.modal',
@@ -2277,7 +2366,7 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
         }
         if (task) {
           expect(taskRows.get('todo.task-1')?.value).toMatchObject({
-            attemptBinding: { sessionId: takeRefusal ? 'earlier-session' : 'sess_new' },
+            attemptBinding: { sessionId: alreadyClaimed ? 'competing-session' : takeRefusal ? 'earlier-session' : 'sess_new' },
           });
           expect(sessionSpawnNewRpcSpy.mock.calls[0]?.[0].initialInput).toBeUndefined();
           if (takeRefusal) {
@@ -2355,7 +2444,7 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
                 localId: 'recovered-task-message',
               });
               expect(invocations).toHaveLength(takeCount);
-              expect(taskRows.get('todo.task-1')?.version).toBe(4);
+              expect(taskRows.get('todo.task-1')?.version).toBe(5);
               expect(admittedMessages).toEqual([]);
               expect(enqueue).toHaveBeenCalledExactlyOnceWith(address.sessionId, editedRequest, undefined,
                 expect.objectContaining({ happierStructuredInputV1: expect.objectContaining({ composerAttachments: [

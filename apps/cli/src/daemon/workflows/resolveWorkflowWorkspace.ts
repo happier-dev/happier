@@ -17,6 +17,8 @@ import { PULL_REQUEST_REVIEW_TRIAGE_ACTION_IDS } from '@happier-dev/protocol/wor
 import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { MANAGED_POWER_REQUIRED } from '@happier-dev/protocol/machines/managed/managedRefusalCodeV1';
 import { readSessionPlacementProjectFilesV1, type SessionPlacementSelectionV1, type SessionProjectFilesV1 } from '@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1';
+import { internalTaskBaseUnavailableV1, type InternalTaskStartAdmissionV1 } from '@happier-dev/protocol/actions/internalTaskActions';
+import { prepareSessionStartV1 } from '@happier-dev/protocol/sessions/creation/resolveSessionStartV1';
 import type { SessionExecutionTargetV1 } from '@happier-dev/protocol/sessions/creation/sessionExecutionTargetV1';
 import { workspaceAddressFromRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { isServerProfileHomeIdentity } from '@/server/serverProfiles';
@@ -49,7 +51,9 @@ import { WorkflowInputResolutionError, type WorkflowJsonValue } from './input';
 
 export type WorkflowWorkspaceDescriptor = WorkflowWorkspaceDescriptorV1;
 export type WorkflowWorkspaceCreationIntent = WorkflowWorkspaceCreationIntentV1;
-export type WorkflowWorkspaceResolution = WorkflowWorkspaceResolutionV1;
+export type WorkflowWorkspaceResolution = WorkflowWorkspaceResolutionV1 & {
+  sessionStartBaseProvenance?: NonNullable<InternalTaskStartAdmissionV1['base']>['source'];
+};
 export type WorkflowWorkspaceSource = Readonly<{
   descriptor: WorkflowWorkspaceDescriptor;
   creationIntent?: WorkflowWorkspaceCreationIntent;
@@ -554,6 +558,7 @@ export async function resolveWorkflowWorkspace(input: Readonly<{
   creationSlot?: 'frame_project';
   originalCommittedRevision?: string;
   expectedHeadSha?: string;
+  taskStart?: InternalTaskStartAdmissionV1;
   /** Resolved stable workflow default when a step forks from `workflow`. */
   workflowWorkspace?: WorkflowWorkspaceSource;
   /** Exact inherited correspondence, including a session-bound cwd or lazy default. */
@@ -578,7 +583,9 @@ export async function resolveWorkflowWorkspace(input: Readonly<{
       input.recorded.creationIntent,
     ) ?? 'available';
     if (verification !== 'available') return { ok: false, code: verification === 'missing' ? 'workspace_unavailable' : 'workspace_conflict' };
-    return { ok: true, workspace: input.recorded.workspace };
+    const sessionStartBaseProvenance = input.recorded.creationIntent?.taskStart?.base?.source;
+    return { ok: true, workspace: input.recorded.workspace,
+      ...(sessionStartBaseProvenance ? { sessionStartBaseProvenance } : {}) };
   }
 
   const selection = input.selection.kind === 'inherit' ? input.defaultSelection : input.selection;
@@ -650,6 +657,7 @@ export async function resolveWorkflowWorkspace(input: Readonly<{
     ? undefined : input.expectedHeadSha;
   const intent = input.recorded?.creationIntent ?? (() => null)();
   let creationIntent = intent;
+  let sessionStartBaseProvenance = intent?.taskStart?.base?.source;
   if (!creationIntent) {
     let computedRevision: string | undefined;
     if (selection.baseRevision && expectedHeadSha === undefined) {
@@ -669,11 +677,25 @@ export async function resolveWorkflowWorkspace(input: Readonly<{
         computedRevision = revision.data;
       }
     }
-    const baseRef = expectedHeadSha ?? computedRevision ?? selection.baseRef ?? (selection.source.kind === 'original'
+    let baseRef = expectedHeadSha ?? computedRevision ?? selection.baseRef ?? (selection.source.kind === 'original'
       ? input.originalCommittedRevision ?? null
       : await (input.deps.inspectCommittedRevision ?? inspectCommittedRevision)(sourceWorkspace.checkoutRootPath));
+    let taskStart: InternalTaskStartAdmissionV1 | undefined;
+    if (selection.taskStart) {
+      if (!input.taskStart) return { ok: false, code: 'source_workspace_unavailable' };
+      const start = prepareSessionStartV1({
+        taskStart: { status: 'applied', start: input.taskStart }, checkoutCreation: { baseRef }, projectBaseRef: baseRef,
+      });
+      if (!start.ok) return { ok: false, code: 'committed_revision_unavailable' };
+      baseRef = start.checkoutCreation.baseRef ?? null;
+      taskStart = start.admission;
+      sessionStartBaseProvenance = start.provenance.base;
+    }
     if (!baseRef) return { ok: false, code: 'committed_revision_unavailable' };
-    creationIntent = { kind: 'git_worktree', sourceDirectory: sourceWorkspace.directory, baseRef, displayName: creationDisplayName(input.runId, input.logicalInvocationRecordId, input.creationSlot, selection.displayName), branchMode: 'new' };
+    creationIntent = { kind: 'git_worktree', sourceDirectory: sourceWorkspace.directory, baseRef,
+      displayName: creationDisplayName(input.runId, input.logicalInvocationRecordId, input.creationSlot, selection.displayName),
+      branchMode: 'new', ...(taskStart ? { taskStart } : {}),
+    };
     await input.deps.persistCreationIntent?.(creationIntent);
   }
   if (expectedHeadSha && creationIntent.baseRef !== expectedHeadSha) {
@@ -688,7 +710,7 @@ export async function resolveWorkflowWorkspace(input: Readonly<{
     try {
       return await realize(realizationIntent);
     } catch (error) {
-      if ((expectedHeadSha || selection.baseRevision)
+      if ((realizationIntent.taskStart?.base || expectedHeadSha || selection.baseRevision)
         && error && typeof error === 'object' && 'code' in error && error.code === 'ref_unavailable') {
         return 'ref_unavailable' as const;
       }
@@ -702,7 +724,14 @@ export async function resolveWorkflowWorkspace(input: Readonly<{
     if (fetched === true) realized = await attemptRealization();
     else if (fetched !== null) return fetched;
   }
-  if (realized === 'ref_unavailable') return { ok: false, code: 'committed_revision_unavailable' };
+  if (realized === 'ref_unavailable') {
+    const base = creationIntent.taskStart?.base;
+    if (base?.predecessor && base.source !== 'project') {
+      const refusal = internalTaskBaseUnavailableV1(base.predecessor);
+      return { ok: false, code: refusal.reason, refusal };
+    }
+    return { ok: false, code: 'committed_revision_unavailable' };
+  }
   if (expectedHeadSha && (!realized
     || await (input.deps.inspectCommittedRevision ?? inspectCommittedRevision)(realized.checkoutRootPath) !== expectedHeadSha)) {
     return { ok: false, code: 'committed_revision_unavailable' };
@@ -718,7 +747,7 @@ export async function resolveWorkflowWorkspace(input: Readonly<{
     checkout: { kind: 'git_worktree', branchName: realized.branchName },
   };
   await input.deps.persistWorkspace?.(workspace);
-  return { ok: true, workspace };
+  return { ok: true, workspace, ...(sessionStartBaseProvenance ? { sessionStartBaseProvenance } : {}) };
 }
 
 type CoordinatorWorkspaceResolveInput = Parameters<WorkflowWorkspaceResolver>[0];
@@ -915,6 +944,7 @@ export function createCoordinatorWorkspaceResolver(input: Readonly<{
       ...(params.projectWorkspace?.creationIntent
         ? { projectWorkspaceCreationIntent: params.projectWorkspace.creationIntent } : {}),
       ...sources,
+      ...(params.taskStart && owner === params.invocation && !selectedProject ? { taskStart: params.taskStart } : {}),
       ...(conversationWorkspace ? { conversationWorkspace } : {}),
       ...(owner === params.invocation && !selectedProject && params.freshSessionWorkspace
         ? { freshSessionWorkspace: params.freshSessionWorkspace } : {}),

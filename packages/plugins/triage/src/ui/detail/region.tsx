@@ -181,7 +181,7 @@ import { readTriageTaskWaitLabelV1 } from './job/jobWords.js';
 import { jobInventoryTaskKey } from './job/jobModel.js';
 import { TaskWriteNotice } from './TaskWriteNotice.js';
 import { internalTaskLocalRefV1, isPersonalTaskReferenceV1 } from '../../internalTasks/identity.js';
-import { readTaskGiveClaimV1, readTaskGiveRefusalV1, TaskGiveNotice } from './taskGive.js';
+import { readTaskGiveClaimV1, readTaskGiveRefusalV1, TaskBaseNotice, TaskGiveNotice } from './taskGive.js';
 import { buildTriageTaskHandoverFactsV1, readTriageReturnedTaskReviewOnPress } from '../../internalTasks/handover.js';
 import { mergeAbortSignals } from '@happier-dev/plugin-sdk/async';
 import { readTriageActionPromptV1 } from '../../sessions/actionResolution.js';
@@ -970,6 +970,7 @@ function TriageEntryScopedActionRegion(props: Readonly<{
   const giveClaim = readTaskGiveClaimV1(giveResult);
   const giveRefusal = readTaskGiveRefusalV1(giveResult);
   const given = giveResult !== undefined && (giveRefusal !== null || giveClaim !== null);
+  const missingBase = controller.baseUnavailable;
   const starting = controller.phase.kind === 'resolving' || controller.phase.kind === 'starting';
   const lateTaskChoices = readTriageEntrySessionTaskChoicesV1(controller.phase);
   const unusedSession = useLinkedSessionOpen();
@@ -1048,7 +1049,7 @@ function TriageEntryScopedActionRegion(props: Readonly<{
           ...(shareSheet === null || shareRef === null ? [] : [{
             id: 'share-task', icon: 'people' as const,
             label: text('plugins.triage.tasks.share', 'Share…'),
-            onPress: () => { shareSheet.open({ taskRef: shareRef, title: props.presentation.label }); },
+            onPress: () => { shareSheet.open({ taskRef: shareRef }); },
           }]),
           ...(props.markTaskDone === undefined ? [] : [{ id: 'mark-task-done', icon: 'done' as const, ...props.markTaskDone }]),
           ...(props.pauseTask === undefined ? [] : [{
@@ -1125,7 +1126,13 @@ function TriageEntryScopedActionRegion(props: Readonly<{
           labelKey="plugins.triage.surface.detail.sessionOpenFailed" label="This Session could not be opened." /> : null}
       </>}
       {/* The Review form is what comes next; an unopened Session is not a problem while it waits. */}
-      {given && props.target.kind === 'entry' ? <TaskGiveNotice key={JSON.stringify(giveClaim ?? [noticeSessionId, giveRefusal])}
+      {missingBase !== undefined && props.target.kind === 'entry' ? <TaskBaseNotice
+        predecessor={{ entryRef: { source: props.target.entryRef.source, ...internalTaskLocalRefV1(missingBase.predecessor.taskId,
+          missingBase.predecessor.ownerAccountId === viewerScope?.accountId ? undefined : missingBase.predecessor.ownerAccountId) },
+          ...(missingBase.title === undefined ? {} : { name: missingBase.title }) }}
+        missingOnComputer={giveResult?.type === 'creationFailed'}
+        onUseProject={controller.retryWithProjectBase} onChoose={controller.chooseBaseBranch} />
+        : given && props.target.kind === 'entry' ? <TaskGiveNotice key={JSON.stringify(giveClaim ?? [noticeSessionId, giveRefusal])}
         result={giveResult}
         handedOver={handedOver} existing={controller.phase.kind === 'handoffSettled'} sessionName={sessionName}
         entry={{ entryRef: props.target.entryRef, sourceInstanceId: props.target.sourceInstanceId,
@@ -1141,7 +1148,7 @@ function TriageEntryScopedActionRegion(props: Readonly<{
           label: 'This could not be linked to {session}. Try again.', labelParams: { session: sessionName },
           ...(linkOnly.outcome.failure === undefined ? {} : { failure: linkOnly.outcome.failure }) }, text)}
       {controller.phase.kind === 'waitingForApproval' ? <PendingApprovalLine /> : null}
-      {sessionFailure === undefined || (notice !== null && (notice.retrySameStart || notice.failureCode === undefined || notice.failureDetails !== undefined)) ? null : (
+      {sessionFailure === undefined || missingBase !== undefined || (notice !== null && (notice.retrySameStart || notice.failureCode === undefined || notice.failureDetails !== undefined)) ? null : (
         <PullRequestFailureDetails codes={sessionFailure.codes} requestId={sessionFailure.requestId} />
       )}
       {comparisonFailure === undefined ? null : comparisonFailure === null ? <Status tone="warning"

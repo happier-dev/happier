@@ -1,3 +1,5 @@
+import { InternalTaskReadOutputSchema } from '../actions/internalTaskActions.js';
+import { InternalTaskStartAdmissionV1Schema } from './todoStartV1.js';
 import { ActionsSettingsV1Schema } from '../actions/actionSettings.js';
 import { createActionExecutor, type ActionExecutorDeps } from '../actions/actionExecutor.js';
 import { describe, expect, it, vi } from 'vitest';
@@ -1547,8 +1549,9 @@ describe('Internal Task Action revisions', () => {
     const parentRow = { ...childRow, taskId: heldParent.id, content: { t: 'plain',
       v: visibility === 'readable' ? heldParent : { ...heldParent, title: null } } };
     const { port } = planGraphFixture();
-    const run = (actionId: Parameters<typeof executeInternalTaskAction>[0]['actionId'], input: unknown) =>
-      executeInternalTaskAction({ actionId, input, scope, port, requireCurrent() {}, createId: () => 'unused',
+    type Admission = Parameters<typeof executeInternalTaskAction>[0]['admittedTaskStart'];
+    const run = (actionId: Parameters<typeof executeInternalTaskAction>[0]['actionId'], input: unknown, admittedTaskStart?: Admission) =>
+      executeInternalTaskAction({ actionId, input, scope, port, admittedTaskStart, requireCurrent() {}, createId: () => 'unused',
         claimant: { sessionId: 'guest-session' }, resources: {
           accountId: scope.accountId, requireCurrent() {},
           request: async ({ method, path, body }) => {
@@ -1592,15 +1595,69 @@ describe('Internal Task Action revisions', () => {
       })).toEqual({ status: 'refused', reason: 'task_not_found' });
       expect(childRow).toEqual(current);
     }
-    const taken = await run('tasks.internal.transition', { ...address, expectedVersion: 2, state: 'started', claim: { kind: 'take' } });
+    const admission = { task: address, scope, version: 2 };
+    const editedReceipt = { ...admission, parentVisible: true };
+    const taken = await run('tasks.internal.transition', { ...address, expectedVersion: 2, state: 'started', claim: { kind: 'take' } },
+      visibility === 'hidden' ? editedReceipt : undefined);
     if (visibility === 'hidden') {
       expect(JSON.stringify(listed)).not.toContain('parent');
       expect(JSON.stringify(read)).not.toContain('parent');
       expect(taken).toMatchObject({ status: 'applied', todo: { state: 'started' } });
-      expect(JSON.stringify(taken)).not.toContain('parent');
+      expect(taken).not.toHaveProperty('todo.parentId');
+      expect(InternalTaskStartAdmissionV1Schema.safeParse(editedReceipt).success).toBe(false);
+      expect(InternalTaskStartAdmissionV1Schema.parse(admission)).toEqual(admission);
     } else {
       expect(taken).toEqual({ status: 'refused', reason: 'task_not_ready' });
     }
+  });
+
+  it('admits only the predecessor addressed by the saved Task under the requester', async () => {
+    const scope = { serverId: 'home', accountId: 'requester' };
+    const ownerAccountId = 'task-owner';
+    const predecessor = { ownerAccountId, taskId: 'implementation' };
+    const successor = { ownerAccountId, taskId: 'verification' };
+    const work = createTodoItemV1({ id: predecessor.taskId, title: 'Implement' }, 1);
+    const child = { ...createTodoItemV1({ id: successor.taskId, title: 'Verify', blockedBy: [predecessor.taskId] }, 1),
+      planWorker: { baseFromTaskId: predecessor.taskId } };
+    const taskRow = (address: typeof predecessor, todo: unknown) => ({ ...address, version: 1, access: 'edit',
+      encryptionMode: 'plain', content: { t: 'plain', v: todo }, encryptedDataKey: null });
+    let predecessorState: 'unreadable' | 'returned' | 'no-branch' | 'canceled' = 'unreadable';
+    const run = (base?: { kind: 'default' }) => executeInternalTaskAction({
+      actionId: 'tasks.internal.read', input: { ...successor, start: { base } }, scope, port: planGraphFixture().port,
+      requireCurrent() {}, createId: () => 'unused', resources: {
+        accountId: scope.accountId, requireCurrent() {},
+        request: async ({ method, path }) => {
+          expect(method).toBe('GET');
+          const query = path.split('?selection=')[1];
+          if (query === undefined) return { status: 200, body: taskRow(successor, child) };
+          const { tasks } = TaskResourceSelectionV1Schema.parse(JSON.parse(decodeURIComponent(query)));
+          expect(tasks).toEqual([predecessor]);
+          return { status: 200, body: { tasks: [
+            taskRow({ ...predecessor, ownerAccountId: scope.accountId }, { ...work, state: 'ready_for_review', branch: 'wrong-account' }),
+            ...(predecessorState === 'unreadable' ? [] : [taskRow(predecessor, { ...work,
+              state: predecessorState === 'canceled' ? 'canceled' : 'ready_for_review',
+              done: predecessorState === 'canceled', ...(predecessorState === 'no-branch' ? {} : { branch: 'returned-work' }),
+            })]),
+          ], selectionApplied: true } };
+        },
+        crypto: { randomBytes: () => new Uint8Array(32), openKey: async () => null, open: async () => null,
+          openAccount: async () => ({ value: null }), seal: async () => '', sealAccount: async () => '' },
+      },
+    });
+    expect(await run({ kind: 'default' })).toEqual({ status: 'refused', reason: 'blocker_unreadable' });
+    expect(await run()).not.toHaveProperty('baseUnavailable');
+    predecessorState = 'no-branch';
+    expect(await run()).toMatchObject({ status: 'refused', reason: 'task_base_unavailable',
+      baseUnavailable: { predecessor, title: 'Implement', choices: ['branch', 'default'] },
+    });
+    predecessorState = 'returned';
+    expect(await run()).toMatchObject({ status: 'applied', start: {
+      task: successor, scope, version: 1, base: { source: 'predecessor', ref: 'returned-work', predecessor },
+    } });
+    predecessorState = 'canceled';
+    const canceled = InternalTaskReadOutputSchema.parse(await run());
+    expect(canceled).toMatchObject({ status: 'applied', start: { task: successor } });
+    if (canceled.status === 'applied') expect(canceled.start).not.toHaveProperty('base');
   });
 
   it('answers the same blocked fact for one Task as for the list', async () => {

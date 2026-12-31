@@ -22,7 +22,11 @@ import { createHostApprovalOriginCurrentness } from './approvals/hostOriginCurre
 import { retainApiTokenDeploymentContentAccess } from '@/auth/apiTokenDeploymentCustody';
 import { wrapApiTokenEncryptionAccessV1 } from '@happier-dev/protocol/crypto/apiTokenEncryptionAccess';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
-import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { ExternalActionExecutionAuthorizationV1Schema, type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { createCliTasksActionDeps } from './cliActionDeps/tasks';
+import { acquireRequesterAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentnessObservation';
+import { createAdmittedRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { prepareApiTokenDeploymentAccountProjection } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 
@@ -201,6 +205,83 @@ it.each(['sequential', 'concurrent'])('recognizes a committed Task result in a f
     expect(await createExecutor().execute('tasks.internal.transition', { ...input, expectedVersion: 7 }, context))
       .toMatchObject({ ok: false, errorCode: 'task_version_conflict' });
   } finally { restore(); await app.close(); }
+});
+
+it('takes and returns a Workflow Task as its admitted requester on another Account’s Machine', async () => {
+  const app = fastify(), endpoint = 'http://requester-task.test';
+  const installed = 'installed-account', taskId = 'requester-task', runId = 'workflow-run';
+  const claimant = { sessionId: 'requester-session', runId };
+  const features = registerAccountHomeHttp(app, { accountId: installed, serverId: scope.serverId });
+  const path = `/v1/tasks/${scope.accountId}/${taskId}`;
+  let resource = TaskResourceV1Schema.parse({ ownerAccountId: scope.accountId, taskId, version: 1,
+    content: { t: 'plain', v: { id: taskId, title: 'Private Task', done: false, state: 'unstarted', createdAt: 1, updatedAt: 1 } },
+    access: 'owner', encryptionMode: 'plain', encryptedDataKey: null });
+  app.get(path, async (request, reply) => request.headers.authorization !== `Bearer ${token}`
+    ? reply.code(404).send({ error: 'task_not_found' }) : resource);
+  app.put(path, async (request, reply) => {
+    if (request.headers.authorization !== `Bearer ${token}`) return reply.code(404).send({ error: 'task_not_found' });
+    const mutation = TaskResourceMutateRequestV1Schema.parse(request.body);
+    if (mutation.expectedVersion !== resource.version) return reply.code(409).send({ error: 'task_version_conflict' });
+    resource = TaskResourceV1Schema.parse({ ...resource, content: mutation.content, version: resource.version + 1 });
+    return resource;
+  });
+  await app.ready();
+  const restore = installAxiosFastifyAdapter({ app, origin: endpoint });
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json(features));
+  const machineId = 'shared-machine', installationId = 'installation', requestId = 'workflow-admission';
+  const credentials = { token, encryption: null };
+  const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'requester-admission', binding: {
+    accountId: scope.accountId, custodianAccountId: installed, accountEncryptionMode: 'plain', serverIdentityId: scope.serverId,
+    authentication: { kind: 'terminal', tokenEpoch: 1 }, actionId: 'workflow.run.start', requestId,
+    machineId, installationId, admittedMachineRole: 'use', target: { kind: 'machine', machineId }, requestEnvelopeDigest: 'a'.repeat(43),
+    sessionActionOrigin: { v: 1, sourceTurnId: 'turn', callerPermissionMode: 'default', requestId,
+      caller: { kind: 'session', sessionId: claimant.sessionId, starterDepth: 0, turnDepth: 0 } },
+    sessionActionSource: { machineId, installationId },
+  } });
+  const isCurrent = async () => true;
+  const observation = acquireRequesterAccountEncryptionCurrentness({
+    accountId: scope.accountId, token, serverBaseUrl: endpoint,
+  });
+  const admitted = createAdmittedRequesterAccountActionContext({
+    input: { credentials, serverIdentityId: scope.serverId, serverHttpBaseUrl: endpoint, isCurrent },
+    authorization: { ...authorization, requesterAccountProjection: {
+      accountId: scope.accountId, serverId: scope.serverId, accountEncryptionMode: 'plain', isCurrent,
+      readArtifact: async () => null, projectAccountRowCipher: { open: () => { throw new Error('Unexpected artifact read'); } },
+    } },
+    currentness: { mode: 'plain', version: 1, settingsVersion: 1, updatedAt: 1, signingKeyFingerprint: null,
+      contentKeyFingerprint: null, recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' } },
+    accountSettingsContext: null, observation, onRetire: () => observation.dispose(),
+    savedSecretOperationContext: createInvocationSavedSecretOperationContextV1({
+      credentials, snapshot: null, serverHttpBaseUrl: endpoint, isCurrent,
+    }),
+  });
+  const installedToken = `header.${Buffer.from(JSON.stringify({ sub: installed })).toString('base64url')}.signature`;
+  const deps = createCliTasksActionDeps({ credentials: { token: installedToken, encryption: null }, serverId: scope.serverId }, {
+    homeAccountId: installed, resolveServerRequestHeaders: () => ({ Authorization: `Bearer ${token}` }), todoHomeBaseUrl: endpoint,
+    todoHomeServerId: scope.serverId, actionHomeId: scope.serverId, readDeps: () => ({}),
+  });
+  const context = {
+    ...buildWorkflowActionContext({ runId, authorization: {
+      principal: { kind: 'session', sessionId: claimant.sessionId }, admittedPermissionCeiling: 'default',
+    } }),
+    serverId: scope.serverId, runtimeAccountId: installed,
+    externalActionExecutionAuthorization: admitted.authorization,
+  };
+  const transition = (input: unknown, asRequester = true) => deps.internalTaskAction!({
+    actionId: 'tasks.internal.transition', input, claimant,
+    context: asRequester ? context : { ...context, externalActionExecutionAuthorization: authorization },
+  });
+  try {
+    const taken = await transition({ taskId, ownerAccountId: scope.accountId, expectedVersion: 1, state: 'started',
+      claim: { kind: 'take' }, start: {} });
+    expect(taken, JSON.stringify(taken)).toMatchObject({ status: 'applied', scope, todo: { attemptBinding: claimant } });
+    const returned = { taskId, ownerAccountId: scope.accountId, expectedVersion: 2, state: 'ready_for_review',
+      claim: { kind: 'result', report: 'Requester work', branch: 'requester-branch' } };
+    expect(await transition(returned)).toMatchObject({ status: 'applied', scope,
+      todo: { state: 'ready_for_review', report: 'Requester work', branch: 'requester-branch' } });
+    expect(resource).toMatchObject({ version: 3, content: { t: 'plain', v: { branch: 'requester-branch' } } });
+    expect(await transition(returned, false)).toMatchObject({ status: 'refused', reason: 'task_scope_mismatch' });
+  } finally { await observation.dispose(); restore(); await app.close(); }
 });
 
 it('replays a Workflow Task result for the accepted origin Session and exact Run', async () => {

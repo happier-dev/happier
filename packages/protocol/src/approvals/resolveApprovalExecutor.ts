@@ -5,6 +5,7 @@ import { isApprovalRequestV2TerminalStatus, isHistoricalPublishApprovalRequestV2
 import type { TargetActionApprovalRequestV1 } from './targetActionApprovalRequestV1.js';
 import { ConfidentialActionInputReviewV1Schema } from './privateSecretContinuationV1.js';
 import { readRecord } from '../inputs/inputRecords.js';
+import { readWorkflowTaskTakeApprovalInvocationRecordIdV1 } from '../actions/executor/approvalOrigins.js';
 import { isNativeSecretFillAction } from '../actions/executor/confidentialInputs.js';
 import { DEPLOYMENT_ENVIRONMENT_MAINTENANCE_SET_ACTION_ID_V1, isDeploymentChildRootActionIdV1 } from '../deployments/deploymentActionIdsV1.js';
 import { HostReviewedChildrenPlanV1Schema } from '../actions/executor/hostReviewedChildrenV1.js';
@@ -177,6 +178,10 @@ export function resolveApprovalExecutor(request: ApprovalRequest | TargetActionA
   }
   const input = parseRetainedApprovalActionInput(spec, request.actionArgs);
   if (!input.success) return { kind: 'unavailable', reason: 'invalid_input' };
+  if (readWorkflowTaskTakeApprovalInvocationRecordIdV1(origin)) {
+    const machineId = origin.machineId?.trim();
+    return machineId ? { kind: 'daemon', machineId } : { kind: 'unavailable', reason: 'missing_machine' };
+  }
   if (origin.caller.kind === 'plugin' && isPluginPermissionGrantRequestActionV1(actionId)) {
     // The effect needs the original installed publisher's proof, even for an
     // Account-only Action or an older approval that omitted the materialization.

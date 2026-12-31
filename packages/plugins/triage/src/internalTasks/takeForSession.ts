@@ -1,4 +1,5 @@
 import { makeTodoGiveBackTakeKeyV1 } from '@happier-dev/plugin-sdk/protocol';
+import type { InternalTaskBaseUnavailableV1, InternalTaskStartAdmissionV1, InternalTaskStartBaseV1 } from '@happier-dev/plugin-sdk/protocol';
 import type { SessionId } from '@happier-dev/plugin-sdk/sessions';
 import type { TriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
 import type { TriageTakeTaskV1, TriageTaskClaimReceiptV1 } from '../actions/taskTakeProtocol.js';
@@ -37,8 +38,9 @@ export async function takeInternalTaskForSession(
     take: TriageTakeTaskV1,
     takeKey: string | undefined,
     context: Parameters<typeof transitionInternalTask>[1],
-): Promise<{ status: 'linked'; taskClaim: TriageTaskClaimReceiptV1; claimOwnedByCall?: true }
-    | { status: 'failed'; takeRefusal?: string; failure?: { codes: string[] } }> {
+    start?: Readonly<{ kind: 'existing'; admission?: InternalTaskStartAdmissionV1 } | { kind: 'new'; admission: InternalTaskStartAdmissionV1 }>,
+): Promise<{ status: 'linked'; taskStartBase?: InternalTaskStartBaseV1; taskClaim: TriageTaskClaimReceiptV1; claimOwnedByCall?: true }
+    | { status: 'failed'; takeRefusal?: string; baseUnavailable?: InternalTaskBaseUnavailableV1; failure?: { codes: string[] } }> {
     // The claim names the Session, so it is the relation too: one write, and a refusal sends nothing.
     if (!isInternalTaskReferenceV1(entryRef)) return { status: 'failed' };
     const { source: _source, ...localRef } = entryRef;
@@ -48,14 +50,19 @@ export async function takeInternalTaskForSession(
         expectedVersion: take.expectedVersion,
         claim: { kind: 'take', attemptBinding: attempt, ...(takeKey === undefined ? {} : { takeKey: makeTodoGiveBackTakeKeyV1(takeKey) }),
             ...(take.replaceAttempt === undefined ? {} : { replaceAttempt: take.replaceAttempt }) },
-    }, context);
+    }, context, start?.kind === 'new' ? { admission: start.admission }
+        : start?.kind === 'existing'
+            ? start.admission === undefined ? { choice: take.base === undefined ? {} : { base: take.base } } : { admission: start.admission }
+            : undefined);
     if (taken.kind === 'applied') {
         const version = taken.observation.snapshot.version;
         return version === undefined ? { status: 'failed' } : { status: 'linked', taskClaim: { attempt, version,
             ...(taken.beforeTake === undefined ? {} : { beforeTake: taken.beforeTake }) },
-            ...(taken.claimOwnedByCall === true ? { claimOwnedByCall: true } : {}) };
+            ...(taken.claimOwnedByCall === true ? { claimOwnedByCall: true } : {}),
+            ...(taken.taskStartBase === undefined ? {} : { taskStartBase: taken.taskStartBase }) };
     }
-    if (taken.kind === 'refused') return { status: 'failed', takeRefusal: taken.reason, failure: { codes: [taken.reason] } };
+    if (taken.kind === 'refused') return { status: 'failed', takeRefusal: taken.reason, failure: { codes: [taken.reason] },
+        ...(taken.baseUnavailable === undefined ? {} : { baseUnavailable: taken.baseUnavailable }) };
     // The Task may already be taken: only the same press can tell, so this is never a refusal.
     const code = taken.kind === 'uncertain' ? 'action_outcome_unknown' : taken.failure?.code;
     return { status: 'failed', ...(code === undefined ? {} : { failure: { codes: [code] } }) };

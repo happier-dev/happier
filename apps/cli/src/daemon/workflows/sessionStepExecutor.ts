@@ -196,6 +196,7 @@ export type CreateFreshWorkflowSessionConversation = (params: Readonly<{
   directory?: SessionNonPathDirectoryIntentV1;
   launch?: SessionSpawnNewSelectionV2;
   workspace: WorkflowWorkspaceDescriptorV1;
+  sessionStartBaseProvenance?: ActionExecutorContext['sessionStartBaseProvenance'];
   creationKey: string;
   invocationRecordId?: string;
   initialTitle?: string;
@@ -295,7 +296,7 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
 }>): CreateFreshWorkflowSessionConversation {
   const isCurrentHome = (serverId: string) => serverId === deps.serverId || serverId === deps.serverIdentityId
     || isServerProfileHomeIdentity(deps.serverId, serverId);
-  return async ({ selection: authoredSelection, directory: authoredDirectory, launch, workspace, creationKey, invocationRecordId, initialTitle, frozenRole, admittedPresetSecretBindingsV1, initialTriggers, observationOnly, retainedStartupOperation, retainedStartupOperationSnapshot, startupAuthorization, origin: acceptedOrigin, source, sourceKey, frozenChildrenSavedBy, automationCause, workflowApprovalProfileSource, startedBy, startReviewedProfile, retainedInvitationApproval, onInvitationApproval, onStartupObservation, tools, signal }) => {
+  return async ({ selection: authoredSelection, directory: authoredDirectory, launch, workspace, sessionStartBaseProvenance, creationKey, invocationRecordId, initialTitle, frozenRole, admittedPresetSecretBindingsV1, initialTriggers, observationOnly, retainedStartupOperation, retainedStartupOperationSnapshot, startupAuthorization, origin: acceptedOrigin, source, sourceKey, frozenChildrenSavedBy, automationCause, workflowApprovalProfileSource, startedBy, startReviewedProfile, retainedInvitationApproval, onInvitationApproval, onStartupObservation, tools, signal }) => {
     signal?.throwIfAborted();
     const remoteStart = workspace.machineId !== deps.machineId;
     if (remoteStart && (!deps.remoteSessionStartup || !invocationRecordId)) {
@@ -702,6 +703,7 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
     const actionAdmission = { context: { ...(discussionReservation?.context ?? startupContext),
       ...(selection.profileId && authoredSelection.profileId === selection.profileId && authoredSelection.profileRevision
         ? { admittedWorkflowSessionPreset: { profileId: selection.profileId, revision: authoredSelection.profileRevision } } : {}),
+      ...(sessionStartBaseProvenance ? { sessionStartBaseProvenance } : {}),
       ...(deps.projectWorkspace ? { workflowSessionProjectWorkspace: deps.projectWorkspace } : {}),
       ...projectWorkflowSessionStartApprovalDefaults({ context: startupContext, approvalProfileId, automationCause, startedBy }),
       ...(deps.serverIdentityId ? { serverIdentityId: deps.serverIdentityId } : {}),
@@ -2028,6 +2030,7 @@ export function createProductionWorkflowConversationOwner(deps: Readonly<{
         ...(params.initialTriggers?.length ? { initialTriggers: params.initialTriggers } : {}),
         ...(initialTitle === null ? {} : { initialTitle }),
         workspace: params.workspace,
+        ...(params.sessionStartBaseProvenance ? { sessionStartBaseProvenance: params.sessionStartBaseProvenance } : {}),
         invocationRecordId: params.invocationRecordId ?? params.invocation.logicalInvocationRecordId,
         creationKey: readWorkflowStepSessionCreationKey(params.runId, params.invocationRecordId ?? params.invocation.logicalInvocationRecordId),
         startupAuthorization: params.authorization,

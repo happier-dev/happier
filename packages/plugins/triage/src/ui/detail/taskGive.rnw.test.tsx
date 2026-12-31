@@ -9,7 +9,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { TriageStartEntrySessionResultV1Schema } from '../../actions/entrySessionProtocol.js';
 import { testkitEntryRef, testkitPresentOutcome } from '../../corpus/testkit/observations.test-support.js';
 import { createTaskActionControlTestkit } from './taskActionControl.test-support.js';
-import { TaskGiveNotice } from './taskGive.js';
+import { TaskBaseNotice, TaskGiveNotice } from './taskGive.js';
 
 const entry = { entryRef: testkitEntryRef({
   source: { pluginId: 'happier.triage', localId: 'internal' }, kindId: 'task',
@@ -81,4 +81,39 @@ it.each([
   expect(await ui.getByText(kind === 'applied' ? 'Taken back. The task is free again.' : 'It moved on, so this can’t be undone any more.')).toBeTruthy();
   expect(onUndone).toHaveBeenCalledTimes(kind === 'applied' ? 1 : 0);
   expect(await ui.queryByRole('button', { name: 'Undo' })).toBeUndefined();
+});
+
+it.each([
+  { name: 'Prepare the kitchen', missingOnComputer: false, words: 'has no branch to build on. Nothing was sent.' },
+  { name: undefined, missingOnComputer: false, words: 'The task before this one has no branch to build on. Nothing was sent.' },
+  { name: 'Prepare the kitchen', missingOnComputer: true, words: 'The branch this task builds on isn’t on that computer. Nothing was sent.' },
+])('says which branch is missing (name: $name, on the computer: $missingOnComputer) and goes on from another', async ({ name, missingOnComputer, words }) => {
+  const onUseProject = vi.fn();
+  const onChoose = vi.fn();
+  const openSurface = vi.fn().mockResolvedValue(undefined);
+  let ui!: PluginUiTestkit;
+  await act(async () => {
+    ui = await createTaskActionControlTestkit({
+      identity: { instanceId: 'task-base-notice', mountNonce: 'notice' },
+      authorPlugin: { id: 'happier.triage', version: '0.0.0' },
+      surface: defineUiSurface(() => <TaskBaseNotice predecessor={{ entryRef: entry.entryRef, ...(name === undefined ? {} : { name }) }}
+        missingOnComputer={missingOnComputer} onUseProject={onUseProject} onChoose={onChoose} />),
+      surfaceContext: createSurfaceContextFixture(),
+      adapter: bindings => createPluginUiRnwSemanticSurfaceAdapter({ hostWork: true, actionBindings: { commit: bindings.commit } }),
+      handlers: { openSurface },
+    });
+  });
+  fixtures.push(ui);
+  expect(document.body.textContent).toContain(words);
+  const link = await ui.queryByRole('link', { name: 'Prepare the kitchen' });
+  if (name === undefined || missingOnComputer) expect(link).toBeUndefined();
+  else {
+    expect(document.body.textContent).toContain(`“${name}” ${words}`);
+    await act(async () => { await ui.press(link!); });
+    expect(openSurface).toHaveBeenCalledOnce();
+  }
+  await act(async () => { await ui.press(await ui.getByRole('button', { name: 'Start from the project’s branch' })); });
+  expect(onUseProject).toHaveBeenCalledOnce();
+  await act(async () => { await ui.press(await ui.getByRole('button', { name: 'Choose a branch…' })); });
+  expect(onChoose).toHaveBeenCalledOnce();
 });

@@ -24,6 +24,8 @@ import { buildApprovalExecutionOriginV1, createActionExecutor, type ActionExecut
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { resolveApprovalExecutionOriginV1 } from '@happier-dev/protocol/actions/executor/approvalOrigins';
 import { APPROVED_ASK_REPLAY_VERIFY_HEADER_V1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { INTERNAL_TASK_TRANSITION_ACTION_ID_V1 } from '@happier-dev/protocol/actions/internalTaskActionIdsV1';
+import { InternalTaskStartAdmissionV1Schema, InternalTaskTransitionInputSchema } from '@happier-dev/protocol/actions/internalTaskActions';
 import { DISCUSSION_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/discussions/idsV1';
 import { DiscussionCreateInputV1Schema } from '@happier-dev/protocol/discussions/actions';
 import { DEPLOYMENT_DEPLOY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
@@ -33,6 +35,7 @@ import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowProgressStore
   serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { projectApprovalExecutionForObservation } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import { decideApprovalRequestTransition } from '@happier-dev/protocol/approvals/approvalRequestTransition';
+import { resolveApprovalExecutor } from '@happier-dev/protocol/approvals/resolveApprovalExecutor';
 import { createActionAutomationHttpPortV1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
 import { SessionActionRpcOriginV1Schema } from '@happier-dev/protocol/socketRpc';
 import { PrivateLabelReadV1Schema } from '@happier-dev/protocol/crypto/privateLabelV1';
@@ -63,6 +66,147 @@ const origin: ApprovalExecutionOriginV1 = {
 };
 
 describe('daemon approval execution-origin currentness', () => {
+  it('refuses to replay a Workflow Task Take when the approval cannot reopen its invocation', async () => {
+    const actionId = INTERNAL_TASK_TRANSITION_ACTION_ID_V1;
+    const input = InternalTaskTransitionInputSchema.parse({ taskId: 'task-to-take', expectedVersion: 1,
+      state: 'started', claim: { kind: 'take' } });
+    const accountId = 'installed-account';
+    const machineId = 'machine';
+    const serverId = 'home';
+    const runId = '798b6dad-1671-46cf-ac61-1b9adb87bda0';
+    const ordinaryOrigin = ApprovalExecutionOriginV1Schema.parse(buildApprovalExecutionOriginV1({
+      actionId, input, targetSessionId: null,
+      context: { surface: 'agent', authority: 'account_automation', serverId, serverIdentityId: serverId,
+        runtimeAccountId: accountId, defaultSessionMachineId: machineId, actionRequestId: `${runId}/take/0`,
+        callerPermissionMode: 'default', actionCaller: { kind: 'workflowRun', runId,
+          authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' } } },
+    }));
+    const origin = ApprovalExecutionOriginV1Schema.parse({ ...ordinaryOrigin, workflowInvocationRecordId: 'take' });
+    const request = ApprovalRequestV2Schema.parse({ v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1,
+      createdBy: { surface: 'system' }, actionId, actionArgs: input, summary: 'Take the Task',
+      executionOriginV1: origin, approval: { flow: 'deferred', result: 'required' } });
+    const check = createDaemonApprovalExecutionOriginCurrentness({
+      accountId, machineId, serverId,
+      resolveCurrentMachineExecutionOriginContext: async () => ({ machineId, serverIdentityId: serverId }),
+      resolveTarget: async ({ target }) => target ?? null,
+      isAccountCurrent: async () => true,
+      listAccountApiTokens: async () => ({ tokens: [] }),
+    });
+    const stale: string[] = [];
+    expect(await check({ origin, request, replayArtifactId: 'take-ask', onVerifiedWorkflowTaskStart: vi.fn(),
+      reportStale: reason => stale.push(reason) })).toBe(false);
+    expect(stale).toEqual(['workflow_authorization_changed']);
+    const ordinaryRequest = ApprovalRequestV2Schema.parse({ ...request, executionOriginV1: ordinaryOrigin });
+    expect(resolveApprovalExecutor(ordinaryRequest)).toEqual({ kind: 'app', placement: 'account' });
+    expect(await check({ origin: ordinaryOrigin, request: ordinaryRequest,
+      replayArtifactId: 'ordinary-ask', onVerifiedWorkflowTaskStart: vi.fn() })).toBe(true);
+  });
+
+  it.each([
+    { scenario: 'the approved Take', recordedAskId: 'approved-ask', holdsAdmission: true, current: true },
+    { scenario: 'a different Ask', recordedAskId: 'different-ask', holdsAdmission: true, current: false },
+    { scenario: 'a Take without its admitted base', recordedAskId: 'approved-ask', holdsAdmission: false, current: false },
+  ])('replays a Workflow Task approval that holds $scenario', async ({ recordedAskId, holdsAdmission, current }) => {
+    const actionId = INTERNAL_TASK_TRANSITION_ACTION_ID_V1;
+    const runId = 'c3c4a751-00d5-4e8d-a3ab-480685ccf34b';
+    const accountId = 'workflow-requester';
+    const machineId = 'controller';
+    const serverId = 'home';
+    const authenticatedStarterV1 = { requestRef: 'start-take-workflow', requester: { accountId, serverId } };
+    const invocationId = 'take';
+    const replayArtifactId = 'approved-ask';
+    const actionRequestId = `${runId}/${invocationId}/0`;
+    const authorization = { admittedPermissionCeiling: 'default' as const, principal: { kind: 'host' as const } };
+    const actionInput = InternalTaskTransitionInputSchema.parse({ ownerAccountId: 'task-owner', taskId: 'task',
+      expectedVersion: 3, state: 'started', claim: { kind: 'take' } });
+    const admittedTaskStart = InternalTaskStartAdmissionV1Schema.parse({
+      task: { ownerAccountId: 'task-owner', taskId: 'task' }, scope: { serverId, accountId }, version: 3,
+      base: { source: 'predecessor', ref: 'branch-at-admission',
+        predecessor: { ownerAccountId: 'task-owner', taskId: 'before' } },
+    });
+    const definition = { version: 1, inputs: [], defaults: {}, blocks: [{ kind: 'action', id: 'take', actionId, input: {} }] };
+    const acceptedSnapshot = WorkflowAcceptedSnapshotV1Schema.parse({ startedBy: 'trigger',
+      definition, authoredDefinition: definition, frozenChildren: {}, metadata: null, workDepth: 0,
+      source: { kind: 'automation', automationId: 'take-trigger' }, inputs: {}, machineId,
+      executionTarget: { kind: 'detached_run' },
+      workspaceTarget: { project: { machineId, directory: '/repo', checkoutRootPath: '/repo' } },
+      origin: { kind: 'direct', authenticatedStarterV1 }, authorization,
+      materializedLeaves: [{ sourceKey: '$root', blockId: 'take', kind: 'action', actionId, actionInput, selection: {},
+        authoredWorkspace: { kind: 'inherit' }, executionTarget: { kind: 'detached_run' } }],
+    });
+    const storage = createWorkflowRunStorageTestkit({ runId, accountId, machineId,
+      origin: { kind: 'automation', automationId: 'take-trigger' },
+      acceptedEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+        mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId }, acceptedSnapshot,
+      })),
+    });
+    const rootEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({ mode: 'plain',
+      binding: { v: 1, purpose: 'invocation_progress', accountId, runId, recordId: 'root', sequence: '0',
+        parentRecordId: null, memberOrdinal: '0', attempt: '0' },
+      progress: { kind: 'happier.workflow-progress.v1', blockKind: 'root', logicalInvocationRecordId: 'root',
+        invocationPath: { blockId: '$root', scope: [] }, attempt: '0' },
+    }));
+    const contentEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({ mode: 'plain',
+      binding: { v: 1, purpose: 'invocation_progress', accountId, runId, recordId: invocationId, sequence: '1',
+        parentRecordId: 'root', memberOrdinal: '0', attempt: '0' },
+      progress: { kind: 'happier.workflow-progress.v1', blockKind: 'action', logicalInvocationRecordId: invocationId,
+        invocationPath: { blockId: 'take', scope: [] }, attempt: '0',
+        execution: { kind: 'action', actionId, actionRequestId, localInputId: 'local', input: actionInput,
+          ...(holdsAdmission ? { admittedTaskStart } : {}),
+          output: { kind: 'approval_request_created', artifactId: recordedAskId, actionId } } },
+    }));
+    await storage.execute({ operation: 'initialize', runId, expectedRevision: 0, checkpointEnvelope: '{}',
+      rootInvocation: { id: 'root', contentEnvelope: rootEnvelope } });
+    await storage.execute({ operation: 'invocations.admit', runId, parentAttempt: 0, expectedRevision: storage.run().revision,
+      checkpointEnvelope: '{}', invocations: [{ id: invocationId, sequence: '1', parentRecordId: 'root', memberOrdinal: '0', contentEnvelope }] });
+    await storage.execute({ operation: 'invocations.fact', runId, invocationId, invocationAttempt: '0',
+      expectedContentRevision: '0', expectedLifecycle: 'pending', lifecycle: 'waiting_for_approval', contentEnvelope });
+    await storage.execute({ operation: 'transition', runId, expectedRevision: storage.run().revision,
+      state: 'paused', checkpointEnvelope: '{}' });
+
+    const origin = ApprovalExecutionOriginV1Schema.parse(buildApprovalExecutionOriginV1({
+      actionId, input: actionInput, targetSessionId: null,
+      context: { surface: 'agent', authority: 'account_automation', serverId, serverIdentityId: serverId,
+        runtimeAccountId: accountId, defaultSessionMachineId: machineId, actionRequestId, admittedTaskStart,
+        workflowSessionInput: { purpose: 'invocation', runId, invocationRecordId: invocationId },
+        callerPermissionMode: 'default', actionCaller: { kind: 'workflowRun', runId, authorization, authenticatedStarterV1 } },
+    }));
+    let request = ApprovalRequestV2Schema.parse({ v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1,
+      createdBy: { surface: 'system' }, actionId, actionArgs: actionInput, summary: 'Take the Task',
+      executionOriginV1: origin, approval: { flow: 'deferred', result: 'required' } });
+    expect(resolveApprovalExecutor(request)).toEqual({ kind: 'daemon', machineId });
+    const currentness = createDaemonApprovalExecutionOriginCurrentness({
+      accountId, machineId, serverId, resolveCurrentMachineExecutionOriginContext: async () => ({ machineId, serverIdentityId: serverId }),
+      resolveTarget: async ({ target }) => target ?? null, isAccountCurrent: async () => true,
+      listAccountApiTokens: async () => ({ tokens: [] }),
+      readWorkflowActionAdmission: createWorkflowActionAdmissionReader({
+        storage, nativeAccountId: accountId, resolveEncryption: async () => ({ witness: { mode: 'plain' } }),
+      }),
+    });
+    // Stop at the Task owner boundary after the original requester's admission reaches the writer.
+    const internalTaskAction = vi.fn<NonNullable<ActionExecutorDeps['internalTaskAction']>>(async () =>
+      ({ status: 'refused', reason: 'task_version_conflict' }));
+    const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), isApprovalExecutionOriginCurrent: currentness,
+      actionAutomations: createEmptyActionAutomationPort(accountId), internalTaskAction, approvalsGet: async () => request,
+      approvalsUpdate: async ({ request: next }) => {
+        const transition = decideApprovalRequestTransition(request, next);
+        if (!transition.ok) return transition;
+        request = ApprovalRequestV2Schema.parse(next);
+        return { ok: true };
+      },
+    });
+    const result = await executor.execute('approval.request.decide', { artifactId: replayArtifactId, decision: 'approve' },
+      { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, runtimeAccountId: accountId,
+        runtimeActionMachineId: machineId, serverId, serverIdentityId: serverId });
+    if (!current) {
+      expect(result).toMatchObject({ ok: false, errorCode: 'approval_stale', effectAttempted: false });
+      expect(internalTaskAction).not.toHaveBeenCalled();
+      return;
+    }
+    expect(request, JSON.stringify(result)).toMatchObject({ status: 'failed', execution: { ok: false, errorCode: 'task_version_conflict' } });
+    expect(internalTaskAction.mock.calls.map(([take]) => take.context.admittedTaskStart)).toEqual([admittedTaskStart]);
+  });
+
   it('keeps ordinary Workflow Canvas approval on its original Account with both retry IDs omitted', async () => {
     const actionId = DISCUSSION_CREATE_ACTION_ID_V1;
     const runId = 'canvas-run';

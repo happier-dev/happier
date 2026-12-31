@@ -295,6 +295,73 @@ describe('Session start host-control preparation', () => {
         } finally { owner.dispose(); }
     });
 
+    it.each([
+        { type: 'workspacePreparationFailed', choice: 'default' },
+        { type: 'workspacePreparationFailed', choice: 'branch' },
+        { type: 'creationFailed', choice: 'default' },
+        { type: 'creationFailed', choice: 'branch' },
+        { type: 'creationFailed', choice: 'committed' },
+    ] as const)('handles $type with the $choice base choice without changing the original destination', async ({ type, choice }) => {
+        const inputs: ReturnType<typeof TriageStartEntrySessionInputV1Schema.parse>[] = [];
+        const baseUnavailable = { predecessor: { ownerAccountId: 'owner', taskId: 'build' }, choices: ['branch', 'default'] };
+        const openNewSession = vi.fn<NonNullable<TriageStartHostV1['openNewSession']>>().mockResolvedValue(undefined);
+        const owner = createTriageEntrySessionStartController({
+            openNewSession, version: () => ({ methods: ['openNewSession'] }),
+            executeAction: async (action, input) => {
+                if (typeof action === 'string' || action.localId !== TRIAGE_START_ENTRY_SESSION_ACTION_LOCAL_ID_V1) {
+                    throw new Error('Unexpected host action');
+                }
+                inputs.push(TriageStartEntrySessionInputV1Schema.parse(input));
+                if (inputs.length !== 1) return { v: 1, type: 'opened', sessionId: 'created', disposition: 'created', delivery: 'accepted' };
+                return type === 'workspacePreparationFailed'
+                    ? { v: 1, type, reason: 'refused', retryable: false, failure: { codes: ['task_base_unavailable'] }, baseUnavailable }
+                    : { v: 1, type, failureCode: 'task_base_unavailable', baseUnavailable,
+                        ...(choice === 'committed' ? { committedSessionId: 'already-created' } : {}) };
+            },
+        } as TriageStartHostV1);
+        try {
+            owner.getSnapshot().start({
+                ...taskEntry, pageOwned: { title: 'Fix Task' }, take: { expectedVersion: 4 },
+                action: { ...taskEntry.action, workspaceMode: 'repository',
+                    target: { kind: 'agent', delivery: 'send', promptInvocationId: null, seededFallbackInstruction: 'Verify the result.' } },
+                openingText: 'Verify the result.',
+                settlement: { ...TESTKIT_SPAWN_REQUEST, directory: { kind: 'path', path: '/test/workspace' } },
+            });
+            const refused = await owner.waitForSettled();
+            expect(refused.phase).toMatchObject({ kind: 'settled', result: { type } });
+            expect(inputs[0]).toMatchObject({ take: { expectedVersion: 4 }, delivery: { text: 'Verify the result.' } });
+            if (choice === 'committed') {
+                expect(refused.baseUnavailable).toBeUndefined();
+                refused.retryWithProjectBase();
+                refused.chooseBaseBranch();
+                expect(inputs).toHaveLength(1);
+                expect(openNewSession).not.toHaveBeenCalled();
+                return;
+            }
+            expect(refused.baseUnavailable).toEqual(baseUnavailable);
+            if (choice === 'branch') {
+                refused.chooseBaseBranch();
+                expect((await owner.waitForSettled()).authoringResult).toBe('seeded');
+                expect(openNewSession).toHaveBeenCalledOnce();
+                expect(openNewSession.mock.calls[0]?.[0]).toMatchObject({
+                    agentTarget: TESTKIT_SPAWN_REQUEST.agentTarget,
+                    pageOwned: { title: 'Fix Task', placeOpen: true },
+                    placement: { kind: 'exactTarget', ...TESTKIT_SPAWN_REQUEST.executionTarget, directory: '/test/workspace' },
+                    postCreateAction: { input: { entryRef: taskEntry.entryRef, take: inputs[0]?.take } },
+                });
+                expect(owner.getRecovery()).toBeNull();
+                expect(inputs).toHaveLength(1);
+                return;
+            }
+            refused.retryWithProjectBase();
+            const settled = await owner.waitForSettled();
+            expect(settled.phase).toMatchObject({ kind: 'settled', result: { type: 'opened', sessionId: 'created' } });
+            expect(settled.baseUnavailable).toBeUndefined();
+            expect(inputs).toHaveLength(2);
+            expect(inputs[1]).toEqual({ ...inputs[0], take: { ...inputs[0]?.take, base: { kind: 'default' } } });
+        } finally { owner.dispose(); }
+    });
+
     it('reuses the unused Session when the same issue refuses Take twice', async () => {
         const inputs: ReturnType<typeof TriageStartEntrySessionInputV1Schema.parse>[] = [];
         const unused = 'unused-session';

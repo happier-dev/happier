@@ -1,9 +1,11 @@
 import * as React from 'react';
-import { Banner, Button, Row, Stack, Status, usePluginHostApi, usePluginTranslation } from '@happier-dev/plugin-ui';
+import { Banner, Button, HappierText, HappierTextLinkButton, Row, Stack, Status, usePluginHostApi, usePluginTheme, usePluginTranslation } from '@happier-dev/plugin-ui';
 import { TriageTaskWriteResultV1Schema, type TriageEntryLocatorV1, type TriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
 
 import type { TriageStartEntrySessionResultV1 } from '../../actions/entrySessionProtocol.js';
 import { TRIAGE_TASKS_TRANSITION_ACTION_LOCAL_ID_V1 } from '../../actions/tasksProtocol.js';
+import { presentTriageMountedUiActionFailure } from '../mountedActions.js';
+import { openTriageLinkedEntry } from '../navigation/openLinkedEntry.js';
 import { useLinkedSessionOpen } from './useLinkedSessionOpen.js';
 
 /** Why a Task was not given, in the words of the Task's own refusal. Nothing was sent in any of them. */
@@ -18,6 +20,55 @@ export function readTaskTakeRefusalCopyV1(code: string): Readonly<{ labelKey: st
   if (code === 'task_review_pending') return { labelKey: 'plugins.triage.status.readyForReview', label: 'Ready for review' };
   const words = REFUSED[code];
   return words === undefined ? undefined : { labelKey: `plugins.triage.tasks.give.refused.${words.key}`, label: words.title };
+}
+
+/** Holds the name's place while the sentence is split around it. */
+const NAME_PLACE = '\u0000';
+
+/**
+ * A Task that builds on another one's branch found none, so nothing began. The other Task opens from its name; the
+ * same start goes on from the project's branch, or from one chosen in New Session.
+ */
+export function TaskBaseNotice(props: Readonly<{
+  /** The Task it builds on; without a name the reader may not see it. */
+  predecessor: Readonly<{ entryRef: TriageEntryRefV1; name?: string }>;
+  /** The branch exists, but not on the computer that was to start. */
+  missingOnComputer: boolean;
+  onUseProject(): void;
+  onChoose(): void;
+}>): React.ReactElement {
+  const text = usePluginTranslation();
+  const host = usePluginHostApi();
+  const theme = usePluginTheme();
+  const { entryRef } = props.predecessor;
+  const name = props.missingOnComputer ? undefined : props.predecessor.name?.trim() || undefined;
+  const sentence = (shown: string) => text('plugins.triage.tasks.give.base.none', '“{name}” has no branch to build on. Nothing was sent.', { name: shown });
+  const title = props.missingOnComputer
+    ? text('plugins.triage.tasks.give.base.notHere', 'The branch this task builds on isn’t on that computer. Nothing was sent.')
+    : name === undefined ? text('plugins.triage.tasks.give.base.noneUnnamed', 'The task before this one has no branch to build on. Nothing was sent.')
+      : sentence(name);
+  const [before = '', after = ''] = name === undefined ? [] : sentence(NAME_PLACE).split(NAME_PLACE);
+  const open = async () => {
+    const opened = await openTriageLinkedEntry(host, entryRef);
+    if (opened.kind === 'refused' && opened.reason === 'unavailable') await presentTriageMountedUiActionFailure(host, opened.error, text);
+  };
+  return <Banner tone="warning" title={title} actionPlacement="below"
+    {...(name === undefined ? {} : { titleContent: <HappierText variant="label" style={{ color: theme.colors.text }}>
+      {before}
+      <HappierTextLinkButton presentation="prose" label={name} Text={TitleWords} onPress={open}
+        labelStyle={{ lineHeight: theme.typography.label.lineHeight, color: theme.colors.text }}
+        hoverColor={theme.colors.text} focusColor={theme.colors.focus} />
+      {after}
+    </HappierText> })}
+    action={<Row gap="small" align="center" wrap>
+      <Button size="small" variant="secondary" title={text('plugins.triage.tasks.give.base.useProject', 'Start from the project’s branch')} onPress={props.onUseProject} />
+      <Button size="small" variant="plain" title={text('plugins.triage.tasks.give.base.choose', 'Choose a branch…')} onPress={props.onChoose} />
+    </Row>} />;
+}
+
+/** The link in the title's own size and the app's font. */
+function TitleWords(props: Pick<React.ComponentProps<typeof HappierText>, 'children' | 'style'>) {
+  return <HappierText variant="label" {...props} />;
 }
 
 export function readTaskGiveRefusalV1(result: TriageStartEntrySessionResultV1 | undefined): string | null {

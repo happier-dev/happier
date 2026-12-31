@@ -37,6 +37,7 @@ import type { SessionPlacementSelectionV1, SessionSpawnPresetPlacementV1 } from 
 import type { SessionExecutionTargetV1 } from './sessionExecutionTargetV1.js';
 import type { SessionStartComposerSourcesV1, SessionStartProvenanceV1 } from './sessionStartProvenanceV1.js';
 import type { z } from '../../zodRuntimePolicy.js';
+import type { InternalTaskReadOutput, InternalTaskStartAdmissionV1 } from '../../actions/internalTaskActions.js';
 
 /** Computed by the caller's Agent catalog. key includes a configured definition when present. */
 export type SessionStartRoutingV1 = Readonly<{
@@ -216,8 +217,42 @@ export type ResolveSessionStartV1Input = Readonly<{
   connectedServiceOverrides?: SessionStartConnectedServiceOverridesV1;
 }>;
 
+type TaskStartRefusalV1 = Exclude<InternalTaskReadOutput, { status: 'applied' | 'plan_applied' }>;
+type TaskStartResultV1 = { status: 'applied'; start?: InternalTaskStartAdmissionV1 } | TaskStartRefusalV1;
+type CheckoutWithBaseV1 = { baseRef: string | null; branchMode?: 'new' | 'existing'; required?: true };
+
+type TaskStartSelectionV1<Checkout extends CheckoutWithBaseV1> = {
+  ok: true;
+  checkoutCreation: Omit<Checkout, keyof CheckoutWithBaseV1> & CheckoutWithBaseV1;
+  base: InternalTaskStartAdmissionV1['base'];
+  admission: InternalTaskStartAdmissionV1;
+  provenance: Pick<SessionStartProvenanceV1, 'base'>;
+} | { ok: false; refusal: TaskStartRefusalV1 };
+
+/** The host supplies the owner-admitted Task result before resolving any placement. */
+export function prepareSessionStartV1<Checkout extends CheckoutWithBaseV1>(input: {
+  taskStart: TaskStartResultV1; checkoutCreation: Checkout; projectBaseRef?: string | null;
+}): TaskStartSelectionV1<Checkout>;
+export function prepareSessionStartV1(input: ResolveSessionStartV1Input): ReturnType<typeof prepareSessionStartSettingsV1>;
+export function prepareSessionStartV1<Checkout extends CheckoutWithBaseV1>(input: ResolveSessionStartV1Input | {
+  taskStart: TaskStartResultV1; checkoutCreation: Checkout; projectBaseRef?: string | null;
+}) {
+  if (!('taskStart' in input)) return prepareSessionStartSettingsV1(input);
+  const { taskStart, checkoutCreation } = input;
+  if (taskStart.status !== 'applied') return { ok: false as const, refusal: taskStart };
+  if (!taskStart.start) return { ok: false as const, refusal: { status: 'unavailable' as const } };
+  const admission = taskStart.start;
+  const base = admission.base;
+  return { ok: true as const, admission, base,
+    checkoutCreation: base ? {
+      ...checkoutCreation, baseRef: 'ref' in base ? base.ref : input.projectBaseRef ?? null,
+      branchMode: 'new' as const, required: true as const,
+    } : checkoutCreation,
+    provenance: base ? { base: base.source } : {} };
+}
+
 /** The host binds the chosen placement before supplying Machine-specific catalog facts. */
-export function prepareSessionStartV1(input: ResolveSessionStartV1Input) {
+function prepareSessionStartSettingsV1(input: ResolveSessionStartV1Input) {
   const { composer, preset, row, parent, account } = input;
   if (preset?.retainedAttachmentsPending) return { ok: false as const, refusal: {
     code: 'target_unavailable' as const, reason: 'profile_unavailable' as const,

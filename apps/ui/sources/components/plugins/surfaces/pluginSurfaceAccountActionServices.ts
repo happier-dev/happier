@@ -87,6 +87,8 @@ export function createPluginSurfaceAccountActionServices(input: Readonly<{
         artifactBinaryTransfer?: ActionExecutionOptions['artifactBinaryTransfer'];
         cloudSocialPost?: ActionExecutionOptions['cloudSocialPost'];
         machineAvailability?: ActionExecutionOptions['machineAvailability'];
+        admittedTaskStart?: ActionExecutionOptions['admittedTaskStart'];
+        sessionStartBaseProvenance?: ActionExecutionOptions['sessionStartBaseProvenance'];
         isCurrent(): boolean;
     }>): Promise<JsonValue>;
 }>): {
@@ -160,6 +162,8 @@ export function createPluginSurfaceAccountActionServices(input: Readonly<{
         const cancellation = mergeAbortSignals([invocation.signal, options?.signal,
             ...(sourceRetirement ? [sourceCancellation.signal] : [])]);
         try { return await input.execute(action, value, { signal: cancellation.signal, isCurrent,
+            admittedTaskStart: options?.admittedTaskStart,
+            sessionStartBaseProvenance: options?.sessionStartBaseProvenance,
             machineAvailability: options?.machineAvailability,
             ...(options?.machineId === undefined ? {} : { machineId: options.machineId }),
             ...(options?.artifactBinaryTransfer ? { artifactBinaryTransfer: options.artifactBinaryTransfer } : {}),

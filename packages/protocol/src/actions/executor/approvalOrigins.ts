@@ -2,6 +2,7 @@ import { APPROVAL_REQUESTER_NOT_ASKABLE_MESSAGE_V1, ApprovalExecutionOriginV1Sch
 import { isSharedRequesterActionV1 } from '../actionRequestAttributionV1.js';
 import type { ActionExecuteResult } from '../actionExecutionResult.js';
 import { ACTION_ID_FAMILIES_V1, EXECUTION_RUN_SEND_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, isSessionSpawnNewActionIdV1, isOriginalAccountAskActionIdV1, isSessionMessageApprovalActionV1, type ActionId } from '../actionIds.js';
+import { INTERNAL_TASK_TRANSITION_ACTION_ID_V1 } from '../internalTaskActionIdsV1.js';
 import { SESSION_AGENT_TRANSITION_ACTION_ID_V1 } from '../sessionAgentTransitionActionIdsV1.js';
 import { deriveWorkflowSessionInputLocalIdV2 } from '../../sessions/messages/sessionInputAdmission.js';
 import { requiresLiveApprovalInput } from '../specs/definition.js';
@@ -32,6 +33,13 @@ import { DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1 } from '../../deployments/deployme
 import { isDaemonIndependentSessionRead } from '../originalExecution.js';
 import { isMachinePresetFiniteOperationActionIdV1 } from '../../machines/managed/machinePresetActionIdsV1.js';
 
+/** The approved Take needs the Task admission held by its Workflow invocation. */
+export function readWorkflowTaskTakeApprovalInvocationRecordIdV1(
+  origin: Pick<ApprovalExecutionOriginV1, 'actionId' | 'workflowInvocationRecordId'>,
+): string | undefined {
+  return origin.actionId === INTERNAL_TASK_TRANSITION_ACTION_ID_V1 ? origin.workflowInvocationRecordId : undefined;
+}
+
 /** The retained leaf reuses its installation signature for the admitted Run caller. */
 export function bindApprovalWorkflowCallerToInputV1(
   input: unknown,
@@ -40,6 +48,7 @@ export function bindApprovalWorkflowCallerToInputV1(
   callerPermissionMode: ApprovalExecutionOriginV1['callerPermissionMode'],
   sessionStart?: Pick<ApprovalExecutionOriginV1, 'workflowSessionStartDirectory' | 'agentStartWorkDepth'
     | 'approvalProfileId' | 'approvalProfileTeamOrGroupDerived' | 'approvalProfileSource'>,
+  taskTakeInvocationRecordId?: string,
 ): unknown {
   if (authorization?.binding.workflowActionOrigin?.sessionStartLeaf) {
     const { workflowSessionStartDirectory, agentStartWorkDepth, approvalProfileId,
@@ -51,9 +60,11 @@ export function bindApprovalWorkflowCallerToInputV1(
       ...(approvalProfileTeamOrGroupDerived === undefined ? {} : { approvalProfileTeamOrGroupDerived }),
       ...(approvalProfileSource === undefined ? {} : { approvalProfileSource }) };
   }
-  return authorization?.invocationTransportKey && authorization.binding.workflowActionOrigin
+  const subject = authorization?.invocationTransportKey && authorization.binding.workflowActionOrigin
     ? { input, workflowCaller: caller, callerPermissionMode: callerPermissionMode ?? null }
     : input;
+  return taskTakeInvocationRecordId === undefined ? subject
+    : { input: subject, workflowInvocationRecordId: taskTakeInvocationRecordId };
 }
 
 type ApprovalOriginSigner = NonNullable<ActionExecutorContext['signExternalActionApprovalInput']>;
@@ -64,11 +75,12 @@ function signApprovalOriginInput(signer: ApprovalOriginSigner, params: Parameter
   grantCallerMaterialization?: ApprovalExecutionOriginV1['pluginPermissionGrantCallerMaterializationV1'];
   preview?: unknown;
   sessionStart?: Parameters<typeof bindApprovalWorkflowCallerToInputV1>[4];
+  taskTakeInvocationRecordId?: string;
 }>): string {
-  const { caller, callerPermissionMode, grantCallerMaterialization, preview, sessionStart, ...subject } = params;
+  const { caller, callerPermissionMode, grantCallerMaterialization, preview, sessionStart, taskTakeInvocationRecordId, ...subject } = params;
   const input = bindApprovalWorkflowCallerToInputV1(
     bindPluginPermissionGrantCallerToApprovalInputV1(subject.input, grantCallerMaterialization),
-    subject.authorization, caller, callerPermissionMode, sessionStart);
+    subject.authorization, caller, callerPermissionMode, sessionStart, taskTakeInvocationRecordId);
   return signer({ ...subject, input: projectNativeJsonValueForTransport(bindSessionStateFieldBasisToApprovalInputV1(
     subject.actionId, input, preview)) });
 }
@@ -90,6 +102,7 @@ export function bindPreparedApprovalExecutionOriginInputV1(params: Readonly<{
       caller: origin.caller, callerPermissionMode: origin.callerPermissionMode,
       grantCallerMaterialization: origin.pluginPermissionGrantCallerMaterializationV1,
       sessionStart: origin,
+      taskTakeInvocationRecordId: readWorkflowTaskTakeApprovalInvocationRecordIdV1(origin),
       ...(requesterConfirmation ? { requesterConfirmation } : {}),
       ...(origin.sessionTargetsV1 ? { sessionTargetsV1: origin.sessionTargetsV1 } : {}),
     });
@@ -348,6 +361,12 @@ export function resolveApprovalExecutionOriginV1(params: ApprovalExecutionOrigin
   if (typeof rawCallerPermissionMode === 'string' && callerPermissionMode === null) return refuse('caller_permission_mode');
   const admittedWorkflowLeafDepth = params.context.actionCaller?.kind === 'workflowRun'
     ? readAdmittedAgentStartV1(params.actionId, params.context, inputRecord)?.workDepth : undefined;
+  const workflowInput = params.context.workflowSessionInput;
+  const needsTaskTakeInvocation = caller.kind === 'workflowRun' && params.actionId === INTERNAL_TASK_TRANSITION_ACTION_ID_V1
+    && params.context.admittedTaskStart !== undefined;
+  const taskTakeInvocationRecordId = needsTaskTakeInvocation && workflowInput?.purpose === 'invocation'
+    && workflowInput.runId === caller.runId ? workflowInput.invocationRecordId : undefined;
+  if (needsTaskTakeInvocation && !taskTakeInvocationRecordId) return refuse('workflow_invocation_record_id');
   let externalActionInputSignature: string | undefined;
   if (externalAuthorization) {
     if (!params.context.signExternalActionApprovalInput) return refuse('approval_input_signer');
@@ -365,6 +384,7 @@ export function resolveApprovalExecutionOriginV1(params: ApprovalExecutionOrigin
         target: contextTarget ?? externalAuthorization.binding.target,
         ...(params.requesterConfirmation ? { requesterConfirmation: params.requesterConfirmation } : {}),
         ...(params.context.sessionTargetsV1 ? { sessionTargetsV1: params.context.sessionTargetsV1 } : {}),
+        taskTakeInvocationRecordId,
       });
     } catch { return refuse('approval_input_signature'); }
   }
@@ -460,15 +480,14 @@ export function resolveApprovalExecutionOriginV1(params: ApprovalExecutionOrigin
     ?? (machineId && normalizeId(params.context.defaultSessionMachineId)
       ? { kind: 'machine' as const, machineId } : undefined);
   const requestId = normalizeId(params.context.actionRequestId) || normalizeId(inputRecord.creationKey);
-  const workflowInput = params.context.workflowSessionInput;
   // Replay can reopen the accepted step's custody and Role references by its existing invocation record.
-  const workflowInvocationRecordId = caller.kind === 'workflowRun' && workflowInput?.purpose === 'invocation'
+  const workflowInvocationRecordId = taskTakeInvocationRecordId ?? (caller.kind === 'workflowRun' && workflowInput?.purpose === 'invocation'
     && workflowInput.runId === caller.runId && (isSessionMessageApprovalActionV1(params.actionId) || params.actionId === SESSION_AGENT_TRANSITION_ACTION_ID_V1
       || params.actionId === EXECUTION_RUN_SEND_ACTION_ID_V1
         && requestId === `${deriveWorkflowSessionInputLocalIdV2(workflowInput)}:execution-run-send`
       || params.actionId === EXECUTION_RUN_START_ACTION_ID_V1 && !!params.context.workflowRoleReferences?.length
         && requestId === `${deriveWorkflowSessionInputLocalIdV2(workflowInput)}:execution-run-start`)
-    ? workflowInput.invocationRecordId : undefined;
+    ? workflowInput.invocationRecordId : undefined);
   // The turn a message starts runs at its step's depth.
   const workflowLeafDepth = isSessionMessageApprovalActionV1(params.actionId) && workflowInvocationRecordId !== undefined
     ? workflowInput?.workDepth : admittedWorkflowLeafDepth;

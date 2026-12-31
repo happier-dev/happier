@@ -3,7 +3,7 @@ import {
   SCM_PULL_REQUEST_OPEN_OR_REUSE_ACTION_ID_V1,
   SCM_REMOTE_PUSH_ACTION_ID_V1,
 } from '../../actions/actionIds.js';
-import { INTERNAL_TASK_LIST_ACTION_ID_V1, TRIAGE_TASKS_READ_ORIGIN_ERROR_ACTION_LOCAL_ID_V1 } from '../../actions/internalTaskActionIdsV1.js';
+import { INTERNAL_TASK_LIST_ACTION_ID_V1, INTERNAL_TASK_READ_ACTION_ID_V1, INTERNAL_TASK_TRANSITION_ACTION_ID_V1, TRIAGE_TASKS_READ_ORIGIN_ERROR_ACTION_LOCAL_ID_V1 } from '../../actions/internalTaskActionIdsV1.js';
 import { WORKFLOW_TRIGGER_ADD_ACTION_ID } from '../../actions/workflowTriggerActionIds.js';
 import { DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1 } from '../../deployments/deploymentActionIdsV1.js';
 import { DEPLOYMENT_TELEMETRY_ENVIRONMENTS_OPTIONS_SOURCE_ID_V1, REVIEW_REPOSITORY_TRANSCRIPT_ENGINES_OPTIONS_SOURCE_ID_V1 } from '../../inputs/inputTypes.js';
@@ -39,7 +39,8 @@ const incidentWorkSession = { kind: 'session', producer: workSession } as const;
 const scopedPr = (scope?: WorkflowReferenceScope) =>
   result('work', ['open-pr', 'pullRequest', 'url'], scope);
 const task = result('take-task', ['todo'], workScope);
-const readVersion = result('read-task', ['todo', 'version']);
+const taskStart = { blockId: 'read-task', scope: { kind: 'current' } } as const;
+const readVersion = result(taskStart.blockId, ['todo', 'version']);
 const takeVersion = result('take-task', ['todo', 'version']);
 const taskWasRead: WorkflowCondition = { kind: 'exists', value: readVersion };
 const deploymentProjectSource = (scope?: WorkflowReferenceScope) => result('read-environment', ['environment', 'projectSourceId'], scope);
@@ -150,10 +151,12 @@ function taskWork(address: TaskAddress, steps: WorkflowBlock[], issueLink?: Task
     { ...finish, id: 'finish-task-without-issue', onlyWhen: { kind: 'not', condition: issueLink.exists } },
   ];
   const blocks: WorkflowBlock[] = [
-    { kind: 'action', id: 'read-task', name: 'Read the Task', actionId: 'tasks.internal.read', input: address },
+    { kind: 'action', id: taskStart.blockId, name: 'Read the Task', actionId: INTERNAL_TASK_READ_ACTION_ID_V1,
+      input: { ...address, start: literal({}) } },
     { ...agent(acquiredWorkSession.blockId, 'Start a work Session', 'builder', ''), inputMode: 'none', onlyWhen: taskWasRead,
-      execution: { roleId: 'builder', conversation: { kind: 'fresh' }, workspace: { kind: 'new_worktree', source: { kind: 'original' } } } },
-    { kind: 'action', id: 'take-task', name: 'Claim the Task', actionId: 'tasks.internal.transition', onlyWhen: taskWasRead,
+      execution: { roleId: 'builder', conversation: { kind: 'fresh' },
+        workspace: { kind: 'new_worktree', source: { kind: 'original' }, taskStart } } },
+    { kind: 'action', id: 'take-task', name: 'Claim the Task', actionId: INTERNAL_TASK_TRANSITION_ACTION_ID_V1, onlyWhen: taskWasRead,
       execution: { conversation: { kind: 'from_step', producer: acquiredWorkSession } },
       input: { ...address, expectedVersion: readVersion, state: literal('started'), claim: literal({ kind: 'take' }) } },
     { kind: 'if', id: 'work', name: 'Work the claimed Task', when: { kind: 'exists', value: takeVersion }, then: steps, otherwise: [] },
@@ -376,7 +379,7 @@ const jobSelection = { kind: 'object', fields: selectedJob } as const;
 
 const listJob = (id: string, name: string, ready?: true): WorkflowActionLeafV1 => ({
   kind: 'action', id, name, actionId: INTERNAL_TASK_LIST_ACTION_ID_V1,
-  input: { descendantsOf: jobSelection, ...(ready ? { ready: literal(true) } : {}) },
+  input: { descendantsOf: jobSelection, ...(ready ? { ready: literal(true), includeStartAdmissions: literal(true) } : {}) },
 });
 
 const freeJobTasks = listJob('list-free-tasks', 'List Tasks that can start', true);
@@ -421,8 +424,10 @@ export const WORK_THROUGH_A_JOB_EXAMPLE_V1: WorkflowDefinitionV1 = {
       repetition: { kind: 'items', items: result(freeJobTasks.id, ['todos']), execution: 'sequential', failurePolicy: 'collect_outcomes' },
       body: [
         { ...agent(acquiredWorkSession.blockId, 'Start a work Session', 'builder', ''), inputMode: 'none',
-          execution: { roleId: 'builder', conversation: { kind: 'fresh' }, workspace: { kind: 'new_worktree', source: { kind: 'original' } } } },
-        { kind: 'action', id: 'take-task', name: 'Claim the Task', actionId: 'tasks.internal.transition',
+          execution: { roleId: 'builder', conversation: { kind: 'fresh' },
+            workspace: { kind: 'new_worktree', source: { kind: 'original' },
+              taskStart: { blockId: freeJobTasks.id, scope: workScope } } } },
+        { kind: 'action', id: 'take-task', name: 'Claim the Task', actionId: INTERNAL_TASK_TRANSITION_ACTION_ID_V1,
           execution: { conversation: jobWorkConversation },
           input: { ...jobTaskAddress, expectedVersion: jobTaskField('version'), state: literal('started'), claim: literal({ kind: 'take' }) } },
         { ...agent('work-task', 'Work the claimed Task', 'builder',

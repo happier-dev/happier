@@ -1,5 +1,6 @@
 import { DiscussionGuestPassOnSourceV1Schema } from '@happier-dev/protocol/discussions/equality';
 import { DiscussionLocalIdSchema, DiscussionMessageRefV1Schema } from '@happier-dev/protocol/discussions/references';
+import { InternalTaskStartAdmissionV1Schema } from '@happier-dev/protocol/actions/internalTaskActions';
 import { ActionInvokeInputSchema } from '@happier-dev/protocol/actions/actionInvokeInput';
 import { RawIngressStructuredInputV1Schema } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import { sha256 } from '@noble/hashes/sha2.js';
@@ -29,6 +30,7 @@ import { ActionResolvedSessionTargetsV1Schema, ActionSessionAddressV1Schema } fr
 import { createActionExecuteResultSchema, projectActionFailureCauseV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SessionSendMessageInputSchema, type SessionMessageSendAuthoredInput } from '@happier-dev/protocol/actions/actionSpecs';
 import { SessionSpawnNewHomeActionInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import { SessionStartProvenanceV1Schema } from '@happier-dev/protocol/sessions/creation/sessionStartProvenanceV1';
 import { HomePictureUploadIdsV1Schema } from '@happier-dev/protocol/sessions/messages/homePictureUploadIdsV1';
 import { ReviewCommentDraftMessageV1Schema, type ReviewCommentDraftMessageV1 } from '@happier-dev/protocol/messages/structured/reviewCommentsV1';
 import { SessionMessageSendResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
@@ -109,6 +111,10 @@ const homePictureStartSchema = z.strictObject({
     scope: z.strictObject({ serverId: z.string(), accountId: z.string() }),
     sourceIds: z.array(z.string()),
     input: SessionSpawnNewHomeActionInputV2Schema,
+    taskStart: z.optional(z.strictObject({
+        admission: InternalTaskStartAdmissionV1Schema,
+        provenance: SessionStartProvenanceV1Schema.shape.base,
+    })),
     // This retained phase also covers ordinary Home Starts with a prepared trigger address.
     privateStart: z.optional(z.enum(['preparing', 'submitted'])),
 });
@@ -215,6 +221,7 @@ const retainedTaskFirstTurnSchema = z.object({
         binding: ActionInvokeInputSchema,
         requestId: z.string().check(z.minLength(1)),
         machineId: z.optional(z.string()),
+        admittedTaskStart: z.optional(InternalTaskStartAdmissionV1Schema),
     })),
 });
 
@@ -1234,7 +1241,8 @@ function normalizeLocalSupplement(value: unknown, expectedAddress: SessionDraftA
             normalized.launchCurrentnessCapture = {
                 userAttemptId: capturedAttemptId,
                 currentness,
-                ...(homePictureStart.success && (homePictureStart.data.privateStart === 'preparing'
+                ...(homePictureStart.success && (homePictureStart.data.taskStart !== undefined
+                    || homePictureStart.data.privateStart === 'preparing'
                     || (homePictureStart.data.privateStart === 'submitted' && homePictureStart.data.input.deferInitialInput
                         && homePictureStart.data.input.initialTriggers !== undefined)
                     || (homePictureStart.data.input.homePictureUploadIds?.length ?? 0) === homePictureStart.data.sourceIds.length)

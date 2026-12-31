@@ -3116,6 +3116,8 @@ export const ja: TranslationStructure = {
             dismiss: "閉じる",
             followUpNeedsAttention: "セッションを作成しました。セットアップの確認が必要です",
             taskAlreadyClaimed: "このタスクにはすでに取り組んでいる人がいます。何も送信されませんでした。",
+            taskBaseUnavailable: "このタスクの土台になるブランチはここでは使えません。何も送信していません。開始するブランチを選んでから、もう一度送信してください。",
+            taskBaseUnavailableNamed: ({ name }: { name: string }) => `「${name}」には土台にできるブランチがありません。何も送信していません。開始するブランチを選んでから、もう一度送信してください。`,
             observation: {
                 reconnecting: "再接続中",
                 unavailable: "状態を取得できません",

@@ -1,3 +1,4 @@
+export { prepareSessionStartV1 } from '@happier-dev/protocol/sessions/creation/resolveSessionStartV1';
 import type { SessionSpawnNewInputV2 as ProtocolSessionSpawnNewInputV2, SessionServerStartSpawnDraftV1 as ProtocolSessionServerStartSpawnDraftV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 
 export type ProjectKeyV1 =

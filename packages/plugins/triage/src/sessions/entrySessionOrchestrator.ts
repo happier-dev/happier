@@ -1,4 +1,5 @@
 import type { JsonValue } from '@happier-dev/plugin-sdk';
+import type { InternalTaskBaseUnavailableV1, InternalTaskStartAdmissionV1, InternalTaskStartBaseV1 } from '@happier-dev/plugin-sdk/protocol';
 import type {
     PluginActionInputById,
     PluginActionResultById,
@@ -138,6 +139,8 @@ export type TriageSessionStartRequestV1 = Readonly<{
      */
     workspaceMode: TriageWorkspaceModeV1;
     destination: TriageEntrySessionDestinationV1;
+    /** The Task start admission retained across a creation retry. */
+    taskStart?: InternalTaskStartAdmissionV1;
     /** ORC r0.5-X: birth planning uses the final prompt delivered after linking. */
     orchestrate?: true;
     /**
@@ -199,7 +202,9 @@ export type TriageEntrySessionStartResultV1 = (
     }>
     | Readonly<{
         type: 'linkPending';
+        taskStart?: InternalTaskStartAdmissionV1;
         takeRefusal?: string;
+        baseUnavailable?: InternalTaskBaseUnavailableV1;
         outsideTake?: TodoOutsideTakeFailureV1;
         failure?: TriageNewSessionFailureV1;
         sessionId: SessionId;
@@ -222,6 +227,7 @@ export type TriageEntrySessionStartResultV1 = (
         creationKey: string;
         outcome: 'accepted' | 'unknown';
         workspace: TriageEntrySessionWorkspaceFactsV1;
+        taskStart?: InternalTaskStartAdmissionV1;
     }>
     | Readonly<{
         type: 'creationFailed';
@@ -229,6 +235,7 @@ export type TriageEntrySessionStartResultV1 = (
         failureCause?: ReturnType<typeof ActionFailureCauseV1Schema.parse>;
         spawnFailure: JsonValue;
         committedSessionId?: SessionId;
+        taskStart?: InternalTaskStartAdmissionV1;
         creationKey: string;
         workspace: TriageEntrySessionWorkspaceFactsV1;
     }>
@@ -251,9 +258,9 @@ export type TriageEntrySessionDepsV1 = Readonly<{
     /** The composed source/corpus relationship owner supplied by the invocation. */
     linkSession: (input: Readonly<{
         entryRef: TriageEntryRefV1; display: TriageEntrySessionLinkDisplayV1;
-        sessionId: string; sourceInstanceId?: string;
-    }>) => Promise<Readonly<{ status: 'linked'; linkTag?: string; taskClaim?: TriageTaskClaimReceiptV1; claimOwnedByCall?: true }
-        | { status: 'failed'; failure?: TriageNewSessionFailureV1; takeRefusal?: string }>>;
+        sessionId: string; sourceInstanceId?: string; taskStart?: InternalTaskStartAdmissionV1;
+    }>) => Promise<Readonly<{ status: 'linked'; linkTag?: string; taskClaim?: TriageTaskClaimReceiptV1; claimOwnedByCall?: true; taskStartBase?: InternalTaskStartBaseV1 }
+        | { status: 'failed'; failure?: TriageNewSessionFailureV1; takeRefusal?: string; baseUnavailable?: InternalTaskBaseUnavailableV1 }>>;
     keepSessionOnOutsideTakeRefusal?: true;
     takeOutsideTask?: (sessionId: SessionId) => Promise<
         Readonly<{ status: 'taken'; receipt: TriageTaskClaimReceiptV1; claimOwnedByCall?: true }> | TodoOutsideTakeFailureV1>;
@@ -290,6 +297,7 @@ type LinkedSessionDeliveryInput = Readonly<{
     serverId?: string;
     disposition: TriageEntrySessionDispositionV1;
     workspace: TriageEntrySessionWorkspaceFactsV1;
+    taskStart?: InternalTaskStartAdmissionV1;
     delivery?: TriageEntrySessionDeliveryRequestV1;
     settledDelivery?: Exclude<TriageEntrySessionDeliveryOutcomeV1, 'outcomeUnknown'>;
     finalOpen?: TriageEntrySessionFinalOpenV1;
@@ -320,6 +328,7 @@ async function completeEntrySessionDestination(
                 sessionId: session.sessionId, serverId: session.serverId,
                 disposition: destination.kind === 'existing' ? destination.disposition : creation!.disposition,
                 ...(input.delivery === undefined ? {} : { delivery: input.delivery }),
+                ...(input.taskStart === undefined ? {} : { taskStart: input.taskStart }),
                 ...(input.settledDelivery === undefined ? {} : { settledDelivery: input.settledDelivery }),
                 ...(input.finalOpen === undefined ? {} : { finalOpen: input.finalOpen }),
             });
@@ -344,6 +353,7 @@ async function completeEntrySessionDestination(
     const creationKey = destination.kind === 'new' ? destination.creationKey : undefined;
     if (result.type === 'pending') return {
         type: 'creationPending', creationKey: creationKey!, outcome: result.outcome, workspace: input.workspace,
+        ...(input.taskStart === undefined ? {} : { taskStart: input.taskStart }),
     };
     const failure = projectSessionInputSpawnFailureV1(result);
     // Keep the creator's public refusal for the host presenter. Native launch text stays on the Machine.
@@ -358,7 +368,10 @@ async function completeEntrySessionDestination(
         type: 'creationFailed', failureCode: result.code,
         ...failure, spawnFailure, creationKey: creationKey!, workspace: input.workspace,
         // Only the validated spawn failure receipt carries an optional committed Session ID.
-        ...('sessionId' in result && result.sessionId !== undefined ? { committedSessionId: result.sessionId as SessionId } : {}),
+        ...('sessionId' in result && result.sessionId !== undefined ? {
+            committedSessionId: result.sessionId as SessionId,
+            ...(input.taskStart === undefined ? {} : { taskStart: input.taskStart }),
+        } : {}),
     };
 }
 
@@ -408,6 +421,7 @@ async function linkDeliverThenOpen(
                     ...requiredLink,
                     sessionId: input.sessionId,
                     ...(sourceInstanceId === undefined ? {} : { sourceInstanceId }),
+                    ...(input.taskStart === undefined ? {} : { taskStart: input.taskStart }),
                 });
             }
         }));
@@ -415,6 +429,7 @@ async function linkDeliverThenOpen(
     let linkTag: string | undefined;
     let taskClaim: TriageTaskClaimReceiptV1 | undefined;
     let claimOwnedByCall: true | undefined;
+    let taskStartBase: InternalTaskStartBaseV1 | undefined;
     for (let index = 0; index < requiredLinks.length; index += 1) {
         const [key] = requiredLinks[index]!;
         const link = results[index];
@@ -424,7 +439,9 @@ async function linkDeliverThenOpen(
             // set again; already committed links keep their original row.
             return {
                 type: 'linkPending',
+                ...(input.taskStart === undefined ? {} : { taskStart: input.taskStart }),
                 ...(link?.takeRefusal === undefined ? {} : { takeRefusal: link.takeRefusal }),
+                ...(link?.baseUnavailable === undefined ? {} : { baseUnavailable: link.baseUnavailable }),
                 ...(link?.failure === undefined ? {} : { failure: link.failure }),
                 sessionId: input.sessionId,
                 disposition: input.disposition,
@@ -436,7 +453,14 @@ async function linkDeliverThenOpen(
             linkTag = link.linkTag;
             taskClaim = link.taskClaim;
             claimOwnedByCall = link.claimOwnedByCall;
+            taskStartBase = link.taskStartBase;
         }
+    }
+    const { delivery } = input;
+    if (input.disposition === 'existing' && delivery !== undefined && taskStartBase !== undefined && 'ref' in taskStartBase) {
+        const baseInstruction = `Task base branch: ${taskStartBase.ref}`;
+        const text = delivery.text === undefined ? baseInstruction : `${delivery.text}\n\n${baseInstruction}`;
+        return await deliverThenOpen(deps, { ...input, delivery: { ...delivery, text } }, linkTag, taskClaim, claimOwnedByCall);
     }
     return await deliverThenOpen(deps, input, linkTag, taskClaim, claimOwnedByCall);
 }
@@ -568,6 +592,7 @@ export type TriageEntrySessionPendingPhaseV1 =
         spawn: TriageSessionSpawnRequestV1;
         directory: string | Readonly<{ kind: 'managed' }>;
         workspace: TriageEntrySessionWorkspaceFactsV1;
+        taskStart?: InternalTaskStartAdmissionV1;
     }>
     | Readonly<{
         type: 'linkPending' | 'openPending';
@@ -575,6 +600,7 @@ export type TriageEntrySessionPendingPhaseV1 =
         disposition: TriageEntrySessionDispositionV1;
         workspace: TriageEntrySessionWorkspaceFactsV1;
         taskClaim?: TriageTaskClaimReceiptV1;
+        taskStart?: InternalTaskStartAdmissionV1;
         settledDelivery?: Exclude<TriageEntrySessionDeliveryOutcomeV1, 'outcomeUnknown'>;
     }>;
 
@@ -623,6 +649,7 @@ export async function resumeEntrySessionStart(
                 creationKey: pending.creationKey,
             } },
             workspace: pending.workspace,
+            ...(pending.taskStart === undefined ? {} : { taskStart: pending.taskStart }),
             ...(delivery === undefined ? {} : { delivery }),
             ...(input.finalOpen === undefined ? {} : { finalOpen: input.finalOpen }),
         });
@@ -635,6 +662,7 @@ export async function resumeEntrySessionStart(
             serverId: input.serverId,
             disposition: pending.disposition,
             workspace: pending.workspace,
+            ...(pending.taskStart === undefined ? {} : { taskStart: pending.taskStart }),
             ...(pending.settledDelivery === undefined
                 ? delivery === undefined ? {} : { delivery }
                 : { settledDelivery: pending.settledDelivery }),
@@ -807,6 +835,7 @@ export async function startEntrySession(
         display: request.display,
         ...(request.delivery === undefined ? {} : { delivery: request.delivery }),
         ...(request.finalOpen === undefined ? {} : { finalOpen: request.finalOpen }),
+        ...(request.taskStart === undefined ? {} : { taskStart: request.taskStart }),
     };
     if (destination.kind === 'existing') {
         return completeEntrySessionDestination(deps, {

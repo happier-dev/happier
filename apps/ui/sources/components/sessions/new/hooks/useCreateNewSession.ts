@@ -3,7 +3,7 @@ import type { PrepareManagedMachinePresetForFirstStart } from './newSessionScree
 import { readWorkspacePathSpellingV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { SCM_OPERATION_ERROR_CODES } from '@happier-dev/protocol/scm/operationError';
 import { projectSessionDefaultsSelectionForHome } from '@/hooks/projects/useProjectSessionDefaults';
-import { createActionExecuteFailureError, isActionApprovalDeclinedErrorCode, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isActionApprovalDeclinedErrorCode, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { resolveMachineRetentionNativeIntentV1, resolveManagedMachineRuntimeV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
 import { useOpenExecutionRunLauncherDraft } from '@/components/sessions/runs/launcher/useOpenExecutionRunLauncherDraft';
 import { sessionModelPickerValueFromRef, sessionModelSelectionKey } from '@/components/sessions/modelPicker/sessionModelSelectionKey';
@@ -109,7 +109,9 @@ import {
     TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, TriageEntryRefV1Schema,
 } from '@happier-dev/triage-protocol/v1';
 import { internalTaskAddressFromRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
-import { isActionOutcomeUnknownErrorCodeV1, parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { prepareComposerTaskStartV1 } from '../prepareComposerTaskStart';
+import { internalTaskBaseUnavailableV1, type InternalTaskStartAdmissionV1 } from '@happier-dev/protocol/actions/internalTaskActions';
+import { createActionExecuteFailureError, isActionOutcomeUnknownErrorCodeV1, parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isSessionInputClearlyRefusedV1 } from '@happier-dev/protocol/sessions/creation/sessionInputRefusalV1';
 import { isRpcMachineAdmissionUnavailable, readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { isDeferredApprovalResult, normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
@@ -1305,6 +1307,8 @@ export function useCreateNewSession(params: Readonly<{
         const submittedPostCreateAction = submittedDraftScope && submittedDraftId
             ? readNewSessionDraftFromRepository({ scope: submittedDraftScope, draftId: submittedDraftId })?.postCreateAction
             : undefined;
+        let admittedTaskStartForLaunch: InternalTaskStartAdmissionV1 | undefined;
+        let admittedTaskStartProvenance: import('@happier-dev/protocol/actions').ActionExecutorContext['sessionStartBaseProvenance'];
         const beforeFirstMessage = submittedPostCreateAction && 'intent' in submittedPostCreateAction
             && submittedPostCreateAction.intent.beforeFirstMessage === true;
         const canArchiveRefusedTaskSession = beforeFirstMessage
@@ -1455,7 +1459,10 @@ export function useCreateNewSession(params: Readonly<{
                         })),
                         surface: 'ui', serverId: input.scope.serverId, expectedAccountId: input.scope.accountId,
                         defaultSessionId: input.sessionId, defaultSessionMachineId: input.machineId,
-                        actionRequestId: requestId, signal: input.signal },
+                        actionRequestId: requestId, signal: input.signal,
+                        ...(admittedTaskStartForLaunch === undefined ? {} : { admittedTaskStart: admittedTaskStartForLaunch }),
+                        ...(admittedTaskStartProvenance === undefined ? {} : { sessionStartBaseProvenance: admittedTaskStartProvenance }),
+                    },
                     ).catch((error: unknown): ActionExecuteFailure => ({
                         ...normalizeActionExecutorThrownError(error),
                         ok: false,
@@ -1466,7 +1473,8 @@ export function useCreateNewSession(params: Readonly<{
                     unconfirmedTaskTake = !result.ok && canArchiveRefusedTaskSession
                         && seededAction.intent.action.pluginId === seededAction.pluginId
                         && isActionOutcomeUnknownErrorCodeV1(result.failureCause?.errorCode ?? result.errorCode)
-                        ? { binding, requestId: actionRequestId, machineId: input.machineId } : undefined;
+                        ? { binding, requestId: actionRequestId, machineId: input.machineId, admittedTaskStart: admittedTaskStartForLaunch }
+                        : undefined;
                 }
                 if (beforeFirstMessage && result.ok && !isDeferredApprovalResult(result)) {
                     const release = bindPluginUiNewSessionStartRefusalV1(seededAction.intent, result.result, input.sessionId);
@@ -1520,6 +1528,41 @@ export function useCreateNewSession(params: Readonly<{
                 throw failure;
             }
             input.alert(t('common.error'), message);
+        };
+        const readTaskBaseMissingFailure = (errorCode: string | undefined) => {
+            const base = admittedTaskStartForLaunch?.base;
+            if (errorCode !== 'ref_unavailable' || base?.source !== 'predecessor') return;
+            const refusal = internalTaskBaseUnavailableV1(base.predecessor);
+            return createActionExecuteFailureError({
+                ok: false, errorCode: refusal.reason, error: refusal.reason, details: refusal,
+            });
+        };
+        const prepareComposerTaskStart = async (checkoutCreation: NonNullable<SessionSpawnNewInputV2['checkoutCreationDraft']>,
+            executionScope: ServerAccountScope, signal: AbortSignal) => {
+            if (!beforeFirstMessage || !submittedPostCreateAction || !('intent' in submittedPostCreateAction)
+                || submittedPostCreateAction.intent.action.pluginId !== TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1
+                || submittedPostCreateAction.intent.action.localId !== TRIAGE_LINK_ENTRY_TO_SESSION_ACTION_LOCAL_ID_V1) return undefined;
+            const intentInput = submittedPostCreateAction.intent.input as Readonly<{ entryRef?: unknown; take?: unknown }>;
+            if (intentInput.take === undefined) return undefined;
+            const prepared = await prepareComposerTaskStartV1({
+                entryRef: intentInput.entryRef,
+                accountId: executionScope.accountId,
+                take: intentInput.take,
+                checkoutCreation,
+                execute: (actionId, input) => createDefaultActionExecutor().execute(actionId, input, {
+                    authority: 'present_user', actionCaller: { kind: 'host' }, surface: 'ui',
+                    serverId: executionScope.serverId, expectedAccountId: executionScope.accountId,
+                    actionRequestId: launchAttemptRef.current?.attemptId, signal,
+                }),
+            });
+            if (!prepared) return undefined;
+            if (!prepared.ok) {
+                const code = 'reason' in prepared.refusal ? prepared.refusal.reason : 'task_read_unavailable';
+                throw createActionExecuteFailureError({ ok: false, errorCode: code, error: code, details: prepared.refusal });
+            }
+            admittedTaskStartForLaunch = prepared.admission;
+            admittedTaskStartProvenance = prepared.provenance.base;
+            return prepared;
         };
         const prepareSubmittedInstructions = async (): Promise<void> => {
             if (!submittedInstructionsDraft || submittedInstructionsPrepared) return;
@@ -2517,8 +2560,10 @@ export function useCreateNewSession(params: Readonly<{
                             opts?.initialInputStructuredInput, submittedPostCreateAction.intent.input.entryRef, executionAccountScope.accountId,
                         )
                         : opts?.initialInputStructuredInput;
-                    const attempt = !retainedStart && isNewSessionLaunchAttemptInScope(launchAttemptRef.current, launchScopeKey)
-                        ? launchAttemptRef.current
+                    const currentAttempt = launchAttemptRef.current;
+                    const attempt = isNewSessionLaunchAttemptInScope(currentAttempt, launchScopeKey)
+                        && (!retainedStart || retainedStart.userAttemptId === currentAttempt.attemptId)
+                        ? currentAttempt
                         : createNewSessionLaunchAttempt({
                             prompt: initialMessage ?? '',
                             displayText: initialMessage ?? '',
@@ -2529,6 +2574,10 @@ export function useCreateNewSession(params: Readonly<{
                         });
                     const creationKey = buildManualSessionCreationKey(attempt.attemptId);
                     const startTask: { taken?: Awaited<ReturnType<typeof runSeededPostCreateAction>>; took: boolean; released?: true } = { took: false };
+                    if (retainedPictures?.taskStart) {
+                        admittedTaskStartForLaunch = retainedPictures.taskStart.admission;
+                        admittedTaskStartProvenance = retainedPictures.taskStart.provenance;
+                    }
                     let sessionId = beforeFirstMessage && !priorPreparedStart ? attempt.createdSessionId : null;
                     let createdForThisSend = false;
                     let initialInput: SessionSpawnNewInitialInputDispositionV1 = { status: 'notRequested' };
@@ -2563,6 +2612,19 @@ export function useCreateNewSession(params: Readonly<{
                             return;
                         }
                         const startInput = input;
+                        if (!retainedPictures?.taskStart) {
+                            const prepared = await prepareComposerTaskStart(
+                                { kind: 'git_worktree', displayName: 'session', baseRef: null, automatic: true },
+                                executionAccountScope, sourceDraftCancellation.signal,
+                            );
+                            const base = prepared?.base;
+                            // Home's Cloud start has an Agent-owned environment and no Machine checkout.
+                            if (base && 'ref' in base) {
+                                const refusal = base.predecessor && internalTaskBaseUnavailableV1(base.predecessor);
+                                const code = refusal?.reason ?? 'unsupported_operation';
+                                throw createActionExecuteFailureError({ ok: false, errorCode: code, error: code, details: refusal });
+                            }
+                        }
                         authoredFirstTurn = startInput.initialInput;
                         let expectedPictureIds = retainedPictures?.input.homePictureUploadIds;
                         const retainStart = async (replayInput: typeof startInput, privateStart?: 'preparing' | 'submitted') => {
@@ -2571,7 +2633,10 @@ export function useCreateNewSession(params: Readonly<{
                             if (!retainSessionDraftHomePictureStart({
                                 scope: current.draftScope, address, userAttemptId: attempt.attemptId,
                                 start: { scope: executionAccountScope, sourceIds: retainedPictures?.sourceIds ?? pictureDrafts.map(draft => draft.id),
-                                    input: replayInput, ...(privateStart ? { privateStart } : {}) },
+                                    input: replayInput, ...(privateStart ? { privateStart } : {}),
+                                    ...(admittedTaskStartForLaunch === undefined ? {} : { taskStart: {
+                                        admission: admittedTaskStartForLaunch, provenance: admittedTaskStartProvenance,
+                                    } }) },
                             })) throw new Error('Session draft changed before Home Start');
                             await flushSessionDraftLocally({ scope: current.draftScope, address });
                         };
@@ -2596,6 +2661,9 @@ export function useCreateNewSession(params: Readonly<{
                                 currentness: submittedDraftCurrentness,
                                 configurationUpdatedAtMs: attempt.configurationUpdatedAtMs,
                             });
+                            if (admittedTaskStartForLaunch !== undefined && !retainedPictures?.taskStart) {
+                                await retainStart(startInput);
+                            }
                         }
                         submittedLaunch.attemptId(attempt.attemptId);
                         submittedLaunch.attempt(markNewSessionLaunchAttemptSpawning(attempt));
@@ -2605,6 +2673,8 @@ export function useCreateNewSession(params: Readonly<{
                             expectedAccountId: executionAccountScope.accountId,
                             actionRequestId: attempt.attemptId,
                             signal: sourceDraftCancellation.signal,
+                            ...(admittedTaskStartForLaunch === undefined ? {} : { admittedTaskStart: admittedTaskStartForLaunch }),
+                            ...(admittedTaskStartProvenance === undefined ? {} : { sessionStartBaseProvenance: admittedTaskStartProvenance }),
                         }, homeStartPictureSubmission || beforeFirstMessage ? {
                             execute: createFrontDoorActionExecute(undefined, {
                                 homeStartPictureSubmission,
@@ -2637,6 +2707,8 @@ export function useCreateNewSession(params: Readonly<{
                             } else {
                                 endLaunchAttempt(attempt.attemptId);
                             }
+                            const baseFailure = readTaskBaseMissingFailure(result.failureCause?.errorCode ?? result.errorCode);
+                            if (baseFailure) throw baseFailure;
                             const pictureLabel = homeStartPictureSubmission ? getHomeSessionPictureFailureLabelKey(result.errorCode) : null;
                             const reason = pictureLabel ? t(pictureLabel) : resolveSessionSpawnNewActionFailureMessage(result);
                             const isHeldDraft = () => submittedLaunch.isSubmittedDraftShown()
@@ -3363,15 +3435,29 @@ export function useCreateNewSession(params: Readonly<{
                 const submittedStart = opts?.useOwnAccountForPurpose || opts?.managedMachineSetupRecovery || startFreshUnderNewAccount
                     ? undefined : retryableLaunchAttempt?.submittedStart;
                 const { initialInput, ...emptyStart } = boundSpawnInput;
-                const spawnInput = submittedStart ?? {
+                let spawnInput = submittedStart ?? {
                     ...emptyStart,
                     ...(!beforeFirstMessage && initialInput ? { initialInput } : {}),
                     ...(birthOrigin ? { authoringOrigin: birthOrigin } : {}),
                     ...(opts?.useOwnAccountForPurpose ? { useOwnAccountForPurpose: opts.useOwnAccountForPurpose } : {}) };
+                if (submittedStart) {
+                    admittedTaskStartForLaunch = retryableLaunchAttempt?.submittedTaskStart?.admission;
+                    admittedTaskStartProvenance = retryableLaunchAttempt?.submittedTaskStart?.provenance;
+                } else {
+                    const prepared = await prepareComposerTaskStart(
+                        spawnInput.checkoutCreationDraft ?? { kind: 'git_worktree', displayName: 'session', baseRef: null, automatic: true },
+                        executionAccountScope, sourceDraftCancellation.signal,
+                    );
+                    if (prepared && (prepared.base || spawnInput.checkoutCreationDraft)) {
+                        spawnInput = { ...spawnInput, checkoutCreationDraft: prepared.checkoutCreation };
+                    }
+                }
                 authoredFirstInput = spawnInput.initialInput;
                 // Readiness and strict input construction may refuse before dispatch.
                 // Publish spawning only after those synchronous admissions succeed.
-                launchAttempt = markNewSessionLaunchAttemptSpawning(launchAttempt, spawnInput);
+                launchAttempt = markNewSessionLaunchAttemptSpawning(launchAttempt, spawnInput,
+                    admittedTaskStartForLaunch === undefined ? undefined
+                        : { admission: admittedTaskStartForLaunch, provenance: admittedTaskStartProvenance });
                 submittedLaunch.attempt(launchAttempt);
                 const releaseUserRequestLease = sync.acquireUserRequestLease();
                 for (const requestId of [launchAttempt.attemptId, spawnInput.creationKey]) {
@@ -3506,9 +3592,14 @@ export function useCreateNewSession(params: Readonly<{
                                     );
                                     if (templateStart) return await templateStart(input, context, observation);
                                     const hostSpawnExecutor = hostSpawnExecutorRef.current;
+                                    const launchContext = {
+                                        ...context,
+                                        ...(admittedTaskStartForLaunch === undefined ? {} : { admittedTaskStart: admittedTaskStartForLaunch }),
+                                        ...(admittedTaskStartProvenance === undefined ? {} : { sessionStartBaseProvenance: admittedTaskStartProvenance }),
+                                    };
                                     return hostSpawnExecutor
-                                        ? await hostSpawnExecutor(input, context)
-                                        : await executeSessionSpawnNewAction(input, context, undefined, observation);
+                                        ? await hostSpawnExecutor(input, launchContext)
+                                        : await executeSessionSpawnNewAction(input, launchContext, undefined, observation);
                                 } catch (error) {
                                     const deferred = readActionApprovalRequestCreatedError(error);
                                     const onApprovalPending = latestParamsRef.current.onLaunchApprovalPending;
@@ -3671,6 +3762,19 @@ export function useCreateNewSession(params: Readonly<{
                     terminalFailure = { ...terminalFailure, failureCause: projectedFailure.failureCause };
                 }
                 if (terminalFailure) {
+                    const baseFailure = hasCommittedSession ? undefined
+                        : readTaskBaseMissingFailure(terminalFailure.failureCause?.errorCode ?? terminalFailure.errorCode);
+                    if (baseFailure) {
+                        endLaunchAttempt(launchAttempt.attemptId);
+                        if (manualActionCustody?.terminalResult) {
+                            try {
+                                await completeManualSessionSpawnNewActionCustody(manualActionCustody);
+                            } catch (error) {
+                                captureExceptionIfEnabled(error, { tags: { area: 'new_session', action: 'complete_manual_spawn_custody' } });
+                            }
+                        }
+                        throw baseFailure;
+                    }
                     launchRefusal = { status: 'rejected', errorCode: terminalFailure.errorCode, failure: terminalFailure,
                         ...(refusedSessionId ? { sessionId: refusedSessionId } : {}) };
                 }

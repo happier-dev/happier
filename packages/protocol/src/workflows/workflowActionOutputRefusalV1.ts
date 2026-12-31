@@ -6,6 +6,8 @@ import { projectReturnedDatabaseFailureV1 } from '../actions/databaseActionMetad
 import { DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1 } from '../deployments/deploymentActionIdsV1.js';
 import { ReviewStartTerminalValueV1Schema } from '../actions/specs/executionRunCompletion.js';
 import { ExecutionRunStartResponseSchema, ExecutionRunWaitResultSchema } from '../execution/runs/responseSchemas.js';
+import { InternalTaskReadOutputSchema } from '../actions/internalTaskActions.js';
+import { INTERNAL_TASK_READ_ACTION_ID_V1 } from '../actions/internalTaskActionIdsV1.js';
 import { readRecord } from '../inputs/inputRecords.js';
 import { DaemonLocalServiceLauncherStartResponseV1Schema } from '../local/services/launcher/v1.js';
 import { SCM_OPERATION_ERROR_CODES } from '../scm/operationError.js';
@@ -97,6 +99,13 @@ export function readWorkflowActionOutputRefusalV1(
   purpose?: WorkflowDefinitionV1['purpose'],
 ): WorkflowActionOutputRefusalV1 | null {
   if (!output || typeof output !== 'object') return null;
+  if (actionId === INTERNAL_TASK_READ_ACTION_ID_V1 && readRecord(input).start !== undefined) {
+    const result = InternalTaskReadOutputSchema.safeParse(output);
+    if (result.success) {
+      if ('reason' in result.data) return { code: result.data.reason };
+      if (result.data.status === 'unavailable') return { code: 'task_unavailable' };
+    }
+  }
   if (actionId === LOCAL_SERVICE_START_ACTION_ID_V1) {
     const result = DaemonLocalServiceLauncherStartResponseV1Schema.safeParse(output);
     if (result.success && result.data.reasonCode) {

@@ -4265,7 +4265,8 @@ function deferActionPort<T>(create: () => T): () => T {
       const usage = accountContext && args.actionId === 'tasks.internal.list' && 'admitStarts' in Object(args.input)
         && context && !context.externalActionExecutionAuthorization
         && !context.externalActionCredential ? readUsageActions() : undefined;
-      return executeInternalTaskHostAction({ ...args, readAcceptanceBasis: opts?.readTaskAcceptanceBasis, ...(usage && context && accountContext ? { spending: {
+      return executeInternalTaskHostAction({ ...args, admittedTaskStart: context?.admittedTaskStart,
+        readAcceptanceBasis: opts?.readTaskAcceptanceBasis, ...(usage && context && accountContext ? { spending: {
         check: async request => checkWorkSpendingLimitV1(await readTaskSpendingSessionMembers(accountContext, request, args.signal),
           query => usage.queryFresh(query, context), args.signal),
         notice: async notice => {

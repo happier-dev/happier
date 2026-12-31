@@ -7,7 +7,8 @@ import type { ActionExecutorDeps, ActionExecutorContext } from '@happier-dev/pro
 import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
 import type { ResourceDataKeyHistory } from '@/api/encryption/resourceDataKey';
 import { configuration } from '@/configuration';
-import { readRequesterTokenAccountKvCredentials } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import { readAdmittedActionRequesterAccountId } from '@/daemon/lifecycle/requesterWorkAttribution';
+import { readRequesterTokenAccountKvCredentials, requireSignedRequesterAccountContentCredentials } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { createCliTaskResourceOptions, createCliTaskResourceClient } from '@/api/client/taskResourceTransport';
 import { createTaskResourceSessionLinkPortV1 } from '@happier-dev/protocol/todos/todoActionOperationsV1';
 export function createCliTasksActionDeps(
@@ -26,8 +27,16 @@ export function createCliTasksActionDeps(
       const authorization = context?.externalActionExecutionAuthorization;
       const tokenCreate = actionId === 'tasks.internal.create' && authorization && 'credentialId' in authorization.binding
         ? authorization : undefined;
-      const credentials = tokenCreate ? readRequesterTokenAccountKvCredentials(tokenCreate) : params.credentials;
-      const accountId = tokenCreate ? tokenCreate.binding.accountId : homeAccountId;
+      const requesterAccountId = readAdmittedActionRequesterAccountId(context) ?? context?.expectedAccountId;
+      const otherRequester = !tokenCreate && requesterAccountId !== undefined && requesterAccountId !== homeAccountId;
+      const custody = otherRequester && authorization?.binding.accountId === requesterAccountId && authorization
+        ? requireSignedRequesterAccountContentCredentials(authorization) : undefined;
+      if (otherRequester && (!custody?.ok || authorization?.binding.serverIdentityId !== actionHomeId)) {
+        return { status: 'refused', reason: 'task_scope_mismatch' };
+      }
+      const credentials = tokenCreate ? readRequesterTokenAccountKvCredentials(tokenCreate)
+        : custody?.ok ? custody.credentials : params.credentials;
+      const accountId = tokenCreate ? tokenCreate.binding.accountId : requesterAccountId ?? homeAccountId;
       const requesterHttp = tokenCreate?.requesterHttpProjection;
       if (!credentials || !accountId || tokenCreate && (!requesterHttp || requesterHttp.accountId !== accountId
         || requesterHttp.serverIdentityId !== actionHomeId
@@ -42,7 +51,7 @@ export function createCliTasksActionDeps(
       const { createCliAccountKvJsonCollectionTransport, withCliReadRecoveryHistory } = await import('@/api/client/accountKvJsonTransport');
       const run = (readHistory?: ResourceDataKeyHistory) => executeInternalTaskAction({
         actionId, input, scope: { serverId: actionHomeId, accountId }, requireCurrent, createId: randomUUID,
-        claimant, acceptanceAuthor, linkedEvidence, shares,
+        claimant, acceptanceAuthor, linkedEvidence, shares, admittedTaskStart: context?.admittedTaskStart,
         ...(context && isTodoWorkSpendingTakerV1(acceptanceAuthor) && !tokenCreate ? {
           spending: {
             check: async request => await readDeps().usageActions?.checkWorkSpendingLimitV1?.(request, context)

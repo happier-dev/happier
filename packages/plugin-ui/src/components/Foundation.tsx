@@ -229,6 +229,8 @@ export type BannerProps = Readonly<{
   tone?: HappierTone;
   title: string;
   titleKey?: string;
+  /** The title's words with a link among them; `title` still names the banner. */
+  titleContent?: ReactNode;
   description?: string;
   descriptionKey?: string;
   /**

@@ -25,6 +25,8 @@ import { isDiscussionAgentPublicationActionIdV1 } from '@happier-dev/protocol/di
 import { readActionAutomationExecutionMachineV1 } from '@happier-dev/protocol/actions/executor/actionSettlement';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { InternalTaskDeleteInputSchema } from '@happier-dev/protocol/actions';
+import { INTERNAL_TASK_TRANSITION_ACTION_ID_V1 } from '@happier-dev/protocol/actions/internalTaskActionIdsV1';
+import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/sessionSpawnNewActionIdV1';
 import { INTERNAL_TASK_SOURCE_V1 } from '@happier-dev/plugin-sdk/protocol';
 import type {
     AdmittedTargetedOperationExecutionOptions,
@@ -1046,6 +1048,10 @@ export function createPluginInvocationActionsService(params: Readonly<{
                 ? { presentUserArtifactUpdate: true as const } : {}),
             actionCaller,
             ...(options?.refuseOnApprovalRequired === true ? { refuseOnApprovalRequired: true as const } : {}),
+            ...(actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 && options?.sessionStartBaseProvenance
+                ? { sessionStartBaseProvenance: options.sessionStartBaseProvenance } : {}),
+            ...(actionId === INTERNAL_TASK_TRANSITION_ACTION_ID_V1 && options?.admittedTaskStart
+                ? { admittedTaskStart: options.admittedTaskStart } : {}),
             ...(options?.artifactBinaryTransfer && (isArtifactLocalBinaryTransferActionIdV1(actionId))
                 ? { artifactBinaryTransfer: options.artifactBinaryTransfer } : {}),
             ...(options?.cloudSocialPost && isSocialScheduledPostActionIdV1(actionId)

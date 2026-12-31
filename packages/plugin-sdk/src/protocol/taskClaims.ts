@@ -33,6 +33,28 @@ export {
 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
 export { readTodoReturnAcceptanceV1 } from '@happier-dev/protocol/todos/todoLinkedTaskV1';
 
-export { admitSelectedTaskStartsV1 } from '@happier-dev/protocol/actions/internalTaskActions';
+import {
+    InternalTaskBaseUnavailableV1Schema, InternalTaskStartAdmissionV1Schema, InternalTaskStartBaseV1Schema, InternalTaskStartChoiceV1Schema,
+    type InternalTaskBaseUnavailableV1, type InternalTaskStartAdmissionV1, type InternalTaskStartBaseV1, type InternalTaskStartChoiceV1,
+} from '@happier-dev/protocol/todos/todoStartV1';
+
+import type { InternalTaskReadInputSchema, InternalTaskTransitionInputSchema } from '@happier-dev/protocol/actions/internalTaskActions';
+
+export type InternalTaskStartReadInputV1 = NonNullable<ReturnType<typeof InternalTaskReadInputSchema.parse>['start']>;
+export type InternalTaskStartTransitionInputV1 = NonNullable<ReturnType<typeof InternalTaskTransitionInputSchema.parse>['start']>;
+
+export const InternalTaskStartBaseV1ProtocolSchema: ProtocolComposableSchema<InternalTaskStartBaseV1> =
+    projectZodProtocolSchema(InternalTaskStartBaseV1Schema);
+export const InternalTaskStartChoiceV1ProtocolSchema: ProtocolComposableSchema<InternalTaskStartChoiceV1> =
+    projectZodProtocolSchema(InternalTaskStartChoiceV1Schema);
+export const InternalTaskBaseUnavailableV1ProtocolSchema: ProtocolComposableSchema<InternalTaskBaseUnavailableV1> =
+    projectZodProtocolSchema(InternalTaskBaseUnavailableV1Schema);
+export const InternalTaskStartAdmissionV1ProtocolSchema: ProtocolComposableSchema<InternalTaskStartAdmissionV1> =
+    projectZodProtocolSchema(InternalTaskStartAdmissionV1Schema);
+export {
+    admitSelectedTaskStartsV1, internalTaskBaseUnavailableV1,
+    type InternalTaskStartAdmissionV1, type InternalTaskStartChoiceV1, type InternalTaskBaseUnavailableV1,
+} from '@happier-dev/protocol/actions/internalTaskActions';
+export type { InternalTaskStartBaseV1 } from '@happier-dev/protocol/todos/todoStartV1';
 
 export { validateTodoGraphV1 } from '@happier-dev/protocol/todos/todoReadinessGraphV1';

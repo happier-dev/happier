@@ -350,6 +350,9 @@ export type TriageEntrySessionStartControllerV1 = Readonly<{
     requestReviewForm: () => void;
     /** True once per ask, so a returning or second mount never opens a form the reader already closed. */
     takeReviewFormRequest: () => boolean;
+    baseUnavailable?: Extract<TriageStartEntrySessionResultV1, { type: 'workspacePreparationFailed' }>['baseUnavailable'];
+    retryWithProjectBase: () => void;
+    chooseBaseBranch: () => void;
     /** Ignored while a press is in flight; otherwise starts exactly one. */
     start: (request: TriageEntrySessionStartRequestV1) => void;
     resolveAndStart: (
@@ -580,6 +583,7 @@ type TriageEntrySessionStartCustodyV1 = Readonly<{
     /** The launch choices for an outside Take that may leave an unused Session. */
     outsideTakeLaunch?: string;
     finalOutsideTake?: true;
+    composeWithBranchPicker?: () => Promise<void>;
     /** Resolved once from the configured review action; link/open retry reuses it. */
     reviewInstructions?: string;
 }>;
@@ -686,6 +690,11 @@ export function createTriageEntrySessionStartController(
     // fact here: a Session the user navigates back to is reached through its
     // link, not through a remembered start.
     const custody = ({ current: null } as { current: TriageEntrySessionStartCustodyV1 | null });
+    let baseRetry: Readonly<{
+        request: TriageEntrySessionStartRequestV1;
+        start: TriageEntrySessionStartCustodyV1;
+        unavailable: NonNullable<TriageEntrySessionStartControllerV1['baseUnavailable']>;
+    }> | undefined;
     const hasPendingWork = () => configuredOutcomeUnknown || review !== null
         || (admittedReview && (inFlight.current || custody.current !== null));
     // Absent options resolve to the one module-level default, so the ordinary
@@ -717,9 +726,10 @@ export function createTriageEntrySessionStartController(
     };
 
     /** The host shows the approval on this surface. Custody stays and names it, so the next press takes up its answer. */
-    const waitForApproval = (approvalArtifactId: string) => {
+    const waitForApproval = (receipt: { artifactId: string; taskStart?: TriageStartEntrySessionInputV1['taskStart'] }) => {
         if (custody.current !== null) {
-            custody.current = { ...custody.current, input: { ...custody.current.input, approvalArtifactId } };
+            custody.current = { ...custody.current, input: { ...custody.current.input, approvalArtifactId: receipt.artifactId,
+                ...(receipt.taskStart === undefined ? {} : { taskStart: receipt.taskStart }) } };
         }
         if (!retired.current || admittedReview) setPhase(WAITING_FOR_APPROVAL);
     };
@@ -823,9 +833,11 @@ export function createTriageEntrySessionStartController(
         // Releasing there is what let the next press mint a second creation key
         // and a second delivery key for a Session and a Message that may exist.
         const launch = custody.current?.outsideTakeLaunch;
+        const composeWithBranchPicker = custody.current?.composeWithBranchPicker;
         custody.current = resumable === null ? (unresolvedRemains ? unresolved : null) : {
             ...resumable,
             ...(launch === undefined ? {} : { outsideTakeLaunch: launch }),
+            ...(composeWithBranchPicker === undefined ? {} : { composeWithBranchPicker }),
             ...(launch !== undefined && result.type === 'linkPending' && result.outsideTake !== undefined
                 && !canRetryTriageOutsideTakeV1(result.outsideTake) ? { finalOutsideTake: true } : {}),
         };
@@ -841,6 +853,16 @@ export function createTriageEntrySessionStartController(
                 setPhase(unavailable('startOutcomeUnknown'));
             }
             return;
+        }
+        const baseUnavailable = result.type === 'workspacePreparationFailed'
+            || (result.type === 'creationFailed' && result.committedSessionId === undefined)
+            ? result.baseUnavailable : undefined;
+        if (baseUnavailable !== undefined && retained.take !== undefined && 'expectedVersion' in retained.take) {
+            baseRetry = { request, unavailable: baseUnavailable, start: {
+                actionId: request.action.actionId, input: retained,
+                ...(reviewInstructions === undefined ? {} : { reviewInstructions }),
+                ...(composeWithBranchPicker === undefined ? {} : { composeWithBranchPicker }),
+            } };
         }
         const delivery: TriageEntrySessionDeliveryOutcomeV1 = sessionId === null
             ? { kind: 'none' }
@@ -906,7 +928,7 @@ export function createTriageEntrySessionStartController(
         configuredOutcomeUnknown = false;
     };
 
-    const start = (initialRequest: TriageEntrySessionStartRequestV1) => {
+    const start = (initialRequest: TriageEntrySessionStartRequestV1, baseRetryStart?: TriageEntrySessionStartCustodyV1) => {
         let request = initialRequest;
         if (inFlight.current || retired.current) return;
         if (configuredOutcomeUnknown) {
@@ -914,6 +936,7 @@ export function createTriageEntrySessionStartController(
             return;
         }
         clearConfiguredStart();
+        baseRetry = undefined;
         authoringResult = undefined;
         // A Walk requests placement for reading. The reference-only mode is the incumbent
         // no-materialization path; its normal New Session picker still owns machine/Agent choices.
@@ -949,10 +972,11 @@ export function createTriageEntrySessionStartController(
         // their choice again and mint a second identity for one Session. It goes
         // straight back to the start Action with the retained input, plus the
         // phase to resume when the first press stopped at one.
-        const previous = custody.current;
+        const previous = baseRetryStart ?? custody.current;
         const retained = previous?.actionId === action.actionId
             && sameTriageEntryReference(previous.input.entryRef, request.entryRef) ? previous : null;
         if (retained && retained.finalOutsideTake !== true) {
+            custody.current = retained;
             setPhase(startingPhase);
             void (async () => {
                 try {
@@ -962,7 +986,7 @@ export function createTriageEntrySessionStartController(
                     // and the consumed carrier is never replayed, here or below.
                     if (retained.pending !== undefined) {
                         const resumed = await submitStart({ ...retained.input, resume: retained.pending });
-                        if ('kind' in resumed) { waitForApproval(resumed.artifactId); return; }
+                        if ('kind' in resumed) { waitForApproval(resumed); return; }
                         await settle(request, retained.input, resumed, retained.reviewInstructions);
                         return;
                     }
@@ -1017,8 +1041,8 @@ export function createTriageEntrySessionStartController(
                         setPhase(startingPhase);
                     }
                     const result = await submitStart(input, options);
-                    if ('kind' in result) { waitForApproval(result.artifactId); return; }
-                    await settle(request, retained.input, result, retained.reviewInstructions, retained);
+                    if ('kind' in result) { waitForApproval(result); return; }
+                    await settle(request, retained.input, result, retained.reviewInstructions, baseRetryStart ? undefined : retained);
                 } catch {
                     // Custody is deliberately left in place: this retry left
                     // too, so the next press repeats the same identity again.
@@ -1336,7 +1360,7 @@ export function createTriageEntrySessionStartController(
                     submitted = true;
                     const retryInput = { ...retained.input, take };
                     const resumed = await submitStart({ ...retryInput, resume: retained.pending });
-                    if ('kind' in resumed) { waitForApproval(resumed.artifactId); return; }
+                    if ('kind' in resumed) { waitForApproval(resumed); return; }
                     await settle(request, retryInput, resumed, retained.reviewInstructions);
                     return;
                 }
@@ -1410,6 +1434,14 @@ export function createTriageEntrySessionStartController(
                         }
                         : {}),
                 };
+                const target = destination.destination;
+                const composeAtDestination = target.kind !== 'new' ? undefined : (placeOpen: boolean) => {
+                    const { spawn: { executionTarget, agentTarget }, materialization } = target;
+                    const directory = materialization.kind === 'reviewWorkspace' ? undefined : materialization.directory;
+                    return compose({ ...executionPlacement, executionTarget,
+                        ...(typeof directory === 'string' ? { directory } : {}) },
+                    { status: 'resolved', agentTarget }, take, placeOpen);
+                };
                 // Custody is taken BEFORE the outward dispatch, not from the
                 // settled result. The whole logical request — its creation key,
                 // its delivery idempotency key and its settled destination — is
@@ -1421,6 +1453,8 @@ export function createTriageEntrySessionStartController(
                 custody.current = {
                     actionId: action.actionId,
                     input: retainedStartInput(input),
+                    ...(composeAtDestination !== undefined && take !== undefined && 'expectedVersion' in take
+                        ? { composeWithBranchPicker: () => composeAtDestination(true) } : {}),
                     ...(take !== undefined && 'kind' in take && take.kind === 'outside'
                         ? { outsideTakeLaunch: outsideTakeLaunch(request, preferredAgentTargetKey) } : {}),
                     ...(reviewInstructions === undefined ? {} : { reviewInstructions }),
@@ -1429,19 +1463,15 @@ export function createTriageEntrySessionStartController(
                 // The workspace approval can navigate away after the Action takes custody.
                 admittedReview = reviewInstructions !== undefined;
                 const result = await submitStart(input, startOptions);
-                if ('kind' in result) { waitForApproval(result.artifactId); return; }
+                if ('kind' in result) { waitForApproval(result); return; }
                 const creationFailureCode = result.type === 'creationFailed' ? readTriageEntryCreationFailureCodeV1(result) : undefined;
                 const checkoutRefused = creationFailureCode === 'session_checkout_choice_required'
                     || creationFailureCode === 'session_checkout_choice_unavailable';
-                if (request.fixButton === true && destination.destination.kind === 'new'
+                if (request.fixButton === true && composeAtDestination !== undefined
                     && result.type === 'creationFailed' && result.committedSessionId === undefined
                     && (creationFailureCode === 'machine_target_not_current' || creationFailureCode === 'machine_manage_required' || checkoutRefused)) {
-                    const { spawn: { executionTarget, agentTarget }, materialization } = destination.destination;
-                    const directory = materialization.kind === 'reviewWorkspace' ? undefined : materialization.directory;
                     custody.current = null;
-                    await compose({ ...executionPlacement, executionTarget,
-                        ...(typeof directory === 'string' ? { directory } : {}) },
-                    { status: 'resolved', agentTarget }, take, checkoutRefused || launchDirectory === undefined);
+                    await composeAtDestination(checkoutRefused || launchDirectory === undefined);
                     return;
                 }
                 await settle(request, input, result, reviewInstructions);
@@ -1484,8 +1514,34 @@ export function createTriageEntrySessionStartController(
         setPhase(IDLE);
     };
 
+    const readBaseUnavailable = () => phase.kind === 'settled' ? baseRetry?.unavailable : undefined;
+    const retryWithProjectBase = () => {
+        if (baseRetry === undefined || readBaseUnavailable() === undefined) return;
+        const { request, start: rejected } = baseRetry;
+        const { take } = rejected.input;
+        if (take === undefined || !('expectedVersion' in take)) return;
+        start(request, { ...rejected, input: { ...rejected.input, take: { ...take, base: { kind: 'default' } } } });
+    };
+
+    const chooseBaseBranch = () => {
+        if (inFlight.current || retired.current || readBaseUnavailable() === undefined) return;
+        const compose = baseRetry?.start.composeWithBranchPicker;
+        if (compose === undefined) return;
+        baseRetry = undefined;
+        custody.current = null;
+        admittedReview = false;
+        inFlight.current = true;
+        void compose().catch(error => {
+            if (!retired.current) setPhase(unavailable('dispatch', projectTriageNewSessionFailureV1(error)));
+        }).finally(() => {
+            inFlight.current = false;
+            notify();
+        });
+    };
+
     const reset = () => {
         clearConfiguredStart();
+        baseRetry = undefined;
         admittedReview = false;
         authoringResult = undefined;
         replaceReview(null);
@@ -1660,6 +1716,7 @@ export function createTriageEntrySessionStartController(
 
     const readSnapshot = (): TriageEntrySessionStartControllerV1 => Object.freeze({
         phase, review, reviewChooserPhase, setReviewChooserPhase, finishReview,
+        baseUnavailable: readBaseUnavailable(), retryWithProjectBase, chooseBaseBranch,
         reviewFormRequest, requestReviewForm, takeReviewFormRequest, start, resolveAndStart, prepareAction, settleAction, configuredResult, reconcileTaskStart, reset,
         ...(authoringResult === undefined ? {} : { authoringResult }),
     });

@@ -1,6 +1,7 @@
 import { isInternalTaskReferenceV1, isOutsideTaskSubjectV1 } from '../internalTasks/identity.js';
-import { readInternalTaskStartBlockV1, readInternalTaskStartTextV1 } from '../internalTasks/taskStart.js';
-import { readInternalTask } from '../internalTasks/source.js';
+import { INTERNAL_TASK_DATA_UNAVAILABLE_V1 } from '../internalTasks/failure.js';
+import { readInternalTaskStartV1 } from '../internalTasks/source.js';
+import { readInternalTaskStartTextV1 } from '../internalTasks/taskStart.js';
 import { releaseInternalTaskForSession, takeInternalTaskForSession } from '../internalTasks/takeForSession.js';
 import { executeInContext } from './contextActions.js';
 import { REVIEW_START_ACTION_ID } from './actionIdsReview.js';
@@ -16,9 +17,9 @@ import { throwIfAborted } from '@happier-dev/plugin-sdk/async';
 import {
     type TriageVerifyReviewWorkspaceResultV1,
 } from '@happier-dev/triage-protocol/v1';
-import { projectNativeJsonValueForTransport, pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
+import { internalTaskBaseUnavailableV1, projectNativeJsonValueForTransport, pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
 import { readReviewStartActionResultV1, ReviewStartInputSchema } from '@happier-dev/plugin-sdk/reviews';
-import { readSessionAcceptedMachineWorkspace, SessionIdSchema, SessionStatusActionResultV1Schema, SessionMessageSendResultV1ProtocolSchema } from '@happier-dev/plugin-sdk/sessions';
+import { prepareSessionStartV1, readSessionAcceptedMachineWorkspace, type SessionAuthoringCheckoutCreationDraftV1, SessionIdSchema, SessionStatusActionResultV1Schema, SessionMessageSendResultV1ProtocolSchema } from '@happier-dev/plugin-sdk/sessions';
 
 import { projectTriageNewSessionFailureV1, type TriageNewSessionFailureV1 } from '../ui/header/newSessionSeedCommand.js';
 import { bindCorpusCollections } from '../corpus/collections/bindCorpusCollections.js';
@@ -262,6 +263,8 @@ function projectStartResult(
                 type: result.type,
                 ...deliveryResult, ...sessionAddress, ...linkReceipt, ...takeExpectedVersion, ...restart,
                 ...(result.takeRefusal === undefined ? {} : { takeRefusal: result.takeRefusal }),
+                ...(result.taskStart === undefined ? {} : { taskStart: result.taskStart }),
+                ...(result.baseUnavailable === undefined ? {} : { baseUnavailable: result.baseUnavailable }),
                 ...(result.outsideTake === undefined ? {} : { outsideTake: result.outsideTake }),
                 sessionId: result.sessionId,
                 disposition: result.disposition,
@@ -276,6 +279,7 @@ function projectStartResult(
                 v: 1,
                 type: 'creationPending',
                 outcome: result.outcome,
+                ...(result.taskStart === undefined ? {} : { taskStart: result.taskStart }),
                 ...(preparedReviewWorkspace === undefined ? {} : { preparedReviewWorkspace }),
             };
         }
@@ -288,6 +292,7 @@ function projectStartResult(
                 type: 'creationFailed',
                 failureCode: result.failureCode,
                 spawnFailure: result.spawnFailure,
+                ...(result.taskStart === undefined ? {} : { taskStart: result.taskStart }),
                 ...(input.destination.kind !== 'crew' || result.committedSessionId === undefined
                     ? {} : { committedSessionId: result.committedSessionId }),
                 ...(result.failureCause === undefined ? {} : { failureCause: result.failureCause }),
@@ -598,7 +603,7 @@ function effectiveTriageSessionTake(input: TriageStartEntrySessionInputV1): Tria
     const { take, resume } = input;
     if (take !== undefined && 'expectedVersion' in take && resume?.phase !== 'creationPending'
         && resume?.takeExpectedVersion !== undefined) {
-        return { expectedVersion: resume.takeExpectedVersion };
+        return { expectedVersion: resume.takeExpectedVersion, ...(take.base === undefined ? {} : { base: take.base }) };
     }
     return take;
 }
@@ -679,15 +684,20 @@ export async function startTriageEntrySession(
                     spawn: destination.spawn,
                     directory,
                     workspace,
+                    ...(input.resume.taskStart === undefined ? {} : { taskStart: input.resume.taskStart }),
                 };
             })()
             : {
-                type: input.take !== undefined && input.resume.taskClaim === undefined && input.resume.delivery === undefined
+                // The existing Session's Task receipt supplies the same admitted branch on a send retry.
+                type: take !== undefined && input.resume.delivery === undefined
+                        && (input.resume.taskClaim === undefined
+                            || (delivery !== undefined && input.destination.kind === 'existing' && 'expectedVersion' in take))
                     ? 'linkPending' as const : input.resume.phase,
                 sessionId: input.resume.sessionId,
                 disposition: input.resume.disposition,
                 workspace,
                 ...(input.resume.taskClaim === undefined ? {} : { taskClaim: input.resume.taskClaim }),
+                ...(input.resume.taskStart === undefined ? {} : { taskStart: input.resume.taskStart }),
                 ...(input.resume.delivery === undefined
                     ? {}
                     : { settledDelivery: input.resume.delivery }),
@@ -716,6 +726,7 @@ export async function startTriageEntrySession(
         display: input.display,
         workspaceMode: input.workspaceMode,
         destination: destinationFrom(input.destination, deps.existingPlacement),
+        ...(input.taskStart === undefined ? {} : { taskStart: input.taskStart }),
         ...(input.orchestrate === undefined ? {} : { orchestrate: input.orchestrate }),
         ...(delivery === undefined ? {} : { delivery }),
         ...(input.finalOpen === undefined ? {} : { finalOpen: input.finalOpen }),
@@ -741,13 +752,6 @@ export async function startTriageEntrySessionInContext(
     existingPlacement?: TriageEntrySessionActionDepsV1['existingPlacement'],
 ): Promise<TriageStartEntrySessionResultV1> {
     const take = effectiveTriageSessionTake(input);
-    if (input.destination.kind !== 'existing' && input.resume === undefined && input.approvalArtifactId === undefined
-        && take !== undefined && 'expectedVersion' in take && isInternalTaskReferenceV1(input.entryRef)) {
-        const current = await readInternalTask(input.entryRef, context);
-        const failureCode = current === null ? 'unavailable' : current.status !== 'applied' ? current.reason
-            : readInternalTaskStartBlockV1(current.todo.readiness);
-        if (failureCode !== undefined) return { v: 1, type: 'creationFailed', failureCode };
-    }
     const takeWillDeliver = take !== undefined && 'kind' in take && input.delivery !== undefined
         && (input.resume === undefined || input.resume.phase === 'creationPending' || input.resume.delivery === undefined);
     if (takeWillDeliver) {
@@ -757,20 +761,55 @@ export async function startTriageEntrySessionInContext(
                 retryable: source.retryable, ...(source.failure === undefined ? {} : { failure: source.failure }) };
         }
     }
+    const retainedTaskStart = input.resume?.taskStart ?? (input.approvalArtifactId === undefined ? undefined : input.taskStart);
+    const preparedTaskStart = input.destination.kind !== 'existing' && isInternalTaskReferenceV1(input.entryRef)
+        ? retainedTaskStart !== undefined
+            ? prepareSessionStartV1({
+                taskStart: { status: 'applied' as const, start: retainedTaskStart },
+                checkoutCreation: { kind: 'git_worktree', displayName: 'session', baseRef: null, automatic: true } satisfies SessionAuthoringCheckoutCreationDraftV1,
+            })
+            : input.resume === undefined && input.approvalArtifactId === undefined && take !== undefined && 'expectedVersion' in take
+                ? prepareSessionStartV1({
+                    taskStart: await readInternalTaskStartV1(input.entryRef, context, take),
+                    checkoutCreation: { kind: 'git_worktree', displayName: 'session', baseRef: null, automatic: true } satisfies SessionAuthoringCheckoutCreationDraftV1,
+                })
+                : undefined
+        : undefined;
+    const refusal = preparedTaskStart?.ok === false ? preparedTaskStart.refusal : undefined;
+    if (refusal) {
+        if ('reason' in refusal) {
+            if (refusal.reason === 'on_hold') return { v: 1, type: 'creationFailed', failureCode: refusal.reason };
+            if (refusal.reason === 'blocker_unreadable' || refusal.reason === 'blocker_not_terminal') {
+                return { v: 1, type: 'creationFailed', failureCode: 'task_not_ready' };
+            }
+        }
+        return { v: 1, type: 'workspacePreparationFailed', reason: refusal.status === 'failed' ? 'failed' : 'refused',
+            retryable: refusal.status === 'failed' || refusal.status === 'unavailable',
+            failure: { codes: ['reason' in refusal ? refusal.reason : INTERNAL_TASK_DATA_UNAVAILABLE_V1.code] },
+            ...('baseUnavailable' in refusal && refusal.baseUnavailable !== undefined ? { baseUnavailable: refusal.baseUnavailable } : {}) };
+    }
+    const admittedTaskStart = preparedTaskStart?.ok === true ? preparedTaskStart : undefined;
     const collections = bindCorpusCollections(requireTriageAccountStorage(context));
     const relations = createTriageSourceSessionRelations(context, collections);
-    return await startTriageEntrySession(input, {
+    const result = await startTriageEntrySession({
+        ...input,
+        taskStart: admittedTaskStart?.admission,
+    }, {
         releaseTaskClaim: (sessionId, receipt) => releaseInternalTaskForSession(receipt.task ?? input.entryRef, sessionId, receipt, context),
         linkSession: async (link) => {
             if (take !== undefined && 'expectedVersion' in take && sameTriageEntryReference(link.entryRef, input.entryRef)) {
                 const deliveryKey = input.delivery?.idempotencyKey;
                 const takeKey = input.takeKey ?? deliveryKey
                     ?? (input.destination.kind === 'existing' ? undefined : input.destination.creationKey);
-                const result = await takeInternalTaskForSession(link.entryRef, link.sessionId, take, takeKey, context);
+                const admission = link.taskStart ?? admittedTaskStart?.admission;
+                const result = await takeInternalTaskForSession(link.entryRef, link.sessionId, take, takeKey, context,
+                    input.destination.kind === 'existing' ? { kind: 'existing', admission }
+                        : admission === undefined ? undefined : { kind: 'new', admission });
                 // A refused follow-up can’t undo the Take for an earlier delivery.
                 if (result.status === 'linked' && deliveryKey !== undefined && input.takeKey !== undefined
                     && result.taskClaim.beforeTake === undefined) {
-                    return { status: result.status, taskClaim: result.taskClaim };
+                    const { claimOwnedByCall: _earlierTake, ...linked } = result;
+                    return linked;
                 }
                 return result;
             }
@@ -802,6 +841,7 @@ export async function startTriageEntrySessionInContext(
                 if (isPluginActionApprovalRequestCreated(asked) || asked.request.status === 'open'
                     || asked.request.status === 'approved' || asked.request.status === 'executing') throw new SessionActionApprovalDeferred({
                     kind: 'approval_request_created', artifactId: input.approvalArtifactId, actionId,
+                    ...(retainedTaskStart === undefined ? {} : { taskStart: retainedTaskStart }),
                 });
                 const { request } = asked;
                 if (request.status === 'executed' && request.execution?.ok === true) {
@@ -814,11 +854,20 @@ export async function startTriageEntrySessionInContext(
             if (earlier !== undefined) return earlier;
             const result = await context.services.actions.execute(
                 actionId,
-                actionInput,
-                options ?? {},
+                actionId === 'session.spawn_new' && admittedTaskStart?.base !== undefined
+                    ? { ...actionInput, checkoutCreationDraft: admittedTaskStart.checkoutCreation }
+                    : actionInput,
+                {
+                    ...options,
+                    ...(admittedTaskStart?.provenance.base === undefined ? {} : { sessionStartBaseProvenance: admittedTaskStart.provenance.base }),
+                    ...(admittedTaskStart?.admission === undefined ? {} : { admittedTaskStart: admittedTaskStart.admission }),
+                },
             );
             if (isPluginActionApprovalRequestCreated(result)) {
-                throw new SessionActionApprovalDeferred(result);
+                throw new SessionActionApprovalDeferred({
+                    ...result,
+                    ...(admittedTaskStart?.admission === undefined ? {} : { taskStart: admittedTaskStart.admission }),
+                });
             }
             return result;
         },
@@ -826,6 +875,12 @@ export async function startTriageEntrySessionInContext(
         ...(existingPlacement === undefined ? {} : { existingPlacement }),
         ...(context.signal ? { signal: context.signal } : {}),
     });
+    if (result.type === 'creationFailed' && result.failureCause?.errorCode === 'ref_unavailable'
+        && admittedTaskStart?.base?.source === 'predecessor') {
+        const refusal = internalTaskBaseUnavailableV1(admittedTaskStart.base.predecessor);
+        return { ...result, failureCode: refusal.reason, baseUnavailable: refusal.baseUnavailable };
+    }
+    return result;
 }
 
 export function createTriageStartEntrySessionActionHandler(): ActionHandler<
@@ -843,8 +898,10 @@ export function createTriageStartEntrySessionActionHandler(): ActionHandler<
             delivery = { ...delivery, text };
         }
         try {
-            return await startTriageEntrySessionInContext({ ...input, ...(delivery === undefined ? {} : { delivery }) }, context,
-                typeof prepareReviewWorkspace === 'string' ? undefined : prepareReviewWorkspace);
+            return await startTriageEntrySessionInContext({
+                ...input,
+                ...(delivery === undefined ? {} : { delivery }),
+            }, context, typeof prepareReviewWorkspace === 'string' ? undefined : prepareReviewWorkspace);
         } catch (error) {
             // Nothing exists yet while creation waits; the host shows the receipt as the surface's pending approval.
             if (error instanceof SessionActionApprovalDeferred && error.receipt.actionId === 'session.spawn_new') return error.receipt;

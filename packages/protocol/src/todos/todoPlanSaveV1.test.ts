@@ -520,6 +520,56 @@ describe('Saving a proposed plan', () => {
     expect(home.rows.get('todo.index')?.value).toMatchObject({ undoneOrder: [jobTaskId, build, review, verify], completedOrder: [] });
   });
 
+  it('starts a branch successor while an ordinary successor still waits for review', async () => {
+    const home = planHome();
+    const { tasks } = await home.saved(plan('branch'));
+    const [build, review, verify] = tasks.map(task => task.taskId);
+    const transition = (taskId: string, expectedVersion: number, state: string, claim: unknown) =>
+      home.run('tasks.internal.transition', { taskId, expectedVersion, state, claim });
+    await expect(transition(build!, 0, 'started', { kind: 'take' })).resolves.toMatchObject({ status: 'applied' });
+    await expect(transition(build!, 1, 'ready_for_review', { kind: 'result', branch: 'worker/returned' }))
+      .resolves.toMatchObject({ status: 'applied' });
+
+    const read = async (taskId: string) => InternalTaskReadOutputSchema.parse(await home.run('tasks.internal.read', { taskId }));
+    await expect(read(review!)).resolves.toMatchObject({ todo: { readiness: { ready: true } } });
+    await expect(home.run('tasks.internal.read', { taskId: review, start: { expectedVersion: 0 } })).resolves.toMatchObject({
+      status: 'applied', start: { base: { source: 'predecessor', ref: 'worker/returned',
+        predecessor: { ownerAccountId: scope.accountId, taskId: build } } },
+    });
+    await expect(read(verify!)).resolves.toMatchObject({ todo: { readiness: { ready: false, reason: 'blocker_not_terminal' } } });
+    await expect(transition(review!, 0, 'started', { kind: 'take' })).resolves.toMatchObject({ status: 'refused', reason: 'task_not_ready' });
+    await expect(transition(verify!, 0, 'started', { kind: 'take' })).resolves.toMatchObject({ status: 'refused', reason: 'task_not_ready' });
+  });
+
+  it.each(['removed dependency', 'deleted predecessor', 'canceled predecessor'] as const)(
+    'starts without the old branch after a %s',
+    async scenario => {
+      const home = planHome();
+      const { jobTaskId, tasks } = await home.saved(plan('branch'));
+      const [build, review] = tasks.map(task => task.taskId);
+      if (scenario === 'removed dependency') {
+        expect(await home.run('tasks.internal.edit', { taskId: review, fields: { blockedBy: [] } }))
+          .toMatchObject({ status: 'applied' });
+      } else if (scenario === 'deleted predecessor') {
+        const inventory = [build!, review!, tasks[2]!.taskId, jobTaskId!].map(id => ({
+          todo: home.todo(id), version: home.rows.get(`todo.${id}`)!.version,
+        }));
+        const { changes } = await planTodoRemovalV1(scope.accountId, inventory, inventory[0]!, []);
+        expect(await home.port.mutate([
+          ...changes.map(({ todo, version }) => ({ key: `todo.${todo.id}`, version, value: todo })),
+          { key: `todo.${build}`, version: inventory[0]!.version, value: null },
+        ])).toMatchObject({ success: true });
+      } else {
+        expect(await home.run('tasks.internal.transition', { taskId: build, state: 'canceled' }))
+          .toMatchObject({ status: 'applied' });
+      }
+      expect(home.todo(review!)).toMatchObject({ planWorker: { baseFromTaskId: build } });
+      const result = InternalTaskReadOutputSchema.parse(await home.run('tasks.internal.read', { taskId: review, start: {} }));
+      expect(result).toMatchObject({ status: 'applied', start: { task: { taskId: review } } });
+      if (result.status === 'applied') expect(result.start).not.toHaveProperty('base');
+    },
+  );
+
   it('keeps what people did with the Tasks when the plan is saved again', async () => {
     const home = planHome();
     const { jobTaskId, tasks } = await home.saved(plan('a'));

@@ -98,6 +98,7 @@ export type PluginAccountActionContext = Readonly<{
     invocationId?: PluginInvocationContext['invocationId'];
     /** Originating host request identity; separate from an independently admitted Action identity. */
     requestId?: PluginInvocationContext['requestId'];
+    admittedTaskStart?: PluginInvocationContext['admittedTaskStart'];
     caller?: PluginInvocationContext['caller'];
     signal: AbortSignal;
     /** Authenticated invoking Account, never derived from Action input. */

@@ -1420,6 +1420,14 @@ describe('Action failure presentation', () => {
         expect(resolveActionExecutionFailureMessage({ ok: false, errorCode, message: 'Sign in to Codex first.' }, 'fallback')).toBe('Sign in to Codex first.');
     });
 
+    it.each([
+        ['Prepare the kitchen', '“Prepare the kitchen” has no branch to build on. Nothing was sent. Choose the branch to start from, then send again.'],
+        [undefined, 'The branch this task builds on can’t be used here. Nothing was sent. Choose the branch to start from, then send again.'],
+    ])('says which branch a Task lacks before it starts (%s)', (title, words) => {
+        expect(resolveActionExecutionFailureMessage({ ok: false, errorCode: 'task_base_unavailable', error: 'x',
+            details: { baseUnavailable: { ...(title === undefined ? {} : { title }) } } }, 'fallback')).toBe(words);
+    });
+
     it('says that a plugin page cannot open temporarily, not a text key', () => {
         const failureCause = projectPluginUiOpenSurfaceFailureCauseV1('plugin_surface_open_temporary_unsupported');
         expect(resolveActionExecutionFailureMessage({ ok: false, errorCode: 'unsupported_method', error: 'x', failureCause }, 'fallback'))

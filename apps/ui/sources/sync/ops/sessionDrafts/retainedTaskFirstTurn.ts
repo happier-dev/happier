@@ -29,7 +29,7 @@ export async function finishRetainedTaskTake(params: Readonly<{
         surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
         serverId: params.scope.serverId, expectedAccountId: params.scope.accountId,
         defaultSessionId: params.sessionId, defaultSessionMachineId: take.machineId,
-        actionRequestId: take.requestId, signal: params.signal,
+        actionRequestId: take.requestId, signal: params.signal, admittedTaskStart: take.admittedTaskStart,
     });
     if (!result.ok) return result;
     return isDeferredApprovalResult(result) ? { ok: false as const, errorCode: 'approval_required', error: 'approval_required' } : null;

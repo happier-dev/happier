@@ -4,10 +4,13 @@ import { isHostCancellation } from '../hostCancellation.js';
 import {
   hasCompleteTodoMembershipV1, hasTodoEarlierWorkV1, readTodoClaimedSessionIdV1, readTodoOutsideTakeWorkBlockV1, readTodoReturnAcceptanceV1,
   sameTriageEntryReference, selectTodoOutsideTakeV1,
+  InternalTaskStartBaseV1ProtocolSchema, InternalTaskBaseUnavailableV1ProtocolSchema,
 } from '@happier-dev/plugin-sdk/protocol';
 import type { TriageDataActionContext } from '../actions/dataContext.js';
 import { triageTaskWriteInvocationFailureV1 } from '../actions/taskWriteFailure.js';
 
+import type { InternalTaskBaseUnavailableV1, InternalTaskStartAdmissionV1, InternalTaskStartBaseV1,
+  InternalTaskStartReadInputV1, InternalTaskStartTransitionInputV1 } from '@happier-dev/plugin-sdk/protocol';
 import { TRIAGE_EXACT_READ_CONTENT_WITHHELD_MESSAGE_V1 } from '../sourceResourceFailure.js';
 import { isPluginActionApprovalRequestCreated, type ActionApprovalRequestCreatedResult, type PluginActionInputById, type PluginActionResultById } from '@happier-dev/plugin-sdk/actions';
 import {
@@ -329,13 +332,26 @@ export function readPassInternalTaskList(context: TaskListReadContext): Promise<
   return read;
 }
 
-export async function readInternalTask(localRef: TriageSourceEntryLocalRefV1, context: TaskReadContext): Promise<TaskRead | null> {
+type TaskStartReadResult = Exclude<PluginActionResultById['tasks.internal.read'], { status: 'plan_applied' }>;
+
+async function executeTaskRead(localRef: TriageSourceEntryLocalRefV1, context: TaskReadContext, start?: InternalTaskStartReadInputV1) {
   try {
     const ownerAccountId = localRef.collisionScope === 'personal' ? undefined : internalTaskOwnerAccountIdV1(localRef, '')!;
     const result = await context.services.actions.execute('tasks.internal.read', { taskId: localRef.entryId,
-      ...(ownerAccountId === undefined ? {} : { ownerAccountId }) }, { signal: context.signal });
-    return !isPluginActionApprovalRequestCreated(result) && ('todo' in result || 'reason' in result) ? result : null;
+      ...(ownerAccountId === undefined ? {} : { ownerAccountId }), ...(start === undefined ? {} : { start }) }, { signal: context.signal });
+    return isPluginActionApprovalRequestCreated(result) ? null : result;
   } catch (error) { if (isHostCancellation(error, context.signal) || isPluginError(error)) throw error; return null; }
+}
+
+export async function readInternalTask(localRef: TriageSourceEntryLocalRefV1, context: TaskReadContext): Promise<TaskRead | null> {
+  const result = await executeTaskRead(localRef, context);
+  return result !== null && ('todo' in result || 'reason' in result) ? result : null;
+}
+
+export async function readInternalTaskStartV1(localRef: TriageSourceEntryLocalRefV1, context: TaskReadContext,
+  start: InternalTaskStartReadInputV1): Promise<TaskStartReadResult> {
+  const result = await executeTaskRead(localRef, context, start);
+  return result !== null && result.status !== 'plan_applied' ? result : { status: 'unavailable' };
 }
 
 /** All projections join owner-relative parent ids; unreadable siblings leave membership unknown. */
@@ -750,7 +766,9 @@ export function internalTaskEditFieldsV1(fields: TriageTaskFieldsV1): TaskFields
   };
 }
 
-type InternalTaskWriteResult = TriageTaskWriteResultV1 & Readonly<{ claimOwnedByCall?: true }> & Pick<TriageTaskClaimReceiptV1, 'beforeTake'>;
+type InternalTaskWriteResult = TriageTaskWriteResultV1 & Readonly<{
+  claimOwnedByCall?: true; taskStartBase?: InternalTaskStartBaseV1; baseUnavailable?: InternalTaskBaseUnavailableV1;
+}> & Pick<TriageTaskClaimReceiptV1, 'beforeTake'>;
 type HostWriteResult = PluginActionResultById['tasks.internal.create' | 'tasks.internal.edit' | 'tasks.internal.transition'];
 type TaskWriteContext = Pick<TriageDataActionContext, 'signal'> & Readonly<{ services: Pick<TriageDataActionContext['services'], 'actions'> }>;
 async function invokeWrite(operation: () => Promise<HostWriteResult | ActionApprovalRequestCreatedResult>,
@@ -764,8 +782,11 @@ export function projectInternalTaskWriteResultV1(result: HostWriteResult | Actio
     kind: 'applied', observation: observation(result.todo, result),
     ...('claimOwnedByCall' in result && result.claimOwnedByCall === true
       ? { claimOwnedByCall: true, ...readTriageBeforeTakeV1(result) } : {}),
+    ...('taskStartBase' in result && result.taskStartBase !== undefined ? { taskStartBase: InternalTaskStartBaseV1ProtocolSchema.parse(result.taskStartBase) } : {}),
   };
-  return internalTaskWriteFailureV1(result);
+  return { ...internalTaskWriteFailureV1(result),
+    ...('baseUnavailable' in result && result.baseUnavailable !== undefined ? { baseUnavailable: InternalTaskBaseUnavailableV1ProtocolSchema.parse(result.baseUnavailable) } : {}) };
+
 }
 type HostWriteFailure = Exclude<HostWriteResult | PluginActionResultById['tasks.internal.reorder'], { status: 'applied' }>;
 /** What stopped a write of the host's own Task Actions, with the reason its owner gave. */
@@ -805,7 +826,9 @@ export async function editInternalTask(input: TriageTaskEditInputV1, context: Tr
     ...(input.expectedVersion === undefined ? {} : { expectedVersion: input.expectedVersion }), fields }, { signal: context.signal }), context);
 }
 
-export async function transitionInternalTask(input: TriageTaskTransitionInputV1, context: TaskWriteContext): Promise<InternalTaskWriteResult> {
+export async function transitionInternalTask(input: TriageTaskTransitionInputV1, context: TaskWriteContext,
+  start?: Readonly<{ choice?: InternalTaskStartTransitionInputV1; admission?: InternalTaskStartAdmissionV1 }>,
+): Promise<InternalTaskWriteResult> {
   if (!isInternalTaskConfiguredInstanceV1(input.instance) || !admitsRef(input.localRef)) return { kind: 'refused', reason: 'unsupportedKind' };
   if ((input.fieldValues?.length ?? 0) > 0) return { kind: 'refused', reason: 'unsupportedField' };
   const state = INTERNAL_TASK_STATES_V1.find(candidate => candidate === input.transitionId);
@@ -816,7 +839,8 @@ export async function transitionInternalTask(input: TriageTaskTransitionInputV1,
     ...(input.expectedVersion === undefined ? {} : { expectedVersion: input.expectedVersion }),
     ...(input.claim === undefined ? {} : { claim: input.claim }),
     // A yes moves the Task only as far as its pull request lets it; naming the state would complete it without the merge.
-    ...(input.claim?.kind === 'accept' ? {} : { state }) }, { signal: context.signal }), context);
+    ...(input.claim?.kind === 'accept' ? {} : { state }), ...(start?.choice === undefined ? {} : { start: start.choice }) },
+    { signal: context.signal, ...(start?.admission === undefined ? {} : { admittedTaskStart: start.admission }) }), context);
 }
 
 export async function linkInternalTaskSession(input: TriageSourceLinkSessionInputV1, context: TriageDataActionContext): Promise<TriageSourceLinkSessionResultV1> {

@@ -16,6 +16,11 @@ import { digestTodoWorkerSessionIdV1 } from './todoWorkerSessionDigestV1.js';
 import { SessionAcceptanceActorV1ProtocolSchema, WorkflowRunAcceptanceActorV1ProtocolSchema, type NonPersonAcceptanceActorV1 } from './acceptanceActorV1.js';
 import { ReviewHandoverTaskReferenceV1Schema, type ReviewHandoverTaskReferenceV1 } from '../reviews/reviewHumanV1.js';
 
+import {
+  InternalTaskStartBaseV1Schema, TodoClaimAttemptBindingV1ProtocolSchema, type TodoClaimAttemptBindingV1,
+} from './todoStartV1.js';
+
+export { TodoClaimAttemptBindingV1ProtocolSchema, type TodoClaimAttemptBindingV1 } from './todoStartV1.js';
 export * from './todoLabelColoursV1.js';
 export { digestTodoWorkerSessionIdV1 };
 export { NonPersonAcceptanceActorV1ProtocolSchema, type NonPersonAcceptanceActorV1 } from './acceptanceActorV1.js';
@@ -32,10 +37,6 @@ export const TodoAskChangeV1Schema = lazyZodSchema(() => z.union([
     reviewHandover: z.optional(ReviewHandoverTaskReferenceV1Schema) }), z.enum(['take', 'not_now', 'take_back']),
 ]));
 export type TodoAskChangeV1 = z.infer<typeof TodoAskChangeV1Schema>;
-export const TodoClaimAttemptBindingV1ProtocolSchema = defineProtocolObject({
-  sessionId: taskIdentity, runId: taskIdentity.optional(),
-}, { policy: 'closed' });
-export type TodoClaimAttemptBindingV1 = ReturnType<typeof TodoClaimAttemptBindingV1ProtocolSchema.parse>;
 export const TodoOutsideTaskAddressV1ProtocolSchema = projectZodProtocolSchema(TaskResourceAddressV1Schema);
 export const TodoOutsideTakeClaimV1ProtocolSchema = defineProtocolObject({
   kind: defineProtocolLiteral('take'), attemptBinding: TodoClaimAttemptBindingV1ProtocolSchema,
@@ -199,7 +200,8 @@ const TodoItemBodyV1Schema = lazyZodSchema(() => z.strictObject({
   formerWorkers: z.optional(z.array(z.string().check(z.minLength(1)))),
   /** A Work save retained a released attempt before anybody could take this Task. */
   workSaveEndedAttempt: z.optional(z.literal(true)),
-  takeReceipt: z.optional(z.strictObject({ key: z.string().check(z.minLength(1)), requester: z.string().check(z.minLength(1)) })),
+  takeReceipt: z.optional(z.strictObject({ key: z.string().check(z.minLength(1)), requester: z.string().check(z.minLength(1)),
+    base: z.optional(InternalTaskStartBaseV1Schema) })),
   runLink: z.optional(z.strictObject({ sessionId: z.string().check(z.minLength(1)), runId: z.string().check(z.minLength(1)) })),
   report: z.optional(z.string()), branch: z.optional(z.string().check(z.minLength(1))), results: z.optional(asProtocolZod(taskResults)),
   planWorker: z.optional(z.strictObject({
@@ -390,7 +392,7 @@ export function createTodoStateReaderV1(
 /** Evaluate only admitted blocker states. Missing and unreadable blockers remain unresolved. */
 export function resolveTodoReadinessV1(todo: Pick<TodoItemV1, 'done' | 'state' | 'attemptBinding' | 'blockedBy' | 'group'>,
   graph: {
-    blockerState: (blocker: TodoBlocker) => TodoStateV1 | undefined;
+    blockerState: (blocker: TodoBlocker, source: Pick<TodoItemV1, 'blockedBy'>) => TodoStateV1 | undefined;
     blockerDisplay?: (blocker: TodoBlocker) => Readonly<{ key: string; title: string }> | undefined;
     ancestors?: readonly Pick<TodoItemV1, 'blockedBy'>[] | null;
     hold: () => { taskId: string; hold: NonNullable<TodoItemV1['hold']> } | 'unreadable' | undefined;
@@ -405,7 +407,7 @@ export function resolveTodoReadinessV1(todo: Pick<TodoItemV1, 'done' | 'state' |
   let titles: Map<string, string> | undefined;
   for (const source of [todo, ...(graph.ancestors ?? [])]) {
     for (const blocker of source.blockedBy ?? []) {
-      const state = graph.blockerState(blocker);
+      const state = graph.blockerState(blocker, source);
       if (state === undefined) return { ready: false, reason: 'blocker_unreadable' };
       if (isTodoBlockerFinishedV1(state)) continue;
       blocked = true;

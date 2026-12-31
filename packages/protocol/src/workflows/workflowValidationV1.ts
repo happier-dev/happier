@@ -877,6 +877,10 @@ function validateStepExecution(state: WalkState, step: Exclude<WorkflowLeafV1, {
     );
   }
   if (execution?.workspace !== undefined) {
+    if (execution.workspace.kind === 'new_worktree' && execution.workspace.taskStart) {
+      validateValueReference(state, { kind: 'result', producer: execution.workspace.taskStart, path: [] },
+        joinPath(path, 'execution', 'workspace', 'taskStart'), step.id);
+    }
     if (execution.workspace.kind === 'new_worktree' && execution.workspace.baseRevision) {
       validateValueReference(state, execution.workspace.baseRevision, joinPath(path, 'execution', 'workspace', 'baseRevision'),
         step.id, { allowOptionalResult: true });
