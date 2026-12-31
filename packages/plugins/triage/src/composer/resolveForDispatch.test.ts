@@ -580,14 +580,15 @@ describe('resolving an attached Triage entry for dispatch', () => {
         const entryRef = internalTaskRef('task-a', 'account-a', 'account-a');
         const harness = createHarness({ rows: [], sources: [instance.source], descriptor: INTERNAL_TASK_DESCRIPTOR_V1,
             get: async input => ({ kind: 'present', localRef: input.localRef,
-                locator: testkitLocator(), snapshot: testkitSnapshot({ title: 'The attached Task' }), viewer: testkitViewer() }),
+                locator: testkitLocator(), snapshot: testkitSnapshot({ title: 'The attached Task' }), viewer: testkitViewer(),
+                taskFields: { body: 'Private Task notes.', howTested: 'Open the resulting order.' } }),
         });
         const readTasks = vi.fn(async () => null);
         const result = await resolveTriageEntryForDispatch({ sessionId: 'session-a', attachments: [
             attachment({ value: { v: 1, entryRef, sourceInstance: instance } }),
         ] }, { ...harness.deps, readTasks });
         expect(result.attachments[0]).toMatchObject({ status: 'ready',
-            context: expect.stringContaining('title: The attached Task') });
+            context: expect.stringContaining('body: Private Task notes.\nHow it is tested: Open the resulting order.') });
         expect(readTasks).not.toHaveBeenCalled();
     });
 

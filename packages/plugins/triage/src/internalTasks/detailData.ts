@@ -71,6 +71,7 @@ export type InternalTaskDetailDataV1 = Readonly<{
   /** A worker returned it or handed it over. */
   hasEarlierWork?: true;
   notes?: string;
+  howTested?: string;
   access?: InternalTaskDetailAccessV1;
   links?: readonly InternalTaskDetailLinkV1[];
   runLink?: Readonly<{ sessionId: string; runId: string }>;
@@ -155,6 +156,7 @@ export function readInternalTaskDetailDataV1(
     ...(nonEmptyString(record.savedJobLeadSessionId) ? { savedJobLeadSessionId: record.savedJobLeadSessionId } : {}),
     ...(record.hasEarlierWork === true ? { hasEarlierWork: true } : {}),
     ...(typeof record.notes === 'string' ? { notes: record.notes } : {}),
+    ...(typeof record.howTested === 'string' ? { howTested: record.howTested } : {}),
     ...(pauseAccess.success ? { pauseAccess: pauseAccess.data } : {}),
     ...(access.success ? { access: access.data } : {}),
     ...(discussionQuoteAuthors.success ? { discussionQuoteAuthors: discussionQuoteAuthors.data } : {}),

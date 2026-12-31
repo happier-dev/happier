@@ -456,6 +456,34 @@ describe('resource-aware task operations', () => {
     await expect(client.list()).rejects.toThrow('account_currentness_unavailable');
   });
 
+  it.each(['plain', 'e2ee'] as const)('stores and clears how to test a %s Task through the existing edit grant', async mode => {
+    const state = fixture(mode);
+    const address = { ownerAccountId: 'owner', taskId: 'task' };
+    const owner = createTaskResourceClientV1(state.options('owner'));
+    await owner.share(address, { kind: 'account', accountId: 'peer' }, 'edit', chosen());
+    const resources = state.options('peer');
+    const edit = async (howTested: string) => executeInternalTaskAction({
+      actionId: 'tasks.internal.edit',
+      input: { ...address, expectedVersion: (await owner.read(address)).resource.version, fields: { howTested } },
+      scope: { serverId: 'home', accountId: 'peer' }, resources, requireCurrent: () => {}, createId: () => 'unused',
+      port: { read: async () => ({ value: null, version: -1 }), list: async () => [],
+        mutate: async () => { throw new Error('Versioned edits use the resource'); } },
+    });
+    const check = 'Pay with a test card and open the resulting order.';
+    expect(await edit(`  ${check}  `)).toMatchObject({ status: 'applied' });
+    expect((await owner.read(address)).todo).toMatchObject({ notes: 'Private notes', howTested: check });
+    if (mode === 'e2ee') {
+      expect((await state.getRow()).content).toMatchObject({ t: 'encrypted' });
+      expect(JSON.stringify(state.writes)).not.toContain(check);
+    } else {
+      expect((await state.getRow()).content).toMatchObject({ t: 'plain', v: { howTested: check } });
+    }
+    expect(await edit(' \n ')).toMatchObject({ status: 'applied' });
+    const reopened = await owner.read(address);
+    expect(reopened.todo).toMatchObject({ notes: 'Private notes' });
+    expect(reopened.storedTodo).not.toHaveProperty('howTested');
+  });
+
   it.each(['plain', 'e2ee'] as const)('keeps newer %s Task content through promotion, edit, link and claim', async mode => {
     const future = { futureTask: { by: 'owner' }, links: [{ url: 'https://example.com', futureLabel: 'reference' }] };
     const state = fixture(mode, 'current', future);

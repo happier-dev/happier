@@ -147,7 +147,7 @@ const taskCreateFacts = {
   about: z.optional(asProtocolZod(TriageEntryRefV1Schema)),
 };
 const taskFields = {
-  notes: z.optional(z.string()), owner: z.optional(z.string().check(z.minLength(1))), dueAt: z.optional(z.number()),
+  notes: z.optional(z.string()), howTested: z.optional(z.string()), owner: z.optional(z.string().check(z.minLength(1))), dueAt: z.optional(z.number()),
   assignee: z.optional(asProtocolZod(TodoAssigneeV1ProtocolSchema)),
   parentId: z.optional(z.string().check(z.minLength(1))),
   discussion: z.optional(DiscussionAddressV1Schema),
@@ -658,15 +658,18 @@ function updateAskForResponsibleChange(todo: TodoItemV1, previousOwner: string |
 }
 
 export function createTodoItemV1(input: TodoCreateInputV1, now: number): TodoItemV1 {
-  const { assignee, owner: inputOwner, ...fields } = TodoCreateInputV1Schema.parse(input);
+  const { assignee, owner: inputOwner, howTested, ...fields } = TodoCreateInputV1Schema.parse(input);
   const owner = responsibleFromInput(assignee, inputOwner) ?? undefined;
-  return transitionTodoItemV1({ ...fields, ...(owner === undefined ? {} : { owner }), state: 'unstarted', done: false,
+  const test = howTested?.trim();
+  return transitionTodoItemV1({ ...fields, ...(owner === undefined ? {} : { owner }),
+    ...(test ? { howTested: test } : {}), state: 'unstarted', done: false,
     createdAt: now, updatedAt: now, linkedSessions: {} }, fields.state ?? 'unstarted', now);
 }
 export function updateTodoItemV1(todo: TodoItemV1, patch: TodoItemPatchV1, now: number, accountId?: string): TodoItemV1 {
   const updated = { ...normalizeTodoResponsiblePerson(TodoItemV1StoredSchema.parse(todo)), updatedAt: now };
   const { assignee, ...fields } = TodoItemPatchV1Schema.parse(patch);
   fields.owner = responsibleFromInput(assignee, fields.owner);
+  if (typeof fields.howTested === 'string') fields.howTested = fields.howTested.trim() || null;
   for (const [key, value] of Object.entries(fields)) {
     if (value === undefined) continue;
     if (value === null) delete updated[key as keyof TodoItemV1];

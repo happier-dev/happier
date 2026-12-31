@@ -60,7 +60,7 @@ const INVALID_ADDRESS = { class: 'unsupportedContract', code: 'invalidTaskAddres
 
 export const INTERNAL_TASK_SORT_FIELDS_V1 = Object.freeze(['updated', 'created', 'status', 'due'] as const);
 /** Fields this adapter maps to internal task writes; the contribution advertises this same subset. */
-export const INTERNAL_TASK_EDIT_FIELDS_V1 = Object.freeze(['title', 'body', 'assigneeIds', 'labelIds', 'dueDate', 'parent', 'blockedBy', 'discussion'] as const);
+export const INTERNAL_TASK_EDIT_FIELDS_V1 = Object.freeze(['title', 'body', 'howTested', 'assigneeIds', 'labelIds', 'dueDate', 'parent', 'blockedBy', 'discussion'] as const);
 type InternalTaskStatePresentation = TriageEntryStateV1 & Readonly<{ nativeLabel: string }>;
 const TASK_STATE_PRESENTATION = {
   backlog: { presentation: 'active', stage: 'backlog', nativeLabel: 'Backlog' },
@@ -542,7 +542,8 @@ function taskGetResult(task: Task, list: Pick<TaskList, 'scope'>, localRef: Tria
   const acceptance = readTodoReturnAcceptanceV1(task);
   const { savedJobLeadSessionId, hasEarlierWork } = readInternalTaskStatusFacts(task);
   return { ...observation(task, list, children), localRef, taskFields: {
-    title: task.title, body: task.notes ?? '', assigneeIds: assignee === undefined ? [] : [assignee],
+    title: task.title, body: task.notes ?? '', howTested: task.howTested ?? '',
+    assigneeIds: assignee === undefined ? [] : [assignee],
     labelIds: [...(task.labels ?? [])], dueDate: taskDueDate(task),
     parent: task.parentId === undefined ? null : taskRef(task.parentId, owner, list.scope.accountId),
     blockedBy: (task.blockedBy ?? []).map(blocker => blockerRef(blocker, owner, list.scope.accountId)),
@@ -555,6 +556,7 @@ function taskGetResult(task: Task, list: Pick<TaskList, 'scope'>, localRef: Tria
       ...(holderTask === undefined ? {} : { title: projectTriageDisplayTextV1(holderTask.title).value }) },
       ...(holderTask?.access === undefined ? {} : { pauseAccess: holderTask.access }) }),
     ...(task.notes === undefined ? {} : { notes: task.notes }),
+    ...(task.howTested === undefined ? {} : { howTested: task.howTested }),
     ...(task.access === undefined ? {} : { access: task.access }),
     ...(task.links === undefined ? {} : { links: task.links }),
     ...(task.runLink === undefined ? {} : { runLink: task.runLink }),
@@ -667,6 +669,7 @@ function fieldsFrom(fields: TriageTaskFieldsV1): TaskFields | null {
   if (typeof dueAt === 'number' && !Number.isFinite(dueAt)) return null;
   return {
     ...(fields.title === undefined ? {} : { title: fields.title }), ...(fields.body === undefined ? {} : { notes: fields.body }),
+    ...(fields.howTested === undefined ? {} : { howTested: fields.howTested }),
     ...(fields.assigneeIds === undefined ? {} : { owner: fields.assigneeIds[0] ?? null }),
     ...(fields.labelIds === undefined ? {} : { labels: [...fields.labelIds] }), ...(dueAt === undefined ? {} : { dueAt }),
     ...(fields.parent === undefined ? {} : { parentId: fields.parent }),
@@ -710,6 +713,7 @@ export async function createInternalTask(input: TriageTaskCreateInputV1, context
   if (!fields) return { kind: 'refused', reason: 'unsupportedField' };
   return invokeWrite(() => context.services.actions.execute('tasks.internal.create', { fields: {
     title: input.fields.title, ...(fields.notes == null ? {} : { notes: fields.notes }),
+    ...(fields.howTested == null ? {} : { howTested: fields.howTested }),
     ...(fields.owner == null ? {} : { owner: fields.owner }), ...(fields.dueAt == null ? {} : { dueAt: fields.dueAt }),
     ...(fields.parentId == null ? {} : { parentId: fields.parentId }), ...(fields.blockedBy == null ? {} : { blockedBy: fields.blockedBy }),
     ...(fields.labels == null ? {} : { labels: fields.labels }),

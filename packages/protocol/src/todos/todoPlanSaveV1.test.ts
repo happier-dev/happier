@@ -5,7 +5,7 @@ import { executeInternalTaskAction, type AccountJsonKvCollectionPort, type Accou
 import { planTodoRemovalV1 } from './todoRemovalV1.js';
 import { createTodoItemV1, type TodoItemV1 } from './todoSessionLinkV1.js';
 
-type PlanTask = { id: string; title: string; details?: string; blockedBy?: string[]; baseFromTaskId?: string; work?: unknown };
+type PlanTask = { id: string; title: string; details?: string; howTested?: string; blockedBy?: string[]; baseFromTaskId?: string; work?: unknown };
 const workSource = { kind: 'session_work', id: 'oldest-part' };
 const working = { sessionId: 'worker', runId: 'working-run' };
 const returned = { sessionId: 'finished-worker', runId: 'returned-run' };
@@ -406,6 +406,29 @@ describe('Saving a proposed plan', () => {
     expect(await home.save(plan('a', change))).toEqual(refusal);
     expect(await home.check(plan('a', change))).toEqual(refusal);
     expect(home.writes).toHaveLength(1);
+  });
+
+  it('saves and copies Task checks, then keeps a hand-edited check out of plan removals', async () => {
+    const home = planHome();
+    const [build, review, verify] = plan('a');
+    const authored = [
+      { ...build!, howTested: 'Open the new order.' },
+      { ...review!, howTested: 'Check the review queue.' },
+      verify!,
+    ];
+    const { tasks } = await home.saved(authored);
+    const [buildId, reviewId] = tasks.map(({ taskId }) => taskId);
+    expect(home.todo(buildId!)).toMatchObject({ notes: 'Write the change', howTested: 'Open the new order.' });
+    const copy = await home.saved(authored, { copy: true });
+    expect(home.todo(copy.tasks[0]!.taskId)).toMatchObject({ howTested: 'Open the new order.' });
+    expect(await home.run('tasks.internal.edit', {
+      taskId: buildId, expectedVersion: 0, fields: { howTested: 'Check the refunded order.' },
+    })).toMatchObject({ status: 'applied' });
+    expect(await home.check([{ ...build!, howTested: 'Verify the receipt.' }, review!, verify!], { compare: true }))
+      .toMatchObject({ status: 'refused', reason: 'task_plan_changed', comparison: {
+        added: [build!.id, review!.id], removable: [reviewId], unchanged: expect.arrayContaining([buildId]),
+      } });
+    expect(home.todo(buildId!).howTested).toBe('Check the refunded order.');
   });
 
   it('leaves a deleted Task deleted', async () => {

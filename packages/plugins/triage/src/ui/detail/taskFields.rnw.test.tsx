@@ -34,7 +34,7 @@ import { TriageDetailStory } from '@happier-dev/triage-sources/ui';
 import { TriageEntryActionControls } from '../header/entryActionControls.js';
 import { TriageTaskStory } from './taskStory.js';
 import { createTestkitAccountKv } from '../../settings/testkit/accountKv.test-support.js';
-import { internalTaskRef } from '../../internalTasks/source.js';
+import { internalTaskRef, internalTaskStateV1 } from '../../internalTasks/source.js';
 import { InternalTaskDetail } from '../../internalTasks/detail.js';
 import { withInternalTaskDiscussionQuoteAuthors } from '../../internalTasks/detailData.js';
 import { TriageTaskDiscussionLink } from './taskDiscussionLink.js';
@@ -1401,7 +1401,7 @@ function withTaskEditorData(dataClient: PluginUiDataClient | undefined, surface:
 
 async function mountEditor(options: Readonly<{ readOnly?: boolean; uncertain?: boolean; truncated?: boolean; readFailed?: boolean;
   fields?: readonly TriageTaskFieldV1[]; values?: TriageTaskFieldsV1; transitions?: NonNullable<TriageTaskCapabilitiesV1['transitions']>;
-  nativeLabel?: string; accountData?: boolean; relationRows?: readonly ReturnType<typeof foldTriageListWindow>['rows'][number][];
+  nativeLabel?: string; done?: boolean; accountData?: boolean; relationRows?: readonly ReturnType<typeof foldTriageListWindow>['rows'][number][];
   relationRowsLoading?: boolean;
   refuse?: boolean | string; viewerAccountId?: string; assigneeLabel?: string | null;
   peopleDirectory?: (request: HostPeopleDirectoryRequest) => HostPeopleDirectory | null;
@@ -1452,7 +1452,8 @@ async function mountEditor(options: Readonly<{ readOnly?: boolean; uncertain?: b
       ...(options.values?.parent == null ? {} : { parent: options.values.parent }),
       ...(options.childrenRelations === undefined ? {} : { children: options.childrenRelations }),
     } }),
-    ...(options.nativeLabel === undefined ? {} : { state: { presentation: 'active' as const, nativeLabel: options.nativeLabel } }) } } };
+    ...(options.nativeLabel === undefined ? {} : { state: { presentation: 'active' as const, nativeLabel: options.nativeLabel } }),
+    ...(options.done === true ? { state: internalTaskStateV1('completed') } : {}) } } };
   const row = foldTriageListWindow({ observations: [{ ...observation, entryRef }], lanes: [],
     configuredSourcesStatus: 'complete', activeSourceInstanceIds: [observation.sourceInstanceId],
     lens: TRIAGE_LIST_DEFAULT_LENS_V1, assembledAtMs: 1_000 }).rows[0]!;
@@ -2062,6 +2063,47 @@ it('edits the full body independently of truncated display facts and sends only 
   await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Save changes' })); });
   expect(saved[0]?.fields).toEqual({ body: 'Updated body\n\nKeep whitespace.  \n' });
   expect(saved[0]).not.toHaveProperty('expectedVersion');
+});
+
+it.each([[false], [true]])('adds how a Task is tested from the ⋯, shows it under the notes, changes it there and removes it again (done: %s)', async done => {
+  const { fixture, saved } = await mountEditor({ done, internal: true, version: 1, fields: ['title', 'body', 'howTested'],
+    transitions: [{ id: 'started', label: 'In progress', state: { presentation: 'active', stage: 'started' } }],
+    values: { title: 'Pay by card', body: 'Use their page', howTested: '' } });
+  const press = async (name: string) => {
+    await act(async () => { await fixture.press(await fixture.getByRole('button', { name })); });
+  };
+  const write = async (words: string) => {
+    const field = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="How it is tested"]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field, words);
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await press('Save changes');
+  };
+  const story = () => document.querySelector<HTMLElement>('[data-testid="triage-task-story"]')!.textContent;
+  // An empty line is a full answer from the source: nothing is said about it, and nothing warns.
+  expect(story()).not.toContain('How it is tested');
+  expect(document.body.textContent).not.toContain('could not be loaded');
+
+  await press('More properties');
+  await act(async () => { await fixture.press(await fixture.getByRole('menuitem', { name: 'How it is tested' })); });
+  expect(story()).toContain('Use their page');
+  await write('Pay €1 with a test card.');
+  expect(story()).toMatch(/Use their page.*How it is tested.*Pay €1 with a test card\./s);
+  await expect(fixture.queryByRole('button', { name: 'More properties' })).resolves.toBeUndefined();
+
+  await press('Edit how it is tested');
+  await write('');
+  expect(story()).not.toContain('How it is tested');
+  expect(saved.map(({ fields }) => fields)).toEqual([{ howTested: 'Pay €1 with a test card.' }, { howTested: '' }]);
+  await expect(fixture.queryByRole('button', { name: 'More properties' })).resolves.toBeDefined();
+});
+
+it('shows how a Task is tested to somebody who may only read it', async () => {
+  const { fixture } = await mountEditor({ internal: true, readOnly: true, fields: ['title', 'body', 'howTested'],
+    values: { title: 'Pay by card', body: 'Use their page', howTested: 'Pay €1 with a test card.' } });
+  expect(document.body.textContent).toContain('Pay €1 with a test card.');
+  await expect(fixture.queryByRole('button', { name: 'Edit how it is tested' })).resolves.toBeUndefined();
 });
 
 it('retires old Notes while the confirmed edit is being reread', async () => {

@@ -11893,6 +11893,7 @@ const enSession = {
     thisChat: 'This chat',
     chosenAtStart: 'Chosen at start',
     stepDetails: 'Details',
+    howTested: 'How it is tested',
     version: ({ version }: { version: number }) => `Version ${version}`,
     leads: ({ name }: { name: string }) => `${name} leads`,
     leadsWithHelpers: ({ name, count }: { name: string; count: number }) => count === 1 ? `${name} leads, 1 agent helps` : `${name} leads, ${count} agents help`,

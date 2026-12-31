@@ -198,7 +198,7 @@ export function createTriageListSourceSchemasV1(fieldBytes: number) {
     /** The only mixed-task category projection; unknown/suppressed is not invented work state. */
     /** Closed declaration vocabulary; providers authorize the actual edit at execution. */
     const TriageTaskFieldV1Schema = defineProtocolUnion([
-        defineProtocolLiteral('title'), defineProtocolLiteral('body'),
+        defineProtocolLiteral('title'), defineProtocolLiteral('body'), defineProtocolLiteral('howTested'),
         defineProtocolLiteral('assigneeIds'), defineProtocolLiteral('labelIds'),
         defineProtocolLiteral('scopeId'), defineProtocolLiteral('projectId'),
         defineProtocolLiteral('priority'), defineProtocolLiteral('dueDate'),

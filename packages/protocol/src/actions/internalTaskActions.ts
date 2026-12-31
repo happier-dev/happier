@@ -267,9 +267,9 @@ function createInternalTaskActionSpecs() {
       { path: 'ready', title: 'Ready', widget: 'boolean' },
     ] },
     bindings: { mcpToolName: 'tasks_internal_list' }, cli: { acceptsServerId: true, commands: [{ path: ['tasks', 'internal', 'list'], visibility: 'canonical' }] } },
-  { ...shared, id: 'tasks.internal.create', title: 'Create personal Happier task', description: 'Create a task or adopt a structured plan’s task graph in the authenticated Account.',
+  { ...shared, id: 'tasks.internal.create', title: 'Create personal Happier task', description: 'Create a task or adopt a structured plan’s task graph in the authenticated Account. Use howTested on a Task only where it helps, for one concrete action or observation that shows the Task works.',
     sideEffectClass: 'write', changesAccount: true, approval: { result: 'required' }, inputSchema: InternalTaskCreateInputSchema, outputSchema: InternalTaskCreateOutputSchema,
-    inputHints: { description: 'Create a personal task or add tasks from a structured plan.', fields: [
+    inputHints: { description: 'Create a personal task or add tasks from a structured plan. Each Task may include one concrete way to see that it works in howTested.', fields: [
       { path: 'fields', title: 'Task fields', widget: 'json', required: true },
     ] },
     bindings: { mcpToolName: 'tasks_internal_create' }, cli: { acceptsServerId: true, commands: [{ path: ['tasks', 'internal', 'create'], visibility: 'canonical' }] } },

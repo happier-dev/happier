@@ -29,6 +29,7 @@ installSessionMessageCardCommonModuleMocks({
         return createTextModuleMock({
             translate: (key: string, _vars?: any) => {
                 if (key === 'session.planOutput.title') return 'Plan';
+                if (key === 'session.planOutput.howTested') return 'How it is tested';
                 if (key === 'session.planOutput.startWork') return 'Start work';
                 if (key === 'session.planOutput.sending') return 'Sending';
                 if (key === 'session.planOutput.recommendedBackend') return 'Recommended backend';
@@ -156,12 +157,14 @@ describe('PlanOutputMessageCard (selection)', () => {
     const payload: PlanOutputV1 = {
       runRef: { runId: 'run1', callId: 'call1', backendId: 'engine1' }, generatedAtMs: 123, summary: 'Key it by **route**.',
       sections: [{ title: 'Change', items: ['**Modal:** use `useRouteKey`'] }], risks: ['Needs `RouteKind`'],
-      milestones: [{ title: 'First', details: '- **one**\n- two' }], tasks: [{ id: 't1', title: 'Task', details: 'Run `resize`' }],
+      milestones: [{ title: 'First', details: '- **one**\n- two' }], tasks: [{ id: 't1', title: 'Task', details: 'Run `resize`',
+        howTested: 'Open the **resulting** file.' }],
     };
     const screen = await renderScreen(<PlanOutputMessageCard payload={payload} sessionId="s1" canSendMessages />);
     const { MarkdownView } = await import('@/components/markdown/MarkdownView');
     expect(screen.findAllByType(MarkdownView).map((node) => node.props.markdown))
       .toEqual(['Key it by **route**.', 'Run `resize`', '**Modal:** use `useRouteKey`', '- **one**\n- two', 'Needs `RouteKind`']);
+    expect(screen.getTextContent()).toContain('How it is tested: Open the **resulting** file.');
     expect(projectPlanOutputFindText(payload).filter((block) => block.format === 'markdown')).toHaveLength(5);
   });
 

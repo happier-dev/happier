@@ -1,3 +1,4 @@
+import { renderTaskVerificationInstructionV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
 import { isRetryableTriageSourceFailureV1 } from '../sourceResourceFailure.js';
 import { isPluginError, type PluginCancellationOptions } from '@happier-dev/plugin-sdk';
 import type { SessionInputForgeEvidenceV1 } from '@happier-dev/plugin-sdk/sessions';
@@ -135,8 +136,10 @@ export function projectTriageDispatchContext(input: Readonly<{
     snapshot: Pick<TriageSourceEntrySnapshotV1, 'state' | 'title' | 'scopeLabel' | 'summary' | 'facts'>;
     locator?: TriageEntryLocatorV1;
     body?: string;
+    howTested?: string;
 }>): string {
     const { entryRef, snapshot } = input;
+    const verification = renderTaskVerificationInstructionV1(input.howTested);
     const state = snapshot.state.nativeLabel ?? snapshot.state.presentation;
     // Exact get may already carry a complete body. Keep its first paragraph as
     // useful context when the source has no row summary, without another read
@@ -150,6 +153,7 @@ export function projectTriageDispatchContext(input: Readonly<{
         ...(snapshot.summary === undefined
             ? bodyHead ? [`body: ${bodyHead}`] : []
             : [`summary: ${snapshot.summary}`]),
+        ...(verification ? [verification] : []),
         ...snapshot.facts.flatMap((fact: TriageRowFactV1): string[] => {
             const line = projectTriageRowFactLine(fact);
             return line === null ? [] : [line];
@@ -478,7 +482,7 @@ async function executeOneRead(
                     instanceId: attachment.instanceId,
                     status: 'ready',
                     context: projectTriageDispatchContext({ entryRef, snapshot: observation.snapshot, locator: observation.locator,
-                        body: observation.taskFields?.body }),
+                        body: observation.taskFields?.body, howTested: observation.taskFields?.howTested }),
                     ...(observation.dispatchEvidence === undefined ? {} : { forgeEvidence: observation.dispatchEvidence }),
                 },
             };

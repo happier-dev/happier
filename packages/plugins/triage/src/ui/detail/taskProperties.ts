@@ -74,6 +74,7 @@ export const TRIAGE_TASK_PROPERTY_FIELDS_V1 = [
 export const TRIAGE_TASK_FIELD_TITLES_V1 = {
   title: 'Title',
   body: 'Notes',
+  howTested: 'How it is tested',
   assigneeIds: 'Assignees',
   labelIds: 'Labels',
   scopeId: 'Repository or project',

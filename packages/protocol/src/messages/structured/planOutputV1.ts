@@ -40,6 +40,7 @@ export const PlanOutputTasksV1Schema = lazyZodSchema(() => z.array(z.strictObjec
   id: planTaskId(),
   title: z.string().check(z.minLength(1)),
   details: z.optional(z.string()),
+  howTested: z.optional(z.string().check(z.trim())),
   blockedBy: z.optional(z.array(planTaskId())),
   baseFromTaskId: z.optional(planTaskId()),
   milestoneId: z.optional(planTaskId()),

@@ -11450,6 +11450,7 @@ localTailscale: {
       thisChat: 'このチャット',
       chosenAtStart: '開始時に選択',
       stepDetails: '詳細',
+      howTested: 'テスト方法',
       version: ({ version }: { version: number }) => `バージョン ${version}`,
       leads: ({ name }: { name: string }) => `${name} が担当`,
       leadsWithHelpers: ({ name, count }: { name: string; count: number }) => count === 1 ? `${name} が担当、エージェント 1 体が協力` : `${name} が担当、エージェント ${count} 体が協力`,

@@ -19,6 +19,7 @@ import type {
 type TaskShareSource = Readonly<{
   title: string;
   notes?: string;
+  howTested?: string;
   links?: readonly Readonly<{ url: string; title?: string }>[];
   linkedSessions?: Readonly<
     Record<string, Readonly<{ title: string; linkedAt: number }>>
@@ -29,6 +30,7 @@ type TaskShareSource = Readonly<{
 /** What the people added will read, in the words the review shows. Empty parts are absent. */
 export type TaskShareDisclosure = Readonly<{
   notes: string | null;
+  howTested?: string;
   links: readonly string[];
   linkedSessionTitles: readonly string[];
   blockedByCount: number;
@@ -55,6 +57,7 @@ export function readTaskShareDisclosure(
       .find(Boolean) ?? null;
   return {
     notes: firstLine,
+    ...(task.howTested ? { howTested: task.howTested } : {}),
     links: (task.links ?? []).map(linkLabel),
     linkedSessionTitles: Object.values(task.linkedSessions ?? {})
       .slice()
@@ -105,6 +108,9 @@ function disclosureOptions(
             'note',
           ),
         ]
+      : []),
+    ...(disclosure.howTested
+      ? [row('howTested', t('session.planOutput.howTested'), disclosure.howTested, 'note')]
       : []),
     ...(disclosure.links.length
       ? [

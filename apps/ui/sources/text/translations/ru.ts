@@ -11687,6 +11687,7 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
       thisChat: 'Этот чат',
       chosenAtStart: 'Выберется при запуске',
       stepDetails: 'Подробности',
+      howTested: 'Как это проверить',
       version: ({ version }: { version: number }) => `Версия ${version}`,
       leads: ({ name }: { name: string }) => `Ведёт ${name}`,
       leadsWithHelpers: ({ name, count }: { name: string; count: number }) => count === 1 ? `Ведёт ${name}, помогает 1 агент` : `Ведёт ${name}, помощников: ${count}`,

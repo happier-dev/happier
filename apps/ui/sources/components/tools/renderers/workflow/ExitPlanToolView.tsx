@@ -50,6 +50,8 @@ export const projectExitPlanDisplayText: ToolDisplayTextProjector = (tool) => {
         ...(tasks ?? []).flatMap(task => [
             ...toolTextBlock(`tool-plan-task-${task.id}`, task.title),
             ...toolTextBlock(`tool-plan-task-${task.id}:details`, task.details),
+            ...toolTextBlock(`tool-plan-task-${task.id}:howTested`, task.howTested
+                ? `${t('session.planOutput.howTested')}: ${task.howTested}` : undefined),
         ]),
         ...watchOut.flatMap((line, index) => toolTextBlock(`tool-plan-risk:${index}`, line)),
         ...checks.flatMap((check, index) => [
@@ -359,7 +361,7 @@ function useNativePlanCardModel({ tool, sessionId, messageId, interaction, execu
 
     const content: PlanCardContent = {
         text: plan,
-        steps: (tasks ?? []).map(task => ({ id: `task-${task.id}`, title: task.title, detail: task.details })),
+        steps: (tasks ?? []).map(task => ({ id: `task-${task.id}`, title: task.title, detail: task.details, howTested: task.howTested ?? '' })),
         checks: checks.map((check, index) => ({ id: `check-${index}`, name: check.name, measure: check.measure })),
         groups: [],
         watchOut,
@@ -370,7 +372,7 @@ function useNativePlanCardModel({ tool, sessionId, messageId, interaction, execu
         const originalChecks = new Map(checks.map((check, index) => [`check-${index}`, check]));
         const nextTasks = next.steps.map(step => {
             const task = originalTasks.get(step.id);
-            return { ...task, id: task?.id ?? step.id, title: step.title, details: step.detail };
+            return { ...task, id: task?.id ?? step.id, title: step.title, details: step.detail, howTested: step.howTested?.trim() || undefined };
         });
         const nextChecks = next.checks.map(check => ({
             ...originalChecks.get(check.id), name: check.name, measure: check.measure,

@@ -1,3 +1,4 @@
+import { renderTaskVerificationInstructionV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
 import type { PersistedBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
 import type { HostTaskOwnWork } from '@happier-dev/plugin-ui/hostApi';
@@ -14,16 +15,17 @@ type OwnWork = Parameters<HostTaskOwnWork['open']>[0];
 
 /**
  * The person Responsible for a colleague's Task works on it in private: an optional note goes to the Task's
- * Discussion under their name, and their ordinary composer opens with the Task's title and notes as
+ * Discussion under their name, and their ordinary composer opens with the Task's instructions as
  * their own editable text. Nothing in that Session links to the Task.
  */
-export async function showTaskOwnWork({ taskRef, title, notes }: OwnWork): Promise<void> {
+export async function showTaskOwnWork({ taskRef, title, notes, howTested }: OwnWork): Promise<void> {
     const note = await Modal.prompt(t('sessionWork.cameBack.toTask.ownTitle'), t('sessionWork.cameBack.toTask.ownBody'), {
         placeholder: t('sessionWork.cameBack.toTask.ownNote'),
         confirmText: t('sessionWork.cameBack.toTask.ownOpen'),
     });
     if (note === null) return;
-    const opening = openTaskOwnWork(taskRef.scope, [title, notes].map(words => words?.trim()).filter(Boolean).join('\n\n'));
+    const opening = openTaskOwnWork(taskRef.scope, [title.trim(), notes?.trim(), renderTaskVerificationInstructionV1(howTested)]
+        .filter(Boolean).join('\n\n'));
     const text = note.trim();
     await Promise.all([opening, text ? postNote({ taskRef, title }, text, randomUUID()) : undefined]);
 }

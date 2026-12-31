@@ -24,6 +24,7 @@ const taskLabelValue = defineProtocolString({ minLength: 1, pattern: TRIAGE_SING
 const taskFields = {
     title: defineProtocolString({ minLength: 1 }).optional(),
     body: defineProtocolString().optional(),
+    howTested: defineProtocolString().optional(),
     assigneeIds: TriageAssigneeIdsV1Schema.optional(),
     labelIds: defineProtocolArray(taskLabelValue).optional(),
     // A scope may be a provider route (GitHub owner/repository is up to 140

@@ -57,6 +57,13 @@ intents and reviews that omit these fields. Earlier strict development readers
 reject payloads that include them. Use matching 0.3 App, Home and daemon
 builds for Environments that carry the override. No database migration is needed.
 
+## How a Task is tested (unreleased 0.3)
+
+A native Task and a Task in a structured plan can carry an optional `howTested` text. It is saved in the same content
+envelope as the Task's notes, under the same mode and grants. Current readers accept Tasks and plans without it. The
+resource client keeps a stored value it doesn't know. Earlier strict 0.3 development readers reject plans, Action inputs
+and Action answers that carry it. Use matching App, Home and daemon builds. No database migration is needed.
+
 ## Public link address and linked copies (unreleased 0.3)
 
 An owner's public link read can carry an optional `addressRevision`, which changes when the link's address is replaced. An

@@ -85,7 +85,7 @@ function projectRunPlanContent(payload: PlanOutputV1): PlanCardContent {
             }] : []),
         ],
         watchOut: (payload.risks ?? []).slice(0, 12),
-        steps: (payload.tasks ?? []).map(task => ({ id: `task:${task.id}:title`, title: task.title, detail: task.details })),
+        steps: (payload.tasks ?? []).map(task => ({ id: `task:${task.id}:title`, title: task.title, detail: task.details, howTested: task.howTested })),
         checks: (payload.checks ?? []).map((check, index) => ({ id: `check:${index}`, ...check })),
     };
 }
@@ -108,6 +108,7 @@ export function projectPlanOutputFindText(payload: PlanOutputV1, options: Readon
     const stepBlocks = (step: PlanCardContent['steps'][number]) => [
         runPlanBlock(step.id, step.title),
         ...(step.detail ? [runPlanBlock(`${step.id}:details`, step.detail)] : []),
+        ...(step.howTested ? [runPlanBlock(`${step.id}:howTested`, `${t('session.planOutput.howTested')}: ${step.howTested}`)] : []),
     ];
     return [
         ...(options.presentation === 'page' ? [] : [runPlanBlock('header', t('session.planOutput.title'))]),

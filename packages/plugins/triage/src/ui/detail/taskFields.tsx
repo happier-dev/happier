@@ -1059,6 +1059,10 @@ export function TriageCreateTaskFields(props: Readonly<{
 
 /** The task's text edits in one deliberate Save; every other field is its own typed property. */
 const TASK_TEXT_FIELDS = ['title', 'body'] as const satisfies readonly TriageTaskFieldV1[];
+/** How a Task is tested is written on its own, under its notes. */
+const TASK_TEST_FIELDS = ['howTested'] as const satisfies readonly TriageTaskFieldV1[];
+const TASK_WRITTEN_FIELDS = [...TASK_TEXT_FIELDS, ...TASK_TEST_FIELDS] as const;
+type TaskWrittenField = (typeof TASK_WRITTEN_FIELDS)[number];
 
 /** How a job says a relation of one of its Tasks: its own words, and who has each related Task. */
 export type TriageTaskRelationInJobV1 = Readonly<{ emptyLabel: string; addLabel: string; whoHas: (entryKey: string) => React.ReactNode }>;
@@ -1093,6 +1097,8 @@ export type TriageEditTaskPlacementV1 = Readonly<{
   edit: Readonly<{ open(): void; disabled: boolean; label: string }> | null;
   /** The open title-and-notes editor, shown where the notes are until it is saved or cancelled. */
   form: React.ReactElement | null;
+  /** How the Task is tested, in its own section under the notes; `null` while nothing is said there. */
+  tested?: Readonly<{ title: string; value: string; edit: TriageEditTaskPlacementV1['edit']; form: React.ReactElement | null }> | null;
   /**
    * The source's own move to a completed status that needs no extra fields ("Accept" on work that came back), through the same
    * transition write the Status menu uses; `null` when the task is already completed or the source offers none.
@@ -1121,7 +1127,7 @@ export const TriageTaskControlsPlacementContext = React.createContext<'header' |
 function TriageTaskTextEditor(props: Readonly<{
   opened: TaskEditRead;
   address: Readonly<{ v: 1; entryRef: TriageEntryRefV1; sourceInstanceId: TriageSourceInstanceIdV1; lastKnownLocator: TriageEntryLocatorV1 }>;
-  textFields: readonly (typeof TASK_TEXT_FIELDS)[number][];
+  textFields: readonly TaskWrittenField[];
   canEdit: boolean;
   disabled: boolean;
   valuesNotice: React.ReactElement | null;
@@ -1135,7 +1141,7 @@ function TriageTaskTextEditor(props: Readonly<{
   const [editor, setEditor] = React.useState(() => ({ base: props.opened, draft: props.opened.fields }));
   const { base, draft } = editor;
   const [issues, setIssues] = React.useState<Record<string, string>>({});
-  const changedText = (current: typeof editor, fields: typeof props.textFields = TASK_TEXT_FIELDS) => Object.fromEntries(fields
+  const changedText = (current: typeof editor, fields: typeof props.textFields = TASK_WRITTEN_FIELDS) => Object.fromEntries(fields
     .filter(field => !pluginJsonValuesEqual(current.draft[field], current.base.fields[field]))
     .map(field => [field, current.draft[field]]));
   const isDirty = Object.keys(changedText(editor, props.textFields)).length > 0;
@@ -1145,7 +1151,7 @@ function TriageTaskTextEditor(props: Readonly<{
   React.useLayoutEffect(() => () => {
     void host.setUnsavedChanges(false).catch(() => undefined);
   }, [host]);
-  const editText = (field: (typeof TASK_TEXT_FIELDS)[number], value: string) => {
+  const editText = (field: TaskWrittenField, value: string) => {
     setEditor(previous => ({ ...previous, draft: { ...previous.draft, [field]: value } }));
     setIssues({});
   };
@@ -1171,7 +1177,7 @@ function TriageTaskTextEditor(props: Readonly<{
     if (applied || (!conflict && rebase !== null)) props.onClose();
     else if (rebase !== null) setEditor(current => ({ base: rebase, draft: { ...rebase.fields, ...changedText(current) } }));
   };
-  const currentValue = (field: (typeof TASK_TEXT_FIELDS)[number]) => {
+  const currentValue = (field: TaskWrittenField) => {
     if (!conflict || props.write.rebase === null || pluginJsonValuesEqual(draft[field], base.fields[field])) return null;
     const label = text('plugins.triage.tasks.write.currentField', 'Current {field}', { field: triageTaskFieldTitleV1(text, field) });
     return <Form.Field label={label}>
@@ -1192,6 +1198,11 @@ function TriageTaskTextEditor(props: Readonly<{
         value={typeof draft.body === 'string' ? draft.body : ''} onChange={value => editText('body', value)} />
     </Form.Field>}
     {currentValue('body')}
+    {!props.textFields.includes('howTested') ? null : <Form.TextField presentation="field" multiline minLines={2} autoFocus
+      label={triageTaskFieldTitleV1(text, 'howTested')} disabled={textHeld}
+      value={typeof draft.howTested === 'string' ? draft.howTested : ''} onChange={value => editText('howTested', value)} />}
+    {issues.howTested === undefined ? null : <Form.ValidationMessage message={issues.howTested} />}
+    {currentValue('howTested')}
     <Form.Actions>
       <Action.Control action={TRIAGE_TASKS_EDIT_ACTION_LOCAL_ID_V1} title={text('plugins.triage.tasks.save', 'Save changes')}
         disabled={textHeld || (props.textFields.includes('title') && draftTitle.trim().length === 0)}
@@ -1256,7 +1267,7 @@ export function TriageEditTaskScope(props: Readonly<{
   const kind = descriptor?.kinds.find((kind) => kind.id === props.row.entryRef.kindId);
   const isTask = kind?.task === true;
   const snapshot = selected?.observation.snapshot;
-  const [editingDraft, setEditingDraft] = React.useState<TaskEditRead | null>(null);
+  const [editingDraft, setEditingDraft] = React.useState<TaskEditRead & Readonly<{ writes: readonly TaskWrittenField[] }> | null>(null);
   const editing = editingDraft !== null;
   const [statusOpen, setStatusOpen] = React.useState(false);
   const [saidAtBlockers, setSaidAtBlockers] = React.useState(false);
@@ -1417,11 +1428,11 @@ export function TriageEditTaskScope(props: Readonly<{
     return result;
   } };
   const textFields = editable.filter((field): field is (typeof TASK_TEXT_FIELDS)[number] => (TASK_TEXT_FIELDS as readonly string[]).includes(field));
-  const openEditor = async () => {
+  const openEditor = (writes: readonly TaskWrittenField[]) => {
     if (disabled || !canEdit) return;
     const current = values;
     if (current === null) return;
-    setEditingDraft({ fields: current, version: write.rebase === null ? props.taskVersion : write.rebase.version });
+    setEditingDraft({ writes, fields: current, version: write.rebase === null ? props.taskVersion : write.rebase.version });
   };
   // The chip can show live readiness. Its menu writes the person’s explicit choice.
   const currentState = transitionRead?.state ?? snapshot.state;
@@ -1490,6 +1501,10 @@ export function TriageEditTaskScope(props: Readonly<{
   const pills = status === null ? [...statePill, ...listed] : listed;
   const linkedDiscussion = values?.discussion;
   const reportDetail = props.reportDetail;
+  const testTitle = triageTaskFieldTitleV1(text, 'howTested');
+  const testSaid = typeof values?.howTested === 'string' ? values.howTested.trim() : '';
+  const canEditTest = canEdit && editable.includes('howTested');
+  const testUnsaid = canEditTest && !editing && testSaid === '';
   const moreAction = currentCategory === 'completed' && !editing && reportDetail !== undefined
     && linkedDiscussion && discussionDirectory?.canPost === true ? {
     label: discussionDirectory.title === null
@@ -1518,6 +1533,8 @@ export function TriageEditTaskScope(props: Readonly<{
         await presentTriageMountedUiActionFailure(host, error, text);
       }
     },
+  } : testUnsaid ? {
+    label: testTitle, onPress: async () => openEditor(TASK_TEST_FIELDS),
   } : undefined;
   const stopped = props.stoppedWord === undefined ? null : <TriageTaskStopped word={props.stoppedWord} />;
   const lead = status === null && pills.length === 0 && moreAction === undefined && stopped === null ? null : (trailing?: React.ReactNode) => <PropertyList items={pills}
@@ -1591,10 +1608,10 @@ export function TriageEditTaskScope(props: Readonly<{
       },
     },
   };
-  const form = editingDraft === null ? null : <TriageTaskTextEditor
+  const editor = editingDraft === null ? null : <TriageTaskTextEditor
     opened={editingDraft}
     address={address}
-    textFields={textFields}
+    textFields={editingDraft.writes}
     canEdit={canEdit}
     disabled={disabled}
     valuesNotice={valuesNotice}
@@ -1603,8 +1620,14 @@ export function TriageEditTaskScope(props: Readonly<{
     sourceUrl={selected.observation.locator.webUrl}
     onClose={() => setEditingDraft(null)}
   />;
+  const editsTest = editingDraft?.writes === TASK_TEST_FIELDS;
+  const form = editsTest ? null : editor;
+  const tested: TriageEditTaskPlacementV1['tested'] = testSaid === '' && !editsTest ? null : { title: testTitle, value: testSaid,
+    edit: canEditTest ? { open: () => openEditor(TASK_TEST_FIELDS), disabled: disabled || editing,
+      label: text('plugins.triage.tasks.editHowTested', 'Edit how it is tested') } : null,
+    form: editsTest ? editor : null };
   const edit = canEditText ? {
-    open: () => { void openEditor(); }, disabled,
+    open: () => openEditor(textFields), disabled: disabled || editing,
     label: textFields.length === 2 ? text('plugins.triage.tasks.editText', 'Edit title and notes')
       : textFields.includes('title') ? text('plugins.triage.tasks.editTitle', 'Edit title')
         : text('plugins.triage.tasks.editNotes', 'Edit notes'),
@@ -1658,10 +1681,10 @@ export function TriageEditTaskScope(props: Readonly<{
       && triageTaskStatusCategoryV1(transition.state) === 'completed' && (transition.requiredFields?.length ?? 0) === 0);
   const markDone = doneTransition === undefined ? null
     : { label: text('plugins.triage.tasks.complete', 'Mark as done'), disabled: statusDisabled, action: workflow.action<string>(doneTransition) };
-  if (!storyPlacement) return place({ lead, controls, relations, edit, form, complete, reopen, markDone }, null);
+  if (!storyPlacement) return place({ lead, controls, relations, edit, form, tested, complete, reopen, markDone }, null);
   // The story placement keeps the same row (polish-1130 §2, owner-approved 11-30 (5)): the state leads the pills on
   // both routes; only the transition's fields and the write's outcome move into the story's first step.
-  return place({ lead, controls: factsClaimed || props.reading === true ? null : controls, relations, edit, form, complete, reopen, markDone },
+  return place({ lead, controls: factsClaimed || props.reading === true ? null : controls, relations, edit, form, tested, complete, reopen, markDone },
     { facts: controls, claim: claimFacts });
 }
 

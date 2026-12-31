@@ -9774,6 +9774,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             thisChat: '此對話',
             chosenAtStart: '開始時選擇',
             stepDetails: '詳細資訊',
+            howTested: '如何測試',
             version: ({ version }: { version: number }) => `版本 ${version}`,
             leads: ({ name }: { name: string }) => `${name} 負責`,
             leadsWithHelpers: ({ name, count }: { name: string; count: number }) => count === 1 ? `${name} 負責，1 個代理協助` : `${name} 負責，${count} 個代理協助`,

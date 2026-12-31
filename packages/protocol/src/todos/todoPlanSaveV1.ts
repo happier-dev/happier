@@ -22,7 +22,8 @@ const digest = (domain: string, value: unknown) =>
   computeCanonicalDomainSeparatedDigest(`happier.task.plan.${domain}.v1`, [JSON.stringify(value)]);
 const partId = (rootId: string, kind: string, position: number) => `plan-${computeCanonicalDomainSeparatedDigest(
   'happier.task.plan.part.v1', [rootId, kind, String(position)])}`;
-const signature = (kind: string, title: string, details?: string) => digest('part-authorship', [kind, title, details ?? null]);
+const signature = (kind: string, title: string, details?: string, howTested?: string) =>
+  digest('part-authorship', [kind, title, details ?? null, ...(howTested ? [howTested] : [])]);
 const dependencySignature = (todo: Pick<TodoItemV1, 'blockedBy' | 'planWorker'>) =>
   digest('dependencies', [[...new Set((todo.blockedBy ?? []).map(ref => JSON.stringify(ref)))].sort(), todo.planWorker?.baseFromTaskId ?? null]);
 
@@ -50,6 +51,7 @@ function addressTodoPlan({ sessionId, source, tasks, milestones, copy, joins }: 
     [...new Set(task.blockedBy)].map(id => positions.get(id)!).sort((a, b) => a - b),
     task.baseFromTaskId === undefined ? null : positions.get(task.baseFromTaskId)!,
     ...(milestones?.length ? [task.milestoneId === undefined ? null : phasePositions.get(task.milestoneId)!] : []),
+    ...(task.howTested ? [task.howTested] : []),
   ]);
   // Keep SAVE's digest for existing flat plans, including copies.
   const proposal = digest('authored', milestones?.length
@@ -66,7 +68,8 @@ function buildParts(plan: TodoPlan, rootId: string, grouped: boolean, owner: str
   const templates = [
     ...phases.map(part => ({ kind: 'phase' as const, part })),
     ...plan.tasks.map(part => ({ kind: 'task' as const, part })),
-  ].map(({ kind, part }) => ({ kind, part, signature: signature(kind, part.title, part.details) }));
+  ].map(template => ({ ...template, signature: signature(template.kind, template.part.title, template.part.details,
+    template.kind === 'task' ? template.part.howTested : undefined) }));
   const counts = (parts: readonly { signature: string }[]) => {
     const counts = new Map<string, number>();
     for (const { signature } of parts) counts.set(signature, (counts.get(signature) ?? 0) + 1);
@@ -96,6 +99,7 @@ function buildParts(plan: TodoPlan, rootId: string, grouped: boolean, owner: str
       ...createTodoItemV1({ id, title, createdBy: owner,
         ...(parentId === undefined ? {} : { parentId }), ...(kind === 'phase' ? { group: true } : {}),
         ...(details === undefined ? {} : { notes: details }),
+        ...(draft?.howTested ? { howTested: draft.howTested } : {}),
         ...(draft?.blockedBy === undefined ? {} : { blockedBy: draft.blockedBy.map(id => taskIds.get(id)!) }),
         ...(work?.state === 'returned' ? { state: 'ready_for_review' } : {}),
       }, now),

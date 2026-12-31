@@ -10826,6 +10826,7 @@ export const zhHans: TranslationStructure = {
       thisChat: '此对话',
       chosenAtStart: '开始时选择',
       stepDetails: '详情',
+      howTested: '如何测试',
       version: ({ version }: { version: number }) => `版本 ${version}`,
       leads: ({ name }: { name: string }) => `${name} 负责`,
       leadsWithHelpers: ({ name, count }: { name: string; count: number }) => count === 1 ? `${name} 负责，1 个智能体协助` : `${name} 负责，${count} 个智能体协助`,

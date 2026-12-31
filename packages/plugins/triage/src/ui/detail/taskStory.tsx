@@ -159,8 +159,9 @@ function TaskStoryBody(props: React.ComponentProps<typeof TriageTaskStory> & Rea
   const storyResult = shownAbove ? null : earlier !== undefined ? <TaskEarlierResult earlier={earlier} current={current} />
     : runLink !== undefined ? <WorkerUpdateCard run={runLink} /> : null;
   const returned = <TriageTaskReturned review={props.review ?? null} showResult={shownAbove} complete={task.complete} agentName={props.returnedBy} acceptedBy={props.acceptedBy} place={job?.place} mergeFailure={props.mergeFailure ?? null} />;
+  const tested = task.tested ?? null;
   const sections: Array<readonly [string, React.ReactNode]> = [
-    ['notes', (
+    ['notes', <>
       <Step
         testID={`${TRIAGE_TASK_STORY_TEST_ID_V1}:notes`}
         title={task.form === null ? text('plugins.triage.tasks.body', 'Notes') : task.edit?.label ?? text('plugins.triage.tasks.editShort', 'Edit')}
@@ -172,7 +173,16 @@ function TaskStoryBody(props: React.ComponentProps<typeof TriageTaskStory> & Rea
       >
         {task.form ?? props.notes}
       </Step>
-    )],
+      {/* What shows that the Task works belongs to its notes, so no line stands between the two. */}
+      {tested === null ? null : <Stack gap="none" style={STORY_TESTED_STYLE_V1}>
+        <Step testID={`${TRIAGE_TASK_STORY_TEST_ID_V1}:tested`} title={tested.title}
+          trailing={tested.edit === null || tested.form !== null ? undefined : (
+            <IconButton icon={<Icon name="edit" tone="secondary" size="small" />} accessibilityLabel={tested.edit.label} disabled={tested.edit.disabled} onPress={tested.edit.open} />
+          )}>
+          {tested.form ?? <Text variant="reading" selectable value={tested.value} />}
+        </Step>
+      </Stack>}
+    </>],
     ...relations.map(([id, chapter]) => [id, (
       <Step
         testID={`${TRIAGE_TASK_STORY_TEST_ID_V1}:${id}`}
@@ -273,4 +283,5 @@ function TaskEarlierResult(props: Readonly<{
 const STORY_SECTION_GAP_PX_V1 = HAPPIER_PAGE_METRICS.sectionHeadingGapAbovePx;
 const STORY_FIRST_SECTION_STYLE_V1 = Object.freeze({ paddingBottom: STORY_SECTION_GAP_PX_V1 });
 const STORY_SECTION_STYLE_V1 = Object.freeze({ paddingTop: STORY_SECTION_GAP_PX_V1, paddingBottom: STORY_SECTION_GAP_PX_V1 });
+const STORY_TESTED_STYLE_V1 = Object.freeze({ paddingTop: STORY_SECTION_GAP_PX_V1 });
 const STORY_LAST_SECTION_STYLE_V1 = Object.freeze({ paddingTop: STORY_SECTION_GAP_PX_V1 });

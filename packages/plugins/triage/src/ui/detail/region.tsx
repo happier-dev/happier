@@ -482,6 +482,7 @@ function TriageEntryScopedActionRegion(props: Readonly<{
   viewerIsResponsible: boolean;
   /** The Task's own text, for somebody who takes it into a Session of their own. */
   taskNotes?: string;
+  taskHowTested?: string;
   /**
    * The source's own write controls (merge, close, reviewers…). They stay one visible press away beside Ask and open
    * as an inline section under the action row: a form never rides inside a menu.
@@ -955,7 +956,8 @@ function TriageEntryScopedActionRegion(props: Readonly<{
         {...(props.onLinkTask === undefined ? {} : { onLinkTask: props.onLinkTask })}
         {...(ownWork === null || ownWorkRef === null ? {} : {
           onWorkOnOwn: () => { ownWork.open({ taskRef: ownWorkRef, title: props.presentation.label,
-            ...(props.taskNotes ? { notes: props.taskNotes } : {}) }); },
+            ...(props.taskNotes ? { notes: props.taskNotes } : {}),
+            ...(props.taskHowTested ? { howTested: props.taskHowTested } : {}) }); },
         })}
         {...(props.onEditAction === undefined ? {} : { onEditAction: props.onEditAction })}
         {...(props.leading === undefined ? {} : { leading: props.leading })}
@@ -2413,6 +2415,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
           viewerIsAuthor={viewerIsAuthor}
           viewerIsResponsible={viewerIsResponsible}
           {...(props.exactRead?.taskFields?.body ? { taskNotes: props.exactRead.taskFields.body } : {})}
+          {...(props.exactRead?.taskFields?.howTested ? { taskHowTested: props.exactRead.taskFields.howTested } : {})}
           {...(sourceActions === undefined ? {} : { sourceActions, sourceLabel: header.sourceLabel })}
           {...(pinned || task.lead === null ? {} : { leading: task.lead })}
           compact={pinned}

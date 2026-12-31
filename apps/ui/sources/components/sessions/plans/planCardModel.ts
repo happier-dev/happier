@@ -8,7 +8,7 @@ export type PlanCardStepWho =
     | Readonly<{ kind: 'atStart' }>;
 
 /** One step or proposed Task, as its source wrote it. */
-export type PlanCardStep = Readonly<{ id: string; title: string; detail?: string; who?: PlanCardStepWho }>;
+export type PlanCardStep = Readonly<{ id: string; title: string; detail?: string; howTested?: string; who?: PlanCardStepWho }>;
 /** What says the work succeeded: a name with its measure, or plain words when that is all the source has. */
 export type PlanCardCheck = Readonly<{ id: string; name: string; measure?: string }>;
 export type PlanCardGroup = Readonly<{ id: string; title: string; items: readonly PlanCardStep[] }>;

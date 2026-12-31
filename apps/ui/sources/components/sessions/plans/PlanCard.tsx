@@ -257,6 +257,7 @@ function PlanSteps(props: Readonly<{ steps: readonly PlanCardStep[]; leadMark?: 
                 const name = who === undefined ? null
                     : who.kind === 'agent' ? who.name
                     : who.kind === 'lead' ? t('session.planOutput.thisChat') : t('session.planOutput.chosenAtStart');
+                const test = step.howTested ? `${t('session.planOutput.howTested')}: ${step.howTested}` : null;
                 return (
                     <View key={step.id} style={styles.markRow}>
                         {props.numbered ? <Text style={[styles.quiet, styles.number]}>{index + 1}</Text> : null}
@@ -278,6 +279,9 @@ function PlanSteps(props: Readonly<{ steps: readonly PlanCardStep[]; leadMark?: 
                                     ) : null}
                                 </>
                             )}
+                            {test ? (props.renderField
+                                ? props.renderField(`${step.id}:howTested`, test, { selectable: true, style: styles.quiet })
+                                : <Text selectable style={styles.quiet}>{test}</Text>) : null}
                         </View>
                     </View>
                 );
@@ -382,6 +386,11 @@ function PlanStepFields(props: Readonly<{
                         placeholder={t('session.planOutput.stepDetails')} onChangeText={detail => set(step.id, { detail })}
                         accessibilityLabel={`${t('session.planOutput.step', { number: index + 1 })}, ${t('session.planOutput.stepDetails')}`} />
                 ) : null}
+                {step.howTested !== undefined ? (
+                    <FieldTextInput testID={`${props.testID}-${step.id}-howTested`} multiline growWithText minLines={1} value={step.howTested}
+                        placeholder={t('session.planOutput.howTested')} onChangeText={howTested => set(step.id, { howTested })}
+                        accessibilityLabel={`${t('session.planOutput.step', { number: index + 1 })}, ${t('session.planOutput.howTested')}`} />
+                ) : null}
             </View>
             <IconButton iconName="x" variant="plain" accessibilityLabel={t('session.planOutput.remove', { name: step.title })}
                 onPress={() => props.onChange(steps => steps.filter(item => item.id !== step.id))} />
@@ -411,7 +420,12 @@ function PlanCardEditor(props: Readonly<{ draft: PlanCardContent; goalEditor: Re
                     <View style={styles.addRow}>
                         <RoundButton testID={`${props.testID}-add-step`} size="small" display="inverted" title={t('session.planOutput.addStep')}
                             onPress={() => {
-                                const step = { id: nextId(), title: '', detail: '' };
+                                const step = {
+                                    id: nextId(),
+                                    title: '',
+                                    detail: '',
+                                    howTested: draft.steps.some(item => item.howTested !== undefined) ? '' : undefined,
+                                };
                                 onChange(current => ({ ...current, steps: [...current.steps, step] }));
                             }} />
                     </View>
