@@ -36,8 +36,9 @@ vi.mock('react-native', async original => {
 vi.mock('socket.io-client', async original =>
     (await import('../../../../../ui/sources/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(original));
 
-it.each(['secret replacement', 'rule changes'] as const)('exchanges a Cloud Team’s App-managed private OpenID credentials through %s', async (scenario) => {
-    const homeOrigin = 'https://api.happier.dev';
+it.each(['secret replacement', 'rule changes'] as const)('exchanges a Team’s App-managed private OpenID credentials through %s', async (scenario) => {
+    // The second Home is run by its owner, with its own private service.
+    const homeOrigin = scenario === 'secret replacement' ? 'https://api.happier.dev' : 'https://home.example.test';
     const appOrigin = 'https://app.example';
     const brokerOrigin = 'https://private.example';
     const issuer = 'https://id.example/realm';

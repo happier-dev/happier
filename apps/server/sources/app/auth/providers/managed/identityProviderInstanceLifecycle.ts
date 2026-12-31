@@ -1,4 +1,5 @@
 import { isHappierCloudCredentialDeployment, resolveConfiguredPublicServerUrl } from '@/app/serverUrls/effectiveServerUrls';
+import { isPrivateDeploymentBrokerConfigured } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
 import { sameBrokerOwnerV1 } from '@happier-dev/protocol/broker/brokerEntryV1';
 import { sameOidcBrokerSignInBinding, type OidcBrokerCredentialV1 } from '@happier-dev/protocol/identity/oidcBrokerV1';
 import { oauthCallbackUrl } from '@/app/oauth/oauthCallbackUrl';
@@ -502,7 +503,7 @@ export async function createIdentityProviderInstanceInTx(tx: Tx, input: Readonly
     if (brokerCredential ? (!input.brokerProviderId || !publicServerUrl
         || !sameBrokerOwnerV1(brokerCredential.owner, input.owner)
         || brokerCredential.returnUrl !== oauthCallbackUrl(publicServerUrl, input.brokerProviderId)
-        || input.secrets !== null || !isHappierCloudCredentialDeployment())
+        || input.secrets !== null || !isPrivateDeploymentBrokerConfigured(env))
         : input.brokerProviderId !== undefined) return { status: "invalid_document" };
     const reservedIds = new Set([
         ...resolveDeploymentProviderSnapshot(env).modules.map((module) => module.id.trim().toLowerCase()),
