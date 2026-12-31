@@ -163,28 +163,75 @@ export function createSettingsDeclarationAction(owner: SettingsDeclarationOwner)
     input: unknown;
     context?: ActionExecutorContext;
 }>) => Promise<SettingsDeclarationActionResult> {
+    function createDescriptorEvalCache(readHome?: () => Promise<HomeSettingsDeclarationRead>) {
+        const featureDecisions = new Map<FeatureId, Promise<boolean>>();
+        const pageUnavailable = new Map<string, Promise<ReturnType<typeof resolveSettingsPageGateUnavailableReason>>>();
+        let localDevMode: boolean | undefined;
+        let homeEntriesByKey: Promise<Map<string, Extract<HomeSettingsDeclarationRead, { ok: true }>['projection']['entries'][number]> | null> | undefined;
+
+        const isFeatureEnabled = (featureId: FeatureId): Promise<boolean> => {
+            let pending = featureDecisions.get(featureId);
+            if (!pending) {
+                pending = owner.isFeatureEnabled(featureId);
+                featureDecisions.set(featureId, pending);
+            }
+            return pending;
+        };
+
+        const readPageUnavailableReason = (pageId: string) => {
+            let pending = pageUnavailable.get(pageId);
+            if (!pending) {
+                pending = (async () => {
+                    const pageGate = owner.readPageGate(pageId);
+                    if (!pageGate) return undefined;
+                    const devModeEnabled = pageGate.requiresDevMode
+                        ? (localDevMode ??= owner.readLocalSettings().devModeEnabled)
+                        : false;
+                    return resolveSettingsPageGateUnavailableReason(pageGate, {
+                        devModeEnabled,
+                        host: owner.host,
+                        features: Object.fromEntries(await Promise.all(readSettingsPageGateFeatureIds(pageGate)
+                            .map(async featureId => [featureId, await isFeatureEnabled(featureId)] as const))),
+                    });
+                })();
+                pageUnavailable.set(pageId, pending);
+            }
+            return pending;
+        };
+
+        const readHomeEntry = async (key: string) => {
+            if (!readHome) return { ok: false as const };
+            homeEntriesByKey ??= readHome().then(result => {
+                if (!result.ok) return null;
+                const entries = new Map<string, Extract<HomeSettingsDeclarationRead, { ok: true }>['projection']['entries'][number]>();
+                for (const entry of result.projection.entries) {
+                    if (!entries.has(entry.key)) entries.set(entry.key, entry);
+                }
+                return entries;
+            });
+            const entries = await homeEntriesByKey;
+            return entries ? { ok: true as const, entry: entries.get(key) } : { ok: false as const };
+        };
+
+        return { isFeatureEnabled, readPageUnavailableReason, readHomeEntry };
+    }
+
     async function descriptor(pageId: string, ref: SettingRef, context?: ActionExecutorContext,
-        readHome?: () => Promise<HomeSettingsDeclarationRead>): Promise<SettingsDeclarationDescriptorV1> {
+        evalCache = createDescriptorEvalCache()): Promise<SettingsDeclarationDescriptorV1> {
         const declaration = readBuiltInSettingDeclarationV1(ref.anchor);
         const sensitive = ref.sensitive === true || ref.storage?.access === 'sensitive';
         const homeBinding = ref.storage?.scope === 'home' && ref.storage.kind === 'homeSettings' ? ref.storage : null;
-        const homeRead = homeBinding && !sensitive && readHome ? await readHome() : null;
-        const homeUnavailable = homeBinding ? !homeRead?.ok ? 'not_bound' as const
-            : homeSettingDeclarationUnavailable(homeBinding.key, homeRead.projection.entries.find(entry => entry.key === homeBinding.key)) : undefined;
+        const homeEntry = homeBinding && !sensitive ? await evalCache.readHomeEntry(homeBinding.key) : null;
+        const homeUnavailable = homeBinding ? !homeEntry?.ok ? 'not_bound' as const
+            : homeSettingDeclarationUnavailable(homeBinding.key, homeEntry.entry) : undefined;
         const domainReadAction = ref.storage?.scope === 'home' ? homeBinding ? 'home.settings.get' : 'follow.preferences.get'
             : ref.storage?.scope === 'team' ? ref.storage.kind === 'teamIdentityConnection' ? 'teams.identity.connections.list' : 'teams.get' : null;
         const ownerSurfaceAllowed = !domainReadAction || !context?.surface
             || getActionSpec(domainReadAction).surfaces[context.surface] === true;
-        const pageGate = owner.readPageGate(pageId);
-        const pageUnavailableReason = pageGate ? resolveSettingsPageGateUnavailableReason(pageGate, {
-            devModeEnabled: pageGate.requiresDevMode ? owner.readLocalSettings().devModeEnabled : false,
-            host: owner.host,
-            features: Object.fromEntries(await Promise.all(readSettingsPageGateFeatureIds(pageGate)
-                .map(async featureId => [featureId, await owner.isFeatureEnabled(featureId)] as const))),
-        }) : undefined;
+        const pageUnavailableReason = await evalCache.readPageUnavailableReason(pageId);
         const unavailableReason = !settingRendersOnHost(ref, owner.host) ? 'unsupported_host'
             : pageUnavailableReason ? pageUnavailableReason
-            : ref.featureId && !await owner.isFeatureEnabled(ref.featureId) ? 'feature_disabled'
+            : ref.featureId && !await evalCache.isFeatureEnabled(ref.featureId) ? 'feature_disabled'
             : ref.contribution && owner.canUseRuntimeContributions?.() !== true ? 'not_bound'
             : declaration?.storage?.prerequisite === 'ui_account_encryption_requirement'
                 && !owner.setClientEncryptionRequirement ? 'not_bound'
@@ -278,6 +325,7 @@ export function createSettingsDeclarationAction(owner: SettingsDeclarationOwner)
         const readHome = () => homeRead ??= owner.mutationServices?.executeSettingsOwnerAction
             ? readHomeSettingsDeclarationOwner(owner.mutationServices.executeSettingsOwnerAction, context ?? {}, currentOwner)
             : Promise.resolve({ ok: false as const, result: refuse('setting_not_bound') });
+        const evalCache = createDescriptorEvalCache(readHome);
         // Static device-local declarations do not acquire Account data or sign-in requirements.
         const localDeclaration = input && typeof input === 'object' && 'anchor' in input
             && readBuiltInSettingDeclarationV1(input.anchor)?.storage?.scope === 'local';
@@ -322,7 +370,7 @@ export function createSettingsDeclarationAction(owner: SettingsDeclarationOwner)
             ])(query).map(match => match.item.anchor)) : null;
             const selected = await Promise.all(refs
                 .filter(({ ref }) => !dedicatedAnchors.has(ref.anchor) && (!matchedAnchors || matchedAnchors.has(ref.anchor)))
-                .map(({ pageId, ref }) => descriptor(pageId, ref, context, readHome)));
+                .map(({ pageId, ref }) => descriptor(pageId, ref, context, evalCache)));
             return projectSettingsDeclarationDiscoveryV1(
                 selected.concat(dedicatedMachineBindings.filter(item => !matchedAnchors || matchedAnchors.has(item.anchor))), parsed,
             );
@@ -569,7 +617,7 @@ export function createSettingsDeclarationAction(owner: SettingsDeclarationOwner)
             return { ...refuse('setting_target_mismatch'), details: { targetKinds } };
         }
         if (actionId !== 'settings.invoke' && (ref.storage?.scope === 'team' || ref.storage?.scope === 'project') && !target) return { ...refuse('setting_target_required'), details: { targetKinds } };
-        const access = await descriptor(pageId, ref, context, readHome);
+        const access = await descriptor(pageId, ref, context, evalCache);
         const draft = target?.kind === 'public_profile_draft' ? owner.mutationServices?.publicProfileAtmosphereDraft : undefined;
         const isCurrent = () => !context?.signal?.aborted && owner.isCurrent?.() !== false && context?.isPluginSettingsIntentCurrent?.() !== false
             && (!ref.contribution || owner.canUseRuntimeContributions?.() === true)
