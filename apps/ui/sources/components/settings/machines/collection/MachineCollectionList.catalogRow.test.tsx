@@ -219,6 +219,14 @@ it('keeps a reporting Machine on one rail line while presence updates still arri
     const silentRow = screen.tree.findAll(node => typeof node.type !== 'string'
         && node.props.testID === `settings.machines.row.${profileId}.silent-machine` && 'title' in node.props)[0]!;
     expect(silentRow.props.subtitle).toBeUndefined();
+    // One glyph size gives the column one text edge: the Overview, the pages under it and every Machine.
+    const { Icon } = await import('@/components/ui/icons/Icon');
+    const { HAPPIER_COLLECTION_LIST_METRICS } = await import('@happier-dev/plugin-ui/presentation');
+    const glyphSizes = Object.fromEntries(['settings.machines.rail.all', 'settings.machines.defaults', 'settings.machines.updates',
+        'settings.machines.activity', 'settings.machines.presets', `settings.machines.row.${profileId}.silent-machine`]
+        .map(testID => [testID, screen.tree.findAll(node => node.props.testID === testID)[0]
+            ?.findAll(node => node.type === Icon)[0]?.props.size]));
+    expect(new Set(Object.values(glyphSizes)), JSON.stringify(glyphSizes)).toEqual(new Set([HAPPIER_COLLECTION_LIST_METRICS.rowGlyph]));
     // The full rail owns section presence, fleet attention, Pool lifecycle and the Updates badge.
     // A row must add no singleton presence reader; released setup attachments do not count as live work.
     expect(liveSubscriptions.size).toBe(4);

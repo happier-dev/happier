@@ -1,8 +1,5 @@
 import * as React from 'react';
 import { useUnistyles } from 'react-native-unistyles';
-import {
-  HappierCollectionListMark,
-} from '@happier-dev/plugin-ui/presentation';
 
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { Icon } from '@/components/ui/icons/Icon';
@@ -41,14 +38,7 @@ export const ProjectSourcesRail = React.memo(function ProjectSourcesRail(
 ) {
   const projectSourceDraftTitle = useCollectionDraftTitle();
   const { theme } = useUnistyles();
-  const mark = React.useCallback(
-    () => (
-      <HappierCollectionListMark>
-        <Icon name="git-branch" size={18} color={theme.colors.text.secondary} />
-      </HappierCollectionListMark>
-    ),
-    [theme.colors.text.secondary],
-  );
+  const mark = <Icon name="git-branch" color={theme.colors.text.secondary} />;
   return (
     <CollectionList
       testID="projects.sources.rail"
@@ -84,7 +74,7 @@ export const ProjectSourcesRail = React.memo(function ProjectSourcesRail(
           testID="projects.sources.rail.draft"
           titles={projectSourceDraftTitle}
           placeholder={t('projects.sources.new')}
-          mark={mark()}
+          mark={mark}
         />
       ) : null}
       {props.loading ? <CollectionSkeletonRows count={6} rowRole="catalogRow" /> : null}
@@ -116,7 +106,7 @@ export const ProjectSourcesRail = React.memo(function ProjectSourcesRail(
                 title={source.name}
                 // The Team closes the second line, so the name keeps the title line whole (design review 11-19 F1).
                 subtitle={describeProjectSourceRow(source, { team })}
-                icon={mark()}
+                icon={mark}
                 selected={props.selectedId === source.id}
                 onPress={() => props.onSelect(source.id)}
               />

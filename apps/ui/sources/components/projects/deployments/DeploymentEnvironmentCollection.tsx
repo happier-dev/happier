@@ -4,7 +4,6 @@ import { useDeploymentPlatformTargetTitles } from './DeploymentPlatformTargetShe
 import { keepNamesWhole } from '@/utils/text/keepNamesWhole';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { HappierCollectionListMark } from '@happier-dev/plugin-ui/presentation';
 import type { DeploymentEnvironmentCollectionV1 } from '@happier-dev/deployments/contracts/v1';
 
 import { ICON_SIZE, Icon } from '@/components/ui/icons/Icon';
@@ -137,11 +136,7 @@ export const DeploymentEnvironmentCollection = React.memo(
             testID="project-deployments.rail.draft"
             titles={draftTitle}
             placeholder={t('projects.deployments.newEnvironment')}
-            mark={
-              <HappierCollectionListMark>
-                <Icon name="plus" size={18} color={theme.colors.text.secondary} />
-              </HappierCollectionListMark>
-            }
+            mark={<Icon name="plus" color={theme.colors.text.secondary} />}
           />
         ) : null}
         {environmentRows.map(renderRow)}
