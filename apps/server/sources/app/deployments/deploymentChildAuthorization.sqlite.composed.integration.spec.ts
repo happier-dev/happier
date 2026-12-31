@@ -16271,6 +16271,26 @@ describe('deployment children retain their controller Action authority', () => {
         expect(await read(archive.id)).not.toBeNull();
     });
 
+    it('restricts candidate folder custody to the admitted Artifact, builder and runtime', async () => {
+        const f = await fixture('team', 'account', { separateBuilderCustodian: true });
+        const verified = await f.verify();
+        const admitted = verified?.deploymentChildAdmission;
+        if (!admitted) throw new Error('Expected the admitted activation child');
+        const origin = { environmentId: f.environment.id, deploymentId: f.input.contentArtifactId,
+            holderMachineId: f.builder.id, holderInstallationId: f.builder.installationId,
+            candidateFolder: { sha256: 'a'.repeat(64) } };
+        const open = (machineId: string, archive = origin) => readDeploymentChildMachineReadInTx(db, admitted, machineId, {}, archive);
+
+        expect(await open(f.builder.id)).toMatchObject({ machineId: f.builder.id, actorAccountId: f.account.id, archiveOrigin: origin });
+        expect(await open(f.member.id)).toMatchObject({ machineId: f.member.id, actorAccountId: f.account.id, archiveOrigin: origin });
+        expect(await open(f.controller.id)).toBeNull();
+        expect(await open(f.controller.id, { ...origin, holderMachineId: f.controller.id,
+            holderInstallationId: f.controller.installationId })).toBeNull();
+        expect(await open(f.builder.id, { ...origin, holderInstallationId: f.controller.installationId })).toBeNull();
+        const different = await f.content('deployment-receipt.v1');
+        expect(await open(f.builder.id, { ...origin, deploymentId: different.contentArtifactId })).toBeNull();
+    });
+
     it('opens only the exact initial child codec under the retained controller proof', async () => {
         for (const credential of ['account', 'api'] as const) {
             const f = await fixture('team', credential);

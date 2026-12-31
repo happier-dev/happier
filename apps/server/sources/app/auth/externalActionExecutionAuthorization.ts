@@ -9306,10 +9306,11 @@ export async function verifyExternalActionMachineRpcExecution(
     }
     if (execution.deploymentChildExecution) {
         const packet = execution.deploymentChildExecution;
+        const machineId = request.method.slice(0, separator);
         const method = request.method.slice(separator + 1);
         const effect = readDeploymentArchiveRpcEffectV1(method);
         if (separator < 1 || !effect || effect !== execution.effectActionId || !packet.archiveOrigin
-            || method === RPC_METHODS.DAEMON_FILESYSTEM_DOWNLOAD && request.method.slice(0, separator) !== packet.archiveOrigin.holderMachineId
+            || method === RPC_METHODS.DAEMON_FILESYSTEM_DOWNLOAD && machineId !== packet.archiveOrigin.holderMachineId
             || execution.deploymentChildRouting || request.paramsPresent !== undefined || request.paramsDigest !== undefined
             || request.event !== undefined && request.event !== SOCKET_RPC_EVENTS.CALL
             || request.workspaceSyncSourceRouting || request.workspaceSyncTargetRouting || request.workspaceSyncSourceWriterTargetRouting
@@ -9319,8 +9320,8 @@ export async function verifyExternalActionMachineRpcExecution(
             method: packet.method, requestId: packet.requestId, paramsPresent: packet.paramsPresent, paramsDigest: packet.paramsDigest,
             resolveCurrentSessionMachine: request.resolveCurrentSessionMachine });
         const routing = packet.externalActionExecution.deploymentChildRouting;
-        if (!source || !routing || (routing.kind !== 'member' && routing.kind !== 'build')
-            || routing.kind === 'member' && routing.phase === 'cleanup'
+        if (!source || !routing
+            || packet.archiveOrigin.candidateFolder && method !== RPC_METHODS.DAEMON_FILESYSTEM_DOWNLOAD && machineId !== routing.machineId
             || execution.installationId !== routing.installationId || !sameStrictJsonValue(execution.target, source.target)
             || request.originalActionEnvelope && !isExternalActionAuthorizationBoundToEnvelope(binding, {
                 actionId: binding.actionId, machineId: binding.machineId, envelope: request.originalActionEnvelope })) return null;
@@ -9336,7 +9337,7 @@ export async function verifyExternalActionMachineRpcExecution(
         // The Source grants this exact holder to the original requester. Installed
         // custody signs the finite phase, without borrowing that requester's identity.
         if (!source.deploymentChildAdmission) return null;
-        const destination = await readDeploymentChildMachineReadInTx(db, source.deploymentChildAdmission, request.method.slice(0, separator), {
+        const destination = await readDeploymentChildMachineReadInTx(db, source.deploymentChildAdmission, machineId, {
             authenticationAuthority: source.effectiveAuthority, authenticationEvidence: source.principal.authenticationEvidence }, packet.archiveOrigin);
         if (!destination) return null;
         return { ...source, effectActionId: effect, deploymentChildCodecAdmission: destination.codecAdmission, deploymentChildSigner: { machineId: routing.machineId,

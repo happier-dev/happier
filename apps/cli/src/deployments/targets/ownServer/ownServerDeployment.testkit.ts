@@ -513,8 +513,12 @@ else if (args[0] === 'image' && args[1] === 'inspect') {
         withStateLock(current => {
             for (const entry of manifest) {
                 const configuration = fs.readFileSync(path.join(unpacked, entry.Config));
-                const image = imageFor('sha256:' + hash(configuration), current);
+                const configDigest = 'sha256:' + hash(configuration);
+                const image = imageFor(configDigest, current) ?? current.archiveImages?.[configDigest];
                 if (!image) throw new Error('fixture_unregistered_build_image');
+                current.images[image.image.registryReference] = image;
+                current.images[configDigest] = image;
+                current.images[image.nativeId] = image;
                 for (const tag of entry.RepoTags || []) current.tags[tag] = image.image.registryReference;
             }
         });
@@ -1219,7 +1223,7 @@ else throw new Error('fixture_unexpected_docker_command:' + JSON.stringify(args)
     await chmod(executablePath, 0o755);
 
     async function registerImage(service: string, revision: string, options?: Readonly<{
-        volumes?: readonly string[]; registryReferences?: readonly string[]; containerd?: boolean;
+        volumes?: readonly string[]; registryReferences?: readonly string[]; containerd?: boolean; archiveLoadOnly?: boolean;
     }>) {
         const imageDirectory = join(directory, `image-${service}-${revision}`);
         // Composed journeys may register the same service/revision more than once
@@ -1246,7 +1250,12 @@ else throw new Error('fixture_unexpected_docker_command:' + JSON.stringify(args)
             nativeId: options?.containerd ? image.manifestDigest : `sha256:${createHash('sha256').update(`native-store:${service}:${revision}`).digest('hex')}`,
             manifest: manifestBytes.toString('utf8'), configuration: config.toString('utf8') };
         const state = JSON.parse(await readFile(statePath, 'utf8')) as { images: Record<string, DockerImageFixture>;
-            tags: Record<string, string>; registryManifests?: Record<string, string> };
+            tags: Record<string, string>; registryManifests?: Record<string, string>; archiveImages?: Record<string, DockerImageFixture> };
+        if (options?.archiveLoadOnly) {
+            state.archiveImages = { ...state.archiveImages, [image.configDigest]: fixture };
+            await writeState(state);
+            return image;
+        }
         state.images[reference] = fixture;
         state.images[image.configDigest] = fixture;
         state.images[fixture.nativeId] = fixture;

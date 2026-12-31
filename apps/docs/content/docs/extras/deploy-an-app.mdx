@@ -1274,6 +1274,10 @@ use the resulting WorkspaceRef in the Environment Create Action's folder
 definition. Run Deploy and check review for the file count, total size and
 excluded paths, including any listed as unsupported file types. A Git worktree
 includes tracked and nonignored working files.
+For Own server, choose the Machine that holds the folder under **Builds on**.
+If the Environment runs on other Machines, each one receives the reviewed folder
+files that Compose resolves locally, including files used by relative bind mounts.
+Bring the build Machine online if Deploy names it as offline.
 Only the person who added the folder can deploy this app. For others to deploy it too, put it in a repository.
 
 A plain folder follows its `.gitignore` files. To include files beginning with

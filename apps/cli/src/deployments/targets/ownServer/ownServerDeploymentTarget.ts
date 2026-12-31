@@ -201,6 +201,7 @@ export type OwnServerDeploymentRuntimeAcquisition = Readonly<{
         currentDomainEdgeObservation?: CurrentDomainEdgeObservation;
         readHealthAlertSource?: PluginRuntimeRegistryLease['registry']['readHealthAlertSource'];
         source: DeploymentSourceAdmissionForHost;
+        publishFolderSnapshot?(source: import('@happier-dev/plugin-sdk').DeploymentSourceMaterializationV1): Promise<NonNullable<DeploymentOwnServerContentV1['folderSnapshot']>>;
         secrets: Omit<Parameters<typeof prepareEnvironmentSecretBindingsForLaunch>[0],
             'environmentId' | 'machineId' | 'installationId' | 'phase' | 'bindings' | 'assertCurrent'>;
         /** Review-only fact. Launch opens the route under the accepted Receipt. */

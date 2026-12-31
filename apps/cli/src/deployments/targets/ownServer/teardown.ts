@@ -29,7 +29,7 @@ import type { OwnServerDeploymentReceipt, OwnServerDeploymentTargetHostInput } f
 import { readOwnServerAdoptedComposeIdentity, resolveOwnServerDeploymentIdentityForHost } from './paths';
 import { resolveEnvironmentComposeProjectName } from '@/workspaces/projectSetup/projectNativeResolution';
 import { projectOwnServerEnvironmentRemovalArchiveOrigins, retireEmptyOwnServerDeploymentEnvironment } from './releaseRetention';
-import { retireOwnServerImageArchiveOriginsForHost } from './releaseProvenance';
+import { retireOwnServerFolderSnapshotsForHost, retireOwnServerImageArchiveOriginsForHost } from './releaseProvenance';
 import { createDeploymentLiveReferencesForHost } from '../../readReceiptForHost';
 import { requireOpenedDeploymentEnvironmentForHost } from '../../readEnvironmentForHost';
 import { projectDeploymentException } from '../../deploymentFailure';
@@ -290,11 +290,11 @@ export function createOwnServerTeardownForHost(host: Host) {
             const scopedProjects = activation ? new Set([activation.projectName]) : projects;
             const readContainers = () => readTeardownContainers(scopedProjects, run, activation);
             type BoundaryRequest = Parameters<DeploymentTeardownBoundary['observe']>[0];
-            const removesImages = (operation: BoundaryRequest) => request.input.removeEnvironment === true && operation.step === 'removeTarget';
+            const deletesEnvironment = (operation: BoundaryRequest) => request.input.removeEnvironment === true && operation.step === 'removeTarget';
             const readImages = () => readNativeComposeDeploymentImageReferences(identity.environmentInstanceId, run);
             const observe: (operation: BoundaryRequest, imageCleanup?: { reason?: string }) => ReturnType<DeploymentTeardownBoundary['observe']>
                 = async (operation, imageCleanup) => {
-                    if (!operation.resources.length && !removesImages(operation)) return { kind: 'proved', resources: [] };
+                    if (!operation.resources.length && !deletesEnvironment(operation)) return { kind: 'proved', resources: [] };
                     const proved = async (reason?: string) => {
                         // This boundary is reached only by accepted teardown, including
                         // remote already-absent observation; preview has its own reader.
@@ -302,7 +302,7 @@ export function createOwnServerTeardownForHost(host: Host) {
                             homeServerIdentityId: identity.homeServerIdentityId, environmentId: operation.environmentId,
                         });
                         let archiveWarning: string | null = null;
-                        if (removesImages(operation)) {
+                        if (deletesEnvironment(operation)) {
                             // Delete retires this member's holder archives under the same accepted
                             // teardown child; the retention owner selects the origins from headers.
                             archiveWarning = await retireOwnServerImageArchiveOriginsForHost({
@@ -311,6 +311,11 @@ export function createOwnServerTeardownForHost(host: Host) {
                                     teardownDeploymentId: operation.deploymentId, liveReferences }),
                                 assertCurrent: runtime.assertCurrent,
                             });
+                            const folderWarning = await retireOwnServerFolderSnapshotsForHost({
+                                deploymentRoot: runtime.deploymentRoot, environmentInstanceId: identity.environmentInstanceId,
+                                deploymentId: operation.deploymentId, assertCurrent: runtime.assertCurrent,
+                            });
+                            archiveWarning ??= folderWarning;
                             try {
                                 await retireEmptyOwnServerDeploymentEnvironment({
                                     deploymentRoot: runtime.deploymentRoot, environmentInstanceId: identity.environmentInstanceId,
@@ -361,7 +366,7 @@ export function createOwnServerTeardownForHost(host: Host) {
                         }
                     }
                     if (await observeOwnServerTeardownVolumes({ resources: operation.resources, run }) === 'needed') return { kind: 'needed' };
-                    if (removesImages(operation) && imageCleanup === undefined) {
+                    if (deletesEnvironment(operation) && imageCleanup === undefined) {
                         const references = await readImages();
                         if (references === null) return proved('image_observation_unavailable');
                         if (references.length) return { kind: 'needed' };
@@ -411,7 +416,7 @@ export function createOwnServerTeardownForHost(host: Host) {
                                 reason: networkFailure };
                             const volumeFailure = await settleOwnServerTeardownVolumes({ resources: operation.resources, run });
                             if (volumeFailure) return volumeFailure;
-                            if (!removesImages(operation)) return await observe(operation);
+                            if (!deletesEnvironment(operation)) return await observe(operation);
                             const references = await readImages();
                             const reason = references === null ? 'image_observation_unavailable'
                                 : await removeNativeComposeDeploymentImageReferences(references, run);

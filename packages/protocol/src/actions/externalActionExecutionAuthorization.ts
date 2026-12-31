@@ -385,7 +385,8 @@ function machineRpcRequestBytes(request: MachineRpcRequest, payloadProof?: Reado
     const routing = controllerProof.externalActionExecution.deploymentChildRouting;
     const separator = request.method.indexOf(':');
     const method = request.method.slice(separator + 1);
-    const archivePhase = routing && routing.kind !== 'dataRole' && routing.kind !== 'review' && routing.kind !== 'prepare'
+    const archivePhase = routing && routing.kind !== 'dataRole' && routing.kind !== 'prepare'
+      && (routing.kind !== 'review' || controllerProof.archiveOrigin?.candidateFolder)
       && !(routing.kind === 'member' && routing.phase === 'cleanup')
       && readDeploymentArchiveRpcEffectV1(method) === request.effectActionId;
     const referenceInventory = (routing?.kind === 'review' || routing?.kind === 'member' && routing.phase !== 'cleanup')

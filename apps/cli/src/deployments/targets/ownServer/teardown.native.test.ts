@@ -255,7 +255,7 @@ it('prepares the existing receiptless removal when a PR closes before its first 
 });
 
 // The canonical executable Docker fixture uses a POSIX shebang.
-it.skipIf(process.platform === 'win32').each((['local-remove-environment', 'local-remove-with-promotion', 'local-image-in-use', 'local-native', 'adopted-managed', 'adopted-managed-after-partial-rollout', 'adopted-target-replay', 'adopted-before-first-deploy', 'adopted-wrong-engine', 'local-telemetry-relay', 'remote-already-absent', 'remote-fleet-absent', 'remote-native', 'remote-retry', 'remote-reconcile', 'remote-unknown', 'remote-caddy', 'remote-caddy-primary', 'remote-caddy-primary-reconcile', 'remote-caddy-after-tunnel-retirement', 'remote-caddy-other-endpoint', 'remote-observation-denied', 'never-deployed', 'other-link', 'missing-tool', 'engine-unreachable', 'observation-denied', 'removal-denied'] as const
+it.skipIf(process.platform === 'win32').each((['local-remove-environment', 'local-remove-cancelled-review', 'local-remove-with-promotion', 'local-image-in-use', 'local-native', 'adopted-managed', 'adopted-managed-after-partial-rollout', 'adopted-target-replay', 'adopted-before-first-deploy', 'adopted-wrong-engine', 'local-telemetry-relay', 'remote-already-absent', 'remote-fleet-absent', 'remote-native', 'remote-retry', 'remote-reconcile', 'remote-unknown', 'remote-caddy', 'remote-caddy-primary', 'remote-caddy-primary-reconcile', 'remote-caddy-after-tunnel-retirement', 'remote-caddy-other-endpoint', 'remote-observation-denied', 'never-deployed', 'other-link', 'missing-tool', 'engine-unreachable', 'observation-denied', 'removal-denied'] as const
 ).filter(scenario => scenario !== 'local-telemetry-relay' || process.platform === 'linux'))(
     'settles native teardown truthfully: %s', async scenario => {
         const adopted = scenario.startsWith('adopted-');
@@ -280,7 +280,9 @@ it.skipIf(process.platform === 'win32').each((['local-remove-environment', 'loca
         const reconcile = scenario === 'remote-reconcile' || scenario === 'remote-caddy-primary-reconcile';
         const imageInUse = scenario === 'local-image-in-use';
         // FLEET-REPLAY-1123 cut 52: a reviewed Delete left four holder archives (115 MB) behind.
-        const holdsArchives = scenario === 'local-remove-environment' || scenario === 'local-remove-with-promotion';
+        const cancelledReview = scenario === 'local-remove-cancelled-review';
+        const removesLocalEnvironment = scenario === 'local-remove-environment' || cancelledReview;
+        const holdsArchives = removesLocalEnvironment || scenario === 'local-remove-with-promotion';
         const removesEnvironment = holdsArchives || imageInUse || caddyPrimary || telemetryRelay || adoptedManaged;
         const auditsImages = holdsArchives || imageInUse || scenario === 'local-native';
         if (remote) environment.environment.controllerMachineId = 'controller-machine';
@@ -534,6 +536,26 @@ it.skipIf(process.platform === 'win32').each((['local-remove-environment', 'loca
                                 pinned: await seed('home', environment.environment.id, pinnedOrigin.id),
                             } : {}) });
                     }
+                    if (removesLocalEnvironment) {
+                        const bytes = 'synthetic private folder bytes';
+                        const sha256 = createHash('sha256').update(bytes).digest('hex');
+                        // Cancellation can leave a completed copy before its candidate has a receipt.
+                        const artifactId = cancelledReview ? 'cancelled-review-content' : prior.deployment.contentArtifactId;
+                        const snapshot = resolveOwnServerImageArchivePathForHost({ deploymentRoot: identity.deploymentRoot,
+                            environmentInstanceId: identity.environmentInstanceId, deploymentId: artifactId,
+                            candidateFolder: true }, sha256);
+                        await mkdir(snapshot.rootPath, { recursive: true });
+                        await writeFile(snapshot.path, bytes);
+                        if (cancelledReview) await symlink(foreignEmptyDirectory, join(snapshot.rootPath, 'foreign'), 'dir');
+                        if (!cancelledReview) prior.content = DeploymentOwnServerContentV1Schema.parse({ ...prior.content,
+                            buildMachineId: 'builder', sourceIntent: { kind: 'folder', workspaceId: 'fixture-folder',
+                                manifestFingerprint: 'sha256:' + 'c'.repeat(64), fileCount: 1, totalBytes: bytes.length,
+                                excludedPaths: [], compose: { path: 'compose.yaml', services: ['web'], profiles: [] } },
+                            folderSnapshot: { holder: { serverId: 'home', machineId: 'builder', installationId: 'builder-installation',
+                                ...snapshot }, sha256, sizeBytes: bytes.length },
+                        });
+                        archives.folderSnapshot = snapshot.path;
+                    }
                     if (imageInUse) {
                         keptSource = join(environmentRoot, 'builds', 'kept', 'runtime-data');
                         await mkdir(join(keptSource, '..'), { recursive: true });
@@ -776,7 +798,10 @@ it.skipIf(process.platform === 'win32').each((['local-remove-environment', 'loca
             }
             if (docker) {
                 if (environmentRoot && emptyRelease && foreignEmptyDirectory) {
-                    if (scenario === 'local-remove-environment') {
+                    if (removesLocalEnvironment) {
+                        await expect(readFile(archives.abandoned!)).rejects.toMatchObject({ code: 'ENOENT' });
+                        await expect(readFile(archives.folderSnapshot!), 'Environment Delete must remove the private runner copy')
+                            .rejects.toMatchObject({ code: 'ENOENT' });
                         await expect(readdir(environmentRoot)).rejects.toMatchObject({ code: 'ENOENT' });
                     } else if (scenario === 'local-remove-with-promotion') {
                         await expect(readdir(emptyRelease)).rejects.toMatchObject({ code: 'ENOENT' });
@@ -787,7 +812,7 @@ it.skipIf(process.platform === 'win32').each((['local-remove-environment', 'loca
                     await expect(readdir(foreignEmptyDirectory)).resolves.toEqual([]);
                 }
                 for (const [name, path] of Object.entries(archives)) {
-                    if (name === 'abandoned') await expect(readFile(path)).rejects.toMatchObject({ code: 'ENOENT' });
+                    if (name === 'abandoned' || name === 'folderSnapshot') await expect(readFile(path)).rejects.toMatchObject({ code: 'ENOENT' });
                     else await expect(readFile(path, 'utf8')).resolves.toMatch(/^archive /u);
                 }
                 if (retainedImages && foreignEnvironmentTag) {

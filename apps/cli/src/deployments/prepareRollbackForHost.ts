@@ -30,6 +30,7 @@ export async function prepareRollbackForHost(request: Readonly<{
     // Keep provenance, not the previous approval, its person or observed outcomes: the new receipt names who rolled back. Native
     // review still proves this candidate against the selected retained content.
     const { ownServer: _priorReview, actor: _priorActor, ...provenance } = retained.content;
+    if ('folderSnapshot' in provenance) delete provenance.folderSnapshot;
     const content = DeploymentContentV1Schema.parse({ ...provenance, ...deploymentSecretMarkForEnvironment(secretAnchor), machines: link.machines,
         // Keep the selected provider identity, but start a new traffic change.
         // The retained deployment is supplied separately as priorDeployment.

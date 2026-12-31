@@ -48,6 +48,7 @@ import { createNativeComposeLifecycle } from '@/daemon/local/services/launch/nat
 import { resolveOwnServerDeploymentIdentityForHost, resolveOwnServerDeploymentRootForHost } from './paths';
 import { resolveOwnServerImageArchivePathForHost } from './releaseProvenance';
 import { createDeploymentImageArchiveCopyForHost } from './imageArchiveCopy';
+import { openDeploymentFolderSnapshot, publishDeploymentFolderSnapshot } from './folderSnapshot';
 import { createOwnServerNativeRuntime } from './nativeRuntime';
 import { acquirePrivateServiceReferenceForwardForHost, observePrivateServiceReferenceAddressesForHost, resolvePrivateServiceReferenceMaterialForHost } from './privateServiceReference';
 import { createServiceReferenceForwardCustody, releaseRemovedServiceReferenceForwards } from './serviceReferenceForwardCustody';
@@ -124,7 +125,8 @@ const refuse = (code: string, details?: unknown, failureCause?: ActionFailureCau
 export function createOwnServerDeploymentRuntimeForHost(host: OwnServerDeploymentRuntimeHostInput): OwnServerDeploymentRuntime {
     const readSecretAdmission = host.readEnvironmentSecretLaunchAdmission ?? readEnvironmentSecretLaunchAdmissionForHost;
     async function acquire(request: Pick<OwnServerDeploymentRuntimeRequest, 'actionId' | 'context' | 'executionRole'> & Readonly<{
-        input: Pick<OwnServerDeploymentRuntimeRequest['input'], 'serverId' | 'environmentId' | 'targetLinkId'>;
+        input: Pick<OwnServerDeploymentRuntimeRequest['input'], 'serverId' | 'environmentId' | 'targetLinkId'>
+            & Partial<Pick<OwnServerDeploymentRuntimeRequest['input'], 'contentArtifactId'>>;
     }> & (Pick<OwnServerDeploymentRuntimeRequest, 'materialization'> | Readonly<{
         sourceIntent?: DeploymentSourceIntentV1;
         sha?: string;
@@ -191,8 +193,13 @@ export function createOwnServerDeploymentRuntimeForHost(host: OwnServerDeploymen
             let captured: Awaited<ReturnType<typeof readDeploymentSourceIntentForHost>> | undefined;
             let secretAdmission: OwnServerSecretLaunchAdmission | undefined;
             try {
-                const retainedFolder = content?.sourceIntent.kind === 'folder' && snapshot.retainedFolderSource
-                    ? content.sourceIntent : undefined;
+                const folderIntent = content?.sourceIntent.kind === 'folder' ? content.sourceIntent : undefined;
+                const retainedFolder = folderIntent && snapshot.retainedFolderSource
+                    && (request.actionId !== 'deployments.deploy' || requestedMaterialization?.kind === 'restoration'
+                        || snapshot.retainedFolderSource.sources.some(source => source.role === 'runtime'
+                            && source.machineId === host.machineId && source.installationId === identity.installationId
+                            && source.manifestFingerprint === folderIntent.manifestFingerprint))
+                    ? folderIntent : undefined;
                 const rootIdentity = await resolveOwnServerDeploymentIdentityForHost({
                     happierHomeDir: configuration.happyHomeDir, serverId: host.serverId, environmentId: environment.environment.id });
                 const openRetainedFolder = async (sourceIntent: NonNullable<typeof retainedFolder>) => {
@@ -226,12 +233,34 @@ export function createOwnServerDeploymentRuntimeForHost(host: OwnServerDeploymen
                     }
                     return { sourceIntent, folderExport, assertSourceCurrent: assertAuthority };
                 };
+                const nativeArchiveCopy = () => createDeploymentImageArchiveCopyForHost({ credentials: host.credentials,
+                    deploymentRoot: rootIdentity.deploymentRoot, finiteTransferAccountId: host.finiteTransferAccountId,
+                    resolveServerFeaturesSnapshot: host.resolveServerFeaturesSnapshot,
+                    credentialProfileId: host.credentialProfileId ?? refuse('filesystem_transfer_custody_required'),
+                    serverId: rootIdentity.homeServerIdentityId, serverHttpBaseUrl: host.serverHttpBaseUrl,
+                    machineId: host.machineId, installationId: identity.installationId });
+                const openCandidateFolder = async (sourceIntent: NonNullable<typeof folderIntent>,
+                    folderSnapshot: NonNullable<DeploymentOwnServerContentV1['folderSnapshot']>) => {
+                    const contentArtifactId = request.input.contentArtifactId;
+                    if (!contentArtifactId || folderSnapshot.holder.serverId !== rootIdentity.homeServerIdentityId) return refuse('target_mismatch');
+                    const folderExport = await openDeploymentFolderSnapshot({ snapshot: folderSnapshot, signal,
+                        placement: { ...rootIdentity, deploymentId: contentArtifactId }, environmentId: request.input.environmentId,
+                        manifestFingerprint: sourceIntent.manifestFingerprint,
+                        isHolder: folderSnapshot.holder.machineId === host.machineId
+                            && folderSnapshot.holder.installationId === identity.installationId,
+                        copy: destination => nativeArchiveCopy()({ archive: folderSnapshot, candidateFolder: true, destination,
+                            context: request.context, signal, assertCurrent: assertAuthority }) });
+                    return { sourceIntent, folderExport, assertSourceCurrent: assertAuthority };
+                };
                 const repoOnlyBackup = content !== undefined && (request.actionId === 'deployments.backups.inventory'
                     || request.actionId === 'deployments.backups.verify'
                     || request.actionId === 'deployments.backups.prune');
                 const capturedSource = captured = repoOnlyBackup
                     ? { sourceIntent: content.sourceIntent, folderExport: undefined, assertSourceCurrent: assertAuthority }
-                    : retainedFolder ? await openRetainedFolder(retainedFolder) : await readDeploymentSourceIntentForHost({ host: { ...host, signal, assertAuthority,
+                    : retainedFolder ? await openRetainedFolder(retainedFolder)
+                    : request.actionId === 'deployments.deploy' && folderIntent && content?.folderSnapshot
+                        ? await openCandidateFolder(folderIntent, content.folderSnapshot)
+                        : await readDeploymentSourceIntentForHost({ host: { ...host, signal, assertAuthority,
                         ...(snapshot.requirePublishedCommit ? { resolveRepositoryRef: (repository, ref, context) => resolveScmHostingRefForHost({
                             repository, ref, context, acquireRuntimeRegistryLease: host.acquirePluginRuntimeRegistryLease,
                             executeSourceReadAction: (action, input, current) => executeScmSourceReadForRequester(undefined, action, input, current) }) } : {}) },
@@ -546,6 +575,12 @@ export function createOwnServerDeploymentRuntimeForHost(host: OwnServerDeploymen
                             context: request.context, signal, isCurrent: () => !released });
                     },
                     assertCurrent, assertSourceCurrent, settleNative,
+                    ...('stageContent' in request && capturedSource.folderExport ? {
+                        publishFolderSnapshot: source => publishDeploymentFolderSnapshot({
+                            placement: { ...rootIdentity, deploymentId: materializationId },
+                            holder: { serverId: homeServerIdentityId, machineId: host.machineId, installationId: identity.installationId },
+                            source, signal, assertCurrent }),
+                    } : {}),
                     async copyDeploymentImageArchive(copy: Parameters<NonNullable<OwnServerDeploymentRuntimeAcquisition['copyDeploymentImageArchive']>>[0]) {
                         const archive = selectedArchives.find(candidate => isDeepStrictEqual(candidate, copy.archive));
                         if (!archive || !host.credentialProfileId) throw new PluginError({ code: 'filesystem_transfer_custody_required',
@@ -561,11 +596,7 @@ export function createOwnServerDeploymentRuntimeForHost(host: OwnServerDeploymen
                         const destination = resolveOwnServerImageArchivePathForHost({ deploymentRoot,
                             environmentInstanceId, deploymentId: materializationId,
                             ...(restorationForDeploymentId === undefined ? {} : { restorationForDeploymentId }) }, archive.sha256);
-                        return await createDeploymentImageArchiveCopyForHost({ credentials: host.credentials,
-                            deploymentRoot, finiteTransferAccountId: host.finiteTransferAccountId,
-                            resolveServerFeaturesSnapshot: host.resolveServerFeaturesSnapshot,
-                            credentialProfileId: host.credentialProfileId, serverId: homeServerIdentityId,
-                            serverHttpBaseUrl: host.serverHttpBaseUrl, machineId: host.machineId, installationId: identity.installationId })({
+                        return await nativeArchiveCopy()({
                             archive, destination, context: request.context, signal: copySignal, assertCurrent: assertCopyCurrent });
                     },
                     async release() {

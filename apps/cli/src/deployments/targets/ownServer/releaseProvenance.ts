@@ -1,7 +1,7 @@
 import { constants } from 'node:fs';
 import { chmod, copyFile, lstat, mkdir, open, readdir, realpath } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
-import { basename, join, posix, relative, win32 } from 'node:path';
+import { basename, dirname, join, posix, relative, win32 } from 'node:path';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { OwnServerDeploymentImageArchiveV1 } from '@happier-dev/deployments/contracts/v1';
 import { readNativeComposeArchiveTransportIdentity, verifyNativeComposeImageArchive,
@@ -14,7 +14,9 @@ import { withConfinedWorkspaceSyncParent } from '@/workspaces/sync/workspaceSync
 import type { PreparedFilesystemReadFile } from '@/machines/transfer/preparedFilesystemTransferScope';
 import { readOwnServerDeploymentEnvironmentIdForHost, resolveOwnServerDeploymentEnvironmentInstanceIdForHost } from './paths';
 
-type ArchivePlacement = Pick<DeploymentSourceAdmissionForHost, 'deploymentRoot' | 'environmentInstanceId' | 'deploymentId' | 'restorationForDeploymentId'>;
+type ArchivePlacement = Pick<DeploymentSourceAdmissionForHost, 'deploymentRoot' | 'environmentInstanceId' | 'deploymentId' | 'restorationForDeploymentId'>
+    & Readonly<{ candidateFolder?: true }>;
+const archiveDirectory = (placement: ArchivePlacement) => placement.candidateFolder ? 'folder-snapshots' : 'image-archives';
 type ArchiveAdmission = ArchivePlacement & Pick<DeploymentSourceAdmissionForHost, 'machineId' | 'installationId'>;
 
 function identityMismatch(): never {
@@ -37,7 +39,7 @@ export function resolveOwnServerImageArchivePathForHost(admission: ArchivePlacem
 
 function resolveArchiveRoot(admission: ArchivePlacement): string {
     resolveDeploymentSourcePathForHost(admission);
-    return join(admission.deploymentRoot, admission.environmentInstanceId, 'image-archives',
+    return join(admission.deploymentRoot, admission.environmentInstanceId, archiveDirectory(admission),
         admission.restorationForDeploymentId ?? admission.deploymentId);
 }
 
@@ -82,11 +84,11 @@ async function verifyArchiveRoot(admission: ArchivePlacement, sha256: string) {
     return { rootPath, path: join(rootPath, `${sha256}.tar`) };
 }
 
-async function verifyArchiveDirectory(admission: ArchivePlacement): Promise<string> {
-    const target = resolveArchiveRoot(admission);
+async function verifyArchiveDirectory(admission: ArchivePlacement, locate = resolveArchiveRoot): Promise<string> {
+    const target = locate(admission);
     // The configured root can be operator-owned symlink; descendants cannot
     // redirect receipt adoption, transfer or retirement into another filesystem tree.
-    const physical = resolveArchiveRoot({ ...admission, deploymentRoot: await realpath(admission.deploymentRoot) });
+    const physical = locate({ ...admission, deploymentRoot: await realpath(admission.deploymentRoot) });
     if (filesystemPathComparisonKey(await realpath(target)) !== filesystemPathComparisonKey(physical)) return custodyRequired();
     return physical;
 }
@@ -95,7 +97,7 @@ async function createArchiveRoot(admission: ArchivePlacement, assertCurrent: () 
     await assertCurrent();
     await mkdir(admission.deploymentRoot, { recursive: true, mode: 0o700 });
     let parent = await realpath(admission.deploymentRoot);
-    for (const segment of [admission.environmentInstanceId, 'image-archives', admission.restorationForDeploymentId ?? admission.deploymentId]) {
+    for (const segment of [admission.environmentInstanceId, archiveDirectory(admission), admission.restorationForDeploymentId ?? admission.deploymentId]) {
         const next = join(parent, segment);
         await assertCurrent();
         try { await mkdir(next, { mode: 0o700 }); }
@@ -167,6 +169,36 @@ export async function retireOwnServerImageArchiveForHost(input: Readonly<{
     await dispose();
 }
 
+function isAbsent(error: unknown): boolean {
+    return typeof error === 'object' && error !== null && 'code' in error && error.code === 'ENOENT';
+}
+
+/** Environment Delete owns the entire private candidate archive directory.
+ * Copies from cancelled reviews may have no receipt at all. */
+export async function retireOwnServerFolderSnapshotsForHost(input: Readonly<{
+    deploymentRoot: string; environmentInstanceId: string; deploymentId: string;
+    assertCurrent(): Promise<void>;
+}>): Promise<'image_archive_removal_failed' | null> {
+    const placement = { ...input, candidateFolder: true as const };
+    const locate = (admission: ArchivePlacement) => dirname(resolveArchiveRoot(admission));
+    try {
+        await input.assertCurrent();
+        const root = await verifyArchiveDirectory(placement, locate);
+        const identity = await readStoragePathIdentity(root);
+        if (identity.kind !== 'directory') return custodyRequired();
+        await removeStoragePath(root, { allowedRoot: dirname(root), expectedIdentity: identity,
+            async beforeEffect() {
+                await input.assertCurrent();
+                const current = await verifyArchiveDirectory(placement, locate);
+                if (filesystemPathComparisonKey(current) !== filesystemPathComparisonKey(root)) return custodyRequired();
+            },
+        });
+        return null;
+    } catch (error) {
+        return isAbsent(error) ? null : 'image_archive_removal_failed';
+    }
+}
+
 /** Environment Delete: the retention owner selected these origins of the removed Environment.
  * Their canonical archive roots on this installation hold exactly the archives this member
  * recorded as holder; each file is retired through the same exact-object disposal. */
@@ -174,7 +206,6 @@ export async function retireOwnServerImageArchiveOriginsForHost(input: Readonly<
     deploymentRoot: string; environmentInstanceId: string; deploymentIds: readonly string[];
     assertCurrent(): Promise<void>;
 }>): Promise<'image_archive_removal_failed' | null> {
-    const absent = (error: unknown) => typeof error === 'object' && error !== null && 'code' in error && error.code === 'ENOENT';
     let failed = false;
     for (const deploymentId of input.deploymentIds) {
         const placement = { deploymentRoot: input.deploymentRoot, environmentInstanceId: input.environmentInstanceId, deploymentId };
@@ -185,10 +216,10 @@ export async function retireOwnServerImageArchiveOriginsForHost(input: Readonly<
                 const match = /^([a-f0-9]{64})\.tar$/u.exec(file.name);
                 if (!file.isFile() || !match) continue;
                 try { await (await captureOwnServerImageArchiveDisposal(placement, match[1]!, input.assertCurrent))(); }
-                catch (error) { if (!absent(error)) failed = true; }
+                catch (error) { if (!isAbsent(error)) failed = true; }
             }
         } catch (error) {
-            if (!absent(error)) failed = true;
+            if (!isAbsent(error)) failed = true;
         }
     }
     return failed ? 'image_archive_removal_failed' : null;
@@ -199,6 +230,7 @@ type OwnServerImageArchiveLocation = Readonly<{
     serverId: string;
     environmentId: string;
     selectedDeploymentId: string;
+    candidateFolder?: true;
     source: Readonly<{ rootPath: string; path: string }>;
 }>;
 
@@ -209,7 +241,7 @@ export async function resolveOwnServerImageArchiveForHost(input: OwnServerImageA
     const sha256 = match[1]!;
     const placement = { deploymentRoot: input.deploymentRoot,
         environmentInstanceId: resolveOwnServerDeploymentEnvironmentInstanceIdForHost(input.serverId, input.environmentId),
-        deploymentId: input.selectedDeploymentId };
+        deploymentId: input.selectedDeploymentId, candidateFolder: input.candidateFolder };
     const target = resolveOwnServerImageArchivePathForHost(placement, sha256);
     if (filesystemPathComparisonKey(target.rootPath) !== filesystemPathComparisonKey(input.source.rootPath)
         || filesystemPathComparisonKey(target.path) !== filesystemPathComparisonKey(input.source.path)
@@ -223,9 +255,10 @@ export async function resolveOwnServerImageArchiveForHost(input: OwnServerImageA
 /** The holder proves the bytes before adoption or a confined transfer read. */
 export async function verifyOwnServerImageArchiveForHost(input: OwnServerImageArchiveLocation & Readonly<{
     expected?: Readonly<{ sizeBytes: number; sha256: string }>;
+    expectedSha256?: string;
     retainReadFile?: boolean;
 }>): Promise<Readonly<{ rootPath: string; path: string; sizeBytes: number; sha256: string; readFile?: PreparedFilesystemReadFile }>> {
-    const target = await resolveOwnServerImageArchiveForHost(input, input.expected?.sha256);
+    const target = await resolveOwnServerImageArchiveForHost(input, input.expected?.sha256 ?? input.expectedSha256);
     if (!input.retainReadFile) {
         const actual = await readNativeComposeArchiveTransportIdentity(target.path);
         if (actual.sha256 !== target.sha256 || input.expected && actual.sizeBytes !== input.expected.sizeBytes) return identityMismatch();

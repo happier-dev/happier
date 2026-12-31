@@ -3380,7 +3380,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
 export type DeploymentChildFilesystemActionRequest = Readonly<{
   actionId: 'daemon.filesystem.copy'; input: unknown; context: ActionExecutorContext; assertCurrent(): Promise<void>;
   receiver: AdmittedDeploymentArchiveChildForHost;
-  archiveOrigin: Readonly<{ environmentId: string; deploymentId: string; holderMachineId: string; holderInstallationId: string }>;
+  archiveOrigin: import('@happier-dev/protocol/deployments/deploymentChildExecutionProofV1').DeploymentArchiveOriginV1;
 }>;
 type DeploymentChildFilesystemExecutor = Readonly<{
   executeDeploymentChildFilesystemAction(request: DeploymentChildFilesystemActionRequest): Promise<ActionExecuteResult>;

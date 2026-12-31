@@ -51,11 +51,13 @@ export const DeploymentImageV1Schema = z.strictObject({
 });
 export type DeploymentImageV1 = z.infer<typeof DeploymentImageV1Schema>;
 /** Private receipt provenance. Archive SHA-256 identifies transport bytes, not CONFIG. */
-export const OwnServerDeploymentImageArchiveV1Schema = z.strictObject({
-    image: DeploymentImageV1Schema,
+const OwnServerDeploymentArchiveV1Schema = z.strictObject({
     holder: z.strictObject({ serverId: id, machineId: id, installationId: id, rootPath: text, path: text }),
     sizeBytes: z.number().check(z.int(), z.nonnegative()),
     sha256: z.string().check(z.regex(/^[a-f0-9]{64}$/u)),
+});
+export const OwnServerDeploymentImageArchiveV1Schema = z.strictObject({
+    ...OwnServerDeploymentArchiveV1Schema.shape, image: DeploymentImageV1Schema,
 });
 export type OwnServerDeploymentImageArchiveV1 = z.infer<typeof OwnServerDeploymentImageArchiveV1Schema>;
 /** Original transfer custody and direct shared-bind mapping. Native roots are
@@ -187,6 +189,8 @@ export type DeploymentMachineResultV1 = z.infer<typeof DeploymentMachineResultV1
 export const DeploymentOwnServerContentV1Schema = z.strictObject({
     actor: z.optional(ActionActorV1Schema),
     sourceIntent: ownServerSourceIntentV1Schema,
+    /** Exact, private source bytes staged by a separate builder for this candidate's runtime Machines. */
+    folderSnapshot: z.optional(OwnServerDeploymentArchiveV1Schema),
     previewDomain: z.optional(DeploymentPreviewDomainFactV1Schema),
     domainUrlFacts: z.optional(DeploymentDomainUrlFactsV1Schema),
     services: z.optional(DeploymentServiceSubsetV1Schema),
@@ -206,6 +210,8 @@ export const DeploymentOwnServerContentV1Schema = z.strictObject({
     platform: z.optional(z.never()),
 }).check(z.refine(content => new Set(content.machines).size === content.machines.length
     && (content.ingress?.kind !== 'edgeCaddy' || content.machines.length > 1)
+    && (!content.folderSnapshot || content.sourceIntent.kind === 'folder'
+        && content.folderSnapshot.holder.machineId === content.buildMachineId)
     && new Set(content.machineResults.map(result => result.machineId)).size === content.machineResults.length
     && content.machineResults.every(result => content.machines.includes(result.machineId))
     && (content.ownServer?.imageArchives ?? []).every(archive => content.images.some(image =>

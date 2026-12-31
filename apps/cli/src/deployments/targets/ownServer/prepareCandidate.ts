@@ -66,7 +66,10 @@ export async function prepareOwnServerDeploymentCandidate(input: Readonly<{
             try {
                 const { images } = await project.prepareImages({ planOnly: true, signal });
                 await runtime.assertCurrent();
+                const folderSnapshot = intent.kind === 'folder' && link.machines.some(machine => machine !== input.machineId)
+                    ? await runtime.publishFolderSnapshot?.(source) : undefined;
                 return DeploymentOwnServerContentV1Schema.parse({ sourceIntent: intent, machines: link.machines,
+                    ...(folderSnapshot ? { folderSnapshot } : {}),
                     ...(input.context.invocationServices?.deploymentPreviewDomain
                         ? { previewDomain: input.context.invocationServices.deploymentPreviewDomain } : {}),
                     ...(input.context.invocationServices?.deploymentDomainUrlFacts

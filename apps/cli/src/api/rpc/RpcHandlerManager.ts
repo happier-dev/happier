@@ -735,8 +735,8 @@ export class RpcHandlerManager {
         const restrictedProjectCopy = parsedInputAuthorization?.success
             && hasRestrictedProjectCopySourceV1(parsedInputAuthorization.data.binding);
         const archiveRouting = archiveProof?.externalActionExecution.deploymentChildRouting;
+        // The parsed archive proof already binds the allowed phase and candidate.
         const deploymentArchiveChild = Boolean(parsedInputAuthorization?.success && archiveExecution && archiveProof?.archiveOrigin && archiveRouting
-            && (archiveRouting.kind === 'build' || archiveRouting.kind === 'member' && archiveRouting.phase !== 'cleanup')
             && (parsedInputAuthorization.data.binding.deploymentChildRoot === true)
             && archiveRouting.actionId === `deployments.${deploymentOperationForRootActionV1(parsedInputAuthorization.data.binding.actionId,
                 parsedInputAuthorization.data.binding.deploymentPreparationAdmission)}`

@@ -466,6 +466,10 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                 retainedSourceIntent = sourceIntent;
                 retainFolder(retained);
             } else if (!retainedSourceIntent) admitOwnServerDeploymentSource(environment, sourceIntent);
+        } else if (request.actionId === 'deployments.deploy' && sourceIntent.kind === 'folder' && content.folderSnapshot
+            && snapshot.servingReceipt?.content.sourceIntent.kind === 'folder'
+            && snapshot.servingReceipt.content.sourceIntent.manifestFingerprint === sourceIntent.manifestFingerprint) {
+            retainFolder(snapshot.servingReceipt);
         } else if (request.actionId === 'deployments.deploy' && sourceIntent.kind === 'stored' && !retainedSourceIntent) {
             admitOwnServerDeploymentSource(environment, sourceIntent);
         }

@@ -555,6 +555,9 @@ type SelectedRecovery = Readonly<{ remedy: string; nextAction: DeploymentFailure
 function recoveryFor(details: Record<string, unknown>, errorCode?: string, request?: DeploymentRefusalRequestV1,
     actionCause?: ActionFailureCauseV1): SelectedRecovery {
     details = recoveryDetails(details);
+    if (errorCode === 'machine_offline' && typeof details.machineId === 'string') {
+        return recovery(`${details.machineId} is offline.`, 'machines', recoveries.machine_unavailable.nextAction.label, details.machineId);
+    }
     const image = DeploymentImageResolutionFailureV1Schema.safeParse(details).data;
     if (image) {
         if (image.reason === 'deployment_image_rate_limited') return recoveries.deployment_image_rate_limited;

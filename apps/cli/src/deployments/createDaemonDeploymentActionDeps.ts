@@ -119,7 +119,7 @@ import { isApiTokenActionDecidedByEnvironmentV1, isApiTokenGrantTargetMemberV1 }
 import { isOwnApiTokenDeploymentCustody, projectInstalledCredentialsForCall, projectRequesterAccountActionAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { projectDeploymentChildRoutingV1 } from '@happier-dev/protocol/deployments/deploymentChildRoutingV1';
 import { readPublishedMachineRow } from '@/api/machine/readPublishedMachineRow';
-import { isMachineOnlineV1 } from '@happier-dev/protocol/machines/machineReachabilityV1';
+import { isMachineOnlineV1, isMachineReportedOfflineV1 } from '@happier-dev/protocol/machines/machineReachabilityV1';
 import { readRequesterAccountActionContext, readRequesterAccountActionTransportContext, rebindRequesterAccountActionContext, requesterAccountEncryptionMode } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { captureRequesterCurrentnessRefusal } from '@/daemon/sessionEncryption/requesterCurrentness';
 import { ArtifactEncryptionMaterialUnavailableError, createAccountArtifactStore, createCredentialedAccountArtifactStore, type ArtifactRequestAuthorizationHeaders } from '@/api/artifacts/accountArtifactStore';
@@ -874,17 +874,20 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
             }
         },
     });
-    const readInstallation = async (machineId: string, context: ActionExecutorContext) => {
-        if (machineId === host.machineId) {
-            const identity = readInstallationIdentityIfExistsSync();
-            return identity?.installationId ?? refuse('target_mismatch');
-        }
+    const readRemoteInstallation = async (machineId: string, context: ActionExecutorContext) => {
         const path = `/v1/machines/${encodeURIComponent(machineId)}`;
         const installed = await readExternalActionInstalledMachineResult({ serverHttpBaseUrl: host.serverHttpBaseUrl, machineId,
             headers: await headers(context, context.externalActionExecutionAuthorization?.binding.actionId ?? 'deployments.deploy', { method: 'GET', path }),
             ...(context.signal ? { signal: context.signal } : {}) });
         if (!installed.ok) return refuse(machineUnavailable(installed.details));
-        return installed.machine.installationId;
+        return installed.machine;
+    };
+    const readInstallation = async (machineId: string, context: ActionExecutorContext) => {
+        if (machineId === host.machineId) {
+            const identity = readInstallationIdentityIfExistsSync();
+            return identity?.installationId ?? refuse('target_mismatch');
+        }
+        return (await readRemoteInstallation(machineId, context)).installationId;
     };
     const machineClients = new Map<StoredCredentials, Promise<ApiClient>>();
     const readOwnMachine = (machineId: string, signal?: AbortSignal) => {
@@ -1094,7 +1097,9 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                 settledDeploymentRevision: member.settledDeploymentRevision, activeDeploymentId: member.activeDeploymentId }), request.context));
         },
         async reviewMember(member): Promise<OwnServerDeploymentReview> {
-            if (member.machineId === host.machineId) return target.reviewMember(member);
+            if (member.machineId === host.machineId && !('folderSnapshot' in member.request.content
+                && member.request.content.folderSnapshot && member.request.content.folderSnapshot.holder.machineId !== host.machineId))
+                return target.reviewMember(member);
             const result = await sendChild(DeploymentChildRpcV1Schema.parse({ v: 1, kind: 'review', actionId: member.request.actionId,
                 input: member.request.input, machineId: member.machineId, installationId: member.installationId }), member.request.context);
             if (!result || typeof result !== 'object') return refuse('invalid_action_transport_output');
@@ -2252,6 +2257,9 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
             const assertCandidateCurrent = () => assertCurrent(request.context);
             const urlFacts = await prepareDeploymentUrlFacts(request, environment.content, 'deployments.deploy', environment.environment.owner);
             if (builder !== host.machineId) {
+                const installed = await readRemoteInstallation(builder, request.context);
+                if (isMachineReportedOfflineV1(installed)) return { ok: false, errorCode: 'machine_offline', error: 'machine_offline',
+                    effectAttempted: false, details: { machineId: installed.id, reason: 'machine_offline', requiredFact: 'machine_online' } };
                 const response = await sendChild(DeploymentChildRpcV1Schema.parse({ v: 1, kind: 'prepare',
                     ...urlFacts,
                     actionId: 'deployments.deploy', input: { serverId: host.serverId, environmentId: request.environmentId,
@@ -2261,7 +2269,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                         ...(request.onFailure ? { onFailure: request.onFailure } : {}),
                         ...(request.services ? { services: request.services } : {}),
                         ...(request.whenBusy ? { whenBusy: request.whenBusy } : {}) }, machineId: builder,
-                    installationId: await readInstallation(builder, request.context), expectedRevision: environment.environment.revision,
+                    installationId: installed.installationId, expectedRevision: environment.environment.revision,
                     expectedTargetLinkRevision: link.revision }), request.context);
                 if (response && typeof response === 'object' && 'errorCode' in response && typeof response.errorCode === 'string') return failure(response.errorCode, response);
                 const candidate = z.strictObject({ ok: z.literal(true), input: DeploymentDeployInputV1Schema,

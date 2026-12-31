@@ -342,7 +342,8 @@ export async function readDeploymentChildMachineReadInTx(tx: Tx, admitted: Deplo
             codecAdmission: { ...(admittedTeamIds ? { admittedTeamIds } : {}), actorAccountId: binding.accountId, machineId, installationId: selected.installationId,
                 custodianAccountId: machine.accountId, role: 'use', encryptionMode: mode.mode } };
     }
-    const preparation = routing.kind === 'prepare' || routing.kind === 'review';
+    const candidateOrigin = archiveOrigin?.candidateFolder ? archiveOrigin : undefined;
+    const preparation = routing.kind === 'prepare' || routing.kind === 'review' && !candidateOrigin;
     const rootAction = ActionIdSchema.safeParse(binding.actionId);
     const preparationScope = rootAction.success ? getActionSpec(rootAction.data).deploymentPreparationScope?.(binding) : undefined;
     const allocated = preparation && preparationScope?.environment === 'create'
@@ -355,7 +356,27 @@ export async function readDeploymentChildMachineReadInTx(tx: Tx, admitted: Deplo
         : await loadDeploymentEnvironmentCustodyInTx(tx, routing.input);
     if (!environment.ok) return null;
     let owner = 'admission' in environment ? environment.admission.owner : environment.owner;
-    if (archiveOrigin) {
+    if (candidateOrigin) {
+        if (routing.actionId !== deploymentActionIds.DEPLOYMENT_DEPLOY_ACTION_ID_V1
+            || routing.kind !== 'review' && !(routing.kind === 'member' && routing.phase === 'activate')
+            || candidateOrigin.environmentId !== routing.input.environmentId
+            || candidateOrigin.deploymentId !== routing.input.contentArtifactId
+            || machineId !== candidateOrigin.holderMachineId && machineId !== routing.machineId) return null;
+        const { holderMachineId, holderInstallationId } = candidateOrigin;
+        if (routing.kind === 'review') {
+            // The child admitted the Artifact and receiving Machine. The Source
+            // supplies the exact builder for this reviewed Environment revision.
+            if (!admitted.destinationCodecAdmission || environment.row.revision !== routing.input.expectedRevision
+                || environment.row.buildMachineId !== holderMachineId
+                || !(await admitDeploymentMachinesInTx(tx, owner, [
+                    { machineId: holderMachineId, installationId: holderInstallationId, role: 'build' },
+                ])).ok) return null;
+            if (machineId === routing.machineId) return { machineId, installationId: admitted.destinationCodecAdmission.installationId,
+                actorAccountId: binding.accountId, routing, codecAdmission: admitted.destinationCodecAdmission, archiveOrigin: candidateOrigin };
+        } else if (accepted?.builder?.machineId !== holderMachineId || accepted.builder.installationId !== holderInstallationId) {
+            return null;
+        }
+    } else if (archiveOrigin) {
         if (routing.kind !== 'member' && routing.kind !== 'build' || routing.kind === 'member' && routing.phase === 'cleanup') return null;
         if (machineId !== archiveOrigin.holderMachineId && machineId !== routing.machineId) return null;
         const startDeploymentId = routing.kind === 'member' ? routing.selectedDeploymentId : routing.deploymentId;
@@ -411,7 +432,8 @@ export async function readDeploymentChildMachineReadInTx(tx: Tx, admitted: Deplo
         revokedAt: true, replacedByMachineId: true, account: { select: { encryptionMode: true } } }) }).then(decodeMachineStoredContent);
     if (!machine?.installationId || machine.revokedAt || machine.replacedByMachineId
         || archiveOrigin && machineId === archiveOrigin.holderMachineId
-            && machine.installationId !== archiveOrigin.holderInstallationId) return null;
+            && machine.installationId !== archiveOrigin.holderInstallationId
+        || candidateOrigin && machineId === routing.machineId && machine.installationId !== routing.installationId) return null;
     const mode = resolveEffectiveAccountEncryptionModeFromAccountRow(machine.account);
     if (mode.status !== 'ready' || !resourceContentMatchesMode(machine, mode.mode)) return null;
     const admittedCodec = preparation

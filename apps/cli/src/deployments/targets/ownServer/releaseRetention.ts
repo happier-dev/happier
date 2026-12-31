@@ -17,7 +17,8 @@ import { removeUnusedNativeComposeNetworks } from '@/daemon/local/services/launc
 import { computeWorkspaceSyncRootFingerprint, readWorkspaceSyncRootObjectIdentity, workspaceSyncRootObjectIdentitiesEqual } from '@/workspaces/sync/workspaceSyncRootIdentity';
 import { removeStoragePath, readStoragePathIdentity } from '@/storage/trash/removeStoragePath';
 import { filesystemPathComparisonKey, isFilesystemPathAbsolute } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemAccessPolicy';
-import { readOwnServerImageArchiveOriginHint, retireOwnServerImageArchiveForHost } from './releaseProvenance';
+import { captureOwnServerImageArchiveDisposal, readOwnServerImageArchiveOriginHint, retireOwnServerImageArchiveForHost } from './releaseProvenance';
+import { settleDeploymentCleanup } from '@/deployments/settleDeploymentCleanup';
 import { resolveContainedWorkspaceMaterializationPath } from '@/scm/workspace/workspaceMaterializationSafety';
 import { createDeploymentManifestInputReader, resolveDeploymentSourcePathForHost } from './exactCommitRelease';
 import { resolveRetainedDeploymentStageLogRootForHost, type OwnServerStageLogProvenance } from './stageLog';
@@ -483,6 +484,27 @@ export function createOwnServerSourceRetention(host: OwnServerDeploymentTargetHo
             }
         } else retiredImageReferences.clear();
         const warnings = new Set<DeploymentNativeCleanupWarningV1['code']>();
+        const expiredIds = new Set(expired.expiredDeploymentIds);
+        const unsettledArtifacts = new Set(history.filter(({ deployment }) => !isDeploymentSettledV1(deployment.state))
+            .map(({ deployment }) => deployment.contentArtifactId));
+        const folderSnapshots = history.flatMap(({ deployment, content }) => 'folderSnapshot' in content && content.folderSnapshot
+            && !unsettledArtifacts.has(deployment.contentArtifactId)
+            && (uniform && deployment.id === snapshot.receipt.deployment.id || expiredIds.has(deployment.id))
+            ? [{ artifactId: deployment.contentArtifactId, sha256: content.folderSnapshot.sha256 }] : []);
+        if (folderSnapshots.length) {
+            await settleDeploymentCleanup('folder_snapshot_retention', async () => {
+                await mapWithConcurrency(folderSnapshots, 4, async ({ artifactId, sha256 }) => {
+                    try {
+                        await runtimeFolderSnapshotDisposal(artifactId, sha256);
+                    } catch (error) { if (!absent(error)) throw error; }
+                }, { signal: input.request.context.signal });
+            }, 'deployment.own_server.runtime.cleanup');
+        }
+        async function runtimeFolderSnapshotDisposal(artifactId: string, sha256: string) {
+            const dispose = await captureOwnServerImageArchiveDisposal({ deploymentRoot, environmentInstanceId,
+                deploymentId: artifactId, candidateFolder: true }, sha256, recheck);
+            await dispose();
+        }
         if (sources.length || logs.length || archives.length || retiredProjects.size || retiredImageReferences.size) {
             const runtime = await host.runtime.acquireRetention(input, recheck);
             try {

@@ -3818,8 +3818,11 @@ Home adds `liveReferencedDeploymentIds` to its admitted receipt-history read.
 People's history reads never carry it and run no lineage walk. Without a complete
 set on every page, no archive is retired. Delete also keeps unsettled work and
 the references its header names. Only canonical archive files in this
-installation's root for the removed Environment are retired. A failure settles
-as the `image_archive_removal_failed` warning beside the successful Delete.
+installation's root for the removed Environment are retired. On each Machine
+reached by native Delete, it also removes the Environment's private
+`folder-snapshots` directory, which includes copies from cancelled reviews.
+An archive cleanup failure settles as the `image_archive_removal_failed` warning
+beside the successful Delete.
 A new Promote from an Environment whose Delete is queued or running returns
 `deployment_in_progress` with a link to that Delete. A Promote admitted before
 the Delete started keeps its source archive: its receipt is a live reference in
@@ -7960,5 +7963,10 @@ The Create preview carries the summary to the wizard Review before Confirm and
 discards its temporary export. Deploy reviews a fresh capture and refuses if the
 folder changes between Deploy review and execution. The workspace exporter carries
 the selected manifest fingerprint through Deploy approval and Receipt.
+When the saved build Machine owns the folder and the Environment runs elsewhere,
+the same requester’s candidate authorizes each runner to acquire that exact
+export through the finite Machine archive transfer. Review and activation use
+it to resolve relative Compose inputs and bind mounts. Retained source custody
+on each runner supplies subsequent use of that same release, including rollback.
 Docker applies its context rules when it builds. The source
 stage can be larger than Docker's eventual context, and review shows that size.

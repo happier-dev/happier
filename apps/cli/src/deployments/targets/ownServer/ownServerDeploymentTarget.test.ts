@@ -84,6 +84,7 @@ import type { MachineFirewallPrivateWorkloadBindingsV1 } from '@happier-dev/prot
 import type { MachinePrivateNetworkObservationV1 } from '@happier-dev/protocol/plugins/contributions/accessProviders';
 import { createEmptyMachineSetupDesiredV1 } from '@happier-dev/protocol/machines/setup/machineSetupSourcesV1';
 import { createOwnServerDockerBoundary } from './ownServerDeployment.testkit';
+import { prepareOwnServerDeploymentCandidate } from './prepareCandidate';
 import { archive, database, snapshot, sourceManifest, volumeTarFixture, installRestoreBoundary } from './nativeRestore.testkit';
 import { RESTIC_RUNTIME_V1, runDeploymentBackupV1, prepareDeploymentTemplateInstantiationV1 } from '@happier-dev/deployments';
 import { buildCatalogAppTemplateBindings } from '@happier-dev/protocol/deployments/deploymentTemplateInstantiationV1';
@@ -424,6 +425,7 @@ describe('own-server target at the Action host boundary', () => {
             'standalone_public_restore_postgres_plain_username_after_edit'] as const)
             .map(scenario => ({ scenario, sourceKind: 'repository' as const })),
         { scenario: 'public_backup_verify_after_edit' as const, sourceKind: 'repository' as const },
+        { scenario: 'routing_review_folder_on_builder' as const, sourceKind: 'repository' as const },
     ]) it.skipIf(scenario === 'public_restore_drill' && !nativePostgresqlAvailable)(
         `native deployment admission, finite execution and retained C1 observation: ${scenario}`, trackNativeScenario(scenario, async ({ task }) => {
         const startedAt = Date.now();
@@ -860,7 +862,7 @@ describe('own-server target at the Action host boundary', () => {
                         items: input.environmentIds.filter(id => id === environment.environment.id || id === promotionSource.environment.id)
                             .map(environmentId => ({ environmentId, read: true, deploy: true })) }) };
             }
-            if ((scenario === 'routing_review' || scenario === 'public_restore_drill')
+            if ((scenario === 'routing_review' || scenario === 'routing_review_folder_on_builder' || scenario === 'public_restore_drill')
                 && new URL(httpRequest.url ?? serverHttpBaseUrl).pathname.endsWith('/secret-launch-admission')) {
                 const { proof, ...body } = EnvironmentSecretLaunchAdmissionInputV1Schema.parse(httpRequest.data);
                 expect(verifyMachineInstallationProof({ proof, publicKey: installationPublicKey,
@@ -1768,7 +1770,7 @@ describe('own-server target at the Action host boundary', () => {
             await currentness.read();
             await channel.settleTransport();
             Object.assign(environment.content.ownServer!, { backupBeforeMigration: false, migrationFailurePolicy: 'rollbackCodeOnly' });
-            if (scenario === 'routing_review') {
+            if (scenario === 'routing_review' || scenario === 'routing_review_folder_on_builder') {
                 const member = createOwnServerDeploymentTargetForHost({ ...measuredHost,
                     dispatchMember: input => target.executeMember(input),
                     runtime: createOwnServerDeploymentRuntimeForHost({ credentials, serverId: 'home', serverHttpBaseUrl,
@@ -1813,6 +1815,42 @@ describe('own-server target at the Action host boundary', () => {
                     } });
                 const reviewRequest = { actionId: request.actionId, input: request.input,
                     content: receipt.content, context: sourceContext };
+                if (scenario === 'routing_review_folder_on_builder') {
+                    const link = environment.targetLinks[0].targetLink;
+                    link.members = [{ machineId: 'machine-b', installationId: 'installation-b', state: 'active' }];
+                    link.machines = ['machine-b'];
+                    environment.environment.buildMachineId = 'machine-a';
+                    environment.content.definition = { kind: 'folder', workspaceId: 'checkout',
+                        compose: { path: 'compose.yaml', services: ['app'], profiles: [] } };
+                    environment.content.bindings = [];
+                    await writeFile(join(repository, 'compose.yaml'), JSON.stringify({ services: {
+                        app: { image: image.registryReference, build: { context: '.' } },
+                    } }));
+                    await writeFile(join(repository, 'Dockerfile'), 'FROM scratch\n');
+                    const prepare = () => prepareOwnServerDeploymentCandidate({
+                        environment, targetLinkId: link.id, machineId: 'machine-a',
+                        runtime: host.runtime, context: sourceContext,
+                        async stageContent() { return request.input.contentArtifactId; },
+                    });
+                    const candidate = await prepare();
+                    expect(candidate).toMatchObject({ buildMachineId: 'machine-a', machines: ['machine-b'],
+                        sourceIntent: { kind: 'folder', workspaceId: 'checkout', manifestFingerprint: expect.any(String) } });
+                    if (candidate.sourceIntent?.kind !== 'folder') throw new Error('Expected the prepared folder source');
+
+                    rows[0] = createPlainProjectAccountRefRow({ id: 'checkout', serverId: 'home', machineId: 'machine-b',
+                        rootPath: join(root, 'unreadable-runner-folder'), createdAtMs: 1 });
+                    try {
+                        await expect(prepare()).rejects.toMatchObject({ code: 'deployment_folder_source_other_machine' });
+                    } finally {
+                        rows[0] = createPlainProjectAccountRefRow({ id: 'checkout', serverId: 'home', machineId: 'machine-a',
+                            rootPath: repository, createdAtMs: 1 });
+                    }
+
+                    const splitReview = await router.review({ ...reviewRequest, content: candidate });
+                    expect(splitReview.inputBasis.runtimeProjections?.map(value => value.machineId)).toEqual(['machine-b']);
+                    expect(splitReview.inputBasis.manifestFingerprint).toBe(candidate.sourceIntent.manifestFingerprint);
+                    return;
+                }
                 const reviewed = await router.review(reviewRequest);
                 expect(reviewed.inputBasis.runtimeProjections?.map(value => value.machineId)).toEqual(['machine-a']);
                 expect(reviewed.inputBasis.runtimeProjections?.map(value => value.engineKind)).toEqual(['dockerDesktop']);

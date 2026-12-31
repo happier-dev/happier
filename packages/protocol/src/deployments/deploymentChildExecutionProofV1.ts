@@ -11,6 +11,8 @@ import { isDeploymentBackupConfigureNativeAdmissionV1 } from './deploymentCandid
 export const DeploymentArchiveOriginV1Schema = lazyZodSchema(() => z.strictObject({
     environmentId: DeploymentIdentifierV1Schema, deploymentId: DeploymentIdentifierV1Schema,
     holderMachineId: DeploymentIdentifierV1Schema, holderInstallationId: DeploymentIdentifierV1Schema,
+    /** A staged folder names its exact candidate Artifact instead of a deployment receipt. */
+    candidateFolder: z.optional(z.strictObject({ sha256: z.string().check(z.regex(/^[a-f0-9]{64}$/u)) })),
 }));
 export type DeploymentArchiveOriginV1 = z.infer<typeof DeploymentArchiveOriginV1Schema>;
 
@@ -50,8 +52,12 @@ export const DeploymentChildExecutionProofV1Schema = lazyZodSchema(() => z.stric
         && deploymentChildEffectActionIdForRootV1(value.externalActionExecution.authorization.binding.actionId,
             value.externalActionExecution.authorization.binding.deploymentPreparationAdmission,
             value.externalActionExecution.effectActionId) === routing.actionId
-        && (value.archiveOrigin === undefined || routing.kind === 'build'
-            || routing.kind === 'member' && routing.phase !== 'cleanup')
+        && (value.archiveOrigin === undefined || (value.archiveOrigin.candidateFolder
+            ? routing.actionId === 'deployments.deploy'
+                && (routing.kind === 'review' || routing.kind === 'member' && routing.phase === 'activate')
+                && value.archiveOrigin.environmentId === routing.input.environmentId
+                && value.archiveOrigin.deploymentId === routing.input.contentArtifactId
+            : routing.kind === 'build' || routing.kind === 'member' && routing.phase !== 'cleanup'))
         && (value.nativeIncumbentSource === undefined || routing.kind === 'review' && value.archiveOrigin === undefined
             && value.nativeIncumbentSource.environmentId === routing.input.environmentId);
 })));

@@ -15,7 +15,8 @@ import { captureOwnServerImageArchiveDisposal, prepareOwnServerImageArchiveDesti
 import { resolveOwnServerDeploymentEnvironmentInstanceIdForHost } from './paths';
 
 export type DeploymentImageArchiveCopyRequest = Readonly<{
-    archive: OwnServerDeploymentImageArchiveV1;
+    archive: Omit<OwnServerDeploymentImageArchiveV1, 'image'>;
+    candidateFolder?: true;
     destination: Readonly<{ rootPath: string; path: string }>;
     context: ActionExecutorContext;
     signal: AbortSignal;
@@ -39,14 +40,18 @@ export function createDeploymentImageArchiveCopyForHost(host: Readonly<{
         const identity = readInstallationIdentityIfExistsSync();
         if (identity?.installationId !== host.installationId) return refuse('filesystem_transfer_custody_required');
         const admitted = await admitDeploymentArchiveChildForHost({ context: { ...request.context, signal: request.signal },
-            machineId: host.machineId, installationId: host.installationId });
+            machineId: host.machineId, installationId: host.installationId, candidateFolder: request.candidateFolder });
         const assertCurrent = async () => { request.signal.throwIfAborted(); };
         await assertCurrent();
         // This hint carries no authority. The existing proof-scoped Machine
         // read attests its immutable Home lineage before codec or byte access.
-        const archiveOrigin = { ...readOwnServerImageArchiveOriginHint(request.archive),
-            holderMachineId: request.archive.holder.machineId, holderInstallationId: request.archive.holder.installationId };
-        if (request.archive.holder.serverId === host.serverId && request.archive.holder.machineId === host.machineId
+        const archiveOrigin = {
+            ...(request.candidateFolder ? { environmentId: admitted.job.input.environmentId,
+                deploymentId: admitted.job.input.contentArtifactId, candidateFolder: { sha256: request.archive.sha256 } }
+                : readOwnServerImageArchiveOriginHint(request.archive)),
+            holderMachineId: request.archive.holder.machineId, holderInstallationId: request.archive.holder.installationId,
+        };
+        if (!request.candidateFolder && admitted.job.kind !== 'review' && request.archive.holder.serverId === host.serverId && request.archive.holder.machineId === host.machineId
             && request.archive.holder.installationId === host.installationId
             && filesystemPathComparisonKey(request.archive.holder.rootPath) === filesystemPathComparisonKey(request.destination.rootPath)
             && filesystemPathComparisonKey(request.archive.holder.path) === filesystemPathComparisonKey(request.destination.path)) {
@@ -65,7 +70,9 @@ export function createDeploymentImageArchiveCopyForHost(host: Readonly<{
             || normalizeServerHttpBaseUrl(target.fixedServer.serverApiUrl) !== normalizeServerHttpBaseUrl(host.serverHttpBaseUrl)) return refuse('filesystem_transfer_custody_required');
         const placement = { deploymentRoot: host.deploymentRoot,
             environmentInstanceId: resolveOwnServerDeploymentEnvironmentInstanceIdForHost(host.serverId, admitted.job.input.environmentId),
-            deploymentId: admitted.job.deploymentId };
+            deploymentId: request.candidateFolder ? archiveOrigin.deploymentId
+                : admitted.job.kind === 'review' ? refuse('action_forbidden') : admitted.job.deploymentId,
+            candidateFolder: request.candidateFolder };
         await prepareOwnServerImageArchiveDestinationForHost({ admission: placement,
             sha256: request.archive.sha256, destination: request.destination, signal: request.signal, assertCurrent });
         const executor = createCliActionExecutorFromCredentials({ credentials: host.credentials, readCredentials: async () => host.credentials,
