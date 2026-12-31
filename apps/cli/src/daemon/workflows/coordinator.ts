@@ -6,6 +6,7 @@ import { DiscussionMessageRefV1Schema } from '@happier-dev/protocol/discussions/
 import type { WorkflowListChangeConditionV1 } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import type { AccountNoticeListItemV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { PROJECT_SCRIPT_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
+import { ProjectScriptRunInputV1Schema } from '@happier-dev/protocol/actions/projectScriptRunInputV1';
 import { declaresWorkflowReadingReportV1, omitWorkflowReadingReportInputV1, projectWorkflowReadingReportInputV1,
   WORKFLOW_READING_RESULT_FIELD_V1 } from '@happier-dev/protocol/workflows/workflowReportDeclarationV1';
 import { workflowActionOnStop } from './workflowActionOnStop';
@@ -3387,8 +3388,16 @@ function isWorkflowMetricCheckNowSource(source: WorkflowActionLeafV1, condition:
       && Object.values(source.input).every(binding => listWorkflowActionFieldReferencesV1(binding)
         .every(reference => reference.kind === 'literal' || reference.kind === 'metric_series_range'));
   }
-  if (source.actionId !== ACTION_INVOKE_ACTION_ID_V1 || !declaresWorkflowReadingReportV1(source)
-    || !usesAddressedMetricReading(condition)) return false;
+  if (!declaresWorkflowReadingReportV1(source) || !usesAddressedMetricReading(condition)) return false;
+  if (source.actionId === PROJECT_SCRIPT_RUN_ACTION_ID_V1) {
+    const bindings = Object.entries(source.input);
+    if (!bindings.every(([, binding]) => binding.kind === 'literal')) return false;
+    const input = ProjectScriptRunInputV1Schema.safeParse(Object.fromEntries(
+      bindings.flatMap(([field, binding]) => binding.kind === 'literal' ? [[field, binding.value]] : []),
+    ));
+    return input.success && input.data.expectedReading !== undefined;
+  }
+  if (source.actionId !== ACTION_INVOKE_ACTION_ID_V1) return false;
 
   // Check now can run one read that takes a selected range without a previous Run or any other step.
   const { action, requiredReadOnly, input, ...other } = source.input;

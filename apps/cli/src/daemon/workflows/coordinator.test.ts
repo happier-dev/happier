@@ -1,3 +1,4 @@
+import { PROJECT_SCRIPT_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { WORKFLOW_READING_RESULT_FIELD_V1 } from '@happier-dev/protocol/workflows/workflowReportDeclarationV1';
 import { buildWorkflowResultFieldsContract } from '@happier-dev/protocol/workflows/workflowResultFieldsV1';
@@ -736,6 +737,27 @@ describe('workflow coordinator', () => {
     expect(sourceRequests[0]).toMatchObject({ input: { viewRef, range: { from: 8 * day, to: 80 * day } },
       requester: 'requester-account' });
   });
+  it('selects the App-authored named script number for Check now', () => {
+    const source = {
+      kind: 'action', id: 'reading', actionId: PROJECT_SCRIPT_RUN_ACTION_ID_V1, report: { kind: 'reading' },
+      input: {
+        workspace: { kind: 'literal', value: { serverId: 'home', workspaceId: 'project', machineId: 'machine', rootPath: '/project' } },
+        selection: { kind: 'literal', value: { kind: 'named', name: 'live86-number' } },
+        expectedReading: { kind: 'literal', value: { measure: 'LIVE-86 number', unit: 'count', subject: 'live86' } },
+        choice: { kind: 'literal', value: { kind: 'primary' } },
+      },
+    } as const;
+    const condition = {
+      kind: 'threshold' as const, series: { kind: 'result' as const,
+        producer: { blockId: source.id, scope: { kind: 'current' as const } }, path: [WORKFLOW_READING_RESULT_FIELD_V1] },
+      cooldownMs: 0, direction: 'above' as const, threshold: 2, seasonality: 'none' as const,
+    };
+    const notice = { kind: 'action' as const, id: 'notice', actionId: 'notifications.notify_me',
+      input: { message: { kind: 'literal' as const, value: 'Metric changed' } }, onlyWhen: condition };
+    expect(selectWorkflowMetricCheckNow(definition([source, notice]))).toEqual({ source, condition });
+    expect(selectWorkflowMetricCheckNow(definition([{ ...source, report: undefined }, notice]))).toBeUndefined();
+  });
+
   it.each([{ addressed: false }, { addressed: true }])('runs only the selected metric source for Check now and persists its reading ($addressed)', async ({ addressed }) => {
     const chartAction = { pluginId: 'happier.test-chart', localId: 'read-series' };
     const sourceActionId = addressed ? `${chartAction.pluginId}/actions/${chartAction.localId}` : 'happier.analytics-views/actions/read-series';
