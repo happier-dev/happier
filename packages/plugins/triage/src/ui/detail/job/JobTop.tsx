@@ -1,9 +1,10 @@
 import * as React from 'react';
+import type { ReturnedTaskMergeFailure } from '../useReturnedTaskMerge.js';
 import { Button, PinnedLeadAction, ProgressRing, Row, Stack, Text } from '@happier-dev/plugin-ui';
 import { SessionQuestion } from '@happier-dev/plugin-ui/components';
 import { TriageReturnedCard } from '../taskReturned.js';
 import type { TriageJobEditing } from './JobEditing.js';
-import { isShortTriageJob, type TriageJobModel, type TriageJobPiece, type TriageJobTask } from './jobModel.js';
+import { isShortTriageJob, selectTriagePhaseTopReturn, type TriageJobModel, type TriageJobPiece, type TriageJobTask } from './jobModel.js';
 import { TriageJobPicture } from './JobPicture.js';
 import { TriageJobRows } from './JobRows.js';
 import { TriageJobMissing } from './JobMissing.js';
@@ -26,6 +27,7 @@ const HIDDEN = Object.freeze({ display: 'none' as const });
 
 export type TriageJobTopProps = Readonly<{
   model: TriageJobModel;
+  mergeFailure?: ReturnedTaskMergeFailure | null;
   words: TriageJobWords;
   /** The job around an open phase: its other phases stay beside it. */
   around?: TriageJobModel | null;
@@ -101,12 +103,12 @@ export function TriageJobTop(props: TriageJobTopProps): React.ReactElement {
   const lead = around == null && !props.readingEntry ? model.root.leadSessionId : undefined;
   if (lead !== undefined && !seenSessions.has(lead)) asks.push({ sessionId: lead, detail: <Shown onShown={setAsked}>{null}</Shown> });
   const free = byHeld('can_start');
-  const returned = byHeld('ready_for_review');
+  const phase = around != null;
+  const returned = phase ? [] : byHeld('ready_for_review');
   const shown = asked ? SHOWN - 1 : SHOWN;
   const nothingFree = free.length === 0 && model.counts.working > 0;
   // A phase's Tasks stand right below, grouped the same way: only the one that waits for a yes is lifted out of them.
-  const phase = around != null;
-  const back = phase ? returned[0] : undefined;
+  const back = phase ? selectTriagePhaseTopReturn(model) : undefined;
   const next = phase || isShortTriageJob(model) || (free.length === 0 && returned.length === 0 && !nothingFree) ? null : (
     <Stack gap="medium">
       {returned.length === 0 ? null : <TriageJobRows title={words.group.ready_for_review} total={returned.length} pieces={returned}

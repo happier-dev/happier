@@ -59,6 +59,8 @@ export function TriageTaskStory(
     steps?: readonly TaskStep[] | undefined;
     /** The current worker's Session has settled into the Task page's ready-for-review state. */
     startedTaskReadyForReview?: boolean;
+    mergeFailure?: React.ComponentProps<typeof TriageTaskReturned>['mergeFailure'];
+    phaseMergeFailure?: React.ComponentProps<typeof TriageJobStory>['mergeFailure'];
     /** The positive fact that released this Task's claim (its Run ended or its Machine went offline); `null` while held. */
     claimRelease?: TriageTaskClaimReleaseReasonV1 | null;
     /** The Task's working Session, where a question of its agent would wait. */
@@ -92,6 +94,7 @@ export function TriageTaskStory(
   return (
     <TriageJobStory entryRef={entryRef} sourceInstanceId={sourceInstanceId} read={props.jobRead}
       ownDelete={props.ownDelete} prepareOwnAccept={props.prepareOwnAccept} refreshOwnYes={props.refreshOwnYes} narrow={props.narrow === true} canEdit={props.task.edit !== null} onApplied={props.onApplied ?? NO_REFRESH}
+      mergeFailure={props.phaseMergeFailure}
       {...(props.onJobMenu === undefined ? {} : { onMenu: props.onJobMenu })}
       {...(props.settleJobDeletion === undefined ? {} : { settleDeletion: props.settleJobDeletion })}>
       {job => <TaskStoryBody {...props} job={job} />}
@@ -155,7 +158,7 @@ function TaskStoryBody(props: React.ComponentProps<typeof TriageTaskStory> & Rea
   const shownAbove = readyForReview || (current && runLink !== undefined);
   const storyResult = shownAbove ? null : earlier !== undefined ? <TaskEarlierResult earlier={earlier} current={current} />
     : runLink !== undefined ? <WorkerUpdateCard run={runLink} /> : null;
-  const returned = <TriageTaskReturned review={props.review ?? null} showResult={shownAbove} complete={task.complete} agentName={props.returnedBy} acceptedBy={props.acceptedBy} place={job?.place} />;
+  const returned = <TriageTaskReturned review={props.review ?? null} showResult={shownAbove} complete={task.complete} agentName={props.returnedBy} acceptedBy={props.acceptedBy} place={job?.place} mergeFailure={props.mergeFailure ?? null} />;
   const sections: Array<readonly [string, React.ReactNode]> = [
     ['notes', (
       <Step

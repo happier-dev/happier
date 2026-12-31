@@ -183,15 +183,16 @@ export async function settleTodoLinkedWorkV1(input: Readonly<{
     });
     if (!pr) return { ok: false as const, reason: 'task_pr_unavailable' };
     if (pr.url !== handoff.prRef.url) return { ok: false as const, reason: 'task_pr_mismatch' };
-    if (pr.state !== 'merged' || !pr.mergeCommitSha) return { ok: false as const, reason: 'task_pr_not_merged' };
-    if (!returnedHeadSha) return { ok: false as const, reason: 'task_pr_mismatch' };
-    if (!pr.headSha) return { ok: false as const, reason: 'task_pr_unavailable' };
+    if (pr.state !== 'merged') return { ok: false as const, reason: 'task_pr_not_merged' };
+    if (!pr.mergeCommitSha) return { ok: false as const, reason: 'task_pr_comparison_unavailable' };
+    if (!returnedHeadSha) return { ok: false as const, reason: 'task_pr_returned_head_missing' };
+    if (!pr.headSha) return { ok: false as const, reason: 'task_pr_comparison_unavailable' };
     if (returnedHeadSha !== pr.headSha) {
       const relation = pr.containsReturnedHead === undefined
         ? await evidence?.compareCommit({ sessionId, baseOid: returnedHeadSha, headOid: pr.headSha })
         : pr.containsReturnedHead ? 'forward' : 'diverged';
-      if (relation === undefined) return { ok: false as const, reason: 'task_pr_unavailable' };
-      if (relation !== 'forward') return { ok: false as const, reason: 'task_pr_mismatch' };
+      if (relation === undefined) return { ok: false as const, reason: 'task_pr_comparison_unavailable' };
+      if (relation !== 'forward') return { ok: false as const, reason: 'task_pr_head_rewritten' };
     }
     mergeCommitSha = pr.mergeCommitSha;
   }

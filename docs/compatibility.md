@@ -6191,8 +6191,12 @@ fields. Older hosted Actions can read the referenced PR and omit the optional
 
 Task settlement checks an identical returned and merged head directly. For a
 different head, it can use the existing Session history reader when the provider
-omits membership evidence. Unknown ancestry leaves the Task open for the
-existing manual completion flow. The Task handoff format is unchanged.
+omits membership evidence. A rewritten head, missing returned head, or
+unreadable comparison leaves the Task open. The merge Action reports
+`task_pr_head_rewritten`, `task_pr_returned_head_missing`, or
+`task_pr_comparison_unavailable` respectively, and preserves typed evidence
+failures such as `machine_offline`. Triage can show the result of its claim
+during the current opening. The Task handoff format is unchanged.
 
 ## Execution Run starting Account (0.2 → 0.3)
 

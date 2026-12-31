@@ -3,6 +3,9 @@ import { usePluginHostApi, usePluginTranslation } from '@happier-dev/plugin-ui';
 import type { TriagePreparedMergeMessageV1, TriagePullRequestOperationsV1 } from '@happier-dev/triage-protocol/v1';
 import { useTriagePullRequestPrimaryWriteV1, type TriageDetailPrimaryWriteV1 } from '@happier-dev/triage-sources/ui';
 
+import { readPullRequestLinkState } from './glanceModel.js';
+import { useDetailTaskLinks } from '../../ui/detail/useDetailTaskLinks.js';
+import type { ReturnedTaskMergeFailure } from '../../ui/detail/useReturnedTaskMerge.js';
 import { executeTriageSessionPullRequestOperationV1 } from '../sessionPullRequestControls.js';
 import { useTriageSessionPullRequestStatusV1, type TriageSessionPullRequestProjectionSnapshotV1 } from '../sessionPullRequestStatus.js';
 
@@ -23,6 +26,7 @@ function currentBinding(snapshot: TriageSessionPullRequestProjectionSnapshotV1, 
 export function usePullRequestOperationsV1(sessionId: string | null, bindingId: string | null, signal: AbortSignal): Readonly<{
     operations: TriagePullRequestOperationsV1 | undefined;
     primaryWrite: TriageDetailPrimaryWriteV1 | null;
+    mergeFailure: ReturnedTaskMergeFailure | null;
     execute(operationId: string, variantId?: string): Promise<unknown>;
 }> {
     const host = usePluginHostApi();
@@ -56,6 +60,12 @@ export function usePullRequestOperationsV1(sessionId: string | null, bindingId: 
         const current = currentBinding(resource.getSnapshot(), sessionId, bindingId);
         return current?.nativeStatus.kind === 'current';
     }, [resource.refresh, resource.getSnapshot, sessionId, bindingId]);
+    const sessionPullRequest = scope === null || sessionId === null || bindingId === null ? undefined
+        : { sessionId, bindingId, url: scope.link.url };
+    const [confirmed, setConfirmed] = React.useState<{ request: AbortController; url: string }>();
+    const pullRequestMerged = binding?.link.state === 'merged'
+        || confirmed?.request === request && confirmed.url === sessionPullRequest?.url;
+    const { mergeFailure } = useDetailTaskLinks({ sessionPullRequest, pullRequestMerged });
     // Retained admitted facts keep uncertain feedback and explicit re-read reachable after a read failure.
     // They never authorize execution: both the adapter and execute check the current Resource envelope.
     const displayedOperations = scopedNative && scopedNative.kind !== 'unavailable' && scope?.entry
@@ -63,6 +73,13 @@ export function usePullRequestOperationsV1(sessionId: string | null, bindingId: 
     const { primaryWrite } = useTriagePullRequestPrimaryWriteV1({ operations: displayedOperations, nativeStatus: scopedNative,
         ...(operations === undefined ? { unavailableReason: text('plugins.triage.prGlance.readFailed',
             'Couldn’t read this session’s pull request') } : {}),
-        execute, signal: request.signal, refresh });
-    return React.useMemo(() => ({ operations, primaryWrite, execute }), [operations, primaryWrite, execute]);
+        execute, signal: request.signal, refresh,
+        onSettled: (_execution, outcome) => {
+            if (binding === null || outcome?.kind !== 'applied'
+                || readPullRequestLinkState(outcome.confirmedState?.presentation) !== 'merged') return;
+            setConfirmed({ request, url: binding.link.url });
+            void refresh();
+        },
+    });
+    return React.useMemo(() => ({ operations, primaryWrite, execute, mergeFailure }), [operations, primaryWrite, execute, mergeFailure]);
 }

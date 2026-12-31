@@ -21,6 +21,7 @@ import { PieceMark } from '@happier-dev/plugin-ui/components';
 import type { InternalTaskDetailDataV1 } from '../../internalTasks/detailData.js';
 import type { TriageJobStoryParts } from './job/useJobStory.js';
 import type { TriageEditTaskPlacementV1 } from './taskFields.js';
+import type { ReturnedTaskMergeFailure } from './useReturnedTaskMerge.js';
 
 export const TRIAGE_TASK_REVIEW_TEST_ID_V1 = 'triage-task-review';
 const MARK_PX = 16;
@@ -87,6 +88,7 @@ const REPORT_LINES = 8;
 export function TriageTaskReturned(props: Readonly<{
   review: InternalTaskDetailDataV1 | null;
   showResult?: boolean;
+  mergeFailure?: ReturnedTaskMergeFailure | null;
   complete: TriageEditTaskPlacementV1['complete'];
   /** The Agent that brought it back, once its Session is read. */
   agentName?: string | undefined;

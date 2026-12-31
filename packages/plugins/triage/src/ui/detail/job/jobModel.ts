@@ -61,6 +61,15 @@ export type TriageJobModel = Readonly<{
   counts: Readonly<Record<PieceGroup, number>>;
   complete: boolean;
 }>;
+/** A phase brings the returned Task that holds the most up to the top. */
+export function selectTriagePhaseTopReturn(model: TriageJobModel): TriageJobPiece | undefined {
+  let top: TriageJobPiece | undefined;
+  for (const piece of model.pieces) {
+    if (piece.group === 'ready_for_review' && (top === undefined || piece.heldCount > top.heldCount)) top = piece;
+  }
+  return top;
+}
+
 /** The owner's order contains unfinished Tasks, so finished and synthetic phases cannot be anchors. */
 export function phaseNeighbours(model: TriageJobModel, phaseKey: string): { before: TriageJobPhase | null; after: TriageJobPhase | null } {
   const reorderable = model.phases.filter(phase => phase.task !== null && isUnfinished(phase.task.state));

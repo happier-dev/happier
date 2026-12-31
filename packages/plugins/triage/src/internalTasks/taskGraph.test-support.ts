@@ -9,6 +9,7 @@ import { TRIAGE_TASKS_DELETE_ACTION_LOCAL_ID_V1 } from '../actions/tasksProtocol
 import { PluginError, type PluginServices } from '@happier-dev/plugin-sdk';
 import { createActionExecutor, type ActionExecutorDeps } from '@happier-dev/protocol/actions/actionExecutor';
 import { executeInternalTaskAction, type AccountJsonKvCollectionPort } from '@happier-dev/protocol/todos/todoActionOperationsV1';
+import type { TodoLinkedEvidenceReaderV1 } from '@happier-dev/protocol/todos/todoLinkedTaskV1';
 import { TodoItemV1StoredSchema } from '@happier-dev/protocol/todos/todoSessionLinkV1';
 import { PLUGIN_MANIFEST, TRIAGE_PLUGIN } from '../manifest.js';
 
@@ -27,7 +28,7 @@ export const predecessor = { id: 'old', title: 'Existing task', done: false, cre
 export async function fixture(resources?: TaskResourceClientOptionsV1, rows = new Map<string, { value: unknown; version: number }>([
     ['todo.old', { value: { ...predecessor, labels: ['bug'] }, version: 1 }],
     ['todo.other', { value: { ...predecessor, id: 'other', labels: ['bug', 'docs'] }, version: 1 }],
-  ]), viewer = scope) {
+  ]), viewer = scope, linkedEvidence?: TodoLinkedEvidenceReaderV1) {
   const reads: string[] = [];
   const port: AccountJsonKvCollectionPort = {
     read: async key => { reads.push(key); return structuredClone(rows.get(key) ?? { value: null, version: -1 }); },
@@ -42,7 +43,7 @@ export async function fixture(resources?: TaskResourceClientOptionsV1, rows = ne
     },
   };
   const execute = (id: string, input: unknown) => executeInternalTaskAction({ actionId: InternalTaskActionIdSchema.parse(id),
-    input, scope: viewer, port, requireCurrent: () => {}, createId: () => 'new', ...(resources === undefined ? {} : { resources }) });
+    input, scope: viewer, port, linkedEvidence, requireCurrent: () => {}, createId: () => 'new', ...(resources === undefined ? {} : { resources }) });
   const executor = createActionExecutor({
     internalTaskAction: async ({ actionId, input }) => execute(actionId, input),
   } as ActionExecutorDeps);
@@ -65,7 +66,7 @@ export async function fixture(resources?: TaskResourceClientOptionsV1, rows = ne
 
 export async function graphFixture(options: { childOnly?: boolean; conflictOnDelete?: boolean; encrypted?: boolean;
   /** What a shared reader may do with the Task. */
-  access?: 'edit' | 'view'; taskGrants?: (id: string) => readonly TaskAccessGrantRowV1[] } = {}) {
+  access?: 'edit' | 'view'; linkedEvidence?: TodoLinkedEvidenceReaderV1; taskGrants?: (id: string) => readonly TaskAccessGrantRowV1[] } = {}) {
   const viewer = options.childOnly ? { ...scope, accountId: 'guest' } : scope;
   const ref = (id: string) => ({ source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(id, options.childOnly ? scope.accountId : undefined) });
   const task = (id: string, title: string, parentId?: string) => createTodoItemV1({ id, title,
@@ -109,6 +110,7 @@ export async function graphFixture(options: { childOnly?: boolean; conflictOnDel
         return { status: 200, body: { deleted: true } };
       }
       if (method === 'PUT') {
+        if (options.childOnly && options.access === 'view') return { status: 404, body: { error: 'task_not_found' } };
         const written = body as { expectedVersion?: number; content: { t: string; v?: unknown; c?: string } };
         const value = written.content.t === 'encrypted' ? unseal(written.content.c!) : written.content.v;
         if (options.childOnly && TodoItemV1StoredSchema.parse(value).state === 'started') {
@@ -119,7 +121,7 @@ export async function graphFixture(options: { childOnly?: boolean; conflictOnDel
       }
       return { status: 200, body: resource(id, current) };
     },
-  }, rows, viewer);
+  }, rows, viewer, options.linkedEvidence);
   const previews: unknown[] = [];
   const notices: string[] = [];
   const opened: string[] = [];

@@ -418,14 +418,15 @@ const OTHER_ADMITTED_MOUNT = Object.freeze({
 
 function surfaceContext(options: Readonly<{ contributesDetail?: boolean; tabbedDetail?: boolean; sourceSessionTab?: boolean; securityAlert?: boolean; localNavigation?: boolean;
     sharedTaskEdit?: boolean;
-    fixPullRequestState?: 'unprojected' | 'unreachable'; taskEdit?: boolean; sharedTask?: boolean; responsible?: boolean; taskGraph?: TaskGraphFixture }> = {}) {
+    fixPullRequestState?: 'unprojected' | 'unreachable'; exactPullRequestState?: () => 'open' | 'merged' | 'closed';
+    taskEdit?: boolean; sharedTask?: boolean; responsible?: boolean; taskGraph?: TaskGraphFixture }> = {}) {
     const contributesDetail = options.contributesDetail !== false;
     return createSurfaceContextFixture({
         ...(options.responsible === undefined ? {} : { accountScope: { serverId: 'task-home', accountId: 'task-viewer' } }),
         ...(options.taskGraph === undefined ? {} : { accountScope: options.taskGraph.viewer }),
         mount: {
             kind: 'destination',
-            destination: { pluginId: TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, localId: (options.taskEdit || options.taskGraph) ? 'tasks' : 'triage' },
+            destination: { pluginId: TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, localId: (options.taskEdit || (options.taskGraph && !options.exactPullRequestState)) ? 'tasks' : 'triage' },
             container: options.localNavigation ? 'detailsTab' : 'appPage',
         },
         targetedContributions: {
@@ -580,6 +581,7 @@ function PostMutationProbe(): React.ReactElement {
 }
 
 function createHarness(options: Readonly<{
+    exactPullRequestState?: () => 'open' | 'merged' | 'closed';
     securityAlert?: boolean;
     nativeRoutingToken?: string;
     secondInstance?: boolean;
@@ -711,6 +713,7 @@ function createHarness(options: Readonly<{
             localRef: { kindId: options.securityAlert ? 'dependabot-alert' : 'pull-request', collisionScope: 'example/repository', entryId: '17' },
             locator: testkitLocator(options.nativeRoutingToken === undefined ? {} : { routingToken: options.nativeRoutingToken }),
             snapshot: testkitSnapshot({
+                ...(options.exactPullRequestState?.() === 'merged' ? { state: { presentation: 'resolved', nativeLabel: 'Merged' } } : {}),
                 title: Reflect.get(operation as object, 'source') === 'other'
                     ? 'Another source matching entry'
                     : 'Replace the duplicated normalizer',
@@ -848,12 +851,15 @@ function createHarness(options: Readonly<{
                     if (options.absentEntryIds?.includes(request.localRef.entryId)) {
                         return { kind: 'absent', localRef: request.localRef };
                     }
+                    const pullRequestState = options.exactPullRequestState?.();
                     return {
                         kind: 'present',
                         localRef: request.localRef,
                         locator: testkitLocator(options.nativeRoutingToken === undefined ? {} : { routingToken: options.nativeRoutingToken }),
                         snapshot: testkitSnapshot({
                             ...(options.taskEdit ? { projectionTruncated: true } : {}),
+                            ...(pullRequestState === 'merged' ? { state: { presentation: 'resolved', nativeLabel: 'Merged' } }
+                                : pullRequestState === 'closed' ? { state: { presentation: 'closed', nativeLabel: 'Closed' } } : {}),
                             title: options.sharedTask
                                 ? 'Review onboarding checklist'
                                 : isLongEntry
@@ -1041,6 +1047,7 @@ function ParentChoices(props: Readonly<{ submenu: MenuSubmenu; onSelect: (id: st
 
 async function mountShell(
     options: Readonly<{
+        exactPullRequestState?: () => 'open' | 'merged' | 'closed';
         contributesDetail?: boolean;
         resource?: boolean;
         localNavigation?: boolean;
@@ -1130,6 +1137,7 @@ async function mountShell(
     }> = {},
 ): Promise<PluginUiTestkit> {
     const harness = createHarness({
+        exactPullRequestState: options.exactPullRequestState,
         ...(options.securityAlert ? { securityAlert: true, nativeRoutingToken: 'example/repository' } : {}),
         ...(options.sourceOverviewProbe ? { nativeRoutingToken: 'example/repository' } : {}),
         ...(options.secondInstance === undefined ? {} : { secondInstance: options.secondInstance }),
@@ -5467,9 +5475,11 @@ async function openGraphPage(taskGraph: TaskGraphFixture, id: string, options: {
     renderTaskPersonTop?: OwnHost['renderTaskPersonTop'];
     hostedDetail?: boolean;
     parentMenu?: boolean;
+    exactPullRequestState?: () => 'open' | 'merged' | 'closed';
 } = {}) {
-    return await mountShell({ taskGraph, taskInventory: options.taskInventory ?? (options.query !== undefined), taskPin: options.taskPin, sharedTask: true, hostedDetail: options.hostedDetail, renderTaskPersonTop: options.renderTaskPersonTop, parentMenu: options.parentMenu, accountData: true, noScannedEntries: true,
-        automaticDemandOnly: options.query === undefined,
+    return await mountShell({ taskGraph, taskInventory: options.taskInventory ?? (options.query !== undefined), taskPin: options.taskPin, sharedTask: true, hostedDetail: options.hostedDetail, renderTaskPersonTop: options.renderTaskPersonTop, parentMenu: options.parentMenu, accountData: true, noScannedEntries: options.exactPullRequestState === undefined,
+        exactPullRequestState: options.exactPullRequestState,
+        automaticDemandOnly: options.query === undefined && options.exactPullRequestState === undefined,
         watchAccountData: options.watchAccountData,
         readSession: options.readSession,
         renderSessionQuestion: options.renderSessionQuestion,
@@ -6974,5 +6984,213 @@ it('opens a child-only share without disclosing the paused job and presents a re
         await vi.waitFor(() => expect(graph.requests).toContain('PUT /v1/tasks/account/old'));
         await vi.waitFor(() => expect(document.body.textContent).toContain('This change is not available for this task.'));
         expect(graph.readStored('old').state).toBe('unstarted');
+    } finally { await graph.kit.dispose(); }
+});
+
+it.each([
+    { scenario: 'Merge in Happier', inHappier: true },
+    { scenario: 'squash on the forge before opening' },
+    { scenario: 'a later descendant', laterHead: true, containsReturnedHead: true },
+    { scenario: 'an unrelated later head', laterHead: true, containsReturnedHead: false, refusal: 'task_pr_head_rewritten' },
+    { scenario: 'the Task page with no commit in the return', taskPage: true, noReturnedHead: true, refusal: 'task_pr_returned_head_missing' },
+    { scenario: 'the Task page with an unavailable comparison', taskPage: true, laterHead: true, refusal: 'task_pr_comparison_unavailable' },
+    { scenario: 'the phase page with a typed comparison failure', phasePage: true, laterHead: true, comparisonFailure: 'machine_offline', refusal: 'machine_offline' },
+    { scenario: 'another Account with edit access', shared: true },
+    { scenario: 'a readable Task without edit access', shared: true, viewOnly: true },
+    { scenario: 'an addressed read-only Task', taskPage: true, shared: true, viewOnly: true },
+    { scenario: 'the addressed Task and another completed Task on the same pull request', taskPage: true, completedCompetitor: true },
+    { scenario: 'the addressed phase return and another completed Task on the same pull request', phasePage: true, completedCompetitor: true },
+    { scenario: 'a concurrent Accept on the same open Task', taskPage: true, accept: 'racing' },
+    { scenario: 'a renewed return on the same open Task', taskPage: true, superseded: true, refreshSuperseded: true },
+    { scenario: 'a merge seen later on the same open Task', taskPage: true, shared: true, mergeLater: true },
+    { scenario: 'a fresh merge after a Task evidence outage', taskPage: true, shared: true, mergeLater: true, mergeAfterOutage: true },
+    { scenario: 'Accept before Merge', accept: 'before' },
+    { scenario: 'Accept after Merge', accept: 'after' },
+    { scenario: 'a closed pull request', closed: true },
+    { scenario: 'a newer return before Task admission', superseded: true, refusal: 'task_version_conflict' },
+    { scenario: 'two Tasks returning the same pull request', competing: true },
+])('settles the matching Task through pull request detail for $scenario', async ({
+    inHappier, laterHead, containsReturnedHead, shared, viewOnly, accept, closed, superseded, competing,
+    taskPage, phasePage, noReturnedHead, comparisonFailure, refusal, completedCompetitor, refreshSuperseded, mergeLater, mergeAfterOutage,
+}) => {
+    const url = testkitLocator().webUrl!;
+    const returnedHead = '1'.repeat(40);
+    const mergeCommit = '3'.repeat(40);
+    const prState: { value: 'open' | 'merged' | 'closed' } = { value: inHappier || mergeLater ? 'open' : closed ? 'closed' : 'merged' };
+    const readPullRequest = vi.fn(async () => {
+        if (mergeAfterOutage && prState.value === 'open') return undefined;
+        return {
+            state: prState.value, url, headBranch: 'worker/fix',
+            headSha: laterHead ? '2'.repeat(40) : returnedHead,
+            mergeCommitSha: mergeAfterOutage ? undefined : mergeCommit, containsReturnedHead,
+        };
+    });
+    const graph = await graphFixture({
+        childOnly: shared, access: viewOnly ? 'view' : undefined,
+        linkedEvidence: {
+            readPullRequest,
+            readDeployment: async () => { throw new Error('Merge does not read deployments'); },
+            compareCommit: async () => {
+                if (comparisonFailure !== undefined) throw Object.assign(new Error('Machine offline'), { code: comparisonFailure });
+                return undefined;
+            },
+        },
+    });
+    try {
+        returnGraphTask(graph, 'A returned change', 3);
+        const returned = graph.readStored('old');
+        graph.rows.set('todo.old', { version: 3, value: {
+            ...returned, handoff: {
+                kind: 'mark_completed_on_merge', taskId: 'old', attempt: returned.settledClaim!.attempt,
+                returnVersion: 3, prRef: { url, ...(noReturnedHead ? {} : { headSha: returnedHead }) },
+                ...(accept === undefined ? {} : { requireAccept: true }),
+            },
+        } });
+        if (phasePage) {
+            graph.rows.set('todo.destination', { version: 1, value: { ...graph.readStored('destination'), parentId: 'other', group: true } });
+            graph.rows.set('todo.old', { version: 3, value: { ...graph.readStored('old'), parentId: 'destination' } });
+        }
+        const initial = graph.readStored('old');
+        if (competing || completedCompetitor) {
+            graph.rows.set('todo.another', { version: 3, value: {
+                ...initial, id: 'another', ...(completedCompetitor ? { state: 'completed', completedAt: 4 } : {}),
+                handoff: { ...initial.handoff!, taskId: 'another', ...(completedCompetitor ? { mergeCommitSha: mergeCommit } : {}) },
+            } });
+        }
+        const acceptReturn = async (version: number) => {
+            expect(await graph.invoke('tasks.internal.transition', { taskId: 'old', expectedVersion: version,
+                claim: { kind: 'accept', returnVersion: 3 } })).toMatchObject({ status: 'applied' });
+        };
+        if (accept === 'before') {
+            await acceptReturn(3);
+            expect(graph.readStored('old').state).toBe('ready_for_review');
+        }
+        const observed: unknown[] = [];
+        const executeAction = async ({ action, input }: PluginUiTestkitExecuteActionInput) => {
+            if (action !== 'tasks.internal.transition') return undefined;
+            if (accept === 'racing' && observed.length === 0) await acceptReturn(3);
+            if (superseded && observed.length === 0) {
+                expect(input).toMatchObject({ taskId: 'old', expectedVersion: 3, claim: { kind: 'merge' } });
+                graph.rows.set('todo.old', { version: 4, value: { ...initial, report: 'A newer returned change',
+                    settledClaim: { ...initial.settledClaim!, expectedVersion: 3 },
+                    handoff: { ...initial.handoff!, returnVersion: 4 } } });
+            }
+            const result = await graph.invoke(action, input).catch((error: unknown) => {
+                observed.push(error);
+                throw error;
+            });
+            observed.push(result);
+            return PluginJsonValueV2Schema.parse(result);
+        };
+        let notifyTaskChanges: (() => void) | undefined;
+        const open = async () => {
+            if (taskPage || phasePage) {
+                return openGraphPage(graph, taskPage ? 'old' : 'destination', {
+                    executeAction, ...(mergeLater ? { exactPullRequestState: () => prState.value } : {}),
+                    watchAccountData: async (target, receive) => {
+                        if (target.kind === 'internalTasks') notifyTaskChanges = () => receive(undefined);
+                        return { dispose() {} };
+                    },
+                });
+            }
+            const shell = await mountShell({ taskGraph: graph, resource: !inHappier, exactPullRequestState: () => prState.value,
+                detailHost: { executeAction },
+            });
+            if (inHappier) await openTheRow(shell);
+            await expect(shell.getByText(DETAIL_BODY_TEXT)).resolves.toBeDefined();
+            return shell;
+        };
+        const shell = await open();
+        if (inHappier) {
+            expect(graph.readStored('old')).toEqual(initial);
+            prState.value = 'merged';
+            currentHarness?.publishNewerObservation();
+            // The provider confirms its write and calls the mounted source's completion callback.
+            await act(async () => { await shell.press(await shell.getByRole('button', { name: 'Complete source mutation' })); });
+        }
+        if (accept === 'racing' || refreshSuperseded || mergeLater) {
+            const first = mergeLater
+                ? { status: 'refused', reason: mergeAfterOutage ? 'task_pr_unavailable' : 'task_pr_not_merged' }
+                : { code: 'task_version_conflict' };
+            await vi.waitFor(() => expect(observed).toEqual([expect.objectContaining(first)]));
+            expect(graph.rows.get('todo.old')?.version).toBe(mergeLater ? 3 : 4);
+            expect(graph.readStored('old').handoff?.mergeCommitSha).toBeUndefined();
+            if (mergeLater) {
+                prState.value = 'merged';
+                const harness = currentHarness!;
+                const refreshObservation = async () => {
+                    harness.publishNewerObservation();
+                    await act(async () => { await refreshTriageListWindow('manual', shell.context.hostApi, harness.ephemeralSharedScope); });
+                };
+                await refreshObservation();
+                if (mergeAfterOutage) {
+                    const attempts = [
+                        expect.objectContaining(first),
+                        expect.objectContaining({ status: 'refused', reason: 'task_pr_comparison_unavailable' }),
+                    ];
+                    await vi.waitFor(() => expect(observed).toEqual(attempts));
+                    await refreshObservation();
+                    await refreshObservation();
+                    expect(observed).toEqual(attempts);
+                    expect(readPullRequest).toHaveBeenCalledTimes(2);
+                    expect(graph.rows.get('todo.old')?.version).toBe(3);
+                    return;
+                }
+            } else {
+                await act(async () => { notifyTaskChanges?.(); notifyTaskChanges?.(); });
+            }
+            await vi.waitFor(() => expect(graph.readStored('old').state).toBe('completed'));
+            expect(observed).toEqual([expect.objectContaining(first), expect.objectContaining({ status: 'applied' })]);
+            expect(graph.rows.get('todo.old')?.version).toBe(mergeLater ? 4 : 5);
+            expect(readPullRequest).toHaveBeenCalledTimes(mergeLater ? 2 : 1);
+            return;
+        }
+        if (closed || competing || viewOnly) {
+            if (viewOnly) await vi.waitFor(() => expect(graph.requests.some(request =>
+                request === 'GET /v1/tasks' || request.startsWith('GET /v1/tasks?'))).toBe(true));
+            expect(observed).toEqual([]);
+            expect(graph.rows.get('todo.old')?.version).toBe(3);
+            expect(graph.readStored('old')).toEqual(initial);
+            expect(graph.rows.get('todo.another')?.version).toBe(competing ? 3 : undefined);
+            expect(readPullRequest).not.toHaveBeenCalled();
+            return;
+        }
+        if (refusal !== undefined) {
+            // Stale Task editions cross the host boundary as typed errors.
+            const refused = superseded ? expect.objectContaining({ code: refusal })
+                : expect.objectContaining({ status: comparisonFailure === undefined ? 'refused' : 'failed', reason: refusal });
+            await vi.waitFor(() => expect(observed).toEqual([refused]));
+            if (superseded) {
+                expect(graph.readStored('old').report).toBe('A newer returned change');
+                expect(readPullRequest).not.toHaveBeenCalled();
+                expect(graph.requests.some(request => request.startsWith('PUT /v1/tasks/'))).toBe(false);
+            }
+            expect(graph.rows.get('todo.old')?.version).toBe(superseded ? 4 : 3);
+            expect(graph.readStored('old')).toMatchObject({ state: 'ready_for_review',
+                handoff: { returnVersion: superseded ? 4 : 3 } });
+            expect(graph.readStored('old').handoff?.mergeCommitSha).toBeUndefined();
+            if (taskPage || phasePage) {
+                const listReads = () => graph.requests.filter(request => request === 'GET /v1/tasks' || request.startsWith('GET /v1/tasks?')).length;
+                const before = listReads();
+                await act(async () => { notifyTaskChanges?.(); });
+                await vi.waitFor(() => expect(listReads()).toBeGreaterThan(before));
+                expect(observed).toHaveLength(1);
+                mounted.splice(mounted.indexOf(shell), 1);
+                await act(async () => { await shell.dispose(); });
+                await open();
+                await vi.waitFor(() => expect(observed).toEqual([refused, refused]));
+            }
+            return;
+        }
+        await vi.waitFor(() => expect(graph.readStored('old').handoff?.mergeCommitSha).toBe(mergeCommit));
+        expect(graph.readStored('old').state).toBe(accept === 'after' ? 'ready_for_review' : 'completed');
+        if (accept === 'after') await acceptReturn(4);
+        expect(graph.readStored('old').state).toBe('completed');
+        if (completedCompetitor) expect(graph.rows.get('todo.another')?.version).toBe(3);
+        const settled = structuredClone(graph.rows.get('todo.old'));
+        await open();
+        expect(graph.rows.get('todo.old')).toEqual(settled);
+        expect(readPullRequest).toHaveBeenCalledExactlyOnceWith({ sessionId: 'session', prRef: { url, headSha: returnedHead },
+            returnedHeadSha: returnedHead });
     } finally { await graph.kit.dispose(); }
 });

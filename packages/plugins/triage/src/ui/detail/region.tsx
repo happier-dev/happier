@@ -63,6 +63,7 @@ import { selectTriageSendRecipientV1 } from '../../sessions/entryStartChoices.js
 import { useTriageLinkEntryOnly } from './useLinkEntryOnly.js';
 import { useDetailTaskLinks } from './useDetailTaskLinks.js';
 import { useLinkedSessionOpen } from './useLinkedSessionOpen.js';
+import { useTaskPageMerge } from './useReturnedTaskMerge.js';
 import { TriageLinkedTasks } from './linkedTasks.js';
 import { readTodoClaimedSessionIdV1, selectTodoStatusSessionsV1, TASK_EXACT_READ_CONTENT_WITHHELD_REASON_V1 } from '@happier-dev/plugin-sdk/protocol';
 import { TRIAGE_EXACT_READ_CONTENT_WITHHELD_MESSAGE_V1 } from '../../sourceResourceFailure.js';
@@ -172,6 +173,7 @@ import { readTriageTaskShareRefV1 } from './taskProperties.js';
 import { TriageJobPath } from './job/JobPath.js';
 import { TriageJobStartScope, useTriageJobLead } from './job/JobStart.js';
 import { useTriageJob } from './job/useTriageJob.js';
+import { selectTriagePhaseTopReturn } from './job/jobModel.js';
 import { readTriageStartedTaskGroup, selectAgentState } from '../list/useListSessionActivity.js';
 import { TriageJobNoticeSeat } from './job/JobNotice.js';
 import { readTriageJobYes } from './job/jobYes.js';
@@ -1527,6 +1529,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
     entry: observation === null || isInternalTaskReferenceV1(row.entryRef) ? null
       : { entryRef: row.entryRef, locator: observation.locator, workflowSubject },
     hasLinkedSession: detail?.kind === 'ready' && header.linkedSessions.length > 0,
+    pullRequestMerged: props.exactRead != null && props.lastKnown !== true && header.pullRequestFacts?.merge.kind === 'merged',
   });
   // One Task of this issue that somebody works on, or that waits to be looked at: its work leads the page instead of Fix.
   const workedTask = taskLinks.fixBlock === null || taskLinks.fixBlock.reason === 'task_choices' ? null : taskLinks.fixBlock.task;
@@ -1576,6 +1579,14 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
   // command titles. Only changed titles propagate back into the shell's commands.
   const taskDetailData = detail?.kind === 'ready' && isInternalTaskReferenceV1(row.entryRef) ? detail.input.detailData : undefined;
   const taskReview = React.useMemo(() => readInternalTaskDetailDataV1(taskDetailData), [taskDetailData]);
+  const phaseReturn = job.parent === null || job.model === null ? undefined : selectTriagePhaseTopReturn(job.model);
+  const ownMerge = taskReview?.state === 'ready_for_review' && taskReview.acceptance?.pullRequest === 'open'
+    ? taskReview.acceptance : undefined;
+  const phaseMerge = phaseReturn?.acceptance?.pullRequest === 'open' ? phaseReturn.acceptance : undefined;
+  const { mergeFailure } = useTaskPageMerge(row.entryRef,
+    taskReview === null || props.lastKnown === true || props.taskInventory?.failed === true
+      || (ownMerge !== undefined && taskReview.access === 'view') ? undefined : job.lastRead,
+    ownMerge === undefined ? phaseReturn?.ref : row.entryRef, (ownMerge ?? phaseMerge)?.returnVersion, props.rows);
   const claimedSessionId = readTodoClaimedSessionIdV1(taskReview?.claim);
   const hasEarlierWork = taskReview?.hasEarlierWork;
   const savedJobLeadSessionId = taskReview?.savedJobLeadSessionId;
@@ -1982,6 +1993,8 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
           agentName: id => linkedSessionStates.get(id)?.state?.agent?.displayName,
         })}
         startedTaskReadyForReview={startedTaskGroup === 'ready_for_review'}
+        mergeFailure={ownMerge === undefined ? null : mergeFailure}
+        phaseMergeFailure={ownMerge === undefined ? mergeFailure : null}
         {...(pauseContent === undefined ? {} : { pause: pauseContent })}
         agentAtWork={agentAtWork}
         claimRelease={claimRelease}

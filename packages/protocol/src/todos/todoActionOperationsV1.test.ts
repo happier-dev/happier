@@ -1792,20 +1792,21 @@ describe('Internal Task Action revisions', () => {
   it.each([
     { scenario: 'same head', settled: true },
     { scenario: 'forge descendant', containsReturnedHead: true, settled: true },
-    { scenario: 'rewritten history', containsReturnedHead: false, reason: 'task_pr_mismatch' },
+    { scenario: 'rewritten history', containsReturnedHead: false, reason: 'task_pr_head_rewritten' },
     { scenario: 'unsupported forge with complete local history', localForward: true, settled: true },
-    { scenario: 'unavailable local history', reason: 'task_pr_unavailable' },
+    { scenario: 'unavailable local history', reason: 'task_pr_comparison_unavailable' },
     { scenario: 'offline Session', interruption: { ok: false, errorCode: 'machine_offline', error: 'offline' }, reason: 'machine_offline' },
     { scenario: 'native refusal', interruption: { ok: true, result: { success: false, errorCode: 'BACKEND_UNAVAILABLE',
       actionErrorCode: 'agent_isolation_unavailable', effectAttempted: false } }, reason: 'agent_isolation_unavailable' },
     { scenario: 'approval waiting', interruption: { ok: true, result: { kind: 'approval_request_created',
       artifactId: 'ask', actionId: 'scm.log.list' } }, reason: 'task_evidence_approval_required' },
-    { scenario: 'no first or merged head', headless: true, reason: 'task_pr_mismatch' },
-    { scenario: 'missing merged head', missingMergedHead: true, reason: 'task_pr_unavailable' },
+    { scenario: 'a return without a commit', headless: true, reason: 'task_pr_returned_head_missing' },
+    { scenario: 'missing merged head', missingMergedHead: true, reason: 'task_pr_comparison_unavailable' },
+    { scenario: 'a confirmed merge without its commit', missingMergeCommit: true, reason: 'task_pr_comparison_unavailable' },
   ] satisfies Array<{
     scenario: string; containsReturnedHead?: boolean; settled?: boolean; localForward?: boolean;
-    interruption?: ActionExecuteResult; headless?: boolean; missingMergedHead?: boolean; reason?: string;
-  }>)('settles a linked Task with $scenario', async ({ scenario, containsReturnedHead, settled, localForward, interruption, headless, missingMergedHead, reason }) => {
+    interruption?: ActionExecuteResult; headless?: boolean; missingMergedHead?: boolean; missingMergeCommit?: boolean; reason?: string;
+  }>)('settles a linked Task with $scenario', async ({ scenario, containsReturnedHead, settled, localForward, interruption, headless, missingMergedHead, missingMergeCommit, reason }) => {
     const task = linkedTaskFixture();
     const returnedHeadSha = '1'.repeat(40);
     const laterHead = '2'.repeat(40);
@@ -1836,8 +1837,8 @@ describe('Internal Task Action revisions', () => {
     expect(await transition(1, { kind: 'result', finish: { prRef: task.prRef } })).toMatchObject({
       status: 'applied', todo: { version: 2, state: 'ready_for_review' },
     });
-    task.pr = { ...task.pr, state: 'merged', mergeCommitSha: task.sha,
-      headSha: headless || missingMergedHead ? undefined : scenario === 'same head' ? returnedHeadSha : laterHead };
+    task.pr = { ...task.pr, state: 'merged', mergeCommitSha: missingMergeCommit ? undefined : task.sha,
+      headSha: missingMergedHead ? undefined : scenario === 'same head' ? returnedHeadSha : laterHead };
     const before = task.current();
     const result = await transition(2, { kind: 'merge' });
     if (settled) {
@@ -1848,7 +1849,7 @@ describe('Internal Task Action revisions', () => {
       expect(result).toMatchObject({ reason });
       expect(task.current()).toEqual(before);
     }
-    const local = containsReturnedHead === undefined && scenario !== 'same head' && !headless && !missingMergedHead;
+    const local = containsReturnedHead === undefined && scenario !== 'same head' && !headless && !missingMergedHead && !missingMergeCommit;
     expect(calls).toEqual(['scm.pullRequest.get', 'scm.pullRequest.get', ...(local ? ['scm.log.list'] : [])]);
   });
 

@@ -92,6 +92,13 @@ export type DetailTaskReturn = Readonly<{
   report?: string;
 }>;
 
+export type DetailTaskMerge = Readonly<{
+  address: TriageEntryRefV1;
+  returnVersion: number;
+  pullRequestUrl: string;
+  input: Pick<PluginActionInputById['tasks.internal.transition'], 'taskId' | 'ownerAccountId' | 'scope' | 'expectedVersion'>;
+}>;
+
 export type IssueOwnTask = IssueLinkedTask & Readonly<{
   version: Task['version'];
   ownership: 'own' | 'shared';
@@ -108,8 +115,23 @@ export type IssueFixBlock =
 
 export const UNREAD_DETAIL_TASKS = {
   tasks: [] as readonly IssueLinkedTask[], choices: [] as readonly IssueTaskChoice[],
-  returns: [] as readonly DetailTaskReturn[], ownTasks: null, fixBlock: null,
+  returns: [] as readonly DetailTaskReturn[], ownTasks: null, fixBlock: null, mergeTask: null,
 };
+
+/** Keep the return, Task edition and admitted requester together for the Action. */
+function projectTaskMerge(pass: TaskList, task: Task, owner: string): DetailTaskMerge | null {
+  const { handoff, lastReturned, version } = task;
+  if (task.access === 'view' || task.state !== 'ready_for_review' || version === undefined
+    || handoff === undefined || lastReturned === undefined || handoff.returnVersion !== lastReturned.version
+    || handoff.mergeCommitSha !== undefined) return null;
+  return {
+    address: taskRef(task.id, owner, pass.scope.accountId),
+    returnVersion: lastReturned.version,
+    pullRequestUrl: handoff.prRef.url,
+    input: { taskId: task.id, expectedVersion: version, scope: pass.scope,
+      ...(owner === pass.scope.accountId ? {} : { ownerAccountId: owner }) },
+  };
+}
 
 /** Both detail pages consume the same authorized Task inventory; own Tasks, links and choices belong to an issue only. */
 export function projectDetailTaskLinks(pass: TaskList | null, webUrl: string | undefined, issueRef: TriageEntryRefV1 | undefined) {
@@ -119,6 +141,7 @@ export function projectDetailTaskLinks(pass: TaskList | null, webUrl: string | u
   const inventory: { todo: Task; ownerAccountId: string }[] = [];
   const tasks: IssueLinkedTask[] = [];
   const returns: DetailTaskReturn[] = [];
+  let mergeTask: DetailTaskMerge | null = null;
   const openChoices: IssueTaskChoice[] = [];
   const closedChoices: IssueTaskChoice[] = [];
   for (const task of pass.todos) {
@@ -132,6 +155,7 @@ export function projectDetailTaskLinks(pass: TaskList | null, webUrl: string | u
     const isAbout = issueRef !== undefined && about !== undefined && sameTriageEntryReference(about, issueRef);
     if (handoff !== undefined && lastReturned !== undefined && handoff.returnVersion === lastReturned.version
       && (issueRef === undefined ? handoff.prRef.url === webUrl : linked || isAbout)) {
+      if (issueRef === undefined) mergeTask = projectTaskMerge(pass, task, owner);
       returns.push({
         pullRequest: handoff.prRef,
         sessionId: lastReturned.by.sessionId,
@@ -158,7 +182,7 @@ export function projectDetailTaskLinks(pass: TaskList | null, webUrl: string | u
     const choices = internalTaskStateV1(task.state).presentation === 'active' ? openChoices : closedChoices;
     choices.push({ ...projected, linked });
   }
-  if (issueRef === undefined) return { ...UNREAD_DETAIL_TASKS, returns };
+  if (issueRef === undefined) return { ...UNREAD_DETAIL_TASKS, returns, mergeTask: returns.length === 1 ? mergeTask : null };
   const selection = selectTodoOutsideTakeV1(inventory, pass.scope.accountId, issueRef);
   let fixBlock: IssueFixBlock | null = null;
   if (selection.kind === 'choices') {
@@ -168,7 +192,20 @@ export function projectDetailTaskLinks(pass: TaskList | null, webUrl: string | u
     const reason = readTodoOutsideTakeWorkBlockV1(todo.readiness);
     if (reason !== undefined) fixBlock = { reason, task: ownTasks.get(todo)! };
   }
-  return { tasks, choices: [...openChoices, ...closedChoices], returns, ownTasks: [...ownTasks.values()], fixBlock };
+  return { tasks, choices: [...openChoices, ...closedChoices], returns, ownTasks: [...ownTasks.values()], fixBlock, mergeTask: null };
+}
+
+/** A Task or phase page already names the Task whose return it displays. */
+export function projectReturnedTaskMerge(
+  pass: TaskList,
+  address: TriageEntryRefV1,
+  returnVersion: number,
+): DetailTaskMerge | null {
+  const owner = internalTaskOwnerAccountIdV1(address, pass.scope.accountId);
+  if (owner === null) return null;
+  const task = pass.todos.find(task => task.id === address.entryId && ownerOf(task, pass) === owner);
+  if (task?.lastReturned?.version !== returnVersion) return null;
+  return projectTaskMerge(pass, task, owner);
 }
 
 function blockerRef(blocker: NonNullable<Task['blockedBy']>[number], ownerAccountId: string, viewerAccountId: string): TriageEntryRefV1 {

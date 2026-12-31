@@ -3,6 +3,7 @@ import type {
   TriageConfigureSourceOfferV1,
   TriagePullRequestStatusV1,
   TriageSourceFailureV1,
+  TriageSourceEntrySnapshotV1,
 } from '@happier-dev/triage-protocol/v1';
 
 import type { TriageSessionPullRequestBindingV1 } from '../sessionPullRequestStatus.js';
@@ -247,6 +248,13 @@ export function projectPullRequestQueueV1(value: TriagePullRequestStatusV1 | nul
     position: queue.position,
     etaSeconds: queue.estimatedTimeToMergeSeconds ?? null,
   };
+}
+
+/** A pull request's lifecycle in the PR facts owner's words: the source-neutral presentation of its state. */
+export function readPullRequestLinkState(
+  presentation: TriageSourceEntrySnapshotV1['state']['presentation'] | undefined,
+): Parameters<typeof projectPullRequestStatusFactsV1>[1] {
+  return presentation === 'resolved' ? 'merged' : presentation === 'closed' ? 'closed' : undefined;
 }
 
 /**

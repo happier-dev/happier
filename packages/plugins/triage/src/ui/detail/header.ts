@@ -12,7 +12,7 @@ import {
 } from '@happier-dev/triage-protocol/v1';
 import type { TriageDetailSourceStatusV1 } from '@happier-dev/triage-sources/ui';
 import { isTriageReviewRequestedReasonV1, readTriageAttentionReasonDangerV1, readTriageAttentionReasonIconV1, readTriageAttentionReasonSlotV1, type TriageAttentionReasonSlotV1 } from '../../corpus/attention/deriveAttention.js';
-import { projectPullRequestStatusFactsV1, type PullRequestStatusFactsV1 } from '../../sessions/pullRequestGlance/glanceModel.js';
+import { projectPullRequestStatusFactsV1, readPullRequestLinkState, type PullRequestStatusFactsV1 } from '../../sessions/pullRequestGlance/glanceModel.js';
 
 import type { ProjectedObservationV1 } from '../../corpus/fold/projectedObservation.js';
 import type { TriageListLaneV1, TriageListRowV1 } from '../../projection/listWindow.js';
@@ -145,13 +145,6 @@ function readStatusBranches(status: TriagePullRequestStatusV1 | null | undefined
   const head = status?.branch?.head;
   const base = status?.branch?.base;
   return head === undefined || base === undefined ? null : Object.freeze({ head, base });
-}
-
-/** A pull request's lifecycle in the PR facts owner's words: the source-neutral presentation of its state. */
-function readPullRequestLinkState(
-  presentation: TriageSourceEntrySnapshotV1['state']['presentation'] | undefined,
-): Parameters<typeof projectPullRequestStatusFactsV1>[1] {
-  return presentation === 'resolved' ? 'merged' : presentation === 'closed' ? 'closed' : undefined;
 }
 
 /** The header and delivery steps use the same forge reviewers when a contributor supplies detail facts. */
