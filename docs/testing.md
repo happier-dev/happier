@@ -83,7 +83,6 @@ Test computers and the other options: `apps/stack/AGENTS.md`, "QA".
 | `test:e2e:ui` | the App in a browser with a real Home |
 | `test:db-contract:docker` | PostgreSQL and MySQL |
 | `test:agents` | Agents and Providers |
-| `test:affected -- <files>` | the tests that reach these files |
 
 GitHub runs four journeys for every product change: sign in, connect a computer, send and read a reply, reconnect.
 
