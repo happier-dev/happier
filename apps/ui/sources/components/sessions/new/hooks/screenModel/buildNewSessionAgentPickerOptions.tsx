@@ -8,7 +8,7 @@ import { useUnistyles } from 'react-native-unistyles';
 import type { AgentInputChipPickerOption } from '@/components/sessions/agentInput/components/AgentInputChipPickerTypes';
 import type { ResolvedBackendCatalogEntry } from '@/agents/backendCatalog/getResolvedBackendCatalogEntries';
 import type { useNewSessionAvailabilityState } from './useNewSessionAvailabilityState';
-import type { NewSessionProfileAvailabilityReason } from '@/components/sessions/new/modules/newSessionAgentSelection';
+import { isSessionCapableBackendEntry, type NewSessionProfileAvailabilityReason } from '@/components/sessions/new/modules/newSessionAgentSelection';
 import type { AIBackendProfile } from '@/sync/domains/profiles/profileCompatibility';
 import type { OptionPickerProbeState } from '@/components/sessions/pickers/OptionPickerOverlay';
 import type { FavoriteModelSelectionV1 } from '@/sync/domains/models/favoriteModelSelections';
@@ -161,7 +161,7 @@ export function buildNewSessionAgentPickerOptions(
 ): NewSessionAgentPickerOptionsState {
     const allowedAgentIds = params.machineAllowedAgentIds && new Set(params.machineAllowedAgentIds.map(normalizeBundledAgentRoutingId));
     const sessionCapableBackendEntries = params.resolvedBackendEntries.filter((entry) => (
-        entry.capabilities?.session?.supported !== false
+        isSessionCapableBackendEntry(entry)
         && (!allowedAgentIds || allowedAgentIds.has(normalizeBundledAgentRoutingId(entry.agentId)))
     ));
     const {

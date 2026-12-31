@@ -16,6 +16,10 @@ export type NewSessionSelectableBackendEntry = Pick<
     'backendTarget' | 'backendTargetKey' | 'builtInAgentId' | 'agentId' | 'kind' | 'capabilities'
 >;
 
+export function isSessionCapableBackendEntry(entry: Pick<NewSessionSelectableBackendEntry, 'capabilities'>): boolean {
+    return entry.capabilities?.session?.supported !== false;
+}
+
 type BaseSelectionParams = Readonly<{
     machineAgentsById: Readonly<Record<string, MachineAgent | undefined>>;
     machineAgentsStatus?: MachineAgentsSnapshot['status'];
@@ -96,7 +100,7 @@ function resolveAgentUnavailabilityReasonForNewSession(
 export function resolveBackendEntryUnavailabilityReasonForNewSession(
     params: BaseSelectionParams & Readonly<{ entry: NewSessionSelectableBackendEntry }>,
 ): NewSessionProfileAvailabilityReason | null {
-    if (params.entry.capabilities?.session?.supported === false) return 'no-supported-cli';
+    if (!isSessionCapableBackendEntry(params.entry)) return 'no-supported-cli';
     if (params.entry.kind === 'configuredBackend') return null;
 
     const agentId = params.entry.kind === 'pluginBackend' ? params.entry.agentId : params.entry.builtInAgentId;

@@ -5,11 +5,16 @@ import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation/pageMe
 import type { PluginUiSelectActionInputRequestV1, PluginUiSelectActionInputResultV1 } from '@happier-dev/protocol/plugins/ui';
 
 import { resolveAgentExecutionTargetForBackendTarget } from '@/agents/backendCatalog/resolveAgentExecutionTargetForBackendTarget';
+import { findMachineAgentForBackendTargetKey } from '@/agents/machineAgents/machineAgentCatalog';
+import { refreshMachineAgents, useObservedMachineAgents } from '@/agents/machineAgents/useMachineAgents';
+import { resolveMachineAgentPickerPlacement } from '@/components/machines/agents/machineAgentPresentation';
 import { AgentCatalogIdentityIcon } from '@/agents/presentation/AgentCatalogIdentityIcon';
 import { AgentIcon } from '@/agents/registry/AgentIcon';
 import { usePluginUiPeopleDirectory } from '@/components/plugins/surfaces/usePluginUiPeopleDirectory';
 import { useRoleCatalog } from '@/components/roles/catalog/useRoleCatalog';
 import { useRoleEngineCatalog } from '@/components/roles/catalog/useRoleEnginePresentation';
+import { isBackendEntrySelectableForNewSession, isSessionCapableBackendEntry } from '@/components/sessions/new/modules/newSessionAgentSelection';
+import { isOwnComputerDefaultCandidate } from '@/components/settings/pickers/resolvePreferredMachineId';
 import { crewMarkAgentIds, useCrewMarkIds } from '@/components/settings/crews/crewMarks';
 import type { CrewSummary } from '@/components/settings/crews/crewEditorActions';
 import { crewRowTitle } from '@/components/settings/crews/crewRowPresentation';
@@ -22,11 +27,17 @@ import { Text } from '@/components/ui/text/Text';
 import { Modal } from '@/modal';
 import { createDeferredOnce } from '@/modal/async/createDeferredOnce';
 import { createAnchoredPickerChrome } from '@/modal/components/card/anchoredSheetChrome';
+import { resolveNewParticipantLaunchMachines, resolveNewParticipantPlace } from '@/sync/domains/discussions/resolveNewParticipantPlace';
+import { sortItemsByFavoriteTargetKey } from '@/sync/domains/session/authoring/favoriteBackendTargets';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { useMachineListForServer } from '@/sync/store/hooks';
+import { useScopedAccountSetting } from '@/sync/store/settingsReadHooks';
 import { useHomeAiLaunchProfileCatalog } from '@/sync/store/useAiLaunchProfiles';
 import { findRoleDisplayName } from '@/sync/domains/roles/roleCatalog';
 import { t } from '@/text';
 import { getDeviceType } from '@/utils/platform/responsive';
+import { readDisplayedMachineName } from '@/utils/sessions/machineDisplayNames';
+import { buildMachineAgentInventoryKey } from '@happier-dev/protocol/capabilities/machineAgentInventory';
 
 type TaskPeople = Pick<Extract<PluginUiSelectActionInputRequestV1, { people: unknown }>, 'people' | 'includeAccountPeople' | 'discussionAccountIds' | 'discussionHasCollectiveGrant'>;
 type TaskParticipantResult = Extract<PluginUiSelectActionInputResultV1, { kind: 'taskParticipant' }>;
@@ -79,16 +90,55 @@ function TaskParticipantPickerBody({ accountLifetime, people, includeAccountPeop
         searchText: crew.description,
         onSelect: () => choose({ kind: 'crew', crewId: crew.crewId, label: crew.name }),
     })), [choose, items, markId, roles]);
-    const agentOptions = React.useMemo(() => entries.flatMap((entry): SelectionListOption[] => {
-        const agentTarget = resolveAgentExecutionTargetForBackendTarget({ backendTarget: entry.backendTarget });
-        if (!agentTarget) return [];
-        return [{
-            id: `agent:${entry.backendTargetKey}`, testID: `task-participant-agent:${entry.backendTargetKey}`, label: entry.title, subtitle: entry.subtitle ?? undefined,
-            icon: <AgentCatalogIdentityIcon entry={entry.agentCatalogEntry} machineId={null} serverId={serverId}
-                current={accountLifetime.isCurrent()} size={ICON_SIZE.md} />,
-            onSelect: () => choose({ kind: 'agent', agentTarget, label: entry.title }),
-        }];
-    }), [accountLifetime, choose, entries, serverId]);
+    const agentsEnabled = current && only !== 'anotherPerson';
+    const machines = useMachineListForServer(serverId, agentsEnabled, true, 'launch');
+    const launchMachines = React.useMemo(() => resolveNewParticipantLaunchMachines(scope, machines), [scope, machines]);
+    const place = React.useMemo(() => resolveNewParticipantPlace({ scope, launchMachines }), [scope, launchMachines]);
+    const machineId = agentsEnabled ? place?.machineId : undefined;
+    const machine = launchMachines.find(candidate => candidate.id === machineId);
+    const computer = readDisplayedMachineName(machine, launchMachines);
+    const ownComputer = machine !== undefined && isOwnComputerDefaultCandidate(machine);
+    const favorites = useScopedAccountSetting(scope, 'favoriteBackendTargetKeysV1');
+    const inventory = useObservedMachineAgents({ serverId, machineId });
+    React.useEffect(() => {
+        if (!machineId) return;
+        const abort = new AbortController();
+        // One request on open. The inventory store supplies held and later published facts.
+        void refreshMachineAgents({ serverId, machineId, accountLifetime, signal: abort.signal, skipLatestVersion: true }).catch(() => {});
+        return () => abort.abort();
+    }, [accountLifetime, machineId, serverId]);
+    const agentRows = React.useMemo(() => {
+        if (!agentsEnabled) return [];
+        const machineAgentsById = Object.fromEntries(inventory.agents.map(agent => [buildMachineAgentInventoryKey(agent), agent]));
+        const ordered = sortItemsByFavoriteTargetKey(entries, favorites, entry => entry.backendTargetKey);
+        return ordered.flatMap(entry => {
+            if (!isSessionCapableBackendEntry(entry)) return [];
+            const agentTarget = resolveAgentExecutionTargetForBackendTarget({ backendTarget: entry.backendTarget });
+            if (!agentTarget) return [];
+            const agent = findMachineAgentForBackendTargetKey(inventory.agents, entry.backendTargetKey);
+            if ((agent?.stale || inventory.status === 'loading')
+                && resolveMachineAgentPickerPlacement(agent, null, inventory).group === 'notOnMachine') return [];
+            // Keep the last-known executable offers while the computer is offline. The start still
+            // owns admission. Unanswered inventory alone must not rule out an executable.
+            const selectable = isBackendEntrySelectableForNewSession({ entry, machineAgentsById,
+                machineAgentsStatus: inventory.status === 'offline' ? undefined : inventory.status });
+            const signIn = agent?.signIn.via;
+            const account = signIn?.kind === 'connected' ? signIn.profileLabel : signIn?.accountLabel ?? null;
+            const subtitle = computer && (account || signIn?.kind === 'native' && ownComputer)
+                ? t('session.collaboration.discussion.controls.taskParticipantAgentWhere', { computer, account })
+                : !computer && ownComputer && signIn?.kind === 'native' && !account
+                    ? t('sessionWork.cameBack.person.agentWhere') : undefined;
+            const option: SelectionListOption = {
+                id: `agent:${entry.backendTargetKey}`, testID: `task-participant-agent:${entry.backendTargetKey}`, label: entry.title, subtitle,
+                disabled: !selectable,
+                icon: <AgentCatalogIdentityIcon entry={entry.agentCatalogEntry} machineId={null} serverId={serverId}
+                    current={current} size={ICON_SIZE.md} />,
+                onSelect: () => choose({ kind: 'agent', agentTarget, label: entry.title }),
+            };
+            return [option];
+        });
+    }, [agentsEnabled, choose, computer, current, entries, favorites, inventory.agents, inventory.status, ownComputer, serverId]);
+    const agentOptions = React.useMemo(() => query.trim() ? agentRows : agentRows.filter(row => !row.disabled), [agentRows, query]);
     const peopleOptions = React.useMemo(() => {
         const toOption = (id: string, label: string, subtitle?: string): SelectionListOption => ({
             id: 'person:' + id, testID: 'task-participant-person:' + id, label, subtitle,
