@@ -1,6 +1,6 @@
 import * as React from 'react';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
+import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 
 import { NavigationTitleChromeProvider } from '@/components/ui/layout/navigationTitleChrome';
