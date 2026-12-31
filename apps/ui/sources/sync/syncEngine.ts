@@ -93,6 +93,7 @@ import {
     readAccountE2eeCustody,
     type AuthCredentials,
 } from '@/auth/storage/tokenStorage';
+import { readAccountPqSelfEnrollment } from '@/auth/flows/accountPqSelfEnrollment';
 import { scheduleCreatedAccountPqEnrollment } from '@/auth/flows/scheduleCreatedAccountPqEnrollment';
 import { readScopedAccountEncryption, readScopedAccountEncryptionIdentity, resolveScopedAccountEncryption, resolveSessionContentReader, type SessionContentReader } from '@/sync/encryption/scopedAccountEncryption';
 import { Encryption, captureEncryptionGenerationCurrentness } from '@/sync/encryption/encryption';
@@ -3539,7 +3540,7 @@ class Sync {
     private scheduleAppliedAccountPqEnrollment(
         credentials: AuthCredentials,
         appliedServerTarget: SyncServerTarget,
-        features: ReturnType<typeof refreshAuthenticatedServerFeaturesSnapshot>,
+        features?: ReturnType<typeof refreshAuthenticatedServerFeaturesSnapshot>,
     ): void {
         const opening = this.settingsUpgradeOpening;
         // Every way this setup ends lets the first Settings opening decide.
@@ -3564,7 +3565,9 @@ class Sync {
                 ? { recipientAlreadyAvailable: true as const } : {}),
             resolveHome: async () => {
                 // Signed Features can replace the transport even when the Home identity is already pinned.
-                const snapshot = await features;
+                const snapshot = await (features ?? refreshAuthenticatedServerFeaturesSnapshot({
+                    credentials, serverId, scopedTransport: this.createPreparedFeatureTransport(appliedServerTarget),
+                }));
                 if (!isFocusedSyncServerTargetCurrent(appliedServerTarget)) return null;
                 const pinnedHomeId = getServerProfileById(serverId)?.serverIdentityId;
                 const serverIdentityId = snapshot.status === 'ready' ? snapshot.serverIdentityId ?? pinnedHomeId : pinnedHomeId;
@@ -15751,10 +15754,16 @@ class Sync {
                   this.settingsSync.invalidate();
                   // Renew Account observation here. Machine projection currentness
                   // follows daemon state reconciled by resumeSync, not socket gaps.
-                  const serverId = this.getAppliedTransportTarget()?.serverId;
-                  if (serverId) {
+                  const target = this.getAppliedTransportTarget();
+                  if (target) {
+                      const { serverId } = target;
                       // A reconnect (deploys restart the server) ends the per-connection features answer.
                       expireServerFeaturesSnapshotForReconnect({ serverId });
+                      const credentials = this.credentials;
+                      const scope = createServerAccountScope(serverId, this.serverID);
+                      if (credentials && readAccountPqSelfEnrollment(scope)?.status === 'failed') {
+                          this.scheduleAppliedAccountPqEnrollment(credentials, target);
+                      }
                       const account = captureActiveServerAccountScopeLifetime();
                       if (account && areServerProfileIdentifiersEquivalent(account.scope.serverId, serverId)) {
                           invalidateHostedVoiceBalance(account);

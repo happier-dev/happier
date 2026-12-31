@@ -25,6 +25,7 @@ type AccountResourceSealReadInput = Readonly<{
 export async function readAccountResourceSealCurrentness(input: AccountResourceSealReadInput) {
     const { request, homeId, accountId, signal, assertCurrent } = input;
     if (!homeId || !accountId) throw new AccountRecipientKeyUnavailableError('encryption_inconsistent');
+    await waitForAccountPqSelfEnrollment({ serverId: homeId, accountId }, { signal });
     assertCurrent?.();
     signal?.throwIfAborted();
     const scope = resolveHttpConditionalScope({
@@ -80,7 +81,6 @@ export async function readAccountResourceSealRecipient(input: AccountResourceSea
 }>) {
     const { homeId, accountId, signal, assertCurrent } = input;
     if (!homeId || !accountId) throw new AccountRecipientKeyUnavailableError('encryption_inconsistent');
-    await waitForAccountPqSelfEnrollment({ serverId: homeId, accountId }, { signal });
     const currentness = await readAccountResourceSealCurrentness(input);
     const signedXWingRecipient = requireAccountSealCurrentnessProofV1(currentness);
     const xWingPublicKey = await input.readLocalXWingPublicKey();

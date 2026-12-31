@@ -654,6 +654,10 @@ remains an observation failure. Ordinary currentness reads continue to report
 the underlying Account content-key readiness for callers that do not seal new
 envelopes.
 
+The App waits for recipient setup already in progress on this device before
+reading the Account proof for a new envelope. If setup failed for the Account
+on this Home, the App tries it again when the sync socket reconnects.
+
 `GET /v1/user/:id` answers for another person with `recipientEnvelopeReadiness`,
 status and reason only. The App asks it before sharing something new, so an E2EE
 Account gets the seal answer above: `encryption_setup_required` until its current
