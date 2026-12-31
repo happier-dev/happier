@@ -353,8 +353,9 @@ function projectRun(row: WorkflowRunRow, viewerAccountId: string = row.accountId
     };
 }
 
-async function readSucceededRunsWithFailedStepsInTx(tx: Tx, rows: readonly { id: string; state: string }[]) {
-    const ids = rows.filter(row => row.state === "succeeded").map(row => row.id);
+async function readRunsWithFailedStepsInTx(tx: Tx, rows: readonly Pick<WorkflowRunProjectionRow, "id" | "state" | "errorCode">[]) {
+    const ids = rows.filter(row => row.state === "succeeded" || (row.state === "skipped" && row.errorCode === "no_work"))
+        .map(row => row.id);
     if (ids.length === 0) return new Set<string>();
     const mixed = await tx.automationRun.findMany({
         where: { id: { in: ids }, workflowInvocations: { some: { lifecycle: "failed" } } },
@@ -369,7 +370,7 @@ async function projectRunInTx(tx: Tx, row: NarrowedWorkflowRunRow<typeof workflo
         ? await readWorkflowRunAttentionIndexInTx(tx, [row], viewerAccountId) : undefined;
     const invocationAttentionRequired = (attention ?? indexed?.attentionIds)?.has(row.id) ?? false;
     const continuation = await readWorkflowRunFrontierContinuationsInTx(tx, [row]);
-    const failedSteps = await readSucceededRunsWithFailedStepsInTx(tx, [row]);
+    const failedSteps = await readRunsWithFailedStepsInTx(tx, [row]);
     return projectRun({ ...row, invocationAttentionRequired, failedStepAt: indexed?.failedStepTimes.get(row.id),
         frontierContinuationAvailable: continuation.has(row.id), hasFailedSteps: failedSteps.has(row.id) }, viewerAccountId);
 }
@@ -1998,7 +1999,7 @@ export async function getWorkflowRun(params: Readonly<{
         const usageSummary = params.includeUsage === true && mode === "plain" && hasInvocations
             ? await readPlainWorkflowRunUsageSummaryInTx(tx, { accountId: keyCensus.ownerAccountId, runId: params.runId })
             : undefined;
-        const failedSteps = await readSucceededRunsWithFailedStepsInTx(tx, [row]);
+        const failedSteps = await readRunsWithFailedStepsInTx(tx, [row]);
         const runBase = projectRun({
             ...(row as WorkflowRunProjectionRow),
             hasFailedSteps: failedSteps.has(row.id),
@@ -2111,7 +2112,7 @@ export async function pullWorkflowRunOriginDelivery(params: PageOptions & Readon
             const candidates = rows.slice(0, batchSize);
             const { attentionIds, failedStepTimes } = await readWorkflowRunAttentionIndexInTx(tx, candidates, params.accountId);
             const continuation = await readWorkflowRunFrontierContinuationsInTx(tx, candidates);
-            const failedSteps = await readSucceededRunsWithFailedStepsInTx(tx, candidates);
+            const failedSteps = await readRunsWithFailedStepsInTx(tx, candidates);
             const batchHasMore = rows.length > batchSize;
             const snapshots: DeliverySnapshot[] = candidates.map(row => {
                 const recipient = workflowDeliveryRecipient(row);
@@ -2589,7 +2590,7 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
                 addressed ? undefined : "completed")
             : null;
         const batchRows = retained === null ? batch : batch.slice(0, retained.runCount);
-        const failedSteps = await readSucceededRunsWithFailedStepsInTx(tx, batchRows);
+        const failedSteps = await readRunsWithFailedStepsInTx(tx, batchRows);
         const pageRows = batchRows.map(row => ({ ...row, hasFailedSteps: failedSteps.has(row.id) }));
         const displayIds = activity ? workflowActivityDisplayRunIdsV1(pageRows.map(row =>
             projectRun({ ...row, invocationAttentionRequired: false }, params.accountId))) : null;

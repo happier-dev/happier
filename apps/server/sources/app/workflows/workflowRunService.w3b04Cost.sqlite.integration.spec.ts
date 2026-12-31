@@ -876,9 +876,20 @@ describe("W3B-04 server review tx safety & query cost contracts (sqlite)", () =>
                 return response.json().runs;
             };
             expect(await listMembership()).toMatchObject([{ state: "succeeded", hasFailedSteps: true }]);
+            await db.automationRun.update({ where: { id: e2eeRunId }, data: { state: "skipped", errorCode: "no_work" } });
+            const quietWithFailure = { state: "skipped", skippedReason: "no_work", hasFailedSteps: true };
+            const detail = await app.inject({
+                method: "POST",
+                url: "/v3/automations/runs/workflow-storage",
+                headers: { "x-test-user-id": e2eeAccount.id },
+                payload: { operation: "get", runId: e2eeRunId },
+            });
+            expect(detail.statusCode).toBe(200);
+            expect.soft(detail.json().run).toMatchObject(quietWithFailure);
+            expect(await listMembership()).toMatchObject([quietWithFailure]);
             await db.workflowRunInvocation.update({ where: { id: e2eeStepId }, data: { lifecycle: "superseded" } });
             const retried = await listMembership();
-            expect(retried).toMatchObject([{ state: "succeeded" }]);
+            expect(retried).toMatchObject([{ state: "skipped", skippedReason: "no_work" }]);
             expect(retried[0]).not.toHaveProperty("hasFailedSteps");
         });
     });
