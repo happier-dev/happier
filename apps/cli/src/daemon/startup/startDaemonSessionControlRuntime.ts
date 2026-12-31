@@ -14369,6 +14369,7 @@ export async function startDaemonSessionControlRuntime(
       ? {
           currentServerId: params.serverId,
           get currentServerHttpBaseUrl() { return params.serverBaseUrl; },
+          isFinalShutdown: params.admissionDrain?.isFinalShutdown,
           receivingCustody: createInstalledAccountActionCustody(params.credentials, externalActionAccountId),
           openRetainedSession: async (binding, sessionId, signal) => {
             const { openOwnSessionHere } = await import('../spawn/resolveRestrictedDaemonSessionAttach');

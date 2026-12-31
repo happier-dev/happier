@@ -1,5 +1,6 @@
 import { readForeignRetainedSessionTranscriptTargetV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { MACHINE_OFFLINE_AVAILABILITY_DIAGNOSTIC } from '@happier-dev/protocol/machines/machineAccessV1';
 import { createExternalActionDaemonDispatchResponse, ExternalActionDaemonDispatchRequestSchema, EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, prepareExternalActionResponseEnvelopeV1, readExternalSessionCloudActionScopeV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import type { ActionExecuteResult, ExternalActionDaemonDispatchRequest, ExternalActionDaemonDispatchResultV1 } from '@happier-dev/protocol';
 import type { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
@@ -35,6 +36,7 @@ export type ExternalActionRpcRegistrationOptions = Readonly<{
   currentServerId: string;
   currentServerHttpBaseUrl?: string;
   resolveAccountId: (signal?: AbortSignal) => Promise<string | null>;
+  isFinalShutdown?: () => boolean;
   resolveInstallationId: () => string | null;
   resolveRestrictedMachineScope?: () => RestrictedMachineCredentialScopeV1 | null | undefined;
   verifyExecutionAuthorization: VerifyExternalActionExecutionAuthorization;
@@ -58,6 +60,7 @@ export type ExternalActionIngressOwner = Readonly<Pick<
   ExternalActionRpcRegistrationOptions,
   | 'currentServerId'
   | 'currentServerHttpBaseUrl'
+  | 'isFinalShutdown'
   | 'prepareRequesterAccountContext'
   | 'openRetainedSession'
   | 'resolveTarget'
@@ -155,6 +158,16 @@ export function registerExternalActionRpcHandler(
     }
     if (!request.executionAuthorization || !options.externalActionMachineRequestPrivateKey) {
       return forbidden();
+    }
+
+    // Birth recovery observes an earlier invocation. Only refuse new Action work here.
+    if (method === EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1 && !request.observeSessionBirth && options.isFinalShutdown?.()) {
+      return {
+        kind: 'invalid_request',
+        errorCode: 'target_unavailable',
+        ...(request.envelope.requestId === undefined ? {} : { requestId: request.envelope.requestId }),
+        machineAvailabilityDiagnostic: MACHINE_OFFLINE_AVAILABILITY_DIAGNOSTIC,
+      } as const;
     }
 
     const signal = context?.signal;

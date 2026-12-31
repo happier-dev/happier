@@ -27,6 +27,7 @@ import { MACHINE_CAPABILITIES_DETECT_ACTION_ID } from '@happier-dev/protocol/act
 import { describe, expect, it, vi } from 'vitest';
 import { createEmptyActionAutomationPort, createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { createDaemonExternalActionTargetResolver } from '@/daemon/externalActions/daemonExternalActionTargetResolver';
+import { createDaemonAdmissionDrain } from '@/daemon/lifecycle/admissionDrain';
 import { authorizeMachineRpcRequest } from '@/api/machine/machineRpcAuthorization';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 
@@ -99,6 +100,57 @@ function expectPreparedRelayResponse(raw: unknown, response: unknown): void {
 }
 
 describe('registerExternalActionRpcHandler', () => {
+  it.each(['plain', 'e2ee'] as const)('reports a new %s Action as offline when shutdown has begun', async mode => {
+    const { handlers, registrar } = registerHandlerForTest();
+    const admission = createDaemonAdmissionDrain();
+    const target = { kind: 'machine' as const, machineId: 'machine-1' };
+    const actionId = 'daemon.filesystem.readFile';
+    const principal = { accountId: 'account-1', authentication: { kind: 'account' as const, tokenEpoch: 1 },
+      authority: 'present_user' as const };
+    const serverIdentityId = 'srv_shutdown_dispatch';
+    function dispatch(requestId: string) {
+      const input = { rootPath: '/workspace', path: 'report.txt' };
+      const envelope = mode === 'plain' ? { v: 1 as const, target, requestId, input }
+        : sealExternalActionRequestV2({
+          writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At: null }),
+          projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+          binding: { accountId: principal.accountId, authentication: principal.authentication,
+            actionId, requestId, target, serverIdentityId },
+          material: { type: 'dataKey', machineKey: new Uint8Array(32).fill(17) },
+          input, randomBytes: tweetnacl.randomBytes,
+        });
+      const admitted = authorizedDispatch({ actionId, envelope, principal,
+        placement: { machineId: target.machineId, target } });
+      return { ...admitted, executionAuthorization: { ...admitted.executionAuthorization,
+        binding: { ...admitted.executionAuthorization.binding, serverIdentityId, accountEncryptionMode: mode } } };
+    }
+    const account = Promise.withResolvers<string | null>();
+    const resolvingAccount = Promise.withResolvers<void>();
+    registerExternalActionRpcHandler(registrar, {
+      machineId: target.machineId, currentServerId: 'server-reserved-rpc',
+      receivingCustody: testAccountActionCustody, ...currentInstallationBoundary,
+      externalActionMachineRequestPrivateKey: installationIdentity.secretKey,
+      isFinalShutdown: admission.isFinalShutdown,
+      resolveAccountId: () => { resolvingAccount.resolve(); return account.promise; },
+      resolveTarget: async () => { throw new Error('Retired identity must prevent target IO'); },
+      executor: { execute: async () => { throw new Error('Retired identity must prevent execution'); } },
+    });
+    const receive = handlers.get(EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1)!;
+    const context = { authorization: ACTION_API_SERVER_ORIGIN };
+    const admittedBeforeStop = receive(dispatch('before-shutdown'), context);
+    await resolvingAccount.promise;
+    admission.beginShutdown();
+    account.resolve(null);
+
+    expect(parseExternalActionDaemonDispatchResult(await receive(dispatch('during-shutdown'), context))).toEqual({
+      kind: 'invalid_request', requestId: 'during-shutdown', errorCode: 'target_unavailable',
+      machineAvailabilityDiagnostic: { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' },
+    });
+    expect(parseExternalActionDaemonDispatchResult(await admittedBeforeStop)).not.toMatchObject({
+      kind: 'invalid_request', errorCode: 'target_unavailable',
+    });
+  });
+
   it('returns an encrypted PAT saved-query approval and settles the original save after a person approves', async () => {
     const { handlers, registrar } = registerHandlerForTest();
     const approvalAcknowledgement = createSignedRootActionApprovalAcknowledgement();

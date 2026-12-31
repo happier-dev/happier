@@ -1190,6 +1190,7 @@ export async function replaceTestDaemonWithoutStoppingSessions(params: {
   stdoutPath?: string;
   stderrPath?: string;
   afterOriginalDaemonExit?: () => void | Promise<void>;
+  afterGracefulStopAccepted?: () => void | Promise<void>;
   cleanupDescendantsOnExit?: boolean;
   requireMachineControlReady?: boolean;
   acceptStartupLocalControl?: boolean;
@@ -1243,6 +1244,7 @@ export async function replaceTestDaemonWithoutStoppingSessions(params: {
       signal: AbortSignal.timeout(phaseTimeoutMs),
     });
     if (!response.ok) throw new Error(`Daemon PID ${originalState.pid} refused to stop: HTTP ${response.status}`);
+    await params.afterGracefulStopAccepted?.();
   } else {
     try {
       process.kill(originalState.pid, 'SIGKILL');

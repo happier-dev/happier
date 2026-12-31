@@ -1,14 +1,12 @@
 import { db } from "@/storage/db";
 import type { Tx } from "@/storage/inTx";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
-import type { MachineAvailabilityDiagnosticV1 } from '@happier-dev/protocol/machines/machineAccessV1';
+import { MACHINE_OFFLINE_AVAILABILITY_DIAGNOSTIC, type MachineAvailabilityDiagnosticV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { readMachineIrohEndpointAuthorityV1, supportsMachineOperationProtocolCapabilityV1, type MachineOperationProtocolCapabilityNameV1, type MachineIrohEndpointAuthorityV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
 
 export type MachineAvailabilityState = "available" | "revoked" | "replaced" | "missing";
 
-export const MACHINE_OFFLINE_AVAILABILITY_DIAGNOSTIC = {
-    reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine',
-} as const satisfies MachineAvailabilityDiagnosticV1;
+export { MACHINE_OFFLINE_AVAILABILITY_DIAGNOSTIC };
 
 export const MACHINE_OPERATION_CAPABILITY_UNCONFIRMED_DIAGNOSTIC = {
     reason: 'machine_operation_capability_unconfirmed', requiredFact: 'machine_operation_capability', remedy: 'reconnect_machine',

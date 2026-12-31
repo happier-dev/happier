@@ -51,7 +51,7 @@ import { SESSION_ORGANIZATION_BATCH_OP_ACTION_IDS_V1 } from '../sessions/organiz
 import { readSessionOrganizationWorkflowFilingV1, SessionSectionSetInputV1Schema } from '../sessions/organization/sectionAssignmentV1.js';
 import type { RequesterWorkAttributionV1 } from '../machines/requesterWorkAttributionV1.js';
 import { MachineServiceLogsResourceContinuationV1Schema, MachineServiceLogsGenerationV1Schema } from '../daemon/machineServiceLogsResource.js';
-import { AccessibleMachineAccessV1Schema, MachineAccessClassV1Schema, MachineCustodianV1Schema, MachineAccessRoleV1Schema, SocketRpcMachineAdmissionContextV1Schema } from '../machines/machineAccessV1.js';
+import { AccessibleMachineAccessV1Schema, MachineAccessClassV1Schema, MachineCustodianV1Schema, MachineAccessRoleV1Schema, MachineOfflineAvailabilityDiagnosticV1Schema, SocketRpcMachineAdmissionContextV1Schema } from '../machines/machineAccessV1.js';
 import { ENCRYPTED_DATA_KEY_OTHER_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '../crypto/encryptedDataKeyEnvelopeFormatV1.js';
 import { MachineInstallationIdentifierSchema, MachineInstallationProofV1Schema, MachineInstallationPublicIdentityV1Schema, MachineInstallationPublicKeySchema, MachineInstallationRecipientPublicationV1Schema, MachineInstallationXWingKeySignatureV1Schema, MachineInstallationXWingPublicKeySchema } from '../machines/identity/installationKeySchemas.js';
 import { WorkflowDirectRunAdmissionIdV1Schema } from '../workflows/workflowIdsV1.js';
@@ -3214,6 +3214,11 @@ const ExternalActionDaemonDispatchInvalidRequestBaseSchema = lazyZodSchema(() =>
 
 const ExternalActionDaemonDispatchInvalidRequestSchema = lazyZodSchema(() => z.union([
   ExternalActionDaemonDispatchInvalidRequestBaseSchema,
+  z.strictObject({
+    ...ExternalActionDaemonDispatchInvalidRequestBaseSchema.shape,
+    errorCode: z.literal('target_unavailable'),
+    machineAvailabilityDiagnostic: z.omit(MachineOfflineAvailabilityDiagnosticV1Schema, { machineId: true }),
+  }),
   z.strictObject({
     ...ExternalActionDaemonDispatchInvalidRequestBaseSchema.shape,
     errorCode: ExternalActionTargetRefusalCodeSchema,

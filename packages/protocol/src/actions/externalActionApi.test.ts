@@ -657,7 +657,10 @@ it('preserves only closed Machine availability causes and matching remedies on t
       undefined, undefined, diagnostic)).toEqual({ statusCode: 409, payload });
     expect(externalActionApi.ExternalActionHttpErrorSchema.safeParse({ ...payload,
       managedAdmission: { managedId: 'waiting-row' } }).success).toBe(true);
-    for (const invalid of [{ ...diagnostic, message: 'private' }, { ...diagnostic, machineId: 'private' },
+    expect(externalActionApi.ExternalActionHttpErrorSchema.safeParse({
+      ...payload, diagnostic: { ...diagnostic, machineId: 'selected-machine' },
+    }).success).toBe(diagnostic.reason === 'machine_offline');
+    for (const invalid of [{ ...diagnostic, message: 'private' }, { ...diagnostic, machineId: '' },
       { ...diagnostic, requiredFact: 'arbitrary' }, { ...diagnostic, remedy: 'arbitrary' },
       { ...diagnostic, reason: 'arbitrary' }, { ...diagnostic, remedy: 'reconnect_machine', requiredFact: 'current_machine' }]) {
       expect(externalActionApi.ExternalActionHttpErrorSchema.safeParse({ ...payload, diagnostic: invalid }).success).toBe(false);

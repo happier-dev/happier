@@ -1,5 +1,7 @@
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { randomUUID } from "node:crypto";
+import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { MACHINE_OFFLINE_AVAILABILITY_DIAGNOSTIC } from '@happier-dev/protocol/machines/machineAccessV1';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { symbols, type DestinationStream } from 'pino';
@@ -316,6 +318,28 @@ describe("createExternalActionDaemonDispatcher", () => {
         await expect(dispatch(request)).resolves.toEqual(refusal);
         await expect(dispatch({ ...request, envelope: { ...request.envelope, requestId: 'different-request' } }))
             .resolves.toEqual({ kind: 'submitted_unknown', cause: { reason: 'daemon_response_invalid' } });
+    });
+
+    it.each(['disconnected', 'shutting down'] as const)('names the selected computer for a Session start when it is %s', async (state) => {
+        const requestId = 'offline-session-start';
+        const machineId = 'machine-1';
+        const dispatch = createExternalActionDaemonDispatcher({
+            io: {} as never,
+            resolveMachine: async () => 'available',
+            forwardRpc: async () => state === 'disconnected'
+                ? { ok: false, error: 'Machine offline', machineAvailabilityDiagnostic: MACHINE_OFFLINE_AVAILABILITY_DIAGNOSTIC }
+                : { ok: true, result: { kind: 'invalid_request', errorCode: 'target_unavailable', requestId,
+                    machineAvailabilityDiagnostic: MACHINE_OFFLINE_AVAILABILITY_DIAGNOSTIC } },
+        });
+        await expect(dispatch({
+            actionId: SESSION_SPAWN_NEW_ACTION_ID_V1,
+            principal,
+            envelope: { v: 1, requestId, target: { kind: 'machine', machineId }, input: {} },
+        })).resolves.toEqual({
+            kind: 'placement_error',
+            code: 'target_unavailable',
+            machineAvailabilityDiagnostic: { ...MACHINE_OFFLINE_AVAILABILITY_DIAGNOSTIC, machineId },
+        });
     });
 
     it('witnesses only a correlated daemon encrypted-envelope rejection without exposing its envelope', async () => {

@@ -1035,6 +1035,7 @@ export async function startDaemon(
     const externalActionAccountId = readAccountIdFromToken(credentials.token);
     let pluginChangeService: DaemonPluginChangeOwner | null = null;
     const admissionDrain = createDaemonAdmissionDrain({
+      isShutdownRequested: () => homeTransportCancellation.signal.aborted,
       isPluginHandoffQuiescing: () => pluginChangeService?.isQuiescing() === true,
     });
     let workflowRuntime: ReturnType<typeof createProductionDaemonWorkflowRuntime> | null = null;

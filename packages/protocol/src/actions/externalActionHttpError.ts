@@ -228,7 +228,9 @@ export function projectExternalActionHttpFailureV1(refusal: ExternalActionHttpEr
             || code === 'provider_authorization_changed'
             || code === 'approval_stale' || code === PQ_ACCOUNT_FOREIGN_MACHINE || code === MACHINE_SHARE_SYNC_PENDING
             || code === MACHINE_OWNER_SHARE_REQUIRED || code === MACHINE_MANAGE_REQUIRED
-            || code === ACCOUNT_MODE_DOWNGRADE_UNVERIFIED ? { effectAttempted: false } : {}) };
+            || code === ACCOUNT_MODE_DOWNGRADE_UNVERIFIED
+            || (refusal.error === 'invalid_request' && refusal.code === 'target_unavailable'
+              && 'diagnostic' in refusal && refusal.diagnostic?.reason === 'machine_offline') ? { effectAttempted: false } : {}) };
   const details = 'details' in refusal && refusal.details !== undefined ? refusal.details
     : code === 'target_unavailable' && 'diagnostic' in refusal && refusal.diagnostic !== undefined && !('managedAdmission' in refusal)
       ? refusal.diagnostic

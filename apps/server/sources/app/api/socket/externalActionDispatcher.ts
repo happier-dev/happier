@@ -1397,10 +1397,18 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
             }, request.envelope.requestId);
             if (recovered.kind === 'ready' && recovered.value?.ok) forwarded = { kind: 'ready', value: recovered.value };
         }
-        if (forwarded.kind === 'failed' || !forwarded.value.ok) {
-            // Read only plaintext transport diagnostics, never an encrypted Action result or RPC prose.
-            const diagnostic = forwarded.kind === 'ready' && 'machineAvailabilityDiagnostic' in forwarded.value
-                ? forwarded.value.machineAvailabilityDiagnostic : undefined;
+        const result = forwarded.kind === 'ready' && forwarded.value.ok && !(apiTokenStop && capturedStop)
+            ? parseDaemonResponse(forwarded.value.result, {
+                v: request.envelope.v,
+                actionId: request.actionId,
+                ...(request.envelope.requestId === undefined ? {} : { requestId: request.envelope.requestId }),
+            }) : null;
+        const shutdownRefusal = result?.kind === 'invalid_request' && 'machineAvailabilityDiagnostic' in result
+            ? result.machineAvailabilityDiagnostic : undefined;
+        if (forwarded.kind === 'failed' || !forwarded.value.ok || shutdownRefusal) {
+            // Read only plaintext admission and transport diagnostics.
+            const diagnostic = shutdownRefusal ?? (forwarded.kind === 'ready' && 'machineAvailabilityDiagnostic' in forwarded.value
+                ? forwarded.value.machineAvailabilityDiagnostic : undefined);
             if (managedAdmission && !submittedUnknown && diagnostic) {
                 return acknowledgeUnavailableAcquire(managedAdmission.machine.id, diagnostic);
             }
@@ -1429,11 +1437,6 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
                 acknowledgement: forwarded.value.transportAcknowledgement, computerAnswered: true });
             return answerApiTokenStop(apiTokenStop.params, forwarded.value.result);
         }
-        const result = parseDaemonResponse(forwarded.value.result, {
-            v: request.envelope.v,
-            actionId: request.actionId,
-            ...(request.envelope.requestId === undefined ? {} : { requestId: request.envelope.requestId }),
-        });
         if (result?.kind === 'invalid_request' && result.errorCode === 'invalid_encrypted_envelope') {
             // The unknown cause carries `kind` and no reason; only a known cause names the daemon's closed reason.
             const refusalReason = result.failureCause && !('kind' in result.failureCause)

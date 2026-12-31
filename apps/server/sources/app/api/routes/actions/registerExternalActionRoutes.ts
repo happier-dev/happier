@@ -2368,6 +2368,10 @@ export function registerExternalActionRoutes(
                     return sendExternalActionHttpError(reply, result.code, envelope.requestId, result.managedAdmission,
                         undefined, undefined, result.machineAvailabilityDiagnostic, result.failureCause);
                 }
+                const failure = projectExternalActionHttpFailureV1({ error: 'invalid_request', code: result.code,
+                    ...(result.code === 'target_unavailable' && result.machineAvailabilityDiagnostic
+                        ? { diagnostic: result.machineAvailabilityDiagnostic } : {}),
+                    ...(result.failureCause === undefined ? {} : { failureCause: result.failureCause }) });
                 const response = projectExternalActionResponseEnvelopeV1({
                     v: 1,
                     actionId: actionId.data,
@@ -2377,10 +2381,9 @@ export function registerExternalActionRoutes(
                     execution: {
                         ok: false,
                         errorCode: result.code,
-                        error: projectExternalActionHttpFailureV1({ error: 'invalid_request', code: result.code,
-                            ...(result.code === 'target_unavailable' && result.machineAvailabilityDiagnostic
-                                ? { diagnostic: result.machineAvailabilityDiagnostic } : {}),
-                            ...(result.failureCause === undefined ? {} : { failureCause: result.failureCause }) }).error,
+                        error: failure.error,
+                        ...(result.code === 'target_unavailable' && failure.effectAttempted === false
+                            ? { effectAttempted: false } : {}),
                         ...(result.machineAvailabilityDiagnostic ? { details: result.machineAvailabilityDiagnostic } : {}),
                         ...(result.failureCause === undefined ? {} : { failureCause: result.failureCause }),
                     },

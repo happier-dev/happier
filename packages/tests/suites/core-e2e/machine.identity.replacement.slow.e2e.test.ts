@@ -3,6 +3,8 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { bindExternalActionExecutionAuthorizationVerifyHttpPathV1, EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol';
 import { MachinePublishedRowV1Schema } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
 import { MachineInstallationIdentityV1Schema } from '@happier-dev/protocol/machines/identity/installationIdentity';
@@ -26,7 +28,9 @@ import { waitFor } from '../../src/testkit/timing';
 import { startTeamSetupFFixture } from '../../src/testkit/teamSetupF';
 import { enrollProjectDaemonHome } from '../../src/testkit/daemon/projectDaemon';
 import { fetchJson } from '../../src/testkit/http';
-import { createIsolatedFakeClaudeControlShim, waitForFakeClaudeUserText } from '../../src/testkit/fakeClaude';
+import { createIsolatedFakeClaudeControlShim, readFakeClaudeLogEvents, waitForFakeClaudeUserText } from '../../src/testkit/fakeClaude';
+import { listPendingQueueV2 } from '../../src/testkit/pendingQueueV2';
+import { fetchSessionV2 } from '../../src/testkit/sessions';
 import { startDatabaseWorkbenchPostgres } from '../../src/testkit/process/databaseWorkbenchPostgres';
 import {
   buildMachineInstallationProof,
@@ -108,7 +112,19 @@ describe('core e2e: machine installation identity replacement', () => {
     let fixture: Awaited<ReturnType<typeof startTeamSetupFFixture>> | undefined;
     let ui: Awaited<ReturnType<typeof connectUiActionClient>> | undefined;
     try {
+      const directoryVerification = bindExternalActionExecutionAuthorizationVerifyHttpPathV1('daemon.filesystem.listDirectory');
+      const sendRoute = `${EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1}${SESSION_MESSAGE_SEND_ACTION_ID_V1}`;
+      const verificationGate = Promise.withResolvers<void>();
+      let holdDirectoryVerification = false;
+      let directoryVerificationReached = false;
       fixture = await startTeamSetupFFixture({ testDir, dbProvider: 'postgres',
+        advertiseRequestObservationEndpoint: true,
+        captureResponseBody: request => request.method === 'POST' && request.path === sendRoute,
+        async beforeForwardResponse(request) {
+          if (!holdDirectoryVerification || request.method !== 'POST' || request.path !== directoryVerification) return;
+          directoryVerificationReached = true;
+          await verificationGate.promise;
+        },
         serverEnv: { DATABASE_URL: postgres.homeDatabaseUrl } });
       const account = await fixture.createAccount('rotation-owner');
       // Keep the actual Action client alive across registration, rather than
@@ -157,7 +173,56 @@ describe('core e2e: machine installation identity replacement', () => {
       };
       const firstKey = await readPublishedKey(enrolled.target.machineId);
       await assertSessionControl(enrolled.target.machineId, 'before rotation');
-      await enrolled.restart('graceful');
+      const waitingMessage = `Send during a graceful restart ${invocationId}`;
+      const readTarget = { baseUrl: fixture.server.baseUrl, token: account.auth.token, sessionId: session.sessionId };
+      await account.withPersonActionClient(async (_execute, compose) => {
+        holdDirectoryVerification = true;
+        const held = ui!.executeConfirmed('daemon.filesystem.listDirectory', { rootPath: workspaceDir, path: '.' }, {
+          surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, serverId: ui!.serverId,
+          externalActionTarget: { kind: 'machine', machineId: enrolled.target.machineId },
+        }).catch((error: unknown) => ({ error }));
+        try {
+          await waitFor(() => directoryVerificationReached, {
+            timeoutMs: 20_000, context: 'the old daemon is already serving the directory Action',
+          });
+          const observeSend = async () => {
+            const sends = () => fixture!.requestProxy!.entries().filter(request => request.method === 'POST' && request.path === sendRoute);
+            const before = sends().length;
+            const sent = await compose(session.sessionId, waitingMessage);
+            const relayed = sends().slice(before).map(request => JSON.parse(request.responseBody?.text ?? 'null'));
+            return { sent, relayed, pending: await listPendingQueueV2(readTarget) };
+          };
+          let observation: Awaited<ReturnType<typeof observeSend>> | undefined;
+          await enrolled.restart('graceful', async () => {
+            try {
+              observation = await observeSend();
+            } finally {
+              verificationGate.resolve();
+            }
+          });
+          expect(observation).toMatchObject({
+            sent: { type: 'success' },
+            relayed: [expect.objectContaining({
+              error: 'invalid_request', code: 'target_unavailable',
+              diagnostic: expect.objectContaining({ reason: 'machine_offline' }),
+            })],
+            pending: { status: 200, data: { pending: [expect.objectContaining({ status: 'queued' })] } },
+          });
+        } finally {
+          verificationGate.resolve();
+          await held;
+        }
+      });
+      await waitForFakeClaudeUserText(vendor.logPath, text => text.includes(waitingMessage), { invocationId });
+      await waitFor(async () => {
+        const [current, queue] = await Promise.all([
+          fetchSessionV2(readTarget.baseUrl, readTarget.token, readTarget.sessionId),
+          listPendingQueueV2(readTarget),
+        ]);
+        return current.latestTurnStatus === 'completed' && queue.status === 200 && queue.data.pending?.length === 0;
+      }, { timeoutMs: 60_000, context: 'the queued Send is accepted and its Agent turn completes' });
+      const deliveries = (await readFakeClaudeLogEvents(vendor.logPath)).filter(event => event.type === 'sdk_stdin' && JSON.stringify(event).includes(waitingMessage));
+      expect(deliveries).toHaveLength(1);
       const restarted = await readPublishedKey(enrolled.target.machineId);
       expect(restarted.envelope === firstKey.envelope && Buffer.from(restarted.key).equals(firstKey.key)).toBe(true);
       await assertSessionControl(enrolled.target.machineId, 'after same-identity restart');

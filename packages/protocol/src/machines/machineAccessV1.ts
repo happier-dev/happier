@@ -190,10 +190,21 @@ export const MachineKeyPreparationResultV1Schema = lazyZodSchema(() => z.discrim
 ]));
 export type MachineKeyPreparationResultV1 = z.infer<typeof MachineKeyPreparationResultV1Schema>;
 
+export const MACHINE_OFFLINE_AVAILABILITY_DIAGNOSTIC = {
+  reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine',
+} as const;
+
+export const MachineOfflineAvailabilityDiagnosticV1Schema = lazyZodSchema(() => z.strictObject({
+  reason: z.literal(MACHINE_OFFLINE_AVAILABILITY_DIAGNOSTIC.reason),
+  requiredFact: z.literal(MACHINE_OFFLINE_AVAILABILITY_DIAGNOSTIC.requiredFact),
+  remedy: z.literal(MACHINE_OFFLINE_AVAILABILITY_DIAGNOSTIC.remedy),
+  machineId: z.optional(z.string().check(z.minLength(1))),
+}));
+
 /** Content-free availability facts decided by Machine admission, with matching recovery. */
 export const MachineAvailabilityDiagnosticV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ reason: z.literal('machine_setup_requires_manage'), requiredFact: z.literal('machine_manage_role'), remedy: z.literal('request_machine_manage_access') }),
-  z.strictObject({ reason: z.literal('machine_offline'), requiredFact: z.literal('machine_online'), remedy: z.literal('reconnect_machine'), machineId: z.optional(z.string().check(z.minLength(1))) }),
+  MachineOfflineAvailabilityDiagnosticV1Schema,
   z.strictObject({ reason: z.literal('machine_operation_capability_unconfirmed'), requiredFact: z.literal('machine_operation_capability'), remedy: z.literal('reconnect_machine') }),
   z.strictObject({ reason: z.literal('machine_stopped'), requiredFact: z.literal('machine_online'), remedy: z.literal('reconnect_machine') }),
   z.strictObject({ reason: z.literal('machine_suspended'), requiredFact: z.literal('machine_online'), remedy: z.literal('reconnect_machine') }),
