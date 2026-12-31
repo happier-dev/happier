@@ -33,4 +33,32 @@ describe('clearServerScopedAuthState', () => {
       }
     });
   });
+  it('removes only the selected Home memory index', async () => {
+    await withTempDir('happier-clear-memory-index-', async homeDir => {
+      vi.stubEnv('HAPPIER_HOME_DIR', homeDir);
+      vi.stubEnv('HAPPIER_ACTIVE_SERVER_ID', 'cloud');
+      vi.resetModules();
+      try {
+        const { mkdir, writeFile, access } = await import('node:fs/promises');
+        const { resolveMemoryIndexPaths } = await import('@/daemon/memory/memoryIndexPaths');
+        const { clearServerScopedAuthState } = await import('./clearServerScopedAuthState');
+        const cloudMemory = resolveMemoryIndexPaths();
+        await mkdir(cloudMemory.memoryDir, { recursive: true });
+        await writeFile(cloudMemory.tier1DbPath, 'private cloud index');
+        const otherMemory = resolveMemoryIndexPaths('other');
+        await mkdir(otherMemory.memoryDir, { recursive: true });
+        const otherMemoryPath = otherMemory.tier1DbPath;
+        await writeFile(otherMemoryPath, 'other Home index');
+
+        await clearServerScopedAuthState('cloud');
+
+        await expect(access(cloudMemory.memoryDir)).rejects.toThrow();
+        await expect(access(otherMemoryPath)).resolves.toBeUndefined();
+      } finally {
+        vi.unstubAllEnvs();
+        vi.resetModules();
+      }
+    });
+  });
+
 });

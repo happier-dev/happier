@@ -11432,7 +11432,9 @@ device out through the account sign-in logout route, then names the Homes that c
 (`unconfirmedServerIds`) instead of reporting a clean sign-out. `auth logout` asks (or, without a
 terminal and `--yes`, refuses) only when a key file it deletes can't be read, or holds the Account's recovery key and the
 Home reports no enrolled password on an E2EE Account; the Home knows of no other copy, so the text says
-"may be the only copy". `--all` asks in every case, once. Removing the last saved Home stores `activeServerId: ""`: configuration then
+"may be the only copy". Signing out of one Home also removes that Home's local
+Session search index. Replacing the sign-in for the same Account keeps the index.
+`--all` asks in every case, once. Removing the last saved Home stores `activeServerId: ""`: configuration then
 selects no build or policy default Home (a locked policy still wins), while a settings file without that
 record keeps the default. The sign-in service default is separate and unaffected. Normal publication cleanup remains owned by the lifecycle
 holder; persistence owns narrowly scoped departed-publication reclamation for both stop paths.
