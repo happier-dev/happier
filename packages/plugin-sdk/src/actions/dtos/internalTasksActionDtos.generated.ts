@@ -81,6 +81,9 @@ export type InternalTasksActionInputById = {
             takeKey: string;
             replay?: ActionDtoShape_76dc332f6b1ba4cd;
         };
+        sessionStep?: undefined | {
+            sessionId: string;
+        };
     } | ActionDtoShape_840309946428d5f1;
     readonly "tasks.internal.edit": {
         expectedVersion: number;
