@@ -10,7 +10,7 @@ import { useActivityFollowCandidatesDemand } from '@/activity/source/activityPer
 import { useActivityAttentionSource } from '@/activity/source/useActivityAttentionSource';
 import { readActivitySourceAttentionMessages } from '@/activity/source/buildActivityOverviewFromSource';
 import { buildInboxSessionPresentation, classifyInboxSessionCandidate, inboxSessionCandidateNeedsRequestDetails, type InboxSessionAttentionEntry } from '@/activity/presentation/buildInboxSessionPresentation';
-import { buildInboxWorkGroups, isInboxSessionFailureWithoutRequest, type InboxWorkGroup } from '@/activity/presentation/buildInboxWorkGroups';
+import { buildInboxWorkGroups, isInboxSessionFailureWithoutRequest, withoutStepResultsToldByRuns, type InboxWorkGroup } from '@/activity/presentation/buildInboxWorkGroups';
 import { readWorkflowPublicationApprovalRunId } from '@/sync/domains/artifacts/approvalArtifactAdmission';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { readSessionWorkflowStepRunId } from '@/components/sessions/work/readSessionWorkflowStepRunId';
@@ -324,6 +324,10 @@ function useCreateInboxWorkProjection(waitForInitialResourceCoverage: boolean, r
         return next;
     }, [order, profileScope, retainedStepRunRows, automationAttention.serverId, automationRuns, openApprovalEntries, sessionPresentation.sessionsNeedingAttention, resolveInboxSession, landings, snoozed, stalledSessions, workflowRuns, workflowAttention.serverId]);
 
+    const listedSessionPresentation = React.useMemo(() => withoutStepResultsToldByRuns(sessionPresentation, workGroups,
+        { workflowServerId: workflowAttention.serverId, automationServerId: automationAttention.serverId }),
+    [sessionPresentation, workGroups, workflowAttention.serverId, automationAttention.serverId]);
+
     const { loading: sessionListLoading, retry: retrySessionList, sessionListHasMore } = useInboxSessionSource();
     const membershipLoading = artifactSource.phase === 'loading' || executionRuns.loading
         || sessionListLoading
@@ -383,10 +387,10 @@ function useCreateInboxWorkProjection(waitForInitialResourceCoverage: boolean, r
     }, [workGroups, membershipLoading, membershipComplete, failedRunRead, workflowRunIdsWithOccurrence, workflowRunIdsWithApproval]);
     return React.useMemo(() => ({ order, source, overview, openApprovalEntries, artifactSource, profileScope,
         pluginSessionInbox, executionRuns, workflowAttention, workflowRunOnceDeliveries, automationAttention,
-        automationRuns, approvalWorkflowRuns, attentionStandings, sessionsById, sessionPresentation, workGroups, membership, sessionListLoading, retrySessionList, sessionListHasMore }),
+        automationRuns, approvalWorkflowRuns, attentionStandings, sessionsById, sessionPresentation: listedSessionPresentation, workGroups, membership, sessionListLoading, retrySessionList, sessionListHasMore }),
     [order, source, overview, openApprovalEntries, artifactSource, profileScope, pluginSessionInbox, executionRuns,
         workflowAttention, workflowRunOnceDeliveries, automationAttention, automationRuns, approvalWorkflowRuns, attentionStandings,
-        sessionsById, sessionPresentation, workGroups, membership, sessionListLoading, retrySessionList, sessionListHasMore]);
+        sessionsById, listedSessionPresentation, workGroups, membership, sessionListLoading, retrySessionList, sessionListHasMore]);
 }
 
 export type InboxWorkMembership = Readonly<{

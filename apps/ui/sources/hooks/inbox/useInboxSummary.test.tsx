@@ -23,7 +23,7 @@ import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowProgressStore
 import { WorkflowRunRecipientCensusResponseV1Schema } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
 import { storage } from '@/sync/domains/state/storageStore';
 import { WorkflowProgressEnvelopeV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
-import { createSessionFixture, createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createPlainSessionByIdResponseFixture, createSessionFixture, createSessionListRenderableSessionFixture, createSessionViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { workflowRunListWindowStoreKey } from '@/sync/store/domains/workflowRuns';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
@@ -45,6 +45,8 @@ import { Text } from '@/components/ui/text/Text';
 import { OtherAccountFollowV1Schema, type OtherAccountFollowV1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
 import { resolveSessionFollowActionRequest } from '@happier-dev/protocol/sessions/follow/actionTransport';
 import { RunFollowOccurrenceV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
+import { SESSION_READ_STATE_HTTP_PATHS_V1, SessionMarkReadBatchRequestV1Schema, SessionMarkReadBatchResponseV1Schema } from '@happier-dev/protocol/sessions/readState/api';
+import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { SetOtherAccountFollowRequestV1Schema, SESSION_FOLLOW_HTTP_PATHS_V1 } from '@happier-dev/protocol/sessions/follow/api';
 import { ACCOUNT_SESSION_FOLLOW_CHANGE_ENTITY_ID } from '@happier-dev/protocol/sessions/follow/changes';
 import { createArtifactStoreBoundary, createPlainArtifactHttpFixture, seedAdmittedArtifactRows } from '@/dev/testkit/harness/artifactStoreBoundary';
@@ -72,6 +74,9 @@ const noticeAlert = vi.hoisted(() => vi.fn());
 let disposeActionLoader: (() => void) | undefined;
 let runFollows: OtherAccountFollowV1[] = [];
 let runFollowWrites: unknown[] = [];
+/** The step Session as its Home holds it; "Mark all as read" writes here and a reload reads it. */
+let homeSession: ReturnType<typeof createSessionFixture> | null = null;
+let homeSessionReads = 0;
 let artifactStore = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'plain' });
 function seedArtifacts(artifacts: Record<string, DecryptedArtifact>) {
     artifactStore.clear();
@@ -173,6 +178,8 @@ describe('useInboxSummary workflow source', () => {
         noticeAlert.mockClear();
         runFollows = [];
         runFollowWrites = [];
+        homeSession = null;
+        homeSessionReads = 0;
         storage.setState(initialState, true);
         connection = await restoreServerAccountForTest({ serverUrl: 'https://inbox-summary.example.test', accountId: 'account-a', request: async (url, init) => {
             const path = new URL(String(url)).pathname;
@@ -198,6 +205,27 @@ describe('useInboxSummary workflow source', () => {
                     onceDeliveries: write.clearOnceDeliveries ? [] : follow.onceDeliveries });
                 runFollows[index] = updated;
                 return Response.json({ changed: true, follow: updated });
+            }
+            const held = homeSession;
+            if (held?.viewer && path === SESSION_READ_STATE_HTTP_PATHS_V1.markReadBatch) {
+                const { sessionIds, shownSessionSeqs } = SessionMarkReadBatchRequestV1Schema.parse(JSON.parse(String(init?.body)));
+                expect(sessionIds).toEqual([held.id]);
+                // The Home marks no further than what the App showed; a row beyond that keeps the Session unread.
+                const seen = Math.min(shownSessionSeqs?.[held.id] ?? 0, held.seq);
+                const read = seen >= held.seq;
+                const viewer = { ...held.viewer, readState: { state: 'tracking' as const, lastViewedSessionSeq: seen, unreadSince: read ? null : 1 },
+                    ...(read ? { attention: { needsAttention: false, reasons: [], primary: null, presentation: 'full' as const } } : {}) };
+                homeSession = { ...held, viewer, lastViewedSessionSeq: seen };
+                return Response.json(SessionMarkReadBatchResponseV1Schema.parse({ results: [{ sessionId: held.id, success: true, state: read ? 'read' : 'unread',
+                    lastViewedSessionSeq: seen, didChange: true, viewer }] }));
+            }
+            if (held && path === '/v2/sessions/read-batch') {
+                return await createSessionReadBatchFetchBoundary(async input => {
+                    if (new URL(String(input)).pathname !== `/v2/sessions/${held.id}`) return null;
+                    homeSessionReads += 1;
+                    const { session } = createPlainSessionByIdResponseFixture(held);
+                    return Response.json({ session: { ...session, origin: held.origin, viewer: held.viewer } });
+                })(url, init) ?? new Response('{}', { status: 404 });
             }
             if (path === '/health') return Response.json({ status: 'ok' });
             if (path === '/v3/automations/runs') return Response.json(await listAutomationRuns());
@@ -586,6 +614,91 @@ describe('useInboxSummary workflow source', () => {
         await waitForHomeGovernance(() => expect(inbox!.items.map(item => item.source.kind)).toEqual(['session']));
         await waitForHomeGovernance(() => expect(latest).toEqual({ count: 1, needsYouCount: 1, hasContent: true }));
         expect(membership?.refs).toEqual(expect.arrayContaining([{ kind: 'workflow_run', runId: 'run-asks' }]));
+    });
+
+    describe('the unread result of a step Session', () => {
+        type StepOptions = Readonly<{ runId?: string; follow?: Partial<ReturnType<typeof createSessionViewerFixture>['follow']> }>;
+        async function openInbox(options: StepOptions = {}) {
+            const home = connection!.home.id;
+            const step = createSessionFixture({ id: 'step-session', serverId: home, active: true,
+                // As a real ended turn leaves it: its output ends at 5, then come the ready event and the stop notice.
+                seq: 7, latestReadyEventSeq: 6, latestTurnId: 'last-turn', encryptionMode: 'plain',
+                lastViewedSessionSeq: 3, latestTurnStatus: 'completed', origin: { kind: 'run_step', runId: options.runId ?? 'run-listed' },
+                viewer: createSessionViewerFixture({
+                    readState: { state: 'tracking', lastViewedSessionSeq: 3, unreadSince: 1 },
+                    relevance: { relevant: true, reasons: ['owned_by_me'] },
+                    follow: { follows: false, notificationLevel: null, ...options.follow },
+                    attention: { needsAttention: true, reasons: ['ready_after_read'], primary: 'ready_after_read', presentation: 'full' },
+                }) });
+            storage.setState({ sessions: { [step.id]: step }, ordinarySessionListMembershipByServerId: { [home]: [step.id] },
+                sessionListRowsByServerId: { [home]: { [step.id]: createSessionListRenderableSessionFixture(step) } } });
+            homeSession = step;
+            let inbox: InboxModel | null = null;
+            const screen = await renderScreen(<InboxSummaryProvider><Probe /><InboxModelProvider>
+                <DirectInboxRows view="updates" observe={model => { inbox = model; }} />
+            </InboxModelProvider></InboxSummaryProvider>);
+            await waitForHomeGovernance(() => {
+                expect(inbox?.workflowAttention.phase).toBe('loaded');
+                expect(inbox?.automationAttention.phase).toBe('loaded');
+                expect(latest?.count).not.toBeNull();
+            });
+            return Object.assign(() => ({ rows: inbox!.items.map(item => `${item.source.kind}:${item.focus?.id}`).sort(), count: latest!.count,
+                markAllRead: inbox!.sessionPresentation.markAllReadTargets.map(target => target.sessionId) }), { screen });
+        }
+        const reloadSession = async () => {
+            const { sync } = await import('@/sync/sync');
+            await act(async () => { await sync.ensureSessionVisibleForMessageRoute('step-session', { forceRefresh: true, hydrateMessages: false }); });
+        };
+
+        it('is read with the notice of its Run by "Mark all as read", and stays read after both are read again', async () => {
+            const run = createWorkflowRunSummaryFixture({ id: 'run-listed', ownerAccountId: 'account-a', state: 'succeeded', revision: 3,
+                attentionRequired: false, invocationAttentionRequired: false });
+            const source = { kind: 'workflow_run', runId: run.id } as const;
+            runFollows = [OtherAccountFollowV1Schema.parse({ source, following: true, persistent: false, policy: { preset: 'quiet' }, once: null,
+                onceDeliveries: [RunFollowOccurrenceV1Schema.parse({ original: { source, revision: 3 }, event: { kind: 'finished' } })] })];
+            listRuns.mockImplementation(async input => ({ runs: input.request.attention ? [] : [run], acceptedEnvelopesByRunId: {}, keyCensusByRunId: {} }));
+            const read = await openInbox();
+            await waitForHomeGovernance(() => expect(read()).toEqual({ rows: ['workflow_run:run-listed'], count: 1, markAllRead: ['step-session'] }));
+
+            await read.screen.pressByTestIdAsync('inbox.ready.mark_all_read');
+            await waitForHomeGovernance(() => expect(read()).toEqual({ rows: [], count: 0, markAllRead: [] }));
+            expect(homeSession?.viewer?.readState).toMatchObject({ lastViewedSessionSeq: 7, unreadSince: null });
+            expect(runFollowWrites).toEqual([{ clearOnceDeliveries: true }]);
+
+            await reloadSession();
+            await act(async () => publishHomeAccountChange(connection!.home.id, [ACCOUNT_SESSION_FOLLOW_CHANGE_ENTITY_ID], { changeKinds: ['account'] }));
+            await waitForHomeGovernance(() => expect(homeSessionReads).toBeGreaterThan(0));
+            expect(read()).toEqual({ rows: [], count: 0, markAllRead: [] });
+        });
+
+        it('has no row and no count of its own while its Run has a row, and comes back once that row is gone', async () => {
+            let listed = true;
+            listRuns.mockImplementation(async () => page(listed ? ['run-listed'] : []));
+            const read = await openInbox();
+            await waitForHomeGovernance(() => expect(read()).toEqual({ rows: ['workflow_run:run-listed'], count: 1, markAllRead: ['step-session'] }));
+
+            listed = false;
+            await act(async () => { publishHomeAccountChange(connection!.home.id, ['workflow-run:run-listed']); });
+            await waitForHomeGovernance(() => expect(read()).toEqual({ rows: ['session:step-session'], count: 1, markAllRead: ['step-session'] }));
+        });
+
+        it('is told by the row of its Automation run too', async () => {
+            listRuns.mockResolvedValue(page([]));
+            listAutomationRuns.mockResolvedValue({ runs: [createAutomationRunFixture({ id: 'run-listed', state: 'failed' })], nextCursor: null });
+            const read = await openInbox();
+            await waitForHomeGovernance(() => expect(read()).toEqual({ rows: ['automation_run:run-listed'], count: 1, markAllRead: ['step-session'] }));
+        });
+
+        it.each<readonly [string, StepOptions]>([
+            ['the Home lists no row for its Run, as for a reader who cannot open it', { runId: 'run-unreadable' }],
+            ['the person follows that Session themselves', { follow: { follows: true, notificationLevel: 'important' } }],
+            ['the person asked to be told once about it', { follow: { once: { kind: 'first_needs_you' } } }],
+        ])('keeps its row and count when %s', async (_case, options) => {
+            listRuns.mockResolvedValue(page(['run-listed']));
+            const read = await openInbox(options);
+            await waitForHomeGovernance(() => expect(read()).toEqual({
+                rows: ['session:step-session', 'workflow_run:run-listed'], count: 2, markAllRead: ['step-session'] }));
+        });
     });
 
     it('keeps failure news and Automation occurrences out of the badge when Workflows is off', async () => {

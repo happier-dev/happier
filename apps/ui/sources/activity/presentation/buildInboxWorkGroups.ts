@@ -1,4 +1,4 @@
-import { classifyInboxSessionCandidate, readInboxSessionTopRequest, type InboxSessionAttentionEntry } from '@/activity/presentation/buildInboxSessionPresentation';
+import { classifyInboxSessionCandidate, readInboxSessionTopRequest, readInboxStepRun, type InboxSessionAttentionEntry, type InboxSessionPresentation, type InboxStepRun } from '@/activity/presentation/buildInboxSessionPresentation';
 import { readSessionManagerSessionIdV1 } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import type { SessionPresentationRecord } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
@@ -56,6 +56,33 @@ export function isWorkflowRunAskedByItsSteps(summary: WorkflowRunRow['summary'] 
         observation && isWorkflowInvocationInAttentionV1(observation) ? [observation] : []);
     return waiting.length > 0 && waiting.length <= askingStepSessions
         && waiting.every(({ lifecycle, blockKind }) => lifecycle === 'waiting_for_approval' && blockKind === 'step');
+}
+
+/** The Runs of one Home that have an Inbox row of their own. */
+export type InboxListedRuns = Readonly<{ serverId: string | null; runIds: readonly string[] }>;
+
+/** A step's unread result is told by its Run while that Run has a row; the list and the count both ask this. */
+export function isStepResultToldByRun(step: InboxStepRun | null, listedRuns: readonly InboxListedRuns[]): boolean {
+    return step !== null && !step.asks && listedRuns.some(({ serverId, runIds }) => serverId !== null
+        && runIds.includes(step.runId) && areServerProfileIdentifiersEquivalent(step.serverId, serverId));
+}
+
+/**
+ * The presentation without a row for each unread step result that a Run row of these groups stands for. Those
+ * Sessions stay targets of "Mark all as read": whoever clears the Run's row has read what it stood for.
+ */
+export function withoutStepResultsToldByRuns(presentation: InboxSessionPresentation, workGroups: readonly InboxWorkGroup[],
+    homes: Readonly<{ workflowServerId: string | null; automationServerId: string | null }>): InboxSessionPresentation {
+    const workflowRunIds: string[] = [];
+    const automationRunIds: string[] = [];
+    for (const group of workGroups) for (const item of group.items) {
+        if (item.kind === 'workflow_run') workflowRunIds.push(item.runId);
+        else if (item.kind === 'automation_run') automationRunIds.push(item.row.id);
+    }
+    const listedRuns = [{ serverId: homes.workflowServerId, runIds: workflowRunIds }, { serverId: homes.automationServerId, runIds: automationRunIds }];
+    const readySessions = presentation.readySessions.filter(candidate => !isStepResultToldByRun(
+        readInboxStepRun(candidate, candidate.address?.serverId ?? candidate.serverId), listedRuns));
+    return readySessions.length === presentation.readySessions.length ? presentation : { ...presentation, readySessions };
 }
 
 export type InboxWorkItem =

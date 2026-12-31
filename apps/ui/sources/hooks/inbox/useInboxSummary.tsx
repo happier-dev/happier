@@ -3,7 +3,8 @@ import { createStore } from 'zustand/vanilla';
 import type { StoreApi } from 'zustand/vanilla';
 import { AccountNoticeInvestigationBoundary } from './AccountNoticeInvestigationProvider';
 
-import { isWorkflowRunAskedByItsSteps } from '@/activity/presentation/buildInboxWorkGroups';
+import type { InboxStepRun } from '@/activity/presentation/buildInboxSessionPresentation';
+import { isStepResultToldByRun, isWorkflowRunAskedByItsSteps } from '@/activity/presentation/buildInboxWorkGroups';
 import { useActivityOverviewSummary } from '@/activity/source/useActivityOverview';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useInboxActionOperationSummary } from '@/sync/domains/actionOperations/useActionOperations';
@@ -13,7 +14,7 @@ import { countInboxDiscussionItems, countInboxItems, countInboxNeedsYou } from '
 import { useInboxDiscussionAttention } from './useInboxDiscussionSource';
 import { useInboxFriendRequestsVisible } from './useInboxFriendRequests';
 import { useInboxSessionSource } from './useInboxSessionSource';
-import { InboxExecutionRunSourceBoundary, useInboxExecutionRunCount, useInboxExecutionRunNeedsYouCount, useInboxRunsWithOwnNotice } from './useInboxExecutionRunSource';
+import { InboxExecutionRunSourceBoundary, useInboxExecutionRunCount, useInboxExecutionRunNeedsYouCount, useInboxRunsWithOwnNotice, useInboxWorkflowRunsWithNotice } from './useInboxExecutionRunSource';
 import { InboxArtifactSourceBoundary, useInboxArtifactSource, useInboxArtifactOpenCount, useInboxArtifactNeedsYouCount, useInboxArtifactRowDemand, useInboxSourceReadsAdmitted } from './useInboxArtifactSource';
 
 import { useAutomationAttentionSource, useWorkflowAttentionSource, WorkflowAttentionSourceBoundary } from './useWorkflowAttentionSource';
@@ -23,7 +24,7 @@ import { useInboxMachineSignInItems } from './useInboxMachineSignInItems';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { workflowRunStoreKey } from '@/sync/store/domains/workflowRuns';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
-import { type AskingStepRun, forEachActivitySummaryCandidate, readActivitySummaryFacts, areActivitySummaryFactsEqual, type ActivitySummaryFacts } from '@/activity/source/buildActivityOverviewFromSource';
+import { forEachActivitySummaryCandidate, readActivitySummaryFacts, areActivitySummaryFactsEqual, type ActivitySummaryFacts } from '@/activity/source/buildActivityOverviewFromSource';
 import { createActivitySourceAddressTable } from '@/activity/source/activitySourceSessionAddresses';
 import { useSharedActivitySourceProjection, type ActivitySourceProjectionInput } from '@/activity/source/sharedActivitySourceProjection';
 import { sessionAddressKey, areSessionAddressesEqual, type SessionAddress } from '@/sync/domains/session/sessionAddress';
@@ -39,16 +40,16 @@ const NO_ROWS: ArrayLike<unknown> = Object.freeze({ length: 0 });
 const UNKNOWN_SUMMARY: InboxSummary = Object.freeze({ count: null, needsYouCount: null, hasContent: null });
 
 /** The Inbox lists no row for a Run that needs only what its counted step Sessions ask, so neither does its count. */
-function useWorkflowAttentionBeyondSteps(askingStepRuns: readonly AskingStepRun[] | undefined) {
+function useWorkflowAttentionBeyondSteps(stepRuns: readonly InboxStepRun[] | undefined) {
     const attention = useWorkflowAttentionSource();
     const { serverId } = attention;
     const asking = React.useMemo(() => {
         const counts = new Map<string, number>();
-        for (const run of askingStepRuns ?? []) {
-            if (serverId && areServerProfileIdentifiersEquivalent(run.serverId, serverId)) counts.set(run.runId, (counts.get(run.runId) ?? 0) + 1);
+        for (const run of stepRuns ?? []) {
+            if (run.asks && serverId && areServerProfileIdentifiersEquivalent(run.serverId, serverId)) counts.set(run.runId, (counts.get(run.runId) ?? 0) + 1);
         }
         return [...counts];
-    }, [askingStepRuns, serverId]);
+    }, [stepRuns, serverId]);
     const covered = useStorage(state => asking.filter(([runId, count]) => isWorkflowRunAskedByItsSteps(
         state.workflowRunsById[workflowRunStoreKey(runId, state.profileScope)]?.summary, count)).map(([runId]) => runId).join('\n'));
     return React.useMemo(() => {
@@ -77,10 +78,14 @@ export function useInboxSummary(): InboxSummary {
     const friendRequestCount = useFriendRequestCount(usable && friendRequestsVisible);
     const actionOperations = useInboxActionOperationSummary(useInboxRunsWithOwnNotice());
     // Workflow attention is 03's window membership, less the Runs whose step Sessions are already counted for them.
-    const workflowAttention = useWorkflowAttentionBeyondSteps(activity.askingStepRuns);
+    const workflowAttention = useWorkflowAttentionBeyondSteps(activity.stepRuns);
     const executionRuns = useInboxExecutionRunCount();
     const executionRunNeedsYouCount = useInboxExecutionRunNeedsYouCount();
     const automationAttention = useAutomationAttentionSource();
+    const workflowRunsWithNotice = useInboxWorkflowRunsWithNotice();
+    const stepResultsToldByRuns = React.useMemo(() => activity.stepRuns?.filter(step =>
+        isStepResultToldByRun(step, [workflowAttention, automationAttention, workflowRunsWithNotice])).length ?? 0,
+    [activity.stepRuns, workflowAttention, automationAttention, workflowRunsWithNotice]);
     const discussionAttention = useInboxDiscussionAttention(serverId);
     const discussionCount = React.useMemo(() => countInboxDiscussionItems(discussionAttention.source), [discussionAttention.source]);
     const discussionNeedsYouCount = React.useMemo(() => countInboxDiscussionItems(discussionAttention.source, 'needs_you'), [discussionAttention.source]);
@@ -88,7 +93,7 @@ export function useInboxSummary(): InboxSummary {
     // The one Inbox count formula, fed from the always-mounted narrow projections; an open Inbox
     // feeds the same formula from its model, so the badge, popover and page agree.
     const count = countInboxItems({
-        sessions: activity.inboxContentCount,
+        sessions: activity.inboxContentCount - stepResultsToldByRuns,
         workflowRuns: workflowAttention.runIds.length,
         executionRuns,
         automationRuns: automationAttention.runIds.length,

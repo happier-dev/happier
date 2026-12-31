@@ -719,7 +719,8 @@ function useInboxContentParts(props: InboxContentProps, segmentSize: number) {
         ? needsYouParts.map(({ section, investigation, items }) => ({ key: `type:${section.type}${investigation ? `:${investigation.sessionId}` : ''}`, items }))
         : daySections.map((section) => ({ key: `day:${section.key}`, items: section.items })), segmentSize),
     [daySections, needsYouParts, segmentSize, view]);
-    const markAllReadTargetCount = model.sessionPresentation.markAllReadTargets.length + otherUnread.length;
+    // Offered for what these rows show; it also reads the step Sessions a Run's row stands for.
+    const markAllReadTargetCount = model.sessionPresentation.readySessions.length + otherUnread.length;
     const renderSegment = React.useCallback((segment: InboxRowSegment) => {
         const sectionIndex = segment.sectionIndex;
         const virtualizedSegment = segment.first && segment.last ? undefined : { first: segment.first, last: segment.last };

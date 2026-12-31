@@ -5,6 +5,7 @@ import { isSessionAwarenessContentReadableV1 } from '@happier-dev/protocol/sessi
 import { resolvePendingRequestAttentionReasonV1, type SessionPersonalAttentionReasonV1 } from '@happier-dev/protocol/sessions/personal/attention';
 import { sessionAddressKey, type SessionAddress } from '@/sync/domains/session/sessionAddress';
 import type { SessionAppearanceColor } from '@/sync/domains/session/organization/appearanceColor';
+import { readSessionWorkflowStepRunId } from '@/components/sessions/work/readSessionWorkflowStepRunId';
 import type { Message } from "@happier-dev/session-core/messages";
 import { selectFirstSessionPendingRequest, sortSessionPendingRequests, type PendingOccurrenceOrder } from './rankPendingOccurrences';
 import type {
@@ -117,6 +118,24 @@ export function classifyInboxSessionCandidate(
     const view = classification.type === null ? null
         : reasons.includes('manual') ? 'needs_you' : inboxItemViewV1(classification.type);
     return { ...classification, view };
+}
+
+/** What a Workflow step's Session has in the Inbox for its Run: a request that asks the person, or only its unread result. */
+export type InboxStepRun = Readonly<{ serverId: string; runId: string; asks: boolean }>;
+
+/** Null for every other Session, and for the unread result of a step the person follows themselves: that is its own news. */
+export function readInboxStepRun(
+    candidate: SessionActivityAttention,
+    serverId: string | null | undefined,
+    classification?: InboxSessionCandidateClassification,
+): InboxStepRun | null {
+    const runId = readSessionWorkflowStepRunId(candidate.session);
+    if (!serverId || !runId) return null;
+    const { type, section, view } = classification ?? classifyInboxSessionCandidate(candidate);
+    if (type === 'approval' || type === 'decision') return { serverId, runId, asks: true };
+    const follow = candidate.session.viewer?.follow;
+    if (section !== 'ready' || view !== 'updates' || follow?.follows || follow?.once || follow?.onceDelivery) return null;
+    return { serverId, runId, asks: false };
 }
 
 /** The request-detail demand shared by Inbox's source and its presentation. */
