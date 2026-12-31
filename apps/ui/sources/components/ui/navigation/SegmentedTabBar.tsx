@@ -618,6 +618,11 @@ const stylesheet = StyleSheet.create((theme) => ({
         justifyContent: 'center',
         height: SEGMENTED_TAB_ICON_SIZE_PX,
     },
+    // The pill stands over the label's slot, so a badge that comes or goes never changes the bar's height.
+    tabBadge: {
+        justifyContent: 'center',
+        height: SEGMENT_LABEL_SLOT_PX.compact,
+    },
     // The label's line box is its slot, so the drawn segment is exactly padding + slot.
     tabLabel: {
         flexShrink: 1,
@@ -1251,7 +1256,7 @@ function SegmentedTabBarInner<T extends string>(controlled: SegmentedTabBarProps
                                         {tab.count && (fit.counts || tab.countTone !== undefined) ? <TabCount tab={tab} onInk={pills && active} /> : null}
                                     </Text>
                                     {tab.shortcut ? <KeyCombinationHint label={tab.shortcut} /> : null}
-                                    {tab.badge ? <StatusPill variant="info" hideDot label={tab.badge} /> : null}
+                                    {tab.badge ? <View style={styles.tabBadge}><StatusPill variant="info" hideDot label={tab.badge} /></View> : null}
                                     </View>
                                 )}
                             </View>
@@ -1532,7 +1537,7 @@ function PlainTabCaption(props: Readonly<{
             {props.plainLined && props.tab.count ? <View style={styles.plainCountLined}><Text style={styles.plainCountLinedText}>{props.tab.count}</Text></View> : null}
             {props.label !== false && props.tab.shortcut ? <KeyCombinationHint label={props.tab.shortcut} /> : null}
             {/* A segment's badge ("Recommended") is part of its width: measured without it, a row "fit" and then wrapped. */}
-            {props.segmented && props.tab.badge ? <StatusPill variant="info" hideDot label={props.tab.badge} /> : null}
+            {props.segmented && props.tab.badge ? <View style={styles.tabBadge}><StatusPill variant="info" hideDot label={props.tab.badge} /></View> : null}
         </View>
     );
     return props.measuring

@@ -37,7 +37,7 @@ import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/ac
 import { serverAccountScopedResourceKey } from '@/sync/domains/scope/serverAccountScope';
 import { publishAppliedActiveServerSnapshot, publishAppliedActiveServerRuntimeAvailability } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { installBrowserClipboardBoundary } from '@/dev/testkit/harness/browserClipboardBoundary';
-import { formatBackupVaultSubscription, formatPlanDate, formatStorageBytes } from '@/components/plans/planSurfaceCopy';
+import { formatBackupVaultSubscription, formatMinorAmount, formatPlanDate, formatStorageBytes } from '@/components/plans/planSurfaceCopy';
 import { getAccountPlanEntry, invalidateAccountPlan, refreshAccountPlan, resetAccountPlanResourceForTests } from '@/sync/domains/plans/accountPlanResource';
 import { resetLeavingSessionsResourceForTests } from '@/sync/domains/session/retention/leavingSessionsResource';
 import { loadEffectiveHomeViewState, updateEffectiveHomeViewState } from '@/sync/domains/server/selection/homeViewSelectionState';
@@ -908,6 +908,98 @@ describe('PlanSupporterScreen', () => {
             await act(async () => { await refreshAccountPlan(); });
             expect(sheet.getTextContent()).toContain(formatBackupVaultSubscription(subscription));
             expect(sheet.getTextContent()).toContain(t('planSurface.manageOpenFailed'));
+        } finally {
+            await sheet?.unmount();
+            await screen.unmount();
+            binding.dispose();
+            await homes.reset();
+        }
+    });
+
+    it('says the planned smaller Vault size and takes it back by keeping the present one', async () => {
+        const accountId = 'vault-planned-size';
+        const homes = createHomeGovernanceHarness();
+        installHomeGovernanceBoundaries(homes);
+        const serverId = await homes.addHome({
+            name: 'Billing Home', serverUrl: HAPPIER_CLOUD_SERVER_URL, accountId,
+            accountEncryptionMode: 'plain', currentAccount: true, active: true,
+        });
+        const binding = await activateStorageAccountScope({ accountId, serverId });
+        const features = publishPlansFeatures(serverId, true);
+        homes.answer(serverId, '/v1/features', { body: features });
+        homes.answer(serverId, '/v1/features/authenticated', { body: features });
+        const free = freeOnCloud([]);
+        const small = { offerId: 'backup_vault:vault_100gb', storageBytes: 100_000_000_000, amountMinor: 500, currency: 'usd' };
+        const large = { offerId: 'backup_vault:vault_500gb', storageBytes: 500_000_000_000, amountMinor: 1500, currency: 'usd' };
+        const endsAt = Date.UTC(2027, 0, 30);
+        const renewing = { subscriptionId: 'sub_vault_planned', storageBytes: large.storageBytes, endsAt, renews: true };
+        let subscription: NonNullable<AccountPlanResponseV1['backupVaultSubscription']> = renewing;
+        homes.answer(serverId, '/v1/account/plan', { select: () => ({ body: {
+            ...free, backupVaultSubscription: subscription,
+            offers: { ...free.offers, billingReference: 'account', backupVault: [small, large] },
+        } }) });
+        homes.answer(serverId, 'POST /v1/billing/checkout', { status: 409, body: { error: 'polar_subscription_active' } });
+        let unconfirmed = true;
+        homes.answer(serverId, `POST ${BILLING_PLAN_CHANGE_PATH_V1}`, { select: () => {
+            if (unconfirmed) return { status: 503, body: { error: 'plan_change_unconfirmed' } };
+            subscription = renewing;
+            return { body: { status: 'changed' } };
+        } });
+        const line = t('planSurface.vaultSheet.plannedLine', {
+            size: formatStorageBytes(small.storageBytes), date: formatPlanDate(endsAt), current: formatStorageBytes(large.storageBytes),
+        });
+        const publish = async (next: typeof subscription) => {
+            subscription = next;
+            await act(async () => { await refreshAccountPlan(); });
+        };
+        const screen = await renderScreen(<PlanSupporterScreen plans supporter={false} />);
+        let sheet: Awaited<ReturnType<typeof renderScreen>> | undefined;
+        try {
+            const row = () => screen.getTextContent(screen.findByTestId('plan-add-on-vault')!);
+            await vi.waitFor(() => expect(row()).toContain(formatBackupVaultSubscription(renewing)));
+            sheet = await openVaultSheet(screen);
+            expect(sheet.getTextContent()).not.toContain(t('planSurface.vaultSheet.planned'));
+            // A smaller size the Home could not confirm yet is settled once the plan carries it as planned.
+            modal.confirm!.mockResolvedValueOnce(true);
+            await sheet.pressByTestIdAsync(`backup-vault-size:${small.offerId}`);
+            await sheet.pressByTestIdAsync('backup-vault-confirm');
+            await vi.waitFor(() => expect(sheet?.findByTestId('backup-vault-error')).toBeTruthy());
+
+            await publish({ ...renewing, nextStorageLimitBytes: small.storageBytes });
+            expect(row()).toContain(line);
+            expect(sheet.getTextContent()).toContain(line);
+            expect(sheet.findByTestId('backup-vault-error')).toBeNull();
+            expect(sheet.getTextContent(sheet.findByTestId(`backup-vault-size:${small.offerId}`)!)).toContain(t('planSurface.vaultSheet.planned'));
+            expect(sheet.findByTestId('backup-vault-confirm')).toBeNull();
+
+            const keep = t('planSurface.vaultSheet.keepSize', { size: formatStorageBytes(large.storageBytes) });
+            await sheet.pressByTestIdAsync(`backup-vault-size:${large.offerId}`);
+            expect(sheet.getTextContent()).toContain(keep);
+            await sheet.pressByTestIdAsync(`backup-vault-size:${small.offerId}`);
+            expect(sheet.findByTestId('backup-vault-confirm')).toBeNull();
+
+            // Nothing is bought by keeping a size, so nothing is reviewed. An unconfirmed answer stays until the plan shows it.
+            const reviews = modal.confirm!.mock.calls.length;
+            modal.alert!.mockClear();
+            await sheet.pressByTestIdAsync(`backup-vault-size:${large.offerId}`);
+            await sheet.pressByTestIdAsync('backup-vault-confirm');
+            await vi.waitFor(() => expect(sheet?.findByTestId('backup-vault-error')).toBeTruthy());
+            unconfirmed = false;
+            await sheet.pressByTestIdAsync('backup-vault-confirm');
+            await vi.waitFor(() => expect(sheet?.getTextContent()).toContain(formatBackupVaultSubscription(renewing)));
+            expect(row()).toContain(formatBackupVaultSubscription(renewing));
+            expect(sheet.getTextContent()).not.toContain(line);
+            expect(sheet.findByTestId('backup-vault-confirm')).toBeNull();
+            expect(modal.confirm!.mock.calls).toHaveLength(reviews);
+            expect(modal.alert).not.toHaveBeenCalled();
+            expect(homes.requestsFor(BILLING_PLAN_CHANGE_PATH_V1).map(({ input }) => input)).toEqual(
+                [small, large, large].map(({ offerId }) => ({ offerId, renewalShown: true, vaultSubscriptionId: renewing.subscriptionId })));
+
+            // An ending Vault has no next size, whatever was planned before it was cancelled.
+            await publish({ ...renewing, renews: false, nextStorageLimitBytes: small.storageBytes });
+            expect(sheet.getTextContent()).toContain(formatBackupVaultSubscription({ ...renewing, renews: false }));
+            expect(sheet.getTextContent()).not.toContain(line);
+            expect(sheet.getTextContent()).toContain(t('planSurface.vaultSheet.renew', { price: `${formatMinorAmount(1500, 'usd')}${t('planSurface.perMonthShort')}` }));
         } finally {
             await sheet?.unmount();
             await screen.unmount();
