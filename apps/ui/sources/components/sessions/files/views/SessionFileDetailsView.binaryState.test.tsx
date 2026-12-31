@@ -1,10 +1,11 @@
 import * as React from 'react';
 import renderer, { act } from 'react-test-renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { createMachineFixture, createRootLayoutFeaturesResponse, createSessionFixture, pressTestInstanceAsync, renderScreen } from '@/dev/testkit';
+import { createDeferred, createMachineFixture, createRootLayoutFeaturesResponse, createSessionFixture, pressTestInstanceAsync, renderScreen } from '@/dev/testkit';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import type { Session, ScmWorkingSnapshot } from '@/sync/domains/state/storageTypes';
 import type { Project } from '@/sync/runtime/orchestration/projectManager';
+import { t } from '@/text';
 import { installSessionFilesViewCommonModuleMocks } from './sessionFilesViewsTestHelpers';
 import { FileBinaryState } from '@/components/sessions/files/file/FileScreenState';
 
@@ -70,8 +71,9 @@ vi.mock('@/sync/api/session/apiSocket', async (importOriginal) => ({
     apiSocket: {
         machineRPC: async (machineId: string, method: string, payload: unknown) => {
             expect(machineId).toBe('m1');
+            if (method === RPC_METHODS.DAEMON_BULK_TRANSFER_DOWNLOAD_INIT) return await photoDownload.promise;
             expect(method).toBe(RPC_METHODS.STAT_FILE);
-            expect(payload).toEqual({ path: '/workspace/bin.zip' });
+            expect(['/workspace/bin.zip', '/workspace/photo.jpg']).toContain((payload as { path: string }).path);
             return { success: true, exists: true, kind: 'file', sizeBytes: 1, modifiedMs: 1 };
         },
     },
@@ -133,6 +135,7 @@ vi.mock('@/components/appShell/panes/hooks/useAppPaneScope', () => ({
   }),
 }));
 
+const photoDownload = createDeferred<{ success: false; error: string }>();
 const startDownloadSpy = vi.fn(async (_input: any) => ({ ok: true as const }));
 const downloadAvailabilityState = { value: true };
 const binarySession: Session = createSessionFixture({
@@ -323,4 +326,15 @@ describe('SessionFileDetailsView (binary)', () => {
     expect(startDownloadSpy).toHaveBeenCalledWith({ path: 'bin.zip', asZip: false });
   });
 
+  it('reports a picture as not displayable only after loading it has failed', async () => {
+    const { SessionFileDetailsView } = await import('./SessionFileDetailsView');
+
+    const screen = await renderScreen(<SessionFileDetailsView sessionId="s1" scopeId="session:s1" filePath="photo.jpg" />);
+    await vi.waitFor(() => expect(screen.findAllHostsByTestId('file-image-preview-loading')).toHaveLength(1));
+    expect(screen.getTextContent()).not.toContain(t('files.cannotDisplayBinary'));
+
+    await act(async () => photoDownload.resolve({ success: false, error: 'Machine disconnected' }));
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('files.cannotDisplayBinary')));
+    expect(screen.findAllHostsByTestId('file-image-preview-loading')).toHaveLength(0);
+  });
 });

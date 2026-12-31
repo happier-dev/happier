@@ -2,7 +2,7 @@ import * as React from 'react';
 import { Image, Platform, Pressable, View } from 'react-native';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 
-import { SafeNativeSvgXml } from '@/components/ui/media/SafeNativeSvgXml';
+import { parseSafeNativeSvgXml, SafeNativeSvgXml } from '@/components/ui/media/SafeNativeSvgXml';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
@@ -111,10 +111,11 @@ export function FileErrorState({ theme, filePath, error, onRetry }: FileStatePro
     );
 }
 
-export function FileBinaryState({ theme, filePath, imagePreviewUri, imagePreviewSvgXml, sessionId, videoMimeType, videoPreviewRevision, isActive = true }: FileStateProps & {
+export function FileBinaryState({ theme, filePath, imagePreviewUri, imagePreviewSvgXml, imagePreviewLoading = false, sessionId, videoMimeType, videoPreviewRevision, isActive = true }: FileStateProps & {
     filePath: string;
     imagePreviewUri?: string | null;
     imagePreviewSvgXml?: string | null;
+    imagePreviewLoading?: boolean;
     sessionId?: string;
     videoMimeType?: string | null;
     videoPreviewRevision?: string | null;
@@ -139,6 +140,12 @@ export function FileBinaryState({ theme, filePath, imagePreviewUri, imagePreview
             return null;
         }
     }, [imagePreviewSvgXml, imagePreviewUri]);
+    const svgRejected = React.useMemo(() => svgXml !== null && parseSafeNativeSvgXml(svgXml) === null, [svgXml]);
+    const [undrawableImageUri, setUndrawableImageUri] = React.useState<string | null>(null);
+
+    const hasVideoPreview = Boolean(sessionId && videoMimeType);
+    const hasImagePreview = typeof imagePreviewUri === 'string' && imagePreviewUri.trim().length > 0;
+    const showsImage = hasImagePreview && !svgRejected && undrawableImageUri !== imagePreviewUri;
 
     return (
         <View
@@ -158,7 +165,7 @@ export function FileBinaryState({ theme, filePath, imagePreviewUri, imagePreview
                     props={{ sessionId, filePath, mimeType: videoMimeType, revision: videoPreviewRevision, isActive }}
                 />
             ) : null}
-            {typeof imagePreviewUri === 'string' && imagePreviewUri.trim().length > 0 ? (
+            {hasImagePreview ? (
                 <Pressable
                     testID="file-image-preview"
                     accessibilityRole="imagebutton"
@@ -191,31 +198,39 @@ export function FileBinaryState({ theme, filePath, imagePreviewUri, imagePreview
                             source={{ uri: imagePreviewUri }}
                             resizeMode="contain"
                             style={{ width: '100%', height: '100%' }}
-                            accessibilityLabel={t('files.binaryFile')}
+                            accessibilityLabel={getBasename(filePath)}
+                            onError={() => setUndrawableImageUri(imagePreviewUri)}
                         />
                     )}
                 </Pressable>
             ) : null}
-            <Text
-                style={{
-                    fontSize: 18,
-                    color: theme.colors.text.secondary,
-                    marginBottom: 8,
-                    ...Typography.default('semiBold'),
-                }}
-            >
-                {sessionId && videoMimeType ? t('files.videoPreview') : t('files.binaryFile')}
-            </Text>
-            {sessionId && videoMimeType ? null : <Text
-                style={{
-                    fontSize: 16,
-                    color: theme.colors.text.secondary,
-                    textAlign: 'center',
-                    ...Typography.default(),
-                }}
-            >
-                {t('files.cannotDisplayBinary')}
-            </Text>}
+            {imagePreviewLoading ? (
+                <ActivitySpinner testID="file-image-preview-loading" size="small" color={theme.colors.text.secondary} />
+            ) : null}
+            {showsImage || imagePreviewLoading ? null : (
+                <Text
+                    style={{
+                        fontSize: 18,
+                        color: theme.colors.text.secondary,
+                        marginBottom: 8,
+                        ...Typography.default('semiBold'),
+                    }}
+                >
+                    {hasVideoPreview ? t('files.videoPreview') : t('files.binaryFile')}
+                </Text>
+            )}
+            {showsImage || imagePreviewLoading || hasVideoPreview ? null : (
+                <Text
+                    style={{
+                        fontSize: 16,
+                        color: theme.colors.text.secondary,
+                        textAlign: 'center',
+                        ...Typography.default(),
+                    }}
+                >
+                    {t('files.cannotDisplayBinary')}
+                </Text>
+            )}
             <Text
                 style={{
                     fontSize: 14,

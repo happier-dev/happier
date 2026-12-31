@@ -674,6 +674,7 @@ export function SessionFileDetailsView(props: SessionFileDetailsViewProps) {
                             filePath={filePath}
                             imagePreviewUri={imagePreviewUri}
                             imagePreviewSvgXml={imagePreviewSvgXml}
+                            imagePreviewLoading={binaryImagePreview.status === 'loading'}
                             sessionId={sessionId}
                             videoMimeType={fileContent?.binaryMime?.startsWith('video/') ? fileContent.binaryMime : null}
                             videoPreviewRevision={fileContent?.binaryPreviewRevision}

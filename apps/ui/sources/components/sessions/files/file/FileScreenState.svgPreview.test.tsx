@@ -76,5 +76,19 @@ describe('FileBinaryState (svg previews)', () => {
                 images: [{ kind: 'session-image', sessionId: 's1', filePath: 'icon.svg', title: 'icon.svg' }],
             },
         }));
+        expect(screen.getTextContent()).not.toContain('files.cannotDisplayBinary');
+    });
+
+    it('says the file cannot be displayed when its svg is rejected as unsafe', async () => {
+        const { FileBinaryState } = await import('./FileScreenState');
+        const theme = { colors: { surface: { base: '#000', inset: '#111' }, border: { default: '#222' }, text: { secondary: '#bbb' } } };
+        const unsafeSvg = '<svg xmlns="http://www.w3.org/2000/svg"><foreignObject /></svg>';
+
+        const screen = await renderScreen(
+            <FileBinaryState theme={theme} sessionId="s1" filePath="icon.svg" imagePreviewUri="file:///cache/icon.svg" imagePreviewSvgXml={unsafeSvg} />,
+        );
+
+        expect(screen.tree.findAllByType('SvgAst' as any).length).toBe(0);
+        expect(screen.getTextContent()).toContain('files.cannotDisplayBinary');
     });
 });
