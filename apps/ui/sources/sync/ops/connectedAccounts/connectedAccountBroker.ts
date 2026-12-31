@@ -1,3 +1,6 @@
+import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { verifyBrokerRentalSessionSignInPacketV1, type BrokerRentalSessionSignInDeliveryV1,
+    type BrokerRentalSessionSignInRequestV1 } from '@happier-dev/protocol/broker/brokerRentalReceiptV1';
 import type { MachineInstallationBindingPayloadV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { readHostedBrokerCredentialRefreshModes } from '@happier-dev/protocol/broker/hostedBrokerPluginDeclarations.generated';
 import {
@@ -90,6 +93,43 @@ export function bindUiBrokerAccountCustody(account: LazyActionAccountContext, si
     if (!pin || account.serverIdentityId !== pin.homeId
         || new URL(account.endpointUrl).origin !== new URL(pin.homeOrigin).origin) return null;
     return createUiBrokerAccountCustody(account, signal, pin);
+}
+
+/** Verify the Broker's installation-bound ciphertext before publishing it in the Session's Home grant. */
+export async function readUiRentedSessionSignIns(
+    account: LazyActionAccountContext, refs: readonly QualifiedConnectedAccountRef[], input: BrokerRentalSessionSignInRequestV1,
+    requesterSessionId: string | undefined, signal?: AbortSignal,
+): Promise<{ brokerSignIns: BrokerRentalSessionSignInDeliveryV1[]; direct: QualifiedConnectedAccountRef[] }> {
+    const bound = bindUiBrokerAccountCustody(account, signal);
+    const persistence = bound?.persistence ?? createUiConnectedAccountCredentialPersistence(account, signal);
+    const brokerSignIns: BrokerRentalSessionSignInDeliveryV1[] = [];
+    const direct: QualifiedConnectedAccountRef[] = [];
+    for (const ref of refs) {
+        const row = await persistence.readBrokerCredentialSnapshot(ref);
+        if (!row) {
+            direct.push(ref);
+            continue;
+        }
+        const receiptKey = bound?.pin.rentalReceiptPublicKey;
+        if (!bound || !receiptKey || !row.authenticationModeId || !row.credentialRevision) {
+            return connectedAccountBrokerFailure('broker_operation_unavailable');
+        }
+        const { brokerId, homeId, proofLifetimeMs } = bound.pin;
+        const entry = await persistence.openBrokerCredential(row);
+        const job = await prepareInstalledBrokerPress(await bound.authority(), {
+            actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, brokerId, proofLifetimeMs, entries: [entry],
+            ...(requesterSessionId ? { sessionId: requesterSessionId } : {}), input,
+        });
+        if (!job) return connectedAccountBrokerFailure('broker_signer_unavailable');
+        const result = BrokerJobSuccessV1Schema.safeParse(await bound.post(HOME_BROKER_JOBS_PATH_V1, job));
+        const packet = result.success && await verifyBrokerRentalSessionSignInPacketV1(result.data.result, receiptKey, {
+            ...input, brokerId, homeId, accountId: account.accountId, operationId: job.press.request.operationId,
+            entryDigest: entry.entryDigest, ref: row.ref, authenticationModeId: row.authenticationModeId,
+        });
+        if (!packet) return connectedAccountBrokerFailure('broker_operation_unavailable');
+        brokerSignIns.push({ account: row.ref, credentialRevision: row.credentialRevision, authenticationModeId: row.authenticationModeId, packet });
+    }
+    return { brokerSignIns, direct };
 }
 
 function createUiBrokerAccountCustody<Pin extends NonNullable<AppConfig['happierCloudBrokerPin']>>(

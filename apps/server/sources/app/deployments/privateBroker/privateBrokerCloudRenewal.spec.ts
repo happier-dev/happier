@@ -160,8 +160,7 @@ it('renews a saved Codex sign-in at the Broker and projects only the access leas
         const lifecycle = await contributions.readPersonalSessionCredential({ row, placement: 'rented',
             requester: { accountId: scope.accountId, requestId: 'run-start', authority: 'present_user' },
         });
-        expect(lifecycle !== undefined, 'the Broker loads the installed plugin renewal declaration').toBe(true);
-        if (!lifecycle) return;
+        if (!lifecycle || typeof lifecycle === 'string') throw new Error('Expected the installed plugin renewal declaration');
         const materialize = createBrokerEntryRenewal(store, { key }, http);
         const first = await materialize(row, lifecycle, 'run-start', new AbortController().signal);
         expect(first.ok ? 'ok' : first.errorCode).toBe('ok');

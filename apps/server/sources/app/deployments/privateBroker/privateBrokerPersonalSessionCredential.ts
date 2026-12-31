@@ -2,7 +2,7 @@ import { createUnavailablePluginServices } from '@happier-dev/agent-session-host
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { computeConnectedAccountAccessTokenFingerprint, type ConnectedAccountReadContext, type ConnectedAccountRuntime } from '@happier-dev/plugin-sdk/connected-accounts';
 import type { QualifiedConnectedAccountCredentialPayloadV1 } from '@happier-dev/protocol';
-import { projectConnectedAccountLendableMaterialV1 } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
+import { projectConnectedAccountLendableMaterialV1, readPersonalConnectedAccountSessionRefusalV1, type CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { ingestPluginManifestV2 } from '@happier-dev/protocol/plugins/manifest/ingest';
 
@@ -31,7 +31,7 @@ export type BrokerPersonalSessionCredentialRequest = Readonly<{
 export function createBrokerPersonalSessionCredential(
     { manifest: rawManifest, refreshByService }: HostedBrokerConnectedAccounts,
     { row, placement, requester, refusedAccessTokenFingerprint }: BrokerPersonalSessionCredentialRequest,
-): HostedBrokerCredentialLifecycle<QualifiedConnectedAccountCredentialPayloadV1> | undefined {
+): HostedBrokerCredentialLifecycle<QualifiedConnectedAccountCredentialPayloadV1> | typeof CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED | undefined {
     const { ref, authenticationModeId, settings } = row.scope;
     if (!('service' in ref)) return;
     const { service } = ref;
@@ -42,7 +42,9 @@ export function createBrokerPersonalSessionCredential(
     const exportMode = descriptor?.authentication.modes.find(mode => mode.id === authenticationModeId);
     if (!exportMode || !('accessOnlyExport' in exportMode)) return;
     const { accessOnlyExport } = exportMode;
-    if (!accessOnlyExport || (placement === 'rented' && accessOnlyExport.personalSessionOwnMachineOnly)) return;
+    if (!accessOnlyExport) return;
+    const refusal = readPersonalConnectedAccountSessionRefusalV1({ accessOnlyExport }, placement === 'own');
+    if (refusal) return refusal;
     const refresh = refreshByService[service.localId];
     return {
         async materialize({ credentialValues, signal }) {

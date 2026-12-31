@@ -18,6 +18,9 @@ import { PluginConnectedAccountAuthenticationV2Schema, resolveConnectedAccountEx
   from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
 import { PLUGIN_MANIFEST as CLAUDE_MANIFEST } from '@happier-dev/plugins-claude/manifest';
 import { PLUGIN_MANIFEST as CODEX_MANIFEST } from '@happier-dev/plugins-codex/manifest';
+import { createBrokerRentalSessionSignInSignatureInputV1, sealBrokerRentalSessionSignInV1 } from '@happier-dev/protocol/broker/brokerRentalReceiptV1';
+import { deriveManagedRestrictedMachineIdV1 } from '@happier-dev/protocol/machines/enrollmentV1';
+import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { machineSecretGrantSubjectKey } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { computeSessionSecretGrantRequestDigestV1, sealMachineSessionSecretGrantV1,
@@ -193,6 +196,80 @@ describe('installed Restricted Session birth', () => {
       server.closeAllConnections();
     }
   });
+  it("reopens a rented computer's Session sign-in through its retained Home grant", async () => {
+    const seed = new Uint8Array(32).fill(41);
+    const recipient = await createXWingDraft11Recipient(seed);
+    recipient.secretKey.fill(0);
+    const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(42));
+    const { serverIdentityId: homeId, accountId, custodianAccountId, installationId } = binding;
+    const managedId = 'ac65d270-0da8-4734-a083-42598d4bdf73';
+    const machineId = deriveManagedRestrictedMachineIdV1({ homeId, accountId: custodianAccountId, managedId, installationId });
+    const target = { kind: 'machine', machineId } as const;
+    const signed = { ...binding, machineId, target, accountEncryptionMode: 'plain' } as const;
+    const authorization = { v: 1, token: 'fixture-action', binding: signed } satisfies ExternalActionExecutionAuthorizationV1;
+    const sessionId = 'rented-session';
+    const facts = { installationId, installationPublicKey: Buffer.from(installation.publicKey).toString('base64url'),
+      installationXWingPublicKey: Buffer.from(recipient.publicKey).toString('base64url') };
+    const credential = { kind: 'connectedService' as const, accountId: 'rented-account',
+      service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' } };
+    const scope = { kind: 'rental-session-sign-in' as const, homeId, accountId, managedId, machineId, installationId, sessionId,
+      ref: { service: credential.service, accountId: credential.accountId }, authenticationModeId: 'oauth',
+      brokerId: 'broker', operationId: 'f948908b-3752-4e16-a619-76eb82e3372f',
+      entryDigest: Buffer.alloc(32, 3).toString('base64url'),
+      installationEd25519Pk: facts.installationPublicKey, installationXWingPk: facts.installationXWingPublicKey };
+    const payload = { v: 1 as const, values: { accessToken: 'rented-access' } };
+    const sealedCredential = await sealBrokerRentalSessionSignInV1({
+      scope, credential: payload, recipientXWingPublicKey: recipient.publicKey, randomBytes,
+    });
+    const brokerSeed = new Uint8Array(32).fill(43);
+    const receiptPublicKey = Buffer.from(await deriveAccountMlDsa65PublicKey(brokerSeed)).toString('base64url');
+    const message = createBrokerRentalSessionSignInSignatureInputV1(scope, sealedCredential);
+    const signature = Buffer.from(await signAccountMlDsa65(message, brokerSeed, randomBytes)).toString('base64url');
+    const forged = Buffer.from(await signAccountMlDsa65(message, seed, randomBytes)).toString('base64url');
+    const seal = async (signature: string) => {
+      const grants = await sealRestrictedSpawnSelectedGrantsV1({ sessionCipher: null, binding: signed, sessionId, randomBytes,
+        installation: facts, selected: [{ credential, open: async () => ({ kind: 'brokerConnectedService', authenticationModeId: 'oauth',
+          credentialRevision: `csr_${'b'.repeat(22)}`, packet: { scope, sealedCredential, signature } }) }],
+      });
+      if (!grants) throw new Error('Expected the rental grant to seal');
+      return JSON.stringify({ ok: true, grants: grants.grants });
+    };
+    let stored = await seal(signature);
+    expect(stored).not.toContain('rented-access');
+    const server = createServer((_req, res) => {
+      res.writeHead(200, { 'content-type': 'application/json' }).end(stored);
+    }).listen(0, '127.0.0.1');
+    try {
+      await once(server, 'listening');
+      const address = server.address();
+      if (!address || typeof address === 'string') throw new Error('Missing fixture address');
+      const read = (readBinding: Parameters<typeof readInstalledRestrictedSessionGrants>[0]['binding'] = signed,
+        reopenedSessionId = sessionId) => readInstalledRestrictedSessionGrants({
+        rentalBroker: { homeId, machineId, installationId, managedId, brokerId: scope.brokerId, receiptPublicKey },
+        readSessionCipher: async () => null, sessionId: reopenedSessionId, binding: readBinding,
+        serverUrl: `http://127.0.0.1:${address.port}`, installationPrivateKey: Buffer.from(installation.secretKey).toString('base64url'),
+        installationXWingSeed: seed, credentials: [credential],
+        authorizeRequest: request => createExternalActionAuthorizedRequestHeaders({ ...request, authorization,
+          effectActionId: binding.actionId, target, installationId, privateKey: installation.secretKey }),
+      });
+      const expected = new Map([[machineSecretGrantSubjectKey({
+        v: 1, kind: 'session', sessionId, machineId, installationId, credential,
+      }), expect.objectContaining({ kind: 'connectedService', brokerRental: true, payload })]]);
+      await expect(read()).resolves.toEqual(expected);
+      const laterBinding = { ...signed, requestId: 'later-message' };
+      await expect(read(laterBinding)).resolves.toEqual(expected);
+      await expect(read({ ...signed, custodianAccountId: 'another-custodian' })).resolves.toBeNull();
+      await expect(read(signed, 'another-session')).resolves.toMatchObject({ missing: [credential] });
+      stored = await seal(forged);
+      await expect(read()).resolves.toBeNull();
+    } finally {
+      seed.fill(0);
+      installation.secretKey.fill(0);
+      server.close();
+      server.closeAllConnections();
+    }
+  });
+
   it("lends a picked sign-in to another person's Machine without its refresh token, and a static key as stored", async () => {
     const seed = new Uint8Array(32).fill(29);
     const recipient = await createXWingDraft11Recipient(seed);

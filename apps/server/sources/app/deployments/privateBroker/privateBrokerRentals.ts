@@ -8,7 +8,10 @@ import { readBrokerOwnerV1 } from '@happier-dev/protocol/broker/brokerEntryV1';
 import { BrokerJobSuccessV1Schema, type BrokerJobV1 } from '@happier-dev/protocol/broker/brokerJobV1';
 import { sealBrokerAnswerV1 } from '@happier-dev/protocol/broker/brokerOAuthV1';
 import type { BrokerScheduledJobV1 } from '@happier-dev/protocol/broker/brokerPermissionV1';
-import { createBrokerRentalReceiptSigningInputV1 } from '@happier-dev/protocol/broker/brokerRentalReceiptV1';
+import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { deriveManagedRestrictedMachineIdV1 } from '@happier-dev/protocol/machines/enrollmentV1';
+import { BrokerRentalSessionSignInRequestV1Schema, createBrokerRentalReceiptSigningInputV1,
+    createBrokerRentalSessionSignInSignatureInputV1, sealBrokerRentalSessionSignInV1, type BrokerRentalSessionSignInRequestV1 } from '@happier-dev/protocol/broker/brokerRentalReceiptV1';
 import { BrokerRentalPresetLaunchV1Schema, deriveHomeBrokerRentalManagedIdV1, digestBrokerRentalPresetLaunchV1 } from '@happier-dev/protocol/broker/brokerRentalStartV1';
 import { decodeCanonicalBase64UrlFixedLength } from '@happier-dev/protocol/machines/peer/mediation/strictBase64Url';
 import { allowsBrokerRentalPresetLaunchV1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
@@ -31,7 +34,7 @@ import {
 import { brokerEntrySecret, openBrokerEntrySecret, openBrokerStoredEntrySecret, readBrokerEntryWrappingKey, type BrokerEntryKeyring } from './privateBrokerEntrySecret';
 import { describeBrokerRentalGuest } from './privateBrokerRentalGuest';
 import { createBrokerRentalControl } from './privateBrokerRentalControl';
-import { admitBrokerPress } from './privateBrokerJobs';
+import { admitBrokerPress, type MaterializeBrokerPersonalSessionCredential } from './privateBrokerJobs';
 import { registerManualRentalCompletion } from './privateBrokerManualRental';
 import { admitPrivateBrokerRentalPerson, admitPrivateBrokerScheduledJob } from './privateBrokerPermissions';
 import { signBrokerReceipt } from './privateBrokerReceiptSigning';
@@ -88,7 +91,12 @@ export function createPrivateBrokerRentalPress(store: Store, settings: BrokerRen
             registerScheduledRentalCompletion(app, store, settings, openRentalProvider);
             registerManualRentalCompletion(app, store, settings, openRentalProvider);
         },
-        press(job: BrokerJobV1, request: FastifyRequest, reply: FastifyReply, fetchProvider: OutboundIdentityFetch['fetch']) {
+        press(job: BrokerJobV1, request: FastifyRequest, reply: FastifyReply, fetchProvider: OutboundIdentityFetch['fetch'],
+            readCredential: MaterializeBrokerPersonalSessionCredential) {
+            if (job.press.request.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1) {
+                const input = BrokerRentalSessionSignInRequestV1Schema.safeParse(job.input).data;
+                if (input) return deliverSessionSignIn(job, input, request, reply, readCredential);
+            }
             if (job.press.request.actionId === BROKER_RENTAL_START_ACTION) return start(job, request, reply, fetchProvider);
             return controls.press(job, request, reply);
         },
@@ -96,6 +104,54 @@ export function createPrivateBrokerRentalPress(store: Store, settings: BrokerRen
             if (job.occurrence.actionId === BROKER_RENTAL_START_ACTION) return start(job, request, reply, fetchProvider);
         },
     };
+
+    async function deliverSessionSignIn(job: BrokerJobV1, input: BrokerRentalSessionSignInRequestV1, request: FastifyRequest,
+        reply: FastifyReply, readCredential: MaterializeBrokerPersonalSessionCredential) {
+        reply.header('Cache-Control', 'no-store');
+        const { homeId, brokerId, requester, operationId, entries } = job.press.request;
+        const entryDigest = entries[0]?.entryDigest;
+        if (!entryDigest || entries.length !== 1 || job.press.request.schedulePermission || !settings.rentalReceiptSeed) {
+            return reply.code(403).send(brokerUnavailable());
+        }
+        const admitted = await admitBrokerPress({ job, store, settings, authenticatedHome: settings.authenticatedHome(request),
+            operation: { actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, allowsSessionRequester: true } });
+        if (!admitted.ok) return reply.code(403).send(admitted);
+        const { managedId, machineId, installationId, installationEd25519Pk, installationXWingPk } = input;
+        const [rental] = await readBrokerRentals(store.pool, homeId, [managedId]);
+        const installation = rental?.installation;
+        if (!rental || !installation || rental.native_result?.kind !== 'bound'
+            || rental.gone || rental.abandoned || rental.paused_at !== null || Number(rental.ends_at) <= Date.now()
+            || installation.installationId !== installationId || installation.installationEd25519Pk !== installationEd25519Pk
+            || installation.installationXWingPk !== installationXWingPk
+            || deriveManagedRestrictedMachineIdV1({ homeId, accountId: rental.account_id, managedId, installationId }) !== machineId) {
+            return reply.code(403).send(brokerFailure('machine_identity_mismatch'));
+        }
+        const signal = createRequestAbortSignal(reply);
+        const { digest } = admitted;
+        const receiptSeed = settings.rentalReceiptSeed;
+        const result = await runConsumedPrivateBrokerOperation({ store, operationId, digest, signal, success: BrokerJobSuccessV1Schema,
+            consume: () => store.consumeJobEntries([entryDigest], operationId, digest, { exactEntry: true }),
+            readOutcome: () => store.readOutcome(operationId),
+            preInvocationFailure: brokerUnavailable,
+            async run([row]) {
+                if (!row || !('service' in row.scope.ref)) return brokerUnavailable();
+                const scope = { ...input, homeId, brokerId, accountId: requester.accountId, operationId, entryDigest,
+                    ref: row.scope.ref, authenticationModeId: row.scope.authenticationModeId };
+                const opened = await readCredential({ row, placement: 'rented', requester: {
+                    accountId: requester.accountId, requestId: operationId,
+                    authority: requester.sessionId ? 'account_automation' : 'present_user',
+                    ...(requester.sessionId ? { sessionId: requester.sessionId } : {}),
+                } }, signal);
+                if (!opened.ok) return opened;
+                const sealedCredential = await sealBrokerRentalSessionSignInV1({ scope, credential: opened.grant,
+                    recipientXWingPublicKey: Buffer.from(installation.installationXWingPk, 'base64url'), randomBytes });
+                const signature = await signBrokerReceipt(createBrokerRentalSessionSignInSignatureInputV1(scope, sealedCredential),
+                    new Uint8Array(receiptSeed));
+                return { ok: true, result: { scope, sealedCredential, signature } };
+            },
+        });
+        return reply.code(result.ok ? 200 : 409).send(result);
+    }
 
     async function start(job: BrokerJobV1 | BrokerScheduledJobV1, request: FastifyRequest, reply: FastifyReply, fetchProvider: OutboundIdentityFetch['fetch']) {
         const parsed = BrokerRentalStartV1Schema.safeParse(job.input);

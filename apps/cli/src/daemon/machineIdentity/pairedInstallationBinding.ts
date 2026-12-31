@@ -235,13 +235,16 @@ async function readHomeConfirmedInstallation({ scope, token, serverId }: Restric
     }
     const installation = await readInstallationIdentityIfExists();
     if (!installation || installation.installationId !== scope.installationId) return null;
-    return { accountId, installation, registration, binding: registration.installationBindingByMachineId?.[scope.machineId] };
+    const pin = registration.rentalBroker;
+    const rentalBroker = pin?.homeId === scope.homeId && pin.machineId === scope.machineId && pin.installationId === scope.installationId
+        ? pin : undefined;
+    return { accountId, installation, registration, rentalBroker, binding: registration.installationBindingByMachineId?.[scope.machineId] };
 }
 
 /** A plain Account signs nothing for its Restricted Machine. This one may read plain content only; it receives no keys. */
 export async function readUnsignedRestrictedMachineInstallation(params: RestrictedMachineSignIn) {
     const confirmed = await readHomeConfirmedInstallation(params);
-    return confirmed && !confirmed.binding ? { accountId: confirmed.accountId, installation: confirmed.installation } : null;
+    return confirmed && !confirmed.binding ? { accountId: confirmed.accountId, installation: confirmed.installation, rentalBroker: confirmed.rentalBroker } : null;
 }
 
 /**
@@ -251,6 +254,7 @@ export async function readUnsignedRestrictedMachineInstallation(params: Restrict
 export async function readConfirmedRestrictedMachineInstallation(params: RestrictedMachineSignIn): Promise<Readonly<{
     accountId: string;
     installation: MachineInstallationIdentityV1;
+    rentalBroker?: MachineRegistration['rentalBroker'];
 }> & (
     | Readonly<{ hostedDelegation: RestrictedArmingDelegationV1;
         hostedInstallationBinding: MachineInstallationBindingV2;
@@ -260,10 +264,10 @@ export async function readConfirmedRestrictedMachineInstallation(params: Restric
     const { scope } = params;
     const confirmed = await readHomeConfirmedInstallation(params);
     if (!confirmed) return null;
-    const { accountId, installation, registration, binding } = confirmed;
+    const { accountId, installation, registration, binding, rentalBroker } = confirmed;
     const accountMlDsa65Pk = registration.accountMlDsa65PkByMachineId?.[scope.machineId];
     const ownScope = readRestrictedMachineCredentialScope(params.token);
-    if ((!binding || !accountMlDsa65Pk) && ownScope === undefined) return { accountId, installation };
+    if ((!binding || !accountMlDsa65Pk) && ownScope === undefined) return { accountId, installation, rentalBroker };
     if (!binding) return null;
     const installationXWingPk = await readInstallationXWingPublicKey(installation);
     const hosted = MachineInstallationBindingV2Schema.safeParse(binding);
@@ -287,12 +291,12 @@ export async function readConfirmedRestrictedMachineInstallation(params: Restric
                 delegated: { scope: { ...runScope, ...installationPublicFacts },
                     currentArm: { ...facts.delegation, armingDelegation: facts.delegation },
                     presetId: facts.delegation.presetId, delegate } });
-            return verified ? { accountId, installation, hostedDelegation: facts.delegation, hostedInstallationBinding: facts, installationPublicFacts } : null;
+            return verified ? { accountId, installation, rentalBroker, hostedDelegation: facts.delegation, hostedInstallationBinding: facts, installationPublicFacts } : null;
         }
         return managedEnrollment && facts.delegation.delegate.kind === 'home'
             && facts.homeId === scope.homeId && facts.machineId === scope.machineId && facts.accountId === accountId
             && namesThisInstallation(facts, installation, installationXWingPk)
-            ? { accountId, installation, hostedDelegation: facts.delegation, hostedInstallationBinding: facts, installationPublicFacts } : null;
+            ? { accountId, installation, rentalBroker, hostedDelegation: facts.delegation, hostedInstallationBinding: facts, installationPublicFacts } : null;
     }
     if (!accountMlDsa65Pk) return null;
     const verified = await verifyMachineInstallationBindingV1({
@@ -305,5 +309,5 @@ export async function readConfirmedRestrictedMachineInstallation(params: Restric
             installationXWingPk,
         },
     });
-    return verified ? { accountId, installation } : null;
+    return verified ? { accountId, installation, rentalBroker } : null;
 }

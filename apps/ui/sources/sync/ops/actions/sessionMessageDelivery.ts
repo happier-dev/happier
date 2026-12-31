@@ -359,7 +359,8 @@ export function createSessionMessageDelivery(params: Readonly<{
         ? renewReportedLentConnectedAccountInContext(account, target,
           { ...actionContext, actionCaller: args.actionCaller ?? actionContext.actionCaller }, signal)
         : undefined;
-      if (renewal) await renewal;
+      const renewalRefusal = await renewal;
+      if (renewalRefusal) return renewalRefusal;
       const isMountedReviewApply = actionContext.retainReviewSessionMessageForRetry === true
         && actionContext.surface === 'ui' && actionContext.authority === 'present_user' && (args.actionCaller ?? actionContext.actionCaller)?.kind === 'host';
       const waitAtHome = async (resumeWhenAvailable?: boolean, withFiles?: Pick<typeof args, 'message' | 'messageMeta'>,

@@ -1,4 +1,6 @@
 import { z } from 'zod/mini';
+import { CLAUDE_CONNECTED_ACCOUNT_SERVICE, OPENAI_CODEX_CONNECTED_ACCOUNT_SERVICE } from '@happier-dev/plugin-sdk/connected-accounts';
+import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { DEFAULT_MANAGED_MACHINE_DELETION_REMINDER_LEAD_TIME_MS } from '@happier-dev/protocol/account/settings/machineRetentionDefaultsV1';
 import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
@@ -661,11 +663,64 @@ it.each([
             expect(command).not.toContain(secret);
             expect(stdin).not.toContain(secret);
             const delivered = JSON.parse(stdin);
-            expect(delivered.bootstrapRegistration).toEqual({ ...registration, renterTrust: {
+            expect(delivered.bootstrapRegistration).toEqual({ ...registration,
+                rentalBroker: { brokerId, receiptPublicKey: rentalReceiptPublicKey }, renterTrust: {
                 accountMlDsa65Pk: renter.publicKey, accountXWingPk: encodeBase64(wrapping.publicKey, 'base64url'),
             } });
             expect(delivered.managedEnrollment).toMatchObject({ requestId: operationId });
         }
+        // The completed rental belongs to renter. The person starting a Session there owns a different sign-in.
+        const restrictedScope = { v: 1 as const, homeId, brokerId, entryId: randomUUID(), entryVersion: 1,
+            accountId: stranger.accountId, ownerSigningPublicKey: stranger.publicKey, authenticationModeId: 'oauth',
+            ref: { service: OPENAI_CODEX_CONNECTED_ACCOUNT_SERVICE, accountId: 'requester-codex' }, destination: null, settings: {} };
+        const accessToken = 'requester-codex-access-token';
+        const refreshToken = 'requester-codex-refresh-token';
+        const restrictedEnvelope = await sealBrokerEntrySecret(key, createBrokerEntrySealContextV1(restrictedScope, key.keyId),
+            { credentialValues: { accessToken, refreshToken, expiresAtMs: String(Date.now() + 120_000) }, configurationValues: {} });
+        const restrictedEntry = { ...restrictedScope, sealedSecretDigest: computeBrokerSealedSecretDigestV1(restrictedEnvelope) };
+        const restrictedEntryDigest = computeBrokerEntryDigestV1(restrictedEntry);
+        const restrictedStore = await connectPrivateBrokerStore(storage.url);
+        const nativeScope = { ...restrictedScope, entryId: randomUUID(), authenticationModeId: 'native-import',
+            ref: { service: CLAUDE_CONNECTED_ACCOUNT_SERVICE, accountId: 'requester-claude' } };
+        const nativeEnvelope = await sealBrokerEntrySecret(key, createBrokerEntrySealContextV1(nativeScope, key.keyId),
+            { credentialValues: { accessToken, refreshToken, expiresAtMs: String(Date.now() + 120_000) }, configurationValues: {} });
+        const nativeDigest = computeBrokerEntryDigestV1({ ...nativeScope, sealedSecretDigest: computeBrokerSealedSecretDigestV1(nativeEnvelope) });
+        try {
+            expect(await restrictedStore.enrollEntry(restrictedScope, restrictedEnvelope, restrictedEntryDigest)).toBe(true);
+            expect(await restrictedStore.enrollEntry(nativeScope, nativeEnvelope, nativeDigest)).toBe(true);
+        } finally {
+            await restrictedStore.close();
+        }
+        const delivery = { kind: 'rental-session-sign-in', managedId, machineId,
+            ...registrationFacts, sessionId: randomUUID() };
+        const restrictedPress = async (target: typeof delivery, signer = stranger) =>
+            sendRoutedJob(await signed(SESSION_SPAWN_NEW_ACTION_ID_V1, target, [restrictedEntryDigest], signer));
+        const borrowed = await restrictedPress(delivery);
+        expect(borrowed.statusCode, borrowed.body).toBe(200);
+        expect(borrowed.json()).toMatchObject({ ok: true, result: { sealedCredential: expect.any(String), signature: expect.any(String) } });
+        expect(borrowed.body).not.toContain(accessToken);
+        expect(borrowed.body).not.toContain(refreshToken);
+        expect((await restrictedPress(delivery, renter)).json()).toMatchObject({ errorCode: 'broker_signer_unavailable' });
+        expect((await restrictedPress({ ...delivery, installationId: randomUUID() })).statusCode).toBe(403);
+        const ownMachineRequired = await send(HOME_BROKER_JOBS_PATH_V1,
+            await signed(SESSION_SPAWN_NEW_ACTION_ID_V1, delivery, [nativeDigest], stranger), stranger.bearer);
+        expect(ownMachineRequired.statusCode).toBe(409);
+        expect(ownMachineRequired.json()).toMatchObject({ ok: false, errorCode: 'connected_account_own_machine_required' });
+
+        const retiredAt = Date.now();
+        const retired = { v: 1, brokerId, homeId, accountId: stranger.accountId, entryId: restrictedScope.entryId,
+            entryVersion: restrictedScope.entryVersion, entryDigest: restrictedEntryDigest,
+            issuedAt: retiredAt, expiresAt: retiredAt + proofLifetimeMs } satisfies BrokerWithdrawalV1;
+        const withdrawSignIn = { ...retired, answerKey: await sealBrokerEntrySecret(key,
+            createBrokerWithdrawalSealContextV1(retired, key.keyId), encodeBase64(randomBytes(32), 'base64url')) };
+        const retiredSignIn = await send(HOME_BROKER_WITHDRAW_ENTRY_PATH_V1, { request: withdrawSignIn,
+            signature: await stranger.sign(createBrokerWithdrawalSigningInputV1(withdrawSignIn)) }, stranger.bearer);
+        expect(retiredSignIn.statusCode, retiredSignIn.body).toBe(200);
+        const renewalAfterWithdrawal = await send(HOME_BROKER_JOBS_PATH_V1,
+            await signed(SESSION_SPAWN_NEW_ACTION_ID_V1, delivery, [restrictedEntryDigest], stranger), stranger.bearer);
+        expect(renewalAfterWithdrawal.json()).toMatchObject({ ok: false, errorCode: 'broker_credential_withdrawn' });
+        expect(renewalAfterWithdrawal.json()).not.toHaveProperty('result');
+
         const originalGuestIdentity = serverRelease.readServerGuestCliIdentity();
         const oldGuest = vi.spyOn(serverRelease, 'readServerGuestCliIdentity').mockReturnValue({ ...originalGuestIdentity, line: '0.2' });
         const callsBeforeKnownOldGuest = provider.calls.length;

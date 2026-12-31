@@ -1,3 +1,5 @@
+import type { QualifiedConnectedAccountCredentialPayloadV1 } from '@happier-dev/protocol';
+import type { BrokerPersonalSessionCredentialRequest } from './privateBrokerPersonalSessionCredential';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { PluginError } from '@happier-dev/cli-common/plugins/errors';
 import { registerPrivateWebhookBroker } from './privateWebhookBroker';
@@ -151,6 +153,11 @@ const signerUnavailable = () => brokerFailure('broker_signer_unavailable');
 const withdrawn = () => brokerFailure('broker_credential_withdrawn');
 const scopedReplacementStatus = (code: string) => code === 'broker_signer_unavailable' ? 403 : 409;
 
+export type MaterializeBrokerPersonalSessionCredential = (
+    input: BrokerPersonalSessionCredentialRequest & { row: BrokerEntryRow },
+    signal: AbortSignal,
+) => Promise<{ ok: true; grant: QualifiedConnectedAccountCredentialPayloadV1 } | ReturnType<typeof brokerFailure>>;
+
 type BrokerJobSettings = Readonly<{
     brokerId: string;
     authenticatedHome: (request: FastifyRequest) => string | undefined;
@@ -167,8 +174,10 @@ type BrokerJobSettings = Readonly<{
     hostedContributions: readonly HostedBrokerContribution[];
     webhook?: Pick<ReturnType<typeof createPrivateDeploymentPress>, 'dispatchWebhook' | 'supportsWebhookEvent' | 'drainWebhookEffects'>;
     slackWebhook?: Readonly<{ opaqueRouteId: string; signingSecret: string }>;
-    runBuiltInPress?: (job: BrokerJobV1, request: FastifyRequest, reply: FastifyReply, fetchProvider: OutboundIdentityFetch['fetch']) => Promise<unknown> | undefined;
-    runBuiltInScheduled?: (job: BrokerScheduledJobV1, request: FastifyRequest, reply: FastifyReply, fetchProvider: OutboundIdentityFetch['fetch']) => Promise<unknown> | undefined;
+    runBuiltInPress?: (job: BrokerJobV1, request: FastifyRequest, reply: FastifyReply, fetchProvider: OutboundIdentityFetch['fetch'],
+        readCredential: MaterializeBrokerPersonalSessionCredential) => Promise<unknown> | undefined;
+    runBuiltInScheduled?: (job: BrokerScheduledJobV1, request: FastifyRequest, reply: FastifyReply, fetchProvider: OutboundIdentityFetch['fetch'],
+        readCredential: MaterializeBrokerPersonalSessionCredential) => Promise<unknown> | undefined;
 }> & BrokerEntryKeyring & HostedBrokerOperatorOptions;
 
 /** Match a lifecycle request to the exact press recorded at consumption. */
@@ -282,6 +291,11 @@ export function registerPrivateBrokerJobRoutes(
     const materialize = createBrokerEntryRenewal(store, settings, http);
     const { supportsWrite, readAction, isOAuth: readOAuthMode, readOAuth, readSignIn, readStream, readCredentialLifecycle, readPersonalSessionCredential, operatorAppFacts } =
         readHostedBrokerContributions(settings.hostedContributions, settings);
+    const readCredential: MaterializeBrokerPersonalSessionCredential = async (input, signal) => {
+        const lifecycle = await readPersonalSessionCredential(input);
+        if (typeof lifecycle === 'string') return brokerFailure(lifecycle);
+        return lifecycle ? materialize(input.row, lifecycle, input.requester.requestId, signal, { exactEntry: true }) : brokerUnavailable();
+    };
     registerPrivateBrokerOperatorAppFacts(app, operatorAppFacts);
     const entriesOfHomeChanged = registerPrivateBrokerStream(app, store.pool, { ...settings, http, readStream, shutdown: closing });
     const oauth = settings.oauthCallbackUrl && settings.oauthAppCallbackUrl && registerBrokerOAuth(app, store, {
@@ -500,12 +514,10 @@ export function registerPrivateBrokerJobRoutes(
                     const signingSeed = await authority.openDeliverySigningSeed();
                     if (!signingSeed) return brokerFailure(BROKER_MACHINE_CREDENTIAL_PERMISSION_DENIED);
                     try {
-                        const lifecycle = await readPersonalSessionCredential({
+                        const grant = await readCredential({
                             row, placement: 'own', requester: { accountId, requestId: operationId, authority: 'account_automation' },
                             ...(refusedAccessTokenFingerprint ? { refusedAccessTokenFingerprint } : {}),
-                        });
-                        if (!lifecycle) return brokerUnavailable();
-                        const grant = await materialize(row, lifecycle, operationId, signal, { exactEntry: true });
+                        }, signal);
                         if (!grant.ok) return grant;
                         const plaintext = Buffer.from(JSON.stringify(grant.grant));
                         try {
@@ -735,8 +747,8 @@ export function registerPrivateBrokerJobRoutes(
             return loadMedia ? reply.code(403).send(brokerUnavailable()) : executeDataViewDelivery(payload, request, reply);
         }
         if (!loadMedia && !delegated && (!scheduled || payload.runtime === undefined)) {
-            const builtIn = scheduled ? settings.runBuiltInScheduled?.(payload, request, reply, outbound.fetch)
-                : settings.runBuiltInPress?.(payload, request, reply, outbound.fetch);
+            const builtIn = scheduled ? settings.runBuiltInScheduled?.(payload, request, reply, outbound.fetch, readCredential)
+                : settings.runBuiltInPress?.(payload, request, reply, outbound.fetch, readCredential);
             if (builtIn) return await builtIn;
         }
         if (ownerSealed) return reply.code(403).send(brokerUnavailable());

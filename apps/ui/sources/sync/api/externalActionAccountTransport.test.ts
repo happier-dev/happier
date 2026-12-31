@@ -2271,7 +2271,7 @@ describe('captured Account Action response decoding', () => {
     });
 
     // The own connected account case must observe the cold bundled declaration before the helper case loads it.
-    it.each(['approval, Restricted access', 'approval, Full access', 'caller', 'caller with an opened Project', 'composer', 'composer, Full access', 'caller, Full access without a custodian signature', 'unfinished Account upgrade', 'Account retirement', 'caller cancellation', 'a Discussion', 'a Discussion with a Team account', 'a Discussion with the key of another one', 'a Discussion from before its id was sealed', 'Team pick', 'Team pick whose source needs a new sign-in', 'refused Team pick', 'lost Team pick reply', 'Team model', 'Team model, unfinished Account upgrade', 'Team model whose key can\'t be opened', 'brokered Team model', 'own connected account', 'own connected account, Restricted access', 'changed Role, Restricted access', 'borrowed Pool Session', 'borrowed default Pool Session', 'borrowed Pool Session, own Restricted computer', 'borrowed default Pool Session, own Restricted computer', 'Direct-only Pool Session', 'personal Pool Session', 'unchanged Role, Restricted access', 'own connected account that needs a new sign-in', 'refused sign-in for the Machine', 'moved Session', 'Full managed move', 'Full managed move with a lost reply', 'another Session than the moved one', 'foreground Cloud Computer Setup', 'foreground Cloud Computer Setup with a changed secret', 'sign-out before lost Start reply', 'lost Start reply for a different window’s birth', 'confirmed-miss resend for a different window’s birth', 'first start with a helper account', 'first start without a helper account', 'first start forbidding an alternate helper', 'first start with Ask First for helpers', 'start with no directory'] as const)('publishes the accepted Restricted E2EE birth with only invocation and Session material at the installed host (%s)', async caller => {
+    it.each(['approval, Restricted access', 'approval, Full access', 'caller', 'caller with an opened Project', 'composer', 'composer, Full access', 'caller, Full access without a custodian signature', 'unfinished Account upgrade', 'Account retirement', 'caller cancellation', 'a Discussion', 'a Discussion with a Team account', 'a Discussion with the key of another one', 'a Discussion from before its id was sealed', 'Team pick', 'Team pick whose source needs a new sign-in', 'refused Team pick', 'lost Team pick reply', 'Team model', 'Team model, unfinished Account upgrade', 'Team model whose key can\'t be opened', 'brokered Team model', 'own connected account', 'own connected account, Restricted access', 'Broker sign-in on a rented computer', 'own-computer-only Broker sign-in on a rented computer', 'changed Role, Restricted access', 'borrowed Pool Session', 'borrowed default Pool Session', 'borrowed Pool Session, own Restricted computer', 'borrowed default Pool Session, own Restricted computer', 'Direct-only Pool Session', 'personal Pool Session', 'unchanged Role, Restricted access', 'own connected account that needs a new sign-in', 'refused sign-in for the Machine', 'moved Session', 'Full managed move', 'Full managed move with a lost reply', 'another Session than the moved one', 'foreground Cloud Computer Setup', 'foreground Cloud Computer Setup with a changed secret', 'sign-out before lost Start reply', 'lost Start reply for a different window’s birth', 'confirmed-miss resend for a different window’s birth', 'first start with a helper account', 'first start without a helper account', 'first start forbidding an alternate helper', 'first start with Ask First for helpers', 'start with no directory'] as const)('publishes the accepted Restricted E2EE birth with only invocation and Session material at the installed host (%s)', async caller => {
         const reviewer = caller.startsWith('a Discussion') ? { discussionId: 'their-discussion', participantSlotId: 'reviewer-slot' } : undefined;
         const refusedReviewer = caller === 'a Discussion with the key of another one' || caller === 'a Discussion from before its id was sealed';
         const helperLoan = caller === 'first start with a helper account';
@@ -2313,7 +2313,9 @@ describe('captured Account Action response decoding', () => {
         const crewStart = fullAccess && composer && !approved ? snapshotSessionRolesAtSpawnV1({ roles: {}, crew: { source: { kind: 'account' },
             rows: [{ rowId: 'builder', label: 'Builder', as: 'session', job: 'Fix blockers' }] } }) : undefined;
         const startRole = caller === 'changed Role, Restricted access' ? 'reviewer' : caller === 'unchanged Role, Restricted access' ? 'planner' : undefined;
-        const ownAccount = caller === 'own connected account' || caller === 'own connected account, Restricted access' || startRole !== undefined || ownRefused || personalPool;
+        const rentalOwnOnly = caller === 'own-computer-only Broker sign-in on a rented computer';
+        const brokerRental = caller === 'Broker sign-in on a rented computer' || rentalOwnOnly;
+        const ownAccount = brokerRental || caller === 'own connected account' || caller === 'own connected account, Restricted access' || startRole !== undefined || ownRefused || personalPool;
         const { composeConnectedServiceTeamCredentialBindingIntents } = await import('@/components/sessions/new/modules/connectedServicesNewSessionBindings');
         const { deriveAccountXWingSeedV1 } = await import('@happier-dev/protocol/crypto/keyDerivation');
         const { computeTeamCredentialSourceMemberKeyV1, createTeamCredentialDirectMaterialOtherV1 } = await import('@happier-dev/protocol/teams/credentials/directMaterialV1');
@@ -2335,11 +2337,14 @@ describe('captured Account Action response decoding', () => {
         const installedKem = await loadXWingDraft11();
         const signingSeed = deriveAccountSigningSeedV2(custodianSecret);
         const accountMlDsa65Pk = encodeBase64(await deriveAccountMlDsa65PublicKey(signingSeed), 'base64url');
-        const machineId = 'machine-1';
         const installationId = 'restricted-installation';
         const homeId = binding.serverIdentityId;
-        const recipient = { homeId, accountId: foreground || ownPoolComputer ? captured.accountId : 'custodian', machineId, installationId };
-        const managedCreation = { homeId, managedId: 'managed-cloud' };
+        const managedCreation = { homeId, managedId: brokerRental ? 'ac65d270-0da8-4734-a083-42598d4bdf73' : 'managed-cloud' };
+        const { deriveManagedRestrictedMachineIdV1 } = await import('@happier-dev/protocol/machines/enrollmentV1');
+        const custodianAccountId = foreground || ownPoolComputer ? captured.accountId : 'custodian';
+        const machineId = brokerRental
+            ? deriveManagedRestrictedMachineIdV1({ ...managedCreation, accountId: custodianAccountId, installationId }) : 'machine-1';
+        const recipient = { homeId, accountId: custodianAccountId, machineId, installationId };
         const setupSecret = { ref: 'happier:shared-secret:v1:own-tool-key', revision: changedSecret ? 1 : 2 };
         // Typed in New Session and saved before the start names it; this computer can't read the person's library.
         const typedInstructionsId = 'typed-instructions';
@@ -2362,8 +2367,8 @@ describe('captured Account Action response decoding', () => {
         } };
         const row = { ...createPlainMachineRowFixture({ id: machineId, accountId: recipient.accountId }), accessClass: fullAccess || fullMove ? 'full' as const : 'restricted' as const,
             installationId, installationPublicKey: encodeBase64(installedEd.publicKey), access: { custodian: { accountId: recipient.accountId, displayName: 'Custodian' },
-                role: fullMove ? 'manage' : 'use', resourceMode: foreground || ownPoolComputer ? 'e2ee' : 'plain', accessState: 'ready', sessionStart: 'scoped' as const },
-            ...(foreground ? { managedMachineRef: managedCreation } : {}),
+                role: fullMove ? 'manage' : 'use', resourceMode: foreground || ownPoolComputer || brokerRental ? 'e2ee' : 'plain', accessState: 'ready', sessionStart: 'scoped' as const },
+            ...(foreground || brokerRental ? { managedMachineRef: managedCreation } : {}),
             ...(helperStart ? { operationProtocolCapabilities: { sessionHelperAccountLoans: { protocolVersions: [1] } } } : {}) };
         // The composer's start would use one of this person's tool servers; that Machine can't read their list.
         const pickedSkillId = 'picked-skill';
@@ -2376,7 +2381,7 @@ describe('captured Account Action response decoding', () => {
                 material: { type: 'legacy', secret: requesterSecret, contentRoot: deriveAccountContentRootV2(requesterSecret) },
                 catalog: { v: 1, servers: [toolServerEntry],
                     bindings: approved ? [] : [{ id: 'everywhere', serverId: toolServer.id, enabled: true, target: { t: 'allMachines' }, createdAt: 1, updatedAt: 1 }] } }) } });
-        const root = { ...binding, actionId: 'session.spawn_new' as const, requestId: lostMoveReply ? 'restricted-move-receipt-lost' : 'restricted-encrypted-birth' };
+        const root = { ...binding, target: { kind: 'machine' as const, machineId }, actionId: 'session.spawn_new' as const, requestId: lostMoveReply ? 'restricted-move-receipt-lost' : 'restricted-encrypted-birth' };
         const beforeRules = RestrictedSpawnBeforeActionSelectionV1Schema.parse(moves || approved ? [] : [
             { automationId: 'automation-1', triggerId: 'trigger-1', triggerRevision: 3 },
         ]);
@@ -2391,13 +2396,13 @@ describe('captured Account Action response decoding', () => {
             if (!restrictedSpawnBeforeActionSelection) return { status: 403, body: { error: 'credential_scope_denied' } };
             return { body: { v: 1, token: 'home-restricted-birth', binding: { ...root, machineId, installationId,
                 custodianAccountId: recipient.accountId, accountEncryptionMode: 'e2ee', restrictedSessionSpawnCodec: true, restrictedSpawnBeforeActionSelection,
-                ...(foreground || ownPoolComputer ? { restrictedTarget: true as const } : {}),
+                ...(foreground || ownPoolComputer || brokerRental ? { restrictedTarget: true as const } : {}),
                 ...(teamPick && !reviewer || refusedSignIn || fullAccess || caller === 'own connected account' ? { sealsRequesterSignIn: true as const } : {}),
                 ...(moves ? { movesSession: { sessionId: otherMoved ? 'another-session' : sessionId, fromMachineId: 'machine-own', fromInstallationId: 'installation-own', atSeq: 7 } } : {}),
                 machineRuntimeDemand: 'required', requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) },
                 installationRecipient: { installationId, installationPublicKey, installationXWingPublicKey,
                     ...(withoutCustodianSignature ? { accessClass: 'full' } : { installationBinding, custodianRecipient,
-                        ...(foreground || ownPoolComputer ? { accessClass: 'restricted' } : {}) }),
+                        ...(foreground || ownPoolComputer || brokerRental ? { accessClass: 'restricted' } : {}) }),
                     ...(fullMove ? { accessClass: 'full' } : {}) } } };
         } });
         const signedOutBeforeReply = caller === 'sign-out before lost Start reply';
@@ -2405,7 +2410,7 @@ describe('captured Account Action response decoding', () => {
         const resendAfterMiss = caller === 'confirmed-miss resend for a different window’s birth';
         const recoveringStart = signedOutBeforeReply || birthInAnotherWindow || resendAfterMiss;
         const { deriveScopedStartSessionIdV1 } = await import('@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1');
-        const sessionId = recoveringStart || helperStart ? deriveScopedStartSessionIdV1({ homeId, accountId: root.accountId, machineId,
+        const sessionId = recoveringStart || helperStart || brokerRental ? deriveScopedStartSessionIdV1({ homeId, accountId: root.accountId, machineId,
             requestId: root.requestId }) : 'accepted-encrypted-birth';
         if (lostMoveReply) {
             const requestIdentity = { actionId: root.actionId, requestId: root.requestId };
@@ -2480,7 +2485,17 @@ describe('captured Account Action response decoding', () => {
         const bodyAfter = lostMoveReply ? new Promise<void>((_resolve, reject) => {
             dropMoveReceipt = () => reject(new TypeError('Failed to read the move receipt'));
         }) : undefined;
-        homes.answer(serverId, actionPath, { select: body => {
+        const { BrokerJobV1Schema, HOME_BROKER_JOBS_PATH_V1 } = await import('@happier-dev/protocol/broker/brokerJobV1');
+        const { BrokerRentalSessionSignInRequestV1Schema, createBrokerRentalSessionSignInSignatureInputV1,
+            sealBrokerRentalSessionSignInV1 } = await import('@happier-dev/protocol/broker/brokerRentalReceiptV1');
+        let brokerAccess = { v: 1 as const, values: { accessToken: 'rented-access' } };
+        let brokerWithdrawn = false;
+        let brokerUnavailable = false;
+        const rentalOpens: string[] = [];
+        const rentalStart: { view?: NonNullable<Parameters<typeof import('@/sync/ops/connectedAccounts/renewLentConnectedAccounts').renewLentConnectedAccountsInContext>[1]['start']> } = {};
+        let rentalSubject: { v: 1; kind: 'session'; sessionId: string; machineId: string; installationId: string;
+            credential: { kind: 'connectedService'; service: typeof ownCodex.service; accountId: string } } | undefined;
+        homes.answer(serverId, actionPath, { select: async body => {
             const { envelope, executionAuthorization: authorization } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
             if (!authorization || envelope.v !== 2) throw new Error('Expected the exact encrypted invocation');
             expect(authorization.binding).toMatchObject({ restrictedSpawnBeforeActionSelection: beforeRules });
@@ -2489,6 +2504,10 @@ describe('captured Account Action response decoding', () => {
             expect(openExternalActionRequesterAccountContextV1({ ...forInstallation, purpose: { kind: 'external_action' } })).toBeNull();
             const opened = openManagedControllerActionCodecV1({ ...forInstallation, includeInvocation: true });
             if (!opened?.restrictedSessionBirth) throw new Error('Expected the requester-prepared birth');
+            if (brokerRental) {
+                expect(JSON.stringify(opened)).not.toContain('sealedCredential');
+                expect(JSON.stringify(opened)).not.toContain('rented-access');
+            }
             if (approved && fullAccess) expect(opened.invocation?.presentUserConfirmation).toMatchObject({
                 actionId: root.actionId, requestId: root.requestId, target: { kind: 'machine', machineId }, inputDigest: expect.any(String),
             });
@@ -2528,6 +2547,15 @@ describe('captured Account Action response decoding', () => {
             const owner = openSessionOwnerMetadataEnvelopeV1({ accountMode: 'e2ee', envelope: opened.restrictedSessionBirth.ownerMetadata,
                 material: { type: 'legacy', secret: requesterSecret,
                     ...(unfinishedUpgrade ? {} : { contentRoot: deriveAccountContentRootV2(requesterSecret) }) } });
+            if (brokerRental && owner.ok) {
+                const { ownerMetadata: ownerMetadataEnvelope, dataEncryptionKey } = opened.restrictedSessionBirth;
+                rentalStart.view = { kind: 'owner', ownerMetadata: owner.ownerMetadata, ownerMetadataEnvelope };
+                homes.answer(serverId, `/v2/sessions/${sessionId}`, { body: { session: {
+                    ...createPlainSessionCurrentProjectionRecordFixture({ id: sessionId, active: false }),
+                    encryptionMode: 'e2ee', metadata: 'sealed', agentState: null, metadataLayoutVersion: 1,
+                    ownerMetadata: ownerMetadataEnvelope, dataEncryptionKey, computerMachineBinding: { homeId, machineId },
+                } } });
+            }
             if (owner.ok && teamModel && !unopenedModel) {
                 const sharedMetadata = projectSessionSharedMetadataV1({ metadata: {}, agentState: { controlledByUser: false } });
                 const ownerMetadataView = projectAdmittedSessionOwnerCompatibilityViewV1({ sharedMetadata, ownerMetadata: owner.ownerMetadata });
@@ -2651,6 +2679,32 @@ describe('captured Account Action response decoding', () => {
                 receivedHelperRefs = grantRequest.optionalConnectedAccounts;
                 noticeAtGrant = readPresentationNotice();
             }
+            if (brokerRental) {
+                expect(grantRequest).toMatchObject({ operation: 'set', machineId, installationId, sessionId });
+                if (grantRequest.operation !== 'set') throw new Error('Expected the Session grants');
+                if (!rentalOpens.length) expect(grantRequest.grants).toContainEqual(expect.objectContaining({
+                    credential: { kind: 'savedSecret', resourceId: 'own-tool-key', resourceRevision: 2 },
+                }));
+                expect(JSON.stringify(grantRequest)).not.toContain(brokerAccess.values.accessToken);
+                const grant = grantRequest.grants.find(candidate => candidate.credential.kind === 'connectedService');
+                if (!grant || grant.credential.kind !== 'connectedService') throw new Error('Expected the rented sign-in grant');
+                const { credential } = grant;
+                expect(credential).toMatchObject({ service: ownCodex.service, accountId: 'own-account' });
+                rentalSubject = { v: 1, kind: 'session', sessionId, machineId, installationId, credential };
+                const readGrant = async (openedSessionId: string) => openMachineSessionSecretGrantV1({ sessionCipher: sessionCipher(),
+                    issuer: { homeId, accountId: binding.accountId }, rentalCustodianAccountId: custodianAccountId,
+                    rentalBroker: { homeId, machineId, installationId, managedId: managedCreation.managedId, brokerId: 'private-broker',
+                        receiptPublicKey: encodeBase64(await deriveAccountMlDsa65PublicKey(new Uint8Array(32).fill(76)), 'base64url') },
+                    grant, machineId, installationId, sessionId: openedSessionId,
+                    installationXWingSeed: new Uint8Array(32).fill(74) });
+                const opened = await readGrant(sessionId);
+                expect(opened).toMatchObject({
+                    kind: 'connectedService', authenticationModeId: 'oauth', credentialRevision: ownCodex.revision,
+                    payload: brokerAccess, brokerRental: true });
+                if (opened?.kind === 'connectedService') rentalOpens.push(opened.payload.values.accessToken!);
+                await expect(readGrant('other-session')).resolves.toBeNull();
+                return { body: { ok: true, grants: [] } };
+            }
             if (ownAccount || (helperLoan && receivedHelperRefs)) {
                 if (grantRequest.operation !== 'set') throw new Error('Expected the sealed connected account');
                 expect(grantRequest.grants.map(grant => grant.credential)).toEqual([{ kind: 'connectedService', service, accountId: 'own-account' }]);
@@ -2698,6 +2752,61 @@ describe('captured Account Action response decoding', () => {
         const { revision: ownCredentialRevision, expiry: ownExpiry } = ownCodex;
         if (ownAccount || composer || helperStart) {
             if (ownAccount || offerHelperLoan) await installOwnCodexAccount(captured);
+            if (brokerRental) {
+                const { prepareInstalledBrokerOAuthEntry } = await import('@/sync/ops/actions/actionAccountAutomationArming');
+                const { createUiConnectedAccountCredentialPersistence } = await import('@/sync/ops/connectedAccounts/connectedAccountCredentialPersistence');
+                const appConfig = await import('@/sync/runtime/appConfig');
+                const receiptSeed = new Uint8Array(32).fill(76);
+                const wrapping = await createXWingDraft11Recipient(new Uint8Array(32).fill(77));
+                const pin = { v: 1 as const, homeId, homeOrigin: new URL('/', captured.endpointUrl).href,
+                    brokerId: 'private-broker', proofLifetimeMs: 55_000,
+                    wrappingKey: { keyId: 'test-wrap', publicKey: encodeBase64(wrapping.publicKey, 'base64url') },
+                    rentalReceiptPublicKey: encodeBase64(await deriveAccountMlDsa65PublicKey(receiptSeed), 'base64url'),
+                    callbackUrl: 'https://broker.test/v1/broker/oauth/callback', appCallbackUrl: 'https://app.test/oauth/connected-account/callback',
+                };
+                const installedPin = vi.spyOn(appConfig, 'loadAppConfig').mockReturnValue({ happierCloudBrokerPin: pin });
+                onTestFinished(() => installedPin.mockRestore());
+                const ref = { service: ownCodex.service, accountId: 'own-account' };
+                const selected = await prepareInstalledBrokerOAuthEntry({
+                    homeId, accountId: captured.accountId, credentials: captured.credentials, isCurrent: () => true,
+                }, { ...pin, authorizeOrigin: 'https://auth.openai.com', configurationValues: {},
+                    entry: { entryId: 'a57eb631-7faa-40ec-92ba-75937e0dcaef', entryVersion: 1, authenticationModeId: 'oauth',
+                        ref, destination: null, settings: {} },
+                });
+                if (!selected) throw new Error('Expected the borrower to sign the enrollment');
+                onTestFinished(selected.close);
+                const { signedEntry, entryDigest } = selected;
+                const persistence = createUiConnectedAccountCredentialPersistence(captured);
+                homes.answer(serverId, 'GET /v4/connect/qualified/credential', { body: { ref, authenticationModeId: 'oauth',
+                    revisionSemantics: 'revisioned', credentialRevision: ownCredentialRevision, configurationRevision: null,
+                    metadata: { kind: 'oauth', secretLocation: 'broker' },
+                    content: await persistence.content.seal('credential', undefined, {
+                        v: 1, signedEntry, entryDigest, completion: { accountId: 'codex-owner', displayName: null },
+                    }),
+                } });
+                homes.answer(serverId, 'POST ' + HOME_BROKER_JOBS_PATH_V1, { select: async body => {
+                    const job = BrokerJobV1Schema.parse(body);
+                    if (!('press' in job)) throw new Error('Expected the signed press from the borrower');
+                    const request = job.press.request;
+                    expect(request).toMatchObject({ requester: { accountId: captured.accountId }, entries: [{ entryDigest }] });
+                    const input = BrokerRentalSessionSignInRequestV1Schema.parse(job.input);
+                    expect(input).toMatchObject({ sessionId: expect.any(String), managedId: managedCreation.managedId, machineId, installationId });
+                    if (rentalOwnOnly) return { status: 409, body: { ok: false,
+                        errorCode: 'connected_account_own_machine_required', error: 'connected_account_own_machine_required' } };
+                    if (brokerWithdrawn) return { status: 409, body: { ok: false,
+                        errorCode: 'broker_credential_withdrawn', error: 'broker_credential_withdrawn' } };
+                    if (brokerUnavailable) return { status: 503, body: { ok: false,
+                        errorCode: 'broker_operation_unavailable', error: 'broker_operation_unavailable' } };
+                    const scope = { ...input, accountId: captured.accountId, homeId, brokerId: pin.brokerId, entryDigest,
+                        ref, authenticationModeId: 'oauth', operationId: request.operationId };
+                    const sealedCredential = await sealBrokerRentalSessionSignInV1({ scope, credential: brokerAccess,
+                        recipientXWingPublicKey: installedXWing.publicKey, randomBytes: getRandomBytes });
+                    const signature = encodeBase64(await signAccountMlDsa65(
+                        createBrokerRentalSessionSignInSignatureInputV1(scope, sealedCredential), receiptSeed, getRandomBytes,
+                    ), 'base64url');
+                    return { body: { ok: true, result: { scope, sealedCredential, signature } } };
+                } });
+            }
             const { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } = await import('@happier-dev/protocol/crypto/accountScopedCipher');
             homes.answer(serverId, '/v2/account/settings', { body: { version: 7, content: { t: 'encrypted',
                 c: sealAccountScopedBlobCiphertext({ kind: 'account_settings', randomBytes: getRandomBytes,
@@ -2921,7 +3030,7 @@ describe('captured Account Action response decoding', () => {
                     configuration: { mode: { value: null, updatedAtMs: 0 }, model: { value: null, updatedAtMs: 0 },
                         permissionIntent: { value: null, updatedAtMs: 0 }, options: { not_an_option_of_this_agent: { value: true, updatedAtMs: 1 } } },
                     ...(startRole ? { roleId: startRole } : {}),
-                    ...(moves ? { secretReferenceOverlay: { v: 1, bindings: { TOOL_KEY: { ref: 'happier:shared-secret:v1:own-tool-key', revision: 2 } } } } : {}),
+                    ...(moves || brokerRental ? { secretReferenceOverlay: { v: 1, bindings: { TOOL_KEY: { ref: 'happier:shared-secret:v1:own-tool-key', revision: 2 } } } } : {}),
                     ...(borrowedPool ? defaultPool ? {} : { connectedServices: ownCodexPool('pool') }
                         : teamModel ? { modelSelection: { v: 2, updatedAt: 1, ref: { source: 'team_resource', ...modelRef } } }
                         : teamPick ? { connectedServices, teamCredentialBindings } : {}),
@@ -2930,6 +3039,11 @@ describe('captured Account Action response decoding', () => {
                     ...(reviewer ? { discussionParticipant: reviewer } : {}),
                     ...(missingDirectory ? { directory: undefined } : {}) } });
             const result = executeStart(false);
+            if (rentalOwnOnly) {
+                await expect(result).resolves.toMatchObject({ ok: false, errorCode: 'connected_account_own_machine_required' });
+                expect(homes.requestsFor(grantPath)).toHaveLength(0);
+                return;
+            }
             if (refusedReviewer) {
                 await expect(result).resolves.toMatchObject({ ok: false, errorCode: 'discussion_participant_launch_unavailable',
                     error: t('session.collaboration.discussion.participantNeedsNewDiscussion'), effectAttempted: false });
@@ -3018,6 +3132,78 @@ describe('captured Account Action response decoding', () => {
                 expect(outcome, JSON.stringify({ outcome, requests: homes.requests.map(request => request.path) })).toMatchObject(retiresAccount
                     ? { ok: false, errorCode: 'action_account_scope_changed' }
                     : { ok: true, result: { type: 'pending', outcome: 'accepted', sessionId } });
+            }
+            if (brokerRental) {
+                const { createSessionMessageDelivery } = await import('@/sync/ops/actions/sessionMessageDelivery');
+                const { readMachineControlTargetForSessionAuthority } = await import('@/sync/ops/sessionMachineTarget');
+                const { runWithServerRequestAuthorityForServerAccountScope } = await import(
+                    '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope');
+                const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+                const { PENDING_INPUT_PROTOCOL_VERSION_V5 } = await import('@happier-dev/protocol/clientCompatibility/primitives');
+                const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+                const features = createRootLayoutFeaturesResponse({ capabilities: {
+                    serverIdentity: { serverIdentityId: homeId },
+                    session: { pendingInput: { protocolVersion: PENDING_INPUT_PROTOCOL_VERSION_V5 } },
+                } });
+                homes.answer(serverId, 'GET /v1/features', { body: features });
+                homes.answer(serverId, 'GET /v1/features/authenticated', { body: features });
+                primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
+                await publishMachineInventoryForTest(captured.accountLifetime.scope, [createMachineFixture({
+                    id: machineId, installationId, installationPublicKey: row.installationPublicKey, accessClass: 'restricted',
+                    managedMachineRef: managedCreation, active: true, activeAt: Date.now(),
+                    access: { role: 'use', resourceMode: 'e2ee', accessState: 'ready', sessionStart: 'scoped',
+                        custodian: { accountId: custodianAccountId, displayName: 'Custodian' } },
+                })]);
+                expect(rentalSubject).toBeDefined();
+                expect(rentalStart.view?.ownerMetadata.sentSecrets).toMatchObject({ machineId, installationId });
+                expect(rentalOpens).toEqual(['rented-access']);
+                homes.answer(serverId, `GET ${grantPath}/lent`, { body: { lent: { homeId, custodianAccountId,
+                    subjects: [rentalSubject],
+                    installation: { installationId, installationPublicKey, installationXWingPublicKey,
+                        accessClass: 'restricted', installationBinding, custodianRecipient },
+                } } });
+                const pendingPath = `/v2/sessions/${sessionId}/pending`;
+                const requestedAction = { v: 1, kind: 'send_now' } as const;
+                homes.answer(serverId, `POST ${pendingPath}`, { select: body => {
+                    expect.soft(rentalOpens).toEqual(['rented-access', 'renewed-rented-access']);
+                    const { localId } = body as { localId: string };
+                    return { body: { ok: true, requestedAction, didWrite: true, pending: { localId } } };
+                } });
+                const deliver = createSessionMessageDelivery({
+                    account: captured, authoredInApp: true, assertExpectedAccount() {},
+                    startStoppedSession() { throw new Error('Home owns the rented Session activation'); },
+                    readTarget: (targetAccount, id, signal) => runWithServerRequestAuthorityForServerAccountScope({
+                        scope: targetAccount.accountLifetime.scope, activeRequest: targetAccount.request, signal,
+                    }, authority => readMachineControlTargetForSessionAuthority({ authority, sessionId: id, signal })),
+                });
+                const send = (localId: string) => deliver({
+                    sessionId, serverId, localId, message: 'Continue on the rental', requestedAction,
+                    authoredInput: { localId, message: 'Continue on the rental' },
+                    context: { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } },
+                }, 'when_available');
+                brokerAccess = { v: 1, values: { accessToken: 'renewed-rented-access' } };
+                const sent = await send('send-with-renewal');
+                expect(sent, JSON.stringify(homes.requests.map(({ method, path }) => [method, path])))
+                    .toMatchObject({ status: 'accepted', localId: 'send-with-renewal' });
+                expect.soft(rentalOpens).toEqual(['rented-access', 'renewed-rented-access']);
+                const delivered = homes.requestsFor(grantPath).filter(({ method }) => method === 'POST').length;
+                const brokerRequests = homes.requestsFor(HOME_BROKER_JOBS_PATH_V1).length;
+                brokerUnavailable = true;
+                await expect(send('send-during-broker-outage'))
+                    .resolves.toMatchObject({ status: 'accepted', localId: 'send-during-broker-outage' });
+                expect(homes.requestsFor(HOME_BROKER_JOBS_PATH_V1)).toHaveLength(brokerRequests + 1);
+                expect(homes.requestsFor(grantPath).filter(({ method }) => method === 'POST')).toHaveLength(delivered);
+                expect(rentalOpens).toEqual(['rented-access', 'renewed-rented-access']);
+                brokerUnavailable = false;
+                brokerWithdrawn = true;
+                const refusal = await send('send-after-withdrawal');
+                expect(refusal).toMatchObject({ ok: false, errorCode: 'broker_credential_withdrawn' });
+                if (!('ok' in refusal) || refusal.ok) throw new Error('Expected withdrawal to prevent the next send');
+                const { resolveActionExecutionFailureMessage } = await import('@/sync/ops/actions/resolveActionExecutionFailureMessage');
+                expect(resolveActionExecutionFailureMessage(refusal, 'fallback')).toBe(
+                    t('connectedServices.diagnostics.body.connected_service_credential_reconnect_required'));
+                expect(homes.requestsFor(grantPath).filter(({ method }) => method === 'POST')).toHaveLength(delivered);
+                expect(homes.requestsFor(pendingPath).filter(({ method }) => method === 'POST')).toHaveLength(2);
             }
             if (helperStart && !helperLoan) {
                 expect(receivedHelperDefaults).toBeUndefined();
@@ -3123,9 +3309,97 @@ describe('captured Account Action response decoding', () => {
             expect(published).toEqual(retiresAccount || cancelsCaller || refusedSignIn || otherMoved ? [] : unopenedModel || teamSourceNeedsSignIn ? ['pick', 'open']
                 : caller === 'Team pick' || reviewerTeam || teamModel === 'direct' ? ['pick', 'open', 'set']
                 : caller === 'brokered Team model' || borrowedPool ? ['pick', 'set']
-                : teamPick ? ['pick'] : ['set']);
+                : teamPick ? ['pick'] : brokerRental ? ['set', 'set'] : ['set']);
         } finally { installHomeGovernanceBoundaries(homes); }
     }, 25_000);
+
+    it('shows why a plain Account cannot pick its Broker-held Claude sign-in on a rental', async () => {
+        if (!account) throw new Error('Expected captured Account');
+        const captured = account;
+        const { Platform } = await import('react-native');
+        const { createDesktopSecureStorageBoundary } = await import('@/dev/testkit/mocks/desktopSecureStorage');
+        const { CLAUDE_CONNECTED_ACCOUNT_SERVICE } = await import('@happier-dev/plugin-sdk/connected-accounts');
+        const { BrokerJobV1Schema, HOME_BROKER_JOBS_PATH_V1 } = await import('@happier-dev/protocol/broker/brokerJobV1');
+        const { deriveManagedRestrictedMachineIdV1 } = await import('@happier-dev/protocol/machines/enrollmentV1');
+        const { deriveAccountMlDsa65PublicKey } = await import('@happier-dev/protocol/crypto/accountMlDsa65');
+        const { SESSION_USAGE_LIMIT_WAITS_PATH_V1 } = await import('@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery');
+        const { preparePickedSessionConnectedAccount } = await import('@/sync/ops/connectedAccounts/renewLentConnectedAccounts');
+        const { prepareInstalledBrokerEntry } = await import('@/sync/ops/actions/actionAccountAutomationArming');
+        const { createUiConnectedAccountCredentialPersistence } = await import('@/sync/ops/connectedAccounts/connectedAccountCredentialPersistence');
+        const appConfig = await import('@/sync/runtime/appConfig');
+        const originalPlatform = Platform.OS;
+        Object.defineProperty(Platform, 'OS', { value: 'web' });
+        vi.stubGlobal('location', new URL('http://tauri.localhost/'));
+        vi.stubGlobal('__TAURI_INTERNALS__', createDesktopSecureStorageBoundary());
+        onTestFinished(() => {
+            vi.unstubAllGlobals();
+            Object.defineProperty(Platform, 'OS', { value: originalPlatform });
+        });
+        const homeId = binding.serverIdentityId;
+        const wrapping = await createXWingDraft11Recipient(new Uint8Array(32).fill(77));
+        const pin = { v: 1 as const, homeId, homeOrigin: new URL('/', captured.endpointUrl).href,
+            brokerId: 'private-broker', proofLifetimeMs: 55_000,
+            wrappingKey: { keyId: 'test-wrap', publicKey: encodeBase64(wrapping.publicKey, 'base64url') },
+            rentalReceiptPublicKey: encodeBase64(await deriveAccountMlDsa65PublicKey(new Uint8Array(32).fill(76)), 'base64url'),
+            callbackUrl: 'https://broker.test/v1/broker/oauth/callback', appCallbackUrl: 'https://app.test/oauth/connected-account/callback',
+        };
+        const stored = await TokenStorage.setCredentialsForServerUrl(captured.endpointUrl, { serverId }, captured.credentials);
+        expect(stored).toBe(true);
+        const installedPin = vi.spyOn(appConfig, 'loadAppConfig').mockReturnValue({ happierCloudBrokerPin: pin });
+        onTestFinished(() => installedPin.mockRestore());
+        const ref = { service: CLAUDE_CONNECTED_ACCOUNT_SERVICE, accountId: 'claude-native' };
+        const authenticationModeId = 'native-import';
+        const selected = await prepareInstalledBrokerEntry({
+            homeId, accountId: captured.accountId, credentials: captured.credentials, isCurrent: () => true, encryptionMode: 'plain',
+        }, { ...pin, secret: { configurationValues: {}, credentialValues: { accessToken: 'claude-access' } },
+            entry: { entryId: 'a57eb631-7faa-40ec-92ba-75937e0dcaef', entryVersion: 1, authenticationModeId,
+                ref, destination: null, settings: {} },
+        });
+        if (!selected) throw new Error('Expected the plain Account to sign using the installed device');
+        const { signedEntry, entryDigest } = selected;
+        const persistence = createUiConnectedAccountCredentialPersistence(captured);
+        homes.answer(serverId, 'GET /v4/connect/qualified/credential', { body: { ref, authenticationModeId,
+            revisionSemantics: 'revisioned', credentialRevision: ownCodex.revision, configurationRevision: null,
+            metadata: { kind: 'oauth', secretLocation: 'broker' },
+            content: await persistence.content.seal('credential', undefined, { v: 1, signedEntry, entryDigest }),
+        } });
+        const sessionId = 'plain-rental-session';
+        const installationId = 'plain-rental-installation';
+        const custodianAccountId = 'rental-owner';
+        const managedMachineRef = { homeId, managedId: 'ac65d270-0da8-4734-a083-42598d4bdf73' };
+        const machineId = deriveManagedRestrictedMachineIdV1({ ...managedMachineRef, accountId: custodianAccountId, installationId });
+        const installationEd25519 = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(73));
+        const installationXWing = await createXWingDraft11Recipient(new Uint8Array(32).fill(74));
+        const installation = { installationId, accessClass: 'restricted' as const,
+            installationPublicKey: encodeBase64(installationEd25519.publicKey, 'base64url'),
+            installationXWingPublicKey: encodeBase64(installationXWing.publicKey, 'base64url') };
+        homes.answer(serverId, 'POST /v1/machines/read-batch', { select: async body => ({
+            body: await createMachineReadBatchResponseFixture(body, id => id === machineId ? {
+                ...createPlainMachineRowFixture({ id, accountId: custodianAccountId }), managedMachineRef, installationId,
+                accessClass: installation.accessClass, installationPublicKey: encodeBase64(installationEd25519.publicKey),
+                access: { custodian: { accountId: custodianAccountId, displayName: 'Rental owner' },
+                    role: 'use', resourceMode: 'plain', accessState: 'ready', sessionStart: 'scoped' },
+            } : null).json(),
+        }) });
+        const grantPath = `/v1/sessions/${sessionId}/machine-secret-grants`;
+        homes.answer(serverId, `GET ${SESSION_USAGE_LIMIT_WAITS_PATH_V1}?sessionId=${sessionId}`, { body: { waits: [], nextCursor: null } });
+        homes.answer(serverId, `GET ${grantPath}/lent?project=1`, { body: { lent: null, projectSelection: {
+            machineId, installationId, homeId, custodianAccountId, installation, workspaceRef: null, hasProject: false, accessRestricted: true,
+        } } });
+        homes.answer(serverId, 'POST ' + HOME_BROKER_JOBS_PATH_V1, { select: body => {
+            const job = BrokerJobV1Schema.parse(body);
+            expect(job).toMatchObject({ press: { request: { requester: { accountId: captured.accountId }, entries: [{ entryDigest }] } },
+                input: { sessionId, machineId, installationId, managedId: managedMachineRef.managedId,
+                    installationEd25519Pk: installation.installationPublicKey, installationXWingPk: installation.installationXWingPublicKey } });
+            return { status: 409, body: { ok: false, errorCode: 'connected_account_own_machine_required',
+                error: 'connected_account_own_machine_required' } };
+        } });
+        await expect(preparePickedSessionConnectedAccount({
+            scope: captured.accountLifetime.scope, pick: { machineId, ref }, sessionId, encryptionMode: 'plain',
+        })).resolves.toMatchObject({ ok: false, errorCode: 'connected_account_own_machine_required',
+            error: t('session.startFailure.cause.connected_account_own_machine_required') });
+        expect(homes.requestsFor(grantPath).filter(({ method }) => method === 'POST')).toHaveLength(0);
+    });
 
     it.each([
         { whose: "another person's", bot: true, memoryDefault: false },

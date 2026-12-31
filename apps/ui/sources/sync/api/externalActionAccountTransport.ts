@@ -240,6 +240,7 @@ type MachineCustody = Readonly<{
     /** The Home's word on how this person starts Sessions here; `scoped` hands over no Account credentials. */
     sessionStart?: import('@happier-dev/protocol/machines/machineAccessV1').AccessibleMachineAccessV1['sessionStart'];
     accessClass?: MachinePublishedRowV1['accessClass'];
+    managedMachineRef?: MachinePublishedRowV1['managedMachineRef'];
     role?: import('@happier-dev/protocol/machines/machineAccessV1').AccessibleMachineAccessV1['role'];
     accountMode: 'plain' | 'e2ee'; installationId: string; installationPublicKey?: Uint8Array;
     custodian: Readonly<{ accountId: string; displayName?: string | null }>;
@@ -3229,9 +3230,31 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             // before anything starts on the other Machine.
             const picked = readRestrictedSpawnConnectedServiceSelectionV1({ connectedServices: spawnInput.connectedServices });
             if (!picked) return failure('invalid_parameters');
+            let direct = picked.map(({ credential: { service, accountId } }) => ({ service, accountId }));
+            const rental = custody?.managedMachineRef;
+            if (direct.length && restrictedSessionBirth && startRecipient && rental?.homeId === root.serverIdentityId) {
+                try {
+                    const { readUiRentedSessionSignIns } = await import('@/sync/ops/connectedAccounts/connectedAccountBroker');
+                    const caller = params.invocation?.caller;
+                    const kept = await readUiRentedSessionSignIns(account, direct, {
+                        kind: 'rental-session-sign-in', managedId: rental.managedId, machineId: root.machineId,
+                        installationId: root.installationId, sessionId: restrictedSessionBirth.sessionId,
+                        installationEd25519Pk: encodeBase64(startRecipient.installationPublicKey, 'base64url'),
+                        installationXWingPk: encodeBase64(startRecipient.installationXWing.publicKey, 'base64url'),
+                    }, caller?.kind === 'session' ? caller.sessionId : undefined, params.signal);
+                    for (const { account: { service, accountId }, authenticationModeId, credentialRevision, packet } of kept.brokerSignIns) {
+                        lentConnectedServices.push({ credential: { kind: 'connectedService', service, accountId },
+                            open: async () => ({ kind: 'brokerConnectedService', authenticationModeId, credentialRevision, packet }) });
+                    }
+                    direct = kept.direct;
+                } catch (error) {
+                    if (params.signal?.aborted || isActionAccountScopeChangedError(error)) throw error;
+                    return parseActionExecuteFailure(error) ?? failure('requester_account_material_unavailable');
+                }
+            }
             const { lendConnectedAccountsInContext } = await import('@/sync/ops/connectedAccounts/lendConnectedAccounts');
             for (const { account: { service, accountId }, result: lent } of await lendConnectedAccountsInContext(account,
-                picked.map(({ credential }) => credential), params.signal, !foreignGuest)) {
+                direct, params.signal, !foreignGuest)) {
                 if (!lent.ok) return failure(lent.code);
                 const { content } = lent;
                 lentConnectedServices.push({ credential: { kind: 'connectedService', service, accountId }, open: async () => content });
@@ -4443,6 +4466,7 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
             accountMode, installationId: custody.installationId, ...(custody.installationPublicKey ? { installationPublicKey: custody.installationPublicKey } : {}),
             operationProtocolCapabilities: homeRead?.machine?.operationProtocolCapabilities,
             custodian: custody.custodian,
+            ...(row?.managedMachineRef ? { managedMachineRef: row.managedMachineRef } : {}),
             ...(restrictedSpawn || restrictedWorkflow || restrictedRunOrReview ? { sessionStart: 'scoped' as const } : {}),
             ...(custody.accessClass ? { accessClass: custody.accessClass } : {}),
             ...(restrictedWorkflow && custody.role ? { role: custody.role } : {}),

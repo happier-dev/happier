@@ -114,6 +114,14 @@ export const ManagedSealedBootstrapRegistrationV1Schema = lazyZodSchema(() => z.
 }));
 export type ManagedSealedBootstrapRegistrationV1 = z.infer<typeof ManagedSealedBootstrapRegistrationV1Schema>;
 
+const RentalBrokerPinV1Schema = lazyZodSchema(() => z.strictObject({
+  brokerId: id(), receiptPublicKey: AccountPqEnrollmentBindingV1Schema.shape.mlDsa65Pk,
+}));
+export const InstalledRentalBrokerPinV1Schema = lazyZodSchema(() => z.strictObject({
+  ...RentalBrokerPinV1Schema.shape, homeId: id(), managedId: id(), machineId: id(), installationId: id(),
+}));
+export type InstalledRentalBrokerPinV1 = z.infer<typeof InstalledRentalBrokerPinV1Schema>;
+
 /** Only the Broker adds the mode and any renter keys pinned by the admitted Start. */
 const ManagedBrokerSealedBootstrapRegistrationV1Schema = lazyZodSchema(() => z.strictObject({
   ...ManagedSealedBootstrapRegistrationV1Schema.shape,
@@ -124,6 +132,7 @@ const ManagedBrokerSealedBootstrapRegistrationV1Schema = lazyZodSchema(() => z.s
     }),
     z.strictObject({ kind: z.literal('plain') }),
   ]),
+  rentalBroker: z.optional(RentalBrokerPinV1Schema),
 }));
 export type ManagedBrokerSealedBootstrapRegistrationV1 = z.infer<typeof ManagedBrokerSealedBootstrapRegistrationV1Schema>;
 

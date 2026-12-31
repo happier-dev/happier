@@ -185,6 +185,7 @@ describe('managed remote terminal enrollment', () => {
         installationBinding, accountMlDsa65Pk, accountXWingPk: key(recipient.publicKey),
         ...(run ? { restrictedRunGrant } : { kind: 'machine' }) };
       const renterTrust = { accountMlDsa65Pk, accountXWingPk: key(recipient.publicKey) };
+      const rentalBroker = { brokerId: 'broker', receiptPublicKey: accountMlDsa65Pk };
       const enrollFromStdin = async (bootstrapRegistration: unknown) => {
         const input = await readManagedEnrollmentInputFromStdin(Readable.from([JSON.stringify({
           homeTarget: { kind: 'descriptor', descriptor, authority: 'trusted_enrollment' },
@@ -219,7 +220,7 @@ describe('managed remote terminal enrollment', () => {
           await expect(enrollFromStdin({ ...unauthorized, renterTrust: plainTrust })).rejects.toMatchObject({ code: 'AUTH_ENROLL_REMOTE_IDENTITY_MISMATCH' });
           expect(fetch).not.toHaveBeenCalled();
           expect(post).not.toHaveBeenCalled();
-          return await enrollFromStdin({ ...outer, renterTrust: plainTrust });
+          return await enrollFromStdin({ ...outer, renterTrust: plainTrust, rentalBroker });
         }
         const registration = { kind: 'account-machine' as const, token, managedId: correlation.managedId,
           installationId: installation.installationId, installationBinding: accountBinding,
@@ -228,7 +229,7 @@ describe('managed remote terminal enrollment', () => {
         if (!outer) throw new Error('Expected the sealed registration');
         await expect(enrollFromStdin(registration)).rejects.toThrow();
         await expect(enrollFromStdin(outer)).rejects.toThrow();
-        const enrollSealed = async (sealed: NonNullable<typeof outer>) => await enrollFromStdin({ ...sealed, renterTrust });
+        const enrollSealed = async (sealed: NonNullable<typeof outer>) => await enrollFromStdin({ ...sealed, renterTrust, rentalBroker });
         if (matches) {
           if (!otherAccountBinding || !otherSigningKey) throw new Error('Expected another valid Account signature');
           const otherEncryption = await createXWingDraft11Recipient(randomBytes(32));
@@ -276,7 +277,11 @@ describe('managed remote terminal enrollment', () => {
         expect(result).toMatchObject({ success: true, machineId: payload.machineId, encryptionType: 'tokenOnly', pairingAuthentication: plain ? 'hostedPlain' : 'restrictedBootstrap' });
         const { readStoredCredentialsForServerId } = await import('@/persistence');
         expect(await readStoredCredentialsForServerId(result.remoteProfileId)).toMatchObject({ token, encryption: null });
-        const { readInstalledRestrictedRunGrant } = await import('@/daemon/machineIdentity/machineRegistrationStore');
+        const { readInstalledRestrictedRunGrant, readMachineRegistration } = await import('@/daemon/machineIdentity/machineRegistrationStore');
+        const installed = await readMachineRegistration(result.remoteProfileId);
+        if (sealed) expect(installed.rentalBroker).toEqual({ ...rentalBroker, homeId: payload.homeId, machineId: payload.machineId,
+          managedId: correlation.managedId, installationId: local.installationId });
+        else expect(installed.rentalBroker).toBeUndefined();
         const expected = { ...scope, serverId: result.remoteProfileId };
         await expect(readInstalledRestrictedRunGrant(expected)).resolves.toEqual(run ? restrictedRunGrant : null);
         await expect(readInstalledRestrictedRunGrant({ ...expected, runId: 'other-run' })).resolves.toBeNull();

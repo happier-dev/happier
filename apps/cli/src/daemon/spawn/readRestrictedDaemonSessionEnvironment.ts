@@ -26,7 +26,7 @@ import type { openRestrictedDaemonSession } from './resolveRestrictedDaemonSessi
 
 export type RestrictedDaemonSessionConnectedServiceGrant = Readonly<{
   account: Readonly<{ service: Readonly<{ pluginId: string; localId: string }>; accountId: string }>;
-  content: Extract<MachineSessionSecretGrantContentV1, { kind: 'connectedService' }>;
+  content: Extract<OpenedRestrictedSessionGrant, { kind: 'connectedService' }>;
 }>;
 
 type TeamSelection = NonNullable<ReturnType<typeof readRestrictedSpawnTeamSelectionV1>>[number];
@@ -264,7 +264,7 @@ export async function readRestrictedDaemonSessionEnvironment(input: Readonly<{
       input.onRefusal?.('grants');
       const grants = await readInstalledRestrictedSessionGrants({ sessionId, binding,
         serverUrl: authority.projection.serverHttpBaseUrl, installationPrivateKey: confirmed.installation.privateKey,
-        installationXWingSeed: seed, credentials,
+        installationXWingSeed: seed, credentials, rentalBroker: confirmed.rentalBroker,
         automaticConnectedServices: input.automaticConnectedServices,
         keptConnectedAccountAuthority: input.keptConnectedAccountAuthority,
         optional: optionalCredentials,

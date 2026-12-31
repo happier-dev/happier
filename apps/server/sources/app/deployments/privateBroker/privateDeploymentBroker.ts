@@ -188,9 +188,9 @@ export async function createPrivateDeploymentBroker(settings: WorkerBrokerSettin
             });
             const rentalAdministration = createBrokerRentalAdministration(store, { ...settings, proofLifetimeMs, authenticatedHome });
             entriesOfHomeChanged = registerPrivateBrokerJobRoutes(app, store, { ...settings, proofLifetimeMs, authenticatedHome, webhook: deployments, analyticsHomeId,
-                runBuiltInPress: (job, request, reply, fetchProvider) => deployments.press(job, request, reply, fetchProvider)
+                runBuiltInPress: (job, request, reply, fetchProvider, readCredential) => deployments.press(job, request, reply, fetchProvider)
                     ?? rentalAdministration(job, request, reply, fetchProvider)
-                    ?? rentals.press(job, request, reply, fetchProvider),
+                    ?? rentals.press(job, request, reply, fetchProvider, readCredential),
                 runBuiltInScheduled: rentals.scheduled,
                 hostedContributions: [createWorkosHostedBrokerContribution(), ...(settings.hostedContributions ?? [])],
             });

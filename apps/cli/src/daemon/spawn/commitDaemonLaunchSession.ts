@@ -361,6 +361,7 @@ export async function commitDaemonLaunchSession(input: Readonly<{
     if (scopedSessionReopen && authorization.binding.accountId !== authorization.binding.custodianAccountId) {
       const { readPreviouslyLentConnectedAccountRefusal } = await import('../connectedServices/sessionGrants/lendConnectedAccounts');
       for (const { account, content } of grants.connectedServices.values()) {
+        if (content.brokerRental) continue;
         const blocked = readPreviouslyLentConnectedAccountRefusal(account, content.authenticationModeId, false);
         if (blocked) return { ok: false as const, result: projectSpawnValidationFailure(blocked, CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED_MESSAGE) };
       }

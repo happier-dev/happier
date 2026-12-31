@@ -1,5 +1,5 @@
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
-import { QualifiedConnectedAccountRefSchema } from '../connect/qualifiedConnectedAccountPersistence.js';
+import { QualifiedConnectedAccountRefSchema, sameQualifiedConnectedAccountRef } from '../connect/qualifiedConnectedAccountPersistence.js';
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { computeCanonicalDomainSeparatedDigest } from '../crypto/canonicalDigest.js';
@@ -12,7 +12,9 @@ import type { SessionDataKeyCipher } from '../crypto/sessionDataKeyBundleV0.js';
 import { ProjectAccountWorkspaceRefKeyV1Schema } from '../projects/workspaceRefKeyV1.js';
 import { DeploymentIdentifierV1Schema as id } from './deploymentIdentifiersV1.js';
 import { computeTeamCredentialSourceMemberKeyV1 } from '../teams/credentials/directMaterialV1.js';
-import { MachineSessionSecretGrantContentV1Schema, type MachineSessionSecretGrantContentV1 } from './machineSessionSecretGrantContentV1.js';
+import { ConnectedServiceSessionGrantContentV1Schema, MachineSessionSecretGrantContentV1Schema, type MachineSessionSecretGrantContentV1 } from './machineSessionSecretGrantContentV1.js';
+import { openBrokerRentalSessionSignInV1, verifyBrokerRentalSessionSignInPacketV1 } from '../broker/brokerRentalReceiptV1.js';
+import { deriveManagedRestrictedMachineIdV1, type InstalledRentalBrokerPinV1 } from '../machines/enrollmentV1.js';
 import { TeamCredentialDirectMaterialIdentityV1Schema } from '../teams/credentials/directMaterialCensusV1.js';
 import { SessionTeamCredentialBindingIntentsV1Schema } from '../teams/credentials/sessionBindingIntentV1.js';
 import { SessionTeamCredentialBindingRejectionV1Schema } from '../teams/credentials/sessionBindingRejectionV1.js';
@@ -84,6 +86,13 @@ function connectedAccountSourceMemberKey(content: MachineSessionSecretGrantConte
 
 /** Team material names the subject's resource. Its prepared revision can precede this Session grant's revision. */
 function contentMatchesSubject(subject: MachineSessionSecretGrantSubjectV1, content: MachineSessionSecretGrantContentV1): boolean {
+    if (content.kind === 'brokerConnectedService') {
+        const { scope } = content.packet;
+        return subject.credential.kind === 'connectedService' && scope.sessionId === subject.sessionId
+            && scope.machineId === subject.machineId && scope.installationId === subject.installationId
+            && sameQualifiedConnectedAccountRef(scope.ref, subject.credential)
+            && scope.authenticationModeId === content.authenticationModeId;
+    }
     if (subject.credential.kind !== content.kind) return false;
     if (subject.credential.kind === 'startProject' && content.kind === 'startProject' && subject.credential.workspaceRef) {
         const { id, serverId } = subject.credential.workspaceRef;
@@ -158,10 +167,16 @@ export async function sealMachineSessionSecretGrantV1(input: Readonly<{
     }
 }
 
+export type OpenedMachineSessionSecretGrantContentV1 = Exclude<MachineSessionSecretGrantContentV1, { kind: 'brokerConnectedService' }>
+    & Readonly<{ brokerRental?: true }>;
+
 /** The exact consumer read: the installation opens a grant only for the Session it is running. */
 export async function openMachineSessionSecretGrantV1(input: Readonly<{
     /** This Machine's own Home and Account, never the Home's claim. */
     issuer: MachineSecretGrantIssuerV1;
+    /** Custodian of the admitted installation. Only the installed reader opens a rental packet. */
+    rentalCustodianAccountId?: string;
+    rentalBroker?: InstalledRentalBrokerPinV1;
     grant: MachineSessionSecretGrantV1;
     machineId: string;
     installationId: string;
@@ -169,7 +184,7 @@ export async function openMachineSessionSecretGrantV1(input: Readonly<{
     installationXWingSeed: Uint8Array;
     /** The Session's own data key. `null` only for a plain Session: an encrypted one's grant opens with its key or not at all. */
     sessionCipher: SessionDataKeyCipher | null;
-}>): Promise<MachineSessionSecretGrantContentV1 | null> {
+}>): Promise<OpenedMachineSessionSecretGrantContentV1 | null> {
     const parsed = MachineSessionSecretGrantV1Schema.safeParse(input.grant);
     if (!parsed.success || parsed.data.machineId !== input.machineId || parsed.data.installationId !== input.installationId
         || parsed.data.sessionId !== input.sessionId) return null;
@@ -188,7 +203,23 @@ export async function openMachineSessionSecretGrantV1(input: Readonly<{
             content = decodeEnvelope(plaintext, subject);
         }
         // The metadata Home checked must describe the credential the Machine actually opens.
-        return content && teamEnvelope?.sourceMemberKey === connectedAccountSourceMemberKey(content) ? content : null;
+        if (!content || teamEnvelope?.sourceMemberKey !== connectedAccountSourceMemberKey(content)) return null;
+        if (content.kind !== 'brokerConnectedService') return content;
+        const { packet, credentialRevision, authenticationModeId } = content;
+        const pin = input.rentalBroker;
+        const { homeId, accountId, managedId, installationId, brokerId } = packet.scope;
+        if (!pin || pin.homeId !== homeId || pin.managedId !== managedId || pin.machineId !== subject.machineId
+            || pin.installationId !== installationId || pin.brokerId !== brokerId || packet.scope.sessionId !== subject.sessionId
+            || homeId !== input.issuer.homeId || accountId !== input.issuer.accountId || !input.rentalCustodianAccountId
+            || deriveManagedRestrictedMachineIdV1({ homeId, accountId: input.rentalCustodianAccountId, managedId, installationId }) !== subject.machineId) {
+            return null;
+        }
+        if (!await verifyBrokerRentalSessionSignInPacketV1(packet, pin.receiptPublicKey, packet.scope)) return null;
+        const payload = await openBrokerRentalSessionSignInV1({ packet, recipientXWingSeed: input.installationXWingSeed });
+        const credential = ConnectedServiceSessionGrantContentV1Schema.safeParse({
+            kind: 'connectedService', credentialRevision, authenticationModeId, payload,
+        });
+        return credential.success ? { ...credential.data, brokerRental: true } : null;
     } finally {
         plaintext.fill(0);
     }

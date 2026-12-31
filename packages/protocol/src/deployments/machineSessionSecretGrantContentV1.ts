@@ -10,6 +10,7 @@ import { ConnectedServiceCredentialRevisionV1Schema } from '../connect/connected
 import { QualifiedConnectedAccountCredentialPayloadV1Schema } from '../connect/qualifiedConnectedAccountContentEnvelope.js';
 import { TeamCredentialDirectConnectedAccountConfigurationV1Schema, TeamCredentialDirectMaterialPayloadV1Schema } from '../teams/credentials/directMaterialV1.js';
 import { RetainedCrewRunStartsV1Schema } from '../sessions/crews/crewRowStartAvailabilityV1.js';
+import { BrokerRentalSessionSignInPacketV1Schema } from '../broker/brokerRentalReceiptV1.js';
 import { RunOwnAgentV1Schema } from '../sessions/creation/restrictedStartAgentV1.js';
 
 /** One chosen Skill of the requester's own library, copied for one Session: its files and nothing else about it. */
@@ -44,6 +45,12 @@ export const MachineSessionSecretGrantContentV1Schema = lazyZodSchema(() => z.di
     z.strictObject({ kind: z.literal('savedSecret'), value: z.string() }),
     z.strictObject({ kind: z.literal('followSource'), sourceDataEncryptionKeyBase64: itemDataKeySchema }),
     ConnectedServiceSessionGrantContentV1Schema,
+    z.strictObject({
+        kind: z.literal('brokerConnectedService'),
+        authenticationModeId: ConnectedServiceSessionGrantContentV1Schema.shape.authenticationModeId,
+        credentialRevision: ConnectedServiceCredentialRevisionV1Schema,
+        packet: BrokerRentalSessionSignInPacketV1Schema,
+    }),
     /** Direct Team material already opened and checked by the member's own device; never brokered. */
     z.strictObject({ kind: z.literal('teamCredential'), payload: TeamCredentialDirectMaterialPayloadV1Schema }),
     /** Secret values with no resource of their own: typed into the Preset or Agent, or inside a longer value. */

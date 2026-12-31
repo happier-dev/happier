@@ -702,6 +702,10 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     if (custodyCopy) return custodyCopy;
     const machineUnsupported = resolveMachineUnsupportedOperationReasonCopy(code, cause, options?.machine);
     if (machineUnsupported) return machineUnsupported;
+    if (cause?.phase === 'session.connected_account.renewal'
+        && (code === 'broker_credential_withdrawn' || code === 'reconnect_required')) {
+        return t('connectedServices.diagnostics.body.connected_service_credential_reconnect_required');
+    }
     if (cause?.phase === 'session.message.requester_resume') {
         const startupRefusal = presentSessionStartupFailureCause(cause.errorCode);
         if (startupRefusal) return startupRefusal;
