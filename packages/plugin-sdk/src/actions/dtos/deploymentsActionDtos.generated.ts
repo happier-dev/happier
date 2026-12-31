@@ -2984,6 +2984,7 @@ export type DeploymentsActionResultById = {
                     startedAtMs: number;
                     enrollmentPaused?: true | undefined;
                     continuedShareRuleId?: string | undefined;
+                    fallbackVersionId?: string | undefined;
                     startOperandsDigest?: string | undefined;
                     reweightedFromAllocationRevision?: number | undefined;
                     endsAtMs?: number | undefined;
