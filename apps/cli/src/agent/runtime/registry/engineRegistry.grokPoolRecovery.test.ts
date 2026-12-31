@@ -10,6 +10,7 @@ import { runPermissionModePromptLoop } from '@/agent/runtime/runPermissionModePr
 import { runSessionLoopLifecycle } from '@/agent/runtime/session/loop/lifecycle';
 import { createLifecycleParams, createMetadata } from '@/agent/runtime/session/loop/lifecycle.testkit';
 import { isHostSessionRuntimePlan } from '@/agent/runtime/session/loop/plan';
+import { buildConnectedServiceAuthGroupRuntimeStateFromMeters } from '@/daemon/connectedServices/accountGroups/quotas/projection';
 import { DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2 } from '@/daemon/connectedServices/accountGroups/selection/selectConnectedServiceAuthGroupCandidate';
 import { ConnectedServiceAuthGroupSwitchCoordinator, InMemoryConnectedServiceAuthGroupSwitchLeaseRegistry, type ConnectedServiceAuthGroupSwitchState } from '@/daemon/connectedServices/accountGroups/switching/ConnectedServiceAuthGroupSwitchCoordinator';
 import { classifyConnectedServiceRuntimeFailureForTarget } from '@/daemon/connectedServices/catalogHooks';
@@ -101,13 +102,18 @@ afterAll(() => pluginReloadController.shutdown());
 it.each(['session', 'run'] as const)('uses the backup Grok account in the original %s conversation after exhaustion', async scope => {
   await withTempDir('grok-pool-', async cwd => {
     const runId = 'grok-pool-run';
-    const nowMs = () => 1_000;
+    let lastQuotaReadAt = 0;
+    const nowMs = () => Math.max(Date.now(), lastQuotaReadAt);
+    const quotaState = (remainingPct: number, capturedAtMs: number) => buildConnectedServiceAuthGroupRuntimeStateFromMeters({
+      capturedAtMs, staleAfterMs: 60_000,
+      meters: [{ meterId: 'subscription', label: 'Subscription', remainingPct, resetAtMs: null, used: null, limit: null, utilizationPct: null, resetsAt: null, unit: 'requests', status: 'ok', details: {} }],
+    });
     const revision = 'csr_abcdefghijklmnopqrstuv';
     let pool: ConnectedServiceAuthGroupSwitchState = {
       serviceId, groupId, activeProfileId: 'primary', generation: 1,
       policy: { ...DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2, strategy: 'priority', autoSwitch: true },
       members: ['primary', 'backup'].map((profileId, priority) => ({ profileId, priority, enabled: true, createdAtMs: 1 })),
-      memberStatesByProfileId: new Map(),
+      memberStatesByProfileId: new Map([['backup', quotaState(100, nowMs())]]),
     };
     const selection = () => ({ kind: 'group', serviceId, groupId, activeProfileId: pool.activeProfileId!,
       generation: pool.generation, fallbackProfileId: 'backup', policy: null, credentialRevision: revision } as const);
@@ -136,13 +142,16 @@ it.each(['session', 'run'] as const)('uses the backup Grok account in the origin
       },
       probeQuotaSnapshotsForGroup: async ({ profileIds }) => {
         const exhausted = await readFile(join(cwd, 'exhausted'), 'utf8');
-        quotaProbes.push(exhausted);
-        pool = { ...pool, memberStatesByProfileId: new Map(['primary', 'backup'].map(profileId => [
-          profileId, { quotaSnapshot: {
-            capturedAtMs: nowMs(), staleAfterMs: 60_000, effectiveRemainingPercent: profileId === exhausted ? 0 : 100,
-          } },
-        ])) };
-        return { status: 'complete', requestedProfileCount: profileIds.length, completedProfileCount: profileIds.length };
+        // A provider read is observed after the rejection even within the same wall-clock tick.
+        lastQuotaReadAt = nowMs() + 1;
+        const observed = new Map(pool.memberStatesByProfileId);
+        for (const profileId of profileIds) {
+          quotaProbes.push(profileId);
+          observed.set(profileId, quotaState(profileId === exhausted ? 0 : 100, lastQuotaReadAt));
+        }
+        pool = { ...pool, memberStatesByProfileId: observed };
+        return { status: 'complete', requestedProfileCount: profileIds.length,
+          completedProfileCount: profileIds.length, readProfileCount: profileIds.length };
       },
       applyGeneration: async () => ({ ok: true, mode: 'restart_resume' }),
     });

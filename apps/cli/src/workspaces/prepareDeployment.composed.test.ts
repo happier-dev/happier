@@ -518,7 +518,8 @@ function fixture(options: Readonly<{ isCredentialCurrent?: () => boolean; signal
         privateKey: installationKeys.secretKey, isCurrent: admitted.isCurrent });
       if (!carrier) throw new Error('Prepare requester HTTP custody unavailable');
       requireBoundReads = true;
-      const receiver = createCliActionDeps({ token: daemonToken, credentials: { token: daemonToken, encryption: null },
+      const receiver = createCliActionDeps({ token: daemonToken,
+        credentials: foreignCustodian ? { token: daemonToken, encryption: null } : admitted.credentials,
         sessionId: '', mode: 'plain', ctx: null, serverId: workspace.serverId, serverIdentityId: workspace.serverId,
         savedSecretOperationContext: admitted.savedSecretOperationContext,
         isCredentialCurrent: admitted.isCurrent,

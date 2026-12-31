@@ -1371,7 +1371,7 @@ describe.skipIf(process.platform !== 'linux')('Session-less Project SCM placemen
         const admission = f.authorizeRequest.mock.results.at(-1);
         expect(admission?.type).toBe('return');
         await expect(admission?.value).resolves.toMatchObject({
-          ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN, admissionPredicate: 'machine_admission',
+          ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN, admissionPredicate: 'requester_workspace_placement',
         });
       }
 
