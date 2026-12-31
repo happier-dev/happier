@@ -570,7 +570,7 @@ export async function applyPlannedChangeActions(params: {
                 status: 'partial',
                 safeAdvanceCursor,
                 blockedCursor: classification.cursor,
-                blockedReason: classification.blockedReason ?? 'unsupported-kind',
+                blockedReason: 'unsupported-hint',
                 processedChanges,
                 blockedChanges: planned.changes.length - processedChanges,
             };

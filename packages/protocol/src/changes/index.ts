@@ -1,3 +1,4 @@
+import { exactAnswerPart, answerReader } from '../json/storedReadSchema.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 export { buildChangesReadRequest, CHANGES_AFTER_CURSOR_HTTP_HEADER } from './readRequest.js';
 export { changeRowsAlreadyHeld } from './heldRevisions.js';
@@ -802,7 +803,7 @@ export type SessionAccessWitnessEntryV1 = z.infer<
  * page. It is intentionally optional for supported older servers; callers
  * decide which scoped operation must fail closed when it is absent.
  */
-export const SessionAccessWitnessV1Schema = lazyZodSchema(() => z.strictObject({
+export const SessionAccessWitnessV1Schema = exactAnswerPart(lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   throughCursor: z.number().check(z.int(), z.minimum(0)),
   entries: z.array(SessionAccessWitnessEntryV1Schema).check(z.maxLength(500)),
@@ -823,7 +824,7 @@ export const SessionAccessWitnessV1Schema = lazyZodSchema(() => z.strictObject({
     }
     sessionIds.add(entry.sessionId);
   }
-})));
+}))));
 
 export type SessionAccessWitnessV1 = z.infer<typeof SessionAccessWitnessV1Schema>;
 
@@ -832,12 +833,12 @@ export type SessionAccessWitnessV1 = z.infer<typeof SessionAccessWitnessV1Schema
  * change carrier. Callers use it for admission only and never acknowledge its
  * cursor as a consumed change-feed page.
  */
-export const SessionAccessProbeV1Schema = lazyZodSchema(() => z.strictObject({
+export const SessionAccessProbeV1Schema = exactAnswerPart(lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   sessionId: ChangeSessionIdSchema,
   throughCursor: z.number().check(z.int(), z.minimum(0)),
   status: SessionAccessWitnessStatusV1Schema,
-}));
+})));
 
 export type SessionAccessProbeV1 = z.infer<typeof SessionAccessProbeV1Schema>;
 
@@ -946,6 +947,8 @@ export const PushedAccountChangesPageV1Schema = lazyZodSchema(() => z.strictObje
 
 export type PushedAccountChangesPageV1 = z.infer<typeof PushedAccountChangesPageV1Schema>;
 
+const pushedAccountChangesPageReader = answerReader(PushedAccountChangesPageV1Schema);
+
 /**
  * The pushed page an Account wake body carries, parsed explicitly: `undefined` when the wake
  * carries none (a bare wake), `null` when it carries one that does not parse. A malformed page
@@ -954,7 +957,7 @@ export type PushedAccountChangesPageV1 = z.infer<typeof PushedAccountChangesPage
  */
 export function readPushedAccountChangesPageV1(body: unknown): PushedAccountChangesPageV1 | null | undefined {
   if (!body || typeof body !== 'object' || !('rows' in body)) return undefined;
-  const parsed = PushedAccountChangesPageV1Schema.safeParse((body as { rows: unknown }).rows);
+  const parsed = pushedAccountChangesPageReader.safeParse((body as { rows: unknown }).rows);
   return parsed.success ? parsed.data : null;
 }
 

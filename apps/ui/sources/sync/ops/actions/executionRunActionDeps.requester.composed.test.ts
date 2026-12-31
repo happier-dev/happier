@@ -501,7 +501,8 @@ it.each(['accepted', 'refused', 'foreign-root', 'uncertain'] as const)('FIX81 ca
                 invocation: { caller: { kind: 'host' }, surface: 'ui', authority: 'present_user' },
             });
         return { body: { v: 1, actionId: 'execution.run.start', requestId: request.requestId,
-            execution: scenario === 'accepted' ? { ok: true, result: { runId: 'detached-run', callId: 'call', sidechainId: 'sidechain' } }
+            execution: scenario === 'accepted' ? { ok: true, result: { runId: 'detached-run', callId: 'call', sidechainId: 'sidechain',
+                preparedInstructionsFor: { serverId, sessionId: 'session', displayHint: 'background' } } }
                 : { ok: false, errorCode: 'project_requester_credentials_unavailable', error: 'Retired requester',
                     details: { executionRunStart: { v: 1, runCreation: 'noRunCreated' } } } } };
     } });
@@ -521,7 +522,8 @@ it.each(['accepted', 'refused', 'foreign-root', 'uncertain'] as const)('FIX81 ca
         connectedServices: { v: 2, bindingsByServiceId: {} },
     }, { surface: 'ui', serverId, expectedAccountId: 'requester', executionRunTargetMachineId: machineId, onTransportIssued });
     expect(homes.requestsFor('/v1/actions/execution.run.start'), JSON.stringify(result)).toHaveLength(scenario === 'foreign-root' ? 0 : 1);
-    if (scenario === 'accepted') expect(result).toMatchObject({ ok: true, result: { runId: 'detached-run' } });
+    if (scenario === 'accepted') expect(result).toEqual({ ok: true, result: { runId: 'detached-run', callId: 'call',
+        sidechainId: 'sidechain', preparedInstructionsFor: { serverId, sessionId: 'session' } } });
     else if (scenario === 'foreign-root') expect(result).toMatchObject({ ok: false, errorCode: 'admission_unavailable',
         details: { executionRunStart: { runCreation: 'noRunCreated' } } });
     else if (scenario === 'uncertain') expect(result).toMatchObject({ ok: false, errorCode: 'outcome_unknown',

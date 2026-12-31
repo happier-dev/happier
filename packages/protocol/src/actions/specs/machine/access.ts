@@ -8,7 +8,7 @@ import {
   MachineAccessGrantSetInputV1Schema, MachineAccessGrantRemoveInputV1Schema,
   MachineAccessLeaveInputV1Schema, MachineAccessPrepareKeysInputV1Schema,
   MachineAccessMutationResultV1Schema, MachineKeyPreparationResultV1Schema,
-  MachineAccessGrantsListResponseV1Schema,
+  MachineAccessGrantsListResultV1Reader,
 } from '../../../machines/machineAccessV1.js';
 import type { PreNormalizedActionSpec } from '../../actionSpecs.js';
 import { actionInputServerId } from '../definition.js';
@@ -46,12 +46,12 @@ export function machineAccessApprovalDisclosure(actionId: string, input: unknown
 export function machineAccessGrantSetRequiresUiConfirmation(input: unknown, committedAccess?: unknown): boolean {
   const change = MachineAccessGrantSetInputV1Schema.safeParse(input);
   if (change.success && change.data.restrictSelf !== undefined) return false;
-  const current = MachineAccessGrantsListResponseV1Schema.safeParse(committedAccess);
-  return !(change.success && current.success && current.data.canManage
+  const current = MachineAccessGrantsListResultV1Reader.safeParse(committedAccess);
+  return !(change.success && current.success && !('kind' in current.data) && current.data.canManage
     && current.data.machineId === change.data.machineId && change.data.level === 'view'
     && change.data.accessClass === undefined
     && current.data.grants.some(grant => grant.level === 'admin'
-      // Both principals were parsed by the same strict schema, including its key order.
+      // Both principals use the protocol schema, including its key order.
       && JSON.stringify(grant.principal) === JSON.stringify(change.data.principal)));
 }
 

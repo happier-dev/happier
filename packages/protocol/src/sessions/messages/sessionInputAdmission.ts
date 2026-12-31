@@ -3,7 +3,7 @@ import { SessionRuntimeIssueV1Schema } from '../control/runtimeIssueV1.js';
 import { SentFromSchema } from '../../sentFrom.js';
 import * as zMini from '../../zodRuntimePolicy.js';
 import { lazyDefinition, lazyZodSchema } from '../../lazyZodSchema.js';
-import { createStoredReadSchema, defineStoredReadProjection } from '../../json/storedReadSchema.js';
+import { answerReader, createStoredReadSchema, defineStoredReadProjection } from '../../json/storedReadSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { CallerInputConstraintsV1Schema } from '../../auth/callerInputConstraintsV1.js';
 import { sha256 } from '@noble/hashes/sha2.js';
@@ -1055,6 +1055,7 @@ const SESSION_FOLLOW_INPUT_RECEIPT_FIELDS_V1 = {
   embedVisitorMayStartComputer: z.optional(z.enum(['own', 'any'])),
 };
 
+/** New facts that restrict rights (like followSetByAnotherPerson or sentByEmbedVisitor) require a new issuer or v value because older Home-answer readers leave unknown fields out. */
 export const SessionInputAdmissionReceiptV1Schema = lazyZodSchema(() => z.discriminatedUnion('issuer', [
   z.strictObject({
     v: z.literal(1),
@@ -1096,6 +1097,7 @@ export const SessionInputAdmissionReceiptV1Schema = lazyZodSchema(() => z.discri
   }
 })));
 export type SessionInputAdmissionReceiptV1 = z.infer<typeof SessionInputAdmissionReceiptV1Schema>;
+export const sessionInputAdmissionReceiptAnswer = answerReader(SessionInputAdmissionReceiptV1Schema);
 
 function isRequestedProvenanceForSessionInputV1(
   request: SessionInputRequestV1,
@@ -1329,7 +1331,7 @@ export type AdmittedSessionComposerMessageResult = Exclude<SessionMessageSendRes
 export function readSessionComposerMessageAdmission(value: unknown):
     | Readonly<{ kind: 'accepted'; receipt: AdmittedSessionComposerMessageResult }>
     | Readonly<{ kind: 'unaccepted'; code: string; receipt: Extract<SessionMessageSendResultV1, { status: 'rejected' | 'outcomeUnknown' }> | null }> {
-    const parsed = SessionMessageSendResultV1Schema.safeParse(value);
+    const parsed = answerReader(SessionMessageSendResultV1Schema).safeParse(value);
     if (!parsed.success) return { kind: 'unaccepted', code: 'session_input_target_unavailable', receipt: null };
     return parsed.data.status === 'rejected' || parsed.data.status === 'outcomeUnknown'
         ? { kind: 'unaccepted', code: parsed.data.code, receipt: parsed.data }

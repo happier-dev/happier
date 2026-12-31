@@ -1,3 +1,4 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import axios from '@/api/client/credentialAxios';
 import { isDeepStrictEqual } from 'node:util';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
@@ -27,6 +28,10 @@ import { commitActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshot, 
 import { accountSettingsWriteAuthorityFromStorage, readAccountSettingsV2Raw, replaceAccountSettingsV2RawForOwnerCutover } from '@/settings/accountSettings/updateAccountSettingsV2WithRetry';
 import { normalizeCliAccountSettingsHistoryAfterTransfer } from '@/settings/accountSettings/accountSettingsHistoryNormalization';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/hydrateSavedSecretCatalog';
+
+const accountProfileAnswer = answerReader(AccountProfileSchema);
+
+const accountSettingsV2Answer = answerReader(AccountSettingsV2GetResponseSchema);
 
 const presentationPath = CONNECTED_PRESENTATION_ROWS_ROUTE_V1;
 const acknowledgementsPath = CONNECTED_ACKNOWLEDGEMENTS_ROWS_ROUTE_V1;
@@ -103,7 +108,7 @@ export function createCliConnectedMetadataStore(input: MetadataStoreInput) {
     const context = await readStorageContext('identity');
     const source = await readAccountSettingsV2Raw({ credentials, signal: input.signal, deps: {
       resolveAccountSettingsWriteAuthority: async () => accountSettingsWriteAuthorityFromStorage(context),
-      fetchSettings: async () => AccountSettingsV2GetResponseSchema.parse(await request('/v2/account/settings')),
+      fetchSettings: async () => accountSettingsV2Answer.parse(await request('/v2/account/settings')),
     } });
     await assertCurrent();
     await publishObservedSource(source.raw, source.version);
@@ -125,7 +130,7 @@ export function createCliConnectedMetadataStore(input: MetadataStoreInput) {
         : { status: 'rejected' as const };
   };
   const readInventory = async (): Promise<LegacyConnectedMetadataInventoryV1> => {
-    const profile = AccountProfileSchema.parse(await request('/v1/account/profile'));
+    const profile = accountProfileAnswer.parse(await request('/v1/account/profile'));
     const agents = [...readAgentCatalogSnapshot().agentDefinitionsById.entries()].flatMap(([legacyAgentId, agent]) => {
       const target = AgentExecutionTargetV1Schema.safeParse({ kind: 'agent', identity: agent.identity });
       // Contribution templates without a configured definition are not legacy executable targets.
@@ -237,7 +242,7 @@ export function createCliConnectedMetadataStore(input: MetadataStoreInput) {
     },
     setSubscriptionPrice: async (value: Readonly<{ account: import('@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence').QualifiedConnectedAccountRef;
       price: Omit<import('@happier-dev/protocol/connect/accountSubscription').ProviderAccountSubscriptionMonthlyPriceV1, 'enteredAtMs'> | null }>) => {
-      const profile = AccountProfileSchema.parse(await request('/v1/account/profile'));
+      const profile = accountProfileAnswer.parse(await request('/v1/account/profile'));
       const subject = { kind: 'account' as const, account: value.account };
       if (profile.connectedAccountsV4.filter(candidate => connectedEntitySubjectKeyV1({ kind: 'account', account: candidate.ref }) === connectedEntitySubjectKeyV1(subject)).length !== 1) {
         throw Object.assign(new Error('Connected metadata subject unavailable'), { code: 'connected_metadata_subject_unavailable' });

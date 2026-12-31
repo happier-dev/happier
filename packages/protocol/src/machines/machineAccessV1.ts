@@ -6,7 +6,7 @@ export { MachinePresenceTransitionsV1Schema, MachinePresenceReadInputV1Schema,
   type MachinePresenceTransitionsV1 } from './machinePresenceTransitionsV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { MachinePresenceAutomationOccurrenceV1Schema } from './machinePresenceTransitionsV1.js';
-import { createStoredReadSchema } from '../json/storedReadSchema.js';
+import { answerReader, createStoredReadSchema } from '../json/storedReadSchema.js';
 import { PrincipalRefV1Schema } from '../teams/principal.js';
 import { TeamGroupNameProjectionV1Schema } from '../teams/groupLabel.js';
 import { ContentPublicKeyFingerprintSchema } from './identity/contentPublicKeyFingerprint.js';
@@ -65,7 +65,7 @@ export type MachineAccessRefusalCodeV1 = MachineAccessRefusalCode;
 export const MachineCustodianV1Schema = lazyZodSchema(() => z.strictObject({ accountId: z.string().check(z.minLength(1)), displayName: z.string() }));
 /** Machine access read projection. Drop unrecognized fields while validating declared facts. */
 export const AccessibleMachineAccessV1Schema = lazyZodSchema(() => z.object({
-  custodian: MachineCustodianV1Schema, role: MachineAccessRoleV1Schema,
+  custodian: createStoredReadSchema(MachineCustodianV1Schema), role: MachineAccessRoleV1Schema,
   resourceMode: z.enum(['plain', 'e2ee']), accessState: MachineAccessReadinessV1Schema,
   effectiveAccessClass: z.optional(MachineAccessClassV1Schema),
   /**
@@ -131,6 +131,7 @@ export type MachineAccessLeaveInputV1 = MachineTargetV1;
 export type MachineAccessPrepareKeysInputV1 = MachineTargetV1;
 
 export const MachineAccessRefusalV1Schema = lazyZodSchema(() => z.strictObject({ kind: z.literal('refused'), code: MachineAccessRefusalCodeV1Schema }));
+export const MachineAccessRefusalV1Reader = answerReader(MachineAccessRefusalV1Schema);
 export type MachineAccessRefusalV1 = z.infer<typeof MachineAccessRefusalV1Schema>;
 export const MachinePresenceReadResultV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ kind: z.literal('present'), machineId: z.string().check(z.minLength(1)),
@@ -163,6 +164,7 @@ export const MachineAccessGrantsListResponseV1Schema = lazyZodSchema(() => z.str
 }));
 export type MachineAccessGrantsListResponseV1 = z.infer<typeof MachineAccessGrantsListResponseV1Schema>;
 export const MachineAccessGrantsListResultV1Schema = lazyZodSchema(() => z.union([MachineAccessGrantsListResponseV1Schema, MachineAccessRefusalV1Schema]));
+export const MachineAccessGrantsListResultV1Reader = answerReader(MachineAccessGrantsListResultV1Schema);
 export type MachineAccessGrantsListResultV1 = z.infer<typeof MachineAccessGrantsListResultV1Schema>;
 
 export const MachineAccessMutationResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
@@ -174,6 +176,7 @@ export const MachineAccessMutationResultV1Schema = lazyZodSchema(() => z.discrim
   z.strictObject({ kind: z.literal('inherited_access_remains'), role: MachineAccessRoleV1Schema }),
   MachineAccessRefusalV1Schema,
 ]));
+export const MachineAccessMutationResultV1Reader = answerReader(MachineAccessMutationResultV1Schema);
 export type MachineAccessMutationResultV1 = z.infer<typeof MachineAccessMutationResultV1Schema>;
 /** A Home refusal, or this device's required native crypto worker failing to open the key. */
 export const MachineKeyPreparationUnavailableCodeV1Schema = lazyZodSchema(() => z.union([

@@ -441,8 +441,11 @@ describe('manual Start acknowledgement reconciliation', () => {
         await installCreationCandidates(['created-session']);
         const message = SessionMessageV1Schema.parse({ id: 'first-message', seq: 1, localId: firstTurnLocalId,
             messageRole: 'user', content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Please inspect this project' } } },
-            createdAt: 1, updatedAt: 1 });
-        http.answer(serverId, `/v2/sessions/created-session/messages/by-local-id/${encodeURIComponent(firstTurnLocalId)}`, { body: { message } });
+            createdAt: 1, updatedAt: 1, inputAdmissionReceipt: { v: 1, issuer: 'authenticatedAccount',
+                actorAccountId: 'original-account', sessionRelationship: 'owner' } });
+        http.answer(serverId, `/v2/sessions/created-session/messages/by-local-id/${encodeURIComponent(firstTurnLocalId)}`, { body: {
+            message: { ...message, inputAdmissionReceipt: { ...message.inputAdmissionReceipt, futureField: true } },
+        } });
         // The presentation host's execution boundary loses its acknowledgement;
         // Account capture, HTTP reads, schemas and durable custody stay real.
         const executeAction = vi.fn<NonNullable<Parameters<typeof start>[0]>>(async () => failure);

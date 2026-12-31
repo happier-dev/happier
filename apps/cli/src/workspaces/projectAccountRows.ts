@@ -1,4 +1,5 @@
 import { resolveCliAccountScopedCryptoMaterial } from '@/auth/accountScopedCryptoMaterial';
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import { resolveCliAccountContentStorageContext } from '@/api/client/accountKvJsonTransport';
 import { randomBytes } from 'node:crypto';
@@ -59,6 +60,10 @@ import {
 } from './activeProjectAccountRowsSnapshot';
 export { getActiveProjectAccountRowsSnapshot, subscribeActiveProjectAccountRowsSnapshot, withdrawActiveProjectAccountRowsSnapshot,
   type ProjectAccountRowsSnapshotListener } from './activeProjectAccountRowsSnapshot';
+
+const projectRowListAnswer = answerReader(ProjectAccountRowListResponseV1Schema);
+const projectRowReadAnswer = answerReader(ProjectAccountRowReadResponseV1Schema);
+const projectRowMutationAnswer = answerReader(ProjectAccountRowMutationResponseV1Schema);
 
 export type OpenedProjectAccountRow = Readonly<{ key: ProjectAccountRowKeyV1; revision: number; payload: ProjectAccountRowPayloadV1 | null }>;
 function payloadHasKind<K extends ProjectAccountRowKeyV1['kind']>(payload: ProjectAccountRowPayloadV1, kind: K):
@@ -418,7 +423,7 @@ async function submitOpenedRows(input: ReadInput & Readonly<{ request: OpenedPro
     throw rowError('project_account_row_outcome_unknown');
   }
   try {
-    const result = ProjectAccountRowMutationResponseV1Schema.parse(response.data);
+    const result = projectRowMutationAnswer.parse(response.data);
     if (result.status !== 'updated') return result;
     const pending = new Map(input.request.mutations.map(mutation => [buildProjectAccountRowPhysicalKeyV1(mutation.key), mutation]));
     const openedRows = result.rows.map(row => {
@@ -468,7 +473,7 @@ async function fetchStoredRows(input: ReadInput, selection: ProjectAccountRowLis
   if (response.status !== 200) throw projectRowsHttpRefusal(response, 'project_rows.read').error;
   let selectedRows: readonly ProjectAccountRowV1[];
   if ('key' in selection) {
-    const result = ProjectAccountRowReadResponseV1Schema.parse(response.data);
+    const result = projectRowReadAnswer.parse(response.data);
     if (result.status === 'present') {
       if (buildProjectAccountRowPhysicalKeyV1(result.row.key) !== buildProjectAccountRowPhysicalKeyV1(selection.key)) {
         throw rowError('project_account_row_invalid');
@@ -478,7 +483,7 @@ async function fetchStoredRows(input: ReadInput, selection: ProjectAccountRowLis
     else if (result.status === 'absent') selectedRows = [];
     else throw rowError(`project_account_rows_${result.status}`);
   } else {
-    const result = ProjectAccountRowListResponseV1Schema.parse(response.data);
+    const result = projectRowListAnswer.parse(response.data);
     if (result.status !== 'listed') throw rowError(`project_account_rows_${result.status}`);
     selectedRows = result.rows;
   }

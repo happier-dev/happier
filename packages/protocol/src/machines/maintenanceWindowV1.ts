@@ -1,3 +1,4 @@
+import { exactAnswerPart } from '../json/storedReadSchema.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 
@@ -160,12 +161,12 @@ export type MachineMaintenancePolicyModeV1 = z.infer<typeof MachineMaintenancePo
 export const MachineMaintenanceJobKindV1Schema = lazyZodSchema(() => z.enum(['reboot', 'osUpdates', 'happierUpdates', 'serviceRestart']));
 export type MachineMaintenanceJobKindV1 = z.infer<typeof MachineMaintenanceJobKindV1Schema>;
 
-export const MachineMaintenanceGrantsV1Schema = lazyZodSchema(() => z.strictObject({
+export const MachineMaintenanceGrantsV1Schema = exactAnswerPart(lazyZodSchema(() => z.strictObject({
   reboot: MachineMaintenancePolicyModeV1Schema,
   osUpdates: MachineMaintenancePolicyModeV1Schema,
   happierUpdates: MachineMaintenancePolicyModeV1Schema,
   serviceRestart: z.optional(MachineMaintenancePolicyModeV1Schema),
-}));
+})));
 export type MachineMaintenanceGrantsV1 = z.infer<typeof MachineMaintenanceGrantsV1Schema>;
 
 export const DEFAULT_MACHINE_MAINTENANCE_MODE_V1 = 'ask' satisfies MachineMaintenancePolicyModeV1;

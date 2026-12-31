@@ -80,11 +80,13 @@ it('writes, reads and lists keyless plain rows through protocol-admitted Account
         return url.includes('?') ? { status: 200, data: { items: stored ? [stored] : [] } }
             : stored ? { status: 200, data: stored } : { status: 404 };
     });
-    vi.spyOn(axios, 'post').mockImplementation(async (_url, body, config) => {
+    const post = vi.spyOn(axios, 'post').mockImplementation(async (_url, body, config) => {
         if (!admitted(config?.headers)) return { status: 426, data: { error: 'client-upgrade-required' } };
         const mutation = (body as { mutations: { key: string; value: string; version: number }[] }).mutations[0]!;
         stored = { key: mutation.key, value: mutation.value, version: mutation.version + 1 };
-        return { status: 200, data: { success: true, results: [{ key: stored.key, version: stored.version }] } };
+        return { status: 200, data: { success: true, zzNewField: true, results: [{
+            key: stored.key, version: stored.version, zzNewField: true,
+        }] } };
     });
     const transport = createCliAccountKvJsonCollectionTransport({ credentials: { token: 'plain-token', encryption: null },
         serverBaseUrl: 'https://plain-home.test', resolveAuthorizationHeaders: () => ({ Authorization: 'Bearer plain-token' }) });
@@ -92,6 +94,12 @@ it('writes, reads and lists keyless plain rows through protocol-admitted Account
     expect(JSON.parse(Buffer.from(stored!.value, 'base64').toString())).toEqual({ t: 'plain', v: value });
     await expect(transport.read(key)).resolves.toEqual({ value, version: 0 });
     await expect(transport.list('todo.')).resolves.toEqual([{ key, value, version: 0 }]);
+    post.mockResolvedValueOnce({ status: 409, data: { success: false, errors: [{
+        key, value: null, version: 0, error: 'unknown-conflict',
+    }] } });
+    await expect(transport.mutate([{ key, value, version: -1 }])).rejects.toMatchObject({
+        issues: [expect.objectContaining({ path: ['errors', 0, 'error'] })],
+    });
 });
 it.each([
     { status: 401, body: {}, code: 'not_authenticated' },

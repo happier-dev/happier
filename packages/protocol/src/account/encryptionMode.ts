@@ -1,3 +1,4 @@
+import { exactAnswerPart } from '../json/storedReadSchema.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
@@ -57,7 +58,7 @@ export const ACCOUNT_ENCRYPTION_SEAL_QUERY_V1 = `?recipient=${ACCOUNT_ENCRYPTION
 export const ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 =
   `${ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1}${ACCOUNT_ENCRYPTION_SEAL_QUERY_V1}`;
 
-export const AccountEncryptionCurrentnessResponseSchema = lazyZodSchema(() => z.strictObject({
+export const AccountEncryptionCurrentnessResponseSchema = exactAnswerPart(lazyZodSchema(() => z.strictObject({
   mode: AccountEncryptionModeSchema,
   version: z.number().check(z.int(), z.nonnegative(), z.maximum(Number.MAX_SAFE_INTEGER)),
   // Additive presentation-currentness witness. Consumers that use it for
@@ -82,7 +83,7 @@ export const AccountEncryptionCurrentnessResponseSchema = lazyZodSchema(() => z.
   // Only the authenticated Account's current public binding and independently pinned locator.
   signedXWingRecipient: z.optional(AccountPqCurrentBindingProofSchema),
   recipientEd25519Pk: z.optional(AccountPqEnrollmentFactsV1Schema.shape.ed25519Pk),
-}));
+})));
 
 export type AccountEncryptionCurrentnessResponse = z.infer<
   typeof AccountEncryptionCurrentnessResponseSchema

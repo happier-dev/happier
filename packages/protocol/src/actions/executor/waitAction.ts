@@ -1,5 +1,6 @@
 import { WaitActionResultV1Schema, WaitOwnerResultV1Schema, type WaitActionInputV1, type WaitActionResultV1, type WaitOwnerResultV1, type WaitTargetV1 } from '../specs/wait.js';
 import { ExecutionRunWaitResultSchema } from '../../execution/runs/responseSchemas.js';
+import { answerReader } from '../../json/storedReadSchema.js';
 import { WorkflowRunWaitResultV1Schema } from '../../workflows/actionsV1.js';
 import { normalizeStrictJsonValue } from '../../json/strictJsonValue.js';
 import { ActionOperationSnapshotV1Schema } from '../operations/v1.js';
@@ -94,7 +95,7 @@ export async function executeWaitActionV1(
         && input.condition.kind !== 'terminal_or_needs_attention') return complete({ disposition: 'unsupported_condition' });
       if (!ports.execution) return complete({ disposition: 'target_unavailable' });
       const raw = await ports.execution(input.target, ownerOptions);
-      const parsed = ExecutionRunWaitResultSchema.safeParse(raw);
+      const parsed = answerReader(ExecutionRunWaitResultSchema).safeParse(raw);
       if (!parsed.success) {
         const failure = completeFailure(raw);
         if (failure) return failure;

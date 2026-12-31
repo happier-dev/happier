@@ -1,3 +1,4 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import axios from '@/api/client/credentialAxios';
 import { readHomeDomainConfirmedRollbackV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
 import { randomBytes } from 'node:crypto';
@@ -24,6 +25,8 @@ import type { SavedSecretOperationContextV1 } from '@/settings/secrets/hydrateSa
 import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
 import { readWithCommandHomeWait } from '@/api/client/silentHomeWait';
 import { runConnectedAccountBindingStage } from '@/daemon/connectedServices/purposeBindings/bindingDiagnostics';
+
+const accountSettingsV2Answer = answerReader(AccountSettingsV2GetResponseSchema);
 
 type CatalogWrite = Readonly<{ record: ConnectedAccountCatalogRecordV1; expectedRevision: number | 'absent';
   selectedSecrets?: Readonly<Record<string, SharedSavedSecretReferenceSelectionV1>>;
@@ -113,7 +116,7 @@ export function createCliConnectedAccountCatalogStore(input: Readonly<{
     const storage = await readStorageContext();
     const source = await readAccountSettingsV2Raw({ credentials: input.credentials, signal: input.signal, deps: {
       resolveAccountSettingsWriteAuthority: async () => accountSettingsWriteAuthorityFromStorage(storage),
-      fetchSettings: async () => AccountSettingsV2GetResponseSchema.parse(await request('/v2/account/settings')),
+      fetchSettings: async () => accountSettingsV2Answer.parse(await request('/v2/account/settings')),
     } });
     await publishSource(source.raw, source.version);
     assertCurrent();

@@ -195,7 +195,7 @@ import { PROVIDER_CONNECTION_DESCRIBE_ACTION_ID_V1 } from '@happier-dev/protocol
 import { usesBrowserActionSessionTarget } from '@happier-dev/protocol/actions/actionIdsBrowser';
 import { isActionEnabledByActionsSettings } from '@happier-dev/protocol/actions/actionSettings';
 import { readInitiatingActionCallerV1, resolveInvocationAuthority } from '@happier-dev/protocol/actions/invocationAuthority';
-import { MachineAccessGrantsListResultV1Schema, MachineAvailabilityDiagnosticV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
+import { MachineAccessGrantsListResultV1Reader, MachineAvailabilityDiagnosticV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { requireMachineRequesterCustodyAccessV1 } from '@happier-dev/protocol/sessions/creation/requesterCustodyAccessV1';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { bindPresentUserActionConfirmationV1 } from '@happier-dev/protocol/actions/executor/approvalReview';
@@ -2740,7 +2740,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
                     context: requesterContext, ...(signal ? { signal } : {}) });
                   const accessFailure = readActionFailureEnvelope(access);
                   if (accessFailure) return accessFailure;
-                  const selected = MachineAccessGrantsListResultV1Schema.safeParse(access);
+                  const selected = MachineAccessGrantsListResultV1Reader.safeParse(access);
                   if (!selected.success || 'kind' in selected.data || selected.data.machineId !== requesterTarget.machineId) {
                     return actionFailure('target_unavailable');
                   }

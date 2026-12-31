@@ -1,7 +1,12 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { z } from 'zod/mini';
+import { SessionAccessLevelV1Schema } from '@happier-dev/protocol/sessions/access/sessionAccessGrantV1';
 import type { ExternalSessionTranscriptInvalidationV1 } from '@happier-dev/protocol/sessions/external/secureRefreshV1';
 import { EphemeralUpdateSchema, UpdateContainerSchema } from '@happier-dev/protocol/updates';
 import type { UpdateContainer, EphemeralUpdate } from '@happier-dev/protocol/updates';
+
+const updateReader = answerReader(UpdateContainerSchema);
+const ephemeralReader = answerReader(EphemeralUpdateSchema);
 
 export type ExternalSessionTranscriptUpdatedEphemeralUpdate =
     ExternalSessionTranscriptInvalidationV1;
@@ -11,11 +16,15 @@ const LegacySharingUpdateBodySchema = z.discriminatedUnion('t', [
         t: z.literal('session-shared'),
         sessionId: z.string(),
         shareId: z.optional(z.string()),
+        accessLevel: z.optional(SessionAccessLevelV1Schema),
+        canApprovePermissions: z.optional(z.boolean()),
     }),
     z.looseObject({
         t: z.literal('session-share-updated'),
         sessionId: z.string(),
         shareId: z.optional(z.string()),
+        accessLevel: z.optional(SessionAccessLevelV1Schema),
+        canApprovePermissions: z.optional(z.boolean()),
     }),
     z.looseObject({
         t: z.literal('session-share-revoked'),
@@ -39,7 +48,7 @@ const LegacySharingUpdateBodySchema = z.discriminatedUnion('t', [
 ]);
 
 export function parseUpdateContainer(update: unknown): UpdateContainer | null {
-    const validatedUpdate = UpdateContainerSchema.safeParse(update);
+    const validatedUpdate = updateReader.safeParse(update);
     if (!validatedUpdate.success) {
         // Compatibility fallback:
         // Some servers may emit `update.body` (or the `UpdateBody` itself) instead of the full container.
@@ -78,7 +87,7 @@ export function parseUpdateContainer(update: unknown): UpdateContainer | null {
 }
 
 export function parseEphemeralUpdate(update: unknown): EphemeralUpdate | null {
-    const validatedUpdate = EphemeralUpdateSchema.safeParse(update);
+    const validatedUpdate = ephemeralReader.safeParse(update);
     if (!validatedUpdate.success) {
         const isDev = typeof __DEV__ !== 'undefined' && __DEV__;
         if (isDev) {

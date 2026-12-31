@@ -163,7 +163,8 @@ export async function executeMachineActionAtDaemon(
     const spec = getActionSpec(actionId);
     const parsed = spec.inputSchema.safeParse(input);
     if (!parsed.success) return actionInputValidationFailure(parsed.error);
-    const settle = (result: ActionExecuteResult) => result.ok ? settleActionOutput(actionId, result) : result;
+    const settle = (result: ActionExecuteResult) => result.ok
+        ? settleActionOutput(actionId, result, undefined, 'answer') : result;
     const result = completeActionResult(await execute(parsed.data));
     return result.ok ? settle(result) : confirmOwnUiRefusal(actionId, parsed.data, context, result, confirm,
         async (confirmedInput, reviewDigest, reviewedDeploymentInput) =>

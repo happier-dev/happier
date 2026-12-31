@@ -28,10 +28,14 @@ describe('socketParse', () => {
         };
         const envelope = { id: 'private-update', seq: 0, createdAt: 1, body };
         expect(parseUpdateContainer(envelope)).not.toBeNull();
+        expect(parseUpdateContainer({
+            ...envelope, body: { ...body, viewer: { ...viewer, attention: { ...viewer.attention, sourceVersion: 2 } } },
+        })?.body).toMatchObject({ viewer });
         expect(parseUpdateContainer({ ...envelope, body: { ...body, viewer: { ...viewer, readState: { ...viewer.readState, lastViewedSessionSeq: '0' } } } })).toBeNull();
     });
 
-    it('parses a full update container (new-message)', () => {
+    it('reads the next durable message after an unknown update kind', () => {
+        expect(parseUpdateContainer({ id: 'future', seq: 122, createdAt: 1000, body: { t: 'future-event' } })).toBeNull();
         const res = parseUpdateContainer({
             id: 'u1',
             seq: 123,
@@ -48,12 +52,74 @@ describe('socketParse', () => {
                     createdAt: 1000,
                     updatedAt: 1000,
                 },
+                sourceVersion: 2,
             },
         });
 
         expect(res).not.toBeNull();
         expect(res!.body.t).toBe('new-message');
         expect((res!.body as any).sid).toBe('s1');
+    });
+
+    it('keeps strict tool-output encryption envelopes closed on message updates', () => {
+        const container = {
+            id: 'update', seq: 4, createdAt: 1,
+            body: {
+                t: 'new-message', delivery: 'full', sid: 's1',
+                message: {
+                    id: 'm1', seq: 1, content: { t: 'encrypted', c: 'cipher' },
+                    localId: null, createdAt: 1, updatedAt: 1,
+                    toolOutputPart: { t: 'encrypted', c: 'tool-output-cipher' },
+                },
+            },
+        };
+
+        expect(parseUpdateContainer(container)).not.toBeNull();
+        expect(parseUpdateContainer({
+            ...container, body: {
+                ...container.body, message: {
+                    ...container.body.message,
+                    toolOutputPart: { ...container.body.message.toolOutputPart, sourceVersion: 2 },
+                },
+            },
+        })).toBeNull();
+    });
+
+    it('keeps the message and declared sender fields when the sender carries an added field', () => {
+        const accountActor = { v: 1, accountId: 'sender', profile: null, accessibility: 'current' };
+        const message = {
+            id: 'm1', seq: 1, content: { t: 'encrypted', c: 'cipher' },
+            localId: null, createdAt: 1, updatedAt: 1, accountActor,
+        };
+        const body = { t: 'new-message', delivery: 'full', sid: 's1', message };
+        const frame = { id: 'update', seq: 4, createdAt: 1, body };
+
+        expect(parseUpdateContainer({
+            ...frame, body: { ...body, message: { ...message, accountActor: { ...accountActor, later: true } } },
+        })).toEqual(frame);
+    });
+
+    it('keeps the Machine update and declared custodian fields when the custodian carries an added field', () => {
+        const custodian = { accountId: 'owner', displayName: 'Owner' };
+        const access = { custodian, role: 'use', resourceMode: 'plain', accessState: 'ready' };
+        const body = { t: 'update-machine', machineId: 'm1', access };
+        const frame = { id: 'update', seq: 4, createdAt: 1, body };
+
+        expect(parseUpdateContainer({
+            ...frame, body: { ...body, access: { ...access, custodian: { ...custodian, later: true } } },
+        })).toEqual(frame);
+    });
+
+    it('refuses an unfamiliar access level on a sharing update', () => {
+        const read = parseUpdateContainer({
+            id: 'share', seq: 1, createdAt: 1,
+            body: {
+                t: 'session-share-updated', sessionId: 's1', shareId: 'sh1',
+                accessLevel: 'future-access', canApprovePermissions: false, updatedAt: 1,
+            },
+        });
+
+        expect(read).toBeNull();
     });
 
     it('round-trips the content-free Automation source-status invalidation through the protocol container parser', () => {
@@ -78,9 +144,9 @@ describe('socketParse', () => {
             createdAt: 1_002,
             body: {
                 t: 'automation-source-status-updated',
-                automationId: 'must-not-cross-the-socket-boundary',
+                automationId: 'unknown-automation',
             },
-        })).toBeNull();
+        })?.body).toEqual({ t: 'automation-source-status-updated' });
     });
 
     it('returns null for a non-container non-sharing update body', () => {

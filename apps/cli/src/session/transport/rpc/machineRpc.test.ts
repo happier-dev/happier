@@ -1241,7 +1241,10 @@ describe('callMachineRpc', () => {
   });
 
   // A shared Machine receives the requester's sign-in with no consent step (owner ruling 2026-11-23).
-  it.each(['human', 'human-deferred', 'nested-human', 'disabled', 'unbound-agent'] as const)('preserves public CLI requester spawn authority for %s', async (callerKind) => {
+  it.each(['human', 'human-deferred', 'nested-human', 'nested-human-additive', 'nested-human-restricted', 'disabled', 'unbound-agent'] as const)(
+    'preserves public CLI requester spawn authority for %s', async (callerKind) => {
+    const nested = callerKind.startsWith('nested-human');
+    const extraInviteField = callerKind === 'nested-human-additive' || callerKind === 'nested-human-restricted';
     const effects: string[] = [];
     const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(3));
     const token = `e30.${Buffer.from(JSON.stringify({ sub: 'bob', tokenEpoch: 7,
@@ -1255,7 +1258,7 @@ describe('callMachineRpc', () => {
     };
     const nestedInput = { discussionId: 'discussion', participant: { kind: 'model', participantSlotId: input.creationKey,
       launch: { executionTarget: input.executionTarget, directory: input.directory, agentTarget: input.agentTarget } } } as const;
-    const expectedSpawnInput = callerKind === 'nested-human'
+    const expectedSpawnInput = nested
       ? { ...input, discussionParticipant: { discussionId: 'discussion', participantSlotId: input.creationKey }, initialTriggers: [] }
       : input;
     axiosRequest.mockImplementation(async (request: { url: string; method: string }) => {
@@ -1270,9 +1273,11 @@ describe('callMachineRpc', () => {
           sendToSession: true, manageAccess: true, leave: false },
       } } };
       if (request.url.endsWith('/participants/invite') && request.method === 'POST') return { status: 200, data: {
-        discussionId: 'discussion', ownerAccountId: 'bob', access: 'owner', grants: [], changed: true,
+        discussionId: 'discussion', ownerAccountId: 'bob', grants: [], changed: true,
+        access: callerKind === 'nested-human-restricted' ? 'future_restricted' : 'owner',
         modelParticipant: { participant: { kind: 'model', participantSlotId: input.creationKey }, launch: nestedInput.participant.launch,
-          sessionId: null, answerPolicy: 'when_addressed', createdAt: 1 },
+          sessionId: null, answerPolicy: 'when_addressed', createdAt: 1,
+          ...(extraInviteField ? { displayLabel: 'Reviewer' } : {}) },
       } };
       throw new Error(`Unexpected Discussion HTTP request ${request.method} ${request.url}`);
     });
@@ -1316,10 +1321,12 @@ describe('callMachineRpc', () => {
       if (callerKind === 'human-deferred') return { status: 200, data: { v: 1, actionId: 'session.spawn_new',
         requestId: request.envelope.requestId, execution: { ok: true, result: {
           kind: 'approval_request_created', artifactId: 'deferred-spawn-approval', actionId: 'session.spawn_new',
+          previewAvailable: true,
         } } } };
       return { status: 200, data: { v: 1, actionId: 'session.spawn_new', requestId: request.envelope.requestId,
         execution: { ok: true, result: { type: 'success', disposition: 'created', sessionId: 'bob-session',
-          executionTarget: input.executionTarget, organizationPlacement: { sectionId: null, tagIds: [] }, initialInput: { status: 'notRequested' } } } } };
+          executionTarget: input.executionTarget, organizationPlacement: { sectionId: null, tagIds: [] },
+          initialInput: { status: 'notRequested', displayLabel: 'No first message' } } } } };
     });
     socket.emit.mockImplementation(() => { throw new Error('Raw shared Machine spawn is forbidden'); });
     const executor = createCliActionExecutorFromCredentials({ credentials: { token, encryption: null, credentialProvenance: 'stored_session' },
@@ -1332,16 +1339,24 @@ describe('callMachineRpc', () => {
         approvalWaivedSurfaces: { 'session.spawn_new': ['cli'], 'discussion.invite': ['cli'] },
       }) },
     });
-    const result = await executor.execute(callerKind === 'nested-human' ? 'discussion.invite' : 'session.spawn_new',
-      callerKind === 'nested-human' ? nestedInput : input, callerKind !== 'unbound-agent'
+    const result = await executor.execute(nested ? 'discussion.invite' : 'session.spawn_new',
+      nested ? nestedInput : input, callerKind !== 'unbound-agent'
       ? { surface: 'cli', authority: 'present_user', ...(callerKind === 'human' ? { sessionCreationDefaults } : {}) } : { surface: 'agent', causalPermissionAuthority: null,
         actionCaller: { kind: 'host' } });
-    if (callerKind === 'human' || callerKind === 'human-deferred' || callerKind === 'nested-human') {
+    if (callerKind === 'nested-human-restricted') {
+      expect(result).toMatchObject({ ok: false, errorCode: 'outcome_unknown' });
+      expect(effects).toEqual([]);
+      expect(socket.emit).not.toHaveBeenCalled();
+    } else if (callerKind === 'human' || callerKind === 'human-deferred' || nested) {
       expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: callerKind === 'human-deferred'
         ? { kind: 'approval_request_created', artifactId: 'deferred-spawn-approval', actionId: 'session.spawn_new' }
         : callerKind === 'human'
         ? { type: 'success', disposition: 'created', sessionId: 'bob-session' }
         : { modelParticipant: { sessionId: 'bob-session' }, sessionStart: { type: 'success', disposition: 'created', sessionId: 'bob-session' } } });
+      if (nested && result.ok) {
+        expect(result.result).not.toHaveProperty('modelParticipant.displayLabel');
+        expect(result.result).not.toHaveProperty('sessionStart.initialInput.displayLabel');
+      }
       expect(socket.emit).not.toHaveBeenCalled();
       expect(effects).toEqual(['action']);
     } else if (callerKind === 'disabled') {

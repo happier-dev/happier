@@ -1,3 +1,4 @@
+import { exactAnswerPart } from '../../json/storedReadSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { decodeBase64 } from '../../crypto/base64.js';
@@ -55,9 +56,9 @@ export const MachineInstallationBindingV3Schema = lazyZodSchema(() => z.strictOb
 export type MachineInstallationBindingV3 = z.infer<typeof MachineInstallationBindingV3Schema>;
 
 /** What a registered computer keeps and hands to a sealer: signed by the Account, or by a computer the Account signed. */
-export const MachineInstallationStoredBindingSchema = lazyZodSchema(() => z.union([
+export const MachineInstallationStoredBindingSchema = exactAnswerPart(lazyZodSchema(() => z.union([
     MachineInstallationBindingV1Schema, MachineInstallationBindingV3Schema,
-]));
+])));
 export type MachineInstallationStoredBinding = z.infer<typeof MachineInstallationStoredBindingSchema>;
 
 /** The installation facts a kept binding signs. */

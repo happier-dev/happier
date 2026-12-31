@@ -1,9 +1,12 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { buildChangesReadRequest, ChangeEntrySchema, ChangesResponseSchema, CursorGoneErrorSchema } from '@happier-dev/protocol/changes';
 import type { ChangeEntry, ChangeKind, ChangesResponse, CursorGoneError } from '@happier-dev/protocol/changes';
 import axios from '@/api/client/credentialAxios';
 import { createAuthenticationHttpStatusError, createHttpStatusError, isAuthenticationStatus } from './client/httpStatusError';
 import { resolveServerHttpBaseUrl } from './client/serverHttpBaseUrl';
+
+const changesResponseReader = answerReader(ChangesResponseSchema);
 
 export {
   ChangeEntrySchema,
@@ -99,7 +102,7 @@ export async function fetchChanges(opts: { token: string; after: number; limit?:
       return { status: 'error', error: { status: response.status, body: response.data } };
     }
 
-    const parsed = ChangesResponseSchema.safeParse(response.data);
+    const parsed = changesResponseReader.safeParse(response.data);
     if (!parsed.success) {
       return { status: 'error', error: parsed.error };
     }

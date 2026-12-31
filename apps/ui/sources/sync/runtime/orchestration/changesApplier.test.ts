@@ -1108,15 +1108,15 @@ describe('changesApplier', () => {
         expect(result).toMatchObject({ status: 'complete', safeAdvanceCursor: '3' });
     });
 
-    it('returns the contiguous safe cursor before an unsupported change', async () => {
+    it('returns the contiguous safe cursor before a malformed known change', async () => {
         const result = await applyPlannedChangeActions({
             planned: buildPlanned({
                 changes: [
                     buildChange({ cursor: 1, kind: 'session', entityId: 'unloaded' }),
-                    buildChange({ cursor: 2, kind: 'new-kind' as ApiChangeEntry['kind'], entityId: 'x' }),
+                    buildChange({ cursor: 2, kind: 'account', entityId: 'x', hint: { projectAccountRow: {} } }),
                     buildChange({ cursor: 3, kind: 'session', entityId: 'also-unloaded' }),
                 ],
-                unsupportedChanges: [{ cursor: '2', kind: 'new-kind', entityId: 'x' }],
+                unsupportedChanges: [{ cursor: '2', kind: 'account', entityId: 'x' }],
             }),
             credentials,
             isSessionMessagesLoaded: () => false,
@@ -1129,7 +1129,7 @@ describe('changesApplier', () => {
             status: 'partial',
             safeAdvanceCursor: '1',
             blockedCursor: '2',
-            blockedReason: 'unsupported-kind',
+            blockedReason: 'unsupported-hint',
         });
     });
 

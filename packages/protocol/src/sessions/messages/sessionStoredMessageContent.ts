@@ -1,3 +1,4 @@
+import { exactAnswerPart } from '../../json/storedReadSchema.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { SessionMessageRoleSchema } from './sessionMessageRole.js';
@@ -13,7 +14,7 @@ export const SessionStoredMessageContentEnvelopeSchema = lazyZodSchema(() => z.d
   }),
 ]));
 
-export const StrictSessionStoredMessageContentEnvelopeSchema = lazyZodSchema(() => z.discriminatedUnion('t', [
+export const StrictSessionStoredMessageContentEnvelopeSchema = exactAnswerPart(lazyZodSchema(() => z.discriminatedUnion('t', [
   z.strictObject({
     t: z.literal('encrypted'),
     c: z.string().check(z.minLength(1)),
@@ -22,7 +23,7 @@ export const StrictSessionStoredMessageContentEnvelopeSchema = lazyZodSchema(() 
     t: z.literal('plain'),
     v: z.unknown().check(z.refine((value) => value !== undefined, { message: 'Plain envelope value is required' })),
   }),
-]));
+])));
 
 export const SessionStoredMessageContentSchema = lazyZodSchema(() => z.codec(
   z.unknown(),

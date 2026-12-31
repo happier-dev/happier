@@ -1,3 +1,4 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import axios from '@/api/client/credentialAxios';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
@@ -28,6 +29,8 @@ import { commitActiveAccountSettingsSnapshot, commitActiveMcpServerCatalog, getA
 import { readAccountSettingsV2Raw } from '@/settings/accountSettings/updateAccountSettingsV2WithRetry';
 import { createInvocationSavedSecretOperationContextV1, type SavedSecretOperationContextV1 } from "@/settings/secrets/savedSecretOperationContext";
 import { captureSavedSecretReferencesForOperation, SavedSecretOperationAdmissionError } from "@/settings/secrets/savedSecretCatalogRead";
+
+const accountSettingsV2Answer = answerReader(AccountSettingsV2GetResponseSchema);
 
 export type McpServerStoreAuthorizationRequest = Readonly<{ method: 'GET' | 'POST'; path: string; body?: unknown }>;
 export type McpServerStoreAuthorization = (request: McpServerStoreAuthorizationRequest) =>
@@ -187,7 +190,7 @@ function createCapturedStore(input: Readonly<{
     const context = admitted ?? await readStorageContext('identity');
     const source = await readAccountSettingsV2Raw({ credentials: input.credentials, signal: input.signal, deps: {
       resolveAccountSettingsWriteAuthority: async () => ({ mode: context.mode, writePolicy: context.admittedWritePolicy }),
-      fetchSettings: async () => AccountSettingsV2GetResponseSchema.parse(await request('/v2/account/settings')),
+      fetchSettings: async () => accountSettingsV2Answer.parse(await request('/v2/account/settings')),
     } });
     await publishObservedSource(source.raw, source.version);
     return source;

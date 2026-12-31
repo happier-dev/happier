@@ -1,3 +1,4 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import type {
     ExecutionRunActionRequest,
     ExecutionRunActionResponse,
@@ -23,6 +24,7 @@ import {
     ExecutionRunGetResponseSchema,
     ExecutionRunListResponseSchema,
     ExecutionRunStartResponseSchema,
+    ExecutionRunWaitResultSchema,
     ExecutionRunSendResponseSchema,
     ExecutionRunStartFailureDetailsV1Schema,
     withExecutionRunStartFailureDetails,
@@ -355,7 +357,7 @@ export async function sessionExecutionRunStart(sessionId: string,
         });
         const errorResponse = readErrorResponseShape(response);
         if (errorResponse) return errorResponse;
-        const parsed = ExecutionRunStartResponseSchema.safeParse(response);
+        const parsed = answerReader(ExecutionRunStartResponseSchema).safeParse(response);
         if (!parsed.success) {
             return { ok: false, error: 'Unsupported response from session RPC' };
         }
@@ -476,7 +478,7 @@ export async function sessionExecutionRunList(
         const response = await readSessionExecutionRun('execution.run.list', sessionId, request, serverId, opts);
         const errorResponse = readErrorResponseShape(response);
         if (errorResponse) return errorResponse;
-        const parsed = ExecutionRunListResponseSchema.safeParse(response);
+        const parsed = answerReader(ExecutionRunListResponseSchema).safeParse(response);
         if (!parsed.success) {
             return { ok: false, error: 'Unsupported response from session RPC' };
         }
@@ -497,7 +499,7 @@ export async function sessionExecutionRunGet(
         const response = await readSessionExecutionRun('execution.run.get', sessionId, request, serverId, opts);
         const errorResponse = readErrorResponseShape(response);
         if (errorResponse) return errorResponse;
-        const parsed = ExecutionRunGetResponseSchema.safeParse(response);
+        const parsed = answerReader(ExecutionRunGetResponseSchema).safeParse(response);
         if (!parsed.success) {
             return { ok: false, error: 'Unsupported response from session RPC' };
         }
@@ -522,7 +524,9 @@ export async function sessionExecutionRunWait(
     try {
         const serverId = opts?.scope?.serverId ?? resolveExecutionRunSessionServerId(sessionId, opts?.serverId, 'read');
         if (!serverId) return createExecutionRunHomeUnavailableResult();
-        return await readSessionExecutionRun('execution.run.wait', sessionId, request, serverId, opts);
+        const response = await readSessionExecutionRun('execution.run.wait', sessionId, request, serverId, opts);
+        const parsed = answerReader(ExecutionRunWaitResultSchema).safeParse(response);
+        return parsed.success ? parsed.data : response;
     } catch (error) {
         return { ok: false, ...normalizeActionExecutorThrownError(error, 'execution.run.rpc') };
     }

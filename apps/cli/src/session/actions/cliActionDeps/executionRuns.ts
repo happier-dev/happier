@@ -1,3 +1,5 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { withStoredCredentialRecoveryHistory } from '@/api/client/storedCredentialRecoveryHistory';
 import { EXECUTION_RUN_ACTION_ACTION_ID_V1, EXECUTION_RUN_CANCEL_TURN_ACTION_ID_V1, EXECUTION_RUN_STREAM_CANCEL_ACTION_ID_V1, EXECUTION_RUN_STREAM_READ_ACTION_ID_V1, EXECUTION_RUN_STREAM_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { SESSION_DELETE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
@@ -823,6 +825,10 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
             : {}),
           ...(opts?.signal ? { signal: opts.signal } : {}),
         });
+        const actionId = isStart ? EXECUTION_RUN_START_ACTION_ID_V1 : requesterActionId;
+        const schema = actionId && getActionSpec(actionId).outputSchema;
+        const parsed = schema && answerReader(schema).safeParse(result);
+        if (parsed?.success) result = parsed.data;
       }
     } catch (error) {
       const unsupported = isPassiveRead ? readExecutionRunMissingMethodRefusal(error) : null;

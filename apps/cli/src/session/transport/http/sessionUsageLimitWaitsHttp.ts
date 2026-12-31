@@ -1,3 +1,4 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import {
   SESSION_USAGE_LIMIT_WAITS_PATH_V1,
   SessionUsageLimitWaitPageV1Schema,
@@ -7,6 +8,8 @@ import axios from '@/api/client/credentialAxios';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { configuration } from '@/configuration';
+
+const waitPageAnswer = answerReader(SessionUsageLimitWaitPageV1Schema);
 
 export async function fetchSessionUsageLimitWaits(input: Readonly<{
   token: string; signal: AbortSignal; sessionId?: string; cursor?: string;
@@ -19,5 +22,5 @@ export async function fetchSessionUsageLimitWaits(input: Readonly<{
     signal: input.signal,
     validateStatus: status => status === 200 || status === 404,
   });
-  return response.status === 404 ? null : SessionUsageLimitWaitPageV1Schema.parse(response.data);
+  return response.status === 404 ? null : waitPageAnswer.parse(response.data);
 }

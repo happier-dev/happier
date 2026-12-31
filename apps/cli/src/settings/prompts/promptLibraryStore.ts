@@ -1,3 +1,4 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { readHomeStackSkillHeadersV1 } from '@happier-dev/protocol/prompts/library/skills/convertStackSkillEntriesV1';
 import axios from '@/api/client/credentialAxios';
 import { recordPromptPreparationFailure } from '@/agent/prompts/library/homeReadPreparationError';
@@ -30,6 +31,12 @@ import type { ArtifactFolderActionPortV1 } from '@happier-dev/protocol/prompts/l
 
 import { isServerProfileHomeIdentity } from '@/server/serverProfiles';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+
+const promptRowsListAnswer = answerReader(PromptLibraryRowsListResponseV1Schema);
+const promptRowReadAnswer = answerReader(PromptLibraryRowReadResponseV1Schema);
+const promptRowMutationAnswer = answerReader(PromptLibraryRowMutationResponseV1Schema);
+const promptRowsInitializationAnswer = answerReader(PromptLibraryRowsInitializationResponseV1Schema);
+const accountSettingsV2Answer = answerReader(AccountSettingsV2GetResponseSchema);
 
 /** Captures the incumbent Home/Account/key lifetime, without a parallel Settings publication. */
 export function createCliPromptLibraryStore(input: Readonly<{
@@ -103,7 +110,7 @@ export function createCliPromptLibraryStore(input: Readonly<{
     return context;
   };
   const readRows = async (): Promise<ReturnType<typeof PromptLibraryRowsListResponseV1Schema.parse>> => {
-    try { return PromptLibraryRowsListResponseV1Schema.parse(await request(PROMPT_LIBRARY_ROWS_ROUTE_V1)); }
+    try { return promptRowsListAnswer.parse(await request(PROMPT_LIBRARY_ROWS_ROUTE_V1)); }
     catch (error) { recordPromptPreparationFailure('prompt-library.read', error); throw error; }
   };
   const preparePromptLibraryCatalog = async (onReady?: (catalog: PromptLibraryCatalogSnapshotV1) => void | Promise<void>,
@@ -214,7 +221,7 @@ export function createCliPromptLibraryStore(input: Readonly<{
     const context = await readStorageContext('identity');
     const source = await readAccountSettingsV2Raw({ credentials: input.credentials, signal: input.signal, deps: {
       resolveAccountSettingsWriteAuthority: async () => accountSettingsWriteAuthorityFromStorage(context),
-      fetchSettings: async () => AccountSettingsV2GetResponseSchema.parse(await request('/v2/account/settings')),
+      fetchSettings: async () => accountSettingsV2Answer.parse(await request('/v2/account/settings')),
     } });
     assertCurrent();
     await publishObservedSource(source.raw, source.version);
@@ -234,7 +241,7 @@ export function createCliPromptLibraryStore(input: Readonly<{
       await assertCredentialCurrent();
       const mutation = PromptLibraryRowMutationV1Schema.parse({ expectedRevision: value.expectedRevision, ...sealed,
         ...(value.sourceSettingsVersion === undefined ? {} : { sourceSettingsVersion: value.sourceSettingsVersion }) });
-      const response = PromptLibraryRowMutationResponseV1Schema.safeParse(await request(
+      const response = promptRowMutationAnswer.safeParse(await request(
         `${PROMPT_LIBRARY_ROWS_ROUTE_V1}/${encodeURIComponent(value.record.key)}`, mutation));
       if (!response.success) throw Object.assign(new Error('Prompt library mutation outcome is unknown'), { code: 'outcome_unknown' });
       if (response.data.status === 'updated') catalogReads.clear();
@@ -247,7 +254,7 @@ export function createCliPromptLibraryStore(input: Readonly<{
       for (const record of value.records) rows.push({ key: record.key, ...await sealRecord(context, record) });
       await assertCredentialCurrent();
       const initialization = PromptLibraryRowsInitializationV1Schema.parse({ sourceSettingsVersion: value.sourceSettingsVersion, rows });
-      const response = PromptLibraryRowsInitializationResponseV1Schema.safeParse(await request(PROMPT_LIBRARY_ROWS_ROUTE_V1, initialization));
+      const response = promptRowsInitializationAnswer.safeParse(await request(PROMPT_LIBRARY_ROWS_ROUTE_V1, initialization));
       if (!response.success) throw Object.assign(new Error('Prompt library initialization outcome is unknown'), { code: 'outcome_unknown' });
       if (response.data.status === 'updated') catalogReads.clear();
       return response.data;
@@ -290,7 +297,7 @@ export function createCliPromptLibraryStore(input: Readonly<{
     assertCurrent, readStorageContext, readPromptLibraryCatalog, readCatalog, readSourceSnapshot, writeRecord, readRows,
     /** Raw census reads never activate destinations or run retained-source maintenance. */
     readRow: async (key: PromptLibraryCatalogKeyV1): Promise<ReturnType<typeof PromptLibraryRowReadResponseV1Schema.parse>> =>
-      PromptLibraryRowReadResponseV1Schema.parse(await request(`${PROMPT_LIBRARY_ROWS_ROUTE_V1}/${encodeURIComponent(key)}`)),
+      promptRowReadAnswer.parse(await request(`${PROMPT_LIBRARY_ROWS_ROUTE_V1}/${encodeURIComponent(key)}`)),
     mutateRoleOverride: async (mutation: RoleOverrideMutationV1): Promise<void> => {
       // Resolve the publication owner before issuing effects, so withdrawal after the receipt is synchronous.
       const { refreshActivePromptLibraryCatalogAfterChange } = await import('./hydratePromptLibraryCatalog');

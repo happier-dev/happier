@@ -108,6 +108,7 @@ describe('rapid Account settings intents', () => {
         const favorite = { selection, reasoningEffort: 'high' };
         const opaque = { selection: { v: 99, ref: { future: true } } };
         let raw: Record<string, unknown> = {
+            futurePreference: { nested: true },
             favoriteModelSelectionsV1: [{ ...favorite, modelLabel: 'Previous name', addedAtMs: 5 }, opaque],
         };
         let version = 1;
@@ -115,7 +116,7 @@ describe('rapid Account settings intents', () => {
         let posts = 0;
         storage.setState({ settingsScope: scope, settingsVersion: null, settings: settingsParse({}) });
         harness.answer(serverId, '/v2/account/settings', { select: () => ({ body: {
-            content: { t: 'plain', v: raw }, version,
+            content: { t: 'plain', v: raw }, version, readHint: true,
         } }) });
         harness.answer(serverId, 'POST /v2/account/settings', { select: input => {
             const request = AccountSettingsV2UpdateRequestSchema.parse(input);
@@ -137,6 +138,7 @@ describe('rapid Account settings intents', () => {
         expect(posts).toBe(1);
         expect(raw).toMatchObject({ analyticsOptOut: true, favoriteModelSelectionsV1: [favorite, opaque] });
         expect(raw.favoriteModelSelectionsV1).toEqual([favorite, opaque]);
+        expect(raw.futurePreference).toEqual({ nested: true });
         await sync();
         expect(posts).toBe(1);
     });

@@ -1,3 +1,4 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { isProviderBatchActionRequestV1, isProviderModelLoadActionRequestV1 } from '@happier-dev/protocol/providers/providerActionsV1';
 import { PROVIDER_USAGE_REFRESH_ACTION_ID_V1 } from '@happier-dev/protocol/providers/providerActionIdsV1';
 import { fetchSessionById } from '@/session/transport/http/sessionsHttp';
@@ -215,6 +216,8 @@ import type { WorkflowRecoveryTrigger } from '@/daemon/workflows/recovery';
 import { runMachineReconnectPhase } from './reconnectPhase';
 import { recoverPendingFollowReceivers } from './recoverPendingFollowReceivers';
 
+const updateBodyReader = answerReader(UpdateBodySchema);
+
 function readAccountSettingsChangedHintVersion(update: unknown): number | null {
   if (!update || typeof update !== 'object') return null;
   const body = (update as { body?: unknown }).body;
@@ -234,7 +237,7 @@ function projectAutomationRunStateChangedHostEvent(
   isShuttingDown: () => boolean,
 ): boolean {
   if (!update || typeof update !== 'object') return false;
-  const body = UpdateBodySchema.safeParse((update as { body?: unknown }).body);
+  const body = updateBodyReader.safeParse((update as { body?: unknown }).body);
   if (!body.success || body.data.t !== 'automation-run-state-changed') return false;
   if (isShuttingDown()) return true;
   const payload = parseHostEventPayloadV1(
@@ -2562,7 +2565,7 @@ export async function bootstrapMachineSyncRuntime(
       }
     });
     connectedApiMachine.onUpdate((update) => {
-      const body = UpdateBodySchema.safeParse(update?.body);
+      const body = updateBodyReader.safeParse(update?.body);
       if (body.success && body.data.t === 'account-change' && !params.isShuttingDown()) {
         const receiptChange = body.data;
         const resolveReceiptOrigin = params.resolveCurrentMachineExecutionOriginContext

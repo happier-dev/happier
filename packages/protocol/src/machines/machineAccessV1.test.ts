@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import { encodeBase64 } from '../crypto/base64.js';
-import { MachineAccessGrantsListResponseV1Schema, AccessibleMachineAccessV1Schema, MachineAvailabilityDiagnosticV1Schema, MachineAccessGrantSetInputV1Schema, MachineAccessGrantStoredReadV1Schema, MachineAccessLossCustodyRequestV1Schema, MachineAccessLossCustodyResponseV1Schema, MachineAdmissionVerifyResponseV1Schema } from './machineAccessV1.js';
+import { MachineAccessGrantsListResultV1Reader, MachineAccessMutationResultV1Reader, MachineAccessRefusalV1Reader, MachineAccessGrantsListResponseV1Schema, AccessibleMachineAccessV1Schema, MachineAvailabilityDiagnosticV1Schema, MachineAccessGrantSetInputV1Schema, MachineAccessGrantStoredReadV1Schema, MachineAccessLossCustodyRequestV1Schema, MachineAccessLossCustodyResponseV1Schema, MachineAdmissionVerifyResponseV1Schema } from './machineAccessV1.js';
 import { normalizeWorkflowActionThrownError } from '../actions/executor/workflowAccountActions.js';
 import { requireMachineRequesterCustodyAccessV1, RESTRICTED_MACHINE_MESSAGE, RESTRICTED_MACHINE_REASON } from '../sessions/creation/requesterCustodyAccessV1.js';
 
@@ -156,5 +156,73 @@ describe('requester custody admission', () => {
         machine: { access, accessClass: 'full', kind: 'ephemeral_session_runner' } }))
         .rejects.toMatchObject({ code: 'access_denied' });
     }
+  });
+});
+
+describe('Machine access Home answers', () => {
+  const custodian = { accountId: 'owner', displayName: 'Owner' };
+  const principal = { kind: 'account', accountId: 'viewer' };
+  const access = { custodian, role: 'use', resourceMode: 'plain', accessState: 'ready', effectiveAccessClass: 'full' };
+  const grant = { machineId: 'machine', principal, level: 'view', accessClass: 'full' };
+  const audienceMember = { accountId: 'viewer', displayName: 'Viewer', readiness: 'ready', reason: null, canPrepareKeys: false };
+  const grantRow = { ...grant, display: { name: 'Viewer' }, readiness: 'ready', audience: [audienceMember],
+    removal: { losesAccessAccountIds: ['viewer'] } };
+  const ownAccessSource = { principal, displayName: 'Viewer', accessClass: 'full', selfRestricted: false };
+  const roster = { machineId: 'machine', custodian, machineAccessClass: 'full', access, canManage: false,
+    grants: [grantRow], ownDirectGrant: true, ownAccessSources: [ownAccessSource], currentRequesterDisplayIdentities: [custodian] };
+  const saved = { kind: 'saved', grant, readiness: 'ready', canPrepareKeys: false };
+  const refused = { kind: 'refused', code: 'access_denied' };
+  const extra = { futureDisplayField: true };
+
+  it.each([
+    ['roster', { ...roster, ...extra }],
+    ['custodian', { ...roster, custodian: { ...custodian, ...extra } }],
+    ['grant audience', { ...roster, grants: [{ ...grantRow, audience: [{ ...audienceMember, ...extra }] }] }],
+    ['own access source', { ...roster, ownAccessSources: [{ ...ownAccessSource, ...extra }] }],
+    ['requester display identity', { ...roster, currentRequesterDisplayIdentities: [{ ...custodian, ...extra }] }],
+  ])('reads an additive %s field while the Home producer stays strict', (_field, answer) => {
+    expect(MachineAccessGrantsListResponseV1Schema.parse(roster)).toEqual(roster);
+    expect(MachineAccessGrantsListResponseV1Schema.safeParse(answer).success).toBe(false);
+    expect(MachineAccessGrantsListResultV1Reader.parse(answer)).toEqual(roster);
+  });
+
+  it('reads an additive field on a saved grant', () => {
+    expect(MachineAccessMutationResultV1Reader.parse({ ...saved, grant: { ...grant, ...extra } })).toEqual(saved);
+  });
+
+  it('carries a known Home refusal with an additive field', () => {
+    expect(MachineAccessRefusalV1Reader.parse({ ...refused, ...extra })).toEqual(refused);
+    expect(MachineAccessGrantsListResultV1Reader.parse({ ...refused, ...extra })).toEqual(refused);
+    expect(MachineAccessMutationResultV1Reader.parse({ ...refused, ...extra })).toEqual(refused);
+  });
+
+  it.each([
+    ['role', { ...roster, access: { ...access, role: 'future_role' }, ...extra }],
+    ['access class', { ...roster, access: { ...access, effectiveAccessClass: 'future_class' }, ...extra }],
+    ['readiness', { ...roster, grants: [{ ...grantRow, readiness: 'future_readiness' }], ...extra }],
+    ['reason', { ...roster, grants: [{ ...grantRow, audience: [{ ...audienceMember, reason: 'future_reason' }] }], ...extra }],
+    ['principal kind', { ...roster, ownAccessSources: [{ ...ownAccessSource, principal: { ...principal, kind: 'future_principal' } }], ...extra }],
+    ['list result kind', { ...roster, kind: 'future_result', ...extra }],
+    ['refusal code alongside a roster', { ...roster, ...refused, code: 'future_refusal', ...extra }],
+  ])('refuses an unknown %s even with an additive field', (_fact, answer) => {
+    expect(MachineAccessGrantsListResultV1Reader.safeParse(answer).success).toBe(false);
+  });
+
+  it('reads a Group name with other additive fields and keeps its label envelope exact', () => {
+    const content = { t: 'plain', v: 'Group name' };
+    const label = { content, recipientEnvelope: null };
+    const groupName = { kind: 'available', label };
+    const source = { ...ownAccessSource, principal: { kind: 'group', teamId: 'team', groupId: 'group' }, groupName };
+    const answer = { ...roster, ownAccessSources: [source] };
+    expect(MachineAccessGrantsListResultV1Reader.parse({ ...answer, ...extra })).toEqual(answer);
+    expect(MachineAccessGrantsListResultV1Reader.safeParse({ ...answer, ...extra, ownAccessSources: [{
+      ...source, groupName: { ...groupName, label: { ...label, content: { ...content, ...extra } } },
+    }] }).success).toBe(false);
+  });
+
+  it('refuses an unknown mutation kind or Home refusal code', () => {
+    expect(MachineAccessMutationResultV1Reader.safeParse({ ...saved, kind: 'future_result', ...extra }).success).toBe(false);
+    expect(MachineAccessMutationResultV1Reader.safeParse({ ...refused, code: 'future_refusal', ...extra }).success).toBe(false);
+    expect(MachineAccessRefusalV1Reader.safeParse({ ...refused, code: 'future_refusal', ...extra }).success).toBe(false);
   });
 });

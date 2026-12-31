@@ -1,5 +1,6 @@
 import { SessionBotPausedAtV1Schema } from '../sessions/identity/sessionBotV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
+import { exactAnswerPart } from '../json/storedReadSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { hostedVoiceConversationChangedSchema } from '../voice/hostedVoice.js';
 import { PushTokensRemoteAlertProjectionV2Schema } from '../push/pushTokenRegistration.js';
@@ -44,7 +45,7 @@ import { AccessibleMachineAccessV1Schema } from '../machines/machineAccessV1.js'
 import { ManagedWakeTargetV1Schema } from '../machines/managed/managedIntentV1.js';
 import { DevcontainerChildProjectionV1Schema } from '../machines/managed/devcontainerV1.js';
 import { AccountEncryptionCurrentnessResponseSchema } from '../account/encryptionMode.js';
-import { SessionMessageV1Schema } from '../sessions/messages/sessionMessagesPageV1.js';
+import { SessionMessagePageRowV1Schema } from '../sessions/messages/sessionMessagesPageV1.js';
 import { SessionMessageObservationFactsV1Schema } from '../sessions/messages/sessionMessageObservationFactsV1.js';
 import { SessionUpdateBodySchema } from './sessionUpdate.js';
 import { ApiTokenEmbedConfigChangedV1Schema } from '../embed/embedConfigV1.js';
@@ -73,7 +74,7 @@ const VersionedStringSchema = lazyZodSchema(() => z.looseObject({
   version: z.number().check(z.int()),
 }));
 
-const DurableMessageUpdateMessageSchema = lazyZodSchema(() => z.extend(SessionMessageV1Schema, {
+const DurableMessageUpdateMessageSchema = lazyZodSchema(() => z.extend(SessionMessagePageRowV1Schema, {
   localId: z.nullable(z.string()), createdAt: TimestampMsSchema, updatedAt: TimestampMsSchema,
 }));
 const durableMessageUpdate = <T extends 'new-message' | 'message-updated'>(event: T) => z.discriminatedUnion('delivery', [
@@ -463,7 +464,7 @@ const SessionPersonalEventEphemeralBaseV1Schema = lazyZodSchema(() => z.strictOb
   eventId: z.string().check(z.minLength(1)),
 }));
 
-export const SessionPersonalEventEphemeralV1Schema = lazyZodSchema(() => z.discriminatedUnion('event', [
+export const SessionPersonalEventEphemeralV1Schema = exactAnswerPart(lazyZodSchema(() => z.discriminatedUnion('event', [
   (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(SessionPersonalEventEphemeralBaseV1Schema, { event: z.literal('ready'), occurrence: SettledSessionFinishedOccurrenceV1Schema })),
   (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(SessionPersonalEventEphemeralBaseV1Schema, { event: z.literal('directly_shared') })),
   (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(SessionPersonalEventEphemeralBaseV1Schema, { event: z.literal('assigned'), assignmentAutoFollowed: z.optional(z.boolean()) })),
@@ -475,7 +476,7 @@ export const SessionPersonalEventEphemeralV1Schema = lazyZodSchema(() => z.discr
   (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(SessionPersonalEventEphemeralBaseV1Schema, { event: z.literal('message'), message: ActivityMessageReferenceV2Schema,
     followEvent: z.optional(z.strictObject({ kind: z.enum(['goal_changed', 'update_posted']) })),
   })),
-]));
+])));
 
 export type SessionPersonalEventEphemeralV1 = z.infer<typeof SessionPersonalEventEphemeralV1Schema>;
 

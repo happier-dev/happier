@@ -1,3 +1,4 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { deriveSessionInputActionRequestAttributionV1, isFromAnotherPersonV1, type ActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { readParticipantRecipientRoutingIdentityV1 } from '@happier-dev/protocol/messages/structured/participantMessageV1';
 import { FILE_REVIEW_NOTE_KIND } from '@happier-dev/protocol/messages/structured/fileReviewNoteV1';
@@ -20,6 +21,7 @@ export type TypedSender = Readonly<{ person: ActionRequestAttributionV1 | null }
 export type StoredSender = Readonly<{ person?: ActionRequestAttributionV1 | null; relayed?: ActionRequestAttributionV1 }>;
 
 const STORED_PAGE_SIZE = 50;
+const sessionMessageAnswer = answerReader(SessionMessageV1Schema);
 
 function readRecordProperty(value: unknown, key: string): unknown {
   return value && typeof value === 'object' && Object.hasOwn(value, key) ? (value as Readonly<Record<string, unknown>>)[key] : undefined;
@@ -101,7 +103,7 @@ async function* readStoredInputs(params: StoredMessagesParams): AsyncGenerator<S
   for (;;) {
     const page = await fetchEncryptedTranscriptMessagesPage({ token, sessionId, scope: 'main', role: 'user', limit: STORED_PAGE_SIZE,
       ...(beforeSeq === undefined ? {} : { beforeSeq }), ...(signal ? { signal } : {}) });
-    for (const row of page.messages.map(message => SessionMessageV1Schema.parse(message)).sort((left, right) => right.seq - left.seq)) {
+    for (const row of page.messages.map(message => sessionMessageAnswer.parse(message)).sort((left, right) => right.seq - left.seq)) {
       // Home lists rows without a role beside the user's. Another person's receipt makes such a row their message.
       const sentByAnother = isSentByAnotherPerson(row.inputAdmissionReceipt, ownAccountId);
       if (row.sidechainId || row.messageRole !== 'user' && !sentByAnother) continue;

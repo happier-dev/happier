@@ -1,7 +1,8 @@
-import { Platform } from 'react-native';
-import { readAccountNameFromLegacyProfileV1 } from '@happier-dev/protocol/account/accountDisplayProfileV1';
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { AccountProfileResponseSchema } from '@happier-dev/protocol/account/profile';
 import { AccountModeDowngradeUnverifiedError, admitReportedAccountMode } from '@happier-dev/sync-client';
+import { Platform } from 'react-native';
+import { readAccountNameFromLegacyProfileV1 } from '@happier-dev/protocol/account/accountDisplayProfileV1';
 
 import { deletePushToken as deletePushTokenApi, fetchPushTokenRegistrationProjection, registerPushToken as registerPushTokenApi } from '@/sync/api/session/apiPush';
 import type { Encryption } from '@/sync/encryption/encryption';
@@ -82,6 +83,8 @@ import {
 } from '@/sync/api/account/accountProfileHttpCache';
 import { readHomeAccountDepartures } from '@/sync/runtime/orchestration/homeAccountChange';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
+
+const accountProfileAnswer = answerReader(AccountProfileResponseSchema);
 
 export { invalidateAccountProfileHttpCache };
 
@@ -445,7 +448,7 @@ async function parseAccountProfileResponse(response: Response, signal?: AbortSig
     }
     const data = await response.json();
     throwIfAborted(signal);
-    return AccountProfileResponseSchema.parse(data);
+    return accountProfileAnswer.parse(data);
 }
 
 /** Admission reads have their own lifetime and never publish a background profile snapshot. */

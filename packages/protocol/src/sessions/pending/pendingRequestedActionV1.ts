@@ -228,12 +228,20 @@ export const DEFAULT_PENDING_REQUESTED_ACTION_V1 = Object.freeze({
   kind: 'enqueue',
 } satisfies PendingRequestedActionV1);
 
+export class MalformedStoredPendingRequestedActionError extends Error {
+  constructor() {
+    super('Malformed non-null Pending requested action');
+    this.name = 'MalformedStoredPendingRequestedActionError';
+  }
+}
+
 export function normalizePendingRequestedActionV1(value: unknown, source: 'input' | 'stored' = 'input'): PendingRequestedActionV1 {
   if (value === null || value === undefined) {
     return DEFAULT_PENDING_REQUESTED_ACTION_V1;
   }
   const parsed = (source === 'stored' ? PendingRequestedActionV1StoredSchema : PendingRequestedActionV1Schema).safeParse(value);
   if (!parsed.success) {
+    if (source === 'stored') throw new MalformedStoredPendingRequestedActionError();
     throw new Error('Malformed non-null Pending requested action');
   }
   return parsed.data;

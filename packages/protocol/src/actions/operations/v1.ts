@@ -1,3 +1,4 @@
+import { exactAnswerPart } from '../../json/storedReadSchema.js';
 import { lazyDefinition, lazyZodSchema } from '../../lazyZodSchema.js';
 import { LocalServiceStartFailureDetailsV1Schema } from '../../local/services/launcher/v1.js';
 import { DeploymentReceiptSettlementFailureDetailsV1Schema, readDeploymentReceiptFailureCodeV1 } from '../../deployments/deploymentReceiptResultV1.js';
@@ -409,14 +410,14 @@ export const ProjectCommandAttachmentV1Schema = lazyZodSchema(() => z.strictObje
 export type ProjectCommandAttachmentV1 = Readonly<z.infer<typeof ProjectCommandAttachmentV1Schema>>;
 
 /** Existing managed installation decisions retain their exact displayed question. */
-export const ManagedMachineBootstrapApprovalPromptV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+export const ManagedMachineBootstrapApprovalPromptV1Schema = exactAnswerPart(lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('auth.approveRemoteProvisioning'), message: ActionOperationProgressLabelV1Schema }),
   z.strictObject({ kind: z.enum(['ssh.trustHost', 'ssh.replaceHostKey']), message: ActionOperationProgressLabelV1Schema,
     host: z.string().check(z.trim(), z.minLength(1)), keyType: z.nullable(z.string()),
     fingerprint: z.string().check(z.trim(), z.minLength(1)), existingFingerprint: z.nullable(z.string()),
   }),
   z.strictObject({ kind: z.literal('daemon.replaceRemoteBackgroundServices'), message: ActionOperationProgressLabelV1Schema }),
-]));
+])));
 /** Only nonsecret prompt identity is published; the password travels in the transient response. */
 export const ManagedMachineBootstrapEstablishPromptV1Schema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('administrator.establish'), promptId: ActionOperationIdentifierV1Schema,
@@ -893,12 +894,12 @@ export const ActionOperationRevisionEphemeralV1Schema: z.ZodMiniObject<{
 }, z.core.$strict> = lazyZodSchema(() => z.strictObject({
   type: z.literal(ACTION_OPERATION_REVISION_EPHEMERAL_EVENT_V1),
   machineId: ActionOperationIdentifierV1Schema,
-  content: z.discriminatedUnion('t', [
+  content: exactAnswerPart(z.discriminatedUnion('t', [
     z.strictObject({ t: z.literal('encrypted'), c: z.string().check(z.trim(), z.minLength(1)) }),
     z.strictObject({ t: z.literal('plain'), v: ActionOperationSnapshotV1Schema }),
     // A guest's operation on another Account's Machine began or stopped waiting for him: he reads it there himself.
     z.strictObject({ t: z.literal('waiting_changed'), accountId: ActionOperationIdentifierV1Schema, operationId: ActionOperationIdentifierV1Schema }),
-  ]),
+  ])),
 }));
 export type ActionOperationRevisionEphemeralV1 = Readonly<z.infer<typeof ActionOperationRevisionEphemeralV1Schema>>;
 

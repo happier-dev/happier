@@ -156,7 +156,7 @@ function createMaterializedPendingQueueUpdate(params: {
                 id: syntheticMessageId,
                 seq: message.seq,
                 content: message.content,
-                inputAdmissionReceipt: message.inputAdmissionReceipt,
+                ...(message.inputAdmissionReceipt === null ? {} : { inputAdmissionReceipt: message.inputAdmissionReceipt }),
                 localId: message.localId,
                 createdAt,
                 updatedAt,
@@ -908,6 +908,13 @@ export function createSessionClientInteractionApi(
             return { didMaterialize: false, result: { type: 'no_pending' } };
         }
         const materializedLocalId = materializeResult.message?.localId ?? materializeResult.localId ?? null;
+        if (materializeResult.message?.inputAdmissionReceiptUnreadable) {
+            if (!materializedLocalId || !await blockClaimedInput(materializedLocalId, 'invalid_prompt_text',
+                target ? { socket, recipient: target.recipient } : undefined)) {
+                return { didMaterialize: false, result: { type: 'retryable_transport', retryAfterMs: DEFAULT_MANAGED_CONNECTION_POLICY.backoffMinMs } };
+            }
+            return { didMaterialize: false, result: { type: 'no_pending' } };
+        }
         const sentAgain = !target && materializedLocalId !== null && blockedBeforeClaimLocalIds.includes(materializedLocalId);
         // The claim proves the blocked input was queued again, which ends its earlier custody.
         if (sentAgain) await deps.applyPendingCustodyDeliveryStatuses?.([materializedLocalId],

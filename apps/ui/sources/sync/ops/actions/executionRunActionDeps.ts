@@ -1,3 +1,4 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { EXECUTION_RUN_ACTION_ACTION_ID_V1, EXECUTION_RUN_CANCEL_TURN_ACTION_ID_V1, EXECUTION_RUN_ENSURE_ACTION_ID_V1, EXECUTION_RUN_SEND_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, isKeptRunContinuationActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { SESSION_DELETE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import { isSessionAccessRecipient } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
@@ -6,10 +7,10 @@ import { EXECUTION_RUN_GET_ACTION_ID_V1, EXECUTION_RUN_LIST_ACTION_ID_V1,
     EXECUTION_RUN_PERMISSION_RESPOND_ACTION_ID_V1, EXECUTION_RUN_STOP_ACTION_ID_V1, EXECUTION_RUN_WAIT_ACTION_ID_V1,
     isReviewRunStartActionIdV1, REVIEW_FOLLOW_UP_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1, SIDE_QUESTION_PROMOTE_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
 import { takeNamedReviewV1 } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
-import { bringsPersonSignInToFullMachineV1 } from '@happier-dev/protocol/actions/actionSpecs';
+import { bringsPersonSignInToFullMachineV1, getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { isPresentUserHostInvocation } from '@happier-dev/protocol/actions/invocationAuthority';
 import { describeExecutionRunTransportNextStep } from '@happier-dev/protocol/execution/runs/runPrimitives';
-import { ExecutionRunGetRequestSchema, ExecutionRunGetResponseSchema, withExecutionRunStartFailureDetails, type ExecutionRunGetResponse } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { ExecutionRunGetRequestSchema, ExecutionRunGetResponseSchema, ExecutionRunStartResponseSchema, withExecutionRunStartFailureDetails, type ExecutionRunGetResponse } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readActionFailureEnvelope, readConfirmedRpcForbiddenFailure } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
@@ -317,9 +318,12 @@ export function createUiExecutionRunActionDeps(
         opts: NonNullable<ExecutionRunOptions>) => {
         const machineId = resolveExactExecutionRunMachineId(null, opts);
         const restrictedGuest = account && machineId && isUiAccountActionForeignMachineRestricted(account, machineId);
-        return restrictedGuest || await holdsDetachedWorkKey(opts)
+        const response = restrictedGuest || await holdsDetachedWorkKey(opts)
             ? await requesterRunAction(actionId, { ...request, sessionId: null }, opts)
             : await callDetachedExecutionRunRpc(method, request, opts);
+        const schema = getActionSpec(actionId).outputSchema;
+        const parsed = schema && answerReader(schema).safeParse(response);
+        return parsed?.success ? parsed.data : response;
     };
     return {
         detachedSessionDelete: ({ input, context }) => withActionAccountRequestSignal(account, context.signal,
@@ -376,10 +380,12 @@ export function createUiExecutionRunActionDeps(
                 || request.intent === 'review' && await bringsReviewKey(sessionId, opts)
                 || !usesSessionSelection && await bringsAccount(sessionId, request, opts)) {
                 const { launchOrigin, ...input } = request;
-                return await requesterRunAction('execution.run.start', { ...input, sessionId,
+                const response = await requesterRunAction('execution.run.start', { ...input, sessionId,
                     ...(sessionId !== null && isExecutionRunDraftLaunchOriginV1(launchOrigin, sessionId)
                         ? { launchOrigin } : {}),
                 }, opts);
+                const parsed = answerReader(ExecutionRunStartResponseSchema).safeParse(response);
+                return parsed.success ? parsed.data : response;
             }
             let issued = false;
             const result = await sessionExecutionRunStart(sessionId, request, {
@@ -407,7 +413,7 @@ export function createUiExecutionRunActionDeps(
                 && await bringsReviewKey(sessionId, opts)) {
                 const result = await sessionExecutionRunGet(sessionId,
                     { runId: request.runId, includeLatestToolResult: false }, readOptions(opts));
-                const receipt = ExecutionRunGetResponseSchema.safeParse(result).data?.startEnvironmentReceipt;
+                const receipt = answerReader(ExecutionRunGetResponseSchema).safeParse(result).data?.startEnvironmentReceipt;
                 if (receipt) return await requesterRunAction(EXECUTION_RUN_SEND_ACTION_ID_V1, { ...request, sessionId }, opts, receipt);
             }
             return await sessionExecutionRunSend(sessionId, request, { serverId: opts.serverId, scope, signal: opts.signal });

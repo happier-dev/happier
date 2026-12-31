@@ -1,3 +1,4 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import axios from '@/api/client/credentialAxios';
 import { randomBytes } from 'node:crypto';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
@@ -21,6 +22,8 @@ import { normalizeCliAccountSettingsHistoryAfterTransfer } from '@/settings/acco
 import type { AcpCatalogCleanupV1 } from '@happier-dev/protocol/acp/catalog/catalogMutationsV1';
 import { AcpCatalogUnavailableError, requireReadyAcpCatalog } from './configured/resolveBackend';
 import { openAccountScopedStoredContentWithHistory } from '@happier-dev/protocol/crypto/accountScopedCipher';
+
+const accountSettingsV2Answer = answerReader(AccountSettingsV2GetResponseSchema);
 
 
 /** The existing Account custody supplies admission; the row is the sole ACP persistence owner. */
@@ -78,7 +81,7 @@ export function createCliAcpCatalogStore(input: Readonly<{
   const readSourceSnapshot = async (storage: Awaited<ReturnType<typeof readStorageContext>>) => {
     const source = await readAccountSettingsV2Raw({ credentials: input.credentials, signal: input.signal, deps: {
       resolveAccountSettingsWriteAuthority: async () => ({ mode: storage.mode, writePolicy: storage.admittedWritePolicy }),
-      fetchSettings: async () => AccountSettingsV2GetResponseSchema.parse(await request('/v2/account/settings')),
+      fetchSettings: async () => accountSettingsV2Answer.parse(await request('/v2/account/settings')),
     } });
     await admitCurrent();
     const incumbent = snapshot();

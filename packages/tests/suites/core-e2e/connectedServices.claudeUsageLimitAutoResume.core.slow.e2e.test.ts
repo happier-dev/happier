@@ -1,14 +1,22 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import { replaceTestDaemonWithoutStoppingSessions } from '../../src/testkit/daemon/daemon';
-import { EXECUTION_RUN_GET_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, EXECUTION_RUN_STOP_ACTION_ID_V1, EXECUTION_RUN_WAIT_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { WorkflowRunStartResultV1Schema, WorkflowRunGetResultV1Schema, WorkflowInvocationListResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { ExecutionRunGetResponseSchema, ExecutionRunStartResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { connectUiPersonActionClient, readUiBundledClaudeDeclaration } from '@happier-tests/ui-action-client';
 import { readFile, readdir, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1 as usageLimitActions } from '@happier-dev/protocol/actions/actionIds';
+import {
+  EXECUTION_RUN_GET_ACTION_ID_V1,
+  EXECUTION_RUN_START_ACTION_ID_V1,
+  EXECUTION_RUN_STOP_ACTION_ID_V1,
+  EXECUTION_RUN_WAIT_ACTION_ID_V1,
+  SESSION_MESSAGE_SEND_ACTION_ID_V1,
+  SESSION_STOP_ACTION_ID_V1,
+  SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1 as usageLimitActions,
+  type ActionId,
+} from '@happier-dev/protocol/actions/actionIds';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { ConnectedAccountServiceKeyIngressSchema, SessionUsageLimitRecoveryV1Schema } from '@happier-dev/protocol';
 
@@ -38,6 +46,8 @@ import {
 } from '../../../../apps/cli/src/daemon/connectedServices/continuation/continuationResumePrompt';
 import { readEncryptedAccountWritePolicy, upsertEncryptedAccountSettingsV2 } from '../../src/testkit/accountSettings';
 import { startFinJourneyFixture, type FinJourneyFixture } from '../../src/testkit/finJourney';
+import { readDaemonDiagnostics } from '../../src/testkit/daemon/daemon';
+import { describeNewerHomeRefusals } from '../../src/testkit/httpRequestRecordingProxy';
 import { daemonControlPostJson } from '../../src/testkit/daemon/controlServerClient';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { fetchMessagesSince, fetchSessionV2 } from '../../src/testkit/sessions';
@@ -63,6 +73,7 @@ import { connectedServiceRecoveryScopeKey } from '../../../../apps/cli/src/daemo
 // Only the Claude executable and OAuth service are boundary fixtures.
 const run = createRunDirs({ runLabel: 'core' });
 const providerAcceptTimeoutMs = 60_000;
+const limitPromptPrefix = 'CLAUDE_INTERRUPTED_WORK_';
 
 describe('core e2e: Claude due usage-limit continuation', () => {
   let fixture: (StartedConnectedServicesClaudeDaemonFixture & Readonly<{
@@ -90,7 +101,7 @@ describe('core e2e: Claude due usage-limit continuation', () => {
     }
   }, 60_000);
 
-  type LimitFixtureOptions = { resumePromptMode?: 'standard' | 'custom' | 'off'; resetDelayMs?: number; workflow?: boolean; interruptibleHome?: boolean };
+  type LimitFixtureOptions = { resumePromptMode?: 'standard' | 'custom' | 'off'; resetDelayMs?: number; workflow?: boolean; interruptibleHome?: boolean; newerHome?: boolean };
   async function prepareLimitedDaemon(options: LimitFixtureOptions) {
     const testDir = run.testDir(`claude-usage-limit-${randomUUID()}`);
     tokenServer = await startConnectedServiceRecoveryTokenServer({
@@ -103,9 +114,38 @@ describe('core e2e: Claude due usage-limit continuation', () => {
         expires_in: 3600, token_type: 'Bearer', scope: CLAUDE_CODE_E2E_OAUTH_SCOPE,
       } }),
     });
+    let simulateNewerHome = false;
+    const creationCases = [
+      ['organizationPlacement'],
+      ['launchWitness'],
+      ['organizationPlacement', 'launchWitness'],
+    ] as const;
+    let creationCase: typeof creationCases[number] | undefined;
+    const observedCreations: Array<{ sessionId: unknown; added: string[]; created: unknown }> = [];
     journey = await startFinJourneyFixture({
       interruptibleHome: options.interruptibleHome,
       testDir,
+      ...(options.newerHome ? { requestObservation: {
+        simulateNewerHome: () => simulateNewerHome,
+        captureUpgradedMessages: true,
+        rewriteResponseBody: {
+          when: ({ method, path }) => creationCase !== undefined && method === 'POST' && path === '/v1/sessions',
+          rewrite: (_request, body) => {
+            const answer = record(JSON.parse(body));
+            if (!answer?.session) return body;
+            const added: string[] = [];
+            for (const key of creationCase ?? []) {
+              const section = record(answer[key]);
+              if (section) {
+                section.zzNewField = true;
+                added.push(key);
+              }
+            }
+            observedCreations.push({ sessionId: record(answer.session)?.id, added, created: answer.created });
+            return JSON.stringify(answer);
+          },
+        },
+      } } : {}),
       serverEnv: {
         // These cases read the Session many times a second while they wait.
         HAPPIER_API_RATE_LIMITS_ENABLED: '0',
@@ -152,6 +192,7 @@ describe('core e2e: Claude due usage-limit continuation', () => {
       HAPPIER_E2E_FAKE_CLAUDE_LOG_FULL_STDIN: '1',
       HAPPIER_E2E_FAKE_CLAUDE_REQUIRE_NATIVE_OAUTH: '1',
       HAPPIER_E2E_FAKE_CLAUDE_SCENARIO: fakeClaudeScenario,
+      ...(options.newerHome ? { HAPPIER_E2E_FAKE_CLAUDE_LIMIT_PROMPT_PREFIX: limitPromptPrefix } : {}),
       HAPPIER_E2E_FAKE_CLAUDE_RESET_DELAY_MS: String(options.resetDelayMs ?? 10000),
       HAPPIER_E2E_FAKE_CLAUDE_CONTINUATION_ACCEPT_SIGNAL: `${fakeClaudeLogPath}.accept`,
       HAPPIER_E2E_FAKE_CLAUDE_CONTINUATION_ACCEPT_TIMEOUT_MS: String(providerAcceptTimeoutMs),
@@ -191,6 +232,24 @@ describe('core e2e: Claude due usage-limit continuation', () => {
     });
     const enrolledFixture = fixture;
     const spawnLimitedSession = () => spawnConnectedClaudeSession({ fixture: enrolledFixture, sessionId: randomUUID(), profileId: 'work' });
+    if (options.newerHome) {
+      // Only the two named sections are changed in these birth receipts.
+      for (const sections of creationCases) {
+        const before = observedCreations.length;
+        creationCase = sections;
+        const id = await spawnLimitedSession();
+        creationCase = undefined;
+        expect(observedCreations.slice(before), sections.join(' + ')).toEqual([
+          { sessionId: id, added: [...sections], created: true },
+        ]);
+        const listed = await daemonControlPostJson<{ children?: Array<{ happySessionId?: string }> }>({
+          port: enrolledFixture.daemonPort, path: '/list', controlToken: enrolledFixture.controlToken, body: {},
+        });
+        expect(listed.data.children?.filter(child => child.happySessionId === id), sections.join(' + ')).toHaveLength(1);
+      }
+      console.info('Newer Home creation: original Session ID and one start in each of 3 cases');
+      simulateNewerHome = true;
+    }
     return { testDir, account, home: journey, enrolled, daemonEnv, fakeClaudeLogPath, spawnLimitedSession };
   }
 
@@ -198,7 +257,8 @@ describe('core e2e: Claude due usage-limit continuation', () => {
     const prepared = await prepareLimitedDaemon(options);
     if (!fixture) throw new Error('Missing enrolled daemon');
     const sessionId = await prepared.spawnLimitedSession();
-    const initialPrompt = `CLAUDE_INTERRUPTED_WORK_${randomUUID()}`;
+    if (options.newerHome) await exerciseNewerHomeSession(sessionId, await prepared.account.executeFromEnrolledCli(prepared.enrolled));
+    const initialPrompt = `${limitPromptPrefix}${randomUUID()}`;
     const initialLocalId = randomUUID();
     const { crypto } = await readSessionContent(sessionId);
     const initialAdmission = await enqueuePendingQueueV2({
@@ -231,6 +291,84 @@ describe('core e2e: Claude due usage-limit continuation', () => {
     const child = listed.data.children?.find((item) => item.happySessionId === sessionId);
     if (typeof child?.pid !== 'number') throw new Error(`Missing healthy Claude runner: ${JSON.stringify(listed.data)}; faults=${JSON.stringify(await readFaultLog())}`);
     return { sessionId, initialPrompt, runnerPid: child.pid };
+  }
+
+  async function exerciseNewerHomeSession(
+    sessionId: string,
+    execute: Awaited<ReturnType<Awaited<ReturnType<FinJourneyFixture['createAccount']>>['executeFromEnrolledCli']>>,
+  ): Promise<void> {
+    async function sendAndReadReply(message: string) {
+      const before = (await fetchMessagesSince({
+        baseUrl: fixture!.serverBaseUrl, token: fixture!.auth.token, sessionId, afterSeq: 0,
+      })).at(-1)?.seq ?? 0;
+      const localId = randomUUID();
+      const send = await execute(SESSION_MESSAGE_SEND_ACTION_ID_V1, {
+        sessionId, message, localId, reply: 'none', requestedAction: { v: 1, kind: 'send_now' },
+      });
+      if (!send.ok) throw new Error(`Session send refused (${send.errorCode})`);
+      let submitted = false;
+      let reply = false;
+      let turnStatus: Awaited<ReturnType<typeof readSessionContent>>['session']['latestTurnStatus'] = null;
+      await waitFor(async () => {
+        const rows = await fetchMessagesSince({ baseUrl: fixture!.serverBaseUrl, token: fixture!.auth.token, sessionId, afterSeq: before });
+        const prompt = rows.find(row => row.localId === localId);
+        submitted = prompt !== undefined;
+        reply = prompt !== undefined && rows.some(row => row.seq > prompt.seq && row.messageRole === 'agent');
+        turnStatus = (await readSessionContent(sessionId)).session.latestTurnStatus;
+        return reply && turnStatus === 'completed';
+      }, { timeoutMs: 120_000, context: `Session received a reply to "${message}"` }).catch(async (cause: unknown) => {
+        const [prompts, issue] = await Promise.all([
+          promptsEndingWith(message).catch(() => []),
+          readSessionContent(sessionId).then(({ session }) => session.lastRuntimeIssue).catch(() => null),
+        ]);
+        const reason = issue && { code: issue.code, source: issue.source, phase: issue.failureCause?.phase };
+        throw new Error(`Session reply wait failed (submitted=${submitted}, providerReceivedPrompt=${prompts.length > 0}, reply=${reply}, turnStatus=${turnStatus}, issue=${JSON.stringify(reason)})`, { cause });
+      });
+    }
+    await sendAndReadReply('Answer in the newly created Session');
+    console.info('Newer Home: first reply');
+    const stop = await execute(SESSION_STOP_ACTION_ID_V1, { sessionId });
+    if (!stop.ok) throw new Error(`Session stop refused (${stop.errorCode})`);
+    await waitFor(async () => !(await readSessionContent(sessionId)).session.active,
+      { timeoutMs: 60_000, context: 'Session is inactive before waking by message' });
+    console.info('Newer Home: idle');
+    await sendAndReadReply('Wake the inactive Session and answer');
+    console.info('Newer Home: wake and reply');
+
+    const firstInputId = randomUUID();
+    const started = await execute(EXECUTION_RUN_START_ACTION_ID_V1, {
+      sessionId, intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+      modelSelection: null, connectedServices: null, permissionMode: 'read_only',
+      retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'request_response',
+      localInputId: firstInputId, instructions: 'Reply from the background Run.',
+    });
+    if (!started.ok) throw new Error(`Run start refused (${started.errorCode})`);
+    const runId = record(started.result)?.runId;
+    if (typeof runId !== 'string') throw new Error('Run start answer is missing runId');
+    console.info('Newer Home: Run start');
+    const address = { sessionId, runId };
+    async function readRunReply(localInputId: string) {
+      const read = await execute(EXECUTION_RUN_GET_ACTION_ID_V1, { ...address, waitForInputId: localInputId });
+      if (!read.ok) throw new Error(`Run input wait refused (${read.errorCode})`);
+      expect(read.result).toMatchObject({
+        run: { runId, status: 'running', inputTurns: { last: { state: 'completed', inputIds: [localInputId] } } },
+      });
+    }
+    await readRunReply(firstInputId);
+    const localInputId = randomUUID();
+    const sent = await execute(SESSION_MESSAGE_SEND_ACTION_ID_V1, {
+      sessionId, message: 'Answer the second Run input.', localId: localInputId, reply: 'none',
+      recipient: { kind: 'execution_run', runId }, requestedAction: { v: 1, kind: 'send_now' },
+    });
+    if (!sent.ok) throw new Error(`Run send refused (${sent.errorCode})`);
+    await readRunReply(localInputId);
+    console.info('Newer Home: Run send and input wait');
+    const stopped = await execute(EXECUTION_RUN_STOP_ACTION_ID_V1, address);
+    if (!stopped.ok) throw new Error(`Run stop refused (${stopped.errorCode})`);
+    const waited = await execute(EXECUTION_RUN_WAIT_ACTION_ID_V1, { ...address, condition: 'terminal', timeoutSeconds: 30 });
+    if (!waited.ok) throw new Error(`Run terminal wait refused (${waited.errorCode})`);
+    expect(waited.result).toMatchObject({ ok: true, status: 'cancelled' });
+    console.info('Newer Home: Run stop and terminal wait');
   }
 
   async function readIntent(sessionId: string) {
@@ -438,13 +576,33 @@ describe('core e2e: Claude due usage-limit continuation', () => {
     return { revisionA: snapshotA.credentialRevision, revisionB };
   }
 
-  it('settles the exact due Claude attempt after the accepted provider turn', async () => {
-    const { sessionId } = await startLimitedSession({ resetDelayMs: 30_000 });
-    const waiting = await readIntent(sessionId);
-    expect(waiting?.attemptId).toBeTruthy();
-    await expectContinued(sessionId);
-    expect((await readIntent(sessionId))?.attemptId).toBe(waiting?.attemptId);
-  }, 360_000);
+  it('settles the exact due Claude attempt after the accepted provider turn on a newer Home', async () => {
+    const collectRefusals = async () => {
+      if (!fixture) return [];
+      const logDir = resolve(fixture.daemonHomeDir, 'logs');
+      const [logs, names] = await Promise.all([readDaemonDiagnostics(fixture.daemon), readdir(logDir).catch(() => [])]);
+      const runnerLogs = await Promise.all(names.filter(name => name.endsWith('.log'))
+        .map(name => readFile(resolve(logDir, name), 'utf8').catch(() => '')));
+      return [...new Set([...Object.values(logs), ...runnerLogs]
+        .flatMap(log => log === null ? [] : describeNewerHomeRefusals(log)))];
+    };
+    try {
+      const { sessionId } = await startLimitedSession({ resetDelayMs: 30_000, newerHome: true });
+      const waiting = await readIntent(sessionId);
+      expect(waiting?.attemptId).toBeTruthy();
+      console.info('Newer Home: usage-limit wait');
+      await expectContinued(sessionId);
+      expect((await readIntent(sessionId))?.attemptId).toBe(waiting?.attemptId);
+      console.info('Newer Home: usage-limit resume');
+      expect(await collectRefusals(), 'Background service refused newer Home answers').toEqual([]);
+      expect(journey?.requestProxy?.upgradedMessages().some(packet => packet.includes('"zzNewField":true')),
+        'Fixture delivered an augmented WebSocket update over the Home proxy').toBe(true);
+    } catch (cause) {
+      const refusals = await collectRefusals();
+      if (refusals.length) throw new Error(`Background service refused newer Home answers:\n${refusals.join('\n')}`, { cause });
+      throw cause;
+    }
+  }, 600_000);
 
   it('continues the incumbent failed turn on revision A after the same quota account rotates to B', async () => {
     const { sessionId, initialPrompt, runnerPid } = await startLimitedSession({ resetDelayMs: 30_000 });

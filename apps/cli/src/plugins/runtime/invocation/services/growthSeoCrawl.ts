@@ -1,3 +1,4 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 
@@ -27,6 +28,8 @@ import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { createCliAutomationEncryptionResolver } from '@/session/actions/workflowTriggers';
 import { observeSessionSocketEvents } from '@/session/transport/socket/sessionSocketAgentState';
 import type { GrowthPlacementAccount } from './growthPlacement';
+
+const updateReader = answerReader(UpdateContainerSchema);
 
 async function waitForCrawlRun(
     token: string,
@@ -73,7 +76,7 @@ async function waitForCrawlRun(
                 onConnected: () => void refresh(),
                 onError: fail,
                 onUpdate(value) {
-                    const update = UpdateContainerSchema.safeParse(value);
+                    const update = updateReader.safeParse(value);
                     if (!update.success) return;
                     const body = update.data.body;
                     if (body.t === 'automation-run-updated' && body.runId === runId && isTerminalAutomationRunStateV3(body.state)) {

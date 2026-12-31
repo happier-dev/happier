@@ -2,7 +2,7 @@ import { sessionRuntimeScheduledWakesEqual } from '@happier-dev/protocol/session
 import { resolveLastViewedSessionSeq } from '@/sync/domains/session/readCursor/resolveLastViewedSessionSeq';
 import { notifyLocalServicePublicPreviewChange } from '@/sync/domains/local/services/publicPreview/changes';
 import { type SessionMessageObservationFactsV1} from '@happier-dev/protocol/sessions';
-import { type SessionMessageV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
+import { type SessionMessagePageRowV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import { clearStoppedRuntimePresence, didSessionRuntimeObservationRecover, readSessionFullPublicationUpdatedAt, sessionRuntimeObservations } from '@/sync/domains/session/sessionRuntimeObservation';
 import { resolveSessionViewerProjectionUpdate } from '@/sync/domains/session/readState/sessionViewer';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
@@ -173,7 +173,7 @@ function normalizeNonnegativeInt(value: unknown, fallback: number): number {
 
 type DurableMessageProjectionPatchPayload = Readonly<{
     updateData: ApiUpdateContainer;
-    rawMessage: SessionMessageObservationFactsV1 | SessionMessageV1 | undefined;
+    rawMessage: SessionMessageObservationFactsV1 | SessionMessagePageRowV1 | undefined;
     messageSeq: number | null;
 }>;
 
@@ -1126,7 +1126,7 @@ function applyCacheOnlySessionUpdateProjectionPatch(params: Readonly<{
 function applyCacheOnlyDurableMessageProjectionPatch(params: Readonly<{
     address: SessionAddress;
     updateData: ApiUpdateContainer;
-    rawMessage: SessionMessageObservationFactsV1 | SessionMessageV1 | undefined;
+    rawMessage: SessionMessageObservationFactsV1 | SessionMessagePageRowV1 | undefined;
     messageSeq: number | null;
     shouldContinue?: () => boolean;
 }>): boolean {

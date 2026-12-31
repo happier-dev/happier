@@ -48,7 +48,10 @@ it('reads the captured Account purpose and profile while the controller projecti
             content: { t: 'plain', v: { key: 'purposes', value: { v: 1, bindings: [] } } } } },
         '/v1/account/profile': { select: (_input, request) => {
             profileAccepts.push(new Headers(request.init?.headers).get('accept') ?? '');
-            return { body: { ...profileDefaults, id: 'account-a' } };
+            return { body: { ...profileDefaults, id: 'account-a', linkedProviders: [{
+                id: 'github', login: 'example', displayName: null, avatarUrl: null, profileUrl: null,
+                showOnProfile: false, displayHint: 'verified',
+            }] } };
         } },
     } });
     const account = await captureLazyActionAccountContext(scope.serverId, undefined, undefined, scope);

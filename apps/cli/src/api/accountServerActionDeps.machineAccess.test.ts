@@ -178,7 +178,7 @@ describe('Machine access headless Action transport', () => {
       expect(request.headers.authorization).toBe(`Bearer ${token}`);
       if (Object.keys(request.query as object).length === 0) return { ...response, access: legacyAccess };
       expect(request.query).toEqual({ includeAccessClass: '1' });
-      return { ...response, access: includeNewProjection ? { ...scopedAccess, futureReadFact: true } : scopedAccess };
+      return { ...response, custodian: includeNewProjection ? { ...custodian, futureDisplayField: true } : custodian, access: scopedAccess };
     });
     await app.ready();
     restore = installAxiosFastifyAdapter({ app, origin });

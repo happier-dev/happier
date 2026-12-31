@@ -1,3 +1,4 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import {
   SESSION_MANAGER_NOTICE_HTTP_PATH_V1,
   SessionManagerNoticeAcknowledgementV1Schema,
@@ -9,6 +10,8 @@ import axios from '@/api/client/credentialAxios';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { configuration } from '@/configuration';
+
+const noticePageAnswer = answerReader(SessionManagerPendingNoticesPageV1Schema);
 
 function noticeRequestOptions(token: string, signal: AbortSignal) {
   return {
@@ -27,7 +30,7 @@ export async function fetchPendingManagerNotices(input: Readonly<{
     params: { sessionId: input.sessionId, cursor: input.cursor },
     validateStatus: status => status === 200 || status === 404,
   });
-  return response.status === 404 ? null : SessionManagerPendingNoticesPageV1Schema.parse(response.data);
+  return response.status === 404 ? null : noticePageAnswer.parse(response.data);
 }
 
 export async function acknowledgePendingManagerNotice(input: Readonly<{

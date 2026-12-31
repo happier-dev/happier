@@ -30,7 +30,7 @@ import { ApprovalProfileIdV1Schema } from '../../actions/approvalProfileIdV1.js'
 import { BotTemplateDraftRefV1Schema } from '../../bots/templates/botTemplateV1.js';
 import { BotTemplateInstanceSchema } from '../../bots/templates/templateInstanceV1.js';
 import { AgentSessionToolPolicyShapeV1 } from '../../runtime/permissionIntentV1.js';
-import { createStoredReadSchema, defineStoredReadProjection } from '../../json/storedReadSchema.js';
+import { createStoredReadSchema, defineStoredReadProjection, exactAnswerPart } from '../../json/storedReadSchema.js';
 import { NonBlankOpaqueIdentifierSchema, readNonBlankOpaqueIdentifier } from '../../strings/opaqueIdentifier.js';
 import { findReasoningEffortOption } from '../../providers/catalog/reasoningEffort.js';
 import { z } from '../../zodRuntimePolicy.js';
@@ -168,7 +168,7 @@ export type SessionOwnerMetadataCiphertextV1 = z.infer<
   typeof SessionOwnerMetadataCiphertextV1Schema
 >;
 
-export const SessionOwnerMetadataEnvelopeV1Schema = lazyZodSchema(() => z.discriminatedUnion('t', [
+export const SessionOwnerMetadataEnvelopeV1Schema = exactAnswerPart(lazyZodSchema(() => z.discriminatedUnion('t', [
   z.strictObject({
     t: z.literal('plain'),
     v: z.lazy(() => SessionOwnerMetadataV1Schema),
@@ -180,7 +180,7 @@ export const SessionOwnerMetadataEnvelopeV1Schema = lazyZodSchema(() => z.discri
     if (!isSessionOwnerMetadataCiphertextV1(envelope.c)) return false;
     return true;
   }, { path: ['c'], message: 'Expected canonical Session owner-metadata ciphertext' })),
-]));
+])));
 
 export type SessionOwnerMetadataEnvelopeV1 = z.infer<
   typeof SessionOwnerMetadataEnvelopeV1Schema

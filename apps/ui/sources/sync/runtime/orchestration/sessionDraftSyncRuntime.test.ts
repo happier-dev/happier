@@ -82,7 +82,7 @@ describe('sessionDraftSyncRuntime', () => {
         // an unsupported earlier entry prevents durable progress, while later
         // pages still materialize through their real owners.
         const retainedHistory: ChangeEntry[] = [
-            { cursor: 1, kind: 'future-kind', entityId: 'blocked', changedAt: 1 },
+            { cursor: 1, kind: 'account', entityId: 'blocked', changedAt: 1, hint: { projectAccountRow: {} } },
             ...changes.map(change => ({ ...change, cursor: change.cursor + 1 })),
         ];
         let retainedCursor = '0';

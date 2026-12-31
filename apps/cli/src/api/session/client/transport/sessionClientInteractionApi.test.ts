@@ -1780,11 +1780,16 @@ describe('createSessionClientInteractionApi diagnostics', () => {
     expect(deliver.mock.calls[0]?.[0][quietClaimedFollowReport]).toBe(effectiveDelivery === 'next_turn' ? true : undefined);
   });
 
-  it('opens a protected encrypted row once during final readmission', async () => {
+  it.each(['known', 'additive', 'restricted'] as const)('reads a protected encrypted row during final readmission with a %s receipt', async receiptKind => {
     const socket = createSocketStub();
     const localId = 'owned-action-input';
     const ctx = { encryptionKey: new Uint8Array(32).fill(9), encryptionVariant: 'dataKey' as const };
-    const inputAdmissionReceipt = { v: 1 as const, issuer: 'authenticatedMachine' as const };
+    const inputAdmissionReceipt = { v: 1 as const, issuer: 'authenticatedMachine' as const,
+      callerInputConstraints: { models: null, permissionModes: ['default' as const] } };
+    const wireReceipt = receiptKind === 'restricted'
+      ? { ...inputAdmissionReceipt, callerInputConstraints: { models: null, permissionModes: ['future-mode'] } }
+      : receiptKind === 'additive' ? { ...inputAdmissionReceipt, futureDisplayLabel: 'Home receipt' }
+        : inputAdmissionReceipt;
     const request = { v: 1 as const, producer: 'sessionAction' as const, caller: { kind: 'host' as const },
       replyIntent: { mode: 'wait' as const }, permission: {} };
     const authority = settleSessionInputRequestV1({ request, inputAdmissionReceipt, currentSessionPermissionCeiling: 'default' });
@@ -1794,12 +1799,19 @@ describe('createSessionClientInteractionApi diagnostics', () => {
     } }) };
     axiosGetMock.mockResolvedValueOnce({ status: 200, data: { message: {
       id: 'owned-action-message', seq: 9, localId, messageRole: 'user', createdAt: 1000, updatedAt: 1000,
-      inputAdmissionReceipt, content,
+      inputAdmissionReceipt: wireReceipt, content,
     } } });
     socketAckMock.mockResolvedValueOnce({ v: 1, result: { status: 'alreadyAccepted', localId } });
     const api = createApi({ getSocket: () => socket as never, getStoredContentCryptoContext: () => ({ mode: 'e2ee', ctx }) });
     const open = vi.spyOn(sessionEncryption, 'openSessionMessageContent');
     try {
+      if (receiptKind === 'restricted') {
+        await expect(api.reconcileSessionInputForProviderDispatch({ localId, signal: new AbortController().signal }))
+          .rejects.toMatchObject({ code: 'session_input_admission_unavailable' });
+        expect(open).not.toHaveBeenCalled();
+        expect(socketAckMock).not.toHaveBeenCalled();
+        return;
+      }
       await expect(api.reconcileSessionInputForProviderDispatch({ localId, signal: new AbortController().signal }))
         .resolves.toBe('admitted');
       // A Home that keeps no message row answers only this explicit question with the claimed input.

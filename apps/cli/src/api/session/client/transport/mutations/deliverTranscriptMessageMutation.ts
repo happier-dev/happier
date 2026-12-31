@@ -11,6 +11,7 @@ import {
     SessionTranscriptObservationProvenanceV1Schema,
     type SessionTranscriptObservationAckV1,
 } from '@happier-dev/protocol/sessions/messages/transcriptObservationV1';
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { MessageAckResponseSchema } from '@happier-dev/protocol/updates';
 import type { SessionFollowTerminalAckFactsV1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
 import type { SessionClientConnectionContractResult } from '../sessionClientConnectionContract';
@@ -21,6 +22,9 @@ import type {
     SessionClientDurableMutationSocket,
     TranscriptMessageAppendMutationV1,
 } from './sessionClientDurableMutationTypes';
+
+const transcriptObservationAnswer = answerReader(SessionTranscriptObservationAckV1Schema);
+const transcriptObservationBatchAnswer = answerReader(SessionTranscriptObservationBatchAckV1Schema);
 
 export type TranscriptMessageMutationDeliveryResult =
     | Readonly<{ delivered: true; path: 'socket'; ack?: TranscriptMessageMutationDeliveryAck }>
@@ -104,7 +108,7 @@ function projectValidatedTranscriptObservationAck(
 }
 
 function readTranscriptObservationAck(raw: unknown, localId: string): TranscriptSocketDeliveryResult {
-    const parsed = SessionTranscriptObservationAckV1Schema.safeParse(raw);
+    const parsed = transcriptObservationAnswer.safeParse(raw);
     if (!parsed.success) return { status: 'failed' };
     return projectValidatedTranscriptObservationAck(parsed.data, localId);
 }
@@ -323,7 +327,7 @@ export async function deliverTranscriptMessageMutationBatch(params: Readonly<{
         logTranscriptDeliveryFailure(sessionId, members.length, error);
         return { sent: members.length, results: [{ delivered: false, reason: 'transcript_message_delivery_failed' }] };
     }
-    const parsed = SessionTranscriptObservationBatchAckV1Schema.safeParse(raw);
+    const parsed = transcriptObservationBatchAnswer.safeParse(raw);
     if (!parsed.success || parsed.data.ok !== true || parsed.data.acks.length === 0
         || parsed.data.acks.length > members.length) {
         const invalid = parsed.success && parsed.data.ok === false && parsed.data.error === 'invalid_observation';

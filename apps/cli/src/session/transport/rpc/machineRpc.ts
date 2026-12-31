@@ -1,3 +1,4 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import type { RequestOriginDeclaration } from '@happier-dev/protocol/telemetryRequestOrigin';
 import { loadMachineRowRecipientV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import type { MachineTargetNotCurrentReasonV1 } from '@happier-dev/protocol/machines/machineTargetNotCurrentReasonV1';
@@ -248,7 +249,7 @@ export async function dispatchRequesterSessionSpawnNewRpc(params: Readonly<{
       externalAction: { context: params.context, effectActionId: 'session.spawn_new',
         installationId: params.externalActionMachineInstallationId, privateKey: params.externalActionMachineRequestPrivateKey },
       ...(signal ? { signal } : {}) });
-    const result = SessionSpawnNewResultV1Schema.safeParse(reply);
+    const result = answerReader(SessionSpawnNewResultV1Schema).safeParse(reply);
     if (result.success) return { ok: true, result: result.data };
     const failure = readActionFailureEnvelope(reply) ?? readMachineActionRpcFailure(reply);
     return failure ? projectMachineActionRpcFailure(failure)
@@ -303,9 +304,9 @@ export async function dispatchRequesterSessionSpawnNewRpc(params: Readonly<{
     ...(params.context?.authority ? { authority: params.context.authority } : {}),
     ...(signal ? { signal } : {}) }).finally(() => endSignIn?.());
   if (!execution.ok) return execution;
-  const approval = ActionApprovalRequestCreatedResultSchema.safeParse(execution.result);
+  const approval = answerReader(ActionApprovalRequestCreatedResultSchema).safeParse(execution.result);
   if (approval.success) return { ...execution, result: approval.data };
-  const output = SessionSpawnNewMachineActionResultV1Schema.safeParse(execution.result);
+  const output = answerReader(SessionSpawnNewMachineActionResultV1Schema).safeParse(execution.result);
   return output.success ? { ok: true, result: readSessionSpawnNewActionResultV1(output.data) }
     : { ok: false, errorCode: 'invalid_action_transport_output', error: 'invalid_action_transport_output' };
 }

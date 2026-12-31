@@ -1,5 +1,5 @@
 import { classifySessionEventDelivery, type SessionMessageObservationFactsV1 } from '@happier-dev/protocol/sessions';
-import { type SessionMessageV1} from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
+import { type SessionMessagePageRowV1} from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import type { NormalizedMessage, RawMessageNormalizationSequenceState } from "@happier-dev/session-core/raw";
 import { applyTranscriptAccountActorMetadata, qualifyTranscriptAccountActor } from "@happier-dev/session-core/messages";
 import { isPossibleClaudeRelayedShellRow, normalizeAdmittedRawMessage, normalizeAdmittedRawMessageInSequence, normalizeRawMessage, normalizeRawMessageInSequence } from "@happier-dev/session-core/raw";
@@ -33,7 +33,7 @@ type SessionMessageEncryption = {
     decryptMessage: (message: any) => Promise<any>;
 };
 
-type SessionMessageObservation = SessionMessageV1 | SessionMessageObservationFactsV1;
+type SessionMessageObservation = SessionMessagePageRowV1 | SessionMessageObservationFactsV1;
 
 type SocketMessageTelemetryFields = Readonly<{
     encrypted: number;
@@ -166,7 +166,7 @@ type HandleSessionMessageSocketUpdateParams = {
      */
     onTranscriptSkippedDurableMessage?: (params: Readonly<{
         sessionId: string;
-        rawMessage: SessionMessageV1 | undefined;
+        rawMessage: SessionMessagePageRowV1 | undefined;
         updateType: 'new-message' | 'message-updated';
     }>) => void;
 };

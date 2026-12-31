@@ -2,6 +2,7 @@ import { deriveCliX25519PublicKey } from '@/api/encryption/native25519';
 import { createResourceDataKeyRead, type ResourceDataKeyHistory } from '@/api/encryption/resourceDataKeyRead';
 import axios from '@/api/client/credentialAxios';
 import { z } from 'zod/mini';
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { EXTERNAL_ACTION_HTTP_PROOF_HEADERS_V1 } from '@happier-dev/protocol/actions/externalActionHttpTransportV1';
 import { admitAccountWritePolicy, createAccountScopedCryptoMaterialSnapshotV1, type AccountScopedPredecessorHistorySource } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -329,11 +330,11 @@ export function createCliAccountKvCipher(
 }
 
 const storedItem = z.strictObject({ key: z.string(), value: z.string(), version: z.number().check(z.int(), z.nonnegative()) });
-const mutationResponse = z.discriminatedUnion('success', [
+const mutationResponseAnswer = answerReader(z.discriminatedUnion('success', [
   z.strictObject({ success: z.literal(true), results: z.array(z.strictObject({ key: z.string(), version: z.number().check(z.int(), z.nonnegative()) })) }),
   z.strictObject({ success: z.literal(false), errors: z.array(z.strictObject({ key: z.string(), error: z.literal('version-mismatch'),
     version: z.number().check(z.int(), z.minimum(-1)), value: z.nullable(z.string()) })) }),
-]);
+]));
 
 /** Account mode/fingerprint admission and opaque JSON/CAS, shared by CLI domain operations. */
 export function createCliAccountKvJsonTransport(params: CliAccountKvJsonTransportParams): ScmReviewedMarksJsonTransport {
@@ -381,7 +382,7 @@ export function createCliAccountKvJsonCollectionTransport(params: Omit<CliAccoun
       { headers: await headers({ method: 'POST', path: '/v1/kv', body }), validateStatus: () => true, ...(params.signal ? { signal: params.signal } : {}) });
     check();
     if (response.status !== 200 && response.status !== 409) throw accountKvHttpFailure(response, 'Account KV mutation failed');
-    return mutationResponse.parse(response.data);
+    return mutationResponseAnswer.parse(response.data);
   };
   const openRow = (row: { key: string; value: string | null; version: number }, admitted: Context) => openAccountKvJsonRow({
     row, cipher: createCliAccountKvCipher(admitted, params.readHistory), requireCurrent: check,

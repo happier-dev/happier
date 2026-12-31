@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { MachineAccessGrantsListResponseV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
+import { MachineAccessGrantsListResultV1Reader } from '@happier-dev/protocol/machines/machineAccessV1';
 import {
   AGENT_SIGN_IN_PREPARE_RPC_METHOD,
   AGENT_SIGN_IN_STATUS_RPC_METHOD,
@@ -72,8 +72,8 @@ async function resolveNativeSignInScope(
       return 'machineOwner';
 
     const raw = await deps?.readSignInMachineAccess?.(context.signal).catch(() => undefined);
-    const access = MachineAccessGrantsListResponseV1Schema.safeParse(raw);
-    if (!access.success || access.data.machineId !== admission.machineId
+    const access = MachineAccessGrantsListResultV1Reader.safeParse(raw);
+    if (!access.success || 'kind' in access.data || access.data.machineId !== admission.machineId
       || access.data.custodian.accountId !== admission.custodianAccountId
       || !access.data.canManage || access.data.access.accessState !== 'ready' || !access.data.currentRequesterDisplayIdentities)
       return 'machineOwner';

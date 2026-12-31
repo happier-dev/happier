@@ -1,3 +1,4 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { createExternalActionHeaderRefusalError } from '@/api/externalActionHeaderRefusal';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { createHash } from 'node:crypto';
@@ -6,13 +7,15 @@ import axios from '@/api/client/credentialAxios';
 import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
 import { createAuthenticationHttpStatusError, createHttpStatusError, isAuthenticationStatus, readServerRefusalCode } from '@/api/client/httpStatusError';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import { buildSessionMessagesPath, SessionMessagesPageV1Schema, SessionExternalShareableMessagesPageV1Schema, type SessionMessageV1, type SessionMessagePageActivityV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
+import { buildSessionMessagesPath, SessionExternalShareableMessagesPageV1Schema, type SessionMessagePageRowV1, type SessionMessagePageActivityV1, SessionMessagesPageV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import { isExternalShareableTranscriptWirePayloadWithinLimitV1 } from '@happier-dev/protocol/sessions/messages/sessionExternalShareableTranscriptV1';
 import type { ExternalShareableTranscriptSnapshotV1 } from '@happier-dev/protocol';
 import {
   createSessionTranscriptStoredContentUnavailableError,
   throwIfSessionTranscriptStoredContentUnavailableResponse,
 } from '@/api/session/sessionTranscriptStoredContentUnavailable';
+
+const sessionMessagesPageAnswer = answerReader(SessionMessagesPageV1Schema);
 
 export const DEFAULT_TRANSCRIPT_FETCH_TIMEOUT_MS = 10_000;
 // Released server-v0.2.1 caps each messages page at 500 rows.
@@ -70,6 +73,7 @@ export type RawTranscriptRow = Readonly<{
   surfaceItemReference?: unknown;
   externalShareableActor?: unknown;
   accountActor?: unknown;
+  inputAdmissionReceipt?: unknown;
 }>;
 
 export type FetchEncryptedTranscriptMessagesPageResult = Readonly<{
@@ -131,7 +135,7 @@ function readTranscriptResponseEtag(headers: unknown): string | null {
 
 export function fetchEncryptedTranscriptMessagesPage(
   params: FetchEncryptedTranscriptMessagesPageParams & Readonly<{ projection?: 'activity' | undefined }>,
-): Promise<Omit<FetchEncryptedTranscriptMessagesPageResult, 'messages'> & Readonly<{ messages: readonly SessionMessageV1[] }>>;
+): Promise<Omit<FetchEncryptedTranscriptMessagesPageResult, 'messages'> & Readonly<{ messages: readonly SessionMessagePageRowV1[] }>>;
 export function fetchEncryptedTranscriptMessagesPage(
   params: FetchEncryptedTranscriptMessagesPageParams,
 ): Promise<FetchEncryptedTranscriptMessagesPageResult>;
@@ -222,7 +226,7 @@ export async function fetchEncryptedTranscriptMessagesPage(params: FetchEncrypte
       }
       return result;
     }
-    const page = SessionMessagesPageV1Schema.safeParse(response.data);
+    const page = sessionMessagesPageAnswer.safeParse(response.data);
     if (!page.success || typeof page.data.hasMore !== 'boolean') throw createSessionTranscriptStoredContentUnavailableError();
     const nextBeforeSeq = page.data.nextBeforeSeq ?? null;
     const nextAfterSeq = page.data.nextAfterSeq ?? null;

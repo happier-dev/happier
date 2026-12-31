@@ -54,6 +54,8 @@ import { buildManualSessionCreationKey, readManualSessionSpawnOperation, readMan
 import { recordBugReportUserAction } from '@/utils/system/bugReportActionTrail';
 export { buildManualSessionCreationKey } from '@/sync/domains/session/spawn/manualSessionSpawnOperation';
 
+const sessionMessageAnswer = answerReader(SessionMessageV1Schema);
+
 export type StrictSessionSpawnNewInput = SessionSpawnNewTargetedAuthoringInputV2
     & Pick<SessionSpawnNewActionAuthoringInputV2, 'useOwnAccountForPurpose'> & Readonly<{
     creationKey: NonNullable<SessionSpawnNewInputV2['creationKey']>;
@@ -253,7 +255,7 @@ export async function executeSessionSpawnNewAction(
     if (isSessionSpawnNewHomeActionInputV2(input)) {
         const result = await execute('session.spawn_new', input, context);
         if (!result.ok) return result;
-        return { ok: true, result: SessionSpawnNewHomeActionSuccessV1Schema.parse(result.result) };
+        return { ok: true, result: answerReader(SessionSpawnNewHomeActionSuccessV1Schema).parse(result.result) };
     }
     const requestedTarget = input.executionTarget;
     const serverId = requestedTarget?.serverId ?? context.serverId;
@@ -272,7 +274,7 @@ export async function executeSessionSpawnNewAction(
     }), context);
     if (!result.ok) return qualifySessionSpawnNewActionResult(result, route);
     requireActionSuccess(result);
-    let spawn = readSessionSpawnNewActionResultV1(SessionSpawnNewMachineActionResultV1Schema.parse(result.result));
+    let spawn = readSessionSpawnNewActionResultV1(answerReader(SessionSpawnNewMachineActionResultV1Schema).parse(result.result));
     if (context.recoverScopedSessionStart && requestedTarget && spawn.type === 'pending'
         && spawn.outcome === 'accepted' && spawn.sessionId && !spawn.operation) {
         const { scope, userAttemptId } = context.recoverScopedSessionStart.attempt;
@@ -504,7 +506,7 @@ export function projectManualSessionSpawnOperationResult(
 ): SessionSpawnNewActionResult {
     if (operation.state === 'succeeded' || operation.state === 'failed' && operation.result !== undefined) {
         return qualifySessionSpawnNewActionResult({ ok: true,
-            result: readSessionSpawnNewActionResultV1(SessionSpawnNewMachineActionResultV1Schema.parse(operation.result)) }, executionTarget);
+            result: readSessionSpawnNewActionResultV1(answerReader(SessionSpawnNewMachineActionResultV1Schema).parse(operation.result)) }, executionTarget);
     }
     if (operation.state === 'failed') {
         const terminal = readActionOperationTerminalResultV1(operation);
@@ -615,7 +617,7 @@ async function reconcileManualSessionCreation(
                         undefined, { retry: 'none' });
                     if (receipt.ok) {
                         const body: unknown = await receipt.json();
-                        const message = SessionMessageV1Schema.safeParse(body && typeof body === 'object' && 'message' in body ? body.message : null);
+                        const message = sessionMessageAnswer.safeParse(body && typeof body === 'object' && 'message' in body ? body.message : null);
                         if (message.success && message.data.localId === custody.firstTurnLocalId && message.data.messageRole === 'user') {
                             initialInput = { status: 'alreadyAccepted', localId: custody.firstTurnLocalId };
                         }

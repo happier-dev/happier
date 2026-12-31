@@ -1,3 +1,4 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import type { SessionPendingWithdrawReasonV1 } from '@happier-dev/protocol/sessions/control/pendingWithdrawV1';
 import type { ActionRequiredAuthority } from '@happier-dev/protocol/actions/metadata';
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
@@ -26,10 +27,10 @@ import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/spawnSession';
 import { AGENT_CLI_MISSING_PREVIEW } from '@/packagedRuntime/managedTools/agentCliNotFoundError';
 import { normalizePendingRequestedActionV1, PendingRequestedActionV1Schema, PendingResetStartSetInputV1Schema, SessionPendingActionSetResultV1Schema, type PendingRequestedActionV1, type PendingResetStartBindingV1, type PendingResetStartSetInputV1, type SessionPendingActionSetResultV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { PendingProviderActionSchema } from '@happier-dev/protocol/sessions/pending/pendingProviderAction';
-import { SessionInputAdmissionReceiptV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { sessionInputAdmissionReceiptAnswer } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import type { SessionPendingEnqueueByMachineRequestV1 } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
 import { SESSION_PENDING_ADMISSION_SETTLEMENT_EVENT_V1, SessionPendingAdmissionSettlementRequestV1Schema, SessionPendingAdmissionSettlementResponseV1Schema } from '@happier-dev/protocol/sessions/messages/sessionPendingAdmissionSettlementV1';
-import { SESSION_PENDING_EXECUTION_RUN_MATERIALIZE_NEXT_EVENT_V2, SESSION_PENDING_EXECUTION_RUN_ACCEPTED_EVENT_V2, SESSION_PENDING_EXECUTION_RUN_BLOCK_EVENT_V2, SessionPendingExecutionRunMaterializeNextRequestV2Schema, SessionPendingExecutionRunMaterializeNextResponseV2Schema, SessionPendingExecutionRunAcceptedRequestV2Schema, SessionPendingExecutionRunAcceptedResponseV2Schema, SessionPendingExecutionRunBlockRequestV2Schema, SessionPendingExecutionRunBlockResponseV2Schema, SessionExecutionRunPendingEnqueueRequestV1Schema } from '@happier-dev/protocol/sessions/messages/sessionPendingExecutionRunMachineAdmissionV2';
+import { SESSION_PENDING_EXECUTION_RUN_MATERIALIZE_NEXT_EVENT_V2, SESSION_PENDING_EXECUTION_RUN_ACCEPTED_EVENT_V2, SESSION_PENDING_EXECUTION_RUN_BLOCK_EVENT_V2, SessionPendingExecutionRunMaterializeNextRequestV2Schema, SessionPendingExecutionRunAcceptedRequestV2Schema, SessionPendingExecutionRunBlockRequestV2Schema, SessionExecutionRunPendingEnqueueRequestV1Schema, sessionPendingExecutionRunMaterializeNextAnswer, materializedExecutionRunAuthorMatchesReceipt, SessionPendingExecutionRunAcceptedResponseV2Schema, SessionPendingExecutionRunBlockResponseV2Schema } from '@happier-dev/protocol/sessions/messages/sessionPendingExecutionRunMachineAdmissionV2';
 import { ParticipantExecutionRunRecipientRoutingIdentityV1Schema } from '@happier-dev/protocol/messages/structured/participantMessageV1';
 import { readPendingLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
 import { RetainedContextPendingMaterializeRequestV5Schema, type RetainedPendingContextV1 } from '@happier-dev/protocol/sessions/pending/retainedPendingContextV1';
@@ -41,6 +42,12 @@ import { readKnownPendingQueueState, type KnownPendingQueueState } from './pendi
 import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
 import { PendingActivationAuthorizationV1Schema, PendingActivationHoldReasonV1Schema, PendingMessageWithdrawOutcomeV1Schema, type PendingActivationHoldReasonV1 } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
 import { PENDING_RESET_START_RECEIVERS_PATH_V1, PENDING_RESET_STARTS_READ_BATCH_PATH, PendingResetStartReceiversV1Schema, PendingResetStartsReadBatchInputV1Schema, PendingResetStartsReadInputV1Schema, PendingResetStartsReadResultV1Schema, type PendingResetStartsReadInputV1, type PendingResetStartsReadResultV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
+
+const pendingAcceptedAnswer = answerReader(AcceptedPendingSettlementResponseV1Schema);
+const pendingAdmissionAnswer = answerReader(SessionPendingAdmissionSettlementResponseV1Schema);
+const pendingRunAcceptedAnswer = answerReader(SessionPendingExecutionRunAcceptedResponseV2Schema);
+const pendingRunBlockAnswer = answerReader(SessionPendingExecutionRunBlockResponseV2Schema);
+const runRecipientAnswer = answerReader(ParticipantExecutionRunRecipientRoutingIdentityV1Schema);
 
 export type PendingMaterializationDeliveryTiming = 'after_foreground_ready' | 'after_runtime_idle';
 
@@ -216,6 +223,7 @@ export type PendingQueueMaterializedMessage = {
     requestedAction: ReturnType<typeof normalizePendingRequestedActionV1>;
     providerAction: PendingProviderAction | null;
     inputAdmissionReceipt: SessionInputAdmissionReceiptV1 | null;
+    inputAdmissionReceiptUnreadable?: true;
     /** Home's own fact: this message was refused, and a person sent it again. */
     sentAgainAfterRefusal?: true;
     deliveryState?: PendingMaterializationDeliveryState | null;
@@ -735,9 +743,9 @@ function parseMaterializedMessage(value: unknown): PendingQueueMaterializedMessa
     const localId = readPendingLocalId(record.localId);
     const parsedRole = nullable(SessionMessageRoleSchema).safeParse(record.messageRole ?? null);
     const parsedContent = SessionMessageContentSchema.safeParse(record.content);
-    const parsedInputAdmissionReceipt = SessionInputAdmissionReceiptV1Schema.safeParse(
-        record.inputAdmissionReceipt,
-    );
+    const parsedInputAdmissionReceipt = record.inputAdmissionReceipt == null
+        ? null
+        : sessionInputAdmissionReceiptAnswer.safeParse(record.inputAdmissionReceipt);
     const deliveryState = parseDeliveryState(record.deliveryState);
     const parsedProviderAction = PendingProviderActionSchema.safeParse(record.providerAction);
     return {
@@ -748,11 +756,10 @@ function parseMaterializedMessage(value: unknown): PendingQueueMaterializedMessa
         content: parsedContent.success ? parsedContent.data : null,
         createdAt: parseMaterializedMessageTimestamp(record.createdAt),
         updatedAt: parseMaterializedMessageTimestamp(record.updatedAt),
-        requestedAction: normalizePendingRequestedActionV1(record.requestedAction),
+        requestedAction: normalizePendingRequestedActionV1(record.requestedAction, 'stored'),
         providerAction: parsedProviderAction.success ? parsedProviderAction.data : null,
-        inputAdmissionReceipt: parsedInputAdmissionReceipt.success
-            ? parsedInputAdmissionReceipt.data
-            : null,
+        inputAdmissionReceipt: parsedInputAdmissionReceipt?.success ? parsedInputAdmissionReceipt.data : null,
+        ...(parsedInputAdmissionReceipt?.success === false ? { inputAdmissionReceiptUnreadable: true } : {}),
         ...(record.sentAgainAfterRefusal === true ? { sentAgainAfterRefusal: true as const } : {}),
         deliveryState: deliveryState.deliveryState,
         ...(deliveryState.malformed ? { deliveryStateMalformed: true } : {}),
@@ -1095,12 +1102,12 @@ export async function readPendingQueueV2ActivationCandidateFromServer(params: {
         const record = row as Record<string, unknown>;
         if (readPendingLocalId(record.localId) !== params.requestId) continue;
         const messageRole = SessionMessageRoleSchema.safeParse(record.messageRole);
-        const requestedAction = normalizePendingRequestedActionV1(record.requestedAction);
+        const requestedAction = normalizePendingRequestedActionV1(record.requestedAction, 'stored');
         const deliveryStatus = readPendingDeliveryStatusFromRecord(record);
         if (!messageRole.success || messageRole.data !== 'user') return { status: 'ineligible' };
         if (deliveryStatus.status === 'queued') {
             return { status: 'eligible', authorAccountId: readNonBlankOpaqueIdentifier(record.authorAccountId), requestedAction,
-                ...(ParticipantExecutionRunRecipientRoutingIdentityV1Schema.safeParse(record.recipient).success
+                ...(runRecipientAnswer.safeParse(record.recipient).success
                     ? { targetsExecutionRun: true as const } : {}),
                 startAskedByOwner: record.startAskedByOwner === true, sentWithLimitedAccess: record.sentWithLimitedAccess === true,
                 personMessageAt: readPendingPersonMessageAt(record),
@@ -1255,7 +1262,7 @@ export async function listPendingQueueV2DeliveryStatusesFromServer(params: {
             ...(params.signal ? { signal: params.signal } : {}),
         }))?.data) as { pending?: unknown; recipient?: unknown } | null | undefined;
     if (recipient) {
-        const echoedRecipient = ParticipantExecutionRunRecipientRoutingIdentityV1Schema.safeParse(data?.recipient);
+        const echoedRecipient = runRecipientAnswer.safeParse(data?.recipient);
         if (!echoedRecipient.success || echoedRecipient.data.runId !== recipient.runId) {
             throw new Error('Target pending status recipient mismatch');
         }
@@ -1566,7 +1573,7 @@ export async function resolveAcceptedPendingQueueV2Delivery(params: {
             ...(params.localCommandFailure ? { localCommandFailure: params.localCommandFailure } : {}),
         }),
     });
-    const parsed = AcceptedPendingSettlementResponseV1Schema.safeParse(raw);
+    const parsed = pendingAcceptedAnswer.safeParse(raw);
     if (!parsed.success) throw new Error('Invalid pending delivery accepted settlement acknowledgement');
     return readAcceptedPendingSettlementResult(parsed.data, localId);
 }
@@ -1611,7 +1618,7 @@ export async function materializeNextPendingExecutionRunMessage(params: Omit<Ses
             socket, event: SESSION_PENDING_EXECUTION_RUN_MATERIALIZE_NEXT_EVENT_V2, payload: request,
             timeoutMs: null, signal,
         });
-        const parsed = SessionPendingExecutionRunMaterializeNextResponseV2Schema.safeParse(raw);
+        const parsed = sessionPendingExecutionRunMaterializeNextAnswer.safeParse(raw);
         if (!parsed.success) {
             throw addPendingQueueMaterializationTransportDiagnostic(new Error('Invalid target pending acknowledgement'), 'malformed_ack');
         }
@@ -1627,7 +1634,8 @@ export async function materializeNextPendingExecutionRunMessage(params: Omit<Ses
             throw addPendingQueueMaterializationTransportDiagnostic(new Error('Target pending identity mismatch'), 'malformed_ack');
         }
         const message = result.didMaterialize ? readMaterializedMessageFromAck(result) : null;
-        if (result.didMaterialize && (!message?.localId || !message.content || !message.providerAction)) {
+        if (result.didMaterialize && (!message?.localId || !message.content || !message.providerAction
+            || !materializedExecutionRunAuthorMatchesReceipt(result.authorAccountId, message.inputAdmissionReceipt))) {
             throw addPendingQueueMaterializationTransportDiagnostic(new Error('Invalid target pending input'), 'malformed_ack');
         }
         return {
@@ -1655,7 +1663,7 @@ export async function resolveAcceptedPendingExecutionRunDelivery(params: Omit<Se
     const request = SessionPendingExecutionRunAcceptedRequestV2Schema.parse({ v: 2, ...input });
     const raw = await emitSocketWithAck({ socket, event: SESSION_PENDING_EXECUTION_RUN_ACCEPTED_EVENT_V2,
         payload: request, timeoutMs: null, signal });
-    const response = SessionPendingExecutionRunAcceptedResponseV2Schema.parse(raw);
+    const response = pendingRunAcceptedAnswer.parse(raw);
     if (response.recipient.runId !== request.recipient.runId || response.sidechainId !== request.sidechainId) {
         throw new Error('Target pending settlement identity mismatch');
     }
@@ -1670,7 +1678,7 @@ export async function blockPendingExecutionRunDelivery(params: Omit<SessionPendi
     const request = SessionPendingExecutionRunBlockRequestV2Schema.parse({ v: 2, ...input });
     const raw = await emitSocketWithAck({ socket, event: SESSION_PENDING_EXECUTION_RUN_BLOCK_EVENT_V2,
         payload: request, timeoutMs: null, signal });
-    const response = SessionPendingExecutionRunBlockResponseV2Schema.parse(raw);
+    const response = pendingRunBlockAnswer.parse(raw);
     if (response.recipient.runId !== request.recipient.runId || response.localId !== request.localId) {
         throw new Error('Target pending block identity mismatch');
     }
@@ -1698,7 +1706,7 @@ export async function settlePendingQueueV2Admission(params: Readonly<{
         signal: params.signal,
         payload: request,
     });
-    return SessionPendingAdmissionSettlementResponseV1Schema.parse(raw).result;
+    return pendingAdmissionAnswer.parse(raw).result;
 }
 
 export async function blockPendingQueueV2Delivery(params: {

@@ -1,3 +1,4 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import type { Encryption } from '@/sync/encryption/encryption';
 import { HappyError } from '@/utils/errors/errors';
@@ -7,6 +8,8 @@ import { AccountSettingsV2GetResponseSchema, ACCOUNT_SETTINGS_REMOTE_ALERT_POLIC
 import { PushTokensRemoteAlertProjectionV2Schema, type PushTokensRemoteAlertProjectionV2 } from '@happier-dev/protocol/push/pushTokenRegistration';
 import type { AccountScopedCiphertextFormat } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import type { AccountSettingsStoredContentEnvelope } from '@happier-dev/protocol/account/settings/accountSettingsStoredContentEnvelope';
+
+const accountSettingsV2Answer = answerReader(AccountSettingsV2GetResponseSchema);
 
 /**
  * Shared Account Settings baseline read seam.
@@ -68,7 +71,7 @@ export async function fetchSettingsV2Content(params: Readonly<{
     }
 
     const data: unknown = await response.json();
-    const parsed = AccountSettingsV2GetResponseSchema.safeParse(data);
+    const parsed = accountSettingsV2Answer.safeParse(data);
     if (!parsed.success) {
         throw new Error('Failed to parse account settings v2 response');
     }

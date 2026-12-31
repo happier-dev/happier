@@ -1,4 +1,4 @@
-import type { SessionMessageV1, SessionMessagesPageV1} from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
+import type { SessionMessagePageRowV1, SessionMessagesPageV1} from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import type { SessionMessageRole } from '@happier-dev/protocol/sessions/messages/sessionMessageRole';
 import { fetchSessionMessagesPage } from '@happier-dev/sync-client';
 import type { DecryptOptions } from '@/sync/encryption/encryptor';
@@ -41,7 +41,7 @@ import {
 } from "@happier-dev/session-core/transcript";
 
 export type SessionMessagesEncryption = {
-    decryptMessages: (messages: SessionMessageV1[], options?: DecryptOptions, onOpenedToolOutput?: OnOpenedToolOutput) => Promise<Array<DecryptedSessionMessage | null>>;
+    decryptMessages: (messages: SessionMessagePageRowV1[], options?: DecryptOptions, onOpenedToolOutput?: OnOpenedToolOutput) => Promise<Array<DecryptedSessionMessage | null>>;
 };
 
 export type SessionMessagesEncryptionMode = 'e2ee' | 'plain';
@@ -304,7 +304,7 @@ async function decryptMessagesInBatchesWithTelemetry(
     purpose: MessagePagePurpose,
     direction: MessagePageDirection,
     encryption: SessionMessagesEncryption,
-    messages: SessionMessageV1[],
+    messages: SessionMessagePageRowV1[],
     options: MessageDecryptBatchOptions & Pick<DecryptOptions, 'onAuthenticationFailure'> & Pick<SessionMessagesPageOptions, 'isCurrent' | 'isHistoricalSessionDemandCurrent' | 'signal' | 'onOpenedToolOutput'>,
 ): Promise<Array<DecryptedSessionMessage | null>> {
     const batchSize = resolveMessageDecryptBatchSize(direction, options);
@@ -350,7 +350,7 @@ function measureMessageNormalization<T>(
 
 async function decryptMessagesInBatches(
     encryption: SessionMessagesEncryption,
-    messages: SessionMessageV1[],
+    messages: SessionMessagePageRowV1[],
     options: MessageDecryptBatchOptions & Pick<DecryptOptions, 'onAuthenticationFailure'> & Pick<SessionMessagesPageOptions, 'isCurrent' | 'isHistoricalSessionDemandCurrent' | 'signal' | 'onOpenedToolOutput'>,
     batchSize: number,
 ): Promise<Array<DecryptedSessionMessage | null>> {
@@ -360,7 +360,7 @@ async function decryptMessagesInBatches(
         onAuthenticationFailure: (index) => options.onAuthenticationFailure?.(start + index),
         ...(options.isHistoricalSessionDemandCurrent?.() ? { historicalSessionDemand: true, signal: options.signal } : {}),
     });
-    const readBatch = (batch: SessionMessageV1[], start: number) => options.onOpenedToolOutput
+    const readBatch = (batch: SessionMessagePageRowV1[], start: number) => options.onOpenedToolOutput
         ? encryption.decryptMessages(batch, readOptions(start), options.onOpenedToolOutput)
         : encryption.decryptMessages(batch, readOptions(start));
     if (batchSize >= messages.length) return readBatch(messages, 0);
@@ -397,9 +397,9 @@ function resolvePageSidechainId(params: Readonly<{
 }
 
 function orderedMessagesForDirection(
-    messages: readonly SessionMessageV1[],
+    messages: readonly SessionMessagePageRowV1[],
     direction: MessagePageDirection,
-): SessionMessageV1[] {
+): SessionMessagePageRowV1[] {
     return direction === 'newer' ? [...messages] : [...messages].reverse();
 }
 
@@ -515,8 +515,8 @@ async function applySessionMessagesPage(
     // decrypt leaves an orphan empty map behind.
     const existingMessages = params.sessionReceivedMessages.get(params.sessionId);
 
-    const messagesToDecrypt: SessionMessageV1[] = [];
-    const metadataOnlyRows: SessionMessageV1[] = [];
+    const messagesToDecrypt: SessionMessagePageRowV1[] = [];
+    const metadataOnlyRows: SessionMessagePageRowV1[] = [];
     for (const msg of orderedMessagesForDirection(data.messages, params.page.direction)) {
         if (
             params.messageIds
@@ -547,7 +547,7 @@ async function applySessionMessagesPage(
     }
     recordMessageDedupeTelemetry(params.purpose, data.messages.length, messagesToDecrypt.length);
 
-    const authenticationFailures: SessionMessageV1[] = [];
+    const authenticationFailures: SessionMessagePageRowV1[] = [];
     let decryptedMessages: Array<DecryptedSessionMessage | null>;
     try {
         decryptedMessages = await decryptMessagesInBatchesWithTelemetry(
@@ -752,7 +752,7 @@ async function applySessionMessagesPage(
     }
 
     const sessionReceivedAfterApply = params.sessionReceivedMessages.get(params.sessionId);
-    const isUnresolvedRowCurrent = (message: SessionMessageV1) => isSessionMessageRowCurrent({
+    const isUnresolvedRowCurrent = (message: SessionMessagePageRowV1) => isSessionMessageRowCurrent({
         existingUpdatedAt: sessionReceivedAfterApply?.get(message.id),
         incomingUpdatedAt: message.updatedAt ?? message.createdAt,
         isAuthoritativeUpdate: params.authoritativeUpdateMessageIds?.has(message.id) === true,

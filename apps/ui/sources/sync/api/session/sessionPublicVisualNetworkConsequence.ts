@@ -1,3 +1,4 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { fetchSessionMessagesPage, openSessionStoredContent, type SessionStoredContentContext } from '@happier-dev/sync-client';
 import { readPublishedSessionVisualMessages, type PublishedSessionVisualMessage } from '@happier-dev/session-core/transcript';
 import { SessionExternalShareableMessagesPageV1Schema, SessionMessagesPageV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
@@ -17,6 +18,8 @@ import { captureEncryptionGenerationCurrentness } from '@/sync/encryption/encryp
 
 import { readPublicLinkPreparationSnapshot } from './sessionAccessApi';
 import type { HistoricalSessionSharingError } from './sessionAccessHttpFailure';
+
+const sessionMessagesPageAnswer = answerReader(SessionMessagesPageV1Schema);
 
 export type SessionPublicVisualNetworkConsequence = Readonly<{ status: 'ready'; visualCount: number; networkVisualCount: number;
     policies: readonly UiSurfaceNetworkPolicyV1[] }> | Readonly<{ status: 'unavailable'; failure?: HistoricalSessionSharingError }>;
@@ -68,7 +71,7 @@ export async function readSessionPublicVisualNetworkConsequence(options: Readonl
                     }, onParse: () => {
                         const published = SessionExternalShareableMessagesPageV1Schema.parse(rawPage);
                         if (published.publicationBlocked) throw new Error('Public transcript publication incomplete');
-                        return SessionMessagesPageV1Schema.parse(published);
+                        return sessionMessagesPageAnswer.parse(published);
                     } });
                 for (const message of page.messages) {
                     // Omission means the producer did not prove reference availability;

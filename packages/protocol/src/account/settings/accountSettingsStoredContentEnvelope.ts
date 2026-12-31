@@ -1,3 +1,4 @@
+import { exactAnswerPart } from '../../json/storedReadSchema.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 
@@ -47,7 +48,7 @@ const AccountSettingsPlainDocumentWriteSchema = lazyZodSchema(() => AccountSetti
     }
   })));
 
-export const AccountSettingsStoredContentEnvelopeSchema = lazyZodSchema(() => z.discriminatedUnion('t', [
+export const AccountSettingsStoredContentEnvelopeSchema = exactAnswerPart(lazyZodSchema(() => z.discriminatedUnion('t', [
   z.object({
     t: z.literal('plain'),
     v: AccountSettingsPersistedObjectSchema,
@@ -56,7 +57,7 @@ export const AccountSettingsStoredContentEnvelopeSchema = lazyZodSchema(() => z.
     t: z.literal('encrypted'),
     c: z.string().check(z.minLength(1)),
   }),
-]));
+])));
 
 /**
  * The V2 write path enforces its derived ciphertext ceiling. Reads retain the

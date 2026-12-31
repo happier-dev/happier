@@ -1,3 +1,5 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
+import { ACCOUNT_MODE_DOWNGRADE_UNVERIFIED, AccountModeDowngradeUnverifiedError, callSocketRpc, isAccountModeDowngradeUnverifiedError, isSocketIoAckTimeoutError, markRpcRequestDisposition, type RpcRequestDisposition, type SocketRpcContent } from '@happier-dev/sync-client';
 import { readDaemonStartLimitReachedAt } from '@/daemon/service/readDaemonStartLimitReachedAt';
 import { MACHINE_POOL_PRESSURE_CHANGE_EVENT_V1, MACHINE_POOL_PRESSURE_WATCH_EVENT_V1, MachinePoolPressureWatchV1Schema, machinePoolPressurePolicyKeyV1, type MachinePoolPressureWatchV1 } from '@happier-dev/protocol/machines/pools/v1';
 import { MACHINE_AUTOMATIC_RESTART_EVENT_V1, type MachineAutomaticRestartReportV1 } from '@happier-dev/protocol/machines/maintenanceWindowV1';
@@ -57,7 +59,7 @@ import { readDiscussionChangeHintV1 } from '@happier-dev/protocol/discussions';
 import { DISCUSSION_AGENT_POST_EVENT_V1, DiscussionMachinePublicationV2Schema,
     DiscussionAgentApprovedReplayResponseV1Schema, type DiscussionAgentPostPublicationV1,
     type DiscussionAgentPostResponseV1, type DiscussionWorkflowPostPublicationV1 } from '@happier-dev/protocol/discussions/api';
-import { SESSION_PENDING_RESET_START_RELEASE_EVENT_V1, PendingResetStartReleaseRequestV1Schema, PendingResetStartReleaseResponseV1Schema, SESSION_PENDING_TIMED_RESET_STARTS_READ_EVENT_V1, TimedPendingResetStartsReadRequestV1Schema, TimedPendingResetStartsReadResponseV1Schema, type PendingResetStartBindingV1, type TimedPendingResetStartV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
+import { MalformedStoredPendingRequestedActionError, SESSION_PENDING_RESET_START_RELEASE_EVENT_V1, PendingResetStartReleaseRequestV1Schema, PendingResetStartReleaseResponseV1Schema, SESSION_PENDING_TIMED_RESET_STARTS_READ_EVENT_V1, TimedPendingResetStartsReadRequestV1Schema, TimedPendingResetStartsReadResponseV1Schema, type PendingResetStartBindingV1, type TimedPendingResetStartV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { createMachineDaemonStatePublication, projectMachineDaemonRunningState } from './machine/machineDaemonStatePublication';
 import { projectMachineSetupAppliedObservation, projectMachineSetupUpdatesObservation } from './machine/machineSetupObservation';
 import { projectMachineMetadataChange, publishMachineMetadataOnce, publishMachineMetadataUpdate, readOpenedMachineMetadataSnapshot, type MachineMetadataChange } from './machine/machineMetadataPublication';
@@ -208,7 +210,6 @@ import { SESSION_MESSAGE_REPLY_MUTATE_EVENT_V1, SessionMessageReplyMachineMutati
 import { recoverSessionMessageRepliesForMachine } from '@/session/services/sessionMessageReply';
 
 import { MachineMetadata, DaemonState, Machine, Update, UpdateMachineBody } from './types';
-import { ACCOUNT_MODE_DOWNGRADE_UNVERIFIED, AccountModeDowngradeUnverifiedError, callSocketRpc, isAccountModeDowngradeUnverifiedError, isSocketIoAckTimeoutError, markRpcRequestDisposition, type RpcRequestDisposition, type SocketRpcContent } from '@happier-dev/sync-client';
 import type { SessionActionRpcTransport } from '@/session/actions/createCliActionDeps';
 import { readRpcErrorCode, RPC_ERROR_CODES, RPC_ERROR_MESSAGES } from '@happier-dev/protocol/rpcErrors';
 import { readMachineActionRpcResult } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
@@ -514,6 +515,10 @@ import type { SessionInputEnqueueResultV1 } from '@happier-dev/protocol/sessions
 import { ACCOUNT_STORED_CONTENT_SESSION_SPAWN_PLACEMENT_ORIGIN_PROTOCOL_VERSION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
 
 import { createActionOperationSnapshotPublisher, emitActionOperationSnapshotV1 } from './machine/actionOperationSnapshotPublisher';
+
+const machineMaintenanceAnswer = answerReader(MachineMaintenanceGetResultV1Schema);
+const pendingActivationHintAnswer = answerReader(SessionPendingActivationCoalescedHintV1Schema);
+const machineBatchAnswer = answerReader(MachineReadBatchResponseV1Schema);
 export { createActionOperationSnapshotPublisher, emitActionOperationSnapshotV1 } from './machine/actionOperationSnapshotPublisher';
 
 export type AccountSettingsVersionHintSource = 'changes' | 'cursor-gone' | 'page-limit';
@@ -2228,7 +2233,7 @@ export class ApiMachineClient {
                     timeout: configuration.sessionControlHttpTimeoutMs, signal,
                 });
             if (!await isCurrent()) return;
-            const { results } = MachineReadBatchResponseV1Schema.parse(response.data);
+            const { results } = machineBatchAnswer.parse(response.data);
             const [{ prepareMachineAccessKeyEnvelopes }, { runSessionDataKeyPreparationDetached }] = await Promise.all([
                 import('./machineAccessGrantEnvelopeHost'),
                 import('@happier-dev/protocol/sessions/encryption/sessionDataKeyPreparationPass'),
@@ -5281,7 +5286,8 @@ export class ApiMachineClient {
             try {
                 await Promise.resolve(listener(hint));
             } catch (error) {
-                if (hint.source === 'changes') throw error;
+                // Keep unreadable stored rows in custody while other Sessions advance.
+                if (hint.source === 'changes' && !(error instanceof MalformedStoredPendingRequestedActionError)) throw error;
                 logger.warn('[API MACHINE] Pending session activation listener failed; Pending custody retained', {
                     sessionId: hint.sessionId,
                     requestId: hint.requestId,
@@ -7349,7 +7355,7 @@ export class ApiMachineClient {
             { machineId: this.machine.id }, {
                 headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), Authorization: `Bearer ${this.token}` },
                 timeout: configuration.sessionControlHttpTimeoutMs, signal,
-            }).then(response => MachineMaintenanceGetResultV1Schema.parse(response.data).policy);
+            }).then(response => machineMaintenanceAnswer.parse(response.data).policy);
         this.maintenancePolicy = reading;
         reading.catch(() => { if (this.maintenancePolicy === reading) this.maintenancePolicy = null; });
         return reading;
@@ -9395,7 +9401,7 @@ export class ApiMachineClient {
                         || readAuthoritativeSessionDeletionChangeV1(change)) return [];
                     const hint = asRecord(change.hint);
                     if (!hint) return [];
-                    const retained = SessionPendingActivationCoalescedHintV1Schema.safeParse(hint.pendingActivationHint);
+                    const retained = pendingActivationHintAnswer.safeParse(hint.pendingActivationHint);
                     if (retained.success && (retained.data.afterCursor <= after || retained.data.afterCursor > change.cursor)) return [];
                     const requestId = retained.success ? retained.data.requestId.trim()
                         : typeof hint.pendingActivationRequestId === 'string' ? hint.pendingActivationRequestId.trim() : '';

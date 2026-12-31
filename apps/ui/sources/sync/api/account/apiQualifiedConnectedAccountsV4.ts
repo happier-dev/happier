@@ -4,6 +4,7 @@ import { QualifiedConnectedAccountRefSchema, type QualifiedConnectedAccountRef }
 import { encodeQualifiedConnectedAccountV4StructuredQueryValue } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4QueryCodec';
 import { buildQualifiedConnectedAccountGroupMutationRequestV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountGroupRequestsV4';
 import type { ProtocolComposableSchema } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import type { z } from 'zod/mini';
 
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
@@ -42,6 +43,7 @@ export type QualifiedConnectedAccountReadOptions = Readonly<{
 }>;
 
 const QUALIFIED_CONNECTED_ACCOUNTS_CACHE_NAMESPACE = 'qualified-connected-accounts-v4';
+const qualifiedAccountListAnswer = answerReader(QualifiedConnectedAccountListResponseV4Schema);
 
 async function readQualifiedSnapshot<T>(params: Readonly<{
   credentials: AuthCredentials;
@@ -220,7 +222,7 @@ export async function listQualifiedConnectedAccountsV4(
   return await readQualifiedSnapshot({
     credentials,
     path: `/v4/connect/qualified/accounts?${structuredQuery('service', QualifiedConnectedAccountServiceRefSchema, service)}`,
-    parse: value => QualifiedConnectedAccountListResponseV4Schema.parse(value),
+    parse: qualifiedAccountListAnswer.parse,
     ...options,
   });
 }

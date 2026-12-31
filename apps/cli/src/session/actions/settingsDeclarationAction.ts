@@ -2,6 +2,7 @@ import {
   changeQuietReportChoice, describeQuietReportChoice, HELPER_QUIET_REPORT_SETTING_ANCHOR, HELPER_QUIET_REPORT_SETTING_ID,
   executeLeveledTeamSettingDeclaration, executeQuietReportHomeSetting, executeQuietReportProjectSetting, prepareQuietReportSettingIntent, readQuietReportAccountChoice, readQuietReportHomeContext,
 } from '@happier-dev/protocol/actions/settings/settingsDeclarations';
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { getSettingsDeclarationCatalogV1, readSettingsCatalogDeclarationV1 } from '@happier-dev/protocol/actions/settings/settingsDeclarationCatalog';
 import { projectSettingsDeclarationDescriptorV1, projectSettingsDeclarationDiscoveryV1 } from '@happier-dev/protocol/actions/settings/settingsDeclarationDiscovery';
 import { createSettingsCatalogSearch, readSettingsCatalogLabel, readSettingsCatalogSearchText } from '@happier-dev/protocol/actions/settings/settingsCatalogSearch';
@@ -57,6 +58,8 @@ import { MachineTerminalHostSettingKeySchema, MachineTerminalHostSettingChangeSc
 import { MachineOfflineAlertSettingKeySchema, MachineOfflineAlertSettingChangeSchema,
   readMachineOfflineAlertSetting, buildMachineOfflineAlertSettingMutation } from '@happier-dev/protocol/actions/settings/machineOfflineAlertSetting';
 import { readMachinePreferenceSettingBinding } from '@happier-dev/protocol/actions/settings/machinePreferenceSettingBindings';
+
+const accountSettingsV2Answer = answerReader(AccountSettingsV2GetResponseSchema);
 
 const refuse = (errorCode: string) => ({ ok: false as const, errorCode, error: errorCode });
 class RejectedSettingMutation extends Error {
@@ -123,7 +126,7 @@ async function createApiTokenSettingsAccountReader(authorization: ExternalAction
       const path = '/v2/account/settings';
       const current = await readAccountSettingsV2Raw({ credentials: { token: '', encryption: custody.encryption }, ...(signal ? { signal } : {}), deps: {
         resolveAccountEncryptionMode: async () => mode,
-        fetchSettings: async () => AccountSettingsV2GetResponseSchema.parse((await axios.get(`${http.serverHttpBaseUrl}${path}`, {
+        fetchSettings: async () => accountSettingsV2Answer.parse((await axios.get(`${http.serverHttpBaseUrl}${path}`, {
           headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), ...await signedHeaders(signal, { method: 'GET', path }) },
           ...(signal ? { signal } : {}) })).data),
       } });

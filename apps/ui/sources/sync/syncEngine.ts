@@ -16394,13 +16394,6 @@ class Sync {
                         kind: blockedChange?.kind ?? null,
                         entityId: blockedChange?.entityId ?? null,
                     });
-	                    if (blockedReason === 'unsupported-kind') {
-	                        syncReliabilityTelemetry.recordCritical('sync.changes.unsupportedKind', {
-	                            cursor: blockedCursor,
-	                            kind: blockedChange?.kind ?? null,
-	                            entityId: blockedChange?.entityId ?? null,
-	                        });
-	                    }
 	                },
 	                onSnapshotBaseCursorFetchFailed: ({ trigger, fallbackCursor, error }) => {
 	                    syncReliabilityTelemetry.recordCritical('sync.cursor.snapshotBaseFetchFailed', {

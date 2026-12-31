@@ -42,6 +42,7 @@ import { deriveManagedDevcontainerChildProjectionV1 } from '@happier-dev/protoco
 import { ManagedEnrollmentFullCorrelationV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { readSessionCreationInitialTriggerError } from './session/sessionCreationInitialTriggerError';
 import { pickSessionCreateOriginFields } from '@/session/shared/sessionCreateOrigin';
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { SessionBirthLaunchWitnessV1Schema } from '@happier-dev/protocol/sessions/creation/sessionBirthLaunchWitnessV1';
 import { V2SessionRecordSchema } from '@happier-dev/protocol/sessions/control/contract';
 import { RESTRICTED_SESSION_TRANSPORT_SCOPE_MISMATCH } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
@@ -402,6 +403,11 @@ type SessionCreationOptions = import('@happier-dev/protocol').SessionCreateOrigi
 
 type PendingSessionBirthObservation = Required<Pick<Parameters<typeof resolveSessionCreateEncryptionMode>[0],
   'acceptedOfflineAccountMode' | 'accountEncryptionCurrentness' | 'serverFeaturesSnapshot'>>;
+const managerAnswer = answerReader(SessionManagerV1Schema);
+const originAnswer = answerReader(SessionAwarenessOriginV1Schema);
+const organizationPlacementAnswer = answerReader(SessionOrganizationPlacementV1Schema);
+const launchWitnessAnswer = answerReader(SessionBirthLaunchWitnessV1Schema);
+const sessionRecordAnswer = answerReader(V2SessionRecordSchema);
 
 export class ApiClient {
 
@@ -1010,9 +1016,9 @@ export class ApiClient {
             raw, desiredSessionEncryptionMode, !acceptedOffline && response.data.created === false,
           );
           assertSessionEncryptionModeAllowedByEffectiveClientRequirement(sessionEncryptionMode);
-          const manager = SessionManagerV1Schema.safeParse(raw.manager);
-          const origin = SessionAwarenessOriginV1Schema.safeParse(raw.origin);
-          const parsedOrganizationPlacement = SessionOrganizationPlacementV1Schema.safeParse(
+          const manager = managerAnswer.safeParse(raw.manager);
+          const origin = originAnswer.safeParse(raw.origin);
+          const parsedOrganizationPlacement = organizationPlacementAnswer.safeParse(
             response.data.organizationPlacement,
           );
           const sessionCreationOutcome = typeof response.data.created === 'boolean'
@@ -1026,12 +1032,12 @@ export class ApiClient {
           if (opts.requestLaunchWitness && sessionCreationOutcome?.disposition === 'created'
             && response.data.launchWitness !== undefined) {
             const { accountEncryptionMode, acceptedTeamCredentialBinding, pendingExecutionRunIds, projectKey } =
-              SessionBirthLaunchWitnessV1Schema.parse(response.data.launchWitness);
+              launchWitnessAnswer.parse(response.data.launchWitness);
             launchWitness = {
               accountEncryptionMode,
               ownerReadAuthority: { serverHttpBaseUrl: serverBaseUrl, tokenHash: hashCommittedLaunchBearer(this.credential.token) },
               ...(accountEncryptionCurrentness.mode === accountEncryptionMode ? { accountEncryptionCurrentness } : {}),
-              rawSession: V2SessionRecordSchema.parse({ ...raw, acceptedTeamCredentialBinding, pendingExecutionRunIds, projectKey }),
+              rawSession: sessionRecordAnswer.parse({ ...raw, acceptedTeamCredentialBinding, pendingExecutionRunIds, projectKey }),
             };
           }
           const machineAccessBindingCommittedFor = response.data.created === true

@@ -300,6 +300,15 @@ describe('session input admission metadata', () => {
     remoteApprovalMaxScope: 'session',
   } as const;
 
+  it('keeps a refusal with added answer fields without widening admission', () => {
+    const receipt = { status: 'rejected', code: 'session_input_cancelled' };
+    const reply = { ...receipt, displayHint: 'cancelled' };
+    expect(protocol.readSessionComposerMessageAdmission(reply)).toEqual({
+      kind: 'unaccepted', code: receipt.code, receipt,
+    });
+    expect(protocol.SessionInputAdmissionResultV1Schema.safeParse(reply).success).toBe(false);
+  });
+
   it('classifies exact pre-effect cancellation as a strict admission rejection', () => {
     expect(protocol.SessionInputAdmissionResultV1Schema.parse({
       status: 'rejected',

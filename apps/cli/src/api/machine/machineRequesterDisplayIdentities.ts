@@ -1,10 +1,10 @@
-import { MachineAccessGrantsListResponseV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
+import { MachineAccessGrantsListResultV1Reader } from '@happier-dev/protocol/machines/machineAccessV1';
 
 type MachineAccessTarget = Readonly<{ machineId: string; custodianAccountId: string }>;
 
 function readManagedMachineAccess(raw: unknown, target: MachineAccessTarget) {
-    const parsed = MachineAccessGrantsListResponseV1Schema.safeParse(raw);
-    return parsed.success && parsed.data.machineId === target.machineId && parsed.data.custodian.accountId === target.custodianAccountId
+    const parsed = MachineAccessGrantsListResultV1Reader.safeParse(raw);
+    return parsed.success && !('kind' in parsed.data) && parsed.data.machineId === target.machineId && parsed.data.custodian.accountId === target.custodianAccountId
         && parsed.data.canManage && parsed.data.access.accessState === 'ready' ? parsed.data : null;
 }
 

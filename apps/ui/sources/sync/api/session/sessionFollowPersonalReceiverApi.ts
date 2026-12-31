@@ -7,7 +7,7 @@ import { SESSION_FOLLOW_ACCOUNT_ORIGINALS_MAX_BATCH_V1, SessionFollowObserveAcco
     SessionFollowObserveAccountSourceRoutesResponseV1Schema, SessionFollowObserveAccountSourceRoutesBatchResponseV1Schema,
     type SessionFollowObserveAccountSourceRoutesResponseV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
 import { createServerHttpRequestBodyItemBudgetV1 } from '@happier-dev/protocol/server/http/requestBodyBoundsV1';
-import type { SessionMessageV1, SessionMessagesPageV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
+import type { SessionMessagePageRowV1, SessionMessagesPageV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import { SESSION_FOLLOW_SOURCES_HTTP_PATHS_V1 } from '@happier-dev/protocol/sessions/follow/sessionFollowSourcesApi';
 import { SESSION_FOLLOW_SOURCE_PROJECTION_MAX_PAGE_ROWS_V1 } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceProjectionV1';
 import { SessionFollowSourceRequestsV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceOccurrenceV1';
@@ -354,7 +354,7 @@ export async function visitSessionFollowPersonalReceiverOriginals(input: Receive
                     break;
                 }
                 let scannedThroughSeq = afterSeq;
-                const eligibleRows: SessionMessageV1[] = [];
+                const eligibleRows: SessionMessagePageRowV1[] = [];
                 let prefixSeq = afterSeq;
                 let nonMonotonic = false;
                 for (const row of page.messages) {
@@ -375,7 +375,7 @@ export async function visitSessionFollowPersonalReceiverOriginals(input: Receive
                         openedValues.push(resolved.content.v);
                     }
                 } else {
-                    const encryptedRows: SessionMessageV1[] = [];
+                    const encryptedRows: SessionMessagePageRowV1[] = [];
                     for (const row of eligibleRows) {
                         const resolved = resolveSessionStoredContentEnvelope(contentContext, row.content);
                         if (resolved.status !== 'ready' || resolved.content.t !== 'encrypted') {

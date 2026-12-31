@@ -1,9 +1,12 @@
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import type { ConnectedServiceConfigurationActionHostV1 } from '@happier-dev/protocol/connect/execute-configuration-action';
 import { resolveConnectedAccountPurposeDefaultTargetV1, resolveConnectedAccountPurposeDefaultOriginV1 } from '@happier-dev/protocol/connect/connectedAccountPurposeSelectionV1';
 import { ConnectedAccountUiProjectionEntryV1Schema, matchesQualifiedConnectedAccountDescriptorV1 } from '@happier-dev/protocol/connect/connectedAccountUiProjectionV1';
 import { DaemonContributionRegistryProjectionDescribeResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import type { readCurrentMountedAccountPluginExecutionSelection } from '@/plugins/runtime/accountPluginActivationSource';
+
+const accountProfileAnswer = answerReader(AccountProfileSchema);
 
 type PurposeTarget = Parameters<NonNullable<ConnectedServiceConfigurationActionHostV1['admitPurposeTarget']>>[0];
 type AccountSelectionInput = Parameters<typeof readCurrentMountedAccountPluginExecutionSelection>[0];
@@ -55,7 +58,7 @@ export async function admitCliConnectedAccountPurposeDefaultTarget(params: Reado
   let rawProfile: unknown;
   try { rawProfile = await params.readProfile(); }
   catch { return false; }
-  const profile = AccountProfileSchema.safeParse(rawProfile);
+  const profile = accountProfileAnswer.safeParse(rawProfile);
   return profile.success && resolveConnectedAccountPurposeDefaultTargetV1({ declaration, target: input.target,
     accounts: profile.data.connectedAccountsV4, groups: profile.data.connectedAccountGroupsV4,
     accountServiceSelection, readAuthentication, now: Date.now() }) !== null;

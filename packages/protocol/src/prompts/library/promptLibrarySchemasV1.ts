@@ -1,6 +1,6 @@
 import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { createStoredReadSchema, defineStoredReadProjection } from '../../json/storedReadSchema.js';
+import { createStoredReadSchema, defineStoredReadProjection, exactAnswerPart } from '../../json/storedReadSchema.js';
 import { PromptStackEntryV1Schema } from './promptStacksV1.js';
 import { PromptFoldersV1RecordSchema } from './promptFoldersV1.js';
 import { PromptInvocationEntryV1Schema } from './promptInvocationsV1.js';
@@ -85,9 +85,9 @@ export type PromptLibraryContentV1 = z.infer<typeof PromptLibraryContentV1Schema
 export const StoredPromptLibraryContentV1Schema = createStoredReadSchema(PromptLibraryContentV1Schema);
 // HTTP reads carry persisted records. Drop their additive fields before strict domain admission,
 // while keeping the response, content discriminator and ciphertext envelopes closed.
-const readContent = lazyZodSchema(() => z.discriminatedUnion('t', [
+const readContent = exactAnswerPart(lazyZodSchema(() => z.discriminatedUnion('t', [
   z.extend(plainContent, { v: StoredPromptLibraryRecordV1Schema }), encryptedContent,
-]));
+])));
 
 const revision = lazyZodSchema(() => z.number().check(z.int(), z.nonnegative(), z.maximum(Number.MAX_SAFE_INTEGER)));
 export const PromptLibraryRowFailureV1Schema = lazyZodSchema(() => z.strictObject({

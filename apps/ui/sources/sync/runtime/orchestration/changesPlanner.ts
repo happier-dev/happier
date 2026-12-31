@@ -112,10 +112,10 @@ export type PlannedSessionTranscriptRepair = Readonly<{
 
 export type ChangeCheckpointDecision =
     | 'critical'
+    | 'ignored'
     | 'unsupported';
 
 export type ChangeCheckpointBlockedReason =
-    | 'unsupported-kind'
     | 'unsupported-hint'
     | 'partial-materialization'
     | 'pending-not-converged';
@@ -128,7 +128,6 @@ export type ChangeCheckpointClassification = {
     plannerOwner: string;
     snapshotDomain: string | null;
     materializationProof: string | null;
-    blockedReason?: ChangeCheckpointBlockedReason;
 };
 
 export type ChangeCheckpointClientState = {
@@ -410,11 +409,10 @@ export function classifyChangeForCheckpoint(
             kind,
             cursor,
             entityId,
-            decision: 'unsupported',
+            decision: 'ignored',
             plannerOwner: 'unsupported',
             snapshotDomain: null,
             materializationProof: null,
-            blockedReason: 'unsupported-kind',
         };
     }
 
@@ -424,7 +422,7 @@ export function classifyChangeForCheckpoint(
             ? { kind, cursor, entityId, decision: 'critical', plannerOwner: 'session-system-records',
                 snapshotDomain: 'session-system-records', materializationProof: 'session-system-records-invalidation' }
             : { kind, cursor, entityId, decision: 'unsupported', plannerOwner: 'session-system-records',
-                snapshotDomain: null, materializationProof: null, blockedReason: 'unsupported-hint' };
+                snapshotDomain: null, materializationProof: null };
     }
     if (kind === 'account' && isProfileCatalogAccountChangeEntityIdV1(entityId)) {
         return { kind, cursor, entityId, decision: 'critical', plannerOwner: 'profile-catalog',
@@ -436,7 +434,7 @@ export function classifyChangeForCheckpoint(
             ? { kind, cursor, entityId, decision: 'critical', plannerOwner: 'project-account-rows',
                 snapshotDomain: 'project-account-rows', materializationProof: 'project-account-rows' }
             : { kind, cursor, entityId, decision: 'unsupported', plannerOwner: 'project-account-rows',
-                snapshotDomain: null, materializationProof: null, blockedReason: 'unsupported-hint' };
+                snapshotDomain: null, materializationProof: null };
     }
 
     if (getChangeAuthoringMemoryHint(change)) {

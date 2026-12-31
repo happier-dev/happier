@@ -180,7 +180,7 @@ describe('apiChanges', () => {
     });
 
     it('returns the current cursor and pruning floor from /v2/cursor', async () => {
-        endpointFetch.mockResolvedValue(okJson({ cursor: 42, changesFloor: 7 }));
+        endpointFetch.mockResolvedValue(okJson({ cursor: 42, changesFloor: 7, pageHint: true }));
 
         const res = await fetchCurrentChangesCursor({ credentials });
 

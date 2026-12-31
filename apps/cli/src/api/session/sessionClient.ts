@@ -1,4 +1,5 @@
 import { raceWithAbort } from '@happier-dev/cli-common/plugins/http';
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { isAxiosError } from 'axios';
 import { readSessionAccessGrants } from '@/api/sessionAccessGrantEnvelopeHost';
 import type { SessionLifecycleStateReason } from '@happier-dev/protocol/sessions/control/sessionLifecycleStateReason';
@@ -395,6 +396,9 @@ import { projectUsageSessionMessageTimingV1, type UsageTimingBoundsV1 } from '@h
 import {
     type PendingQueueRuntimeActivityProjection,
 } from '@/agent/runtime/session/input/pendingQueueDrainPolicy';
+
+const sessionMessageAnswer = answerReader(SessionMessageV1Schema);
+const accountSettingsV2Answer = answerReader(AccountSettingsV2GetResponseSchema);
 
 const SESSION_CLIENT_TOOL_CALL_CACHE_MAX_ENTRIES = 1_000;
 const SESSION_CLIENT_TRANSCRIPT_OBSERVATION_LOCAL_ID_MAX_ENTRIES = 1_000;
@@ -1110,7 +1114,7 @@ export class ApiSessionClient extends EventEmitter {
                         const lookup = await this.readCommittedTranscriptMessageByLocalId(source.sourceInputId,
                             { signal: this.terminalPendingSettlementOperationAbortController.signal });
                         if (lookup.type !== 'found') throw new Error('Question original input custody unavailable');
-                        original = SessionMessageV1Schema.parse(lookup.message);
+                        original = sessionMessageAnswer.parse(lookup.message);
                     } else {
                         const projection = await this.readSessionTurnsProjection();
                         const turn = projection?.turns.find(candidate => candidate.turnId === source.sourceTurnId);
@@ -1124,7 +1128,7 @@ export class ApiSessionClient extends EventEmitter {
                         const page = await fetchEncryptedTranscriptMessagesPage({ token: this.token, sessionId: this.sessionId,
                             scope: 'all', afterSeq: seq - 1, limit: 1,
                             signal: this.terminalPendingSettlementOperationAbortController.signal });
-                        const parsed = SessionMessageV1Schema.safeParse(page.messages.find(row => row.seq === seq));
+                        const parsed = sessionMessageAnswer.safeParse(page.messages.find(row => row.seq === seq));
                         if (!parsed.success) throw new Error('Question original input custody unavailable');
                         original = parsed.data;
                     }
@@ -2952,7 +2956,7 @@ export class ApiSessionClient extends EventEmitter {
 
         const revision = ++this.accountSettingsEventRevision;
         const parsedUpdate = isSettingsEnvelope
-            ? AccountSettingsV2GetResponseSchema.safeParse(bodyRecord?.settingsV2)
+            ? accountSettingsV2Answer.safeParse(bodyRecord?.settingsV2)
             : null;
         const parsedSettingsHintVersion = isSettingsHint
             && typeof bodyRecord?.settingsVersion === 'number'

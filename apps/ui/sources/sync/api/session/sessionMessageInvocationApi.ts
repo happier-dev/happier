@@ -1,3 +1,4 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import type { SessionQuestionCorrectionInputV1 } from '@happier-dev/protocol/sessions/read/sessionReadBatchV1';
 import { SessionMessageV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import {
@@ -24,6 +25,8 @@ import type { Encryption } from '@/sync/encryption/encryption';
 import { SessionRuntimeIssueV1Schema, type SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { normalizeSessionTargetV1 } from '@happier-dev/protocol/actions/sessionTargetV1';
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
+
+const sessionMessageAnswer = answerReader(SessionMessageV1Schema);
 
 type SourceTranscriptScope = Readonly<{ scope: ServerAccountScope; sessionId: string; isCurrent: () => boolean; signal?: AbortSignal }>;
 type SourceTranscriptContext = Readonly<{
@@ -54,7 +57,7 @@ export async function readSourceRow(context: SourceTranscriptContext, sessionId:
     if (!response.ok) throw new Error('Source invocation unavailable');
     const payload: unknown = await response.json();
     const wire = payload && typeof payload === 'object' && 'message' in payload ? payload.message : undefined;
-    const row = SessionMessageV1Schema.safeParse(wire);
+    const row = sessionMessageAnswer.safeParse(wire);
     if (!row.success || row.data.localId !== localId) throw new Error('Source invocation identity unavailable');
     const opened = await readStoredSessionMessage({ message: row.data, sessionEncryptionMode: mode,
         ...(encryption ? { decryptMessage: (message: typeof row.data) => encryption.decryptMessage(message) } : {}) });

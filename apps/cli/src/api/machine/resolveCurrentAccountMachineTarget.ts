@@ -1,3 +1,4 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import axios from '@/api/client/credentialAxios';
 import { withCliReadRecoveryHistory } from '@/api/client/accountKvJsonTransport';
 import type { ResourceDataKeyHistory } from '@/api/encryption/resourceDataKey';
@@ -26,6 +27,8 @@ import { PLUGIN_AVAILABILITY_COMPACT_CENSUS_MEDIA_TYPE } from '@happier-dev/prot
 
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { normalizeServerHttpBaseUrl, resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+
+const machineBatchAnswer = answerReader(MachineReadBatchResponseV1Schema);
 
 // The machine bootstrap rows reuse the one Protocol-owned external Action
 // bootstrap projection; this parser adds the legacy/full-account presence and
@@ -156,7 +159,7 @@ export async function listCurrentAccountMachines(params: Readonly<{
       : await axios.get<unknown>(`${serverHttpBaseUrl}${path}`, config);
     params.signal?.throwIfAborted();
     if (projection && !await projection.isCurrent()) throw new Error('Requester Machine inventory authority retired');
-    const data = batch ? MachineReadBatchResponseV1Schema.parse(response.data).results
+    const data = batch ? machineBatchAnswer.parse(response.data).results
       .flatMap(result => result.status === 'found' ? [result.machine] : []) : response.data;
     return await projectCurrentAccountMachineInventory({ ...params, serverHttpBaseUrl },
       exactId === undefined ? data : readCurrentAccountMachinePublicationRows(response), demandedIds);

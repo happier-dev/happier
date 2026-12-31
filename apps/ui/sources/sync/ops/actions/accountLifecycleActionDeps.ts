@@ -4,6 +4,7 @@ import { ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1, ACCOUNT_ERASURE_RENTAL_CLOSE_PREV
     AccountErasurePreviewResponseV1Schema, openAccountErasureReviewV1, type OpenedAccountErasureReviewV1 } from '@happier-dev/protocol/auth/accountErasureReview';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { ACCOUNT_RECOVERY_KEY_ROTATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/accountLifecycleActionIdsV1';
 import { isApprovalRequiredByActionsSettings } from '@happier-dev/protocol/actions/actionApprovalPolicy';
@@ -24,6 +25,8 @@ import { SavedListsRemovalError } from '@/sync/domains/state/forgetStoredAccount
 import { t } from '@/text';
 import { prepareInstalledBrokerRentalClosePress } from './actionAccountAutomationArming';
 import type { LazyActionAccountContext } from './actionAccountContext';
+
+const accountProfileAnswer = answerReader(AccountProfileSchema);
 
 export function createUiAccountErasureReviewReader(
     account: Pick<LazyActionAccountContext, 'accountId' | 'assertCurrent' | 'request' | 'readArtifactHeaders'>,
@@ -203,7 +206,7 @@ export function createUiAccountLifecycleAction(account: LazyActionAccountContext
                     headers: { Accept: 'application/json;happier-account-profile-projection=connected-accounts-v1' },
                     signal: context.signal,
                 });
-                const profile = response.ok && AccountProfileSchema.safeParse(await response.json());
+                const profile = response.ok && accountProfileAnswer.safeParse(await response.json());
                 if (!profile || !profile.success || profile.data.id !== account.accountId) return false;
                 const oauthAccounts = profile.data.connectedAccountsV4.filter(qualifiedConnectedAccountMayHoldOauthGrantV4);
                 if (oauthAccounts.length === 0) return true;

@@ -1,3 +1,4 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { randomBytes } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -22,6 +23,8 @@ import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { readAuthenticatedHomeServerIdentityId } from '@/features/authenticatedHomeServerIdentity';
 import { readAccountE2eeCustody, type StoredCredentials } from '@/persistence';
 import { resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
+
+const machineBatchAnswer = answerReader(MachineReadBatchResponseV1Schema);
 
 /** The exact installation and `machine-secret-grant` key a value is about to be sealed to. */
 export type SecretRecipientInstallation = Readonly<{ machineId: string; installationId: string; xWingPublicKey: Uint8Array }>;
@@ -93,7 +96,7 @@ export function createSecretRecipientProof(input: Readonly<{
             input.homeId ?? resolveServerProfileHomeIdentityId(serverId).then(known => known
                 ?? readAuthenticatedHomeServerIdentityId({ serverUrl: serverHttpBaseUrl, token: credentials.token, signal })),
         ]);
-        const { results } = MachineReadBatchResponseV1Schema.parse(response.data);
+        const { results } = machineBatchAnswer.parse(response.data);
         return { credentials, currentness, homeId, machines: new Map(results.map(result => [result.machineId, result])),
             contentRoot: readAccountIdFromToken(credentials.token) === accountId && readAccountE2eeCustody(credentials) === 'active'
                 ? resolveCliAccountScopedCryptoMaterial(credentials, 'exclude')?.contentRoot : undefined };

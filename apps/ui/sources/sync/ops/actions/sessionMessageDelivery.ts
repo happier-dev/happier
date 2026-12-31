@@ -1,3 +1,4 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { MANAGED_LIFECYCLE_PENDING } from '@happier-dev/protocol/machines/managed/managedRefusalCodeV1';
 import { normalizeSpawnSessionErrorDetail } from '@happier-dev/protocol/spawnSession';
@@ -672,12 +673,12 @@ export function createSessionMessageDelivery(params: Readonly<{
         return result;
       }
       const { SessionMessageSendResultV1Schema } = await import('@happier-dev/protocol/sessions/messages/sessionInputAdmission');
-      const receipt = SessionMessageSendResultV1Schema.safeParse(result);
+      const receipt = answerReader(SessionMessageSendResultV1Schema).safeParse(result);
       if (preparedAttachments && receipt.success && (receipt.data.status === 'rejected'
         || receipt.data.status === 'alreadyAccepted' || receipt.data.status === 'replied')) {
         await observeComposerSubmissionCleanup(preparedAttachments.releaseOnRejection);
       }
-      return failure.success ? nameUnavailableAskMachine(failure.data) : result;
+      return failure.success ? nameUnavailableAskMachine(failure.data) : receipt.success ? receipt.data : result;
     } finally {
       ownedAccount?.dispose();
     }

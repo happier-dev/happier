@@ -19901,8 +19901,20 @@ the same. Three rules follow for a new Home:
 - A part that only presents can be declared with `optionalAnswerSection`; an
   older client then treats an unreadable one as absent. The Session's display
   projection and last runtime issue are such parts.
+- A part that is an encryption envelope, a key, a signature or a proof of access,
+  or that names what a person approves, is declared with `exactAnswerPart`: an
+  unknown field there refuses the answer. Give such a part a new version beside
+  the old one. Naming a person or a target is no reason for the marker.
+- A new limit on a waiting message goes inside the receipt's
+  `callerInputConstraints`, never beside it. That part is read exactly, so an
+  older computer returns a message whose limits it can't read to the queue as
+  blocked. An unknown field beside it is ignored.
 - Requests stay strict. A client sends a new field only to a Home whose
   capabilities name it.
+
+The same reader serves pushed updates, the changes feed, Machines, messages,
+Account Profile and Account Settings. A pushed update or a change of an unknown
+kind is passed over and the next one is read.
 
 Sign-in, identity and encryption facts keep their closed readers. Builds from
 before this change still refuse such an answer.

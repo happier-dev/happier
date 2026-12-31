@@ -6,7 +6,7 @@ import {
     restoreSessionToolOutputBodyV1,
 } from '@happier-dev/protocol/sessions/messages/sessionToolOutputBindingV1';
 import { fetchSessionMessagesPage } from '@happier-dev/sync-client';
-import type { SessionMessageV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
+import type { SessionMessagePageRowV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { resolveSessionContentReader } from '@/sync/encryption/scopedAccountEncryption';
@@ -28,7 +28,7 @@ export type SessionToolOutputReadTarget = Readonly<{
     signal: AbortSignal;
 }>;
 
-export function openPlainToolOutput(sessionId: string, row: SessionMessageV1, shell: unknown): SessionToolOutputOpenResult {
+export function openPlainToolOutput(sessionId: string, row: SessionMessagePageRowV1, shell: unknown): SessionToolOutputOpenResult {
     const binding = readSessionToolOutputBindingV1(shell);
     const availability = row.toolOutputAvailability;
     const part = row.toolOutputPart;

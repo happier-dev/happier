@@ -1,5 +1,5 @@
 import { SessionRequesterBootstrapCredentialsV1Schema, SessionRequesterCreationContextV1Schema, projectRequesterSessionCredentialDisclosure, type SessionRequesterCreationContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
-import { MACHINE_OWNER_SHARE_REQUIRED, MachineAccessGrantsListResultV1Schema, type AccessibleMachineAccessV1, type MachineAccessRefusalV1, type MachineAccessClassV1 } from '@happier-dev/protocol/machines/machineAccessV1';
+import { MACHINE_OWNER_SHARE_REQUIRED, MachineAccessGrantsListResultV1Reader, type AccessibleMachineAccessV1, type MachineAccessRefusalV1, type MachineAccessClassV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { parseActionExecuteFailure, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
@@ -67,7 +67,7 @@ export function resolveRequesterSessionSpawnDisposition(params: Readonly<{
 }>): RequesterSessionSpawnDisposition {
     const failure = readActionFailureEnvelope(params.access);
     if (failure) return { kind: 'refused', failure };
-    const parsed = MachineAccessGrantsListResultV1Schema.safeParse(params.access);
+    const parsed = MachineAccessGrantsListResultV1Reader.safeParse(params.access);
     const unavailable = { kind: 'refused' as const, result: { type: 'error' as const, code: 'target_unavailable' as const, retryable: true } };
     if (!parsed.success) return unavailable;
     const access = parsed.data;

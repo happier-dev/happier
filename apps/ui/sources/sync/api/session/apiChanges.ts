@@ -1,4 +1,5 @@
 import { parseRetryAfterHeader } from '@happier-dev/plugin-sdk/connected-accounts';
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import type { RequestOriginDeclaration } from '@happier-dev/protocol/telemetryRequestOrigin';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { serverFetch, type ServerFetch } from '@/sync/http/client';
@@ -13,6 +14,10 @@ import {
     type ChangeEntry,
     type ChangeKind,
 } from '@happier-dev/protocol/changes';
+
+const currentCursorAnswer = answerReader(CurrentCursorResponseSchema);
+
+const changesResponseReader = answerReader(ChangesResponseSchema);
 
 const REQUEST_ORIGIN = {
     owner: 'account-changes', purpose: 'read-catchup-page',
@@ -105,7 +110,7 @@ export async function fetchChanges(params: {
 
     try {
         const raw = await response.json();
-        const parsed = ChangesResponseSchema.safeParse(raw);
+        const parsed = changesResponseReader.safeParse(raw);
         if (!parsed.success) {
             return { status: 'error', failure: { kind: 'invalid-page', reason: 'body' } };
         }
@@ -146,7 +151,7 @@ export async function fetchCurrentChangesCursor(params: {
 
     try {
         const raw = await response.json();
-        const parsed = CurrentCursorResponseSchema.safeParse(raw);
+        const parsed = currentCursorAnswer.safeParse(raw);
         if (!parsed.success) {
             return { status: 'error' };
         }

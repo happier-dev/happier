@@ -17,12 +17,13 @@ it('preserves attention selection through the Session client service used by bou
         backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, permissionMode: 'read_only',
         retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response', startedAtMs: 1,
         status: 'running', attention: { kind: 'permission_required', requestIds: ['permission'] } } };
-    callSessionRpc.mockResolvedValueOnce({ ok: true, status: 'running', disposition: 'needs_attention', result: snapshot });
+    callSessionRpc.mockResolvedValueOnce({ ok: true, status: 'running', disposition: 'needs_attention',
+        result: { run: { ...snapshot.run, attention: { ...snapshot.run.attention, displayHint: 'tool' } } } });
     const service = createSessionClientExecutionRunService({ token: 'token', sessionId: 'session',
         serverUrl: 'https://home.example.test', getStoredContentCryptoContext: () => ({ mode: 'plain', ctx: null }) });
-    expect(await service.wait?.({ runId: 'client-wait', condition: 'needs_attention' })).toMatchObject({
-        ok: true, disposition: 'needs_attention', result: snapshot,
-    });
+    const result = await service.wait?.({ runId: 'client-wait', condition: 'needs_attention' });
+    expect(result).toMatchObject({ ok: true, disposition: 'needs_attention', result: snapshot });
+    expect(result).toHaveProperty('result.run.attention', snapshot.run.attention);
 });
 
 const { callSessionRpc, listExecutionRunMarkers, readRawSessionHistoryRows } = vi.hoisted(() => ({
@@ -1970,6 +1971,20 @@ describe('waitForExecutionRun', () => {
         expect(callSessionRpc).toHaveBeenCalledOnce();
         expect(listExecutionRunMarkers).not.toHaveBeenCalled();
         expect(readRawSessionHistoryRows).not.toHaveBeenCalled();
+    });
+
+    it('keeps the timeout disposition and refuses an unknown disposition on terminal replies', async () => {
+        const runId = 'run_1';
+        const timeout = { ok: true, status: 'succeeded', disposition: 'observation_timeout',
+            runId, timeoutMs: 10, observedAtMs: 11, deadlineAtMs: 10,
+            result: { run: createRun({ runId, status: 'succeeded', startedAtMs: 1 }) },
+        };
+        const observe = () => waitForExecutionRun({ token: 'token', sessionId: 'sess-1',
+            mode: 'plain', ctx: null, runId, timeoutMs: null });
+        callSessionRpc.mockResolvedValueOnce({ ...timeout, displayHint: 'Completed after the deadline' });
+        await expect(observe()).resolves.toEqual(timeout);
+        callSessionRpc.mockResolvedValueOnce({ ...timeout, disposition: 'reapproval_required' });
+        await expect(observe()).resolves.toMatchObject({ ok: false, code: 'execution_run_wait_result_invalid' });
     });
 
     it('continues rejecting malformed successful observations', async () => {

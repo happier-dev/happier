@@ -1,5 +1,5 @@
 import type { SessionEncryptionMode} from '@happier-dev/protocol/encryption/storagePolicyDecisions';
-import type { SessionMessageV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
+import type { SessionMessagePageRowV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 
 import type { DecryptedMessage } from '@/sync/domains/state/storageTypes';
 import type { NormalizedMessage } from "@happier-dev/session-core/raw";
@@ -9,14 +9,14 @@ import { readStoredSessionMessage } from '@/sync/runtime/readStoredSessionConten
 import { resolveSessionScmMutationSignal } from '@/sync/runtime/sessionLiveConsumption';
 
 type SessionMessageEncryption = Readonly<{
-    decryptMessage: (message: SessionMessageV1) => Promise<DecryptedMessage | null>;
+    decryptMessage: (message: SessionMessagePageRowV1) => Promise<DecryptedMessage | null>;
 }>;
 
 export type DeliverHiddenSessionScmMutationSignalParams = Readonly<{
     sessionId: string;
     /** Home the realtime update arrived on; the mounted SCM scope must match it. */
     serverId?: string | null;
-    rawMessage: SessionMessageV1 | undefined;
+    rawMessage: SessionMessagePageRowV1 | undefined;
     sessionEncryptionMode: SessionEncryptionMode;
     getSessionEncryption: (sessionId: string) => SessionMessageEncryption | null;
     shouldContinue?: () => boolean;

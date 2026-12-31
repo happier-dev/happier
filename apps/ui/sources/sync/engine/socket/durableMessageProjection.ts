@@ -1,6 +1,6 @@
 import { resolveLastViewedSessionSeq } from '@/sync/domains/session/readCursor/resolveLastViewedSessionSeq';
 import type { SessionMessageObservationFactsV1} from '@happier-dev/protocol/sessions';
-import type { SessionMessageV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
+import type { SessionMessagePageRowV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import { storedSessionMessageAttentionImpact } from '@happier-dev/session-core/messages';
 import type { ApiUpdateContainer } from '@/sync/api/types/apiTypes';
 import {
@@ -17,7 +17,7 @@ function finiteNumber(value: unknown): number | null {
 /** A new message can cross the read frontier without carrying the Home's viewer projection. */
 export function shouldRefreshViewerAfterNewMessage(
     row: SessionListRenderableSession | undefined,
-    message: SessionMessageV1 | SessionMessageObservationFactsV1,
+    message: SessionMessagePageRowV1 | SessionMessageObservationFactsV1,
 ): boolean {
     if (!storedSessionMessageAttentionImpact(message).affectsUnread) return false;
     if (!row) return true;
@@ -31,7 +31,7 @@ export function shouldRefreshViewerAfterNewMessage(
 export function buildCacheOnlyDurableMessageProjectionPatch(params: Readonly<{
     renderable: SessionListRenderableSession;
     updateData: ApiUpdateContainer;
-    rawMessage: SessionMessageV1 | SessionMessageObservationFactsV1 | undefined;
+    rawMessage: SessionMessagePageRowV1 | SessionMessageObservationFactsV1 | undefined;
     messageSeq: number | null;
 }>): Partial<SessionListRenderableSession> {
     const { renderable, updateData, rawMessage, messageSeq } = params;

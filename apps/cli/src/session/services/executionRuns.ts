@@ -1,5 +1,6 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { projectExecutionRunMachineAdmissionFailure, readExecutionRunMissingMethodRefusal } from '@happier-dev/protocol/execution/runs/protocolSupport';
-import { ExecutionRunListRequestSchema, ExecutionRunGetRequestSchema, ExecutionRunGetResponseSchema, ExecutionRunListResponseSchema, ExecutionRunPublicStateSchema, ExecutionRunWaitResultSchema, readExecutionRunStartRunCreation, withExecutionRunStartFailureDetails } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { ExecutionRunListRequestSchema, ExecutionRunGetRequestSchema, ExecutionRunGetResponseSchema, ExecutionRunListResponseSchema, ExecutionRunPublicStateSchema, ExecutionRunStartResponseSchema, ExecutionRunWaitResultSchema, readExecutionRunStartRunCreation, withExecutionRunStartFailureDetails } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { executionRunAttentionWaitEndsAtTerminal, normalizeExecutionRunWaitTimeoutMs, isExecutionRunTerminalStatus } from '@happier-dev/protocol/execution/runs/waitForTerminal';
 import type { ExecutionRunListRequest, ExecutionRunPublicState, ExecutionRunStartFailureDetailsV1, ExecutionRunStartRunCreation, ExecutionRunTerminalStatus as ProtocolExecutionRunTerminalStatus, ExecutionRunWaitLoopResult, ExecutionRunWaitCondition, ExecutionRunGetRequest, ExecutionRunGetResponse, ExecutionRunListResponse } from '@happier-dev/protocol';
 import { SIDE_QUESTION_PROMOTE_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
@@ -638,8 +639,12 @@ export async function startExecutionRun(
             executionRunStart: true,
             transportTimeoutMs: null,
         });
+        if (result.ok) {
+            const parsed = answerReader(ExecutionRunStartResponseSchema).safeParse(result.data);
+            return parsed.success ? { ok: true, data: parsed.data } : result;
+        }
         // A typed refusal from the exact receiver already settled this Start.
-        if (result.ok || result.failureCause || carriesTypedStartRefusal(result)
+        if (result.failureCause || carriesTypedStartRefusal(result)
             || !isFallbackSafeExecutionRunServiceError(result)) return result;
         return executionRunStartUnavailable(
             readExecutionRunStartRunCreation(result.details),
@@ -737,7 +742,7 @@ export async function listExecutionRuns(
                 : result;
         }
 
-        const parsed = ExecutionRunListResponseSchema.safeParse(result.data);
+        const parsed = answerReader(ExecutionRunListResponseSchema).safeParse(result.data);
         if (!parsed.success) {
             return {
                 ok: false,
@@ -782,7 +787,7 @@ export async function getExecutionRun(
             ...(request.waitForOutput || request.waitForInputId ? { transportTimeoutMs: null } : {}),
         });
         if (result.ok) {
-            const parsed = ExecutionRunGetResponseSchema.safeParse(result.data);
+            const parsed = answerReader(ExecutionRunGetResponseSchema).safeParse(result.data);
             if (!parsed.success) {
                 return {
                     ok: false,
@@ -1022,7 +1027,7 @@ export async function waitForExecutionRun(
             const reattachOnReconnect = { readRequest, ...(params.onSnapshot ? {
                     onResult: async (raw: unknown) => {
                         signal?.throwIfAborted();
-                        const parsed = ExecutionRunWaitResultSchema.safeParse(raw);
+                        const parsed = answerReader(ExecutionRunWaitResultSchema).safeParse(raw);
                         if (!parsed.success || !parsed.data.ok || !('disposition' in parsed.data) || parsed.data.disposition !== 'snapshot') return true;
                         // State snapshots are refreshable; reconnect recovers current state,
                         // not every transient event missed while disconnected.
@@ -1059,7 +1064,9 @@ export async function waitForExecutionRun(
                 message: error instanceof Error ? error.message : String(error),
             };
         }
-        const waited = ExecutionRunWaitResultSchema.safeParse(waitedPayload);
+        const waited = readRecord(waitedPayload).ok === false
+            ? ExecutionRunWaitResultSchema.safeParse(waitedPayload)
+            : answerReader(ExecutionRunWaitResultSchema).safeParse(waitedPayload);
         if (waited.success) {
             const value = waited.data;
             if (value.ok) {
@@ -1080,7 +1087,7 @@ export async function waitForExecutionRun(
         if (!normalized.ok) {
             // RPC admission/Action failures are transport envelopes, not wait
             // observations. Preserve their canonical service error just as the
-            // other execution-run reads do; only successes use the strict wait schema.
+            // other execution-run reads do; only successes use the Wait answer projection.
             const fallbackCode = classifyExecutionRunServiceFallback(normalized);
             const failure = fallbackCode ? { ...normalized, code: fallbackCode } : normalized;
             if (!('machineId' in observedParams) && observedParams.mode !== 'deferred' && !observedParams.invokeWait

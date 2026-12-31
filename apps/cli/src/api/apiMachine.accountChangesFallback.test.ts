@@ -13,6 +13,7 @@ import { clearActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshot, s
 import { emptyAccountSettingsHistoryCaptureResponse } from '@/settings/accountSettings/emptyAccountSettingsHistoryCapture.testkit';
 import { bindApiSessionSocketMock, createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
 import { ApiMachineClient } from './apiMachine';
+import { readPendingQueueV2ActivationCandidateFromServer } from './session/pendingQueueV2Transport';
 import { subscribePluginAccountAvailabilityChanges } from '@/plugins/runtime/context/pluginAccountSettingsChangeBroker';
 
 const { mockIo, axiosGet } = vi.hoisted(() => ({ mockIo: vi.fn(), axiosGet: vi.fn() }));
@@ -262,6 +263,58 @@ describe('ApiMachineClient Account changes fallbacks', () => {
                 continuityReset: true, receiverSessionIds: [receiver], replayedReceivers: true }));
             expect(acknowledge).toHaveBeenCalledOnce();
             expect(acknowledge).toHaveBeenCalledWith(accountId, 2);
+        } finally {
+            await client.shutdown();
+            clearActiveAccountSettingsSnapshot();
+            if (previous) setActiveAccountSettingsSnapshot(previous);
+        }
+    });
+
+    it('keeps an unreadable Pending request undelivered and consumes the next additive Session change', async () => {
+        const previous = getActiveAccountSettingsSnapshot();
+        const accountId = 'pending-newer-home-account';
+        const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`, encryption: null };
+        vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue(credentials);
+        const checkpoint = vi.spyOn(persistence, 'writeAccountChangesCursor').mockResolvedValue(undefined);
+        clearActiveAccountSettingsSnapshot();
+        setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), rawSettings: {}, settingsVersion: 7,
+            loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token) });
+        bindApiSessionSocketMock(mockIo, createApiSessionSocketStub());
+        axiosGet.mockImplementation(async (url: string) => {
+            const { pathname, searchParams } = new URL(url);
+            if (pathname === '/v1/account/profile') return { status: 200, data: { id: accountId } };
+            if (pathname === '/v2/changes') return { status: 200, data: {
+                nextCursor: 2,
+                changes: [
+                    { cursor: 1, kind: 'session', entityId: 'refused-session', changedAt: 1,
+                        hint: { pendingActivationHint: { requestId: 'refused', pendingVersion: 1, afterCursor: 1 } } },
+                    { cursor: 2, kind: 'session', entityId: 'accepted-session', changedAt: 1,
+                        hint: { pendingActivationHint: { requestId: 'accepted', pendingVersion: 1, afterCursor: 2, zzNewField: true } } },
+                ],
+            } };
+            if (pathname === '/v2/sessions/refused-session/pending' || pathname === '/v2/sessions/accepted-session/pending') {
+                const localId = searchParams.get('activationRequestId');
+                return { status: 200, data: { pending: [{ localId, messageRole: 'user',
+                    requestedAction: { v: 1, kind: localId === 'refused' ? 'future_restriction' : 'send_now' },
+                    deliveryStatus: { status: 'queued' },
+                }] } };
+            }
+            return { status: 404, data: { error: 'not_found' } };
+        });
+        const machine: Machine = { id: 'pending-newer-home-machine', encryptionMode: 'plain', metadata: null,
+            metadataVersion: 0, daemonState: null, daemonStateVersion: 0 };
+        const client = new ApiMachineClient(credentials.token, machine);
+        const activated: string[] = [];
+        client.onPendingSessionActivationHint(async hint => {
+            const candidate = await readPendingQueueV2ActivationCandidateFromServer({ token: credentials.token,
+                sessionId: hint.sessionId, requestId: hint.requestId });
+            if (candidate.status === 'eligible') activated.push(hint.sessionId);
+        });
+        try {
+            await (client as unknown as { syncChangesOnConnect(options: { reason: 'live' }): Promise<void> })
+                .syncChangesOnConnect({ reason: 'live' });
+            expect(activated).toEqual(['accepted-session']);
+            expect(checkpoint).toHaveBeenCalledWith(accountId, 2);
         } finally {
             await client.shutdown();
             clearActiveAccountSettingsSnapshot();

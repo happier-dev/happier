@@ -1,6 +1,7 @@
 import { releaseCompletedServerRequest } from '@/sync/runtime/orchestration/serverScopedRpc/releaseCompletedServerRequest';
 import { isMemorySessionSearchHitV1, type MemorySearchQueryV1 } from '@happier-dev/protocol/memory/memorySearch';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
 import { resolveExternalSessionsSourceKeyForDeclaration } from '@happier-dev/protocol/sessions/external/sourceCatalog';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -20,6 +21,8 @@ import { authorizeMemorySearchResult, captureMemorySearchSessionReadAuthority,
     readMemorySearchSessionHydrationConcurrencyLimit } from '@/sync/domains/memory/hydrateMemorySearchSessionTargets';
 import { getConnectedMetadataCatalog } from '@/sync/store/settings/connectedMetadataCatalogSnapshot';
 import { searchConversations, type ConversationSearchSource, type ConversationSearchResult } from '@/sync/domains/search/searchConversations';
+
+const accountProfileAnswer = answerReader(AccountProfileSchema);
 
 /** Reuses History's projected/configured source owner, including connected-account variants. */
 export async function readConversationSearchSources(input: Readonly<{
@@ -43,9 +46,9 @@ export async function readConversationSearchSources(input: Readonly<{
             authority = await captureMemorySearchSessionReadAuthority({ serverId, accountId });
             const response = await authority.request('/v1/profile', { signal: input.signal });
             if (!response.ok) throw new Error('Conversation sources are unavailable');
-            const exactProfile = AccountProfileSchema.parse(await response.json());
-            if (exactProfile.id !== accountId) throw new Error('Conversation sources Account changed');
-            profile = exactProfile;
+            const fetchedProfile = accountProfileAnswer.parse(await response.json());
+            if (fetchedProfile.id !== accountId) throw new Error('Conversation sources Account changed');
+            profile = fetchedProfile;
         }
         input.signal?.throwIfAborted();
         if (!input.accountLifetime.isCurrent()) return [];

@@ -5,6 +5,7 @@ import {
 import { ExecutionRunReviewProgressV1Schema } from '../../runtime/agentExecutionRunV1.js';
 import { RunStartContentOmissionsV1Schema } from '../../sessions/messages/sessionCapabilityNoticeV1.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
+import { exactAnswerPart, optionalAnswerSection } from '../../json/storedReadSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { SessionUsageLimitRecoveryAuthSelectionV1Schema, SessionUsageLimitRecoveryV1Schema } from '../../sessions/state/valueSchemas/usageLimitRecovery.js';
 import { ExternalActionRequesterInvocationBaseV1Schema as ExternalActionRequesterInvocationV1Schema } from '../../sessions/creation/externalActionRequesterInvocationBaseV1.js';
@@ -351,7 +352,8 @@ const ExecutionRunInputTurnsV1Schema = lazyZodSchema(() => z.strictObject({
 export const ExecutionRunPermissionAttentionSchema = lazyZodSchema(() => z.strictObject({
   kind: ExecutionRunAttentionKindSchema,
   requestIds: z.array(z.string().check(z.minLength(1))).check(z.minLength(1)),
-  requests: z.optional(z.array(ExecutionRunPermissionRequestIdentitySchema).check(z.minLength(1))),
+  // These identities and native choices are used to answer the actual permission request.
+  requests: z.optional(z.array(exactAnswerPart(ExecutionRunPermissionRequestIdentitySchema)).check(z.minLength(1))),
   /** When both kinds are pending, the primary kind is permission_required. */
   questionRequestIds: z.optional(z.array(z.string().check(z.minLength(1))).check(z.minLength(1))),
 }).check(z.refine(value => value.questionRequestIds === undefined || (value.kind === 'permission_required'
@@ -476,7 +478,7 @@ export const ExecutionRunPublicStateSchema: z.ZodMiniObject<{
   /** Latest native progress for the live Review. Carries counts only. */
   reviewProgress: z.optional(ExecutionRunReviewProgressV1Schema),
   availableActionIds: z.optional(z.array(z.string().check(z.minLength(1)))),
-  resumeHandle: z.optional(ExecutionRunResumeHandleSchema),
+  resumeHandle: optionalAnswerSection(ExecutionRunResumeHandleSchema),
   transcript: z.optional(ExecutionRunTranscriptSchema),
   /** Retained admission policy; reconnecting clients must not replace it with current preferences. */
   voicePolicy: ExecutionRunVoiceAgentIntentInputV1Schema.shape.voicePolicy,
@@ -738,7 +740,8 @@ export const ExecutionRunStartResponseSchema: z.ZodMiniObject<{
     resumeHandle: z.nullable(ExecutionRunResumeHandleSchema),
     voicePolicy: ExecutionRunVoiceAgentIntentInputV1Schema.shape.voicePolicy,
   })),
-  actionInvocation: z.optional(ExternalActionRequesterInvocationV1Schema),
+  // The recorded caller and authority are reused when continuing the Run.
+  actionInvocation: z.optional(exactAnswerPart(ExternalActionRequesterInvocationV1Schema)),
   /** The Run's computer when recorded for later observation or Stop. */
   machineId: z.optional(z.string().check(z.minLength(1))),
   /** Resolved Session scope of a Workflow start-and-wait receipt. Null means detached. */

@@ -1,3 +1,4 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { isAxiosError } from 'axios';
 import axios from '@/api/client/credentialAxios';
 import { randomUUID } from 'node:crypto';
@@ -31,6 +32,8 @@ import { SavedSecretOperationAdmissionError } from '@/settings/secrets/savedSecr
 import { logger } from '@/ui/logger';
 
 import { createProviderErrorV1, createSavedSecretProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+
+const accountSettingsV2Answer = answerReader(AccountSettingsV2GetResponseSchema);
 
 /** A failed Saved Secret read, before any write. The Home's answer, or its silence, is not a decision about the selected key. */
 export function projectProviderSavedSecretReadFailure(error: unknown): ActionExecuteFailure {
@@ -205,7 +208,7 @@ function createCapturedStore(input: CapturedCatalogTransport & Readonly<{
     const context = admitted ?? await readStorageContext();
     const source = await readAccountSettingsV2Raw({ credentials: input.credentials, signal: input.signal, deps: {
       resolveAccountSettingsWriteAuthority: async () => accountSettingsWriteAuthorityFromStorage(context),
-      fetchSettings: async () => AccountSettingsV2GetResponseSchema.parse(await request('/v2/account/settings')),
+      fetchSettings: async () => accountSettingsV2Answer.parse(await request('/v2/account/settings')),
     } });
     await verifyCurrent();
     return { ...source, material: context.material };

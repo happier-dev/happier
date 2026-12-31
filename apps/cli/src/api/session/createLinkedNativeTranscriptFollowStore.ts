@@ -1,3 +1,4 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import {
@@ -17,6 +18,8 @@ import {
 } from './createServerBackedSessionTranscriptStore';
 import { readOptionalString, readRecord } from './sessionTranscriptActionInput';
 
+const ephemeralReader = answerReader(EphemeralUpdateSchema);
+
 export function createLinkedNativeTranscriptFollowStore(
     params: Parameters<typeof createLinkedNativeTranscriptReader>[0]
         & Parameters<typeof createServerBackedSessionTranscriptStore>[0],
@@ -28,7 +31,7 @@ export function createLinkedNativeTranscriptFollowStore(
         ...params, token: params.credentials.token,
         readOutsideTranscriptChange(value) {
             if (readRecord(value).type === 'machine-activity') {
-                const event = EphemeralUpdateSchema.safeParse(value);
+                const event = ephemeralReader.safeParse(value);
                 if (event.success && event.data.type === 'machine-activity' && event.data.id === machineId
                     && event.data.active && event.data.reconnected === true) return { kind: 'reset' };
                 return undefined;

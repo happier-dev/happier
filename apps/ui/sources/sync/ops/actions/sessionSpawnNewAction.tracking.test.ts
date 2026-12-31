@@ -541,11 +541,12 @@ describe('executeSessionSpawnNewAction tracking', () => {
             const userAttemptId = `attempt-daemon-${receipt}`;
             const scope = { serverId: 'server-1', accountId: 'account-1' };
             const daemonResult = { ...result, executionTarget: { ...result.executionTarget, serverId: 'stack_agent-qa-voice-dev__id_default' } };
+            const newerResult = { ...projectSessionSpawnNewActionResultV1(daemonResult), responseTrace: 'start-on-daemon' };
             const operation: ActionOperationSnapshotV1 = {
                 version: 1, operationId: 'pending-operation', revision: 3, actionId: 'session.spawn_new', state: 'succeeded',
                 scope: { accountId: scope.accountId, machineId: input.executionTarget.machineId },
                 requestId: userAttemptId, title: 'Create session', createdAt: 1, startedAt: 2, settledAt: 3,
-                cancellation: 'supported', result: projectSessionSpawnNewActionResultV1(daemonResult),
+                cancellation: 'supported', result: newerResult,
             };
             const manualInput = { ...input, creationKey: buildManualSessionCreationKey(userAttemptId) };
             const context = { surface: 'ui' as const, actionRequestId: userAttemptId };
@@ -565,7 +566,7 @@ describe('executeSessionSpawnNewAction tracking', () => {
                         status: 'waiting', reason: 'source_key_unavailable', edgeCommitted: true, source: daemonResult,
                     } });
             } else {
-                frontDoorExecute.mockResolvedValueOnce({ ok: true, result: projectSessionSpawnNewActionResultV1(daemonResult) });
+                frontDoorExecute.mockResolvedValueOnce({ ok: true, result: newerResult });
             }
             try {
                 const settled = await executeManualSessionSpawnNewAction(manualInput, context, params);

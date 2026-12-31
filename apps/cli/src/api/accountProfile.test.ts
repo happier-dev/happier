@@ -29,6 +29,28 @@ it('reads only the self profile without coupling requester identity to pool poli
     await expect(fetchAccountProfile({ token: selfRead.token })).rejects.toThrow();
 });
 
+it('keeps linked-provider identity when the profile adds a presentation field', async () => {
+    const linkedProvider = { id: 'provider', login: null, displayName: 'Provider', avatarUrl: null,
+        profileUrl: null, showOnProfile: true };
+    const get = vi.spyOn(axios, 'get').mockResolvedValue({ status: 200,
+        data: { id: 'bob', linkedProviders: [{ ...linkedProvider, presentationHint: 'new' }] } });
+    const read = () => fetchAccountProfile({ token: 'test-token' });
+    await expect(read()).resolves.toMatchObject({ id: 'bob', linkedProviders: [linkedProvider] });
+    get.mockResolvedValue({ status: 200, data: { id: 'bob', linkedProviders: [{ ...linkedProvider, showOnProfile: 'restricted' }] } });
+    await expect(read()).rejects.toThrow();
+});
+
+it('reads the declared linked sign-in decisions beside a new descriptor hint', async () => {
+    const signIn = { v: 1, providerId: 'provider', descriptor: { displayName: 'Provider', iconHint: null, source: 'managed' },
+        managedBy: { kind: 'home' }, requiredByTeams: [], canDisconnect: false, disconnectReason: 'last_login_method',
+        canPublishProfile: true, publishProfileReason: null };
+    vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: { id: 'bob', linkedIdentityManagementV1: [
+        { ...signIn, descriptor: { ...signIn.descriptor, presentationHint: 'new' } },
+    ] } });
+    const profile = await fetchAccountProfile({ token: 'test-token' });
+    expect(profile.linkedIdentityManagementV1).toEqual([signIn]);
+});
+
 it.each(['full', 'self'] as const)('preserves a validated profile upgrade requirement for the %s projection', async projection => {
     const upgrade = { error: 'client-upgrade-required',
         requirement: { v: 1, kind: 'account-stored-content', minimumProtocolVersion: 4 } };

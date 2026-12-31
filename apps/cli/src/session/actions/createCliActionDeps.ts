@@ -1677,7 +1677,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
     const target = context.externalActionTarget;
     const { machineAccessAction } = readEffectiveDeps?.() ?? actionDeps;
     if (target?.kind !== 'machine' || !context.runtimeAccountId || !machineAccessAction) return executionRunActionFailure('target_unavailable');
-    const [{ MachineAccessGrantsListResultV1Schema }, { projectRequesterSessionCredentialDisclosure }] = await Promise.all([
+    const [{ MachineAccessGrantsListResultV1Reader }, { projectRequesterSessionCredentialDisclosure }] = await Promise.all([
       import('@happier-dev/protocol/machines/machineAccessV1'),
       import('@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1')]);
     const access = await machineAccessAction({ actionId: 'machines.access.grants.list', context,
@@ -1685,7 +1685,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
       ...(context.signal ? { signal: context.signal } : {}) });
     const failure = readActionFailureEnvelope(access);
     if (failure) return failure;
-    const selected = MachineAccessGrantsListResultV1Schema.safeParse(access);
+    const selected = MachineAccessGrantsListResultV1Reader.safeParse(access);
     if (!selected.success || 'kind' in selected.data || selected.data.machineId !== target.machineId) {
       return executionRunActionFailure('target_unavailable');
     }

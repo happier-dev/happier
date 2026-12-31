@@ -1,5 +1,6 @@
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
+import { answerReader, exactAnswerPart } from '../json/storedReadSchema.js';
 import { SessionDataKeyEnvelopeBytesV1Schema } from '../sessions/encryption/sessionDataKeyEnvelopes.js';
 import { ResourceRecipientKeyEnvelopeInputV1Schema } from '../teams/resourceGrantAccessV1.js';
 import { DiscussionAccountIdSchema, DiscussionIdSchema, DiscussionAccountParticipantRefV1Schema,
@@ -48,7 +49,8 @@ export const DiscussionAgentParticipantTargetV1Schema = lazyZodSchema(() => z.ex
 }));
 export const DiscussionModelParticipantV1Schema = lazyZodSchema(() => z.strictObject({
   participant: DiscussionModelParticipantRefV1Schema,
-  launch: DiscussionReservedParticipantLaunchV1Schema,
+  // This reservation supplies the executable selection sent to Session Start.
+  launch: exactAnswerPart(DiscussionReservedParticipantLaunchV1Schema),
   invitedByAccountId: z.optional(DiscussionAccountIdSchema),
   crewInvitation: z.optional(z.literal(true)),
   sessionId: z.nullable(DiscussionSessionParticipantRefV1Schema.shape.sessionId),
@@ -63,6 +65,7 @@ export const DiscussionInviteResponseV1Schema = lazyZodSchema(() => z.extend(Dis
   modelParticipant: z.optional(DiscussionModelParticipantV1Schema),
 }));
 export type DiscussionInviteResponseV1 = z.infer<typeof DiscussionInviteResponseV1Schema>;
+export const DiscussionInviteResponseV1Reader = answerReader(DiscussionInviteResponseV1Schema);
 export const DiscussionOwnedSessionV1Schema = lazyZodSchema(() => z.strictObject({
   discussionId: DiscussionIdSchema, participantSlotId: DiscussionIdSchema,
   sessionId: DiscussionSessionParticipantRefV1Schema.shape.sessionId,

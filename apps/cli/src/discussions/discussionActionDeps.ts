@@ -37,7 +37,7 @@ import { DiscussionMessageContentV1StoredSchema, isDiscussionArtifactEditProposa
 import { deriveDiscussionMutationEqualityTagV1, serializeDiscussionMutationEqualityIntentV1 } from '@happier-dev/protocol/discussions/equality';
 import { createDiscussionMessageRefV1 } from '@happier-dev/protocol/discussions/messageRefs';
 import { DiscussionAddressingV1Schema } from '@happier-dev/protocol/discussions/references';
-import { DISCUSSION_AUDIENCE_ACCEPT_V1, DiscussionInitialParticipantsV1Schema, DiscussionParticipantsListResponseV1Schema } from '@happier-dev/protocol/discussions/participants';
+import { DISCUSSION_AUDIENCE_ACCEPT_V1, DiscussionInitialParticipantsV1Schema, DiscussionInviteResponseV1Reader, DiscussionParticipantsListResponseV1Schema } from '@happier-dev/protocol/discussions/participants';
 import { DiscussionAccessRecipientCensusResponseV1Schema, DiscussionRecipientKeyEnvelopeCommitResponseV1Schema } from '@happier-dev/protocol/discussions/access';
 import { hasResourceAccessLevelV1, type ResourceRecipientKeyEnvelopeCommitInputV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 import { fetchAccountSealEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentness';
@@ -942,7 +942,10 @@ export function createDiscussionActionDeps(options: Readonly<{
       // envelope; content mutations still require a real opened resource key.
       const shared = needsPreparation && 'discussionId' in parsed.data && typeof parsed.data.discussionId === 'string'
         ? await openForShare(await getSummary(parsed.data.discussionId)) : null;
-      const value = discussionActionOutputSchemaV1(actionId).parse(await request(bound));
+      const payload = await request(bound);
+      const value = actionId === 'discussion.invite'
+        ? DiscussionInviteResponseV1Reader.parse(payload)
+        : discussionActionOutputSchemaV1(actionId).parse(payload);
       if (shared) {
         try { await prepareRecipients(shared.row, shared.key, admitDiscussionRecipientsV1(shares, shared.title)); }
         catch (error) { return { ...failure(projectDiscussionGrantRecipientPreparationFailureV1(error)), effectAttempted: true }; }

@@ -1,3 +1,4 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { createExternalActionHeaderRefusalError } from '@/api/externalActionHeaderRefusal';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import axios from '@/api/client/credentialAxios';
@@ -76,6 +77,8 @@ import {
   isAccountSettingsEncryptionMaterialUnavailableError,
   requireAccountSettingsEncryptionCredentials,
 } from './accountSettingsEncryptionMaterial';
+
+const accountSettingsV2Answer = answerReader(AccountSettingsV2GetResponseSchema);
 
 export type AccountSettingsBootstrapMode = 'blocking' | 'fast';
 export type AccountSettingsRefreshMode = 'auto' | 'force';
@@ -223,7 +226,7 @@ async function requestAccountSettingsV2(
       readRetryLaterHints(AxiosHeaders.from(response.headers as Parameters<typeof AxiosHeaders.from>[0])));
   }
   try {
-    return AccountSettingsV2GetResponseSchema.parse(response.data);
+    return accountSettingsV2Answer.parse(response.data);
   } catch (error) {
     throw new AccountSettingsContentInvalidError(error);
   }

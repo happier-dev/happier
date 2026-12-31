@@ -8134,7 +8134,7 @@ it.each([false, true])('reads recovery history only when a detached Run list omi
             expect(verifyScopedWorkProofsV1({ request: proof.request, proofs: [proof.proofs[index]!],
                 key: deriveScopedWorkProofKeyV1(keyRoot, scope) })).toBe(true);
         }
-        const result = expected.length === 1 && retry ? { runs: [run], runsOmittedForProof: 1 } : { runs: selected };
+        const result = expected.length === 1 && retry ? { runs: [{ ...run, resumeHandle: { kind: 'future_resume' } }], runsOmittedForProof: 1 } : { runs: selected };
         return { body: prepareExternalActionResponseV2({ request, binding: projectExternalActionEncryptionBindingV2(executionAuthorization.binding),
             executedMachineId: machineId, material, randomBytes: getRandomBytes, execution: { ok: true, result } }).response };
     } });

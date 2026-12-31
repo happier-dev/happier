@@ -25,6 +25,7 @@ import { createApprovalRequestArtifact, readApprovalRequestContinuationV1 } from
 import { buildApprovalRequestArtifactHeaderV1 } from '../approvals/approvalArtifactHeaderV1.js';
 import { derivePrivateArtifactSourceIdV1 } from '../artifacts/idScope.js';
 import { createWorkflowAccountRunActionOwner } from './executor/workflowRunActions.js';
+import { WorkflowRunStartRequestV1Schema } from '../workflows/actionsV1.js';
 import { WorkflowRunSummaryV1Schema } from '../workflows/workflowProgressV1.js';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from './actionCatalog.js';
 import { readCommittedDiscussionMessage } from './executor/docCollaborationActions.js';
@@ -971,10 +972,12 @@ describe('Second opinion canonical Action composition', () => {
     expect(f.workflowAdmissions).toHaveLength(1);
     expect(f.posts).toEqual([expect.objectContaining({ content: { v: 1, parts: [{ t: 'text', text: request.question }] } })]);
   });
-  it('routes a Machine child of the approved Account composite before local Workflow admission', async () => {
+  it.each(['unavailable', 'started'] as const)(
+    'routes a Machine child of the approved Account composite before local Workflow admission (%s)', async (answer) => {
     const reviewers = [request.reviewers[0], { selection: { kind: 'session' as const,
       session: { serverId: 'home', sessionId: 'other-reviewer' } } }];
     const routed: string[] = [];
+    let runId: string | undefined;
     const f = fixture({ reviewers, routeHostChildAction: async ({ actionId, input, context }) => {
       // Source reads retain this fixture's native transcript transport.
       if (actionId !== 'workflow.run.start') return null;
@@ -983,7 +986,14 @@ describe('Second opinion canonical Action composition', () => {
       expect(input).toMatchObject({ source: { kind: 'catalog', workflow: 'builtin:fresh-opinions' } });
       expect(context.externalActionTarget).toEqual({ kind: 'machine', machineId: 'machine',
         project: { machineId: 'machine', directory: '/repo' } });
-      return { ok: false, errorCode: 'daemon_fixture_unavailable', error: 'daemon_fixture_unavailable' };
+      if (answer === 'unavailable') return { ok: false, errorCode: 'daemon_fixture_unavailable', error: 'daemon_fixture_unavailable' };
+      runId = WorkflowRunStartRequestV1Schema.parse(input).runId;
+      const run = WorkflowRunSummaryV1Schema.parse({ id: runId, sourceArtifactId: null, ownerAccountId: 'alice', visibleTeamId: null,
+        attentionRequired: false, failureUnseen: false, invocationAttentionRequired: false, attentionSeenFailureAt: null, finishedAt: null,
+        origin: { kind: 'direct' }, state: 'queued', revision: 0, machineId: 'machine', workflowCustodyState: 'pending', originDeliveryAckRevision: null,
+        availability: { pause: true, resumeBoundary: false, restoreWorkspace: false, cancel: true, inspectExecution: false, disabledReasons: [] },
+        createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z' });
+      return { ok: true, result: { run, admission: 'created', displayLabel: 'Fresh opinions' } };
     } });
     const context = { ...f.context, surface: 'cli' as const, runtimeAccountId: 'alice',
       defaultSessionMachineId: 'machine', actionRequestId: 'opinion', bypassApprovals: false };
@@ -996,8 +1006,14 @@ describe('Second opinion canonical Action composition', () => {
     const result = await f.executor.execute('approval.request.decide', {
       artifactId: 'opinion-approval-1', decision: 'approve',
     }, context);
-    expect(result).toMatchObject({ ok: true, result: { status: 'failed', execution: { ok: false, errorCode: 'daemon_fixture_unavailable',
-      details: { status: 'pending', stage: 'workflow', discussion: { serverId: 'home' } } } } });
+    if (answer === 'started') {
+      expect(runId).toBeDefined();
+      expect(result).toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true,
+        result: { status: 'asked', mode: 'fresh_opinions', runId } } } });
+    } else {
+      expect(result).toMatchObject({ ok: true, result: { status: 'failed', execution: { ok: false, errorCode: 'daemon_fixture_unavailable',
+        details: { status: 'pending', stage: 'workflow', discussion: { serverId: 'home' } } } } });
+    }
     expect(routed).toEqual(['workflow.run.start']);
     expect(f.workflowAdmissions).toEqual([]);
   });

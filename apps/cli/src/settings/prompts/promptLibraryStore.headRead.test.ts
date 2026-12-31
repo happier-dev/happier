@@ -168,3 +168,42 @@ it.each(['unchanged', 'changed mode', 'withdrawn sign-in'] as const)(
     }
   },
 );
+
+it('reads newer Home Prompt rows and mutation receipts while refusing unknown statuses and envelope fields', async () => {
+  const key = 'skill-rules';
+  const record = emptyPromptLibraryRecordV1(key);
+  let status = 'listed';
+  let content = { t: 'plain', v: record };
+  const server = createServer((request, response) => {
+    const path = new URL(request.url ?? '/', 'http://127.0.0.1').pathname;
+    const rowsPath = '/v1/account/entity-rows/prompt-library';
+    const row = { key, revision: 1, content, futureRowField: true };
+    const result = path === '/v1/account/encryption/currentness'
+      ? { mode: 'plain', version: 1, settingsVersion: 7, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 }
+      : path === rowsPath
+        ? { status, rows: [row], futureAnswerField: true }
+        : request.method === 'POST'
+          ? { status: 'updated', revision: 2, cursor: 3, futureAnswerField: true }
+          : { status: 'present', revision: 1, content, futureAnswerField: true };
+    response.setHeader('content-type', 'application/json');
+    response.end(JSON.stringify(result));
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('Missing HTTP fixture address');
+  try {
+    await runWithServerHttpBaseUrl(`http://127.0.0.1:${address.port}`, async () => {
+      const store = createCliPromptLibraryStore({ credentials: { token: 'prompt-library-newer-home', encryption: null } });
+      await expect(store.readRows()).resolves.toEqual({ status: 'listed', rows: [{ key, revision: 1, content }] });
+      await expect(store.readRow(key)).resolves.toEqual({ status: 'present', revision: 1, content });
+      await expect(store.writeRecord({ record, expectedRevision: 1 })).resolves.toEqual({ status: 'updated', revision: 2, cursor: 3 });
+      status = 'future-restriction';
+      await expect(store.readRows()).rejects.toHaveProperty("issues");
+      content = Object.assign({}, content, { futureEnvelopeField: true });
+      await expect(store.readRow(key)).rejects.toHaveProperty("issues");
+    });
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+  }
+});

@@ -1,4 +1,4 @@
-import { type SessionMessageV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
+import { type SessionMessagePageRowV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 
 import {
     activateSessionMessagesWindow,
@@ -52,21 +52,21 @@ function targetSeq(target: TargetWindowTarget): number {
     return target.kind === 'seq' ? Math.trunc(target.seq) : Math.trunc(target.seqHint);
 }
 
-function routeTargetMatchesMessage(routeMessageId: string, message: SessionMessageV1): boolean {
+function routeTargetMatchesMessage(routeMessageId: string, message: SessionMessagePageRowV1): boolean {
     const stableRef = parseStableSessionMessageRouteId(routeMessageId);
     if (stableRef?.kind === 'server') return message.id === stableRef.value;
     if (stableRef?.kind === 'local') return message.localId === stableRef.value;
     return false;
 }
 
-function targetMatchesMessage(target: TargetWindowTarget, message: SessionMessageV1): boolean {
+function targetMatchesMessage(target: TargetWindowTarget, message: SessionMessagePageRowV1): boolean {
     if (target.kind === 'seq') {
         return message.seq === target.seq;
     }
     return routeTargetMatchesMessage(target.routeMessageId, message);
 }
 
-function hasTargetMessage(target: TargetWindowTarget, messages: readonly SessionMessageV1[]): boolean {
+function hasTargetMessage(target: TargetWindowTarget, messages: readonly SessionMessagePageRowV1[]): boolean {
     return messages.some((message) => targetMatchesMessage(target, message));
 }
 
@@ -94,7 +94,7 @@ function hasTargetNormalizedMessage(target: TargetWindowTarget, messages: readon
 
 function hasAlreadyReceivedTargetMessage(
     target: TargetWindowTarget,
-    messages: readonly SessionMessageV1[],
+    messages: readonly SessionMessagePageRowV1[],
     receivedMessages: ReadonlyMap<string, number> | undefined,
 ): boolean {
     if (!receivedMessages) return false;

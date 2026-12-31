@@ -1,4 +1,5 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
+import { exactAnswerPart } from '../../json/storedReadSchema.js';
 import { ScmWorktreeIncludeSummarySchema } from '../../scm/worktrees.js';
 import { ActionFailureCauseV1Schema, isActionOutcomeUnknownErrorCodeV1, type ActionExecuteResult, type ActionFailureCauseV1 } from '../../actions/actionExecutionResult.js';
 import { MACHINE_RPC_TIMEOUT_ERROR_CODE } from '../../rpc/errorIdentity.js';
@@ -165,7 +166,7 @@ export const SessionSpawnNewResultV1Schema = lazyZodSchema(() => z.union([
     /** The Home confirms the first input is queued on this prepared Machine. */
     waiting: z.optional(SessionPendingPreparedFirstWaitingV1Schema),
     /** Persisted birth facts, including when a creation key rejoins an existing Session. */
-    attestedContext: z.optional(SessionAttestedContextV1Schema),
+    attestedContext: z.optional(exactAnswerPart(SessionAttestedContextV1Schema)),
     filesNotCopied: z.optional(SessionForkFilesNotCopiedV1Schema),
     worktreeInclude: z.optional(ScmWorktreeIncludeSummarySchema),
     sourceKeyPreparation: z.optional(SessionFollowSourceKeyPreparationResultV1Schema),

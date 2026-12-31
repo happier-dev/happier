@@ -1,3 +1,4 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { checkWorkSpendingLimitV1 } from '@happier-dev/protocol/usage/workSpendingLimitV1';
 import { todoWorkSpendingNoticeV1 } from '@happier-dev/protocol/todos/todoWorkSpendingV1';
 import { releaseCompletedServerRequest } from '@/sync/runtime/orchestration/serverScopedRpc/releaseCompletedServerRequest';
@@ -360,7 +361,7 @@ import { createUiPendingEditAction } from './pendingEdit';
 import { createUiPendingSendNowAction } from './pendingSendNow';
 import { projectRequesterSessionSpawnRefusal, readRequesterSessionSpawnDisposition } from './requesterSessionSpawnPreparation';
 import { discloseFirstRequesterMachineUse, tellRequesterMachineUseOnce } from '@/sync/ops/account/requesterMachineNotice';
-import { MachineAccessMutationResultV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
+import { MachineAccessMutationResultV1Reader } from '@happier-dev/protocol/machines/machineAccessV1';
 import { requireMachineRequesterCustodyAccessV1 } from '@happier-dev/protocol/sessions/creation/requesterCustodyAccessV1';
 import { createUiArtifactAction, type ArtifactSignedInLinkOpenSink, type ArtifactViewCapture } from './artifactActionDeps';
 import { createReviewLinkMaterialRegistry, type ReviewLinkMaterialRegistryV1, type ReviewLinkMaterialResolverV1 } from '@happier-dev/protocol/actions/executor/reviewLinkMaterialStore';
@@ -1354,8 +1355,8 @@ function deferActionPort<T>(create: () => T): () => T {
     return result.ok ? result.result : result;
   });
   const readForwardedSpawnResult = (value: unknown) => {
-    const approval = ActionApprovalRequestCreatedResultSchema.safeParse(value);
-    return approval.success ? approval.data : readSessionSpawnNewActionResultV1(SessionSpawnNewMachineActionResultV1Schema.parse(value));
+    const approval = answerReader(ActionApprovalRequestCreatedResultSchema).safeParse(value);
+    return approval.success ? approval.data : readSessionSpawnNewActionResultV1(answerReader(SessionSpawnNewMachineActionResultV1Schema).parse(value));
   };
   // Public selections are forwarded unchanged to the sole receiving admission owner.
   // Prepared private birth continuations keep their existing host-owned path.
@@ -1459,7 +1460,7 @@ function deferActionPort<T>(create: () => T): () => T {
           const saved = await machineAccessAction!({ actionId: 'machines.access.grant.set',
             input: { serverId, machineId: executionTarget.machineId, principal, restrictSelf: true }, context: context ?? {}, ...(signal ? { signal } : {}) });
           accountContext.assertCurrent();
-          if (MachineAccessMutationResultV1Schema.safeParse(saved).data?.kind !== 'saved') {
+          if (MachineAccessMutationResultV1Reader.safeParse(saved).data?.kind !== 'saved') {
             return { type: 'error' as const, code: 'target_unavailable' as const, retryable: true as const };
           }
         }

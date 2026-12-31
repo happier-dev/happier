@@ -623,7 +623,7 @@ describe('a re-paired terminal reading Sessions written before two recovery-key 
     });
   });
 
-  it('checkpoints a legacy page from before recovery-key replacement after a version conflict', async () => {
+  it('checkpoints a newer Home legacy page from before recovery-key replacement after a version conflict', async () => {
     await withTempDir('retained-legacy-page-', async dir => {
       const { LEGACY_SESSION_STATE_KV_KEY } = await import('@happier-dev/protocol/account/accountJsonKv');
       const { SESSION_LEGACY_STATE_PATH_V1, SessionLegacyStateBackfillV1Schema } =
@@ -640,8 +640,8 @@ describe('a re-paired terminal reading Sessions written before two recovery-key 
           const cursor = (request.query as { cursor?: string }).cursor ?? null;
           pages.push({ cursor, historyReads: f.home.state.historyReads - signInHistoryReads });
           return cursor === null
-            ? { sessionIds: [sessionId], nextCursor: sessionId }
-            : { sessionIds: [], nextCursor: null };
+            ? { sessionIds: [sessionId], nextCursor: sessionId, zzNewField: true }
+            : { sessionIds: [], nextCursor: null, zzNewField: true };
         });
         app.post(`${SESSION_LEGACY_STATE_PATH_V1}/:sessionId`, (request, reply) => {
           const { observedMetadataVersion } = SessionLegacyStateBackfillV1Schema.parse(request.body);

@@ -1,3 +1,4 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import {
     SESSION_LEGACY_STATE_PATH_V1, SessionLegacyStatePageV1Schema, type SessionLegacyStateBackfillV1,
 } from '@happier-dev/protocol/sessions/metadata/sessionLegacyStateV1';
@@ -6,6 +7,8 @@ import axios from '@/api/client/credentialAxios';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { configuration } from '@/configuration';
+
+const sessionLegacyStatePageAnswer = answerReader(SessionLegacyStatePageV1Schema);
 
 function legacyStateRequest(input: Readonly<{ token: string; signal?: AbortSignal }>) {
     return {
@@ -23,7 +26,7 @@ export async function fetchOwnedSessionLegacyStateIds(input: Readonly<{
         ...legacyStateRequest(input), params: { cursor: input.cursor },
         validateStatus: status => status === 200 || status === 404,
     });
-    return response.status === 404 ? null : SessionLegacyStatePageV1Schema.parse(response.data);
+    return response.status === 404 ? null : sessionLegacyStatePageAnswer.parse(response.data);
 }
 
 export async function backfillOwnedSessionLegacyState(input: Readonly<{

@@ -35,6 +35,31 @@ it('uses signed Machine admission for an exact Connected Account restart and pre
     expect(reply).toEqual(refusal);
 });
 
+it('returns the Session message receipt from the Machine when the reply contains an added field', async () => {
+    const input = { sessionId: 'session', message: 'Continue', reply: 'wait', localId: 'first-input' };
+    const receipt = { status: 'replied', localId: 'first-input', outcome: { kind: 'answer', text: 'Ready' } };
+    expect(await executeMachineActionAtDaemon('session.message.send', input, context, async () => ({
+        ...receipt, outcome: { ...receipt.outcome, format: 'plain' },
+    }))).toEqual({ ok: true, result: receipt });
+
+    const refusal = { status: 'rejected', code: 'session_input_cancelled' };
+    expect(await executeMachineActionAtDaemon('session.message.send', input, context, async () => ({
+        ...refusal, displayHint: 'cancelled',
+    }))).toEqual({ ok: true, result: refusal });
+});
+
+it.each([
+    { status: 'accepted', localId: 'waiting-input',
+        startFailure: { kind: 'launch_error', code: 'intent_changed', message: 'Session could not start.' } },
+    { status: 'outcomeUnknown', localId: 'waiting-input', code: 'session_input_pending',
+        settlementResult: { status: 'failed', localId: 'waiting-input', code: 'session_input_turn_failed' } },
+])('keeps the fuller $status Session message reply when the Machine adds an answer field', async receipt => {
+    const input = { sessionId: 'session', message: 'Continue', reply: 'wait', localId: receipt.localId };
+    expect(await executeMachineActionAtDaemon('session.message.send', input, context, async () => ({
+        ...receipt, displayHint: 'follow-up',
+    }))).toEqual({ ok: true, result: receipt });
+});
+
 it('returns the exact Environment creation repair issues before dispatching the Machine Action', async () => {
     const execute = vi.fn();
     const result = await executeMachineActionAtDaemon('deployments.environments.create', {

@@ -8,7 +8,7 @@ import { useMachineHostsHome } from '@/hooks/machine/useMachineHostsHome';
 import * as React from 'react';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import { ActionApprovalRequestCreatedResultSchema, isActionApprovalDeclinedErrorCode, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { MachineAccessGrantsListResponseV1Schema, MachineAccessRefusalV1Schema, MachineAccessMutationResultV1Schema,
+import { MachineAccessGrantsListResultV1Reader, MachineAccessMutationResultV1Reader,
     MachineAccessGrantSetInputV1Schema, MachineKeyPreparationResultV1Schema, type MachineAccessGrantsListResponseV1,
     type MachineAccessLevelV1, type MachineAccessGrantRowV1, type MachineAccessClassV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { useActionApprovalContinuation } from '@/components/approvals/useActionApprovalContinuation';
@@ -221,20 +221,21 @@ export function useMachineShareController(input: Readonly<{ machineId: string; m
             const result = await execute('machines.access.grants.list', { ...target, includeAccessClass: true, includeGrantAccessClass: true },
                 { ...context, signal: request.signal }).catch(() => null);
             if (request.signal.aborted || lifetime.signal.aborted) return false;
-            const parsed = result?.ok ? MachineAccessGrantsListResponseV1Schema.safeParse(result.result) : null;
-            if (parsed?.success && parsed.data.machineId === machineId) {
+            const parsed = result?.ok ? MachineAccessGrantsListResultV1Reader.safeParse(result.result) : null;
+            const answer = parsed?.success ? parsed.data : null;
+            if (answer && !('kind' in answer) && answer.machineId === machineId) {
                 responseIdentity.current = identity;
                 // Only the requested outcome in the authoritative census resolves an
                 // unacknowledged write. A different or partial result keeps the intent.
                 const confirmedOperations = unknownIntents.filter(({ key, intent }) => {
                     if (intents.current.get(key) !== intent) return false;
-                    const grant = parsed.data.grants.find(row => sessionAccessSubjectKey(row.principal) === key);
-                    if (intent.actionId === 'machines.access.grant.set' && 'restrictSelf' in intent) return parsed.data.ownAccessSources
+                    const grant = answer.grants.find(row => sessionAccessSubjectKey(row.principal) === key);
+                    if (intent.actionId === 'machines.access.grant.set' && 'restrictSelf' in intent) return answer.ownAccessSources
                         .some(source => sessionAccessSubjectKey(source.principal) === key && (source.selfRestricted === true) === intent.restrictSelf);
                     return intent.actionId === 'machines.access.grant.set' ? grant?.level === intent.level
                         && (intent.accessClass === undefined || grant.accessClass === intent.accessClass)
                         : intent.actionId === 'machines.access.grant.remove' ? grant === undefined
-                            : intent.actionId === 'machines.access.leave' ? !parsed.data.ownDirectGrant : false;
+                            : intent.actionId === 'machines.access.leave' ? !answer.ownDirectGrant : false;
                 });
                 for (const { key } of confirmedOperations) intents.current.delete(key);
                 setState(previous => {
@@ -242,12 +243,13 @@ export function useMachineShareController(input: Readonly<{ machineId: string; m
                     for (const { key, operation } of confirmedOperations) {
                         if (operations[key] === operation) delete operations[key];
                     }
-                    return retainDeep<State>(previous, { ...previous, response: parsed.data, phase: 'ready', issue: undefined, operations });
+                    return retainDeep<State>(previous, { ...previous, response: answer, phase: 'ready', issue: undefined, operations });
                 });
                 return true;
             } else {
-                const refusal = result?.ok ? MachineAccessRefusalV1Schema.safeParse(result.result) : null;
-                const code = result?.ok ? refusal?.success ? refusal.data.code : 'machine_access_invalid_response' : errorCode(result);
+                const code = result?.ok
+                    ? answer && 'kind' in answer ? answer.code : 'machine_access_invalid_response'
+                    : errorCode(result);
                 const issue = failure(code, machineName);
                 // Only transport unavailability permits retaining the old privileged census.
                 if (code === 'machine_unavailable' || code === 'machine_access_request_failed') {
@@ -379,7 +381,7 @@ export function useMachineShareController(input: Readonly<{ machineId: string; m
             clearActiveMutation();
             if (lifetime.signal.aborted) return;
             const parsed = mutation.actionId === 'machines.access.prepareKeys'
-                ? MachineKeyPreparationResultV1Schema.safeParse(value) : MachineAccessMutationResultV1Schema.safeParse(value);
+                ? MachineKeyPreparationResultV1Schema.safeParse(value) : MachineAccessMutationResultV1Reader.safeParse(value);
             if (!parsed.success) { fail('machine_access_invalid_response'); return; }
             if (parsed.data.kind === 'refused') { fail(parsed.data.code); return; }
             if (parsed.data.kind === 'unavailable') { fail(parsed.data.code); return; }

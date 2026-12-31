@@ -1,3 +1,4 @@
+import { exactAnswerPart } from '../json/storedReadSchema.js';
 import { SessionBotPausedAtV1Schema } from '../sessions/identity/sessionBotV1.js';
 import { HomeSessionLifecycleReasonSchema } from '../sessions/metadata/sessionDisplaySchemasV1.js';
 import { z } from '../zodRuntimePolicy.js';
@@ -22,7 +23,7 @@ export const SessionUpdateBodySchema = lazyZodSchema(() => {
     projectKey: z.optional(z.nullable(z.string())),
     metadata: z.optional(versionedDocument()),
     metadataLayoutVersion: z.optional(z.number().check(z.int(), z.nonnegative())),
-    ownerMetadata: z.optional(z.strictObject({ value: SessionOwnerMetadataEnvelopeV1Schema })),
+    ownerMetadata: z.optional(exactAnswerPart(z.strictObject({ value: SessionOwnerMetadataEnvelopeV1Schema }))),
     agentState: z.optional(versionedDocument()),
     active: z.optional(z.boolean()),
     activeAt: z.optional(timestamp()),

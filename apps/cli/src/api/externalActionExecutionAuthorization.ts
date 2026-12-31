@@ -47,6 +47,7 @@ import { normalizeSessionCreationOrganizationPlacementV1 } from '@happier-dev/pr
 import type { SessionBirthMemoryV1 } from '@happier-dev/protocol/sessions/context/sessionContextV1';
 import { buildSessionSpawnInitialInputLocalIdV1 } from '@happier-dev/protocol/sessions/messages/spawnedFirstTurn';
 import { completeSpawnActionResult } from '@happier-dev/protocol/actions/executor/resultProjection';
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { fetchSessionById } from '@/session/transport/http/sessionsHttp';
 import { createExternalActionAuthorizedRequestHeaders, resolveExternalActionRequesterServerRequestHeaders } from './externalActionRequestHeaders';
 import { findTranscriptEncryptedMessageByLocalIdV2 } from '@/api/session/transcriptMessageLookup';
@@ -3740,7 +3741,7 @@ async function prepareOriginalAccountAction(
         if (!restrictedSpawn || !installationRecipient) return delivered.then(settleSync);
         return delivered.then(async result => {
           if (!result.ok) return result;
-          const receipt = SessionSpawnNewResultV1Schema.safeParse(result.result);
+          const receipt = answerReader(SessionSpawnNewResultV1Schema).safeParse(result.result);
           if (!receipt.success || receipt.data.type !== 'pending' || receipt.data.outcome !== 'accepted' || !receipt.data.sessionId) return result;
           const sessionId = receipt.data.sessionId;
           const checkCurrent = async () => {

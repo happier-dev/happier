@@ -11,6 +11,7 @@ import { decodeBase64, decrypt, encodeBase64, encrypt, encryptWithDataKey } from
 import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
 import { ApprovalProfileArtifactV1Schema, buildApprovalProfileArtifactHeaderV1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
 import { artifactListResponse, artifactReadResponse } from '@/testkit/http/artifactHome';
+import { machinePublication, machinePublicationWithNewField } from '@/testkit/http/machinePublication';
 import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { socketRpcCodec, type SocketRpcContent } from '@happier-dev/sync-client';
@@ -1038,6 +1039,25 @@ describe('requestSessionStop machine transport', () => {
       ok: true, stopped: false, stopOutcome: { status: 'physical_stop_unconfirmed', reason: 'transport_ambiguous' },
     }]);
   });
+
+  it.each([{ path: 'control', data: machinePublication }, ...machinePublicationWithNewField])(
+    'stops through the owning daemon with a Home Machine publication at $path', async ({ data }) => {
+      active = true;
+      boundary.mode = 'delete_stopped';
+      const get = vi.mocked(axios.get);
+      const readOtherRows = get.getMockImplementation()!;
+      get.mockImplementation((url, config) =>
+        String(url).endsWith('/v1/machines/owning-machine')
+          ? Promise.resolve({ status: 200, data })
+          : readOtherRows(url, config));
+      const token = `fixture.${Buffer.from(JSON.stringify({ sub: machinePublication.machine.access.custodian.accountId })).toString('base64url')}.fixture`;
+      const stopped = await requestSessionStop({ credentials: { ...credentials, token }, idOrPrefix: sessionId,
+        stopIntent: 'lifecycle_control' });
+      expect.soft(stopped).toMatchObject({ ok: true, stopped: true });
+      expect.soft(issuedMethods).toContain(`owning-machine:${RPC_METHODS.STOP_SESSION}`);
+      expect(active).toBe(false);
+    },
+  );
 
   it('keeps incidental lifecycle cleanup outside the persisted person Stop contract', async () => {
     boundary.mode = 'stopped';

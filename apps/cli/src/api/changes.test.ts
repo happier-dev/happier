@@ -30,12 +30,13 @@ describe('fetchChanges', () => {
     })).resolves.toBe('workflow-account');
   });
 
-  it('parses ok response', async () => {
+  it('reads a changes page with additive page and row fields', async () => {
     (axios.get as any).mockResolvedValue({
       status: 200,
       data: {
-        changes: [{ cursor: 1, kind: 'session', entityId: 's1', changedAt: Date.now(), hint: null }],
+        changes: [{ cursor: 1, kind: 'session', entityId: 's1', changedAt: 1, hint: null, newerRowFact: true }],
         nextCursor: 1,
+        newerPageFact: true,
       },
     });
 
@@ -43,7 +44,9 @@ describe('fetchChanges', () => {
     expect(result.status).toBe('ok');
     if (result.status !== 'ok') throw new Error('expected ok');
     expect(result.response.nextCursor).toBe(1);
-    expect(result.response.changes).toHaveLength(1);
+    expect(result.response).toEqual({
+      nextCursor: 1, changes: [{ cursor: 1, kind: 'session', entityId: 's1', changedAt: 1, hint: null }],
+    });
   });
 
   it('rejects a widened pluginDomain change hint before it reaches recovery', async () => {

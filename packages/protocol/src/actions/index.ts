@@ -77,7 +77,7 @@ export {
 } from './actionCompletion.js';
 export { createWorkflowActionExecutor, normalizeWorkflowActionThrownError, type WorkflowRunActionOwner } from './executor/workflowAccountActions.js';
 export { automationOccurrenceRequest } from '../automations/occurrenceActions.js';
-export { bindMachineAccessActionHttpRequestV1 } from './machineAccessActionFamily.js';
+export { bindMachineAccessActionHttpRequestV1, machineAccessHttpAnswerReaderV1 } from './machineAccessActionFamily.js';
 export { createDeploymentLinkContentArtifactIdV1 } from './externalActionApi.js';
 export { MACHINE_ACCESS_ACTION_IDS, MachineAccessActionIdSchema, machineAccessTrustedOsDisclosure, type MachineAccessActionId } from './specs/machine/access.js';
 export { createWorkflowTriggerActions, removeWorkflowTriggersForDefinition, type WorkflowTriggerActions, type WorkflowTriggerActionsDependencies, type WorkflowTriggerAutomationOperations } from './executor/workflowTriggerActions.js';

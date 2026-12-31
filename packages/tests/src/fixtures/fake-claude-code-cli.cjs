@@ -939,9 +939,11 @@ async function runSdkStreamUntilEof() {
     }
 
     // Fake only Claude's SDK transport: the real daemon owns recovery and Pending.
+    const limitPromptPrefix = process.env.HAPPIER_E2E_FAKE_CLAUDE_LIMIT_PROMPT_PREFIX;
     if (scenario === 'usage-limit-once') {
       const previousEvents = fs.existsSync(logPath) ? fs.readFileSync(logPath, 'utf8') : '';
-      if (!previousEvents.includes('"type":"sdk_usage_limit"')) {
+      const limitReported = previousEvents.includes('"type":"sdk_usage_limit"');
+      if (!limitReported && (!limitPromptPrefix || submittedPrompt.trimEnd().split('\n').at(-1)?.startsWith(limitPromptPrefix))) {
         const resetAtMs = now + Number(process.env.HAPPIER_E2E_FAKE_CLAUDE_RESET_DELAY_MS || '8000');
         safeAppendJsonl(logPath, { type: 'sdk_usage_limit', invocationId, sessionId, resetAtMs, ts: now });
         emitSdk({
@@ -953,18 +955,20 @@ async function runSdkStreamUntilEof() {
         emitSdk({ ...createResultSuccess(), subtype: 'error_during_execution', is_error: true, errors: ['Usage limit reached'], result: 'Usage limit reached' });
         continue;
       }
-      const acceptSignal = process.env.HAPPIER_E2E_FAKE_CLAUDE_CONTINUATION_ACCEPT_SIGNAL;
-      const acceptTimeoutMs = Number(process.env.HAPPIER_E2E_FAKE_CLAUDE_CONTINUATION_ACCEPT_TIMEOUT_MS);
-      if (acceptSignal && (!Number.isFinite(acceptTimeoutMs) || acceptTimeoutMs <= 0)) {
-        throw new Error('continuation_accept_signal_timeout_not_configured');
+      if (limitReported) {
+        const acceptSignal = process.env.HAPPIER_E2E_FAKE_CLAUDE_CONTINUATION_ACCEPT_SIGNAL;
+        const acceptTimeoutMs = Number(process.env.HAPPIER_E2E_FAKE_CLAUDE_CONTINUATION_ACCEPT_TIMEOUT_MS);
+        if (acceptSignal && (!Number.isFinite(acceptTimeoutMs) || acceptTimeoutMs <= 0)) {
+          throw new Error('continuation_accept_signal_timeout_not_configured');
+        }
+        const acceptDeadline = Date.now() + acceptTimeoutMs;
+        while (acceptSignal && !fs.existsSync(acceptSignal)) {
+          const remainingMs = acceptDeadline - Date.now();
+          if (remainingMs <= 0) throw new Error('continuation_accept_signal_timeout');
+          await new Promise((resolveWait) => setTimeout(resolveWait, Math.min(20, remainingMs)));
+        }
+        safeAppendJsonl(logPath, { type: 'sdk_continuation_accepted', invocationId, sessionId, ts: Date.now() });
       }
-      const acceptDeadline = Date.now() + acceptTimeoutMs;
-      while (acceptSignal && !fs.existsSync(acceptSignal)) {
-        const remainingMs = acceptDeadline - Date.now();
-        if (remainingMs <= 0) throw new Error('continuation_accept_signal_timeout');
-        await new Promise((resolveWait) => setTimeout(resolveWait, Math.min(20, remainingMs)));
-      }
-      safeAppendJsonl(logPath, { type: 'sdk_continuation_accepted', invocationId, sessionId, ts: Date.now() });
     }
 
     if (scenario === 'usage-limit-on-pool-account' || scenario === 'credit-refusal-on-pool-account') {

@@ -5,7 +5,7 @@ import { isSuccessfulDeploymentReceiptEventV1, readDeploymentAccountChangeV1 } f
 import { isMachineHealthCheckEventSourceV1 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
 import { bindMachineAccessActionHttpRequestV1 } from '@happier-dev/protocol/actions/machineAccessActionFamily';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import { MachineAccessGrantsListResultV1Schema, type MachineAccessRoleV1 } from '@happier-dev/protocol/machines/machineAccessV1';
+import { MachineAccessGrantsListResultV1Reader, type MachineAccessRoleV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import axios from '@/api/client/credentialAxios';
 import { createHttpStatusError } from '@/api/client/httpStatusError';
 import { rethrowRequesterHomeReadFailure } from '@/daemon/sessionEncryption/requesterCurrentness';
@@ -698,7 +698,7 @@ export async function acquireWorkflowRequesterCredentials(input: ScopeBinding & 
     );
     input.signal?.throwIfAborted();
     if (response.status !== 200) throw createHttpStatusError(response.status, 'Machine access class unavailable');
-    const access = MachineAccessGrantsListResultV1Schema.safeParse(response.data);
+    const access = MachineAccessGrantsListResultV1Reader.safeParse(response.data);
     if (!access.success || 'kind' in access.data || access.data.machineId !== input.machineId
       || access.data.access.effectiveAccessClass !== 'full'
       || (stored.stored.machineAdmission && access.data.custodian.accountId !== stored.stored.machineAdmission.custodianAccountId)) return null;

@@ -1,6 +1,6 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
-import { createStoredReadSchema } from '../../json/storedReadSchema.js';
+import { createStoredReadSchema, exactAnswerPart } from '../../json/storedReadSchema.js';
 import { SessionRuntimeIssueV1Schema } from '../control/runtimeIssueV1.js';
 
 /** Witnessed host admission; requested delivery intent is not accepted delivery evidence. */
@@ -17,10 +17,10 @@ export const SessionMessageAcceptedDeliveryFactsV1Schema = lazyZodSchema(() => z
 }));
 export const SessionMessageAcceptedDeliveryFactsV1StoredSchema = createStoredReadSchema(SessionMessageAcceptedDeliveryFactsV1Schema);
 
-export const SessionMessageAcceptedDeliveryContentV1Schema = lazyZodSchema(() => z.discriminatedUnion('t', [
+export const SessionMessageAcceptedDeliveryContentV1Schema = exactAnswerPart(lazyZodSchema(() => z.discriminatedUnion('t', [
   z.strictObject({ t: z.literal('plain'), v: SessionMessageAcceptedDeliveryFactsV1Schema }),
   z.strictObject({ t: z.literal('encrypted'), c: z.string().check(z.minLength(1)) }),
-]));
+])));
 
 export const SessionMessageDeliveryResolutionV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({ v: z.literal(1), kind: z.literal('manual_handled') }),

@@ -1,4 +1,7 @@
 import { TEAM_CREDENTIAL_ENTITLED_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/teams/credentials/actionIdsV1';
+import { AccountProfileResponseSchema } from '@happier-dev/protocol/account/profile';
+import { MachineReadBatchResponseV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { MACHINE_OWNER_SHARE_WRITE_INCOMPLETE } from '@happier-dev/protocol/machines/machineAccessV1';
 import { createRecoverySelectedResealHistoryReader } from '@happier-dev/protocol/auth/recoveryHistoryV1';
 import { REVIEW_GET_ACTION_ID_V1, isCommunityIndexPublisherActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
@@ -72,8 +75,8 @@ import { bindHomeDomainHttpRequestV1, classifyHomeDomainHttpMutationFailureV1, r
 import { bindSessionAccessActionHttpRequestV1, projectSessionAccessGrantCredentialRefusalV1 } from '@happier-dev/protocol/actions/sessionAccessActionFamily';
 import { doesExternalActionConsumeRequesterAccountContentV1, getActionSpec, resolveActionExecutionPlacementForInput } from '@happier-dev/protocol/actions/actionSpecs';
 import { openReviewGetHeaderV1, REVIEW_GET_FINDINGS_HTTP_PROJECTION_V1, ReviewGetRequestV1Schema, ReviewGetResponseV1Schema } from '@happier-dev/protocol/reviews/reviewListV1';
-import { bindMachineAccessActionHttpRequestV1 } from '@happier-dev/protocol/actions/machineAccessActionFamily';
-import { MachineAccessGrantsListResultV1Schema, MachineAccessMutationResultV1Schema, MachineAccessPrepareKeysInputV1Schema, MachineAccessRefusalV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
+import { bindMachineAccessActionHttpRequestV1, machineAccessHttpAnswerReaderV1 } from '@happier-dev/protocol/actions/machineAccessActionFamily';
+import { MachineAccessGrantsListResultV1Reader, MachineAccessMutationResultV1Reader, MachineAccessPrepareKeysInputV1Schema, MachineAccessRefusalV1Reader, MachineAccessRefusalV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { MachinePoolWireInputSchemasV1, type MachinePoolWireInputV1, MachinePoolWireOutputSchemasV1, openMachinePoolActionOutputV1, machinePoolActionEndpointPathV1 } from '@happier-dev/protocol/machines/pools/actionsV1';
 import { MACHINE_POOL_CREATE_ACTION_ID_V1, MACHINE_POOL_GET_ACTION_ID_V1, MACHINE_POOL_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/pools/actionIdsV1';
 import { MachinePresetWireInputSchemasV1, MachinePresetWireOutputSchemasV1, machinePresetActionEndpointPathV1,
@@ -135,7 +138,6 @@ import type { resolveUsagePageAggregation, UsageAccountingSourceSnapshot, UsageP
 import { CONNECTED_SERVICE_POOL_SELECTION_RPC_METHOD, type ConnectedServicePoolSelectionGetRequestV1 } from '@happier-dev/protocol/connect/connectedServicePoolSelection';
 import { CONNECTED_SERVICES_QUOTA_GET_ACTION_ID_V1 } from '@happier-dev/protocol/connect/configurationActionIdsV1';
 import { ConnectedServiceQuotaGetResultV1Schema, type ConnectedServiceQuotaGetResultV1 } from '@happier-dev/protocol/connect/providerAccountUsageHistory';
-import { AccountProfileResponseSchema } from '@happier-dev/protocol/account/profile';
 import { PublicProfileReadResultV1Schema } from '@happier-dev/protocol/account/publicProfilePublication';
 import { USAGE_PUBLIC_RECAP_ACTION_IDS, isUsagePublicRecapActionIdV1 } from '@happier-dev/protocol/usage/usageActionIdsV1';
 import { AccountSettingsV2GetResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
@@ -147,6 +149,10 @@ import { createActionExecuteFailureError, ActionExecuteFailureSchema, parseActio
 import { isServerProfileHomeIdentity } from '@/server/serverProfiles';
 import { readVerifiedDaemonReplayHome } from '@happier-dev/protocol/actions/actionExecutor';
 import { withActionFailureCauseDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
+
+const machineBatchAnswer = answerReader(MachineReadBatchResponseV1Schema);
+const accountProfileAnswer = answerReader(AccountProfileResponseSchema);
+const accountSettingsV2Answer = answerReader(AccountSettingsV2GetResponseSchema);
 
 export type AccountServerActionDeps = Pick<
   ActionExecutorDeps,
@@ -649,7 +655,7 @@ export function createAccountServerActionDeps(input: Readonly<{
     if (!embed.embedSessionRecipient) return undefined;
     // The statement of a limited token or Embed names all its rules and the person's own computers.
     const [{ readChosenApiTokenGrantV2, renewEmbedSessionRecipientBindingV2, verifyEmbedSessionRecipientBindingV2 }, { readOwnMachineRecipientV1 },
-      { MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1, MachineReadBatchResponseV1Schema }] = await Promise.all([
+      { MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1 }] = await Promise.all([
       import('@happier-dev/protocol/embed/embedSessionRecipientBindingV2'), import('@happier-dev/protocol/machines/identity/machineInstallationBindingV1'),
       import('@happier-dev/protocol/machines/machineReadBatchV1')]);
     const read = async (method: 'GET' | 'POST', path: string, body?: unknown) => {
@@ -661,7 +667,7 @@ export function createAccountServerActionDeps(input: Readonly<{
     // The list doesn't carry the computers' keys. A read of chosen computers does.
     const owned = z.array(z.object({ id: z.string() })).safeParse(await read('GET', '/v1/machines'));
     if (!owned.success) return undefined;
-    const machines = owned.data.length === 0 ? null : MachineReadBatchResponseV1Schema.safeParse(
+    const machines = owned.data.length === 0 ? null : machineBatchAnswer.safeParse(
       await read('POST', '/v1/machines/read-batch', { machineIds: owned.data.map(({ id }) => id) }));
     if (machines && !machines.success) return undefined;
     const computers = (machines?.data.results ?? []).flatMap(row => {
@@ -1131,7 +1137,7 @@ export function createAccountServerActionDeps(input: Readonly<{
           const needsSettings = poolQueries.length > 0
             || reads.some(({ query }) => query.population !== 'public_eligible_personal');
           const profileRead = poolQueries.length > 0
-            ? settleRead(read(bindHomeDomainActionHttpRequestV1('account.profile.get', {}).path).then(AccountProfileResponseSchema.parse))
+            ? settleRead(read(bindHomeDomainActionHttpRequestV1('account.profile.get', {}).path).then(accountProfileAnswer.parse))
             : undefined;
           const storageRead = needsSettings ? settleRead((async () => {
             context.signal?.throwIfAborted();
@@ -1147,7 +1153,7 @@ export function createAccountServerActionDeps(input: Readonly<{
             && activeSettings.scopeKey === resolveAccountSettingsScopeKey(credentials)
             && sameAccountSettingsReadCustody(activeSettings, readAccountSettingsSecretReadCustody(credentials))
             ? { raw: activeSettings.rawSettings, version: activeSettings.settingsVersion } : undefined;
-          const fetchSettings = () => read('/v2/account/settings').then(AccountSettingsV2GetResponseSchema.parse);
+          const fetchSettings = () => read('/v2/account/settings').then(accountSettingsV2Answer.parse);
           const rawSettingsRead = storageRead && !reusableSettings ? settleRead(fetchSettings()) : undefined;
           const settingsRead = storageRead ? settleRead(storageRead.then(async result => {
             if (!result.ok) throw result.error;
@@ -1659,15 +1665,16 @@ export function createAccountServerActionDeps(input: Readonly<{
       }
       if (isAuthenticationStatus(response.status)) throw createAuthenticationHttpStatusError(response.status, 'Machine access Action authentication failed', response.data);
       if (response.status < 200 || response.status >= 300) {
-        const refused = MachineAccessRefusalV1Schema.safeParse(response.data);
+        const refusalReader = actionId === 'machines.presence.read' ? MachineAccessRefusalV1Schema : MachineAccessRefusalV1Reader;
+        const refused = refusalReader.safeParse(response.data);
         if (refused.success) return refused.data;
         if ([404, 405, 501].includes(response.status)) return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
         throw createHttpStatusError(response.status, 'Machine access Action request failed');
       }
       if (actionId !== 'machines.access.grant.set' && actionId !== 'machines.access.grant.remove') {
-        return spec.outputSchema!.parse(response.data);
+        return machineAccessHttpAnswerReaderV1(actionId)!.parse(response.data);
       }
-      const output = MachineAccessMutationResultV1Schema.parse(response.data);
+      const output = MachineAccessMutationResultV1Reader.parse(response.data);
       const readGrants = async () => {
         const readActionId = 'machines.access.grants.list';
         const read = bindMachineAccessActionHttpRequestV1(readActionId, target);
@@ -1721,7 +1728,7 @@ export function createAccountServerActionDeps(input: Readonly<{
       if (actionId !== 'machines.access.grant.set' || output.kind !== 'saved' || !output.canPrepareKeys) return output;
       const prepared = await prepareKeys().catch(() => null);
       if (prepared?.kind !== 'prepared') return output;
-      const audience = MachineAccessGrantsListResultV1Schema.safeParse(await readGrants());
+      const audience = MachineAccessGrantsListResultV1Reader.safeParse(await readGrants());
       if (!audience.success || 'kind' in audience.data) return output;
       const row = audience.data.grants.find(grant => JSON.stringify(grant.principal) === JSON.stringify(output.grant.principal));
       return row ? { ...output, readiness: row.readiness, canPrepareKeys: row.audience.some(member => member.canPrepareKeys) } : output;

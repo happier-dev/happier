@@ -1,3 +1,4 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { readHomeStackSkillHeadersV1 } from '@happier-dev/protocol/prompts/library/skills/convertStackSkillEntriesV1';
 import axios from '@/api/client/credentialAxios';
 import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
@@ -35,6 +36,8 @@ import { readSavedSecretRevisionsFromSnapshotV1 } from '@/settings/secrets/saved
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import type { RetainedProfileAttachmentConversionV1 } from '@happier-dev/protocol/profiles/convertRetainedProfileAttachmentsV1';
 import { resolveCliHomeTarget } from '@/server/homeTarget';
+
+const accountSettingsV2Answer = answerReader(AccountSettingsV2GetResponseSchema);
 
 export class ProfileAccountTransportError extends Error {
   constructor(readonly code: 'unauthorized' | 'forbidden' | 'unsupported' | 'unreachable' | 'outcome_unknown' | 'scope-retired', message: string) {
@@ -260,7 +263,7 @@ function createCapturedCliProfileStore(input: Readonly<{
     const context = admitted ?? await readStorageContext();
     const source = await readAccountSettingsV2Raw({ credentials: input.credentials, signal: input.signal, deps: {
       resolveAccountSettingsWriteAuthority: async () => accountSettingsWriteAuthorityFromStorage(context),
-      fetchSettings: async () => AccountSettingsV2GetResponseSchema.parse(await request('/v2/account/settings')),
+      fetchSettings: async () => accountSettingsV2Answer.parse(await request('/v2/account/settings')),
     } });
     await verifyCurrent();
     return { ...source, ...context, writePolicy: context.admittedWritePolicy };

@@ -15,6 +15,7 @@ import {
   type SessionRuntimeIssueV1,
   type V2SessionListRow,
 } from '@happier-dev/protocol';
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 
 import { fetchJson } from './http';
 
@@ -269,9 +270,11 @@ function parseLatestTurnStatus(value: unknown, context: string): PrimaryTurnStat
   throw new Error(`Invalid v2 session latestTurnStatus (${context})`);
 }
 
+const sessionRuntimeIssueAnswer = answerReader(SessionRuntimeIssueV1Schema);
+
 function parseLastRuntimeIssue(value: unknown, context: string): SessionRuntimeIssueV1 | null {
   if (value === undefined || value === null) return null;
-  const parsed = SessionRuntimeIssueV1Schema.safeParse(value);
+  const parsed = sessionRuntimeIssueAnswer.safeParse(value);
   if (parsed.success) return parsed.data;
   throw new Error(`Invalid v2 session lastRuntimeIssue (${context})`);
 }

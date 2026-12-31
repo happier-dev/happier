@@ -378,7 +378,7 @@ import { MachineAddLocalStartInputSchema } from './specs/machineConnection.js';
 import { MachineManagedInstallationRespondInputSchema } from './specs/machineConnection.js';
 import { MachineAccessActionIdSchema, machineAccessGrantSetRequiresUiConfirmation } from './specs/machine/access.js';
 import { projectRequesterSessionCredentialDisclosure } from '../sessions/creation/sessionRequesterBootstrapV1.js';
-import { MachineAccessClassV1Schema, MachineAccessGrantSetInputV1Schema, MachineAccessGrantsListResultV1Schema } from '../machines/machineAccessV1.js';
+import { MachineAccessClassV1Schema, MachineAccessGrantSetInputV1Schema, MachineAccessGrantsListResultV1Reader } from '../machines/machineAccessV1.js';
 import { MachineWorkSummaryGetInputV1Schema } from '../machines/machineWorkSummaryV1.js';
 import { MachineVitalsActionIdSchema, MACHINE_VITALS_ACTION_INPUT_SCHEMAS } from './specs/machineVitals.js';
 import { LOCAL_HISTORY_ACTION } from './specs/localHistoryActionIdsV1.js';
@@ -11943,7 +11943,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         onEffectDispatch?.();
         const routed = await deps.routeHostChildAction({ actionId, input: admitted.input, context: admitted.context });
         if (routed) {
-          const output = settleActionOutput(actionId, routed, admitted.context.actionRequestId ?? undefined);
+          const output = settleActionOutput(actionId, routed, admitted.context.actionRequestId ?? undefined, 'answer');
           return await admitted.context.actionAutomationAdmission?.settle(output, admitted.context) ?? output;
         }
       }
@@ -12027,7 +12027,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         input: { ...target, includeAccessClass: true }, signal });
       const failure = readActionFailureEnvelope(access);
       if (failure) return failure;
-      const selected = MachineAccessGrantsListResultV1Schema.safeParse(access);
+      const selected = MachineAccessGrantsListResultV1Reader.safeParse(access);
       if (!selected.success || 'kind' in selected.data || selected.data.machineId !== target.machineId
         || selected.data.access.accessState !== 'ready' || selected.data.access.sessionStart !== 'scoped') {
         return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable', effectAttempted: false };

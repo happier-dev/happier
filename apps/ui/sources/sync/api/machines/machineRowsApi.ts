@@ -1,3 +1,4 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import type { RequestOriginDeclaration } from '@happier-dev/protocol/telemetryRequestOrigin';
 import type { ServerFetchOptions } from '@/sync/http/client';
 import { MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1, MACHINE_PREPARED_BIRTH_PROJECTION_V1, MachineReadBatchRequestV1Schema, MachineReadBatchResponseV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
@@ -34,6 +35,9 @@ import {
     writeConditionalHttpCache,
 } from '@/sync/api/httpConditionalCache';
 
+const machineBatchAnswer = answerReader(MachineReadBatchResponseV1Schema);
+const machineRowAnswer = answerReader(MachinePublishedRowWireV1Schema);
+
 const MACHINES_CENSUS_CACHE_NAMESPACE = 'machines-census';
 
 const selectedReads = createScopedBatchResolutionSingleFlight<MachinePublishedRowV1 | null>();
@@ -42,6 +46,12 @@ const censusReads = createScopedResolutionSingleFlight<MachineCensus>();
 const explicitReads = createScopedResolutionSingleFlight<unknown>();
 
 /** Unknown classes stay absent through row decoding; custody requires explicit Full. */
+const machineAnswer = z.transform((body, ctx) => {
+    const parsed = machineRowAnswer.safeParse(body);
+    if (parsed.success) return parsed.data;
+    ctx.issues.push({ code: 'custom', input: body, message: parsed.error.message });
+    return z.NEVER;
+});
 function normalizeMachineBatchAccessClasses(value: unknown): unknown {
     if (!value || typeof value !== 'object' || !('results' in value) || !Array.isArray(value.results)) return value;
     return { ...value, results: value.results.map((result: unknown) => {
@@ -250,7 +260,7 @@ async function readMachineRowsBatch(source: MachineRowsSource, ids: readonly str
         };
         const consume = async (response: Response) => {
             assertMachineReadResponse(response);
-            return MachineReadBatchResponseV1Schema.parse(normalizeMachineBatchAccessClasses(await response.json()));
+            return machineBatchAnswer.parse(normalizeMachineBatchAccessClasses(await response.json()));
         };
         const query = new URLSearchParams();
         if (source.includePairingStatus) query.set(MACHINE_PAIRING_STATUS_QUERY_V1, '1');
@@ -381,7 +391,7 @@ export function readTeamSharedMachineRows(params: Readonly<{
 }>): Promise<HomeDomainResult<readonly MachinePublishedRowV1[]>> {
     return requestHomeDomain({ scope: params.scope,
         path: `/v1/machines?sharedWithTeamId=${encodeURIComponent(params.sharedWithTeamId)}&daemonStateScope=active`,
-        method: 'GET', input: undefined, schema: z.array(MachinePublishedRowWireV1Schema),
+        method: 'GET', input: undefined, schema: z.array(machineAnswer),
         effect: 'read', signal: params.signal });
 }
 

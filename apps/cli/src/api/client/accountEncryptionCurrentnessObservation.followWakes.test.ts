@@ -85,6 +85,41 @@ describe('requester Account currentness while disconnected', () => {
 });
 
 describe('requester Account follow observation wakes', () => {
+  it('forwards the original settings publication for write-back', async () => {
+    let socket: ApiSessionSocketStub | undefined;
+    sockets.connect.mockImplementation(() => {
+      socket = createApiSessionSocketStub({ connected: true });
+      return { socket, transport: createSocketTransportAdapter(socket) };
+    });
+    vi.spyOn(axios, 'get').mockResolvedValue({
+      status: 200, data: { mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 },
+    });
+    const accountId = 'account-settings-writeback';
+    const observation = acquireRequesterAccountEncryptionCurrentness({
+      accountId, token: 'token-settings-writeback', serverBaseUrl: 'http://home.test',
+    });
+    const receive = vi.fn<Parameters<typeof observation.subscribeAccountSettings>[0]>();
+    const unsubscribe = observation.subscribeAccountSettings(receive);
+    try {
+      await vi.waitFor(() => expect(socket).toBeDefined());
+      socket!.trigger('connect');
+      await observation.readWitness();
+      const rawSettings = { version: 2, content: { t: 'plain', v: { futureSetting: { z: 1, a: 2 } } } };
+      const bytes = JSON.stringify(rawSettings);
+      socket!.trigger('update', {
+        id: 'settings-2', seq: 2, createdAt: 1, body: { t: 'update-account', id: accountId, settingsV2: rawSettings },
+      });
+      const event = receive.mock.lastCall?.[0];
+      expect(event?.kind).toBe('settings');
+      const update = event?.kind === 'settings' ? event.update : undefined;
+      expect(update).toBe(rawSettings);
+      expect(JSON.stringify(update)).toBe(bytes);
+    } finally {
+      unsubscribe();
+      await observation.dispose();
+    }
+  });
+
   it('reads the protected Role catalog once per observed revision', async () => {
     let socket: ApiSessionSocketStub | undefined;
     sockets.connect.mockImplementation(() => {

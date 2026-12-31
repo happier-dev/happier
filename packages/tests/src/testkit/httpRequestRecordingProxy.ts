@@ -3,8 +3,11 @@ import { once } from 'node:events';
 import { createServer, request as httpRequest, type IncomingMessage, type ServerResponse } from 'node:http';
 import { createServer as createHttpsServer } from 'node:https';
 import { connect, type Socket } from 'node:net';
+import { Transform } from 'node:stream';
 import { brotliDecompressSync, gunzipSync } from 'node:zlib';
 
+import { ManagedMachineBootstrapApprovalPromptV1Schema } from '@happier-dev/protocol/actions/operations/v1';
+import { ProjectSetupConsentFailureDetailsV1Schema } from '@happier-dev/protocol/actions/projectSetupConsentFailure';
 import { SERVER_HTTP_KEEP_ALIVE_TIMEOUT_MS_V1 } from '@happier-dev/protocol/server/http/connectionLifetimeV1';
 
 export const RECORDED_HTTP_PROXY_REQUEST_BODY_MAX_BYTES = 256 * 1024;
@@ -110,6 +113,208 @@ function headerLinesFromRawHeaders(rawHeaders: readonly string[]): string {
   return out;
 }
 
+// These are the wire locations the simulation preserves without adding fields.
+const newerHomeExclusions = {
+  fields: {
+    auth: 'authentication negotiation',
+    oauth: 'sign-in configuration',
+    providerBroker: 'credential acquisition',
+    signInService: 'sign-in configuration',
+    accountDirectory: 'Account identity',
+    homeConnectionDescriptor: 'Home identity',
+    serverIdentity: 'Home identity',
+    serverRelease: 'Home release identity',
+    encryptionCurrentness: 'exact Account encryption facts',
+    accountStoredContentCompatibility: 'Account encryption negotiation',
+    encryption: 'encryption and key facts',
+    encryptionMode: 'Account encryption authority',
+    keyBasis: 'machine key authority',
+    installation: 'signed machine binding',
+    installationBinding: 'signed machine binding',
+    machineInstallationBinding: 'signed machine binding',
+    machineContentKeyBinding: 'signed machine content key',
+    runnerContentKeyBinding: 'signed runner content key',
+    sessionAccessWitness: 'proof of Session access',
+    sessionAccessProbe: 'proof of Session access',
+    pendingActivationAuthorization: 'authorization of pending activation',
+    setupReview: 'project consent review',
+    approvalProfile: 'reviewed approval profile',
+    accountErasure: 'reviewed deletion',
+    browserForm: 'reviewed browser form',
+    requests: 'Run permission request identities',
+    attestedContext: 'signed Session context',
+    ownerMetadata: 'stored owner metadata passed through by Home',
+    metadata: 'stored Session metadata passed through by Home',
+    agentState: 'stored Agent state passed through by Home',
+    content: 'message, Account settings, and operation revision content',
+    acceptedDelivery: 'accepted message delivery content',
+    bindingsByServiceId: 'map keyed by connected service',
+    sourceTruncations: 'map of truncation counts keyed by source',
+    features: 'map keyed by feature namespace',
+    values: 'map keyed by user or integration data',
+    headers: 'map keyed by header name',
+    env: 'map keyed by environment variable',
+    environment: 'map keyed by environment variable',
+    settings: 'Account settings document',
+  },
+  routes: [
+    { pattern: /^\/v\d+\/(?:auth|account-directory|account-sign-ins|identity|keys)(?:[/?]|$)/, reason: 'identity, sign-in or key exchange' },
+    { pattern: /^\/v\d+\/account\/(?:encryption|recovery|keys|auth|sign-ins|identity|security|password)(?:[/?-]|$)/, reason: 'Account encryption, identity or sign-in' },
+    { pattern: /^\/v\d+\/machines\/[^/?]+\/(?:keys|key-basis|content-key|installation|data-key-envelopes)(?:[/?-]|$)/, reason: 'machine identity or key exchange' },
+    { pattern: /^\/v\d+\/sessions\/(?:[^/?]+\/)?data-key\/envelopes(?:[/?]|$)/, reason: 'Session data key exchange' },
+  ],
+  objects: [
+    { matches: (record: Record<string, unknown>) => record.t === 'plain' || record.t === 'encrypted', reason: 'exact stored-content envelope' },
+    { matches: (record: Record<string, unknown>) => ManagedMachineBootstrapApprovalPromptV1Schema.safeParse(record).success, reason: 'reviewed machine approval prompt' },
+    { matches: (record: Record<string, unknown>) => ProjectSetupConsentFailureDetailsV1Schema.safeParse(record).success, reason: 'reviewed project consent details' },
+  ],
+};
+
+function rewriteNewerHomeJson(text: string, path = ''): string {
+  let payload: unknown;
+  try {
+    payload = JSON.parse(text);
+  } catch {
+    return text;
+  }
+  const projectRowAnswer = /^\/v1\/account\/project-rows(?:\/|$)/.test(path);
+  const maintenancePolicy = path.split('?')[0] === '/v1/machines/maintenance/get'
+    && payload !== null && typeof payload === 'object' && 'policy' in payload
+    ? payload.policy
+    : undefined;
+  function addFields(value: unknown): void {
+    if (Array.isArray(value)) {
+      value.forEach(addFields);
+      return;
+    }
+    if (value === null || typeof value !== 'object') return;
+    const record = value as Record<string, unknown>;
+    if (newerHomeExclusions.objects.some(({ matches }) => matches(record))) return;
+    for (const [key, child] of Object.entries(record)) {
+      if (projectRowAnswer && (key === 'key' || key === 'authoringSession')) continue;
+      if (value === maintenancePolicy && key === 'grants') continue;
+      if (!Object.hasOwn(newerHomeExclusions.fields, key)) addFields(child);
+    }
+    record.zzNewField = true;
+  }
+  addFields(payload);
+  return JSON.stringify(payload);
+}
+
+/** Surface schema paths from client logs without echoing response bodies or credentials. */
+export function describeNewerHomeRefusals(log: string): string[] {
+  const refusals = new Set<string>();
+  const lines = log.replaceAll('\\"', '"').replaceAll('\\n', '\n').split('\n');
+  for (const [index, line] of lines.entries()) {
+    if (!/unrecognized_keys|invalid_union|invalid_value|invalid_type|invalid_enum_value|malformed (?:http |home )?(?:response|update)|invalid (?:http |home )?(?:response|update)|changes sync failed/i.test(line)) continue;
+    const context = lines.slice(Math.max(index - 2, 0), index + 16).join('\n');
+    const route = context.match(/(?:^|[\s"'(=]|https?:\/\/[^/\s"']+)(\/(?:v\d+|socket\.io)(?:\/[a-z\d_.-]+)*)(?=[?\s"'),]|$)/im)?.[1]
+      ?.replace(/\/[a-z\d_-]{20,}(?=\/|$)/gi, '/{id}') ?? '(route absent from log)';
+    const reader = Array.from(lines.slice(index, index + 32).join('\n').matchAll(
+      /^\s*at\s+(?!.*\/node_modules\/).*?\b((?:apps|packages)\/[\w./-]+\.[cm]?[jt]sx?:\d+)(?::\d+)?/gm,
+    ), frame => frame[1]).find(frame => frame && !frame.startsWith('packages/protocol/src/lazyZodSchema.ts:'));
+    const paths = [...context.matchAll(/"path"\s*:\s*\[\s*((?:"[\w.-]+"|\d+|[\s,])*)\]/g)]
+      .map(match => match[1]!.replaceAll('"', '').split(',').map(part => part.trim()).filter(Boolean).join('.') || '(root)');
+    const code = line.match(/unrecognized_keys|invalid_union|invalid_value|invalid_type|invalid_enum_value/i)?.[0] ?? 'invalid Home response';
+    refusals.add([
+      route,
+      code,
+      paths.length ? [...new Set(paths)].join(', ') : '(schema path absent from log)',
+      ...(reader ? [reader] : []),
+    ].join(' — '));
+  }
+  return [...refusals];
+}
+
+function isSocketIoPath(path: string): boolean {
+  const pathname = path.split('?', 1)[0];
+  return path.startsWith('/socket.io/') || pathname === '/v1/updates/' || pathname === '/v1/updates';
+}
+
+function isNewerHomeRoute(path: string): boolean {
+  return !newerHomeExclusions.routes.some(({ pattern }) => pattern.test(path));
+}
+
+function rewriteNewerHomeSocketPacket(packet: string): string {
+  // Only application events and acknowledgements have JSON. Engine.IO and Socket.IO
+  // open, connect, heartbeats, and binary packets carry transport state.
+  const at = packet.indexOf('[', 2);
+  return /^4[23]/.test(packet) && at !== -1
+    ? packet.slice(0, at) + rewriteNewerHomeJson(packet.slice(at))
+    : packet;
+}
+
+function readServerWebSocketFrame(bytes: Buffer) {
+  if (bytes.length < 2) return null;
+  const flags = bytes.readUInt8(0);
+  let length = bytes.readUInt8(1) & 0x7f;
+  const header = length === 126 ? 4 : length === 127 ? 10 : 2;
+  if (bytes.length < header) return null;
+  if (header === 4) length = bytes.readUInt16BE(2);
+  if (header === 10) length = Number(bytes.readBigUInt64BE(2));
+  if (bytes.length < header + length) return null;
+  return { flags, payload: bytes.subarray(header, header + length), byteLength: header + length };
+}
+
+function encodeServerWebSocketText(text: string): Buffer {
+  const payload = Buffer.from(text);
+  const length = payload.length;
+  const header = Buffer.alloc(length < 126 ? 2 : length <= 0xffff ? 4 : 10);
+  header[0] = 0x81;
+  if (header.length === 2) header[1] = length;
+  if (header.length === 4) {
+    header[1] = 126;
+    header.writeUInt16BE(length, 2);
+  }
+  if (header.length === 10) {
+    header[1] = 127;
+    header.writeBigUInt64BE(BigInt(length), 2);
+  }
+  return Buffer.concat([header, payload]);
+}
+
+function createNewerHomeSocketRewriter(rewritePacket: (packet: string) => string) {
+  let waitingForHandshake = true;
+  let bypass = false;
+  let pending = Buffer.alloc(0);
+  let textFragments: Buffer[] | undefined;
+  return new Transform({
+    transform(chunk: Buffer, _encoding, done) {
+      if (bypass) return done(null, chunk);
+      pending = Buffer.concat([pending, chunk]);
+      if (waitingForHandshake) {
+        const end = pending.indexOf('\r\n\r\n');
+        if (end < 0) return done();
+        const headers = pending.subarray(0, end + 4);
+        this.push(headers);
+        pending = pending.subarray(end + 4);
+        waitingForHandshake = false;
+        if (!/^HTTP\/1\.[01] 101 /.test(headers.toString('ascii'))) {
+          bypass = true;
+          return done(null, pending);
+        }
+      }
+      for (let frame = readServerWebSocketFrame(pending); frame; frame = readServerWebSocketFrame(pending)) {
+        const { flags, payload, byteLength } = frame;
+        if (flags & 0x40) return done(new Error('Newer Home fixture received a compressed WebSocket message'));
+        const opcode = flags & 0x0f;
+        if (opcode === 1) textFragments = [];
+        if (opcode === 1 || (opcode === 0 && textFragments)) {
+          textFragments!.push(payload);
+          if (flags & 0x80) {
+            this.push(encodeServerWebSocketText(rewritePacket(Buffer.concat(textFragments!).toString('utf8'))));
+            textFragments = undefined;
+          }
+        } else {
+          this.push(pending.subarray(0, byteLength));
+        }
+        pending = pending.subarray(byteLength);
+      }
+      done();
+    },
+  });
+}
+
 /** Reads frames from the fixture's uncompressed WebSocket tunnel. */
 function readWebSocketMessages(stream: Buffer, fromGuest = false): string[] {
   const messages: string[] = [];
@@ -162,6 +367,8 @@ export async function startHttpRequestRecordingProxy(params: Readonly<{
   captureResponseBody?: boolean | ((request: RecordedHttpProxyRequest) => boolean);
   /** Retain what upgraded connections deliver, so a test can read what a daemon receives over its socket. */
   captureUpgradedMessages?: boolean;
+  /** Add a future field to JSON answer and Socket.IO event objects at the test boundary. */
+  simulateNewerHome?: boolean | (() => boolean);
   /** Return true to close this tunnel before forwarding the chunk with the matched packet. */
   disconnectBeforeWebSocketMessage?: (direction: 'toGuest' | 'fromGuest', message: string, connection: object) => boolean;
   /**
@@ -187,6 +394,15 @@ export async function startHttpRequestRecordingProxy(params: Readonly<{
   ) => void | Promise<void>;
 }>): Promise<HttpRequestRecordingProxy> {
   const target = new URL(params.targetBaseUrl);
+  const newerHomeEnabled = () => typeof params.simulateNewerHome === 'function'
+    ? params.simulateNewerHome()
+    : params.simulateNewerHome === true;
+  const newerHomeRewriter: NonNullable<typeof params.rewriteResponseBody> = {
+    when: (request) => request.method !== 'HEAD' && isNewerHomeRoute(request.path),
+    rewrite: (request, body) => isSocketIoPath(request.path)
+      ? body.split('\x1e').map(rewriteNewerHomeSocketPacket).join('\x1e')
+      : rewriteNewerHomeJson(body, request.path),
+  };
   if (target.protocol !== 'http:') {
     throw new Error(`httpRequestRecordingProxy only supports http targets, got ${target.protocol}`);
   }
@@ -433,7 +649,8 @@ export async function startHttpRequestRecordingProxy(params: Readonly<{
     const headers = { ...req.headers, host: target.host };
     // A rewritten body is composed from decoded text, so ask upstream for identity encoding.
     // Only eligible requests pay that cost; every other request streams as it did before.
-    if (rewriteResponseBody) headers['accept-encoding'] = 'identity';
+    const simulateNewerHome = newerHomeEnabled() && newerHomeRewriter.when(snapshot(entry));
+    if (rewriteResponseBody || simulateNewerHome) headers['accept-encoding'] = 'identity';
     const upstream = httpRequest({
       protocol: target.protocol,
       hostname: target.hostname,
@@ -467,6 +684,14 @@ export async function startHttpRequestRecordingProxy(params: Readonly<{
           }
           if (rewriteResponseBody) {
             forwardRewrittenResponse(rewriteResponseBody, upstreamRes, clientHeaders, res, entry, statusCode);
+            return;
+          }
+          const contentType = upstreamRes.headers['content-type'] ?? '';
+          if (simulateNewerHome && (
+            /\bapplication\/(?:[\w.+-]+\+)?json\b/i.test(contentType)
+            || (isSocketIoPath(entry.path) && /\btext\/plain\b/i.test(contentType))
+          )) {
+            forwardRewrittenResponse(newerHomeRewriter, upstreamRes, clientHeaders, res, entry, statusCode);
             return;
           }
           res.writeHead(statusCode, upstreamRes.statusMessage, clientHeaders);
@@ -550,15 +775,33 @@ export async function startHttpRequestRecordingProxy(params: Readonly<{
         };
       };
       const fromGuest = inspect('fromGuest', socket, upstream, []);
-      const toGuest = inspect('toGuest', upstream, socket, received);
+      const rewriteSocket = params.simulateNewerHome !== undefined && params.simulateNewerHome !== false
+        && isSocketIoPath(entry.path);
+      const outbound = rewriteSocket
+        ? createNewerHomeSocketRewriter(packet => newerHomeEnabled() ? rewriteNewerHomeSocketPacket(packet) : packet)
+        : upstream;
+      if (rewriteSocket) {
+        outbound.once('error', (error) => {
+          finish(entry, { error: error.message });
+          socket.destroy();
+          upstream.destroy();
+        });
+      }
+      const toGuest = inspect('toGuest', outbound, socket, received);
       upstream.on('data', (chunk: Buffer) => {
         entry.upgradedResponseWireBytes += chunk.byteLength;
+      });
+      outbound.on('data', (chunk: Buffer) => {
         if (disconnect) toGuest(chunk);
         else if (params.captureUpgradedMessages) received.push(chunk);
       });
       upstream.once('connect', () => {
         upstream.write(`${req.method ?? 'GET'} ${req.url ?? '/'} HTTP/${req.httpVersion}\r\n`);
-        upstream.write(headerLinesFromRawHeaders(req.rawHeaders));
+        upstream.write(headerLinesFromRawHeaders(rewriteSocket
+          ? req.rawHeaders.filter((_part, index, headers) =>
+            headers[index - index % 2]?.toLowerCase() !== 'sec-websocket-extensions')
+          : req.rawHeaders));
+        if (outbound !== upstream) upstream.pipe(outbound);
         upstream.write('\r\n');
         if (disconnect) {
           if (head.length > 0) fromGuest(head);
@@ -566,7 +809,7 @@ export async function startHttpRequestRecordingProxy(params: Readonly<{
         } else {
           if (head.length > 0) upstream.write(head);
           socket.pipe(upstream);
-          upstream.pipe(socket);
+          outbound.pipe(socket);
         }
       });
       upstream.once('error', (error) => {

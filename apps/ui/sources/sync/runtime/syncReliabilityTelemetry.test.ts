@@ -24,19 +24,19 @@ describe('sync reliability telemetry', () => {
         });
 
         telemetry.record('sync.cursor.advance', { cursor: '10' });
-        telemetry.recordCritical('sync.cursor.refused', { cursor: '11', blockedReason: 'unsupported-kind' });
+        telemetry.recordCritical('sync.cursor.refused', { cursor: '11', blockedReason: 'unsupported-hint' });
 
         expect(telemetry.snapshot()).toEqual({
             events: [
                 { id: 'id-1', name: 'sync.cursor.advance', atMs: 123, fields: { cursor: '10' } },
-                { id: 'id-1', name: 'sync.cursor.refused', atMs: 123, fields: { cursor: '11', blockedReason: 'unsupported-kind' } },
+                { id: 'id-1', name: 'sync.cursor.refused', atMs: 123, fields: { cursor: '11', blockedReason: 'unsupported-hint' } },
             ],
             persistedEvents: [
-                { id: 'id-1', name: 'sync.cursor.refused', atMs: 123, fields: { cursor: '11', blockedReason: 'unsupported-kind' } },
+                { id: 'id-1', name: 'sync.cursor.refused', atMs: 123, fields: { cursor: '11', blockedReason: 'unsupported-hint' } },
             ],
         });
         expect(persisted).toEqual([
-            { id: 'id-1', name: 'sync.cursor.refused', atMs: 123, fields: { cursor: '11', blockedReason: 'unsupported-kind' } },
+            { id: 'id-1', name: 'sync.cursor.refused', atMs: 123, fields: { cursor: '11', blockedReason: 'unsupported-hint' } },
         ]);
     });
 

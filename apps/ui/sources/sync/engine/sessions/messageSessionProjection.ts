@@ -1,5 +1,5 @@
 import type { SessionMessageObservationFactsV1} from '@happier-dev/protocol/sessions';
-import type { SessionMessageV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
+import type { SessionMessagePageRowV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import { isRecoveredHistoryTranscriptObservation, storedSessionMessageAttentionImpact } from '@happier-dev/session-core/messages';
 import { computeNextSessionSeqFromUpdate } from '@/sync/domains/session/sequence/realtimeSessionSeq';
 import { readSessionFullPublicationUpdatedAt } from '@/sync/domains/session/sessionRuntimeObservation';
@@ -24,7 +24,7 @@ export function buildMessageSessionProjectionPatch(params: Readonly<{
         meaningfulActivityAt?: number | null;
     }>;
     updateData: Readonly<{ seq: number; createdAt: number }>;
-    rawMessage: SessionMessageV1 | SessionMessageObservationFactsV1 | undefined;
+    rawMessage: SessionMessagePageRowV1 | SessionMessageObservationFactsV1 | undefined;
     messageSeq: number | null;
     updateType: 'new-message' | 'message-updated';
     projectionOnly?: boolean;

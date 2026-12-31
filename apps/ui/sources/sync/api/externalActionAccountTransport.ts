@@ -1,5 +1,6 @@
 import { projectWorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { ACCOUNT_KEY_PROOF_REQUIRED } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { ExecutionRunListResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { t } from '@/text';
 import { Modal } from '@/modal';
@@ -955,7 +956,7 @@ async function executeAndSaveOnDevice(params: OriginalAccountActionTransportPara
     const workProof = { includedCurrentKey: false, includeHistory: false };
     let attempted = await executeOriginalAccountActionTransportWithAdmission(params, admitted, pluginData, workProof);
     const list = attempted.ok && params.binding.actionId === EXECUTION_RUN_LIST_ACTION_ID_V1
-        ? ExecutionRunListResponseSchema.safeParse(attempted.result) : null;
+        ? answerReader(ExecutionRunListResponseSchema).safeParse(attempted.result) : null;
     if (workProof.includedCurrentKey && (attempted.ok
         ? list?.success && list.data.runsOmittedForProof !== undefined
         : attempted.errorCode === ACCOUNT_KEY_PROOF_REQUIRED)) {

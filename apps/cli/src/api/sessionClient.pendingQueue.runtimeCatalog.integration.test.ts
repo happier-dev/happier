@@ -1399,6 +1399,94 @@ describe('ApiSessionClient pending queue materialization', () => {
         }
     });
 
+    it.each([
+        ['main', 'absent'], ['main', 'null'], ['main', 'additive'], ['main', 'restricted'],
+        ['run', 'absent'], ['run', 'null'], ['run', 'additive'], ['run', 'restricted'],
+    ] as const)('reads a %s Pending receipt from Home (%s)', async (destination, receiptKind) => {
+        const recipient = destination === 'run' ? { kind: 'execution_run' as const, runId: 'run-a' } : null;
+        if (recipient) vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({
+            ...currentFeatures,
+            capabilities: { session: { ...currentFeatures.capabilities.session, pendingInput: { protocolVersion: 3 } } },
+        }), { status: 200, headers: { 'content-type': 'application/json' } })));
+        const session = createMockSession({ encryptionMode: 'plain', pendingCount: recipient ? 0 : 1, pendingVersion: 3 });
+        const localId = 'receipt-input';
+        const callerInputConstraints = { models: null, permissionModes: ['default'] };
+        const receipt = {
+            v: 1, issuer: 'authenticatedAccount', actorAccountId: 'author-a', sessionRelationship: 'owner',
+            callerInputConstraints: receiptKind === 'restricted'
+                ? { ...callerInputConstraints, permissionModes: ['future-restrictive-mode'] }
+                : callerInputConstraints,
+            futureDisplayLabel: 'Home receipt',
+        };
+        const targetFields = recipient ? { v: 2, recipient, sidechainId: 'chain-a', authorAccountId: 'author-a' } : {};
+        let blocked = false;
+        const blockedState = { ok: true, pendingCount: 1, pendingBlockedCount: 1, pendingVersion: 4 };
+        const blockMain = vi.spyOn(axios, 'post').mockImplementation(async (url) => {
+            if (!String(url).endsWith('/receipt-input/delivery/block')) throw new Error('Unexpected HTTP POST');
+            blocked = true;
+            return { status: 200, data: blockedState };
+        });
+        const sessionSocket = createApiSessionSocketStub({ emitWithAck: async (event, payload) => {
+            if (event === 'pending-materialize-next' || event === 'session-pending-execution-run-materialize-next-v2') {
+                const deliveryState = { mode: 'provider', unresolved: !blocked };
+                if (blocked) return { ...targetFields, ...blockedState, didMaterialize: false, deliveryState };
+                return { ...targetFields, ok: true, didMaterialize: true, didWrite: !recipient,
+                    pendingCount: 1, pendingBlockedCount: 0, pendingVersion: 3, deliveryState,
+                    message: {
+                        id: recipient ? null : 'receipt-message', seq: recipient ? null : 2, localId,
+                        content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'one input' },
+                            meta: recipient ? { happier: { kind: 'participant_message.v1', payload: { recipient } } } : {} } },
+                        providerAction: 'send', requestedAction: { v: 1, kind: 'enqueue' }, createdAt: 1, updatedAt: 1,
+                        ...(receiptKind === 'absent' ? {} : { inputAdmissionReceipt: receiptKind === 'null' ? null : receipt }),
+                    },
+                };
+            }
+            if (event === SESSION_PENDING_EXECUTION_RUN_BLOCK_EVENT_V2) {
+                blocked = true;
+                return { v: 2, localId, recipient, result: { ...blockedState, didUpdate: true } };
+            }
+            return resolveApiSessionSocketDefaultAck(event, payload);
+        } });
+        bindApiSessionSocketPairMock(mockIo, { sessionSocket, userSocket: createApiSessionSocketStub() });
+        const client = createClient(session);
+        const delivered = vi.fn((_message: unknown) => true);
+        let seqAtDelivery: number | null = null;
+        const target = recipient ? client.bindExecutionRunPendingInput({
+            recipient, sidechainId: 'chain-a', isCurrent: () => true, foregroundState: () => 'ready',
+            getMetadataSnapshot: () => client.getMetadataSnapshot(), consume: delivered,
+        }) : null;
+        if (!target) client.onUserMessage((message) => {
+            seqAtDelivery = client.getCommittedUserMessageSeq(localId);
+            delivered(message);
+        });
+        await waitForPendingInputContract(client, target ? 3 : 1);
+        const pop = () => target ? target.materializeNextPendingMessageSafely!() : client.popPendingMessage();
+        const result = await pop();
+
+        if (receiptKind === 'restricted') {
+            expect(delivered).not.toHaveBeenCalled();
+            expect(blocked).toBe(true);
+            const reason = 'invalid_prompt_text';
+            if (target) {
+                expect(sessionSocket.emitWithAck).toHaveBeenCalledWith(SESSION_PENDING_EXECUTION_RUN_BLOCK_EVENT_V2,
+                    expect.objectContaining({ localId, recipient, reason }));
+            } else {
+                expect(blockMain).toHaveBeenCalledWith(expect.stringContaining('/receipt-input/delivery/block'),
+                    { reason }, expect.anything());
+                expect(client.getPendingQueueState()).toMatchObject({ pendingBlockedCount: 1 });
+            }
+            expect(result).toEqual(target ? { type: 'no_pending' } : false);
+            expect(await pop()).toEqual(target ? { type: 'no_pending' } : false);
+            expect(delivered).not.toHaveBeenCalled();
+        } else {
+            expect(result).toEqual(target ? expect.objectContaining({ type: 'materialized', localId }) : true);
+            expect(delivered).toHaveBeenCalledTimes(1);
+            if (!target) expect(seqAtDelivery).toBe(2);
+            if (receiptKind === 'additive') expect(delivered.mock.calls[0]?.[0]).toMatchObject({ callerInputConstraints });
+        }
+        target?.dispose();
+    });
+
     it('delivers an idempotent current transcript row with its exact committed sequence', async () => {
         const session = createMockSession({ pendingCount: 1, pendingVersion: 3 });
         const plaintext = {

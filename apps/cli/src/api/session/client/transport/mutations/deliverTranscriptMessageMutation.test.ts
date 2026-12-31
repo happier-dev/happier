@@ -6,7 +6,7 @@ import {
   SessionTranscriptObservationV2Schema,
 } from '@happier-dev/protocol/sessions/messages/transcriptObservationV1';
 
-import { deliverTranscriptMessageMutation } from './deliverTranscriptMessageMutation';
+import { deliverTranscriptMessageMutation, deliverTranscriptMessageMutationBatch } from './deliverTranscriptMessageMutation';
 import { createTranscriptMessageAppendMutation } from './sessionClientDurableMutationTypes';
 import { resolveSessionClientConnectionContract } from '../sessionClientConnectionContract';
 
@@ -25,6 +25,30 @@ function serverContract(
 }
 
 describe('deliverTranscriptMessageMutation provenance boundary', () => {
+
+  it('settles single and batched transcript writes from a newer Home', async () => {
+    const mutation = (localId: string) => createTranscriptMessageAppendMutation({
+      sessionId: 'session-1', localId, content: 'sealed', createdAt: 100,
+      provenance: { kind: 'non_dependent', source: 'background' },
+    });
+    const first = mutation('first');
+    const second = mutation('second');
+    const ack = (localId: string, seq: number) => ({
+      ok: true, status: 'observed', id: `row-${seq}`, seq, localId, didWrite: true, ingestedAt: 300, newerHomeField: true,
+    });
+    const socket = { connected: true, emit: vi.fn(), emitWithAck: vi.fn()
+      .mockResolvedValueOnce(ack('first', 1))
+      .mockResolvedValueOnce({ ok: true, acks: [ack('first', 1), ack('second', 2)], newerHomeField: true })
+      .mockResolvedValueOnce({ ...ack('first', 1), status: 'unknown' }) };
+    const connectionContract = { ...serverContract(socket), transcriptTransport: { mode: 'session_transcript_observation_v2' } } as const;
+    await expect(deliverTranscriptMessageMutation({ token: 'token', socket, mutation: first, connectionContract }))
+      .resolves.toMatchObject({ delivered: true, ack: { localId: 'first', seq: 1 } });
+    await expect(deliverTranscriptMessageMutationBatch({ socket, mutations: [first, second], connectionContract }))
+      .resolves.toMatchObject({ sent: 2, results: [{ delivered: true, ack: { seq: 1 } }, { delivered: true, ack: { seq: 2 } }] });
+    await expect(deliverTranscriptMessageMutation({ token: 'token', socket, mutation: first, connectionContract }))
+      .resolves.toMatchObject({ delivered: false });
+  });
+
   it('delivers retained message timing beside ciphertext through the existing socket boundary', async () => {
     const usageTimingV1 = { v: 1 as const, minMs: 10, maxMs: 30 };
     const mutation = createTranscriptMessageAppendMutation({ sessionId: 'session-1', localId: 'timed-message',

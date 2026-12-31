@@ -1,7 +1,7 @@
 import { z } from '../zodRuntimePolicy.js';
 import { ResourceCurrentAccountRecipientV1Schema, ResourceTeamShareScopeV1Schema, type ResourceCurrentAccountRecipientV1 } from '../teams/resourceGrantAccessV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { createStoredReadSchema, defineStoredReadProjection } from '../json/storedReadSchema.js';
+import { createStoredReadSchema, defineStoredReadProjection, exactAnswerPart } from '../json/storedReadSchema.js';
 import { AccessibleMachineAccessV1Schema, MachineAccessClassV1Schema } from './machineAccessV1.js';
 import { MachineKindFromLegacyProjectionSchema } from './machineKind.js';
 import { RunnerMachineContentKeyBindingV1Schema } from '../ephemeralRunner/machineContentKeyBindingSchema.js';
@@ -22,11 +22,11 @@ import { ManagedMachineRefV1Schema, ManagedMachineRefReadV1Schema, ManagedMachin
 import { MachinePresenceTransitionsV1Schema } from './machinePresenceTransitionsV1.js';
 
 /** The persisted owner envelope and both revisions form one content identity. */
-export const MachineKeyBasisV1Schema = lazyZodSchema(() => z.strictObject({
+export const MachineKeyBasisV1Schema = exactAnswerPart(lazyZodSchema(() => z.strictObject({
   dataEncryptionKey: z.nullable(z.string().check(z.minLength(1))),
   metadataVersion: z.number().check(z.int(), z.nonnegative()),
   daemonStateVersion: z.number().check(z.int(), z.nonnegative()),
-}));
+})));
 export const MachineKeyBasisStoredReadV1Schema = createStoredReadSchema(MachineKeyBasisV1Schema);
 export type MachineKeyBasisV1 = z.infer<typeof MachineKeyBasisV1Schema>;
 

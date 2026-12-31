@@ -1,7 +1,7 @@
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
-import { bindMachineAccessActionHttpRequestV1, classifyHomeDomainHttpMutationFailureV1, readHomeDomainActionErrorV1 } from '@happier-dev/protocol/actions';
-import { MACHINE_OWNER_SHARE_WRITE_INCOMPLETE, MachineTargetV1Schema, MachineAccessRefusalV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
+import { bindMachineAccessActionHttpRequestV1, classifyHomeDomainHttpMutationFailureV1, machineAccessHttpAnswerReaderV1, readHomeDomainActionErrorV1 } from '@happier-dev/protocol/actions';
+import { MACHINE_OWNER_SHARE_WRITE_INCOMPLETE, MachineTargetV1Schema, MachineAccessRefusalV1Reader, MachineAccessRefusalV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { runWithServerRequestAuthorityForServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
@@ -82,12 +82,14 @@ export async function executeMachineAccessHttpAction(params: Readonly<{
                     const refusal = readHomeDomainActionErrorV1(payload);
                     if (refusal?.code === 'present_user_required') throw new MachineAccessApiError(refusal.code, response.status);
                 }
-                const refusal = MachineAccessRefusalV1Schema.safeParse(payload);
+                const refusalReader = actionId === 'machines.presence.read' ? MachineAccessRefusalV1Schema : MachineAccessRefusalV1Reader;
+                const refusal = refusalReader.safeParse(payload);
                 throw new MachineAccessApiError(refusal.success ? refusal.data.code
                     : response.status === 403 ? 'access_denied' : response.status === 404 ? 'machine_unavailable' : 'machine_access_request_failed', response.status);
             }
-            if (!spec.outputSchema) throw new MachineAccessApiError('unsupported_action');
-            const parsed = spec.outputSchema.safeParse(payload);
+            const reader = machineAccessHttpAnswerReaderV1(actionId);
+            if (!reader) throw new MachineAccessApiError('unsupported_action');
+            const parsed = reader.safeParse(payload);
             if (!parsed.success) throw new MachineAccessApiError(isRead
                 ? 'machine_access_invalid_response' : 'outcome_unknown');
             const change = readMachineOwnerShareChangeV1(actionId, input, parsed.data);

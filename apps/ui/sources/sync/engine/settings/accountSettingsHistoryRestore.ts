@@ -1,3 +1,4 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { prepareLegacyNotificationChannelCatalogV1, type NotificationChannelSigningSecretPreparationV1 }
     from '@happier-dev/protocol/account/settings/notificationChannelCatalogV1';
 import { AccountSettingsV2GetResponseSchema, AccountSettingsV2HistoryDetailResponseSchema, AccountSettingsV2HistoryListResponseSchema,
@@ -40,6 +41,8 @@ import { syncSettings } from './syncSettings';
 import { readObservedAccountSettingsHeadVersion } from './accountSettingsRawSnapshot';
 import { readAccountSettingsWriteMaterial } from './accountSettingsWriteMaterial';
 import type { AccountSettingsHistoryRestoreResult } from './accountSettingsHistoryRestoreResult';
+
+const accountSettingsV2Answer = answerReader(AccountSettingsV2GetResponseSchema);
 
 /**
  * Client-side classification-aware Account Settings history restore (SET-07).
@@ -192,7 +195,7 @@ export async function prepareAccountSettingsHistoryUpgrade(params: Readonly<{
         read(PROFILE_TRANSFER_ROUTE_V1).then(data => ProfileTransferRowReadResponseV1Schema.parse(data))]);
     const recorded = await Promise.all([...listed.map(async version => ({ version, content: (await fetchHistorySnapshot(request, version, isCurrent)).content })),
         ...(listed.includes(params.settingsVersion) ? [] : [read('/v2/account/settings').then(data => ({ version: params.settingsVersion,
-            content: AccountSettingsV2GetResponseSchema.parse(data).content }))])]);
+            content: accountSettingsV2Answer.parse(data).content }))])]);
     const roots = params.notificationChannelsRevision === undefined ? [] : ['notificationChannelsV1'];
     const reader = createAccountSettingsStoredContentReader(params.encryption, signal);
     try {

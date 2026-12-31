@@ -1,3 +1,4 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import type { ArtifactOwnerV1 } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
 import { expectedDeploymentContentOwner } from './deploymentContentOwner';
 import { createActionExecuteFailureError, type ActionExecuteFailure, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -35,6 +36,8 @@ import { readDeploymentEnvironmentContentForHost, requireLiveDeploymentEnvironme
 import type { AccountArtifact, createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import type { ActionOperationCancellation, ActionOperationCancellationContext } from '@/daemon/actionOperations/actionOperationTypes';
 import { DEFAULT_DEPLOYMENT_ON_FAILURE_V1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
+
+const updateReader = answerReader(UpdateContainerSchema);
 
 type Resource = NonNullable<Awaited<ReturnType<ReturnType<typeof createCredentialedAccountArtifactStore>['readForUpdate']>>>;
 const refuse = (code: string): never => { throw createActionExecuteFailureError({ ok: false, errorCode: code, error: code }); };
@@ -162,7 +165,7 @@ export async function waitForPendingDeploymentForHost(request: Readonly<{
         onConnected: changed,
         onError: error => { failure = error; changed(); },
         onUpdate: raw => {
-            const parsed = UpdateContainerSchema.safeParse(raw);
+            const parsed = updateReader.safeParse(raw);
             if (!parsed.success || parsed.data.body.t !== 'account-change') return;
             if (parsed.data.body.entityIds?.some(entityId => readDeploymentAccountChangeV1({ kind: 'account', entityId })
                 ?.environmentId === request.input.environmentId)) changed();

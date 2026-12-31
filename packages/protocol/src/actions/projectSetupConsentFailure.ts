@@ -1,3 +1,4 @@
+import { exactAnswerPart } from '../json/storedReadSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 
 import { lazyZodSchema } from '../lazyZodSchema.js';
@@ -36,12 +37,12 @@ export const ProjectSetupReadinessV1Schema = lazyZodSchema(() => z.discriminated
 export type ProjectSetupReadinessV1 = z.infer<typeof ProjectSetupReadinessV1Schema>;
 
 /** Redacted producer facts on the incumbent typed Action failure envelope. */
-export const ProjectSetupConsentFailureDetailsV1Schema = lazyZodSchema(() => z.strictObject({
+export const ProjectSetupConsentFailureDetailsV1Schema = exactAnswerPart(lazyZodSchema(() => z.strictObject({
   kind: z.literal('pendingApproval'),
   code: z.enum(['project_setup_consent_required', 'project_setup_effect_changed']),
   ...ProjectSetupReviewV1Schema.shape,
   consentScope: z.optional(ProjectSetupConsentScopeV1Schema),
-}));
+})));
 export type ProjectSetupConsentFailureDetailsV1 = z.infer<typeof ProjectSetupConsentFailureDetailsV1Schema>;
 
 /** A terminal Script review is not a setup grant or a resumable setup hold. */

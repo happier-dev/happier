@@ -19,7 +19,7 @@ import { createProjectWorkspaceRetirement } from './projectWorkspaceRetirement';
 import { readStorageWorktreeItems } from '@/storage/categories/worktrees';
 import type { ProjectAccountOrganizationV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import type { ManagedWorkspaceRefV2, WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
-import { createPlainProjectAccountRefRow, mockProjectAccountRowsHttpBoundary as boundary } from './projectAccountRows.testkit';
+import { createPlainProjectAccountRefRow, createProjectAccountRowsHttpBoundary, mockProjectAccountRowsHttpBoundary as boundary } from './projectAccountRows.testkit';
 import { readSignedHomeAuthorizationHttpError } from '@/api/client/homeAuthorizationHttpFailure';
 import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
 import { createCredentialAccountEncryptionCurrentness, registerConnectedAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentnessObservation';
@@ -56,6 +56,46 @@ function deferred() {
 }
 
 describe('Project snapshot refresh availability', () => {
+  it('reads additive list, single-row and mutation Project answers', async () => {
+    const row = createPlainProjectAccountRefRow(ref);
+    const rows: unknown[] = [row];
+    const serve = createProjectAccountRowsHttpBoundary(rows);
+    const post = boundary(rows).mockImplementation(async (url, body) => {
+      const result = await serve(url, body);
+      const data = result.data;
+      if (data.status === 'present') {
+        return { ...result, data: { ...data, futureAnswer: true, row: { ...row, futureRow: true } } };
+      }
+      if (data.status === 'listed' || data.status === 'updated') {
+        return { ...result, data: { ...data, futureAnswer: true, rows: data.rows.map(value =>
+          value && typeof value === 'object' ? { ...value, futureRow: true } : value) } };
+      }
+      return result;
+    });
+    const input = { credentials, serverId: ref.serverId };
+    await expect(readProjectAccountRows({ ...input, selection: { kinds: ['workspace-ref'], serverId: ref.serverId } }))
+      .resolves.toMatchObject({ workspaceRefs: [ref] });
+    await expect(readProjectAccountRows({ ...input, selection: { key } }))
+      .resolves.toMatchObject({ workspaceRefs: [ref] });
+    await createProjectAccountSnapshotMutation(input)(snapshot => ({
+      ...snapshot, workspaceRefs: snapshot.workspaceRefs.map(value => ({ ...value, label: 'updated' })),
+    }));
+    expect(rows).toEqual(expect.arrayContaining([expect.objectContaining({
+      key, revision: 1, content: { t: 'plain', v: { key, value: { ...ref, label: 'updated' } } },
+    })]));
+    expect(post.mock.calls.map(([url]) => url.split('/').at(-1))).toEqual(['list', 'read', 'list', 'mutate']);
+    const read = () => readProjectAccountRows({ ...input, selection: { kinds: ['workspace-ref'], serverId: ref.serverId } });
+    for (const exact of [
+      { key: { ...key, futureBinding: true } },
+      { content: { ...row.content, futureEnvelope: true } },
+      { authoringSession: { serverId: ref.serverId, sessionId: 'session', futureScope: true } },
+    ]) {
+      post.mockResolvedValueOnce({ status: 200, data: { status: 'listed', coverage: 'complete',
+        rows: [{ ...row, ...exact }], futureAnswer: true } });
+      await expect(read()).rejects.toMatchObject({ issues: expect.any(Array) });
+    }
+  });
+
   it("doesn't take plain rows for an Account whose keys this computer holds, whatever the Home says", async () => {
     boundary([createPlainProjectAccountRefRow(ref)]);
     await expect(readProjectAccountRows({ credentials: { token: 'encrypted-account', encryption: { type: 'legacy', secret: new Uint8Array(32).fill(7) } },

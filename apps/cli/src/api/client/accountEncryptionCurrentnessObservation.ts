@@ -1,3 +1,4 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { MCP_SERVER_CATALOG_ACCOUNT_KEY_V1 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
 import { buildPromptLibraryPhysicalKeyV1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { readApprovalProfileCatalogInvalidation, type ApprovalProfileCatalogInvalidation } from '@/settings/profiles/approvalProfileCatalogInvalidation';
@@ -26,6 +27,9 @@ import { PROJECT_SOURCES_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protoc
 import { HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1, TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1, readAccountIdentitiesChangeV1 } from '@happier-dev/protocol/changes';
 import type { HomeSessionDefaultsProjectionV1 } from '@happier-dev/protocol/home/governance/projection';
 import { fetchPendingSessionFollowReceivers } from '@/session/transport/http/sessionFollowInactiveObservationsHttp';
+
+const updateReader = answerReader(UpdateContainerSchema);
+const ephemeralReader = answerReader(EphemeralUpdateSchema);
 
 export type RunFollowAvailability = Extract<RunFollowOriginalV1['source'], { kind: 'execution_run' }>
     | Readonly<{ kind: 'reconnected' }> | Readonly<{ kind: 'machine'; machineId: string }>;
@@ -913,7 +917,7 @@ function createObservation(scope: Scope): SharedObservation {
                 const body = raw && typeof raw === 'object' && 'body' in raw ? raw.body : null;
                 if (body && typeof body === 'object' && 't' in body) {
                     if (body.t === 'account-change') {
-                        const parsed = UpdateContainerSchema.safeParse(raw);
+                        const parsed = updateReader.safeParse(raw);
                         const wake = parsed.success && parsed.data.body.t === 'account-change' ? parsed.data.body : undefined;
                         if (!wake || (!wake.changeKinds?.length || wake.changeKinds.includes('account'))
                             && (!wake.entityIds?.length || wake.entityIds.some(isHomeSessionDefaultsChange))) {
@@ -941,12 +945,12 @@ function createObservation(scope: Scope): SharedObservation {
                                 ? parsed.data.seq : undefined);
                         }
                     } else if (body.t === 'update-account' && 'id' in body && body.id === scope.accountId && 'settingsV2' in body) {
-                        publishSettings({ kind: 'settings', update: UpdateContainerSchema.safeParse(raw).success ? body.settingsV2 : undefined });
+                        publishSettings({ kind: 'settings', update: updateReader.safeParse(raw).success ? body.settingsV2 : undefined });
                     } else if (body.t === 'account-settings-changed') {
-                        publishSettings({ kind: 'hint', version: UpdateContainerSchema.safeParse(raw).success && 'settingsVersion' in body ? body.settingsVersion : undefined });
+                        publishSettings({ kind: 'hint', version: updateReader.safeParse(raw).success && 'settingsVersion' in body ? body.settingsVersion : undefined });
                     } else if (body.t === 'update-machine' && 'daemonState' in body && machineAvailableListeners.size) {
                         // A peer can already be online when it publishes its daemon state and addresses.
-                        const parsed = UpdateContainerSchema.safeParse(raw);
+                        const parsed = updateReader.safeParse(raw);
                         if (parsed.success && parsed.data.body.t === 'update-machine' && parsed.data.body.daemonState?.value != null) {
                             for (const listener of machineAvailableListeners) listener(parsed.data.body.machineId);
                         }
@@ -969,7 +973,7 @@ function createObservation(scope: Scope): SharedObservation {
                 if (!isActive() || !connected || !transport.isConnected()) return;
                 if (!raw || typeof raw !== 'object' || !('type' in raw)) return;
                 if (raw.type === 'machine-activity' && (machineAvailableListeners.size || runAvailabilityListeners.size)) {
-                    const parsed = EphemeralUpdateSchema.safeParse(raw);
+                    const parsed = ephemeralReader.safeParse(raw);
                     if (parsed.success && parsed.data.type === 'machine-activity' && parsed.data.active) {
                         for (const listener of machineAvailableListeners) listener(parsed.data.id);
                         if (parsed.data.reconnected === true) publishRunAvailability({ kind: 'machine', machineId: parsed.data.id });
@@ -977,7 +981,7 @@ function createObservation(scope: Scope): SharedObservation {
                     return;
                 }
                 if (raw.type === 'execution-run-updated' && runAvailabilityListeners.size) {
-                    const parsed = EphemeralUpdateSchema.safeParse(raw);
+                    const parsed = ephemeralReader.safeParse(raw);
                     if (parsed.success && parsed.data.type === 'execution-run-updated') {
                         const update = parsed.data;
                         if ('sessionId' in update && typeof update.sessionId === 'string' && update.run && typeof update.run === 'object'
@@ -989,7 +993,7 @@ function createObservation(scope: Scope): SharedObservation {
                     }
                 }
                 if (inventoryListeners.size === 0 || raw.type !== 'activity') return;
-                const parsed = EphemeralUpdateSchema.safeParse(raw);
+                const parsed = ephemeralReader.safeParse(raw);
                 if (parsed.success && parsed.data.type === 'activity') {
                     const { id, active, activeAt } = parsed.data;
                     publishInventory({ kind: 'activity', id, active, activeAt });

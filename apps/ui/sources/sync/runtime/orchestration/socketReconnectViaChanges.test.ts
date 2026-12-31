@@ -580,7 +580,7 @@ describe('runSocketReconnectCatchUpViaChanges', () => {
             status: 'partial' as const,
             safeAdvanceCursor: '1',
             blockedCursor: '2',
-            blockedReason: 'unsupported-kind',
+            blockedReason: 'unsupported-hint',
         }));
         const snapshotRefresh = vi.fn(async () => ({ status: 'complete' as const }));
         const changes = [
@@ -607,7 +607,7 @@ describe('runSocketReconnectCatchUpViaChanges', () => {
 
         expect(onCursorBlocked).toHaveBeenCalledWith({
             blockedCursor: '2',
-            blockedReason: 'unsupported-kind',
+            blockedReason: 'unsupported-hint',
             safeAdvanceCursor: '1',
             changes,
         });
@@ -618,6 +618,28 @@ describe('runSocketReconnectCatchUpViaChanges', () => {
         });
     });
 
+    it('checkpoints past an unfamiliar kind and applies the next known change from HTTP', async () => {
+        const refreshSettings = vi.fn(async () => {});
+        const result = await runSocketReconnectCatchUpViaChanges({
+            credentials, accountId: 'a', afterCursor: '0', changesPageLimit: 10,
+            fetchChanges: params => fetchChanges({ ...params, request: async () => Response.json({
+                changes: [
+                    { cursor: 1, kind: 'future-kind', entityId: 'future', changedAt: 1, futureField: 1 },
+                    { cursor: 2, kind: 'account', entityId: 'self', changedAt: 2, hint: { settingsVersion: 1 } },
+                ],
+                nextCursor: 2, full: false,
+            }) }),
+            applyPlanned: planned => applyPlannedChangeActions({
+                planned, credentials, isSessionMessagesLoaded: () => false, invalidate: { settings: refreshSettings },
+                invalidateMessagesForSession: async () => {}, invalidateScmStatusForSession: () => {},
+            }),
+            snapshotRefresh: async () => { throw new Error('An unfamiliar row must not need a snapshot'); },
+        });
+
+        expect(refreshSettings).toHaveBeenCalledOnce();
+        expect(result).toEqual({ status: 'ok', nextCursor: '2', shouldPersistCursor: true });
+    });
+
     it('stops a blocked-page scan when its safe checkpoint is refused', async () => {
         const requestedCursors: Array<string | null> = [];
         const result = await runSocketReconnectCatchUpViaChanges({
@@ -626,7 +648,7 @@ describe('runSocketReconnectCatchUpViaChanges', () => {
                 requestedCursors.push(afterCursor);
                 return { status: 'ok', nextCursor: '2', changes: [
                     { cursor: 1, kind: 'account', entityId: 'self', changedAt: 1, hint: { settingsVersion: 1 } },
-                    { cursor: 2, kind: 'future-kind', entityId: 'blocked', changedAt: 2 },
+                    { cursor: 2, kind: 'account', entityId: 'blocked', changedAt: 2, hint: { projectAccountRow: {} } },
                 ] };
             },
             checkpointCursor: () => false,
@@ -654,9 +676,9 @@ describe('runSocketReconnectCatchUpViaChanges', () => {
                 if (afterCursor === '6') return { status: 'ok', nextCursor: '6', changes: [] };
                 if (afterCursor === '4' && tail === 'short') return { status: 'ok', nextCursor: '5', changes: [complete] };
                 return { status: 'ok', nextCursor: String(firstCursor + 1), changes: [complete,
-                    { cursor: firstCursor + 1, kind: afterCursor === '4' ? 'account' : 'future-kind',
+                    { cursor: firstCursor + 1, kind: 'account',
                         entityId: afterCursor === '4' ? 'self' : 'next', changedAt: firstCursor + 1,
-                        ...(afterCursor === '4' ? { hint: { settingsVersion: 1 } } : {}) },
+                        hint: afterCursor === '4' ? { settingsVersion: 1 } : { projectAccountRow: {} } },
                 ] };
             },
             checkpointCursor: cursor => { checkpoints.push(cursor); return true; },

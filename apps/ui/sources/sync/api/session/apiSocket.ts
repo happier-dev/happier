@@ -1,3 +1,4 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { buildAccountChangeRowsSocketAuthV1 } from '@happier-dev/protocol/changes';
 import type { RequestOriginDeclaration } from '@happier-dev/protocol/telemetryRequestOrigin';
 import { uiRequestOrigin } from '@/sync/http/requestOrigin';
@@ -134,6 +135,8 @@ import { runAdmittedMachineRpcRead, type MachineRpcReadAdmission } from '@/sync/
 import type { ScopedSocketClient, ScopedSocketConnectParams } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcTypes';
 import { createSocketAccountEncryptionObservation, invalidateAccountEncryptionModeCache } from '@/sync/api/account/apiAccountEncryptionMode';
 import { bindCurrentAccountEncryptionObservation, matchesAccountEncryptionObservationCredentials, type AccountEncryptionObservationBinding } from '@/sync/http/accountEncryptionObservationBinding';
+
+const ephemeralReader = answerReader(EphemeralUpdateSchema);
 
 const STATIC_EXPO_PUBLIC_HAPPIER_SOCKET_ACK_AUTH_SETTLE_TIMEOUT_MS =
     process.env.EXPO_PUBLIC_HAPPIER_SOCKET_ACK_AUTH_SETTLE_TIMEOUT_MS;
@@ -2524,7 +2527,7 @@ class ApiSocket {
                 // Only a machine-activity ephemeral can heal Machine reachability; stream and activity
                 // ephemerals arrive per token/heartbeat and are parsed by their own consumers.
                 if (machineRequestScope && (data as { type?: unknown } | null)?.type === 'machine-activity') {
-                    const update = EphemeralUpdateSchema.safeParse(data);
+                    const update = ephemeralReader.safeParse(data);
                     if (update.success && update.data.type === 'machine-activity'
                         && update.data.active === true && update.data.reconnected === true) {
                         clearMachineRequestReachabilityForMachine(machineRequestScope, update.data.id);

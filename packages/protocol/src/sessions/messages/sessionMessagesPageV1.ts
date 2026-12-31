@@ -3,7 +3,7 @@ import { z } from '../../zodRuntimePolicy.js';
 import { ReactionFactV1Schema } from '../../expressions/reactionsV1.js';
 import { MessageActionReferenceV1Schema } from './messageActionReferenceV1.js';
 import { SessionMessageAccountActorV1Schema } from './sessionMessageAccountActorV1.js';
-import { SessionInputAdmissionReceiptV1Schema } from './sessionInputAdmission.js';
+import { SessionInputAdmissionReceiptV1Schema, sessionInputAdmissionReceiptAnswer } from './sessionInputAdmission.js';
 import { SessionMessageAttentionImpactSchema } from './transcriptRawRecordV1.js';
 import { SessionMessageDeliveryResolutionV1Schema, SessionMessageNotDeliveredV1Schema } from './sessionMessageDeliveryResolutionV1.js';
 import { type SessionMessageRole } from './sessionMessageRole.js';
@@ -45,6 +45,17 @@ export const SessionMessageV1Schema = lazyZodSchema(() => z.object({
   inputAdmissionReceipt: z.optional(SessionInputAdmissionReceiptV1Schema),
 }));
 export type SessionMessageV1 = z.infer<typeof SessionMessageV1Schema>;
+
+/** Home can show a stored message even when this version cannot admit its input. */
+export const SessionMessagePageRowV1Schema = lazyZodSchema(() => z.extend(SessionMessageV1Schema, {
+  inputAdmissionReceipt: z.pipe(z.optional(z.unknown()), z.transform((receipt) => {
+    if (receipt === undefined) return undefined;
+    const parsed = sessionInputAdmissionReceiptAnswer.safeParse(receipt);
+    // Keep an unreadable receipt for the input handler to refuse.
+    return parsed.success ? parsed.data : receipt;
+  })),
+}));
+export type SessionMessagePageRowV1 = z.infer<typeof SessionMessagePageRowV1Schema>;
 /** Current main-session activity facts captured with this transcript page. */
 export const SessionMessagePageActivityV1Schema = lazyZodSchema(() => z.object({
   pendingCount: z.number().check(z.int(), z.minimum(0)),
@@ -65,7 +76,7 @@ export const SessionMessageSelectionAbsentV1Schema = lazyZodSchema(() =>
 export const SessionMessagesPageV1Schema = lazyZodSchema(() => z.object({
   activity: z.optional(SessionMessagePageActivityV1Schema),
   selectedMessageSeq: z.optional(SessionMessageSelectionSeqV1Schema),
-  messages: z.array(SessionMessageV1Schema),
+  messages: z.array(SessionMessagePageRowV1Schema),
   ...SessionTranscriptPageCursorV1Schema.shape,
   nextAfterSeq: z.optional(z.nullable(z.number().check(z.int(), z.minimum(0), z.maximum(Number.MAX_SAFE_INTEGER)))),
 }));

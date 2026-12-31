@@ -3850,7 +3850,7 @@ describe('sync socket offline tracking', () => {
     }) => void;
     const blocked = {
       blockedCursor: 'cursor-2',
-      blockedReason: 'unsupported-kind',
+      blockedReason: 'unsupported-hint',
       safeAdvanceCursor: 'cursor-1',
     };
     remember.call(sync, { ...blocked, nowMs: 1_000 });
@@ -3864,7 +3864,7 @@ describe('sync socket offline tracking', () => {
         name: 'sync.cursor.safeCursorLagExceeded',
         fields: expect.objectContaining({
           blockedCursor: 'cursor-2',
-          blockedReason: 'unsupported-kind',
+          blockedReason: 'unsupported-hint',
           safeAdvanceCursor: 'cursor-1',
         }),
       }),

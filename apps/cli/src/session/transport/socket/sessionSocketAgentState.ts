@@ -1,3 +1,4 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { applyCliActionAutomationUpdateV1, reconnectCliActionAutomationsV1 } from '@/api/actionAutomations';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 
@@ -17,6 +18,9 @@ import type { SessionTurnActivity } from '@happier-dev/session-core/transcript';
 export { isIdle, summarizeAgentState, type AgentStateSummary } from '@happier-dev/session-core/transcript/waitForSessionIdle';
 import type { SessionEncryptionContext, SessionStoredContentEncryptionMode } from '@/session/transport/encryption/sessionEncryptionContext';
 import { resolveSessionControlWaitIdleConfirmMs } from '@/session/transport/shared/sessionTimeouts';
+
+const updateReader = answerReader(UpdateContainerSchema);
+const ephemeralReader = answerReader(EphemeralUpdateSchema);
 
 /** The shared session event transport; consumers re-read their own canonical facts. */
 export function observeSessionSocketEvents(
@@ -41,7 +45,7 @@ export function observeSessionSocketEvents(
           return createSessionScopedSocketConnection({ ...opts, sessionId: opts.sessionId });
         })();
         const update = (value: unknown) => {
-          const parsed = UpdateContainerSchema.safeParse(value);
+          const parsed = updateReader.safeParse(value);
           if (parsed.success) applyCliActionAutomationUpdateV1({ token: opts.token,
             serverHttpBaseUrl: opts.serverUrl ?? resolveServerHttpBaseUrl(), body: parsed.data.body });
           handlers.onUpdate?.(value);
@@ -102,7 +106,7 @@ export function observeSessionSocketEvents(
       const serverHttpBaseUrl = opts.serverUrl ?? resolveServerHttpBaseUrl();
       const update = (value: unknown) => {
         if (disposed || fallback) return;
-        const parsed = UpdateContainerSchema.safeParse(value);
+        const parsed = updateReader.safeParse(value);
         if (parsed.success) applyCliActionAutomationUpdateV1({ token: opts.token, serverHttpBaseUrl, body: parsed.data.body });
         handlers.onUpdate?.(value);
       };
@@ -219,7 +223,7 @@ export function openSessionEventSource(opts: {
         return rule(event);
     };
     const onUpdate = (raw: unknown) => {
-        const parsed = UpdateContainerSchema.safeParse(raw);
+        const parsed = updateReader.safeParse(raw);
         if (!parsed.success) return;
         const body = parsed.data.body;
         if (body.t === 'delete-session' && body.sid === opts.sessionId) {
@@ -255,7 +259,7 @@ export function openSessionEventSource(opts: {
         }
     };
     const onEphemeral = (raw: unknown) => {
-        const parsed = EphemeralUpdateSchema.safeParse(raw);
+        const parsed = ephemeralReader.safeParse(raw);
         if (!parsed.success) return;
         const event = parsed.data;
         if (opts.executionRun) {
@@ -432,7 +436,7 @@ export async function readLatestAgentStateSummaryViaSocket(params: Readonly<{
       const timer = setTimeout(() => resolve(null), timeoutMs);
 
       const onUpdate = (raw: unknown) => {
-        const parsed = UpdateContainerSchema.safeParse(raw);
+        const parsed = updateReader.safeParse(raw);
         if (!parsed.success) return;
         const update: UpdateContainer = parsed.data;
 

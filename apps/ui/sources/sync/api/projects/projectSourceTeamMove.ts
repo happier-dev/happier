@@ -9,7 +9,7 @@ import { PROJECT_SOURCE_MOVE_CONTINUITY_FAILURES_V1, ProjectSourcesUpdateOutputV
     type ProjectSourcesMoveToTeamOutputV1, type ProjectSourceV1, type ProjectSourceMoveResourceEffectsV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { DeploymentBindingsSetResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
-import { MachineAccessGrantsListResultV1Schema, MachineAccessMutationResultV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
+import { MachineAccessGrantsListResultV1Reader, MachineAccessMutationResultV1Reader } from '@happier-dev/protocol/machines/machineAccessV1';
 import { ArtifactAccessGrantMutationResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { accountApiTokenLabelBindingV1, AccountApiTokensCreateActionOutputV1Schema,
     AccountApiTokensRevokeActionOutputV1Schema, formatAccountApiTokenCredentialV1,
@@ -86,7 +86,7 @@ export function createProjectSourceTeamMoveDeps(account: LazyActionAccountContex
                 if (!canAdmitProjectSourceTeamMoveV1(current, account.accountId, input.teamId)) return { ok: false, error: 'source_access_denied' };
                 if (source.revision !== input.expectedRevision) return { ok: false, error: 'source_conflict', current: source };
                 for (const machine of inventory.machines) {
-                    const result = MachineAccessMutationResultV1Schema.parse(await invoke('machines.access.grant.set', role('machine', machine.machineId), {
+                    const result = MachineAccessMutationResultV1Reader.parse(await invoke('machines.access.grant.set', role('machine', machine.machineId), {
                         serverId: input.serverId, machineId: machine.machineId, principal: teamPrincipal(input.teamId), level: 'admin',
                     }));
                     if (result.kind !== 'saved') throw new MoveStopped('failed', moveFailure(result.kind === 'refused' ? result.code : 'invalid_action_output'));
@@ -101,7 +101,7 @@ export function createProjectSourceTeamMoveDeps(account: LazyActionAccountContex
                     }).catch(prepareFailure);
                     const failure = readActionFailureEnvelope(rosterResult);
                     if (failure) throw new MoveStopped('held', failure);
-                    const parsed = MachineAccessGrantsListResultV1Schema.safeParse(rosterResult);
+                    const parsed = MachineAccessGrantsListResultV1Reader.safeParse(rosterResult);
                     if (!parsed.success) throw new MoveStopped('held', moveFailure('invalid_action_output'));
                     const roster = parsed.data;
                     if ('kind' in roster) throw new MoveStopped('held', moveFailure(roster.code));
@@ -317,7 +317,7 @@ export function createProjectSourceTeamMoveDeps(account: LazyActionAccountContex
                     if (removed.preparation?.status === 'pending') throw new MoveStopped('held');
                 }
                 for (const machine of inventory.machines) if (machine.withdrawDirectGrant) {
-                    const removed = MachineAccessMutationResultV1Schema.parse(await invoke('machines.access.grant.remove', role('withdraw-machine', machine.machineId), {
+                    const removed = MachineAccessMutationResultV1Reader.parse(await invoke('machines.access.grant.remove', role('withdraw-machine', machine.machineId), {
                         serverId: input.serverId, machineId: machine.machineId, principal: { kind: 'account', accountId: account.accountId },
                     }));
                     if (removed.kind !== 'removed') throw new MoveStopped('held');

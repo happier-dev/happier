@@ -2,6 +2,7 @@ import * as z from 'zod/mini';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import axios from '@/api/client/credentialAxios';
 import { AccountScopedWritePolicyChangedResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { readTracedExternalActionRootRequestId } from '@/daemon/externalActions/externalActionPhase';
 import { classifyActionTransportFailure } from './classifyServerEndpointError';
 import { classifyHomeDomainHttpMutationFailureV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
@@ -35,6 +36,12 @@ import type {
 } from "@/api/clientCompatibility/sessionSyncPendingInputServerContract";
 import { resolveConnectedServicesServerApiTimeoutMs } from "./connectedServicesServerApiTimeout";
 import { resolveServerHttpBaseUrl } from "./serverHttpBaseUrl";
+
+const qualifiedAccountSummaryListAnswer = answerReader(QualifiedConnectedAccountSummaryListResponseV4Schema);
+const qualifiedAccountMultiServiceListAnswer = answerReader(QualifiedConnectedAccountMultiServiceListResponseV4Schema);
+const qualifiedAccountListAnswer = answerReader(QualifiedConnectedAccountListResponseV4Schema);
+const qualifiedAccountCredentialAnswer = answerReader(QualifiedConnectedAccountCredentialSnapshotV4Schema);
+const qualifiedAccountConfigurationAnswer = answerReader(QualifiedConnectedAccountConfigurationSnapshotV4Schema);
 
 function requestHeaders(token: string, requestPurpose?: QualifiedConnectedAccountReadRequestPurpose | `connected-accounts:action-root:${string}`): Readonly<Record<string, string>> {
     return {
@@ -489,10 +496,10 @@ export async function listQualifiedConnectedAccountsV4(params: QualifiedConnecte
             `Qualified Connected Account list returned ${response.status}`,
         );
     }
-    if (accounts) return parseQualifiedConnectedAccountReadResponse(QualifiedConnectedAccountSummaryListResponseV4Schema, response.data);
+    if (accounts) return parseQualifiedConnectedAccountReadResponse(qualifiedAccountSummaryListAnswer, response.data);
     return services
-        ? parseQualifiedConnectedAccountReadResponse(QualifiedConnectedAccountMultiServiceListResponseV4Schema, response.data)
-        : parseQualifiedConnectedAccountReadResponse(QualifiedConnectedAccountListResponseV4Schema, response.data);
+        ? parseQualifiedConnectedAccountReadResponse(qualifiedAccountMultiServiceListAnswer, response.data)
+        : parseQualifiedConnectedAccountReadResponse(qualifiedAccountListAnswer, response.data);
 }
 
 export async function listQualifiedConnectedAccountGroupsV4(
@@ -753,7 +760,7 @@ export async function readQualifiedConnectedAccountCredentialV4(
             response.status === 409 && code.success && code.data.error === 'connect_credential_unsupported_format'
                 ? 'present_but_unusable' : 'unknown');
     }
-    return parseQualifiedConnectedAccountReadResponse(QualifiedConnectedAccountCredentialSnapshotV4Schema,
+    return parseQualifiedConnectedAccountReadResponse(qualifiedAccountCredentialAnswer,
         response.data,
     );
 }
@@ -791,7 +798,7 @@ export async function readQualifiedConnectedAccountConfigurationV4(
             `Qualified Connected Account configuration read returned ${response.status}`,
         );
     }
-    return parseQualifiedConnectedAccountReadResponse(QualifiedConnectedAccountConfigurationSnapshotV4Schema,
+    return parseQualifiedConnectedAccountReadResponse(qualifiedAccountConfigurationAnswer,
         response.data,
     );
 }
