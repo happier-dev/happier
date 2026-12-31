@@ -670,13 +670,7 @@ jobs:
         # Mitigation: UI core peaks near 14.5 GB RSS on this 15 GiB runner and the
         # host job was shut down mid-compile (run 39526709939). Swap keeps the
         # runner alive at the peak; the fix is smaller UI compiler partitions.
-        run: |
-          swapfile=/mnt/gate-compiler.swap
-          [ -w /mnt ] || sudo test -d /mnt || swapfile=/gate-compiler.swap
-          sudo fallocate -l 10G "$swapfile"
-          sudo chmod 600 "$swapfile"
-          sudo mkswap "$swapfile" >/dev/null
-          sudo swapon "$swapfile"
+        uses: ./.github/actions/add-swap
       - name: Check compiler diagnostics without governance or test phases
         id: gate-compiler
         env:
@@ -924,13 +918,7 @@ jobs:
           targets: wasm32-unknown-unknown
       - name: Add swap headroom for the native compiler peak
         if: matrix.part == 'cli' || matrix.part == 'host-rest'
-        run: |
-          swapfile=/mnt/gate-compiler.swap
-          [ -w /mnt ] || sudo test -d /mnt || swapfile=/gate-compiler.swap
-          sudo fallocate -l 10G "$swapfile"
-          sudo chmod 600 "$swapfile"
-          sudo mkswap "$swapfile" >/dev/null
-          sudo swapon "$swapfile"
+        uses: ./.github/actions/add-swap
       - name: Check the CLI source and test projects
         id: cli_typecheck
         if: matrix.part == 'cli'
@@ -4735,13 +4723,7 @@ jobs:
         if: ${{ matrix.platform == 'android' }}
         # Mitigation: Gradle (5.5 GB) beside two parallel CMake builds left 0.5 GB on this 16 GB runner
         # and GitHub shut it down (runs 52966210372 and 52971920360).
-        run: |
-          swapfile=/mnt/android-compile.swap
-          [ -w /mnt ] || sudo test -d /mnt || swapfile=/android-compile.swap
-          sudo fallocate -l 10G "$swapfile"
-          sudo chmod 600 "$swapfile"
-          sudo mkswap "$swapfile" >/dev/null
-          sudo swapon "$swapfile"
+        uses: ./.github/actions/add-swap
 
       - name: Compile Android Debug
         if: ${{ matrix.platform == 'android' }}

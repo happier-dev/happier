@@ -519,6 +519,10 @@ jobs:
           --test background_command_test --test build_support_test
           --test capture_permissions_test --test desktop_uninstall_test
 
+      # Preparation alone peaked between 13.7 and 16.2 GB on workers.
+      - name: Add swap headroom for the desktop build peak
+        if: runner.os == 'Linux'
+        uses: ./.github/actions/add-swap
       - name: Build desktop candidate binary
         env:
           CI: "true"

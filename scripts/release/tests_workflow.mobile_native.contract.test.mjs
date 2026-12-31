@@ -129,7 +129,7 @@ test('selected pre-release native validation compiles Android and iOS without pu
   // This gate compiles the patched source and runs native fixtures. The release
   // pipeline owns building and restoring the reusable Maven artifact.
   assert.ok(patches < steps.indexOf(android));
-  const swap = steps.findIndex(step => /swapon/.test(step.run ?? '') && step.if === "${{ matrix.platform == 'android' }}");
+  const swap = steps.findIndex(step => step.uses === './.github/actions/add-swap' && step.if === "${{ matrix.platform == 'android' }}");
   assert.ok(swap >= 0 && swap < steps.indexOf(android), 'the compile peak needs swap on a 16 GB runner');
   assert.equal(steps.some(step => step.with?.path?.includes('react-native-android/')), false);
   assert.doesNotMatch(commands, /buildReactNativeAndroidArtifact\.mjs/);
@@ -165,3 +165,21 @@ for (const [file, jobId] of [
     assertReclaimBeforeCompilation(job.steps);
   });
 }
+
+test('every build that comes close to the runner memory adds swap before it starts', () => {
+  const read = (path) => parse(readFileSync(new URL(`../../${path}`, import.meta.url), 'utf8'));
+  const action = read('.github/actions/add-swap/action.yml');
+  assert.match(action.runs.steps[0].run, /fallocate -l 10G/);
+  assert.match(action.runs.steps[0].run, /swapon/);
+  for (const [workflow, job, build] of [
+    ['build-ui-mobile-local', 'build_android', 'EAS build (local runner) (pipeline)'],
+    ['release-npm', 'release', 'npm pack (pipeline)'],
+    ['build-tauri', 'build', 'Build desktop candidate binary'],
+    ['cli-smoke-test', null, 'CLI smoke (pipeline)'],
+  ]) {
+    const { jobs } = read(`.github/workflows/${workflow}.yml`);
+    const { steps } = job ? jobs[job] : Object.values(jobs).find(({ steps: all }) => all?.some(({ name }) => name === build));
+    const swap = steps.findIndex(({ uses }) => uses?.endsWith('/.github/actions/add-swap'));
+    assert.ok(swap >= 0 && swap < steps.findIndex(({ name }) => name === build), `${workflow} adds swap before its build`);
+  }
+});

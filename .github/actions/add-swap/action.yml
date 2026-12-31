@@ -1,0 +1,18 @@
+name: Add swap headroom
+description: >-
+  Add 10 GB of swap to a hosted Linux runner before a step whose memory peak comes close to the
+  runner's 16 GB. GitHub shuts the machine down when it runs out ("received a shutdown signal").
+
+runs:
+  using: composite
+  steps:
+    - name: Add swap
+      shell: bash
+      run: |
+        set -euo pipefail
+        swapfile=/mnt/happier-build.swap
+        [ -w /mnt ] || sudo test -d /mnt || swapfile=/happier-build.swap
+        sudo fallocate -l 10G "$swapfile"
+        sudo chmod 600 "$swapfile"
+        sudo mkswap "$swapfile" >/dev/null
+        sudo swapon "$swapfile"

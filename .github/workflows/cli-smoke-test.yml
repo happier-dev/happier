@@ -138,13 +138,7 @@ jobs:
     # GitHub shut this 16 GB machine down while the CLI compiled (run 52959771219), also with the limit above.
     # The same step keeps the compiler job in tests.yml alive.
     - name: Add swap headroom for the native compiler peak
-      run: |
-        swapfile=/mnt/cli-smoke.swap
-        [ -w /mnt ] || sudo test -d /mnt || swapfile=/cli-smoke.swap
-        sudo fallocate -l 10G "$swapfile"
-        sudo chmod 600 "$swapfile"
-        sudo mkswap "$swapfile" >/dev/null
-        sudo swapon "$swapfile"
+      uses: ./.github/actions/add-swap
 
     - name: CLI smoke (pipeline)
       env:

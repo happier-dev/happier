@@ -545,6 +545,9 @@ jobs:
       - name: Restore Session holder executable modes
         if: inputs.publish_cli
         run: chmod 755 packages/iroh-native/native/happier-session-holder.* packages/iroh-native/native/targets/happier-session-holder.*
+      - name: Add swap headroom for the native compiler peak
+        if: inputs.publish_cli || inputs.publish_plugin_sdk || inputs.publish_sdk
+        uses: ./.github/actions/add-swap
       - name: npm pack (pipeline)
         id: pack
         if: inputs.publish_cli || inputs.publish_stack || inputs.publish_server || inputs.publish_plugin_sdk || inputs.publish_sdk || inputs.publish_channels_protocol

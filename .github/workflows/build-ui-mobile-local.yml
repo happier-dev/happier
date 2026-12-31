@@ -440,6 +440,9 @@ jobs:
         with:
           path: ~/.cache/happier/react-native-android/${{ steps.rn_android_artifact.outputs.key }}
           key: ${{ steps.rn_android_artifact.outputs.key }}
+      # Same compile and runner size as the native compile job in tests.yml, which ran out of memory.
+      - name: Add swap headroom for the Android compile peak
+        uses: ./.mobile-control/.github/actions/add-swap
       - name: EAS build (local runner) (pipeline)
         id: native_build
         env:
