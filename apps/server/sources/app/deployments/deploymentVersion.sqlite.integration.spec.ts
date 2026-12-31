@@ -37,6 +37,7 @@ import { inTx } from '@/storage/inTx';
 import { createAccountTokenForTests, createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { repository } from './hostedDeploymentTargetRead.testFixture';
 import { listDeploymentVersionsInTx } from './deploymentVersionService';
+import { DEPLOYMENT_VERSION_ORIGIN_UNVERIFIED_REASON_V1 } from '@happier-dev/protocol/deployments/deploymentVersionRefusalsV1';
 
 const serverId = `srv_${'c'.repeat(32)}`;
 const origin = 'https://visitors.example.test';
@@ -1054,6 +1055,20 @@ describe('Deployment wording versions through the Home', () => {
             const wrongDomain = await saveSeparate('wrong-domain', { serving: { ...plainVersion, allowedOrigins: [origin] },
                 originDomains: [{ origin, domainId: randomUUID() }] });
             expect.soft(wrongDomain.statusCode, wrongDomain.body).toBe(403);
+            expect.soft(wrongDomain.json()).toMatchObject({ ok: false, error: 'deployment_access_denied',
+                details: { reason: DEPLOYMENT_VERSION_ORIGIN_UNVERIFIED_REASON_V1 } });
+            const httpOrigin = 'http://visitors.example.test';
+            const httpAddress = await saveSeparate('http-address', { serving: { ...plainVersion, allowedOrigins: [httpOrigin] },
+                originDomains: [{ origin: httpOrigin, domainId }] });
+            expect.soft(httpAddress.statusCode, httpAddress.body).toBe(403);
+            expect.soft(httpAddress.json()).toMatchObject({ ok: false, error: 'deployment_access_denied',
+                details: { reason: DEPLOYMENT_VERSION_ORIGIN_UNVERIFIED_REASON_V1 } });
+            const outsiderAddress = await app.inject({ method: 'POST', url: base + '/save',
+                headers: { authorization: `Bearer ${outsiderToken}` },
+                payload: { serverId, environmentId: environment.id, key: 'outsider-address', expectedRevision: null,
+                    serving: { ...plainVersion, allowedOrigins: [origin] }, originDomains: [{ origin, domainId }] } });
+            expect.soft(outsiderAddress.statusCode, outsiderAddress.body).toBe(403);
+            expect.soft(outsiderAddress.json()).toEqual({ ok: false, error: 'deployment_access_denied' });
             const foreignPage = await saveSeparate('foreign-page', { serving: {
                 ...plainVersion, versions: [{ id: 'a', value: { kind: 'page', address: 'https://other.example.test/patch.js' } }],
                 allowedOrigins: [],
@@ -1376,6 +1391,8 @@ describe('Deployment wording versions through the Home', () => {
                 const missingProof = await write(DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1, { key: 'other-flag', expectedRevision: 2,
                     serving: { ...updated, allowedOrigins: [origin, unverifiedOrigin] } });
                 expect(missingProof.statusCode, missingProof.body).toBe(403);
+                expect(missingProof.json()).toMatchObject({ ok: false, error: 'deployment_access_denied',
+                    details: { reason: DEPLOYMENT_VERSION_ORIGIN_UNVERIFIED_REASON_V1 } });
                 const sameOrigin = await answer({ consent: 'refused' }, origin);
                 expect(sameOrigin.json().versions).toContainEqual(expect.objectContaining({ key: 'other-flag', revision: 2 }));
                 const removedOrigin = await write(DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1, { key: 'other-flag', expectedRevision: 2,

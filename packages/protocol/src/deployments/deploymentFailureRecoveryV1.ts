@@ -162,6 +162,7 @@ const recoveries = {
     deployment_conflict: recovery('The Environment changed since this review. Open a fresh review to include the latest changes.', 'review', 'Review latest changes'),
     deployment_link_incomplete: recovery('Open the runtime target chooser and use Finish linking to connect the existing provider project.', 'settings', 'Open Environment settings'),
     deployment_access_denied: recovery('You do not have permission to change this Environment. Ask its owner for deployment access.', 'permissions', 'View permissions'),
+    deployment_version_origin_unverified: recovery("This address isn't checked yet. Only an address that everybody can open by https can be checked. Add it under Domains of this Environment and check it there.", 'domains', 'Open Domains'),
     resource_forbidden: recovery('Access to a required Team resource was removed or denied for this deployment. Confirm access or have someone with access run the deployment again.', 'permissions', 'View permissions'),
     machine_unavailable: recovery('A required machine is unavailable. Reconnect it or choose another machine for this Environment.', 'machines', 'Check machines'),
     source_machine_access_missing: recovery("This machine is not shared with this project's owner or Team. Share the machine with the Team or choose a machine shared with them.", 'machines', 'Check machines'),

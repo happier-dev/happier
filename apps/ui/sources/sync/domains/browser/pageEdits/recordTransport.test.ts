@@ -1,4 +1,5 @@
 import { DeploymentVersionSaveInputV1Schema } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
+import { DEPLOYMENT_VERSION_ORIGIN_UNVERIFIED_REASON_V1 } from '@happier-dev/protocol/deployments/deploymentVersionRefusalsV1';
 import { describe, expect, it } from 'vitest';
 
 import type { PageEditorRecordDraft } from './record';
@@ -85,6 +86,11 @@ describe('page editor record transport', () => {
         const denial = { ok: false, errorCode: 'deployment_access_denied', error: 'Denied', requestId: 'home-denial' } as const;
         const denied = createPageEditorRecordTransport(target, actions, async () => denial);
         expect(await denied.publish(null, draft, 'a', inputs)).toEqual({ kind: 'refused', failure: denial });
+
+        const originFailure = { ...denial, details: { reason: DEPLOYMENT_VERSION_ORIGIN_UNVERIFIED_REASON_V1 } } as const;
+        const originActions: AdmittedPageEditorVersionActions = { ...actions, save: async () => originFailure };
+        const origin = createPageEditorRecordTransport(target, originActions, async () => ({ ok: true, result: null }));
+        expect(await origin.publish(null, draft, 'a', inputs)).toEqual({ kind: 'refused', reason: 'addressNotChecked' });
     });
 
     it('reopens a first private draft by the event key with authors and hidden entries intact', async () => {

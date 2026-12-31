@@ -15,6 +15,7 @@ import { HOME_ACCOUNT_PAGE_LIMIT_DEFAULT_V1 } from '@happier-dev/protocol/home/g
 import { HomeMtlsMappingReviewV1Schema } from '@happier-dev/protocol/home/governance/mtlsMappingReviewV1';
 import { isDeploymentTelemetryNotSetUpV1 } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
 import { readDeploymentInstallationReplacementRefusalV1, readDeploymentRefusalRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
+import { DEPLOYMENT_VERSION_ORIGIN_UNVERIFIED_REASON_V1 } from '@happier-dev/protocol/deployments/deploymentVersionRefusalsV1';
 import { SESSION_MODEL_CHOICE_BY_OWNER_MESSAGE_V1, SESSION_MODEL_CHOICE_BY_OWNER_V1 } from '@happier-dev/protocol/sessions/control/modelTransitionV1';
 import { ActionInputIssueSchema } from '@happier-dev/protocol/actions/executor/actionInputValidation';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
@@ -249,6 +250,10 @@ export function resolveActionFailureMessage(
   const teamCredential = !message || message === errorCode ? describeTeamCredentialRefusal(errorCode, details) : undefined;
   if (teamCredential) return teamCredential;
   if (errorCode === 'artifact_encryption_material_unavailable' && (!message || message === errorCode)) {
+    return readDeploymentRefusalRecoveryV1(errorCode, details)?.remedy ?? message;
+  }
+  if ((!message || message === errorCode) && errorCode === 'deployment_access_denied'
+    && isRecord(details) && details.reason === DEPLOYMENT_VERSION_ORIGIN_UNVERIFIED_REASON_V1) {
     return readDeploymentRefusalRecoveryV1(errorCode, details)?.remedy ?? message;
   }
   if (isDeploymentTelemetryNotSetUpV1(errorCode, details) && (!message || message === errorCode)

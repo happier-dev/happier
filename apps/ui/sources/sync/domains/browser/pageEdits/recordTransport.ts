@@ -16,6 +16,7 @@ import {
     type DeploymentVersionSaveInputV1,
     type DeploymentVersionWriteResultV1Schema,
 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
+import { DEPLOYMENT_VERSION_ORIGIN_UNVERIFIED_REASON_V1 } from '@happier-dev/protocol/deployments/deploymentVersionRefusalsV1';
 import type { z } from 'zod';
 
 import {
@@ -48,6 +49,11 @@ export type PreparePageEditorPublication = (input: PublicationRequest, current: 
 
 function isApproval<T extends object>(result: T | ActionApprovalRequestCreatedResult): result is ActionApprovalRequestCreatedResult {
     return 'kind' in result && result.kind === 'approval_request_created';
+}
+
+function isOriginUnverifiedFailure(result: ActionExecuteFailure): boolean {
+    return result.errorCode === 'deployment_access_denied' && typeof result.details === 'object' && result.details !== null
+        && 'reason' in result.details && result.details.reason === DEPLOYMENT_VERSION_ORIGIN_UNVERIFIED_REASON_V1;
 }
 
 function artifactFailure(failure: DeploymentArtifactReadFailureV1): ActionExecuteFailure {
@@ -141,7 +147,8 @@ export function createPageEditorRecordTransport(
         if (isApproval(prepared.result)) return { ok: true as const, result: prepared.result };
 
         const receipt = await actions.save({ environmentId, key, expectedRevision, ...prepared.result, ...publication });
-        if (!receipt.ok || isApproval(receipt.result)) return receipt;
+        if (!receipt.ok) return isOriginUnverifiedFailure(receipt) ? { ok: false as const, reason: 'addressNotChecked' } : receipt;
+        if (isApproval(receipt.result)) return receipt;
 
         const { revision } = receipt.result;
         let serving = currentServing;

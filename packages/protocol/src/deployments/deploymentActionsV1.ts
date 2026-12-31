@@ -1,4 +1,4 @@
-import { DEPLOYMENT_VERSION_ALLOCATION_CHANGED_REASON_V1, DEPLOYMENT_VERSION_STEP_CHECK_UNAVAILABLE_REASON_V1, DEPLOYMENT_VERSION_TEST_RUNNING_REASON_V1 } from './deploymentVersionRefusalsV1.js';
+import { DEPLOYMENT_VERSION_ALLOCATION_CHANGED_REASON_V1, DEPLOYMENT_VERSION_ORIGIN_UNVERIFIED_REASON_V1, DEPLOYMENT_VERSION_STEP_CHECK_UNAVAILABLE_REASON_V1, DEPLOYMENT_VERSION_TEST_RUNNING_REASON_V1 } from './deploymentVersionRefusalsV1.js';
 import { AccountEncryptionCurrentnessResponseSchema } from '../account/encryptionMode.js';
 import { SavedSecretResourceMaterialV1Schema } from '../account/settings/savedSecretCatalogV1.js';
 import { BrokerEntrySuccessV1Schema, BrokerJobSuccessV1Schema, BrokerJobV1Schema } from '../broker/brokerJobV1.js';
@@ -492,6 +492,10 @@ export const DeploymentActionFailureV1Schema = lazyZodSchema(() => z.union([
     errorCode: z.literal('deployment_conflict'), details: z.strictObject({
       reason: z.enum([DEPLOYMENT_VERSION_TEST_RUNNING_REASON_V1, DEPLOYMENT_VERSION_ALLOCATION_CHANGED_REASON_V1,
         DEPLOYMENT_VERSION_STEP_CHECK_UNAVAILABLE_REASON_V1]),
+    }) }),
+  z.strictObject({ ok: z.literal(false), error: z.literal('deployment_access_denied'),
+    errorCode: z.literal('deployment_access_denied'), details: z.strictObject({
+      reason: z.literal(DEPLOYMENT_VERSION_ORIGIN_UNVERIFIED_REASON_V1),
     }) }),
   z.strictObject({ ok: z.literal(false), error: z.literal('deployment_conflict'),
     errorCode: z.literal('deployment_conflict'), details: z.strictObject({

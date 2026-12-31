@@ -1,7 +1,7 @@
 import { readProjectSourceContentReferencesInTx } from '@/app/projects/sources/projectSourceContentReferences';
 import { createHash, randomUUID } from 'node:crypto';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
-import { DEPLOYMENT_VERSION_ALLOCATION_CHANGED_REASON_V1, DEPLOYMENT_VERSION_STEP_CHECK_UNAVAILABLE_REASON_V1 } from '@happier-dev/protocol/deployments/deploymentVersionRefusalsV1';
+import { DEPLOYMENT_VERSION_ALLOCATION_CHANGED_REASON_V1, DEPLOYMENT_VERSION_ORIGIN_UNVERIFIED_REASON_V1, DEPLOYMENT_VERSION_STEP_CHECK_UNAVAILABLE_REASON_V1 } from '@happier-dev/protocol/deployments/deploymentVersionRefusalsV1';
 import { z } from 'zod';
 import type { Prisma } from '@prisma/client';
 import type { FlagVersionComparisonInput, FlagVersionComparisonResult } from '@happier-dev/plugins-telemetry/analytics';
@@ -98,13 +98,16 @@ type PreparedVersionContent = { content: VersionContent; publicationAccountIds?:
 
 async function admitOriginsInTx(tx: Tx, actor: string, owner: DeploymentSourceAdmission['owner'],
     input: z.infer<typeof DeploymentVersionSaveInputV1Schema>, retainedOrigins: readonly string[]) {
+    const originUnverified = () => ({ ...deploymentFailure('deployment_access_denied'),
+        errorCode: 'deployment_access_denied' as const,
+        details: { reason: DEPLOYMENT_VERSION_ORIGIN_UNVERIFIED_REASON_V1 } });
     const requested = new Set(input.serving?.allowedOrigins);
     const supplied = new Map(input.originDomains?.map(binding => [binding.origin, binding.domainId]));
     const retained = new Set(retainedOrigins);
     const added = [...requested].filter(origin => !retained.has(origin));
     if (supplied.size !== (input.originDomains?.length ?? 0) ||
         [...supplied.keys()].some(origin => !requested.has(origin)) || added.some(origin => !supplied.has(origin))) {
-        return deploymentFailure('deployment_access_denied');
+        return originUnverified();
     }
     if (added.length === 0) return null;
     const { origins, encryptedDomains } = await readDeploymentDomainAnalyticsOrigins(tx, [input.environmentId], 'id');
@@ -112,11 +115,11 @@ async function admitOriginsInTx(tx: Tx, actor: string, owner: DeploymentSourceAd
     const usedOpaqueDomains = new Set<string>();
     for (const origin of added) {
         const domainId = supplied.get(origin);
-        if (!domainId) return deploymentFailure('deployment_access_denied');
+        if (!domainId) return originUnverified();
         if (origins.get(domainId)?.has(origin)) continue;
         const reference = encryptedDomains.get(domainId)?.[0];
         if (!reference || usedOpaqueDomains.has(domainId) || !origin.startsWith('https://')) {
-            return deploymentFailure('deployment_access_denied');
+            return originUnverified();
         }
         usedOpaqueDomains.add(domainId);
         opaque.push({ reference, expectedStoredKind: DEPLOYMENT_DOMAIN_ARTIFACT_STORED_KIND_V1, access: 'read' as const });
