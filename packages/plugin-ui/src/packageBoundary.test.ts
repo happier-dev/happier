@@ -55,8 +55,6 @@ function importsExactlyBindings(source: string, specifier: string, allowedBindin
 const NEUTRAL_PRESENTATION_LEAVES: Readonly<Record<string, Readonly<{ specifier: string; bindings: Readonly<Record<string, boolean>> }>>> = {
   'account/AccountByline.tsx': { specifier: '@happier-dev/protocol/account/accountDisplayProfileV1',
     bindings: { AccountActorLabelClassificationV1: true } },
-  'artifacts/ArtifactPreviewCard.tsx': { specifier: '@happier-dev/protocol/messages/markdownPlainText',
-    bindings: { stripMarkdown: false } },
   'data/dataModel.ts': { specifier: '@happier-dev/protocol/usage/usageFormatting',
     bindings: { formatUsageSharePercent: false } },
   'form/ThemePalettePreview.tsx': { specifier: '@happier-dev/protocol/account/settings/themeColor',

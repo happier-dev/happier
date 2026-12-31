@@ -14,6 +14,7 @@ import { formatAppDataBytes } from '@/utils/datetime/formatAppDataBytes';
 import { describeBoardSources } from '@/components/boards/model/boardSourcePresentation';
 import { ARTIFACT_KIND_ICONS, artifactKindLabel } from './artifactKindPresentation';
 import { classifyArtifactViewKind, readArtifactPreview, type ArtifactViewKind } from './artifactBrowserModel';
+import { readDocumentPreviewLines } from './readDocumentPreviewLines';
 import { ArtifactPictureFill, holdsWordsOf, useArtifactPicture, useLivePagePicture, type ArtifactPicture, type ArtifactPictureEntry } from './useArtifactPicture';
 
 /** The band crops long content; its last lines fade into the band instead of ending mid-glyph (lab A1). */
@@ -31,6 +32,8 @@ export const ArtifactCardPreview = React.memo(function ArtifactCardPreview(props
     testID?: string;
 }>) {
     const preview = readArtifactPreview(props.artifact);
+    const document = preview.kind === 'markdown' ? preview.text : null;
+    const lines = React.useMemo(() => document === null ? [] : readDocumentPreviewLines(document), [document]);
     const { theme } = useUnistyles();
     const { primary, secondary, tertiary } = theme.colors.text;
     const paper = theme.colors.surface.base;
@@ -49,7 +52,7 @@ export const ArtifactCardPreview = React.memo(function ArtifactCardPreview(props
         renderIcon: ({ name, size, color }) => <Icon name={name === 'fallback' ? fallbackIcon : name} size={size} color={color} />,
     }), [fallbackIcon]);
     return <View style={previewFrameStyle}>
-        <HappierArtifactPreviewCard preview={preview} testID={props.testID}
+        <HappierArtifactPreviewCard preview={preview.kind === 'markdown' ? { kind: 'markdown', lines } : preview} testID={props.testID}
             colors={colors}
             htmlLabel={t('artifacts.browser.kindOne.document')}
             fileDetail={preview.kind === 'file' ? `${artifactKindLabel(props.kind)} · ${formatAppDataBytes(preview.sizeBytes, { kind: 'storage' })}` : undefined}

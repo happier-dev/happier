@@ -240,7 +240,7 @@ export function readArtifactMakerSessionId(artifact: ArtifactEdition): string | 
 }
 
 /** What a card previews: the body when it is loaded, else the header's excerpt; never a request. */
-export type ArtifactPreview = HappierArtifactPreview;
+export type ArtifactPreview = Exclude<HappierArtifactPreview, { kind: 'markdown' }> | Readonly<{ kind: 'markdown'; text: string }>;
 
 /** The artifact's content language for a code document (from its source path or title), else `null`. */
 export function readArtifactCodeLanguage(artifact: Pick<ArtifactBrowserArtifact, 'header' | 'title'> & Pick<DecryptedArtifact, 'provenance'>): string | null {

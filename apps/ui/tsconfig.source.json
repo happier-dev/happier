@@ -980,6 +980,7 @@
     "sources/components/artifacts/docSuggestionPaint.ts",
     "sources/components/artifacts/docThreadReturn.ts",
     "sources/components/artifacts/publicViewerTheme.ts",
+    "sources/components/artifacts/readDocumentPreviewLines.ts",
     "sources/components/artifacts/useArtifactBrowserDragDrop.ts",
     "sources/components/artifacts/useArtifactNetworkEditor.tsx",
     "sources/components/artifacts/useArtifactOperations.ts",

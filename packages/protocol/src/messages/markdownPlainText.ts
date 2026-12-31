@@ -71,7 +71,9 @@ export function stripMarkdown(input: string | readonly (string | Readonly<{ lite
     // Underscore emphasis never opens or closes inside a word (CommonMark), so PROBE_OK_2 and snake_case stay whole.
     .replace(/(^|[^\p{L}\p{N}_])__([^_]+)__(?![\p{L}\p{N}_])/gu, '$1$2')
     .replace(/(^|[^\p{L}\p{N}_])_([^_]+)_(?![\p{L}\p{N}_])/gu, '$1$2')
-    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+    .replace(/~~([^~]+)~~/g, '$1')
+    // A picture is told by its description.
+    .replace(/!?\[([^\]]+)\]\([^)]+\)/g, '$1')
     .replace(/^---+$/gm, '')
     .replace(/^\s*[-*+]\s+/gm, '')
     .replace(/^\s*\d+\.\s+/gm, (marker) => options?.preserveOrderedListNumbers ? marker : '');
