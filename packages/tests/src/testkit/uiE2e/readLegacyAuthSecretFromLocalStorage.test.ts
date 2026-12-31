@@ -197,6 +197,25 @@ describe('readLegacyAuthSecretFromLocalStorage', () => {
         await expect(readLegacyAuthSecretFromLocalStorage(page)).resolves.toBe('right-secret');
     });
 
+    it('finds the secret stored under the identity of the active Home and not the one of another Home', async () => {
+        const page = createPageWithStorageSnapshots([
+            {
+                localStorage: {
+                    'server-profiles:server-state-v1': JSON.stringify({
+                        activeServerId: 'localhost-32742',
+                        servers: {
+                            'localhost-32742': { id: 'localhost-32742', serverIdentityId: 'srv_active' },
+                        },
+                    }),
+                    'auth_credentials__srv_srv_active': JSON.stringify({ token: 'token-active', secret: 'right-secret' }),
+                    'auth_credentials__srv_srv_other': JSON.stringify({ token: 'token-other', secret: 'wrong-secret' }),
+                },
+            },
+        ]);
+
+        await expect(readLegacyAuthSecretFromLocalStorage(page)).resolves.toBe('right-secret');
+    });
+
     it('throws when the active server only has encryption credentials and no legacy restore secret', async () => {
         const page = createPageWithStorageSnapshots([
             {
