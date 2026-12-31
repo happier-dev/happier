@@ -23,7 +23,7 @@ it('leaves every other action its own words', () => {
         .toMatchObject({ title: t('common.error'), reason: 'The question was not kept.' });
 });
 
-it.each([failure('action_failed', 'Failed to fetch'), failure('server_unreachable', 'server_unreachable')])('leaves an unreachable Home ($errorCode) to the page, which says it only while it is true', lost => {
+it.each([failure('action_failed', 'Failed to fetch'), failure('action_failed', 'server_unreachable'), failure('server_unreachable', 'server_unreachable')])('leaves an unreachable Home ($errorCode, $error) to the page, which says it only while it is true', lost => {
     expect(presentUnsavedReviewChoice({ failure: lost, retry })).toMatchObject({ title: t('runPage.review.couldNotSaveChoice'), reason: undefined, action: { onPress: retry } });
     expect(presentReviewFindingsReadFailure(lost)).toMatchObject({ title: t('runPage.review.findingsUnavailable'), reason: undefined, diagnosticCode: lost.errorCode });
 });

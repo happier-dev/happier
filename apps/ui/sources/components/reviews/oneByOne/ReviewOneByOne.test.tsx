@@ -12,6 +12,7 @@ import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from
 import { standardCleanup } from '@/dev/testkit';
 import { t } from '@/text';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
+import { ServerReachabilityOfflineError } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import {
   createSessionFilesViewFixture,
@@ -79,6 +80,7 @@ async function openReview(reviewId: string, withSecondRound = false,
   let made = 0;
   let bulk: { bulkActionId?: string } = {};
   let answers = true;
+  let lostBy: 'request' | 'connection' = 'request';
   let losesReply = false;
   let refuses = false;
   let refusesSaves = false;
@@ -86,7 +88,7 @@ async function openReview(reviewId: string, withSecondRound = false,
   let reads = 0;
   let projectRows: Parameters<typeof createPlainProjectAccountRowListFixture>[0] = {};
   const open = await createSessionFilesViewFixture({ serverUrl: `https://${reviewId}.test`, request: async (url, init) => {
-    if (!answers) throw new TypeError('Failed to fetch');
+    if (!answers) throw lostBy === 'request' ? new TypeError('Failed to fetch') : new ServerReachabilityOfflineError('server_unreachable');
     const requestUrl = new URL(String(url));
     const path = requestUrl.pathname;
     if (path === '/v1/account/project-rows/list') return Response.json(createPlainProjectAccountRowListFixture(projectRows));
@@ -131,6 +133,12 @@ async function openReview(reviewId: string, withSecondRound = false,
     }
     return Response.json({}, { status: 404 });
   } });
+  // The fixture answers this check itself; a Home that is away doesn't.
+  const { pushRuntimeFetchOverlay } = await import('@/utils/system/runtimeFetch');
+  pushRuntimeFetchOverlay(next => async (url, init) => {
+    if (!answers && new URL(String(url)).pathname === '/v1/auth/ping') throw new TypeError('Failed to fetch');
+    return next(url, init);
+  });
   fixture = open;
   let secondRound = withSecondRound ? 'completed' : null as 'running' | 'failed' | 'completed' | null;
   const artifactOf = (reviewId: string) => ({ id: reviewId, sourceServerId: open.scope.serverId, title: 'Checkout for Norway', isDecrypted: true,
@@ -164,16 +172,16 @@ async function openReview(reviewId: string, withSecondRound = false,
       })),
     }));
   };
-  const setHomeAnswers = async (next: boolean) => {
+  const setHomeAnswers = async (next: boolean, { changed = true } = {}) => {
     answers = next;
     await act(async () => {
       open.storage.getState().setEndpointConnectivity({ status: next ? 'online' : 'offline', reason: null, attempt: 0, nextRetryAt: null,
         lastConnectedAt: null, lastDisconnectedAt: null, lastErrorMessage: null });
-      publishHomeAccountChange(open.scope.serverId, undefined, { changeKinds: ['artifact'], artifactKinds: ['review.v1'] });
+      if (changed) publishHomeAccountChange(open.scope.serverId, undefined, { changeKinds: ['artifact'], artifactKinds: ['review.v1'] });
     });
   };
   /** The Home stops answering before its connection notices. */
-  const dropHome = () => { answers = false; };
+  const dropHome = (by: typeof lostBy = 'request') => { answers = false; lostBy = by; };
   const reread = async () => act(async () => publishHomeAccountChange(open.scope.serverId, undefined, { changeKinds: ['artifact'], artifactKinds: ['review.v1'] }));
   let show: (id: string) => void = () => {};
   let showRounds: () => void = () => {};
@@ -731,17 +739,19 @@ it('names the finding whose choice was lost while the next card is shown', async
   await screen.unmount();
 });
 
-it('reads the findings again by itself once after the connection lost them, and otherwise says in words what is missing', async () => {
+// The request itself breaks, or the connection already knows that its Home is gone and doesn't send it.
+it.each(['request', 'connection'] as const)('reads the findings again by itself once after the %s lost them, and otherwise says in words what is missing', async by => {
   width = 1440;
-  const review = await openReview('read-lost');
+  const review = await openReview(`read-lost-${by}`);
   const screen = await review.render(false, 'blocker-one');
   await vi.waitFor(() => expect(screen.findHostByTestId('review-finding-triage:blocker-one:reject')).not.toBeNull());
-  review.dropHome();
+  review.dropHome(by);
   await review.reread();
   await review.setHomeAnswers(false);
   await vi.waitFor(() => expect(screen.findHostByTestId('home-unreachable')).not.toBeNull());
   expect(screen.findHostByTestId('review-detail:comments-retry')).toBeNull();
-  await review.setHomeAnswers(true);
+  // Nothing changed meanwhile, so no change asks for the findings: the lost read itself has to come back.
+  await review.setHomeAnswers(true, { changed: false });
   await vi.waitFor(() => {
     expect(screen.findHostByTestId('home-unreachable')).toBeNull();
     expect(screen.findHostByTestId('review-detail:comments-retry')).toBeNull();

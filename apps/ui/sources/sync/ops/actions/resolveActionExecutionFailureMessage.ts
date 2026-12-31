@@ -206,9 +206,12 @@ export function isHomeUnreachableFailureCode(code: unknown): boolean {
         || code === 'transport_unavailable';
 }
 
-/** The Home never got the action: its connection said so, or the request itself was turned away before one was open. */
+/**
+ * The Home never got the action: its connection said so, or the request itself was turned away before one was open.
+ * Thrown by the connection, its code arrives as the text of a general failure.
+ */
 export function isFailureToReachHome(failure: Readonly<{ errorCode: string; error: string; failureCause?: Readonly<{ errorClass?: string | null }> | undefined }> | null | undefined): boolean {
-    return failure != null && (isHomeUnreachableFailureCode(failure.errorCode)
+    return failure != null && (isHomeUnreachableFailureCode(failure.errorCode === 'action_failed' ? failure.error : failure.errorCode)
         || isFetchTransportFailure(failure.error, failure.failureCause?.errorClass === 'TypeError'));
 }
 
