@@ -309,8 +309,10 @@ describe('the Mode and options a message carries', () => {
       expect(await send(choose('carries no choice', {}))).toBe('plan');
     });
     await run('devin', false, async ({ send }) => {
-      expect(await send(choose('option', option('plan', 30)))).toBe('plan');
-      expect(await send(choose('older option', option('ask', 20)))).toBe('plan');
+      // Devin's own `mode` option mirrors the permission mode, so only a Mode choice reaches it.
+      expect(await send(choose('option', option('plan', 30)))).toBe('ask');
+      expect(await send(choose('Mode', mode('plan', 40)))).toBe('plan');
+      expect(await send(choose('older Mode', mode('ask', 20)))).toBe('plan');
     });
   });
 
