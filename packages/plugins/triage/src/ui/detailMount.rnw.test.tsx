@@ -5584,6 +5584,19 @@ async function openGraphPage(taskGraph: TaskGraphFixture, id: string, options: {
     });
 }
 
+async function writeWhatIsMissing(page: Awaited<ReturnType<typeof openGraphPage>>) {
+    const field = await vi.waitFor(() => {
+        const found = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="What’s missing?"]');
+        expect(found).not.toBeNull();
+        return found!;
+    });
+    await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field, 'The date is missing.');
+        field.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(async () => { await page.press(await page.getByRole('button', { name: 'Open it again' })); });
+}
+
 function startGraphTaskWithPi(graph: TaskGraphFixture, id: string) {
     const { parentId: _parent, ...task } = graph.readStored(id);
     graph.rows.get(`todo.${id}`)!.value = {
@@ -5854,7 +5867,10 @@ it.each([
         const release = currentHarness!.blockNextReobservation('old');
         try {
             if (action === 'Mark as done') await pressGraphMenu(page, action);
-            else await pressGraphButton(page, action);
+            else {
+                await pressGraphButton(page, action);
+                await writeWhatIsMissing(page);
+            }
             await vi.waitFor(() => expect(graph.readStored('old')).toMatchObject({ state: finalState, done: finalDone }));
             if (initialState === 'unstarted') {
                 await vi.waitFor(() => expect(document.body.textContent).toContain(`Moving to ${target}…`));
@@ -5941,17 +5957,21 @@ it.each([['free', 'unstarted'], ['finished', 'completed']] as const)(
     } finally { await graph.kit.dispose(); }
 });
 
-it('offers a finished Task Ask and Open again, and opening it keeps what came back', async () => {
+it('takes what is missing to a new session when a run brought the finished result back', async () => {
     const graph = await graphFixture();
+    const openNewSession = vi.fn(async (_input: PluginNewSessionOpenInputV1) => ({ status: 'opened' as const, requestId: 'open-again' }));
     try {
         const { parentId: _parent, ...task } = graph.readStored('old');
         const settledClaim = { attempt: { sessionId: 'session', runId: 'returned-run' }, expectedVersion: 0 };
         graph.rows.get('todo.old')!.value = { ...task, state: 'completed', done: true, settledClaim };
-        const page = await openGraphPage(graph, 'old');
+        const page = await openGraphPage(graph, 'old', { openNewSession });
         await expect(page.findByRole('button', { name: 'Ask' })).resolves.toBeDefined();
         await act(async () => { await page.press(await page.getByRole('button', { name: 'Open again' })); });
-        await vi.waitFor(() => expect(graph.readStored('old')).toMatchObject({ state: 'unstarted', done: false, settledClaim }));
-        await vi.waitFor(async () => expect(await page.queryByRole('button', { name: 'Open again' })).toBeUndefined());
+        expect(graph.readStored('old').state).toBe('completed');
+        await writeWhatIsMissing(page);
+        await vi.waitFor(() => expect(openNewSession).toHaveBeenCalledTimes(1));
+        expect(openNewSession.mock.calls[0][0].request.prompt).toContain('The date is missing.');
+        expect(graph.readStored('old')).toMatchObject({ state: 'completed', done: true, settledClaim });
     } finally { await graph.kit.dispose(); }
 });
 

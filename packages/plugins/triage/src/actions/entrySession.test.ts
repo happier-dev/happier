@@ -2351,7 +2351,7 @@ describe('the Session-start Action a mounted header can actually press', () => {
         // The reply did not reach the caller. Repeat the request without any resume receipt.
         expect(await handler(inputs[winner], context)).toMatchObject({
             type: 'opened', sessionId: winningSessionId,
-            taskClaim: winnerClaim, delivery: 'alreadyAccepted',
+            taskClaim: { attempt: winnerClaim.attempt, version: winnerClaim.version, task: winnerClaim.task }, delivery: 'alreadyAccepted',
         });
         expect([...rows.values()].find(row => row.key === task.key)).toEqual(task);
         expect(rows.size).toBe(2);
@@ -2359,13 +2359,19 @@ describe('the Session-start Action a mounted header can actually press', () => {
         expect(await handler(TriageStartEntrySessionInputV1Schema.parse({
             ...start, take, delivery: { ...start.delivery, idempotencyKey: 'next-press' },
             destination: { kind: 'existing', sessionId: winningSessionId },
-        }), context)).toMatchObject({ type: 'linked', sessionId: winningSessionId, taskClaim: winnerClaim, delivery: 'accepted' });
+        }), context)).toMatchObject({
+            type: 'linked', sessionId: winningSessionId,
+            taskClaim: { attempt: winnerClaim.attempt, version: winnerClaim.version, task: winnerClaim.task }, delivery: 'accepted',
+        });
         expect(sent).toHaveLength(2);
         expect(await handler(TriageStartEntrySessionInputV1Schema.parse({
             ...start, take, delivery: { ...start.delivery, idempotencyKey: 'next-press' },
             destination: { kind: 'existing', sessionId: winningSessionId },
             resume: { phase: 'openPending', sessionId: winningSessionId, disposition: 'existing', taskClaim: winnerClaim },
-        }), context)).toMatchObject({ type: 'linked', delivery: 'alreadyAccepted', taskClaim: winnerClaim });
+        }), context)).toMatchObject({
+            type: 'linked', delivery: 'alreadyAccepted',
+            taskClaim: { attempt: winnerClaim.attempt, version: winnerClaim.version, task: winnerClaim.task },
+        });
         expect([...rows.values()].find(row => row.key === task.key)).toEqual(task);
         expect(rows.size).toBe(2);
 

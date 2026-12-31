@@ -1,9 +1,11 @@
 import { isPluginError } from '@happier-dev/plugin-sdk';
 import { isPluginActionHandlerInvocationNotStartedAdvisory } from '@happier-dev/plugin-sdk/actions';
+import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import { TRIAGE_DEFAULT_FIX_ACTION_ID_V1, type TriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
 
 import type { TriageEntrySessionDeliveryFailureV1 } from '../../actions/entrySessionProtocol.js';
+import type { TriageTaskClaimReceiptV1 } from '../../actions/taskTakeProtocol.js';
 import type { InternalTaskEarlierResultV1 } from '../../internalTasks/detailData.js';
 import { mintTriageOpaqueIdV1 } from '../../opaqueId.js';
 import { planTriageEntryTaskTakeV1 } from '../../sessions/entrySessionStartController.js';
@@ -12,7 +14,24 @@ import { TRIAGE_DEFAULT_ACTIONS_V1 } from '../../settings/actions.js';
 import { projectTriageNewSessionFailureV1, type TriageNewSessionFailureV1, type TriageNewSessionSeedHostV1 } from '../header/newSessionSeedCommand.js';
 import { submitTriageEntrySessionStart, type TriageSessionStartHostV1 } from '../header/startEntrySessionCommand.js';
 
-type TaskEdition = Readonly<{ attempt: InternalTaskEarlierResultV1['by']; version: number }>;
+type TaskEdition = Readonly<{
+    kind: 'returned' | 'finished';
+    recipient: 'agent' | 'person';
+    attempt?: InternalTaskEarlierResultV1['by'];
+    version: number;
+    taskId?: string;
+    ownerAccountId?: string;
+    completedAt?: number;
+}>;
+type TriageTaskChangeRequestEditionV1 = Readonly<{
+    kind?: 'returned' | 'finished';
+    recipient?: 'agent' | 'person';
+    attempt?: InternalTaskEarlierResultV1['by'];
+    version: number;
+    taskId?: string;
+    ownerAccountId?: string;
+    completedAt?: number;
+}>;
 type ChangeRequestHost = TriageSessionStartHostV1
     & TriageNewSessionSeedHostV1 & Pick<PluginUiHostApi, 'selectActionInput'>
     & Readonly<{ readSession(...args: Parameters<PluginUiHostApi['readSession']>): Promise<
@@ -22,17 +41,26 @@ export type TriageTaskChangeRequestEntryV1 = Parameters<typeof requestTriageNewS
     & NonNullable<Parameters<typeof requestTriageNewSessionAuthoringV1>[1]['linkEntry']>;
 
 export type TriageTaskChangeRequestResultV1 =
-    | Readonly<{ kind: 'sent'; activityFailure?: TriageNewSessionFailureV1 }>
+    | Readonly<{ kind: 'sent'; activityFailure?: TriageNewSessionFailureV1; undo?: () => Promise<TriageTaskChangeRequestUndoResultV1> }>
     | Readonly<{ kind: 'changed'; reason: 'task_version_conflict' }>
     | Readonly<{ kind: 'refused'; reason: string; /** The host's own sentence for it. */ message?: string; failure?: TriageNewSessionFailureV1; cause?: TriageEntrySessionDeliveryFailureV1['failureCause']; giveBackFailure?: TriageNewSessionFailureV1 }>
     | Readonly<{ kind: 'uncertain'; failure?: TriageNewSessionFailureV1 }>
     | Readonly<{ kind: 'composerOpened' }>;
 
+export type TriageTaskChangeRequestUndoResultV1 =
+    | Readonly<{ kind: 'undone' }>
+    | Readonly<{ kind: 'too_late' }>
+    | Readonly<{ kind: 'refused'; reason: string }>
+    | Readonly<{ kind: 'uncertain'; failure?: TriageNewSessionFailureV1 }>;
+
 export type TriageTaskChangeRequestControlV1 =
     | Readonly<{ offered: false }>
     | Readonly<{
         offered: true;
-        /** The returned result this answers; another one is another offer. */
+        /** The returned result this answers, or a finished Task opened again. */
+        kind: 'returned' | 'finished';
+        /** The person who receives the words, or the agent Session that receives them. */
+        recipient: 'agent' | 'person';
         edition: string;
         send(words: string): Promise<TriageTaskChangeRequestResultV1>;
     }>;
@@ -42,9 +70,17 @@ export function readTriageTaskChangeRequestOfferV1(
     isCurrentReturn: boolean,
     returned: Pick<InternalTaskEarlierResultV1, 'by'> | undefined,
     shownVersion: number | undefined,
+    finished?: Readonly<{ taskId: string; ownerAccountId?: string; completedAt?: number }>,
 ): TaskEdition | null {
-    if (!canWrite || !isCurrentReturn || returned === undefined || shownVersion === undefined) return null;
-    return { attempt: returned.by, version: shownVersion };
+    if (!canWrite || shownVersion === undefined) return null;
+    if (isCurrentReturn && returned !== undefined) {
+        return { kind: 'returned', recipient: 'agent', attempt: returned.by, version: shownVersion, ...finished };
+    }
+    if (finished !== undefined) {
+        return { kind: 'finished', recipient: returned === undefined ? 'person' : 'agent',
+            ...(returned === undefined ? {} : { attempt: returned.by }), version: shownVersion, ...finished };
+    }
+    return null;
 }
 
 const fix = TRIAGE_DEFAULT_ACTIONS_V1.find(action => action.actionId === TRIAGE_DEFAULT_FIX_ACTION_ID_V1)!;
@@ -57,18 +93,145 @@ const unavailableRecipient = new Set([
     'session_not_found',
 ]);
 
+function actionStatus(value: unknown): string | undefined {
+    if (value === null || typeof value !== 'object' || !('status' in value)) return undefined;
+    const status = value.status;
+    return typeof status === 'string' ? status : undefined;
+}
+function actionVersion(value: unknown): number | undefined {
+    if (value === null || typeof value !== 'object') return undefined;
+    if ('version' in value && typeof value.version === 'number') return value.version;
+    if ('todo' in value && value.todo !== null && typeof value.todo === 'object'
+        && 'version' in value.todo && typeof value.todo.version === 'number') return value.todo.version;
+    return undefined;
+}
+function withdrawalOutcome(value: unknown): string | undefined {
+    if (value === null || typeof value !== 'object' || !('outcome' in value)) return undefined;
+    const outcome = value.outcome;
+    return typeof outcome === 'string' ? outcome : undefined;
+}
+
 export function createTriageTaskChangeRequestV1(
     host: ChangeRequestHost,
-    { attempt, version, entry, anchorTask }: TaskEdition & Readonly<{ entry: TriageTaskChangeRequestEntryV1; anchorTask: TriageEntryRefV1 }>,
+    edition: TriageTaskChangeRequestEditionV1 & Readonly<{ entry: TriageTaskChangeRequestEntryV1; anchorTask: TriageEntryRefV1 }>,
 ): (words: string) => Promise<TriageTaskChangeRequestResultV1> {
     let press: Promise<TriageTaskChangeRequestResultV1> | undefined;
+
+    function createAgentUndo(
+        sessionId: string,
+        serverId: string | undefined,
+        localId: string,
+        taskClaim: TriageTaskClaimReceiptV1 | undefined,
+    ): (() => Promise<TriageTaskChangeRequestUndoResultV1>) | undefined {
+        const recipient = edition.recipient ?? 'agent';
+        if (edition.kind !== 'finished' || recipient === 'person' || taskClaim?.beforeTake === undefined) return undefined;
+        const taskId = edition.taskId ?? edition.anchorTask.entryId;
+        let withdrawnConfirmed = false;
+        let final: Promise<TriageTaskChangeRequestUndoResultV1> | undefined;
+        return async () => {
+            if (final !== undefined) return final;
+            if (!withdrawnConfirmed) {
+                let withdrawn: unknown;
+                try {
+                    withdrawn = await host.executeAction('session.pending.withdraw', {
+                        sessionId, localId, ...(serverId === undefined ? {} : { serverId }),
+                    });
+                } catch (error) {
+                    return { kind: 'uncertain', failure: projectTriageNewSessionFailureV1(error) ?? { codes: ['action_failed'] } };
+                }
+                const outcome = withdrawalOutcome(withdrawn);
+                if (outcome === 'already_delivered') return { kind: 'too_late' };
+                if (outcome !== 'removed') return { kind: 'uncertain' };
+                withdrawnConfirmed = true;
+            }
+            let released: unknown;
+            try {
+                released = await host.executeAction('tasks.internal.transition', projectNativeJsonValueForTransport({
+                    taskId, ...(edition.ownerAccountId === undefined ? {} : { ownerAccountId: edition.ownerAccountId }),
+                    expectedVersion: taskClaim.version, state: 'unstarted',
+                    claim: { kind: 'release', attemptBinding: taskClaim.attempt, beforeTake: taskClaim.beforeTake },
+                }));
+            } catch (error) {
+                return { kind: 'uncertain', failure: projectTriageNewSessionFailureV1(error) ?? { codes: ['action_failed'] } };
+            }
+            const status = actionStatus(released);
+            if (status === 'applied') {
+                final = Promise.resolve({ kind: 'undone' });
+                return final;
+            }
+            if (status === 'refused') {
+                const reason = released !== null && typeof released === 'object' && 'reason' in released
+                    && typeof released.reason === 'string' ? released.reason : 'task_changed';
+                final = Promise.resolve({ kind: 'refused', reason });
+                return final;
+            }
+            return { kind: 'uncertain' };
+        };
+    }
+
+    function createPersonUndo(openedVersion: number): () => Promise<TriageTaskChangeRequestUndoResultV1> {
+        let final: Promise<TriageTaskChangeRequestUndoResultV1> | undefined;
+        return async () => {
+            if (final !== undefined) return final;
+            let result: unknown;
+            try {
+                result = await host.executeAction('tasks.internal.transition', projectNativeJsonValueForTransport({
+                    taskId: edition.taskId, ...(edition.ownerAccountId === undefined ? {} : { ownerAccountId: edition.ownerAccountId }),
+                    expectedVersion: openedVersion, state: 'completed',
+                }));
+            } catch (error) {
+                return { kind: 'uncertain', failure: projectTriageNewSessionFailureV1(error) ?? { codes: ['action_failed'] } };
+            }
+            const status = actionStatus(result);
+            if (status === 'applied') {
+                final = Promise.resolve({ kind: 'undone' });
+                return final;
+            }
+            if (status === 'refused') {
+                const reason = result !== null && typeof result === 'object' && 'reason' in result
+                    && typeof result.reason === 'string' ? result.reason : 'task_changed';
+                final = Promise.resolve({ kind: 'refused', reason });
+                return final;
+            }
+            return { kind: 'uncertain' };
+        };
+    }
+
     async function send(words: string): Promise<TriageTaskChangeRequestResultV1> {
+        const normalized = words.normalize('NFC');
         if (words.trim().length === 0) return { kind: 'refused', reason: 'invalid_input' };
-        const take = planTriageEntryTaskTakeV1(fix, { ...entry, take: { expectedVersion: version, replaceAttempt: attempt } });
+        if (edition.kind === 'finished' && edition.recipient === 'person') {
+            let opened: unknown;
+            try {
+                opened = await host.executeAction('tasks.internal.transition', projectNativeJsonValueForTransport({
+                    taskId: edition.taskId, ...(edition.ownerAccountId === undefined ? {} : { ownerAccountId: edition.ownerAccountId }),
+                    expectedVersion: edition.version, state: 'unstarted',
+                }));
+            } catch (error) {
+                return { kind: 'uncertain', failure: projectTriageNewSessionFailureV1(error) ?? { codes: ['action_failed'] } };
+            }
+            const openedStatus = actionStatus(opened);
+            if (openedStatus === 'refused') return { kind: 'changed', reason: 'task_version_conflict' };
+            if (openedStatus !== 'applied') return { kind: 'uncertain' };
+            const openedVersion = actionVersion(opened) ?? edition.version + 1;
+            const localId = mintTriageOpaqueIdV1();
+            try {
+                await host.executeAction('discussion.post', { anchorTask: edition.anchorTask, localId, content: {
+                    v: 1, parts: [{ t: 'text', text: normalized }], taskChangeRequest: true,
+                } });
+            } catch (error) {
+                return { kind: 'sent', activityFailure: projectTriageNewSessionFailureV1(error) ?? { codes: ['action_failed'] },
+                    undo: createPersonUndo(openedVersion) };
+            }
+            return { kind: 'sent', undo: createPersonUndo(openedVersion) };
+        }
+
+        if (edition.attempt === undefined) return { kind: 'refused', reason: 'invalid_input' };
+        const take = planTriageEntryTaskTakeV1(fix, { ...edition.entry, take: { expectedVersion: edition.version, replaceAttempt: edition.attempt } });
         if (take == null || !('expectedVersion' in take)) return { kind: 'refused', reason: 'invalid_input' };
         const compose = async (expectedVersion: number): Promise<TriageTaskChangeRequestResultV1> => {
             const result = await requestTriageNewSessionAuthoringV1(host, {
-                entries: [entry], linkEntry: entry, take: { ...take, expectedVersion },
+                entries: [edition.entry], linkEntry: edition.entry, take: { ...take, expectedVersion },
                 promptText: words, taskComposer: 'instructions', profileId: null, checkoutIntent: 'none', placement: null,
             });
             if (result.status === 'seeded') return { kind: 'composerOpened' };
@@ -77,37 +240,38 @@ export function createTriageTaskChangeRequestV1(
                 ? { kind: 'refused', reason: result.failure?.codes[0] ?? result.status, failure: result.failure }
                 : { kind: 'refused', reason: result.status };
         };
-        if (attempt.runId !== undefined) return compose(version);
+        if (edition.attempt.runId !== undefined) return compose(edition.version);
 
         let session;
         try {
-            session = await host.readSession(attempt.sessionId, { includeActivity: false });
+            session = await host.readSession(edition.attempt.sessionId, { includeActivity: false });
         } catch (error) {
             const failure = projectTriageNewSessionFailureV1(error);
-            if (failure?.codes.some(code => unavailableRecipient.has(code))) return compose(version);
+            if (failure?.codes.some(code => unavailableRecipient.has(code))) return compose(edition.version);
             return { kind: 'refused', reason: failure?.codes[0] ?? 'unavailable', failure };
         }
-        if (session === null || session.lifecycle === 'archived') return compose(version);
+        if (session === null || session.lifecycle === 'archived') return compose(edition.version);
 
         const localId = mintTriageOpaqueIdV1();
         let result;
         try {
             result = await submitTriageEntrySessionStart(host, {
-                v: 1, entryRef: entry.entryRef, display: entry.display, sourceInstanceId: entry.sourceInstance.sourceInstanceId,
+                v: 1, entryRef: edition.entry.entryRef, display: edition.entry.display, sourceInstanceId: edition.entry.sourceInstance.sourceInstanceId,
                 workspaceMode: 'reference_only', finalOpen: 'suppressed',
-                destination: { kind: 'existing', sessionId: attempt.sessionId,
+                destination: { kind: 'existing', sessionId: edition.attempt.sessionId,
                     ...(session.serverId === undefined ? {} : { serverId: session.serverId }) },
                 take,
                 delivery: { kind: 'send', text: words, idempotencyKey: localId, returnResult: true,
-                    attachments: [{ entryRef: entry.entryRef, display: entry.display,
-                        sourceInstanceId: entry.sourceInstance.sourceInstanceId, title: entry.presentation.label }] },
+                    attachments: [{ entryRef: edition.entry.entryRef, display: edition.entry.display,
+                        sourceInstanceId: edition.entry.sourceInstance.sourceInstanceId, title: edition.entry.presentation.label }],
+                },
             });
         } catch (error) {
             const failure = projectTriageNewSessionFailureV1(error);
             if (!isPluginError(error) || (error.data.effectAttempted !== false && !isPluginActionHandlerInvocationNotStartedAdvisory(error))) {
                 return { kind: 'uncertain', failure };
             }
-            if (failure?.codes.some(code => unavailableRecipient.has(code))) return compose(version);
+            if (failure?.codes.some(code => unavailableRecipient.has(code))) return compose(edition.version);
             return { kind: 'refused', reason: error.code, message: error.message, failure, cause: error.data.failureCause };
         }
         if ('type' in result && result.type === 'linkPending') {
@@ -119,13 +283,17 @@ export function createTriageTaskChangeRequestV1(
             return { kind: 'refused', reason: result.type };
         }
         if (result.delivery === 'accepted' || result.delivery === 'alreadyAccepted') {
+            const undo = createAgentUndo(edition.attempt.sessionId, session.serverId,
+                deliveryLocalId(result.deliveryResult, localId), result.taskClaim);
             try {
-                await host.executeAction('discussion.post', { anchorTask, localId, content: {
-                    v: 1, parts: [{ t: 'text', text: words.normalize('NFC') }], taskChangeRequest: true,
+                await host.executeAction('discussion.post', { anchorTask: edition.anchorTask, localId, content: {
+                    v: 1, parts: [{ t: 'text', text: normalized }], taskChangeRequest: true,
                 } });
-                return { kind: 'sent' };
+                return undo === undefined ? { kind: 'sent' } : { kind: 'sent', undo };
             } catch (error) {
-                return { kind: 'sent', activityFailure: projectTriageNewSessionFailureV1(error) ?? { codes: ['action_failed'] } };
+                return undo === undefined
+                    ? { kind: 'sent', activityFailure: projectTriageNewSessionFailureV1(error) ?? { codes: ['action_failed'] } }
+                    : { kind: 'sent', activityFailure: projectTriageNewSessionFailureV1(error) ?? { codes: ['action_failed'] }, undo };
             }
         }
         const { deliveryFailure, deliveryResult } = result;
@@ -140,12 +308,17 @@ export function createTriageTaskChangeRequestV1(
         return { kind: 'refused', reason: code ?? failure?.codes[0] ?? result.delivery, failure,
             cause: deliveryFailure?.failureCause, giveBackFailure };
     }
+
     return words => {
         press ??= send(words).then(result => {
-            // A refused or closed attempt may go again; an accepted or unclear one never goes twice.
             if (result.kind === 'refused' || result.kind === 'composerOpened') press = undefined;
             return result;
         });
         return press;
     };
+}
+
+function deliveryLocalId(value: unknown, fallback: string): string {
+    if (value !== null && typeof value === 'object' && 'localId' in value && typeof value.localId === 'string') return value.localId;
+    return fallback;
 }

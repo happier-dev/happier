@@ -3102,3 +3102,33 @@ it('withholds Parent choices when only a partial window is available', async () 
   expect(menu).toEqual(expect.arrayContaining([expect.stringContaining('Clear')]));
   expect(menu.join(' ')).not.toMatch(/Sort the photos|Take the photos/);
 });
+
+
+it('builds a finished Task change-request control for a person in the real edit scope', async () => {
+  const configured = INTERNAL_TASK_SOURCE_RECORD_V1.value.configured;
+  const { getResult } = createTriageSourceV1Fixture();
+  const localRef = { kindId: 'task', collisionScope: 'personal', entryId: 'finished-task' };
+  const observation = { ...getResult, localRef, snapshot: { ...getResult.snapshot, version: 12, state: 'completed' as const } };
+  const row = foldTriageListWindow({ observations: [{ entryRef: { source: configured.instance.source, ...localRef },
+    sourceInstanceId: configured.instance.sourceInstanceId, observedAtMs: 1_000, outcome: observation }], lanes: [],
+    configuredSourcesStatus: 'complete', activeSourceInstanceIds: [configured.instance.sourceInstanceId], lens: TRIAGE_LIST_DEFAULT_LENS_V1,
+    assembledAtMs: 1_000 }).rows[0]!;
+  let rendered = '';
+  const fixture = await createPluginUiTestkit({
+    identity: { instanceId: 'task-change-request-control', mountNonce: 'finished-person' },
+    authorPlugin: { id: 'happier.triage', version: '0.0.0' },
+    surface: defineUiSurface(() => <TriageEditTaskScope row={row} instance={configured} disabled={false} taskVersion={12}
+      reportDetail={{ notes: undefined, state: 'completed', claim: undefined, earlierResult: undefined, acceptance: undefined }}
+      changeRequest={{ entry: { entryRef: row.entryRef, display: { locator: testkitObservation().locator, scopeLabel: 'Tasks' },
+        presentation: { label: 'Finished task' }, sourceInstance: { source: configured.instance.source, sourceInstanceId: configured.instance.sourceInstanceId } }, anchorTask: row.entryRef,
+        task: { taskId: 'finished-task', completedAt: 11 } }}
+      onApplied={async () => undefined}>{placement => { rendered = placement.askForChange?.offered ? `${placement.askForChange.kind}:${placement.askForChange.recipient}` : 'missing'; return <Text value={rendered} />; }}</TriageEditTaskScope>),
+    surfaceContext: createSurfaceContextFixture({ targetedContributions: targetedTaskSource(configured.instance.source, 'task', 'edit') }),
+    adapter: controls => createPluginUiRnwSemanticSurfaceAdapter({ actionBindings: { commit: controls.commit }, overlays: true,
+      ephemeralSharedScope: createTriageEphemeralSharedScopeFixture() }),
+    handlers: { executeAction: () => ({ status: 'refused', reason: 'task_not_ready' }) },
+  });
+  mounted.push(fixture);
+  expect(rendered).toBe('finished:person');
+  expect(await fixture.getByText('finished:person')).toBeTruthy();
+});

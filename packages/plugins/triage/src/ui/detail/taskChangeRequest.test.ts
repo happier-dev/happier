@@ -14,18 +14,26 @@ const entry = {
 const offer = { attempt, version: 12, entry, anchorTask: entryRef };
 const delivery = { v: 1, type: 'linked', sessionId: 'original', disposition: 'existing', finalOpen: 'suppressed' };
 
-function boundary(result: unknown = { ...delivery, delivery: 'accepted' }, options?: { gone?: boolean; archived?: boolean; postFails?: boolean }) {
+function boundary(result: unknown = { ...delivery, delivery: 'accepted' }, options?: {
+    gone?: boolean; archived?: boolean; postFails?: boolean;
+    withdrawal?: unknown; transition?: unknown | ((input: unknown) => Promise<unknown>);
+}) {
     const start = vi.fn(async (_input: unknown) => result);
     const post = vi.fn(async (_input: unknown) => { if (options?.postFails) throw new Error('offline'); });
     const openNewSession = vi.fn(async (_seed: unknown) => {});
+    const withdraw = vi.fn(async () => options?.withdrawal ?? { outcome: 'removed' });
+    const transition = vi.fn(async (input: unknown) => typeof options?.transition === 'function'
+        ? options.transition(input) : options?.transition ?? { status: 'applied' });
     const host = {
-        executeAction: async (action: unknown, input: unknown) => action === 'discussion.post' ? post(input) : start(input),
+        executeAction: async (action: unknown, input: unknown) => action === 'discussion.post' ? post(input)
+            : action === 'session.pending.withdraw' ? withdraw(input)
+                : action === 'tasks.internal.transition' ? transition(input) : start(input),
         readSession: async () => options?.gone ? null : { lifecycle: options?.archived ? 'archived' as const : 'active' as const },
         version: () => ({ methods: ['openNewSession'] }),
         openNewSession,
         selectActionInput: async () => ({ kind: 'cancelled' as const }),
     };
-    return { start, post, openNewSession, host };
+    return { start, post, withdraw, transition, openNewSession, host };
 }
 
 describe('asking for a change on the returned Task edition', () => {
@@ -89,6 +97,55 @@ describe('asking for a change on the returned Task edition', () => {
         expect(post).toHaveBeenCalledTimes(1);
     });
 
+    it('does not offer Undo for a returned Task', async () => {
+        const { host } = boundary({ ...delivery, delivery: 'accepted', deliveryResult: { status: 'accepted', localId: 'message-1' },
+            taskClaim: { attempt, version: 12, beforeTake: { takeKey: 'task', state: 'ready_for_review' } } });
+        await expect(createTriageTaskChangeRequestV1(host, offer)('Change it')).resolves.toEqual({ kind: 'sent' });
+    });
+
+    it('withdraws a waiting agent message before restoring the completed Task', async () => {
+        const { host, withdraw, transition } = boundary({ ...delivery, delivery: 'accepted', deliveryResult: { status: 'accepted', localId: 'message-1' },
+            taskClaim: { attempt, version: 12, beforeTake: { takeKey: 'task', state: 'ready_for_review' } } });
+        const result = await createTriageTaskChangeRequestV1(host, { ...offer, kind: 'finished', recipient: 'agent', taskId: 'task' })('Change it');
+        expect(result).toMatchObject({ kind: 'sent', undo: expect.any(Function) });
+        if (result.kind !== 'sent' || result.undo === undefined) throw new Error('Expected Undo');
+        await expect(result.undo()).resolves.toEqual({ kind: 'undone' });
+        expect(withdraw).toHaveBeenCalledExactlyOnceWith({ sessionId: 'original', localId: 'message-1' });
+        expect(transition).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+            taskId: 'task', expectedVersion: 12, state: 'unstarted',
+            claim: { kind: 'release', attemptBinding: attempt, beforeTake: { takeKey: 'task', state: 'ready_for_review' } },
+        }));
+    });
+
+    it.each([
+        [{ outcome: 'already_delivered' }, 'too_late'],
+        [{ outcome: 'delivery_unknown' }, 'uncertain'],
+    ] as const)('does not restore the Task when withdrawal answers %s', async (withdrawal, kind) => {
+        const { host, transition } = boundary({ ...delivery, delivery: 'accepted', taskClaim: { attempt, version: 12, beforeTake: { takeKey: 'task', state: 'ready_for_review' } } }, { withdrawal });
+        const result = await createTriageTaskChangeRequestV1(host, { ...offer, kind: 'finished', recipient: 'agent', taskId: 'task' })('Change it');
+        if (result.kind !== 'sent' || result.undo === undefined) throw new Error('Expected Undo');
+        await expect(result.undo()).resolves.toMatchObject({ kind });
+        expect(transition).not.toHaveBeenCalled();
+    });
+
+    it('reports a refused give-back when the Task changed after the message was sent', async () => {
+        const { host, withdraw, transition } = boundary({ ...delivery, delivery: 'accepted', taskClaim: { attempt, version: 12, beforeTake: { takeKey: 'task', state: 'ready_for_review' } } }, {
+            transition: { status: 'refused', reason: 'task_version_conflict' },
+        });
+        const result = await createTriageTaskChangeRequestV1(host, { ...offer, kind: 'finished', recipient: 'agent', taskId: 'task' })('Change it');
+        if (result.kind !== 'sent' || result.undo === undefined) throw new Error('Expected Undo');
+        await expect(result.undo()).resolves.toEqual({ kind: 'refused', reason: 'task_version_conflict' });
+        expect(withdraw).toHaveBeenCalledTimes(1);
+        expect(transition).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not claim Undo when the delivery answer is lost', async () => {
+        const { host, withdraw } = boundary({ ...delivery, delivery: 'outcomeUnknown', taskClaim: { attempt, version: 12, beforeTake: { takeKey: 'task', state: 'ready_for_review' } } });
+        const result = await createTriageTaskChangeRequestV1(host, { ...offer, kind: 'finished', recipient: 'agent', taskId: 'task' })('Change it');
+        expect(result).toMatchObject({ kind: 'uncertain' });
+        expect(withdraw).not.toHaveBeenCalled();
+    });
+
     it.each(['gone', 'archived', 'run'] as const)('opens the New Session composer with the words and Task for %s', async mode => {
         const { host, start, post, openNewSession } = boundary(undefined, { gone: mode === 'gone', archived: mode === 'archived' });
         await expect(createTriageTaskChangeRequestV1(host, {
@@ -121,11 +178,64 @@ describe('asking for a change on the returned Task edition', () => {
             });
         });
 
-    it('offers the current agent return to editors, withholds it from readers and historical editions', () => {
+    it('offers the current agent return and a finished Task to the right recipient', () => {
         const returned = { by: attempt };
-        expect(readTriageTaskChangeRequestOfferV1(true, true, returned, 12)).toEqual({ attempt, version: 12 });
+        expect(readTriageTaskChangeRequestOfferV1(true, true, returned, 12)).toEqual({
+            kind: 'returned', recipient: 'agent', attempt, version: 12,
+        });
+        expect(readTriageTaskChangeRequestOfferV1(true, false, returned, 13, {
+            taskId: 'task', ownerAccountId: 'owner', completedAt: 11,
+        })).toEqual({
+            kind: 'finished', recipient: 'agent', attempt, version: 13, taskId: 'task', ownerAccountId: 'owner', completedAt: 11,
+        });
+        expect(readTriageTaskChangeRequestOfferV1(true, false, undefined, 13, {
+            taskId: 'task', ownerAccountId: 'owner', completedAt: 11,
+        })).toEqual({
+            kind: 'finished', recipient: 'person', version: 13, taskId: 'task', ownerAccountId: 'owner', completedAt: 11,
+        });
         expect(readTriageTaskChangeRequestOfferV1(false, true, returned, 12)).toBeNull();
         expect(readTriageTaskChangeRequestOfferV1(true, false, returned, 13)).toBeNull();
         expect(readTriageTaskChangeRequestOfferV1(true, true, undefined, 12)).toBeNull();
+    });
+
+    it('reopens a finished person Task, posts marked words, and Undo completes it again', async () => {
+        const { host, transition, post } = boundary(undefined);
+        const person = { ...offer, kind: 'finished' as const, recipient: 'person' as const,
+            taskId: 'task', ownerAccountId: 'owner', completedAt: 11 };
+        const result = await createTriageTaskChangeRequestV1(host, person)('Please revisit this');
+        expect(result).toMatchObject({ kind: 'sent', undo: expect.any(Function) });
+        expect(transition).toHaveBeenNthCalledWith(1, expect.objectContaining({
+            taskId: 'task', ownerAccountId: 'owner', expectedVersion: 12, state: 'unstarted',
+        }));
+        expect(post).toHaveBeenCalledWith(expect.objectContaining({
+            content: { v: 1, parts: [{ t: 'text', text: 'Please revisit this' }], taskChangeRequest: true },
+        }));
+        if (result.kind !== 'sent' || result.undo === undefined) throw new Error('Expected Undo');
+        await expect(result.undo()).resolves.toEqual({ kind: 'undone' });
+        expect(transition).toHaveBeenNthCalledWith(2, expect.objectContaining({
+            taskId: 'task', ownerAccountId: 'owner', expectedVersion: 13, state: 'completed',
+        }));
+    });
+
+    it('keeps person words when the marked comment cannot be written', async () => {
+        const { host } = boundary(undefined, { postFails: true });
+        const person = { ...offer, kind: 'finished' as const, recipient: 'person' as const, taskId: 'task', completedAt: 11 };
+        await expect(createTriageTaskChangeRequestV1(host, person)('Please revisit this')).resolves.toMatchObject({
+            kind: 'sent', activityFailure: expect.anything(), undo: expect.any(Function),
+        });
+    });
+
+    it('retries a lost give-back reply after the waiting message was withdrawn', async () => {
+        const transition = vi.fn()
+            .mockResolvedValueOnce({ status: 'outcomeUnknown' })
+            .mockResolvedValueOnce({ status: 'applied' });
+        const { host, withdraw } = boundary({ ...delivery, delivery: 'accepted', deliveryResult: { status: 'accepted', localId: 'message-1' },
+            taskClaim: { attempt, version: 12, beforeTake: { takeKey: 'task', state: 'ready_for_review' } } }, { transition });
+        const result = await createTriageTaskChangeRequestV1(host, { ...offer, kind: 'finished', recipient: 'agent', taskId: 'task' })('Change it');
+        if (result.kind !== 'sent' || result.undo === undefined) throw new Error('Expected Undo');
+        await expect(result.undo()).resolves.toEqual({ kind: 'uncertain' });
+        await expect(result.undo()).resolves.toEqual({ kind: 'undone' });
+        expect(withdraw).toHaveBeenCalledTimes(1);
+        expect(transition).toHaveBeenCalledTimes(2);
     });
 });

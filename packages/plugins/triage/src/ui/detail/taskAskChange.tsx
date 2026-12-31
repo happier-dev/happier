@@ -11,6 +11,10 @@ type AskChange = Extract<TriageTaskChangeRequestControlV1, Readonly<{ offered: t
 /** The returned card as it stood when the person sent. */
 type ReturnedCardShown = Readonly<{ waits: string | undefined; said: string; mergeFailure: ReturnedTaskMergeFailure | null | undefined; result: React.ReactNode }>;
 
+/** What a finished Task was opened again with. */
+export type TriageReopenedV1 = Readonly<{ words: string; recipient: AskChange['recipient'];
+  undo?: NonNullable<Extract<TriageTaskChangeRequestResultV1, { kind: 'sent' }>['undo']> }>;
+
 /** What the person writes about a returned result, and what became of it. */
 export type TriageAskForChangeV1 = ReturnType<typeof useAskForChange>;
 
@@ -19,37 +23,54 @@ export function useAskForChange(control: TriageTaskChangeRequestControlV1 | unde
   const text = usePluginTranslation();
   const host = usePluginHostApi();
   /** The result the words are about. */
-  const [edition, setEdition] = React.useState<string | null>(null);
+  const [about, setAbout] = React.useState<Pick<AskChange, 'edition' | 'kind'> | null>(null);
   const [words, setWords] = React.useState('');
   const [answer, setAnswer] = React.useState<'changed' | Extract<TriageTaskChangeRequestResultV1, { kind: 'refused' }> | null>(null);
   // The Session takes the Task before it reads the words: what the person answers stays in view until that is settled.
   const [sending, setSending] = React.useState<ReturnedCardShown | null>(null);
-  const close = () => { setEdition(null); setAnswer(null); };
+  const [opening, setOpening] = React.useState(false);
+  const [reopened, setReopened] = React.useState<TriageReopenedV1 | null>(null);
+  const close = () => { setAbout(null); setAnswer(null); };
+  const start = () => { setAbout(offer); setAnswer(null); };
   return {
-    offered: offer !== null, open: edition !== null, words, setWords, answer, sending, close,
-    start: () => { setEdition(offer?.edition ?? null); setAnswer(null); },
-    async send(shown: ReturnedCardShown) {
+    offered: offer?.kind === 'returned', open: about?.kind === 'returned', words, setWords, answer, sending, close, start,
+    /** A finished Task is opened again with what is missing. */
+    reopen: offer?.kind !== 'finished' ? null : { press: about === null ? start : close },
+    reopening: about?.kind === 'finished', opening,
+    /** What it was opened again with, until its work comes back or it is done again. */
+    reopened: offer === null ? reopened : null,
+    /** Undo answers once: afterwards the line stays without it, or goes with the Task that is done again. */
+    settleUndo: (undone: boolean) => setReopened(current => undone || current === null ? null : { words: current.words, recipient: current.recipient }),
+    async send(shown?: ReturnedCardShown) {
       if (offer === null) return;
-      if (offer.edition !== edition) {
-        setEdition(offer.edition);
+      if (offer.edition !== about?.edition) {
+        setAbout(offer);
         setAnswer('changed');
         return;
       }
       setAnswer(null);
-      setSending(shown);
-      const result = await offer.send(words.trim());
+      const reopens = offer.kind === 'finished';
+      const said = words.trim();
+      setSending(shown ?? null);
+      setOpening(reopens);
+      const result = await offer.send(said);
       setSending(null);
+      setOpening(false);
       if (result.kind === 'changed' || result.kind === 'refused') {
         setAnswer(result.kind === 'refused' ? result : 'changed');
         return;
       }
       close();
       if (result.kind === 'sent') setWords('');
+      if (result.kind === 'sent' && reopens) setReopened({ words: said, recipient: offer.recipient, ...(result.undo === undefined ? {} : { undo: result.undo }) });
+      const toPerson = reopens && offer.recipient === 'person';
       // The Task is with the Session by now and the card has gone, so the App says it.
       const left = result.kind === 'uncertain'
-        ? text('plugins.triage.tasks.returned.unsure', 'It isn’t clear whether it arrived. Look in the session before you send it again.')
+        ? toPerson ? text('plugins.triage.tasks.reopen.unsure', 'It isn’t clear whether it was opened again. Look at its status before you try again.')
+          : text('plugins.triage.tasks.returned.unsure', 'It isn’t clear whether it arrived. Look in the session before you send it again.')
         : result.kind === 'sent' && result.activityFailure !== undefined
-          ? text('plugins.triage.tasks.returned.noteMissing', 'It was sent. Only the note in Activity is missing.')
+          ? toPerson ? text('plugins.triage.tasks.reopen.noteMissing', 'It’s open again. Only your words in Activity are missing.')
+            : text('plugins.triage.tasks.returned.noteMissing', 'It was sent. Only the note in Activity is missing.')
           : null;
       if (left !== null) await host.notify(left, { severity: 'warning' }).catch(() => undefined);
     },

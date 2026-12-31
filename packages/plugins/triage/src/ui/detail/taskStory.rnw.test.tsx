@@ -3,7 +3,7 @@ import * as React from 'react';
 import { act } from 'react';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { createSurfaceContextFixture, type PluginUiTestkit } from '@happier-dev/plugin-sdk/testing';
-import { defineUiSurface, Text } from '@happier-dev/plugin-ui';
+import { Button, defineUiSurface, Text } from '@happier-dev/plugin-ui';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 import type { TriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -226,7 +226,7 @@ function AskedTask({ outcome, sent, comesBack = true, newer, answered, mergeFail
   const [taken, setTaken] = React.useState(false);
   return <TaskPage own entryRef={HAPPIER_TASK} notes={null} renderAgentStep={() => null} returnedBy="Claude" mergeFailure={taken ? null : mergeFailure}
     review={{ state: taken ? 'in_progress' : 'ready_for_review', ...(mergeFailure === undefined || taken ? {} : { acceptance: { returnVersion: 3, pullRequest: 'open' as const } }), earlierResult: { by: { sessionId: 'lead' }, version: 3, report: 'Both emails are written.' } }}
-    task={{ ...placement(true), complete: taken ? null : COMPLETE, askForChange: taken ? { offered: false } : { offered: true, edition, async send(words) {
+    task={{ ...placement(true), complete: taken ? null : COMPLETE, askForChange: taken ? { offered: false } : { offered: true, kind: 'returned', recipient: 'agent', edition, async send(words) {
       sent.push(words);
       setTaken(true);
       await (answered ?? new Promise(resolve => setTimeout(resolve, 20)));
@@ -332,6 +332,73 @@ it('draws an earlier result as the card drew it', async () => {
   const earlier = document.querySelector('[data-testid="triage-task-story:earlier"]')!;
   expect(earlier.textContent).toContain('Summary: both emails are written.');
   expect(earlier.textContent).not.toContain('**');
+});
+
+/** A finished Task that is opened again from its page's head. */
+function FinishedTask({ sent, outcome, result = true, assigneeName }: Readonly<{ sent: string[]; outcome: Outcome; result?: boolean; assigneeName?: string }>) {
+  const [state, setState] = React.useState('completed');
+  const send = async (words: string) => {
+    sent.push(words);
+    if (outcome.kind !== 'sent') return outcome;
+    setState(result ? 'in_progress' : 'unstarted');
+    if (outcome.undo === undefined) return outcome;
+    const undo = outcome.undo;
+    return { ...outcome, undo: async () => { const answer = await undo(); if (answer.kind === 'undone') setState('completed'); return answer; } };
+  };
+  const task = { ...placement(true), askForChange: state !== 'completed' ? { offered: false as const }
+    : { offered: true as const, kind: 'finished' as const, recipient: result ? 'agent' as const : 'person' as const, edition: 'first', send } };
+  const review = { state, ...(result ? { earlierResult: { by: { sessionId: 'lead' }, version: 3, report: 'Both emails are written.' } } : {}) };
+  return <TriageTaskTopScope task={task} review={review} own unstarted={false} readyForReview={false} agentName={result ? 'Codex' : undefined}
+    agentMark={null} {...(assigneeName === undefined ? {} : { assigneeName })} acceptedBy={undefined} mergeFailure={null} narrow={false}>
+    {top => <>{top.ask.reopen === null ? null : <Button title="Open again" onPress={top.ask.reopen.press} />}{top.card}
+      <TriageTaskStory task={task} top={top} entryRef={HAPPIER_TASK} notes={null} renderAgentStep={() => null} review={review} returnedBy="Codex" /></>}
+  </TriageTaskTopScope>;
+}
+async function openAgain(fixture: PluginUiTestkit, words: string, button: string) {
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Open again' })); });
+  expect(document.body.textContent).toContain('What’s missing?');
+  // The result gives way to the question; it is back once the person cancels or sends.
+  expect(document.body.textContent).not.toContain('Both emails are written.');
+  expect((await fixture.getByRole('button', { name: button })).state?.disabled).toBe(true);
+  await write(words);
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: button })); });
+}
+
+it('opens a finished Task again with what is missing, and Undo makes it done again', async () => {
+  const sent: string[] = [];
+  const fixture = await mountNode(<FinishedTask sent={sent} outcome={{ kind: 'sent', undo: async () => ({ kind: 'undone' }) }} />, 'reopen-undone');
+  await openAgain(fixture, 'The islands cost more.', 'Open it again for Codex');
+  expect(sent).toEqual(['The islands cost more.']);
+  await vi.waitFor(async () => { await act(async () => {}); expect(document.body.textContent).toContain('Open again: The islands cost more.What came back stays below.'); });
+  expect(document.body.textContent!.split('Both emails are written.')).toHaveLength(2);
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Undo' })); });
+  await vi.waitFor(async () => { await act(async () => {}); expect(document.body.textContent).not.toContain('The islands cost more.'); });
+  expect(await fixture.getByRole('button', { name: 'Open again' })).toBeTruthy();
+});
+
+it('keeps the line without Undo once the agent has read the words', async () => {
+  const fixture = await mountNode(<FinishedTask sent={[]} outcome={{ kind: 'sent', undo: async () => ({ kind: 'too_late' }) }} />, 'reopen-late');
+  await openAgain(fixture, 'The islands cost more.', 'Open it again for Codex');
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Undo' })); });
+  await vi.waitFor(async () => { await act(async () => {}); expect(await fixture.queryByRole('button', { name: 'Undo' })).toBeUndefined(); });
+  expect(document.body.textContent).toContain('Open again: The islands cost more.');
+});
+
+it.each([['Sam', 'Open it again for Sam'], [undefined, 'Open it again']] as const)('opens a person’s Task again for %s and claims no result', async (assigneeName, button) => {
+  const fixture = await mountNode(<FinishedTask sent={[]} result={false} {...(assigneeName === undefined ? {} : { assigneeName })} outcome={{ kind: 'sent' }} />, `reopen-person-${assigneeName}`);
+  await openAgain(fixture, 'Ask the printer too.', button);
+  await vi.waitFor(async () => { await act(async () => {}); expect(document.body.textContent).toContain('Open again: Ask the printer too.'); });
+  expect(document.body.textContent).not.toContain('What came back');
+  expect(document.body.textContent).not.toContain('A result, without a report.');
+});
+
+it('keeps the words and the finished Task when it could not be opened again', async () => {
+  const fixture = await mountNode(<FinishedTask sent={[]} outcome={{ kind: 'refused', reason: 'session_input_refused' }} />, 'reopen-refused');
+  await openAgain(fixture, 'The islands cost more.', 'Open it again for Codex');
+  await vi.waitFor(async () => { await act(async () => {}); expect(document.body.textContent).toContain('It wasn’t opened again.'); });
+  expect(document.querySelector('textarea')!.value).toBe('The islands cost more.');
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Cancel' })); });
+  expect(document.body.textContent).toContain('Both emails are written.');
 });
 
 it('says who accepted it and links the changes in that sentence', async () => {

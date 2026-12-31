@@ -2388,6 +2388,8 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
           entry: { entryRef: row.entryRef, display, presentation: actionPresentation,
             sourceInstance: { source: row.entryRef.source, sourceInstanceId: selected.sourceInstanceId } },
           anchorTask: { source: row.entryRef.source, ...internalTaskLocalRefV1(personTaskRef.taskId, personTaskRef.ownerAccountId) },
+          task: { taskId: personTaskRef.taskId, ...(personTaskRef.ownerAccountId === undefined ? {} : { ownerAccountId: personTaskRef.ownerAccountId }),
+            ...(snapshot?.completedAtMs === undefined ? {} : { completedAt: snapshot.completedAtMs }) },
         },
       })}
       {...(taskReview === null ? {} : { reportDetail: taskReview })}
@@ -2399,12 +2401,14 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
       taskInventory={props.taskInventory} readParentKeys={job.readParentKeys} parentNamed={job.path.length > 0} prepareAccept={prepareAccept}
       disabled={detail?.kind !== 'ready'} reading={detail?.kind === 'reading'} onApplied={completePostMutation}>{(task) => {
       // A Task by itself, not a job or a part of one: its menu is the one the page's own head draws.
+      const taskPersonId = props.exactRead?.taskFields?.assigneeIds?.[0];
       const ordinaryTask = isTask && job.model === null && (!isInternalTaskReferenceV1(row.entryRef) || task.relations.subTasks === null);
       return <TriageTaskTopScope task={task} review={taskReview} own={ordinaryTask && job.path.length === 0 && isInternalTaskReferenceV1(row.entryRef) && !hasAsk}
         running={activeClaim === undefined || personTop === null || pause !== undefined ? undefined : personTop}
         unstarted={taskStart === 'first' && (taskReview?.state === 'unstarted' || taskReview?.state === 'backlog') && taskReview.hasEarlierWork !== true && linkedSessionIds.length === 0}
         readyForReview={startedTaskGroup === 'ready_for_review'} narrow={props.pushed === true}
-        agentName={returnedAgent?.displayName} acceptedBy={taskAcceptedBy} mergeFailure={ownMerge === undefined ? null : mergeFailure}
+        agentName={returnedAgent?.displayName} assigneeName={taskPersonId === undefined || taskPersonId === context.accountScope?.accountId ? undefined : task.assigneeNames?.get(taskPersonId) ?? undefined}
+        acceptedBy={taskAcceptedBy} mergeFailure={ownMerge === undefined ? null : mergeFailure}
         agentMark={returnedAgent?.brand === undefined ? null : <BrandMark pluginId={returnedAgent.brand.pluginId} size="small" externallyLabelled />}>{(top) => {
       const detailBody = renderDetailBody(task, top);
       const inJobStart = (page: React.ReactNode) => (
@@ -2458,7 +2462,8 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
           jobLead={task.complete != null || startedStillReading || (isInternalTaskReferenceV1(row.entryRef) && terminalTask) ? null
             : job.shown.model !== null ? { model: job.shown.model, isPhase: job.path.length > 0 }
               : taskStart !== 'first' || (isInternalTaskReferenceV1(row.entryRef) && task.relations.subTasks !== null) ? null : undefined}
-          {...(task.reopen == null || task.relations.subTasks !== null ? {} : { leadAction: <Action.Control
+          {...(task.reopen == null || task.relations.subTasks !== null ? {} : { leadAction: top.ask.reopen !== null ? <Button variant="secondary" size="small" icon={<Icon name="refresh" size="small" />}
+            title={text('plugins.triage.tasks.reopen', 'Open again')} disabled={task.reopen.disabled} onPress={top.ask.reopen.press} /> : <Action.Control
             action={task.reopen.action} controller={task.reopen.controller} variant="secondary" size="small" icon="refresh"
             title={text('plugins.triage.tasks.reopen', 'Open again')} disabled={task.reopen.disabled} /> })}
           startWithheld={taskStart === 'none'}

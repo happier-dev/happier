@@ -33,6 +33,8 @@ export type TriageJobStoryParts = Readonly<{
   order: Readonly<{ needs: TriageTaskRelationInJobV1; then: React.ReactNode }> | null;
   /** One Task of a job: how many wait for it, and the phase it is the last open Task of. */
   place: Readonly<{ waits?: string; lastOf?: string }> | null;
+  /** What it means for the rest of the job that this Task is open again. */
+  reopened?: string | undefined;
   /** How many of its Tasks somebody works on now, as the picture counts them. */
   working: number;
 }>;
@@ -173,10 +175,19 @@ function JobStory(props: StoryProps & Readonly<{
   const phase = piece === undefined ? undefined : shown.phases.find(candidate => candidate.key === piece.phaseKey);
   const phaseTally = phase === undefined ? null : triageJobPhaseTally(phase.pieces);
   const inOrder = path.length > 0 && order !== null;
+  // Only a phase whose other Tasks are all done was finished before this one was opened again.
+  const phaseOpenAgain = phase == null || phase.task === null || !shown.complete || phaseTally === null || phaseTally.total < 2 || phaseTally.total - phaseTally.done !== 1 ? null
+    : text('plugins.triage.tasks.reopen.phase', '{phase} is open again too.', { phase: phase.task.title });
+  const builtOnIt = order === null ? 0 : order.followers.filter(({ status }) => status === 'completed').length;
+  const reopened = [phaseOpenAgain, builtOnIt === 0 ? null : words.count('tasks.reopen.builtOnIt', builtOnIt, {
+    one: '{count} task was built on it. It stays done, and what has begun goes on.',
+    other: '{count} tasks were built on it. They stay done, and what has begun goes on.',
+  })].filter(part => part !== null).join(' ');
   // What a write said stands under "Then can start" where that is shown, and otherwise at the top.
   const footAbove = model === null && !inOrder ? editing.foot : null;
   return <>{props.children({
     working: model?.counts.working ?? 0,
+    ...(reopened === '' ? {} : { reopened }),
     notice: !props.canEdit || (editing.at?.key !== entryKey && footAbove === null) ? null
       : <>{editing.at?.key === entryKey ? editing.at.content : null}{footAbove}</>,
     place: piece === undefined ? null : {

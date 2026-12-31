@@ -1241,7 +1241,7 @@ export function TriageEditTaskScope(props: Readonly<{
   stoppedWord?: string;
   taskVersion?: number;
   reportDetail?: Pick<InternalTaskDetailDataV1, 'notes' | 'state' | 'claim' | 'earlierResult' | 'acceptance'>;
-  changeRequest?: Readonly<{ entry: TriageTaskChangeRequestEntryV1; anchorTask: TriageTaskChangeRequestEntryV1['entryRef'] }>;
+  changeRequest?: Readonly<{ entry: TriageTaskChangeRequestEntryV1; anchorTask: TriageTaskChangeRequestEntryV1['entryRef']; task: Readonly<{ taskId: string; ownerAccountId?: string; completedAt?: number }> }>;
   /**
    * The detail's read is still out. A tabbed story's first step will carry the properties, so until it can claim them
    * they wait unseen rather than standing above the tabs and leaving when the story lands (N17, the deep-link frame).
@@ -1281,7 +1281,7 @@ export function TriageEditTaskScope(props: Readonly<{
   const isTask = kind?.task === true;
   const snapshot = selected?.observation.snapshot;
   const changeRequestPress = React.useRef<Readonly<{
-    version: number; sessionId: string; runId?: string; send: ReturnType<typeof createTriageTaskChangeRequestV1>;
+    version: number; kind: 'returned' | 'finished'; recipient: 'agent' | 'person'; taskId: string; send: ReturnType<typeof createTriageTaskChangeRequestV1>;
   }> | null>(null);
   const [editingDraft, setEditingDraft] = React.useState<TaskEditRead & Readonly<{ writes: readonly TaskWrittenField[] }> | null>(null);
   const editing = editingDraft !== null;
@@ -1703,21 +1703,30 @@ export function TriageEditTaskScope(props: Readonly<{
   const returned = reportDetail?.earlierResult;
   const edition = readTriageTaskChangeRequestOfferV1(changeRequest !== undefined && !props.disabled,
     complete !== null || (reportDetail?.state === 'ready_for_review' && reportDetail.claim === undefined
-      && acceptance?.returnVersion === returned?.version), returned, props.taskVersion);
+      && acceptance?.returnVersion === returned?.version), returned, props.taskVersion,
+    reportDetail?.state === 'completed' ? changeRequest?.task : undefined);
   const askForChange: TriageTaskChangeRequestControlV1 = edition === null || changeRequest === undefined
     ? { offered: false }
-    : { offered: true, edition: `${edition.attempt.sessionId}:${edition.attempt.runId ?? ''}:${returned?.version ?? ''}`, async send(words) {
-      const { sessionId, runId } = edition.attempt;
+    : { offered: true, kind: edition.kind, recipient: edition.recipient,
+      edition: `${edition.kind}:${edition.attempt?.sessionId ?? ''}:${edition.attempt?.runId ?? ''}:${returned?.version ?? ''}`, async send(words) {
+      const taskId = edition.taskId ?? changeRequest.anchorTask.entryId;
       let press = changeRequestPress.current;
-      if (press?.version !== edition.version || press.sessionId !== sessionId || press.runId !== runId) {
-        press = { version: edition.version, sessionId, runId,
+      if (press?.version !== edition.version || press.kind !== edition.kind || press.recipient !== edition.recipient
+        || press.taskId !== taskId) {
+        press = { version: edition.version, kind: edition.kind, recipient: edition.recipient, taskId,
           send: createTriageTaskChangeRequestV1(host, { ...edition, ...changeRequest }) };
         changeRequestPress.current = press;
       }
       const result = await press.send(words);
       // The answer, a newer result and a Task given back are all a new version of it.
       if (result.kind !== 'composerOpened') await props.onApplied().catch(() => undefined);
-      return result;
+      if (result.kind !== 'sent' || result.undo === undefined) return result;
+      const undo = result.undo;
+      return { ...result, undo: async () => {
+        const undone = await undo();
+        if (undone.kind === 'undone') await props.onApplied().catch(() => undefined);
+        return undone;
+      } };
     } };
   if (!storyPlacement) return place({ lead, controls, relations, edit, form, tested, complete, reopen, markDone, askForChange }, null);
   // The story placement keeps the same row (polish-1130 §2, owner-approved 11-30 (5)): the state leads the pills on
