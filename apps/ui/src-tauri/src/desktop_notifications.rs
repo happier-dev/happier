@@ -174,6 +174,35 @@ pub fn install(app: &AppHandle) {
     }
 }
 
+#[cfg(any(target_os = "linux", test))]
+fn take_matching_entry<T>(
+    presented: &mut HashMap<String, T>,
+    identifier: &str,
+    matches: impl FnOnce(&T) -> bool,
+) -> Option<T> {
+    if presented.get(identifier).is_some_and(matches) {
+        presented.remove(identifier)
+    } else {
+        None
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub(super) async fn retire_presented(
+    app: &AppHandle,
+    identifier: &str,
+    handle: &std::sync::Arc<notify_rust::NotificationHandle>,
+) {
+    let state = app.state::<DesktopNotificationState>();
+    let removed = {
+        let mut presented = state.presented.lock().await;
+        take_matching_entry(&mut presented, identifier, |entry| {
+            entry.native.matches_handle(handle)
+        })
+    };
+    drop(removed);
+}
+
 #[tauri::command]
 pub fn desktop_notification_take_responses() -> Vec<Value> {
     std::mem::take(&mut *PENDING_RESPONSES.lock().unwrap())
@@ -360,5 +389,67 @@ mod tests {
             vec![original.response("keep").unwrap()]
         );
         assert!(desktop_notification_take_responses().is_empty());
+    }
+
+    #[test]
+    fn linux_presented_retirement_releases_matching_handles_and_preserves_same_id_replacements() {
+        use std::sync::Arc;
+
+        let mut presented: HashMap<String, Arc<u64>> = HashMap::new();
+
+        // Action delivery or expiry/dismissal retires the matching handle and drops its ownership.
+        let first = Arc::new(1u64);
+        presented.insert("notice:a".to_owned(), Arc::clone(&first));
+        let waiter_ref = Arc::clone(&first);
+        let removed = take_matching_entry(&mut presented, "notice:a", |entry| Arc::ptr_eq(entry, &waiter_ref));
+        assert!(removed.is_some());
+        drop(removed);
+        drop(waiter_ref);
+        assert_eq!(Arc::strong_count(&first), 1, "only test's local Arc should remain");
+        assert!(presented.is_empty());
+
+        // Same-ID deduplication keeps the active entry while visible.
+        let visible = Arc::new(2u64);
+        presented.insert("notice:dup".to_owned(), Arc::clone(&visible));
+        assert!(presented.contains_key("notice:dup"));
+
+        // Explicit removal followed by same-ID replacement: stale waiter completion must not retire replacement.
+        let explicit_removed = presented.remove("notice:dup");
+        assert!(explicit_removed.is_some());
+        let replacement = Arc::new(3u64);
+        presented.insert("notice:dup".to_owned(), Arc::clone(&replacement));
+        assert!(
+            take_matching_entry(&mut presented, "notice:dup", |entry| Arc::ptr_eq(entry, &visible)).is_none(),
+            "stale handle must not retire newer registration with same id"
+        );
+        assert!(presented.get("notice:dup").is_some_and(|entry| Arc::ptr_eq(entry, &replacement)));
+
+        // Retiring the replacement itself clears the slot.
+        let retired_replacement =
+            take_matching_entry(&mut presented, "notice:dup", |entry| Arc::ptr_eq(entry, &replacement));
+        assert!(retired_replacement.is_some());
+        drop(retired_replacement);
+        assert_eq!(Arc::strong_count(&replacement), 1);
+        assert!(presented.is_empty());
+
+        // Repeat notifications over time converge to zero retained entries and zero leaked handles.
+        let mut weak_handles = Vec::new();
+        for seq in 0..100u64 {
+            let id = format!("notice:repeat:{seq}");
+            let handle = Arc::new(seq);
+            weak_handles.push(Arc::downgrade(&handle));
+            presented.insert(id.clone(), Arc::clone(&handle));
+            let waiter = Arc::clone(&handle);
+            drop(handle);
+            let retired = take_matching_entry(&mut presented, &id, |entry| Arc::ptr_eq(entry, &waiter));
+            assert!(retired.is_some());
+            drop(retired);
+            drop(waiter);
+        }
+        assert!(presented.is_empty());
+        assert!(
+            weak_handles.iter().all(|w| w.upgrade().is_none()),
+            "all retired handles must be released"
+        );
     }
 }

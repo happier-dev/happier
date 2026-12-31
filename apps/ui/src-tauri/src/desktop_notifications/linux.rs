@@ -47,6 +47,7 @@ pub async fn show(
                 emit_action(Some(&app), &notification, action);
             })
             .await;
+        super::retire_presented(&app, &notification.identifier, &receiver).await;
     });
     Ok(Presented { handle, response })
 }
@@ -57,6 +58,10 @@ pub async fn remove(_app: &AppHandle, _identifier: &str) -> Result<(), String> {
 }
 
 impl Presented {
+    pub(super) fn matches_handle(&self, handle: &Arc<NotificationHandle>) -> bool {
+        Arc::ptr_eq(&self.handle, handle)
+    }
+
     pub async fn close(&self, _app: &AppHandle) -> Result<(), String> {
         self.handle.close_async().await;
         self.response.abort();
