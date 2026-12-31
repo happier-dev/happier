@@ -3181,6 +3181,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/sessions/external/linkedSessionMetadata': () => require('@happier-dev/protocol/sessions/external/linkedSessionMetadata'),
     '@happier-dev/protocol/sessions/external/operationActionSchemasV1': () => require('@happier-dev/protocol/sessions/external/operationActionSchemasV1'),
     '@happier-dev/protocol/sessions/external/operationActionsV1': () => require('@happier-dev/protocol/sessions/external/operationActionsV1'),
+    '@happier-dev/protocol/sessions/external/operationMetadataKeysV1': () => require('@happier-dev/protocol/sessions/external/operationMetadataKeysV1'),
     '@happier-dev/protocol/sessions/external/operationV1': () => require('@happier-dev/protocol/sessions/external/operationV1'),
     '@happier-dev/protocol/sessions/external/publicTranscriptFollowV1': () => require('@happier-dev/protocol/sessions/external/publicTranscriptFollowV1'),
     '@happier-dev/protocol/sessions/external/rpcErrorCodes': () => require('@happier-dev/protocol/sessions/external/rpcErrorCodes'),

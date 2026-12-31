@@ -810,6 +810,7 @@ export const MUTATING_PUBLIC_ACTION_IDS: ReadonlySet<PublicActionId> = new Set([
   "scm.change.include",
   "scm.commit.backout",
   "scm.commit.create",
+  "scm.commit.createForFiles",
   "scm.commit.undoLast",
   "scm.conflict.acceptSide",
   "scm.conflict.markResolved",
@@ -831,6 +832,7 @@ export const MUTATING_PUBLIC_ACTION_IDS: ReadonlySet<PublicActionId> = new Set([
   "scm.diffSummary.reviewed.unmark",
   "scm.hostingRepository.publish",
   "scm.pullRequest.checkout",
+  "scm.pullRequest.openForFiles",
   "scm.pullRequest.openOrReuse",
   "scm.pullRequest.prepareWorktree",
   "scm.pullRequest.runStacked",
@@ -3635,6 +3637,7 @@ export type GeneratedActions = Readonly<{
     readonly commit: Readonly<{
       readonly backout: (input: PublicActionInputById["scm.commit.backout"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"scm.commit.backout">>;
       readonly create: (input: PublicActionInputById["scm.commit.create"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"scm.commit.create">>;
+      readonly createForFiles: (input: PublicActionInputById["scm.commit.createForFiles"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"scm.commit.createForFiles">>;
       readonly resolveOutcome: (input: PublicActionInputById["scm.commit.resolveOutcome"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"scm.commit.resolveOutcome">>;
       readonly undoLast: (input: PublicActionInputById["scm.commit.undoLast"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"scm.commit.undoLast">>;
     }> ;
@@ -3693,6 +3696,7 @@ export type GeneratedActions = Readonly<{
       readonly get: (input: PublicActionInputById["scm.pullRequest.get"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"scm.pullRequest.get">>;
       readonly list: (input: PublicActionInputById["scm.pullRequest.list"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"scm.pullRequest.list">>;
       readonly openCompose: (input: PublicActionInputById["scm.pullRequest.openCompose"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"scm.pullRequest.openCompose">>;
+      readonly openForFiles: (input: PublicActionInputById["scm.pullRequest.openForFiles"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"scm.pullRequest.openForFiles">>;
       readonly openOrReuse: (input: PublicActionInputById["scm.pullRequest.openOrReuse"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"scm.pullRequest.openOrReuse">>;
       readonly prepareWorktree: (input: PublicActionInputById["scm.pullRequest.prepareWorktree"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"scm.pullRequest.prepareWorktree">>;
       readonly runStacked: (input: PublicActionInputById["scm.pullRequest.runStacked"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"scm.pullRequest.runStacked">>;
@@ -7484,6 +7488,7 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
         commit: {
           backout: (input: PublicActionInputById["scm.commit.backout"], options?: ActionExecutionOptions) => execute("scm.commit.backout", input, options),
           create: (input: PublicActionInputById["scm.commit.create"], options?: ActionExecutionOptions) => execute("scm.commit.create", input, options),
+          createForFiles: (input: PublicActionInputById["scm.commit.createForFiles"], options?: ActionExecutionOptions) => execute("scm.commit.createForFiles", input, options),
           resolveOutcome: (input: PublicActionInputById["scm.commit.resolveOutcome"], options?: ActionExecutionOptions) => execute("scm.commit.resolveOutcome", input, options),
           undoLast: (input: PublicActionInputById["scm.commit.undoLast"], options?: ActionExecutionOptions) => execute("scm.commit.undoLast", input, options),
         },
@@ -7542,6 +7547,7 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
           get: (input: PublicActionInputById["scm.pullRequest.get"], options?: ActionExecutionOptions) => execute("scm.pullRequest.get", input, options),
           list: (input: PublicActionInputById["scm.pullRequest.list"], options?: ActionExecutionOptions) => execute("scm.pullRequest.list", input, options),
           openCompose: (input: PublicActionInputById["scm.pullRequest.openCompose"], options?: ActionExecutionOptions) => execute("scm.pullRequest.openCompose", input, options),
+          openForFiles: (input: PublicActionInputById["scm.pullRequest.openForFiles"], options?: ActionExecutionOptions) => execute("scm.pullRequest.openForFiles", input, options),
           openOrReuse: (input: PublicActionInputById["scm.pullRequest.openOrReuse"], options?: ActionExecutionOptions) => execute("scm.pullRequest.openOrReuse", input, options),
           prepareWorktree: (input: PublicActionInputById["scm.pullRequest.prepareWorktree"], options?: ActionExecutionOptions) => execute("scm.pullRequest.prepareWorktree", input, options),
           runStacked: (input: PublicActionInputById["scm.pullRequest.runStacked"], options?: ActionExecutionOptions) => execute("scm.pullRequest.runStacked", input, options),
