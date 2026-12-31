@@ -46,13 +46,13 @@ describe('a signed Session Action in a protected runner', () => {
     await rm(directory, { recursive: true, force: true });
   });
 
-  async function rewind(accountId: string, tamper = false) {
+  async function rewind(accountId: string, tamper = false, protectedAccountId = 'owner') {
     const installation = await readOrCreateInstallationIdentity();
     const rewound: unknown[] = [];
     const prepareRequesterAccountContext = vi.fn(async () => null);
     const runner = new RpcHandlerManager({ scopePrefix: sessionId, scopeKind: 'session', localMachineId: machineId,
       encryptionMode: 'plain', logger: () => {},
-      protectedSessionRequester: { accountId: 'owner', homeServerIdentityId },
+      protectedSessionRequester: { accountId: protectedAccountId, homeServerIdentityId },
       authorizeRequest: createSessionRpcAuthorization({ sessionId, localMachineId: machineId, serverUrl: 'https://home.test',
         isClosed: () => false, readHomeServerIdentityId: () => homeServerIdentityId }),
       // What the installed opener settles to in this runner: no content root, so no Settings.
@@ -80,7 +80,7 @@ describe('a signed Session Action in a protected runner', () => {
       await runner.handleRequest({ method: called, params: request, requestId: 'rpc_11111111-1111-4111-8111-111111111111',
         callerAuthority: 'present_user', callerInputAuthorization,
         machineAdmission: { actorAccountId: accountId, custodianAccountId: 'owner', machineId,
-          installationId: installation.installationId, role: 'manage', encryptionMode: 'e2ee' },
+          installationId: installation.installationId, role: accountId === 'owner' ? 'manage' : 'use', encryptionMode: 'e2ee' },
       }, undefined, 'authenticated_home_socket')));
     const credentials = { token: 'daemon-token', encryption: null };
     const { callSessionRpcForTransport } = createCliSessionActionTransport({ token: credentials.token, credentials,
@@ -106,18 +106,19 @@ describe('a signed Session Action in a protected runner', () => {
     return { result, rewound, prepareRequesterAccountContext };
   }
 
-  it('rewinds for the person the Session was admitted for without opening their Settings', async () => {
-    const { result, rewound, prepareRequesterAccountContext } = await rewind('owner');
+  it.each(['owner', 'guest'])('rewinds for the admitted %s without opening their Settings', async accountId => {
+    const { result, rewound, prepareRequesterAccountContext } = await rewind(accountId, false, accountId);
     expect(result).toEqual({ ok: true, result: { ok: true, target } });
     expect(rewound).toEqual([target]);
     expect(prepareRequesterAccountContext).not.toHaveBeenCalled();
   });
 
   it.each([
-    { name: 'another person', accountId: 'guest', tamper: false },
-    { name: 'a request that was not the signed one', accountId: 'owner', tamper: true },
-  ])('returns the runner\'s own refusal to the caller for $name', async ({ accountId, tamper }) => {
-    const { result, rewound } = await rewind(accountId, tamper);
+    { name: 'another person', accountId: 'guest', tamper: false, protectedAccountId: 'owner' },
+    { name: 'a request that was not the signed one', accountId: 'owner', tamper: true, protectedAccountId: 'owner' },
+    { name: 'the owner on a guest-admitted Session', accountId: 'owner', tamper: false, protectedAccountId: 'guest' },
+  ])('returns the runner\'s own refusal to the caller for $name', async ({ accountId, tamper, protectedAccountId }) => {
+    const { result, rewound } = await rewind(accountId, tamper, protectedAccountId);
     expect(result).toMatchObject({ ok: false, errorCode: 'RPC_FORBIDDEN', effectAttempted: false,
       failureCause: { phase: 'rpc.admission.requester_account_preparation' } });
     expect(rewound).toEqual([]);
