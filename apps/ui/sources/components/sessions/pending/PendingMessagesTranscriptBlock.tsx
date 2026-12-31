@@ -95,6 +95,7 @@ import {
     resolvePendingMessageGapPx,
     resolvePendingQueueMessagePresentation,
     resolvePendingQueueScrollMaxHeightPx,
+    PENDING_QUEUE_EXPANDED_MAX_HEIGHT_PX,
     resolvePendingMessageActionBandPx,
 } from './pendingQueueContentClipping';
 import { resolveActionExecutionErrorMessage, resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
@@ -419,7 +420,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
     );
 
     const maxHeightPx = PENDING_QUEUE_MAX_HEIGHT_PX;
-    const expandedMaxHeightPx = 520;
+    const expandedMaxHeightPx = PENDING_QUEUE_EXPANDED_MAX_HEIGHT_PX;
     const collapsedLines = PENDING_MESSAGE_COLLAPSED_LINES;
     const reorderEstimatedRowHeightPx = 72;
 
@@ -1767,8 +1768,9 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
         lineHeightPx: transcriptTextStyle.lineHeight,
         headActionBandPx: pendingPresentation.shownRows[0]
             ? resolvePendingMessageActionBandPx(pendingPresentation.shownRows[0], isWeb, pendingMessages.length) : 0,
+        headIsWorkerCard: pendingPresentation.shownRows[0]?.workerUpdate,
     });
-    const canExpandPendingQueue = pendingCount > 0 && effectiveScrollContentHeightPx > collapsedMaxHeight;
+    const canExpandPendingQueue = pendingCount > 0 && collapsedMaxHeight < expandedMaxHeightPx && effectiveScrollContentHeightPx > collapsedMaxHeight;
     const isQueueExpanded = canExpandPendingQueue && isPendingQueueExpanded;
     const maxHeight = isQueueExpanded ? Math.max(expandedMaxHeightPx, collapsedMaxHeight) : collapsedMaxHeight;
     // The section counts what it holds: the queue may continue in another section further down.

@@ -7,6 +7,8 @@ import { pendingMessageAsUserText, readPendingMessageMeta } from '@/components/s
 import { prepareUserTextMessageBody } from '@/components/sessions/transcript/messageDisplayText';
 import { HAPPIER_TYPE_SCALE } from '@happier-dev/plugin-ui/presentation';
 import {
+    PENDING_QUEUE_HEAD_MAX_LINES,
+    PENDING_WORKER_CARD_CHROME_PX,
     PENDING_QUEUE_MESSAGE_BUBBLE_PADDING_PX,
     PENDING_QUEUE_SCROLL_PADDING_TOP_PX,
     PENDING_QUEUE_TOP_INSET_PX,
@@ -414,9 +416,10 @@ function estimatePendingQueueRowPx(
                 + (lines - 1) * HAPPIER_TYPE_SCALE.label.lineHeight;
         } else {
             const text = readEstimatedPendingText(pendingMessage);
-            const maxLines = shouldClipPendingMessageText(row, index, text) ? PENDING_QUEUE_COLLAPSED_LINES : undefined;
-            scrollContentPx += PENDING_QUEUE_MESSAGE_BUBBLE_PADDING_PX + estimatePendingQueueTextPx(text, textLineHeightPx, maxLines)
-                + estimatePendingQueueMediaPx(pendingMessage);
+            // A worker's card folds its result at the same six lines the head paints.
+            const maxLines = row.workerUpdate ? PENDING_QUEUE_HEAD_MAX_LINES : shouldClipPendingMessageText(row, index, text) ? PENDING_QUEUE_COLLAPSED_LINES : undefined;
+            scrollContentPx += (row.workerUpdate ? PENDING_WORKER_CARD_CHROME_PX : PENDING_QUEUE_MESSAGE_BUBBLE_PADDING_PX)
+                + estimatePendingQueueTextPx(text, textLineHeightPx, maxLines) + estimatePendingQueueMediaPx(pendingMessage);
         }
         // No delivery state adds height: a blocked reason reads on the row's one status line (CALM-1110),
         // and a send-failed row paints only a retry affordance inside its constant-height web action row.
@@ -453,6 +456,7 @@ function estimatePendingQueueRowPx(
         queueMaxHeightPx: PENDING_QUEUE_SCROLL_MAX_HEIGHT_PX,
         lineHeightPx: textLineHeightPx,
         headActionBandPx: pendingRows[0] ? resolvePendingMessageActionBandPx(pendingRows[0], platformIsWeb, pendingRows[0].queueLength) : 0,
+        headIsWorkerCard: pendingRows[0]?.workerUpdate,
     }));
     return PENDING_QUEUE_TOP_INSET_PX + scrollBoxPx;
 }

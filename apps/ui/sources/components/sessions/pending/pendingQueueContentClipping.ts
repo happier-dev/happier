@@ -53,6 +53,8 @@ import { HAPPIER_SPACE_STEPS } from '@happier-dev/plugin-ui/environment';
 import { paintsPendingMessageActionRow, pendingMessageNeedsPerson, type PendingMessagePresentation } from './pendingMessageVisualState';
 
 export const PENDING_QUEUE_MAX_HEIGHT_PX = 80;
+/** As tall as the queue gets: opened by its header, or holding a worker's card. */
+export const PENDING_QUEUE_EXPANDED_MAX_HEIGHT_PX = 520;
 export const PENDING_MESSAGE_COLLAPSED_LINES = 2;
 const PENDING_MESSAGE_COLLAPSE_THRESHOLD_CHARS = 160;
 
@@ -68,6 +70,8 @@ export const PENDING_QUEUE_TOP_INSET_PX = 16;
 export const PENDING_QUEUE_SCROLL_PADDING_TOP_PX = 6;
 /** `userMessageBubble.paddingVertical` 8 x 2 — inside every pending bubble, head or backlog. */
 export const PENDING_QUEUE_MESSAGE_BUBBLE_PADDING_PX = 16;
+/** A worker card's head, body padding and footer, around its result (measured, `WorkerUpdateCard`). */
+export const PENDING_WORKER_CARD_CHROME_PX = 96;
 /** `userMessageWrapper.paddingBottom` — separates stacked rows. Zero under the last one. */
 export const PENDING_QUEUE_MESSAGE_GAP_PX = 8;
 /** The drawn 18 px actions plus the band's 4 px top margin (`PendingMessagesTranscriptBlock` `messageActionContainer`). */
@@ -171,6 +175,9 @@ export function resolvePendingQueueHeadMaxHeightPx(lineHeightPx: number, headAct
  * A lone utterance gets exactly the head bound. A real queue gets the head bound PLUS the compact
  * account bound (`transcriptPendingQueueMaxHeightPx`), so the head stays fully visible and the
  * collapsed backlog scrolls in the strip beneath it rather than pushing the head out of view.
+ *
+ * A worker's card at the head folds its own result ("Show more"), so the box doesn't cut it a second time:
+ * its footer and way in stay in view.
  */
 export function resolvePendingQueueScrollMaxHeightPx(params: Readonly<{
     pendingCount: number;
@@ -179,7 +186,9 @@ export function resolvePendingQueueScrollMaxHeightPx(params: Readonly<{
     lineHeightPx: number;
     /** {@link resolvePendingMessageActionBandPx} for the head row. */
     headActionBandPx: number;
+    headIsWorkerCard?: boolean;
 }>): number {
+    if (params.headIsWorkerCard) return PENDING_QUEUE_EXPANDED_MAX_HEIGHT_PX;
     const headMaxHeightPx = resolvePendingQueueHeadMaxHeightPx(params.lineHeightPx, params.headActionBandPx);
     const isSoleUtterance = params.pendingCount === 1 && params.discardedCount === 0;
     return isSoleUtterance ? headMaxHeightPx : headMaxHeightPx + params.queueMaxHeightPx;

@@ -1046,6 +1046,25 @@ describe('PendingMessagesTranscriptBlock', () => {
             await screen.unmount();
         });
 
+        it('shows a worker\'s whole card while it waits, and scrolls only what the person opened', async () => {
+            sessionValue = createSessionFixture({ id: 's1', serverId: homeA, active: true, access: createSessionAccessFixture('owner') });
+            const update: WorkerUpdateV1 = { v: 1, workerKind: 'session', workerId: 'delivery-times', ownerState: 'settled', wake: 'finished', headline: 'Delivery times',
+                result: 'Orders placed before noon leave the same day.', canInspect: true, transcriptPointer: { kind: 'session', sessionId: 'delivery-times' } };
+            const text = renderWorkerUpdatePromptBlockV1(update);
+            const screen = await renderHeld(vi.fn(async () => true), { text, rawRecord: buildProtectedSessionInputTextRecordV1({ text,
+                meta: { happier: { kind: 'worker_update.v1', payload: update } }, admission: buildTrustedHostSessionInputAdmissionV1(null) }) });
+            const paint = (height: number) => act(async () => { screen.findByTestId('pendingMessages.scroll')!.props.onContentSizeChange(0, height); });
+            // Measured live: six lines of result, "Show more", the footer with its open button and the status line.
+            await paint(260);
+            expect(screen.findByType('ScrollView').props.style).toMatchObject({ height: 260 });
+            expect(screen.findByTestId('pendingMessages.headerToggle')).toBeNull();
+            await paint(1500);
+            expect(screen.findByType('ScrollView').props.style).toMatchObject({ height: 520 });
+            // The box is as tall as it gets, so nothing offers to make it taller.
+            expect(screen.findByTestId('pendingMessages.headerToggle')).toBeNull();
+            await screen.unmount();
+        });
+
         it('names the origin of a waiting message its person did not type, and names none on their own', async () => {
             sessionValue = personStoppedSession(createSessionAccessFixture('owner'));
             const text = 'Write the daily digest';
