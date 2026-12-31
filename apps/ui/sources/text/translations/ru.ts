@@ -10645,6 +10645,7 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
     },
     transcriptLines: {
       screenChanged: "Экран сменился",
+      stoppedByAddedMessage: 'Этот ответ прерван здесь из-за добавленного вами сообщения.',
       savedTo: ({ name }: { name: string }) => `Сохранено в «${name}»`,
     },
     transcriptThinking: {
@@ -12589,6 +12590,9 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
       nativeSandboxOn: "Встроенная песочница включена. Правила подтверждения остаются в силе.",
       nativeSandboxOff: "Встроенная песочница отключена. Правила подтверждения остаются в силе.",
       nativeSandboxUnavailable: "Встроенная песочница недоступна в этом типе песочницы. Правила подтверждения остаются в силе.",
+      earlierRights: ({ agent }: { agent: string }) => `${agent} завершает этот ответ с прежними правами.`,
+      earlierRightsStop: 'Остановить сейчас',
+      fromNextMessage: ({ mode }: { mode: string }) => `${mode}: применится со следующего сообщения.`,
       usePermissionSetting: 'Использовать настройку разрешений',
       title: "Режим разрешений",
       effectiveLabel: ({ label }: { label: string }) => `Эффективно: ${label}`,

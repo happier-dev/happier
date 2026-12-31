@@ -16,6 +16,8 @@ export function createPermissionActionChip(params: Readonly<{
     tint: string;
     showLabel: boolean;
     label: string | null;
+    /** Says more than the label: a chosen mode that applies from the next message. */
+    accessibilityLabel?: string | null;
     chipStyle: (pressed: boolean) => any;
     textStyle: any;
     onPress: () => void;
@@ -28,7 +30,7 @@ export function createPermissionActionChip(params: Readonly<{
             key="permission"
             testID={testID}
             // The glyph alone is drawn when chip labels are off; the mode still names the control.
-            accessibilityLabel={params.label || t('newSession.wizardSection.permission')}
+            accessibilityLabel={params.accessibilityLabel || params.label || t('newSession.wizardSection.permission')}
             onPress={params.onPress}
             style={params.chipStyle}
         >

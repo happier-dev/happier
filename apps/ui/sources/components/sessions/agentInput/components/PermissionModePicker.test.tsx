@@ -89,7 +89,9 @@ describe('PermissionModePicker', () => {
         expect(screen.getTextContent()).toContain(t('agentInput.permissionMode.effectiveLabel', {
             label: getPermissionModeLabelForAgentType('claude', 'default'),
         }));
-        expect(screen.getTextContent()).toContain('Applies to the next message you send.');
+        expect(screen.getTextContent()).toContain(t('agentInput.permissionMode.fromNextMessage', {
+            mode: getPermissionModeLabelForAgentType('claude', 'read-only'),
+        }));
         expect(chipLabel).toBe(getPermissionModeBadgeLabelForAgentType('claude', 'read-only'));
         await screen.unmount();
     });

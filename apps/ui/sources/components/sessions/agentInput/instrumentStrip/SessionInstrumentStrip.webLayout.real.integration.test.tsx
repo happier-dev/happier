@@ -224,6 +224,34 @@ describe('the composer status line on a phone (owner 2026-11-10)', () => {
     expect(action.right).toBeLessThanOrEqual(layout.rect('frame').right + 0.5);
   });
 
+  it('takes no more room when the line of a running answer needs a second row', async () => {
+    const measure = async (word: string) => {
+      host = document.createElement('div');
+      document.body.appendChild(host);
+      root = createRoot(host);
+      await act(async () => {
+        root!.render(
+          <View testID="frame" style={{ width: 358 }}>
+            <SessionInstrumentStrip connectionStatus={{ text: word, color: '#888', dotColor: '#888', wrapText: true,
+              working: { word, sinceMs: null }, action: { label: 'Stop now', onPress: () => {} } }} />
+          </View>,
+        );
+      });
+      const layout = await measureWebLayout(host, { viewport: { width: 390, height: 844 }, texts: [word, 'Stop now'], settle: (replay) => act(replay) });
+      const frame = layout.rect('frame');
+      const sentence = layout.rect('agent-input-connection-status-text');
+      await act(async () => root?.unmount());
+      root = null;
+      host.remove();
+      return { strip: frame.bottom - frame.top, line: sentence.bottom - sentence.top, gap: frame.bottom - sentence.bottom };
+    };
+    const one = await measure('Working');
+    const two = await measure('Codex finishes this answer with the earlier rights.');
+    expect(two.line).toBeGreaterThan(one.line);
+    expect(two.strip).toBe(one.strip);
+    expect(two.gap).toBeGreaterThanOrEqual(one.gap - 1);
+  });
+
   it('keeps a wrapping sentence as far from the message box as a sentence of one line', async () => {
     const gapBelow = async (text: string) => {
       host = document.createElement('div');

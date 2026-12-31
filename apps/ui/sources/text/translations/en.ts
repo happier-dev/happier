@@ -10651,6 +10651,7 @@ const enSession = {
   },
   transcriptLines: {
     screenChanged: "Screen changed",
+    stoppedByAddedMessage: 'This answer stops here because of your added message.',
     savedTo: ({ name }: { name: string }) => `Saved to ${name}`,
   },
   transcriptThinking: {
@@ -13619,6 +13620,9 @@ const enAgentInput = {
     nativeSandboxOn: "Native sandbox on. Approval permissions still apply.",
     nativeSandboxOff: "Native sandbox off. Approval permissions still apply.",
     nativeSandboxUnavailable: "Native sandbox: not available in this sandbox type. Approval permissions still apply.",
+    earlierRights: ({ agent }: { agent: string }) => `${agent} finishes this answer with the earlier rights.`,
+    earlierRightsStop: 'Stop now',
+    fromNextMessage: ({ mode }: { mode: string }) => `${mode} applies from your next message.`,
     usePermissionSetting: 'Use permission setting',
     title: 'Permission mode',
     effectiveLabel: ({ label }: { label: string }) => `Effective: ${label}`,

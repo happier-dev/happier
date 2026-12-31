@@ -49,6 +49,11 @@ export const instrumentStripStyles = StyleSheet.create((theme) => ({
     rootCollapsed: {
         minHeight: 0,
     },
+    /** While an answer runs, its line changes words under the person's eyes: a second line grows upward, and nothing moves. */
+    rootHoldingLine: {
+        height: INSTRUMENT_STRIP_LINE_HEIGHT_PX,
+        alignContent: 'flex-end',
+    },
     // The status line takes the room the instruments leave and gives way first (owner 2026-11-10): from a zero
     // basis it can never push the trailing gauge onto a row of its own, so the strip stays one line on a phone.
     connectionGroup: {

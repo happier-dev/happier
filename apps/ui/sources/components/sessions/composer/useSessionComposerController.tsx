@@ -217,6 +217,7 @@ import { isAskHappierStatusOfferState } from "@/components/sessions/bots/askHapp
 import { useAskHappierOpener } from "@/components/sessions/bots/useAskHappierOffer";
 import { useResumeCapabilityOptions } from "@/agents/hooks/useResumeCapabilityOptions";
 import { Session } from "@/sync/domains/state/storageTypes";
+import { announceAccessibilityMessage } from "@/components/ui/accessibility/announceAccessibilityMessage";
 import { type Metadata } from "@happier-dev/session-core/state";
 import { sessionUsesCloudRuntime } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor-compat';
 import { readSessionDirectoryKind } from '@happier-dev/protocol/sessions/metadata/directory';
@@ -615,6 +616,12 @@ function readResumeReplacementContinuation(details: unknown): ResumeReplacementC
 }
 
 const EMPTY_AGENT_INPUT_STATUS_BADGES: readonly AgentInputStatusBadge[] = Object.freeze([]);
+
+/** The running answer's rights, where the Agent keeps them to the end although the person has chosen tighter ones. */
+function readRunningAnswerEarlierRights(session: Session | null) {
+    const fact = session?.agentState?.activeTurnPermissionV1;
+    return fact && session.latestTurnStatus === 'in_progress' && session.latestTurnId === fact.turnId ? fact : null;
+}
 
 function isUsageLimitRecoverySwitchAction(kind: SessionUsageLimitRecoveryActionKind): boolean {
     return kind === 'switch_fallback_now'
@@ -7091,6 +7098,18 @@ export function useSessionComposerController({
             return { label, onPress: () => router.push(admitInternalRouteHref(route)) };
         }, [cloudAccount, currentSessionAgentCatalogEntry, embedded, homeCloudAccount, ownerMetadata?.machineId, ownsSession, router,
             session.runtimePlacement?.kind, session.serverId, sessionAccountScope, sessionStatus.turnRetry?.reason, t]);
+        // The turn is the Session's running one, or the fact is left over from an answer that has ended.
+        const earlierRights = useSessionSelector(sessionId, sessionRouteServerId, readRunningAnswerEarlierRights);
+        const earlierRightsText = earlierRights ? t('agentInput.permissionMode.earlierRights', { agent: currentAgentLabel }) : null;
+        const announcedEarlierRightsTurnRef = React.useRef<string | null>(null);
+        const earlierRightsTurnId = earlierRights?.turnId ?? null;
+        React.useEffect(() => {
+            if (announcedEarlierRightsTurnRef.current === earlierRightsTurnId) return;
+            announcedEarlierRightsTurnRef.current = earlierRightsTurnId;
+            // Only where the person sees the line: a Session kept open behind another one stays silent.
+            if (earlierRightsText && shouldShowInput && readSurfacePresented()) announceAccessibilityMessage(earlierRightsText);
+        }, [earlierRightsText, earlierRightsTurnId, readSurfacePresented, shouldShowInput]);
+        const supportsStop = session.agentState?.capabilities?.explicitTurnCancellationSupported ?? !cloudSession;
         const connectionStatus = React.useMemo(() => resolveSessionViewConnectionStatus({
             // The composer's status line is the one place a signed-out Account is said in the composer.
             accountSignedOut: authSurfaceState ? {
@@ -7118,6 +7137,7 @@ export function useSessionComposerController({
             sessionStatusState: sessionStatus.state,
             sessionStatusText: sessionStatus.statusText,
             turnStartedAtMs: readSessionTurnStartedAtMs(session),
+            earlierRights: earlierRightsText === null ? null : { text: earlierRightsText, canStop: !isReadOnly && supportsStop },
             nextRetryAtMs: sessionStatus.nextRetryAtMs,
             cloudSignInAction,
             waitingForRunSetupAnswer: sessionStatus.waitingForRunSetupAnswer,
@@ -7195,6 +7215,9 @@ export function useSessionComposerController({
             endedReasonText,
             inactiveUi.inactiveStatusTextKey,
             session,
+            earlierRightsText,
+            isReadOnly,
+            supportsStop,
             sessionAccountLifetime,
             sessionRouteServerId,
             embedded,
@@ -7393,6 +7416,9 @@ export function useSessionComposerController({
                 : connectionStatus.homeAction === 'recover' && homeNoticeActionLabel !== null
                     ? { ...connectionStatus, action: { label: homeNoticeActionLabel, onPress: () => { void recoverHome(); } },
                         secondaryAction: homeNoticeRetryLabel ? { label: homeNoticeRetryLabel, onPress: () => { void retryHome(); } } : undefined }
+                : connectionStatus.turnAction === 'stop'
+                    ? { ...connectionStatus, action: { label: t('agentInput.permissionMode.earlierRightsStop'),
+                        onPress: () => { void handleAgentInputAbort(); } } }
                 : connectionStatus.machineAction === 'pair_again'
                     ? { ...connectionStatus, action: { label: t('machineDetailPage.pairAgain.action'), onPress: openMachinePairingHelp } }
                 : connectionStatus.machineAction === 'open'
@@ -8029,7 +8055,6 @@ export function useSessionComposerController({
         shouldShowAbortButtonForSessionState(sessionStatus.state, sessionStatus.actionRequiredReason, sessionStatus.awareness.operational.reasons)
         || (session.active && contextCompactionRunning)
     );
-    const supportsStop = session.agentState?.capabilities?.explicitTurnCancellationSupported ?? !cloudSession;
     const stopUnavailableMessage = stopRelevant && !supportsStop && cloudSession
         ? t('newSession.cloudWhere.stopInProvider', { agent: currentAgentLabel })
         : undefined;
@@ -8491,6 +8516,7 @@ export function useSessionComposerController({
                 permissionDisabledReason={transcriptInteraction.permissionDisabledReason}
                 permissionMode={permissionMode}
                 livePermissionMode={nextPromptPermissionMode === null ? undefined : liveComposerState.permissionMode}
+                runningPermissionMode={earlierRights?.permissionMode}
                 allowedPermissionModes={embedded?.permissionModePicker ?? (mayChooseEveryPermissionMode ? null : NON_BYPASSING_SESSION_PERMISSION_MODES)}
                 // Embedded: the mode stays a label unless the embed allows more than one mode (plan 04 §4.6).
                 // A controls-only composer offers only the granted model control.

@@ -472,7 +472,8 @@ export const SessionInstrumentStrip = React.memo(function SessionInstrumentStrip
     return (
         // The host's actions alone (a closed keyboard's accessory draws nothing) take only the height they draw.
         <View ref={stripRowRef} onLayout={onLayout}
-            style={[instrumentStripStyles.root, contentInsetStyle, props.collapseWhenEmpty && !hasStatus ? instrumentStripStyles.rootCollapsed : null]}>
+            style={[instrumentStripStyles.root, contentInsetStyle, props.collapseWhenEmpty && !hasStatus ? instrumentStripStyles.rootCollapsed : null,
+                props.connectionStatus?.working && props.connectionStatus.wrapText && !statusTakesRow ? instrumentStripStyles.rootHoldingLine : null]}>
             {props.connectionStatus ? (
                 <Animated.View key={lineKey} testID="agent-input-connection-line"
                     style={[instrumentStripStyles.connectionGroup, statusTakesRow ? instrumentStripStyles.connectionGroupStacked : null,

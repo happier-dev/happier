@@ -10409,6 +10409,7 @@ localTailscale: {
     },
     transcriptLines: {
       screenChanged: "画面が変わりました",
+      stoppedByAddedMessage: 'メッセージが追加されたため、この回答はここで止まりました。',
       savedTo: ({ name }: { name: string }) => `${name} に保存しました`,
     },
     transcriptThinking: {
@@ -13045,6 +13046,9 @@ localTailscale: {
       nativeSandboxOn: "ネイティブサンドボックスはオンです。承認の権限は引き続き適用されます。",
       nativeSandboxOff: "ネイティブサンドボックスはオフです。承認の権限は引き続き適用されます。",
       nativeSandboxUnavailable: "ネイティブサンドボックスはこのサンドボックスの種類では利用できません。承認の権限は引き続き適用されます。",
+      earlierRights: ({ agent }: { agent: string }) => `${agent} はこの回答を以前の権限のまま終えます。`,
+      earlierRightsStop: '今すぐ停止',
+      fromNextMessage: ({ mode }: { mode: string }) => `${mode}は次のメッセージから適用されます。`,
       usePermissionSetting: '権限設定を使用',
       title: "権限モード",
       effectiveLabel: ({ label }: { label: string }) => `適用中: ${label}`,

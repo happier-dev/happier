@@ -5574,6 +5574,63 @@ describe('SessionView (direct sessions)', () => {
     expect(findAgentInput(screen).props.connectionStatus?.text).toBe(t('sessionWork.states.stopped'));
   });
 
+  it('says that the running answer keeps its earlier rights, and stops exactly that turn', async () => {
+    const { directSessionV1: _releasedLink, ...metadata } = storageState.sessions.s1.metadata;
+    const now = Date.now();
+    storageState.sessions.s1 = {
+      ...storageState.sessions.s1,
+      accessLevel: 'owner', access: createSessionAccessFixture('owner', { approveRuntimePermissions: true }),
+      active: true, activeAt: now, presence: 'online', thinking: true, thinkingAt: now,
+      latestTurnId: 'turn-1', latestTurnStatus: 'in_progress', latestTurnStatusObservedAt: now,
+      metadata: { ...metadata, flavor: 'codex', permissionMode: 'read-only', permissionModeUpdatedAt: now },
+    };
+    const screen = await renderSessionViewAndSettle();
+    const { t } = await import('@/text');
+    const announce = vi.spyOn(await import('@/components/ui/accessibility/announceAccessibilityMessage'), 'announceAccessibilityMessage');
+    onTestFinished(() => announce.mockRestore());
+    const change = async (next: Record<string, unknown>) => {
+      await act(async () => {
+        const current = storage.getState().sessions.s1!;
+        storage.getState().applySessions([createSessionFixture({ ...current, ...next })]);
+      });
+      await settleDirectSessionView();
+    };
+    const running = (turnId: string) => ({ agentState: { ...storage.getState().sessions.s1!.agentState,
+      activeTurnPermissionV1: { turnId, permissionMode: 'yolo' } } });
+    const line = t('agentInput.permissionMode.earlierRights', { agent: 'Codex' });
+    const input = () => findAgentInput(screen).props;
+    expect(input().connectionStatus?.text).toBe(t('status.working'));
+
+    // Left over from an answer that has ended: nothing is said about this one.
+    await change(running('turn-0'));
+    expect(input().connectionStatus?.text).toBe(t('status.working'));
+    expect(input().runningPermissionMode).toBeUndefined();
+
+    await change(running('turn-1'));
+    expect(input().connectionStatus?.text).toBe(line);
+    expect(input().runningPermissionMode).toBe('yolo');
+    expect(input().permissionMode).toBe('read-only');
+    // A heartbeat brings the same fact again; it is announced once.
+    await change({ activeAt: Date.now(), ...running('turn-1') });
+    expect(announce.mock.calls).toEqual([[line]]);
+
+    actionExecuteSpy.mockClear();
+    expect(input().connectionStatus?.action?.label).toBe(t('agentInput.permissionMode.earlierRightsStop'));
+    await act(async () => { input().connectionStatus.action.onPress(); });
+    expect(actionExecuteSpy).toHaveBeenCalledWith('session.turn.cancel', { sessionId: 's1' }, expect.objectContaining({ defaultSessionId: 's1' }));
+
+    // The person goes back to the earlier rights.
+    await change({ agentState: { ...storage.getState().sessions.s1!.agentState, activeTurnPermissionV1: undefined } });
+    expect(input().connectionStatus?.text).toBe(t('status.working'));
+    expect(input().runningPermissionMode).toBeUndefined();
+
+    await change(running('turn-1'));
+    expect(input().connectionStatus?.text).toBe(line);
+    await change({ thinking: false, latestTurnStatus: 'completed', latestTurnStatusObservedAt: Date.now() });
+    expect(input().connectionStatus?.text).not.toBe(line);
+    expect(input().runningPermissionMode).toBeUndefined();
+  });
+
   it('does not pass pending user action requests to AgentInput', async () => {
     const { storage } = await import('@/sync/domains/state/storage');
     storage.getState().sessions.s1.agentState = {

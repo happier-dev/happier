@@ -8640,6 +8640,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
           },
           transcriptLines: {
             screenChanged: "螢幕已切換",
+            stoppedByAddedMessage: '因為你追加了訊息，這次回答到此為止。',
             savedTo: ({ name }: { name: string }) => `已儲存至 ${name}`,
           },
           transcriptThinking: {
@@ -10675,6 +10676,9 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             nativeSandboxOn: '原生沙箱已開啟。核准權限仍然適用。',
             nativeSandboxOff: '原生沙箱已關閉。核准權限仍然適用。',
             nativeSandboxUnavailable: "此沙箱類型不支援原生沙箱。核准權限仍然適用。",
+            earlierRights: ({ agent }: { agent: string }) => `${agent} 會以先前的權限完成這次回答。`,
+            earlierRightsStop: '立即停止',
+            fromNextMessage: ({ mode }: { mode: string }) => `${mode}從你的下一則訊息起生效。`,
             usePermissionSetting: '使用權限設定',
             title: '權限模式',
             default: '預設',

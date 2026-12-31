@@ -335,6 +335,29 @@ describe('AgentInput (action bar scroll layout)', () => {
         act(() => tree!.unmount());
     });
 
+    it('names on the permission chip that the chosen mode waits for the next message, until the running answer has it too', async () => {
+        vi.clearAllMocks();
+        await mockWebPlatform();
+        mockCommonDeps();
+        await seedSettings();
+
+        const composer = (runningPermissionMode?: 'yolo') => (
+            <AgentInput value="" placeholder="Type" onChangeText={() => {}} onSend={() => {}} agentType="codex"
+                permissionMode="read-only" runningPermissionMode={runningPermissionMode} onPermissionModeChange={() => {}}
+                autocompleteKinds={[]} autocompleteSuggestions={async () => []} />
+        );
+        const { tree } = await renderScreen(composer('yolo'));
+        const chipName = () => String(tree.root.findAll((node) => typeof node.type === 'string'
+            && node.props.testID === 'agent-input-permission-chip')[0]?.props.accessibilityLabel);
+        const waiting = chipName();
+        await act(async () => { tree.update(composer()); });
+        const applied = chipName();
+
+        expect(waiting).toContain('fromNextMessage');
+        expect(applied).not.toContain('fromNextMessage');
+        act(() => tree.unmount());
+    });
+
     it('keeps extra primary chips in the first scroll row while the secondary row stays dedicated to location controls', async () => {
         vi.clearAllMocks();
         await mockWebPlatform();

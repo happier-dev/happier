@@ -39,6 +39,23 @@ describe('resolveSessionViewConnectionStatus', () => {
             dotColor: status.statusDotColor, isPulsing: false });
     });
 
+    it('says an answer’s earlier rights only in the ordinary working words’ place', () => {
+        const earlierRights = { text: 'Codex keeps the earlier rights.', canStop: true };
+        const working = { ...baseInput, sessionStatusState: 'thinking' as const, sessionStatusText: 'Working…', turnStartedAtMs: 5_000, earlierRights };
+        expect(resolveSessionViewConnectionStatus(working)).toMatchObject({ text: earlierRights.text, turnAction: 'stop', wrapText: true,
+            working: { word: earlierRights.text, sinceMs: null } });
+        expect(resolveSessionViewConnectionStatus({ ...working, earlierRights: { ...earlierRights, canStop: false } })?.turnAction).toBeUndefined();
+        for (const urgent of [
+            { accountSignedOut: { text: 'signed out', detail: '', color: 'attention' } },
+            { sessionStatusState: 'permission_required' as const, permissionRequest: 'card' as const },
+            { sessionStatusResuming: true },
+        ]) {
+            const line = resolveSessionViewConnectionStatus({ ...working, ...urgent });
+            expect(line?.text).not.toBe(earlierRights.text);
+            expect(line?.turnAction).toBeUndefined();
+        }
+    });
+
     it('yields the status sentence to the blocking tray, start failure, and footer in order', () => {
         const notices = { blockingQuestionTrayShown: true, startFailureNoticeShown: true, footerNoticeShown: true };
         const blocking = resolveSessionComposerNotice(notices);

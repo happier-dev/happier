@@ -9790,6 +9790,7 @@ export const zhHans: TranslationStructure = {
     },
     transcriptLines: {
       screenChanged: "屏幕已切换",
+      stoppedByAddedMessage: '因为你追加了消息，这次回答到此为止。',
       savedTo: ({ name }: { name: string }) => `已保存到 ${name}`,
     },
     transcriptThinking: {
@@ -12397,6 +12398,9 @@ export const zhHans: TranslationStructure = {
       nativeSandboxOn: "原生沙箱已开启。审批权限仍然适用。",
       nativeSandboxOff: "原生沙箱已关闭。审批权限仍然适用。",
       nativeSandboxUnavailable: "此沙箱类型不支持原生沙箱。审批权限仍然适用。",
+      earlierRights: ({ agent }: { agent: string }) => `${agent} 会以之前的权限完成这次回答。`,
+      earlierRightsStop: '立即停止',
+      fromNextMessage: ({ mode }: { mode: string }) => `${mode}从你的下一条消息起生效。`,
       usePermissionSetting: '使用权限设置',
       title: "权限模式",
       effectiveLabel: ({ label }: { label: string }) => `生效：${label}`,

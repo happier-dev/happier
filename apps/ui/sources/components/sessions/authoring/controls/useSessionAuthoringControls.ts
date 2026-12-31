@@ -99,6 +99,8 @@ export type SessionAuthoringControlsInput = Readonly<{
     permissionMode?: PermissionMode | null;
     /** The currently applied mode when permissionMode is staged for the next message. */
     livePermissionMode?: PermissionMode;
+    /** What the answer under way still works with, where that is freer than the mode chosen since. */
+    runningPermissionMode?: PermissionMode;
     nativeSandbox?: Parameters<typeof describeEffectivePermissionMode>[0]['nativeSandbox'];
     /** An embed's allowed modes (`grant.permissionModes`); the options narrow to them. `null` = all. */
     allowedPermissionModes?: readonly PermissionMode[] | null;
@@ -125,6 +127,8 @@ export type SessionAuthoringControls = Readonly<{
     effectivePermissionPolicy: ReturnType<typeof describeEffectivePermissionMode>;
     effectivePermissionLabel: string;
     permissionChipLabel: string;
+    /** Set while the chosen mode waits for the next message: the chip's label shows a mode that doesn't apply yet. */
+    permissionFromNextMessageNote: string | null;
     effectiveModelPolicy: ReturnType<typeof describeEffectiveModelMode>;
     /** Null while the catalog has not answered and nothing retained names the model. */
     selectedModelLabel: string | null;
@@ -183,11 +187,12 @@ export function useSessionAuthoringControls(
             sessionModeDescriptor: input.sessionModeDescriptor,
             selectedMode: input.livePermissionMode ?? input.permissionMode ?? 'default',
             nextPromptMode: input.livePermissionMode === undefined ? undefined : input.permissionMode ?? undefined,
+            runningMode: input.runningPermissionMode,
             nativeSandbox: input.nativeSandbox,
             metadata: permissionMetadata,
             applyTiming: input.livePermissionMode === undefined ? sessionPermissionModeApplyTiming ?? 'immediate' : 'next_prompt',
         });
-    }, [permissionAgentId, input.livePermissionMode, input.permissionMode, input.nativeSandbox, input.sessionModeDescriptor, permissionMetadata, sessionPermissionModeApplyTiming]);
+    }, [permissionAgentId, input.livePermissionMode, input.runningPermissionMode, input.permissionMode, input.nativeSandbox, input.sessionModeDescriptor, permissionMetadata, sessionPermissionModeApplyTiming]);
     const permissionModeSelection = effectivePermissionPolicy.nextPromptMode ?? effectivePermissionPolicy.effectiveMode;
 
     const effectivePermissionLabel = React.useMemo(() => {
@@ -197,6 +202,9 @@ export function useSessionAuthoringControls(
     const permissionChipLabel = React.useMemo(() => {
         return getPermissionModeBadgeLabelForAgentType(permissionAgentId, permissionModeSelection);
     }, [permissionAgentId, permissionModeSelection]);
+
+    const permissionFromNextMessageNote = effectivePermissionPolicy.nextPromptMode === undefined ? null
+        : t('agentInput.permissionMode.fromNextMessage', { mode: getPermissionModeLabelForAgentType(permissionAgentId, permissionModeSelection) });
 
     const effectiveModelPolicy = React.useMemo(() => {
         return describeEffectiveModelMode({
@@ -476,6 +484,7 @@ export function useSessionAuthoringControls(
         effectivePermissionPolicy,
         effectivePermissionLabel,
         permissionChipLabel,
+        permissionFromNextMessageNote,
         effectiveModelPolicy,
         selectedModelLabel,
         appliedModelPresentation,

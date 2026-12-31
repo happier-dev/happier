@@ -527,6 +527,7 @@ interface AgentInputProps {
     sendIcon?: React.ReactNode;
     permissionMode?: PermissionMode;
     livePermissionMode?: PermissionMode;
+    runningPermissionMode?: PermissionMode;
     /** Resolved launch preview; running Sessions report this through metadata. */
     nativeSandbox?: SessionAuthoringControlsInput['nativeSandbox'];
     /** An embed's allowed permission modes; the mode picker offers only these. */
@@ -1812,6 +1813,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         effectivePermissionPolicy,
         effectivePermissionLabel: authoringEffectivePermissionLabel,
         permissionChipLabel: authoringPermissionChipLabel,
+        permissionFromNextMessageNote,
         effectiveModelPolicy,
         selectedModelLabel,
         appliedModelPresentation,
@@ -1841,6 +1843,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         currentRunnerProcessIdentity: props.currentRunnerProcessIdentity,
         permissionMode: props.permissionMode ?? null,
         livePermissionMode: props.livePermissionMode,
+        runningPermissionMode: props.runningPermissionMode,
         nativeSandbox: armedComposerTarget ? undefined : props.nativeSandbox,
         allowedPermissionModes: props.allowedPermissionModes ?? null,
         modelMode: props.modelMode ?? null,
@@ -4465,6 +4468,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         showPermissionChip,
         permissionChipAnchorRef,
         permissionChipLabel,
+        permissionChipAccessibilityLabel: permissionFromNextMessageNote,
         onPermissionPress: handlePermissionPress,
         hasActionMenuPopoverSections,
         actionMenuAnchorRef,

@@ -34,6 +34,7 @@ import type { SessionReactionWakeMetaV1 } from '@happier-dev/protocol/sessions/m
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 import { formatSessionReactionWakeDisplayText } from './userMessageDisplayText';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
+import { TranscriptQuietLine } from './markers/TranscriptQuietLine';
 import { readSavedAutomationDraft, SavedAutomationDraft } from './references/AutomationDraftActionResultReference';
 import { BrowserActionResultReference } from './references/BrowserActionResultReference';
 import { WorkflowRunReferenceCard } from './references/WorkflowRunActionResultReference';
@@ -2120,6 +2121,13 @@ function AgentTextBlock(props: {
         )}
         </MarkdownInteractiveOptionsFrameContext.Provider>
         {props.report?.details}
+        {streamSegmentAssistantState === 'interrupted' && streamSegmentMeta?.interruptedReason === 'added-message' ? (
+          <View style={styles.stoppedByAddedMessage}>
+            <TranscriptQuietLine testID={`transcript-stopped-by-added-message:${props.message.id}`} icon="stop-circle">
+              {t('session.transcriptLines.stoppedByAddedMessage')}
+            </TranscriptQuietLine>
+          </View>
+        ) : null}
         {structuredReferencesDeferred.length > 0 ? (
           <StructuredReferencesRow
             sessionId={props.sessionId}
@@ -2450,6 +2458,7 @@ const styles = StyleSheet.create((theme) => ({
     position: 'relative',
     maxWidth: '100%',
   },
+  stoppedByAddedMessage: { paddingTop: theme.space.s8 },
   agentMessageContainerThinking: {
     alignSelf: 'stretch',
   },

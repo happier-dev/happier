@@ -36,6 +36,7 @@ export function useRenderedAgentInputControlRows(params: Readonly<{
     showPermissionChip: boolean;
     permissionChipAnchorRef: React.RefObject<View | null>;
     permissionChipLabel: string | null;
+    permissionChipAccessibilityLabel?: string | null;
     onPermissionPress: () => void;
     hasActionMenuPopoverSections: boolean;
     actionMenuAnchorRef: React.RefObject<View | null>;
@@ -129,6 +130,7 @@ export function useRenderedAgentInputControlRows(params: Readonly<{
             showPermissionChip: params.showPermissionChip,
             permissionChipAnchorRef: params.permissionChipAnchorRef,
             permissionChipLabel: params.permissionChipLabel,
+            permissionChipAccessibilityLabel: params.permissionChipAccessibilityLabel,
             onPermissionPress: params.onPermissionPress,
             hasActionMenuPopoverSections: params.hasActionMenuPopoverSections,
             actionMenuAnchorRef: params.actionMenuAnchorRef,
@@ -251,6 +253,7 @@ export function useRenderedAgentInputControlRows(params: Readonly<{
         params.overlayAnchorRef,
         params.permissionChipAnchorRef,
         params.permissionChipLabel,
+        params.permissionChipAccessibilityLabel,
         params.profileChipAnchorRef,
         params.profileIcon,
         params.profileIconColor,

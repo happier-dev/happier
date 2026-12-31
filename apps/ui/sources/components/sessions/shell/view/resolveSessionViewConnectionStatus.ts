@@ -38,6 +38,8 @@ export type SessionViewConnectionStatus = Pick<SessionInstrumentStripConnectionS
     homeAction?: 'recover';
     /** Recovery for the Machine this Session uses. */
     machineAction?: 'start' | 'pair_again' | 'open';
+    /** The running answer keeps its earlier rights: the line offers the composer's own Stop. */
+    turnAction?: 'stop';
 }>;
 
 export type SessionViewPendingQueueAction = 'resume' | 'retry' | 'process_when_online' | 'keep_queued'
@@ -160,6 +162,8 @@ export function resolveSessionViewConnectionStatus(input: Readonly<{
     sessionStatusText: string;
     /** When the turn in progress started (`readSessionTurnStartedAtMs`), the fact every elapsed clock reads. */
     turnStartedAtMs?: number | null;
+    /** The running answer still works with freer rights than the person has chosen since (`activeTurnPermissionV1`). */
+    earlierRights?: Readonly<{ text: string; canStop: boolean }> | null;
     nextRetryAtMs?: number;
     /** Recovery for the Cloud reading refusal shown by the working status. */
     cloudSignInAction?: SessionInstrumentStripLineAction & Readonly<{ detail?: string }>;
@@ -379,9 +383,11 @@ export function resolveSessionViewConnectionStatus(input: Readonly<{
     // Only the ordinary working status turns the ring; a restart, a countdown or a missing sign-in keeps its own line.
     const works = input.sessionStatusState === 'thinking' && statusText === input.sessionStatusText && !restartActive
         && !input.sessionStatusResuming && !retryCountdown && !input.cloudSignInAction;
-    const sinceMs = works ? input.turnStartedAtMs ?? null : null;
+    // It takes the ordinary working words' place while it holds, so the line itself never comes or goes.
+    const earlierRights = works ? input.earlierRights ?? null : null;
+    const sinceMs = works && !earlierRights ? input.turnStartedAtMs ?? null : null;
     // "Working…" reads "Working · 1m 12s" once the time follows it.
-    const leadText = sinceMs === null ? statusText : statusText.replace(/\s*(?:…|\.{3})$/u, '');
+    const leadText = earlierRights ? earlierRights.text : sinceMs === null ? statusText : statusText.replace(/\s*(?:…|\.{3})$/u, '');
     return {
         ...(works ? { working: { word: leadText, sinceMs } } : {}),
         // The queue's size rides the ordinary status. A restart or failed switch keeps its own words,
@@ -392,7 +398,8 @@ export function resolveSessionViewConnectionStatus(input: Readonly<{
             nextRetryAtMs: input.nextRetryAtMs,
             ...(statusDetails.length ? { retryStatusSuffix: ` · ${statusDetails.join(' · ')}` } : {}),
         } : {}),
-        ...((failureText || lastTurnFailureText || wakeOnMessageText || peerPayer) && !restartActive && !input.sessionStatusResuming ? { wrapText: true } : {}),
+        ...(earlierRights?.canStop ? { turnAction: 'stop' as const } : {}),
+        ...((earlierRights || failureText || lastTurnFailureText || wakeOnMessageText || peerPayer) && !restartActive && !input.sessionStatusResuming ? { wrapText: true } : {}),
         ...(failureText && binding?.wrapAction ? { wrapAction: true } : {}),
         ...(!restartActive && input.sessionStatusState === 'thinking' && input.cloudSignInAction
             ? { action: input.cloudSignInAction, ...(input.cloudSignInAction.detail ? { detail: input.cloudSignInAction.detail } : {}) }
