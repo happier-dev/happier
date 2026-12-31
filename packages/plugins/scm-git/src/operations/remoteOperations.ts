@@ -223,7 +223,8 @@ export async function pushGitBranch(input: {
     const { context, request, snapshot, fork } = input;
     if (fork && 'success' in fork) return failure(fork.errorCode ?? SCM_OPERATION_ERROR_CODES.REMOTE_UPSTREAM_REQUIRED, fork.error ?? '');
     const headTarget = fork ?? resolveScmReviewBranchPushTarget(snapshot, request) ?? resolveFollowedBranchPushTarget(snapshot, request);
-    const target = headTarget ?? await resolveTarget(context, request, snapshot, 'push');
+    // The reported effect admits only remote and branch; a fork's target also names its local branch.
+    const target = headTarget ? { remote: headTarget.remote, branch: headTarget.branch } : await resolveTarget(context, request, snapshot, 'push');
     const sourceIsCurrent = !fork || fork.localBranch === snapshot.branch.head;
     const guard = evaluateRemoteMutationPreconditions({ kind: 'push', snapshot, request, hasExplicitRemoteOrBranch: Boolean(fork || request.remote || request.branch), behindAppliesToTarget: sourceIsCurrent && (Boolean(fork) || targetsUpstream(snapshot.branch, target)) });
     if (!guard.ok) return failure(guard.errorCode, guard.error);

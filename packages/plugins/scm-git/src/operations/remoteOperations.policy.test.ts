@@ -147,6 +147,35 @@ describe('Git remote policy at the real repository boundary', { timeout: 30_000 
         });
     });
 
+    it.each(['push', 'publish', 'lost push', 'fetch', 'pull'] as const)('answers a %s of a fork checkout in the format clients accept', async operation => {
+        await withRepository(async ({ cwd, context }) => {
+            const fork = join(cwd, '..', 'fork.git');
+            await git(cwd, 'init', '--bare', '--initial-branch=main', fork);
+            await git(cwd, 'remote', 'add', 'contributor', fork);
+            await git(cwd, 'push', 'contributor', 'main');
+            await git(cwd, 'switch', '-c', 'contributor/main');
+            await git(cwd, 'branch', '--set-upstream-to=refs/remotes/contributor/main');
+            await git(cwd, 'config', 'branch.contributor/main.happierPullRequestBaseRemote', 'origin');
+            await git(cwd, 'commit', '--allow-empty', '-m', 'fork work');
+            const real = createRealGitScmBackendRuntimeServices();
+            const request = { remote: 'contributor', branch: 'main' };
+            const response = await runWithPolicyCommandRunner(async input => {
+                const result = await real.runCommand(input);
+                return operation === 'lost push' && input.args[0] === 'push' ? { ...result, success: false, exitCode: -1, timedOut: true } : result;
+            }, () => operation === 'publish' ? gitRemotePublish({ context, request: {} })
+                : operation === 'fetch' ? gitRemoteFetch({ context, request: { remote: 'contributor' } })
+                    : operation === 'pull' ? gitRemotePull({ context, request }) : gitRemotePush({ context, request }));
+
+            expect(ScmRemoteResponseSchema.safeParse(response).error).toBeUndefined();
+            const reported = { fetch: { kind: 'succeeded' }, pull: { kind: 'succeeded', effect: { kind: 'branch', name: 'contributor/main' } },
+                'lost push': { kind: 'outcome_unknown', reconciliation: { kind: 'remote_ref', ...request } } };
+            expect(response.outcome).toMatchObject(operation === 'push' || operation === 'publish'
+                ? { kind: 'succeeded', effect: { kind: 'remote', ...request } } : reported[operation]);
+            const tip = await git(cwd, 'rev-parse', operation === 'fetch' || operation === 'pull' ? 'main' : 'HEAD');
+            expect(await git(cwd, 'ls-remote', '--heads', 'contributor')).toBe(`${tip}\trefs/heads/main`);
+        });
+    });
+
     it.each(['push', 'publish'] as const)('forwards admitted cancellation to the %s command', async kind => {
         await withRepository(async ({ context }) => {
             const signal = new AbortController().signal;
