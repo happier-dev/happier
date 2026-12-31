@@ -49,7 +49,8 @@ import { GITHUB_SCM_HOSTING_PROVIDER_ID } from '../../../plugins/scm-github/src/
 
 const run = createRunDirs({ runLabel: 'core' });
 const nativeTurnWaitMs = 60_000;
-const journeyTimeoutMs = 480_000;
+// On a full worker, starting the Home and the computer alone took five minutes; the longest journey was not done after ten.
+const journeyTimeoutMs = 900_000;
 const quietIntervalMinutes = 1;
 const quietIntervalMs = quietIntervalMinutes * 60_000;
 
@@ -249,7 +250,12 @@ it('organises two helpers from ordinary Send and takes each saved Task before pr
           if (!pageRunId) throw new Error('The sale-page helper did not expose a Run');
           const inventory = InternalTaskListOutputSchema.parse(await act('tasks.internal.list', {}));
           if (inventory.status !== 'ok') throw new Error('Could not read the Task inventory');
-          expect(inventory.todos).toHaveLength(2);
+          // The second helper's Task gives the first one company: both become parts of one job, the only row at the top.
+          const jobs = inventory.todos.filter(row => row.parentId === undefined);
+          expect(jobs).toEqual([expect.objectContaining({ group: true })]);
+          const parts = inventory.todos.filter(row => row.parentId === jobs[0]!.id);
+          expect(parts).toHaveLength(2);
+          expect(inventory.todos).toHaveLength(3);
           const helperInputs = [
             { runId: pageRunId, prompt: 'Check the spring offer sale page.' },
             { runId, prompt: 'Recommend the spring offer pictures.' },
