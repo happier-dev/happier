@@ -346,7 +346,7 @@ export function useNotificationResponseRouting(params: Readonly<{
                         }) : notice.route;
                     if (!route || cancellation.signal.aborted) return;
                     navigateToNotificationAccount({ ...notice, route, protectedNumberCheck: parsed.protectedNumberCheck },
-                        href => { navigateExplicit(typeof href === 'string' ? href : route); }, navigationIntent);
+                        href => { navigateExplicit(href ?? route); }, navigationIntent);
                 })(), { tag: 'RootLayout.notificationNav.notice' });
                 return;
             }

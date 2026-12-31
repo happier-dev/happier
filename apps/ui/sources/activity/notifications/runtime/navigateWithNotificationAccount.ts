@@ -1,3 +1,4 @@
+import type { Href } from 'expo-router';
 import { AppState, Platform } from 'react-native';
 import { readSessionRouteServerId } from '@/hooks/session/sessionRouteServerScope';
 import { navigateToSession, type SessionNavigationRouter } from '@/hooks/session/useNavigateToSession';
@@ -40,7 +41,7 @@ export function claimNotificationNavigationIntent(): NotificationNavigationInten
 /** Admits the notification's original Home and Account again before navigation. */
 export async function navigateWithNotificationAccount({ target, navigate, refreshAuth, isDisposed, intent: requestedIntent, unavailableMessage }: Readonly<{
     target: NotificationAccountNavigationTarget;
-    navigate: (href?: string,
+    navigate: (href?: Extract<Href, string>,
         options?: Parameters<SessionNavigationRouter['navigate']>[1]) => void;
     refreshAuth: (() => Promise<void>) | null;
     isDisposed: () => boolean;

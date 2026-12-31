@@ -3,7 +3,7 @@ import { sameQualifiedConnectedAccountRef, type ReviewedConnectedAccountV1 } fro
 
 import { useHomeAccountProfiles } from '@/components/account/useHomeAccountProfiles';
 import { useConnectedAccountTargetLabels } from '@/components/settings/connectedServices/account/useConnectedAccountTargetLabel';
-import { formatAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
+import { resolveAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
 import { useProfile } from '@/sync/store/hooks';
 import { t } from '@/text';
 
@@ -16,6 +16,6 @@ export function useWaysAccounts(reviewed: readonly ReviewedConnectedAccountV1[],
         const account = labels[at] ?? serviceName;
         if (ownerAccountId === viewerAccountId) return t('waysToHelp.yours', { account });
         const profile = owners.get(ownerAccountId)?.profile;
-        return profile ? t('waysToHelp.theirs', { account, owner: formatAccountDisplayName(profile) }) : account;
+        return profile ? t('waysToHelp.theirs', { account, owner: resolveAccountDisplayName({ profile, accountId: ownerAccountId }).name }) : account;
     });
 }

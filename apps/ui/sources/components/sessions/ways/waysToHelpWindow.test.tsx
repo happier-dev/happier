@@ -284,6 +284,19 @@ describe('When should I look?', () => {
             inputs: { sessions: [{ sessionId: SESSION, itemId: 'photos' }], sourceReads: [SHOP.sourceRead] }, trigger: { kind: 'schedule', enabled: true, schedule: { kind: 'cron', scheduleExpr: '0 8 * * 4' } } } }]);
     });
 
+    it('names the other Account even when its profile has no name or username', async () => {
+        reviewed = { steps: [nativeRead, scanStep(SHOP, 'sam')] };
+        homes.answer(serverId, 'POST /v1/user/profiles', { body: { users: [
+            { id: 'sam', name: null, firstName: '', lastName: null, avatar: null, username: '',
+                bio: null, badges: [], status: 'none', publicKey: null },
+        ] } });
+        const screen = await openWindow(true);
+        await waitForHomeGovernance(() => {
+            const account = screen.findByTestId(`${placeOf(SHOP)}.account`);
+            expect(account && screen.getTextContent(account)).toContain(t('accountDisplay.unnamed'));
+        });
+    });
+
     it('asks again what it may read once a place is left out', async () => {
         reviewed = { steps: [nativeRead] };
         const screen = await openWindow(true);

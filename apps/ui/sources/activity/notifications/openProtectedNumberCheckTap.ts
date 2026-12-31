@@ -11,7 +11,7 @@ export async function openProtectedNumberCheckTap(
     { check, data }: ProtectedNumberCheckTap,
     serverId: string,
     credentials: AuthCredentials,
-): Promise<string | null> {
+): Promise<ReturnType<typeof buildNumberCheckHref> | null> {
     let selfWrappingKey: Uint8Array | null = null;
     try {
         selfWrappingKey = deriveAccountNoticeSelfWrappingKeyFromCredentials(credentials, true);
