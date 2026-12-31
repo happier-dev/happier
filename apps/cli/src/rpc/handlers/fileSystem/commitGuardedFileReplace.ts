@@ -7,7 +7,8 @@ import type { FilesystemWriteGuardErrorCode } from '@happier-dev/protocol/action
 import { moveFileWithCrossDeviceFallback, type MoveFileOperations } from '@/utils/fs/moveFileWithCrossDeviceFallback';
 import { renameWithWindowsRetries, writeFileAtomically } from '@/utils/fs/writeJsonAtomic';
 
-type GuardedFileReplaceFailure = Readonly<{ success: false; error: string; errorCode: FilesystemWriteGuardErrorCode | 'file_replace_failed' | 'filesystem_identity_custody_unavailable' }>;
+type FilePermissionErrorCode = 'EACCES' | 'EPERM' | 'EROFS';
+type GuardedFileReplaceFailure = Readonly<{ success: false; error: string; errorCode: FilesystemWriteGuardErrorCode | 'file_replace_failed' | FilePermissionErrorCode | 'filesystem_identity_custody_unavailable' }>;
 export type GuardedFileReplaceResult =
   | Readonly<{ success: true; hash: string }>
   | GuardedFileReplaceFailure;
@@ -60,6 +61,12 @@ export function checkFileWriteExpectation(path: string, expectation: string | nu
 export type GuardedFileReplaceInput = GuardedFileReplaceOptions & Readonly<{ source: GuardedFileReplaceSource | Readonly<{ kind: 'absent' }> }>;
 
 /** The expectation owner for inline saves, uploaded saves, review reverts and text replacements. */
+/** The file system's own refusal of a write keeps its code, so a save can say why it failed. */
+function readFilePermissionErrorCode(error: unknown): FilePermissionErrorCode | undefined {
+  const code = (error as NodeJS.ErrnoException | undefined)?.code;
+  return code === 'EACCES' || code === 'EPERM' || code === 'EROFS' ? code : undefined;
+}
+
 export function commitGuardedFileReplace(input: GuardedFileReplaceOptions & Readonly<{ source: GuardedFileReplaceSource }>): Promise<GuardedFileReplaceResult>;
 export function commitGuardedFileReplace(input: GuardedFileReplaceOptions & Readonly<{ source: Readonly<{ kind: 'absent' }> }>): Promise<GuardedFileAbsenceResult>;
 export async function commitGuardedFileReplace(input: GuardedFileReplaceOptions & Readonly<{
@@ -128,7 +135,7 @@ export async function commitGuardedFileReplace(input: GuardedFileReplaceOptions 
   } catch (error) {
     return { success: false, errorCode: error instanceof FileWriteGuardError ? error.code
       : error instanceof Error && 'code' in error && error.code === 'filesystem_identity_custody_unavailable'
-        ? error.code : 'file_replace_failed',
+        ? error.code : readFilePermissionErrorCode(error) ?? 'file_replace_failed',
       error: error instanceof Error ? error.message : 'Failed to replace file' };
   }
 }

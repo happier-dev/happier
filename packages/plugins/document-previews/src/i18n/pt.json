@@ -120,6 +120,7 @@
   "plugins.documentPreviews.typing.waiting": "Aguardando aprovação",
   "plugins.documentPreviews.typing.unreachable": "Não salvo: não é possível acessar este arquivo agora",
   "plugins.documentPreviews.typing.notSaved": "Sua mudança não foi salva",
+  "plugins.documentPreviews.typing.readOnly": "Não salvo: este computador não permite alterações aqui",
   "plugins.documentPreviews.typing.savedCopy": "Salvo como {name}",
   "plugins.documentPreviews.typing.whyLocked": "Esta planilha está protegida, por isso nada foi alterado. Quem a protegeu pode desbloqueá-la no Excel.",
   "plugins.documentPreviews.typing.whyFormula": "Este valor é calculado a partir de outras células. Mude essas células.",

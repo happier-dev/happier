@@ -120,6 +120,7 @@
   "plugins.documentPreviews.typing.waiting": "正在等待批准",
   "plugins.documentPreviews.typing.unreachable": "未保存：目前无法访问此文件",
   "plugins.documentPreviews.typing.notSaved": "你的更改未保存",
+  "plugins.documentPreviews.typing.readOnly": "未保存：这台电脑不允许在此处更改",
   "plugins.documentPreviews.typing.savedCopy": "已保存为 {name}",
   "plugins.documentPreviews.typing.whyLocked": "此工作表受保护，因此没有更改任何内容。设置保护的人可以在 Excel 中解除保护。",
   "plugins.documentPreviews.typing.whyFormula": "这是根据其他单元格计算的。请更改那些单元格。",

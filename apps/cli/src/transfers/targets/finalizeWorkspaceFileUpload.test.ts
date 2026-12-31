@@ -86,7 +86,7 @@ describe('finalizeWorkspaceFileUpload', () => {
     const input = await fixture();
     await writeFile(input.destPath, 'original');
     faults.publishPath = input.destPath;
-    expect(await finalizeWorkspaceFileUpload(input)).toMatchObject({ success: false, errorCode: 'file_replace_failed', keepSession: false });
+    expect(await finalizeWorkspaceFileUpload(input)).toMatchObject({ success: false, errorCode: 'EPERM', keepSession: false });
     expect(await readFile(input.destPath, 'utf8')).toBe('original');
     expect(copyFileMock).not.toHaveBeenCalled();
     expect(await readdir(dirname(input.destPath))).toEqual(['file.txt']);

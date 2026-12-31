@@ -120,6 +120,7 @@
   "plugins.documentPreviews.typing.waiting": "正在等待核准",
   "plugins.documentPreviews.typing.unreachable": "未儲存：目前無法存取此檔案",
   "plugins.documentPreviews.typing.notSaved": "你的變更未儲存",
+  "plugins.documentPreviews.typing.readOnly": "未儲存：這台電腦不允許在此處變更",
   "plugins.documentPreviews.typing.savedCopy": "已儲存為 {name}",
   "plugins.documentPreviews.typing.whyLocked": "此工作表受保護，因此沒有變更任何內容。設定保護的人可以在 Excel 中解除保護。",
   "plugins.documentPreviews.typing.whyFormula": "這是根據其他儲存格計算的。請變更那些儲存格。",

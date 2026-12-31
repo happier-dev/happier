@@ -40,7 +40,7 @@ const ACCESS_REFUSED_CODES: ReadonlySet<string> = new Set([
     'project_context_access_denied',
 ]);
 // The Machine's own file system refused the write.
-const PERMISSION_CODES: ReadonlySet<string> = new Set(['permission_denied', 'EACCES', 'EPERM']);
+const PERMISSION_CODES: ReadonlySet<string> = new Set(['permission_denied', 'EACCES', 'EPERM', 'EROFS']);
 // An acknowledgement that never arrived, or a finalize the Machine may have committed: the result is not known.
 const UNCONFIRMED_CODES: ReadonlySet<string> = new Set([
     'outcome_uncertain', 'outcome_unknown', 'action_outcome_unknown', 'approval_execution_outcome_unknown', 'indeterminate',

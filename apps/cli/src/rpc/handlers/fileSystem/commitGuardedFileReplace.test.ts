@@ -135,7 +135,7 @@ describe('commitGuardedFileReplace', () => {
     await chmod(path, 0o444);
     await expect(writeFile(path, 'mine')).rejects.toMatchObject({ code: 'EACCES' });
     expect(await commitGuardedFileReplace({ destPath: path, expectation: hash('before'), source: { kind: 'bytes', bytes: Buffer.from('mine') } }))
-      .toMatchObject({ success: false, errorCode: 'file_replace_failed' });
+      .toMatchObject({ success: false, errorCode: 'EACCES' });
     expect(await readFile(path, 'utf8')).toBe('before');
     expect(await readdir(root)).toEqual(['file']);
   });

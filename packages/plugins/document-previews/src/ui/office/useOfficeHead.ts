@@ -22,7 +22,8 @@ export function useOfficeHead(
         : state.phase.kind === 'saving' ? 'saving'
         : state.phase.kind !== 'ready' && hasTypingSeat(state) ? 'asks'
         : state.editing ? 'editing' : 'view';
-    const unsaved = (mode === 'editing' || mode === 'saving') && !!state?.drafts.length;
+    // The words are in no file until they are saved, also while a card asks what to do with them.
+    const unsaved = (mode === 'editing' || mode === 'saving' || mode === 'asks') && !!state?.drafts.length;
     const canFind = mode === 'view' && openFind !== undefined;
     const canEdit = mode === 'view' && state !== null && !computerAway;
     const offered = mode === 'view' || mode === 'asks' ? rows : undefined;

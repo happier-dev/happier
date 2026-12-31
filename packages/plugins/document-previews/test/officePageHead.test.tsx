@@ -196,6 +196,34 @@ it('says so where somebody types when the device has no room for the newest word
     await vi.waitFor(() => expect(page.element('office-typing-changed')?.textContent).toContain(lost));
 });
 
+it('says why a save was refused, offers what helps first, and still names the words unsaved', async () => {
+    const file = fileFixture();
+    const setHead = vi.fn(async (_head: HostedFileHead | null) => {});
+    let receive: ((press: HostedFileHeadPress) => void) | undefined;
+    const page = await file.open({ setHead, onHeadPress: async listener => { receive = listener; return { dispose() {} }; } });
+    await vi.waitFor(() => expect(setHead).toHaveBeenLastCalledWith(expect.objectContaining({ mode: 'view', edit: true })));
+    await act(async () => { receive!({ press: 'edit' }); });
+    await file.select();
+    await page.type('19');
+    const answers = () => [...page.element('office-typing-refused')!.querySelectorAll('[role="button"], button')].map(button => button.textContent);
+
+    file.saveOpenableContent.mockResolvedValueOnce({ status: 'unavailable' });
+    await act(async () => { receive!({ press: 'save' }); });
+    await vi.waitFor(() => expect(page.element('office-typing-refused')?.textContent).toContain('can’t be reached right now'));
+    expect(answers()).toEqual(['Save a copy', 'Try again']);
+    expect(setHead).toHaveBeenLastCalledWith(expect.objectContaining({ mode: 'asks', unsaved: true }));
+
+    file.saveOpenableContent.mockResolvedValueOnce({ status: 'refused', errorCode: 'permission_denied' });
+    await page.press('office-typing-try-again');
+    await vi.waitFor(() => expect(page.element('office-typing-refused')?.textContent).toContain('this computer doesn’t allow changes here'));
+    expect(answers()).toEqual(['Try again', 'Save a copy']);
+
+    file.saveOpenableContent.mockResolvedValueOnce({ status: 'saved', revision: 'workspace-file:1:' + 'a'.repeat(64), name: 'Prices (copy).xlsx' });
+    await page.press('office-typing-save-copy');
+    await vi.waitFor(() => expect(page.element('office-typing-copied')?.textContent).toContain('Prices (copy).xlsx'));
+    expect(setHead.mock.lastCall?.[0]?.unsaved).toBeUndefined();
+});
+
 it("keeps Cancel and Save under the file on a narrow page, so the head has room for the file's name", async () => {
     pageIs('narrow');
     const file = fileFixture();

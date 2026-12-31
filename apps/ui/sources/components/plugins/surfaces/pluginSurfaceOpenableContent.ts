@@ -471,6 +471,19 @@ function openableSaveRefusal(errorCode?: string | null, approvalArtifactId?: str
     };
 }
 
+/** What a page is told about a refused save: the App's own reason, so the page can say why. */
+function saveRefusalForPage(result: OpenableContentSaveResultV1): OpenableContentSaveResultV1 {
+    if (result.status !== 'refused' || result.approvalArtifactId) return result;
+    switch (classifyTransferFailure(result)) {
+        case 'unreachable': case 'carrierUnavailable': case 'carrierInterrupted': case 'targetUnavailable':
+            return { status: 'unavailable' };
+        case 'permission':
+            return { status: 'refused', errorCode: 'permission_denied' };
+        default:
+            return result;
+    }
+}
+
 function appendOpenableCopySuffix(name: string, suffix: string): string {
     const dot = name.lastIndexOf('.');
     return dot > 0 ? `${name.slice(0, dot)}${suffix}${name.slice(dot)}` : `${name}${suffix}`;
@@ -543,7 +556,7 @@ function createWorkspaceOpenableContentSave(input: Readonly<{
             const expectedHash = original === null ? null : readWorkspaceOpenableContentRevisionSha256(original);
             if (expectedHash === undefined) return { status: 'changed' };
             const separator = Math.max(filePath.lastIndexOf('/'), filePath.lastIndexOf('\\'));
-            const folder = filePath.slice(0, separator + 1);
+            let folder = filePath.slice(0, separator + 1);
             const basename = filePath.slice(separator + 1);
             for (let copy = 1; ; copy += 1) {
                 const suffix = copyNameSuffix
@@ -560,6 +573,12 @@ function createWorkspaceOpenableContentSave(input: Readonly<{
                 if (written.success) return saved(bytes.byteLength, written.hash, name);
                 if (name !== undefined && written.errorCode === 'expected_file_absent') continue;
                 if (written.kind === 'conflict') return { status: 'changed' };
+                // A copy beside a file in a read-only folder can't be written: it goes to the top folder instead.
+                if (name !== undefined && folder && !/^([\\/~]|[A-Za-z]:)/.test(folder) && classifyTransferFailure(written) === 'permission') {
+                    folder = '';
+                    copy = 0;
+                    continue;
+                }
                 if (!recovery && classifyTransferFailure(written) !== 'unconfirmed') {
                     return openableSaveRefusal(written.errorCode, written.approvalArtifactId);
                 }
@@ -1029,7 +1048,7 @@ export function createPluginSurfaceOpenableContentHandlers(input: Readonly<{
                 if (!edition?.save) return { status: 'unsupported' };
 
                 const result = OpenableContentSaveResultV1Schema.safeParse(await edition.save(parsed.data, options));
-                return currentOrStale(input.isCurrent) ?? (result.success ? result.data : { status: 'unavailable' });
+                return currentOrStale(input.isCurrent) ?? (result.success ? saveRefusalForPage(result.data) : { status: 'unavailable' });
             },
         } satisfies Pick<PluginSurfaceHostApiHandlers, 'saveOpenableContent'> : {}),
         statOpenableContent: async (request, options): Promise<PluginUiJsonValueV1> => {

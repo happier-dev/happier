@@ -120,6 +120,7 @@
   "plugins.documentPreviews.typing.waiting": "Wartet auf Genehmigung",
   "plugins.documentPreviews.typing.unreachable": "Nicht gespeichert: Diese Datei ist gerade nicht erreichbar",
   "plugins.documentPreviews.typing.notSaved": "Deine Änderung wurde nicht gespeichert",
+  "plugins.documentPreviews.typing.readOnly": "Nicht gespeichert: Dieser Computer lässt hier keine Änderungen zu",
   "plugins.documentPreviews.typing.savedCopy": "Als {name} gespeichert",
   "plugins.documentPreviews.typing.whyLocked": "Dieses Blatt ist geschützt, deshalb wurde nichts geändert. Wer es geschützt hat, kann den Schutz in Excel aufheben.",
   "plugins.documentPreviews.typing.whyFormula": "Dieser Wert wird aus anderen Zellen berechnet. Ändere stattdessen diese.",

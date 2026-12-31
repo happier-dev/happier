@@ -64,6 +64,8 @@ export async function createWorkspaceFileDownloadHarness(options: Readonly<{
     name?: string;
     bytes?: Uint8Array;
     files?: Map<string, Uint8Array>;
+    /** The file system refuses writes under this folder. */
+    readOnlyFolder?: string;
     /** Bytes emitted by the daemon when testing a mismatch with the prepared manifest. */
     servedDownloadBytes?: Uint8Array;
     advertisedDownloadSizeBytes?: number;
@@ -198,6 +200,9 @@ export async function createWorkspaceFileDownloadHarness(options: Readonly<{
         const existing = options.files?.get(path);
         if (options.files && expected !== undefined && (existing ? contentHash(existing) : null) !== expected) {
             return { success: false as const, error: 'File changed', errorCode: existing && expected === null ? 'expected_file_absent' : 'hash_mismatch' };
+        }
+        if (options.readOnlyFolder && path.startsWith(options.readOnlyFolder)) {
+            return { success: false as const, error: 'Permission denied', errorCode: 'EACCES' };
         }
         options.files?.set(path, content);
         return { success: true as const, hash: contentHash(content) };

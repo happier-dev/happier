@@ -120,6 +120,7 @@
   "plugins.documentPreviews.typing.waiting": "S’espera l’aprovació",
   "plugins.documentPreviews.typing.unreachable": "Sense desar: ara mateix no es pot accedir a aquest fitxer",
   "plugins.documentPreviews.typing.notSaved": "El teu canvi no s’ha desat",
+  "plugins.documentPreviews.typing.readOnly": "Sense desar: aquest ordinador no permet canvis aquí",
   "plugins.documentPreviews.typing.savedCopy": "S’ha desat com a {name}",
   "plugins.documentPreviews.typing.whyLocked": "Aquest full està protegit, així que no s’ha canviat res. Qui l’ha protegit el pot desbloquejar a l’Excel.",
   "plugins.documentPreviews.typing.whyFormula": "Això es calcula a partir d’altres cel·les. Canvia aquelles.",

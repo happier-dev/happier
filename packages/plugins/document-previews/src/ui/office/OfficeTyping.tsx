@@ -151,7 +151,9 @@ export function OfficeTypingSeat({ typing, state, narrow, localControls }: Props
     const copy = useDocumentPreviewCopy();
     const hint = useHint(state, narrow);
     const { phase } = state;
-    const saveCopy = <Button testID="office-typing-save-copy" variant="secondary" title={copy('typing.saveCopy')} onPress={() => { void typing.saveCopy(); }} />;
+    // Where the file may not be changed, trying again rarely helps: the copy is the way out.
+    const readOnly = phase.kind === 'refused' && phase.result.status === 'refused' && phase.result.errorCode === 'permission_denied';
+    const saveCopy = <Button testID="office-typing-save-copy" variant={readOnly ? 'primary' : 'secondary'} title={copy('typing.saveCopy')} onPress={() => { void typing.saveCopy(); }} />;
 
     if (phase.kind === 'changed') {
         // The notice over the file already says it; the question comes with the newer file.
@@ -168,9 +170,10 @@ export function OfficeTypingSeat({ typing, state, narrow, localControls }: Props
     if (phase.kind === 'refused') {
         const waiting = phase.result.status === 'refused' && phase.result.approvalArtifactId !== undefined;
         return <Card kind="refused" small={copy(state.onlyHere ? 'typing.notKept' : 'typing.kept')}
-            line={copy(waiting ? 'typing.waiting' : phase.result.status === 'unavailable' ? 'typing.unreachable' : 'typing.notSaved')}>
-            {state.noCopy ? null : saveCopy}
-            {waiting ? null : <Button testID="office-typing-try-again" title={copy('typing.tryAgain')} onPress={() => { void typing.save(); }} />}
+            line={copy(waiting ? 'typing.waiting' : phase.result.status === 'unavailable' ? 'typing.unreachable' : readOnly ? 'typing.readOnly' : 'typing.notSaved')}>
+            {readOnly || state.noCopy ? null : saveCopy}
+            {waiting ? null : <Button testID="office-typing-try-again" variant={readOnly && !state.noCopy ? 'secondary' : 'primary'} title={copy('typing.tryAgain')} onPress={() => { void typing.save(); }} />}
+            {readOnly && !state.noCopy ? saveCopy : null}
         </Card>;
     }
     if (phase.kind === 'saved' && phase.broken) {

@@ -120,6 +120,7 @@
   "plugins.documentPreviews.typing.waiting": "In attesa di approvazione",
   "plugins.documentPreviews.typing.unreachable": "Non salvato: al momento questo file non è raggiungibile",
   "plugins.documentPreviews.typing.notSaved": "La tua modifica non è stata salvata",
+  "plugins.documentPreviews.typing.readOnly": "Non salvato: questo computer non consente modifiche qui",
   "plugins.documentPreviews.typing.savedCopy": "Salvato come {name}",
   "plugins.documentPreviews.typing.whyLocked": "Questo foglio è protetto, quindi non è cambiato nulla. Chi l’ha protetto può sbloccarlo in Excel.",
   "plugins.documentPreviews.typing.whyFormula": "Questo valore è calcolato da altre celle. Cambia quelle.",

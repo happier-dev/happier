@@ -120,6 +120,7 @@
   "plugins.documentPreviews.typing.waiting": "Esperando aprobación",
   "plugins.documentPreviews.typing.unreachable": "Sin guardar: no se puede acceder a este archivo en este momento",
   "plugins.documentPreviews.typing.notSaved": "Tu cambio no se guardó",
+  "plugins.documentPreviews.typing.readOnly": "Sin guardar: este ordenador no permite cambios aquí",
   "plugins.documentPreviews.typing.savedCopy": "Guardado como {name}",
   "plugins.documentPreviews.typing.whyLocked": "Esta hoja está protegida, así que no se cambió nada. Quien la protegió puede desbloquearla en Excel.",
   "plugins.documentPreviews.typing.whyFormula": "Esto se calcula a partir de otras celdas. Cambia esas en su lugar.",

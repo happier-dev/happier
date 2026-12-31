@@ -436,6 +436,22 @@ it('saves inline bytes and creates a uniquely named copy without displacing its 
     expect(harness.uploads).toEqual([]);
 });
 
+it('says that a read-only file may not be changed, and puts its copy into the top folder', async () => {
+    const locked = '/repo/locked/selected.docx';
+    const files = new Map([[locked, fileBytes('original')], ['/repo/selected (copy).docx', fileBytes('sibling')]]);
+    harness = await createWorkspaceFileDownloadHarness({ files, readOnlyFolder: '/repo/locked/' });
+    const save = await openTestWorkspaceFile(harness.scope, 'locked/selected.docx');
+    await expect(save('aGVsbG8=')).resolves.toEqual({ status: 'refused', errorCode: 'permission_denied' });
+    await expect(save('aGVsbG8=', 'copy')).resolves.toMatchObject({ status: 'saved', name: 'selected (copy 2).docx' });
+    expect(files.get(locked)).toEqual(fileBytes('original'));
+    expect(files.get('/repo/selected (copy 2).docx')).toEqual(fileBytes('hello'));
+
+    harness.reset();
+    harness = await createWorkspaceFileDownloadHarness({ files: new Map([[locked, fileBytes('original')]]), readOnlyFolder: '/repo/' });
+    const nowhere = await openTestWorkspaceFile(harness.scope, 'locked/selected.docx');
+    await expect(nowhere('aGVsbG8=', 'copy')).resolves.toEqual({ status: 'refused', errorCode: 'permission_denied' });
+});
+
 it('creates separate copies when two pages choose the same Workspace sibling', async () => {
     const files = new Map([[selectedPath, fileBytes('original')]]);
     harness = await createWorkspaceFileDownloadHarness({ files });
