@@ -3,6 +3,10 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { bigQueryEngine } from '../../../../database-bigquery/src/connection.js';
+import { clickHouseEngine } from '../../../../database-clickhouse/src/connection.js';
+import { duckDbEngine } from '../../../../database-duckdb/src/connection.js';
+import { seedDuckDbFixture } from '../../../../database-duckdb/test-support/nativeFixture.js';
 import { act, cloneElement, isValidElement, Profiler, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -14,6 +18,8 @@ import {
   computeSha256HexDigest,
   PluginError,
   type JsonValue,
+  type DatabaseEnginesServiceV1,
+  type PluginDatabaseEngineDefinitionV1,
 } from '@happier-dev/plugin-sdk';
 import { DATABASE_STATEMENT_RUN_ACTION_ID_V1, DatabaseCapabilityV1Schema, type DatabaseDescriptorV1 } from '@happier-dev/plugin-sdk/database';
 import { databaseActionLocalIdV1, type ActionsService } from '@happier-dev/plugin-sdk/actions';
@@ -145,10 +151,23 @@ async function daemon(
   setup?: (database: ReturnType<typeof openSqliteDatabaseSync>) => void,
   holdSqliteConnection = false,
   connectionAddress?: string,
+  definition?: PluginDatabaseEngineDefinitionV1,
 ) {
   const contributedEngine = bigQueryManifest.contributes.databaseEngines?.find(engine =>
     connectionAddress?.startsWith(`${engine.id}://`));
-  const databaseEngines = contributedEngine ? {
+  const databaseEngines: DatabaseEnginesServiceV1 = definition ? {
+    ...computerOwnerEngines,
+    list: () => [{ id: definition.declaration.engineId, ...definition.declaration }],
+    async open(engine, input) {
+      expect(engine).toBe(definition.declaration.engineId);
+      const connection = await definition.runtime.open(input);
+      return {
+        engine,
+        execute: (operation, signal) => definition.runtime.execute(connection, operation, signal),
+        close: () => definition.runtime.close(connection),
+      };
+    },
+  } : contributedEngine ? {
     ...computerOwnerEngines,
     list: () => [{ ...contributedEngine, capabilities: contributedEngine.capabilities.map(capability =>
       DatabaseCapabilityV1Schema.parse(capability)) }],
@@ -170,7 +189,7 @@ async function daemon(
   await connectionRows.put(
     {
       ...connectionRef,
-      engine: contributedEngine?.id ?? (connectionAddress ? 'postgresql' : 'sqlite'),
+      engine: definition?.declaration.engineId ?? contributedEngine?.id ?? (connectionAddress ? 'postgresql' : 'sqlite'),
       label: 'billing_dev',
       savedSecretRef: 'opaque-ref',
       placement: 'machine',
@@ -308,7 +327,7 @@ async function daemon(
     signal.throwIfAborted();
     const resource = kit.registration('resources', DATABASE_CONNECTION_RESOURCE_ID_V1);
     if (!resource?.createProducer) throw new Error('Expected the Workbench connection producer');
-    const context = createTestResourceInvocationContext({ databaseEngines: computerOwnerEngines,
+    const context = createTestResourceInvocationContext({ databaseEngines,
       ...ownerCall, signal, secrets, accountStorage: account, daemonStorage: storage.daemon, resources,
       context: { kind: 'surface', mountInstanceKey: consoleMountId, launchInput: launchInput ?? null },
     });
@@ -1249,6 +1268,176 @@ describe('saved queries in the Console', () => {
     expect(console.execution.get('run').result).toMatchObject({
       ok: true, results: [{ rows: [{ cells: [{ type: 'text', value: '' }, { type: 'text', value: 'south' }] }] }],
     });
+  });
+
+  it.skipIf(!process.env.HAPPIER_TEST_NATIVE_CLICKHOUSE_URL)('explains positional refusal and runs the suggested ClickHouse form', async () => {
+    const address = process.env.HAPPIER_TEST_NATIVE_CLICKHOUSE_URL!;
+    const remote = await daemon(undefined, true, address, clickHouseEngine);
+    const { control, instance, targetKey } = await mountConsole({
+      sql: 'SELECT toInt64(7) AS answer', remote, holdSqliteConnection: true,
+      descriptor: { ...connectionDescriptor(), engine: 'clickhouse' },
+    });
+    const sql = 'SELECT toInt64(?) AS answer';
+    const value = { type: 'integer', value: '7' } as const;
+    await expect(remote.invoke(databaseActionLocalIdV1(DATABASE_STATEMENT_RUN_ACTION_ID_V1), {
+      operation: 'statement.run', mode: 'read', target: { kind: 'connection', ...connectionRef },
+      statement: { sql, parameters: [value] },
+    })).resolves.toMatchObject({ ok: false,
+      code: 'database_operation_unavailable',
+      reason: expect.stringContaining('without positional parameters'),
+    });
+    await act(async () => control.press('Run'));
+    await settle();
+    expect(instance.console(targetKey).execution.get('run').result).toMatchObject({
+      ok: true, results: [{ rows: [{ cells: [value] }] }],
+    });
+  });
+
+  it.each(['duckdb', 'bigquery'] as const)('runs a typed saved %s question through its provider', async (engine) => {
+    const requests: unknown[] = [];
+    let address = 'bigquery://fixture@fixture-project?location=EU';
+    if (engine === 'duckdb') {
+      const directory = await mkdtemp(join(tmpdir(), 'dbw-duckdb-journey-'));
+      cleanups.push(() => rm(directory, { recursive: true, force: true }));
+      const file = join(directory, 'owned.duckdb');
+      await seedDuckDbFixture(file);
+      address = pathToFileURL(file).href.replace(/^file:/, 'duckdb:');
+    } else {
+      vi.stubGlobal('fetch', async (url: URL, init: RequestInit) => {
+        expect(url.origin).toBe('https://bigquery.googleapis.com');
+        if (url.pathname.endsWith('/jobs') && init.method === 'POST') {
+          const body = JSON.parse(String(init.body));
+          if (body.configuration?.dryRun) return Response.json({ statistics: { query: { statementType: "SELECT" } } });
+          requests.push(body);
+          return Response.json({ error: { errors: [{ reason: 'bytesBilledLimitExceeded' }] } }, { status: 400 });
+        }
+        throw new Error('Unexpected BigQuery request');
+      });
+      cleanups.push(async () => { vi.unstubAllGlobals(); });
+    }
+    const remote = await daemon(undefined, true, address, engine === 'duckdb' ? duckDbEngine : bigQueryEngine);
+    const { control, instance, targetKey } = await mountConsole({
+      sql: '', remote, holdSqliteConnection: true,
+      descriptor: { ...connectionDescriptor(), engine },
+    });
+    const console = instance.console(targetKey);
+    const integer = (value: string) => ({ type: 'integer', value } as const);
+    const expected = (sql: string, value: string, result: unknown, moved = false) => {
+      if (engine === 'bigquery') {
+        expect(requests.splice(0)).toMatchObject([{ configuration: { query: {
+          query: sql, parameterMode: 'POSITIONAL',
+          queryParameters: [{ parameterType: { type: 'INT64' }, parameterValue: { value } }],
+        } } }]);
+      } else {
+        expect(result).toMatchObject({ ok: true, results: [{ rows: [{ cells: [
+          ...(moved ? [integer('1')] : []), integer(value),
+        ] }] }] });
+      }
+    };
+    const run = (input: JsonValue) => remote.invoke(databaseActionLocalIdV1(DATABASE_STATEMENT_RUN_ACTION_ID_V1), input);
+    const read = SavedDatabaseQueryReadResultV1Schema;
+    const ref = ({ ownerAccountId, rowId, revision }: ReturnType<typeof read.parse>) => ({ ownerAccountId, rowId, revision });
+    const save = async (sql: string, value: string, editing?: ReturnType<typeof ref>) => read.parse(await remote.invoke(
+      SAVED_DATABASE_QUERY_SAVE_ACTION_LOCAL_ID_V1, {
+        label: 'Typed question', connectionRef, sql, parameters: [{ name: '?1', defaultValue: integer(value) }],
+        ...(editing ? { previous: editing } : {}),
+      },
+    ));
+    const reopenAndRun = async (query: ReturnType<typeof read.parse>) => {
+      await act(async () => console.newQuery());
+      const saved = read.parse(await remote.invoke(SAVED_DATABASE_QUERY_READ_ACTION_LOCAL_ID_V1, ref(query)));
+      const sql = saved.sql;
+      if (sql === undefined) throw new Error('Expected the saved SQL');
+      await act(async () => console.openSaved({ ...saved, sql }));
+      await settle();
+      await act(async () => control.press('Run'));
+      await settle();
+      return console.execution.get('run').result;
+    };
+    // These contributed dialects do not expose positional parameter fields in the Console.
+    // Send the typed inputs via the same Actions that serve the Workbench.
+    const sql = engine === 'duckdb' ? 'SELECT CAST(? AS BIGINT) AS answer' : 'SELECT ? AS answer';
+    await act(async () => console.setText(sql));
+    expected(sql, '7', await run({ operation: 'statement.run', mode: 'read', target: { kind: 'connection', ...connectionRef }, statement: { sql, parameters: [integer('7')] } }));
+    const saved = await save(sql, '7');
+    expected(sql, '7', await reopenAndRun(saved));
+    expected(sql, '9', await run({ operation: 'statement.run', mode: 'read', savedQuery: ref(saved), parameters: [integer('9')] }));
+    const movedSql = sql.replace('SELECT ', 'SELECT 1 AS marker, ');
+    await act(async () => console.setText(movedSql));
+    const moved = await save(movedSql, '9', ref(saved));
+    expect(moved.revision).toBe(saved.revision + 1);
+    expected(movedSql, '9', await reopenAndRun(moved), true);
+  });
+
+  it.each([
+    { engine: 'sqlite', address: undefined, placeholder: '?1', expression: '?1' },
+    ...(process.env.HAPPIER_TEST_NATIVE_POSTGRES_URL ? [{
+      engine: 'postgresql', address: process.env.HAPPIER_TEST_NATIVE_POSTGRES_URL,
+      placeholder: '$1', expression: '$1::bigint',
+    }] : []),
+  ] as const)('runs, saves and reopens a typed $engine question, including a moved and cleared parameter', async ({ engine, address, placeholder, expression }) => {
+    const remote = await daemon(undefined, true, address);
+    const { control, page, instance, targetKey } = await mountConsole({
+      sql: '', remote, holdSqliteConnection: true, descriptor: { ...connectionDescriptor(), engine },
+    });
+    const console = instance.console(targetKey);
+    const run = async () => {
+      await act(async () => control.press('Run'));
+      await settle();
+      return console.execution.get('run');
+    };
+    const expectValue = async (value: string, moved = false) => {
+      expect((await run()).result).toMatchObject({
+        ok: true, results: [{ rows: [{ cells: [
+          ...(moved ? [{ type: 'integer', value: '1' }] : []),
+          { type: 'integer', value },
+        ] }] }],
+      });
+    };
+    const save = async (first = false) => {
+      await page.press(await page.getByRole('button', { name: 'Save query' }));
+      await settle();
+      if (first) await act(async () => typeInto('Name', 'Typed question'));
+      await act(async () => control.press('Save query'));
+      await settle();
+      return SavedDatabaseQueryReadResultV1Schema.parse(console.saved.get('saved'));
+    };
+    const reopen = async ({ ownerAccountId, rowId, revision }: Awaited<ReturnType<typeof save>>) => {
+      await act(async () => console.newQuery());
+      const query = SavedDatabaseQueryReadResultV1Schema.parse(await remote.invoke(
+        SAVED_DATABASE_QUERY_READ_ACTION_LOCAL_ID_V1, { ownerAccountId, rowId, revision },
+      ));
+      if (query.sql === undefined) throw new Error('Expected the saved SQL');
+      const sql = query.sql;
+      await act(async () => console.openSaved({ ...query, sql }));
+      await settle();
+    };
+
+    await act(async () => {
+      await console.setText(`SELECT ${expression} AS answer`);
+      console.setStatementInputs(0, [{ type: 'integer', text: '7' }]);
+    });
+    await expectValue('7');
+    const first = await save(true);
+    await reopen(first);
+    await expectValue('7');
+    await act(async () => typeInto(`Value of ${placeholder}`, '9'));
+    await expectValue('9');
+
+    await act(async () => console.setText(`SELECT 1 AS marker, ${expression} AS answer`));
+    await settle();
+    const moved = await save();
+    await reopen(moved);
+    await expectValue('9', true);
+
+    await act(async () => console.setText(`SELECT 1 AS marker, ${expression} AS cleared_answer`));
+    await settle();
+    await act(async () => typeInto(`Value of ${placeholder}`, ''));
+    expect((await run()).error?.code).toBe('invalid_parameters');
+    const cleared = await save();
+    expect(cleared.parameters).toEqual([{ name: placeholder }]);
+    await reopen(cleared);
+    expect((await run()).error?.code).toBe('database_saved_query_parameter_missing');
   });
 
   it('keeps the saved default when editing the statement around an unchanged parameter', async () => {

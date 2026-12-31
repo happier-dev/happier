@@ -24,9 +24,8 @@ import { projectConsoleBindSlots, selectConsoleStatements, tryReadConsoleStateme
 import { parameterInput, readConsoleParameter, type ConsoleParameterInput, type ConsoleParameterInputs } from './consoleParameters.js';
 import { databaseActionSettlement } from './actionSettlement.js';
 import { workbenchTargetKey } from '../targetIdentity.js';
-import { nativeStatementParameters } from '../statementParameters.js';
+import { nativeStatementParameters, savedQueryParameterKey } from '../statementParameters.js';
 import { matchesSavedQuerySql, savedQueryRef, type SavedQuery } from './savedQueries.js';
-import { savedQueryParameterKey } from '../statementParameters.js';
 
 type ConsoleReadRequest = DatabaseReadStatementInputV1 | DatabaseStatementReadSavedQueryInputV1;
 
@@ -199,23 +198,45 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string,
         }
         return inputs;
     }
+    function projectSavedParameterDefinitions(held: SavedQuery, savedSql: string, current: ReturnType<typeof statementLayout>) {
+        const { engine, sql, layout, lastReadable } = current;
+        const original = savedSql === sql ? layout
+            : savedSql === lastReadable?.sql ? lastReadable.layout
+            : tryReadConsoleStatementLayout(savedSql, engine);
+        return new Map(original?.[0]?.parameterSlots.map((slot, position) =>
+            [savedQueryParameterKey(slot, engine), held.parameters[position]]));
+    }
+    let savedProjection: {
+        query: SavedQuery;
+        engine: string;
+        definitions: ReturnType<typeof projectSavedParameterDefinitions>;
+    } | undefined;
+    function savedParameterDefinitions() {
+        const held = saved.get('saved');
+        if (held?.sql === undefined || held.parameters.length === 0) return undefined;
+        const current = statementLayout();
+        if (savedProjection?.query !== held || savedProjection.engine !== current.engine) {
+            savedProjection = { query: held, engine: current.engine, definitions: projectSavedParameterDefinitions(held, held.sql, current) };
+        }
+        return savedProjection.definitions;
+    }
+    type ProjectedSlot = ReturnType<typeof projectConsoleBindSlots>['slots'][number] & Readonly<{ savedDefault?: DatabaseValueV1 }>;
     function selectedStatements(mode: ConsoleExecution['mode'], includeSavedOperand = false) {
         const { sql, engine, layout } = statementLayout();
         const selected = selection.get('selection');
         const held = saved.get('saved');
+        const definitions = mode === 'read' && layout.length === 1 ? savedParameterDefinitions() : undefined;
         return selectConsoleStatements(sql, selected, mode, () => layout).map(statement => {
             const { slots, unmatched } = projectConsoleBindSlots(statement, engine, layout);
             const savedQuery = mode === 'read' && (includeSavedOperand || slots.length > 0)
                 && held && matchesSavedQuerySql(held, sql)
                 && (selected.start === selected.end || matchesSavedQuerySql(held, statement.sql))
                 ? held : null;
-            return {
-                ...statement, unmatched, savedQuery,
-                slots: savedQuery ? slots.map((slot, position) => {
-                    const value = savedQuery.parameters[position]?.defaultValue;
-                    return value ? { ...slot, defaultInput: parameterInput(value) } : slot;
-                }) : slots,
-            };
+            const projectedSlots: readonly ProjectedSlot[] = definitions ? slots.map(slot => {
+                const savedDefault = definitions.get(savedQueryParameterKey(slot, engine))?.defaultValue;
+                return savedDefault ? { ...slot, savedDefault, defaultInput: parameterInput(savedDefault) } : slot;
+            }) : slots;
+            return { ...statement, unmatched, savedQuery, slots: projectedSlots };
         });
     }
     function readDemand(target: DatabaseDescriptorV1['target'], signal: AbortSignal) {
@@ -280,7 +301,8 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string,
                         if (savedOperand && !overrides.some(value => value !== undefined)) return { sql: statementSql, parameters: [] };
                         const values: readonly DatabaseValueV1[] = savedQuery
                             ? bindSavedDatabaseQueryParametersV1({ parameters: overrides }, { ...savedQuery, sql: statementSql }).statement.parameters
-                            : overrides.map(value => {
+                            : overrides.map((override, position) => {
+                                const value = override ?? slots[position]!.savedDefault;
                                 if (!value) throw new PluginError({ code: 'invalid_parameters', message: 'missing_parameter_value' });
                                 return value;
                             });
@@ -401,7 +423,7 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string,
     const explain = binding('plan');
     const analyze = binding('analyze');
     return {
-        text, selection, execution, parameterInputs, saved, savedListRevision, selectedStatements, readStatementInputs,
+        text, selection, execution, parameterInputs, saved, savedListRevision, selectedStatements, readStatementInputs, savedParameterDefinitions,
         /** The Console holds one saved query: reading the next one to open ends an earlier read still under way. */
         beginOpening() {
             opening.abort();

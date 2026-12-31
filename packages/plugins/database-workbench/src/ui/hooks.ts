@@ -429,7 +429,8 @@ export function useDatabaseConsoleParameters(targetKey: string, mode: ConsoleExe
                 return statementIndex !== previous.statementIndex || savedQuery !== previous.savedQuery
                     || slots.length !== previous.slots.length
                     || slots.some((slot, index) => slot.index !== previous.slots[index]!.index
-                        || slot.placeholder !== previous.slots[index]!.placeholder);
+                        || slot.placeholder !== previous.slots[index]!.placeholder
+                        || slot.savedDefault !== previous.slots[index]!.savedDefault);
             })) groups = next;
             return groups;
         };

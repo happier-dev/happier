@@ -259,11 +259,7 @@ export function SaveQueryFlow(
   const sql = console.text.get().sql;
   const own = saved ? isOwnSavedQuery(saved) : false;
   const savedSql = own ? saved?.sql : undefined;
-  const savedDefinitions = React.useMemo(() => {
-    if (!saved || savedSql === undefined) return undefined;
-    const slots = readConsoleStatementLayout(savedSql, descriptor.engine)[0]?.parameterSlots;
-    return new Map(slots?.map((slot, position) => [savedQueryParameterKey(slot, descriptor.engine), saved.parameters[position]]));
-  }, [saved, savedSql, descriptor.engine]);
+  const savedDefinitions = own ? console.savedParameterDefinitions() : undefined;
   const [label, setLabel] = React.useState(saved?.label ?? '');
   const [editedDefaults, setEditedDefaults] = React.useState<ConsoleParameterInputs>();
   const [editedNames, setEditedNames] = React.useState<Readonly<Record<number, string>>>({});
@@ -296,12 +292,13 @@ export function SaveQueryFlow(
     shownNames[index] = editedNames[index] ?? (savedName === defaultName ? '' : savedName);
     const retained = previous?.defaultValue;
     const retainedInput = retained && parameterInput(retained);
-    const input = editedDefaults?.[index]
-      ?? (override && (override.type === 'null' || override.text !== '') ? override : retainedInput ?? slot.defaultInput);
+    const edited = editedDefaults?.[index];
+    const input = edited ?? override ?? retainedInput ?? slot.defaultInput;
     shownDefaults[index] = input;
     const hasValue = input.type === 'null' || input.text !== '';
-    const value = hasValue ? readConsoleParameter(input)
-      : retainedInput?.type === input.type && retainedInput.text === '' ? retained : undefined;
+    const isRetainedEmptyText = retainedInput?.type === input.type && retainedInput.text === '';
+    const value = hasValue || (!edited && override) ? readConsoleParameter(input)
+      : isRetainedEmptyText ? retained : undefined;
     invalidDefault ||= hasValue && value === undefined;
     return {
       name: editedNames[index] === undefined ? savedName : editedNames[index].trim() || defaultName,
