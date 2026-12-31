@@ -1184,7 +1184,7 @@ async function insertPreparedAutomationRunTx(params: Readonly<{
                 ...withAdmittedTriggerDefinition(
                     {
                         ...(presetTarget && (!scheduledPreset || managedCreationId)
-                            ? { ...projectAdmittedAutomationRunPresetPlacement(presetTarget, automation.templateVersion, params.admission.presetPoolId),
+                            ? { ...projectAdmittedAutomationPresetPlacement(presetTarget, automation.templateVersion, params.admission.presetPoolId),
                                 ...(privateProvisionPress ? { privateProvisionPress } : {}) }
                             : { kind: 'none', ...(socialBrokerPress ? { socialBrokerPress } : {}) }),
                         ...(params.admission.chartCheckArtifactId ? { chartCheckArtifactId: params.admission.chartCheckArtifactId } : {}),
