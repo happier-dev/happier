@@ -136,11 +136,11 @@ export function isSecondLimitFurther(side: CheckSide, limit: number, secondLimit
 
 /** The message's words around the number the check read; `write` puts the number's token where its language wants it. */
 export function buildCheckMessage(write: (value: string) => string, valueLabel: string,
-    valuePath: readonly (string | number)[] = ['periods', 'last', 'value']): WorkflowActionTextBindingV1 {
+    valuePath: readonly (string | number)[] = ['periods', 'last', 'value']) {
     const value = seriesResult(valuePath);
     const { ref, token } = bindWorkflowValueToken([], value, valueLabel);
     return { kind: 'text', document: { text: write(token), references: [{ kind: MENTION_KIND_V1.workflowInput, ref, label: valueLabel, token }] },
-        input: [value] };
+        input: [value] } satisfies WorkflowActionTextBindingV1;
 }
 
 /** The words exactly as the notice step writes them for one reading. */

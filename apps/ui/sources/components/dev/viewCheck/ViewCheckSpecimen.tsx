@@ -1,6 +1,10 @@
 import * as React from 'react';
 import { View } from 'react-native';
 
+import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
+import type { AutomationScheduleTrigger } from '@happier-dev/protocol/automations/automationTriggerDefinition';
+import type { WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
+
 import { MetricCheckActionsContext, metricCheckListRows, type MetricCheckListRow, type MetricCheckLook } from '@/components/projects/deployments/metricCheckRows';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
@@ -23,6 +27,7 @@ import { ScriptCheckSpecimen } from './ScriptCheckSpecimen';
 
 const DAY = 86_400_000;
 const HOUR = 3_600_000;
+const CHECK_SCHEDULE = { kind: 'cron', scheduleExpr: '0 8 * * *', everyMs: null, timezone: null } satisfies AutomationScheduleTrigger['schedule'];
 const ORDERS = [61, 59, 63, 60, 62, 48, null, 49, 61, 59, 47, 60, 62, 59, 61, 63, 60, 62, 61, 68, 71, 70, 69, 72, 70, 71, 74, 63];
 const SOURCE = { viewRef: { artifactId: 'specimen', revision: { headerVersion: 1, bodyVersion: 1 } }, granularity: 'day' } as const;
 
@@ -89,16 +94,21 @@ function pageRow(scene: string, name: string, nowMs: number, asked: readonly Met
     const metric: MetricCheckRow = { key: 'specimen', automationId: 'specimen', triggerId: 'specimen', name, projectId: null, sourceKind: 'data_view', looker: scene.startsWith('page-now') && !scene.startsWith('page-now-home') ? 'computer' : 'home', nextLookAt: scene.startsWith('page-stopped') ? null : nowMs + DAY, lastValue: { kind: 'unavailable' }, unit: { kind: 'unavailable' },
         limits: sealed ? { kind: 'unavailable' } : { kind: 'available', value: [{ value: 50, direction: 'below' }] }, lastReadingAt: null, canChange: true, setUpBy: null,
         state: scene.endsWith('-paused') ? { kind: 'paused', until: nowMs + 7 * DAY } : scene.startsWith('page-stopped') ? { kind: 'stopped' } : last ? { kind: last.state } : { kind: 'unavailable' },
-        trigger: { kind: 'schedule', schedule: { kind: 'cron', scheduleExpr: '0 8 * * *', everyMs: null } }, destination: { kind: 'data_view', artifactId: 'specimen' } };
+        trigger: { kind: 'schedule', schedule: CHECK_SCHEDULE }, destination: { kind: 'data_view', artifactId: 'specimen' } };
     const look = LOOKS_INTO[scene];
     return metricCheckListRows({ serverId: 'specimen', accountId: 'specimen' }, [metric], new Map([['specimen', readings]]),
         look && new Map([['specimen', { state: look, words: t(LOOK_WORDS[look], { agent: 'Claude' }), route: '' }]]))[0]!;
 }
 
 /** One the Home already makes for the same numbers. */
-const HOME_CHECK = { kind: 'window', looker: 'home', triggerId: 'specimen' as never,
-    set: { automationId: 'specimen', revision: 1, enabled: true, hostedDataViewArtifactId: 'specimen',
-        triggers: [{ id: 'specimen', enabled: true, kind: 'schedule', chartRef: SOURCE.viewRef }] } as never,
+const HOME_CHECK_TRIGGER_ID = AutomationTriggerIdSchema.parse('specimen');
+const HOME_CHECK_SET = {
+    automationId: 'specimen', revision: 1, enabled: true, health: 'available', hostedDataViewArtifactId: 'specimen',
+    triggers: [{ id: HOME_CHECK_TRIGGER_ID, enabled: true, kind: 'schedule', chartRef: SOURCE.viewRef,
+        schedule: { ...CHECK_SCHEDULE, timezone: 'UTC' }, revision: 1, createdAt: 0, updatedAt: 0,
+        nextRunAt: null, triggerDefinitionEnvelope: null }],
+} satisfies WorkflowTriggerSetV1;
+const HOME_CHECK = { kind: 'window', looker: 'home', triggerId: HOME_CHECK_TRIGGER_ID, set: HOME_CHECK_SET,
     value: { side: 'below', limit: 50, care: AT_ONCE, when: { ...defaultCheckSchedule('day'), timezone: 'UTC' } } } satisfies ViewCheckRecord;
 
 /** One of a computer that asks an Agent about each crossing. */
@@ -119,8 +129,7 @@ function Specimen({ scene, name, ...modal }: Readonly<{ scene: string; name: str
 }
 
 const RETIRED_HOME_CHECK = { ...HOME_CHECK, rearm: {},
-    set: { ...HOME_CHECK.set, automationId: 'specimen', revision: 2, enabled: false,
-        triggers: [{ id: 'specimen', enabled: true, kind: 'schedule', chartRef: SOURCE.viewRef, nextRunAt: null }] } as never };
+    set: { ...HOME_CHECK.set, revision: 2, enabled: false } };
 
 /** The window "Tell me when…" with numbers of its own, for looking at each state. Nothing here is saved. */
 export function ViewCheckSpecimen(props: Readonly<{ scene: string; name: string }>) {

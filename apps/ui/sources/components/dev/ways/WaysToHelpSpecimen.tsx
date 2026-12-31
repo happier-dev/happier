@@ -30,6 +30,7 @@ const WAY: WayToHelp = { itemTitle: 'Upload the new product photos', sessionTitl
     observedAtMs: Date.now() - 50 * 60_000, read: null, state: 'open' };
 const UNREAD: WayToHelp = { ...WAY, reason: { kind: 'item_blocked', statusReason: 'usageLimited', sinceMs: WAY.observedAtMs }, read: { pluginId: 'happier.sentry', coverage: 'refused' } };
 const NEXT_THURSDAY = Date.UTC(2027, 0, 7, 7);
+const REPEAT_TIME_ZONE = 'Europe/Amsterdam';
 const WORK = [{ id: 'photos', title: WAY.itemTitle }, { id: 'prices', title: 'Write the prices for the tall vase' }];
 
 type Scene = Readonly<{ kind: WaysToHelpStep['kind']; sentry?: boolean; read?: WaysPlace['read']; session?: true; way?: WayToHelp; why?: 'unchanged' | 'no_work'; work?: number; problem?: string; on?: true; account?: () => string }>;
@@ -92,8 +93,8 @@ export function WaysToHelpSpecimen({ scene }: Readonly<{ scene?: string }>) {
     </View></ScrollView>;
     if (scene === 'rows') return <ScrollView contentContainerStyle={styles.page}><View style={styles.pane}><ItemList><SidePaneInspectorSections>
         <ItemGroup title={t('sessionWork.automationsPane.suggestions')}><WaysToHelpRow onChoose={noop} /></ItemGroup>
-        <ItemGroup title={t('sessionWork.automationsPane.suggestions')}><WaysToHelpRow onChoose={noop} repeating={{ summary: formatTriggerSummary({ kind: 'schedule', schedule: { kind: 'cron', scheduleExpr: '0 8 * * 4', everyMs: null } }),
-            sources: joinList([SESSION, 'Sentry']), on: true, pending: false, timeZone: 'Europe/Amsterdam', nextAt: NEXT_THURSDAY, last: { at: NEXT_THURSDAY - 7 * 86_400_000, title: t('waysToHelp.nothing') }, onToggle: noop, onChange: noop }} /></ItemGroup>
+        <ItemGroup title={t('sessionWork.automationsPane.suggestions')}><WaysToHelpRow onChoose={noop} repeating={{ summary: formatTriggerSummary({ kind: 'schedule', schedule: { kind: 'cron', scheduleExpr: '0 8 * * 4', everyMs: null, timezone: REPEAT_TIME_ZONE } }),
+            sources: joinList([SESSION, 'Sentry']), on: true, pending: false, timeZone: REPEAT_TIME_ZONE, nextAt: NEXT_THURSDAY, last: { at: NEXT_THURSDAY - 7 * 86_400_000, title: t('waysToHelp.nothing') }, onToggle: noop, onChange: noop }} /></ItemGroup>
     </SidePaneInspectorSections></ItemList></View></ScrollView>;
     return <ScrollView contentContainerStyle={styles.page}><View style={styles.row}>
         {Object.entries(SCENES).map(([id, entry]) => <RoundButton key={id} size="small" display="secondary" title={id} onPress={() => open(entry)} />)}

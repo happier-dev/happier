@@ -127,6 +127,8 @@ export type TriggerSummarySource =
     | Pick<AutomationActionTrigger, 'kind' | 'phase' | 'actionIds' | 'mode' | 'onFailure' | 'subject' | 'filter'>
     | AutomationActionConsentTrigger
     | Pick<AutomationScheduleTrigger, 'kind' | 'schedule'>
+    // A schedule can be chosen in the editor before it has a time or interval.
+    | Readonly<{ kind: 'schedule'; schedule: Readonly<{ kind: 'interval'; scheduleExpr: null; everyMs: null }> }>
     | Readonly<{
         kind: 'pluginEvent';
         eventRef: AutomationPluginEventTrigger['eventRef'] | AutomationPluginEventDefinitionTrigger['eventRef']
