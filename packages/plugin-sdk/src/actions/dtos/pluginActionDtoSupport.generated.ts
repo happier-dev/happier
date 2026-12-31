@@ -850,9 +850,13 @@ export type PluginActionWorkflowValueReferenceV1<Input extends boolean = false> 
 }> | Readonly<{
     kind: "metric_series_range";
     granularity: "day" | "hour" | "week" | number;
+} & ({
     seasonality: "hour" | "none" | "weekday" | "weekday_hour";
     previewDays: 30;
-}> | Readonly<{
+} | {
+    seasonality?: undefined;
+    previewDays?: undefined;
+})> | Readonly<{
     kind: "session_context";
     recentTurns: number;
 }> | Readonly<{
@@ -923,9 +927,13 @@ export type PluginActionWorkflowValueReferenceV1<Input extends boolean = false> 
 }> | Readonly<{
     kind: "metric_series_range";
     granularity: "day" | "hour" | "week" | number;
+} & ({
     seasonality: "hour" | "none" | "weekday" | "weekday_hour";
     previewDays: 30;
-}> | Readonly<{
+} | {
+    seasonality?: undefined;
+    previewDays?: undefined;
+})> | Readonly<{
     kind: "session_context";
     recentTurns: number;
 }> | Readonly<{
