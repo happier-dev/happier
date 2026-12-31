@@ -30,7 +30,8 @@ export type BoardReportPdfInput = Readonly<{
 const NOBODY: readonly string[] = Object.freeze([]);
 
 /** Live reads of a mounted document whose first value has not arrived. */
-function hasUnreadData({ document, frozenByPath }: WidgetSnapshotCapture): boolean {
+function hasUnreadData({ document, frozenByPath, documentSourcePending }: WidgetSnapshotCapture): boolean {
+    if (documentSourcePending) return true;
     let reads = 0;
     const pending: unknown[] = [document.root];
     while (pending.length > 0) {
@@ -57,7 +58,7 @@ function readShownReport(input: BoardReportPdfInput): BoardReportSnapshotV1 | nu
     const asOf = new Date().toISOString();
     const widgets = input.widgets.map(({ ref, title, capture }): BoardReportSnapshotV1['widgets'][number] => {
         const shown = capture?.capture();
-        const preview = shown?.readAuthorized
+        const preview = shown?.readAuthorized && !hasUnreadData(shown)
             ? projectWidgetSnapshotPreviewV1({ document: shown.document, frozenByPath: shown.frozenByPath, asOf, provenance: [] }) : null;
         return preview ? { kind: 'snapshot', ref, title, preview } : { kind: 'failure', ref, title, errorCode: 'widget_definition_unavailable' };
     });

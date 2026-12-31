@@ -17,6 +17,8 @@ export type WidgetSnapshotCapture = Readonly<{
     /** False when the read owner withdraws disclosure, even if a preview was already frozen. */
     readAuthorized: boolean;
     current: boolean;
+    /** A live document source has yet to supply its first document. */
+    documentSourcePending?: boolean;
     /** Reads every shown read again (the card's own Retry), so a not-current card can become current. */
     refresh: () => Promise<unknown>;
 }>;

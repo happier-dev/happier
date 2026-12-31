@@ -731,7 +731,7 @@ export function DeclarativePluginSurface(props: Readonly<{
     }> | null;
     /** The whole-document Resource's facts for the exact rendered model. */
     readTablePage?: DeclarativeTablePaging['read'];
-    documentSourceSnapshot?: Readonly<{ current: boolean; readIdentity: object; readAuthorized: boolean; digest?: string; refresh: () => Promise<void> }>;
+    documentSourceSnapshot?: Readonly<{ current: boolean; readIdentity: object; readAuthorized: boolean; pending?: boolean; digest?: string; refresh: () => Promise<void> }>;
     /** Recheck the mounted authority when capture is requested, before disclosure. */
     captureIsCurrent?: () => boolean;
     /**
@@ -795,6 +795,7 @@ export function DeclarativePluginSurface(props: Readonly<{
     const readSnapshot = React.useMemo(() => root ? (): WidgetSnapshotCapture => ({
         document: { version: 1, root },
         frozenByPath: new Map(),
+        documentSourcePending: props.documentSourceSnapshot?.pending,
         digests: props.documentSourceSnapshot?.digest ? [props.documentSourceSnapshot.digest] : [],
         readIdentity: props.documentSourceSnapshot?.readIdentity ?? staticReadIdentity,
         readAuthorized: props.accountLifetime?.isCurrent() === true && props.captureIsCurrent?.() !== false

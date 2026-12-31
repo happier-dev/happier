@@ -68,6 +68,10 @@ function card(shown: WidgetSnapshotCapture | null) {
     return slot;
 }
 
+const loading = () => shown({
+    document: { version: 1, root: { kind: 'stack', children: [] } }, current: false, ...{ documentSourcePending: true },
+});
+
 const shown = (overrides: Partial<WidgetSnapshotCapture> = {}): WidgetSnapshotCapture => ({
     document: { version: 1, root: { kind: 'metric', label: 'Orders', data: { kind: 'value', value: { n: 42 } }, value: { path: ['n'], type: 'number' } } },
     frozenByPath: new Map(), digests: [], readIdentity: 'orders', readAuthorized: true, current: true, refresh: async () => undefined, ...overrides,
@@ -118,7 +122,7 @@ describe('useBoardReportPdf', () => {
 
     it('waits for a widget still loading, names it, and includes it', async () => {
         const { hook, renders, press } = await mount('plain');
-        const late = card(null);
+        const late = card(loading());
         let done: Promise<void> = Promise.resolve();
         await act(async () => { done = press(card(shown()), late); });
         expect(hook.getCurrent().waitingFor).toEqual(['Widget 1']);
@@ -146,7 +150,7 @@ describe('useBoardReportPdf', () => {
     it('saves one PDF when the person presses the rendered Download PDF control again while waiting', async () => {
         const { credentials, renders } = await serveReportHome('plain');
         const board = createWorkBoardV1({ id: 'b1', name: 'Sales' });
-        const widgets = [card(shown()), card(null)].map((capture, index) => ({
+        const widgets = [card(shown()), card(loading())].map((capture, index) => ({
             ref: { ...ref, instanceId: `w${index}` }, title: `Widget ${index}`, capture,
         }));
         const close = vi.fn();

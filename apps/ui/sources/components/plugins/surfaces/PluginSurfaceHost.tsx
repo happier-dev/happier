@@ -752,6 +752,7 @@ function DeclarativePluginSurfaceDocumentContent(
         // LKG until a complete dynamic document is atomically adopted.
         hasRetainedContent: true,
     });
+    const documentSourcePending = document.presentation === 'initialLoading';
     return (
         <DeclarativePluginSurface
             environment={props.presentationEnvironment}
@@ -790,7 +791,9 @@ function DeclarativePluginSurfaceDocumentContent(
             }}
             readTablePage={document.readPage}
             documentSourceSnapshot={{ current: document.presentation === 'fresh', readIdentity: document.readIdentity,
-                readAuthorized: document.readAuthorized, digest: document.digest, refresh: document.refresh }}
+                readAuthorized: document.readAuthorized && (document.digest !== undefined || documentSourcePending
+                    || !isEmptyDeclarativeDocumentPlaceholder(props.staticModel)),
+                pending: documentSourcePending, digest: document.digest, refresh: document.refresh }}
             captureIsCurrent={props.controller.isCurrent}
             renderTargetedSurface={props.renderTargetedSurface}
             reportUnsupportedNestedTargetedSurface={props.reportUnsupportedNestedTargetedSurface}
