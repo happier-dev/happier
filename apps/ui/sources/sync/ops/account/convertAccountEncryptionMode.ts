@@ -576,6 +576,7 @@ export async function convertAccountEncryptionMode(params: Readonly<{
             requireCurrentScope();
             return entered;
         };
+        let completedLegacyCredentials: AuthCredentials | undefined;
         let preparedE2eeKey: Awaited<ReturnType<typeof prepareAccountEncryptionMigrateToE2eeKey>> | null = null;
         if (expectedAudience) {
             if (isLegacyAuthCredentials(credentials) && credentials.recoveryLocator && holdsReplacedAccountKeys(credentials)) {
@@ -611,17 +612,23 @@ export async function convertAccountEncryptionMode(params: Readonly<{
                     locator: recoveryLocator, secret: temporaryRecoverySecret, assertCurrent: requireCurrentScope,
                 }, response.enrollment);
                 try {
-                    // The linked device keeps its sign-in. These credentials are only for building the conversion.
                     let conversionCredentials = credentials;
-                    if (!isLegacyAuthCredentials(credentials)) {
-                        const legacyContentKey = await deriveLegacyAccountContentKey(originalSecret);
+                    const legacy = isLegacyAuthCredentials(credentials) ? credentials : undefined;
+                    if (!legacy?.legacyContentKey) {
+                        const originalContentKey = await deriveLegacyAccountContentKey(originalSecret);
                         try {
-                            conversionCredentials = { token: credentials.token,
-                                secret: encodeBase64(temporaryRecoverySecret, 'base64url'),
-                                recoveryLocator: encodeBase64(recoveryLocator, 'base64url'),
-                                legacyContentKey: encodeBase64(legacyContentKey, 'base64url'),
-                            };
-                        } finally { legacyContentKey.fill(0); }
+                            const legacyContentKey = encodeBase64(originalContentKey, 'base64url');
+                            if (legacy) {
+                                conversionCredentials = completedLegacyCredentials = { ...legacy, legacyContentKey };
+                            } else {
+                                // A linked device keeps its sign-in. The entered key only prepares the conversion.
+                                conversionCredentials = { token: credentials.token,
+                                    secret: encodeBase64(temporaryRecoverySecret, 'base64url'),
+                                    recoveryLocator: encodeBase64(recoveryLocator, 'base64url'),
+                                    legacyContentKey,
+                                };
+                            }
+                        } finally { originalContentKey.fill(0); }
                     }
                     preparedE2eeKey = await prepareAccountEncryptionMigrateToE2eeKey({
                         ...keyParams, credentials: conversionCredentials, recoverySecret: originalSecret,
@@ -1303,7 +1310,8 @@ export async function convertAccountEncryptionMode(params: Readonly<{
         // leaves the downgrade lock, whose in-place action reclassifies.
         const persistCustody = async () => {
             await persistAccountE2eeMaterialCustody({
-                credentials,
+                credentials: completedLegacyCredentials ?? credentials,
+                expectedCredentials: credentials,
                 custody: targetCustody,
                 ...(committedOffAtMs !== undefined ? { encryptionOffAtMs: committedOffAtMs } : {}),
                 captured,

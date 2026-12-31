@@ -348,11 +348,14 @@ fence. A request authenticated before rotation cannot commit under its retired
 epoch, even when the Settings version still matches. Composed Settings writes
 use the same check.
 
-After rotation, explicit browser password and recovery-key sign-in use the
-ordinary Home token to verify and open the signed recovery history. The client
-retains its original Account content key for existing identifiers and Directory
-labels. The successor X-Wing
-binding remains current for protected writes. With the protected writer active,
+After rotation, explicit browser password and recovery-key sign-in to an
+encrypted Account use the ordinary Home token to verify and open the signed
+recovery history. A Recovery Key sign-in to a Plain Account can defer this read
+until the device turns encryption on or opens the re-encrypted Account. If the
+history is unavailable when opening, the device keeps its sign-in and can retry.
+The client retains its original Account content key for existing identifiers
+and Directory labels. The successor X-Wing binding remains current for
+protected writes. With the protected writer active,
 Session grants, Discussion creation grants and shared resource envelope commits
 reject new classical envelopes addressed to a rotated Account.
 Recovery rotation persists the proof and encrypted history capsule together.

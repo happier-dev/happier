@@ -11,6 +11,8 @@ import {
     readAccountE2eeCustody,
     type AuthCredentials,
 } from '@/auth/storage/tokenStorage';
+import { readOriginalRecoveryContentKey } from '@/auth/encryption/readOriginalRecoveryContentKey';
+import { decodeBase64 } from '@/encryption/base64';
 import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
 import { retainsObservedHomeCredential, subscribeHomeCredentialChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import {
@@ -321,7 +323,7 @@ export async function resolveScopedAccountEncryption(params: Readonly<{
                         } : {}),
                         signingKeyFingerprint, rotatedContentKeyFingerprint: contentKeyFingerprint }),
                 });
-                return { encryption, isCurrent };
+                return { encryption, isCurrent, profile, homeId };
             };
             if (identity.mode === 'plain') {
                 if (readAccountE2eeCustody(material) !== 'historical') return null;
@@ -343,10 +345,37 @@ export async function resolveScopedAccountEncryption(params: Readonly<{
             }
             const rotatedContentKeyFingerprint = identity.rotatedContentKeyFingerprint;
             let encryption: Encryption;
+            let legacyContentKey: string | undefined;
             if (rotatedContentKeyFingerprint) {
                 const rotated = await createRotatedEncryption({ contentKeyFingerprint: rotatedContentKeyFingerprint,
                     signingKeyFingerprint: identity.signingKeyFingerprint });
                 encryption = rotated.encryption;
+                if (isLegacyAuthCredentials(material) && material.recoveryLocator && !material.legacyContentKey) {
+                    const { isCurrent, profile, homeId } = rotated;
+                    const secret = decodeBase64(material.secret, 'base64url');
+                    const assertCurrent = () => {
+                        params.onAdmission?.signal?.throwIfAborted();
+                        if (!isCurrent()) throw new AccountEncryptionMaterialUnavailableError('Captured Account encryption material was retired');
+                    };
+                    try {
+                        // This read can fail while the sign-in itself is still valid.
+                        const transport = createCapturedServerReadTransport({ serverId, credentials: owner.requestCredentials,
+                            profile, isCurrent, recoverStoredCredentials: false });
+                        legacyContentKey = await readOriginalRecoveryContentKey({
+                            request: (path, init, options) => transport.read(path, { ...init, signal: params.onAdmission?.signal }, options, bufferResponse),
+                            homeId, accountId, locator: decodeBase64(material.recoveryLocator, 'base64url'), secret, assertCurrent,
+                        });
+                    } catch (error) {
+                        encryption.retireAccountMaterial();
+                        if (!params.onAdmission && isCurrent()) {
+                            const { publishAppliedAccountRecoveryHistoryFailure } = await import('@/sync/runtime/orchestration/connectionManager');
+                            if (isCurrent()) publishAppliedAccountRecoveryHistoryFailure({ serverId, serverUrl }, owner.requestCredentials, error);
+                        }
+                        throw error;
+                    } finally {
+                        secret.fill(0);
+                    }
+                }
                 encryption.bindOwnSessionKeyRefresh(async (sessionId, expectedDataKey) => {
                     const { ensureOwnSessionDataKeyCurrent } = await import('@/sync/api/session/refreshOwnSessionDataKey');
                     return await ensureOwnSessionDataKeyCurrent({ scope: { serverId, accountId }, sessionId, isCurrent: rotated.isCurrent, expectedDataKey });
@@ -367,9 +396,9 @@ export async function resolveScopedAccountEncryption(params: Readonly<{
             encryption.bindAccountMaterialCurrentness(() => isOwnerCurrent(owner) && owner.identity?.mode === 'e2ee');
             owner.encryption = encryption;
             // Encryption is on again with the keys this device kept: they count again.
-            if (readAccountE2eeCustody(material) === 'historical') {
+            if (legacyContentKey || readAccountE2eeCustody(material) === 'historical') {
                 fireAndForget(import('@/sync/ops/account/accountE2eeMaterialCustody').then(({ followAccountEncryptionChange }) =>
-                    followAccountEncryptionChange({ credentials: material, target: { serverUrl, serverId }, custody: 'active' })),
+                    followAccountEncryptionChange({ credentials: owner.requestCredentials, target: { serverUrl, serverId }, custody: 'active', legacyContentKey })),
                 { tag: 'scopedAccountEncryption.keptKeysCountAgain' });
             }
             return encryption;

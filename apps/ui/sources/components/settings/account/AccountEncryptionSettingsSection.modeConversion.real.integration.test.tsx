@@ -178,6 +178,8 @@ const { updateEffectiveHomeViewState } = await import('@/sync/domains/server/sel
 const { disconnectActiveServerConnection } = await import('@/sync/runtime/orchestration/connectionManager');
 const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
 const { finishLaunchCurtain } = await import('@/boot/launchCurtain');
+const { ACCOUNT_RECOVERY_HISTORY_PATH_V1 } = await import('@happier-dev/protocol/auth/accountRecoveryRotation');
+const { resolveAccountScopedCryptoMaterialFromCredentials } = await import('@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials');
 const { resolveAccountScopedStorageContext } = await import('@/sync/encryption/accountStorageContext');
 const { convertAccountEncryptionMode } = await import('@/sync/ops/account/convertAccountEncryptionMode');
 const { fetchAccountEncryptionMigrationSessionInventory } = await import('@/sync/ops/account/fetchAccountEncryptionMigrationSessionInventory');
@@ -505,6 +507,106 @@ it.each([false, true])('converts an enrolled Account with a purposes row present
         expect(migrations).toEqual([200]);
     });
 });
+
+it.each(['converting device', 'second device'] as const)(
+    'opens original Account content after encryption is re-enabled on the %s',
+    async device => {
+        const original = nacl.randomBytes(32);
+        await withCurrentAccount(async (fixture, backup) => {
+            const { scope } = fixture;
+            const kind = 'account_settings';
+            const payload = { fixture: 'written before replacing the Recovery Key' };
+            const ciphertext = sealAccountScopedBlobCiphertext({
+                kind, payload, material: { type: 'legacy', secret: original },
+                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+                randomBytes: nacl.randomBytes,
+            });
+            await withEncryptionSettings(fixture, async (toggle, alert) => {
+                await toggle(false);
+                expect(alert).not.toHaveBeenCalled();
+                expect(migrations).toEqual([200]);
+            });
+            const recovery = parseRecoveryKey(backup!);
+            if (!recovery.ok || !recovery.locator) throw new Error('Expected a replacement Recovery Key');
+            const { bytes, locator } = recovery;
+            const target = { serverUrl: homeUrl, serverId: scope.serverId };
+            let historyUnavailable = true;
+            const restore = (credentials: AuthCredentials, fromStorage?: true, retainFailedColdRestore?: true) => restoreServerAccountForTest({
+                serverUrl: homeUrl, serverIdentityId: homeId, accountId: scope.accountId, credentials,
+                credentialsFromStorage: fromStorage, retainFailedColdRestore,
+                request: async (input, init) => historyUnavailable && new URL(String(input)).pathname === ACCOUNT_RECOVERY_HISTORY_PATH_V1
+                    ? Response.json({ error: 'invalid_token' }, { status: 401 })
+                    : homeFetch(input, init),
+                configureSocket: configureConnectedServerSocketBoundaryWithoutInitialCurrentness,
+            });
+            const readStored = async () => {
+                const stored = await TokenStorage.getCredentialsForServerUrl(homeUrl, target);
+                if (!stored) throw new Error('Expected a stored sign-in');
+                return stored;
+            };
+            const expectOriginalContent = async () => {
+                const stored = await readStored();
+                expect(readAccountE2eeCustody(stored)).toBe('active');
+                expect(Boolean(isLegacyAuthCredentials(stored) && stored.legacyContentKey)).toBe(true);
+                expect(openAccountScopedBlobCiphertext({ kind, ciphertext,
+                    material: resolveAccountScopedCryptoMaterialFromCredentials(stored) })?.value).toEqual(payload);
+            };
+            try {
+                const bearer = await authGetTokenAtEndpoint({ endpointUrl: homeUrl, serverId: homeId, serverIdentityId: homeId,
+                    secret: bytes, locator, expectedAccountId: scope.accountId, requireExistingAccount: true });
+                // This is the stored sign-in produced by Recovery Key login while the Account is Plain.
+                const credentials = withAccountE2eeCustody({ token: bearer.token, secret: encodeBase64(bytes, 'base64url'),
+                    recoveryLocator: encodeBase64(locator, 'base64url') }, 'historical');
+                let account = await restore(credentials);
+                let stored: AuthCredentials;
+                try {
+                    const initial = await readStored();
+                    expect(Boolean(isLegacyAuthCredentials(initial) && !initial.legacyContentKey)).toBe(true);
+                    historyUnavailable = false;
+                    if (device === 'second device') {
+                        const kept = fixture.credentials;
+                        if (!isLegacyAuthCredentials(kept)) throw new Error('Expected the retained Recovery Key');
+                        const complete = await restore(withAccountE2eeCustody(kept, 'historical'));
+                        try {
+                            storage.setState({ isDataReady: true });
+                            await withEncryptionSettings({ ...fixture, credentials: complete.credentials }, async (toggle, alert) => {
+                                await toggle(true);
+                                expect(alert).not.toHaveBeenCalled();
+                                expect(migrations).toEqual([200, 200]);
+                            });
+                        } finally { await complete.dispose(); }
+                        stored = initial;
+                    } else {
+                        storage.setState({ isDataReady: true });
+                        const request = createServerFetchAtEndpoint({ endpointUrl: homeUrl, serverId: scope.serverId, credentials });
+                        await withEncryptionSettings({ scope, credentials, request }, async (toggle, alert) => {
+                            await toggle(true);
+                            expect(alert).not.toHaveBeenCalled();
+                            expect(migrations).toEqual([200, 200]);
+                        });
+                        await expectOriginalContent();
+                        stored = await readStored();
+                    }
+                } finally { await account.dispose(); }
+                // Restore exactly what that device had saved, including after an App reload.
+                expect(await TokenStorage.setCredentialsForServerUrl(homeUrl, target, stored)).toBe(true);
+                historyUnavailable = device === 'second device';
+                account = await restore(await readStored(), true, historyUnavailable ? true : undefined);
+                try {
+                    if (historyUnavailable) {
+                        await vi.waitFor(() => expect(storage.getState().homeAdmission?.verdict)
+                            .toMatchObject({ kind: 'failed', retryable: true }), { timeout: 10_000 });
+                        expect((await readStored()).token === stored.token).toBe(true);
+                        historyUnavailable = false;
+                        const { retryActiveServerConnection } = await import('@/sync/runtime/orchestration/connectionManager');
+                        await retryActiveServerConnection();
+                    }
+                    await vi.waitFor(expectOriginalContent, { timeout: 10_000 });
+                } finally { await account.dispose(); }
+            } finally { bytes.fill(0); }
+        }, 'rotated', undefined, original);
+    },
+);
 
 type CurrentAccount = Parameters<Parameters<typeof withCurrentAccount>[0]>[0];
 

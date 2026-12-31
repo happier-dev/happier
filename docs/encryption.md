@@ -528,7 +528,11 @@ An Account can re-enable E2EE after replacing its Recovery Key using the
 retained current key. The App verifies the Home's prepared rotation binding
 against the locally held key and opens the signed recovery history for the
 original key proof. The current key signs the transition and is wrapped by the
-Account password when one is enrolled. Earlier Sessions remain readable.
+Account password when one is enrolled. The device saves the original content
+key with its sign-in so it can still open older Account content after a restart.
+Other devices that signed in with the replacement key while the Account was
+Plain recover and save the original content key when they open the re-encrypted
+Account. Earlier Sessions remain readable.
 A Plain Account provisioned through a generated key (Welcome's "First time here")
 already has the signing and content bindings that key registered. The provisioning
 device keeps that genuine key with `custody: 'historical'` instead of discarding it,

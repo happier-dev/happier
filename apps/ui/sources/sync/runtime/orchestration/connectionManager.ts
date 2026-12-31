@@ -685,6 +685,17 @@ function withdrawAppliedHomeTransport(selection: Readonly<{ serverId: string; ge
     return true;
 }
 
+/** A Home already open when its Account enables encryption can also need Retry. */
+export function publishAppliedAccountRecoveryHistoryFailure(
+    target: Readonly<{ serverId: string; serverUrl: string }>, credentials: AuthCredentials, error: unknown,
+): void {
+    const snapshot = getActiveServerSnapshot();
+    if (snapshot.serverId !== target.serverId || snapshot.serverUrl !== target.serverUrl
+        || !isAppliedActiveServerCredentialAdmitted(snapshot.serverId, credentials)) return;
+    const verdict = readHomeOpenFailure(error);
+    if (verdict.retryable && withdrawAppliedHomeTransport(snapshot)) publishHomeAdmission(snapshot, verdict);
+}
+
 /** Closes the open Home and opens it again from the start, so its answer or refusal is what the page shows. */
 async function reopenFocusedCertificateHome(endpoint: PreparedHomeCertificateEndpoint): Promise<void> {
     const held = [...heldFocusedHomeLeases].find(lease => lease.certificateEndpoint === endpoint);
