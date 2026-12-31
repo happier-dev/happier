@@ -260,6 +260,7 @@ describe('DiscussionDetailsView visible read', () => {
         expect(notice?.props.accessibilityLiveRegion).toBe('polite');
         expect(notice?.children.join('').trim().length).toBeGreaterThan(0);
         expect(JSON.stringify(notice?.children)).not.toContain(participantSessionId);
+        expect(notice?.children.join('')).toMatch(/^The agent is on hold/);
         expect(screen.findHostByTestId('session-discussion-message-content-message-2')).not.toBeNull();
         expect(screen.findHostByTestId(`session-discussion-participant-held-message-2-${participantSessionId}`)).toBeNull();
         expect(sourceSessionReads).not.toHaveBeenCalled();
@@ -306,7 +307,9 @@ describe('DiscussionDetailsView visible read', () => {
         const { post } = installNetwork(() => [pending, otherPending]);
         const screen = await renderScreen(<DiscussionDetailsView target={target} active standaloneSurface />);
         await vi.waitFor(() => expect(viewableHumanMessages()).toHaveLength(2));
-        expect(screen.findHostByTestId(`session-discussion-participant-pending-${pending.id}-${participantSessionId}`)).not.toBeNull();
+        // This reader can't be told the Session's name, so the sentence says who it is in plain words.
+        await vi.waitFor(() => expect(screen.findHostByTestId(`session-discussion-participant-pending-${pending.id}-${participantSessionId}`)
+            ?.children.join('')).toBe('Your request is waiting to reach the agent.'));
         expect.soft(screen.findByTestId(`session-discussion-delivery-retry-${otherPending.id}`)).toBeNull();
         const { readRegisteredDiscussionRepository } = await import('@/sync/ops/discussions/discussionRepositoryRegistry');
         const repository = readRegisteredDiscussionRepository(exactHomeBinding.scope, address);
@@ -381,8 +384,7 @@ describe('DiscussionDetailsView visible read', () => {
         const text = JSON.stringify(screen.findHostByTestId(`session-discussion-participant-failed-${failed.id}-${participantSessionId}`)?.children);
         expect(text).toContain(t(reasonKey));
         // An unknown outcome may have been posted, so it is never called a failure.
-        const failedCopy = t('session.collaboration.discussion.participantReturnFailed', {
-            participant: t('session.collaboration.discussion.heldParticipant') });
+        const failedCopy = t('session.collaboration.discussion.participantReturnFailed', { participant: null });
         if (code === 'outcome_unknown') expect(text).not.toContain(failedCopy);
         else expect(text).toContain(failedCopy);
     });
