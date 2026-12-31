@@ -11,6 +11,7 @@ async function lines() {
     vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener: () => {} }));
     vi.stubGlobal('IntersectionObserver', class { observe() {} });
     vi.stubGlobal('ResizeObserver', class { observe() {} });
+    vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(1230); // a desktop: a phone shows fewer columns
     vi.resetModules();
     const { html, mount } = (await (import('./said.js') as Promise<unknown>)) as Scene;
     document.body.innerHTML = `<section>${html({ id: 'what-people-say', more: '' })}</section>`;
@@ -22,15 +23,15 @@ async function lines() {
 it('hangs everybody up, each in front or behind, and nobody in both', async () => {
     const { EVERYBODY } = (await (import('../../shared/said.js') as Promise<unknown>)) as { EVERYBODY: string[] };
     const section = await lines(), who = (selector: string) => [...section.querySelectorAll<HTMLElement>(`${selector} [data-said]`)].map((s) => s.dataset.said!);
-    const front = who('.ln'), behind = [...new Set(who('.wl__t'))];
+    const front = who('.ln'), behind = [...new Set(who('.mo'))];
     expect([...front, ...behind].sort()).toEqual([...EVERYBODY].sort());
 });
 
 it('reads everybody in English, also whoever comes to the front later', async () => {
     const section = await lines();
     section.querySelector<HTMLButtonElement>('.wl__en')!.click();
-    expect([...section.querySelectorAll<HTMLInputElement>('.wl input')].every((box) => box.checked)).toBe(true);
-    section.querySelector('.wl__t .said:has(input)')!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    expect([...section.querySelectorAll<HTMLInputElement>('.wl input, .mo input')].every((box) => box.checked)).toBe(true);
+    section.querySelector('.mo .said:has(input)')!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
     expect(section.querySelector<HTMLInputElement>('.wl__up input')!.checked).toBe(true);
 });
 
