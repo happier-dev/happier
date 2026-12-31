@@ -12,6 +12,11 @@ import {
   serveActionHomes,
   type ServedHomeRequest,
 } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
+import { accountDirectoryAuthCredentials } from '@/auth/storage/tokenStorage';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { primeServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
+import { setAccountServiceEndpoint } from '@/sync/domains/server/serverProfiles';
 import { t } from '@/text';
 import type { StorePublishDestination } from '@/sync/api/communityIndex/apiCommunityIndexPublisher';
 import type { StorePublication } from './storePublication';
@@ -87,6 +92,14 @@ async function open(answer: (request: ServedHomeRequest) => Response, onPublishe
   });
   const screen = await renderScreen(<ModalProvider />);
   return { screen, posts };
+}
+
+function storeFeatures(bits: Readonly<Partial<Record<'communityIndex' | 'happierCloud.publishToCommunity', boolean>>>) {
+  const features = createRootLayoutFeaturesResponse();
+  for (const id of ['communityIndex', 'happierCloud.publishToCommunity'] as const) {
+    expect(tryWriteServerEnabledBitInPlace(features, id, bits[id] === true)).toBe(true);
+  }
+  return features;
 }
 
 async function fillListing(
@@ -714,6 +727,7 @@ describe('Publish to Store', () => {
     const { screen, posts } = await open(() => Response.json({ error: 'not_found' }, { status: 404 }), undefined, null, undefined,
       undefined, [], [], link === 'linked' ? { indexUrl: 'https://old-index.example.test', listingId: 'original-icons' } : undefined);
     try {
+      if (link === 'linked') await screen.pressByTestIdAsync('store.publish.destination:catalog-file');
       expect(screen.findByTestId('store.publish.notice')).toBeNull();
       // Nothing here is listed in a Store: no likes, and each hint speaks of the file.
       const shown = screen.getTextContent();
@@ -958,6 +972,94 @@ describe('Publish to Store', () => {
       } else {
         await vi.waitFor(() => expect(screen.findByTestId('store.publish.copyLink')).not.toBeNull());
       }
+    } finally {
+      await screen.unmount();
+    }
+  });
+
+  it.each([
+    { others: 'no other destination', cloud: 'publish-cloud-alone' },
+    { others: 'another destination', cloud: 'publish-cloud-beside' },
+  ])('stays with the listing while its Store gives no answer, and republishes there after Retry ($others)', async ({ others, cloud }) => {
+    const cloudEndpoint = `https://${cloud}.example.test`;
+    const cloudIdentityId = `srv_${cloud}`;
+    let answers = false;
+    const versions: ServedHomeRequest[] = [];
+    served = await serveActionHomes({
+      homes: [
+        { key: 'cloud', serverUrl: cloudEndpoint, accountId, serverIdentityId: cloudIdentityId, currentAccount: true },
+        { key: 'home', serverUrl: 'https://self-hosted.example.test', accountId, currentAccount: true },
+      ],
+      route: request => {
+        if (request.home === 'home') return request.path === buildAccountDirectoryLinkHttpPathV1(cloudIdentityId)
+          ? Response.json(AccountDirectoryLinkReadResponseV1Schema.parse({ v: 1, issuerSubjectId: accountId })) : undefined;
+        if (request.path === '/v1/features') return answers ? Response.json(storeFeatures({ communityIndex: true })) : Response.json({}, { status: 503 });
+        if (request.path === '/v1/account-directory/community-index/publisher-credential') return Response.json({ token: 'publisher-token' });
+        if (request.path === '/v1/community-index/publisher-preview') return Response.json({ listing: {
+          title: 'The original Store listing', summary: 'Line icons', license: 'CC0', publisherByline: 'Original Byline' } });
+        if (request.path !== '/v1/community-index/listings/line-icons/versions') return undefined;
+        versions.push(request);
+        return Response.json({ slug: 'line-icons', version: '3', status: 'live' }, { status: 201 });
+      },
+    });
+    await setAccountServiceEndpoint({ url: cloudEndpoint, serverIdentityId: cloudIdentityId, source: 'user' });
+    await accountDirectoryAuthCredentials.set({ endpoint: cloudEndpoint, serverIdentityId: cloudIdentityId },
+      { token: `header.${btoa(JSON.stringify({ sub: accountId }))}.sig` });
+    const scope = { serverId: served.homes.home!.id, accountId };
+    primeServerFeaturesSnapshot({ serverId: scope.serverId, snapshot: { status: 'ready',
+      features: storeFeatures({ 'happierCloud.publishToCommunity': true, communityIndex: others === 'another destination' }) } });
+    showStorePublishSheet({
+      scope, name: 'Line icons', publication: { registryKind: 'asset', payload: pack, removed: [] },
+      publishedAs: { indexUrl: cloudEndpoint, listingId: 'line-icons' },
+      destinations: others === 'another destination' ? [{ kind: 'home', id: `home:${scope.serverId}`, label: 'Self-hosted Home', scope }] : [],
+    });
+    const screen = await renderScreen(<ModalProvider />);
+    try {
+      const name = t('capabilities.store.community.publish.destinationAccountService');
+      await vi.waitFor(() => expect(screen.findByTestId('store.publish.failure')).not.toBeNull());
+      expect(screen.getTextContent()).toContain(t('promptLibrary.registriesStatus.unreachableSource', { source: name }));
+      expect(screen.getTextContent()).not.toContain('Self-hosted Home');
+      expect(screen.findByTestId('store.publish.primary')?.props.disabled).toBe(true);
+
+      // The file stays a choice of its own, and choosing the Store again comes back to its state.
+      await screen.pressByTestIdAsync('store.publish.destination:catalog-file');
+      expect(screen.findByTestId('store.publish.summary')).not.toBeNull();
+      expect(screen.findByTestId('store.publish.failure')).toBeNull();
+      await screen.pressByTestIdAsync('store.publish.destination:saved');
+      expect(screen.findByTestId('store.publish.summary')).toBeNull();
+
+      answers = true;
+      await screen.pressByTestIdAsync('store.publish.destination.recover');
+      await vi.waitFor(() => expect(screen.getTextContent()).toContain('Original Byline'));
+      expect(screen.findByTestId('store.publish.destination:catalog-file')).toBeNull();
+      await screen.pressByTestIdAsync('store.publish.primary');
+      await vi.waitFor(() => expect(screen.findByTestId('store.publish.result')).not.toBeNull());
+      expect(versions).toHaveLength(1);
+    } finally {
+      await screen.unmount();
+      await accountDirectoryAuthCredentials.remove({ endpoint: cloudEndpoint, serverIdentityId: cloudIdentityId });
+    }
+  });
+
+  it('says that publishing is off for an item listed in this Home’s Store', async () => {
+    served = await serveActionHomes({
+      homes: [{ key: 'home', serverUrl: 'https://home.example.test', accountId, currentAccount: true }],
+      route: () => undefined,
+    });
+    const scope = { serverId: served.homes.home!.id, accountId };
+    primeServerFeaturesSnapshot({ serverId: scope.serverId, snapshot: { status: 'ready', features: storeFeatures({ communityIndex: false }) } });
+    showStorePublishSheet({
+      scope, name: 'Line icons', publication: { registryKind: 'asset', payload: pack, removed: [] },
+      publishedAs: { indexUrl: scope.serverId, listingId: 'line-icons' }, destinations: [],
+    });
+    const screen = await renderScreen(<ModalProvider />);
+    try {
+      await vi.waitFor(() => expect(screen.findByTestId('store.publish.failure')).not.toBeNull());
+      expect(screen.getTextContent()).toContain(t('capabilities.store.community.publish.errors.not_found'));
+      expect(screen.getTextContent()).toContain(t('capabilities.store.community.publish.listedOnValue'));
+      // Only somebody who manages this Home can turn it on.
+      expect(screen.findByTestId('store.publish.destination.recover')).toBeNull();
+      expect(screen.findByTestId('store.publish.destination:catalog-file')).not.toBeNull();
     } finally {
       await screen.unmount();
     }

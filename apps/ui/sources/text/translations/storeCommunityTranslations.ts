@@ -99,6 +99,7 @@ export type StoreCommunityTranslation = Readonly<{
     openListing: string;
     openMyListings: string;
     sourceLinkFailed: string;
+    signInToPublish: (params: Name) => string;
     errors: Readonly<{
       slug_taken: string;
       version_exists: string;
@@ -300,6 +301,7 @@ const en: StoreCommunityTranslation = {
     openListing: 'Open listing',
     openMyListings: 'Edit in My listings',
     sourceLinkFailed: 'The listing is live. The source item could not be linked to it.',
+    signInToPublish: ({ name }) => `Sign in to ${name} to publish there.`,
     errors: {
       slug_taken:
         'Another listing already uses this title’s link. Change the title.',
@@ -502,6 +504,7 @@ const ca: StoreCommunityTranslation = {
     openListing: 'Obre l’anunci',
     openMyListings: 'Edita a Els meus anuncis',
     sourceLinkFailed: 'La publicació és activa. No s’ha pogut enllaçar l’element d’origen.',
+    signInToPublish: ({ name }) => `Inicia la sessió a ${name} per publicar-hi.`,
     errors: {
       slug_taken:
         'Un altre anunci ja fa servir l’enllaç d’aquest títol. Canvia el títol.',
@@ -703,6 +706,7 @@ const de: StoreCommunityTranslation = {
     openListing: 'Eintrag öffnen',
     openMyListings: 'Unter Meine Einträge bearbeiten',
     sourceLinkFailed: 'Der Eintrag ist online. Das Quellelement konnte nicht verknüpft werden.',
+    signInToPublish: ({ name }) => `Melde dich bei ${name} an, um dort zu veröffentlichen.`,
     errors: {
       slug_taken:
         'Ein anderer Eintrag nutzt bereits den Link dieses Titels. Ändere den Titel.',
@@ -904,6 +908,7 @@ const es: StoreCommunityTranslation = {
     openListing: 'Abrir publicación',
     openMyListings: 'Editar en Mis publicaciones',
     sourceLinkFailed: 'La publicación está activa. No se pudo vincular el elemento de origen.',
+    signInToPublish: ({ name }) => `Inicia sesión en ${name} para publicar allí.`,
     errors: {
       slug_taken:
         'Otra publicación ya usa el enlace de este título. Cambia el título.',
@@ -1105,6 +1110,7 @@ const fr: StoreCommunityTranslation = {
     openListing: 'Ouvrir la fiche',
     openMyListings: 'Modifier dans Mes fiches',
     sourceLinkFailed: 'La fiche est en ligne. L’élément source n’a pas pu y être associé.',
+    signInToPublish: ({ name }) => `Connectez-vous à ${name} pour y publier.`,
     errors: {
       slug_taken:
         'Une autre fiche utilise déjà le lien de ce titre. Changez le titre.',
@@ -1306,6 +1312,7 @@ const it: StoreCommunityTranslation = {
     openListing: 'Apri la scheda',
     openMyListings: 'Modifica in Le mie schede',
     sourceLinkFailed: 'La scheda è pubblicata. Impossibile collegare l’elemento di origine.',
+    signInToPublish: ({ name }) => `Accedi a ${name} per pubblicare lì.`,
     errors: {
       slug_taken:
         'Un’altra scheda usa già il link di questo titolo. Cambia il titolo.',
@@ -1507,6 +1514,7 @@ const ja: StoreCommunityTranslation = {
     openListing: '掲載を開く',
     openMyListings: '「自分の掲載」で編集',
     sourceLinkFailed: '掲載は公開済みです。元の項目に掲載先を記録できませんでした。',
+    signInToPublish: ({ name }) => `${name} にサインインすると、そこに公開できます。`,
     errors: {
       slug_taken:
         'このタイトルのリンクはすでに別の掲載で使われています。タイトルを変えてください。',
@@ -1708,6 +1716,7 @@ const pl: StoreCommunityTranslation = {
     openListing: 'Otwórz wpis',
     openMyListings: 'Edytuj w Moich wpisach',
     sourceLinkFailed: 'Wpis jest opublikowany. Nie udało się dodać do źródła odnośnika do wpisu.',
+    signInToPublish: ({ name }) => `Zaloguj się do ${name}, aby tam publikować.`,
     errors: {
       slug_taken:
         'Inny wpis już używa linku z tego tytułu. Zmień tytuł.',
@@ -1937,6 +1946,7 @@ const pt: StoreCommunityTranslation = {
     openListing: 'Abrir listagem',
     openMyListings: 'Editar em Minhas listagens',
     sourceLinkFailed: 'A listagem está publicada. Não foi possível vinculá-la ao item de origem.',
+    signInToPublish: ({ name }) => `Entre em ${name} para publicar lá.`,
     errors: {
       slug_taken:
         'Outra listagem já usa o link deste título. Mude o título.',
@@ -2138,6 +2148,7 @@ const ru: StoreCommunityTranslation = {
     openListing: 'Открыть публикацию',
     openMyListings: 'Изменить в «Моих публикациях»',
     sourceLinkFailed: 'Публикация доступна. Не удалось связать её с исходным элементом.',
+    signInToPublish: ({ name }) => `Войдите в ${name}, чтобы публиковать там.`,
     errors: {
       slug_taken:
         'Ссылка из этого названия уже занята другой публикацией. Измените название.',
@@ -2359,6 +2370,7 @@ const zhHans: StoreCommunityTranslation = {
     openListing: '打开条目',
     openMyListings: '在“我的条目”中编辑',
     sourceLinkFailed: '条目已发布。无法将其关联到原始项目。',
+    signInToPublish: ({ name }) => `登录 ${name} 后才能在那里发布。`,
     errors: {
       slug_taken: '已有其他条目使用了此标题生成的链接。请修改标题。',
       version_exists: '此版本已发布。',
@@ -2550,6 +2562,7 @@ const zhHant: StoreCommunityTranslation = {
     openListing: '開啟項目',
     openMyListings: '在「我的項目」中編輯',
     sourceLinkFailed: '項目已發布。無法將它連結至原始項目。',
+    signInToPublish: ({ name }) => `登入 ${name} 後才能在那裡發佈。`,
     errors: {
       slug_taken: '已有其他項目使用了此標題產生的連結。請修改標題。',
       version_exists: '此版本已發佈。',

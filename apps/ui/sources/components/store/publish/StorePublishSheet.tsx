@@ -62,7 +62,9 @@ import {
   type StorePublishDraft,
   type StorePublishLicence,
 } from './storePublication';
+import { SavedStoreDestinationState } from './SavedStoreDestinationState';
 import { StorePublishCrewNeeds } from './StorePublishCrewNeeds';
+import { useSavedStoreDestination } from './useStorePublishDestinations';
 
 export type StorePublishSheetProps = CustomModalInjectedProps &
   Readonly<{
@@ -79,6 +81,8 @@ export type StorePublishSheetProps = CustomModalInjectedProps &
 
 /** The destination that is no Index: a file the person hosts as their own catalog. */
 const CATALOG_FILE_DESTINATION_ID = 'catalog-file';
+/** The Store this item is already listed on, while it can't be used. */
+const SAVED_DESTINATION_ID = 'saved';
 
 type PublicationReceipt = Readonly<CommunityIndexRepublishReceiptV1 & { destination: StorePublishDestination }>;
 type Phase =
@@ -171,10 +175,13 @@ export function StorePublishSheet(
     [defaultDestination, props.destinations],
   );
   const [selectedDestinationId, setSelectedDestinationId] = React.useState<string | null>(null);
-  const toFile = destinations.length === 0 || (!props.publishedAs && selectedDestinationId === CATALOG_FILE_DESTINATION_ID);
+  const offeredDestination = props.publishedAs ? storePublishDestinationForListing(destinations, props.publishedAs) : undefined;
+  const saved = useSavedStoreDestination(props.scope, offeredDestination ? undefined : props.publishedAs);
+  // An item that is already listed stays with its listing; only the person turns it into a file.
+  const toFile = selectedDestinationId === CATALOG_FILE_DESTINATION_ID || (!props.publishedAs && destinations.length === 0);
   const publishedAs = toFile ? undefined : props.publishedAs;
   const selectedDestination = publishedAs
-    ? storePublishDestinationForListing(destinations, publishedAs)
+    ? offeredDestination ?? saved?.destination
     : selectedDestinationId === null ? destinations[0] : destinations.find(item => item.id === selectedDestinationId);
   // A Crew's author can still write what it works best with, which freezes its copy again.
   const [publication, setPublication] = React.useState(props.publication);
@@ -407,8 +414,8 @@ export function StorePublishSheet(
     ...(!toFile && visibility ? [{ label: t('capabilities.store.community.publish.visibility'), value: visibility,
       ...(publicDraft ? { leading: <Icon name="globe" size={ICON_SIZE.sm} color={theme.colors.text.secondary} /> } : {}) }] : []),
     ...(byline ? [bylineFact] : []),
-    licenceFact,
-    ...(selectedDestination ? [{ label: listedOn, value: selectedDestination.label }] : []),
+    ...(license ? [licenceFact] : []),
+    ...(selectedDestination || publishedAs && saved ? [{ label: listedOn, value: selectedDestination?.label ?? saved?.label }] : []),
   ];
   const coverKey = storeGalleryMetadata(draft.gallery).cover;
   const cover = draft.gallery?.items.find(item => item.key === coverKey);
@@ -496,12 +503,18 @@ export function StorePublishSheet(
   const failure = phase.kind === 'draft' ? phase.failure ?? previewFailure : null;
   const needsPreviewRetry = previewFailure || failure?.code === 'byline_changed'
     || expectedWorkflowVersion !== undefined && failure?.code === 'version_exists';
+  const destinationChoices = saved ? [{
+    id: SAVED_DESTINATION_ID,
+    title: saved.label,
+    ...(saved.destination ? {} : { detail: <SavedStoreDestinationState saved={saved} scope={scope} onClose={onClose} /> }),
+  }] : destinations.map((dest) => ({ id: dest.id, title: dest.label }));
+  const chosenDestinationId = toFile ? CATALOG_FILE_DESTINATION_ID : saved ? SAVED_DESTINATION_ID : selectedDestination?.id ?? null;
   return (
     <CorePluginUiPresentationScope>
       <View style={[styles.grid(phone), { paddingHorizontal: gutter }]}>
-        {listingSlug && crewNeeds ? <View style={styles.form}>{crewNeeds}</View> : null}
-        {!publishedAs ? <View style={styles.form}>
-          {destinations.length > 0 ? (
+        {listingSlug && selectedDestination && crewNeeds ? <View style={styles.form}>{crewNeeds}</View> : null}
+        {!publishedAs || !selectedDestination ? <View style={styles.form}>
+          {destinationChoices.length > 0 ? (
             <HappierField
               label={t('capabilities.store.community.publish.destinationLabel')}
               description={t('capabilities.store.community.publish.destinationHint')}
@@ -510,19 +523,16 @@ export function StorePublishSheet(
               <HappierRadioChoiceList<string>
                 presentation="rows"
                 theme={pluginTheme}
-                options={[...destinations.map((dest) => ({
-                  id: dest.id,
-                  title: dest.label,
-                })), {
+                options={[...destinationChoices, {
                   id: CATALOG_FILE_DESTINATION_ID,
                   title: t('capabilities.store.community.publish.destinationFile'),
                   description: t('capabilities.store.community.publish.destinationFileHint'),
                 }]}
                 accessibilityLabel={t('capabilities.store.community.publish.destinationLabel')}
-                value={toFile ? CATALOG_FILE_DESTINATION_ID : selectedDestination?.id ?? null}
+                value={chosenDestinationId}
                 disabled={disabled}
                 onChange={(id) => {
-                  if (id === (toFile ? CATALOG_FILE_DESTINATION_ID : selectedDestination?.id)) return;
+                  if (id === chosenDestinationId) return;
                   setPhase({ kind: 'draft', failure: null });
                   setPreviewState(null);
                   setSelectedDestinationId(id);
@@ -531,6 +541,7 @@ export function StorePublishSheet(
               />
             </HappierField>
           ) : null}
+          {listingSlug ? null : <>
           <HappierField
             label={t('capabilities.store.community.publish.titleLabel')}
             theme={pluginTheme}
@@ -545,7 +556,6 @@ export function StorePublishSheet(
               testID="store.publish.title"
             />
           </HappierField>
-          {listingSlug ? null : <>
           {/* The same free-text Category My listings edits later; it files the listing in the Store. */}
           <HappierField
             label={t('capabilities.store.community.publish.categoryLabel')}
@@ -698,12 +708,12 @@ export function StorePublishSheet(
               ))
             )}
           </View> : null}
-          {phase.kind === 'draft' && (failure || !selectedDestination && !toFile) ? (
+          {failure ? (
             <SurfaceStateCard
               kind="error"
               size="line"
               testID="store.publish.failure"
-              title={storePublishFailureMessage(failure ?? { ok: false, code: 'not_found' })}
+              title={storePublishFailureMessage(failure)}
               action={needsPreviewRetry ? {
                 label: t('common.retry'), testID: 'store.publish.preview.retry', onPress: refreshPreview,
               } : undefined}

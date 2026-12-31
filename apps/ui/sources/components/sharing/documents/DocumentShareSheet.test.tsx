@@ -3070,10 +3070,11 @@ describe('DocumentShareSheet', () => {
     });
 
     it.each([
-        { server: 'lists no community items yet', serves: false, answers: true },
-        { server: 'does not answer', serves: true, answers: false },
-        { server: 'is open', serves: true, answers: true },
-    ])('offers the community to a signed-in person only from what its own server says: it $server', async ({ serves, answers }) => {
+        { server: 'lists no community items yet', serves: false, answers: true, listed: false },
+        { server: 'does not answer', serves: true, answers: false, listed: false },
+        { server: 'does not answer for an item already listed there', serves: true, answers: false, listed: true },
+        { server: 'is open', serves: true, answers: true, listed: false },
+    ])('offers the community to a signed-in person only from what its own server says: it $server', async ({ serves, answers, listed }) => {
         const disconnect = await connectCloudAccount();
         const home = createRootLayoutFeaturesResponse();
         expect(tryWriteServerEnabledBitInPlace(home, 'communityIndex', false)).toBe(true);
@@ -3081,17 +3082,27 @@ describe('DocumentShareSheet', () => {
         const cloudFeatures = createRootLayoutFeaturesResponse();
         expect(tryWriteServerEnabledBitInPlace(cloudFeatures, 'communityIndex', serves)).toBe(true);
         host.cloudFeatures = answers ? cloudFeatures : null;
+        const document = host.document;
+        if (listed) {
+            const header = { ...WORKFLOW_DOCUMENT.header, metadata: { title: 'Workflow', publishedAs: { indexUrl: CLOUD_ENDPOINT, listingId: 'workflow' } } };
+            host.document = { ...WORKFLOW_DOCUMENT, header };
+            getStorage().setState({ artifacts: { 'wf-1': { id: 'wf-1', title: 'Workflow', headerVersion: 1, seq: 1, createdAt: 1, updatedAt: 1, isDecrypted: true,
+                rawHeader: header } } });
+        }
         await act(async () => primeServerFeaturesSnapshot({ serverId: host.serverId, snapshot: { status: 'ready', features: home } }));
         const screen = await renderScreen(<DocumentShareSheet artifactId="wf-1" kind="workflow-definition.v1" />);
         try {
             await waitForHomeGovernance(() => expect(screen.findByTestId('document-share-publish-to-store')).not.toBeNull());
-            const open = serves && answers;
+            // An item that is already listed stays with its listing.
+            const open = serves && answers || listed;
             const text = screen.getTextContent();
             expect(text.includes(t('capabilities.store.community.publish.entry'))).toBe(open);
             // Saving a catalog file needs no server, so it is what remains.
             expect(text.includes(t('capabilities.store.community.publish.destinationFile'))).toBe(!open);
         } finally {
             host.cloudFeatures = null;
+            host.document = document;
+            getStorage().setState({ artifacts: {} });
             await screen.unmount();
             await disconnect();
         }

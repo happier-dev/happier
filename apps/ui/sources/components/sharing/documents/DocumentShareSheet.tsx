@@ -4,7 +4,7 @@ import { getArtifactKindPolicyV1 } from '@happier-dev/protocol/artifacts/artifac
 import { DESIGN_PREVIEW_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1, type DesignPreviewPhotoDeliveryV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { isStoredContentPublicShareActiveV1 } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
 import type { ArtifactRevisionV1 } from '@happier-dev/protocol/artifacts/artifactRevisionV1';
-import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
+import { useActiveServerAccountScope, useArtifact } from '@/sync/domains/state/storage';
 import type { StorePublishedAsV1 } from '@happier-dev/protocol/registries';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
@@ -31,6 +31,7 @@ import { ReviewedDocumentShareSheet, type ReviewedDocumentShareSelection } from 
 import { useLinkedDocumentShareOffer } from './useLinkedDocumentShareOffer';
 import { Modal } from '@/modal';
 import { Text } from '@/components/ui/text/Text';
+import { readArtifactPublishedAs } from '@/components/store/publish/storePublication';
 import { useStorePublishDestinations } from '@/components/store/publish/useStorePublishDestinations';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -78,12 +79,14 @@ function useDocumentStorePublication({ scope, name, artifactId, design, enabled 
     enabled: boolean;
 }>) {
     const { destinations: publishDestinations, loading: publishDestinationsLoading } = useStorePublishDestinations(scope, enabled);
+    // A listed item stays with its listing: the publish step says why that Store can't be used now.
+    const listed = readArtifactPublishedAs(useArtifact(artifactId ?? null)?.rawHeader ?? {}) !== undefined;
     const canPublishToStore = enabled && !publishDestinationsLoading;
     const freezeRequest = React.useRef<AbortController | null>(null);
     React.useEffect(() => () => freezeRequest.current?.abort(),
         [canPublishToStore, artifactId, design, scope.accountId, scope.serverId]);
     return canPublishToStore ? {
-        ...(publishDestinations.length > 0
+        ...(publishDestinations.length > 0 || listed
             ? { label: t('capabilities.store.community.publish.entry'), description: t('shareSheet.documents.publishDescription') }
             : { label: t('capabilities.store.community.publish.destinationFile'),
                 description: t('capabilities.store.community.publish.destinationFileHint') }),
