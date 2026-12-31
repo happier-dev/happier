@@ -16,6 +16,7 @@ import { useServerScopedMachine } from '@/sync/store/hooks';
 import { storage } from '@/sync/domains/state/storage';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { SessionSpawnNewActionExecutor } from '@/sync/ops/actions/sessionSpawnNewAction';
+import type { UiActionOperation } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import type { NewSessionDraftBotTemplateV1 } from '@/components/sessions/new/newSessionDraftSeed';
 import type { BotDraftInstructions, BotDraftNeed, BotDraftNeedInputs, BotTemplateDraftModel } from '@/components/sessions/bots/draft/botTemplateDraftModel';
 import { readNewSessionDraftFromRepository, writeNewSessionBotTemplateToRepository } from '@/components/sessions/composer/newSessionDraftRepositoryAdapter';
@@ -282,7 +283,7 @@ export function useBotTemplateDraft({ address: openedAddress, draftId, scope, se
             ...(creation.title ? { name: creation.title } : {}),
             ...(creation.identity?.botFace ? { face: creation.identity.botFace } : {}),
         };
-        const operation = { confirmed: true, actionRequestId: context.actionRequestId ?? undefined, signal: context.signal };
+        const operation = { confirmed: true, actionRequestId: context.actionRequestId ?? undefined, signal: context.signal } satisfies UiActionOperation;
         const result = preparedFirstInput
             ? await execution.executeForCaller(BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1, actionInput, {
                 surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
