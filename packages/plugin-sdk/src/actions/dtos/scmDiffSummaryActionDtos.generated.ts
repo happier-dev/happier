@@ -24,7 +24,10 @@ export type ScmDiffSummaryActionInputById = {
         sessionId?: SessionTargetV1<true> | undefined;
         comparisonId?: string | undefined;
         commitSelection?: ActionDtoShape_352404a0da56eeca;
-        projection?: undefined | ActionDtoShape_bce7f999355be2f9 | {
+        projection?: undefined | {
+            kind: 'changedPaths';
+            paths: string[];
+        } | ActionDtoShape_bce7f999355be2f9 | {
             kind: 'pullRequestHead';
         };
         backendPreference?: ActionDtoShape_35743730220635d7;
@@ -200,6 +203,9 @@ export type ScmDiffSummaryActionResultById = {
         failureCause?: ActionFailureCauseV1 | undefined;
         effectAttempted?: boolean | undefined;
     } | ActionDtoShape_cc15fc287481a101 | {
+        success: true;
+        changedPaths: string[];
+    } | {
         success: true;
         comparison: ActionDtoShape_e680026a73aa4535;
         metadata: ActionDtoShape_a86b17a6ae2249b7;
