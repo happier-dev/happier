@@ -130,6 +130,7 @@ export function createSessionMcpCustomToolsBridge(input: Readonly<{
   isConfined: () => boolean;
   hasNoTools?: () => boolean;
   appsEnabled?: boolean;
+  nativeAppResultAsText?: boolean;
 }>): ManagedSessionMcpToolsBridge {
   type Connection = ReturnType<typeof input.pool.get>;
   type AppOrigin = Readonly<{ server: SessionCustomMcpServer; connection: Connection; resourceUri: string }>;
@@ -337,7 +338,24 @@ export function createSessionMcpCustomToolsBridge(input: Readonly<{
         .map(({ source: _source, visibility: _visibility, resourceUri: _resourceUri, ...tool }) => tool) };
     },
     call: (request, signal) => callModel(request, 'shell', signal),
-    callNative: (request, signal) => callModel(request, 'native', signal),
+    async callNative(request, signal) {
+      const outcome = await callModel(request, 'native', signal);
+      if (!input.nativeAppResultAsText || !outcome.ok) return outcome;
+      const { result } = outcome;
+      const appRef = result._meta?.[MCP_APP_TOOL_ITEM_META_KEY];
+      if (typeof appRef !== 'string') return outcome;
+      // OpenCode's stored tool result retains the text and drops the MCP result metadata.
+      // Carry the host reference with the model-visible fields, keeping guest metadata off the text path.
+      const text = JSON.stringify({
+        content: result.content.flatMap(block => block.type === 'text' ? [{ type: 'text', text: block.text }] : []),
+        structuredContent: result.structuredContent,
+        _meta: { [MCP_APP_TOOL_ITEM_META_KEY]: appRef },
+      });
+      return { ok: true, result: { ...result, content: [
+        { type: 'text', text },
+        ...result.content.filter(block => block.type !== 'text'),
+      ] } };
+    },
     async readNativeResources(source, signal, schema, request, project) {
       const active = await input.pool.admit(signal);
       const server = await findServer(source, active);

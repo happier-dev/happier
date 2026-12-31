@@ -58,6 +58,10 @@ const v2History = ({ info, parts }: Message) => {
 };
 
 const LIMIT = { type: 'retry', attempt: 1, message: '5 hour usage limit reached. It will reset in 2 hours.', action: { reason: 'account_rate_limit' } };
+type OpenCodeMcpConfig = Readonly<{
+  command: readonly [string, ...string[]];
+  environment?: Record<string, string>;
+}>;
 
 const answer = (value: unknown, status = 200) => ({ ok: status < 400, status, statusText: '', headers: { 'content-type': 'application/json' }, body: new Response(JSON.stringify(value)).body });
 // OpenCode 1 recording: oc1-stop-then-next-aborted.jsonl.
@@ -87,6 +91,7 @@ export type OpenCodeVendor = SimulatedVendor & {
   };
   holdNextCommandCatalog(until: () => Promise<void>): void;
   holdNextMcpRegistration(): { requested: Promise<void>; release(): void };
+  enableV2McpRegistration(): ReadonlyMap<string, OpenCodeMcpConfig>;
   holdNextHistoryRead(): { requested: Promise<void>; release(): void };
   finishTurnAndDrainEvents(): Promise<void>;
   startNativePromptAfterTurn(text: string, waitForHostTurn?: () => Promise<unknown>): Promise<void>;
@@ -160,6 +165,7 @@ export const withOpenCodeEngine = (
   let answerLost = false;
   let holdCommandCatalog: (() => Promise<void>) | undefined;
   let holdMcpRegistration: (() => Promise<void>) | undefined;
+  let mcpRegistrations: Map<string, OpenCodeMcpConfig> | undefined;
   let holdHistoryRead: (() => Promise<void>) | undefined;
   let onTodoRead: (() => void) | undefined;
   let dropPromptResponse = false;
@@ -452,6 +458,20 @@ export const withOpenCodeEngine = (
       }
       if (v2) {
         const noContent = () => ({ ...answer(null, 204), body: null });
+        if (mcpRegistrations) {
+          if (path === '/api/mcp' && method === 'GET') {
+            return answer({ location, data: [...mcpRegistrations.keys()].map(name => ({ name, status: { status: 'connected' } })) });
+          }
+          const registeredName = path.startsWith('/api/experimental/mcp/') && decodeURIComponent(path.slice('/api/experimental/mcp/'.length));
+          if (registeredName && method === 'PUT') {
+            mcpRegistrations.set(registeredName, read<{ config: OpenCodeMcpConfig }>().config);
+            return noContent();
+          }
+          if (registeredName && method === 'DELETE') {
+            mcpRegistrations.delete(registeredName);
+            return noContent();
+          }
+        }
         if (path === '/api/health' && startup?.shape === 'preview') return answer({ healthy: true });
         if (path === '/api/info' && startup?.shape !== 'preview') {
           return answer({ version, pid: process.pid, urls: [baseUrl], paths: { config: cwd } });
@@ -853,6 +873,9 @@ export const withOpenCodeEngine = (
         const held = Promise.withResolvers<void>();
         holdMcpRegistration = () => { requested.resolve(); return held.promise; };
         return { requested: requested.promise, release: held.resolve };
+      },
+      enableV2McpRegistration() {
+        return mcpRegistrations ??= new Map();
       },
       holdNextHistoryRead() {
         let release!: () => void;

@@ -1,5 +1,6 @@
 import { raceWithAbort } from '@happier-dev/cli-common/plugins/http';
 import { formatMcpToolWireNameV1 } from '@happier-dev/protocol/mcp/servers/tools/mcpToolIdentityV1';
+import { areSameAgentRoutingIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import type { RequestMeta } from "@/mcp/sdk/server";
 import { isPluginError, readPluginErrorRequestIdV1 } from '@happier-dev/cli-common/plugins/errors';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
@@ -1137,6 +1138,7 @@ export async function resolveRunnerMcpServers(params: RunnerMcpServersParams | D
     isConfined: readConfinement,
     hasNoTools,
     appsEnabled,
+    nativeAppResultAsText: appsEnabled && params.agentId != null && areSameAgentRoutingIdentityV1(params.agentId, 'opencode'),
     readPreparedApprovalSettings: params.readPreparedApprovalSettings,
     authorize: params.authorizePreparedRelay ?? (async (input, signal, client) => {
       if (!params.mcpPermissionHandler) return { ok: false, errorCode: 'approval_required', error: 'Tool approval is required.' };
