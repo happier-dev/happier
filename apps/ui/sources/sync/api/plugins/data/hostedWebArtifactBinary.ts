@@ -25,6 +25,7 @@ type WriteBasis = Readonly<{ artifactId: string; revision: ArtifactRevisionV1; a
 export type HostedJoinedArtifact = Readonly<{
     scope: ServerAccountScope;
     artifact: ArtifactSignedInLinkOpenedV1['artifact'];
+    ownerDisplayName?: string;
     readBinary?: ArtifactBinaryReadContinuation;
 }>;
 
@@ -109,6 +110,7 @@ export function createHostedWebArtifactBinary(input: Readonly<{
                 assertCurrent(signal);
                 if (joined.readBinary) reads.set(readKey(artifactId, joined.artifact.revision), joined.readBinary);
                 return ArtifactDocumentV1Schema.parse({ seq: 0, createdAt: 0, updatedAt: 0, ...joined.artifact,
+                    ...(joined.ownerDisplayName === undefined ? {} : { ownerDisplayName: joined.ownerDisplayName }),
                     access: 'view', publicAudience: 'retained', shared: true });
             },
             captureFor(artifactId: string, caller: Caller, exact: boolean, signal?: AbortSignal) {

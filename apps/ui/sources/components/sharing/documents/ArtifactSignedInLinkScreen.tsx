@@ -80,7 +80,7 @@ export function ArtifactSignedInLinkScreen(props: Readonly<{ lookupId: string; s
         try {
             const result = await execution.execute('artifact.public_link.join', { lookupId: props.lookupId }, { confirmed: true,
                 executorOptions: { consumeArtifactSignedInLinkSecret: secret.consumeSecret,
-                    onArtifactSignedInLinkOpened: async (value, readBinary) => {
+                    onArtifactSignedInLinkOpened: async (value, readBinary, readOwnerDisplayName) => {
                         const { artifact } = value;
                         const binding = execution.binding;
                         if (!execution.isCurrent() || !binding) return;
@@ -88,13 +88,14 @@ export function ArtifactSignedInLinkScreen(props: Readonly<{ lookupId: string; s
                             setOpened({ kind: 'bot_template', value, binding });
                             return;
                         }
-                        if (isDesignArtifactKindV1(artifact.header.kind)) {
-                            const design = await import('@happier-dev/plugins-design');
+                        // Whoever opens the link to their own Design gets the Design itself, not what others see of it.
+                        if (isDesignArtifactKindV1(artifact.header.kind) && artifact.ownerAccountId !== binding.scope.accountId) {
+                            const [design, ownerDisplayName] = await Promise.all([import('@happier-dev/plugins-design'), readOwnerDisplayName()]);
                             if (!execution.isCurrent()) return;
                             const subPath = design.resolveDesignStudioArtifactPath(artifact.header.kind, artifact.artifactId);
                             if (subPath) {
                                 setOpened({ kind: 'design', binding, pluginId: design.DESIGN_PLUGIN_ID, localId: design.DESIGN_STUDIO_ID,
-                                    subPath, joinedArtifact: { scope: binding.scope, artifact, readBinary } });
+                                    subPath, joinedArtifact: { scope: binding.scope, artifact, ownerDisplayName, readBinary } });
                                 return;
                             }
                         }

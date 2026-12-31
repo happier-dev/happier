@@ -5,14 +5,14 @@ import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { renderScreen } from '@/dev/testkit';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
-import { createPlainArtifactHomeFixture, createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { createArtifactReadBatchHttpResponse, createPlainArtifactHomeFixture, createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { sealPublicShareDataKeyV1 } from '@happier-dev/protocol/crypto/publicShareEncryptedDataKeyEnvelopeV0';
 import { ArtifactEncryption } from '@/sync/encryption/artifactEncryption';
 import { BotTemplateReleaseV1Schema, projectBotTemplateArtifactHeaderV1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
 import { resolveNativeAppLinkHref } from '@/utils/url/nativeAppLink';
 import { ArtifactSignedInLinkScreen } from './ArtifactSignedInLinkScreen';
 import { t } from '@/text';
-import { encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { DESIGN_SYSTEM_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
@@ -52,6 +52,7 @@ describe('authenticated template link opening', () => {
         const hostedArtifactBinary = createHostedWebArtifactBinary({ pluginId, accountLifetime, joinedArtifact: {
             scope: accountLifetime.scope,
             artifact: { artifactId, ownerAccountId: 'author', header: { kind: DESIGN_WORK_ARTIFACT_KIND_V1 }, body, revision },
+            ownerDisplayName: 'Nora',
             readBinary: retainSignedInArtifactBinaryRead(artifactId, body, 'plain', null),
         } });
         const mounted = hostedArtifactBinary.mount();
@@ -63,7 +64,7 @@ describe('authenticated template link opening', () => {
         };
         try {
             await expect(artifact({ actionId: 'artifact.get', input: { artifactId }, context }))
-                .resolves.toMatchObject({ artifact: { artifactId, access: 'view', revision, body } });
+                .resolves.toMatchObject({ artifact: { artifactId, access: 'view', ownerDisplayName: 'Nora', revision, body } });
             await expect(mounted.handle({
                 kind: 'data', operation: 'artifact.blob.read', arguments: [{ artifactId, revision }],
             })).resolves.toBe(bytes.toString('base64'));
@@ -75,7 +76,40 @@ describe('authenticated template link opening', () => {
         }
     });
 
-    it.each([DESIGN_WORK_ARTIFACT_KIND_V1, DESIGN_SYSTEM_ARTIFACT_KIND_V1])('opens an admitted Design link in Studio (%s)', async kind => {
+    it('tells whoever opens a shared Design link whose Design it is', async () => {
+        const [{ captureLazyActionAccountContext }, { createUiArtifactAction }] = await Promise.all([
+            import('@/sync/ops/actions/actionAccountContext'), import('@/sync/ops/actions/artifactActionDeps')]);
+        const artifactId = '3f1c2f0a-6f0c-4b7e-9d43-0f6f2f3b8a11';
+        const header = encodePlainArtifactStoredContent({ v: 1, kind: DESIGN_WORK_ARTIFACT_KIND_V1, title: 'Shared design' });
+        const content = { headerVersion: 1, bodyVersion: 1, header };
+        home = await createPlainArtifactHomeFixture('https://signed-design-owner.test', { currentAccount: true,
+            handleRequest: async (path, init) => {
+                if (path === '/v1/artifacts/read') return createArtifactReadBatchHttpResponse(JSON.parse(String(init?.body)), id => ({
+                    artifactId: id, ok: true, artifact: { id, ownerAccountId: 'author', access: 'view', ownerDisplayName: 'Nora', encryptionMode: 'plain',
+                        kind: 'other', kindHint: DESIGN_WORK_ARTIFACT_KIND_V1, publicAudience: 'retained',
+                        dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, ...content, seq: 1, createdAt: 1, updatedAt: 1 } }));
+                if (path !== '/v1/artifact-signed-in-links/design/join') return null;
+                return init?.method === 'POST'
+                    ? Response.json({ artifactId, ownerAccountId: 'author', access: 'view' })
+                    : Response.json({ artifactId, authorAccountId: 'author', recipientAccountId: 'artifact-account',
+                        recipientContentKey: { status: 'unavailable', reason: 'plain_account' },
+                        subject: { kind: 'artifact', id: artifactId }, encryptionMode: 'plain', encryptedDataKey: null,
+                        keyDerivation: 'fragment_v1', isConsentRequired: false, networkOff: false,
+                        content: { kind: 'artifact', ...content, body: encodePlainArtifactStoredContent({ body: 'retained design bytes' }) } });
+            } });
+        const account = await captureLazyActionAccountContext(home.home.id);
+        const names: (string | undefined)[] = [];
+        try {
+            await createUiArtifactAction(account, { consumeArtifactSignedInLinkSecret: async () => 'e'.repeat(43),
+                onArtifactSignedInLinkOpened: async (_opened, _readBinary, readOwnerDisplayName) => { names.push(await readOwnerDisplayName()); },
+            })({ actionId: 'artifact.public_link.join', input: { lookupId: 'design' }, context: { surface: 'ui' } });
+        } finally { account.dispose(); }
+        expect(names).toEqual(['Nora']);
+    });
+
+    it.each([
+        [DESIGN_WORK_ARTIFACT_KIND_V1, 'author'], [DESIGN_SYSTEM_ARTIFACT_KIND_V1, 'author'], [DESIGN_WORK_ARTIFACT_KIND_V1, 'artifact-account'],
+    ])('opens an admitted Design link in Studio, and their own Design itself for its owner (%s of %s)', async (kind, owner) => {
         const { router } = await import('expo-router');
         const replace = vi.mocked(router.replace);
         replace.mockClear();
@@ -87,8 +121,8 @@ describe('authenticated template link opening', () => {
             handleRequest: async (path, init) => {
                 if (path !== '/v1/artifact-signed-in-links/design/join') return null;
                 return init?.method === 'POST'
-                    ? Response.json({ artifactId, ownerAccountId: 'author', access: 'view' })
-                    : Response.json({ artifactId, authorAccountId: 'author', recipientAccountId: 'artifact-account',
+                    ? Response.json({ artifactId, ownerAccountId: owner, access: 'view' })
+                    : Response.json({ artifactId, authorAccountId: owner, recipientAccountId: 'artifact-account',
                         recipientContentKey: { status: 'unavailable', reason: 'plain_account' },
                         subject: { kind: 'artifact', id: artifactId }, encryptionMode: 'plain', encryptedDataKey: null,
                         keyDerivation: 'fragment_v1', isConsentRequired: false, networkOff: false,
@@ -110,6 +144,10 @@ describe('authenticated template link opening', () => {
             await vi.waitFor(() => expect(
                 replace.mock.calls.length > 0 || screen.findByTestId('plugin-app-page-unavailable') !== null,
             ).toBe(true), { timeout: 5000 });
+            if (owner === 'artifact-account') {
+                expect(String(replace.mock.calls[0]?.[0])).toContain(artifactId);
+                return;
+            }
             expect(replace).not.toHaveBeenCalled();
             expect(screen.findByTestId('plugin-app-page-unavailable')).not.toBeNull();
             expect(home.requests.some(request => request.path === `/v1/artifacts/${artifactId}`)).toBe(false);

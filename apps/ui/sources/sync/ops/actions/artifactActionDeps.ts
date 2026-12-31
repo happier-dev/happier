@@ -70,8 +70,9 @@ export type ArtifactViewCapture = Readonly<{
     capture: (artifact: DecryptedArtifact | null, revision?: ArtifactViewRevision) => void;
 }>;
 
+/** The link's own read doesn't say whose it is; the Account that joined may ask for that name. */
 export type ArtifactSignedInLinkOpenSink = (opened: ArtifactSignedInLinkOpenedV1,
-    readBinary?: ArtifactBinaryReadContinuation) => void | Promise<void>;
+    readBinary: ArtifactBinaryReadContinuation | undefined, readOwnerDisplayName: () => Promise<string | undefined>) => void | Promise<void>;
 
 async function executeCloudArtifactPublicLink(params: Readonly<{
     account: LazyActionAccountContext;
@@ -420,7 +421,8 @@ export function createUiArtifactAction(account: LazyActionAccountContext, option
             let readBinary: ArtifactBinaryReadContinuation | undefined;
             const join = createArtifactSignedInLinkJoinActionV1({
                 request: createArtifactPublicLinkRequest(account), randomBytes: getRandomBytes,
-                consumeSecret: consumeArtifactSignedInLinkSecret, onOpened: opened => onArtifactSignedInLinkOpened(opened, readBinary),
+                consumeSecret: consumeArtifactSignedInLinkSecret, onOpened: opened => onArtifactSignedInLinkOpened(opened, readBinary,
+                    async () => (await account.readArtifactHeader(opened.artifact.artifactId, { signal: args.signal }).catch(() => null))?.ownerDisplayName ?? undefined),
                 resolveRecipient: async signal => {
                     const { accountMode, encryption } = await account.resolveAccountEncryption(signal);
                     account.assertCurrent(); signal?.throwIfAborted();
