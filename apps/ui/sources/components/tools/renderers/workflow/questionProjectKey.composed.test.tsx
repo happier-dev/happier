@@ -95,7 +95,7 @@ const raised = SessionNeedsYouRaiseInputV1Schema.parse({
     task: { taskId: 'basket', ownerAccountId: 'owner' },
     projectSecret: { name: 'SHOP_KEY', choiceId: 'give' },
     questions: [{ id: 'key', type: 'singleChoice', prompt: 'Can I have the key for the shop’s list of products?', choices: [
-        { id: 'give', label: 'The key for the shop’s list of products', description: '“Show the basket” reads prices with it.' },
+        { id: 'give', label: 'The key for the shop’s list of products', description: '“Show the basket” reads prices with it' },
         { id: 'without', label: 'Go on without prices' },
     ] }],
 });
@@ -226,6 +226,8 @@ describe('a question whose choice gives the asking Session’s Project a key', (
         const home = await arrange({ name: 'keeps' });
         const screen = await home.open();
         expect(text(screen, `${key}.note`)).toContain('tax-shop');
+        // The agent's words end as a sentence before the App's own begin; the helper puts a space between text parts.
+        expect(text(screen, key)).toMatch(/reads prices with it ?\. Agents can use it\./u);
         expect(text(screen, `${key}.caution`)).toBeNull();
         expect(field(screen)?.props.secureTextEntry).toBe(true);
         // Its choice isn't also one to pick; the other one is.

@@ -14,6 +14,7 @@ import { readProjectManifestInEffect } from '@/components/projects/projectSetup/
 import { useProjectDefinitionInspection } from '@/components/projects/projectSetup/useProjectDefinitionInspection';
 import { useProjectEnvironmentBindings } from '@/components/projects/projectSetup/useProjectEnvironmentBindings';
 import { useSessionProjectCheckout } from '@/components/sessions/panes/scripts/SessionRightPanelScriptsView';
+import { readMissingSentenceEnd } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { Icon } from '@/components/ui/icons/Icon';
@@ -234,7 +235,7 @@ export function QuestionProjectKeyChoice(props: Pick<KeyRowProps, 'choiceIndex' 
                         {props.choice.description ? (
                             <ToolFindText messageId={props.messageId} blockId={`${block}-description`} text={props.choice.description} variant="body" style={styles.quiet} />
                         ) : null}
-                        {props.choice.description && props.note ? ' ' : null}
+                        {props.choice.description && props.note ? `${readMissingSentenceEnd(props.choice.description)} ` : null}
                         {props.note ? <Text testID="ask-user-question.project-key.note" variant="body" style={styles.quiet}>{props.note}</Text> : null}
                     </Text>
                 ) : null}

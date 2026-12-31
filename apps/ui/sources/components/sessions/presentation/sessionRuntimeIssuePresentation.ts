@@ -939,6 +939,11 @@ export function presentSessionActivationFailure(
 
 const SENTENCE_END = /[.!?。！？]$/u;
 
+/** What a line still needs to end as a sentence: nothing, or the locale's end. */
+export function readMissingSentenceEnd(line: string): string {
+    return SENTENCE_END.test(line.trimEnd()) ? '' : t('errors.sentenceEnd');
+}
+
 /**
  * The one failure line every transcript failure row draws: what failed, then its cause or next step, joined by
  * " · " on a single line, and ending as a sentence. A cause owner's two-line pair ("Title\nNext step.") reads as
@@ -952,7 +957,7 @@ export function formatSessionFailureLine(parts: readonly (string | null | undefi
     if (words) segments.push(words);
     if (segments.length === 0) return null;
     const line = segments.join(' · ');
-    return SENTENCE_END.test(line) ? line : `${line}${t('errors.sentenceEnd')}`;
+    return `${line}${readMissingSentenceEnd(line)}`;
 }
 
 /** What stopped a turn that Work history says failed. */
