@@ -27728,6 +27728,7 @@ const ja = translated(workflowValueReferenceTranslations.ja, {
         workspaceUnavailable: "選択したフォルダがこのマシンに存在しないか、アクセスできません。アクセスできるフォルダを選んでください。",
         workspaceConflict: "選択したフォルダはこのワークスペースと一致しなくなりました。ワークスペースを選び直してください。",
         committedRevisionUnavailable: "このワークフローにはコミット済みのリポジトリのリビジョンが必要です。プロジェクトをコミットするか、コミットのあるリポジトリを選んでください。",
+        repositoryAccountUnavailable: "接続済みアカウントでは、このリポジトリを読み取れません。再接続するか別のアカウントを選んで、もう一度お試しください。",
         projectFilesCopyUnavailable: "「1回コピー」でフォルダーを取り込めなかったため、実行できませんでした。「Git クローン」か、ファイルなしで実行するには「フォルダなし」を選んでください。",
         projectFilesCopySourceOffline: "コピー元のコンピューターがオフラインのため、「1回コピー」でフォルダーを取り込めませんでした。もう一度実行する前に電源を入れてください。",
         projectFilesCopySourceUnreadable: "「1回コピー」でコピー元のフォルダーを読み取れませんでした。もう一度実行する前に、コピー元のコンピューターにフォルダーがあり、読み取れることを確認してください。",

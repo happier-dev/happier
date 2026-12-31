@@ -27792,6 +27792,7 @@ const it = translated(workflowValueReferenceTranslations.it, {
         workspaceUnavailable: "La cartella selezionata non esiste o non è accessibile su questa macchina. Scegli una cartella accessibile.",
         workspaceConflict: "La cartella selezionata non corrisponde più a questo spazio di lavoro. Seleziona di nuovo lo spazio di lavoro.",
         committedRevisionUnavailable: "Questo workflow richiede una revisione del repository con un commit. Crea un commit del progetto o scegli un repository che ne contenga uno.",
+        repositoryAccountUnavailable: "L’account collegato non può leggere questo repository. Ricollegalo o scegli un altro account, poi riprova.",
         projectFilesCopyUnavailable: "Questa esecuzione non è riuscita a importare la cartella con «Copia una volta». Scegli «Clone Git» oppure «Nessuna cartella» per eseguire il workflow senza file.",
         projectFilesCopySourceOffline: "«Copia una volta» non è riuscito a importare la cartella perché il computer di origine è offline. Accendilo prima di una nuova esecuzione.",
         projectFilesCopySourceUnreadable: "«Copia una volta» non è riuscito a leggere la cartella di origine. Verifica che esista ancora e sia leggibile sul computer di origine prima di una nuova esecuzione.",

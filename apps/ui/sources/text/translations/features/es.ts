@@ -27731,6 +27731,7 @@ const es = translated(workflowValueReferenceTranslations.es, {
         workspaceUnavailable: "La carpeta seleccionada no existe o no es accesible en esta máquina. Elige una carpeta accesible.",
         workspaceConflict: "La carpeta seleccionada ya no corresponde a este espacio de trabajo. Vuelve a seleccionar el espacio de trabajo.",
         committedRevisionUnavailable: "Este flujo necesita una revisión confirmada del repositorio. Crea un commit del proyecto o elige un repositorio que tenga un commit.",
+        repositoryAccountUnavailable: "La cuenta conectada no puede leer este repositorio. Vuelve a conectarla o elige otra cuenta e inténtalo de nuevo.",
         projectFilesCopyUnavailable: "Esta ejecución no pudo traer la carpeta con «Copiar una vez». Elige «Clon de Git» o «Sin carpeta» para ejecutar el flujo sin archivos.",
         projectFilesCopySourceOffline: "«Copiar una vez» no pudo traer la carpeta porque el ordenador de origen está sin conexión. Enciéndelo antes de volver a ejecutar.",
         projectFilesCopySourceUnreadable: "«Copiar una vez» no pudo leer la carpeta de origen. Comprueba que siga existiendo y se pueda leer en el ordenador de origen antes de volver a ejecutar.",

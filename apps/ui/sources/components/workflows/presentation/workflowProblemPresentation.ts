@@ -790,6 +790,7 @@ const WORKFLOW_WORKSPACE_PROBLEM_KEYS = {
     workspace_conflict: 'workflows.problem.workspaceConflict',
     workspace_target_unavailable: 'workflows.problem.preExecution.sessionWorkspaceRequired',
     committed_revision_unavailable: 'workflows.problem.committedRevisionUnavailable',
+    REMOTE_AUTH_REQUIRED: 'workflows.problem.repositoryAccountUnavailable',
 } as const;
 
 /** Why a folder or commit can't be used, for a refused Start, a failed Run and its failed step. */

@@ -1524,6 +1524,7 @@ export const en = {
         workspaceUnavailable: readWorkflowOperationProblemCopyV1('target_unavailable', { errorCode: 'workspace_unavailable' }).text as string,
         workspaceConflict: 'The selected folder no longer matches this workspace. Choose the workspace again.',
         committedRevisionUnavailable: 'The required commit is unavailable in this repository. Make the commit available and try again.',
+        repositoryAccountUnavailable: 'The connected account can’t read this repository. Reconnect it or choose another account, then try again.',
         projectFilesCopyUnavailable: WORKFLOW_PROJECT_FILES_COPY_UNAVAILABLE_PROBLEM_COPY_V1.text as string,
         projectFilesCopySourceOffline: WORKFLOW_PROJECT_FILES_COPY_SOURCE_OFFLINE_PROBLEM_COPY_V1.text as string,
         projectFilesCopySourceUnreadable: WORKFLOW_PROJECT_FILES_COPY_SOURCE_UNREADABLE_PROBLEM_COPY_V1.text as string,

@@ -27777,6 +27777,7 @@ const pt = translated(workflowValueReferenceTranslations.pt, {
         workspaceUnavailable: "A pasta selecionada não existe ou não está acessível nesta máquina. Escolhe uma pasta acessível.",
         workspaceConflict: "A pasta selecionada já não corresponde a este espaço de trabalho. Seleciona novamente o espaço de trabalho.",
         committedRevisionUnavailable: "Este fluxo precisa de uma revisão confirmada no repositório. Cria um commit do projeto ou escolhe um repositório com um commit.",
+        repositoryAccountUnavailable: "A conta ligada não consegue ler este repositório. Volta a ligá-la ou escolhe outra conta e tenta novamente.",
         projectFilesCopyUnavailable: "Esta execução não conseguiu trazer a pasta com «Copiar uma vez». Escolhe «Clone Git» ou «Sem pasta» para executar o fluxo sem ficheiros.",
         projectFilesCopySourceOffline: "«Copiar uma vez» não conseguiu trazer a pasta porque o computador de origem está offline. Liga-o antes de executar novamente.",
         projectFilesCopySourceUnreadable: "«Copiar uma vez» não conseguiu ler a pasta de origem. Verifica se ainda existe e pode ser lida no computador de origem antes de executar novamente.",

@@ -27869,6 +27869,7 @@ const fr = translated(workflowValueReferenceTranslations.fr, {
         workspaceUnavailable: "Le dossier sélectionné est introuvable ou inaccessible sur cette machine. Choisissez un dossier accessible.",
         workspaceConflict: "Le dossier sélectionné ne correspond plus à cet espace de travail. Sélectionnez à nouveau l’espace de travail.",
         committedRevisionUnavailable: "Ce workflow nécessite une révision enregistrée dans le dépôt. Créez un commit du projet ou choisissez un dépôt contenant un commit.",
+        repositoryAccountUnavailable: "Le compte connecté ne peut pas lire ce dépôt. Reconnectez-le ou choisissez un autre compte, puis réessayez.",
         projectFilesCopyUnavailable: "Cette exécution n’a pas pu récupérer le dossier avec « Copier une fois ». Choisissez « Clone Git » ou « Sans dossier » pour exécuter le workflow sans fichiers.",
         projectFilesCopySourceOffline: "« Copier une fois » n’a pas pu récupérer le dossier, car l’ordinateur source est hors ligne. Allumez-le avant de relancer l’exécution.",
         projectFilesCopySourceUnreadable: "« Copier une fois » n’a pas pu lire le dossier source. Vérifiez qu’il existe toujours et qu’il est lisible sur l’ordinateur source avant de relancer l’exécution.",
