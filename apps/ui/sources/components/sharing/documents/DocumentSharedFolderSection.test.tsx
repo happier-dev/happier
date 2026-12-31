@@ -351,6 +351,36 @@ describe('DocumentSharedFolderSection', () => {
     } finally { await screen.unmount(); }
   });
 
+  it('names the folders to choose from by their new path after the folder moved', async () => {
+    const base = { projectKey: null, ownerAccountId: accountId, access: 'owner' } as const;
+    const studio = { ...base, id: 'studio', name: 'Studio', parentId: null };
+    const launch = { ...base, id: 'launch', name: 'Launch', parentId: null as string | null };
+    const notes = { ...base, id: 'notes', name: 'Notes', parentId: launch.id };
+    const otherNotes = { ...base, id: 'other-notes', name: 'Notes', parentId: null };
+    served = await serveActionHomes({
+      homes: [{ key: 'home', serverUrl: 'https://home.example.test', accountId, currentAccount: true }],
+      route: request => {
+        if (request.path === '/v1/artifacts/art-1/folder') return Response.json({ folder: launch });
+        if (request.path === '/v1/artifact-folders') return Response.json({ folders: [studio, launch, notes, otherNotes] });
+        if (request.path === '/v1/artifact-folders/launch/access/grants') return Response.json({ folder: launch, grants: [] });
+        if (request.path !== '/v1/artifact-folders/launch/parent') return undefined;
+        if (request.method === 'POST') return Response.json({ currentFolderId: launch.parentId, losesAccess: false, accessLost: [] });
+        launch.parentId = (request.body as { parentId: string | null }).parentId;
+        return Response.json({ folder: launch, prepare: [] });
+      },
+    });
+    const screen = await renderScreen(<ModalProvider><DocumentSharedFolderSection
+      scope={{ serverId: served.homes.home!.id, accountId }} artifactId="art-1" editable /></ModalProvider>);
+    try {
+      await vi.waitFor(() => expect(screen.getTextContent()).toContain('Launch / Notes'));
+      expect(screen.getTextContent()).not.toContain('Studio / Launch / Notes');
+      await screen.pressByTestIdAsync('document-shared-folder.change-on-folder');
+      await vi.waitFor(() => expect(screen.findHostByTestId('shared-folder-share.parent.studio')).not.toBeNull());
+      await screen.pressByTestIdAsync('shared-folder-share.parent.studio');
+      await vi.waitFor(() => expect(screen.getTextContent()).toContain('Studio / Launch / Notes'));
+    } finally { await screen.unmount(); }
+  });
+
   it.each([
     ['artifact_folder_access_forbidden', 'forbidden'],
     ['artifact_folder_item_sharing_restricted', 'itemSharingRestricted'],
@@ -577,6 +607,51 @@ describe('DocumentSharedFolderSection', () => {
       expect(screen.getTextContent(screen.findByTestId(issue)!)).toContain(message);
       expect(attempts).toEqual(refusedMethod === 'POST' ? ['POST'] : ['POST', 'PUT']);
       expect(screen.findByTestId('shared-folder-share:shared-folder-share-done')).not.toBeNull();
+    } finally { await screen.unmount(); }
+  });
+
+  it.each(['known', 'hidden'] as const)('keeps Retry and the move notice when the folders to choose from could not be read (previous folder %s)', async (previous) => {
+    const parent = { id: 'folder-2', name: 'Team files', parentId: null, projectKey: null, ownerAccountId: accountId, access: 'owner' };
+    const folder = { ...parent, id: 'folder-1', name: 'Drafts', parentId: parent.id as string | null };
+    const writes: unknown[] = [];
+    let listed = false;
+    served = await serveActionHomes({
+      homes: [{ key: 'home', serverUrl: 'https://home.example.test', accountId, currentAccount: true }],
+      route: request => {
+        if (request.path === '/v1/artifact-folders') return listed ? Response.json({ folders: [folder, parent] }) : Response.json({}, { status: 503 });
+        if (request.path === '/v1/artifact-folders/folder-1/access/grants') return Response.json({ folder, grants: [] });
+        if (request.path !== '/v1/artifact-folders/folder-1/parent') return undefined;
+        if (request.method === 'POST') return Response.json({
+          ...(previous === 'hidden' ? {} : { currentFolderId: folder.parentId }), losesAccess: false, accessLost: [] });
+        const { parentId } = request.body as { parentId: string | null };
+        writes.push(parentId);
+        folder.parentId = parentId;
+        return Response.json({ folder, prepare: [] });
+      },
+    });
+    const screen = await renderScreen(<>
+      <SharedFolderShareSheet scope={{ serverId: served.homes.home!.id, accountId }} folderId={folder.id} />
+      <PresentationNoticeHost />
+    </>);
+    try {
+      const failure = 'shared-folder-share.parent.list-error';
+      await vi.waitFor(() => expect(screen.findByTestId(failure)).not.toBeNull());
+      expect(screen.getTextContent()).toContain(t('files.repositoryFolderLoadFailed'));
+
+      await screen.pressByTestIdAsync('shared-folder-share.parent.top');
+      await vi.waitFor(() => expect(screen.findByTestId('current-session-presentation-notice')).not.toBeNull());
+      expect(writes).toEqual([null]);
+      const undo = 'current-session-presentation-notice-undo';
+      if (previous === 'hidden') expect(screen.findByTestId(undo)).toBeNull();
+      else {
+        await screen.pressByTestIdAsync(undo);
+        await vi.waitFor(() => expect(writes).toEqual([null, parent.id]));
+      }
+
+      listed = true;
+      await screen.pressByTestIdAsync(`${failure}-action`);
+      await vi.waitFor(() => expect(screen.findHostByTestId(`shared-folder-share.parent.${parent.id}`)).not.toBeNull());
+      expect(screen.findByTestId(failure)).toBeNull();
     } finally { await screen.unmount(); }
   });
 

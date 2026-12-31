@@ -16,7 +16,7 @@ import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { sharedFolderGrantLevel } from '../resourceGrantLevels';
 import { sharedFolderKeyPreparationOption, showSharedFolderShareSheet, type SharedFolderShareRequest } from '@/components/sharing/folders/showSharedFolderShareSheet';
-import { confirmSharedFolderAccessChange, presentSharedFolderDestinations, presentSharedFolderFailure, useSharedFolderKeyPreparationNotice, useSharedFolderMoveNotice } from '@/components/sharing/folders/useSharedFolderShareController';
+import { confirmSharedFolderAccessChange, presentSharedFolderDestinations, presentSharedFolderFailure, presentSharedFolderListFailure, useSharedFolderKeyPreparationNotice, useSharedFolderMoveNotice } from '@/components/sharing/folders/useSharedFolderShareController';
 import { resolvePressTriggerAnchor } from '@/components/ui/popover/resolvePointerMenuAnchor';
 import {
   createArtifactSharedFolder,
@@ -139,7 +139,7 @@ export function useDocumentSharedFolderSections(props: DocumentSharedFolderSecti
     const controller = new AbortController();
     void listArtifactSharedFolders(requestScope, undefined, controller.signal).then((listed) => {
       if (controller.signal.aborted) return;
-      setFolders(listed.ok ? { items: listed.value } : { items: [], failure: listed });
+      setFolders((previous) => listed.ok ? { items: listed.value } : { items: previous?.items ?? [], failure: listed });
     });
     return () => controller.abort();
   }, [accountId, destinationAttempt, editable, serverId]);
@@ -216,7 +216,11 @@ export function useDocumentSharedFolderSections(props: DocumentSharedFolderSecti
       scope,
       folder: currentFolder,
       ...(anchor ? { anchor } : {}),
-      onFolderChanged: refreshDocumentSharing,
+      onFolderChanged: () => {
+        refreshDocumentSharing();
+        // A folder that moved changes the path of every folder inside it.
+        retryDestinations();
+      },
       onClosed: refreshDocumentSharing,
     });
   }, [currentFolder, openFolderSharing, readPlacement, reloadGrants, scope]);
@@ -256,9 +260,8 @@ export function useDocumentSharedFolderSections(props: DocumentSharedFolderSecti
     if (folders === null || (!offersFolders && !currentFolder && !folderHidden)) return NO_SECTIONS;
     const destinations = offersFolders ? folders.items.filter((folder) => folder.id !== currentFolder?.id) : [];
     const listFailure = !errorMessage && !placementIssue && folders.failure
-      ? presentSharedFolderFailure(folders.failure.code) : null;
-    const issue = errorMessage ?? (listFailure?.code === 'failed'
-      ? t('files.repositoryFolderLoadFailed') : listFailure?.message);
+      ? presentSharedFolderListFailure(folders.failure.code) : null;
+    const issue = errorMessage ?? listFailure?.message;
     const options: SelectionListOption[] = [
       ...(currentFolder || folderHidden ? [{ id: 'shared-folder-current', testID: 'document-shared-folder.current',
         label: currentFolder ? t('shareSheet.folders.via', { name: currentFolder.name }) : t('shareSheet.folders.viaHidden'), icon: folderMark, rightAccessoryOutsidePressable: true,

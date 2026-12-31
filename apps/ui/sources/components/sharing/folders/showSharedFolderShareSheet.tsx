@@ -21,6 +21,7 @@ import {
   listSharedFolderPeople,
   presentSharedFolderDestinations,
   presentSharedFolderFailure,
+  presentSharedFolderListFailure,
   useSharedFolderKeyPreparationNotice,
   useSharedFolderMoveNotice,
   useSharedFolderShareController,
@@ -74,9 +75,11 @@ function useSharedFolderParentSection(
   const { scope, folder, onMoved } = props;
   const { accountId, serverId } = scope;
   const editable = folder !== null;
-  const [folders, setFolders] = React.useState<
-    readonly ArtifactSharedFolderV1[] | null
-  >(null);
+  const [listing, setListing] = React.useState<Readonly<{
+    folders: readonly ArtifactSharedFolderV1[];
+    issue?: ShareUiError;
+  }> | null>(null);
+  const [destinationAttempt, retryDestinations] = React.useReducer((attempt: number) => attempt + 1, 0);
   const [busy, setBusy] = React.useState(false);
   const [issue, setIssue] = React.useState<ShareUiError | null>(null);
   const [gained, setGained] = React.useState('');
@@ -85,7 +88,7 @@ function useSharedFolderParentSection(
   const { notice: keyPreparationNotice, showKeyPreparation } = useSharedFolderKeyPreparationNotice();
   React.useEffect(() => {
     if (!editable) {
-      setFolders(null);
+      setListing(null);
       setBusy(false);
       setIssue(null);
       return;
@@ -96,16 +99,18 @@ function useSharedFolderParentSection(
       undefined,
       controller.signal,
     ).then((result) => {
-      if (!controller.signal.aborted) setFolders(result.ok ? result.value : []);
+      if (controller.signal.aborted) return;
+      setListing(result.ok ? { folders: result.value } : { folders: [], issue: presentSharedFolderListFailure(result.code) });
     });
     return () => controller.abort();
-  }, [accountId, editable, serverId]);
-  if (!folder || !folders) return;
+  }, [accountId, destinationAttempt, editable, serverId]);
+  if (!folder || !listing) return;
+  const { folders, issue: listIssue } = listing;
   const destinations = folders.filter(
     (entry) =>
       entry.id !== folder.id && MANAGEABLE_DESTINATION.has(entry.access),
   );
-  if (destinations.length === 0 && folder.parentId === null) return;
+  if (destinations.length === 0 && folder.parentId === null && !listIssue) return;
   const moveTo = async (parentId: string | null, undoing?: Readonly<{ restores: readonly string[] }>) => {
     if (busy || (!undoing && parentId === folder.parentId)) return;
     retirePresentationNotice(noticeKey);
@@ -130,11 +135,13 @@ function useSharedFolderParentSection(
       setGained(listSharedFolderPeople(result.value.accessGained));
       showKeyPreparation(result.value.keyPreparation, undefined, result.value.accessWaiting);
       const subject = folders.find(entry => entry.id === (result.value.folder.parentId ?? previousParent));
-      if (!undoing && subject && previousParent !== undefined) showMoveNotice({
-        name: subject.name,
+      if (!undoing) showMoveNotice({
+        name: subject?.name ?? t('shareSheet.folders.section'),
         movedInto: result.value.folder.parentId !== null,
         gained: result.value.accessGained,
-        undo: () => void moveTo(previousParent, { restores: preview.value.accessLost.map(person => person.accountId) }),
+        ...(previousParent === undefined ? {} : {
+          undo: () => void moveTo(previousParent, { restores: preview.value.accessLost.map(person => person.accountId) }),
+        }),
       });
     } finally {
       setBusy(false);
@@ -161,6 +168,13 @@ function useSharedFolderParentSection(
         disabled: busy,
         onSelect: () => void moveTo(entry.id),
       })),
+      ...(listIssue ? [{
+        id: 'folder-parent:list-error',
+        label: listIssue.message,
+        disabled: true,
+        content: <SurfaceStateCard kind="error" size="line" testID="shared-folder-share.parent.list-error" title={listIssue.message}
+          action={listIssue.retryable ? { label: t('common.retry'), onPress: retryDestinations } : undefined} />,
+      }] : []),
       ...(issue ? [{
         id: 'folder-parent:error',
         label: issue.message,
