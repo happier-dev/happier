@@ -24,8 +24,8 @@ const modal = vi.hoisted(() => ({ confirm: true, facts: '' }));
 vi.mock('@/modal', async () =>
   (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({
     renderCustomModals: true,
-    spies: { confirm: async (_title: string, _message?: string, options?: { facts?: unknown }) => {
-      modal.facts = JSON.stringify(options?.facts ?? []);
+    spies: { confirm: async (_title: string, _message?: string, options?: { people?: unknown }) => {
+      modal.facts = JSON.stringify(options?.people ?? []);
       return modal.confirm;
     } },
   }).module,
