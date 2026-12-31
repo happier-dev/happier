@@ -87,6 +87,7 @@ function seedTranscript() {
     transcriptState.messagesById = Object.fromEntries(messages.map((message) => [message.id, message]));
     transcriptState.isLoaded = true;
     storage.setState({
+        sessionMessagesHistoryStartLoaded: {},
         sessions: { 'session-1': createSessionFixture({ id: 'session-1', serverId: runtime.serverId }) },
         sessionMessages: { 'session-1': createSessionMessagesFixture({
             messageIdsOldestFirst: transcriptState.ids, messagesById: transcriptState.messagesById, isLoaded: true,
@@ -113,6 +114,7 @@ describe('SessionTranscriptNavigationPane', () => {
     });
 
     it('renders the session timeline with no transcript host mounted for the session', async () => {
+        storage.getState().markSessionMessagesHistoryStartLoaded('session-1');
         const { SessionTranscriptNavigationPane } = await import('./SessionTranscriptNavigationPane');
         const screen = await renderScreen(
             <runtime.Wrapper>
