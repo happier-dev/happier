@@ -5371,7 +5371,7 @@ export class ApiSessionClient extends EventEmitter {
             ? 'openable' : 'unavailable';
     }
 
-    getMachineAdmissionTransport(): Parameters<typeof sendSessionMessage>[0]['machineAdmissionTransport'] {
+    getMachineAdmissionTransport(): MachinePendingEnqueueTransport | undefined {
         return this.machineAdmissionTransport;
     }
 

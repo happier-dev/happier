@@ -54,7 +54,7 @@ import { acquireAccountSessionOwnerMetadataFenceInTx } from '@/app/encryption/ac
 import { areAccountScopedWritesAllowedForFencedRow } from '@/app/encryption/accountScopedWritePolicy';
 import { isActiveHomeAccountStatus } from '@happier-dev/protocol/home/governance';
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from '@/app/encryption/accountEncryptionMode';
-import { enqueuePendingMessageByAuthenticatedMachine, readAcceptedWorkflowReturnByAuthenticatedMachine, listTimedPendingResetStarts, releasePendingResetStart } from "@/app/session/pending/pendingMessageService";
+import { enqueuePendingMessageByAuthenticatedMachine, readAcceptedRunHandoverByAuthenticatedMachine, readAcceptedWorkflowReturnByAuthenticatedMachine, listTimedPendingResetStarts, releasePendingResetStart } from "@/app/session/pending/pendingMessageService";
 import { accessPendingRequesterBootstrap } from '@/app/session/pending/pendingRequesterBootstrap';
 import { listWaitingGuestStarts, refuseGuestStart } from '@/app/session/pending/guestStartRefusal';
 import { SESSION_PENDING_RESET_START_RELEASE_EVENT_V1, SESSION_PENDING_TIMED_RESET_STARTS_READ_EVENT_V1, PendingResetStartReleaseRequestV1Schema, TimedPendingResetStartsReadRequestV1Schema, type PendingResetStartReleaseResponseV1, type TimedPendingResetStartsReadResponseV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
@@ -235,19 +235,26 @@ export function registerSessionPendingEnqueueHandler(
             }
             const verifiedInstallationId = readVerifiedMachineSocketInstallationIdFromSocketData(socket.data);
             const externalAction = 'operation' in parsed.data ? undefined : parsed.data.externalAction;
+            const targetMachineId = 'targetMachineId' in parsed.data ? parsed.data.targetMachineId : undefined;
             const scopedWorkflowReturn = parsed.data.startedWorkReturn?.kind === 'workflow_run'
-                && !externalAction && parsed.data.targetMachineId === sourceMachineId && !!verifiedInstallationId;
-            if (options.runnerPrincipal && ((!externalAction && !scopedWorkflowReturn)
-                || parsed.data.sessionId !== options.runnerPrincipal.sessionId
-                || parsed.data.targetMachineId !== options.runnerPrincipal.machineId
+                && !externalAction && targetMachineId === sourceMachineId && !!verifiedInstallationId;
+            const runHandover = parsed.data.startedWorkReturn?.kind === 'execution_run_handover'
+                ? parsed.data.startedWorkReturn : undefined;
+            const scopedRunHandover = !!runHandover && !externalAction && !!verifiedInstallationId;
+            if (options.runnerPrincipal && ((!externalAction && !scopedWorkflowReturn && !scopedRunHandover)
+                || (scopedRunHandover ? runHandover?.sourceSessionId : parsed.data.sessionId) !== options.runnerPrincipal.sessionId
+                || (scopedRunHandover ? sourceMachineId : targetMachineId) !== options.runnerPrincipal.machineId
                 || !await verifyCurrentMaterializedRunnerPrincipal(options.runnerPrincipal))) {
                 callback?.({ v: version, result: { status: "rejected", code: "session_input_unauthorized" } });
                 return;
             }
             if ('operation' in parsed.data) {
-                const result = scopedWorkflowReturn && verifiedInstallationId
-                    ? await readAcceptedWorkflowReturnByAuthenticatedMachine(parsed.data, { sourceMachineId, sourceInstallationId: verifiedInstallationId })
-                    : { status: 'rejected', code: 'session_input_unauthorized' } as const;
+                const source = verifiedInstallationId ? { sourceMachineId, sourceInstallationId: verifiedInstallationId } : undefined;
+                const result = source && scopedWorkflowReturn && parsed.data.operation === 'check_workflow_return'
+                    ? await readAcceptedWorkflowReturnByAuthenticatedMachine(parsed.data, source)
+                    : source && scopedRunHandover && parsed.data.operation === 'check_run_handover_return'
+                        ? await readAcceptedRunHandoverByAuthenticatedMachine(parsed.data, source)
+                        : { status: 'rejected', code: 'session_input_unauthorized' } as const;
                 callback?.({ v: version, result });
                 return;
             }
@@ -267,7 +274,7 @@ export function registerSessionPendingEnqueueHandler(
             const proofRefused = options.restrictedInstallationOnly === true
                 && verifiedInvocation?.verifiedPresentSessionSpawnFirstInput !== true
                 && verifiedInvocation?.enrolledWorkflowStepInput !== true
-                && !restrictedQuotaContinuation && !scopedSessionFollowInput && !scopedWorkflowReturn
+                && !restrictedQuotaContinuation && !scopedSessionFollowInput && !scopedWorkflowReturn && !scopedRunHandover
                 || externalAction !== undefined && (!verifiedInvocation
                 || verifiedInvocation.principal.accountId !== userId
                     && (verifiedInvocation.binding.custodianAccountId !== userId

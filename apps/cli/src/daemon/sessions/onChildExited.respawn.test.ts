@@ -819,7 +819,7 @@ describe('createOnChildExited', () => {
       })),
     } as any);
 
-    onChildExited(wrapperPid, { reason: 'process-exited', code: 0, signal: null });
+    await onChildExited(wrapperPid, { reason: 'process-exited', code: 0, signal: null });
     await drainAsyncWork();
 
     expect(removeSessionMarkerFn).not.toHaveBeenCalled();
@@ -861,7 +861,7 @@ describe('createOnChildExited', () => {
       promoteSessionMarkerFn,
     } as any);
 
-    onChildExited(wrapperPid, { reason: 'process-exited', code: 0, signal: null });
+    await onChildExited(wrapperPid, { reason: 'process-exited', code: 0, signal: null });
     await drainAsyncWork();
 
     // The Session keeps its key; only its hosting pid moves to the runner.
@@ -979,7 +979,7 @@ describe('createOnChildExited', () => {
       promoteSessionMarkerFn,
     } as any);
 
-    onChildExited(wrapperPid, { reason: 'process-exited', code: 0, signal: null });
+    await onChildExited(wrapperPid, { reason: 'process-exited', code: 0, signal: null });
     await drainAsyncWork();
 
     expect(promoteSessionMarkerFn).toHaveBeenCalledWith({ trackingKey: tracked.trackingKey, fromPid: wrapperPid, toPid: runnerPid });
@@ -1080,7 +1080,7 @@ describe('createOnChildExited', () => {
         input.trackedSession === tracked,
     } as any);
 
-    onChildExited(pid, { reason: 'process-exited', code: 0, signal: 'SIGTERM' });
+    await onChildExited(pid, { reason: 'process-exited', code: 0, signal: 'SIGTERM' });
     await drainAsyncWork();
 
     expect(trackedSessionsByKey.has(legacyPidSessionTrackingKey(pid))).toBe(false);

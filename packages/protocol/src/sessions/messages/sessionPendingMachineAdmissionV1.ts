@@ -18,6 +18,7 @@ import {
   SessionInputMachineTargetV1Schema,
   SessionInputStartedWorkReturnV1Schema,
   SessionInputWorkflowRunReturnV1Schema,
+  SessionInputExecutionRunHandoverV1Schema,
 } from './sessionInputAdmission.js';
 import { SessionStoredMessageContentSchema } from './sessionStoredMessageContent.js';
 import { asProtocolZod } from "../../plugins/actions/internalProtocolZodAdapter.js";
@@ -101,9 +102,20 @@ export type SessionPendingWorkflowReturnCheckByMachineRequestV1 = z.infer<
   typeof SessionPendingWorkflowReturnCheckByMachineRequestV1Schema
 >;
 
+/** Reads the prior receipt by the handed-over occurrence without replaying its body. */
+export const SessionPendingRunHandoverCheckByMachineRequestV1Schema = lazyZodSchema(() => z.strictObject({
+  v: SessionPendingEnqueueByMachineFieldsV1.v,
+  operation: z.literal('check_run_handover_return'),
+  sessionId: SessionPendingEnqueueByMachineFieldsV1.sessionId,
+  localId: SessionPendingEnqueueByMachineFieldsV1.localId,
+  startedWorkReturn: SessionInputExecutionRunHandoverV1Schema,
+}));
+export type SessionPendingRunHandoverCheckByMachineRequestV1 = z.infer<typeof SessionPendingRunHandoverCheckByMachineRequestV1Schema>;
+
 export const SessionPendingMachineAdmissionRequestV1Schema = lazyZodSchema(() => z.union([
   SessionPendingEnqueueByMachineRequestV1Schema,
   SessionPendingWorkflowReturnCheckByMachineRequestV1Schema,
+  SessionPendingRunHandoverCheckByMachineRequestV1Schema,
 ]));
 export type SessionPendingMachineAdmissionRequestV1 = z.infer<typeof SessionPendingMachineAdmissionRequestV1Schema>;
 

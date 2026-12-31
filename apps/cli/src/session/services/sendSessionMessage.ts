@@ -137,7 +137,7 @@ import {
 } from '@happier-dev/session-core/transcript';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
 import { readParticipantTeamMessage, readParticipantTeamMessageTool } from './participantTeamMessage';
-import { resolveSessionTransportContext, type ResolvedSessionTransportTarget, type ResolveSessionTransportContextResult } from './resolveSessionTransportContext';
+import { hasOwnBoundSessionResultKey, resolveSessionTransportContext, type ResolvedSessionTransportTarget, type ResolveSessionTransportContextResult } from './resolveSessionTransportContext';
 import { isOwnHomeMcpSessionSendV1, rejectMissingOrArchivedSessionInputV1, requiresMachineAdmissionForSessionInput, readAgentRequestToSharedSession, resolveSessionInputTargetMachineId, supportsAccountPendingForCliSessionInput } from './sessionInputAdmissionIdentity';
 import { MachineAdmissionTransportUnavailableError } from '@/daemon/machineAdmissionTransport';
 import { isSessionNamedByHeldWorkflowStart, readSessionOwnerMetadata } from '@/daemon/workflows/heldWorkflowStepSession';
@@ -147,7 +147,7 @@ import {
   type SessionMessageModelSelectionInput,
 } from './resolveSessionMessageModel';
 import { requestInactiveSessionResume, type InactiveSessionResumeResult } from './requestInactiveSessionResume';
-import { isSessionDataKeyNamedByOwner, readProtectedSessionDataKeyScope } from '@/api/client/openSessionDataEncryptionKey';
+import { readProtectedSessionDataKeyScope } from '@/api/client/openSessionDataEncryptionKey';
 import { describeUnattendedSessionStartRefusal, prepareUnattendedOwnSessionStart } from '@/daemon/sessions/ownSessionWakeEvidence';
 import { resolveSessionUserMessageRequestedAction } from './resolveSessionUserMessageRequestedAction';
 import { buildImmutableSessionInputEqualityEnvelopeV1 } from './sessionInputEqualityEnvelope';
@@ -1863,10 +1863,7 @@ export async function sendSessionMessage(
         : {}),
     };
   }
-  if (params.requireOwnBoundResultKey && (sessionTarget.mode !== 'e2ee' || sessionTarget.ctx.encryptionVariant !== 'dataKey'
-    || readSessionAccessProjectionRoleV1(sessionTarget.rawSession) !== 'owner' || sessionTarget.rawSession.dataEncryptionKey == null
-    || !await isSessionDataKeyNamedByOwner({ credential: params.credentials, session: sessionTarget.rawSession,
-      sessionId: sessionTarget.sessionId, dataKey: sessionTarget.ctx.encryptionKey }))) {
+  if (params.requireOwnBoundResultKey && !await hasOwnBoundSessionResultKey(params.credentials, sessionTarget)) {
     return { ok: false, code: 'content_unavailable', effectAttempted: false };
   }
   if (params.localId !== undefined && readPendingLocalId(params.localId) === null) {
@@ -2568,7 +2565,8 @@ export async function sendSessionMessage(
       }
       let terminal = false;
       // Home answered for the requester; the Machine owner's credential cannot read their queue.
-      if (result.status === 'alreadyAccepted' && !executionRunRecipient && !params.signedStartSession) {
+      if (result.status === 'alreadyAccepted' && !executionRunRecipient && !params.signedStartSession
+        && !(protectedAdmission?.request.v === 1 && protectedAdmission.request.returnedAnswer?.startedWork?.kind === 'execution_run_handover')) {
         try {
           const pendingStatuses = await listPendingQueueV2DeliveryStatusesFromServer({
             token: params.credentials.token,

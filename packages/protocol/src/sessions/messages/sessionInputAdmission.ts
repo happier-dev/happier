@@ -398,6 +398,16 @@ export const SessionInputWorkflowRunReturnV1Schema = lazyZodSchema(() => z.stric
 }));
 export type SessionInputWorkflowRunReturnV1 = z.infer<typeof SessionInputWorkflowRunReturnV1Schema>;
 
+export const SessionInputExecutionRunHandoverV1Schema = lazyZodSchema(() => z.strictObject({
+  kind: z.literal('execution_run_handover'),
+  sessionId: asProtocolZod(SessionIdSchema),
+  sourceSessionId: asProtocolZod(SessionIdSchema),
+  runId: ExecutionRunIdSchema,
+  terminalEventId: z.string().check(z.minLength(1)),
+  localId: PendingLocalIdSchema,
+}));
+export type SessionInputExecutionRunHandoverV1 = z.infer<typeof SessionInputExecutionRunHandoverV1Schema>;
+
 export const SessionInputStartedWorkReturnV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({
     kind: z.literal('execution_run'),
@@ -413,6 +423,7 @@ export const SessionInputStartedWorkReturnV1Schema = lazyZodSchema(() => z.discr
     localId: PendingLocalIdSchema,
   }),
   SessionInputWorkflowRunReturnV1Schema,
+  SessionInputExecutionRunHandoverV1Schema,
 ]));
 export type SessionInputStartedWorkReturnV1 = z.infer<typeof SessionInputStartedWorkReturnV1Schema>;
 
@@ -420,6 +431,14 @@ export type SessionInputStartedWorkReturnV1 = z.infer<typeof SessionInputStarted
 export function deriveStartedWorkflowReturnLocalIdV1(input: Readonly<{ workflowRunId: string; starterRunId: string }>): string {
   const identity = JSON.stringify([input.workflowRunId, input.starterRunId]);
   return `workflow-return:${encodeBase64(sha256(UTF8_ENCODER.encode(identity)), 'base64url')}`;
+}
+
+/** One Pending identity per terminal occurrence, independent of the selected destination. */
+export function deriveStartedExecutionRunHandoverLocalIdV1(
+  input: Pick<SessionInputExecutionRunHandoverV1, 'sourceSessionId' | 'runId' | 'terminalEventId'>,
+): string {
+  const identity = JSON.stringify([input.sourceSessionId, input.runId, input.terminalEventId]);
+  return `execution-run-return:${encodeBase64(sha256(UTF8_ENCODER.encode(identity)), 'base64url')}`;
 }
 
 /** A reply to an original input, or exact host-admitted work with no input to look up. */
@@ -470,7 +489,8 @@ function refineProtectedInputCommon(
   context: z.core.$RefinementCtx,
 ): void {
   if (value.returnedAnswer?.startedWork && (value.producer !== 'sessionAction'
-    || value.caller?.kind !== 'host' || value.sourceSession || value.returnedAnswer.senderSessionId)) {
+    || value.caller?.kind !== 'host' || value.sourceSession
+    || (value.returnedAnswer.senderSessionId && value.returnedAnswer.startedWork.kind !== 'execution_run_handover'))) {
     context.addIssue({ code: 'custom', path: ['returnedAnswer', 'startedWork'], message: 'A started work return requires host admission' });
   }
   if (value.followDeliveryV1) {
@@ -861,7 +881,14 @@ export function assertSessionInputStartedWorkReturnV1(
   const admitted = receipt?.issuer === 'authenticatedMachine' ? receipt.startedWorkReturn : undefined;
   if (!claimed && !admitted) return;
   if (!claimed || !admitted || serializeCanonicalJsonForSessionMutationEqualityV1(claimed)
-    !== serializeCanonicalJsonForSessionMutationEqualityV1(admitted)) {
+    !== serializeCanonicalJsonForSessionMutationEqualityV1(admitted)
+    || admitted.kind === 'execution_run_handover' && (
+      receipt?.admittedTarget?.sessionId !== admitted.sessionId
+      || answer?.senderSessionId !== admitted.sourceSessionId
+      || answer.meantFor?.kind !== 'execution_run'
+      || answer.meantFor.sessionId !== admitted.sourceSessionId
+      || answer.meantFor.runId !== admitted.runId
+    )) {
     throw new TypeError('Returned work does not match the authenticated occurrence');
   }
 }

@@ -39,6 +39,7 @@ export const sessionInputFailureLabelKeys = {
     session_input_recovery_stale: 'session.pendingMessages.discarded.label',
     // Only a computer handing over a Workflow's result asks this; that result waits for its receiver.
     session_input_workflow_return_not_accepted: 'session.pendingMessages.admissionRejected.targetUnavailable',
+    session_input_run_handover_not_accepted: 'session.pendingMessages.admissionRejected.targetUnavailable',
     permission_request_not_found: 'workflows.triggers.row.skippedStale',
     attachment_unavailable: 'files.transfers.failureReasons.sourceUnavailable',
     session_attachment_upload_checkpoint_stale: 'attachments.alerts.uploadGoneBody',

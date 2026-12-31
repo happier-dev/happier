@@ -210,6 +210,21 @@ describe('built-in Happier tools', () => {
     expect(changeTitle).not.toHaveBeenCalled();
   });
 
+  it('advertises the Run result handover and its inputs through action_spec_get', async () => {
+    const { executeActionByToolName } = createActionToolExecutorBridge({
+      surface: 'agent', executor: createActionExecutor(createUnavailableActionTransportDeps()),
+    });
+    const result = await dispatchBuiltInHappierTool({
+      toolName: 'action_spec_get', args: { id: 'execution.run.action' }, sessionId: 'invoking-session',
+      deps: { changeTitle: async () => ({ success: true }), executeActionByToolName },
+    });
+    if (!result.ok) throw new Error(`Action discovery failed: ${result.errorCode}`);
+    const { description } = PUBLIC_ACTION_OUTPUT_SCHEMAS['action.spec.get'].parse(result.result).actionSpec;
+    expect(description).toContain('execution.run.handover');
+    expect(description).toContain('recipientSessionId');
+    expect(description).toContain('expectedRecipientSessionId');
+  });
+
   it('advertises both memory window scopes with the Machine supplied by the invoking Session', async () => {
     const { executeActionByToolName } = createActionToolExecutorBridge({
       surface: 'agent', executor: createActionExecutor(createUnavailableActionTransportDeps()),

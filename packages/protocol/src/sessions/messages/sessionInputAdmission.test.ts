@@ -18,6 +18,27 @@ import {
 const protocol = { ...sessionInputAdmission, SessionMessageMetaSchema };
 
 describe('session input admission metadata', () => {
+  it('settles a handed-over Run result with the receiving Session’s own permission', () => {
+    const startedWork = { kind: 'execution_run_handover', sessionId: 'successor', sourceSessionId: 'old-lead',
+      runId: 'run', terminalEventId: 'end', localId: 'run-end-report' };
+    const request = protocol.SessionInputRequestV1Schema.parse({
+      v: 1, producer: 'sessionAction', caller: { kind: 'host' }, permission: {},
+      returnedAnswer: { startedWork, senderSessionId: 'old-lead',
+        meantFor: { kind: 'execution_run', sessionId: 'old-lead', runId: 'run' }, outcome: 'answer', delivery: 'wake' },
+    });
+    const admittedTarget = { homeId: 'home', accountId: 'owner', sessionId: 'successor', machineId: 'destination', installationId: 'install' };
+    const receipt = protocol.SessionInputAdmissionReceiptV1Schema.parse({
+      v: 1, issuer: 'authenticatedMachine', admittedTarget, startedWorkReturn: startedWork,
+    });
+    const authority = protocol.settleSessionInputRequestV1({ request, inputAdmissionReceipt: receipt,
+      currentSessionPermissionCeiling: 'safe-yolo' });
+    expect(authority).toMatchObject({ returnedAnswer: request.returnedAnswer, permission: { admittedPermissionCeiling: 'safe-yolo' } });
+    const alteredReceipt = protocol.SessionInputAdmissionReceiptV1Schema.parse({
+      ...receipt, startedWorkReturn: { ...startedWork, terminalEventId: 'other-end' },
+    });
+    expect(() => protocol.assertSessionInputStartedWorkReturnV1(request.returnedAnswer, alteredReceipt)).toThrow(TypeError);
+  });
+
   it('carries the paired sender proof through the protected user-record round trip', () => {
     const target = { homeId: 'home', accountId: 'person', sessionId: 'session', machineId: 'machine', installationId: 'installation' };
     const facts = { target, localId: 'pending-input', launch: { path: '/workspace', permissionMode: 'default' } };

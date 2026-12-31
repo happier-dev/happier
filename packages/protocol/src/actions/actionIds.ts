@@ -30,6 +30,7 @@ export const EXECUTION_RUN_STREAM_READ_ACTION_ID_V1 = 'execution.run.stream.read
 export const EXECUTION_RUN_STREAM_CANCEL_ACTION_ID_V1 = 'execution.run.stream.cancel' as const;
 export const EXECUTION_RUN_CANCEL_TURN_ACTION_ID_V1 = 'execution.run.cancel_turn' as const;
 export const EXECUTION_RUN_ACTION_ACTION_ID_V1 = 'execution.run.action' as const;
+export const EXECUTION_RUN_HANDOVER_ACTION_ID_V1 = 'execution.run.handover' as const;
 export const EXECUTION_RUN_START_ACTION_ID_V1 = 'execution.run.start' as const;
 export const EXECUTION_RUN_SEND_ACTION_ID_V1 = 'execution.run.send' as const;
 export const EXECUTION_RUN_STOP_ACTION_ID_V1 = 'execution.run.stop' as const;

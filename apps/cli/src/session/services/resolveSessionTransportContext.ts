@@ -1,3 +1,4 @@
+import { isSessionDataKeyNamedByOwner } from '@/api/client/openSessionDataEncryptionKey';
 import { isOwnServedSession, refreshOwnSessionDataKey } from '@/api/session/refreshOwnSessionDataKey';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createExternalActionHeaderRefusalError } from '@/api/externalActionHeaderRefusal';
@@ -78,6 +79,13 @@ export type ResolveSessionTransportContextResult<
 /** `accountEncryptionCurrentness` is null when the Session was opened through a signed start instead of the Account. */
 export type ResolvedSessionTransportTarget =
     Extract<ResolveSessionTransportContextResult<AccountEncryptionCurrentnessResponse | null>, { ok: true }>;
+
+export async function hasOwnBoundSessionResultKey(credentials: StoredCredentials, target: ResolvedSessionTransportTarget): Promise<boolean> {
+    return target.mode === 'e2ee' && target.ctx.encryptionVariant === 'dataKey'
+        && readSessionAccessProjectionRoleV1(target.rawSession) === 'owner' && target.rawSession.dataEncryptionKey != null
+        && await isSessionDataKeyNamedByOwner({ credential: credentials, session: target.rawSession,
+            sessionId: target.sessionId, dataKey: target.ctx.encryptionKey });
+}
 
 async function fetchSessionTransportRecord(params: Readonly<{
     reason: SessionSnapshotRefreshReason;

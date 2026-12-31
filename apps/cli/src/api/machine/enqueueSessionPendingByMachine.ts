@@ -53,12 +53,12 @@ export async function enqueueSessionPendingByMachineOnSocket(input: Readonly<{
   const parsed = request.v === 2
     ? SessionPendingExecutionRunEnqueueByMachineRequestV2Schema.parse(request)
     : SessionPendingMachineAdmissionRequestV1Schema.parse(request);
-  const checksWorkflowReturn = 'operation' in parsed;
-  if (checksWorkflowReturn && options?.callerInputAuthorization) {
+  const checksStartedWorkReturn = 'operation' in parsed;
+  if (checksStartedWorkReturn && options?.callerInputAuthorization) {
     return { status: 'rejected', code: 'session_input_untrusted_assertion' };
   }
   // Caller-authored network proof is never the producer's signing input.
-  const { externalAction: _incomingProof, ...unsignedPayload } = checksWorkflowReturn
+  const { externalAction: _incomingProof, ...unsignedPayload } = checksStartedWorkReturn
     ? { ...parsed, externalAction: undefined }
     : parsed;
   const event = unsignedPayload.v === 2

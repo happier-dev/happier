@@ -1,7 +1,7 @@
 import { SharedRunWorktreePlacementV1Schema } from '../../execution/runs/startRequest.js';
 import { containsStartThatChangesAccount, startChangesAccount } from './accountChangingInput.js';
 import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
-import { isReviewRunStartActionIdV1, REVIEW_NEW_ROUND_ACTION_ID_V1, SIDE_QUESTION_PROMOTE_ACTION_ID } from '../actionIds.js';
+import { EXECUTION_RUN_HANDOVER_ACTION_ID_V1, isReviewRunStartActionIdV1, REVIEW_NEW_ROUND_ACTION_ID_V1, SIDE_QUESTION_PROMOTE_ACTION_ID } from '../actionIds.js';
 import { selectTeamCredentialSourcesForApproval } from './teamCredentialApproval.js';
 import { RUN_START_APPROVAL_PRESENTATION } from './agentStartApproval.js';
 import type { ActionSpecSurfaceBindings, PreNormalizedActionSpec } from './definition.js';
@@ -322,6 +322,11 @@ export const ExecutionRunStreamReadInputSchema = lazyZodSchema(() => z.extend(Ex
 export const ExecutionRunStreamCancelInputSchema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.unknown() }) as z.ZodMiniObject<T['shape'], z.core.$loose>)(z.extend(ExecutionRunIdInputSchema, {
   streamId: z.string().check(z.minLength(1)),
 })));
+
+export const ExecutionRunHandoverInputSchema = lazyZodSchema(() => z.strictObject({
+  recipientSessionId: z.string().check(z.trim(), z.minLength(1)),
+  expectedRecipientSessionId: z.string().check(z.trim(), z.minLength(1)),
+}));
 
 export const ExecutionRunActionInputSchema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.unknown() }) as z.ZodMiniObject<T['shape'], z.core.$loose>)(z.extend(ExecutionRunIdInputSchema, {
   actionId: z.string().check(z.minLength(1)),
@@ -898,7 +903,7 @@ function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
       return action.data.actionId === REVIEW_NEW_ROUND_ACTION_ID_V1 ? 'own-account' : false;
     },
     title: 'Apply execution run action',
-    description: `Apply an action to one execution run in the selected scope. ${EXECUTION_RUN_SESSION_SCOPE_DESCRIPTION}`,
+    description: `Apply an action to one execution run in the selected scope. ${EXECUTION_RUN_SESSION_SCOPE_DESCRIPTION} Send a Run's result to another Session of the same person: actionId ${EXECUTION_RUN_HANDOVER_ACTION_ID_V1}, input recipientSessionId and expectedRecipientSessionId (at first the Session that started the Run).`,
     safety: 'safe',
     placements: ['run_card'],
     bindings: { rpcMethod: SESSION_RPC_METHODS.EXECUTION_RUN_ACTION, rpcMethodAliases: [SESSION_RPC_METHODS.SIDE_QUESTION_PROMOTE_V1], voiceClientToolName: 'actionExecutionRun', mcpToolName: 'execution_run_action' },

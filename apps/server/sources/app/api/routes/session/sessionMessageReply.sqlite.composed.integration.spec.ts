@@ -35,12 +35,12 @@ import { buildTrustedHostSessionInputAdmissionV1, withSessionInputRequestV1, wit
     withSessionInputRequest, withSessionInputAuthority, settleSessionInputRequestV2, deriveWorkflowSessionInputLocalIdV2,
     settleSessionMessageProvenanceV1, SESSION_MESSAGE_PROVENANCE_META_KEY,
     type SessionInputRequestV1, type SessionInputEnqueueResultV1, SessionInputEnqueueResultV1Schema,
-    assertSessionInputAdmissionReceiptForAuthorityV1, SessionInputAdmissionReceiptV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+    readSessionInputRequestV1, assertSessionInputAdmissionReceiptForAuthorityV1, SessionInputAdmissionReceiptV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
+import { nameSessionInOwnerMetadataV1, sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { ACCOUNT_STORED_CONTENT_COMPATIBILITY_HTTP_HEADER } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
 import { SESSION_METADATA_LAYOUT_VERSION_V1, SESSION_SHARED_METADATA_VERSION_V1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
-import { SessionPendingEnqueueByMachineRequestV1Schema } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
+import { SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1, SessionPendingEnqueueByMachineRequestV1Schema, SessionPendingMachineAdmissionRequestV1Schema, type SessionPendingMachineAdmissionRequestV1, type SessionPendingEnqueueByMachineRequestV1 } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol';
 import { decodeBase64 } from 'privacy-kit';
 import { machinesRoutes } from '../machines/machinesRoutes';
@@ -74,6 +74,338 @@ describe('original Session input reply custody', () => {
         await getOrCreateServerIdentityId();
     }, 120_000);
     afterAll(async () => { await harness?.close(); });
+
+    it.each([
+        { scenario: 'source stopped', encryptionMode: 'plain', nested: false },
+        { scenario: 'both stopped', encryptionMode: 'e2ee', nested: false },
+        { scenario: 'ended starter', encryptionMode: 'plain', nested: true },
+        { scenario: 'source exited', encryptionMode: 'plain', nested: false },
+        { scenario: 'different key at choice', encryptionMode: 'e2ee', nested: false },
+        { scenario: 'different key at delivery', encryptionMode: 'e2ee', nested: false },
+        { scenario: 'readable successor', encryptionMode: 'e2ee', nested: false },
+        { scenario: 'plain Account', encryptionMode: 'e2ee', nested: false },
+    ] as const)('returns a Run result through Home ($scenario)', async ({ scenario, encryptionMode, nested }) => {
+        const { ExecutionRunHostBridge } = await import('../../../../../../cli/src/agent/runtime/bridges/executionRun/ExecutionRunHostBridge');
+        const { finishExecutionRun } = await import('../../../../../../cli/src/agent/runtime/bridges/executionRun/finishExecutionRun');
+        const { retainExecutionRunState, readPendingExecutionRunWorkerUpdates, readRetainedExecutionRunRecord,
+            isExecutionRunTerminalDeliveredToParent } = await import('../../../../../../cli/src/daemon/executionRunRegistry');
+        const { configuration } = await import('../../../../../../cli/src/configuration');
+        const { encryptSessionPayload, openSessionStoredContent, sealSessionStoredContent } = await import('../../../../../../cli/src/session/transport/encryption/sessionStoredContentCodec');
+        const keys = tweetnacl.box.keyPair();
+        const accountMode = scenario === 'plain Account' ? 'plain' : encryptionMode;
+        const account = await db.account.create({ data: {
+            encryptionMode: accountMode,
+            ...createSignedAccountContentBinding(keys.publicKey),
+        } });
+        const outsider = await db.account.create({ data: { encryptionMode: accountMode } });
+        const [originMachine, successorMachine, foreignMachine] = await Promise.all([account.id, account.id, outsider.id].map(accountId =>
+            db.machine.create({ data: { id: randomUUID(), installationId: randomUUID(), accountId,
+                metadata: accountMode === 'e2ee' ? 'encrypted-machine-metadata'
+                    : encodePlainMachineStoredContent({ host: 'host', platform: 'linux', happyCliVersion: 'test',
+                        homeDir: '/home/test', happyHomeDir: '/home/test/.happier' }),
+                ...(accountMode === 'plain' ? { dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER) } : {}),
+                operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1] } },
+                operationProtocolCapabilitiesRevision: 1 } })));
+        const envelope = (key: Uint8Array) => Buffer.from(sealEncryptedDataKeyEnvelopeV1({
+            purpose: 'session', suite: 'legacy', dataKey: key, recipientPublicKey: keys.publicKey, randomBytes: tweetnacl.randomBytes,
+        }));
+        const makeSession = async (machine: typeof originMachine, mode: 'plain' | 'e2ee' = encryptionMode) => {
+            const ctx = { encryptionKey: tweetnacl.randomBytes(32), encryptionVariant: 'dataKey' as const };
+            const metadata = { machineId: machine.id, path: '/test' };
+            const session = await db.session.create({ data: { accountId: machine.accountId, tag: randomUUID(), encryptionMode: mode,
+                metadata: mode === 'plain' ? JSON.stringify(metadata) : encryptSessionPayload({ ctx, payload: metadata }),
+                // Run-step Sessions can retain their encrypted tuple after an Account switches mode.
+                ...(scenario === 'plain Account' ? { originKind: 'run_step', originRunId: randomUUID() } : {}),
+            } });
+            if (mode === 'e2ee') {
+                await db.sessionDataKeyEnvelope.create({ data: {
+                    sessionId: session.id, recipientAccountId: machine.accountId, encryptedDataKey: envelope(ctx.encryptionKey),
+                } });
+                if (machine.accountId === account.id) {
+                    await db.session.update({ where: { id: session.id }, data: {
+                        metadataLayoutVersion: SESSION_METADATA_LAYOUT_VERSION_V1,
+                        metadata: encryptSessionPayload({ ctx, payload: { v: SESSION_SHARED_METADATA_VERSION_V1 } }),
+                        ownerMetadata: JSON.stringify(sealSessionOwnerMetadataEnvelopeV1({
+                            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+                            material: { type: 'dataKey', machineKey: keys.secretKey },
+                            ownerMetadata: { v: 1, workspace: { machineId: machine.id, path: '/test' }, ...nameSessionInOwnerMetadataV1(session.id, ctx.encryptionKey) },
+                            randomBytes: tweetnacl.randomBytes,
+                        })),
+                    } });
+                }
+            }
+            const binding = { accountId: machine.accountId, machineId: machine.id, sessionId: session.id };
+            await db.accessKey.create({ data: { ...binding, data: 'fixture-key' } });
+            const presence = await createSessionPublisherPresence().registerPublisher({ socket: {}, binding,
+                completeActivitySnapshot: { state: 'idle', activeCount: 0 } });
+            if (presence.status !== 'registered') throw new Error(JSON.stringify(presence));
+            return { session, publisherAuthority: { ...binding, committedFence: presence.committedFence }, ctx };
+        };
+        const [origin, successor, foreign] = await Promise.all([
+            makeSession(originMachine), makeSession(successorMachine, scenario === 'readable successor' ? 'plain' : encryptionMode),
+            makeSession(foreignMachine),
+        ]);
+        const serveSuccessorKey = async (key: Uint8Array) => {
+            await db.sessionDataKeyEnvelope.updateMany({
+                where: { sessionId: successor.session.id, recipientAccountId: account.id }, data: { encryptedDataKey: envelope(key) },
+            });
+            await db.session.update({ where: { id: successor.session.id }, data: {
+                metadata: encryptSessionPayload({ ctx: { ...successor.ctx, encryptionKey: key }, payload: { v: SESSION_SHARED_METADATA_VERSION_V1 } }),
+            } });
+        };
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+        const socketFor = (machine: typeof originMachine) => {
+            const socket = Object.assign(createAuthenticatedFakeSocket({ data: { clientType: 'machine-scoped',
+                machineId: machine.id, verifiedMachineInstallationId: machine.installationId } }), { handshake: { auth: { token } } });
+            machineUpdateHandler(account.id, socket as never, {
+                operationSocketBatchLimits: { ok: true, limits: { maxItems: 200, maxSerializedBytes: 524288 } },
+            });
+            return (request: SessionPendingMachineAdmissionRequestV1) => new Promise<SessionInputEnqueueResultV1>((resolve, reject) => {
+                Promise.resolve(getSocketHandler(socket, SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1)(request, (response: { result: unknown }) =>
+                    resolve(SessionInputEnqueueResultV1Schema.parse(response.result)))).catch(reject);
+            });
+        };
+        const admit = socketFor(originMachine);
+        const remoteAdmit = socketFor(successorMachine);
+        const home = configuration.happyHomeDir;
+        const backendTarget = { kind: 'builtInAgent', agentId: 'codex' } as const;
+        const starter = { runId: randomUUID(), callId: randomUUID(), sidechainId: randomUUID(), sessionId: origin.session.id,
+            depth: 0, intent: 'delegate', backendTarget, backendId: 'codex', instructions: 'Assess the proposed change.',
+            permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response',
+            notifyParentOnCompletion: false, launch: { launchOrigin: { kind: 'session', sessionId: origin.session.id } },
+            admittedAccountId: account.id, status: 'running', startedAtMs: Date.now(),
+        } as const;
+        const run = { ...starter, runId: randomUUID(), callId: randomUUID(), sidechainId: randomUUID(), notifyParentOnCompletion: true,
+            ...(nested ? { parentRunId: starter.runId, depth: 1 } : {}) };
+        const answer = 'The migration tested successfully with the existing Account.';
+        const observed: Array<{ request: SessionPendingEnqueueByMachineRequestV1; result: SessionInputEnqueueResultV1 }> = [];
+        let online = true;
+        const originStopped = scenario === 'source stopped' || scenario === 'both stopped' || scenario === 'ended starter';
+        const bridge = () => new ExecutionRunHostBridge({
+            parentProvider: 'codex', cwd: home, happyHomeDir: home, machineId: originMachine.id, runtimeAccountId: account.id,
+            sendAcp: async () => {},
+            sessionInteractionHost: {
+                machineId: originMachine.id,
+                readOwnerAccountCredentials: async () => ({
+                    token, encryption: encryptionMode === 'plain' ? null : { type: 'dataKey', publicKey: keys.publicKey, machineKey: keys.secretKey },
+                    ...(scenario === 'plain Account' ? { accountE2eeCustody: 'historical' as const } : {}),
+                }),
+                permissionHandler: { handleToolCall: async () => { throw new Error('Returning a Run never grants tool permission'); } },
+                session: {
+                    sessionId: origin.session.id, getMetadataSnapshot: () => null, updateMetadata() {}, updateAgentState() {},
+                    enqueueAgentMessageCommitted: async () => ({ persisted: true, delivered: false }),
+                    getServerBinding: () => ({ serverId: 'handover-test', serverUrl: 'http://handover.test' }),
+                    // Stopping the Session does not stop the nested Run that started the helper.
+                    readWhetherPersonStoppedSinceInput: async (_signal, scope) => originStopped && !scope?.sidechainId,
+                    getStoredContentEncryptionContext: () => encryptionMode === 'e2ee'
+                        ? { mode: 'e2ee', ctx: origin.ctx } : { mode: 'plain', ctx: null },
+                    getMachineAdmissionTransport: () => async raw => {
+                        if (!online) throw new Error('Run host is offline');
+                        const request = SessionPendingMachineAdmissionRequestV1Schema.parse(raw);
+                        const result = await admit(request);
+                        if ('operation' in request) return result;
+                        observed.push({ request, result });
+                        if (observed.length === 1 && result.status === 'accepted') {
+                            online = false;
+                            return { status: 'outcomeUnknown', localId: request.localId, code: 'session_input_outcome_unknown' };
+                        }
+                        return result;
+                    },
+                },
+            },
+        });
+        await withAuthenticatedTestApp(app => {
+            registerSessionListingRoutes(app);
+            registerSessionMessageRoutes(app);
+            registerAccountEncryptionRoutes(app);
+            machinesRoutes(app);
+            sessionPendingRoutes(app);
+        }, async app => {
+            const headers = { 'x-test-user-id': account.id };
+            const http = vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
+                const requestUrl = new URL(url);
+                for (const [key, value] of Object.entries(config?.params ?? {})) requestUrl.searchParams.set(key, String(value));
+                const version = axios.AxiosHeaders.from(config?.headers).get(ACCOUNT_STORED_CONTENT_COMPATIBILITY_HTTP_HEADER);
+                const response = await app.inject({ method: 'GET', url: requestUrl.pathname + requestUrl.search,
+                    headers: { ...headers, ...(typeof version === 'string' ? { [ACCOUNT_STORED_CONTENT_COMPATIBILITY_HTTP_HEADER]: version } : {}) } });
+                const result = { status: response.statusCode, data: response.json() };
+                if (!(config?.validateStatus?.(response.statusCode) ?? response.statusCode < 400)) {
+                    throw new axios.AxiosError('Home refused the read', undefined, undefined, undefined,
+                        result as ConstructorParameters<typeof axios.AxiosError>[4]);
+                }
+                return result;
+            });
+            onTestFinished(() => http.mockRestore());
+            await retainExecutionRunState(run);
+            const first = bridge();
+            onTestFinished(() => first.dispose());
+            // Provider startup is outside this test. Use the same Run in active host and retained custody.
+            const running = Reflect.get(first, 'runs') as Map<string, typeof run>;
+            running.set(run.runId, run);
+            const agentRequester = materializeActionRequestAttributionV1({ requestRef: 'handover-agent-request',
+                requester: { serverId: 'handover-test', accountId: account.id },
+                persona: { serverId: 'handover-test', sessionId: origin.session.id }, origin: null });
+            const choose = (host: InstanceType<typeof ExecutionRunHostBridge>, recipientSessionId: string, expectedRecipientSessionId = origin.session.id) =>
+                host.applyAction(run.runId, { actionId: 'execution.run.handover', input: { recipientSessionId, expectedRecipientSessionId } },
+                    { requestedBy: nested ? agentRequester : 'account_owner' });
+            expect(await choose(first, foreign.session.id)).toMatchObject({ ok: false, errorCode: 'run_access_denied' });
+            if (scenario === 'different key at choice') await serveSuccessorKey(tweetnacl.randomBytes(32));
+            if (scenario === 'different key at choice' || scenario === 'readable successor') {
+                expect(await choose(first, successor.session.id)).toMatchObject({ ok: false, errorCode: 'content_unavailable' });
+                expect((await readRetainedExecutionRunRecord(run.runId))?.resultRecipientSessionId).toBeUndefined();
+                expect(observed).toEqual([]);
+                running.delete(run.runId);
+                return;
+            }
+            if (!nested) {
+                const selections = await Promise.all([choose(first, successor.session.id), choose(first, successor.session.id)]);
+                expect(selections.filter(result => result.ok), JSON.stringify(selections)).toHaveLength(1);
+                expect(selections.find(result => !result.ok)).toMatchObject({ errorCode: 'currentness_conflict' });
+            }
+            // The test replaces the host at the checkpoint with the same Run, without an explicit Stop.
+            running.delete(run.runId);
+            await first.dispose();
+            expect(await readRetainedExecutionRunRecord(run.runId)).toMatchObject({
+                ...(!nested && { resultRecipientSessionId: successor.session.id }), state: { status: 'running' },
+            });
+            const finish = async (resultRun: typeof run, output: string) => await finishExecutionRun({
+                runId: resultRun.runId, runs: new Map([[resultRun.runId, resultRun]]), next: { status: 'succeeded', finishedAtMs: Date.now() },
+                toolResult: { output }, controllers: new Map(), budgetRegistry: null, parentProvider: 'codex',
+                sendAcp: async () => {}, enqueueMarkerWrite: async (_runId, write) => { await write(); }, terminalMarkerWritePromises: new Map(),
+            });
+            if (nested) await finish(starter, 'The starter ended before its helper.');
+            await finish(run, answer);
+            const reopened = bridge();
+            onTestFinished(() => reopened.dispose());
+            const input = { signal: new AbortController().signal };
+            if (nested) expect(await choose(reopened, successor.session.id)).toMatchObject({ ok: true });
+            if (scenario === 'different key at delivery') {
+                await serveSuccessorKey(tweetnacl.randomBytes(32));
+                expect(await reopened.prepareWorkerUpdates(origin.session.id, input)).toEqual([]);
+                expect(observed).toEqual([]);
+                expect((await readPendingExecutionRunWorkerUpdates()).filter(item => item.sessionId === origin.session.id)).toHaveLength(1);
+                await serveSuccessorKey(successor.ctx.encryptionKey);
+            }
+            if (scenario === 'source exited') {
+                const { createOnChildExited } = await import('../../../../../../cli/src/daemon/sessions/onChildExited');
+                const { legacyPidSessionTrackingKey } = await import('../../../../../../cli/src/daemon/sessions/sessionTrackingKey');
+                // The finished report is still local when the source host exits normally.
+                expect(await db.sessionPendingMessage.count({ where: { sessionId: successor.session.id } })).toBe(0);
+                const pid = 141;
+                const trackingKey = legacyPidSessionTrackingKey(pid);
+                const restart = vi.fn(async () => {
+                    // Process launch is the boundary. The fresh host takes its real recovery/intake path.
+                    expect(await reopened.prepareWorkerUpdates(origin.session.id, input)).toEqual([]);
+                    expect(await reopened.takeWorkerUpdate(origin.session.id, input.signal)).toBeNull();
+                });
+                const onChildExited = createOnChildExited({
+                    trackedSessionsByKey: new Map([[trackingKey, { trackingKey, pid, startedBy: 'daemon', happySessionId: origin.session.id }]]),
+                    spawnResourceCleanupByKey: new Map(), sessionAttachCleanupByKey: new Map(),
+                    getApiMachineForSessions: () => ({
+                        enqueueDaemonTerminalExactTurnEnd: async () => undefined,
+                        captureMachineSessionTerminal: async sessionId => ({ v: 1, status: 'already_inactive', sessionId }),
+                        finalizeMachineSessionTerminal: async () => { throw new Error('Already inactive'); },
+                    }),
+                    onUnexpectedExit: restart,
+                    removeSessionMarkerFn: async () => undefined,
+                });
+                await onChildExited(pid, { reason: 'process-exited', code: 0, signal: null });
+                expect(restart).toHaveBeenCalledOnce();
+            } else {
+                expect(await reopened.prepareWorkerUpdates(origin.session.id, input)).toEqual([]);
+            }
+            expect(observed.map(item => item.result.status)).toEqual(['accepted']);
+            const request = observed[0]!.request;
+            const pendingFromOrigin = async () => (await readPendingExecutionRunWorkerUpdates()).filter(item => item.sessionId === origin.session.id);
+            expect(await pendingFromOrigin()).toHaveLength(1);
+            expect(online).toBe(false);
+
+            expect(await remoteAdmit(request)).toMatchObject({ status: 'rejected', code: 'session_input_unauthorized' });
+            const { requestEqualityEvidenceV1: _e2eeEvidence, ...withoutEvidence } = request;
+            expect(await admit({ ...withoutEvidence, content: encryptionMode === 'e2ee'
+                ? { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'wrong mode for the Session' } } }
+                : { t: 'encrypted', c: 'opaque' } }))
+                .toMatchObject({ status: 'rejected', code: 'session_input_encryption_mode_mismatch' });
+            expect(request.startedWorkReturn?.kind).toBe('execution_run_handover');
+            if (request.startedWorkReturn?.kind !== 'execution_run_handover') throw new Error('Missing Run handover receipt');
+            expect(await isExecutionRunTerminalDeliveredToParent({
+                sessionId: origin.session.id, runId: run.runId, terminalEventId: request.startedWorkReturn.terminalEventId,
+            })).toBe(true);
+            expect(await admit({ ...request, startedWorkReturn: { ...request.startedWorkReturn, terminalEventId: 'different-end' } }))
+                .toMatchObject({ status: 'rejected', code: 'session_input_invalid' });
+            expect(await admit({ ...request, targetMachineId: foreignMachine.id, sessionId: foreign.session.id,
+                startedWorkReturn: { ...request.startedWorkReturn, sessionId: foreign.session.id } }))
+                .toMatchObject({ status: 'rejected', code: 'session_input_unauthorized' });
+
+            expect(await db.sessionPendingMessage.count({ where: { sessionId: origin.session.id } })).toBe(0);
+            expect(await db.sessionPendingMessage.count({ where: { sessionId: successor.session.id } })).toBe(1);
+            const retained = await db.sessionPendingMessage.findUniqueOrThrow({ where: {
+                sessionId_localId: { sessionId: successor.session.id, localId: request.localId },
+            } });
+            expect(retained.content).toMatchObject({ t: encryptionMode === 'e2ee' ? 'encrypted' : 'plain' });
+            if (encryptionMode === 'e2ee') expect(JSON.stringify(retained.content)).not.toContain(answer);
+            const delivery = { actorUserId: account.id, sessionId: successor.session.id, publisherAuthority: successor.publisherAuthority };
+            expect(await materializeNextPendingMessage({ ...delivery, deliveryState: 'provider', deliveryTiming: 'after_foreground_ready',
+                foregroundState: 'ready' })).toMatchObject({ ok: true, didMaterialize: true, message: { localId: request.localId } });
+            const content = openSessionStoredContent({ content: retained.content, mode: encryptionMode, ctx: successor.ctx }) as {
+                content: { text: string }; meta: Record<string, unknown>;
+            };
+            expect(content.content.text).toContain(answer);
+            const inputRequest = readSessionInputRequestV1(content.meta);
+            expect(inputRequest?.returnedAnswer).toMatchObject({ senderSessionId: origin.session.id,
+                meantFor: { kind: 'execution_run', sessionId: origin.session.id, runId: run.runId } });
+            if (!inputRequest) throw new Error('Missing protected input request');
+            const authority = settleSessionInputRequestV1({ request: inputRequest, currentSessionPermissionCeiling: 'safe-yolo',
+                inputAdmissionReceipt: retained.inputAdmissionReceipt });
+            expect(authority).toMatchObject({ permission: { admittedPermissionCeiling: 'safe-yolo' } });
+            const settled = { ...content, meta: { ...withSessionInputAuthorityV1(content.meta, authority),
+                [SESSION_MESSAGE_PROVENANCE_META_KEY]: settleSessionMessageProvenanceV1({ request: inputRequest, requestedProvenance: null,
+                    inputAdmissionReceipt: retained.inputAdmissionReceipt }) } };
+            expect(await settlePendingInputAdmission({ ...delivery, localId: request.localId,
+                decision: { kind: 'admit', finalContent: sealSessionStoredContent({ mode: encryptionMode, ctx: successor.ctx, payload: settled }),
+                    validation: { returnedAnswer: inputRequest.returnedAnswer } } }))
+                .toMatchObject({ ok: true, result: { status: 'accepted', localId: request.localId } });
+            if (scenario === 'both stopped') {
+                const { decodeStoredSessionMessage } = await import('@/storage/sessionMessageContent');
+                const { UserMessageSchema } = await import('../../../../../../cli/src/api/types');
+                const { registerPermissionModeMessageQueueBinding } = await import('../../../../../../cli/src/agent/runtime/permissions/bindModeQueue');
+                const { MessageQueue2 } = await import('../../../../../../cli/src/utils/MessageQueue2');
+                const { appendNextTurnContextToQueuedPrompt, combinePermissionModeQueuedPrompts, isNextTurnContextQueuedPrompt } =
+                    await import('../../../../../../cli/src/agent/runtime/permissions/queuedPrompt');
+                type Prompt = import('../../../../../../cli/src/agent/runtime/permissions/queuedPrompt').PermissionModeQueuedPrompt;
+                type Mode = import('../../../../../../cli/src/agent/runtime/permissions/queuedPrompt').PermissionModeQueuedPromptMode;
+                const queue = new MessageQueue2<Mode, Prompt>(queuedMode => queuedMode.permissionMode, {
+                    isContextOnly: isNextTurnContextQueuedPrompt, withContext: appendNextTurnContextToQueuedPrompt,
+                    batcher: combinePermissionModeQueuedPrompts,
+                });
+                let receive!: Parameters<Parameters<typeof registerPermissionModeMessageQueueBinding>[0]['session']['onUserMessage']>[0];
+                registerPermissionModeMessageQueueBinding({
+                    session: { sessionId: successor.session.id, onUserMessage(handler) { receive = handler; }, updateMetadata() {} },
+                    queue, getCurrentPermissionMode: () => 'safe-yolo', setCurrentPermissionMode() {}, holdReturnedAnswer: () => true,
+                });
+                const persisted = decodeStoredSessionMessage(await db.sessionMessage.findUniqueOrThrow({ where: {
+                    sessionId_localId: { sessionId: successor.session.id, localId: request.localId },
+                } }));
+                const admitted = openSessionStoredContent({ content: persisted.content, mode: encryptionMode, ctx: successor.ctx });
+                receive({ ...UserMessageSchema.parse({ ...(admitted as object), localId: request.localId,
+                    inputAdmissionReceipt: persisted.inputAdmissionReceipt }), pendingRequestedAction: retained.requestedAction });
+                expect(queue.size()).toBe(0);
+                const personMessage = 'Please summarize the migration.';
+                receive({ role: 'user', localId: randomUUID(), content: { type: 'text', text: personMessage } });
+                expect(queue.size()).toBe(1);
+                expect(await queue.waitForMessagesAndGetAsString()).toMatchObject({
+                    mode: { permissionMode: 'safe-yolo' },
+                    message: { text: personMessage, returnedAnswerContext: [{ text: expect.stringContaining(answer) }] },
+                });
+            }
+            online = true;
+            expect(await choose(reopened, origin.session.id, successor.session.id)).toMatchObject({ ok: false, errorCode: 'ineligible_state' });
+            expect(await reopened.prepareWorkerUpdates(origin.session.id, input)).toEqual([]);
+            expect(observed.map(item => item.result.status)).toEqual(['accepted', 'alreadyAccepted']);
+            expect(await pendingFromOrigin()).toEqual([]);
+            expect(await choose(reopened, origin.session.id, successor.session.id)).toMatchObject({ ok: false, errorCode: 'ineligible_state' });
+        });
+    });
 
     it.each(['queued', 'retired before dispatch'] as const)('keeps the typed runtime configuration cause with the retryable Pending input (%s)', async (state) => {
         const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });

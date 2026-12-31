@@ -109,8 +109,8 @@ import { readRunningRestrictedMachineSessionInTx } from '@/app/api/utils/apiToke
 import type { VerifiedExternalActionExecutionRequest } from '@/app/auth/externalActionExecutionAuthorization';
 import { projectActionFailureCauseV1, type ActionExecuteFailure, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readSessionMessageProvenance } from '@happier-dev/protocol/sessions/messages/sessionMessageProvenanceV1';
-import { assertSessionInputStartedWorkReturnV1, deriveStartedWorkflowReturnLocalIdV1, rejectMachineReachDeniedSessionInputV1, rejectUnavailableSessionInputV1, SessionInputAdmissionReceiptV1Schema, SessionInputRequestEqualityEvidenceV1Schema, SESSION_INPUT_REQUEST_META_KEY, SESSION_INPUT_AUTHORITY_META_KEY, readSessionInputAuthority, readSessionInputRequest, requiresAuthenticatedMachineAdmissionForSessionInput, projectSettledSessionInputMeta, settleSessionInputRequest, deriveWorkflowSessionInputLocalIdV2, type SessionInputAdmissionReceiptV1, type SessionInputAdmissionResultV1, type SessionInputEnqueueResultV1, type SessionInputRequestEqualityEvidenceV1, type SessionInputMachineTargetV1, type SessionInputWorkflowRunReturnV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
-import type { SessionPendingWorkflowReturnCheckByMachineRequestV1 } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
+import { assertSessionInputStartedWorkReturnV1, deriveStartedExecutionRunHandoverLocalIdV1, deriveStartedWorkflowReturnLocalIdV1, rejectMachineReachDeniedSessionInputV1, rejectUnavailableSessionInputV1, SessionInputAdmissionReceiptV1Schema, SessionInputRequestEqualityEvidenceV1Schema, SESSION_INPUT_REQUEST_META_KEY, SESSION_INPUT_AUTHORITY_META_KEY, readSessionInputAuthority, readSessionInputRequest, requiresAuthenticatedMachineAdmissionForSessionInput, projectSettledSessionInputMeta, settleSessionInputRequest, deriveWorkflowSessionInputLocalIdV2, type SessionInputAdmissionReceiptV1, type SessionInputAdmissionResultV1, type SessionInputEnqueueResultV1, type SessionInputRequestEqualityEvidenceV1, type SessionInputMachineTargetV1, type SessionInputExecutionRunHandoverV1, type SessionInputWorkflowRunReturnV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import type { SessionPendingRunHandoverCheckByMachineRequestV1, SessionPendingWorkflowReturnCheckByMachineRequestV1 } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { deriveSessionMessageAuthorAccountIdV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageAccountActorV1';
 import { isPreDispatchInputRejectionCodeV1, SessionInputAdmissionRejectionCodeV1Schema, type SessionInputAdmissionRejectionCodeV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmissionRejectionV1';
@@ -1569,8 +1569,14 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
             // custodian, not the Session owner. Only the exact hosting Machine
             // may use that owner's tuple; current AccessKey/C41 admission below
             // still decides whether that tuple can receive input.
-            // Another computer writes for the owner only while it runs that person's Workflow, and only as that Run.
-            const forSessionOwner = admission.kind === "machine" && (admission.sourceMachineId === admission.targetMachineId
+            // A cross-Machine started-work return uses the verified source's owner tuple.
+            const startedWork = admission.kind === 'machine' ? admission.inputAdmissionReceipt.startedWorkReturn : undefined;
+            const runHandover = startedWork?.kind === 'execution_run_handover' ? startedWork : undefined;
+            if (admission.kind === 'machine' && runHandover
+                && !await canAttestExecutionRunHandoverInTx(tx, session.accountId, admission, runHandover)) {
+                return { ok: false, error: 'forbidden', admissionRejectionCode: 'session_input_unauthorized' } as const;
+            }
+            const forSessionOwner = admission.kind === "machine" && (runHandover !== undefined || admission.sourceMachineId === admission.targetMachineId
                 || await isWorkflowRunInputForSessionOwnerInTx(tx, { admission, requestAccountId, ownerAccountId: session.accountId, content,
                     ordinaryMessage: requestedAction.v === 1 && requestedAction.kind !== 'reset_start' && targetExecutionRunId === null && !recovery }));
             if (admission.kind === "machine" && admission.onlyForGuestRun && !forSessionOwner) {
@@ -1821,7 +1827,7 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
                 targetIsStarting = startingTarget;
                 validatedTargetMachineId = targetMachineId;
             }
-            if (preparedFirstAdmission && !transactionAdmittedTarget) return { ok: false, ...bindingUnavailable } as const;
+            if ((preparedFirstAdmission || runHandover) && !transactionAdmittedTarget) return { ok: false, ...bindingUnavailable } as const;
             if (messageRole === 'user' && targetExecutionRunId === null
                 && !inputAdmissionReceipt.sentByEmbedVisitor && !inputAdmissionReceipt.verifiedPresentUser) {
                 const mayWait = canCollect && !isApprovalAnswer;
@@ -1852,6 +1858,13 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
                 }
             }
             const work = inputAdmissionReceipt.issuer === 'authenticatedMachine' ? inputAdmissionReceipt.startedWorkReturn : undefined;
+            if (retainedReplyRow) {
+                const retainedReceipt = readStoredSessionInputAdmissionReceipt(retainedReplyRow.inputAdmissionReceipt);
+                const retainedWork = retainedReceipt?.issuer === 'authenticatedMachine' ? retainedReceipt.startedWorkReturn : undefined;
+                if ((runHandover || retainedWork?.kind === 'execution_run_handover') && !isDeepStrictEqual(runHandover, retainedWork)) {
+                    return { ok: false, error: 'invalid-params', admissionRejectionCode: 'session_input_idempotency_conflict' } as const;
+                }
+            }
             if (admission.kind === 'machine' && work?.kind === 'workflow_run') {
                 if (!transactionAdmittedTarget || !await canAttestWorkflowReturnInTx(tx, transactionAdmittedTarget, admission, work)) {
                     return { ok: false, error: 'forbidden', admissionRejectionCode: 'session_input_unauthorized' } as const;
@@ -2752,14 +2765,11 @@ async function canAttestWorkflowReturnInTx(
         && await isTerminalWorkflowReturnForOriginInTx(tx, { ...work, accountId: target.accountId });
 }
 
-function readMatchingWorkflowReturnReceipt(
-    storedReceipt: unknown,
-    target: SessionInputMachineTargetV1,
-    work: SessionInputWorkflowRunReturnV1,
-) {
-    const receipt = readStoredSessionInputAdmissionReceipt(storedReceipt);
-    return receipt?.issuer === 'authenticatedMachine' && isDeepStrictEqual(receipt.admittedTarget, target)
-        && isDeepStrictEqual(receipt.startedWorkReturn, work) ? receipt : undefined;
+async function readRetainedStartedWorkReceiptInTx(tx: Tx, sessionId: string, localId: string) {
+    const identity = { where: { sessionId_localId: { sessionId, localId } }, select: { inputAdmissionReceipt: true } } as const;
+    const row = await tx.sessionPendingMessage.findUnique(identity) ?? await tx.sessionMessage.findUnique(identity);
+    const receipt = readStoredSessionInputAdmissionReceipt(row?.inputAdmissionReceipt);
+    return receipt?.issuer === 'authenticatedMachine' ? receipt : undefined;
 }
 
 /** Reads the retained decision without choosing a new Run or reading message content. */
@@ -2784,12 +2794,45 @@ export async function readAcceptedWorkflowReturnByAuthenticatedMachine(
             || !await canAttestWorkflowReturnInTx(tx, target, source, startedWorkReturn)) {
             return { status: 'rejected', code: 'session_input_unauthorized' };
         }
-        const identity = { where: { sessionId_localId: { sessionId, localId } }, select: { inputAdmissionReceipt: true } } as const;
-        const row = await tx.sessionPendingMessage.findUnique(identity) ?? await tx.sessionMessage.findUnique(identity);
-        return readMatchingWorkflowReturnReceipt(row?.inputAdmissionReceipt, target, startedWorkReturn)
+        const receipt = await readRetainedStartedWorkReceiptInTx(tx, sessionId, localId);
+        return receipt && isDeepStrictEqual(receipt.admittedTarget, target) && isDeepStrictEqual(receipt.startedWorkReturn, startedWorkReturn)
             ? { status: 'alreadyAccepted', localId }
             : { status: 'rejected', code: 'session_input_workflow_return_not_accepted' };
     });
+}
+
+export async function readAcceptedRunHandoverByAuthenticatedMachine(
+    request: SessionPendingRunHandoverCheckByMachineRequestV1,
+    source: Readonly<{ sourceMachineId: string; sourceInstallationId: string }>,
+): Promise<SessionInputEnqueueResultV1> {
+    const { sessionId, localId, startedWorkReturn } = request;
+    if (startedWorkReturn.sessionId !== sessionId || startedWorkReturn.localId !== localId
+        || deriveStartedExecutionRunHandoverLocalIdV1(startedWorkReturn) !== localId) {
+        return { status: 'rejected', code: 'session_input_invalid' };
+    }
+    return await inReadSnapshot<SessionInputEnqueueResultV1>(async tx => {
+        const session = await tx.session.findUnique({ where: { id: sessionId }, select: { accountId: true } });
+        if (!session || !await canAttestExecutionRunHandoverInTx(tx, session.accountId, source, startedWorkReturn)) {
+            return { status: 'rejected', code: 'session_input_unauthorized' };
+        }
+        const receipt = await readRetainedStartedWorkReceiptInTx(tx, sessionId, localId);
+        return isDeepStrictEqual(receipt?.startedWorkReturn, startedWorkReturn)
+            ? { status: 'alreadyAccepted', localId }
+            : { status: 'rejected', code: 'session_input_run_handover_not_accepted' };
+    });
+}
+
+async function canAttestExecutionRunHandoverInTx(
+    tx: Tx,
+    ownerAccountId: string,
+    source: Readonly<{ sourceMachineId: string; sourceInstallationId?: string | null }>,
+    work: SessionInputExecutionRunHandoverV1,
+): Promise<boolean> {
+    const session = await tx.session.findUnique({ where: { id: work.sourceSessionId },
+        select: { accountId: true, archivedAt: true, runtimeMachineTarget: true } });
+    if (session?.accountId !== ownerAccountId || !source.sourceInstallationId) return false;
+    const target = await readCurrentCommittedSessionInputMachineTargetForSessionInTx(tx, { ...session, id: work.sourceSessionId });
+    return target?.machineId === source.sourceMachineId && target.installationId === source.sourceInstallationId;
 }
 
 export async function enqueuePendingMessageByAuthenticatedMachine(params: Readonly<{
@@ -2831,6 +2874,14 @@ export async function enqueuePendingMessageByAuthenticatedMachine(params: Readon
     driveReach?: PendingMessageDriveReach | null;
 }>): Promise<SessionInputAdmissionResultV1> {
     const startedWork = params.startedWorkReturn;
+    if (startedWork?.kind === 'execution_run_handover'
+        && (startedWork.sourceSessionId === params.sessionId
+            || deriveStartedExecutionRunHandoverLocalIdV1(startedWork) !== params.localId
+            || params.targetExecutionRunId || params.requestedAction.kind !== 'enqueue'
+            || params.onlyForGuestRun || params.callerInputConstraints || params.followSources || params.followRelations
+            || params.followDeliveryV1 || params.reply || params.recovery || params.nextTurnNote || params.sentByEmbedVisitor)) {
+        return { status: 'rejected', code: 'session_input_invalid' };
+    }
     if (startedWork && (startedWork.kind === 'workflow_run'
         ? !matchesWorkflowReturnAddress(startedWork, params.sessionId, params.localId)
         : startedWork.localId !== params.localId || startedWork.sessionId !== params.sessionId

@@ -43,8 +43,8 @@ import {
 } from '@/agent/runtime/bridges/executionRun/retainedState';
 import { retirePendingRunReviewSignIns } from './connectedServices/runs/pendingRunTeamAccount';
 import { hasPersistedExecutionRunRecoveryWait } from './connectedServices/runtimeAuth/temporaryThrottleRetryScheduler';
-import type { ExecutionRunState } from '@/agent/runtime/bridges/executionRun/executionRunTypes';
-import { isExecutionRunInRequesterAccountScope } from '@/agent/runtime/bridges/executionRun/requesterScope';
+import type { ExecutionRunActionResult, ExecutionRunState } from '@/agent/runtime/bridges/executionRun/executionRunTypes';
+import { isExecutionRunInRequesterAccountScope, isInstalledAccountExecutionRun } from '@/agent/runtime/bridges/executionRun/requesterScope';
 import { composeExecutionRunWorkerUpdate, deriveExecutionRunWorkerUpdateLocalId, isExecutionRunQuietWorkerUpdateId, shouldWakeParentForExecutionRunUpdate } from '@/agent/runtime/bridges/executionRun/executionRunWorkerUpdate';
 import type { LiveWorkItemV1, LiveWorkProducerV1 } from './lifecycle/managedActivity';
 import { resolveExecutionRunLifecycle } from '@/agent/runtime/bridges/executionRun/resolveExecutionRunLifecycle';
@@ -601,6 +601,48 @@ async function acknowledgeRetainedRunTerminal(input: RetainedExecutionRunWorkerU
   }
 }
 
+/** The host serializes result selection with the terminal checkpoint and its acknowledgement. */
+export async function handoverRetainedExecutionRunResult(input: Readonly<{
+  runId: string; sessionId: string; recipientSessionId: string; expectedRecipientSessionId: string; ownerAccountId: string;
+  claimReturn: (localId: string) => (() => void) | undefined;
+  checkPreviousReturn: (previous: Readonly<{ sessionId: string; terminalEventId: string }>) =>
+    Promise<'accepted' | 'openable' | 'unavailable'>;
+}>): Promise<ExecutionRunActionResult> {
+  const { runId, sessionId, recipientSessionId, expectedRecipientSessionId, ownerAccountId } = input;
+  return await serializeRetainedStateWrite(runId, async () => {
+    const record = await readRetainedExecutionRunRecord(runId);
+    if (!record || record.state.sessionId !== sessionId || !isInstalledAccountExecutionRun({
+      run: record.state, installedAccountId: ownerAccountId,
+    })) return { ok: false, errorCode: 'run_access_denied', error: 'The Run must belong to this Account' };
+    const pending = record.terminalEventId;
+    if (record.state.status !== 'running' && !pending) {
+      return { ok: false, errorCode: 'ineligible_state', error: 'This Run has already returned its result' };
+    }
+    const current = record.resultRecipientSessionId ?? sessionId;
+    if (current !== expectedRecipientSessionId) {
+      return { ok: false, errorCode: 'currentness_conflict', error: 'The result recipient changed' };
+    }
+    const release = pending ? input.claimReturn(deriveExecutionRunWorkerUpdateLocalId(pending)) : undefined;
+    if (pending && !release) {
+      return { ok: false, errorCode: 'currentness_conflict', error: 'The result is being delivered' };
+    }
+    try {
+      if (pending && record.resultRecipientSessionId) {
+        const prior = await input.checkPreviousReturn({ sessionId: record.resultRecipientSessionId, terminalEventId: pending });
+        if (prior === 'accepted') return { ok: false, errorCode: 'ineligible_state', error: 'This Run has already returned its result' };
+        if (prior === 'unavailable') return { ok: false, errorCode: 'target_unavailable', error: 'The prior result delivery could not be checked' };
+      }
+      if (current !== recipientSessionId) {
+        const { resultRecipientSessionId: _previousRecipient, ...retained } = record;
+        await writeRetainedExecutionRunRecord(recipientSessionId === sessionId ? retained : { ...retained, resultRecipientSessionId: recipientSessionId });
+      }
+      return { ok: true, result: { runId, recipientSessionId } };
+    } finally {
+      release?.();
+    }
+  });
+}
+
 /** The parent's own direct report for this terminal occurrence reached its provider: the Run selected the
  * direct route and that route's accepted ACK retired its pending marker. A Follow-only Run never selected it. */
 export async function isExecutionRunTerminalDeliveredToParent(input: Readonly<{
@@ -608,7 +650,10 @@ export async function isExecutionRunTerminalDeliveredToParent(input: Readonly<{
 }>): Promise<boolean> {
   const record = await readRetainedExecutionRunRecord(input.runId);
   if (record === null || record.state.sessionId !== input.sessionId
-    || record.state.terminalOccurrenceId !== input.terminalEventId || record.terminalEventId !== undefined) return false;
+    || record.state.terminalOccurrenceId !== input.terminalEventId) return false;
+  // The chosen return owns this occurrence, including while its delivery waits in local custody.
+  if (record.resultRecipientSessionId !== undefined) return true;
+  if (record.terminalEventId !== undefined) return false;
   const report = composeExecutionRunWorkerUpdate(record.state, input.terminalEventId);
   // Exact Run returns transfer custody to Pending before provider acceptance.
   return report !== null && !report.parentRunId;
@@ -645,6 +690,7 @@ async function writeRetainedExecutionRunCheckpoint(state: ExecutionRunState, own
       ...(guestWorkKey ? { guestWorkKey } : {}),
       ...(ownerProcessStartTimeMs !== undefined ? { ownerProcessStartTimeMs } : {}),
       ...(current?.startedSessions ? { startedSessions: current.startedSessions } : {}),
+      ...(current?.resultRecipientSessionId ? { resultRecipientSessionId: current.resultRecipientSessionId } : {}),
       state: projectRetainedExecutionRunState({
         ...state, ownedVendorSessionId: state.ownedVendorSessionId ?? current?.state.ownedVendorSessionId,
         nativeRuntimeActivity: ownerPid !== null && state.status === 'running' ? state.nativeRuntimeActivity : undefined,
@@ -1206,10 +1252,22 @@ export async function readPendingExecutionRunWorkerUpdates(
   return await readPendingExecutionRunWorkerUpdatesInternal(onUnavailable, admittedUpdates, options);
 }
 
-/** A finished Run's result this Session is to go on with, which no runner of it has handed over yet. */
+export async function readExecutionRunWorkerUpdateSuccessor(input: RetainedExecutionRunWorkerUpdate) {
+  if (input.update.ownerState === 'running') return undefined;
+  const record = await readRetainedExecutionRunRecord(input.update.workerId);
+  return record?.state.sessionId === input.sessionId && record.terminalEventId
+    && deriveExecutionRunWorkerUpdateLocalId(record.terminalEventId) === input.localId && record.resultRecipientSessionId
+    ? { sessionId: record.resultRecipientSessionId, terminalEventId: record.terminalEventId } : undefined;
+}
+
+/** A finished Run's result still needs this Session's host to return it. */
 export async function isExecutionRunResultWaitingForSession(sessionId: string): Promise<boolean> {
-  return (await readPendingExecutionRunWorkerUpdates()).some(update => update.sessionId === sessionId && !update.parentRunId
-    && shouldWakeParentForExecutionRunUpdate(update));
+  for (const update of await readPendingExecutionRunWorkerUpdates()) {
+    if (update.sessionId !== sessionId) continue;
+    if (!update.parentRunId && shouldWakeParentForExecutionRunUpdate(update)) return true;
+    if (await readExecutionRunWorkerUpdateSuccessor(update)) return true;
+  }
+  return false;
 }
 
 /** Provider-acceptance ACK removes only the exact terminal observation it accepted. */
