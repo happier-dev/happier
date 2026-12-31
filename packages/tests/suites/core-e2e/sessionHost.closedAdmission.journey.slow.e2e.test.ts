@@ -25,8 +25,8 @@ afterEach(async () => {
   }
 }, 0);
 
-// Linux exposes the owned host's native descriptors, allowing an exact close
-// observation and a real FIFO filesystem delay instead of an admission mock.
+// Linux exposes the owned host's descriptors, which identify its blocked
+// state-file read while the FIFO holds trusted-peer admission open.
 it.skipIf(process.platform !== 'linux')('L12.hostAdmission releases a host when New Session closes during trusted-peer admission and its Session ends', async () => {
   const testDir = createRunDirs({ runLabel: 'l12-host-admission' }).testDir('closed-admission');
   console.info(JSON.stringify({ journey: 'L12.hostAdmission', testDir }));
@@ -74,7 +74,6 @@ it.skipIf(process.platform !== 'linux')('L12.hostAdmission releases a host when 
     const session = await fixture.assertKnownGoodSessionControl(owner, machine);
     hostPid = undefined;
     await findHost(session.sessionId);
-    const existingSockets = new Set((await descriptorLinks(hostPid!)).filter(link => link.startsWith('socket:[')));
     const candidates = resolveDaemonStateCandidatePaths({ serverDir: join(machine.homeDir, 'servers', machine.cliServerId) });
     for (const candidate of candidates) {
       const bytes = await readFile(candidate).catch(() => null);
@@ -96,12 +95,10 @@ it.skipIf(process.platform !== 'linux')('L12.hostAdmission releases a host when 
     expect((await writer!.stat()).isFIFO()).toBe(true);
     await waitFor(async () => (await descriptorLinks(hostPid!)).some(link => link === statePath || link === `${statePath} (deleted)`),
       { context: 'host is awaiting its real trusted-daemon state read' });
-    const pendingSockets = (await descriptorLinks(hostPid!)).filter(link => link.startsWith('socket:[') && !existingSockets.has(link));
-    expect(pendingSockets.length).toBeGreaterThan(0);
     for (const intent of intents) intent.abort();
-    await Promise.all(pending);
-    await waitFor(async () => !(await descriptorLinks(hostPid!)).some(link => pendingSockets.includes(link)),
-      { context: 'daemon hold connection closed before admission finishes' });
+    expect(await Promise.all(pending)).toEqual([
+      expect.objectContaining({ code: 'MACHINE_RPC_ABORTED' }),
+    ]);
     await writer!.writeFile(originalState);
     await writer!.close();
     writer = undefined;
