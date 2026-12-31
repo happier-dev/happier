@@ -2616,7 +2616,7 @@ async function prepareOriginalAccountAction(
     && foreign && !workflow && !scopedController && !input.startsWithoutSignIn && !automationCeiling
     && !input.executeOnRequester && !input.invocation?.reviewedParent && input.credentials.credentialProvenance !== 'api_token';
   const discoveryInstallation = (input.reviewEngineDiscoverySessionId || attachedReview
-    || actionId === REVIEW_ENGINES_LIST_ACTION_ID_V1 && !workflow && kind !== 'api_token')
+    || actionId === REVIEW_ENGINES_LIST_ACTION_ID_V1 && !workflow)
     && input.serverIdentityId && foreign && machine?.access
     ? await readInstalledMachine(machine) : undefined;
   const fullAttachedReview = attachedReview && bringsPersonSignInToFullMachineV1({ actionId: input.actionId, input: input.input,
