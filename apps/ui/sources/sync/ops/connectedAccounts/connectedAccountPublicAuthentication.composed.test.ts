@@ -1,4 +1,6 @@
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
+import { Platform } from 'react-native';
+import { createDesktopSecureStorageBoundary } from '@/dev/testkit/mocks/desktopSecureStorage';
 import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { configureConnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { encodeBase64 } from '@/encryption/base64';
@@ -1151,7 +1153,17 @@ async function runPublicManualJourney(mode: 'plain' | 'e2ee', requireAccountConf
     const actualProvider = provider in manualProviderFixtures ? manualProviderFixtures[provider as ManualProvider] : null;
     const probe = actualProvider && 'probe' in actualProvider ? actualProvider.probe : null;
     const storesOnConnection = actualProvider && 'custody' in actualProvider;
-    if (typedBroker) nativeHttpHost.available = true;
+    if (typedBroker) {
+        nativeHttpHost.available = true;
+        const originalPlatform = Platform.OS;
+        Object.defineProperty(Platform, 'OS', { configurable: true, value: 'web' });
+        vi.stubGlobal('location', new URL('http://tauri.localhost/'));
+        vi.stubGlobal('__TAURI_INTERNALS__', createDesktopSecureStorageBoundary());
+        onTestFinished(() => {
+            vi.unstubAllGlobals();
+            Object.defineProperty(Platform, 'OS', { configurable: true, value: originalPlatform });
+        });
+    }
     if (provider === 'Anthropic') nativeHttpHost.available = !browserAnthropic;
     const isVercel = provider === 'vercel';
     const needsConfiguration = requireAccountConfiguration || discoverVercel;
@@ -1208,6 +1220,9 @@ async function runPublicManualJourney(mode: 'plain' | 'e2ee', requireAccountConf
         await import('@happier-dev/protocol/broker/brokerJobV1');
     const { decodeBase64 } = await import('@happier-dev/protocol/crypto/base64');
     const { openXWingBoxV1WithPortableKem } = await import('@happier-dev/protocol/crypto/xWingBoxV1');
+    const { ACCOUNT_PLAIN_BROKER_SIGNING_KEY_PATH_V1, SignedPlainBrokerSigningNominationV1Schema,
+        verifyPlainBrokerSigningNominationV1 } = await import('@happier-dev/protocol/broker/plainBrokerSigningDirectoryV1');
+    let nominatedKey: string | undefined;
     const brokerRecipient = typedBroker ? await (await import('@happier-dev/protocol/crypto/xWingDraft11'))
         .createXWingDraft11Recipient(new Uint8Array(32).fill(42)) : null;
     const enrolled: (ReturnType<typeof BrokerEntrySubmissionV1Schema.parse> & { digest: string })[] = [];
@@ -1253,6 +1268,15 @@ async function runPublicManualJourney(mode: 'plain' | 'e2ee', requireAccountConf
                 recoveredCredentialRevision = patch.expectedCredentialRevision;
                 return Response.json({ success: true, credentialRevision: recoveredCredentialRevision, configurationRevision: null });
             }
+            if (brokerRecipient && request.pathname === ACCOUNT_PLAIN_BROKER_SIGNING_KEY_PATH_V1) {
+                expect(mode).toBe('plain');
+                expect(method).toBe('PUT');
+                const nomination = SignedPlainBrokerSigningNominationV1Schema.parse(await new Response(init?.body).json());
+                expect(nomination.statement).toMatchObject({ homeId, accountId, expectedPriorSigningPublicKey: null });
+                expect(await verifyPlainBrokerSigningNominationV1(nomination)).toBe(true);
+                nominatedKey = nomination.statement.signingPublicKey;
+                return new Response(null, { status: 204 });
+            }
             if (brokerRecipient && request.pathname === HOME_BROKER_ENTRIES_PATH_V1) {
                 const enrollment = BrokerEntrySubmissionV1Schema.parse(await new Response(init?.body).json());
                 const { entry, signature, sealedSecret } = enrollment;
@@ -1265,6 +1289,7 @@ async function runPublicManualJourney(mode: 'plain' | 'e2ee', requireAccountConf
                 }
                 if (!sealedSecret) throw new Error('Missing sealed typed credential');
                 expect(entry).toMatchObject({ ref: { service }, authenticationModeId: modeId });
+                if (mode === 'plain') expect(entry.ownerSigningPublicKey).toBe(nominatedKey);
                 expect(await verifyBrokerOwnerSignatureV1(entry.ownerSigningPublicKey, signature, createBrokerEntrySigningInputV1(entry))).toBe(true);
                 const opened = await openXWingBoxV1WithPortableKem({ recipient: brokerRecipient, purpose: 'private-deployment-broker',
                     context: createBrokerEntrySealContextV1(readBrokerEntryHeaderV1(entry), sealedSecret.keyId),
