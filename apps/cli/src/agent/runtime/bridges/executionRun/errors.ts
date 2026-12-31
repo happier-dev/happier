@@ -1,5 +1,6 @@
 import { projectRuntimeIssueForServer, readNativeFailureReason } from '@/api/session/client/transport/mutations/projectRuntimeIssueForServer';
 import { redactTranscriptSecrets } from '@/api/session/client/transport/transcriptSecretRedaction';
+import { describeTeamCredentialRefusal } from '@/cli/commands/session/shared/teamCredentialRefusalText';
 import { logger } from '@/ui/logger';
 import { sanitizeConnectedServiceRuntimeFailureClassification } from '@/daemon/connectedServices/runtimeAuth/sanitizeConnectedServiceRuntimeFailureClassification';
 import type { ConnectedServiceRuntimeFailureClassification } from '@/daemon/connectedServices/runtimeAuth/types';
@@ -278,11 +279,15 @@ export function projectExecutionRunError(
     failureCause: { ...metadataIssue.failureCause, providerErrorMessage: native.reason },
   } : metadataIssue;
   const uxDiagnostic = readConnectedServiceUxDiagnosticFromError(error);
-  const reason = readTeamCredentialRefusal(error)?.reason ?? readExecutionRunContextRefusalReason(error);
+  const teamCredentialRefusal = readTeamCredentialRefusal(error);
+  const reason = teamCredentialRefusal?.reason ?? readExecutionRunContextRefusalReason(error);
   const providerError = readExecutionRunProviderRefusal(error);
   const cause = readExecutionRunFailureCause(error, providerError);
   const defaultInputRefusal = context?.inputRejected ? INPUT_REFUSED_PREVIEW : undefined;
-  const published = runtimeIssueV1?.sanitizedPreview ?? defaultInputRefusal;
+  const teamModelPolicyRefusal = teamCredentialRefusal?.reason === 'model_not_allowed'
+    ? describeTeamCredentialRefusal(teamCredentialRefusal.code, teamCredentialRefusal)
+    : undefined;
+  const published = teamModelPolicyRefusal ?? runtimeIssueV1?.sanitizedPreview ?? defaultInputRefusal;
   const message = native?.line ?? published
     ?? (runtimeIssueV1 ? 'Execution failed' : readExecutionRunErrorMessage(error));
   // Machine Action responses omit prose. Carry the default refusal through the existing public reason leaf.

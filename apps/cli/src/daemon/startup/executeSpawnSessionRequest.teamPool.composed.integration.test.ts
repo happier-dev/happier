@@ -2038,6 +2038,26 @@ describe('Team Pool Session launch through Action/CLI and an external Agent', ()
                 sessionId, serverId: configuration.activeServerId, intent: 'resume',
               }, { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' }, signal: lifetime.signal });
               os.runner = runControlledRunner;
+              phase = 'guest-restart:share-withdrawn';
+              const previousRunner = runner;
+              await db.teamCredentialResource.update({ where: { id: resource.id }, data: { enabled: false } });
+              try {
+                const withdrawn = await resume();
+                expect(withdrawn, JSON.stringify(withdrawn)).toMatchObject({
+                  ok: false, errorCode: 'team_credential_access_removed',
+                  details: { errorDetail: { kind: 'session_creation_team_credential_refused', reason: 'access_removed' } },
+                });
+                if (withdrawn.ok) throw new Error('Expected the Home to refuse the withdrawn share');
+                const { projectCliActionFailure } = await import('@/cli/commands/session/shared/projectCliActionFailure');
+                expect(projectCliActionFailure({
+                  errorCode: withdrawn.errorCode, errorMessage: withdrawn.error, details: withdrawn.details,
+                }).message).toBe('You no longer have access to this shared model. Choose another model.');
+                expect(runner).toBe(previousRunner);
+                expect(await db.sessionPendingMessage.findUniqueOrThrow({ where: { id: retained.id } })).toEqual(retained);
+              } finally {
+                await db.teamCredentialResource.update({ where: { id: resource.id }, data: { enabled: true } });
+              }
+              phase = 'guest-restart:broker-unavailable';
               // The public Resume waits for native open. The exact late broker
               // refusal must remain visible without consuming the accepted input.
               const offlineResume = await resume();

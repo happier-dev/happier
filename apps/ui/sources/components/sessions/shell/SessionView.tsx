@@ -1,7 +1,6 @@
 import { SessionPreparedBotStartNotice } from "@/components/sessions/bots/draft/SessionPreparedBotStartNotice";
 import { SessionWorkspaceStartScope } from '@/components/workspaces/reachability/ManagedWorkspaceStartScope';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
-import { presentSessionRuntimeIssue } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { SessionComposerSeatContext, useSessionComposerSeat } from '@/components/sessions/presentation/sessionComposerPresentationTargets';
 import { useSessionManagedWakePresentation, type SessionManagedWakePresentation } from '@/components/sessions/pending/useSessionManagedWakePresentation';
 import { VisibleUsageLimitFailureContext } from '@/components/sessions/usageLimitRecovery/VisibleUsageLimitFailureContext';
@@ -2389,6 +2388,7 @@ const SessionViewLoadedFrame = React.memo(function SessionViewLoadedFrame({
     paneScopeId,
     sessionPluginRuntime,
     pendingMessages,
+    discardedMessages,
     pendingMessagesLoaded,
     pendingReadState,
     externalSessionRuntime,
@@ -2510,6 +2510,7 @@ const SessionViewLoadedFrame = React.memo(function SessionViewLoadedFrame({
 } & SessionComposerView) {
     const visibleFailure = React.useContext(VisibleSessionStartFailureContext);
     const { theme } = useUnistyles();
+    const pendingMessagesCount = pendingMessages.length + discardedMessages.length;
     const input = hasComposerInput ? <SessionComposerSlot renderComposer={renderComposer} /> : null;
     const presence = useSessionSurfacePresenceSignal();
     // An inactive Chat can still present Companion and Board alongside its transcript.
@@ -2753,8 +2754,7 @@ const SessionViewLoadedFrame = React.memo(function SessionViewLoadedFrame({
                   } }),
                       { tag: 'SessionView.startFailure.reviewConnection' });
               } } : {})}
-              {...(startFailureRetry && openModelPicker && presentSessionRuntimeIssue(startFailureNotice.issue).recoveryAction === 'choose_model'
-                  ? { chooseModel: openModelPicker } : {})}
+              {...(openModelPicker ? { chooseModel: openModelPicker } : {})}
               {...(disabledPluginId ? { managePlugin: () => {
                   const route = buildPluginDetailRoute('settings', disabledPluginId);
                   router.push({ ...route, params: { ...route.params, ...storeMachineRouteParams(
@@ -2773,7 +2773,7 @@ const SessionViewLoadedFrame = React.memo(function SessionViewLoadedFrame({
           <>
               <SessionTranscriptLoadIssueNotice sessionId={sessionId} session={session}
                   isEncryptedSessionLocked={isEncryptedSessionLocked} isForkedSessionV1={isForkedSessionV1}
-                  isLocallyAttached={isLocallyAttached} pendingMessagesCount={pendingMessages.length} />
+                  isLocallyAttached={isLocallyAttached} pendingMessagesCount={pendingMessagesCount} />
               {footerYieldsToGuardStop ? null : (
                   <SessionChatFooter
                       sessionId={sessionId}
@@ -2810,7 +2810,7 @@ const SessionViewLoadedFrame = React.memo(function SessionViewLoadedFrame({
                   isEncryptedSessionLocked={isEncryptedSessionLocked}
                   isForkedSessionV1={isForkedSessionV1}
                   isLocallyAttached={isLocallyAttached}
-                  pendingMessagesCount={pendingMessages.length}
+                  pendingMessagesCount={pendingMessagesCount}
                   jumpToSeq={jumpToSeq}
                   jumpToSeqAtOrBefore={jumpToSeqAtOrBefore}
                   jumpToMessageId={jumpToMessageId}
@@ -2829,7 +2829,7 @@ const SessionViewLoadedFrame = React.memo(function SessionViewLoadedFrame({
             isEncryptedSessionLocked={isEncryptedSessionLocked}
             isForkedSessionV1={isForkedSessionV1}
             isLocallyAttached={isLocallyAttached}
-            pendingMessagesCount={pendingMessages.length}
+            pendingMessagesCount={pendingMessagesCount}
             pendingMessagesSettled={pendingMessagesLoaded || pendingReadState === 'error'}
             restoreSecretKeyColor={theme.colors.text.primary}
             restoreSecretKeyDescriptionColor={theme.colors.text.secondary}
@@ -3009,7 +3009,7 @@ const SessionViewLoadedFrame = React.memo(function SessionViewLoadedFrame({
                         isEncryptedSessionLocked={isEncryptedSessionLocked}
                         isForkedSessionV1={isForkedSessionV1}
                         isLocallyAttached={isLocallyAttached}
-                        pendingMessagesCount={pendingMessages.length}
+                        pendingMessagesCount={pendingMessagesCount}
                         transcript={content}
                         composer={inputWithTranscriptSelection}
                         placeholder={placeholder}
@@ -3022,7 +3022,7 @@ const SessionViewLoadedFrame = React.memo(function SessionViewLoadedFrame({
                     isEncryptedSessionLocked={isEncryptedSessionLocked}
                     isForkedSessionV1={isForkedSessionV1}
                     isLocallyAttached={isLocallyAttached}
-                    pendingMessagesCount={pendingMessages.length}
+                    pendingMessagesCount={pendingMessagesCount}
                     content={handOver && deviceType !== 'phone' ? <>{content}{handOverPage}</> : content}
                     input={inputWithTranscriptSelection}
                     placeholder={placeholder}

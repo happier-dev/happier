@@ -335,6 +335,7 @@ describe('pendingQueueV2 optimistic thinking', () => {
         const sendMessage = vi.fn(async () => { throw new Error('Unexpected main send'); });
         const port: SessionSubmitPort = {
             blockPendingDelivery: async () => { throw new Error('Unexpected parent delivery block'); },
+            discardPendingMessage: async () => { throw new Error('Unexpected parent delivery refusal'); },
             enqueuePendingMessage: (id, text, displayText, metaOverrides, options) => enqueuePendingMessageV2Impl({
                 sessionId: id, text, displayText, metaOverrides, ...options, localId: options?.localId ?? undefined,
                 targetMachineId: 'machine-a', encryption: null, outboxScope: testOutboxScope, serverWireMode: 'pending_input_v3',

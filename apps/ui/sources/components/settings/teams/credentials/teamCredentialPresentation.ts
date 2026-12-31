@@ -536,7 +536,7 @@ export function credentialFailureMessage(
         case 'resource_changed':
             return t('teams.credentials.edit.conflict');
         case 'model_not_allowed':
-            return t('session.pendingMessages.admissionRejected.modelNotGranted');
+            return t('session.startFailure.teamCredentialBinding.model_not_allowed');
         case 'broker_unavailable':
             if (brokerPlacement === null) return `${t('teams.credentials.detail.brokerLabel')}: ${t('teams.credentials.detail.brokerNotChosen')}`;
             return t('teams.credentials.errors.brokerUnavailable');

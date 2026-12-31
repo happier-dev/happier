@@ -1820,7 +1820,7 @@ export function useSessionComposerController({
     const { presentation: pendingActivationPresentation, deliveryFailure: sessionDeliveryFailure, deliveryFailureMessage, autoResumeAdmission } = useSessionPendingActivationPresentation({
         sessionId, session, ownerMetadata,
         machineReachable: machineReachability === 'unknown' ? null : isMachineReachable,
-        canWrite: hasWriteAccess, canStart: canOpenSession, pendingMessages,
+        canWrite: hasWriteAccess, canStart: canOpenSession, pendingMessages, discardedMessages,
         viewerRentsMachine: Boolean(sessionMachineRecord?.rentalWakeOwnerAccountId)
             && sessionMachineRecord?.rentalWakeOwnerAccountId === sessionAccountScope?.accountId,
         managedWakeProjection: managedWakePresentation.projection,

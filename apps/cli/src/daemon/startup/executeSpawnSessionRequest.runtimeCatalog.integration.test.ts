@@ -31,6 +31,7 @@ import type { VendorResumeSupportParams } from '@/agent/catalog/types';
 import { SPAWN_SESSION_ERROR_CODES } from '@/rpc/handlers/registerSessionHandlers';
 import { SPAWN_SESSION_ERROR_DETAIL_KINDS, isConnectedServiceResumeUnreachableSpawnErrorDetail } from '@happier-dev/protocol';
 import { ConnectedServiceBindingsV2Schema } from '@happier-dev/protocol/connect/connected-service-bindings';
+import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY } from '../connectedServices/connectedServiceChildEnvironment';
 import { consumeProviderBindingLaunchHandoffFromEnvironments } from '@/plugins/runtime/providerBindings/handoff';
 import type { ProviderSpawnAuthorizationAttempt } from '@/providers/spawn/authorize';
@@ -4530,7 +4531,7 @@ describe('executeSpawnSessionRequest', () => {
       primaryTeamId: 'team-1',
     };
 
-    async function arrangeCommittedLaunch(providerPluginIds: readonly string[] = []) {
+    async function arrangeCommittedLaunch(providerPluginIds: readonly string[] = [], withdrawnRetainedSessionId?: string) {
       const projection = await vi.importActual<typeof import('@/plugins/projection/registry/createResolvedContributionRegistry')>('@/plugins/projection/registry/createResolvedContributionRegistry');
       hoisted.resolveMergedContributionRegistry.mockImplementation(projection.resolveMergedContributionRegistry);
       admittedAgentFixture = await createAdmittedPluginRuntimeFixture({ runtimeOptions: {
@@ -4565,7 +4566,14 @@ describe('executeSpawnSessionRequest', () => {
         }], nextCursor: null };
         if (path === resourcesRead.path) return homeResponse(page);
         if (path === TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1) {
-          const { applications } = TeamCredentialResourceDiscoverInputV1Schema.parse(request.data);
+          const discovery = TeamCredentialResourceDiscoverInputV1Schema.parse(request.data);
+          const { applications } = discovery;
+          if (withdrawnRetainedSessionId) {
+            expect(discovery).toMatchObject({ resourceIds: ['resource-1'], includeAccountShares: true });
+            const withdrawnPage = { resources: [], nextCursor: null };
+            return homeResponse({ ...withdrawnPage, failures: [],
+              ...(applications ? { applicationPages: applications.map(() => withdrawnPage) } : {}) });
+          }
           return homeResponse({ ...page, failures: [], ...(applications ? { applicationPages: applications.map(() => page) } : {}) });
         }
         throw new Error(`Unexpected Team Home request in spawn fixture: ${path}`);
@@ -4573,7 +4581,7 @@ describe('executeSpawnSessionRequest', () => {
       hoisted.requireCatalogEntry.mockReturnValue({});
       hoisted.resolveSpawnBackendIdentity.mockResolvedValueOnce({
         ok: true,
-        normalizedExistingSessionId: '',
+        normalizedExistingSessionId: withdrawnRetainedSessionId ?? '',
         effectiveResume: '',
         effectiveBackendTargetV2: { kind: 'backend', sourceKind: 'built_in', backendId: 'codex' },
         sessionAttachPayload: null,
@@ -4608,6 +4616,28 @@ describe('executeSpawnSessionRequest', () => {
       expect(records[0]?.[1]).toMatchObject({ operation: 'spawn_session', phase: 'team_credential', outcome: 'refused',
         failurePhase: 'model_selection', code: 'team_credential_model_selection_required' });
       expect(records[0]?.[1]).not.toHaveProperty('options');
+    });
+
+    it('returns a typed refusal when a stopped Session resumes with a withdrawn Direct account share', async () => {
+      const sessionId = 'stopped-direct-session';
+      const { getOrCreateSession, processEnv } = await arrangeCommittedLaunch(['happier.provider.openai'], sessionId);
+      const { executeSpawnSessionRequest } = await import('./executeSpawnSessionRequest');
+      const { routeSpawnModeAndWaitForWebhook } = await import('../spawn/routeSpawnModeAndWaitForWebhook');
+      const { backendTarget, directory } = directTeamOptions;
+      const result = await executeSpawnSessionRequest({
+        ...createParams(),
+        api: { getOrCreateSession } as never,
+        processEnv,
+        options: { directory, backendTarget, existingSessionId: sessionId, modelSelection: { v: 2, updatedAt: 1, ref: {
+          source: 'team_resource', resourceId: 'resource-1', teamId: null, deliveryMode: 'direct',
+          agentTargetKey: buildBackendTargetKeyV2(backendTarget), modelId: 'gpt-6-luna', expectedResourceRevision: 3,
+        } } },
+      });
+      expect(result, JSON.stringify(result)).toMatchObject({
+        type: 'error', errorDetail: { kind: 'session_creation_team_credential_refused', reason: 'access_removed' },
+      });
+      expect(getOrCreateSession).not.toHaveBeenCalled();
+      expect(routeSpawnModeAndWaitForWebhook).not.toHaveBeenCalled();
     });
 
     it('commits the Session with its Team binding before launch material is opened, and launches as an attach to it', async () => {

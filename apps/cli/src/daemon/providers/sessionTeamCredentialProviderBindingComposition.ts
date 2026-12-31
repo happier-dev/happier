@@ -182,7 +182,7 @@ export async function openDaemonSessionTeamCredentialProviderBinding(input: Bind
           deliveryMode: input.deliveryMode, signal, ...(application ? { application } : {}),
           ...(input.deliveryMode === 'direct' && consumer?.kind !== 'execution_run'
             ? { sessionId: consumer?.sessionId ?? input.sessionId } : {}),
-          ...(input.deliveryMode === 'direct' || (input.deliveryMode === 'brokered' && consumer?.kind !== 'execution_run')
+          ...(input.deliveryMode === 'direct' || input.deliveryMode === 'brokered'
             ? { brokerModelId: input.modelId } : {}),
         })),
         ...(openTunnel ? { openBroker: (request, signal) => observePhase('launch_credentials', () =>

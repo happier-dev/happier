@@ -5,7 +5,7 @@ import { z as zMini } from '../zodRuntimePolicy.js';
 import { SessionAuthoringTerminalV1Schema } from './authoring/creationFieldsV1.js';
 import { OperationUpdateRequiredV1Schema } from '../compat/operationUpdateRequiredV1.js';
 import { SessionAccessErrorCodeV1Schema } from './access/sessionAccessErrorCodeV1.js';
-import { SessionTeamCredentialBindingMutationRejectionV1Schema, teamCredentialRefusalCodeV1 } from '../teams/credentials/sessionBindingRejectionV1.js';
+import { projectTeamCredentialBorrowerRefusalV1, SessionTeamCredentialBindingMutationRejectionV1Schema, teamCredentialRefusalCodeV1 } from '../teams/credentials/sessionBindingRejectionV1.js';
 
 import {
   CONNECTED_SERVICE_UX_DIAGNOSTIC_ACTIONS,
@@ -576,6 +576,9 @@ export function normalizeSpawnSessionErrorDetail(value: unknown): SpawnSessionEr
  */
 export function readSpawnSessionRefusalCode(detail: SpawnSessionErrorDetail | undefined): string | undefined {
   if (!detail) return undefined;
+  if (detail.kind === 'session_creation_team_credential_refused') {
+    return teamCredentialRefusalCodeV1(projectTeamCredentialBorrowerRefusalV1(detail.reason));
+  }
   if (detail.kind === 'waiting_for_capacity') return detail.kind;
   if (detail.kind === 'provider_error') return detail.providerError.code;
   if (detail.kind === 'connected_service_resume_unreachable') return detail.continuityErrorCode;

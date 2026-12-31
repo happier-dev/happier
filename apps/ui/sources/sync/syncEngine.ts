@@ -776,6 +776,7 @@ import { readPendingLocalId } from '@happier-dev/protocol/sessions/pending/pendi
 import { hasRawComposerAttachmentSelectionV1, type HappierStructuredInputV1, type RawIngressStructuredInputV1 } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import { SessionUserMessageSendResponseSchema } from '@happier-dev/protocol/sessions/userMessageRpc';
 import type { PendingDeliveryBlockedReason } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
+import type { PendingDeliveryFailureCauseV1 } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
 import { PendingResetStartSetInputV1Schema, type PendingMessageRequestedActionV1, type PendingResetStartBindingV1, type PendingResetStartSetInputV1, type PendingResetStartSetResultV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import type { ParticipantRecipientV1 } from '@happier-dev/protocol/messages/structured/participantMessageV1';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
@@ -6557,6 +6558,10 @@ class Sync {
         };
 
         return {
+            discardPendingMessage: (targetSessionId, localId, options) => {
+                assertScope();
+                return this.discardPendingMessage(targetSessionId, localId, options);
+            },
             blockPendingDelivery: (targetSessionId, localId, reason, options) => {
                 assertScope();
                 return this.blockPendingDelivery(targetSessionId, localId, reason, options);
@@ -8194,13 +8199,14 @@ class Sync {
     async discardPendingMessage(
         sessionId: string,
         pendingId: string,
-        opts?: PendingQueueOwnerOptions & { reason?: 'switch_to_local' | 'manual' }
+        opts?: PendingQueueOwnerOptions & { reason?: 'switch_to_local' | 'manual' | 'resume_failed'; errorDetail?: PendingDeliveryFailureCauseV1 }
     ): Promise<void> {
         await this.withPendingQueueOwnerContext(sessionId, async ({ outboxScope, request, isCurrent, encryption }) => {
         await discardPendingMessageV2({
             sessionId,
             pendingId,
             reason: opts?.reason ?? 'manual',
+            ...(opts?.errorDetail ? { errorDetail: opts.errorDetail } : {}),
             encryption,
             request,
             outboxScope,

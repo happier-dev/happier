@@ -288,6 +288,26 @@ describe('MessageView Team credential denial row', () => {
     expect(screen.getTextContent()).not.toContain('teams.credentials.unnamedCredential');
   });
 
+  it('offers another model for a withdrawn share on a persisted turn', async () => {
+    const { teamCredentialRefusalCodeV1 } = await import('@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1');
+    const composer = mountComposer(true);
+    try {
+      const { teamCredential: _privateFacts, ...issue } = teamIssueMeta.runtimeIssueV1;
+      const message = projectFailure({ ...teamIssueMeta, runtimeIssueV1: {
+        ...issue,
+        code: teamCredentialRefusalCodeV1('access_removed'),
+      } });
+      const screen = await renderRow(message, 'shared-editor');
+
+      expect(screen.getTextContent()).toMatch(/session\.startFailure\.teamCredentialBinding\.access_removed/i);
+      expect(screen.getTextContent()).not.toMatch(/session\.startFailure\.cause\.runner_daemon_authority_unavailable/i);
+      await act(async () => screen.pressByTestId(RECOVERY));
+      expect(composer.openActionChip).toHaveBeenCalledExactlyOnceWith(SESSION_MODEL_PICKER_CHIP_KEY, undefined);
+    } finally {
+      await act(async () => composer.unregister());
+    }
+  });
+
   it('states that a withdrawn model is unavailable and opens the Session model picker', async () => {
     const composer = mountComposer(true);
     try {
@@ -299,7 +319,7 @@ describe('MessageView Team credential denial row', () => {
         },
       };
       const screen = await renderRow(projectFailure(meta), 'shared-editor');
-      expect(screen.getTextContent()).toMatch(/session\.pendingMessages\.admissionRejected\.modelNotGranted/i);
+      expect(screen.getTextContent()).toMatch(/session\.startFailure\.teamCredentialBinding\.model_not_allowed/i);
       expect(screen.getTextContent()).toContain('session.providerBinding.chooseModelAction');
       await act(async () => screen.pressByTestId(RECOVERY));
       expect(composer.openActionChip).toHaveBeenCalledExactlyOnceWith(SESSION_MODEL_PICKER_CHIP_KEY, undefined);

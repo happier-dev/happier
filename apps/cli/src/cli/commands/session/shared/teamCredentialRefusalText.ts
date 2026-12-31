@@ -2,6 +2,8 @@ import { isRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import {
   DIRECT_SHARED_SIGN_IN_ACCESS_REMOVED_V1,
   isDirectSharedSignInWaitCodeV1,
+  projectTeamCredentialBorrowerRefusalV1,
+  readTeamCredentialRefusalCodeV1,
   SessionTeamCredentialBindingRejectionV1Schema,
   type SessionTeamCredentialBindingRejectionV1,
 } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
@@ -22,7 +24,7 @@ const SENTENCES = {
   resource_missing: 'This model is no longer shared. Choose another model.',
   resource_changed: 'This shared model was updated. Choose it again for a new Session.',
   access_removed: 'You no longer have access to this shared model. Choose another model.',
-  model_not_allowed: 'The selected model is not allowed by this share. Choose another model.',
+  model_not_allowed: "This share doesn't allow that model. Choose another one.",
   team_seat_required: 'This Team model needs a Team seat. Ask a Team admin for one, or choose another model.',
   disabled: 'This shared model is turned off. Choose another model.',
   resource_corrupt: 'This shared model couldn’t be read. Ask the person who shared it to set it up again.',
@@ -48,7 +50,9 @@ export function describeTeamCredentialBindingRejection(reason: SessionTeamCreden
 }
 
 export function describeTeamCredentialRefusal(errorCode: string | undefined, details: unknown): string | undefined {
+  const encodedReason = readTeamCredentialRefusalCodeV1(errorCode);
+  if (encodedReason) return SENTENCES[projectTeamCredentialBorrowerRefusalV1(encodedReason)];
   if (errorCode !== 'session_team_credential_binding_rejected' || !isRecord(details)) return undefined;
   const reason = SessionTeamCredentialBindingRejectionV1Schema.safeParse(details.reason);
-  return reason.success ? describeTeamCredentialBindingRejection(reason.data) : undefined;
+  return reason.success ? describeTeamCredentialBindingRejection(projectTeamCredentialBorrowerRefusalV1(reason.data)) : undefined;
 }

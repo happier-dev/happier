@@ -1,7 +1,7 @@
 import { createContext } from 'react';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 
-import { isSessionNativeConversationUnreachable, presentSessionRuntimeIssue, presentSessionStartupFailureCause, presentSessionStartupFailureRecovery } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
+import { isSessionNativeConversationUnreachable, isSessionSharedModelAccessRemoved, presentSessionRuntimeIssue, presentSessionStartupFailureCause, presentSessionStartupFailureRecovery, presentSessionTeamCredentialBindingRejection } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import type { ProviderConnectionReviewRecovery } from '@/providers/connection/recovery';
 import { describeSessionSharedModelRefusal, type SharedModelSession } from '@/providers/connection/sharedModelRefusal';
 import { t, type TranslationKeyNoParams } from '@/text';
@@ -18,7 +18,7 @@ export type SessionStartFailureNotice = Readonly<{
     continuesWithHistory: boolean;
     title?: string;
     providerRecovery?: ProviderConnectionReviewRecovery;
-    recovery?: 'choose_account';
+    recovery?: 'choose_account' | 'choose_model';
     /** The stored issue the notice states; its raw cause stays one press away under the notice. */
     issue: SessionRuntimeIssueV1;
 }>;
@@ -45,9 +45,10 @@ const PERMISSION_MODE_CAUSES: ReadonlySet<string> = new Set([
 function hasChangedCauseSince(
     issue: SessionRuntimeIssueV1,
     chosen: Readonly<{ permissionModeUpdatedAt?: number | null; modelModeUpdatedAt?: number | null }>,
+    choosesModel: boolean,
 ): boolean {
     const changedAt = PERMISSION_MODE_CAUSES.has(issue.code) ? chosen.permissionModeUpdatedAt
-        : presentSessionRuntimeIssue(issue).recoveryAction === 'choose_model' ? chosen.modelModeUpdatedAt : null;
+        : choosesModel ? chosen.modelModeUpdatedAt : null;
     return typeof changedAt === 'number' && changedAt > issue.occurredAt;
 }
 
@@ -75,20 +76,25 @@ export function resolveSessionStartFailureNotice(input: Readonly<{
 }>): SessionStartFailureNotice | null {
     const issue = input.conversationGoneIssue ?? (input.sessionActive ? null : input.issue);
     if (!issue || issue.scope !== 'primary_session' || issue.status !== 'failed') return null;
-    if (issue.failureCause?.phase === 'turn' || hasChangedCauseSince(issue, input)) return null;
+    const sharedModelAccessRemoved = isSessionSharedModelAccessRemoved(issue.code, issue);
+    // The failed turn's withdrawal also explains why this stopped Session cannot go on with its model.
+    if (issue.failureCause?.phase === 'turn' && !sharedModelAccessRemoved) return null;
+    const runtimeFailure = presentSessionRuntimeIssue(issue, { appliedProviderBinding: input.appliedProviderBinding });
+    const choosesModel = runtimeFailure.recoveryAction === 'choose_model';
+    if (hasChangedCauseSince(issue, input, choosesModel)) return null;
     const queuedStepKey = input.queuedInputDeliverable ? QUEUED_INPUT_CAUSE_KEYS[issue.code] : undefined;
     const startupRecovery = presentSessionStartupFailureRecovery([issue.code]);
-    const message = queuedStepKey ? t(queuedStepKey)
-        : startupRecovery?.message
+    const message = sharedModelAccessRemoved ? presentSessionTeamCredentialBindingRejection('access_removed')
+        : queuedStepKey ? t(queuedStepKey) : startupRecovery?.message
             ?? describeSessionSharedModelRefusal(issue.code, issue.failureCause, input.session) ?? presentSessionStartupFailureCause(issue.code, issue);
-    const providerFailure = input.appliedProviderBinding
-        ? presentSessionRuntimeIssue(issue, { appliedProviderBinding: input.appliedProviderBinding }).providerFailure : null;
+    const providerFailure = !sharedModelAccessRemoved && input.appliedProviderBinding ? runtimeFailure.providerFailure : null;
     return message === null ? null : {
         code: issue.code,
         message,
         ...(providerFailure ? { title: providerFailure.sourceLabel, providerRecovery: providerFailure.recovery } : {}),
-        ...(startupRecovery?.recovery === 'choose_account' ? { recovery: startupRecovery.recovery } : {}),
-        retryable: issue.failureCause?.retryable !== false && !providerFailure
+        ...(startupRecovery?.recovery === 'choose_account' ? { recovery: startupRecovery.recovery }
+            : choosesModel ? { recovery: 'choose_model' as const } : {}),
+        retryable: !sharedModelAccessRemoved && issue.failureCause?.retryable !== false && !providerFailure
             && issue.code !== 'codex_refresh_free_auth_unsupported' && issue.code !== 'plugin_disabled'
             && issue.failureCause?.failureReason !== 'model_selection_required',
         continuesWithHistory: isSessionNativeConversationUnreachable(issue.code),

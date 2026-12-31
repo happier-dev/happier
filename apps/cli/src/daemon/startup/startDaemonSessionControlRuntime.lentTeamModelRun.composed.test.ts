@@ -12,9 +12,14 @@ import { sealAdmittedMachineInstallationDataKeyEnvelopeV1 } from '@happier-dev/p
 import {
   computeTeamCredentialSourceMemberKeyV1, createTeamCredentialDirectMaterialStoredV1, TeamCredentialDirectMaterialPayloadV1Schema,
 } from '@happier-dev/protocol/teams/credentials/directMaterialV1';
+import { TEAM_CREDENTIAL_ACTION_PATHS_V1 } from '@happier-dev/protocol/teams/credentials/actionsV1';
 import { matchesTeamCredentialProviderApplicationV1 } from '@happier-dev/protocol/teams/credentials/providerModelCatalogV1';
-import { TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, TeamCredentialResourceEntitledPageV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
+import {
+  TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, TeamCredentialResourceDiscoverInputV1Schema,
+  TeamCredentialResourceEntitledPageV1Schema, TeamCredentialResourceReadInputV1Schema,
+} from '@happier-dev/protocol/teams/credentials/resourceV1';
 
+import { projectExecutionRunError } from '@/agent/runtime/bridges/executionRun/errors';
 import { createSessionDataKeyCipher } from '@/api/encryption';
 import { configuration } from '@/configuration';
 import { readInstallationXWingPublicKey } from '@/daemon/identity/readInstallationXWingPublicKey';
@@ -33,7 +38,7 @@ const cleanups: (() => Promise<void>)[] = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0)) await cleanup(); });
 
 /** A guest's own Session on another person's computer, running on a Team model whose key was given to the guest. */
-async function createGuestSession(encryption: 'e2ee' | 'plain') {
+async function createGuestSession(encryption: 'e2ee' | 'plain', deliveryMode: 'direct' | 'brokered' = 'direct') {
   const fixture: Awaited<ReturnType<typeof createAttachedManagedRunFixture>> = await createAttachedManagedRunFixture({
     issuedRequester: true, requesterAccountId: 'guest',
     ...(encryption === 'e2ee' ? { requesterEncryption: 'e2ee' as const, coldProviderCatalog: true } : {}),
@@ -67,10 +72,11 @@ async function createGuestSession(encryption: 'e2ee' | 'plain') {
         protocol: application.protocol, publicHeaders: {}, credentialTransport }] } },
   });
   const model = (modelId: string) => ({ kind: 'team_credential_provider_model' as const, resourceId: 'shared-model', teamId: 'team',
-    deliveryMode: 'direct' as const, expectedResourceRevision: 3, agentTargetKey, modelId });
+    deliveryMode, expectedResourceRevision: 3, agentTargetKey, modelId });
   const recorded = { v: 1 as const, slot: { kind: 'provider_model' as const }, resourceId: 'shared-model', teamId: 'team',
-    deliveryMode: 'direct' as const, expectedResourceRevision: 3, providerModelSelection: { agentTargetKey, modelId: 'session-model' } };
-  const home = { withdrawn: false, withdrawnModels: new Set<string>(), offered: ['session-model', 'other-model'], reads: [] as string[] };
+    deliveryMode, expectedResourceRevision: 3, providerModelSelection: { agentTargetKey, modelId: 'session-model' } };
+  const home = { withdrawn: false, withdrawnModels: new Set<string>(), offered: ['session-model', 'other-model'],
+    deniedModel: null as string | null, reads: [] as string[] };
   vi.mocked(fetchSessionByIdCompat).mockImplementation(async input => createSessionRecordFixture({ id: input.sessionId, encryptionMode: encryption,
     metadata: '{}', dataEncryptionKey: null, share: null, acceptedTeamCredentialBinding: recorded }));
 
@@ -107,22 +113,37 @@ async function createGuestSession(encryption: 'e2ee' | 'plain') {
       const { sealedContent: _sealed, ...subject } = grant;
       return { status: 200, data: home.withdrawn ? { ok: true, grants: [], withheld: [{ subject, reason: 'access_removed' }] } : { ok: true, grants: [grant] } };
     }
-    if (path === TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1) {
+    const discover = path === TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1;
+    if (discover || path === TEAM_CREDENTIAL_ACTION_PATHS_V1['teams.credentials.entitled.list']) {
       expect(options?.headers?.Authorization).toBe(guestBearer);
-      const { applications, resourceIds } = body as { applications?: Parameters<typeof matchesTeamCredentialProviderApplicationV1>[0][]; resourceIds?: string[] };
+      const batch = discover ? TeamCredentialResourceDiscoverInputV1Schema.parse(body) : undefined;
+      const single = discover ? undefined : TeamCredentialResourceReadInputV1Schema.parse(body);
+      const selectedResourceId = batch?.brokerModel?.resourceId ?? single?.resourceId;
+      const selectedModelId = batch?.brokerModel?.modelId ?? single?.brokerModelId;
+      if (selectedResourceId === 'shared-model' && selectedModelId === home.deniedModel) {
+        return { status: 403, data: { error: 'model_not_allowed' } };
+      }
       const { resources: [resource] } = TeamCredentialResourceEntitledPageV1Schema.parse({ resources: [{
         id: 'shared-model', teamId: 'team', resourceRevision: 3, displayName: null, readiness: { kind: 'available' }, recoveryAction: null,
-        mayBroker: false, mayReceiveDirect: true, directMaterialState: 'current', sessionUsePolicy: 'personal_allowed', sourcePresentation: { kind: 'provider', provider: null },
-        providerModels: home.offered.map(modelId => ({ selection: model(modelId), application, descriptor: { id: modelId, name: modelId },
+        mayBroker: deliveryMode === 'brokered', mayReceiveDirect: deliveryMode === 'direct',
+        directMaterialState: deliveryMode === 'direct' ? 'current' : 'never_delivered',
+        sessionUsePolicy: 'personal_allowed', sourcePresentation: { kind: 'provider', provider: null },
+        providerModels: home.offered.filter(modelId => modelId !== home.deniedModel)
+          .map(modelId => ({ selection: model(modelId), application, descriptor: { id: modelId, name: modelId },
           sourceRevision: 'fixture-catalog', availability: 'available', sourceFacts: { endpoint: { id: application.endpointTemplateId, protocol: application.protocol,
             capabilities: { streaming: 'supported', toolRoundTrips: 'supported', statefulResponses: 'supported', reasoningControls: 'supported' } },
           credential: { kind: 'apiKey', required: true, slotId: 'apiKey', transports: [credentialTransport] } },
-          direct: { sourceMemberKey, sourceVersion: 'fixture-version' } })),
+          ...(deliveryMode === 'direct' ? { direct: { sourceMemberKey, sourceVersion: 'fixture-version' } } : {}) })),
       }] });
-      if (!applications?.length) return { status: 200, data: { resources: resourceIds?.filter(id => !home.withdrawnModels.has(id))
+      const page = (query: Parameters<typeof matchesTeamCredentialProviderApplicationV1>[0] | undefined) => ({
+        nextCursor: null, resources: [{ ...resource, providerModels: resource!.providerModels.filter(row =>
+          query && matchesTeamCredentialProviderApplicationV1(query, row.application)) }],
+      });
+      if (single) return { status: 200, data: page(single.application) };
+      if (batch?.applications) return { status: 200, data: { resources: [], nextCursor: null, failures: [], applicationPages: batch.applications.map(page) } };
+      if (batch?.application) return { status: 200, data: { ...page(batch.application), failures: [] } };
+      return { status: 200, data: { resources: batch?.resourceIds?.filter(id => !home.withdrawnModels.has(id))
         .map(id => ({ ...resource, id, providerModels: [] })), nextCursor: null, failures: [] } };
-      return { status: 200, data: { resources: [], nextCursor: null, failures: [], applicationPages: applications.map(query => ({ nextCursor: null,
-        resources: [{ ...resource, providerModels: resource!.providerModels.filter(row => matchesTeamCredentialProviderApplicationV1(query, row.application)) }] })) } };
     }
     if (path === '/v2/teams/team/credential-resources/shared-model/direct-material') {
       // An encrypted person's value opens only with their own device's keys. A Run gets it from nobody else.
@@ -180,6 +201,19 @@ it('runs another model of the same sharing only while the Home offers it to the 
   expect(await start('other-model')).toEqual({ model: 'other-model', key: lentKey });
   home.offered = ['session-model'];
   expect(await start('other-model')).toMatchObject({ refused: { code: 'team_credential_provider_selection_not_current' } });
+}, 120_000);
+
+it('carries the Home model policy refusal to a Run on its Session’s brokered share', async () => {
+  const { home, start } = await createGuestSession('plain', 'brokered');
+  home.deniedModel = 'other-model';
+  const outcome = await start('other-model');
+  expect(outcome).toMatchObject({ refused: { code: 'session_team_credential_binding_rejected',
+    failureCause: { nativeErrorReason: 'model_not_allowed' } } });
+  expect(projectExecutionRunError(outcome.refused)).toMatchObject({
+    code: 'session_team_credential_binding_rejected',
+    message: "This share doesn't allow that model. Choose another one.",
+    details: { reason: 'model_not_allowed' },
+  });
 }, 120_000);
 
 it('refuses the Run with its reason once the sharing was withdrawn after the Session began', async () => {

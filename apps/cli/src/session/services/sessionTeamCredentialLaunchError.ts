@@ -1,4 +1,4 @@
-import { DIRECT_SHARED_SIGN_IN_WAIT_CODES_V1 } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
+import { DIRECT_SHARED_SIGN_IN_ACCESS_REMOVED_V1, DIRECT_SHARED_SIGN_IN_WAIT_CODES_V1 } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
 import { describeDirectSharedSignInRefusal, describeTeamCredentialBindingRejection } from '@/cli/commands/session/shared/teamCredentialRefusalText';
 import type { TeamCredentialResourceReadinessV1 } from '@happier-dev/protocol/teams/credentials/resourceReadinessV1';
 import { ProviderBrokerAdmissionFailureCodeV1Schema } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
@@ -97,7 +97,7 @@ export function createDirectCredentialWithdrawalError(scope: 'team' | 'personal'
     actionCause: { phase: 'providers.team_credential.direct', errorClass: 'Error', errorCode: 'access_removed',
       httpStatus: null, nativeErrorReason: scope },
   } satisfies NonNullable<SessionRuntimeIssueV1['failureCause']>;
-  return Object.assign(new Error(scope === 'team' ? 'Team credential access was removed.' : 'Access withdrawn'), {
+  return Object.assign(new Error(describeDirectSharedSignInRefusal(DIRECT_SHARED_SIGN_IN_ACCESS_REMOVED_V1)), {
     code, failureCause, details: { v: 1 as const, source: 'team_credential' as const },
   });
 }

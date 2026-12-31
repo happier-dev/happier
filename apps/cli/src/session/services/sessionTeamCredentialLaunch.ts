@@ -18,6 +18,7 @@ import {
   type TeamCredentialProviderApplicationQueryV1,
 } from '@happier-dev/protocol/teams/credentials/providerModelCatalogV1';
 import { SessionTeamCredentialLaunchUnavailableError, projectTeamCredentialLaunchFailure } from './sessionTeamCredentialLaunchError';
+import { isDirectCredentialResourceWithdrawn } from './sessionTeamCredentialCatalog';
 import { SessionTeamCredentialBindingRejectedError } from '@/api/session/sessionCreationInitialAccess';
 import { selectSessionTeamCredentialProviderModel } from '@/providers/broker/sessionTeamCredentialProviderBinding';
 import { readSessionModelSelectionProviderConnectionId, sessionModelSelectionV2TeamBindingIntent } from '@happier-dev/protocol/providers/selection/v2';
@@ -186,14 +187,19 @@ export async function normalizeSessionTeamCredentialLaunch(input: Readonly<{
     ? resources.find(candidate => candidate.id === explicitModelBinding.resourceId) : undefined;
   // A fresh brokered launch uses the current offer for the selected Team
   // model. Direct and native delivery still require the selected revision.
-  if (model?.providerConnectionId == null
-    && explicitModelBinding && explicitModelBinding.resourceId !== null
-    && (!explicitModelResource
-      || (explicitModelBinding.teamId !== undefined && explicitModelBinding.teamId !== explicitModelResource.teamId)
+  if (model?.providerConnectionId == null && explicitModelBinding && explicitModelBinding.resourceId !== null) {
+    if (!fresh && explicitModelBinding.deliveryMode === 'direct' && isDirectCredentialResourceWithdrawn(explicitModelResource)) {
+      throw new SessionTeamCredentialBindingRejectedError('access_removed');
+    }
+    if (!explicitModelResource) {
+      throw new SessionTeamCredentialLaunchUnavailableError('resource_unavailable', 'resource_selection');
+    }
+    if ((explicitModelBinding.teamId !== undefined && explicitModelBinding.teamId !== explicitModelResource.teamId)
       || (fresh && explicitModelBinding.expectedResourceRevision !== explicitModelResource.resourceRevision
         && (explicitModelBinding.deliveryMode !== 'brokered'
-          || explicitModelBinding.expectedResourceRevision > explicitModelResource.resourceRevision)))) {
-    throw new SessionTeamCredentialLaunchUnavailableError(explicitModelResource ? 'resource_changed' : 'resource_unavailable', 'resource_selection');
+          || explicitModelBinding.expectedResourceRevision > explicitModelResource.resourceRevision))) {
+      throw new SessionTeamCredentialLaunchUnavailableError('resource_changed', 'resource_selection');
+    }
   }
   const purposeSelections: PurposeTeamResourceSelectionForSession[] = [];
   const retainedDirectRoutes: SessionTeamCredentialBindingIntentV1[] = [];

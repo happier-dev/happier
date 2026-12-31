@@ -705,6 +705,27 @@ describe('runner Agent session runtime source', () => {
         }
     });
 
+    it('retains the Home withdrawal instead of reporting the daemon as unavailable before a turn', async () => {
+        const source = await createRunnerAgentSessionRuntimeSource({
+            happyHomeDir: '/tmp/happier-runner-source',
+            publicReleaseRing: 'stable',
+            authorityFilePath: '/tmp/happier-runner-source/authority.json',
+        });
+        expect(source).not.toBeNull();
+        mocks.dispatch.mockResolvedValueOnce({ ok: true, result: {
+            kind: 'turn.admission', status: 'denied', reason: 'access_removed', credentialScope: 'team',
+        } });
+        try {
+            await expect(source!.authorizeNewTurn(witness, { signal: new AbortController().signal, keepsGitName: true }))
+                .rejects.toMatchObject({
+                    code: 'session_team_credential_binding_rejected',
+                    failureCause: { providerErrorCode: 'access_removed', retryable: false },
+                });
+        } finally {
+            await source!.retire?.();
+        }
+    });
+
     it('keeps a mismatched successful admitted-facts response typed', async () => {
         const source = await createRunnerAgentSessionRuntimeSource({
             happyHomeDir: '/tmp/happier-runner-source',

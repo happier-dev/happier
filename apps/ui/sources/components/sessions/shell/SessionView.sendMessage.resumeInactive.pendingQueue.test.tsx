@@ -4191,6 +4191,66 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
         } finally { await screen.unmount(); }
     });
 
+    it('puts a stopped Send refused for a withdrawn share on its retained row, until the Session runs again', async () => {
+        await stoppedSession();
+        showQueueTranscript = true;
+        const { sync } = await import('@/sync/sync');
+        const { t } = await import('@/text');
+        const { teamCredentialRefusalCodeV1 } = await import('@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1');
+        const at = Date.now() + 1;
+        const failed = new Map<string, Readonly<{ localId: string; message: string }>>();
+        const errorDetail = { kind: 'session_creation_team_credential_refused' as const,
+            code: 'session_team_credential_binding_rejected' as const, reason: 'access_removed' as const };
+        resumeResponse = async () => ({ type: 'error', errorCode: 'SPAWN_VALIDATION_FAILED',
+            errorMessage: 'The shared model was refused', errorDetail });
+        homeSendResult = localId => {
+            failed.set(localId, { localId, message: homeSends.at(-1)!.input.message });
+            return { status: 'failed', code: 'resume_failed', localId, admissionResult: { status: 'accepted', localId }, errorDetail };
+        };
+        pendingReadOverride = () => Response.json({
+            pending: Array.from(failed.values(), ({ localId, message }, position) => ({
+                localId, messageRole: 'user', authorAccountId: 'account-a',
+                content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: message } } },
+                status: 'discarded', discardedReason: 'resume_failed', position, createdAt: at, updatedAt: at, discardedAt: at,
+                failure: { code: 'resume_failed', errorDetail: { kind: 'launch_error', code: teamCredentialRefusalCodeV1('access_removed') } },
+            })),
+        });
+        const screen = await renderSessionView();
+        try {
+            const reason = t('session.startFailure.teamCredentialBinding.access_removed');
+            const choose = t('session.providerBinding.chooseModelAction');
+            function expectOfferToChooseModel() {
+                const alert = modalMockState.current?.spies.alert.mock.calls.at(-1);
+                expect(alert?.[1]).toBe(reason);
+                expect(alert?.[2]?.find(button => button.text === choose)?.onPress).toBeTypeOf('function');
+            }
+            for (const message of ['First stopped Send', 'Second stopped Send']) {
+                await changeText(screen, message);
+                await send(screen);
+                await waitForSubmittedDraft(screen);
+                await expectHomeSend({ message });
+                await act(async () => { await sync.fetchPendingMessages('s1', scope(), undefined, { invalidateSnapshot: true }); });
+                expectOfferToChooseModel();
+            }
+            const rows = storage.getState().sessionPending.s1.discarded;
+            expect(rows).toHaveLength(2);
+            for (const row of rows) expect(screen.findByTestId(`pendingMessages.discarded.row:${row.id}`)).not.toBeNull();
+            expect(screen.getTextContent()).toContain(reason);
+            const recoveryId = rows.map(row => `pendingMessages.recovery:${row.id}`).find(id => screen.findByTestId(id));
+            expect(recoveryId).toBeDefined();
+            const pickerBefore = findAgentInput(screen).props.openModelPickerRequestKey;
+            await screen.pressByTestIdAsync(recoveryId!);
+            expect(findAgentInput(screen).props.openModelPickerRequestKey).not.toBe(pickerBefore);
+            expect(queueLine(screen)?.action?.label).not.toBe(t('session.pendingActivation.actions.resume'));
+            await act(async () => { await emitSessionResumeRequest('s1'); });
+            expect(resumeCalls()).toHaveLength(1);
+            expectOfferToChooseModel();
+            await act(async () => { updateSession({ active: true, activeAt: at + 1, presence: 'online' }); });
+            await flushHookEffects();
+            expect(rows.some(row => Boolean(screen.findByTestId(`pendingMessages.recovery:${row.id}`)))).toBe(false);
+        } finally { await screen.unmount(); }
+    });
+
     it('keeps accepted input and exposes the pool cause when its direct wake fails', async () => {
         storage.setState({ settings: { ...storage.getState().settings, sessionInactiveResumePolicy: 'online_only' } });
         setMachineOnline(true);

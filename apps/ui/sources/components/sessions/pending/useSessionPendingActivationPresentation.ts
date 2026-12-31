@@ -3,9 +3,9 @@ import { readSessionStopHoldCauseV1, resolveSessionAutoResumeAdmissionV1 } from 
 
 import type { ManagedWakeProjection } from '@/sync/domains/pending/managedWakeProjection';
 import { useStorage } from '@/sync/domains/state/storage';
-import type { PendingMessage, Session } from '@/sync/domains/state/storageTypes';
+import type { DiscardedPendingMessage, PendingMessage, Session } from '@/sync/domains/state/storageTypes';
 import { readReplacedMachinePendingActivation, resolvePendingActivationBanner } from './resolvePendingActivationBanner';
-import { findSessionDeliveryFailureMessage, resolveSessionDeliveryFailure } from './pendingMessageVisualState';
+import { findSessionDeliveryFailureMessage, resolveRetainedSharedModelFailure, resolveSessionDeliveryFailure } from './pendingMessageVisualState';
 
 const EMPTY_STORAGE_SCOPE = Object.freeze({});
 
@@ -17,7 +17,7 @@ const EMPTY_STORAGE_SCOPE = Object.freeze({});
  */
 export function useSessionPendingActivationPresentation(input: Readonly<{
     sessionId: string;
-    session: Pick<Session, 'active' | 'activeAt' | 'archivedAt' | 'pendingActivationAuthorization' | 'pendingActivationFailureDetails' | 'lastRuntimeIssue' | 'runtimePlacement' | 'replacementContinuation'>;
+    session: Pick<Session, 'active' | 'activeAt' | 'archivedAt' | 'modelModeUpdatedAt' | 'pendingActivationAuthorization' | 'pendingActivationFailureDetails' | 'lastRuntimeIssue' | 'runtimePlacement' | 'replacementContinuation'>;
     /** The Session's owner metadata view (explicit stop lives there); null when unreadable. */
     ownerMetadata: unknown;
     /** Canonical Machine reachability; `null` while unknown. */
@@ -27,6 +27,7 @@ export function useSessionPendingActivationPresentation(input: Readonly<{
     canStart: boolean;
     viewerRentsMachine?: boolean;
     pendingMessages: readonly PendingMessage[];
+    discardedMessages?: readonly DiscardedPendingMessage[];
     /** Shared acquisition already decided the observed wake and pending custody. */
     managedWakeProjection: ManagedWakeProjection | null;
     /** The composer's own live submission owns the moment; no recovery competes with it. */
@@ -38,15 +39,16 @@ export function useSessionPendingActivationPresentation(input: Readonly<{
         [input.sessionId],
     );
     const resumingAt = useStorage(state => state.sessions[input.sessionId]?.resumingAt ?? null, resumingScope);
-    const { session, ownerMetadata, canWrite, canStart, viewerRentsMachine, pendingMessages, suppressed } = input;
+    const { session, ownerMetadata, canWrite, canStart, viewerRentsMachine, pendingMessages, discardedMessages, suppressed } = input;
     // A cloud Session on the Home has no Machine to reach.
     const machineReachable = session.runtimePlacement?.kind === 'home' ? true : input.machineReachable;
-    const [deliveryFailure, deliveryFailureMessage] = React.useMemo(() => [
-        resolveSessionDeliveryFailure(pendingMessages, session, input.machineAccessRemoved === true),
-        findSessionDeliveryFailureMessage(pendingMessages, session, input.machineAccessRemoved === true),
-    ] as const,
-        [input.machineAccessRemoved, pendingMessages, session.active, session.activeAt, session.pendingActivationAuthorization,
-            session.pendingActivationFailureDetails, session.lastRuntimeIssue]);
+    const [deliveryFailure, deliveryFailureMessage] = React.useMemo(() => {
+        const queued = resolveSessionDeliveryFailure(pendingMessages, session, input.machineAccessRemoved === true);
+        if (queued) return [queued, findSessionDeliveryFailureMessage(pendingMessages, session, input.machineAccessRemoved === true)] as const;
+        const retained = resolveRetainedSharedModelFailure(discardedMessages, session);
+        return [retained?.failure ?? null, retained?.message ?? null] as const;
+    }, [input.machineAccessRemoved, pendingMessages, discardedMessages, session.active, session.activeAt, session.modelModeUpdatedAt,
+        session.pendingActivationAuthorization, session.pendingActivationFailureDetails, session.lastRuntimeIssue]);
     const managedWakeProjection = deliveryFailure?.recovery === 'new_session' ? null : input.managedWakeProjection;
     const autoResumeAdmission = resolveSessionAutoResumeAdmissionV1({ metadata: ownerMetadata, archivedAt: session.archivedAt,
         machineAvailable: machineReachable === true, authorityAvailable: ownerMetadata !== null });

@@ -8,6 +8,7 @@ import { submitSessionUserMessage } from './submitSessionUserMessage';
 import { buildOutgoingUserTextRecord } from '@/sync/domains/messages/outgoingUserMessage';
 import { syncReliabilityTelemetry } from '@/sync/runtime/syncReliabilityTelemetry';
 import { SessionMessageModelSelectionV1Schema } from '@happier-dev/protocol/providers/model-selection';
+import { teamCredentialRefusalCodeV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
 
 function createSession(overrides: Partial<Session> = {}): Session {
     return {
@@ -39,6 +40,7 @@ function createPort() {
     const enqueuePendingMessage = vi.fn<SessionSubmitPort['enqueuePendingMessage']>(async () => ({ localId: 'pending-1', accepted: true }));
     const updatePendingRequestedAction = vi.fn(async () => undefined);
     const blockPendingDelivery = vi.fn(async (_sessionId: string, _localId: string, _reason: string, _options?: unknown) => undefined);
+    const discardPendingMessage = vi.fn<SessionSubmitPort['discardPendingMessage']>(async () => undefined);
     const ensureSessionRuntimeForPendingInput = vi.fn(async () => ({ type: 'success' as const }));
     const shouldDelegatePendingActivationToDaemon = vi.fn(async () => false);
     const isMachineReachable = vi.fn(() => false);
@@ -48,6 +50,7 @@ function createPort() {
         enqueuePendingMessage,
         updatePendingRequestedAction,
         blockPendingDelivery,
+        discardPendingMessage,
         ensureSessionRuntimeForPendingInput,
         shouldDelegatePendingActivationToDaemon,
         isMachineReachable,
@@ -55,7 +58,7 @@ function createPort() {
         sendMessage,
         isSessionTargetRemoteToActiveServer: () => false,
     };
-    return { port, enqueuePendingMessage, updatePendingRequestedAction, blockPendingDelivery, ensureSessionRuntimeForPendingInput, shouldDelegatePendingActivationToDaemon, isMachineReachable, canOwnerStartSession, sendMessage };
+    return { port, enqueuePendingMessage, updatePendingRequestedAction, blockPendingDelivery, discardPendingMessage, ensureSessionRuntimeForPendingInput, shouldDelegatePendingActivationToDaemon, isMachineReachable, canOwnerStartSession, sendMessage };
 }
 
 function submitOptions(session: Session) {
@@ -118,6 +121,24 @@ describe('Send after a person Stop', () => {
             resumeTargetOverride: { machineId: 'm1', directory: '/tmp/project' } })).toMatchObject({
             type: 'wake_failed', persistence: 'pending', errorMessage: 'The machine refused the session', localId: 'pending-1' });
         expect(harness.blockPendingDelivery).not.toHaveBeenCalled();
+        expect(harness.discardPendingMessage).not.toHaveBeenCalled();
+    });
+
+    it('settles an explicitly stopped Send refused for a withdrawn share as retained input', async () => {
+        const harness = createPort();
+        harness.isMachineReachable.mockReturnValue(true);
+        harness.port.ensureSessionRuntimeForPendingInput = async () => ({ type: 'error',
+            errorCode: 'SPAWN_VALIDATION_FAILED', errorMessage: 'The machine refused the session',
+            errorDetail: { kind: 'session_creation_team_credential_refused',
+                code: 'session_team_credential_binding_rejected', reason: 'access_removed' } });
+        const result = await submitSessionUserMessage(harness.port, {
+            ...submitOptions(heldSession()), localId: 'stopped-send', configuredMode: 'server_pending',
+            sessionInactiveResumePolicy: 'online_only', resumeTargetOverride: { machineId: 'm1', directory: '/tmp/project' },
+        });
+        expect(result).toMatchObject({ type: 'wake_failed', persistence: 'pending', localId: 'pending-1' });
+        expect(harness.discardPendingMessage).toHaveBeenCalledExactlyOnceWith('s1', 'pending-1', {
+            reason: 'resume_failed', errorDetail: { kind: 'launch_error', code: teamCredentialRefusalCodeV1('access_removed') },
+        });
     });
 
     it('resumes for a queued message sent now, without delegating and without blocking on failure', async () => {

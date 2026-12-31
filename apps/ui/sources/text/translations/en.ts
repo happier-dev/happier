@@ -11214,6 +11214,7 @@ const enSession = {
       resource_missing: "This model is no longer shared. Choose another model.",
       resource_changed: "This shared model was updated. Choose it again for a new session.",
       access_removed: "You no longer have access to this shared model. Choose another model.",
+      model_not_allowed: "This share doesn't allow that model. Choose another one.",
       disabled: "This shared model is turned off. Choose another model.",
       source_owner_required: "Only the person who shared this model can use it here. Choose another model.",
       source_replaced_or_missing: "This shared model’s connection was replaced or removed. Ask the person who shared it to set it up again.",
@@ -11226,7 +11227,7 @@ const enSession = {
       authentication_unavailable: "This Team’s sign-in policy couldn’t be checked. Try again in a moment.",
       team_seat_required: "This Team model needs a Team seat. Ask a Team admin for one, or choose another model.",
       presetSeatRequired: "This Team preset needs a Team seat. Ask a Team admin for one, or choose another preset.",
-    } satisfies Record<Exclude<SessionTeamCredentialBindingRejectionV1, 'connected_service_credential_reconnect_required' | 'broker_unavailable' | 'resource_corrupt' | 'update_required' | 'model_not_allowed'>, string>
+    } satisfies Record<Exclude<SessionTeamCredentialBindingRejectionV1, 'connected_service_credential_reconnect_required' | 'broker_unavailable' | 'resource_corrupt' | 'update_required'>, string>
       // The Run wording of team_context_required / team_visibility_required (presentRunTeamCredentialRejection).
       & Record<'ownStartRequired' | 'runTeamContextRequired' | 'runTeamVisibilityRequired' | 'sharedSignInWaiting' | 'presetSeatRequired', string>,
   },

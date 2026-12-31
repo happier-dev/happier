@@ -59,7 +59,7 @@ import { EXECUTION_RUN_OWN_AGENT_UNAVAILABLE, EXECUTION_RUN_TOOL_REFUSED, Execut
 import { readHappierActionToolPayload } from '@happier-dev/protocol/actions/happierActionToolResult';
 import type { SessionProviderBindingMetadataV1 } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
 import { SessionTeamCredentialBindingMutationRejectionV1Schema, type SessionTeamCredentialBindingRejectionV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingV1';
-import { readTeamCredentialRefusalCodeV1, SessionTeamCredentialBindingRejectionV1Schema } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
+import { readTeamCredentialRefusalCodeV1, SessionTeamCredentialBindingRejectionV1Schema, teamCredentialRefusalCodeV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
 import { presentProviderConnectionSnapshotSourceLabel } from '@/providers/connection/presentation';
 import type { ProviderConnectionReviewRecovery } from '@/providers/connection/recovery';
 
@@ -132,6 +132,28 @@ function isTeamCredentialRefusal(code: string): code is ProviderBrokerAdmissionF
     return ProviderBrokerAdmissionFailureCodeV1Schema.safeParse(code).success;
 }
 
+const SHARED_MODEL_ACCESS_REMOVED = teamCredentialRefusalCodeV1('access_removed');
+
+function isBrokerWithdrawalReason(reason: unknown): boolean {
+    return reason === 'access_removed' || reason === 'resource_forbidden';
+}
+
+/** The closed withdrawal carried by a Session failure, including the code-only projection in shared history. */
+export function isSessionSharedModelAccessRemoved(
+    code: unknown,
+    issue?: Partial<Pick<SessionRuntimeIssueV1, 'source' | 'teamCredential' | 'failureCause'>> | null,
+    failureCause = issue?.failureCause,
+): boolean {
+    const reason = issue?.teamCredential?.reasonCode;
+    if (reason) return isBrokerWithdrawalReason(reason);
+    return code === SHARED_MODEL_ACCESS_REMOVED || code === DIRECT_SHARED_SIGN_IN_ACCESS_REMOVED_V1
+        || failureCause?.code === SHARED_MODEL_ACCESS_REMOVED
+        || (issue?.source === 'team_credential' && (isBrokerWithdrawalReason(code) || isBrokerWithdrawalReason(failureCause?.code)))
+        || (failureCause?.providerErrorCode === 'access_removed'
+            && (readExecutionRunTeamCredentialRejection(code, failureCause.providerErrorCode) !== undefined
+                || readExecutionRunTeamCredentialRejection(failureCause.code, failureCause.providerErrorCode) !== undefined));
+}
+
 /** The Home's Direct-share wait and this computer's own missing key have different remedies. */
 export function presentDirectSharedSignInStartupRefusal(code: unknown): string | null {
     if (isDirectSharedSignInWaitCodeV1(code)) return t('session.startFailure.teamCredentialBinding.sharedSignInWaiting');
@@ -186,6 +208,7 @@ function resolveSessionStartupFailureCause(
     issue?: SessionRuntimeIssueV1,
     failureCause = issue?.failureCause,
 ): string | null {
+    if (isSessionSharedModelAccessRemoved(code, issue, failureCause)) return presentSessionTeamCredentialBindingRejection('access_removed');
     const requesterSignIn = presentProjectRequesterSignInFailure(code, failureCause);
     if (requesterSignIn) return requesterSignIn;
     const unavailableConversation = typeof code === 'string' ? presentUnreachableConversation(code) : null;
@@ -358,8 +381,6 @@ export function presentSessionTeamCredentialBindingRejection(reason: SessionTeam
         case 'resource_corrupt':
         case 'update_required':
             return resolveSessionStartupFailureCause(reason) ?? t('session.startFailure.cause.teamCredential');
-        case 'model_not_allowed':
-            return t('session.pendingMessages.admissionRejected.modelNotGranted');
         default:
             return t(`session.startFailure.teamCredentialBinding.${reason}`);
     }
@@ -830,6 +851,9 @@ export function presentSessionActivationFailure(
     runtimeIssue?: SessionRuntimeIssueV1,
     session?: SessionRuntimeIssueSession | null,
 ): SessionActivationFailurePresentation {
+    if (details?.runtimeReason === SHARED_MODEL_ACCESS_REMOVED || isSessionSharedModelAccessRemoved(runtimeIssue?.code, runtimeIssue)) {
+        return { message: presentSessionTeamCredentialBindingRejection('access_removed'), recovery: 'choose_model' };
+    }
     const reason = runtimeIssue?.code ?? details?.runtimeReason;
     const cloudModelUnavailable = presentCloudModelUnavailable(reason, session);
     if (cloudModelUnavailable) return { message: cloudModelUnavailable, recovery: 'choose_model' };
@@ -1126,11 +1150,12 @@ export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null |
         ? t(issue.failureCause.providerErrorCode === 'provider.no-route'
             ? 'session.runtimeFailure.openCodeRouteUnavailable' : 'session.startFailure.modelUnavailable')
         : null);
-    const recoveryAction = turnModelUnavailable !== null || providerRecovery === 'choose_model' || providerRecovery === 'review_compatibility'
+    const sharedModelAccessRemoved = isSessionSharedModelAccessRemoved(issue?.code, issue)
+        ? presentSessionTeamCredentialBindingRejection('access_removed') : null;
+    const recoveryAction = sharedModelAccessRemoved !== null || turnModelUnavailable !== null || providerRecovery === 'choose_model' || providerRecovery === 'review_compatibility'
         || (issue && PROVIDER_REFUSAL_RECOVERIES[issue.code] === 'choose_model')
         || issue?.code === 'team_credential_model_selection_required'
         || (issue?.usageLimit?.limitCategory === 'plan_invalid' && issue.usageLimit.quotaScope === 'model')
-        || issue?.teamCredential?.reasonCode === 'access_removed'
         || (issue?.source === 'auth_error' && issue.teamCredential !== undefined)
         || modelReconciliationReason === 'model_selection_required'
         || modelReconciliationReason === 'model_selection_invalid'
@@ -1166,7 +1191,7 @@ export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null |
     ]) : null;
     const mcpStartupFailure = presentMcpStartupFailure(issue?.failureCause, issue?.agentId);
     const managedStartupExit = readManagedStartupExit(issue?.failureCause);
-    const localized = attachmentFailure ?? mcpStartupFailure ?? keyRefusal?.message ?? missingTerminalAgent ?? unknownTurnOutcome ?? outputLimit ?? setupFailure ?? spendLimitReason ?? turnModelUnavailable ?? (visitorFailure ? t(VISITOR_FAILURE_COPY[visitorFailure]) : null) ?? cursorBillingCause ?? lostProviderConnection ?? freeModelsLimit ?? withoutRestart ?? modelChangeCause ?? (modelTransition ? t(`session.modelTransitionFailure.cause.${modelTransition}`)
+    const localized = sharedModelAccessRemoved ?? attachmentFailure ?? mcpStartupFailure ?? keyRefusal?.message ?? missingTerminalAgent ?? unknownTurnOutcome ?? outputLimit ?? setupFailure ?? spendLimitReason ?? turnModelUnavailable ?? (visitorFailure ? t(VISITOR_FAILURE_COPY[visitorFailure]) : null) ?? cursorBillingCause ?? lostProviderConnection ?? freeModelsLimit ?? withoutRestart ?? modelChangeCause ?? (modelTransition ? t(`session.modelTransitionFailure.cause.${modelTransition}`)
         : issue?.code === SESSION_CLOUD_DISCONNECTED_TURN_ISSUE_CODE ? t('session.transcriptTurnEnd.cloudDisconnected', {
             agent: issue.agentId ? resolveAgentCatalogTitle(issue.agentId) : undefined,
         })
@@ -1195,7 +1220,7 @@ export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null |
     const carrierFailure = issue?.failureCause?.carrierFailure;
     // A usage limit is said as the limit itself; the provider's advice stays in Details.
     const usageLimited = isUsageLimitedRuntimeIssue(issue);
-    const summary = issue ? (recoveryAction === 'choose_model' && issue.source !== 'team_credential'
+    const summary = issue ? sharedModelAccessRemoved ?? (recoveryAction === 'choose_model' && issue.source !== 'team_credential'
         && issue.code !== 'agent_startup_model_reconciliation_failed'
         ? turnModelUnavailable ?? t('session.startFailure.modelUnavailable') : null)
         ?? transitionTitle ?? localized ?? inputRefusal ?? (usageLimited ? t('session.usageLimitRecovery.banner.title') : null)
@@ -1218,7 +1243,7 @@ export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null |
         summary,
         ...(mcpStartupFailure || managedStartupExit ? { transcriptNativeReasonInDetails: true } : {}),
         ...(attachmentFailure ? { retryAttachment: true as const } : {}),
-        transcriptSummary: teamAccountNotRestored ? null : attachmentFailure ?? mcpStartupFailure ?? (managedStartupExit ? localized : null) ?? keyRefusal?.message ?? unknownTurnOutcome ?? outputLimit ?? setupFailure ?? turnModelUnavailable ?? cursorBillingCause ?? lostProviderConnection ?? (transcriptCopy ? t(transcriptCopy) : inputRefusal ?? providerRefusal
+        transcriptSummary: teamAccountNotRestored ? null : sharedModelAccessRemoved ?? attachmentFailure ?? mcpStartupFailure ?? (managedStartupExit ? localized : null) ?? keyRefusal?.message ?? unknownTurnOutcome ?? outputLimit ?? setupFailure ?? turnModelUnavailable ?? cursorBillingCause ?? lostProviderConnection ?? (transcriptCopy ? t(transcriptCopy) : inputRefusal ?? providerRefusal
             // The stored line carries the bare code; these say which switch or access to look at.
             ?? (issue && PROVIDER_REFUSAL_RECOVERIES[issue.code] === 'review_connection' ? localized : null)),
         transcriptRecovery: context?.sessionRestart === 'unavailable'

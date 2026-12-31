@@ -14,6 +14,7 @@ type SyncSubmitRuntime = Pick<
     typeof defaultSync,
     | 'abortSession'
     | 'blockPendingDelivery'
+    | 'discardPendingMessage'
     | 'updatePendingRequestedAction'
     | 'enqueuePendingMessage'
     | 'sendMessage'
@@ -38,6 +39,7 @@ export const canOwnerStartSession: NonNullable<SessionSubmitPort['canOwnerStartS
 
 export function createSyncBackedSubmitPort(syncRuntime: SyncSubmitRuntime = defaultSync): SessionSubmitPort {
     return {
+        discardPendingMessage: (sessionId, localId, options) => syncRuntime.discardPendingMessage(sessionId, localId, options),
         blockPendingDelivery: (sessionId, localId, reason, options) =>
             syncRuntime.blockPendingDelivery(sessionId, localId, reason, options),
         enqueuePendingMessage: (sessionId, text, displayText, metaOverrides, options) =>

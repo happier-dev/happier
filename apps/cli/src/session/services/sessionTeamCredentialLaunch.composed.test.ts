@@ -135,6 +135,25 @@ describe('Session Team launch composition', () => {
     await expect(normalize(requested, false)).rejects.toMatchObject({ code: 'resource_unavailable' });
   });
 
+  it('retains the stopped borrower’s withdrawal when the account share is absent from Home discovery', async () => {
+    const selection = SessionModelSelectionV2Schema.parse({ v: 2, updatedAt: 1, ref: {
+      source: 'team_resource', resourceId: resource.id, teamId: null, deliveryMode: 'direct',
+      agentTargetKey: target, modelId: 'gpt-6-luna', expectedResourceRevision: 7,
+    } });
+    await expect(normalizeSessionTeamCredentialLaunch({
+      options: { directory: '/tmp/team-launch', existingSessionId: 'stopped-session', modelSelection: selection },
+      agentId: 'codex', agentTargetKey: target, contributions: readCurrentContributionRegistry(), applications,
+      readCatalog: scope => readSessionTeamCredentialResourceCatalog({ ...scope,
+        homeDomainAction: async request => {
+          expect(TeamCredentialResourceDiscoverInputV1Schema.parse(request.input)).toMatchObject({
+            resourceIds: [resource.id], includeAccountShares: true,
+          });
+          return { resources: [], nextCursor: null, failures: [] };
+        },
+      }),
+    })).rejects.toMatchObject({ code: 'session_team_credential_binding_rejected', reason: 'access_removed' });
+  });
+
   it.each(['pi', 'codex', 'opencode'])('refuses a completed empty broker catalog through %s spawn admission', async agentId => {
     const agentTargetKey = buildBackendTargetKeyV2({ kind: 'agent', identity: { pluginId: 'happier.agent.' + agentId, localId: agentId } });
     const empty = TeamCredentialResourceCatalogEntryV1Schema.parse({ ...resource, providerModels: [],
@@ -272,12 +291,12 @@ describe('Session Team launch composition', () => {
       });
       expect(result).toMatchObject({ code: 'session_team_credential_binding_rejected', reason: 'model_not_allowed' });
       expect(projectCliActionFailure({ errorCode: result.code, details: result }).message)
-        .toBe('The selected model is not allowed by this share. Choose another model.');
+        .toBe("This share doesn't allow that model. Choose another one.");
     } finally { http.mockRestore(); }
   });
 
   it.each([
-    { modelId: 'excluded-model', expectedCode: 'model_not_allowed', expectedMessage: 'The selected model is not allowed by this share. Choose another model.' },
+    { modelId: 'excluded-model', expectedCode: 'model_not_allowed', expectedMessage: "This share doesn't allow that model. Choose another one." },
     { modelId: 'absent-model', expectedCode: 'provider_model_not_found', expectedMessage: describeProviderRefusalV1(createProviderErrorV1('provider_model_not_found')) },
   ])('preserves the Direct model refusal $expectedCode through a new Session Action', async ({ modelId, expectedCode, expectedMessage }) => {
     const offered = resource.providerModels[0]!;

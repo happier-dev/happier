@@ -2140,8 +2140,7 @@ export async function createRunnerAgentSessionRuntimeSource(input: Readonly<{
             }
             if (refusal === 'access_removed' && response.ok && response.result.kind === 'turn.admission'
                 && response.result.status === 'denied' && response.result.credentialScope) {
-                const { details, failureCause } = createDirectCredentialWithdrawalError(response.result.credentialScope);
-                throw Object.assign(createNativeAgentSessionEffectBoundaryError('authority_unavailable_before_effect'), { details, failureCause });
+                throw createDirectCredentialWithdrawalError(response.result.credentialScope);
             }
             const canRecover = refusal === TURN_ADMISSION_TEAM_CREDENTIAL_BINDING_NOT_CURRENT
                 || refusal === TURN_ADMISSION_CONNECTED_SERVICE_POOL_PENDING;

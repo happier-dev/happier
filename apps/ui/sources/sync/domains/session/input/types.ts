@@ -15,6 +15,7 @@ import type { ResumeSessionOptions, PendingInputRuntimeEnsureResult } from '@/sy
 import type { SessionMessageSendResultV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import type { PendingActivationAuthorizationV1 } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
 import type { PendingDeliveryBlockedReason } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
+import type { PendingDeliveryFailureCauseV1 } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
 import type {
     PendingMessageRequestedActionV1} from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import type {
@@ -205,6 +206,16 @@ export type DirectMessageBypassReason = SessionMessageDirectBypassReason;
 export type HomeResumeIntent = 'when_available' | 'while_reachable' | 'queue_only';
 
 export interface SessionSubmitPort {
+    discardPendingMessage(
+        sessionId: string,
+        localId: string,
+        options: Readonly<{
+            serverId?: string | null;
+            accountLifetime?: ServerAccountScopeLifetime;
+            reason: 'resume_failed';
+            errorDetail: PendingDeliveryFailureCauseV1;
+        }>,
+    ): Promise<void>;
     blockPendingDelivery(
         sessionId: string,
         localId: string,

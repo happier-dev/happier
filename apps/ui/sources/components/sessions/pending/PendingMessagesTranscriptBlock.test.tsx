@@ -2396,6 +2396,17 @@ describe('PendingMessagesTranscriptBlock', () => {
         storage.getState().applySessions([createSessionFixture({ id: 's1', serverId: homeA, encryptionMode: 'plain' })]);
         const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
         const recipient = target === 'Run' ? { recipient: { kind: 'execution_run' as const, runId: 'run-1' } } : {};
+        const { registerSessionComposerPresentationTarget } = await import('../presentation/sessionComposerPresentationTargets');
+        const { SESSION_MODEL_PICKER_CHIP_KEY } = await import('../presentation/useSessionModelPickerEntry');
+        const openActionChip = vi.fn(() => true);
+        onTestFinished(registerSessionComposerPresentationTarget({ serverId: homeA, sessionId: 's1' }, {
+            readSnapshot: () => ({ revision: 0, ref: { kind: 'session', sessionId: 's1' }, text: '', references: [], attachments: [],
+                layout: 'wrap', capabilities: { text: true, references: true, attachments: true, submit: true },
+                state: { focused: false, editable: true, submittable: true, submitting: false, running: false } }),
+            readRevision: () => 0, replace: () => 0,
+            submitDraft: async () => ({ ok: true, result: {} }),
+            openActionChip, hasActionChip: key => key === SESSION_MODEL_PICKER_CHIP_KEY,
+        }));
         // What the computer reports, as Home stores and lists it.
         const deliveryStatus = normalizePendingDeliveryStatusV1({
             status: 'queued', deliveryState: 'blocked', deliveryBlockedReason: 'team_access_removed',
@@ -2422,6 +2433,13 @@ describe('PendingMessagesTranscriptBlock', () => {
         expect(screen.findByTestId('pendingMessages.blockedDeliveryReason:withdrawn')?.props.children)
             .toBe(t('session.startFailure.teamCredentialBinding.access_removed'));
         expect(screen.getTextContent()).not.toContain(t('session.pendingMessages.deliveryBlockedReasons.deliveryOutcomeUncertain'));
+        if (target === 'Session') {
+            await screen.pressByTestIdAsync('pendingMessages.chooseModel:withdrawn');
+            expect(openActionChip).toHaveBeenCalledWith(SESSION_MODEL_PICKER_CHIP_KEY, undefined);
+            expect(screen.findByTestId('pendingMessages.sendAsNew:withdrawn')).toBeNull();
+        } else {
+            expect(screen.findByTestId('pendingMessages.chooseModel:withdrawn')).toBeNull();
+        }
     });
 
     it.each(['owner', 'edit'] as const)('gives the %s the appropriate recovery for withdrawn Team access', async level => {

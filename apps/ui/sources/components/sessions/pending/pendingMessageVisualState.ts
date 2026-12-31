@@ -18,7 +18,7 @@ import { readSessionInputAuthority, type SessionInputReturnedAnswerV1 } from '@h
 import { followInputNeedsYou, isAgentSentInput, isHostOnboardingInputMeta, isHostWrittenInput, isNextTurnReturnedAnswer, readHostFollowInputMeta } from '@/sync/domains/session/input/hostAuthoredInput';
 import { followNoticeSourceKey, groupFollowNoticesBySource } from './followNoticeGroups';
 import type { SessionFollowInputV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
-import { isUsageLimitedRuntimeIssue, presentExecutionRunFailureSummary, presentProjectRequesterSignInFailure, presentSessionActivationFailure, presentSessionContinuationFailure, presentSessionRuntimeIssue, presentSessionStartupFailureCause, resolveRuntimeConfigBlockedLabelKey, type SessionActivationFailurePresentation } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
+import { isSessionSharedModelAccessRemoved, isUsageLimitedRuntimeIssue, presentExecutionRunFailureSummary, presentProjectRequesterSignInFailure, presentSessionActivationFailure, presentSessionContinuationFailure, presentSessionRuntimeIssue, presentSessionStartupFailureCause, presentSessionTeamCredentialBindingRejection, resolveRuntimeConfigBlockedLabelKey, type SessionActivationFailurePresentation } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { isTemporaryThrottleIssue } from '@/components/sessions/usageLimitRecovery/sessionUsageLimitRecoveryPresentation';
 import { readConversationGoneIssue, resolveSessionStartFailureNotice } from '@/components/sessions/startFailure/sessionStartFailureNotice';
 import { readLatestLocalOutboundPendingUserMessageAt } from '@/sync/domains/messages/outgoingUserMessageActivity';
@@ -107,7 +107,7 @@ export type PendingDeliveryBlockedReasonPresentation = Readonly<{
      * The block is the Session's account, not this message: the Session says it once with this
      * recovery (`resolveSessionDeliveryFailure`), and the row does not repeat the reason.
      */
-    recovery?: 'choose_account' | 'new_session';
+    recovery?: 'choose_account' | 'choose_model' | 'new_session';
     /** The same text would be refused again: it has to be changed first. */
     revise?: true;
     /** The cause is the Session's withdrawn Machine access: the row says "Held", as a row held before any claim does. */
@@ -434,7 +434,8 @@ export function getPendingDeliveryBlockedReasonPresentation(
             labelKey: 'session.pendingMessages.deliveryBlockedReasons.teamAccessRemoved',
             statusLabelKey: message.pendingDeliveryDisposition === 'rejected_before_effect'
                 ? 'session.askRecord.notSent' : 'session.pendingMessages.deliveryBlockedReasons.deliveryOutcomeUncertain',
-            message: share ? t('session.startFailure.teamCredentialBinding.access_removed') : t('session.accessWithdrawn'),
+            message: share ? presentSessionTeamCredentialBindingRejection('access_removed') : t('session.accessWithdrawn'),
+            ...(share && !message.recipient ? { chooseModel: true as const } : {}),
             isUnknown: false,
         };
     }
@@ -498,6 +499,8 @@ export function getPendingDeliveryBlockedReasonPresentation(
             runtimeIssueV1: message.pendingDeliveryRuntimeIssue }) : null;
     const startNotPossible = !startFailure && refusedStart?.recovery === 'new_session' ? refusedStart : null;
     const startNeedsModel = !startFailure && refusedStart?.recovery === 'choose_model' ? refusedStart : null;
+    const sharedModelAccessRemoved = startNeedsModel && isSessionSharedModelAccessRemoved(
+        readOwnStartFailure(message, session)?.runtimeReason, readStartIssue(message, session));
     const lostInitialCloudReceipt = reason === 'delivery_outcome_uncertain'
         && message.pendingDeliveryRuntimeIssue?.code === 'cloud_initial_receipt_unknown';
     return {
@@ -532,7 +535,8 @@ export function getPendingDeliveryBlockedReasonPresentation(
             ...(startFailure ? { message: startFailure.message, statedByStartFailure: true as const } : {}),
             ...(endedRun ? { message: [endedRun.summary, endedRun.reset].filter(Boolean).join(' · ') } : {}),
             ...(startNotPossible ? { message: startNotPossible.message } : {}),
-            ...(startNeedsModel ? { message: startNeedsModel.message, chooseModel: true as const }
+            ...(startNeedsModel ? { message: startNeedsModel.message,
+                ...(sharedModelAccessRemoved ? { recovery: 'choose_model' as const } : { chooseModel: true as const }) }
                 : continuation || startNotPossible ? { recovery: 'new_session' as const }
                     : reason === 'runtime_config_blocked' && !machineAccessRemoved ? { recovery: 'choose_account' as const } : {}),
         }),
@@ -567,6 +571,25 @@ export function findProviderRefusedMessage(messages: readonly DiscardedPendingMe
         const cause = message.pendingFailure?.errorDetail;
         return cause?.kind === 'provider_error' && cause.providerError.connectionId === connectionId;
     }).sort((a, b) => a.discardedAt - b.discardedAt)[0] ?? null;
+}
+
+/** A stopped Session's current retained refusal speaks on its first unsent input. */
+export function resolveRetainedSharedModelFailure(
+    messages: readonly DiscardedPendingMessage[] | undefined,
+    session: Pick<Session, 'active' | 'activeAt' | 'modelModeUpdatedAt'>,
+): Readonly<{ message: DiscardedPendingMessage; failure: SessionActivationFailurePresentation }> | null {
+    if (!messages?.length || session.active === true || isEmbedWindowContext()) return null;
+    const recoveredAt = Math.max(session.activeAt, session.modelModeUpdatedAt ?? 0);
+    let first: { message: DiscardedPendingMessage; failure: SessionActivationFailurePresentation } | null = null;
+    for (const message of messages) {
+        if (message.recipient || message.discardedAt <= recoveredAt || (first && message.discardedAt >= first.message.discardedAt)) continue;
+        const issue = message.pendingDeliveryRuntimeIssue
+            ?? projectPendingDeliveryFailureRuntimeIssueV1(message.pendingFailure?.errorDetail, message.discardedAt);
+        if (isSessionSharedModelAccessRemoved(issue?.code, issue)) {
+            first = { message, failure: presentSessionActivationFailure(null, issue) };
+        }
+    }
+    return first;
 }
 
 /**

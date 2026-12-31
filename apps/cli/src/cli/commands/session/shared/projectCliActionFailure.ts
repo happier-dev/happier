@@ -112,6 +112,10 @@ export function resolveActionFailureMessage(
   options?: CliActionFailurePresentationOptions,
 ): string | undefined {
   const spawnDetail = isRecord(details) ? normalizeSpawnSessionErrorDetail(details.errorDetail) : undefined;
+  if (spawnDetail?.kind === 'session_creation_team_credential_refused') {
+    const teamLaunchRefusal = describeTeamCredentialRefusal(readSpawnSessionRefusalCode(spawnDetail), spawnDetail);
+    if (teamLaunchRefusal) return teamLaunchRefusal;
+  }
   const launchCode = isRecord(details) && isRecord(details.launchError) ? details.launchError.code : undefined;
   const sharedSignIn = describeDirectSharedSignInRefusal(launchCode)
     ?? describeDirectSharedSignInRefusal(readSpawnSessionRefusalCode(spawnDetail))

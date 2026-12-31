@@ -203,6 +203,24 @@ describe('session resume failure presentation', () => {
         expect(freshMessage).not.toContain('Private validation detail');
     });
 
+    it('offers the model picker for the typed start refusal carried by stopped Send and Resume', () => {
+        const errorDetail = {
+            kind: 'session_creation_team_credential_refused',
+            code: 'session_team_credential_binding_rejected',
+            reason: 'access_removed',
+        };
+        for (const result of [{ errorDetail }, { details: { errorDetail } }]) {
+            expect(resolveResumeFailurePresentation({ ...result, errorCode: 'resume_failed' }, 'Resume failed'))
+                .toMatchObject({
+                    kind: 'alert',
+                    message: t('session.startFailure.teamCredentialBinding.access_removed'),
+                    recovery: 'choose_model',
+                });
+        }
+        expect(resolveResumeFailurePresentation({ errorCode: 'resource_unavailable' }, 'Resume failed'))
+            .not.toHaveProperty('recovery');
+    });
+
     it('keeps the selected shared credential when Resume needs the sharer to sign in', () => {
         const code = 'connected_service_credential_reconnect_required';
         const teamCredential = { v: 1, resourceId: 'selected-share', reasonCode: code };

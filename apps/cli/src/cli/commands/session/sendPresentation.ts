@@ -15,6 +15,7 @@ import type {
   ActionCliPresentationContext,
 } from '@/cli/actions/commandPresentation';
 import { describeUnregisteredComputerRefusal } from '@/cli/commands/session/shared/projectCliActionFailure';
+import { describeTeamCredentialRefusal } from './shared/teamCredentialRefusalText';
 import { printJsonEnvelope } from '@/cli/output/jsonEnvelope';
 import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
@@ -71,13 +72,17 @@ function readRecord(value: unknown): Readonly<Record<string, unknown>> {
 function describeStartFailure(value: unknown): string | null {
   const detail = normalizeSpawnSessionErrorDetail(value);
   if (!detail) return null;
-  if (detail.kind === 'provider_error') return describeProviderRefusalV1(detail.providerError, undefined, { cliOwnComputer: true }).replace(/\.$/u, '');
+  if (detail.kind === 'provider_error') return `${describeProviderRefusalV1(detail.providerError, undefined, { cliOwnComputer: true }).replace(/\.$/u, '')}.`;
   const code = readSpawnSessionRefusalCode(detail) ?? detail.kind;
+  if (detail.kind === 'session_creation_team_credential_refused') {
+    const sharedModel = describeTeamCredentialRefusal(code, detail);
+    if (sharedModel) return sharedModel;
+  }
   const message = 'message' in detail ? readString(detail.message) : null;
   const reason = code === SPAWN_SESSION_ERROR_CODES.SESSION_DIRECTORY_MISSING ? 'The Session folder is missing'
     : message && message !== code ? message
     : readSessionStartupFailurePreview(code, null, detail.kind === 'launch_error' ? detail.failureCause : undefined) ?? message;
-  return reason ? `${reason.replace(/\.$/u, '')} (${code})` : code;
+  return reason ? `${reason.replace(/\.$/u, '')} (${code}).` : `${code}.`;
 }
 
 function replyReceiptFields(result: Readonly<Record<string, unknown>>, context: ActionCliPresentationContext) {
@@ -150,7 +155,7 @@ export const SESSION_SEND_PRESENTATION: ActionCliPresentation = {
         : code === 'session_input_target_unavailable' && cause === 'target_unavailable'
         ? SESSION_INPUT_TARGET_UNAVAILABLE_MESSAGE
         : startFailure
-        ? `Message accepted, but its Session could not start: ${startFailure}. Use Re-queue to restore the retained message from Not sent.`
+        ? `Message accepted, but its Session could not start: ${startFailure} Use Re-queue to restore the retained message from Not sent.`
         : `${UNDELIVERED_SEND_MESSAGES[status]}${reason ? `. ${reason.replace(/\.$/u, '')}` : ''} (${code}${causeText}).`,
       details: { status, ...(localId ? { localId } : {}),
         ...(result.admissionResult !== undefined ? { admissionResult: result.admissionResult } : {}),
@@ -190,7 +195,7 @@ export const SESSION_SEND_PRESENTATION: ActionCliPresentation = {
     console.log(ok(localId ? `${summary} (local id ${localId})` : summary));
     if (readRecord(result.startFailure).code === SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1) {
       console.log('Send once from the App to start the queued message.');
-    } else if (startFailure) console.log(`Its Session could not start: ${startFailure}.`);
+    } else if (startFailure) console.log(`Its Session could not start: ${startFailure}`);
     if (replied) {
       const outcome = readRecord(result.outcome);
       const text = readString(outcome.text) ?? readString(outcome.partialText);

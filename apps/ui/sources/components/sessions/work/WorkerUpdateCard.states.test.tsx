@@ -328,7 +328,7 @@ describe('WorkerUpdateCard states (lab cards-T1/T2)', () => {
         expect(card.findByTestId('worker-update-issue')?.props.children).toBe(t('errors.permissionDenied'));
     });
     it.each([
-        ['model_not_allowed', 'session.pendingMessages.admissionRejected.modelNotGranted'],
+        ['model_not_allowed', 'session.startFailure.teamCredentialBinding.model_not_allowed'],
         ['team_context_required', 'session.startFailure.teamCredentialBinding.runTeamContextRequired'],
     ] as const)('says why the shared Team credential refused a Run: %s', async (reason, words) => {
         const code = 'session_team_credential_binding_rejected';
@@ -378,7 +378,12 @@ describe('WorkerUpdateCard states (lab cards-T1/T2)', () => {
         const closed = await renderCard(reported(issue, false), getActiveServerSnapshot().serverId);
         expect(closed.findByTestId('worker-update-issue')?.props.children).toBe(t('errors.agentStoppedWithError'));
     });
-    it.each(['disabled', 'shared_connection_off', 'resource_forbidden'] as const)(
+    it('says that access to the shared model ended when the Run was forbidden', async () => {
+        const card = await renderCard(reported(teamRefusal('resource_forbidden')), getActiveServerSnapshot().serverId);
+        expect(card.findByTestId('worker-update-issue')?.props.children)
+            .toBe(t('session.startFailure.teamCredentialBinding.access_removed'));
+    });
+    it.each(['disabled', 'shared_connection_off'] as const)(
         'says that the shared credential refused, without a reason this reader isn’t told or that has no sentence: %s', async reason => {
         const card = await renderCard(reported(teamRefusal(reason)), getActiveServerSnapshot().serverId);
         expect(card.findByTestId('worker-update-issue')?.props.children).toBe(t('session.startFailure.cause.teamCredential'));

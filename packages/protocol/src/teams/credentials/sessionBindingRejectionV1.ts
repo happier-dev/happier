@@ -60,6 +60,13 @@ export function isDirectSharedSignInWaitCodeV1(code: unknown): boolean {
     : Object.values(DIRECT_SHARED_SIGN_IN_WAIT_CODES_V1).some(waitCode => waitCode === code);
 }
 
+/** A borrower cannot use a share that is no longer available to them. */
+export function projectTeamCredentialBorrowerRefusalV1(
+  reason: SessionTeamCredentialBindingRejectionV1,
+): SessionTeamCredentialBindingRejectionV1 {
+  return reason === 'disabled' || reason === 'resource_missing' ? 'access_removed' : reason;
+}
+
 /** The Team's reason in such a code. Other Team credential codes share the prefix, so only a known reason is read. */
 export function readTeamCredentialRefusalCodeV1(code: unknown): SessionTeamCredentialBindingRejectionV1 | null {
   if (typeof code !== 'string' || !code.startsWith(TEAM_CREDENTIAL_REFUSAL_CODE_PREFIX_V1)) return null;

@@ -9,7 +9,7 @@ import {
 import { t } from '@/text';
 import { isTeamCredentialShareAgainReason, teamCredentialOwnerHandoffLabel, teamCredentialReconnectPresentation, teamCredentialShareRefusalForMember } from '@/components/settings/teams/credentials/sourceHealthPresentation';
 
-import { presentSessionTeamCredentialBindingRejection, readExecutionRunTeamCredentialRejection } from './sessionRuntimeIssuePresentation';
+import { isSessionSharedModelAccessRemoved, presentSessionTeamCredentialBindingRejection, readExecutionRunTeamCredentialRejection } from './sessionRuntimeIssuePresentation';
 
 export type SessionTeamCredentialDenialPresentation = Readonly<{
     kind: 'team-credential-denied';
@@ -53,7 +53,7 @@ export function presentSessionTeamCredentialDenial(input: Readonly<{
         // Shared history keeps only the closed code, without the lender's own state.
         ?? ProviderBrokerAdmissionFailureCodeV1Schema.safeParse(issue.code).data;
     // A refused message means this person can no longer use the credential, whoever manages it.
-    const bindingReason = reason === 'access_removed' || reason === 'resource_forbidden' ? 'access_removed'
+    const bindingReason = isSessionSharedModelAccessRemoved(issue.code, issue) ? 'access_removed'
         : reason === undefined
             ? readExecutionRunTeamCredentialRejection(issue.failureCause?.code, issue.failureCause?.providerErrorCode)?.reason
             : undefined;

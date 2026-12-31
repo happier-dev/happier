@@ -5,6 +5,7 @@ import { readUnsentDirectShareWithdrawalV1 } from '../control/runtimeIssueMetada
 import { SpawnFailureV1Schema } from '../../machines/processes/spawnFailureV1.js';
 import { ProviderErrorV1Schema } from '../../providers/errors.js';
 import { ConnectedServiceUxDiagnosticCurrentV1Schema, type ConnectedServiceUxDiagnosticV1 } from '../../connect/connectedServiceUxDiagnostics.js';
+import { readTeamCredentialRefusalCodeV1 } from '../../teams/credentials/sessionBindingRejectionV1.js';
 import type { PendingDeliveryBlockedReason } from './pendingDeliveryBlockedReason.js';
 import { normalizePendingDeliveryBlockedReason } from './pendingDeliveryBlockedReason.js';
 import { PendingLocalIdSchema } from '../pending/pendingLocalId.js';
@@ -70,6 +71,8 @@ function projectUxDiagnostic(diagnostic: ConnectedServiceUxDiagnosticV1): z.infe
 /** The one projection from a local spawn detail into the server-stored cause. */
 export function projectPendingDeliveryFailureCauseV1(detail: SpawnSessionErrorDetail): PendingDeliveryFailureCauseV1 {
   switch (detail.kind) {
+    case K.SESSION_CREATION_TEAM_CREDENTIAL_REFUSED:
+      return { kind: K.LAUNCH_ERROR, code: readSpawnSessionRefusalCode(detail) ?? detail.code };
     case K.LAUNCH_ERROR: {
       const failureCause = detail.failureCause;
       const providerErrorCode = failureCause?.providerErrorCode;
@@ -116,10 +119,13 @@ export function projectPendingDeliveryFailureRuntimeIssueV1(
 ): SessionRuntimeIssueV1 | undefined {
   if (cause?.kind !== K.LAUNCH_ERROR) return undefined;
   const { code, failureCause } = cause;
-  return { v: 1, scope: 'primary_session', status: 'failed', source: 'dependency_failure', occurredAt,
-    // A runner that ended before it was ready can carry the refusal that ended it.
-    code: readSpawnSessionRefusalCode({ kind: K.LAUNCH_ERROR, code, message: code, ...(failureCause ? { failureCause } : {}) }) ?? code,
-    ...(failureCause ? { failureCause } : {}) };
+  // A runner that ended before it was ready can carry the refusal that ended it.
+  const refusalCode = readSpawnSessionRefusalCode({
+    kind: K.LAUNCH_ERROR, code, message: code, ...(failureCause ? { failureCause } : {}),
+  }) ?? code;
+  return { v: 1, scope: 'primary_session', status: 'failed',
+    source: readTeamCredentialRefusalCodeV1(refusalCode) ? 'team_credential' : 'dependency_failure',
+    occurredAt, code: refusalCode, ...(failureCause ? { failureCause } : {}) };
 }
 
 /** Read-only custody eligibility; recovery mutations still check current server state. */

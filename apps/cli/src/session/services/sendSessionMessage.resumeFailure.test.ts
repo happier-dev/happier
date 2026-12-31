@@ -1371,6 +1371,8 @@ it.each([
   { entry: 'service', description: 'retained input through the service' },
   { entry: 'action', description: 'retained input through the Action' },
   { entry: 'continuity-action', description: 'continuity refusal through the Action' },
+  { entry: 'action', description: 'withdrawn shared model through the Action', withdrawnShare: true,
+    startupText: /You no longer have access to this shared model\. Choose another model\./u },
   { entry: 'action', description: 'signed-out Connected Account through the Action', connectedAccountFailure: 'reconnect_required',
     startupText: /signed out.*Sign it in again or choose another account \(connected_service_credential_reconnect_required\)\. Use Re-queue/u },
   { entry: 'action', description: 'signed-out Connected Account with delivery settlement unavailable',
@@ -1398,7 +1400,10 @@ it.each([
       }),
     })
     : null;
-  const errorDetail = connectedAccountRefusal?.errorDetail ?? (entry === 'continuity-action' ? { kind: 'connected_service_resume_unreachable',
+  const withdrawnShare = 'withdrawnShare' in row;
+  const errorDetail = connectedAccountRefusal?.errorDetail ?? (withdrawnShare ? {
+    kind: 'session_creation_team_credential_refused', code: 'session_team_credential_binding_rejected', reason: 'disabled',
+  } as const : entry === 'continuity-action' ? { kind: 'connected_service_resume_unreachable',
     continuityErrorCode: 'provider_session_state_unavailable_for_resume', failurePhase: 'continuity', agentId: 'gemini',
     reason: 'gemini_resume_unreachable', uxDiagnostic: { code: 'provider_session_state_unavailable_for_resume',
       failurePhase: 'continuity', source: 'spawn_resume', agentId: 'gemini', retryable: false,
@@ -1411,6 +1416,7 @@ it.each([
     spawnFailure: { reason: 'too_many_open_files', errno: 'EMFILE', cwd: '/home/alice/private-repo' } } as const);
   // Pending settlement is plaintext on the server: only the typed cause leaves this CLI.
   const settledCause = connectedAccountRefusal ? projectPendingDeliveryFailureCauseV1(errorDetail)
+    : withdrawnShare ? { kind: 'launch_error', code: 'team_credential_access_removed' }
     : entry === 'continuity-action' ? { kind: 'connected_service_resume_unreachable',
     uxDiagnostic: { code: 'provider_session_state_unavailable_for_resume', failurePhase: 'continuity',
       source: 'spawn_resume', retryable: false,

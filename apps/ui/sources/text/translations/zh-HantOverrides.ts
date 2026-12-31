@@ -9000,6 +9000,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
               resource_missing: "此模型已不再共用。請選擇其他模型。",
               resource_changed: "共用模型已更新。請在新工作階段中重新選擇它。",
               access_removed: "你已無權存取此共用模型。請選擇其他模型。",
+              model_not_allowed: "此共用不允許使用該模型。請選擇其他模型。",
               disabled: "此共用模型已關閉。請選擇其他模型。",
               source_owner_required: "只有共用此模型的人才能在這裡使用它。請選擇其他模型。",
               source_replaced_or_missing: "此共用模型的連線已被取代或移除。請共用它的人重新設定。",

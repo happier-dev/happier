@@ -10246,6 +10246,7 @@ export const zhHans: TranslationStructure = {
         resource_missing: "此模型已不再共享。请选择其他模型。",
         resource_changed: "共享模型已更新。请在新会话中重新选择它。",
         access_removed: "你已无权访问此共享模型。请选择其他模型。",
+        model_not_allowed: "此共享不允许使用该模型。请选择其他模型。",
         disabled: "此共享模型已关闭。请选择其他模型。",
         source_owner_required: "只有共享此模型的人才能在这里使用它。请选择其他模型。",
         source_replaced_or_missing: "此共享模型的连接已被替换或移除。请让共享它的人重新设置。",
