@@ -139,7 +139,7 @@ export function useMachinePoolSelection(params: Readonly<{
             const localRepositoryMachineIds = repository && rows && areServerAccountScopesEqual(rows.scope, { serverId, accountId })
                 ? deriveLocalRepositoryMachineIdsForRepositoryV1(rows.workspaceRefs.filter(ref => ref.serverId === serverId), repository)
                 : undefined;
-            const input: MachinePoolResolveInputV1 = params.purpose === 'finite' || params.purpose === 'service-start' ? {
+            const input: Parameters<typeof resolveMachinePool>[1] = params.purpose === 'finite' || params.purpose === 'service-start' ? {
                 poolId, requestKey, purpose: params.purpose, workspace: params.workspace,
                 ...(params.memoryDemand ? { memoryDemand: params.memoryDemand } : {}),
             } : {
