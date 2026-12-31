@@ -314,6 +314,10 @@ export function createSessionMessageDelivery(params: Readonly<{
         : target.stopped && args.requestedAction?.kind !== 'reset_start';
       // The Machine starts a stopped Session for any message it is handed, so one that is only queued isn't handed to it.
       const onlyQueued = homeResume === 'queue_only' && target.stopped;
+      // The Home keeps the original Send if the computer disconnects before answering.
+      const pendingForRestingSession = authoredByPerson && target.stopped && !target.stopHold
+        && mayWaitForMachine && !requiresTargetInputSchema
+        && (homeResume === 'when_available' || homeResume === 'while_reachable' && reachability === 'reachable');
       // A finished approval's answer may wait at its own Home for an away computer, a cloud computer included.
       const isApprovalResult = isHostApprovalResultInputV1({ authority: args.context.authority,
         actionCaller: args.actionCaller, localId });
@@ -458,12 +462,12 @@ export function createSessionMessageDelivery(params: Readonly<{
         return takesFiles && machineId ? await waitWithFiles(machineId, resume) : await waitAtHome(resume);
       }
       if (!isApprovalResult && canWaitAtHome
-        && (isRecipient || pendingForManagedStart || pendingWhileOffline || pendingForHiddenMachine || pendingWithoutSignIn || onlyQueued)) {
-        // Home owns exact placement and activation for a managed computer that starts or
-        // sleeps and for ordinary offline enqueue. Other immediate input keeps its Action route.
+        && (isRecipient || pendingForManagedStart || pendingWhileOffline || pendingForHiddenMachine || pendingWithoutSignIn
+          || pendingForRestingSession || onlyQueued)) {
         if (takesFiles && machineId) return await waitWithFiles(machineId, asksForStart ? true : undefined);
         if (pendingWithoutSignIn) return await waitAtHome(asksForStart ? true : undefined);
-        const waiting = await waitAtHome((isRecipient || pendingForManagedStart || pendingWhileOffline) && asksForStart ? true : undefined);
+        const waiting = await waitAtHome((isRecipient || pendingForManagedStart || pendingWhileOffline || pendingForRestingSession)
+          && asksForStart ? true : undefined);
         const start = args.context.hostReviewedChild?.preparedChildren?.find(child => child.role === 'managed-wake');
         if (start && pendingForManagedStart && asksForStart && 'status' in waiting && waiting.status === 'accepted') {
           // The Home has the message. A start that fails here leaves it waiting, and the computer's page says why.
