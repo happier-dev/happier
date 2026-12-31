@@ -1184,7 +1184,6 @@
     "src/daemon/connectedServices/accountUsage/store.ts",
     "src/daemon/connectedServices/buildSpawnResumeUnreachableErrorResult.ts",
     "src/daemon/connectedServices/catalogHooks.ts",
-    "src/daemon/connectedServices/compatibility/exactV021ConnectedServiceMaterialization.ts",
     "src/daemon/connectedServices/connectedServiceChildEnvironment.ts",
     "src/daemon/connectedServices/connectedServiceTurnLifecycleContract.ts",
     "src/daemon/connectedServices/consent/connectedAccountStatusConsent.ts",

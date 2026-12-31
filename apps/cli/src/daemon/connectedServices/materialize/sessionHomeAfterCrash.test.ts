@@ -10,7 +10,6 @@ import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import type { CatalogAgentId } from '@/agent/catalog/ids';
-import { buildConnectedServiceCredentialRecord } from '@happier-dev/protocol';
 import { materializeConnectedServicesForSpawn } from './materializeConnectedServicesForSpawn';
 
 /** Everything an Agent wrote into its Session's own home is there at the next start, however the last one ended. */
@@ -63,41 +62,16 @@ it('keeps the conversation OpenCode had only in its write-ahead log when it was 
   expect(next.prepare('SELECT text FROM message').all().map(row => row.text)).toEqual(['before', 'anchor']);
 });
 
-it('keeps what the owner\'s own Session wrote when it runs on a picked account', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'session-home-picked-'));
-  onTestFinished(() => rm(root, { recursive: true, force: true }));
-  const start = async (accessToken: string) => {
-    const started = await materializeConnectedServicesForSpawn({
-      agentId: 'opencode', materializationKey: 'owner-session', retainedForSession: true,
-      activeServerDir: join(root, 'server'), baseDir: join(root, 'materialized'), processEnv: { HOME: root },
-      connectedAccountMaterializationAuthority: { kind: 'legacy_unfenced_one_shot' },
-      recordsByServiceId: new Map([['openai-codex', buildConnectedServiceCredentialRecord({ now: 1, serviceId: 'openai-codex',
-        profileId: 'work', kind: 'oauth', expiresAt: 123, oauth: { accessToken, refreshToken: 'refresh', idToken: 'id',
-          scope: 'openid profile', tokenType: 'Bearer', providerAccountId: 'work', providerEmail: null } })]]),
-    });
-    if (!started?.targetMaterializedRoot) throw new Error('The Session has no home');
-    return started.targetMaterializedRoot;
-  };
-  const home = await start('first');
-  await writeFile(join(home, 'newest'), 'anchor');
-  const { ino } = await stat(join(home, 'newest'));
-  expect(await start('second')).toBe(home);
-  expect((await stat(join(home, 'newest'))).ino).toBe(ino);
-});
-
-/** One computer; each call starts an own OpenCode Session on a picked account, whose store is shared by default. */
+/** One computer; each call prepares an OpenCode Session home with the default state-sharing policy. */
 async function openCodeComputer() {
   const root = await mkdtemp(join(tmpdir(), 'session-home-opencode-'));
   onTestFinished(() => rm(root, { recursive: true, force: true }));
   const ownDatabase = join(root, '.local/share/opencode/opencode.db');
   const start = async (session: string) => {
     const started = await materializeConnectedServicesForSpawn({
-      agentId: 'opencode', materializationKey: session, retainedForSession: true,
+      agentId: 'opencode', materializationKey: session, retainedForSession: true, nativeHomeOnly: true,
       activeServerDir: join(root, 'server'), baseDir: join(root, 'materialized'), processEnv: { HOME: root },
-      connectedAccountMaterializationAuthority: { kind: 'legacy_unfenced_one_shot' },
-      recordsByServiceId: new Map([['openai-codex', buildConnectedServiceCredentialRecord({ now: 1, serviceId: 'openai-codex',
-        profileId: 'work', kind: 'oauth', expiresAt: 123, oauth: { accessToken: 'access', refreshToken: 'refresh', idToken: 'id',
-          scope: 'openid profile', tokenType: 'Bearer', providerAccountId: 'work', providerEmail: null } })]]),
+      recordsByServiceId: new Map(),
     });
     if (!started?.targetMaterializedRoot) throw new Error('The Session has no home');
     return join(started.targetMaterializedRoot, 'opencode/opencode.db');
@@ -141,7 +115,6 @@ it('keeps Devin\'s private conversations when the computer\'s own Devin has a da
   const start = async (stateMode: 'shared' | 'isolated') => (await materializeConnectedServicesForSpawn({
     agentId: 'devin', materializationKey: 'session', retainedForSession: true, nativeHomeOnly: true,
     activeServerDir: join(root, 'server'), baseDir: join(root, 'materialized'), recordsByServiceId: new Map(),
-    connectedAccountMaterializationAuthority: { kind: 'legacy_unfenced_one_shot' },
     processEnv: { HOME: root, XDG_DATA_HOME: nativeData, APPDATA: nativeData },
     accountSettings: { connectedServicesProviderStateSharingSettingsV1: {
       v: 1, defaults: { configMode: 'isolated', stateMode }, byAgentId: {}, acknowledgedRisksByAgentId: {},
@@ -178,7 +151,7 @@ it.each((['claude', 'codex', 'gemini', 'antigravity', 'grok', 'kimi', 'droid', '
     const start = async (stateMode: 'shared' | 'isolated') => (await materializeConnectedServicesForSpawn({
       agentId, materializationKey: 'session', retainedForSession: true, nativeHomeOnly: true,
       activeServerDir: join(root, 'server'), baseDir: join(root, 'materialized'), recordsByServiceId: new Map(),
-      connectedAccountMaterializationAuthority: { kind: 'legacy_unfenced_one_shot' }, processEnv: { HOME: root },
+      processEnv: { HOME: root },
       accountSettings: { connectedServicesProviderStateSharingSettingsV1: {
         v: 1, defaults: { configMode: 'isolated', stateMode }, byAgentId: {}, acknowledgedRisksByAgentId: {},
       } },

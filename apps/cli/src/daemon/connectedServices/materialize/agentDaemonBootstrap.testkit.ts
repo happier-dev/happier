@@ -5,11 +5,13 @@ import type { ConnectedServiceCredentialRecordV1 } from '@happier-dev/protocol';
 
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
-import { createForegroundPurposeOwnerFixture } from '@/daemon/agentRuntime/prepareForegroundAdmission.connectedServices.testkit';
+import {
+  createForegroundPurposeOwnerFixture,
+  createStoredConnectedAccountMaterializerFixture,
+} from '@/daemon/agentRuntime/prepareForegroundAdmission.connectedServices.testkit';
 import { createRunnerAgentSessionBootstrapAuthorization } from '@/daemon/agentRuntime/sessionBridgeAuthorization';
 import { resolveRunnerAgentSessionDescriptorForLease } from '@/daemon/spawn/prepareAgentRuntimeSessionBridge';
 import { readRunnerAgentSessionBootstrap } from '@/agent/runtime/session/process/runnerAgentSessionBootstrap';
-import { materializeExactV021ConnectedServiceCredential } from '../compatibility/exactV021ConnectedServiceMaterialization';
 import { resolveQualifiedPurposeDeclarationSnapshotForAgentSpawn } from '../requestAuth/prepareConnectedAccountRequestAuthForSpawn';
 import { materializeConnectedServicesForSpawn } from './materializeConnectedServicesForSpawn';
 
@@ -35,8 +37,7 @@ export async function withAgentDaemonMaterializedBootstrap<T>(input: Readonly<{
   const service = declaration.fileMaterializationPurposes[0]!.serviceRefs[0]!;
   const account = createForegroundPurposeOwnerFixture({ consumer: declaration.purposes[0]!.consumer,
     purpose: declaration.fileMaterializationPurposes[0]!.purpose.purpose, service, accountId: record.profileId,
-    materializeAccount: async value => await materializeExactV021ConnectedServiceCredential({ registry: runtime.registry,
-      serviceId: record.serviceId, account: value.account, record, request: value.request, signal: value.signal }) });
+    materializeAccount: createStoredConnectedAccountMaterializerFixture(() => record) });
   const bindings = input.bound ? [account.binding] : [];
   const lease = account.owner.activateSessionPurposeBindings({ sessionId: input.sessionId, purposes: declaration.purposes, bindings });
   let materialized: Awaited<ReturnType<typeof materializeConnectedServicesForSpawn>> = null;

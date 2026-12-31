@@ -100,20 +100,12 @@ export function collectBlockingConnectedServicesMaterializationDiagnostics(
   return (diagnostics ?? []).filter(isBlockingConnectedServicesMaterializationDiagnostic);
 }
 
-/**
- * Private host authority for the compatibility materializer. Revisioned launches carry the
- * complete manifest-derived qualified-purpose snapshot plus its request-auth subset. The sole raw
- * credential exception is the exact-v0.2.1 bounded one-shot adapter.
- */
-export type ConnectedServicesMaterializationAuthority =
-  | Readonly<{
-      kind: 'qualified';
-      purposeBindings: readonly QualifiedConnectedAccountPurposeBindingV1[];
-      requestAuthPurposeBindings: readonly QualifiedConnectedAccountPurposeBindingV1[];
-    }>
-  | Readonly<{
-      kind: 'legacy_unfenced_one_shot';
-    }>;
+/** Private host authority carrying the declared launch purposes and their request-auth subset. */
+export type ConnectedServicesMaterializationAuthority = Readonly<{
+  kind: 'qualified';
+  purposeBindings: readonly QualifiedConnectedAccountPurposeBindingV1[];
+  requestAuthPurposeBindings: readonly QualifiedConnectedAccountPurposeBindingV1[];
+}>;
 
 /**
  * Idempotent cleanup receipt for one private materialized directory.

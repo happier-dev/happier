@@ -1,7 +1,11 @@
 import type { AgentConnectedAccountLaunchContributionV1 } from '@happier-dev/plugin-sdk/agents/runtime';
+import { createConnectedAccountPurposeMaterializer } from '@happier-dev/cli-common/connectedAccounts';
+import { BUNDLED_LEGACY_CONNECTED_ACCOUNT_COMPATIBILITY_BY_SERVICE_ID } from '@happier-dev/protocol/connect/generatedBuiltInLegacyConnectedAccountCompatibility';
+import { QualifiedConnectedAccountCredentialSnapshotV4Schema } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
 import { basename } from 'node:path';
 import {
   QualifiedConnectedAccountPurposeBindingsV1Schema,
+  type ConnectedServiceCredentialRecordV1,
   PluginConnectedAccountDescriptorContributionV2Schema,
   PluginManifestHostAccessV2Schema,
   PluginAgentCliMetadataSchema,
@@ -14,6 +18,8 @@ import {
   createConnectedAccountPurposeBindingOwner,
   type ConnectedAccountPurposeBindingOwnerDependencies,
 } from '@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
+import { createQualifiedConnectedAccountEstablishedRuntimeOwner } from '@/daemon/connectedServices/qualifiedConnectedAccountEstablishedRuntimeOwner';
+import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
 import { loadCurrentBundledPluginLocatorResult } from '@/plugins/projection/registry/builtIn/locators';
 import type { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
@@ -67,6 +73,36 @@ export function createForegroundPurposeOwnerFixture(input: Readonly<{
     assertTargetAccountMaterializable: async () => { throw new Error('Foreground admission does not materialize listed Accounts'); },
   });
   return { owner, store, purpose, binding };
+}
+
+/** Serve a stored credential through the real qualified reader and admitted plugin runtime. */
+export function createStoredConnectedAccountMaterializerFixture(
+  readRecord: (service: QualifiedConnectedAccountServiceRef) => ConnectedServiceCredentialRecordV1 | undefined,
+): ConnectedAccountPurposeBindingOwnerDependencies['materializeAccount'] {
+  const owner = createQualifiedConnectedAccountEstablishedRuntimeOwner({
+    reloadController: pluginReloadController,
+    credentials: { token: 'fixture-token', encryption: { type: 'legacy', secret: new Uint8Array(32).fill(7) } },
+    getAccountEncryptionMode: async () => 'plain',
+    readCredential: async ({ ref }) => {
+      const record = readRecord(ref.service);
+      if (!record || record.profileId !== ref.accountId) return null;
+      const compatibility = BUNDLED_LEGACY_CONNECTED_ACCOUNT_COMPATIBILITY_BY_SERVICE_ID[record.serviceId];
+      const authenticationModeId = Object.entries(compatibility.authenticationModeByCredentialKind)
+        .find(([kind]) => kind === record.kind)?.[1];
+      if (!authenticationModeId) throw new Error('Missing fixture authentication mode');
+      return QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({
+        ref, authenticationModeId, revisionSemantics: 'revisioned',
+        credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS', configurationRevision: null,
+        metadata: { scopes: [] }, content: { t: 'plain', v: record },
+      });
+    },
+    readConfiguration: async () => null,
+    configuration: { read: async () => null, secrets: {
+      async admit() {}, has: async () => false, read: async () => null,
+    } },
+    mutateCredentialHealth: async () => { throw new Error('Unexpected credential health write'); },
+  });
+  return createConnectedAccountPurposeMaterializer(owner);
 }
 
 /** Physical external Agent plus the canonical purpose owner over an Account-store boundary. */

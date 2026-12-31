@@ -77,10 +77,6 @@ import { observeConnectedServiceMaterializationPhase, startConnectedServiceMater
 import { ensurePrivateConnectedServiceMaterializedRoot, isCanonicalConnectedServiceMaterializedRoot } from './privateMaterializedRoot';
 import { resolveRequesterNativeHomeEnvironment, shareNpmDownloads, supportsConnectedServiceNativeHome } from './requesterNativeHome';
 import { assertQualifiedConnectedAccountLaunchUsesProduced, materializeQualifiedConnectedAccountLaunchUses } from './materializeQualifiedConnectedAccountLaunchUses';
-import {
-  createExactV021ConnectedServiceMaterializationOwner,
-  materializeExactV021AgentLaunchProjection,
-} from '../compatibility/exactV021ConnectedServiceMaterialization';
 import { runSerializedMaterialization, runSerializedMaterializationPromotion } from './rootQueue';
 export { runSerializedMaterialization, runSerializedMaterializationPromotion } from './rootQueue';
 
@@ -214,9 +210,7 @@ async function materializeQualifiedConnectedAccountLaunchForSpawn(params: Readon
   accountSettings?: AccountSettings | Readonly<Record<string, unknown>> | null;
   snapshot?: AgentSpawnQualifiedPurposeBindingSnapshot | null;
   requestAuthRequired: boolean;
-  legacyV021?: boolean;
   nativeHomeOnly?: boolean;
-  recordsByServiceId: ReadonlyMap<ConnectedServiceId, ConnectedServiceCredentialRecordV1>;
   exactPurposeBindingSubjectId?: string;
   purposeBindingSessionId?: string;
   nativeCredentialRevisionBasisForAccount?: (account: QualifiedConnectedAccountRef) => ConnectedAccountMaterializationCredentialRevisionBasis | undefined;
@@ -257,46 +251,18 @@ async function materializeQualifiedConnectedAccountLaunchForSpawn(params: Readon
     const catalogEntry = lease.registry.acquireAgentCatalogEntry
       ? await lease.registry.acquireAgentCatalogEntry(params.agentId)
       : contribution?.catalogEntry ?? null;
-    const snapshot = params.snapshot ?? (params.legacyV021
-      ? resolveQualifiedPurposeBindingSnapshotForAgentSpawn({
-          agentId: params.agentId,
-          bindings: {
-            v: 2,
-            bindingsByServiceId: Object.fromEntries(
-              [...params.recordsByServiceId].map(([serviceId, record]) => [
-                serviceId,
-                {
-                  source: 'connected' as const,
-                  selection: 'profile' as const,
-                  profileId: record.profileId,
-                },
-              ]),
-            ),
-          },
-          contributions: lease.registry.contributes,
-          catalogEntry,
-        })
-      : null);
-    if (!snapshot && !params.legacyV021 && !params.nativeHomeOnly) {
+    const snapshot = params.snapshot ?? null;
+    if (!snapshot && !params.nativeHomeOnly) {
       throw new Error('Connected Account launch declaration is unavailable');
     }
-    const exactV021Owner = params.legacyV021
-      ? createExactV021ConnectedServiceMaterializationOwner({
-          agentId: params.agentId,
-          registry: lease.registry,
-          purposeBindings: snapshot?.bindings ?? Object.freeze([]),
-          recordsByServiceId: params.recordsByServiceId,
-        })
-      : null;
-    const projectionOnly = exactV021Owner?.projectionOnly === true;
-    const connectedAccountsOwner = exactV021Owner
-      ?? params.connectedAccountsOwner ?? lease.registry.resolveConnectedAccountPurposeBindingOwner?.();
+    const connectedAccountsOwner =
+      params.connectedAccountsOwner ?? lease.registry.resolveConnectedAccountPurposeBindingOwner?.();
     if (!connectedAccountsOwner && !params.nativeHomeOnly) {
       throw new Error('Connected Account launch authority is unavailable');
     }
     const identity = contribution?.identity;
     const sessionAccountsByPurposeKey = new Map<string, AgentSessionConnectedAccountSelection>();
-    if (!params.legacyV021 && identity && snapshot && isCloudRuntimeDescriptor(params.runtimeDescriptorV1)) {
+    if (identity && snapshot && isCloudRuntimeDescriptor(params.runtimeDescriptorV1)) {
       // HTTP-only purposes acquire credentials in the admitted runtime. Carry
       // their exact selected identity so the runtime can request that account.
       const agentId = resolveAgentContributionQualifiedId(identity);
@@ -338,7 +304,7 @@ async function materializeQualifiedConnectedAccountLaunchForSpawn(params: Readon
       }
       // The purpose owner verifies this exact Account before and after producing
       // credentials. A declared target or a native home alone is not such proof.
-      if (!params.legacyV021 && input.expectedAccount) {
+      if (input.expectedAccount) {
         const purposeKey = qualifiedPurposeKey(input.purpose);
         const consentContext = resolveConnectedAccountStatusConsentContext(lease.registry.contributes, input.expectedAccount.service);
         // Stamped for consent-declaring services only: their runtime gates verification lookups on it.
@@ -379,7 +345,7 @@ async function materializeQualifiedConnectedAccountLaunchForSpawn(params: Readon
     const nativeHomeSelection = stateSharingDescriptor?.nativeHome
       ? resolveConnectedServiceNativeHomePurposeSelection({ nativeHome: stateSharingDescriptor.nativeHome, snapshot })
       : { purposes: [], prepareWithoutFiles: false };
-    if (!projectionOnly && stateSharingDescriptor?.providerSupportStatus === 'supported'
+    if (stateSharingDescriptor?.providerSupportStatus === 'supported'
       && stateSharingDescriptor.nativeHome && nativeHomeSelection.purposes.length > 0) {
       if (!connectedAccountsOwner) throw new Error('Connected Account launch authority is unavailable');
       const owner = connectedAccountsOwner;
@@ -420,7 +386,7 @@ async function materializeQualifiedConnectedAccountLaunchForSpawn(params: Readon
     }
     let memberAccountSettingsApplication: import('@/daemon/agentIsolation/agentLaunchFrame').AgentLaunchAccountSettingsApplication | undefined;
     return await runWithConnectedAccountMaterializationSnapshotReuse(async (): Promise<ConnectedServicesMaterialization> => {
-    const launchEnvironment: Awaited<ReturnType<typeof materializeQualifiedConnectedAccountLaunchUses>> = snapshot && connectedAccountsOwner && !projectionOnly
+    const launchEnvironment: Awaited<ReturnType<typeof materializeQualifiedConnectedAccountLaunchUses>> = snapshot && connectedAccountsOwner
       ? await observeConnectedServiceMaterializationPhase(params, 'launch_credentials', () => materializeQualifiedConnectedAccountLaunchUses({
         connectedAccountsOwner: {
           getBinding: input => connectedAccountsOwner.getBinding(input),
@@ -478,8 +444,8 @@ async function materializeQualifiedConnectedAccountLaunchForSpawn(params: Readon
     let modelContextWindows: Readonly<Record<string, number>> | undefined;
     const mergeSharedStateFile = await catalogEntry?.getConnectedServiceSharedStateFileMerge?.() ?? undefined;
     // The operation directory only becomes a native home when the Agent's
-    // native-home projection uses it. Keep the exact v0.2.1 layout intact.
-    let targetMaterializedRoot: string | null = params.legacyV021 ? params.rootDir : null;
+    // native-home projection uses it.
+    let targetMaterializedRoot: string | null = null;
     // Requester isolation is separate from sharing state with the Machine's native Agent.
     if (params.nativeHomeOnly && !nativeHome) {
       throw new Error('agent_native_home_unavailable');
@@ -768,10 +734,10 @@ async function materializeQualifiedConnectedAccountLaunchForSpawn(params: Readon
       let lastPreparedStateSharingManifest: Awaited<ReturnType<typeof readConnectedServiceStateSharingManifest>> | undefined;
 
       const materializeNativeHome = async () => {
-        const nativePurposes = (projectionOnly ? [] : snapshot?.fileMaterializationPurposes ?? [])
+        const nativePurposes = (snapshot?.fileMaterializationPurposes ?? [])
           .filter(scope => snapshot?.bindings.some(binding =>
             qualifiedPurposeKey(binding.purpose) === qualifiedPurposeKey(scope.purpose)));
-        if (nativePurposes.length === 0 && !nativeHomeSelection.prepareWithoutFiles && !params.nativeHomeOnly && !params.agentLaunchTarget && !params.legacyV021 && !projectionOnly
+        if (nativePurposes.length === 0 && !nativeHomeSelection.prepareWithoutFiles && !params.nativeHomeOnly && !params.agentLaunchTarget
           && !requesterOwnedHome) {
           await dropUnselectedAccounts();
           return;
@@ -916,11 +882,11 @@ async function materializeQualifiedConnectedAccountLaunchForSpawn(params: Readon
                 stateSharingDescriptor.authIsolation.secretEntries.includes(fileId)),
             });
           }
-          if (snapshot && !projectionOnly) assertQualifiedConnectedAccountLaunchUsesProduced({
+          if (snapshot) assertQualifiedConnectedAccountLaunchUsesProduced({
             snapshot, producedPurposeKeys, nativeHomeUses: 'include',
           });
           if (Object.keys(nativeHomeFiles).length === 0 && !nativeHomeSelection.prepareWithoutFiles && !params.nativeHomeOnly && !params.agentLaunchTarget
-            && !params.legacyV021 && !projectionOnly && !requesterOwnedHome) {
+            && !requesterOwnedHome) {
             await restoreCredentials();
             await dropUnselectedAccounts();
             for (const key of Object.keys(env)) delete env[key];
@@ -983,20 +949,6 @@ async function materializeQualifiedConnectedAccountLaunchForSpawn(params: Readon
           return await runWithConnectedAccountMaterializationSnapshotReuse(() => materializeNativeHome());
         }, signalController.signal);
       } else await materializeNativeHome();
-    }
-
-    if (params.legacyV021) {
-      const legacyProjection = await materializeExactV021AgentLaunchProjection({
-        agentId: params.agentId,
-        rootDir: params.rootDir,
-        recordsByServiceId: params.recordsByServiceId,
-        signal: signalController.signal,
-      });
-      if (!legacyProjection) {
-        throw new Error('Exact v0.2.1 Connected Service launch projection is unavailable');
-      }
-      Object.assign(env, legacyProjection.env);
-      for (const value of legacyProjection.secretValues) secretValues.add(value);
     }
 
     const sourceCustody = identity ? lease.registry.readPluginSourceCustody?.(identity.pluginId) : null;
@@ -1203,12 +1155,7 @@ async function materializeConnectedServicesForSpawnUnlocked(params: Readonly<{
     void cleanupAttemptRoot().catch(() => undefined);
   };
 
-  const qualifiedAuthority =
-    params.connectedAccountMaterializationAuthority?.kind === 'qualified'
-      ? params.connectedAccountMaterializationAuthority
-      : null;
-  const legacyV021Authority =
-    params.connectedAccountMaterializationAuthority?.kind === 'legacy_unfenced_one_shot';
+  const qualifiedAuthority = params.connectedAccountMaterializationAuthority;
   const nativeHomeOnly = params.nativeHomeOnly === true || (params.connectedAccountMaterializationAuthority === undefined
     && params.allowNativeAccountState === false && params.recordsByServiceId.size === 0
     && !params.qualifiedPurposeBindingSnapshot);
@@ -1238,7 +1185,6 @@ async function materializeConnectedServicesForSpawnUnlocked(params: Readonly<{
         waitForArtifactWrite: async () => { await artifactWrite; },
         previousMaterializedRoot: rootDir,
         snapshot: qualifiedPurposeBindingSnapshot,
-        recordsByServiceId: params.recordsByServiceId,
         ...(exactPurposeBindingSubjectId
           ? { exactPurposeBindingSubjectId }
           : {}),
@@ -1248,23 +1194,11 @@ async function materializeConnectedServicesForSpawnUnlocked(params: Readonly<{
         requestAuthRequired:
           qualifiedAuthority.requestAuthPurposeBindings.length > 0,
       })
-    : legacyV021Authority
-      ? async () => await materializeQualifiedConnectedAccountLaunchForSpawn({
-          ...params,
-          rootDir: preparedRoot,
-          writeArtifacts,
-          waitForArtifactWrite: async () => { await artifactWrite; },
-          previousMaterializedRoot: rootDir,
-          snapshot: qualifiedPurposeBindingSnapshot,
-          recordsByServiceId: params.recordsByServiceId,
-          requestAuthRequired: false,
-          legacyV021: true,
-        })
-      : nativeHomeOnly
-        ? async () => await materializeQualifiedConnectedAccountLaunchForSpawn({ ...params,
-            rootDir: preparedRoot, writeArtifacts, waitForArtifactWrite: async () => { await artifactWrite; },
-            previousMaterializedRoot: rootDir, nativeHomeOnly: true, requestAuthRequired: false })
-        : null;
+    : nativeHomeOnly
+      ? async () => await materializeQualifiedConnectedAccountLaunchForSpawn({ ...params,
+          rootDir: preparedRoot, writeArtifacts, waitForArtifactWrite: async () => { await artifactWrite; },
+          previousMaterializedRoot: rootDir, nativeHomeOnly: true, requestAuthRequired: false })
+      : null;
   if (!materializer) {
     forgetActiveAttemptIfCurrent(rootDir, attemptId);
     return null;

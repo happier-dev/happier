@@ -91,15 +91,11 @@ export function buildOpenCodeNativeAccountConfigPart(
 export function buildOpenCodeV2ConnectedAuthConfigPart(input: Readonly<{
   configHome: string;
   requestAuthProviders: readonly OpenCodeRequestAuthProvider[];
-  directApiKeys: Readonly<Partial<Record<OpenCodeRequestAuthProvider, string>>>;
 }>): OpenCodeConfigPart {
   const connectedProviders: Record<string, unknown> = {};
   const legacyProviders: Record<string, unknown> = {};
   for (const provider of OPEN_CODE_REQUEST_AUTH_PROVIDERS) {
-    const directKey = input.directApiKeys[provider];
-    if (typeof directKey === 'string' && directKey.trim().length > 0) {
-      connectedProviders[provider] = { settings: { apiKey: directKey } };
-    } else if (input.requestAuthProviders.includes(provider)) {
+    if (input.requestAuthProviders.includes(provider)) {
       connectedProviders[provider] = provider === 'openai'
         ? { settings: { baseURL: OPEN_CODE_REQUEST_AUTH_CODEX_BASE_URL } }
         : {};

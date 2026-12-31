@@ -4946,10 +4946,12 @@ host and plugin source reload together. See [tool normalization](tool-normalizat
 
 ## Retained Agent compatibility (0.3 development source)
 
-Released Agent flavors, Connected Service mappings and exact-v0.2.1 credential
-recipes remain scoped to their documented ingress callers. The exact-v0.2.1
-materialization owner supplies the historical projection-only decision; generic
-spawn consumes that result instead of selecting a service recipe itself.
+Released Agent flavors and Connected Service mappings remain available to their
+documented ingress callers. The qualified Connected Account reader decodes
+supported released credentials at the storage boundary. Launch materialization
+then uses the Agent's declared purposes and the selected service runtime.
+Historical Gemini OAuth stays readable on the predecessor routes. Qualified Gemini
+launches require a supported credential.
 
 Current configured ACP inventory, installation and launch share the qualified
 Agent target and selected definition from `buildConfiguredAcpAgentSelectionV1`.

@@ -2037,7 +2037,6 @@
     "src/daemon/connectedServices/authenticationCommand.publication.test.ts",
     "src/daemon/connectedServices/buildSpawnResumeUnreachableErrorResult.test.ts",
     "src/daemon/connectedServices/catalogHooks.test.ts",
-    "src/daemon/connectedServices/compatibility/exactV021ConnectedServiceMaterialization.test.ts",
     "src/daemon/connectedServices/connectedAccountConfigurationSecretAdmission.test.ts",
     "src/daemon/connectedServices/connectedServiceChildEnvironment.test.ts",
     "src/daemon/connectedServices/connectedServiceRuntimeSnapshot.test.ts",

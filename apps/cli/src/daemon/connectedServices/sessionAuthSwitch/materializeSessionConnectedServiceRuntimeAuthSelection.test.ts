@@ -22,7 +22,7 @@ import { resolveFirstPartyQualifiedConnectedAccountServiceForLegacyServiceId } f
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { createConnectedAccountPurposeBindingOwner } from '../purposeBindings/ConnectedAccountPurposeBindingOwner';
-import { materializeExactV021ConnectedServiceCredential } from '../compatibility/exactV021ConnectedServiceMaterialization';
+import { createStoredConnectedAccountMaterializerFixture } from '@/daemon/agentRuntime/prepareForegroundAdmission.connectedServices.testkit';
 import { resolveConnectedServiceHomeDir } from '../homes/resolveConnectedServiceHomeDir';
 import { resolveQualifiedPurposeBindingSnapshotForAgentSpawn } from '../requestAuth/prepareConnectedAccountRequestAuthForSpawn';
 import { resolveConnectedServiceNativeHomeTarget } from '../materialize/resolveConnectedServiceNativeHomeTarget';
@@ -89,11 +89,7 @@ const purposeOwner = createConnectedAccountPurposeBindingOwner({
     ? { displayName: target.account.accountId, account: target.account }
     : { displayName: target.groupId, account: { service: target.service, accountId: 'backup' },
       group: { groupId: target.groupId, generation: 3 } },
-  materializeAccount: async input => await materializeExactV021ConnectedServiceCredential({
-    registry: runtimeFixture.registry, serviceId: materializationRecord.serviceId, account: input.account,
-    record: materializationRecord, request: input.request, signal: input.signal,
-    ...(input.observeMaterializationSecretValues ? { observeMaterializationSecretValues: input.observeMaterializationSecretValues } : {}),
-  }),
+  materializeAccount: createStoredConnectedAccountMaterializerFixture(() => materializationRecord),
 });
 
 /**

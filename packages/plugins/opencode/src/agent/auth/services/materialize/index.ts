@@ -1,13 +1,4 @@
-import {
-    parseCredentialRecord as readConnectedServiceCredentialRecord,
-    requireOauthCredentialRecordWithExpiry as requireConnectedServiceOauthCredentialRecordWithExpiry,
-    requireTokenCredentialRecord as requireConnectedServiceTokenCredentialRecord,
-} from '@happier-dev/plugin-sdk/connected-accounts';
-import type {
-    ConnectedAccountRef,
-    OauthCredentialRecord,
-    TokenCredentialRecord,
-} from '@happier-dev/plugin-sdk/connected-accounts';
+import type { ConnectedAccountRef } from '@happier-dev/plugin-sdk/connected-accounts';
 
 import { OPENCODE_CONNECTED_SERVICE_SELECTION_IDENTITY_ENV } from '../../../runtime/server/managedServerState.js';
 import type { OpenCodeConfigPart } from '../../../runtime/server/opencodeConfigContent.js';
@@ -27,13 +18,7 @@ import { OPEN_CODE_NATIVE_PROVIDERS, OPEN_CODE_REQUEST_AUTH_PROVIDERS, type Open
 import { buildOpenCodeNativeAccountConfigPart, type OpenCodeNativeAccountConfigOptions } from '../requestAuth/assets.js';
 
 export type OpenCodeAuthMaterializationInput = Readonly<{
-  openaiCodex?: OauthCredentialRecord | TokenCredentialRecord | null;
-  openai?: OauthCredentialRecord | TokenCredentialRecord | null;
-  claudeSubscription?: OauthCredentialRecord | TokenCredentialRecord | null;
-  anthropic?: OauthCredentialRecord | TokenCredentialRecord | null;
-  connectedAccountMaterializationAuthority?:
-    | 'qualified'
-    | 'legacy_unfenced_one_shot';
+  connectedAccountMaterializationAuthority?: 'qualified';
   materializationId?: string | null;
   requestAuth?: unknown;
 }>;
@@ -46,20 +31,6 @@ type MaterializedAuth = Readonly<{
   auth: Readonly<Record<string, unknown>>;
   requestAuthProviders: readonly OpenCodeRequestAuthProvider[];
 }>;
-
-function readDirectApiKeys(materialized: MaterializedAuth): Readonly<
-  Partial<Record<OpenCodeRequestAuthProvider, string>>
-> {
-  const keys: Partial<Record<OpenCodeRequestAuthProvider, string>> = {};
-  for (const provider of OPEN_CODE_REQUEST_AUTH_PROVIDERS) {
-    if (materialized.requestAuthProviders.includes(provider)) continue;
-    const entry = materialized.auth[provider];
-    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
-    const key = (entry as Readonly<Record<string, unknown>>).key;
-    if (typeof key === 'string' && key.trim().length > 0) keys[provider] = key;
-  }
-  return Object.freeze(keys);
-}
 
 function readString(value: unknown): string | null {
   return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null;
@@ -84,84 +55,13 @@ function readProjectedRequestAuth(
   return projected;
 }
 
-function materializeAuth(
-  input: OpenCodeAuthMaterializationInput,
-  requestAuth: OpenCodeRequestAuthMaterialization | null,
-): MaterializedAuth {
-  const acceptRawCredentials =
-    input.connectedAccountMaterializationAuthority === 'legacy_unfenced_one_shot';
-  const openaiCodex = acceptRawCredentials
-    ? readConnectedServiceCredentialRecord(input.openaiCodex)
-    : null;
-  const openai = acceptRawCredentials
-    ? readConnectedServiceCredentialRecord(input.openai)
-    : null;
-  const claudeSubscription = acceptRawCredentials
-    ? readConnectedServiceCredentialRecord(input.claudeSubscription)
-    : null;
-  const anthropic = acceptRawCredentials
-    ? readConnectedServiceCredentialRecord(input.anthropic)
-    : null;
-  const auth: Record<string, unknown> = {};
-  const requestAuthProviders: OpenCodeRequestAuthProvider[] = [];
-
-  const openaiRequestAuthTarget = requestAuth?.targetsByProvider.openai;
-  if (openaiRequestAuthTarget) {
-    if (openaiCodex) requireConnectedServiceOauthCredentialRecordWithExpiry(openaiCodex);
-    auth.openai = {
-      type: 'api',
-      key: buildOpenCodeRequestAuthMarker('openai'),
-    };
-    requestAuthProviders.push('openai');
-  } else if (openaiCodex) {
-    requireConnectedServiceOauthCredentialRecordWithExpiry(openaiCodex);
-    auth.openai = {
-      type: 'api',
-      key: buildOpenCodeRequestAuthMarker('openai'),
-    };
-    requestAuthProviders.push('openai');
-  } else if (openai) {
-    const record = requireConnectedServiceTokenCredentialRecord(openai, {
-      message: 'OpenCode OpenAI auth requires an API key',
-    });
-    auth.openai = { type: 'api', key: record.token.token };
-  }
-
-  const anthropicRequestAuthTarget = requestAuth?.targetsByProvider.anthropic;
-  if (anthropicRequestAuthTarget) {
-    if (claudeSubscription) {
-      requireConnectedServiceOauthCredentialRecordWithExpiry(claudeSubscription);
-    }
-    auth.anthropic = {
-      type: 'api',
-      key: buildOpenCodeRequestAuthMarker('anthropic'),
-    };
-    requestAuthProviders.push('anthropic');
-  } else if (claudeSubscription) {
-    if (claudeSubscription.kind === 'oauth') {
-      requireConnectedServiceOauthCredentialRecordWithExpiry(claudeSubscription);
-      auth.anthropic = {
-        type: 'api',
-        key: buildOpenCodeRequestAuthMarker('anthropic'),
-      };
-      requestAuthProviders.push('anthropic');
-    } else {
-      const record = requireConnectedServiceTokenCredentialRecord(claudeSubscription, {
-        message: 'OpenCode Claude subscription auth requires OAuth or a setup token',
-      });
-      auth.anthropic = { type: 'api', key: record.token.token };
-    }
-  } else if (anthropic) {
-    const record = requireConnectedServiceTokenCredentialRecord(anthropic, {
-      message: 'OpenCode Anthropic auth requires an API key',
-    });
-    auth.anthropic = { type: 'api', key: record.token.token };
-  }
-
-  return Object.freeze({
-    auth: Object.freeze(auth),
-    requestAuthProviders: Object.freeze(requestAuthProviders),
-  });
+function materializeAuth(requestAuth: OpenCodeRequestAuthMaterialization | null): MaterializedAuth {
+  const requestAuthProviders = OPEN_CODE_REQUEST_AUTH_PROVIDERS.filter(provider => requestAuth?.targetsByProvider[provider]);
+  const auth = Object.fromEntries(requestAuthProviders.map(provider => [
+    provider,
+    { type: 'api', key: buildOpenCodeRequestAuthMarker(provider) },
+  ]));
+  return Object.freeze({ auth: Object.freeze(auth), requestAuthProviders: Object.freeze(requestAuthProviders) });
 }
 
 function readAuthContentRecord(value: unknown): Readonly<Record<string, unknown>> {
@@ -241,17 +141,14 @@ export function buildOpenCodeQualifiedAuthContent(input: Readonly<{
 }
 
 export function buildOpenCodeAuthContent(input: OpenCodeAuthMaterializationInput): string {
-  return JSON.stringify(materializeAuth(
-    input,
-    readProjectedRequestAuth(input),
-  ).auth);
+  return JSON.stringify(materializeAuth(readProjectedRequestAuth(input)).auth);
 }
 
 export async function materializeOpenCodeAuthEnvironment(
   input: OpenCodeAuthEnvironmentInput,
 ): Promise<Readonly<{ env: Readonly<Record<string, string>>; configPart?: OpenCodeConfigPart }>> {
   const projectedRequestAuth = readProjectedRequestAuth(input);
-  const materialized = materializeAuth(input, projectedRequestAuth);
+  const materialized = materializeAuth(projectedRequestAuth);
   const env: Record<string, string> = {
     OPENCODE_AUTH_CONTENT: JSON.stringify(materialized.auth),
   };
@@ -271,17 +168,13 @@ export async function materializeOpenCodeAuthEnvironment(
   const configPart = buildOpenCodeV2ConnectedAuthConfigPart({
     configHome,
     requestAuthProviders: materialized.requestAuthProviders,
-    directApiKeys: readDirectApiKeys(materialized),
   });
   env[OPENCODE_CONNECTED_SERVICE_SELECTION_IDENTITY_ENV] = materializationIdentity;
   // The materialized OpenCode auth file is the only native-key authority for a connected launch.
   env.OPENAI_API_KEY = '';
   env.ANTHROPIC_API_KEY = '';
 
-  if (materialized.requestAuthProviders.length > 0) {
-    if (!projectedRequestAuth) {
-      throw new Error('OpenCode request-auth materialization requires a child capability');
-    }
+  if (projectedRequestAuth) {
     const purposes: {
       -readonly [K in OpenCodeRequestAuthProvider]?: NonNullable<OpenCodeRequestAuthPurposeMap[K]>;
     } = {};

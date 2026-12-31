@@ -593,7 +593,7 @@ describe('OpenCode native interactions', () => {
     } finally { dispose(); await runtime.resetOrDisposeRuntime(); }
   });
   it.each(['v1', 'v2'] as const)('withdraws unproven ChatGPT catalog rows without preventing an explicit native selection (%s)', async dialect => {
-    const config = buildOpenCodeV2ConnectedAuthConfigPart({ configHome: '/opencode', requestAuthProviders: ['openai'], directApiKeys: {} });
+    const config = buildOpenCodeV2ConnectedAuthConfigPart({ configHome: '/opencode', requestAuthProviders: ['openai'] });
     const nativeProviders = dialect === 'v1' ? asRecord(config.provider) : asRecord(config.providers);
     const settings = asRecord(asRecord(nativeProviders?.openai)?.[dialect === 'v1' ? 'options' : 'settings']);
     const openai = { id: 'gpt-5.4-mini', name: 'GPT-5.4 mini' };
