@@ -22,7 +22,7 @@ function readString(value: unknown): string | null {
 
 export async function resolveCodexAppServerApprovalReviewer(
   policy: CodexAppServerPolicy | null,
-  client: DisposableCodexAppServerClient,
+  client: Pick<DisposableCodexAppServerClient, 'allowsAutoReview'>,
 ): Promise<CodexAppServerPolicy | null> {
   if (policy?.approvalsReviewer !== 'auto_review' || await client.allowsAutoReview?.()) return policy;
   return { ...policy, approvalsReviewer: 'user' };

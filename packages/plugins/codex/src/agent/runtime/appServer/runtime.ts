@@ -1063,12 +1063,15 @@ export function createCodexAppServerRuntime(
       });
     });
   };
-  const setNativeGoal: typeof setCodexGoal = async (...args) => {
+  const setNativeGoal: typeof setCodexGoal = async (goalClient, targetThreadId, mutation, signal) => {
+    if (mutation.status === 'active' || (mutation.status === undefined && mutation.objective !== undefined && nativeGoalStatus === null)) {
+      await sendCurrentPolicyToThread(goalClient, targetThreadId, signal);
+    }
     const notifications: CodexGoalPayload[] = [];
     goalSetNotifications = notifications;
     let acknowledged: CodexGoalPayload | undefined;
     try {
-      const response = await setCodexGoal(...args);
+      const response = await setCodexGoal(goalClient, targetThreadId, mutation, signal);
       acknowledged = readCodexGoalPayload(response);
       return response;
     } finally {
@@ -1091,6 +1094,8 @@ export function createCodexAppServerRuntime(
       // A fresh provider read preserves an intervening Pause, Complete or Clear.
       if (goal.kind !== 'present' || goal.goal.status !== 'usageLimited'
         || nativeGoalStatus !== 'usageLimited' || disposed || threadId !== completedThreadId) return;
+      await sendCurrentPolicyToThread(goalClient, completedThreadId);
+      if (nativeGoalStatus !== 'usageLimited' || disposed || threadId !== completedThreadId) return;
       const updated = await setCodexGoal(goalClient, completedThreadId, { status: 'active' });
       if (!disposed && threadId === completedThreadId) await observeGoal(readCodexGoalPayload(updated));
     } catch (error) {
@@ -1286,6 +1291,32 @@ export function createCodexAppServerRuntime(
       sandbox_approval: false, rules: false, mcp_elicitations: true,
       request_permissions: false, skill_approval: false,
     } } };
+  };
+
+  const ensureNativeWorkspaceAccess = async (
+    appServerClient: Pick<DisposableCodexAppServerClient, 'request'>,
+    policy: CodexAppServerPolicy | null,
+  ): Promise<void> => {
+    if (policy?.sandbox === 'workspace-write' && !nativeWorkspaceAccess) {
+      nativeWorkspaceAccess = await appServerClient.request('config/read', { cwd: params.directory, includeLayers: false })
+        .then(readCodexNativeWorkspaceAccess, () => undefined);
+    }
+  };
+
+  const sendCurrentPolicyToThread = async (
+    goalClient: Pick<DisposableCodexAppServerClient, 'request' | 'allowsAutoReview'>,
+    targetThreadId: string,
+    signal?: AbortSignal,
+  ): Promise<void> => {
+    const policy = await resolveCodexAppServerApprovalReviewer(resolveCurrentPolicy(), goalClient);
+    if (!policy) return;
+    await ensureNativeWorkspaceAccess(goalClient, policy);
+    // Codex starts Goal turns from the thread settings without a Happier prompt.
+    await goalClient.request('thread/settings/update', {
+      threadId: targetThreadId,
+      approvalsReviewer: 'user',
+      ...buildCodexAppServerLegacyPermissionParams({ policy, target: 'turn', nativeWorkspaceAccess }),
+    }, { signal });
   };
 
   const readHostOwnedAuthTokens = async () => appliedChatGptAccessTokens
@@ -2456,6 +2487,16 @@ export function createCodexAppServerRuntime(
     settledPromptCache = null;
     observePendingTurnAgentTurnId(providerTurn, agentTurnId);
     providerTurn.providerStartAcknowledged = true;
+    if (nativeGoalStatus === 'active') {
+      // Goal turns inherit the thread's permission policy. Keep this turn's
+      // baseline when a selection changes the settings for the next turn.
+      const policy = resolveCurrentPolicy();
+      providerTurn.nativeRunningPermissionMode = policy?.sandbox === 'read-only'
+        ? 'read-only'
+        : normalizeAcpPermissionIntent(currentPermissionMode);
+      providerTurn.nativeApprovalPolicyAtStart = trimStringValue(policy?.approvalPolicy) ?? undefined;
+      providerTurn.approvalsReviewer = policy?.approvalsReviewer;
+    }
     // An attached conversation can first see a provider-owned turn mid-execution.
     providerTurn.nativeStarted.resolve(agentTurnId);
     pendingTurn = providerTurn;
@@ -3873,10 +3914,7 @@ export function createCodexAppServerRuntime(
         ? { ...requestedPolicy, approvalPolicy: 'on-request' as const }
         : await resolveCodexAppServerApprovalReviewer(requestedPolicy, appServerClient);
       // A turn's sandbox replaces the one the thread started with, so it carries the person's own Codex settings.
-      if (policy?.sandbox === 'workspace-write' && !nativeWorkspaceAccess) {
-        nativeWorkspaceAccess = await appServerClient.request('config/read', { cwd: params.directory, includeLayers: false })
-          .then(readCodexNativeWorkspaceAccess, () => undefined);
-      }
+      await ensureNativeWorkspaceAccess(appServerClient, policy);
       const effectiveReasoningEffort = providerDisablesReasoning ? 'none' : currentReasoningEffort;
       const observedThreadEffort = nativeThreadEffort && nativeThreadEffort.modelId === currentModelId
         ? nativeThreadEffort.value
@@ -4013,6 +4051,14 @@ export function createCodexAppServerRuntime(
       }
       if (requestedPermissionMode !== currentPermissionMode || requestedModeId !== currentCollaborationModeId) {
         publishRunningPermissionMode(activeTurn);
+        if (nativeGoalStatus === 'active' && requestedPermissionMode !== currentPermissionMode) {
+          // turn/start can store the old sandbox even though the choice already updated the thread.
+          await sendCurrentPolicyToThread(appServerClient, activeTurn.threadId).catch((error: unknown) => {
+            params.host.logger.warn('Codex Goal thread policy update after turn start failed', {
+              errorName: error instanceof Error ? error.name : typeof error,
+            });
+          });
+        }
       }
       publishSkillMentions(activeTurn, turnInput);
       replayDeferredTerminalNotification(activeTurn);
@@ -4852,7 +4898,8 @@ export function createCodexAppServerRuntime(
       const nextPermissionPolicy = nextPermissionMode
         ? resolveCodexTerminalPermissionPolicy(nextPermissionMode, nextWorkspaceWrites, params.toolRestriction?.unlistedTools, params.initialNativeSandbox)
         : null;
-      if (nextWorkspaceWrites !== currentWorkspaceWrites && (pendingTurn !== null || realtimeConversation.isActive())) {
+      const workspaceWritesChanged = nextWorkspaceWrites !== currentWorkspaceWrites;
+      if (workspaceWritesChanged && (pendingTurn !== null || realtimeConversation.isActive())) {
         const nextPolicyKey = serializeCodexAppServerPolicy(resolveCurrentPolicy(nextPermissionPolicy));
         // A queued permission intent does not describe the active turn's sandbox.
         // An equivalent admitted policy needs no native change when adding a Role ceiling.
@@ -4951,11 +4998,17 @@ export function createCodexAppServerRuntime(
       const reviewerTurnId = update.activeSessionPolicyTurnId
         ?? (requestedPermissionMode && nextPermissionPolicy?.approvalsReviewer === 'user' ? pendingTurn?.sessionTurnId : undefined);
       try {
-        if (reviewerTurnId && nextPermissionPolicy) {
-          await updateActiveApprovalsReviewer(reviewerTurnId, nextPermissionPolicy);
+        if (nativeGoalStatus === 'active' && client && threadId && (requestedPermissionMode || workspaceWritesChanged)) {
+          await sendCurrentPolicyToThread(client, threadId);
         }
       } finally {
-        if ((requestedPermissionMode || collaborationModeId) && pendingTurn) publishRunningPermissionMode(pendingTurn);
+        try {
+          if (reviewerTurnId && nextPermissionPolicy) {
+            await updateActiveApprovalsReviewer(reviewerTurnId, nextPermissionPolicy);
+          }
+        } finally {
+          if ((requestedPermissionMode || collaborationModeId) && pendingTurn) publishRunningPermissionMode(pendingTurn);
+        }
       }
     },
     supportsInFlightSteer() {

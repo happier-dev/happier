@@ -97,7 +97,7 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
   failRead(): void;
   failResume(message: string, code?: number, data?: unknown): void;
   emitNotification(method: string, params: Record<string, unknown>): void;
-  startGoalTurn(threadId: string): Readonly<{ approvalPolicy: string; turnId: string }>;
+  startGoalTurn(threadId: string): Readonly<{ settings: Record<string, unknown>; turnId: string }>;
   requestNativeTool(params: Record<string, unknown>): Promise<Record<string, unknown>>;
   failNextRevert(outcome: 'methodNotFound' | 'applied' | 'notApplied'): void;
   openConfiguredSession(providerSessionId?: string, mcpServers?: AgentSessionOpenRequest['mcpServers']): Promise<AgentSessionRuntime>;
@@ -222,7 +222,15 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
   const server = createServer();
   const ws = new WebSocketServer({ server });
   const requests: Array<{ method: string; params: Record<string, unknown> }> = [];
-  let storedApprovalPolicy = 'untrusted';
+  const storedPermissionSettings: Record<string, unknown> = { approvalPolicy: 'untrusted', approvalsReviewer: 'user' };
+  const storePermissionSettings = (settings: Record<string, unknown>) => {
+    for (const key of ['approvalPolicy', 'approvalsReviewer', 'sandboxPolicy', 'permissions']) {
+      if (settings[key] !== undefined) storedPermissionSettings[key] = settings[key];
+    }
+    if (settings.sandboxPolicy !== undefined) delete storedPermissionSettings.permissions;
+    if (settings.permissions !== undefined) delete storedPermissionSettings.sandboxPolicy;
+  };
+  let goalTurnOccurrence = 0;
   const endpoints: string[] = [];
   const nativeLaunches: (readonly string[])[] = [];
   const nativeProcessExits: string[] = [];
@@ -346,7 +354,7 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
         error = options.threadInjectFailure;
       } else if (message.method === 'thread/settings/update') {
         error = options.threadSettingsUpdateFailure;
-        if (!error && typeof params.approvalPolicy === 'string') storedApprovalPolicy = params.approvalPolicy;
+        if (!error) storePermissionSettings(params);
         result = {};
       } else if (message.method === 'turn/settings/update') {
         if (options.reviewerUpdateFailure === 'lost') return;
@@ -371,7 +379,7 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
           }
         }
         if (!options.turnStartFailure && !error) {
-          if (typeof params.approvalPolicy === 'string') storedApprovalPolicy = params.approvalPolicy;
+          storePermissionSettings(params);
           const turn = { id: turnId, status: 'inProgress' };
           if (!options.turnStartsOnNotification) turns.push(turn);
           materialized = true;
@@ -627,10 +635,10 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
   const releaseFixtureOsBoundary = retainFixtureOsBoundary();
   try {
     await fixtureOs.run({ home: root, temporaryDirectory }, run, { runtime, requests, exec: nativeExec, launchEnvironment: configuredLaunchEnvironment, directory: root, endpoints, nativeLaunches, nativeProcessExits, emitNotification, startGoalTurn: (threadId) => {
-        const turnId = `goal-turn-${turnStartOccurrence}`;
-        const approvalPolicy = storedApprovalPolicy;
+        const turnId = `goal-turn-${++goalTurnOccurrence}`;
+        const settings = { ...storedPermissionSettings };
         emitNotification('turn/started', { threadId, turn: { id: turnId, status: 'inProgress' } });
-        return { approvalPolicy, turnId };
+        return { settings, turnId };
       }, requestNativeTool,
       failNextRevert: (outcome) => { revertFailure = outcome; },
       failRead: () => { rejectRead = true; }, failResume: (message, code = -32000, data) => { resumeFailure = { code, message, ...(data === undefined ? {} : { data }) }; }, async openConfiguredSession(providerSessionId, mcpServers = options.mcpServers) {

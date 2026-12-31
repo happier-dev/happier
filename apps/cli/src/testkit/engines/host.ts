@@ -490,6 +490,7 @@ type EngineSessionConversation = EngineConversation & {
   startPlan(choiceId?: string, responder?: 'owner' | 'sharedApprover'): Promise<void>;
   updateMetadata: ApiSessionClient['updateMetadata'];
   updateConfiguration: HostSessionRuntimeHookRuntime['updateSessionRuntimeConfig'];
+  setGoal: (...args: Parameters<NonNullable<HostSessionRuntimeHookRuntime['setGoal']>>) => Promise<unknown>;
   openTerminal(): Promise<void>;
   reopen(text: string | null, launch?: Partial<Pick<SimulatedEngine, 'cwd' | 'env'>>): Promise<EngineSessionConversation>;
   readActiveTurnAdmissionWitness(): AgentInvocationTurnAdmissionWitness | null;
@@ -1058,6 +1059,10 @@ export async function openSession(
       answered++;
     },
     updateConfiguration: update => operations.updateSessionRuntimeConfig(update),
+    async setGoal(...args) {
+      if (!operations.setGoal) throw new Error('The engine has no native Goal control');
+      return operations.setGoal(...args);
+    },
     async openTerminal() {
       if (!operations.prepareTerminalPresentation) throw new Error('The engine has no terminal presentation');
       await operations.prepareTerminalPresentation();

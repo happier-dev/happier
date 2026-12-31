@@ -55,7 +55,7 @@ type CodexEngine = SimulatedEngine & {
     finishWithoutTerminal(): void;
     openChildModelRequest(threadId: string, turnId: string, interruptible: boolean): { aborted(): boolean; receivedInterrupt(): boolean; settle(): void };
     emitStdout(line: string): void;
-    startGoalTurn(owner: string): Promise<Readonly<{ approvalPolicy: string; finish(): Promise<void> }>>;
+    startGoalTurn(owner?: string): Promise<Readonly<{ settings: Record<string, unknown>; turnId: string; finish(): Promise<void> }>>;
     failTurn(message: string): void;
   };
 };
@@ -66,7 +66,7 @@ export const withCodexEngine = (async (run: (engine: CodexEngine) => Promise<voi
   fixtureOptions?: Pick<NonNullable<Parameters<typeof withCodexNativeAttachFixture>[1]>,
     'nativeVersion' | 'configRequirements' | 'initializeConfigWarning' | 'threadSettingsUpdateFailure' | 'nativeProcessResult' | 'threadStartFailure' | 'reviewerUpdateFailure' | 'observer'
     | 'threadStartModel' | 'threadResumeModel' | 'configuredModel' | 'collaborationModeListResponse' | 'collaborationModeListFailure'
-    | 'reportResumedCollaborationMode' | 'threadOpenFailure' | 'beforeConfigReadResponse' | 'turnStartFailure'>
+    | 'reportResumedCollaborationMode' | 'threadOpenFailure' | 'beforeConfigReadResponse' | 'turnStartFailure' | 'goalRead' | 'goalSetEcho'>
     & Readonly<{ personalMcp?: boolean; sessionBridge?: boolean }>) => {
   let native: { socket: WebSocket; threadId: string; turnId: string } | null = null;
   let readThreadConfig: () => Record<string, unknown> | undefined = () => undefined;
@@ -186,13 +186,14 @@ export const withCodexEngine = (async (run: (engine: CodexEngine) => Promise<voi
         emitStdout(line) { readNative().socket.send(line); },
         async startGoalTurn(owner) {
           const { threadId } = readNative();
-          emitNotification('thread/goal/updated', { threadId, goal: {
+          if (owner !== undefined) emitNotification('thread/goal/updated', { threadId, goal: {
             threadId, objective: `Goal set by ${owner}`, status: 'active',
             tokensUsed: 0, timeUsedSeconds: 0, createdAt: 1, updatedAt: 1,
           } });
-          const { approvalPolicy, turnId } = startGoalTurn(threadId);
+          const { settings, turnId } = startGoalTurn(threadId);
           return {
-            approvalPolicy,
+            settings,
+            turnId,
             finish: async () => emitNotification('turn/completed', { threadId, turn: { id: turnId, status: 'completed' } }),
           };
         },
@@ -358,6 +359,7 @@ export const withCodexEngine = (async (run: (engine: CodexEngine) => Promise<voi
       { name: 'Default', mode: 'default', model: null, reasoning_effort: null },
     ] },
     ...fixtureOptions,
+    get threadSettingsUpdateFailure() { return fixtureOptions?.threadSettingsUpdateFailure; },
     get collaborationModeListFailure() { return fixtureOptions?.collaborationModeListFailure; },
     get threadStartFailure() {
       if (fixtureOptions?.personalMcp && readThreadConfig()?.['mcp_servers.happier.command']) {
