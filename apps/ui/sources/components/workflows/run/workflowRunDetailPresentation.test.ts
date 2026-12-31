@@ -279,6 +279,25 @@ describe('managed workflow Run presentation', () => {
         expect(formatWorkflowRunFailureCauseLine(failure)).toBe(t('workflows.problem.preExecution.profileUnavailable'));
     });
 
+    it.each([
+        ['a named Machine', { name: 'Build box', reachable: true }, t('machineAgents.blockNotInstalled', { agent: 'Claude', machine: 'Build box' })],
+        ['an unknown Machine', undefined, `Claude · ${t('machineAgents.notInstalled')}`],
+    ])('names the Agent a Review could not start because it is not installed on %s', (_case, machine, sentence) => {
+        const run = createWorkflowRunSummaryFixture({ state: 'failed', errorCode: 'target_unavailable' });
+        const invocation = createWorkflowInvocationIndexFixture({ runId: run.id, lifecycle: 'failed' });
+        const progress = WorkflowProgressEnvelopeV1Schema.parse({
+            kind: 'happier.workflow-progress.v1', blockKind: 'action', attempt: invocation.attempt,
+            logicalInvocationRecordId: invocation.id, invocationPath: { blockId: 'review-habit', scope: [] },
+            result: { code: 'target_unavailable', reason: 'agent_not_installed', blockId: 'step-1-reviewer-1', agentId: 'claude' },
+            reason: { code: 'target_unavailable', message: 'The machine or agent needed here isn’t available right now.', failureCause: {
+                phase: 'workflow.run.start', errorClass: 'Error', errorCode: 'target_unavailable',
+                httpStatus: null, nativeErrorReason: 'agent_not_installed',
+            } },
+        });
+        expect(projectWorkflowInvocationRecovery({ run, invocation, progress, machineHomeDirectory: null, machine }).failureCause)
+            .toMatchObject({ kind: 'reported_failure', headline: sentence });
+    });
+
     it('names the work that held a restart back in the failed Restart step', () => {
         const code = 'machine_restart_blocked';
         const run = createWorkflowRunSummaryFixture({ state: 'failed', errorCode: code });

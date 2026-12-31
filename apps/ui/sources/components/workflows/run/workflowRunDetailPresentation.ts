@@ -19,8 +19,8 @@ import type { TranslationKeyNoParams } from '@/text/i18n';
 import { t } from '@/text';
 import { isWorkflowSandboxSessionPlacement } from '@/sync/domains/workflows/workflowProjectTarget';
 import { formatAutomationRunCauseLabel, type AutomationRunCauseLabelContext } from '@/components/automations/list/automationListFormatting';
-import { describeKnownWorkflowRunFailure, describeUnavailableWorkflowArtifactReference, describeWorkflowActionInputFailure, describeWorkflowEnvironmentOwnerChange, describeWorkflowOperationProblem, describeWorkflowSavedContentAuthorshipProblem, describeWorkflowStepEnding, describeWorkflowResultContractFailure, describeWorkflowStepSignInRefusal, describeWorkflowTargetUnavailableProblem, describeWorkflowWorkspaceProblem, formatWorkflowReasonDetails, resolveWorkflowRunProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
-import { readWorkflowInvocationActionApprovalV1, readWorkflowOperationProblemCopyV1, WORKFLOW_RUN_CLEANUP_MACHINE_OFFLINE_V1, WORKFLOW_RUN_MACHINE_ENDED_V1, WORKFLOW_RUN_MACHINE_HOURS_USED_V1, WORKFLOW_RUN_MACHINE_TIME_LIMIT_V1, WORKFLOW_RUN_STOPPED_BY_MACHINE_OWNER_V1, WORKFLOW_STEP_PREPARATION_FAILED } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { nameMissingAgentProblem, describeKnownWorkflowRunFailure, describeUnavailableWorkflowArtifactReference, describeWorkflowActionInputFailure, describeWorkflowEnvironmentOwnerChange, describeWorkflowOperationProblem, describeWorkflowSavedContentAuthorshipProblem, describeWorkflowStepEnding, describeWorkflowResultContractFailure, describeWorkflowStepSignInRefusal, describeWorkflowTargetUnavailableProblem, describeWorkflowWorkspaceProblem, formatWorkflowReasonDetails, resolveWorkflowRunProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
+import { readWorkflowInvocationActionApprovalV1, readWorkflowOperationProblemCopyV1, WORKFLOW_RUN_CLEANUP_MACHINE_OFFLINE_V1, WORKFLOW_RUN_MACHINE_ENDED_V1, WORKFLOW_RUN_MACHINE_HOURS_USED_V1, WORKFLOW_RUN_MACHINE_TIME_LIMIT_V1, WORKFLOW_RUN_STOPPED_BY_MACHINE_OWNER_V1, WORKFLOW_STEP_PREPARATION_FAILED, WorkflowTargetUnavailableDetailsV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { readOtherPersonRefusalForViewV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { presentActionFailureOutcome } from '@/components/tools/shell/approvals/approvalFailureOutcome';
 import type { WorkflowInvocationStructureEntry } from './workflowInvocationStructure';
@@ -362,7 +362,9 @@ export function projectWorkflowInvocationRecovery(input: Readonly<{
         ? describeWorkflowOperationProblem(WORKFLOW_STEP_PREPARATION_FAILED).message : null;
     const recordedCause = reason?.failureCause;
     const targetDiagnostic = recordedCause?.errorCode === 'target_unavailable' && 'diagnostic' in recordedCause
-        ? recordedCause.diagnostic : undefined;
+        ? recordedCause.diagnostic
+        // An Action that starts a Workflow of its own (a Review) records that Workflow's refusal as its result.
+        : reason?.code === 'target_unavailable' ? WorkflowTargetUnavailableDetailsV1Schema.safeParse(params.progress?.result).data : undefined;
     // Contributed Actions own the remedy that accompanies their typed refusal.
     const contributedRemedy = execution?.kind === 'action' && parseQualifiedPluginActionId(execution.actionId)
         ? reason?.code === 'observedHeadMoved' ? t('workflows.recovery.pullRequestHeadChanged')
@@ -399,8 +401,9 @@ export function projectWorkflowInvocationRecovery(input: Readonly<{
                 ? t('session.machineOfflineCannotResume') : null)
             // Private refusal details can identify the setting that needs review.
             ?? (reason?.details ? formatWorkflowReasonDetails(reason.details) : null)
-            ?? (targetDiagnostic?.reason === 'profile_unavailable'
-                ? describeWorkflowTargetUnavailableProblem(targetDiagnostic).message : null)
+            ?? (targetDiagnostic && targetDiagnostic.reason !== 'workspace_unavailable'
+                ? nameMissingAgentProblem(describeWorkflowTargetUnavailableProblem(targetDiagnostic),
+                    { name: params.machine?.name ?? null, canManage: false }).message : null)
             ?? describeWorkflowActionInputFailure(params.progress)
             ?? contributedRemedy
             ?? startupRecovery?.cause
