@@ -126,13 +126,13 @@ describe('Discussion recipient chip model', () => {
         const crew = ['model:reader', 'model:lead', 'model:writer'];
         const slot = (participantSlotId: string) => ({ kind: 'model' as const, participantSlotId });
         const label = () => 'Owner';
-        const hook = await renderHook(({ defaultResponder, replyingTo }: Readonly<{
-            defaultResponder: DiscussionAnswerChoice['defaultResponder']; replyingTo?: string | null }>) => {
+        const initialProps: Readonly<{ defaultResponder: DiscussionAnswerChoice['defaultResponder']; replyingTo?: string | null }> = { defaultResponder: null };
+        const hook = await renderHook(({ defaultResponder, replyingTo }: typeof initialProps) => {
             const [askNobody, setAskNobody] = React.useState(false);
             const answerChoice = React.useMemo(() => ({ defaultResponder, askNobody, setAskNobody }), [askNobody, defaultResponder]);
             const draft = useDiscussionDraft({ scope, address });
             return { draft, askNobody, selection: useDiscussionRecipientSelection({ draft, roster, label, answerChoice, replyingTo }) };
-        }, { initialProps: { defaultResponder: null } });
+        }, { initialProps });
         const press = () => act(() => hook.getCurrent().selection.toggleCrew?.(crew));
         // Nobody answers by default: the first member that may answer is asked, then nobody again.
         press();
@@ -152,7 +152,7 @@ describe('Discussion recipient chip model', () => {
         act(() => hook.getCurrent().selection.toggle('model:lead'));
         press();
         expect(hook.getCurrent().draft.recipients).toEqual([]);
-        expect(hook.getCurrent().selection.checkedIds.filter(id => crew.includes(id))).toEqual([]);
+        expect(hook.getCurrent().selection.checkedIds?.filter(id => crew.includes(id))).toEqual([]);
         // A reply already says whom it asks.
         await hook.rerender({ defaultResponder: slot('writer'), replyingTo: null });
         expect(hook.getCurrent().selection.toggleCrew).toBeUndefined();
