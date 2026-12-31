@@ -9044,6 +9044,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             sessionCreated: "工作階段已建立，但無法啟動。",
             teamCredentialSessionCreated: "工作階段已建立，但無法使用共用憑證啟動。",
             teamCredentialTryAgain: "請稍後重試，或使用其他憑證開始新的工作階段。",
+            reviewerChooseAgain: "要再次提問，請移除這個審查者，然後重新選擇。",
             teamCredentialBinding: {
               sharedSignInWaiting: "此共用登入正在等待分享者的電腦上線。請在該電腦上線後重試，或選擇其他帳戶。",
               invalid_input: "無法讀取此工作階段選擇的共用模型。請重新選擇共用模型。",

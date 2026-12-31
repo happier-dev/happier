@@ -10831,6 +10831,7 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
       sessionCreated: "La sessione è stata creata, ma non è stato possibile avviarla.",
       teamCredentialSessionCreated: "La sessione è stata creata, ma non è stato possibile avviarla con la credenziale condivisa.",
       teamCredentialTryAgain: "Riprova tra un momento o avvia una nuova sessione con un’altra credenziale.",
+      reviewerChooseAgain: "Per chiedere di nuovo, rimuovi questo revisore e sceglilo ancora.",
       teamCredentialBinding: {
         sharedSignInWaiting: "Questo accesso condiviso è in attesa del computer della persona che l’ha condiviso. Riprova quando quel computer sarà online oppure scegli un altro account.",
         invalid_input: "Non è stato possibile leggere il modello condiviso scelto per questa sessione. Scegli di nuovo il modello condiviso.",

@@ -10910,6 +10910,7 @@ localTailscale: {
       sessionCreated: "セッションは作成されましたが、開始できませんでした。",
       teamCredentialSessionCreated: "セッションは作成されましたが、共有認証情報では開始できませんでした。",
       teamCredentialTryAgain: "しばらくしてからもう一度試すか、別の認証情報で新しいセッションを開始してください。",
+      reviewerChooseAgain: "もう一度質問するには、このレビュアーを外してから選び直してください。",
       teamCredentialBinding: {
         sharedSignInWaiting: "この共有サインインは、共有した人のコンピューターがオンラインになるのを待っています。そのコンピューターがオンラインになってからもう一度試すか、別のアカウントを選んでください。",
         invalid_input: "このセッションで選んだ共有モデルを読み取れませんでした。共有モデルをもう一度選んでください。",

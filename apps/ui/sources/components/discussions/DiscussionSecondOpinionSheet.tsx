@@ -55,7 +55,7 @@ import { describeInlineMachineAgentStartRefusal, isMachineAgentStartRefusalCode 
 import { machinePageHref } from '@/components/machines/page/machinePageHref';
 import { useMachineListForServer } from '@/sync/domains/state/storage';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
-import { readSessionSpawnNewFailure } from '@/sync/ops/actions/sessionSpawnFailurePresentation';
+import { isStartRefusedAfterCreation, readSessionSpawnNewFailure, resolveSessionSpawnNewActionFailureMessage } from '@/sync/ops/actions/sessionSpawnFailurePresentation';
 import { describeMachineLockedReason, getMachineSentenceName } from '@/utils/sessions/machineDisplayNames';
 import { useAccountEncryptionMode } from '@/components/settings/account/useAccountEncryptionMode';
 import { useExecutableParticipantLabel } from '@/components/sessions/authoring/useExecutableParticipantLabel';
@@ -768,6 +768,8 @@ export function SecondOpinionNotice(props: Readonly<{
       title={t('session.collaboration.discussion.secondOpinion.previewChanged')} /></View>;
   }
   const { errorCode } = failure;
+  // The refused Session keeps this place, so only a new choice starts another one.
+  const refusedStart = pending?.failure && isStartRefusedAfterCreation(errorCode, pending.failure.failureCause) ? pending.failure : null;
   const accessRefusal = SessionAccessErrorCodeV1Schema.safeParse(errorCode);
   const start = readSessionSpawnNewFailure(failure);
   const agentId = start && 'agentId' in start && typeof start.agentId === 'string' ? start.agentId : null;
@@ -785,6 +787,7 @@ export function SecondOpinionNotice(props: Readonly<{
     // The question may already stand in the Discussion; without a known cause that is what the person needs to hear.
     : machineWords ?? resolveActionExecutionErrorMessage(failure, DiscussionErrorCodeV1Schema.safeParse(errorCode).success ? discussionFailureLabel(errorCode)
         : accessRefusal.success ? presentSessionAccessReason(accessRefusal.data).message
+        : refusedStart ? resolveSessionSpawnNewActionFailureMessage(refusedStart, 'details', { displayName: machineName })
         : pending && (pending.stage === 'ask' || pending.stage === 'workflow' || errorCode === 'outcome_unknown')
           ? t('session.collaboration.discussion.secondOpinion.pending') : t('session.collaboration.discussion.secondOpinion.failed'),
       { machine: { displayName: machineName } });
@@ -794,7 +797,7 @@ export function SecondOpinionNotice(props: Readonly<{
         size="line"
         kind={pending ? 'warning' : 'error'}
         testID={pending ? 'second-opinion.pending' : 'second-opinion.failed'}
-        title={words}
+        title={refusedStart ? `${words} ${t('session.startFailure.reviewerChooseAgain')}` : words}
         diagnosticCode={errorCode}
         action={needsAgent && machine && machine.isShared !== true ? {
           label: errorCode === SPAWN_SESSION_ERROR_CODES.AGENT_SIGNED_OUT ? t('machineAgents.actionSignIn') : t('machineAgents.setUp'),

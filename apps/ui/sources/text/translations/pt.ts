@@ -10695,6 +10695,7 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
       sessionCreated: "A sessão foi criada, mas não pôde ser iniciada.",
       teamCredentialSessionCreated: "A sessão foi criada, mas não pôde ser iniciada com a credencial compartilhada.",
       teamCredentialTryAgain: "Tente novamente em instantes ou inicie uma nova sessão com outra credencial.",
+      reviewerChooseAgain: "Para perguntar de novo, remova este revisor e escolha-o outra vez.",
       teamCredentialBinding: {
         sharedSignInWaiting: "Este login compartilhado está aguardando o computador da pessoa que o compartilhou. Tente novamente quando esse computador estiver online ou escolha outra conta.",
         invalid_input: "Não foi possível ler o modelo compartilhado escolhido para esta sessão. Escolha o modelo compartilhado novamente.",

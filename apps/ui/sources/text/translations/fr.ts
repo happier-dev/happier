@@ -10440,6 +10440,7 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
       sessionCreated: "La session a été créée, mais elle n’a pas pu démarrer.",
       teamCredentialSessionCreated: "La session a été créée, mais elle n’a pas pu démarrer avec l’identifiant partagé.",
       teamCredentialTryAgain: "Réessayez dans un instant ou démarrez une nouvelle session avec un autre identifiant.",
+      reviewerChooseAgain: "Pour redemander, retirez ce relecteur puis choisissez-le à nouveau.",
       teamCredentialBinding: {
         sharedSignInWaiting: "Cette connexion partagée attend que l’ordinateur de la personne qui l’a partagée soit en ligne. Réessaie quand cet ordinateur sera en ligne, ou choisis un autre compte.",
         invalid_input: "Le modèle partagé choisi pour cette session n’a pas pu être lu. Choisis à nouveau le modèle partagé.",

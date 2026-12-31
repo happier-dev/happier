@@ -11251,6 +11251,8 @@ const enSession = {
     /** The same for a shared sign-in. A reason from teamCredentialBinding follows, or the second sentence. */
     teamCredentialSessionCreated: "The session was created, but it couldn’t start with the shared sign-in.",
     teamCredentialTryAgain: "Try again in a moment, or start a new session with another credential.",
+    /** Follows the reason a reviewer of a second opinion could not start: its place can’t start again. */
+    reviewerChooseAgain: "To ask again, remove this reviewer and choose it again.",
     teamCredentialBinding: {
       sharedSignInWaiting: "This shared sign-in is waiting for the computer of the person who shared it. Try again once that computer is online, or choose another account.",
       invalid_input: "This session’s shared model choice couldn’t be read. Choose the shared model again.",

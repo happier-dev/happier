@@ -10288,6 +10288,7 @@ export const zhHans: TranslationStructure = {
       sessionCreated: "会话已创建，但无法启动。",
       teamCredentialSessionCreated: "会话已创建，但无法使用共享凭据启动。",
       teamCredentialTryAgain: "请稍后重试，或使用其他凭据开始新的会话。",
+      reviewerChooseAgain: "要再次提问，请移除这个评审者，然后重新选择。",
       teamCredentialBinding: {
         sharedSignInWaiting: "此共享登录正在等待分享者的电脑上线。请在该电脑上线后重试，或选择其他账户。",
         invalid_input: "无法读取此会话选择的共享模型。请重新选择共享模型。",

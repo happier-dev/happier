@@ -1336,7 +1336,7 @@ it.each([
   ['machine_unavailable', 'listed', () => t('errors.daemonUnavailableBody')],
   ['content_unpublished', 'locked', () => t('machine.lockedReason.unpublished')],
   // The answer to review can't be opened here; the computer itself is fine.
-  ['encryption_material_unavailable', 'listed', () => t('machine.lockedReason.missingKey')],
+  ['encryption_material_unavailable', 'listed', () => t('errors.encryptionKeyNotOnDevice')],
 ] as const)('says in the computer\'s own words why a new reviewer cannot start there (%s, %s)', async (errorCode, place, words) => {
   await setUpBoundary();
   const { SecondOpinionNotice } = await import('./DiscussionSecondOpinionSheet');
@@ -1360,6 +1360,14 @@ it.each([
     details: { reason: 'machine_installation_missing', requiredFact: 'machine_installation', remedy: 'register_machine' } }, null, false],
   ['session_access_external_sharing_disabled', undefined,
     () => `${t('teams.settings.externalSharingSection')}: ${t('teams.policy.externalSharingDisabled')}`, false],
+  // Its Session was made and refused: the same place can't start again.
+  ['grant_invalid', { ok: false, errorCode: 'grant_invalid', error: 'grant_invalid',
+    failureCause: { phase: 'external_action.session_birth.publish', errorClass: 'Error', errorCode: 'grant_invalid', httpStatus: 409 } },
+    () => `${t('session.startFailure.sessionCreated')} ${t('session.startFailure.reviewerChooseAgain')}`, false],
+  ['team_credential_access_removed', { ok: false, errorCode: 'team_credential_access_removed', error: 'team_credential_access_removed',
+    failureCause: { phase: 'external_action.session_birth.publish', errorClass: 'Error', errorCode: 'team_credential_access_removed' } },
+    () => [t('session.startFailure.teamCredentialSessionCreated'), t('session.startFailure.teamCredentialBinding.access_removed'),
+      t('session.startFailure.reviewerChooseAgain')].join(' '), false],
 ] as const)('words the refusal of a reviewer that could not start (%s) and leads to its repair', async (errorCode, failure, words, signIn) => {
   await setUpBoundary();
   const { SecondOpinionNotice } = await import('./DiscussionSecondOpinionSheet');

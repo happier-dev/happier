@@ -10644,6 +10644,7 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
           sessionCreated: "Die Session wurde erstellt, konnte aber nicht starten.",
           teamCredentialSessionCreated: "Die Session wurde erstellt, konnte aber mit den geteilten Zugangsdaten nicht starten.",
           teamCredentialTryAgain: "Versuche es gleich noch einmal oder starte eine neue Session mit anderen Zugangsdaten.",
+          reviewerChooseAgain: "Um erneut zu fragen, entferne diesen Reviewer und wähle ihn noch einmal aus.",
           teamCredentialBinding: {
             sharedSignInWaiting: "Diese geteilte Anmeldung wartet auf den Computer der Person, die sie geteilt hat. Versuche es erneut, sobald dieser Computer online ist, oder wähle ein anderes Konto.",
             invalid_input: "Die Auswahl des geteilten Modells für diese Session konnte nicht gelesen werden. Wähle das geteilte Modell erneut.",

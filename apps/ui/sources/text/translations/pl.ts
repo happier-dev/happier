@@ -10435,6 +10435,7 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
       sessionCreated: "Sesja została utworzona, ale nie udało się jej uruchomić.",
       teamCredentialSessionCreated: "Sesja została utworzona, ale nie udało się jej uruchomić z udostępnionymi danymi logowania.",
       teamCredentialTryAgain: "Spróbuj ponownie za chwilę albo rozpocznij nową sesję z innymi danymi logowania.",
+      reviewerChooseAgain: "Aby zapytać ponownie, usuń tego recenzenta i wybierz go jeszcze raz.",
       teamCredentialBinding: {
         sharedSignInWaiting: "To udostępnione logowanie czeka na komputer osoby, która je udostępniła. Spróbuj ponownie, gdy ten komputer będzie online, lub wybierz inne konto.",
         invalid_input: "Nie udało się odczytać udostępnionego modelu wybranego dla tej sesji. Wybierz udostępniony model ponownie.",

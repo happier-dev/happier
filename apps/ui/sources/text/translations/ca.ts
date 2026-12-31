@@ -9917,6 +9917,7 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
           sessionCreated: "La sessió s’ha creat, però no s’ha pogut iniciar.",
           teamCredentialSessionCreated: "La sessió s’ha creat, però no s’ha pogut iniciar amb la credencial compartida.",
           teamCredentialTryAgain: "Torna-ho a provar d’aquí a un moment o inicia una sessió nova amb una altra credencial.",
+          reviewerChooseAgain: "Per tornar-ho a demanar, treu aquest revisor i torna’l a triar.",
           teamCredentialBinding: {
             sharedSignInWaiting: "Aquest inici de sessió compartit està esperant l’ordinador de la persona que l’ha compartit. Torna-ho a provar quan l’ordinador estigui en línia, o tria un altre compte.",
             invalid_input: "No s’ha pogut llegir el model compartit triat per a aquesta sessió. Torna a triar el model compartit.",
