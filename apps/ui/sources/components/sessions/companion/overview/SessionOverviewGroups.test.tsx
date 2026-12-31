@@ -481,6 +481,15 @@ describe('Session Overview groups', () => {
         } finally { await screen.unmount(); }
     });
 
+    it('leads to All results from a finished Review alone', async () => {
+        storage.getState().applySessions([session(leadId)]);
+        reviewRounds = { letter: [{ state: 'completed', finishedAt: 3 }] };
+        const screen = await renderScreen(<runtime.Wrapper><Groups demanded /></runtime.Wrapper>);
+        try {
+            await vi.waitFor(() => expect(screen.findByTestId('overview-came-back-all')).not.toBeNull());
+        } finally { await screen.unmount(); }
+    });
+
     it('offers Retry when the Reviews could not be read and keeps what was returned', async () => {
         storage.getState().applySessions([session(leadId)]);
         heldReturn();

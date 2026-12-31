@@ -159,10 +159,10 @@ function Groups({ workspaceRef, scope, presented, testID }: Readonly<{
             ) : null}
             {kept.entries.length > 0 ? <KeptPagesSection pages={kept.entries} pictures={pictures} testID={`${testID}.kept`} /> : null}
             {items.length > 0 ? (
-                <OverviewGroup testID={`${testID}.cameBack`} title={t('sessionCompanion.overview.cameBack')} all={shown.length > 0 ? {
+                <OverviewGroup testID={`${testID}.cameBack`} title={t('sessionCompanion.overview.cameBack')} all={{
                     testID: `${testID}.allResults`, label: t('sessionWork.allResults.title'),
                     onPress: () => navigate(allResultsRoute({ serverId, workspaceRefId: workspaceRef.id })),
-                } : undefined}>
+                }}>
                     <ReturnedResults items={items} serverId={serverId} layout="cards" pictures={pictures} />
                 </OverviewGroup>
             ) : null}

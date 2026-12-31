@@ -5,6 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { projectWorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import type { ArtifactReturnedV1 } from '@happier-dev/protocol/artifacts/artifactReturnedV1';
 import { WORKFLOW_RUN_STORAGE_HTTP_PATH } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
+import { ReviewListHttpBodyV1Schema, type ReviewListRequestV1 } from '@happier-dev/protocol/reviews/reviewListV1';
+import { createReviewListResponseFixture } from '@/dev/testkit/fixtures/reviewListFixtures';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createWorkflowDefinitionFixture, createWorkflowRunListStorageFixture, createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
@@ -38,7 +40,7 @@ const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
 const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
 const { DestinationInstanceContext } = await import('@/components/appShell/workspace/destinationInstanceContext');
 const { matchWorkspaceDestinationRoute } = await import('@/components/appShell/workspace/workspaceRoutes');
-const { artifactViewRoute } = await import('@/components/artifacts/artifactViewRoute');
+const { artifactViewRoute, reviewViewRoute } = await import('@/components/artifacts/artifactViewRoute');
 const { storage } = await import('@/sync/domains/state/storage');
 const { sealArtifactPrivateRevisionMetadata } = await import('@/sync/domains/artifacts/accountArtifactEnvelope');
 const { resolveUniqueServerProfileByUrl, resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
@@ -74,6 +76,7 @@ describe('/projects/results', () => {
         fixture = await createArtifactInventoryDemandHarness({ handleRequest: async (url, init) => {
             const response = await answer?.(url, init);
             if (response) return response;
+            if (url.pathname === '/v1/reviews/list') return Response.json(createReviewListResponseFixture([], fixture.accountId));
             if (url.pathname === '/v1/account/project-rows/list') {
                 const profile = resolveUniqueServerProfileByUrl(url.origin);
                 if (profile) {
@@ -520,6 +523,122 @@ describe('/projects/results', () => {
         expect(fixture.pages.map(page => page.headers)).toEqual([200]);
         // One list of results and, once, the person's own list of kept live pages.
         expect(artifactRequests().map(url => url.pathname)).toEqual(['/v1/artifacts', expect.stringMatching(/^\/v1\/artifacts\/(?!11111111)/u)]);
+    });
+
+    type HeldReview = Parameters<typeof createReviewListResponseFixture>[0][number];
+    /** The Home's list: newest change first, a page at a time, for the asked conversations or for every document. */
+    function holdReviews(reviews: readonly HeldReview[]) {
+        const asked: ReviewListRequestV1[] = [];
+        const newest = [...reviews].sort((left, right) => (right.updatedAt ?? 2) - (left.updatedAt ?? 2));
+        answer = (url, init) => {
+            if (url.pathname !== '/v1/reviews/list' || !init?.body) return null;
+            const query = ReviewListHttpBodyV1Schema.parse(JSON.parse(String(init.body)));
+            asked.push(query);
+            const matching = newest.filter(({ sourceSessionId, rounds }) => query.subjectKind === 'document' ? rounds.at(-1)?.subject
+                : sourceSessionId !== null && query.sourceSessionIds?.includes(sourceSessionId));
+            const from = Number(query.cursor ?? 0);
+            const next = from + query.limit!;
+            return Response.json(createReviewListResponseFixture(matching.slice(from, next), fixture.accountId, next < matching.length ? String(next) : null));
+        };
+        return asked;
+    }
+    const code = (reviewId: string, at: number, more: Partial<HeldReview['rounds'][number]> = {}): HeldReview =>
+        ({ reviewId, sourceSessionId: sessionId, updatedAt: at, rounds: [{ state: 'completed', finishedAt: at, ...more }] });
+    const ofDocument = (reviewId: string, artifactId: string, bodyVersion: number, at: number, more: Partial<HeldReview['rounds'][number]> = {}): HeldReview =>
+        ({ reviewId, sourceSessionId: null, updatedAt: at, rounds: [{ state: 'completed', finishedAt: at, subject: { artifactId, bodyVersion }, ...more }] });
+    const reviewRow = (reviewId: string, ordinal = 1) => `results:row:review:${reviewId}:${ordinal}`;
+    const nameConversation = () => act(async () => { storage.getState().applySessions([createSessionFixture({ id: sessionId, serverId: serverId(),
+        metadata: { path: '/repo/results', host: 'runner', summary: { text: 'Count the teapots', updatedAt: 1 } } as never })]); });
+
+    it.each([1440, 390])('lists the finished Reviews of a conversation that gave nothing else back, at width %i', async width => {
+        holdReviews([
+            code('prices', 50, { toDecide: 2 }),
+            { ...code('letter', 40), rounds: [{ state: 'completed', finishedAt: 30 }, { state: 'completed', finishedAt: 40 }] },
+            { ...code('labels', 60), rounds: [{ state: 'running', finishedAt: null }] },
+            code('boxes', 70, { asksYou: true }),
+            { ...code('foreign', 90), sourceSessionId: 'other-session' },
+        ]);
+        const page = await openPage({ serverId: serverId(), sessionId }, width);
+        await nameConversation();
+        await vi.waitFor(() => expect(page.findHostByTestId(reviewRow('letter', 2))).not.toBeNull());
+        const letter = textOf(page.findHostByTestId(reviewRow('letter', 2))!);
+        for (const words of ['Look at letter', 'Review', 'Count the teapots', 'Round 2', 'Nothing to fix']) expect(letter).toContain(words);
+        // Once, at its newest finished round; one that runs or waits for an answer isn't back yet.
+        for (const other of [reviewRow('letter'), reviewRow('labels'), reviewRow('foreign')]) expect(page.findHostByTestId(other)).toBeNull();
+        expect(page.findHostByTestId(reviewRow('boxes'))).toBeNull();
+        expect(page.findHostByTestId('results:empty')).toBeNull();
+        // The conversation whose work was reviewed didn't make the Review.
+        expect(page.getTextContent()).not.toContain(t('sessionWork.allResults.madeBy'));
+        await page.pressByTestIdAsync(reviewRow('letter', 2));
+        expect(navigation.pushRetainingCurrent).toHaveBeenLastCalledWith(reviewViewRoute('letter', { serverId: serverId(), roundOrdinal: 2 }));
+    });
+
+    it.each([1440, 390])('says how a listed document was reviewed in its own row, by version, at width %i', async width => {
+        const saved = updatedAt;
+        fixture.inventory = [
+            { ...document(1, 'Letter', { returned }, 1), acceptedVersions: [person(1, null)] },
+            { ...document(2, 'Prices', { returned: { ...returned, bodyVersion: 2 } }, 2), acceptedVersions: [] },
+            { ...document(3, 'Labels', { returned }, 1), acceptedVersions: [] },
+        ];
+        const asked = holdReviews([
+            ofDocument('r-letter', id(1), 1, saved + 10), ofDocument('r-letter-before', id(1), 1, saved + 5, { toDecide: 3 }),
+            { ...ofDocument('r-prices', id(2), 1, saved + 20), sourceSessionId: sessionId },
+            ofDocument('r-other', id(9), 1, saved + 30),
+        ]);
+        const page = await openPage({ serverId: serverId(), sessionId }, width);
+        const standing = (index: number) => page.findHostByTestId(`${row(index)}:standing`)!.findAll(node => typeof node.type === 'string'
+            && node.children.length > 0 && node.children.every(child => typeof child === 'string')).map(textOf);
+        await vi.waitFor(() => expect(standing(1)).toEqual(['You accepted it', 'Review: Nothing to fix']));
+        expect(standing(2)).toEqual(['Not accepted yet', 'Review of version 1: Nothing to fix']);
+        // Nobody reviewed it, or this reader may not know: the page says neither.
+        expect(standing(3)).toEqual(['Not accepted yet']);
+        for (const reviewId of ['r-letter', 'r-prices', 'r-other']) expect(page.findHostByTestId(reviewRow(reviewId))).toBeNull();
+        expect(asked).toHaveLength(2);
+    });
+
+    it('finds the Review of an old document behind sixty newer ones, and stops there', async () => {
+        fixture.inventory = [document(1, 'Letter', { returned }, 1)];
+        const asked = holdReviews([
+            ofDocument('wanted', id(1), 1, updatedAt),
+            ...Array.from({ length: 59 }, (_, index) => ofDocument(`newer-${index}`, id(100 + index), 1, updatedAt + 1000 + index)),
+            ...Array.from({ length: 60 }, (_, index) => ofDocument(`older-${index}`, id(200 + index), 1, updatedAt - 5000 - index)),
+        ]);
+        const page = await openPage({ serverId: serverId(), sessionId });
+        await vi.waitFor(() => expect(page.findHostByTestId(`${row(1)}:standing`)).not.toBeNull());
+        expect(textOf(page.findHostByTestId(`${row(1)}:standing`)!)).toContain('Review: Nothing to fix');
+        expect(asked.filter(query => query.subjectKind === 'document').map(query => query.cursor ?? null)).toEqual([null, '50']);
+    });
+
+    it.each([0, 50, 200])('asks once for %i Reviews beside 200 results, and for the next only when the person reads on', async count => {
+        fixture.inventory = Array.from({ length: 200 }, (_, index) => ({ ...document(index + 1, `Return ${index + 1}`), updatedAt: updatedAt - index * 1000 }));
+        const asked = holdReviews(Array.from({ length: count }, (_, index) => code(`code-${index}`, updatedAt - index * 1000 - 500)));
+        const page = await openPage({ serverId: serverId(), sessionId }, 390);
+        const byConversation = () => asked.filter(query => query.sourceSessionIds);
+        await vi.waitFor(() => expect(page.findHostByTestId(count > 0 ? reviewRow('code-49') : row(200))).not.toBeNull());
+        expect(asked).toHaveLength(2);
+        expect(byConversation()).toMatchObject([{ sourceSessionIds: [sessionId] }]);
+        const order = () => page.findAll(node => typeof node.type === 'string' && /^results:row:[^:]+(:[^:]+:\d+)?$/u.test(node.props.testID ?? '')).map(node => node.props.testID as string);
+        if (count < 200) { expect(order()).toHaveLength(200 + count); return; }
+        // What is older than the Reviews read so far waits, so the next ones come in below.
+        const before = order();
+        expect(before).toHaveLength(100);
+        const list = page.findAll(node => typeof node.props.onEndReached === 'function')[0]!;
+        await act(async () => { list.props.onEndReached({ distanceFromEnd: 0 }); });
+        await vi.waitFor(() => expect(order()).toHaveLength(200));
+        expect(order().slice(0, before.length)).toEqual(before);
+        expect(byConversation().map(query => query.cursor ?? null)).toEqual([null, '50']);
+    });
+
+    it('keeps the results when the Reviews could not be read, and reads them again on Retry', async () => {
+        fixture.inventory = [document(1, 'Letter')];
+        answer = url => url.pathname === '/v1/reviews/list' ? Response.json({ error: 'internal' }, { status: 500 }) : null;
+        const page = await openPage({ serverId: serverId(), sessionId });
+        await vi.waitFor(() => expect(page.findHostByTestId('results:stale')).not.toBeNull());
+        expect(page.findHostByTestId(row(1))).not.toBeNull();
+        holdReviews([code('prices', updatedAt)]);
+        await pressRetry(page);
+        await vi.waitFor(() => expect(page.findHostByTestId(reviewRow('prices'))).not.toBeNull());
+        expect(page.findHostByTestId('results:stale')).toBeNull();
     });
 });
 

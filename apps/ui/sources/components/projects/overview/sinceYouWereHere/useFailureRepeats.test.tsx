@@ -275,6 +275,8 @@ describe('What came back in a Project', () => {
         try {
             await vi.waitFor(() => expect(page.findByTestId('since.cameBack.review:letter:2')).not.toBeNull());
             expect(page.findByTestId('since.cameBack.review:letter:1')).not.toBeNull();
+            // Nothing else came back; All results lists the Reviews too.
+            expect(page.findByTestId('since.allResults')).not.toBeNull();
             expect(page.findByTestId('since.cameBack.review:other-shop:1')).toBeNull();
             expect(page.findByTestId('since.needsYou.review:asked')).not.toBeNull();
             expect(page.findByTestId('since.needsYou.review:asked-elsewhere')).toBeNull();

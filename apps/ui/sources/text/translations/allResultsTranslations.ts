@@ -37,6 +37,8 @@ type AllResultsCopy = Readonly<{
     acceptedInWorkflow: (params: AcceptedVersion) => string;
     /** The Home doesn't tell this reader who it was. */
     wasAccepted: (params: AcceptedVersion) => string;
+    /** How a Review of it came out, in the Review's own words. The version is named as for an acceptance. */
+    reviewed: (params: AcceptedVersion & Readonly<{ outcome: string }>) => string;
     changed: string;
     emptyTitle: string;
     emptyBody: string;
@@ -73,6 +75,7 @@ export const allResultsTranslations = {
         acceptedByAgent: ({ version }) => version === null ? 'Accepted by an agent' : `Version ${version} accepted by an agent`,
         acceptedInWorkflow: ({ version }) => version === null ? 'Accepted in a workflow' : `Version ${version} accepted in a workflow`,
         wasAccepted: ({ version }) => version === null ? 'It was accepted' : `Version ${version} was accepted`,
+        reviewed: ({ version, outcome }) => `${version === null ? 'Review' : `Review of version ${version}`}: ${outcome}`,
         changed: 'Changed',
         emptyTitle: 'No results yet',
         emptyBody: 'When an agent gives back a page, a picture or a file, it is kept here, even when its computer is off.',
@@ -107,6 +110,7 @@ export const allResultsTranslations = {
         acceptedByAgent: ({ version }) => version === null ? 'Von einem Agenten angenommen' : `Version ${version} von einem Agenten angenommen`,
         acceptedInWorkflow: ({ version }) => version === null ? 'In einem Workflow angenommen' : `Version ${version} in einem Workflow angenommen`,
         wasAccepted: ({ version }) => version === null ? 'Es wurde angenommen' : `Version ${version} wurde angenommen`,
+        reviewed: ({ version, outcome }) => `${version === null ? 'Überprüfung' : `Überprüfung von Version ${version}`}: ${outcome}`,
         changed: 'Geändert',
         emptyTitle: 'Noch keine Ergebnisse',
         emptyBody: 'Gibt ein Agent eine Seite, ein Bild oder eine Datei zurück, bleibt sie hier, auch wenn sein Computer aus ist.',
@@ -141,6 +145,7 @@ export const allResultsTranslations = {
         acceptedByAgent: ({ version }) => version === null ? 'Aceptado por un agente' : `Versión ${version} aceptada por un agente`,
         acceptedInWorkflow: ({ version }) => version === null ? 'Aceptado en un flujo de trabajo' : `Versión ${version} aceptada en un flujo de trabajo`,
         wasAccepted: ({ version }) => version === null ? 'Se aceptó' : `Se aceptó la versión ${version}`,
+        reviewed: ({ version, outcome }) => `${version === null ? 'Revisión' : `Revisión de la versión ${version}`}: ${outcome}`,
         changed: 'Cambiado',
         emptyTitle: 'Aún no hay resultados',
         emptyBody: 'Cuando un agente devuelve una página, una imagen o un archivo, se guarda aquí, también con su ordenador apagado.',
@@ -175,6 +180,7 @@ export const allResultsTranslations = {
         acceptedByAgent: ({ version }) => version === null ? 'Accepté par un agent' : `Version ${version} acceptée par un agent`,
         acceptedInWorkflow: ({ version }) => version === null ? 'Accepté dans un workflow' : `Version ${version} acceptée dans un workflow`,
         wasAccepted: ({ version }) => version === null ? 'Il a été accepté' : `La version ${version} a été acceptée`,
+        reviewed: ({ version, outcome }) => `${version === null ? 'Revue' : `Revue de la version ${version}`} : ${outcome}`,
         changed: 'Modifié',
         emptyTitle: 'Aucun résultat pour l’instant',
         emptyBody: 'Quand un agent rend une page, une image ou un fichier, il est gardé ici, même si son ordinateur est éteint.',
@@ -209,6 +215,7 @@ export const allResultsTranslations = {
         acceptedByAgent: ({ version }) => version === null ? 'Accettato da un agente' : `Versione ${version} accettata da un agente`,
         acceptedInWorkflow: ({ version }) => version === null ? 'Accettato in un workflow' : `Versione ${version} accettata in un workflow`,
         wasAccepted: ({ version }) => version === null ? 'È stato accettato' : `La versione ${version} è stata accettata`,
+        reviewed: ({ version, outcome }) => `${version === null ? 'Revisione' : `Revisione della versione ${version}`}: ${outcome}`,
         changed: 'Modificato',
         emptyTitle: 'Ancora nessun risultato',
         emptyBody: 'Quando un agente consegna una pagina, un’immagine o un file, resta qui, anche con il suo computer spento.',
@@ -243,6 +250,7 @@ export const allResultsTranslations = {
         acceptedByAgent: ({ version }) => version === null ? 'Aceito por um agente' : `Versão ${version} aceita por um agente`,
         acceptedInWorkflow: ({ version }) => version === null ? 'Aceito em um fluxo de trabalho' : `Versão ${version} aceita em um fluxo de trabalho`,
         wasAccepted: ({ version }) => version === null ? 'Foi aceito' : `A versão ${version} foi aceita`,
+        reviewed: ({ version, outcome }) => `${version === null ? 'Revisão' : `Revisão da versão ${version}`}: ${outcome}`,
         changed: 'Alterado',
         emptyTitle: 'Ainda não há resultados',
         emptyBody: 'Quando um agente devolve uma página, uma imagem ou um ficheiro, fica guardado aqui, mesmo com o computador dele desligado.',
@@ -277,6 +285,7 @@ export const allResultsTranslations = {
         acceptedByAgent: ({ version }) => version === null ? 'Acceptat per un agent' : `Versió ${version} acceptada per un agent`,
         acceptedInWorkflow: ({ version }) => version === null ? 'Acceptat en un flux de treball' : `Versió ${version} acceptada en un flux de treball`,
         wasAccepted: ({ version }) => version === null ? 'S’ha acceptat' : `S’ha acceptat la versió ${version}`,
+        reviewed: ({ version, outcome }) => `${version === null ? 'Revisió' : `Revisió de la versió ${version}`}: ${outcome}`,
         changed: 'Canviat',
         emptyTitle: 'Encara no hi ha resultats',
         emptyBody: 'Quan un agent retorna una pàgina, una imatge o un fitxer, es desa aquí, també amb el seu ordinador apagat.',
@@ -311,6 +320,7 @@ export const allResultsTranslations = {
         acceptedByAgent: ({ version }) => version === null ? 'Zaakceptowane przez agenta' : `Wersja ${version} zaakceptowana przez agenta`,
         acceptedInWorkflow: ({ version }) => version === null ? 'Zaakceptowane w przepływie pracy' : `Wersja ${version} zaakceptowana w przepływie pracy`,
         wasAccepted: ({ version }) => version === null ? 'Zaakceptowano' : `Zaakceptowano wersję ${version}`,
+        reviewed: ({ version, outcome }) => `${version === null ? 'Przegląd' : `Przegląd wersji ${version}`}: ${outcome}`,
         changed: 'Zmieniono',
         emptyTitle: 'Nie ma jeszcze wyników',
         emptyBody: 'Gdy agent odda stronę, obraz lub plik, zostaje tutaj, także po wyłączeniu jego komputera.',
@@ -345,6 +355,7 @@ export const allResultsTranslations = {
         acceptedByAgent: ({ version }) => version === null ? 'Принято агентом' : `Версия ${version} принята агентом`,
         acceptedInWorkflow: ({ version }) => version === null ? 'Принято в рабочем процессе' : `Версия ${version} принята в рабочем процессе`,
         wasAccepted: ({ version }) => version === null ? 'Принято' : `Версия ${version} принята`,
+        reviewed: ({ version, outcome }) => `${version === null ? 'Обзор' : `Обзор версии ${version}`}: ${outcome}`,
         changed: 'Изменено',
         emptyTitle: 'Результатов пока нет',
         emptyBody: 'Когда агент возвращает страницу, картинку или файл, они остаются здесь, даже если его компьютер выключен.',
@@ -379,6 +390,7 @@ export const allResultsTranslations = {
         acceptedByAgent: ({ version }) => version === null ? 'エージェントが承認しました' : `エージェントがバージョン ${version} を承認しました`,
         acceptedInWorkflow: ({ version }) => version === null ? 'ワークフローで承認されました' : `ワークフローでバージョン ${version} が承認されました`,
         wasAccepted: ({ version }) => version === null ? '承認されました' : `バージョン ${version} が承認されました`,
+        reviewed: ({ version, outcome }) => `${version === null ? 'レビュー' : `バージョン ${version} のレビュー`}：${outcome}`,
         changed: '変更',
         emptyTitle: 'まだ成果はありません',
         emptyBody: 'エージェントがページ、画像、ファイルを返すと、そのコンピューターがオフになってもここに残ります。',
@@ -413,6 +425,7 @@ export const allResultsTranslations = {
         acceptedByAgent: ({ version }) => version === null ? '由智能体接受' : `版本 ${version} 由智能体接受`,
         acceptedInWorkflow: ({ version }) => version === null ? '在工作流中接受' : `版本 ${version} 在工作流中接受`,
         wasAccepted: ({ version }) => version === null ? '已接受' : `版本 ${version} 已接受`,
+        reviewed: ({ version, outcome }) => `${version === null ? '审查' : `版本 ${version} 的审查`}：${outcome}`,
         changed: '更改时间',
         emptyTitle: '还没有成果',
         emptyBody: '智能体交回网页、图片或文件后，会保留在这里，即使它的电脑已关机。',
@@ -447,6 +460,7 @@ export const allResultsTranslations = {
         acceptedByAgent: ({ version }) => version === null ? '由代理程式接受' : `版本 ${version} 由代理程式接受`,
         acceptedInWorkflow: ({ version }) => version === null ? '在工作流程中接受' : `版本 ${version} 在工作流程中接受`,
         wasAccepted: ({ version }) => version === null ? '已接受' : `版本 ${version} 已接受`,
+        reviewed: ({ version, outcome }) => `${version === null ? '審查' : `版本 ${version} 的審查`}：${outcome}`,
         changed: '變更時間',
         emptyTitle: '還沒有成果',
         emptyBody: '代理程式交回網頁、圖片或檔案後，會保留在這裡，即使它的電腦已關機。',

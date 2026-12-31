@@ -159,7 +159,7 @@ function CameBackGroup({ address, reviews, demanded, testID }: Readonly<{ addres
     const missing = failed || reviews.failed;
     if (items.length === 0 && !missing) return null;
     return (
-        <OverviewGroup testID={testID} title={t('sessionCompanion.overview.cameBack')} all={rows.length > 0 ? {
+        <OverviewGroup testID={testID} title={t('sessionCompanion.overview.cameBack')} all={items.length > 0 ? {
             testID: `${testID}-all`, label: t('sessionWork.allResults.title'), onPress: () => router.push(allResultsRoute(address) as never),
         } : undefined}>
             {items.length > 0 ? <ReturnedResults items={items} serverId={address.serverId} layout="cards" pictures="small" /> : null}

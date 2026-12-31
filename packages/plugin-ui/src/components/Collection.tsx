@@ -2030,11 +2030,20 @@ function TableTitle<Item>(props: Readonly<{
   }
   const inline = suffix !== null && suffix !== false && typeof suffix !== 'string' && typeof suffix !== 'number';
   const title = pending ? <CollectionPendingTitle item={item} anatomy={anatomy} /> : (
-    <HappierText variant="label" tone={titleTone(anatomy, item)} {...titleLine} style={[inline ? titleBeforeLineStyle : titleTextStyle, stepStyle, align]}>
+    <HappierText variant="label" tone={titleTone(anatomy, item)} {...titleLine} style={[inline && (anatomy.glyphPicture === undefined || props.list) ? titleBeforeLineStyle : titleTextStyle, stepStyle, align]}>
       {titleText}
     </HappierText>
   );
   if (suffix === null || suffix === false || suffix === '') return title;
+  // A row that leads with a picture has the height: the name keeps the whole line, and its designation stands under it.
+  if (anatomy.glyphPicture !== undefined && !props.list) {
+    return (
+      <View style={titleOverLineStyle}>
+        {title}
+        {inline ? suffix : <HappierText variant="meta" tone="muted" numberOfLines={1}>{suffix}</HappierText>}
+      </View>
+    );
+  }
   if (inline) {
     return (
       <View style={titleWithLineStyle}>
@@ -2074,6 +2083,7 @@ const titleWithSuffixStyle: HappierPortableStyle = { flexDirection: 'row', align
 const titleSuffixStyle: HappierPortableStyle = { flexShrink: 0, maxWidth: '60%' };
 // The title keeps its name whole up to most of the cell; the line after it truncates first (lab `rp` H).
 const titleWithLineStyle: HappierPortableStyle = { flexDirection: 'row', alignItems: 'center', gap: 8, minWidth: 0 };
+const titleOverLineStyle: HappierPortableStyle = { minWidth: 0, gap: 2 };
 const titleBeforeLineStyle: HappierPortableStyle = { flexShrink: 0, maxWidth: '70%' };
 const titleLineStyle: HappierPortableStyle = { flexDirection: 'row', alignItems: 'center', gap: 8, minWidth: 0, flexShrink: 1, overflow: 'hidden' };
 // The row's controls keep their width; the quiet line before them gives way first.

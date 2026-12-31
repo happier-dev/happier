@@ -5813,6 +5813,18 @@ describe('the title suffix', () => {
     view.unmount();
   });
 
+  it('sets the designation under the title in a table that leads with pictures, so the name keeps its line', () => {
+    const view = mount({
+      anatomy: { ...anatomy, glyphPicture: { widthPx: 76, heightPx: 56 },
+        titleSuffix: (entry) => (entry.id === 'a' ? <Text testID="kind:a">Review</Text> : null) },
+    });
+    view.measure(1440);
+    const line = view.query('kind:a')!.parentElement!;
+    expect(line.textContent).toBe('Retry idempotent payment intentsReview');
+    expect(getComputedStyle(line).flexDirection).not.toBe('row');
+    view.unmount();
+  });
+
   it('says the suffix inline on a single-line list row, between the title and its end-aligned meta, with no second line', () => {
     // No byline, where, reason or description: the list row is one line, so the suffix it would otherwise leave to the
     // byline stands after the title (a status word), and the meta ends the same line.

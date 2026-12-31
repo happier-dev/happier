@@ -4,7 +4,7 @@ import { StyleSheet } from 'react-native-unistyles';
 import { useShallow } from 'zustand/react/shallow';
 import { Collection, useHappierCollection, type CollectionAnatomy } from '@happier-dev/plugin-ui';
 import { DetailsPaneOpenAsPageButton } from '@happier-dev/plugin-ui/components';
-import { HAPPIER_COLLECTION_LIST_METRICS, HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_COLLECTION_LIST_METRICS, HAPPIER_PAGE_METRICS, joinHappierFacts, type HappierCollectionWindow } from '@happier-dev/plugin-ui/presentation';
 import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { projectWorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 
@@ -24,6 +24,7 @@ import { resolveWorkspaceRefDisplayName } from '@/components/projects/resolveWor
 import { keptPageHref } from '@/components/sessions/board/kept/KeptPagesGroup';
 import { useKeptPages, type KeptPage } from '@/components/sessions/board/kept/useKeptPages';
 import { SESSION_BOARD_DESTINATION } from '@/components/sessions/board/sessionBoardDestination';
+import { useConversationName } from '@/components/sessions/presentation/useConversationName';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
 import { NavigationBackChromeProvider, useNavigationBackControl } from '@/components/ui/layout/NavigationBackChrome';
 import { PageFrame } from '@/components/ui/layout/PageFrame';
@@ -42,9 +43,10 @@ import { formatShortRelativeTime } from '@/utils/time/formatShortRelativeTime';
 
 import { RESULT_PICTURE_SIZE, ResultPicture } from './ResultPicture';
 import { ResultRow, ResultSheet } from './ReturnedResults';
-import { describeResultAcceptance } from './resultAcceptance';
+import { describeResultAcceptance, describeResultReview } from './resultAcceptance';
 import { presentReturnedResult, readReturnedArtifactReference } from './returnedResult';
 import { useReturnedRunsRead } from './returnedRunName';
+import { useListedReviews, type DocumentReviewOutcome, type ListedReview, type ListedReviews } from './useListedReviews';
 import { useReturnedResults, type ReturnedResultRow, type ReturnedResultsScope } from './useReturnedResults';
 
 const LIST_MIN_WIDTH_PX = 320;
@@ -80,10 +82,11 @@ export function AllResultsScreen(): React.ReactElement {
 
 function SessionResults({ scope, purpose }: Readonly<{ scope: Extract<ReturnedResultsScope, { kind: 'session' }>; purpose: string | null }>) {
     const belongs = React.useCallback((sessionId: string) => sessionId === scope.sessionId, [scope.sessionId]);
-    return <ScopedResults scope={scope} belongs={belongs} purpose={purpose} />;
+    const sessionIds = React.useMemo(() => [scope.sessionId], [scope.sessionId]);
+    return <ScopedResults scope={scope} sessionIds={sessionIds} belongs={belongs} purpose={purpose} />;
 }
 
-/** The live pages of a Project are those its conversations made. */
+/** The live pages and the Reviews of a Project are those of its conversations. */
 function ProjectResults({ scope, workspaceRef, purpose }: Readonly<{ scope: ReturnedResultsScope; workspaceRef: WorkspaceRefV1; purpose: string | null }>) {
     const { serverId } = scope;
     const viewer = useAccountSettingsScope();
@@ -98,10 +101,10 @@ function ProjectResults({ scope, workspaceRef, purpose }: Readonly<{ scope: Retu
         const ids = new Set(sessionIds);
         return (sessionId: string) => ids.has(sessionId);
     }, [sessionIds]);
-    return <ScopedResults scope={scope} belongs={belongs} purpose={purpose} />;
+    return <ScopedResults scope={scope} sessionIds={sessionIds} belongs={belongs} purpose={purpose} />;
 }
 
-function ScopedResults({ scope, belongs, purpose }: Readonly<{ scope: ReturnedResultsScope; belongs: (sessionId: string) => boolean; purpose: string | null }>) {
+function ScopedResults({ scope, sessionIds, belongs, purpose }: Readonly<{ scope: ReturnedResultsScope; sessionIds: readonly string[]; belongs: (sessionId: string) => boolean; purpose: string | null }>) {
     const focused = useIsFocused();
     const { rows, loaded, failed, retry } = useReturnedResults(scope, { enabled: focused, reuseCurrent: true, snapshots: true });
     const kept = useKeptPages({ serverId: scope.serverId, belongs, enabled: focused });
@@ -109,14 +112,19 @@ function ScopedResults({ scope, belongs, purpose }: Readonly<{ scope: ReturnedRe
     const pages = React.useMemo(() => kept.entries.flatMap((page): LivePageRow[] => page.availability === 'available' && page.title !== null
         ? [{ key: `page:${page.id}`, livePage: page, title: page.title }] : []), [kept.entries]);
     const pagesReading = kept.loading || kept.entries.some(page => page.availability === 'loading');
-    return <AllResults rows={rows} pages={pages} purpose={purpose} onRetry={retry}
-        state={failed ? 'failed' : loaded && !(pagesReading && rows.length + pages.length === 0) ? 'ready' : 'reading'} />;
+    const reviews = useListedReviews({ serverId: scope.serverId, sessionIds, results: rows, enabled: focused });
+    const retryReviews = reviews.retry;
+    const retryAll = React.useCallback(() => { retry(); retryReviews(); }, [retry, retryReviews]);
+    const held = rows.length + pages.length + reviews.rounds.length;
+    return <AllResults rows={rows} pages={pages} reviews={reviews} purpose={purpose} onRetry={retryAll}
+        state={failed || reviews.failed ? 'failed' : loaded && !((pagesReading || reviews.loading) && held === 0) ? 'ready' : 'reading'} />;
 }
 
 /** A page that changes by itself. It has no versions, and opens at its own place. */
 type LivePageRow = Readonly<{ key: string; title: string; livePage: KeptPage }>;
-type ListedRow = ReturnedResultRow | LivePageRow;
+type ListedRow = ReturnedResultRow | LivePageRow | ListedReview;
 const NO_PAGES: readonly LivePageRow[] = Object.freeze([]);
+const NO_REVIEWS: Pick<ListedReviews, 'rounds' | 'outcomes' | 'more'> = Object.freeze({ rounds: [], outcomes: new Map(), more: null });
 
 type AllResultsState = 'reading' | 'ready' | 'failed' | 'otherHome';
 
@@ -124,13 +132,15 @@ type AllResultsState = 'reading' | 'ready' | 'failed' | 'otherHome';
 export function AllResults(props: Readonly<{
     rows: readonly ReturnedResultRow[];
     pages?: readonly LivePageRow[];
+    reviews?: Pick<ListedReviews, 'rounds' | 'outcomes' | 'more'>;
     purpose: string | null;
     state: AllResultsState;
     onRetry: () => void;
 }>): React.ReactElement {
-    const { rows, pages = NO_PAGES, state } = props;
+    const { rows, pages = NO_PAGES, reviews = NO_REVIEWS, state } = props;
+    const { rounds, outcomes, more } = reviews;
     const focused = useIsFocused();
-    const held = rows.length + pages.length;
+    const held = rows.length + pages.length + rounds.length;
     const router = useRouter();
     const phone = useDeviceType() === 'phone';
     const inheritedBack = useNavigationBackControl();
@@ -140,30 +150,35 @@ export function AllResults(props: Readonly<{
     const [openedAt, setOpenedAt] = React.useState<Readonly<{ key: string; bodyVersion: number }> | null>(null);
     const listed = React.useMemo(() => {
         const search = query.trim().toLocaleLowerCase();
-        return [...rows, ...pages].filter(row => !search || present(row).title.toLocaleLowerCase().includes(search))
+        // What is older than the Reviews read so far waits for the next of them, so no row comes in above one that is on screen.
+        return [...rows, ...pages, ...rounds].filter(row => search ? present(row).title.toLocaleLowerCase().includes(search) : !more || changedAt(row) >= more.after)
             .sort((left, right) => changedAt(right) - changedAt(left));
-    }, [pages, query, rows]);
+    }, [more, pages, query, rounds, rows]);
+    const window = React.useMemo((): HappierCollectionWindow | undefined => more ? { kind: 'partial',
+        continuations: [{ key: 'reviews', label: t('common.more'), load: more.load, busy: more.busy, whenVisible: true }] } : undefined, [more]);
     const namedResults = React.useMemo(() => listed.filter((row): row is ReturnedResultRow =>
-        !isPage(row) && readArtifactProvenance(row.artifact) !== null), [listed]);
+        isResult(row) && readArtifactProvenance(row.artifact) !== null), [listed]);
     useReturnedRunsRead(namedResults, focused);
     const rowByKey = React.useMemo(() => new Map(rows.map(row => [row.key, row])), [rows]);
     const open = React.useCallback((key: string | null) => {
         const page = pages.find(row => row.key === key);
         if (page) { router.pushRetainingCurrent(keptPageHref(page.livePage) as never); return; }
+        const review = rounds.find(row => row.key === key);
+        if (review) { router.pushRetainingCurrent(review.route as never); return; }
         const row = key === null ? undefined : rowByKey.get(key);
         if (!row) { setOpenedAt(null); return; }
         // The page stays behind whatever opens over it, so Back finds the search, the open result and the scroll.
         if (!opensInArtifactView(row.artifact)) router.pushRetainingCurrent(resolveArtifactOpenRoute(row.artifact, row.serverId) as never);
         else if (besidePage) setOpenedAt({ key: row.key, bodyVersion: row.returnedVersion });
         else router.pushRetainingCurrent(artifactViewRoute(row.key, { serverId: row.serverId, bodyVersion: row.returnedVersion }) as never);
-    }, [besidePage, pages, router, rowByKey]);
+    }, [besidePage, pages, rounds, router, rowByKey]);
     const close = React.useCallback(() => setOpenedAt(null), []);
     const opened = openedAt === null ? null : rowByKey.get(openedAt.key) ?? null;
     // The version that came back, until another one is chosen in the head.
     const shownVersion = openedAt?.bodyVersion ?? opened?.returnedVersion ?? 1;
     const showVersion = (bodyVersion: number) => { if (opened) setOpenedAt({ key: opened.key, bodyVersion }); };
-    const model = useHappierCollection<ListedRow>({ items: listed, keyOf, openKey: opened?.key ?? null, onOpenChange: open });
-    const anatomy = useAllResultsAnatomy(rows, pages);
+    const model = useHappierCollection<ListedRow>({ items: listed, keyOf, window, openKey: opened?.key ?? null, onOpenChange: open });
+    const anatomy = useAllResultsAnatomy(rows, pages, reviews);
     const search = React.useMemo(() => held === 0 ? null
         : { value: query, onChangeText: setQuery, placeholder: t('sessionWork.allResults.search'), testID: 'results:search' }, [held, query]);
 
@@ -198,7 +213,8 @@ export function AllResults(props: Readonly<{
                     <View style={[styles.rows, phone && styles.phoneRows]}>
                         {phone ? listed.length > 0
                             ? <VirtualizedList testID="results:list" keyboardShouldPersistTaps="handled" data={listed} keyExtractor={keyOf} contentContainerStyle={styles.cards}
-                                renderItem={({ item }) => <ResultCard row={item} onOpen={open} />} />
+                                onEndReachedThreshold={0.35} onEndReached={more && !more.busy ? more.load : undefined}
+                                renderItem={({ item }) => <ResultCard row={item} review={outcomes.get(item.key)} onOpen={open} />} />
                             : state === 'reading' && held === 0 ? <SkeletonRows testID="results:loading" rows={4} rowHeight={RESULT_PICTURE_SIZE.regular.height + 24} accessibilityLabel={t('common.loading')} /> : empty
                         : <CoreCollectionScope>
                             <Collection<ListedRow> testID="results:collection" model={model} anatomy={anatomy}
@@ -232,41 +248,66 @@ const keyOf = (row: ListedRow) => row.key;
 
 const isPage = (row: ListedRow): row is LivePageRow => 'livePage' in row;
 
+const isReview = (row: ListedRow): row is ListedReview => 'reference' in row;
+
+const isResult = (row: ListedRow): row is ReturnedResultRow => 'artifact' in row;
+
 const rowTestID = (row: ListedRow) => isPage(row) ? `results:page:${row.livePage.itemId}` : `results:row:${row.key}`;
 
-const changedAt = (row: ListedRow) => isPage(row) ? row.livePage.changedAt ?? 0 : row.artifact.updatedAt;
+const changedAt = (row: ListedRow) => isPage(row) ? row.livePage.changedAt ?? 0 : isReview(row) ? row.at : row.artifact.updatedAt;
 
 const entryOf = (row: ReturnedResultRow) => ({ serverId: row.serverId, artifactId: row.key, bodyVersion: row.returnedVersion });
 
 /** The same words and mark the small What came back gives it. */
 const present = (row: ListedRow) => {
     if (isPage(row)) return { icon: SESSION_BOARD_DESTINATION.icon, title: row.title, fact: null, open: t('sessionWork.cameBack.open.page') };
+    if (isReview(row)) {
+        const said = presentReturnedResult(row.reference);
+        return { ...said, fact: row.kind === said.title ? null : row.kind };
+    }
     const { artifact, returned } = row;
     const said = presentReturnedResult(readReturnedArtifactReference(artifact));
     return isSnapshot(returned) ? { ...said, fact: t('sessionWork.allResults.snapshot') } : said;
 };
 
-/** The picture of a live page is the page as it is now. */
-const pictureOf = (row: ListedRow) => isPage(row) ? { livePage: row.livePage.page } : { entry: entryOf(row) };
+/** The picture of a live page is the page as it is now. A Review has none: its mark stands there. */
+const pictureOf = (row: ListedRow) => isPage(row) ? { livePage: row.livePage.page } : isReview(row) ? {} : { entry: entryOf(row) };
 
-const isPostedSnapshot = (row: ListedRow) => !isPage(row) && isSnapshot(row.returned);
+/** The picture says what kind of thing it is; a snapshot looks like the page it was taken of, and a Review has no picture. */
+const saysKind = (row: ListedRow) => isReview(row) || isSnapshotRow(row);
+
+const isSnapshotRow = (row: ListedRow) => isResult(row) && isSnapshot(row.returned);
 
 const isSnapshot = (returned: ReturnedResultRow['returned']) => returned.by.kind === 'account';
 
-const versionWords = (row: ListedRow) => isPage(row) ? t('sessionWork.allResults.alwaysNewest') : t('artifacts.browser.history.version', { n: row.returnedVersion });
+const versionWords = (row: ListedRow) => isPage(row) ? t('sessionWork.allResults.alwaysNewest')
+    : isReview(row) ? row.round : t('artifacts.browser.history.version', { n: row.returnedVersion });
 
 /** Said beside the returned version once somebody has saved a newer one; the opened result offers it. */
-const latestWords = (row: ListedRow) => !isPage(row) && row.latestVersion !== undefined && row.latestVersion > row.returnedVersion
+const latestWords = (row: ListedRow) => isResult(row) && row.latestVersion !== undefined && row.latestVersion > row.returnedVersion
     ? t('sessionWork.allResults.latest', { n: row.latestVersion }) : null;
 
-/** A live page has no version anybody could accept. */
-const standingWords = (row: ListedRow) => isPage(row) ? null : describeResultAcceptance(row);
+/** Whether somebody accepted it, then how its Review came out. A live page has no version anybody could accept. */
+const standingWords = (row: ListedRow, review: DocumentReviewOutcome | undefined): readonly string[] => {
+    if (!isResult(row)) return isReview(row) && row.outcome ? [row.outcome] : [];
+    return [describeResultAcceptance(row), review ? describeResultReview(row, review) : null].filter(words => words !== null);
+};
 
 const changedWords = (row: ListedRow) => changedAt(row) > 0 ? formatShortRelativeTime(changedAt(row)) : null;
 
 function MadeBy({ row }: Readonly<{ row: ListedRow }>) {
     return isPage(row) ? <ConversationProvenanceLine serverId={row.livePage.serverId} sessionId={row.livePage.sessionId} testID={`${rowTestID(row)}:by`} />
-        : <ResultMadeBy row={row} />;
+        : isReview(row) ? null : <ResultMadeBy row={row} />;
+}
+
+/** The conversation whose work was reviewed. It did not make the Review, so it never stands under "Made by". */
+function ReviewKind({ row }: Readonly<{ row: ListedReview }>) {
+    const conversation = useConversationName(row.serverId, row.sessionId);
+    return <Text testID={`${rowTestID(row)}:kind`} variant="meta" numberOfLines={1} style={styles.standing}>{joinHappierFacts(present(row).fact, conversation)}</Text>;
+}
+
+function ReviewedConversation({ row }: Readonly<{ row: ListedReview }>) {
+    return row.sessionId === null ? null : <ConversationProvenanceLine serverId={row.serverId} sessionId={row.sessionId} testID={`${rowTestID(row)}:conversation`} />;
 }
 
 function ResultMadeBy({ row }: Readonly<{ row: ReturnedResultRow }>) {
@@ -279,40 +320,47 @@ function ResultMadeBy({ row }: Readonly<{ row: ReturnedResultRow }>) {
 const hasOrigin = (row: ReturnedResultRow) => isSnapshot(row.returned) || readArtifactProvenance(row.artifact) !== null || readArtifactProvenanceFallback(row.artifact) !== null;
 
 /** A phone has no table: each result is the same card an Overview shows, with its version, its age and who made it. */
-function ResultCard({ row, onOpen }: Readonly<{ row: ListedRow; onOpen: (key: string) => void }>) {
+function ResultCard({ row, review, onOpen }: Readonly<{ row: ListedRow; review: DocumentReviewOutcome | undefined; onOpen: (key: string) => void }>) {
     const said = present(row);
-    const standing = standingWords(row);
+    const standing = standingWords(row, review);
     return <View style={styles.card}><ResultSheet>
         <ResultRow testID={rowTestID(row)} icon={said.icon} {...pictureOf(row)} title={said.title}
-            fact={[isPostedSnapshot(row) ? said.fact : versionWords(row), latestWords(row), changedWords(row)].filter(Boolean).join(' · ')}
-            below={<>{standing ? <Text testID={`${rowTestID(row)}:standing`} variant="body" style={styles.standing}>{standing}</Text> : null}<MadeBy row={row} /></>}
-            open={{ label: [standing, said.open ?? said.title].filter(Boolean).join('. '), onPress: () => onOpen(row.key) }} />
+            fact={joinHappierFacts(saysKind(row) ? said.fact : null, isSnapshotRow(row) ? null : versionWords(row), latestWords(row), changedWords(row))}
+            below={<><Standing row={row} words={standing} />{isReview(row) ? <ReviewedConversation row={row} /> : <MadeBy row={row} />}</>}
+            open={{ label: [...standing, said.open ?? said.title].join('. '), onPress: () => onOpen(row.key) }} />
     </ResultSheet></View>;
 }
 
-function useAllResultsAnatomy(rows: readonly ReturnedResultRow[], pages: readonly LivePageRow[]): CollectionAnatomy<ListedRow> {
+/** One line each: whether it was accepted, and how its Review came out. */
+function Standing({ row, words }: Readonly<{ row: ListedRow; words: readonly string[] }>) {
+    return words.length === 0 ? null : <View testID={`${rowTestID(row)}:standing`}>
+        {words.map(line => <Text key={line} variant="body" numberOfLines={1} style={styles.standing}>{line}</Text>)}
+    </View>;
+}
+
+function useAllResultsAnatomy(rows: readonly ReturnedResultRow[], pages: readonly LivePageRow[], { rounds, outcomes }: Pick<ListedReviews, 'rounds' | 'outcomes'>): CollectionAnatomy<ListedRow> {
     // A column nobody has a fact for isn't drawn.
     const origins = pages.length > 0 || rows.some(hasOrigin);
-    const standings = rows.some(row => standingWords(row) !== null);
+    const standings = outcomes.size > 0 || [...rows, ...rounds].some(row => standingWords(row, undefined).length > 0);
+    const versions = rows.length + pages.length > 0 || rounds.some(row => row.round !== null);
     return React.useMemo((): CollectionAnatomy<ListedRow> => ({
         glyph: row => <ResultPicture icon={present(row).icon} {...pictureOf(row)} size="regular" />,
         glyphPicture: PICTURE,
         title: row => present(row).title,
-        // The picture says what kind of thing it is; a snapshot looks like the page it was taken of, so it says so.
-        titleSuffix: (row: ListedRow) => isPostedSnapshot(row) ? present(row).fact : null,
+        titleSuffix: (row: ListedRow) => isReview(row) ? <ReviewKind row={row} /> : saysKind(row) ? present(row).fact : null,
         ...(origins ? { where: (row: ListedRow) => <MadeBy row={row} /> } : {}),
         // All five columns fit a page of ordinary width; the room beyond their narrowest goes to them and the title.
-        fields: [{ key: 'version', title: t('sessionWork.allResults.version'), minWidth: 128, maxWidth: 160, priority: 8, leading: true,
-            render: (row: ListedRow) => <Text variant="body" style={styles.fact}>{[versionWords(row), latestWords(row)].filter(Boolean).join(' · ')}</Text> },
-        ...(standings ? [{ key: 'standing', title: t('sessionWork.allResults.whereItStands'), minWidth: 160, maxWidth: 220, priority: 7, leading: true,
-            render: (row: ListedRow) => <Text testID={`${rowTestID(row)}:standing`} variant="body" style={styles.standing}>{standingWords(row)}</Text> }] : []),
+        fields: [...(versions ? [{ key: 'version', title: t('sessionWork.allResults.version'), minWidth: 128, maxWidth: 160, priority: 8, leading: true,
+            render: (row: ListedRow) => <Text variant="body" style={styles.fact}>{[versionWords(row), latestWords(row)].filter(Boolean).join(' · ')}</Text> }] : []),
+        ...(standings ? [{ key: 'standing', title: t('sessionWork.allResults.whereItStands'), minWidth: 160, maxWidth: outcomes.size > 0 ? 280 : 220, priority: 7, leading: true,
+            render: (row: ListedRow) => <Standing row={row} words={standingWords(row, outcomes.get(row.key))} /> }] : []),
         // A field, not the narrow age slot: its heading needs the room.
         { key: 'changed', title: t('sessionWork.allResults.changed'), minWidth: 72, maxWidth: 120, priority: 9, align: 'end',
             render: (row: ListedRow) => <Text variant="body" style={styles.fact}>{changedWords(row)}</Text> }],
-        accessibilityLabel: row => [present(row).title, present(row).fact, versionWords(row), latestWords(row), standingWords(row)].filter(Boolean).join(', '),
+        accessibilityLabel: row => [present(row).title, present(row).fact, versionWords(row), latestWords(row), ...standingWords(row, outcomes.get(row.key))].filter(Boolean).join(', '),
         testID: rowTestID,
         columnTitles: { title: t('sessionWork.allResults.result'), where: t('sessionWork.allResults.madeBy') },
-    }), [origins, standings]);
+    }), [origins, outcomes, standings, versions]);
 }
 
 const PICTURE = { widthPx: RESULT_PICTURE_SIZE.regular.width, heightPx: RESULT_PICTURE_SIZE.regular.height } as const;

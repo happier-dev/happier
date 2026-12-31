@@ -25,3 +25,9 @@ export function describeResultAcceptance(row: Pick<ReturnedResultRow, 'artifact'
     const accepted = acceptedVersions.reduce((newest, one) => one.bodyVersion > newest.bodyVersion ? one : newest);
     return describeAcceptance(accepted, accepted.bodyVersion === returnedVersion && accepted.bodyVersion === latestVersion ? null : accepted.bodyVersion);
 }
+
+/** How a Review of this result came out, in one line. Its version is named by the same rule as an accepted one. */
+export function describeResultReview({ returnedVersion, latestVersion = returnedVersion }: Pick<ReturnedResultRow, 'returnedVersion' | 'latestVersion'>,
+    { bodyVersion, outcome }: Readonly<{ bodyVersion: number; outcome: string }>): string {
+    return t('sessionWork.allResults.reviewed', { outcome, version: bodyVersion === returnedVersion && bodyVersion === latestVersion ? null : bodyVersion });
+}
