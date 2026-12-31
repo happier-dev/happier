@@ -649,11 +649,8 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv, publishChan
                 });
                 if (!settled.ok) {
                     if (finalLimit) {
-                        const refusedEvents = fresh.map(claim => claim.event).filter(event => event.versionContext?.some(context => context.kind === 'test'));
-                        if (refusedEvents.length) {
-                            const { recordHostedVersionAllowanceGapInTx } = await import('./deploymentVersionService');
-                            await recordHostedVersionAllowanceGapInTx(tx, environmentId, refusedEvents);
-                        }
+                        const { recordHostedVersionAllowanceGapInTx } = await import('./deploymentVersionService');
+                        await recordHostedVersionAllowanceGapInTx(tx, environmentId, fresh.map(claim => claim.event));
                     }
                     return {
                         kind: 'limited',
@@ -734,8 +731,8 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv, publishChan
                         admission = await claimAndCharge(waiting);
                         continue;
                     }
-                    // Record lost test evidence only when deciding the final refusal under the Environment lock.
-                    if (fresh.some(claim => claim.event.versionContext?.some(context => context.kind === 'test'))) {
+                    // Record lost version evidence only when deciding the final refusal under the Environment lock.
+                    if (fresh.some(claim => claim.event.versionContext?.length)) {
                         admission = await claimAndCharge(waiting, true);
                     }
                     break;

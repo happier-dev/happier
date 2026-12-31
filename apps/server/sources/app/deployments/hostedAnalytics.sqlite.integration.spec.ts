@@ -449,12 +449,13 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         return db.hostedUsageBucket.findFirst({ where: { ownerKind: 'account', ownerId: f.ownerId, metric: 'analytics_events' } });
     }
 
-    it.each(['restore', 'restore Off', 'uncertain', 'automatic', 'automatic guarded with one failed display', 'gap', 'stale', 'stop', 'turn off', 'delete', 'encrypt', 'guard at final share',
+    it.each(['restore', 'restore Off', 'uncertain', 'automatic', 'automatic guarded with one failed display', 'gap', 'allowance refused', 'allowance available', 'stale', 'stop', 'turn off', 'delete', 'encrypt', 'guard at final share',
         'encrypted automatic guard', 'encrypted filtered guard'] as const)('settles a %s rollout through Home and the SQLite collector', async scenario => {
         vi.stubEnv('HAPPIER_FEATURE_AUTOMATIONS__ENABLED', '1');
         vi.stubEnv('HAPPIER_FEATURE_WORKFLOWS__ENABLED', '1');
         const config = JSON.parse(env.HAPPIER_PLANS__CONFIG);
-        config.plans[0].limits.hostedAnalyticsEventsPerMonth = 3000;
+        const checksAllowance = scenario === 'allowance refused' || scenario === 'allowance available';
+        config.plans[0].limits.hostedAnalyticsEventsPerMonth = checksAllowance ? 3 : 3000;
         vi.stubEnv('HAPPIER_PLANS__CONFIG', JSON.stringify(config));
         const encryptedAutomatic = scenario === 'encrypted automatic guard';
         const encryptedFiltered = scenario === 'encrypted filtered guard';
@@ -574,7 +575,7 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
             const created = await write('save', initialFlag);
             expect(created.statusCode, created.body).toBe(200);
             const automaticGuarded = scenario === 'automatic guarded with one failed display' || encryptedAutomatic;
-            const automatic = scenario === 'automatic' || scenario === 'gap' || automaticGuarded;
+            const automatic = scenario === 'automatic' || scenario === 'gap' || automaticGuarded || checksAllowance;
             const percents = scenario === 'guard at final share' ? [10] : encryptedAutomatic ? [10, 50] : [10, 50, 100];
             const goalEvent = encryptedAutomatic || encryptedFiltered ? 'order_confirmed' : 'failed';
             const guard = { permittedWorsening: 0, measure: { id: 'errors',
@@ -678,6 +679,25 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
                 expect(received.statusCode, received.body).toBe(200);
                 expect(received.json().accepted).toBe(events.length);
             }
+            if (checksAllowance) {
+                if (scenario === 'allowance refused') {
+                    const filler = await ingest(f, captureHeaders, [{ id: 'background', name: 'purchase', actorId }]);
+                    expect(filler.statusCode, filler.body).toBe(200);
+                    expect(filler.json()).toMatchObject({ accepted: 1 });
+                }
+                const lastDisplay = await ingest(f, captureHeaders, [{
+                    id: 'last-display', name: '$version', actorId: 'last-visitor',
+                    versionContext: [{ kind: 'flag', key, revision: readRevision, version: 'new',
+                        visitorId: 'last-visitor', outcome: 'shown' }],
+                }]);
+                if (scenario === 'allowance refused') {
+                    expect(lastDisplay.statusCode, lastDisplay.body).toBe(429);
+                    expect(lastDisplay.json()).toMatchObject({ code: 'hosted_analytics_events_limit', current: 3, limit: 3 });
+                } else {
+                    expect(lastDisplay.statusCode, lastDisplay.body).toBe(200);
+                    expect(lastDisplay.json()).toMatchObject({ accepted: 1 });
+                }
+            }
             if (scenario === 'restore') {
                 const running = await write('start', { expectedRevision: readRevision, ruleId: 'rollout',
                     shares: [{ versionId: 'old', percent: 90 }, { versionId: 'new', percent: 10 }],
@@ -730,10 +750,14 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
                 expect(flag?.steps).toMatchObject({ hold: 'uncertain', nextLookAtMs: startAt + 2 * hour,
                     guards: [{ last: { judgment: 'uncertain', challenger: { value: 0, people: 3 } } }] });
                 expect(written).toEqual(before);
-            } else if (scenario === 'gap') {
-                expect(flag?.serving?.rules).toEqual([rollout(10)]);
+            } else if (scenario === 'gap' || scenario === 'allowance refused') {
                 expect(flag?.steps).toMatchObject({ hold: 'evidence_gap', nextLookAtMs: startAt + 2 * hour });
+                expect(flag?.serving?.rules).toEqual([rollout(10)]);
                 expect(written).toEqual(before);
+            } else if (scenario === 'allowance available') {
+                expect(flag?.serving?.rules).toEqual([rollout(50)]);
+                expect(flag?.steps).toMatchObject({ hold: null, activeIndex: 1 });
+                expect(written).toEqual([before[0]! + 1, before[1]]);
             } else if (automaticGuarded) {
                 expect(flag?.serving?.rules).toEqual([rollout(50)]);
                 expect(flag?.steps).toMatchObject({ advance: 'automatic', nextLookAtMs: startAt + 2 * hour,
@@ -3901,7 +3925,8 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         expect(await usage(f)).toMatchObject({ reserved: 0, settled: 3 });
     });
 
-    it.each([false, true])('admits a delayed batch after an allowance refund and a late overlap (test evidence: %s)', async withEvidence => {
+    it.each(['none', 'test', 'mixed'] as const)('admits a delayed batch after an allowance refund and a late overlap (evidence: %s)', async evidence => {
+        const withEvidence = evidence !== 'none';
         await start();
         const f = await fixture();
         const key = 'counted-overlap';
@@ -3909,9 +3934,7 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
             where: { environmentId_key: { environmentId: f.environmentId, key } },
             select: { countedPlan: true },
         })).countedPlan;
-        let versionContext: readonly {
-            kind: 'test'; testId: string; round: number; version: string; visitorId: string; allocationRevision: number;
-        }[] | undefined;
+        let versionContext: readonly object[] | undefined;
         if (withEvidence) {
             vi.stubEnv('HAPPIER_FEATURE_AUTOMATIONS__ENABLED', '1');
             vi.stubEnv('HAPPIER_FEATURE_WORKFLOWS__ENABLED', '1');
@@ -3944,7 +3967,9 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
             });
             expect(answer.statusCode, answer.body).toBe(200);
             const { testId, versionId, visitorId, allocationRevision } = answer.json().versions[0].assignment;
-            versionContext = [{ kind: 'test', testId, round: started.json().round, version: versionId, visitorId, allocationRevision }];
+            versionContext = [{ kind: 'test', testId, round: started.json().round, version: versionId, visitorId, allocationRevision },
+                ...(evidence === 'mixed' ? [{ kind: 'flag', key, revision: started.json().revision,
+                    version: versionId, visitorId, outcome: 'assigned' }] : [])];
         }
         const originalPlan = withEvidence ? await readCountedPlan() : undefined;
         const send = (...ids: string[]) => ingest(f, { origin }, ids.map(id => ({
