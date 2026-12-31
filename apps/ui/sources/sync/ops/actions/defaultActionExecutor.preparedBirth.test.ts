@@ -737,11 +737,14 @@ it('aaw-ao-starts a template without a greeting on another Account’s computer'
 it('keeps an authored template first message waiting on the selected offline computer through the default Action executor', () =>
     runTemplateCopy({ mode: 'plain', requireApproval: true, preparedFirstText: 'Check the build output first.' }));
 
-it('queues the authored first message in the selected folder when its encrypted own computer is offline', () =>
-    runTemplateCopy({ mode: 'e2ee', requireApproval: true, preparedFirstText: 'Check the build output first.', preparedOwnFolder: true }));
+it.each([
+    { label: 'checkout omitted', checkout: {} },
+    { label: 'reuse selected folder', checkout: { checkoutCreationDraft: null } },
+])('queues the authored first message in the selected folder when its encrypted own computer is offline ($label)', ({ checkout }) =>
+    runTemplateCopy({ mode: 'e2ee', requireApproval: true, preparedFirstText: 'Check the build output first.', preparedOwnFolder: true, checkout }));
 
-async function runTemplateCopy({ mode, requireApproval, refused, scopedCustodian, personWillSendFirstInput, preparedFirstText, preparedOwnFolder }: Readonly<{ mode: 'plain' | 'e2ee'; requireApproval: boolean;
-    personWillSendFirstInput?: true; preparedFirstText?: string; preparedOwnFolder?: true; refused?: true;
+async function runTemplateCopy({ mode, requireApproval, refused, scopedCustodian, personWillSendFirstInput, preparedFirstText, preparedOwnFolder, checkout }: Readonly<{ mode: 'plain' | 'e2ee'; requireApproval: boolean;
+    personWillSendFirstInput?: true; preparedFirstText?: string; preparedOwnFolder?: true; checkout?: { checkoutCreationDraft?: null }; refused?: true;
     /** Whose computer runs this start without the person's sign-in. */ scopedCustodian?: 'recipient' | 'somebody-else' }>) {
     const serverId = await addHomeWithoutRoleOverrides({ name: 'Template Home', serverUrl: 'https://browser-template.test',
         serverIdentityId: 'srv_template_birth', accountId: 'recipient', currentAccount: true, accountEncryptionMode: mode, botsEnabled: true,
@@ -1018,6 +1021,7 @@ async function runTemplateCopy({ mode, requireApproval, refused, scopedCustodian
         setup: { software: [], accounts: [], mcpServers: [{ key: 'docs', selection: { action: 'bind',
             inputs: { topic: { t: 'literal', v: 'guide' } } } }] },
         creation: { creationKey: 'full-browser-template', executionTarget: { serverId, machineId: 'offline-template-machine' },
+            ...checkout,
             directory: preparedOwnFolder ? { kind: 'path', path: '/repo/bot' } : { kind: 'managed' }, agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } }, memoryEnabled: false,
             ...(mode === 'e2ee' && !preparedOwnFolder ? { initialAccess: { grants: [{ subject: { kind: 'team', teamId: 'team' }, accessLevel: 'view', canApprovePermissions: false }] } } : {}) },
     }, { surface: 'ui', authority: 'present_user', serverId,

@@ -5529,7 +5529,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     // A prepared first message resumes its committed Session. The wake validates the chosen folder without creating it.
     if (!existingAdmission && actionId === 'session.spawn_new' && !homeSpawn?.success
       && !options?.retainSessionBirth && !ctx.requesterReviewRequired && deps.sessionSpawnNewDirectoryApprovalPreflight
-      && (!ctx.invocationServices?.sessionCreation?.preparedFirstInput || data.checkoutCreationDraft !== undefined)) {
+      && (!ctx.invocationServices?.sessionCreation?.preparedFirstInput || data.checkoutCreationDraft != null)) {
       const spawnInput = admittedInput === parsed.data
         ? { success: true as const, data: parsed.data as z.infer<typeof SessionSpawnNewMachineActionInputV2Schema> }
         : SessionSpawnNewMachineActionInputV2Schema.safeParse(admittedInput);
