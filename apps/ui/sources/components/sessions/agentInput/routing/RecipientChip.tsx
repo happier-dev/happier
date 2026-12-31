@@ -40,6 +40,15 @@ const stylesheet = StyleSheet.create((theme) => ({
     label: {
         flexShrink: 1,
     },
+    // Each quiet fact after the names stands behind a thin line (lab story 11, To).
+    fact: {
+        flexShrink: 1,
+        minWidth: 0,
+        marginLeft: theme.space.s2,
+        paddingLeft: theme.space.s8,
+        borderLeftWidth: 1,
+        borderLeftColor: theme.colors.border.default,
+    },
 }));
 
 type SingleRecipientChipProps = Readonly<{
@@ -114,11 +123,13 @@ const MultiRecipientChip = React.memo(function MultiRecipientChip(props: MultiRe
                         {props.ctx.showLabel ? (
                             <Text numberOfLines={multi.summaryWraps ? undefined : 1} style={[props.ctx.textStyle, stylesheet.label, { color: theme.colors.text.primary }]}>
                                 {label}
-                                {shownFacts.length > 0 ? (
-                                    <Text style={{ color: theme.colors.text.tertiary }}>{` · ${shownFacts.join(' · ')}`}</Text>
-                                ) : null}
                             </Text>
                         ) : null}
+                        {props.ctx.showLabel ? shownFacts.map(fact => (
+                            <View key={fact} style={stylesheet.fact}>
+                                <Text numberOfLines={multi.summaryWraps ? undefined : 1} style={[props.ctx.textStyle, { color: theme.colors.text.tertiary }]}>{fact}</Text>
+                            </View>
+                        )) : null}
                     </View>
                 </Pressable>
             </View>
