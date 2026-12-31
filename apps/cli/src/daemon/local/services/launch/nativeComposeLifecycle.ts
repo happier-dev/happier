@@ -455,7 +455,11 @@ export async function startNativeComposeRunDatabase(input: NativeComposeRunDatab
     if (service.network_mode !== undefined || service.depends_on !== undefined || service.links !== undefined
         || service.external_links !== undefined || service.configs !== undefined || service.secrets !== undefined
         || service.deploy !== undefined || service.scale !== undefined) throw composeDatabaseModelError();
-    const instance: Record<string, unknown> = { ...service, ports: [{ target, host_ip: '127.0.0.1', protocol: 'tcp' }] };
+    const instance: Record<string, unknown> = {
+        ...service,
+        network_mode: 'bridge',
+        ports: [{ target, host_ip: '127.0.0.1', protocol: 'tcp' }],
+    };
     if (service.build !== undefined && service.image === undefined) {
         instance.image = `${input.originalProjectName}-${input.composeService}`;
     }

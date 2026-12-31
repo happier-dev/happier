@@ -727,6 +727,7 @@ export function createCliMachineActionTransport(
         ...(input.context?.sessionAgentSpawnPolicyV1 !== undefined ? { sessionAgentSpawnPolicyV1: input.context.sessionAgentSpawnPolicyV1 } : {}),
         ...(input.context?.actionRequestId ? { actionRequestId: input.context.actionRequestId } : {}),
         ...(input.context?.executionRunWorkflowRunId ? { executionRunWorkflowRunId: input.context.executionRunWorkflowRunId } : {}),
+        ...(host?.workflowSessionInput?.purpose === 'invocation' ? { workflowSessionInput: host.workflowSessionInput } : {}),
         ...(input.context?.executionRunWorkflowScope ? { executionRunWorkflowScope: input.context.executionRunWorkflowScope } : {}),
         ...(input.context?.executionRunTargetMachineId ? { executionRunTargetMachineId: input.context.executionRunTargetMachineId } : {}),
         ...(input.context?.operationProgress ? { operationProgress: input.context.operationProgress } : {}),

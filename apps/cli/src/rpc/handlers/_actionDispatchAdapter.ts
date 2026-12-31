@@ -291,6 +291,7 @@ export function buildActionExecutorContextForRpc(
         ...(localActionContext?.executionRunWorkflowRunId
             ? { executionRunWorkflowRunId: localActionContext.executionRunWorkflowRunId }
             : {}),
+        ...(localActionContext?.workflowSessionInput ? { workflowSessionInput: localActionContext.workflowSessionInput } : {}),
         ...(localActionContext?.executionRunWorkflowScope
             ? { executionRunWorkflowScope: localActionContext.executionRunWorkflowScope }
             : {}),

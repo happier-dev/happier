@@ -1,3 +1,4 @@
+import { isLocalServiceStopActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { isLocalServicePresentationActionIdV1 } from '@happier-dev/protocol/local/services/actionIdsV1';
 import { DaemonLocalServiceLauncherOpenPreviewResponseV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
 import { buildLocalServiceDeclarationPreviewLandingUrlV1, DaemonLocalServicePreviewOpenOrCreateResponseV1Schema } from '@happier-dev/protocol/local/services/preview/v1';
@@ -12,7 +13,7 @@ import { createTargetedActionRpcRequestV1 } from '@happier-dev/protocol/actions/
 import { createUnavailableRuntimeActionExecutor } from '@happier-dev/protocol/actions/executor/dispatch';
 import type { DaemonLocalServiceLauncherStartRequestV1 } from '@happier-dev/protocol/local/services/launcher/v1';
 import { LocalServiceActionRequestV1Schema } from '@happier-dev/protocol/local/services/actions/v1';
-import { LocalServiceInventorySessionProgramsInputV1Schema, parseLocalServiceDomainActionRpcRequest, resolveLocalServiceDomainActionRpcBinding, resolveLocalServiceActionKindForRuntimeActionId } from '@happier-dev/protocol/actions/specs/localServices';
+import { LocalServiceInventorySessionProgramsInputV1Schema, LocalServiceRunDatabaseStopInputV1Schema, parseLocalServiceDomainActionRpcRequest, resolveLocalServiceDomainActionRpcBinding, resolveLocalServiceActionKindForRuntimeActionId } from '@happier-dev/protocol/actions/specs/localServices';
 import { requiresAgentEgressRedaction } from '@happier-dev/protocol/actions/actionApprovalPolicy';
 import { DaemonLocalServicePublicPreviewCreateResponseV1Schema, DaemonLocalServicePublicPreviewRevokeResponseV1Schema, LocalServicePublicPreviewSnapshotV1Schema, redactLocalServicePublicPreviewCreateResponseForAgentEgress, redactLocalServicePublicPreviewRevokeResponseForAgentEgress, redactLocalServicePublicPreviewSnapshotForAgentEgress } from '@happier-dev/protocol/local/services/public/v1';
 import type { ActionExecutorDeps } from '@happier-dev/protocol';
@@ -88,7 +89,10 @@ export function createCliLocalServiceActionDeps(
       if (admittedInput && !admittedInput.success) return executionRunActionFailure('invalid_parameters');
       const sessionPrograms = args.actionId === 'localServices.inventory.list'
         ? LocalServiceInventorySessionProgramsInputV1Schema.safeParse(admittedInput?.data) : undefined;
-      const parsed = sessionPrograms?.success ? sessionPrograms : start ? { success: true as const, data: start }
+      const databaseStop = isLocalServiceStopActionIdV1(args.actionId)
+        ? LocalServiceRunDatabaseStopInputV1Schema.safeParse(admittedInput?.data) : undefined;
+      const parsed = sessionPrograms?.success ? sessionPrograms
+        : databaseStop?.success ? databaseStop : start ? { success: true as const, data: start }
         : domainRpc ? parseLocalServiceDomainActionRpcRequest(args.actionId, admittedInput?.data)
         : LocalServiceActionRequestV1Schema.safeParse(admittedInput?.data);
       if (!parsed?.success) return executionRunActionFailure('invalid_parameters');

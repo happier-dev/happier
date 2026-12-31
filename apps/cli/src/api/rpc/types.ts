@@ -57,6 +57,8 @@ export type RpcLocalActionContext = Readonly<Partial<Pick<
     executionRunWorkflowObservationSink?: unknown;
     /** Identity from the admitted in-process Workflow caller; never transported in RPC input. */
     executionRunWorkflowRunId?: string;
+    /** Claimed step from the in-process Workflow caller; never RPC input. */
+    workflowSessionInput?: Extract<ActionExecutorContext['workflowSessionInput'], { purpose: 'invocation' }>;
     executionRunWorkflowScope?: ActionExecutorContext['executionRunWorkflowScope'];
     /** That same Run's accepted origin Session, as its Workflow context stamped it; never RPC input. */
     executionRunWorkflowOriginSessionId?: string;

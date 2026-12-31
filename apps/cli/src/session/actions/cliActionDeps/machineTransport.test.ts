@@ -41,6 +41,19 @@ import { retainVerifiedExternalActionRequester, selectHostRequesterExecutionIden
 import { createCliActionDeps } from '../createCliActionDeps';
 import * as installationStore from '@/daemon/identity/store';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+import { readRunDatabaseCreation, requireWorkflowServiceInvocation } from '@/daemon/local/services/launch/runDatabase';
+import { buildWorkflowActionContext } from '@/daemon/workflows/workflowActionContext';
+import { assertProjectSecretReferenceRequirements } from '@/settings/secrets/secretReferenceOverlay';
+import { projectInvocationEnvironmentRequirements } from '@/workspaces/projectSetup/projectSetupRequesterInputs';
+import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
+import { LOCAL_SERVICE_LAUNCHER_START_ACTION_ID_V1, LOCAL_SERVICE_STOP_MANAGED_ACTION_ID_V1 } from '@happier-dev/protocol/local/services/actionIdsV1';
+import { PROJECT_SCRIPT_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
+import { createLocalServicesDaemonRuntimeActionExecutor } from '@/daemon/local/services/actions/runtimeActionExecutor';
+import { createLocalServicesDaemonFeatureGate } from '@/daemon/local/services/featureGate';
+import { createCliLocalServiceActionDeps } from './localServices';
+import { readMachineTargetedActionRpcInputV1 } from '@happier-dev/protocol/actions/actionRpcTransport';
+import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
+import { ProjectScriptRunInputV1Schema } from '@happier-dev/protocol/actions/projectScriptRunInputV1';
 
 beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
@@ -1002,4 +1015,105 @@ it('does not eagerly re-resolve Action specs on every createCliMachineActionTran
   } finally {
     getSpecSpy.mockRestore();
   }
+});
+
+describe('claimed Workflow database invocation over direct Machine Actions', () => {
+  const runId = 'database-run';
+  const invocationId = 'database-invocation';
+  const machineId = 'machine';
+  const context = {
+    ...buildWorkflowActionContext({
+      runId, invocationRecordId: invocationId,
+      authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' },
+    }),
+    serverId: 'home', actionRequestId: 'database-step-request',
+    machineAdmission: { actorAccountId: 'requester', custodianAccountId: 'custodian',
+      machineId, installationId: 'installation', role: 'manage', encryptionMode: 'plain' },
+  } satisfies RpcActionExecutorContext;
+  function directTransport(invoke: MachineActionDirectTargetTransport['invoke']) {
+    return createCliMachineActionTransport({
+      serverId: 'home', serverIdentityId: 'home',
+      machineActionDirectTargetTransport: { machineId, invoke },
+    });
+  }
+
+  it('lets the creating step start its database and refuses an ordinary host caller', async () => {
+    const transport = directTransport(async (_method, _request, options) => requireWorkflowServiceInvocation(
+      buildActionExecutorContextForRpc({ ...options?.rpcContext, localActionContext: options?.localActionContext }),
+    ));
+    const request = { machineId, method: RPC_METHODS.DAEMON_LOCAL_SERVICES_LAUNCHER_START,
+      effectActionId: LOCAL_SERVICE_LAUNCHER_START_ACTION_ID_V1, request: { runDatabase: { variable: 'DATABASE_URL' } } };
+    await expect(transport.callMachineAction({ ...request, context })).resolves.toEqual({ runId, invocationId });
+    await expect(transport.callMachineAction({ ...request, context: { ...context, actionCaller: { kind: 'host' } } }))
+      .rejects.toMatchObject({ code: 'action_forbidden' });
+  });
+
+  it.each(['db:migrate', 'db:seed'])('admits only a Workflow invocation database binding for %s', async (name) => {
+    const transport = directTransport(async (_method, request, options) => {
+      const receiving = buildActionExecutorContextForRpc({ ...options?.rpcContext, localActionContext: options?.localActionContext });
+      const { environmentBindings } = ProjectScriptRunInputV1Schema.parse(request);
+      const requirements = projectInvocationEnvironmentRequirements([], environmentBindings, receiving);
+      assertProjectSecretReferenceRequirements(requirements, environmentBindings);
+      return requirements;
+    });
+    const request = {
+      machineId, method: RPC_METHODS.DAEMON_PROJECTS_SCRIPT_RUN, effectActionId: PROJECT_SCRIPT_RUN_ACTION_ID_V1,
+      request: {
+        workspace: { serverId: 'home', workspaceId: 'workspace', machineId, rootPath: '/project' },
+        selection: { kind: 'named', name },
+        environmentBindings: { v: 1, bindings: { DATABASE_URL: { ref: formatSharedSavedSecretRefV1('database-secret'), revision: 1 } } },
+      },
+    };
+    await expect(transport.callMachineAction({ ...request, context }))
+      .resolves.toEqual([{ name: 'DATABASE_URL', kind: 'secret', required: true }]);
+    await expect(transport.callMachineAction({ ...request, context: { ...context, actionCaller: { kind: 'host' } } }))
+      .rejects.toMatchObject({ code: 'project_environment_binding_unavailable' });
+  });
+
+  it('looks up the creating step through the receiving Stop executor and refuses a missing creation', async () => {
+    // At the Run store boundary, no creation exists under this reference.
+    const workflowAction = vi.fn(async () => ({ ok: false, errorCode: 'not_found', error: 'not_found' }));
+    const featureGate = createLocalServicesDaemonFeatureGate({ env: {}, resolveServerFeaturesSnapshot: () => ({
+      status: 'ready', features: FeaturesResponseSchema.parse({ features: {
+        localServices: { enabled: true, inventory: { enabled: true }, actions: { enabled: true }, managed: { enabled: true }, launcher: { enabled: true } },
+      }, capabilities: {} }),
+    }) });
+    await featureGate.refresh();
+    const executor = createActionExecutor({
+      workflowAction,
+      runtimeActionExecute: createLocalServicesDaemonRuntimeActionExecutor({
+        featureGate,
+        routes: { launcherRoutes: {
+          getSnapshot: async () => { throw new Error('Stop must not read the launcher snapshot'); },
+          stopRunDatabase: async (correlation, _machineId, _ingress, receiving) => {
+            await readRunDatabaseCreation(correlation, receiving);
+          },
+        } },
+      }),
+    });
+    const machineActionDirectTargetTransport = { machineId, invoke: async (...[method, request, options]: Parameters<MachineActionDirectTargetTransport['invoke']>) => {
+      expect(method).toBe(RPC_METHODS.DAEMON_LOCAL_SERVICES_ACTIONS_STOP_MANAGED);
+      return executor.execute(LOCAL_SERVICE_STOP_MANAGED_ACTION_ID_V1, readMachineTargetedActionRpcInputV1(request),
+        buildActionExecutorContextForRpc({
+          ...options?.rpcContext, localActionContext: { ...options?.localActionContext, bypassApprovals: true },
+        }));
+    } } satisfies MachineActionDirectTargetTransport;
+    const transport = createCliMachineActionTransport({
+      serverId: 'home', serverIdentityId: 'home', machineActionDirectTargetTransport,
+    });
+    const localServices = createCliLocalServiceActionDeps({ serverId: 'home', machineActionDirectTargetTransport }, {
+      callMachineAction: transport.callMachineAction,
+      projectHomeId: 'home',
+      projectHomeAdmission: async () => null,
+      withProjectHome: operation => operation(),
+      executionRunActionFailure: (code, message) => ({ ok: false, errorCode: code, error: message ?? code }),
+    });
+    const correlation = { runId, invocationId: 'create-database-step' };
+    await expect(localServices.runtimeActionExecute({
+      actionId: LOCAL_SERVICE_STOP_MANAGED_ACTION_ID_V1, input: { machineId, correlation }, context,
+    })).resolves.toMatchObject({ ok: false, errorCode: 'target_mismatch' });
+    expect(workflowAction).toHaveBeenCalledWith(expect.objectContaining({
+      actionId: 'workflow.run.invocations.get', input: correlation,
+    }));
+  });
 });
