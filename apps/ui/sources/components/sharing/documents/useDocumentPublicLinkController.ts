@@ -167,10 +167,12 @@ export function useDocumentPublicLinkController(input: Readonly<{
         if (!isReadCurrent() || publication.current?.id !== shareId) return false;
         const activeDesignLinks = state.activeDesignLinks?.filter(row => row.id !== shareId);
         const sibling = activeDesignLinks?.[0] ?? null;
+        const finishedPreviewDelivery = !subject && !sibling && publication.current.subject.id === artifactId
+            ? state.unsplashPhotoDelivery : undefined;
         targetArtifact.current = sibling ? { id: sibling.subject.id } : null;
-        apply(sibling, { activeDesignLinks });
+        apply(sibling, { activeDesignLinks, unsplashPhotoDelivery: finishedPreviewDelivery });
         return true;
-    }, [apply, isReadCurrent, state.activeDesignLinks]);
+    }, [apply, artifactId, isReadCurrent, state.activeDesignLinks, state.unsplashPhotoDelivery, subject]);
     const reconcileWithdrawnPublication = React.useCallback(async (shareId: string) => {
         if (!discardSelectedPublication(shareId)) return;
         setGone(true);

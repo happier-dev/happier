@@ -4371,6 +4371,28 @@ describe('DocumentShareSheet', () => {
         expect(host.publicShare).toMatchObject({ networkOff: true });
     });
 
+    it('offers the photo network choice again when replacing a finished preview link', async () => {
+        host.document = { header: { kind: 'design_preview.v1', title: 'Review', unsplashPhotoDelivery: 'linked_unsplash' }, body: '{}' };
+        host.publicShare = { id: 'existing-share', subject: { kind: 'artifact', id: 'wf-1' },
+            expiresAt: null, maxUses: null, useCount: 0, isConsentRequired: false, networkOff: true,
+            createdAt: 1, updatedAt: 1, keyDerivation: 'fragment_v1' };
+        const screen = await renderScreen(<DocumentShareSheet artifactId="wf-1" kind="design_preview.v1" />);
+        await settle();
+        await screen.pressByTestIdAsync('document-share-public-link');
+        await settle();
+        await screen.pressByTestIdAsync('session-public-link-turn-off');
+        await answerNativeReview();
+        await settle();
+        expect(host.publicShare).toBeNull();
+
+        const networkSwitch = screen.findByTestId('session-public-link-network-off');
+        expect(networkSwitch?.props.value).toBe(false);
+        await act(async () => { networkSwitch!.props.onValueChange(true); });
+        await screen.pressByTestIdAsync('session-public-link-options-create');
+        await settle();
+        expect(host.publicShare).toMatchObject({ id: 'share-1', subject: { id: 'wf-1' }, networkOff: true });
+    });
+
     it.each(['embedded', 'linked_unsplash'] as const)('updates a link with its own %s photos and no further question', async photos => {
         host.document = { header: { kind: 'design_preview.v1', title: 'Review', unsplashPhotoDelivery: photos }, body: '{}' };
         host.publicShare = { id: 'existing-share', subject: { kind: 'artifact', id: 'wf-1' },
