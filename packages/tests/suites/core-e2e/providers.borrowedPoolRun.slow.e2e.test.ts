@@ -333,7 +333,7 @@ it.each([
     const startedRun = await execute('execution.run.start', {
       ...appStartOptions.options, display: { title: 'Run with borrowed model' }, launchOrigin,
     }, { defaultSessionId: sessionId, executionRunTargetMachineId: machine.target.machineId,
-      executionRunLaunchOrigin: launchOrigin, actionRequestId: launchOrigin.draftCorrelationId, surface: 'appShell' });
+      executionRunLaunchOrigin: launchOrigin, actionRequestId: launchOrigin.draftCorrelationId, surface: 'ui' });
     if (!startedRun.ok) throw new Error(`Attached Run start: ${JSON.stringify(startedRun)}`);
     const { runId } = ExecutionRunStartResponseSchema.parse(startedRun.result);
     const sentToRun = await compose(sessionId, childPrompt, undefined, { kind: 'execution_run', runId });

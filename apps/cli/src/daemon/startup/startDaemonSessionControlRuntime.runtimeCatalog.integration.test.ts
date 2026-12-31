@@ -24241,7 +24241,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 if (!group?.activeConnectedAccountId) return null;
                 return {
                     account: { service: target.service, accountId: group.activeConnectedAccountId },
-                    displayName: group.displayName, group: { groupId: target.groupId, generation: group.generation },
+                    displayName: group.displayName ?? target.groupId, group: { groupId: target.groupId, generation: group.generation },
                 };
             },
             materializeAccount: async ({ request, account, credentialRevisionBasis }): Promise<ConnectedAccountMaterialization> => {
