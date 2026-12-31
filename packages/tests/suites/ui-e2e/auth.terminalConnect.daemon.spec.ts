@@ -11,6 +11,7 @@ import { startCliAuthLoginForTerminalConnect, type StartedCliTerminalConnect } f
 import { fakeClaudeFixturePath } from '../../src/testkit/fakeClaude';
 import { gotoDomContentLoadedWithRetries, normalizeLoopbackBaseUrl } from '../../src/testkit/uiE2e/pageNavigation';
 import { ensureAccountReadyForConnect } from '../../src/testkit/uiE2e/ensureAccountReadyForConnect';
+import { openCodexAppServerOption } from '../../src/testkit/uiE2e/codexRoutingSettings';
 import {
   createSessionFromNewSessionComposer,
   reloadCreatedSessionFromNewSessionComposer,
@@ -296,7 +297,7 @@ test.describe('ui e2e: auth + terminal connect', () => {
     }
   });
 
-  test('defaults codex backend mode to ACP in account settings', async ({ page }) => {
+  test('defaults Codex backend mode to App Server in account settings', async ({ page }) => {
     test.setTimeout(240_000);
     if (!server) throw new Error('missing server fixture');
     if (!uiBaseUrl) throw new Error('missing ui base url');
@@ -304,9 +305,8 @@ test.describe('ui e2e: auth + terminal connect', () => {
     try {
       await ensureAuthenticatedAccount(page, uiBaseUrl);
       await gotoDomContentLoadedWithRetries(page, `${uiBaseUrl}/settings/agents/codex`);
-      const backendModeRow = page.getByTestId('settings-provider-field-codexBackendMode');
-      await expect(backendModeRow).toHaveCount(1, { timeout: 60_000 });
-      await expect(backendModeRow).toContainText('ACP', { timeout: 60_000 });
+      const appServer = await openCodexAppServerOption(page);
+      await expect(appServer).toHaveAttribute('aria-checked', 'true', { timeout: 60_000 });
     } catch {
       throw new Error('Terminal Connect witness stopped while checking the default Codex backend');
     }

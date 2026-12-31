@@ -3,6 +3,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 
 import { createRunDirs } from '../../src/testkit/runDir';
+import { selectCodexAppServer } from '../../src/testkit/uiE2e/codexRoutingSettings';
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
 import { resolveUiWebBeforeAllTimeoutMs, startUiWeb, type StartedUiWeb } from '../../src/testkit/process/uiWeb';
 import { startTestDaemon, type StartedDaemon } from '../../src/testkit/daemon/daemon';
@@ -131,12 +132,7 @@ async function writeFakeCodexAppServerScript(params: { scriptPath: string }): Pr
 
 async function setCodexBackendModeToAppServer(page: Page, uiBaseUrl: string): Promise<void> {
     await gotoDomContentLoadedWithPathFallback(page, `${uiBaseUrl}/settings/agents/codex`, '/settings/agents/codex');
-    const backendModeRow = page.getByTestId('settings-provider-field-codexBackendMode');
-    await expect(backendModeRow).toHaveCount(1, { timeout: 60_000 });
-    if ((await backendModeRow.getByText('App Server').count()) > 0) return;
-    await backendModeRow.click();
-    await page.getByRole('menuitemradio', { name: /App Server/i }).click();
-    await expect(backendModeRow).toContainText('App Server', { timeout: 60_000 });
+    await selectCodexAppServer(page);
 }
 
 async function setSessionReplayEnabled(page: Page, uiBaseUrl: string, enabled: boolean): Promise<void> {
