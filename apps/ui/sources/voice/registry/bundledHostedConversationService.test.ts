@@ -257,7 +257,7 @@ describe('createBundledHostedConversationService', () => {
     replaceExternalVoiceProviderProjectionAuthority(null, projection, new Map());
     const failure = vi.fn();
     const partial = vi.fn();
-    const capture = createHostedDictationCapture({ onWithdraw: async () => {}, onError: failure, onPartialTranscript: partial });
+    const capture = createHostedDictationCapture({ onWithdraw: async () => {}, onError: failure, onPartialTranscript: partial, maxRecordingBytes: 60_000_000 });
     const { voiceDictationController } = await import('../dictation/voiceDictationRuntime');
     try {
       const defaults = voiceSettingsParse({});
