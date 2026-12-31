@@ -20,7 +20,7 @@ vi.mock('@/utils/web/radixCjs', async () => (await import('@/dev/testkit/mocks/r
 const { ModalProvider } = await import('@/modal/ModalProvider');
 const { Modal } = await import('@/modal');
 const { t } = await import('@/text');
-const { AssignmentStartReady } = await import('./AssignmentStartWindow');
+const { AssignmentStartReady, AssignmentStartView } = await import('./AssignmentStartWindow');
 
 const LINEAR_SENTENCE = 'Source setup is unavailable.';
 const linearUnavailable: NonNullable<Ready['sources'][number]['unavailable']> = {
@@ -56,15 +56,19 @@ async function openWindow(start: Ready, answer: (input: AssignmentStartInput) =>
             return result;
         } }} />;
     }
+    return { pressed, ...await show(Account) };
+}
+
+async function show(component: React.ComponentType<CustomModalInjectedProps>) {
     const container = document.createElement('div');
     document.body.append(container);
     const root = createRoot(container);
     await act(async () => root.render(<ModalProvider />));
     close = async () => { await act(async () => root.unmount()); container.remove(); };
-    await act(async () => { Modal.show({ component: Account, webPlacement: 'top', chrome: { kind: 'card', header: 'question', scrollHost: 'bounded', bodyScroll: 'auto', dimensions: { size: 'md' } } }); });
+    await act(async () => { Modal.show({ component, webPlacement: 'top', chrome: { kind: 'card', header: 'question', scrollHost: 'bounded', bodyScroll: 'auto', dimensions: { size: 'md' } } }); });
     const find = (id: string) => document.querySelector<HTMLElement>(`[data-testid="${id}"]`);
     const until = (condition: () => unknown) => vi.waitFor(async () => { await act(async () => {}); expect(condition(), document.body.textContent ?? '').toBeTruthy(); }, { timeout: 15_000 });
-    return { pressed, find, until, text: () => document.body.textContent ?? '',
+    return { find, until, text: () => document.body.textContent ?? '',
         press: async (id: string) => { await until(() => find(id)); await act(async () => find(id)!.click()); } };
 }
 
@@ -119,6 +123,26 @@ it('keeps the window and says why when nothing was turned on', async () => {
     await app.until(() => app.text().includes('That didn’t work.'));
     expect(app.text()).toContain(t('assignmentStart.title'));
     expect(app.find('assignment-start.apply')).not.toBeNull();
+});
+
+it('keeps the choices and the answer while the first press creates the Workflow', async () => {
+    let answer!: (result: Awaited<ReturnType<Ready['apply']>>) => void;
+    let reading!: (value: boolean) => void;
+    function Account(props: CustomModalInjectedProps) {
+        const [loading, setLoading] = React.useState(false);
+        reading = setLoading;
+        // The hook answers with a new value on every render, as here.
+        return <AssignmentStartView {...props} data={loading ? { status: 'loading' } : { ...FRESH, apply: () => new Promise(resolve => { answer = resolve; }) }} />;
+    }
+    const app = await show(Account);
+    await app.press('assignment-start.options');
+    await app.press('assignment-start.apply');
+    await act(async () => reading(true));
+    expect(app.text()).toContain(LINEAR_SENTENCE);
+    await act(async () => reading(false));
+    await act(async () => answer({ kind: 'refused', failure: { kind: 'projectUnavailable' }, sentence: 'That didn’t work.' }));
+    await app.until(() => app.text().includes('That didn’t work.'));
+    expect(app.text()).toContain(LINEAR_SENTENCE);
 });
 
 it('says what keeps a switched-on start from working, with the way to repair it', async () => {

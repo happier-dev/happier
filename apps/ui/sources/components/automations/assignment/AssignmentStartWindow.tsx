@@ -51,11 +51,18 @@ const FIRST_AT_ONCE = 2;
 function AssignmentStartWindow(props: WindowProps) {
     const [agentTargetKey, setAgentTargetKey] = React.useState<string>();
     const data = useAssignmentStartWindow(props.accountLifetime, agentTargetKey, props.machineId);
-    return data.status === 'ready' ? <AssignmentStartReady {...props} data={data} onAgentTargetKeyChange={setAgentTargetKey} />
-        : <AssignmentStartWaiting {...props} retry={data.status === 'failed' ? data.retry : null} />;
+    return <AssignmentStartView {...props} data={data} onAgentTargetKeyChange={setAgentTargetKey} />;
 }
 
-function AssignmentStartWaiting({ retry, setChrome, onClose }: WindowProps & Readonly<{ retry: (() => void) | null }>) {
+/** The first press creates the Workflow and reads it again. The form stays through that, so its choices and the answer aren't lost. */
+export function AssignmentStartView({ data, ...props }: Omit<Parameters<typeof AssignmentStartReady>[0], 'data'> & Readonly<{ data: ReturnType<typeof useAssignmentStartWindow> }>) {
+    const [shown, setShown] = React.useState<Ready | null>(null);
+    const next = data.status === 'ready' ? data : data.status === 'loading' ? shown : null;
+    if (next !== shown) setShown(next);
+    return next ? <AssignmentStartReady {...props} data={next} /> : <AssignmentStartWaiting {...props} retry={data.status === 'failed' ? data.retry : null} />;
+}
+
+function AssignmentStartWaiting({ retry, setChrome, onClose }: CustomModalInjectedProps & Readonly<{ retry: (() => void) | null }>) {
     const gutter = useFlowSheetGutterPx();
     React.useEffect(() => {
         setChrome?.({ kind: 'card', header: 'question', screenKey: 'assignment', title: t('assignmentStart.title'), subtitle: t('assignmentStart.subtitle'),
