@@ -1806,7 +1806,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
       context.signal?.throwIfAborted();
       return { ...defaults.context,
         ...(member && 'settings' in member ? { memberDefaults: { ...defaults.context.memberDefaults, settings: member.settings } } : {}),
-        ...(member?.failure ? { readFailures: { ...defaults.context.readFailures, member: member.failure } } : {}) };
+        ...(member && 'failure' in member ? { readFailures: { ...defaults.context.readFailures, member: member.failure } } : {}) };
     },
     actionAutomations: homeCredentials && workflowFamily.actionAutomationChecks
       ? createCliActionAutomationPortV1({ token: homeCredentials.token,
