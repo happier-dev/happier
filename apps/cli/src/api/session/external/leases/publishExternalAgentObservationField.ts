@@ -104,7 +104,7 @@ async function dispatchExternalSessionReadyNotification(
         }),
         fetchSessionNotificationContext: (sessionId) => fetchSessionById({
             reason: 'session-notification',
-            token: credentials.token, encryption: credentials.encryption, serverUrl, sessionId, accessProjectionVersion: 1,
+            token: credentials.token, serverUrl, sessionId, accessProjectionVersion: 1,
         }),
         settledFinished: true,
         event: {
