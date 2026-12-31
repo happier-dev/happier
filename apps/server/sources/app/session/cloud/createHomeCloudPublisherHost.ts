@@ -109,15 +109,17 @@ export function createHomeCloudPublisherHost(
     }
 
     function beginCancellation(publisher: Publisher, requester: HomeCloudRequester, signal: AbortSignal,
-        scope: 'turn' | 'session', waitForStart = false) {
+        scope: 'turn' | 'session', options?: Parameters<Publisher['opened']['runtime']['cancelTurn']>[1]) {
         const { opened } = publisher;
-        const dispatched = opened.canObserveStopDispatch ? Promise.withResolvers<void>() : undefined;
+        // A lifecycle Stop needs the vendor's reply before it can retire the publisher.
+        const dispatched = opened.canObserveStopDispatch && !options?.settleOnProviderAcceptance
+            ? Promise.withResolvers<void>() : undefined;
         let providerStopAccepted = false;
         let reply: 'acknowledged' | 'answered' | undefined;
         const cancellation = opened.runAdmittedEffect(requester, signal, async () => {
             const turnId = opened.runtime.readActiveTurnId();
             try {
-                await opened.runtime.cancelTurn('user', { waitForStart });
+                await opened.runtime.cancelTurn('user', options);
             } catch (error) {
                 const late = reply === 'acknowledged';
                 reply = 'answered';
@@ -167,7 +169,10 @@ export function createHomeCloudPublisherHost(
         const { opened } = publisher;
         const { sessionId } = publisher.authority;
         // Closing the Session would lose a person's Stop that still waits for its turn to start.
-        const cancellation = beginCancellation(publisher, requester, publisher.signal, 'session', stop !== undefined);
+        const cancellation = beginCancellation(publisher, requester, publisher.signal, 'session', {
+            waitForStart: stop !== undefined,
+            settleOnProviderAcceptance: !stop && opened.stopTargetsRun,
+        });
         await cancellation.dispatched;
         await opened.publishTurnProgress(null);
         await opened.publication.drain().catch(params.reportCleanupFailure);

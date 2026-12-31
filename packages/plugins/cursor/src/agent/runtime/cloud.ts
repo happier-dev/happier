@@ -252,8 +252,9 @@ export function openCursorCloudSession(request: AgentSessionOpenRequest, context
     // A pull request is the turn's result only when Cursor returned no answer.
     const pullRequestIsResult = end.status === 'FINISHED' && !result.trim();
     for (const url of readPullRequests(end.git)) {
+      const linkId = `cursor-pull-request:${createHash('sha256').update(url).digest('hex')}`;
       emit({ kind: 'transcript-message-committed', role: 'assistant',
-        messageId: `cursor-pull-request:${createHash('sha256').update(url).digest('hex')}`,
+        messageId: pullRequestIsResult ? `${linkId}:${run.id}` : linkId,
         text: `Agent pull requests\n${url}`, ...(pullRequestIsResult ? { turnId } : {}) });
     }
     if (end.status === 'FINISHED') emit({ kind: 'turn-complete', ...scope });

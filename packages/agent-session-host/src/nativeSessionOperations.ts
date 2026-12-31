@@ -1415,7 +1415,7 @@ export function createNativeAgentSessionOperations(params: Readonly<{
         turnId: string,
         reason: NativeTurnCancelReason,
         started: boolean,
-        waitForStart = false,
+        options?: Parameters<NativeSessionOperations['cancelTurn']>[1],
     ): Promise<void | 'runtime_reports_outcome'> => {
         if (controls.cancellation.declared === false) return;
         const result = await controls.cancellation.cancel({
@@ -1425,17 +1425,16 @@ export function createNativeAgentSessionOperations(params: Readonly<{
         if (result.status === 'requested') {
             if (result.providerStopAccepted === true) await params.onProviderStopAccepted?.(turnId);
             if (result.outcomeReportedByRuntime === true) return 'runtime_reports_outcome';
-            return;
-        }
-        if (result.status === 'notRunning') {
+            if (!result.providerStopAccepted || !options?.settleOnProviderAcceptance) return;
+        } else if (result.status === 'notRunning') {
             if (disposeStarted || invariant.read().runtimeEnded) return;
             if (!started) {
                 if (invariant.read().activeTurnId === turnId) {
-                    return requestTurnCancellation(turnId, reason, true);
+                    return requestTurnCancellation(turnId, reason, true, options);
                 } else if (turnCompletion && !turnCompletion.settled && readPendingNewTurnId() === turnId) {
-                    if (waitForStart) {
+                    if (options?.waitForStart) {
                         await waitForTurnStart(turnId, turnCompletion);
-                        if (invariant.read().activeTurnId === turnId) return requestTurnCancellation(turnId, reason, true);
+                        if (invariant.read().activeTurnId === turnId) return requestTurnCancellation(turnId, reason, true, options);
                         // The input may already be with the vendor, so this Stop can't count as done.
                         if (disposeStarted || invariant.read().runtimeEnded) throw createNativeAgentRuntimeEndedError(runtimeEndedIssue);
                         return;
@@ -1444,23 +1443,19 @@ export function createNativeAgentSessionOperations(params: Readonly<{
                 }
                 return;
             }
-            const observation = invariant.confirmStoppedTurn({
-                turnId,
-                cause: reason,
-                emittedAtMs: Date.now(),
-            });
-            if (observation) applyNativeObservation(observation);
-            return;
+        } else {
+            if (result.status === 'unsupported' && reason !== 'user') return;
+            if (result.diagnostic) {
+                throw new PluginError({
+                    code: result.diagnostic.code,
+                    message: diagnosticMessage(result.diagnostic),
+                    details: result.diagnostic.details,
+                });
+            }
+            throw new Error(`Native Agent runtime cancel is ${result.status}`);
         }
-        if (result.status === 'unsupported' && reason !== 'user') return;
-        if (result.diagnostic) {
-            throw new PluginError({
-                code: result.diagnostic.code,
-                message: diagnosticMessage(result.diagnostic),
-                details: result.diagnostic.details,
-            });
-        }
-        throw new Error(`Native Agent runtime cancel is ${result.status}`);
+        const observation = invariant.confirmStoppedTurn({ turnId, cause: reason, emittedAtMs: Date.now() });
+        if (observation) applyNativeObservation(observation);
     };
     const createControlContext = (activity: 'active' | 'inactive'): AgentSessionControlContext => {
         if (!directFacets) throw new Error('Native Agent direct-facet context is unavailable');
@@ -2108,7 +2103,7 @@ export function createNativeAgentSessionOperations(params: Readonly<{
             return 'requested';
         }
         stopUnattributed();
-        return await requestTurnCancellation(turnId, reason, startedTurnId === turnId, options?.waitForStart) ?? 'requested';
+        return await requestTurnCancellation(turnId, reason, startedTurnId === turnId, options) ?? 'requested';
     }
 
     const operations: NativeSessionOperations = Object.freeze({

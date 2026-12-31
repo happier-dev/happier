@@ -1461,7 +1461,9 @@ vendor reply while the Turn stays cancelled.
 Home tries to save a vendor's accepted Stop with its Turn ID in Session owner
 metadata and passes a saved acceptance back to the runtime when that Turn
 resumes. If saving fails, Home logs the error and continues retiring the
-publisher. When the vendor accepts the Stop, its final state still determines
+publisher. For Archive of a Cursor Cloud Session, Home waits for the cancel
+reply and publishes the accepted cancellation through the same Turn lifecycle
+as Stop Turn. For explicit Stop Session, the vendor's final state determines
 the Turn's terminal outcome.
 
 Before sending each waiting input, the ordinary Home publisher reads the
