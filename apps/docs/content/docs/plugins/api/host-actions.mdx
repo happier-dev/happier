@@ -1933,7 +1933,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `artifact.folders.shared.grants.set`
 
-**Grant shared folder access** — Share a folder and eligible documents inside it with a person, Team, or Group. Choose view, edit, admin.
+**Share folder** — Share a folder and eligible documents inside it with a person, Team, or Group. Choose view, edit, admin.
 
 - Safety: `danger`; side effect: `write`.
 - Approval: `required` result; `blocking` flow.
@@ -9045,7 +9045,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `discussion.access.grants.set`
 
-**Share a discussion** — Set an explicit resource grant using the shared PrincipalRef and view/edit/admin policy. Source grants remain separate.
+**Share Discussion** — Set an explicit resource grant using the shared PrincipalRef and view/edit/admin policy. Source grants remain separate.
 
 - Safety: `danger`; side effect: `write`.
 - Approval: `optional` result; `deferred` flow.
@@ -22651,6 +22651,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `outcomeVersion` (number): Outcome version
 - `revisionRange` (json): Revision range
 - `revisionRangeFromRef` (json): Revision range from ref
+- `sessionId` (select): Session id
 
 ## `scm.pullRequest.checkout`
 
@@ -28424,7 +28425,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `tasks.internal.share`
 
-**Share Happier task** — Grant explicit task access, including notes, links and stored linked Session titles. Sharing grants no access to the linked resources.
+**Share Task** — Grant explicit task access, including notes, links and stored linked Session titles. Sharing grants no access to the linked resources.
 
 - Safety: `safe`; side effect: `write`.
 - Approval: `required` result; `blocking` flow.
