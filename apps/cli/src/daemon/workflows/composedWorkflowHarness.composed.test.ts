@@ -293,6 +293,7 @@ import { createWorkflowDefinitionActions } from '@happier-dev/protocol/actions/e
 import { createWorkflowDefinitionActions as createCliWorkflowDefinitionActions } from '@/session/actions/workflowDefinitions';
 import { createWorkflowRunActionOwner } from '@/session/actions/workflowRunActions';
 import { projectWorkflowConversationRoleSelection } from '@/session/actions/workflowMaterializationHost';
+import { resetInMemoryAccountSettingsContextForTests } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import { definePlugin } from '@happier-dev/plugin-sdk';
 import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { createInstalledProjectAgentLaunchFixture } from '@/daemon/testkit/installedProjectAgentLaunchFixture';
@@ -448,6 +449,8 @@ beforeEach(() => {
 
 afterEach(async () => {
   nativeLaunchBoundary.child = null;
+  // Each test supplies its own Account Settings replies for a fresh daemon.
+  resetInMemoryAccountSettingsContextForTests();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   while (temporaryDirectories.length > 0) {
