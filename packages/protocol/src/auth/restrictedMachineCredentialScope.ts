@@ -1,5 +1,5 @@
 import type { ExternalActionExecutionAuthorizationBindingV1 } from '../actions/externalActionApi.js';
-import { EXECUTION_RUN_START_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, isScopedDetachedRunActionIdV1 } from '../actions/actionIds.js';
+import { EXECUTION_RUN_START_ACTION_ID_V1, REVIEW_ENGINES_LIST_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, isScopedDetachedRunActionIdV1 } from '../actions/actionIds.js';
 import type { ActionExecuteFailure, ActionExecuteResult } from '../actions/actionExecutionResult.js';
 import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '../actions/sessionSpawnNewActionIdV1.js';
 import { MANAGED_ACQUIRE_ACTION_ID_V1 } from '../machines/managed/acquireActionIdV1.js';
@@ -115,6 +115,12 @@ export function isScopedDetachedRunBindingV1(binding: ScopedRunBindingFactsV1): 
     && isBoundMachineTargetV1(binding) && isDirectRunRequesterV1(binding);
 }
 
+/** Which reviewers another person's Restricted computer offers, read before a Review without a Session starts there. */
+export function isScopedReviewEngineDiscoveryBindingV1(binding: ScopedRunBindingFactsV1): boolean {
+  return binding.restrictedTarget === true && binding.actionId === REVIEW_ENGINES_LIST_ACTION_ID_V1
+    && binding.accountId !== binding.custodianAccountId && isBoundMachineTargetV1(binding) && isDirectRunRequesterV1(binding);
+}
+
 /** A machine-targeted Review scoped to the Review it starts. */
 export function isScopedReviewStartTargetV1(binding: Pick<ExternalActionExecutionAuthorizationBindingV1,
   'actionId' | 'target' | 'machineId' | 'restrictedTarget' | 'restrictedReviewStartCodec'>): boolean {
@@ -190,7 +196,7 @@ export function readRestrictedRequesterAccountRefusalV1(
       || isManagedEnrollmentRecoveryChildV1(managedAdmission.actionId, 'machines.agentIsolation.preview'));
   // A requester's read of its own operations travels with a one-use transport codec, never the person's sign-in.
   const scopedCodec = binding.restrictedSessionSpawnCodec || binding.restrictedReviewStartCodec || binding.telemetryCollectorCodec || binding.requesterOperationRead
-    || delegatedAcquire || managedCodec || isDelegatedPresetStartV1(binding) || isPlainRestrictedBackgroundStartBindingV1(binding)
+    || delegatedAcquire || managedCodec || isScopedReviewEngineDiscoveryBindingV1(binding) || isDelegatedPresetStartV1(binding) || isPlainRestrictedBackgroundStartBindingV1(binding)
     || (binding.accountEncryptionMode === 'e2ee' && (binding.restrictedWorkflowStart || isScopedDetachedRunBindingV1(binding)));
   if (scopedCodec ? carrier === 'forwarded_context' : !binding.restrictedTarget) return null;
   return refuseActionOnSessionWithoutRequesterSignInV1();

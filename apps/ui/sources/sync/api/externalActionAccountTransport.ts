@@ -25,13 +25,13 @@ import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { createEphemeralServerSocketClient } from '@/sync/runtime/orchestration/serverScopedRpc/createEphemeralServerSocketClient';
 import { createScopedSocketConnectParams } from '@/sync/runtime/orchestration/serverScopedRpc/createScopedSocketConnectParams';
 import { runWithServerRequestAuthorityForServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
-import { LOCAL_SERVICE_START_ACTION_ID_V1, EXECUTION_RUN_LIST_ACTION_ID_V1, AGENT_MODELS_LIST_ACTION_ID_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, ACTION_INVOKE_ACTION_ID_V1, EXECUTION_RUN_SEND_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, isKeptRunContinuationActionIdV1, isScopedDetachedRunActionIdV1, REVIEW_NEW_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, SESSION_STOP_ACTION_ID_V1, WORKFLOW_DEFINITION_LIST_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { LOCAL_SERVICE_START_ACTION_ID_V1, EXECUTION_RUN_LIST_ACTION_ID_V1, AGENT_MODELS_LIST_ACTION_ID_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, ACTION_INVOKE_ACTION_ID_V1, EXECUTION_RUN_SEND_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, isKeptRunContinuationActionIdV1, isScopedDetachedRunActionIdV1, REVIEW_ENGINES_LIST_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, SESSION_STOP_ACTION_ID_V1, WORKFLOW_DEFINITION_LIST_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { HomeCloudModelsListSelection } from '@happier-dev/protocol/actions/specs/agentCatalog';
 import { readActionOperationTerminalResultV1, type ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { ACTION_OPERATION_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
 import { CONNECTED_SERVICES_QUOTA_RESET_ACTION_ID_V1 } from '@happier-dev/protocol/connect/configurationActionIdsV1';
 import { isActionAccountScopeChangedError, isActionEffectResult } from '@/sync/domains/scope/actionAccountScopeError';
-import { isRetainedSessionTranscriptActionIdV1, isSessionReviewEngineDiscoveryTargetV1, projectRestrictedReviewEngineDiscoveryV1, readForeignRetainedSessionTranscriptTargetV1, readSessionTargetForInstalledControllerCodecV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
+import { isRetainedSessionTranscriptActionIdV1, projectRestrictedReviewEngineDiscoveryV1, readForeignRetainedSessionTranscriptTargetV1, readSessionTargetForInstalledControllerCodecV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import { isOwnSessionReviewCountActionV1 } from '@happier-dev/protocol/actions/contributedActionMachineAdmissionV1';
 import { ActionInvokeInputSchema } from '@happier-dev/protocol/actions/actionInvokeInput';
 import { isMachineTerminalStreamActionIdV1, isSessionShellTargetV1 } from '@happier-dev/protocol/actions/specs/machineTerminalActionIdsV1';
@@ -1978,7 +1978,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
     const prepareReviewCountCodec = foreignGuest && binding.target.kind === 'session'
         && isReviewCountInvocation(binding.actionId, params.input);
     const prepareReviewDiscoveryCodec = foreignGuest && custody.accessClass === 'restricted'
-        && isSessionReviewEngineDiscoveryTargetV1(binding.actionId, binding.target);
+        && binding.actionId === REVIEW_ENGINES_LIST_ACTION_ID_V1;
     const prepareManagedControllerCodec = prepareSessionShellCodec || prepareReviewCountCodec || prepareReviewDiscoveryCodec || encryptedRestrictedSpawn || encryptedReviewStart || encryptedScopedRunCandidate
         || restrictedWorkflowCandidate && custody.accountMode === 'e2ee' || Boolean(telemetryRead) || foreignGuest && isManagedControllerCodecActionV1({ actionId: binding.actionId,
         managedAdmission: projectExternalActionManagedAdmissionV1(binding.actionId, params.input) })
@@ -4384,7 +4384,8 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
     let row = currentOwnRow ?? homeRead?.row ?? null;
     const machineAccess = row?.access;
     if (machineAccess && row?.accessClass === undefined
-        && (directMachineRunOrReview || (machineAccess.custodian.accountId === account.accountId ? isDeploymentCarrierRead || pressedWorkflow : needsAccessClass))
+        && (directMachineRunOrReview || (machineAccess.custodian.accountId === account.accountId ? isDeploymentCarrierRead || pressedWorkflow
+            : needsAccessClass || params.actionId === REVIEW_ENGINES_LIST_ACTION_ID_V1))
         && getCachedServerFeaturesSnapshot({ serverId: account.serverId })?.status !== 'ready') {
         const features = await withActionAccountRequestSignal(account, params.signal, signal =>
             getServerFeaturesSnapshot({ serverId: account.serverId, signal }));
@@ -4444,7 +4445,7 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
     const reviewCountSession = foreignCustody && params.reviewCountSessionId && isReviewCountInvocation(params.actionId, params.input)
         ? { kind: 'session' as const, sessionId: params.reviewCountSessionId } : undefined;
     if (reviewCountSession) target = reviewCountSession;
-    const reviewDiscovery = projectRestrictedReviewEngineDiscoveryV1({ actionId: params.actionId, input: params.input,
+    const reviewDiscovery = projectRestrictedReviewEngineDiscoveryV1({ actionId: params.actionId, input: params.input, target,
         sessionId: params.reviewEngineDiscoverySessionId, foreign: foreignCustody, accessClass: custody?.accessClass });
     if (reviewDiscovery) {
         target = reviewDiscovery.target;

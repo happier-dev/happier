@@ -6,6 +6,7 @@ import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecut
 import type { ExternalActionRequestEnvelope, ExternalActionTargetV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { REVIEW_IMPORT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { MACHINE_ACCESS_CLASS_HTTP_HEADER_V1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { createSessionFilesViewFixture, installSessionFilesViewBoundaries, prepareSessionFilesViewTestkit } from '@/components/sessions/files/views/sessionFilesViewTestkit';
 import { createPlainSessionByIdResponseFixture } from '@/dev/testkit/fixtures/sessionFixtures';
@@ -26,6 +27,7 @@ describe('daemon-owned Review engine inventory', () => {
         { detached: false, cold: true, guestAccess: undefined },
         { detached: false, cold: false, guestAccess: 'full' as const },
         { detached: false, cold: false, guestAccess: 'restricted' as const },
+        { detached: true, cold: false, guestAccess: 'restricted' as const },
     ])('reads the right inventory on the captured Machine (detached=$detached, cold=$cold, guest=$guestAccess)',
         async ({ detached, cold, guestAccess }) => {
         const requests: unknown[] = [];
@@ -99,10 +101,16 @@ describe('daemon-owned Review engine inventory', () => {
             if (new URL(String(url)).pathname === ACP_CATALOG_ROWS_ROUTE_V1) return Response.json(AcpCatalogRowReadResponseV1Schema.parse({
                 status: 'present', revision: 1, content: { t: 'plain', v: { v: 1, definitions: [] } },
             }));
-            return await inventoryBoundary.handle(new URL(String(url)), init) ?? Response.json({}, { status: 404 });
+            const response = await inventoryBoundary.handle(new URL(String(url)), init) ?? Response.json({}, { status: 404 });
+            // Like the Home, name the access class and the start only to a request that asks for them.
+            return guestAccess !== 'restricted' || new URL(String(url)).pathname !== '/v1/machines/read-batch'
+                || new Headers(init?.headers).get(MACHINE_ACCESS_CLASS_HTTP_HEADER_V1) === '1' ? response
+                : Response.json(JSON.parse(await response.text(), (key, value: unknown) =>
+                    key === 'accessClass' || key === 'sessionStart' ? undefined : value), { status: response.status });
         });
         fixture = await createSessionFilesViewFixture({ rootPath: '/repo',
             credentials: { token: createAccountTokenForTests('alice', { currentAccount: true }) }, serverIdentityId: 'srv_review_inventory',
+            featureOverrides: { features: { machines: { enabled: true, accessClassRead: { enabled: true } } } },
             machine: createMachineFixture({ id: 'm1', kind: 'persistent', revokedAt: null, replacedByMachineId: null,
                 installationId: 'test-installation', storageMode: 'plain', access: inventoryBoundary.machine.access,
                 ...(guestAccess ? { accessClass: guestAccess } : {}) }),
@@ -123,12 +131,17 @@ describe('daemon-owned Review engine inventory', () => {
             ...(detached ? { machineId: 'm1' } : {}), ...(guestAccess === 'full' ? { includeDisabled: true } : {}),
             serverId: fixture.home.id, scope: 'paths' as const };
         const executor = createDefaultActionExecutor({ resolveServerIdForSessionId: () => fixture.home.id });
+        if (guestAccess === 'restricted') {
+            // The first read after a cold start: the App has not loaded what this Home offers yet.
+            const { deleteServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+            deleteServerFeaturesSnapshot({ serverId: fixture.home.id });
+        }
         const inventory = await executor.execute('review.engines.list', inventoryInput, { serverId: fixture.home.id });
         expect(inventory, JSON.stringify(inventory))
             .toMatchObject({ ok: true, result: { sessionId: detached ? null : 's1', items: expectedItems } });
         const restricted = guestAccess === 'restricted';
-        const target = restricted ? { kind: 'session', sessionId: 's1' } : { kind: 'machine', machineId: 'm1' };
-        const forwardedInput = { sessionId: restricted ? 's1' : null, ...(restricted ? {} : { machineId: 'm1' }),
+        const target = restricted && !detached ? { kind: 'session', sessionId: 's1' } : { kind: 'machine', machineId: 'm1' };
+        const forwardedInput = { sessionId: restricted && !detached ? 's1' : null, ...(restricted && !detached ? {} : { machineId: 'm1' }),
             ...(guestAccess === 'full' ? { includeDisabled: true } : {}), scope: 'paths' };
         expect(requests).toEqual([expect.objectContaining({ target, input: forwardedInput })]);
         const selected = await executor.execute('review.engines.list', { ...inventoryInput, profileSelections }, {

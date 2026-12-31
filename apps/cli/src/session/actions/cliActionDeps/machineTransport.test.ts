@@ -362,7 +362,9 @@ it.each([
   { accessClass: 'full', custodianAccountId: 'requester', role: 'manage' },
   { accessClass: 'full', custodianAccountId: 'owner', role: 'use' },
   { accessClass: 'restricted', custodianAccountId: 'owner', role: 'use' },
-] as const)('reads an attached Review inventory with $accessClass access on $custodianAccountId’s computer', async ({ accessClass, custodianAccountId, role }) => {
+  { accessClass: 'restricted', custodianAccountId: 'owner', role: 'use', detached: true },
+] as const)('reads a Review inventory with $accessClass access on $custodianAccountId’s computer (without a Session: $detached)', async ({ accessClass, custodianAccountId, role, ...start }) => {
+  const detached = 'detached' in start;
   const { REVIEW_ENGINES_LIST_ACTION_ID_V1: actionId } = await import('@happier-dev/protocol/actions/actionIds');
   const { ExternalActionRequestEnvelopeSchema, prepareExternalActionResponseEnvelopeV1 } = await import('@happier-dev/protocol/actions/externalActionApi');
   const { openExternalActionRequestV2, prepareExternalActionResponseV2, projectExternalActionEncryptionBindingV2 } = await import('@happier-dev/protocol/actions/externalActionEncryption');
@@ -376,8 +378,8 @@ it.each([
     provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
   const installation = nacl.sign.keyPair();
   const restricted = accessClass === 'restricted';
-  const target = restricted ? { kind: 'session' as const, sessionId } : { kind: 'machine' as const, machineId };
-  const expectedInput = restricted ? { sessionId } : { sessionId: null, machineId };
+  const target = restricted && !detached ? { kind: 'session' as const, sessionId } : { kind: 'machine' as const, machineId };
+  const expectedInput = restricted && !detached ? { sessionId } : { sessionId: null, machineId };
   const execution = { ok: true as const, result: { items: [] } };
   const dispatches: unknown[] = [];
   vi.spyOn(axios, 'get').mockImplementation(async url => {
@@ -431,8 +433,12 @@ it.each([
   const deps = createCliActionInventoryDeps({ token, mode: 'plain', ctx: null, sessionId,
     readCurrentSessionMetadata: async () => ({ machineId }),
     dispatchOriginalAccountMachineAction: transport.dispatchOriginalAccountMachineAction });
-  const inventory = await deps.reviewEnginesList!({ sessionId }, { surface: 'cli', authority: 'present_user' });
-  expect(inventory).toEqual({ items: [] });
+  if (detached) {
+    expect(await transport.dispatchOriginalAccountMachineAction({ actionId, machineId, input: expectedInput,
+      context: { surface: 'cli', authority: 'present_user', serverId: 'home', serverIdentityId, actionRequestId: 'reviewers' } })).toEqual(execution);
+  } else {
+    expect(await deps.reviewEnginesList!({ sessionId }, { surface: 'cli', authority: 'present_user' })).toEqual({ items: [] });
+  }
   expect(dispatches).toEqual([expect.objectContaining(expectedInput)]);
 });
 

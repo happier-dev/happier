@@ -24,7 +24,7 @@ import type { ExternalActionIssuerRefusal } from './externalActionIssuerRefusal'
 import { INTERNAL_TASK_LIST_ACTION_ID_V1, INTERNAL_TASK_READ_ACTION_ID_V1, TRIAGE_INTERNAL_TASK_GET_ACTION_LOCAL_ID_V1 } from '@happier-dev/protocol/actions/internalTaskActionIdsV1';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { PULL_REQUEST_REVIEW_TRIAGE_ACTION_IDS } from '@happier-dev/protocol/workflows/workflowEffectActionIdsV1';
-import { ACTION_INVOKE_ACTION_ID_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, SESSION_RUNTIME_REFRESH_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, isKeptRunContinuationActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, REVIEW_ENGINES_LIST_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, SESSION_RUNTIME_REFRESH_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, isKeptRunContinuationActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { WorkflowRunStartRequestV1Schema, projectWorkflowRequesterConfirmationInputV1, readWorkflowFullReplayRequestV1, readWorkflowRunMaterializationSourceV1, readWorkflowStartRunsV1, readWorkflowStartSourceRunIdV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { readRestrictedWorkflowActionRefusalV1, readRestrictedWorkflowRunStepActionIdsV1, readWorkflowRunApprovalProfileIdsV1, readWorkflowRunLaunchSelectionsV1, readWorkflowRunSignInNeedsV1, readWorkflowReplaySignInChoicesV1, readWorkflowStartLaunchChoicesV1 } from '@happier-dev/protocol/workflows/workflowRunLaunchProfilesV1';
 import { projectRunStartEnvironmentSelectorV1, sealWorkflowStartEnvironmentsV1, withWorkflowRunPermissionDefaultsV1, type RunStartEnvironmentV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
@@ -2615,12 +2615,14 @@ async function prepareOriginalAccountAction(
   const attachedReview = input.actionId === REVIEW_START_ACTION_ID_V1 && typeof requestedParent === 'string'
     && foreign && !workflow && !scopedController && !input.startsWithoutSignIn && !automationCeiling
     && !input.executeOnRequester && !input.invocation?.reviewedParent && input.credentials.credentialProvenance !== 'api_token';
-  const discoveryInstallation = (input.reviewEngineDiscoverySessionId || attachedReview) && input.serverIdentityId && foreign && machine?.access
+  const discoveryInstallation = (input.reviewEngineDiscoverySessionId || attachedReview
+    || actionId === REVIEW_ENGINES_LIST_ACTION_ID_V1 && !workflow && kind !== 'api_token')
+    && input.serverIdentityId && foreign && machine?.access
     ? await readInstalledMachine(machine) : undefined;
   const fullAttachedReview = attachedReview && bringsPersonSignInToFullMachineV1({ actionId: input.actionId, input: input.input,
     accessClass: discoveryInstallation?.accessClass, credential: authentication.data.kind,
     authority: input.authority ?? input.invocation?.authority, caller: input.invocation?.caller, surface: input.invocation?.surface ?? 'cli' });
-  const reviewDiscovery = projectRestrictedReviewEngineDiscoveryV1({ actionId, input: input.input,
+  const reviewDiscovery = projectRestrictedReviewEngineDiscoveryV1({ actionId, input: input.input, target: input.target,
     sessionId: input.reviewEngineDiscoverySessionId, foreign, accessClass: discoveryInstallation?.accessClass });
   if (reviewDiscovery) input = { ...input, ...reviewDiscovery, executeOnRequester: undefined };
   const controllerMaterial = (telemetryRead || encryptedRestrictedSpawn || encryptedReview || encryptedScopedRun || reviewDiscovery || foreign

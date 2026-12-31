@@ -13632,7 +13632,9 @@ also accept `sessionId:null` with an exact Machine target. The options Action
 carries these selector facts in `draftInput`, not its Session-only outer selector.
 Discovery uses the captured Home/Account catalog and that Machine's current
 projection; an active
-Session or Home cannot supply a detached target. Omitting `sessionId` retains
+Session or Home cannot supply a detached target. On another person's Restricted
+computer it lists what is installed there: the request carries no sign-in, and the
+owner's Account settings aren't read. Omitting `sessionId` retains
 the existing contextual Session selection. CLI/PAT dispatch honors detached
 Machine placement rather than a contextual Session, and the UI checks Account
 currentness after the awaited inventory read. Detached discovery does not enable

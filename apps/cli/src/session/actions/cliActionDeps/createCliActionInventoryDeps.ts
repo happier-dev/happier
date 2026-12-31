@@ -38,6 +38,7 @@ import type { ProbedAgentConfigOptionsResult } from '@/capabilities/probes/agent
 import type { resolveAvailableAccountSettings } from '@/settings/accountSettings/resolveAvailableAccountSettings';
 import type { AcpCatalogSnapshotV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { isScopedReviewStartBindingV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { isScopedReviewEngineDiscoveryBindingV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { readForeignOwnSessionReviewEngineDiscoveryTargetV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import type { AcpCatalogUnavailableError, requireReadyAcpCatalog } from '@/agent/acp/catalog/configured/resolveBackend';
 import type { refreshActiveAcpCatalog } from '@/agent/acp/catalog/hydrateAcpCatalog';
@@ -742,7 +743,7 @@ export function createCliActionInventoryDeps(params: Readonly<{
         }
       }
       const binding = context.externalActionExecutionAuthorization?.binding;
-      const scoped = binding && (isScopedReviewStartBindingV1(binding) || readForeignOwnSessionReviewEngineDiscoveryTargetV1(binding));
+      const scoped = binding && (isScopedReviewStartBindingV1(binding) || isScopedReviewEngineDiscoveryBindingV1(binding) || readForeignOwnSessionReviewEngineDiscoveryTargetV1(binding));
       // Scoped discovery can use the installed engine declarations without opening the custodian's Account.
       const ownReviewCredentials = isProvenLimitedTokenReview(context.externalActionExecutionAuthorization, REVIEW_START_ACTION_ID_V1)
         ? params.installedCredentials : undefined;

@@ -62,7 +62,7 @@ import { RequesterBootstrapPublicKeyV1Schema, SessionRequesterBootstrapCredentia
 import { ExternalActionPrivateRequesterCallerV1Schema, ExternalActionRequesterInvocationBaseV1Schema } from './externalActionRequesterInvocationBaseV1.js';
 import { PrivateMountedSelectedActionInputV1Schema } from '../../plugins/ui/selectedActionInput.js';
 import { isSessionPresetMadeByHomeV1 } from '../../auth/apiTokenGrantSchemaV1.js';
-import { isDelegatedPresetStartV1, isPlainRestrictedBackgroundStartBindingV1, readRestrictedRequesterAccountRefusalV1 } from '../../auth/restrictedMachineCredentialScope.js';
+import { isDelegatedPresetStartV1, isPlainRestrictedBackgroundStartBindingV1, isScopedReviewEngineDiscoveryBindingV1, readRestrictedRequesterAccountRefusalV1 } from '../../auth/restrictedMachineCredentialScope.js';
 import { SelectedProviderConnectionV1Schema } from '../../providers/connections/selectedConnectionV1.js';
 import { CallerInputConstraintsV1Schema } from '../../auth/callerInputConstraintsV1.js';
 import { AgentPermissionIntentV1Schema, parseAgentPermissionIntentV1Alias } from '../../runtime/permissionIntentV1.js';
@@ -1231,7 +1231,7 @@ export function isManagedControllerCodecRootV1(binding: ExternalActionExecutionA
   return isPlainRestrictedBackgroundStartBindingV1(binding) || binding.restrictedSessionSpawnCodec === true || binding.restrictedReviewStartCodec === true || binding.telemetryCollectorCodec === true
     || (isRestrictedWorkflowStartBindingV1(binding) || isScopedDetachedRunBindingV1(binding)) && binding.accountEncryptionMode === 'e2ee'
     || binding.requesterOperationRead === true || isDelegatedPresetStartV1(binding) || isRestrictedDeploymentCarrierCodecV1(binding)
-    || readSessionTargetForInstalledControllerCodecV1(binding) !== undefined
+    || readSessionTargetForInstalledControllerCodecV1(binding) !== undefined || isScopedReviewEngineDiscoveryBindingV1(binding)
     || isManagedControllerCodecActionV1(binding)
     && ('authentication' in binding || isReviewedMachineSetupCodecV1(binding));
 }

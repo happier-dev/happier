@@ -22,6 +22,19 @@ describe('a person\'s sign-in on a Machine that runs their work without it', () 
     expect(refusal && isActionRefusedWithoutRequesterSignInV1(refusal)).toBe(true);
   });
 
+  it('lets a person see which reviewers a Restricted computer offers before a Review without a Session, never with their sign-in', () => {
+    const list = { restrictedTarget: true, authentication: { kind: 'account' }, accountEncryptionMode: 'plain',
+      accountId: 'member', custodianAccountId: 'owner', actionId: 'review.engines.list',
+      machineId: 'shared', target: { kind: 'machine', machineId: 'shared' } } as const;
+    expect(readRestrictedRequesterAccountRefusalV1(list, 'forwarded_context')).toBeNull();
+    expect(readRestrictedRequesterAccountRefusalV1({ ...list, accountEncryptionMode: 'e2ee' }, 'forwarded_context')).toBeNull();
+    expect(readRestrictedRequesterAccountRefusalV1(list, 'account_credentials')).not.toBeNull();
+    for (const refused of [{ ...list, target: { kind: 'machine', machineId: 'another' } } as const,
+      { ...list, actionId: 'agents.models.list' }]) {
+      expect(readRestrictedRequesterAccountRefusalV1(refused, 'forwarded_context')).not.toBeNull();
+    }
+  });
+
   const managed = (actionId: string, authority?: 'creator_recovery') => ({ restrictedTarget: true, authentication: { kind: 'account' },
     accountId: 'member', custodianAccountId: 'owner', actionId,
     managedAdmission: { actionId, ...(authority ? { authority } : {}) } }) as const;

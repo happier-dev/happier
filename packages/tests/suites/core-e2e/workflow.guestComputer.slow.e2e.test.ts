@@ -2082,6 +2082,37 @@ it.each(accountCliGuestJourneys)('starts and reopens a Full guest Workflow and R
   }
 }, 600_000);
 
+it.each(modes)("shows a guest who can review on a Restricted computer (%s)", async mode => {
+  const { owner, guest, stranger } = people[mode];
+  const { ReviewEngineInventorySchema } = await import('@happier-dev/protocol/reviews/reviewEngines');
+  const fake = await createIsolatedFakeClaudeControlShim({
+    testDir: join(testDir, `restricted-guest-review-${mode}`), scenario: 'echo-user-text',
+    captureEnvironmentKeys: [], logFullStdin: true, keepLaunchConfigDir: true,
+  });
+  const machine = await fixture.enrollDaemon(owner, { env: { ...FEATURES, HAPPIER_CLAUDE_PATH: fake.executablePath } });
+  await initGitRepo({ repoDir: machine.workspaceDir });
+  await accept(owner, 'machines.access.grant.set', {
+    ...machine.target, level: 'view', accessClass: 'restricted', principal: { kind: 'account', accountId: accountIdOf(guest) },
+  });
+  if (mode === 'encrypted') expect(await accept(owner, 'machines.access.prepareKeys', machine.target)).toEqual({ kind: 'prepared' });
+  const { machineId } = machine.target;
+  const placement = {
+    executionRunTargetMachineId: machineId,
+    externalActionTarget: { kind: 'machine', machineId, project: { machineId, directory: machine.workspaceDir } },
+  } as const;
+  const list = { sessionId: null, machineId, includeDisabled: true, scope: 'repository' };
+  const cli = await guest.actionsFromAccountCli();
+  const listed = {
+    app: await guest.withPersonActionClient(execute => execute('review.engines.list', list, placement)),
+    cli: await cli.execute('review.engines.list', list, placement),
+  };
+  for (const [surface, result] of Object.entries(listed)) {
+    expect.soft(result, `${surface}: ${JSON.stringify(result)}`).toMatchObject({ ok: true });
+    if (result.ok) expect(ReviewEngineInventorySchema.parse(result.result).items).toContainEqual(expect.objectContaining({ engineId: 'claude', enabled: true }));
+  }
+  expect(await stranger.executeAsPerson('review.engines.list', list, placement)).toMatchObject({ ok: false });
+}, 600_000);
+
 it('starts and reopens encrypted Reviews on a computer shared with Full access from App and CLI', async () => {
   const { owner, guest, stranger } = people.encrypted;
   const { initGitRepo } = await import('../../src/testkit/uiE2e/gitRepoFixtures');
