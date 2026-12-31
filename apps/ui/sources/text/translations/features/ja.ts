@@ -11910,6 +11910,8 @@ const githubAccessWords: Pick<Readonly<Record<IdentityAdministrationLanguage, Gi
 
 const oidcEditorWords: Pick<Readonly<Record<IdentityAdministrationLanguage, OidcEditorWords>>, "ja"> = { ja: {
         oidcPreviousCredentialWithdrawalUnconfirmed: 'プロバイダーを保存しました。以前の認証情報がまだ使える可能性があります。ID プロバイダーで失効させてください。',
+        oidcSecretAgainForRules: 'このルールを保存するには、クライアントシークレットをもう一度入力してください。',
+        oidcSecretAgainForSettings: 'サインイン設定を変更する場合は、クライアントシークレットをもう一度入力してください。変更しない場合は空欄のままにします。',
         clientAuthenticationMethod: 'クライアント認証', clientSecretPost: 'POST 本文', clientSecretBasic: 'HTTP Basic', storeRefreshToken: '更新トークンを保存', buttonColor: 'サインインボタンの色', iconHint: 'サインインアイコン',
         allowRulesHint: '1 行に 1 つの値を入力します。空欄の場合は制限しません。', brandingHint: '既定のサインイン表示を使う場合は空欄にします。', invalidScopes: '要求するスコープに openid を含めてください。', refreshFailed: 'この接続を更新できませんでした', refreshFailedHint: '編集内容は保持されています。Home の変更を確認するには再試行してください。',
         oidcValidationUnavailable: "このサインインプロバイダーは現在検証できません。",

@@ -11963,6 +11963,8 @@ const githubAccessWords: Pick<Readonly<Record<IdentityAdministrationLanguage, Gi
 
 const oidcEditorWords: Pick<Readonly<Record<IdentityAdministrationLanguage, OidcEditorWords>>, "it"> = { it: {
         oidcPreviousCredentialWithdrawalUnconfirmed: 'Provider salvato. La credenziale precedente potrebbe ancora funzionare. Revocala presso il tuo provider di identità.',
+        oidcSecretAgainForRules: 'Inserisci di nuovo il segreto client per salvare queste regole.',
+        oidcSecretAgainForSettings: 'Inserisci di nuovo il segreto client se modifichi le impostazioni di accesso. Altrimenti lascia vuoto.',
         clientAuthenticationMethod: 'Autenticazione del client', clientSecretPost: 'Corpo POST', clientSecretBasic: 'HTTP Basic', storeRefreshToken: 'Conserva il token di rinnovo', buttonColor: 'Colore del pulsante di accesso', iconHint: 'Icona di accesso',
         allowRulesHint: 'Inserisci un valore per riga. Lascia vuoto per non applicare restrizioni.', brandingHint: 'Lascia vuoto per usare l’aspetto di accesso predefinito.', invalidScopes: 'Includi openid negli ambiti richiesti.', refreshFailed: 'Impossibile aggiornare questa connessione', refreshFailedHint: 'Le tue modifiche sono conservate. Riprova per controllare le modifiche sul Home.',
         oidcValidationUnavailable: "Questo provider di accesso non è disponibile per la verifica.",

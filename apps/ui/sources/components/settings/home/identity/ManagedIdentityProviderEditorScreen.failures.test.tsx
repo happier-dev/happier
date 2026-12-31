@@ -236,6 +236,8 @@ describe('managed provider failures through the real Action client', () => {
             scope={{ serverId, accountId: 'account-1' }} owner={owner}
             provider={current} mutationsAvailable onSaved={onSaved}
         />);
+        expect(screen.getTextContent()).toContain('identityAdministration.oidcSecretAgainForSettings');
+        expect(screen.getTextContent()).not.toContain('identityAdministration.secretRetain');
         const reentered = 'new-issuer-secret';
         await act(async () => {
             screen.changeTextByTestId('identity-provider-client-id', 'changed-client');

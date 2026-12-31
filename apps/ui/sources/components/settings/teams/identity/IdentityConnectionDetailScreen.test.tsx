@@ -171,6 +171,7 @@ describe('IdentityConnectionDetailScreen test return', () => {
             expect(Modal.prompt).toHaveBeenCalledWith(t('identityAdministration.clientSecret'),
                 expect.stringContaining(provider.config.issuer), expect.objectContaining({ inputType: 'secure-text' }));
             expect(vi.mocked(Modal.prompt).mock.calls[0]?.[1]).toContain(provider.config.clientId);
+            expect(vi.mocked(Modal.prompt).mock.calls[0]?.[1]).toContain(t('identityAdministration.oidcSecretAgainForRules'));
             expect(harness.requestsFor(providerUpdate)).toHaveLength(0);
             expect(harness.requestsFor(HOME_BROKER_ENTRIES_PATH_V1)).toHaveLength(0);
             expect(screen.findByTestId('identity-settings-allowed-domains')?.props.value).toBe('other.test');

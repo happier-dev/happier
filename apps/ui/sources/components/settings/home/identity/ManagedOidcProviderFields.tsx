@@ -24,6 +24,8 @@ export const ManagedOidcProviderFields = React.memo(function ManagedOidcProvider
     draft: ManagedOidcProviderDraft;
     ownerKind?: 'home' | 'team';
     isEdit: boolean;
+    /** Saving changed sign-in settings needs the client secret typed again. */
+    secretAgain?: boolean;
     advanced: boolean;
     editable: boolean;
     onAdvancedChange: (advanced: boolean) => void;
@@ -45,7 +47,7 @@ export const ManagedOidcProviderFields = React.memo(function ManagedOidcProvider
             {field('displayName', 'name')}
             {field('issuer', 'issuer')}
             {field('clientId', 'client-id')}
-            {field('clientSecret', 'client-secret', { secureTextEntry: true, autoComplete: 'off' }, props.isEdit ? t('identityAdministration.secretRetain') : undefined)}
+            {field('clientSecret', 'client-secret', { secureTextEntry: true, autoComplete: 'off' }, props.isEdit ? t(props.secretAgain ? 'identityAdministration.oidcSecretAgainForSettings' : 'identityAdministration.secretRetain') : undefined)}
         </ItemGroup></SettingSection>
         <SettingSection section={settings.sectionRefs.advanced}><ItemGroup>
             <ExpandableItem expanded={props.advanced} onExpandedChange={props.onAdvancedChange} header={({ headerProps }) => <Item onPress={headerProps.onPress} accessibilityRole={headerProps.accessibilityRole} accessibilityExpanded={headerProps.accessibilityState.expanded} testID={`${prefix}-advanced-toggle`} title={t(props.advanced ? 'identityAdministration.hideAdvanced' : 'identityAdministration.advanced')} showChevron={false} />}>

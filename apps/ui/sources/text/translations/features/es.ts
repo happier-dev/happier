@@ -11850,6 +11850,8 @@ const githubAccessWords: Pick<Readonly<Record<IdentityAdministrationLanguage, Gi
 
 const oidcEditorWords: Pick<Readonly<Record<IdentityAdministrationLanguage, OidcEditorWords>>, "es"> = { es: {
         oidcPreviousCredentialWithdrawalUnconfirmed: 'Proveedor guardado. Es posible que la credencial anterior siga funcionando. Revócala en tu proveedor de identidad.',
+        oidcSecretAgainForRules: 'Vuelve a introducir el secreto del cliente para guardar estas reglas.',
+        oidcSecretAgainForSettings: 'Vuelve a introducir el secreto del cliente si cambias los ajustes de inicio de sesión. Si no, déjalo vacío.',
         clientAuthenticationMethod: 'Autenticación del cliente', clientSecretPost: 'Cuerpo POST', clientSecretBasic: 'HTTP Basic', storeRefreshToken: 'Guardar token de renovación', buttonColor: 'Color del botón de acceso', iconHint: 'Icono de acceso',
         allowRulesHint: 'Introduce un valor por línea. Déjalo vacío para no restringir.', brandingHint: 'Déjalo vacío para usar la apariencia de acceso predeterminada.', invalidScopes: 'Incluye openid en los ámbitos solicitados.', refreshFailed: 'No se pudo actualizar esta conexión', refreshFailedHint: 'Tus cambios se conservan. Reintenta para comprobar los cambios en el Home.',
         oidcValidationUnavailable: "Este proveedor de inicio de sesión no está disponible para su validación.",

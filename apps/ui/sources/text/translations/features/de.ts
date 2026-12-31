@@ -11964,6 +11964,8 @@ const githubAccessWords: Pick<Readonly<Record<IdentityAdministrationLanguage, Gi
 
 const oidcEditorWords: Pick<Readonly<Record<IdentityAdministrationLanguage, OidcEditorWords>>, "de"> = { de: {
         oidcPreviousCredentialWithdrawalUnconfirmed: 'Anbieter gespeichert. Die bisherigen Zugangsdaten funktionieren möglicherweise weiterhin. Widerrufe sie bei deinem Identitätsanbieter.',
+        oidcSecretAgainForRules: 'Gib das Client-Secret erneut ein, um diese Regeln zu speichern.',
+        oidcSecretAgainForSettings: 'Gib das Client-Secret erneut ein, wenn du die Anmeldeeinstellungen änderst. Sonst leer lassen.',
         clientAuthenticationMethod: 'Client-Authentifizierung', clientSecretPost: 'POST-Nachrichtentext', clientSecretBasic: 'HTTP Basic', storeRefreshToken: 'Aktualisierungstoken speichern', buttonColor: 'Farbe der Anmeldeschaltfläche', iconHint: 'Anmeldesymbol',
         allowRulesHint: 'Einen Wert pro Zeile eingeben. Leer lassen für keine Einschränkung.', brandingHint: 'Leer lassen, um die Standarddarstellung zu verwenden.', invalidScopes: 'Nimm openid in die angeforderten Bereiche auf.', refreshFailed: 'Diese Verbindung konnte nicht aktualisiert werden', refreshFailedHint: 'Deine Änderungen bleiben erhalten. Versuche erneut, Änderungen auf dem Home abzurufen.',
         oidcValidationUnavailable: "Dieser Anmeldeanbieter kann derzeit nicht überprüft werden.",

@@ -11985,6 +11985,8 @@ const githubAccessWords: Pick<Readonly<Record<IdentityAdministrationLanguage, Gi
 
 const oidcEditorWords: Pick<Readonly<Record<IdentityAdministrationLanguage, OidcEditorWords>>, "pl"> = { pl: {
         oidcPreviousCredentialWithdrawalUnconfirmed: 'Dostawca zapisany. Poprzednie dane uwierzytelniające mogą nadal działać. Unieważnij je u dostawcy tożsamości.',
+        oidcSecretAgainForRules: 'Wpisz ponownie sekret klienta, aby zapisać te reguły.',
+        oidcSecretAgainForSettings: 'Wpisz ponownie sekret klienta, jeśli zmieniasz ustawienia logowania. W przeciwnym razie pozostaw puste.',
         clientAuthenticationMethod: 'Uwierzytelnianie klienta', clientSecretPost: 'Treść POST', clientSecretBasic: 'HTTP Basic', storeRefreshToken: 'Przechowuj token odświeżania', buttonColor: 'Kolor przycisku logowania', iconHint: 'Ikona logowania',
         allowRulesHint: 'Wpisz jedną wartość w każdym wierszu. Puste pole oznacza brak ograniczeń.', brandingHint: 'Pozostaw puste, aby użyć domyślnego wyglądu logowania.', invalidScopes: 'Uwzględnij openid w żądanych zakresach.', refreshFailed: 'Nie udało się odświeżyć tego połączenia', refreshFailedHint: 'Twoje zmiany zostały zachowane. Ponów próbę, aby sprawdzić zmiany w Home.',
         oidcValidationUnavailable: "Tego dostawcy logowania nie można teraz zweryfikować.",

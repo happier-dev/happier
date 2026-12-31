@@ -480,6 +480,7 @@ export const IdentityConnectionDetailContent = React.memo(function IdentityConne
                     const entered = await Modal.prompt(
                         t('identityAdministration.clientSecret'),
                         [
+                            t('identityAdministration.oidcSecretAgainForRules'), '',
                             t('identityAdministration.issuer'), signedProvider.config.issuer,
                             t('identityAdministration.clientId'), signedProvider.config.clientId,
                         ].join('\n'),
