@@ -783,6 +783,8 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     if (code === 'unreachable' || (code == null && record.kind === 'unreachable')) return t('errors.networkError');
     if (code === 'invalid_encrypted_envelope' || code === 'plugin_action_input_schema_invalid') return t('common.requestFailed');
     if (code === 'plugin_action_unavailable') return t('ui.pluginUi.actionUnavailable');
+    // The host's own English about a registration never reaches the person; its code says what happened.
+    if (code === 'plugin_activation_failed') return t('pluginSurfaces.originReason.activation_refused');
     if (code === 'native_subagent_unavailable' || code === 'native_subagent_rejected') return t('toolView.outcome.nativeHelperStopUnconfirmed');
     if (code === 'PLUGIN_DAEMON_RUNTIME_UNAVAILABLE') return t('settingsProviders.errors.pluginRuntimeUnavailableDescription');
     if (code === 'preset_limit_reached') return t('machinePresets.limitWaits');

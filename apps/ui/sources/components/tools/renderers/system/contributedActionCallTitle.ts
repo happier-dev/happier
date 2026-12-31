@@ -47,6 +47,12 @@ export function readContributedActionCallTitle(toolName: string, input: unknown)
     return identity ? readTitle(identity) : null;
 }
 
+/** The title its plugin declared for an Action named by its id, or null when the App does not know it. */
+export function readContributedActionTitle(actionId: string): string | null {
+    const identity = parseQualifiedPluginActionId(actionId);
+    return identity ? readTitle(identity) : null;
+}
+
 /** The same title for a mounted row: it changes when the plugin or its translated words arrive. */
 export function useContributedActionCallTitle(toolName: string, input: unknown): string | null {
     const identity = React.useMemo(() => readContributedActionCall(toolName, input), [toolName, input]);

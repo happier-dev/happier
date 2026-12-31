@@ -1037,6 +1037,13 @@ describe('Action failure presentation', () => {
         expect(resolveActionExecutionFailureMessage({ ok: false, errorCode: code, error: code }, 'Save failed')).toBe(t(key));
     });
 
+    it('says a plugin did not start in plain words, never in the host\'s registration sentence', () => {
+        const refused = { ok: false, errorCode: 'plugin_activation_failed',
+            error: 'Plugin happier.example activation is missing registration actions "example.read"' };
+        expect(resolveActionExecutionFailureMessage(refused, 'Fallback')).toBe(t('pluginSurfaces.originReason.activation_refused'));
+        expect(resolveActionExecutionFailureMessage({ ...refused, message: 'Add a key first.' }, 'Fallback')).toBe('Add a key first.');
+    });
+
     it('offers safe repetition for busy reads and idempotent writes without asserting rollback', () => {
         for (const errorCode of ['database_transaction_conflict_exhausted', 'database_transaction_timeout', 'database_connection_unavailable']) {
             expect(resolveActionExecutionErrorMessage({ code: errorCode }, 'Fallback', { safeToRetry: true }))

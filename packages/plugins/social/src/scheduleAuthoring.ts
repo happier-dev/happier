@@ -19,6 +19,7 @@ import {
 } from './scheduleState.js';
 import type { publishInput, SingleScheduleInput, updateInput } from './scheduleInputs.js';
 import { asObject, refusal } from './providers/contract.js';
+import { readableLinks } from './utm.js';
 
 export type ScheduleAuthoringContext = ScheduleAccountContext & {
     invokedAtMs: number;
@@ -55,6 +56,14 @@ export function scheduledWorkflow(accountInput: 'account' | 'contributedAccount'
 }
 const publishScheduledTitle = 'Publish scheduled social post';
 export const publishScheduled = { title: { key: 'plugin.social.workflows.publishScheduled.title', fallback: publishScheduledTitle }, definition: scheduledWorkflow('account') };
+/** What the schedule sends, for the person asked about it: each post's words and the names of its files, told once. */
+function scheduledDisplay(posts: readonly Pick<SavedPostValue, 'parts'>[]) {
+    const words = new Set(posts.map(({ parts }) => parts.map(({ text, article, media }) =>
+        [article?.title, readableLinks(text), ...(media ?? []).map(({ path }) => path.split(/[\\/]/u).pop())].filter(Boolean).join('\n')).join('\n\n')));
+    const description = [...words].join('\n\n');
+    // The display holds 2,000 characters; the whole post stays in Social.
+    return { name: publishScheduledTitle, description: description.length > 2_000 ? `${description.slice(0, 1_998).replace(/[\uD800-\uDBFF]$/, '')}\u2026` : description };
+}
 function scheduledComposeWorkflow(): PluginWorkflowContributionV1['definition'] {
     return {
         version: 1, defaults: {},
@@ -131,7 +140,7 @@ export async function activateSchedule({ saved, pending, mediaHandoffs, schedule
     const result = await services.actions.execute('workflow.trigger.add', {
         // A catalog target shares its input across triggers. Each post freezes its own copy of this definition.
         target: { kind: 'inline', definition: grouped ? scheduledComposeWorkflow() : scheduledWorkflow(inputName) },
-        display: { name: publishScheduledTitle, description: 'Publish an approved post from the Social queue.' },
+        display: scheduledDisplay(drafts.map(({ value }) => value)),
         project, inputs: grouped ? { targets: scheduledTargets } : { scheduledPostId, [inputName]: account },
         ...(siteId === undefined ? {} : { cloudGrowth: { siteId, teamId, jobKind: 'social_publish' as const, scheduledPostId, mediaHandoffs,
             ...(additionalScheduledPostIds.length ? { additionalScheduledPostIds } : {}) } }),

@@ -297,7 +297,10 @@ export function readActionApprovalSubject(input: ActionApprovalPresentationInput
     if (input.actionId === HOME_HUB_LAYOUT_UPDATE_ACTION_ID) return undefined;
     // A new Discussion doesn't exist yet, and those in it are not what it is about.
     if (input.actionId === 'discussion.create') return undefined;
-    const references = describeApprovalActionFields({ ...input, actionArgs: input.actionArgs }).rows.flatMap(row => row.kind === 'value'
+    const { rows } = describeApprovalActionFields({ ...input, actionArgs: input.actionArgs });
+    // A post that goes to several accounts is about none of them alone; Details names each.
+    if (rows.some(row => row.kind === 'value' && row.path === 'inputs.accounts' && (row.entries?.length ?? 0) > 1)) return undefined;
+    const references = rows.flatMap(row => row.kind === 'value'
         ? [...(row.reference ? [row.reference] : []), ...(row.entries?.flatMap(entry => entry.reference ? [entry.reference] : []) ?? [])]
         : []).filter(reference => reference.kind !== 'replacedDefaults' && !(reference.kind === 'approvalProfile' && reference.id === null)); // These name nothing.
     // The catalog row owns naming. The header only names the Action.

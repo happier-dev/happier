@@ -30,3 +30,14 @@ export function tagGrowthLinks(copy: string, { site, network, publicToken }: Gro
 /** Whether published copy carries this publication's own link key, which only tagging puts there. */
 export const hasPublicationLink = (copy: string, publicToken: string) =>
     copy.includes(`${new URLSearchParams({ [ANALYTICS_PUBLICATION_CAMPAIGN_KEY]: publicToken })}`);
+
+const TRACKING = /^(?:utm_\w+|happier_post)=/u;
+
+/** A post's words where they are read, not sent: each link as its address, without the scheme or our tracking. */
+export function readableLinks(text: string): string {
+  return text.replace(/https?:\/\/[^\s<>"]+/gu, link => {
+    const [address = '', query] = link.replace(/^https?:\/\//u, '').split('?', 2);
+    const kept = query?.split('&').filter(pair => !TRACKING.test(pair)).join('&');
+    return `${address.replace(/\/$/u, '')}${kept ? `?${kept}` : ''}`;
+  });
+}

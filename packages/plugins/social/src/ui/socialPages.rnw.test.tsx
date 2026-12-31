@@ -177,6 +177,13 @@ async function mountNative(
 const nativeAccount = { accountId: 'alice', service: { pluginId: 'happier.social', localId: 'x' } };
 const nativeAccounts = { accounts: [{ account: { ref: nativeAccount, displayName: 'Alice', status: 'connected' } }] };
 
+/** Text of their own is folded away in a new post. */
+async function openOverrides() {
+  const toggle = byTestId('social.compose.overrides.toggle');
+  if (!toggle) throw new Error('Missing the switch to text per network');
+  await act(async () => (toggle.matches('button,[role="button"]') ? toggle : toggle.querySelector<HTMLElement>('button,[role="button"]')!).click());
+}
+
 async function enterText(label: string, value: string) {
   const field = [...document.querySelectorAll('textarea,input')].find(field => field.getAttribute('aria-label') === label);
   if (!(field instanceof HTMLTextAreaElement || field instanceof HTMLInputElement)) throw new Error(`Missing input ${label}`);
@@ -582,6 +589,8 @@ describe('Social native surfaces', () => {
     expect.soft(chip?.querySelector('[data-testid="social.network.test-social"]')?.textContent).toBe('Test Social');
 
     await page.press(await page.getByRole('button', { name: 'New post' }));
+    expect(byTestId('social.compose.override.test-social')).toBeNull();
+    await openOverrides();
     const override = byTestId('social.compose.override.test-social');
     expect.soft(override?.querySelector('textarea')?.getAttribute('aria-label')).toBe('Text for Test Social');
     expect(providerReads).toBe(1);
@@ -1434,19 +1443,29 @@ describe('Social native surfaces', () => {
     const scheduledAt = Date.now() + 86_400_000;
     const row = { id: 'cancel-me', account: nativeAccount, scheduledAt, parts: [{ text: 'Cancel this publication' }],
       automation: { automationId: 'schedule', enabled: true, missedSchedules: [] }, outcome: null };
-    const next = { ...row, id: 'keep-me', parts: [{ text: 'Keep this publication' }] };
+    const next = { ...row, id: 'keep-me',
+      parts: [{ text: 'Keep this publication https://fernhill.example/shop?size=2&utm_source=x&happier_post=post.keep' }] };
     let cancelled = false;
     const page = await mountNative(surface, {
       executeAction: ({ action }) => {
         const id = typeof action === 'string' ? action : action.localId;
         if (id === 'connectedServices.accounts.list') return nativeAccounts;
         if (id === SOCIAL_ACTIONS.scheduledList) return { items: cancelled ? [next] : [row, next], nextCursor: null };
-        if (id === SOCIAL_ACTIONS.scheduledCancel) { cancelled = true; return { cancelled: true }; }
+        if (id === SOCIAL_ACTIONS.scheduledCancel) {
+          cancelled = true;
+          return { cancelled: true, automationError: { code: 'approval_required' } };
+        }
         return null;
       },
     }, undefined, undefined, createSurfaceContextFixture({ locale: 'en-US', platform: 'ios' }));
     await page.press(await buttonNamed(page, 'Cancel this publication'));
     await page.press(await page.getByRole('button', { name: 'Cancel post' }));
+    // The post is gone; only switching off its empty schedule still asks, which is not a failure.
+    await vi.waitFor(() => expect(document.body.textContent).toContain('Switching off its empty schedule waits for your approval.'));
+    expect(document.body.textContent).not.toContain('could not be disabled');
+    // A row shows where a link leads, without the tracking the person did not write.
+    expect(document.body.textContent).toContain('Keep this publication fernhill.example/shop?size=2');
+    expect(document.body.textContent).not.toContain('utm_source');
     await page.press(await buttonNamed(page, 'Keep this publication'));
     expect(byTestId('social.post.detail.keep-me')).not.toBeNull();
   });
@@ -1513,6 +1532,9 @@ describe('Social native surfaces', () => {
     const partial = (await page.getAllByRole('button')).find(({ name }) => name?.includes('Original opening'));
     if (!partial) throw new Error('Partial thread is missing');
     await page.press(partial);
+    // The part that went out is named by its words, not by its web address.
+    expect(byTestId('social.published.open.1')?.textContent).toContain('1/2Original opening');
+    expect(document.body.textContent).not.toContain(first.url);
     expect(await page.queryByRole('button', { name: 'Post now' })).toBeUndefined();
     const [postTheRest] = await page.getAllByRole('button', { name: 'Post the rest' });
     await page.press(postTheRest!);
@@ -2467,6 +2489,7 @@ describe('Growth → Social → New post', () => {
     const publish = vi.fn((_account: string, _input: unknown) => ({ status: 'published', posts: [] }));
     const page = await liveComposer(['x', 'bluesky'], publish);
     await enterText('Post text', ' ');
+    await openOverrides();
     await enterText('Text for X', 'Only on X');
     expect(byTestId('social.compose.submit')?.getAttribute('aria-disabled')).toBe('true');
     expect(publish).not.toHaveBeenCalled();
@@ -4519,6 +4542,7 @@ describe('Social surface: drafts', () => {
     await first.press(await first.findByRole('button', { name: 'New post' }));
     await enterText('Post text', 'Lumen ships today.');
     await enterText('Campaign tag', 'lumen');
+    await openOverrides();
     await enterText('Text for LinkedIn', 'Longer for LinkedIn');
     await first.press(await first.getByRole('switch', { name: 'Include alice' }));
     await first.press(await first.getByRole('button', { name: 'Back to posts' }));
@@ -4564,6 +4588,7 @@ describe('Social surface: drafts', () => {
     const first = await account.open();
     await first.press(await first.findByRole('button', { name: 'New post' }));
     await enterText('Post text', 'Shared draft');
+    await openOverrides();
     await enterText('Text for X', 'X default');
     await enterText('Text for LinkedIn', 'LinkedIn default');
     await enterText('Text for X · Personal', 'Personal copy');
@@ -4642,6 +4667,7 @@ describe('Social surface: drafts', () => {
     await account.put({ id: 'd1', text: 'Going out', campaign: 'launch', media: [LAUNCH_CARD], accounts: [alice, bob] }, { expectedRevision: 'absent' });
     const page = await account.open();
     await page.press(await buttonNamed(page, 'Going out'));
+    await openOverrides();
     const editable = () => [...byTestId('social.compose')!.querySelectorAll<HTMLInputElement>('textarea,input')]
       .filter(field => !field.disabled && !field.readOnly).map(field => field.getAttribute('aria-label') ?? '');
     const before = editable();

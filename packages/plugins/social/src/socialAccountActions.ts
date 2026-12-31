@@ -71,7 +71,9 @@ export const socialAccountActions = {
         confirmationWhen: { presentUserUi: false, default: { op: 'not', predicate: { op: 'or', any: [
             { op: 'truthy', path: 'scheduledPostId' }, { op: 'truthy', path: 'targets' },
         ] } } },
-        confirmation: { title: { key: 'plugins.social.text.cancelTheScheduledPostQuestion', fallback: 'Cancel the scheduled post?' } },
+        confirmVerb: { key: 'plugins.social.text.removeScheduledPost', fallback: 'Remove post' },
+        confirmation: { title: { key: 'plugins.social.text.cancelTheScheduledPostQuestion', fallback: 'Remove this post from the schedule?' },
+            body: { key: 'plugins.social.text.cancelTheScheduledPostConsequence', fallback: 'It won\u2019t go out.' } },
         title: { key: 'plugins.social.text.cancelAScheduledSocialPost', fallback: 'Cancel a scheduled social post' },
         inputSchema: defineProtocolObject({ scheduledPostId: text }, closed),
         run: cancelScheduled,

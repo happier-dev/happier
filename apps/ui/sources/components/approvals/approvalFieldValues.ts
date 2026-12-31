@@ -45,6 +45,7 @@ import { describeRoleRunsAs } from '@/components/roles/catalog/rolePresentation'
 import { getPoolStrategyPresentation, resolveRecoveryModeLabel } from '@/sync/domains/connectedServices/connectedServicePoolPolicy';
 import { readActionPolicyAudienceTarget } from '@/components/settings/actions/actionSettingsTargetDefinitions';
 import { getActionTargetApprovalPolicy } from '@/components/settings/actions/actionSettingsTargetApproval';
+import { readContributedActionTitle } from '@/components/tools/renderers/system/contributedActionCallTitle';
 import { formatTriggerSummary } from '@/components/workflows/triggers/formatTriggerSummary';
 import { deploymentBackupCredentialLabel } from '@/components/projects/deployments/deploymentPresentation';
 import { presentDesignBuildReview } from './designBuildReview';
@@ -157,6 +158,10 @@ function workflowTriggerLabels(environmentName?: string | null): WorkflowTrigger
         runsOn: t('workflows.triggers.editor.runsOn'),
         disabled: t('common.disabled'),
         summarize: trigger => formatTriggerSummary(trigger, { eventEnvironmentName: environmentName }),
+        actionTitle: actionId => {
+            const spec = findActionSpec(actionId);
+            return spec ? resolveActionTitle(actionId, spec) : readContributedActionTitle(actionId);
+        },
     };
 }
 

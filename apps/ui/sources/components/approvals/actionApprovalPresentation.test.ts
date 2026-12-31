@@ -129,6 +129,20 @@ describe('the shared Action approval presentation owner', () => {
         expect(presentActionApproval({ actionId, actionArgs, subject: 'Harbour Gateway', gatewayDestination: 'Studio computer' }).summary)
             .toBe('Move Harbour Gateway to Studio computer?');
     });
+    it.each([[1, { kind: 'connectedAccount', id: 'account-1' }], [2, undefined]])('titles a scheduled post for %i account(s) by an account only when it is the one', (count, subject) => {
+        const targets = Array.from({ length: count }, (_, index) => ({ scheduledPostId: `post-${index + 1}`,
+            account: { service: { pluginId: 'acme.example', localId: 'network' }, accountId: `account-${index + 1}` } }));
+        const reference = readActionApprovalSubject({ actionId: 'workflow.trigger.add', actionArgs: {
+            target: { kind: 'inline', definition: { version: 1, defaults: {}, inputs: [{ name: 'targets', valueType: 'json', required: true }],
+                blocks: [{ kind: 'action', id: 'publish', name: 'Publish', actionId: 'acme.example/actions/publish',
+                    input: { targets: { kind: 'input', name: 'targets' } } }] } },
+            display: { name: 'Publish a post', description: 'The roses are open.' }, inputs: { targets },
+            project: { machineId: 'machine-1', directory: '/workspace' },
+            trigger: { kind: 'schedule', enabled: true, schedule: { kind: 'once', scheduledAt: 1795166538066 } },
+        } });
+        expect(reference).toEqual(subject === undefined ? undefined : expect.objectContaining(subject));
+    });
+
     it('names a reviewed document once, in its facts rather than the confirmation title', () => {
         const spec = getActionSpec('artifact.public_link.revoke');
         const actionArgs = spec.inputSchema.parse({ artifactId: 'release-notes', shareId: 'link-1' });

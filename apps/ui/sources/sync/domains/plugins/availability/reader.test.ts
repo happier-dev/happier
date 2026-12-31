@@ -1562,10 +1562,11 @@ describe('Plugin Account Availability reader', () => {
             builtWith: { bundler: 'esbuild', version: '1.0.0' }, executable: { exports: ['activate'] }, hostUiApiRange: '^1.0.0',
         });
         const toneTitle = { key: 'fields.tone', fallback: 'Tone' };
+        const leaveVerb = { key: 'actions.leave', fallback: 'Leave it' };
         const manifest = PluginPortableReleaseManifestV1Schema.parse({
             ...intentRead().release!.normalizedManifest,
             contributes: { actions: [{ id: 'note', title: 'Leave a note', scopes: ['global'], surfaces: ['ui'],
-                placementBindings: ['commandPalette'], dangerLevel: 'safe',
+                placementBindings: ['commandPalette'], dangerLevel: 'safe', confirmVerb: leaveVerb, irreversible: true,
                 execution: { target: 'account', account: { artifactId: artifactGraph.artifactId, exportName: 'activate' } },
                 inputHints: { fields: [{ path: 'tone', title: toneTitle, widget: 'text' }] }, secretInputPaths: ['tone'],
                 inputSchema: { type: 'object', properties: {
@@ -1590,6 +1591,8 @@ describe('Plugin Account Availability reader', () => {
         ]);
         // The App's own confirmation hides these.
         expect(action?.secretInputPaths).toEqual(['tone']);
+        // And names its button as the author did, red when nothing brings the thing back.
+        expect(action).toMatchObject({ confirmVerb: leaveVerb, irreversible: true });
     });
 
     it('resolves Account Action and Resource slots with the same contribution ID on different artifacts', () => {

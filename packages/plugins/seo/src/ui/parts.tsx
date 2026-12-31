@@ -2,7 +2,6 @@
 import {
   Avatar,
   CollectionToolbar,
-  ContentInset,
   HappierBrandMark,
   HappierStatusDot,
   Stack,
@@ -21,19 +20,17 @@ export const SECTION_AIR = { paddingVertical: 12 } as const;
 /** The same content lined up with its section's title. */
 export const SECTION_INSET = { paddingHorizontal: 16, ...SECTION_AIR } as const;
 
-/** A list's filters open from its search field; a condition the list itself fixes is not counted as chosen. */
+/** A list's filters open from its search field; a condition the list itself fixes is not counted as chosen. The list places it (`headerInset`). */
 export function filterHeader(filter: CollectionFilter): NonNullable<CollectionProps<unknown>['header']> {
   return (slots) => (
-    <ContentInset>
-      <CollectionToolbar
-        slots={slots}
-        refine={{
-          label: filter.labels.title,
-          activeCount: filter.model.rows.filter((row) => !filter.lockedFieldIds?.has(row.fieldId)).length,
-          conditions: filter,
-        }}
-      />
-    </ContentInset>
+    <CollectionToolbar
+      slots={slots}
+      refine={{
+        label: filter.labels.title,
+        activeCount: filter.model.rows.filter((row) => !filter.lockedFieldIds?.has(row.fieldId)).length,
+        conditions: filter,
+      }}
+    />
   );
 }
 

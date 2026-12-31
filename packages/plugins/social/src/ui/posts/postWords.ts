@@ -41,6 +41,8 @@ export function networkLabelForAccounts(network: SocialNetwork, accounts: readon
   return accounts.find(account => account.network === network && account.networkLabel !== undefined)?.networkLabel;
 }
 
+export { readableLinks } from '../../utm.js';
+
 export function previewNetwork(network: SocialNetwork): HappierSocialNetwork | undefined {
   return PREVIEW_NETWORKS[network];
 }

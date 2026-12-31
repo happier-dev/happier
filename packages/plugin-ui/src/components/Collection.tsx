@@ -31,6 +31,7 @@ import {
 } from '../environment/context.js';
 import { useContainingHappierMaterialRole, useHappierMaterialColorResolver } from '../presentation/layout/Surface.js';
 import { HappierBodyEdgeContext, HappierColumnEdgeContext, useHappierColumnEdgePx, useHappierColumnEdgeRemainder } from '../presentation/layout/columnEdge.js';
+import { HappierContentInset } from '../presentation/layout/ContentInset.js';
 import { HAPPIER_PAGE_METRICS, isHappierPageRowNarrow, readHappierVisibleLayoutWidth } from '../presentation/layout/pageMetrics.js';
 import { resolveHappierPageTextStyle, resolveHappierTextStepStyle } from '../presentation/layout/pageText.js';
 import { HAPPIER_ROW_TITLE_META_GAP_PX, resolveHappierRowTitleMetaPlacement } from '../presentation/layout/pageRowMetrics.js';
@@ -887,6 +888,11 @@ export type CollectionProps<Item> = HappierCollectionRailSizingProps & Readonly<
    * search then leaves the list pane and stands where the render puts it, at a bounded width.
    */
   header?: ReactNode | ((slots: CollectionHeaderSlots) => ReactNode);
+  /**
+   * The header stands on the page's text edge, and the conditions in force under it with it: for a list under its
+   * section's title. Omitted, the header takes the list's whole width and places its own content.
+   */
+  headerInset?: true;
   /**
    * `across` (default): the header spans both panes. `list`: it stands over the list pane only, so the details beside
    * the list start at the top (a catalog dialog: its search and source lead their own list, lab `m:mcp`).
@@ -4491,6 +4497,16 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
     columnSearchFolded, hasHostSearchToggle, hasSearchProp, searchLabel, searchShown, searchTestId, stableSearchDisclosure,
   ]);
   const largeTitleActions = searchToggle === null && routeActions === null ? undefined : <>{searchToggle}{routeActions}</>;
+  const headerRows = header == null ? null : (
+    <View style={largeTitle !== null || (props.title === undefined && props.pageRoot !== true) ? headerStackStyle : pageHeaderStackStyle}>
+      <CollectionFoldedSearchContext.Provider value={retainSearchAction && !searchShown ? foldedSearch : null}>
+        <CollectionToolbarSearchContext.Provider value={toolbarSearchContextValue}>
+          {header}
+        </CollectionToolbarSearchContext.Provider>
+      </CollectionFoldedSearchContext.Provider>
+      {headerTokenLine}
+    </View>
+  );
   const toolbarHeader = header == null ? header : (
     <PageColumn maxWidthPx={pageColumnMaxWidthPx}>
       <CollectionToolbarCompactContext.Provider value={compactToolbar}>
@@ -4508,14 +4524,7 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
               actions={largeTitleActions}
               testID={props.testID === undefined ? undefined : `${props.testID}:large-title`} />
           )}
-          <View style={largeTitle !== null || (props.title === undefined && props.pageRoot !== true) ? headerStackStyle : pageHeaderStackStyle}>
-            <CollectionFoldedSearchContext.Provider value={retainSearchAction && !searchShown ? foldedSearch : null}>
-              <CollectionToolbarSearchContext.Provider value={toolbarSearchContextValue}>
-                {header}
-              </CollectionToolbarSearchContext.Provider>
-            </CollectionFoldedSearchContext.Provider>
-            {headerTokenLine}
-          </View>
+          {props.headerInset ? <HappierContentInset>{headerRows}</HappierContentInset> : headerRows}
         </CollectionTitleLineLendContext.Provider>
         </CollectionToolbarStatusOutletContext.Provider>
         </CollectionToolbarOverflowContext.Provider>

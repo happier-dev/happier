@@ -364,21 +364,10 @@ export function QueuedPostDetail(
             />
           }
         >
-          {post.attention.published.map((published, index) => (
-            <Item
-              key={published.id}
-              identifier
-              title={published.url}
-              subtitle={t(
-                'plugins.social.detail.partial.part',
-                'Post {index}',
-                { index: index + 1 },
-              )}
-              showChevron
-              onPress={() => intents.openLink(published.url)}
-              testID={`social.detail.published.${published.id}`}
-            />
-          ))}
+          <ReceiptParts grouped urls={post.attention.published.map(({ url }) => url)} parts={post.parts} count={post.parts.length}
+            network={t('plugins.social.published.viewOn', 'View on {network}', {
+              network: networkName(post.account.network, post.account.networkLabel) })}
+            openLink={intents.openLink} />
         </ItemGroup>
       ) : null}
       <Stack gap="small">
@@ -519,7 +508,50 @@ export function SocialDetailScroll(props: Readonly<{ children: ReactNode }>): Re
 }
 
 /** Growth Pack lab `.gp-receipt`. */
-const RECEIPT = { radius: 12, inset: 12, headInset: 10, rowInset: 8, number: 28 } as const;
+const RECEIPT = { radius: 12, inset: 12, groupInset: 16, headInset: 10, rowInset: 8, number: 28 } as const;
+
+/** One line per post of a thread that went out: its place, its words, its picture and its own link. */
+function ReceiptParts(props: Readonly<{
+  urls: readonly string[];
+  parts: readonly SocialPartFacts[];
+  /** How many posts the thread has, also when only some of them are out. */
+  count: number;
+  /** What a press does, for assistive technology ("View on Mastodon"). */
+  network: string;
+  openLink: SocialPostIntents['openLink'];
+  /** The lines stand in a titled group of their own: on its edge, with no divider above the first. */
+  grouped?: boolean;
+}>): ReactElement {
+  const theme = usePluginTheme();
+  const { parts, count } = props;
+  return <>{props.urls.map((url, index) => {
+    const media = parts[index]?.media?.slice(0, 1);
+    return (
+      <HappierPressable
+        key={index}
+        accessibilityRole="link"
+        accessibilityLabel={`${index + 1}/${count} ${parts[index]?.text ?? ''}`}
+        accessibilityHint={props.network}
+        onPress={() => props.openLink(url)}
+        testID={`social.published.open.${index + 1}`}
+        style={(state) => ({ flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 36,
+          paddingHorizontal: props.grouped ? RECEIPT.groupInset : RECEIPT.inset, paddingVertical: RECEIPT.rowInset,
+          ...(index === 0 && props.grouped ? {} : { borderTopWidth: 1, borderTopColor: theme.colors.divider }),
+          ...(state.hovered || state.pressed ? { backgroundColor: theme.colors.control } : {}),
+          ...happierFocusRingStyle({ visible: state.focused, color: theme.colors.focus, placement: 'inset' }) })}
+      >
+        <View style={{ width: RECEIPT.number }}>
+          <Text variant="meta" tone="muted" value={`${index + 1}/${count}`} />
+        </View>
+        <View style={{ flex: 1, minWidth: 0 }}>
+          <Text variant="body" numberOfLines={1} value={parts[index]?.text ?? ''} />
+        </View>
+        {media?.length ? <PostMediaStrip size="receipt" parts={[{ text: '', media }]} /> : null}
+        <Icon name="external" size="small" tone="muted" />
+      </HappierPressable>
+    );
+  })}</>;
+}
 
 /** What went out, from which account and when, and the way to it on its network; a thread names each post's own link. */
 function PostedReceipt(
@@ -555,33 +587,7 @@ function PostedReceipt(
           <Icon name="external" size="small" tone="secondary" />
         </HappierPressable>
       </View>
-      {count > 1 ? post.postUrls.map((url, index) => {
-        const media = post.parts[index]?.media?.slice(0, 1);
-        return (
-          <HappierPressable
-            key={index}
-            accessibilityRole="link"
-            accessibilityLabel={`${index + 1}/${count} ${post.parts[index]?.text ?? ''}`}
-            accessibilityHint={viewOn}
-            onPress={() => props.openLink(url)}
-            testID={`social.published.open.${index + 1}`}
-            style={(state) => ({ flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 36,
-              paddingHorizontal: RECEIPT.inset, paddingVertical: RECEIPT.rowInset,
-              borderTopWidth: 1, borderTopColor: theme.colors.divider,
-              ...(state.hovered || state.pressed ? { backgroundColor: theme.colors.control } : {}),
-              ...happierFocusRingStyle({ visible: state.focused, color: theme.colors.focus, placement: 'inset' }) })}
-          >
-            <View style={{ width: RECEIPT.number }}>
-              <Text variant="meta" tone="muted" value={`${index + 1}/${count}`} />
-            </View>
-            <View style={{ flex: 1, minWidth: 0 }}>
-              <Text variant="body" numberOfLines={1} value={post.parts[index]?.text ?? ''} />
-            </View>
-            {media?.length ? <PostMediaStrip size="receipt" parts={[{ text: '', media }]} /> : null}
-            <Icon name="external" size="small" tone="muted" />
-          </HappierPressable>
-        );
-      }) : null}
+      {count > 1 ? <ReceiptParts urls={post.postUrls} parts={post.parts} count={count} network={viewOn} openLink={props.openLink} /> : null}
     </View>
   );
 }

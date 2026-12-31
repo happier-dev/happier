@@ -1,9 +1,9 @@
 /**
  * Where visits come from: Organic search (Google and Bing, as each engine reports them), AI referrals and Social
- * referrals side by side, then Social referrals by post with Open post. Every number keeps its source; one that a
+ * referrals side by side, then Social referrals by post, each row opening its post. Every number keeps its source; one that a
  * missing plugin or unconnected source cannot supply says so in place and is never drawn as 0.
  */
-import type { ReactNode } from 'react';
+import * as React from 'react';
 import type { SeoFailure } from './useSeoRead.js';
 import { useSeoWords } from './useSeoWords.js';
 import { SECTION_INSET } from './parts.js';
@@ -11,12 +11,18 @@ import { inSentence, type SeoWords } from './words.js';
 import {
   Action,
   Button,
-  Item,
+  Collection,
+  ContentInset,
+  HappierChevron,
   ItemGroup,
   LoadingState,
   Row,
   Stack,
   Text,
+  useHappierCollection,
+  usePluginTheme,
+  type CollectionAnatomy,
+  type CollectionField,
 } from '@happier-dev/plugin-ui';
 import {
   sourceSetup,
@@ -64,7 +70,7 @@ export type SeoReferralsProps = Readonly<{
   onOpenPost: (targetKey: string) => void;
   onAddAnalytics: () => void;
   /** Bots that visited, once Analytics answers for this site. */
-  bots?: ReactNode;
+  bots?: React.ReactNode;
 }>;
 
 function goalLabel(goalEvent: string | null | undefined, one: boolean, { text }: SeoWords) {
@@ -129,9 +135,101 @@ function Column(
   );
 }
 
+const postKey = (post: SeoReferralPost) => post.targetKey ?? 'unlinked';
+
+/** The posts as a table (lab `sposts`): what each brought, and the visits no tagged link accounts for. */
+function ReferralPosts(props: Readonly<{
+  posts: readonly SeoReferralPost[];
+  goalEvent: string | null | undefined;
+  /** Omitted while nothing can open a post. */
+  onOpenPost?: (targetKey: string) => void;
+}>) {
+  const words = useSeoWords();
+  const { text } = words;
+  const { goalEvent, onOpenPost } = props;
+  const theme = usePluginTheme();
+  const model = useHappierCollection({
+    items: props.posts,
+    keyOf: postKey,
+    openKey: null,
+    onOpenChange: (key) => { if (key !== null) onOpenPost?.(key); },
+  });
+  const opens = React.useCallback((post: SeoReferralPost) => onOpenPost !== undefined && post.targetKey !== null, [onOpenPost]);
+  const anatomy = React.useMemo<CollectionAnatomy<SeoReferralPost>>(() => {
+    const title = (post: SeoReferralPost) => post.targetKey ? post.title || text('plugins.seo.ui.socialPost', 'Social post')
+      : text('plugins.seo.ui.notLinkedToAPost', 'Not linked to a post');
+    const visits = (post: SeoReferralPost) => isOne(post.visits)
+      ? text('plugins.seo.ui.visit', '{count} visit', { count: measureText(post.visits, words) })
+      : text('plugins.seo.ui.visits', '{count} visits', { count: measureText(post.visits, words) });
+    const shareText = (post: SeoReferralPost) => {
+      const share = post.signups ? rate(post.signups, post.visits) : null;
+      return share?.kind === 'measured' ? formatPercent(share.value, words.locale) : null;
+    };
+    const figure = (
+      key: string, name: string, priority: number, value: (post: SeoReferralPost) => string,
+      look: (post: SeoReferralPost) => Pick<React.ComponentProps<typeof Text>, 'tone' | 'emphasis'> = () => ({}),
+    ): CollectionField<SeoReferralPost> => ({
+      key, title: name, minWidth: 88, priority, align: 'end',
+      // Visits no link explains stand back as a whole row.
+      render: (post) => <Text variant="body" value={value(post)} {...(post.targetKey === null ? { tone: 'secondary' as const } : look(post))} />,
+    });
+    return {
+      glyph: () => null,
+      loadingGlyph: false,
+      title,
+      titleTruncates: true,
+      titleQuiet: (post) => post.targetKey === null,
+      titleSuffix: (post) => post.targetKey ? post.when : text('plugins.seo.ui.aNetworkSentThemBut', 'A network sent them, but no tagged link says which post'),
+      // Without its columns (a phone) the row says the same figures under its title.
+      byline: (post, layout) => layout?.fieldColumns ? null
+        : [post.when, visits(post), post.signups && goalsText(post.signups, goalEvent, words), post.signups?.kind === 'measured' && post.signups.value > 0 && shareText(post)].filter(Boolean).join(' · '),
+      fields: [
+        figure('visits', text('plugins.seo.ui.visitsColumn', 'Visits'), 3, (post) => measureText(post.visits, words)),
+        // Nothing counts as a sign-up until the site has a goal.
+        ...(props.posts.some((post) => post.signups !== null) ? [
+          figure('signups', goalLabel(goalEvent, false, words), 2, (post) => post.signups ? measureText(post.signups, words) : '\u2014',
+            (post) => post.signups?.kind === 'measured' && post.signups.value > 0 ? { tone: 'success', emphasis: 'semiBold' } : {}),
+          figure('rate', text('plugins.seo.ui.rate', 'Rate'), 1, (post) => shareText(post) ?? '\u2014', () => ({ tone: 'secondary' })),
+        ] : []),
+      ],
+      accessibilityLabel: (post) => [title(post), post.when, visits(post), post.signups && goalsText(post.signups, goalEvent, words)].filter(Boolean).join(', '),
+      accessibilityHint: (post) => opens(post) ? text('plugins.seo.ui.openPost', 'Open post') : undefined,
+      columnTitles: { title: text('plugins.seo.ui.post', 'Post') },
+    };
+  }, [goalEvent, opens, props.posts, text, words]);
+  const useRowActions = React.useCallback((post: SeoReferralPost) => ({
+    accessory: opens(post) ? <HappierChevron direction="right" color={theme.colors.secondaryText} /> : null,
+  }), [opens, theme.colors.secondaryText]);
+  return (
+    <Collection
+      testID="seo-referral-post-table"
+      accessibilityLabel={text('plugins.seo.ui.socialReferralsByPost', 'Social referrals by post')}
+      model={model}
+      anatomy={anatomy}
+      presentation="table"
+      detail="none"
+      minListWidth={480}
+      minDetailWidth={320}
+      preferredListRatio={1}
+      selection={{ isItemActivatable: opens }}
+      useRowActions={useRowActions}
+    />
+  );
+}
+
 export function SeoReferrals(props: SeoReferralsProps) {
   const words = useSeoWords();
   const { text } = words;
+  const table = !props.readingPosts && props.posts?.length ? (
+    <ReferralPosts posts={props.posts} goalEvent={props.goalEvent} {...(props.analyticsMissing ? {} : { onOpenPost: props.onOpenPost })} />
+  ) : null;
+  const goal = props.onChooseGoal ? (
+    <Row align="center" gap="small">
+      {props.goalEvent ? <Text variant="meta" tone="secondary" value={text('plugins.seo.ui.goalEvent', 'Goal event: {goalEvent}', { goalEvent: props.goalEvent })} /> : null}
+      <Button title={props.goalEvent ? text('plugins.seo.ui.changeGoal', 'Change goal') : text('plugins.seo.ui.chooseAGoal', 'Choose a goal')} variant="secondary" size="small"
+        onPress={props.onChooseGoal} />
+    </Row>
+  ) : null;
   return (
     <Stack gap="large" testID="seo-referrals">
       <ItemGroup
@@ -152,6 +250,7 @@ export function SeoReferrals(props: SeoReferralsProps) {
       </ItemGroup>
       {props.analyticsFailure ? <Action.Failure execution={props.analyticsFailure} onRetry={props.retryAnalytics} /> : null}
       {props.bots}
+      <Stack gap="small" testID="seo-referral-posts">
       <ItemGroup
         title={text('plugins.seo.ui.socialReferralsByPost', 'Social referrals by post')}
         description={
@@ -159,20 +258,14 @@ export function SeoReferrals(props: SeoReferralsProps) {
             ? sourceSetup(text).analytics.line
             : text('plugins.seo.ui.visitsAndConversionsThatStarted', 'Visits and conversions that started from one of your posts.')
         }
-        testID="seo-referral-posts"
+        {...(table ? { surface: 'none' as const } : {})}
       >
         {props.analyticsMissing ? (
           <Row style={SECTION_INSET}>
             <Button title={sourceSetup(text).analytics.action} variant="secondary" size="small" onPress={props.onAddAnalytics} />
           </Row>
         ) : null}
-        {props.onChooseGoal ? (
-          <Row align="center" gap="small" style={SECTION_INSET}>
-            {props.goalEvent ? <Text variant="meta" tone="secondary" value={text('plugins.seo.ui.goalEvent', 'Goal event: {goalEvent}', { goalEvent: props.goalEvent })} /> : null}
-            <Button title={props.goalEvent ? text('plugins.seo.ui.changeGoal', 'Change goal') : text('plugins.seo.ui.chooseAGoal', 'Choose a goal')} variant="secondary" size="small"
-              onPress={props.onChooseGoal} />
-          </Row>
-        ) : null}
+        {goal && !table ? <Stack style={SECTION_INSET}>{goal}</Stack> : null}
         {props.openPostError ? <Action.Failure testID="seo-referral-open-post-failure" execution={props.openPostError} onRetry={props.retryOpenPost} /> : null}
         {props.readingPosts ? <LoadingState title={text('plugins.seo.ui.readingPosts', 'Reading posts')} rows={2} />
         : props.posts === null ? props.analyticsMissing ? null : (
@@ -187,45 +280,16 @@ export function SeoReferrals(props: SeoReferralsProps) {
               value={text('plugins.seo.ui.noTaggedPostHasSent', 'No tagged post has sent a visit in this window.')}
             />
           </Stack>
-        ) : (
-          props.posts?.map((post) => (
-            <Item
-              key={post.targetKey ?? 'unlinked'}
-              title={post.targetKey ? post.title || text('plugins.seo.ui.socialPost', 'Social post') : text('plugins.seo.ui.notLinkedToAPost', 'Not linked to a post')}
-              subtitle={
-                post.targetKey
-                  ? [
-                      post.when,
-                      isOne(post.visits)
-                        ? text('plugins.seo.ui.visit', '{count} visit', { count: measureText(post.visits, words) })
-                        : text('plugins.seo.ui.visits', '{count} visits', { count: measureText(post.visits, words) }),
-                      post.signups && goalsText(post.signups, props.goalEvent, words),
-                    ]
-                      .filter(Boolean)
-                      .join(' · ')
-                  : text('plugins.seo.ui.aNetworkSentThemBut', 'A network sent them, but no tagged link says which post')
-              }
-              {...(post.targetKey && !props.analyticsMissing
-                ? {
-                    accessory: (
-                      <Button
-                        title={text('plugins.seo.ui.openPost', 'Open post')}
-                        variant="secondary"
-                        size="small"
-                        onPress={() => props.onOpenPost(post.targetKey!)}
-                      />
-                    ),
-                  }
-                : {})}
-            />
-          ))
-        )}
-        {props.hasMorePosts ? (
-          <Stack style={SECTION_INSET}>
-            <Text variant="meta" tone="secondary" value={text('plugins.seo.ui.moreTaggedPostsWereObserved', 'More tagged posts were observed in this window.')} />
-          </Stack>
         ) : null}
       </ItemGroup>
+      {goal && table ? <ContentInset>{goal}</ContentInset> : null}
+      {table}
+      {props.hasMorePosts ? (
+        <ContentInset>
+          <Text variant="meta" tone="secondary" value={text('plugins.seo.ui.moreTaggedPostsWereObserved', 'More tagged posts were observed in this window.')} />
+        </ContentInset>
+      ) : null}
+      </Stack>
     </Stack>
   );
 }

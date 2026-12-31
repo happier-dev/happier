@@ -93,6 +93,40 @@ describe('approval field presentation', () => {
     expect(text).toMatch(/When: Once at 2026/);
     expect(text).not.toMatch(/raw-automation-id|raw-trigger-id/);
   });
+  const scheduledPost = (input: Record<string, unknown>, inputs: Record<string, unknown>) => describeApprovalRequestFields({
+    actionId: WORKFLOW_TRIGGER_ADD_ACTION_ID, status: 'open' as const, actionArgs: {
+      target: { kind: 'inline', definition: { version: 1, defaults: {}, inputs: [
+        { name: 'scheduledPostId', valueType: 'string', required: true }, { name: 'account', valueType: 'json', required: true },
+      ], blocks: [{ kind: 'action', id: 'publish', name: 'Publish', actionId: 'acme.example/actions/publish', input }] } },
+      display: { name: 'Publish a post', description: 'The roses are open.' }, inputs,
+      project: { machineId: 'machine-1', directory: '/workspace' },
+      trigger: { kind: 'schedule', enabled: true, schedule: { kind: 'once', scheduledAt: 1795166538066 } },
+    },
+  }).rows.filter(row => row.kind === 'value');
+  const passedOn = { scheduledPostId: { kind: 'input', name: 'scheduledPostId' }, account: { kind: 'input', name: 'account' } };
+  const postInputs = { scheduledPostId: 'raw-post-id', account: { service: { pluginId: 'acme.example', localId: 'network' }, accountId: 'raw-account-id' } };
+
+  it('leads with what a request that only passes its inputs on does: its own words, its account and its time', () => {
+    const rows = scheduledPost(passedOn, postInputs);
+    const main = rows.filter(row => !row.technical);
+    expect(main.filter(row => row.lead).map(row => row.path)).toEqual(['display.description', 'inputs.accounts', 'trigger.summary']);
+    expect(main[0]).toMatchObject({ value: 'The roses are open.' });
+    expect(main[1]).toMatchObject({ entries: [expect.objectContaining({ reference: expect.objectContaining({ kind: 'connectedAccount', id: 'raw-account-id' }) })] });
+    expect(JSON.stringify(main)).not.toContain('raw-post-id');
+    // The exact definition and inputs stay readable under Technical details.
+    expect(rows.filter(row => row.technical && row.entries?.every(entry => entry.technical)).map(row => row.path))
+      .toEqual(expect.arrayContaining(['target', 'inputs']));
+  });
+
+  it.each([
+    ['a step carries a value of its own', { ...passedOn, command: { kind: 'literal', value: 'rm -rf build' } }, postInputs, 'target', 'rm -rf build'],
+    ['an input says more than an account', passedOn, { ...postInputs, note: 'send it twice' }, 'inputs', 'send it twice'],
+  ])('keeps the definition or the inputs in view when %s', (_case, input, inputs, path, words) => {
+    const row = scheduledPost(input, inputs).find(candidate => candidate.path === path);
+    expect(row).toMatchObject({ value: expect.stringContaining(words) });
+    expect(row?.technical).not.toBe(true);
+  });
+
   it.each([
     ['a computer', { machineId: 'raw-machine-id', directory: '/workspace' }, { kind: 'machine', id: 'raw-machine-id' }],
     ['another chosen computer', { machineId: 'raw-machine-id', directory: '/workspace', sessionPlacement: { kind: 'machine',

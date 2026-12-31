@@ -687,6 +687,8 @@ describe('Social scheduled publication', () => {
             account, project, siteId: 'site-1', cloudCredential, parts: [{ text: 'Ready to ship' }], scheduledAt: 2000,
         }, fixture.context(1000));
         expect(fixture.trigger).toHaveBeenCalledWith('workflow.trigger.add', expect.objectContaining({
+            // A person asked about this trigger reads the post, not what kind of record it is.
+            display: expect.objectContaining({ description: 'Ready to ship' }),
             inputs: { scheduledPostId, account },
             cloudGrowth: { siteId: 'site-1', teamId: null, jobKind: 'social_publish', scheduledPostId, mediaHandoffs: [] },
         }), expect.anything());

@@ -5043,7 +5043,7 @@ function PluginSurfaceHostMount(props: Readonly<(
         {controller.actionControls ? <MountedPluginActionControls controls={controller.actionControls} /> : null}
         {pluginActionApproval.approvalPending && pluginActionApproval.approvalId ? (
             <ActionApprovalPendingNotice testID="plugin-surface-approval-pending"
-                message={t('approvals.status.open')} summary={pluginActionApproval.approvalSummary}
+                message={t('approvals.waitingForYou')} summary={pluginActionApproval.approvalSummary}
                 onOpenApproval={pluginActionApproval.openApproval} />
         ) : null}
         </InputTypePickerHostProvider>

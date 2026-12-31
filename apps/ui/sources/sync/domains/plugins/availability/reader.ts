@@ -3053,6 +3053,8 @@ function deriveAccountUiProjection(input: Readonly<{
             const key = buildQualifiedPluginContributionKey({ pluginId: manifest.id, localId: action.id });
             actions[key] = Object.freeze({ id: action.id, pluginId: manifest.id,
                 pluginVersion: manifest.version, occurrenceId: custodyId, title: action.title,
+                ...(action.confirmVerb === undefined ? {} : { confirmVerb: action.confirmVerb }),
+                ...(action.irreversible === undefined ? {} : { irreversible: action.irreversible }),
                 ...(action.description ? { description: action.description } : {}),
                 ...(action.icon ? { icon: action.icon } : {}),
                 ...projectAccountActionInputHints(action),

@@ -9,6 +9,8 @@ import {
   Checkbox,
   ContentInset,
   ErrorState,
+  HappierDisclosureCaret,
+  HappierDisclosureToggle,
   Heading,
   HostedConnectedAccountCredential,
   type HostedConnectedAccountCredentialPin,
@@ -385,6 +387,7 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
     network: overrideFields(initialDraft?.overridesByNetwork),
     account: overrideFields(initialDraft?.overridesByAccount),
   }));
+  const [overridesAsked, setOverridesAsked] = useState<boolean | null>(null);
   const [projectId, setProjectId] = useState<string | null>(null);
   const [sendFrom, setSendFrom] = useState<'machine' | 'cloud'>('machine');
   const projects = (when === 'schedule' && sendFrom === 'cloud' && props.intents.addProject
@@ -654,6 +657,9 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
   const visualName = (path: string, index: number) => /^attachment\.\w+$/u.test(path)
     ? t('plugins.social.compose.image', 'Image {number}', { number: index + 1 }) : mediaFileName(path);
 
+  // One text for every network is the usual post; the fields open for copy that is there or a title that is required.
+  const overridesOpen = overridesAsked ?? (Boolean(initialDraft?.overridesByNetwork || initialDraft?.overridesByAccount)
+    || networks.some(network => nativeProvider(network)?.requiresArticleTitle));
   const columnStyle = props.narrow ? { minWidth: 0 } : { flexBasis: 0, minWidth: 0 };
   const draftColumn = (
     <Stack gap="large" grow={!props.narrow} style={columnStyle}>
@@ -665,6 +671,7 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
             onChange={setText}
             disabled={busy}
             multiline
+            minLines={5}
             testID="social.compose.text"
           />
           <Stack gap="small" testID="social.compose.visuals">
@@ -1014,16 +1021,18 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
           ) : null}
           {networks.length > 0 ? (
             <Stack gap="small" testID="social.compose.overrides">
-              <Heading level={3}>{t('plugins.social.compose.overrides', 'Per-network copy')}</Heading>
-              <Text
-                variant="meta"
-                tone="secondary"
-                value={t(
-                  'plugins.social.compose.overrides.description',
-                  'Leave a field empty to post the shared text there.',
-                )}
+              <HappierDisclosureToggle
+                label={t('plugins.social.compose.overrides', 'Per-network copy')}
+                labelEmphasis="strong"
+                size="body"
+                open={overridesOpen}
+                onPress={() => setOverridesAsked(!overridesOpen)}
+                caret={<HappierDisclosureCaret expanded={overridesOpen} density="compact" />}
+                testID="social.compose.overrides.toggle"
               />
-              {networks.flatMap((network) => {
+              {overridesOpen ? <Text tone="secondary" value={t('plugins.social.compose.overrides.description',
+                'Leave a field empty to post the shared text there.')} /> : null}
+              {!overridesOpen ? null : networks.flatMap((network) => {
                 const name = networkName(network, networkLabelForAccounts(network, props.accounts));
                 const peers = chosen.filter(target => target.account.network === network);
                 return [{ scope: 'network' as const, key: network, network, name }, ...peers.flatMap(({ account }) => {
@@ -1276,7 +1285,7 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
   );
 
   return (
-    <Stack gap="large" grow={props.narrow} style={props.narrow ? { minHeight: 0 } : undefined} testID="social.compose">
+    <Stack gap="large" grow style={{ minHeight: 0 }} testID="social.compose">
       <PageHeader
         title={initialDraft ? t('plugins.social.compose.titleDraft', 'Edit draft') : t('plugins.social.compose.title', 'New post')}
         description={t(
@@ -1294,19 +1303,20 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
         }
       />
       {props.notices}
-      {props.narrow ? (
-        <ScrollArea testID="social.compose.body">
+      {/* The title, the state and the send button stay put; only the draft and its preview scroll. */}
+      <ScrollArea testID="social.compose.body">
+        {props.narrow ? (
           <Stack gap="large">
             {draftColumn}
             {previewColumn}
           </Stack>
-        </ScrollArea>
-      ) : (
-        <Row gap="none" align="flex-start">
-          {draftColumn}
-          {previewColumn}
-        </Row>
-      )}
+        ) : (
+          <Row gap="none" align="flex-start">
+            {draftColumn}
+            {previewColumn}
+          </Row>
+        )}
+      </ScrollArea>
       <ContentInset>
         <Stack gap="small">
           {props.submitFailure}

@@ -4,7 +4,7 @@ import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/ac
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import type { PluginUiContextEnrichmentV1, PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import {
-  Action, Button, defineUiSurface, ErrorState, isPluginActionConfirmationDeclined, LoadingState, Text,
+  Action, Button, defineUiSurface, ErrorState, isPluginActionConfirmationDeclined, LoadingState, Stack, Text,
   projectPluginActionRejectionV1, useExecutePluginAction, usePluginSurfaceActivity, usePluginTranslation, usePublishCurrentUiContext, useSurfaceContext,
 } from '@happier-dev/plugin-ui';
 import { SOCIAL_ACTIONS, SOCIAL_SETTINGS_PAGE } from '../actionIds.js';
@@ -24,6 +24,9 @@ import {
   DESIGN_HOME_SURFACE, GROWTH_SURFACE, automationProject, projectSocialReadRecovery, providerOperand, readPublishedReplies, readRepliesInbox, readSeoSites, scheduleProjects, socialRef, useComposeHandoff, useOptionalPlugins, useSocialData, useSocialDrafts, useSocialRead,
   type HistoryRow, type RepliesInboxPage,
 } from './surfaceData.js';
+
+/** A line under the page's title stands on the title's own edge. */
+const NOTICE_INSET = { paddingHorizontal: 12, paddingVertical: 4 } as const;
 
 const SCHEDULED_POST_CONTEXT_KIND = 'scheduled-post';
 const EMPTY_PROJECTS = Object.freeze([]);
@@ -491,6 +494,8 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
   const unconfirmed = result && typeof result === 'object' && 'status' in result && result.status === 'outcome_unknown';
   const cancelled = cancel.execution.status === 'success' ? cancel.execution.result : null;
   const cleanupFailed = cancelled && typeof cancelled === 'object' && 'automationError' in cancelled;
+  // The post itself is off; only its schedule's own question is still open.
+  const cleanupWaits = cleanupFailed && (cancelled.automationError as Readonly<{ code?: unknown }> | null)?.code === 'approval_required';
   return <SocialPostsPage
     accounts={accounts}
     accountsUnavailable={accountsRead?.status !== 'fulfilled'}
@@ -614,8 +619,9 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
         ? <ErrorState layout="line" title={t('plugins.social.replies.inboxFailed', 'Replies could not be loaded')} onRetry={retryInbox} /> : null}
       {activeTab === 'replies' && inbox.needsHistory && historyFailed
         ? <ErrorState layout="line" title={t('plugins.social.readFailed', 'Social posts could not be loaded')} onRetry={retryFailedReads} /> : null}
-      {unconfirmed ? <Text tone="warning" value={t('plugins.social.publish.unconfirmed', 'The network did not confirm the post. Check the profile before trying again.')} /> : null}
-      {cleanupFailed ? <Text tone="warning" value={t('plugins.social.cancel.cleanup', 'Post cancelled. The schedule could not be disabled in Automations.')} /> : null}
+      {unconfirmed ? <Stack style={NOTICE_INSET}><Text tone="warning" value={t('plugins.social.publish.unconfirmed', 'The network did not confirm the post. Check the profile before trying again.')} /></Stack> : null}
+      {cleanupWaits ? <Stack style={NOTICE_INSET}><Text tone="secondary" value={t('plugins.social.cancel.cleanupApproval', 'Post cancelled, it won\u2019t go out. Switching off its empty schedule waits for your approval.')} /></Stack>
+        : cleanupFailed ? <Stack style={NOTICE_INSET}><Text tone="warning" value={t('plugins.social.cancel.cleanup', 'Post cancelled. The schedule could not be disabled in Automations.')} /></Stack> : null}
     </>}
     intents={{
       draftWithAgent: () => openAgent('Draft a social post for my review.'),

@@ -74,6 +74,7 @@ import {
   whenWords,
   type SocialClock,
   type SocialTranslate,
+  readableLinks,
 } from './postWords.js';
 
 export type SocialPostsTab = 'queue' | 'calendar' | 'campaigns' | 'published' | 'replies';
@@ -225,20 +226,18 @@ function filterHeader(
   filter: CollectionFilter,
 ): NonNullable<CollectionProps<unknown>['header']> {
   return (slots) => (
-    <ContentInset>
-      <CollectionToolbar
-        slots={slots}
-        {...(filter.model.availableFields.length > 0
-          ? {
-              refine: {
-                label: filter.labels.title,
-                activeCount: filter.model.rows.length,
-                conditions: filter,
-              },
-            }
-          : {})}
-      />
-    </ContentInset>
+    <CollectionToolbar
+      slots={slots}
+      {...(filter.model.availableFields.length > 0
+        ? {
+            refine: {
+              label: filter.labels.title,
+              activeCount: filter.model.rows.length,
+              conditions: filter,
+            },
+          }
+        : {})}
+    />
   );
 }
 
@@ -263,7 +262,7 @@ function accountFields(
 }
 
 /** A card's few lines of the post, read on without the post's own line breaks. */
-const excerpt = (text: string | undefined): string => (text ?? '').replace(/\s+/gu, ' ').trim();
+const excerpt = (text: string | undefined): string => readableLinks(text ?? '').replace(/\s+/gu, ' ').trim();
 
 const hasMedia = (parts: readonly SocialPartFacts[]): boolean => parts.some((part) => (part.media?.length ?? 0) > 0);
 
@@ -539,6 +538,7 @@ function QueueTab(props: TabProps): ReactElement {
       preferredListRatio={0.45}
       testID="social.queue"
       header={filterHeader(filter)}
+      headerInset
       search={{
         label: t('plugins.social.search', 'Search posts'),
         placeholder: t('plugins.social.search', 'Search posts'),
@@ -770,6 +770,7 @@ function PublishedTab(props: TabProps): ReactElement {
       preferredListRatio={0.45}
       testID="social.published"
       header={filterHeader(filter)}
+      headerInset
       search={{
         label: t('plugins.social.search.published', 'Search posts and replies'),
         placeholder: t(
@@ -997,6 +998,7 @@ function RepliesTab(props: TabProps): ReactElement {
         preferredListRatio={0.45}
         testID="social.replies"
         header={filterHeader(filter)}
+        headerInset
         search={{
           label: t('plugins.social.search.replies', 'Search replies'),
           placeholder: t('plugins.social.search.replies', 'Search replies'),
@@ -1269,11 +1271,11 @@ export function SocialPostsPage(props: SocialPostsPageProps): ReactElement {
                     ? t('plugins.social.posted.approval', 'Awaiting approval for {count} accounts.', { count: posted.approvalRequested }) : '',
                 ].filter(Boolean).join(' ')}
               />
-              {posted.published > 0 ? (
+              {posted.published > 0 && tab !== 'published' ? (
                 <Button title={t('plugins.social.posted.view', 'View posts')} variant="plain" size="small"
                   onPress={() => onTab('published')} testID="social.posted.view" />
               ) : null}
-              {posted.scheduled > 0 ? (
+              {posted.scheduled > 0 && tab !== 'queue' ? (
                 <Button title={t('plugins.social.posted.viewQueue', 'View queue')} variant="plain" size="small"
                   onPress={() => onTab('queue')} testID="social.posted.viewQueue" />
               ) : null}

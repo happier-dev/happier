@@ -1106,10 +1106,11 @@ function appendApprovalStructuredEntries(
     });
     return;
   }
-  const account = !widgetStructure ? readApprovalConnectedAccountTarget(value) : undefined;
+  const account = !widgetStructure
+    ? readApprovalConnectedAccountTarget(value)?.reference ?? readApprovalConnectedAccountReference(value) : undefined;
   if (account) {
-    // A connected-service binding reads as the Account or pool it names; its plugin, local and group ids stay in Technical details.
-    output.push({ label, value: account.id, depth, reference: account.reference });
+    // A connected-service binding or reference reads as the Account or pool it names; its plugin, local and group ids stay in Technical details.
+    output.push({ label, value: account.id, depth, reference: account });
     return;
   }
   const stamped = !widgetStructure ? readApprovalStampedValue(value) : null;
@@ -1536,6 +1537,8 @@ type ReviewedWorkflowTrigger = NonNullable<WorkflowTriggerApproval['trigger']>;
 export type WorkflowTriggerApprovalLabels = Readonly<{
   when: string; folder: string; runsOn: string; disabled: string;
   summarize: (trigger: ReviewedWorkflowTrigger) => string;
+  /** The title an Action's own declaration gives it, or null when this reader does not know the Action. */
+  actionTitle?: (actionId: string) => string | null;
 }>;
 
 function formatReviewedTrigger(trigger: ReviewedWorkflowTrigger): string {
@@ -1591,6 +1594,28 @@ export function formatWorkflowTriggerApprovalSummary(change: WorkflowTriggerAppr
   return change.added?.trigger.enabled === false ? `${summary} · ${labels.disabled}` : summary;
 }
 
+/**
+ * The Actions a request's own steps run, when every step only passes the request's inputs on: their declared titles and
+ * the inputs then say all of it. A step that carries a value of its own (a command, a message) keeps its whole definition in view.
+ */
+function readTriggerPassThroughActionIds(target: NonNullable<WorkflowTriggerApproval['added']>['target']): readonly string[] | null {
+  if (target?.kind !== 'inline') return null;
+  const actionIds = target.definition.blocks.flatMap(block => block.kind === 'action'
+    && Object.values(block.input ?? {}).every(value => isRecord(value) && value.kind === 'input') ? [block.actionId] : []);
+  return actionIds.length > 0 && actionIds.length === target.definition.blocks.length ? actionIds : null;
+}
+
+/** The connected accounts these inputs name, or null when they say anything else than accounts and record ids. */
+function readInputAccountReferences(value: unknown, key?: string): readonly ApprovalActionReference[] | null {
+  const account = readApprovalConnectedAccountTarget(value)?.reference ?? readApprovalConnectedAccountReference(value);
+  if (account) return [account];
+  if (typeof value === 'string' && key !== undefined && /[a-z]Id$/.test(key)) return [];
+  if (!Array.isArray(value) && !isRecord(value)) return null;
+  const members = Array.isArray(value) ? value.map(item => readInputAccountReferences(item))
+    : Object.entries(value).map(([member, item]) => readInputAccountReferences(item, member));
+  return members.every(member => member !== null) ? members.flat() : null;
+}
+
 /** One disclosure of admitted trigger operands, used by review cards and text readers. */
 function presentWorkflowTriggerApproval(
   input: WorkflowTriggerApprovalInput,
@@ -1602,10 +1627,26 @@ function presentWorkflowTriggerApproval(
   if (!change) return presentation;
   const { added, updated } = change;
   const value = formatWorkflowTriggerApprovalSummary(change, labels);
+  const actionIds = readTriggerPassThroughActionIds(added?.target);
+  const display = added && 'display' in added ? added.display : undefined;
+  const accounts = actionIds && added && 'inputs' in added ? readInputAccountReferences(added.inputs) : null;
+  // What a request with steps of its own says about itself, and the accounts it uses, are what the person decides about.
+  const description = added?.target?.kind === 'inline' ? display?.description?.trim() : undefined;
+  const lead = description ? { lead: true as const } : {};
   return { ...presentation, rows: [
-    ...(value ? [{ kind: 'value' as const, path: 'trigger.summary', title: labels.when, value }] : []),
+    ...(description ? [{ kind: 'value' as const, path: 'display.description', title: 'Description', value: description, ...lead }] : []),
+    ...(accounts?.length ? [{ kind: 'value' as const, path: 'inputs.accounts', title: 'Account', value: accounts.map(({ id }) => id).join(', '), ...lead,
+      entries: accounts.map((reference, index) => ({ label: String(index + 1), value: reference.id, depth: 0, reference })) }] : []),
+    ...(value ? [{ kind: 'value' as const, path: 'trigger.summary', title: labels.when, value, ...lead }] : []),
+    ...(actionIds ? [{ kind: 'value' as const, path: 'target.steps', title: 'Steps',
+      value: actionIds.map(id => labels.actionTitle?.(id) ?? findActionSpec(id)?.title ?? id).join(', ') }] : []),
     ...presentation.rows.flatMap((row): typeof presentation.rows => {
       if (row.kind !== 'value') return [row];
+      if (row.path === 'target' && actionIds || row.path === 'inputs' && accounts?.length) return [{ ...row, technical: true,
+        ...(row.entries ? { entries: row.entries.map(entry => ({ ...entry, technical: true as const })) } : {}) }];
+      if (row.path === 'display' && description && display) return [{ ...row, technical: true },
+        // The steps' own titles already say what runs; a name beside them would say it twice.
+        ...(actionIds ? [] : [{ kind: 'value' as const, path: 'display.name', title: 'Name', value: display.name }])];
       if (row.path === 'project' && added?.project) {
         const reference = describeWorkflowRunsOnReference(added.project);
         return [{ ...row, technical: true },
