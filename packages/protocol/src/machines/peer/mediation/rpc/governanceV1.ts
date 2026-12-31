@@ -305,6 +305,7 @@ const READ_ONLY_RPC_GOVERNANCE = Object.freeze({
   [RPC_METHODS.DAEMON_PROCESSES_WATCH_SCOPED_V1]: 'internal_only',
   [RPC_METHODS.DAEMON_STORAGE_WATCH]: 'internal_only',
   [RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT]: 'internal_only',
+  [RPC_METHODS.DAEMON_SESSION_CREATION_RETAINED_COPY_LOOKUP]: 'internal_only',
   [RPC_METHODS.DAEMON_SESSION_GOAL_GET]: 'advisory_unclassified',
 } satisfies Readonly<Record<string, MachineRpcGovernanceClassification>>);
 

@@ -85,6 +85,8 @@ import { runRemoteCliUpdateTask } from '@happier-dev/protocol/system/tasks/spec'
 import { readCliUpdateFactsForThisCli } from '@/cli/runtime/update/cliUpdateFacts';
 import { maybeRefreshCliUpdateCacheInBackground } from '@/cli/runtime/update/autoUpdateNotice';
 import { createSessionMemoryCeiling } from './platform/linux/sessionMemoryCeiling';
+import { readRetainedCopyPreviewFromLocal } from '@/daemon/spawn/prepareSessionTargetPlacement';
+import { runWithScmBackendRegistryLease } from '@/scm/scmBackendCatalog';
 import { createReadSessionMemoryCeilingTargets } from './platform/linux/readSessionMemoryCeilingTargets';
 import { processRef } from './processes/view/processRef';
 import { readSessionRowsPredecessorHistory, tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
@@ -4299,6 +4301,14 @@ export async function startDaemon(
         ...request, lifetime: AbortSignal.any([request.lifetime, homeTransportCancellation.signal]),
         holder: { version: configuration.currentCliVersion, resolveArtifacts: readSessionTargetHolderArtifacts },
       });
+    const readRetainedCopyPreview: NonNullable<ApiMachineClientLifecycleDependencies['readRetainedCopyPreview']> = async ({
+      requesterAccountId, sourceWorkspace, signal,
+    }) => {
+      if (requesterAccountId !== externalActionAccountId) return { kind: 'not_known' };
+      return await runWithScmBackendRegistryLease(undefined,
+        registry => readRetainedCopyPreviewFromLocal({ home: homedir(), requesterAccountId, sourceWorkspace, registry, signal }),
+        { happyHomeDir: configuration.happyHomeDir, includeHostingProviders: false });
+    };
     const openRunSandbox: NonNullable<Parameters<ReturnType<typeof createProductionDaemonWorkflowRuntime>['createCoordinatorForMachine']>[0]['openRunSandbox']> =
       async request => (await import('./workflows/openRunSandbox')).openWorkflowRunSandbox(request, {
         serverId: resolveWorkflowHomeServerIdentityId(),
@@ -5336,6 +5346,7 @@ export async function startDaemon(
         admissionDrain,
         managedActivity: { activity: managedActivity, admissionDrain },
         openManagedProjectWorkspace,
+        readRetainedCopyPreview,
         machineReboot: {
           nativeAdmission: machineNativeEffectAdmission,
           vitals: { host: () => machineVitals?.host() ?? null },

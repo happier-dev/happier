@@ -37,11 +37,24 @@ import { registerManagedWorkspaceTarget, registerSessionTargetWorkspace } from '
 import { normalizeScmHostingRepositoryIdentity } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
 import { summarizeScmChanges } from '@happier-dev/protocol/scm';
 import type { SessionRetainedCopyFactV1 } from '@happier-dev/protocol/sessions/creation/sessionRetainedCopyV1';
+import type { SessionRetainedCopyLookupResultV1 } from '@happier-dev/protocol/sessions/creation/sessionRetainedCopyLookupV1';
 import { notRepositoryResponse, runScmRoute } from '@/scm/rpc/dispatch';
 import type { ScmBackend } from '@/scm/types';
 import { runWithHolderWorkspaceSource } from '@/workspaces/source/holderWorkspaceSource';
+import { currentWorkspaceSource, runWithWorkspaceSource, type WorkspaceSource } from '@/workspaces/source/workspaceSource';
+import { localWorkspaceSource } from '@/workspaces/source/localWorkspaceSource';
 
 export type OpenManagedSessionTarget = (request: ManagedSessionTargetRequest) => Promise<ManagedSessionTarget>;
+
+export function resolveRetainedCopyPath(input: Readonly<{
+    home: string;
+    requesterAccountId: string;
+    sourceWorkspace: Pick<WorkspaceAddressV2, 'serverId' | 'machineId' | 'rootPath'>;
+}>): string {
+    const sourceRoot = JSON.stringify([input.sourceWorkspace.serverId, input.sourceWorkspace.machineId, input.sourceWorkspace.rootPath]);
+    const key = JSON.stringify([input.requesterAccountId, sourceRoot]);
+    return posix.join(input.home, '.happier', 'workspaces', createHash('sha256').update(key).digest('hex'));
+}
 
 /** Target acquisition/material delivery refused before any runner exists. */
 export function projectSessionTargetLaunchFailure(error?: unknown): Extract<SpawnSessionResult, { type: 'error' }> {
@@ -628,10 +641,10 @@ export async function prepareSessionTargetWorkspace(
         if (input.projectFiles.selection?.kind === 'sync' && !input.projectFiles.prepareSync) {
             throw refusal('project_files_mode_unavailable', 'This Project files mode is unavailable for the target');
         }
-        const targetPathForRoot = (root: string) => posix.join(input.target.home, '.happier', 'workspaces', createHash('sha256').update(root).digest('hex'));
         // Each requester has a private Sync link. Its guest folder also needs requester scope,
         // like a finite copy, when two Accounts may start from the same source.
         const { requesterAccountId } = input.projectFiles;
+        const targetPathForRoot = (root: string) => posix.join(input.target.home, '.happier', 'workspaces', createHash('sha256').update(root).digest('hex'));
         const targetPathForCopy = (root: string) => targetPathForRoot(JSON.stringify([requesterAccountId, root]));
         const retainedGitPath = input.projectFiles.selection?.kind === 'git_clone' ? input.projectFiles.retainedGitCheckoutPath : undefined;
         if (retainedGitPath && await (await import('@/workspaces/sync/materializeManagedWorkspaceSyncSeed'))
@@ -660,7 +673,8 @@ export async function prepareSessionTargetWorkspace(
             if (materialized.baseline) input.projectFiles.onWorkspaceSeed?.(materialized.baseline);
         } else if (input.projectFiles.projectFilesSourceWorkspace) {
             const sourceWorkspace = input.projectFiles.projectFilesSourceWorkspace;
-            const targetRootPath = targetPathForCopy(JSON.stringify([sourceWorkspace.serverId, sourceWorkspace.machineId, sourceWorkspace.rootPath]));
+            const targetRootPath = resolveRetainedCopyPath({ home: input.target.home, requesterAccountId,
+                sourceWorkspace });
             // A reopened Session goes on in its copy, and a new one in the work a kept target already holds for this folder.
             // A sync relationship outlives the Session by itself.
             const keptRoot = input.projectFiles.retainedCopyRoot ?? (input.projectFiles.selection?.kind === 'sync' ? undefined : targetRootPath);
@@ -719,17 +733,33 @@ async function readRetainedCopy(
     folder: string,
     signal: AbortSignal,
 ): Promise<SessionRetainedCopyFactV1> {
+    const registry = await input.projectFiles?.resolveScmRegistry?.(signal);
+    const gitMarker = await input.target.exec(`if [ -e ${safeBashSingleQuote(posix.join(folder, '.git'))} ]; then printf git; fi`, signal);
+    const factInput = { folder, registry, signal,
+        origin: folder === input.projectFiles?.retainedCopyRoot ? input.projectFiles.retainedCopyOrigin ?? null : null };
+    if (gitMarker.status !== 0 || gitMarker.stdout !== 'git') return await readRetainedCopyFact(factInput);
+    return await runWithHolderWorkspaceSource({ target: input.target, rootPath: folder, signal }, () => readRetainedCopyFact({
+        ...factInput, source: currentWorkspaceSource() }));
+}
+
+async function readRetainedCopyFact(input: Readonly<{
+    source?: WorkspaceSource;
+    folder: string;
+    registry?: ScmBackendRegistry;
+    signal: AbortSignal;
+    origin?: WorkspaceAddressV2 | null;
+    seededAtMs?: number | null;
+}>): Promise<SessionRetainedCopyFactV1> {
     const observedAtMs = Date.now();
     let revision: SessionRetainedCopyFactV1['revision'] = null;
     let localChangeCount: SessionRetainedCopyFactV1['localChangeCount'] = null;
     try {
-        const gitMarker = await input.target.exec(`if [ -e ${safeBashSingleQuote(posix.join(folder, '.git'))} ]; then printf git; fi`, signal);
-        if (gitMarker.status === 0 && gitMarker.stdout === 'git') {
-            const registry = await input.projectFiles?.resolveScmRegistry?.(signal);
-            const status = await runWithHolderWorkspaceSource({ target: input.target, rootPath: folder, signal }, () => {
-                const request = { cwd: folder, detail: 'summary' as const };
+        const gitMarker = input.source && await input.source.stat(posix.join(input.folder, '.git'));
+        if (gitMarker && (gitMarker.isFile() || gitMarker.isDirectory())) {
+            const status = await runWithWorkspaceSource(input.source, () => {
+                const request = { cwd: input.folder, detail: 'summary' as const };
                 return runScmRoute<typeof request, Awaited<ReturnType<ScmBackend['statusSnapshot']>>>({
-                    request, workingDirectory: folder, registry, signal,
+                    request, workingDirectory: input.folder, registry: input.registry, signal: input.signal,
                     onNonRepository: () => notRepositoryResponse(),
                     runWithBackend: ({ context, selection }) => selection.backend.kind === 'git'
                         ? selection.backend.statusSnapshot({ context, request }) : Promise.resolve(notRepositoryResponse()),
@@ -741,12 +771,27 @@ async function readRetainedCopy(
             }
         }
     } catch {
-        signal.throwIfAborted();
+        input.signal.throwIfAborted();
         logger.debug('[managed] Retained copy Git details unavailable');
     }
-    return { folder, revision, localChangeCount, observedAtMs, seededAtMs: null,
-        origin: folder === input.projectFiles?.retainedCopyRoot ? input.projectFiles.retainedCopyOrigin ?? null : null,
-        comparison: 'unknown' };
+    return { folder: input.folder, revision, localChangeCount, observedAtMs, seededAtMs: input.seededAtMs ?? null,
+        origin: input.origin ?? null, comparison: 'unknown' };
+}
+
+export async function readRetainedCopyPreviewFromLocal(input: Readonly<{
+    home: string;
+    requesterAccountId: string;
+    sourceWorkspace: Pick<WorkspaceAddressV2, 'serverId' | 'machineId' | 'rootPath'>;
+    registry?: ScmBackendRegistry;
+    signal: AbortSignal;
+}>): Promise<Exclude<SessionRetainedCopyLookupResultV1, { kind: 'not_known' }>> {
+    const folder = resolveRetainedCopyPath(input);
+    let entry: Awaited<ReturnType<typeof localWorkspaceSource.stat>>;
+    try { entry = await localWorkspaceSource.stat(folder); }
+    catch { return { kind: 'none' }; }
+    if (!entry.isDirectory()) return { kind: 'none' };
+    return { kind: 'copy', retainedCopy: await readRetainedCopyFact({ source: localWorkspaceSource, folder,
+        registry: input.registry, signal: input.signal }) };
 }
 
 type AgentCliRelease = Readonly<{ root: string; files: ReadonlyArray<string>; command: string }>;

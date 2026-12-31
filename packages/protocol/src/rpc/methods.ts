@@ -54,6 +54,8 @@ export const RPC_METHODS = {
   DAEMON_SESSION_CREATION_PREPARE: 'daemon.sessionCreation.prepare.v1',
   /** Read-only directory approval facts; registration is the mixed-version support boundary. */
   DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT: 'daemon.sessionCreation.directoryPreflight.v1',
+  /** Read-only retained-copy facts for the requester-owned selected Machine. */
+  DAEMON_SESSION_CREATION_RETAINED_COPY_LOOKUP: 'daemon.sessionCreation.retainedCopyLookup.v1',
   /** New Session is open on this Machine: held while the intent lasts; the daemon prepares for the Session. */
   DAEMON_SESSION_CREATION_INTENT: 'daemon.sessionCreation.intent.v1',
   STOP_SESSION: 'stop-session',

@@ -33,7 +33,7 @@ import { awaitSpawnedSessionId } from '@/session/services/awaitSpawnedSessionId'
 import { createSessionHolderSocketPath } from '@/subprocess/supervision/sessionHolder';
 import { resolveSessionTargetWorkspaceTransfer } from '@/daemon/sessions/sessionTargetWorkspaces';
 
-import { deliverSessionTargetLaunch, observeSessionTargetRunnerExit, prepareSessionTargetPlacement, prepareSessionTargetWorkspace, projectSessionTargetLaunchFailure, restoreSessionTargetRelay } from './prepareSessionTargetPlacement';
+import { deliverSessionTargetLaunch, observeSessionTargetRunnerExit, prepareSessionTargetPlacement, prepareSessionTargetWorkspace, projectSessionTargetLaunchFailure, readRetainedCopyPreviewFromLocal, resolveRetainedCopyPath, restoreSessionTargetRelay } from './prepareSessionTargetPlacement';
 import { ManagedMachineControllerError } from '@happier-dev/cli-common/machines/managed';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { resolveAgentCliManagedCommandPathForRuntime, type AgentCliRuntimeDescriptor } from '@happier-dev/cli-common/agents';
@@ -553,6 +553,41 @@ describe('Session placement on a managed target at spawn', () => {
         expect(copies).toEqual(['first']);
         expect(await readFile(join(first.workspace.targetRoot, 'work.txt'), 'utf8')).toBe('edited in the sandbox');
         expect(runGit(first.workspace.targetRoot, ['rev-parse', 'HEAD'])).toBe(retainedRevision);
+    });
+
+    it('reads a requester-owned retained copy without creating or changing it', async () => {
+        const root = await mkdtemp(join(tmpdir(), 'stp-retained-preview-')); directories.push(root);
+        const home = join(root, 'guest'); await mkdir(home);
+        const source = join(root, 'source'); await mkdir(source);
+        runGit(source, ['init', '-b', 'main']);
+        runGit(source, ['config', 'user.name', 'Placement test']);
+        runGit(source, ['config', 'user.email', 'placement@example.test']);
+        await writeFile(join(source, 'work.txt'), 'source');
+        runGit(source, ['add', 'work.txt']);
+        runGit(source, ['commit', '-m', 'Initial source']);
+        const sourceWorkspace = { serverId: 'home', machineId: 'source', workspaceId: 'source', rootPath: source };
+        const copy = resolveRetainedCopyPath({ home, requesterAccountId: 'owner', sourceWorkspace });
+        runGit(root, ['clone', source, copy]);
+        await writeFile(join(copy, 'work.txt'), 'local edit');
+        const before = await stat(copy);
+
+        const result = await readRetainedCopyPreviewFromLocal({ home, requesterAccountId: 'owner', sourceWorkspace,
+            registry: createTestGitScmBackendRegistry(), signal: new AbortController().signal });
+        expect(result.kind).toBe('copy');
+        if (result.kind === 'copy') {
+            expect(result.retainedCopy.folder).toBe(copy);
+            expect(result.retainedCopy.revision).toBe(runGit(copy, ['rev-parse', 'HEAD']));
+            expect(result.retainedCopy.localChangeCount).toBe(1);
+            expect(result.retainedCopy.comparison).toBe('unknown');
+        }
+        expect((await stat(copy)).mtimeMs).toBe(before.mtimeMs);
+        expect(await readFile(join(copy, 'work.txt'), 'utf8')).toBe('local edit');
+        expect((await readRetainedCopyPreviewFromLocal({ home, requesterAccountId: 'other', sourceWorkspace,
+            registry: createTestGitScmBackendRegistry(), signal: new AbortController().signal })).kind).toBe('none');
+        const missing = await readRetainedCopyPreviewFromLocal({ home, requesterAccountId: 'owner',
+            sourceWorkspace: { ...sourceWorkspace, rootPath: join(root, 'other-source') },
+            registry: createTestGitScmBackendRegistry(), signal: new AbortController().signal });
+        expect(missing.kind).toBe('none');
     });
 
     it('delivers the chosen project before launching and maps the Session to its materialized guest root', async () => {

@@ -66,6 +66,7 @@ import { isPluginError } from '@happier-dev/protocol/plugins/errors';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { doesWorkspaceSyncProjectSourceRequestMatchRouting } from '@/api/machine/machineRpcAuthorization';
 import { projectInstalledProjectOpenAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import type { SessionRetainedCopyLookupResultV1 } from '@happier-dev/protocol/sessions/creation/sessionRetainedCopyLookupV1';
 
 type Opened = Extract<OpenProjectResultV1, { kind: 'opened' }>;
 
@@ -98,6 +99,12 @@ export type ProjectOpenRuntime = Readonly<{
     requesterAccountId: string;
     lifetime: AbortSignal;
   }>): Promise<Parameters<typeof registerManagedWorkspaceTarget>[0]['target']>;
+  /** Read-only retained-copy facts on this requester-owned Machine. */
+  readRetainedCopyPreview?(input: Readonly<{
+    requesterAccountId: string;
+    sourceWorkspace: WorkspaceAddressV2;
+    signal: AbortSignal;
+  }>): Promise<SessionRetainedCopyLookupResultV1>;
   /** Installed host key lends transport signatures, never requester authority. */
   requesterMachineRpcSigning?: Readonly<{ installationId: string; privateKey: ExternalActionMachineRequestSigningKey }>;
   /** The chosen installed child forwards only its admitted original Project SOURCE purpose. */

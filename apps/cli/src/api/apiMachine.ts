@@ -734,6 +734,7 @@ export type ApiMachineClientLifecycleDependencies = Readonly<{
     /** Daemon-owned workspace-sync controller and target-local RPC authority. */
     workspaceSync?: MachineRpcHandlerDeps['workspaceSync'];
     openManagedProjectWorkspace?: NonNullable<MachineRpcHandlerDeps['projectOpen']>['openManagedProjectWorkspace'];
+    readRetainedCopyPreview?: NonNullable<MachineRpcHandlerDeps['projectOpen']>['readRetainedCopyPreview'];
 }>;
 
 export type ApiMachineDaemonStatePublicationOptions = Readonly<{
@@ -3466,6 +3467,9 @@ export class ApiMachineClient {
                         ...deps?.projectOpen,
                         ...(this.lifecycleDependencies.openManagedProjectWorkspace ? {
                             openManagedProjectWorkspace: this.lifecycleDependencies.openManagedProjectWorkspace,
+                        } : {}),
+                        ...(this.lifecycleDependencies.readRetainedCopyPreview ? {
+                            readRetainedCopyPreview: this.lifecycleDependencies.readRetainedCopyPreview,
                         } : {}),
                         privateCheckout: { prepareNativeOperation: input => this.prepareNativeOperation(input) },
                         prepareRequesterCredentials: this.prepareRequesterCredentials,

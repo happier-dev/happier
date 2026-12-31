@@ -257,6 +257,7 @@ const finiteProjectMethods: readonly string[] = Object.values(
 // transport may finalize member payloads after this single admission.
 const nativeFilesystemMethods: readonly string[] = [
   RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT,
+  RPC_METHODS.DAEMON_SESSION_CREATION_RETAINED_COPY_LOOKUP,
   RPC_METHODS.READ_FILE,
   RPC_METHODS.DAEMON_FILESYSTEM_READ_FILE,
   RPC_METHODS.WRITE_FILE,

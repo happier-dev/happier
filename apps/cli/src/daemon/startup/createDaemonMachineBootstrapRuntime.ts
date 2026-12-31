@@ -244,6 +244,7 @@ export function createDaemonMachineBootstrapRuntime(
     workspaceSync?: ApiMachineClientLifecycleDependencies['workspaceSync'];
     projectPluginDaemonState?: ApiMachineClientLifecycleDependencies['projectDaemonStateOnConnect'];
     openManagedProjectWorkspace?: ApiMachineClientLifecycleDependencies['openManagedProjectWorkspace'];
+    readRetainedCopyPreview?: ApiMachineClientLifecycleDependencies['readRetainedCopyPreview'];
     withSessionAccountContext?: ApiMachineClientLifecycleDependencies['withSessionAccountContext'];
     onMachineMetadataChanged?: ApiMachineClientLifecycleDependencies['onMachineMetadataChanged'];
     onProjectOperationInspection?: ApiMachineClientLifecycleDependencies['onProjectOperationInspection'];
@@ -726,6 +727,7 @@ export function createDaemonMachineBootstrapRuntime(
               : {}),
             ...(workspaceSync ? { workspaceSync } : {}),
             ...(params.openManagedProjectWorkspace ? { openManagedProjectWorkspace: params.openManagedProjectWorkspace } : {}),
+            ...(params.readRetainedCopyPreview ? { readRetainedCopyPreview: params.readRetainedCopyPreview } : {}),
             ...(params.withSessionAccountContext ? { withSessionAccountContext: params.withSessionAccountContext } : {}),
             ...(workspaceRuntime?.createProjectFiniteRuntime
               ? { createProjectFiniteRuntime: workspaceRuntime.createProjectFiniteRuntime }

@@ -222,6 +222,20 @@ function register(method: string = RPC_METHODS.PROJECTS_OPEN, runtime?: ProjectO
 }
 
 describe('Project Open RPC', () => {
+  it('serves only the installed requester retained-copy preview', async () => {
+    const readRetainedCopyPreview = vi.fn(async () => ({ kind: 'none' } as const));
+    const handler = register(RPC_METHODS.DAEMON_SESSION_CREATION_RETAINED_COPY_LOOKUP, {
+      serverId: 'srv_test_home', serverHttpBaseUrl: 'https://home.example', machineId: 'machine', accountId: 'account-a',
+      readCredentials: async () => null, readRetainedCopyPreview,
+    });
+    const sourceWorkspace = { serverId: 'srv_test_home', machineId: 'source', workspaceId: 'project', rootPath: '/project' };
+    expect(await handler({ requesterAccountId: 'account-a', sourceWorkspace })).toEqual({ kind: 'none' });
+    expect(readRetainedCopyPreview).toHaveBeenCalledOnce();
+    expect(await handler({ requesterAccountId: 'other-account', sourceWorkspace })).toEqual({ kind: 'not_known' });
+    expect(await handler({ requesterAccountId: 'account-a', sourceWorkspace: { ...sourceWorkspace, rootPath: 7 } })).toEqual({ kind: 'not_known' });
+    expect(readRetainedCopyPreview).toHaveBeenCalledOnce();
+  });
+
   beforeEach(async () => {
     await seedTestServerProfile({ id: 'srv_test_home', homeId: 'srv_test_home', serverUrl: 'https://home.example' });
   });
