@@ -30,10 +30,10 @@ describe('Claude runtime provider account usage recording', () => {
       ctx, runtimeAuthIdentity, launchEnv, evidence, sessionId: 'switched-account-quota',
     });
     await runtimeAuthIdentity.captureRequest();
+    currentAccount = 'account-b';
     await record({ type: 'rate_limit_event', rate_limit_info: { status: 'allowed', rateLimitType: 'five_hour',
       unifiedWindows: { five_hour: { utilization: 1 }, seven_day: { utilization: 0.2 } },
     } });
-    currentAccount = 'account-b';
     await record({ type: 'assistant', isApiErrorMessage: true, apiErrorStatus: 429, error: 'rate_limit',
       providerLimitId: 'five_hour', utilization: 95 });
     expect(observations).toHaveLength(2);
@@ -51,6 +51,54 @@ describe('Claude runtime provider account usage recording', () => {
       snapshot: { accountSubject: { kind: 'providerSubject', id: 'account-b' } }, credentialProof: { providerAccountId: 'account-b', credentialFingerprint: computeConnectedAccountAccessTokenFingerprint('token-account-b') },
     });
     if (kind === 'native') expect(runtimeAuthIdentity.readFailure(Date.now())).toBeNull();
+  });
+
+  it('drops statusline numbers observed after the native account changes mid-answer', async () => {
+    let currentAccount = 'old-account';
+    const encoder = new TextEncoder();
+    const nativeHome = { async readFiles() {
+      return {
+        '.claude.json': encoder.encode(JSON.stringify({ oauthAccount: {
+          accountUuid: currentAccount,
+          organizationUuid: `org-${currentAccount}`,
+        } })),
+        '.credentials.json': encoder.encode(JSON.stringify({ claudeAiOauth: {
+          accessToken: `token-${currentAccount}`,
+          scopes: ['user:inference'],
+        } })),
+      };
+    } };
+    const observations: unknown[] = [];
+    const logger = { debug() {}, warn() {} };
+    const runtimeAuthIdentity = createClaudeRuntimeAuthIdentity({ launchEnv: {}, nativeHome, logger });
+    const ctx = { agentRuntime: { nativeHome, accountUsage: {
+      async recordSnapshot(input: unknown) { observations.push(input); return { status: 'recorded' as const }; },
+    } }, logger };
+    const record = (evidence: unknown) => recordClaudeRuntimeProviderAccountUsageSnapshot({
+      ctx, runtimeAuthIdentity, evidence, sessionId: 'mid-answer-account-switch',
+    });
+
+    await runtimeAuthIdentity.captureRequest();
+    await record({ rate_limits: { five_hour: { used_percentage: 95 } } });
+    currentAccount = 'new-account';
+    await record({ rate_limits: { five_hour: { used_percentage: 3 } } });
+
+    expect(observations).toHaveLength(1);
+    expect(observations[0]).toMatchObject({
+      snapshot: { accountSubject: { kind: 'providerSubject', id: 'old-account' }, meters: [
+        { meterId: 'five_hour', utilizationPct: 95 },
+      ] },
+    });
+    expect(runtimeAuthIdentity.readQuotaWindows()).toMatchObject([{ meterId: 'five_hour', utilizationPct: 95 }]);
+
+    await runtimeAuthIdentity.captureRequest();
+    await record({ rate_limits: { five_hour: { used_percentage: 3 } } });
+    expect(observations).toHaveLength(2);
+    expect(observations[1]).toMatchObject({
+      snapshot: { accountSubject: { kind: 'providerSubject', id: 'new-account' }, meters: [
+        { meterId: 'five_hour', utilizationPct: 3 },
+      ] },
+    });
   });
 
   it.each(['ambient token', 'native credential', 'materialized token'] as const)('attributes a limit only to the credential used by the request (%s)', async kind => {
@@ -79,6 +127,46 @@ describe('Claude runtime provider account usage recording', () => {
       sourceProviderAccountId: null, sourceProviderOrganizationId: null,
     });
   });
+
+  it.each(['materialized launch token', 'API key', 'empty home'] as const)(
+    'accepts changed statusline numbers without a changing home account (%s)', async kind => {
+      const launchEnv: Record<string, string> = kind === 'materialized launch token' ? {
+        ANTHROPIC_OAUTH_TOKEN: 'setup-fixture',
+        HAPPIER_CONNECTED_SERVICE_SELECTIONS_JSON: JSON.stringify([{
+          kind: 'group', serviceId: 'claude-subscription', groupId: 'pool', activeProfileId: 'issued-profile',
+          fallbackProfileId: 'another-profile', generation: 2, credentialRevision: 'csr_abcdefghijklmnopqrstuv',
+        }]),
+        HAPPIER_CONNECTED_SERVICE_MATERIALIZED_ENV_KEYS_JSON: JSON.stringify(['ANTHROPIC_OAUTH_TOKEN']),
+      } : kind === 'API key' ? { ANTHROPIC_API_KEY: 'api-key-fixture' } : {};
+      const nativeHome = { async readFiles(): Promise<Record<string, Uint8Array>> {
+        return kind === 'materialized launch token' ? {
+          '.claude.json': new TextEncoder().encode(JSON.stringify({ oauthAccount: {
+            accountUuid: 'unrelated-home-account', organizationUuid: 'unrelated-home-organization',
+          } })),
+        } : {};
+      } };
+      const snapshots: unknown[] = [];
+      const logger = { debug() {}, warn() {} };
+      const runtimeAuthIdentity = createClaudeRuntimeAuthIdentity({ launchEnv, nativeHome, logger });
+      const ctx = { agentRuntime: { nativeHome, accountUsage: {
+        async recordSnapshot(input: { snapshot: unknown }) {
+          snapshots.push(input.snapshot);
+          return { status: 'recorded' as const };
+        },
+      } }, logger };
+
+      await runtimeAuthIdentity.captureRequest();
+      for (const used_percentage of [60, 65]) await recordClaudeRuntimeProviderAccountUsageSnapshot({
+        ctx, runtimeAuthIdentity, launchEnv, sessionId: 'statusline-without-native-account',
+        evidence: { rate_limits: { five_hour: { used_percentage } } },
+      });
+
+      expect(snapshots).toMatchObject([
+        { meters: [{ meterId: 'five_hour', utilizationPct: 60 }] },
+        { meters: [{ meterId: 'five_hour', utilizationPct: 65 }] },
+      ]);
+    },
+  );
 
   it('does not manufacture a quota snapshot or exhausted issue from a generic 429', async () => {
     const evidence = { type: 'assistant', isApiErrorMessage: true, apiErrorStatus: 429, error: 'rate_limit', utilization: 100 };
@@ -135,7 +223,11 @@ describe('Claude runtime provider account usage recording', () => {
   });
 
   it('qualifies only changed request quota facts from statusline arrivals', async () => {
-    const readFiles = vi.fn(async () => ({}));
+    const readFiles = vi.fn(async () => ({
+      '.claude.json': new TextEncoder().encode(JSON.stringify({ oauthAccount: {
+        accountUuid: 'statusline-account', organizationUuid: 'statusline-org',
+      } })),
+    }));
     const resolveSourceContext = vi.fn(async () => null);
     const snapshots: unknown[] = [];
     const logger = { debug() {}, warn() {} };
@@ -149,25 +241,25 @@ describe('Claude runtime provider account usage recording', () => {
     await runtimeAuthIdentity.captureRequest();
     readFiles.mockClear();
     await record({ model: { id: 'model-before' } });
-    expect(readFiles).not.toHaveBeenCalled();
+    expect(readFiles).toHaveBeenCalledTimes(0);
     const rate_limits = { five_hour: { used_percentage: 100 }, seven_day: { used_percentage: 20, resets_at: 1_790_378_500 } };
     await record({ rate_limits, model: { id: 'model-before' } });
     await record({ rate_limits, model: { id: 'model-after' } });
     await record({ rate_limits, context_window: { used_percentage: 75 } });
     await record({ rate_limits: { seven_day: rate_limits.seven_day, five_hour: rate_limits.five_hour } });
-    expect(readFiles).not.toHaveBeenCalled();
+    expect(readFiles).toHaveBeenCalledTimes(1);
     expect(resolveSourceContext).toHaveBeenCalledTimes(1);
     expect(snapshots).toHaveLength(1);
     expect(snapshots[0]).toMatchObject({ meters: [
       { meterId: 'five_hour', utilizationPct: 100 }, { meterId: 'seven_day', utilizationPct: 20 },
     ] });
     await record({ rate_limits: { ...rate_limits, seven_day: { used_percentage: 20, resets_at: 1_790_378_600 } } });
-    expect(readFiles).not.toHaveBeenCalled();
+    expect(readFiles).toHaveBeenCalledTimes(2);
     expect(snapshots.at(-1)).toMatchObject({ meters: [expect.anything(), { meterId: 'seven_day', resetAtMs: 1_790_378_600_000 }] });
     await runtimeAuthIdentity.captureRequest();
     readFiles.mockClear();
     await record({ rate_limits });
-    expect(readFiles).not.toHaveBeenCalled();
+    expect(readFiles).toHaveBeenCalledTimes(1);
     expect(resolveSourceContext).toHaveBeenCalledTimes(3);
     expect(snapshots).toHaveLength(3);
   });
