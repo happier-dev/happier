@@ -135,7 +135,7 @@ export default {
       html: coffee.html + facts([
         ['It sits next to Ask and Fix', 'On every entry you offer it on: pull requests, issues, error groups, deploys or Workflow Runs. Pressing it opens a session with the entry attached.'],
         ['Yours to set', 'A prompt from your Prompt Library, a preset with its agent, what it needs to run, and whether it waits in the composer or sends straight away. <a href="/features/actions#your-actions">Make one, step by step</a>'],
-        ['One after the other', 'Select several and run it as a session each, or one session for all. With <a href="/features/reviews#cards-p-habits">Review after each turn</a> on, every turn is reviewed before fixes come back to you.'],
+        ['One after the other', 'Select several and run it as a session each, or one session for all. With <a href="/features/reviews#cards">Review after each turn</a> on, every turn is reviewed before fixes come back to you.'],
         ['Or without a press', 'Label GitHub issues <code>agent-ok</code>, and your <a href="/features/software-factory">software factory</a> Workflow takes each one to a pull request. Or let work <a href="/features/software-factory#assigned">start when an issue is given to you</a>.'],
       ]),
       mount: coffee.mount,

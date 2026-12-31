@@ -399,7 +399,7 @@ const NEW_FEATURES: FeatureMeta[] = [
     },
     {
         slug: 'moving-in',
-        title: 'Moving in — bring your Claude Code, Codex and Cursor chats | Happier',
+        title: 'Bring your Claude Code and Codex chats along | Happier',
         description:
             'Open the chats, MCP servers, skills and sign-ins your coding agents already have on your computers. Go on where you stopped, and export everything again.',
         ogTitle: 'Bring everything. Start where you stopped.',

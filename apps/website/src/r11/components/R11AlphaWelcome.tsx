@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef } from 'react';
 import { alphaOAuthRoutes } from '../../../worker/alphaOAuth';
 import { keepDialogFocus } from './keepDialogFocus';
-import '../styles/alpha-welcome.css';
+import styles from '../styles/alpha-welcome.css?inline'; // with this module only: every other stylesheet here is part of every page's first load
 
 /*
  * What somebody sees who is on the 0.3 Alpha list: the website goes out of focus, and the first stamp of the edition is theirs.
@@ -22,6 +22,7 @@ export function R11AlphaWelcome({ waiting, onClose }: { waiting: boolean; onClos
   const day = new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }).toUpperCase();
   return (
     <div className="aw" data-at={waiting ? 'waiting' : 'in'} onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+      <style>{styles}</style>
       <div ref={dialog} className="aw__in" role="dialog" aria-modal="true" aria-labelledby="wl-title" aria-describedby="wl-sub">
         <div className="aw__art" aria-hidden="true">
           {waiting ? null : <div className="aw__bits">{BITS.map((style, i) => <i key={i} style={style} />)}</div>}

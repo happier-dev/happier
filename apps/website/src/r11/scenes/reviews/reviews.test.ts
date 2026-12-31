@@ -11,7 +11,7 @@ it('has every chapter a jump link or a saved link points to', () => {
     const jumps = [...document.querySelectorAll<HTMLAnchorElement>('a[href^="#"]')].map((a) => a.getAttribute('href')!.slice(1));
     expect(jumps.length).toBeGreaterThan(10);
     // Other pages, the docs and older links use these.
-    for (const id of [...jumps, 'loop', 'decide-fix', 'walkthrough-tour', 'rounds', 'fixes', 'second-opinion', 'line-comments', 'habits', 'panels', 'inbox', 'codebase-scans', 'incoming-pr', 'trust', 'faq']) expect(document.getElementById(id), id).not.toBeNull();
+    for (const id of [...jumps, 'one-by-one', 'say-no-once', 'try-it', 'checked-twice', 'until-its-good', 'who-must-look', 'loop', 'decide-fix', 'walkthrough-tour', 'rounds', 'fixes', 'second-opinion', 'line-comments', 'habits', 'panels', 'inbox', 'codebase-scans', 'incoming-pr', 'trust', 'faq']) expect(document.getElementById(id), id).not.toBeNull();
 });
 
 it('reads completely before a script runs', () => {
@@ -122,4 +122,97 @@ it('hangs every remark at its sentence, and shows in version 2 what stood there 
     press('Write another one');
     press('Post it as it is');
     expect(says()).toContain('“Dear Anna” is in the post.');
+});
+
+/** One of the drawn scenes, standing still: press a key by its words, read the line under it. */
+async function drawn(scene: 'walk' | 'garden' | 'launch' | 'fossils' | 'dart' | 'jar') {
+    vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener: () => {}, addListener: () => {} }));
+    vi.resetModules();
+    const { html, mount } = await { walk: () => import('./walk.js'), garden: () => import('./garden.js'), launch: () => import('./launch.js'), fossils: () => import('./fossils.js'), dart: () => import('./dart.js'), jar: () => import('./jar.js') }[scene]() as { html: string; mount: (el: HTMLElement) => void };
+    document.body.innerHTML = html;
+    mount(document.body);
+    const shown = () => [...document.querySelectorAll('button')].filter((b) => !b.hidden);
+    return { press: (name: string) => shown().find((b) => b.textContent === name)!.click(), says: () => document.querySelector('.rs-l > span')!.textContent, shown: () => shown().map((b) => b.textContent) };
+}
+
+it('goes through forty findings: blockers alone, small ones together, and one message at the end', async () => {
+    const { press, shown } = await drawn('walk'), card = () => document.querySelector('.obo__c')!.textContent;
+    expect(document.querySelector('.obo__h')!.textContent).toContain('1 of 40');
+    for (const name of ['Fix it', 'Fix it', 'Fix it', 'Leave it']) press(name);
+    expect(card()).toContain('4 blockers decided');
+    expect(card()).toContain('9 more should be fixed. 27 small remarks come last.');
+    press('Fix all 9');
+    expect(card()).toContain('one answer counts for all of them');
+    press('Leave all 27');
+    expect(card()).toContain('Fix these 12?');
+    expect(card()).toContain('28 stay as they are');
+    expect(shown()).toEqual(['Fix these 12']);
+    press('Fix these 12');
+    expect(document.querySelector('.rs-l > span')!.textContent).toContain('One message');
+});
+
+it('asks again after a no, and never again once the no is a rule', async () => {
+    const { press, says } = await drawn('garden');
+    press('Leave it');
+    expect(says()).toContain('The next one asks again.');
+    expect(document.querySelector('.gy')!.getAttribute('data-rule')).toBeNull();
+    press('Always leave this kind');
+    expect(says()).toContain('The next reviewer reads it.');
+    expect(document.querySelector('.gy')!.getAttribute('data-rule')).toBe('');
+});
+
+it('waits for the person who must look, whatever the agents say', async () => {
+    const { press, says } = await drawn('launch'), at = () => document.querySelector<HTMLElement>('.sl')!.dataset.at;
+    press('Only the agents');
+    expect([at(), says()]).toEqual(['wait', 'Every agent is happy. The Review still waits for Priya.']);
+    press('Priya approves');
+    expect(at()).toBe('yes');
+    press('Priya wants a change');
+    expect(says()).toContain('asked again');
+});
+
+it('shows where two checkers differ, and gives each finding to one when they share', async () => {
+    const { press, says } = await drawn('fossils'), marks = () => document.querySelectorAll('.fo__m[data-on]').length;
+    press('Each checks everything');
+    expect(marks()).toBe(12);
+    expect(says()).toContain('they differ');
+    press('Share the findings');
+    expect(marks()).toBe(6);
+});
+
+it('finds by trying what nobody found by reading', async () => {
+    const { press, says } = await drawn('dart');
+    press('Only read it');
+    expect(says()).toContain('Nothing to complain about.');
+    press('Try it');
+    expect(says()).toContain('nose');
+    press('Try the fix');
+    expect(says()).toContain('beside');
+});
+
+it('stops after three rounds and lets you choose who goes on', async () => {
+    const { press, says } = await drawn('jar'), rounds = () => document.querySelectorAll('.jr__r[data-on]').length;
+    expect(rounds()).toBe(3);
+    press('One more round');
+    expect(rounds()).toBe(4);
+    press('Give it to somebody else');
+    expect(says()).toContain('all that was tried');
+    press('Leave it as it is');
+    expect(says()).toContain('stays on the list');
+});
+
+it('moves the picture on a phone to where something happens, and nowhere on a wide screen', async () => {
+    const wide = innerWidth, at = () => document.querySelector<HTMLElement>('.rs-w')!.style.transform;
+    try {
+        vi.stubGlobal('innerWidth', 390);
+        const { press } = await drawn('jar');
+        press('Give it to somebody else');
+        const codex = at();
+        press('Take it over');
+        expect(codex).toMatch(/translateX\(calc\(-/);
+        expect(at()).toMatch(/translateX\(calc\(\d/);
+        vi.stubGlobal('innerWidth', 1440);
+        await drawn('jar');
+        expect(at()).toBe('');
+    } finally { vi.stubGlobal('innerWidth', wide); }
 });

@@ -186,7 +186,7 @@ export default {
         ['The way there is on the card', 'Sign in, open the computer or answer. You don’t have to look for the place.'],
         ['They go on where they were', 'What was made is kept. Try again takes only those that failed.'],
         ['More than one account?', 'Then a limit doesn’t have to stop anybody: sessions change to the next account of the group.'],
-      ], ['/features/decisions', 'Answer once, for everybody'], ['/features/usage', 'Several accounts, one after the other']),
+      ], ['/features/decisions', 'Answer once, for everybody'], ['/features/usage-limits', 'Several accounts, one after the other']),
     },
     {
       id: 'finish-or-stop',
