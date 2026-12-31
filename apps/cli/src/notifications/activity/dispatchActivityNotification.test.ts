@@ -125,6 +125,36 @@ describe('dispatchActivityNotificationAsync', () => {
     expect(JSON.stringify(sendToAllDevicesAsync.mock.calls)).not.toContain('Research');
   });
 
+  it.each([
+    { topic: 'connected_service_credential_health' as const, status: 'reconnect_required' as const },
+    { topic: 'connected_service_quota_recovered' as const, recoveryReason: 'automatic_quota_reset' as const },
+  ])('omits an absent Session before the real plugin channel validates $topic data', async eventDetails => {
+    const requests: unknown[] = [];
+    const pluginNotifications = createStablePluginNotificationsOwner({
+      categories: [],
+      channels: [{ provenance: 'external', source: { kind: 'path' }, pluginId: 'acme.delivery',
+        definition: { id: 'credential-health', kind: 'plugin', title: 'Credential health', defaultEnabled: true } }],
+      activateChannel: async () => {},
+      readChannel: () => ({ occurrenceId: 'current', isCurrent: () => true,
+        send: async request => {
+          requests.push(request);
+          return { deliveryId: request.deliveryId, channelId: request.channelId, status: 'accepted' as const, evidence: 'provider' as const };
+        } }),
+    });
+
+    await expect(dispatchActivityNotificationAsync({
+      settings: accountSettingsParse({}),
+      pluginNotifications,
+      channels: ['acme.delivery/credential-health'],
+      event: { ...eventDetails, serviceId: 'acme.accounts/work', profileId: 'primary', issueFingerprint: 'health-startup' },
+      dedupeWindowMs: 0,
+    })).resolves.toEqual({ attemptedChannels: 1, deliveredChannels: 1 });
+    expect(requests[0]).toMatchObject({ data: {
+      topic: eventDetails.topic, serviceId: 'acme.accounts/work', profileId: 'primary',
+    } });
+    expect(requests[0]).not.toHaveProperty('data.sessionId');
+  });
+
   it('lists vault signing references without acquisition and acquires each selected reference once per notification', async () => {
     const home = 'https://vault-notification.example';
     const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'vault-account' })).toString('base64url')}.signature`, encryption: null };
@@ -1656,9 +1686,11 @@ describe('dispatchActivityNotificationAsync', () => {
     expect(sendToAllDevicesAsync.mock.calls[0]).toEqual([
       expect.stringContaining('reset credit used'),
       'Happier automatically used a reset credit.',
-      expect.objectContaining({ recoveryReason: 'automatic_quota_reset', issueFingerprint: event.issueFingerprint, sessionId }),
+      expect.objectContaining({ recoveryReason: 'automatic_quota_reset', issueFingerprint: event.issueFingerprint }),
       expect.any(Object),
     ]);
+    if (sessionId) expect(sendToAllDevicesAsync.mock.calls[0]?.[2]).toHaveProperty('sessionId', sessionId);
+    else expect(sendToAllDevicesAsync.mock.calls[0]?.[2]).not.toHaveProperty('sessionId');
     expect(webhookRequestBody(webhookRequests[0])).toMatchObject({
       topic: 'connected_service_quota_recovered',
       content: { body: 'Happier automatically used a reset credit.' },
