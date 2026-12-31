@@ -771,6 +771,7 @@ describe('Account activation source assembly', () => {
         const home = await mkdtemp(join(tmpdir(), 'account-source-'));
         const app = fastify();
         const { pluginId, manifest, artifactId, setEnabled } = await registerAuthoredAccountActionRelease(app, 'owner');
+        app.get('/v2/account/settings', async () => ({ content: { t: 'plain', v: {} }, version: 1 }));
         // Hosted plugin Artifacts are intentionally isolated from ordinary Artifact reads.
         app.addHook('onRequest', async (request, reply) => {
             if (request.url === `/v1/artifacts/${artifactId}`) return reply.code(404).send({ error: 'not_found' });
