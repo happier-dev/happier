@@ -40,7 +40,7 @@ function Away({ artifact, scope, machineId, reachability }: Readonly<{
     artifact: DecryptedArtifact; scope: ServerAccountScope; machineId: string; reachability: CheckoutReachability;
 }>) {
     const computers = useOfficeComputerChoice({ scope, away: machineId });
-    return <OfficeComputerAwayLine computer={reachability.machineName} onChooseComputer={computers.length > 0 ? () => {
+    return <OfficeComputerAwayLine reachability={reachability} onChooseComputer={computers.length > 0 ? () => {
         showOfficeComputerChoice(ArtifactOfficeComputerChoice, { artifact, scope, computers,
             away: { name: reachability.machineName, lastSeenAt: reachability.runtime.lastSeenAt } });
     } : undefined} />;

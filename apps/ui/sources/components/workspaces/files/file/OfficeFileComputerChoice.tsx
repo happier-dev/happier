@@ -23,7 +23,7 @@ export function OfficeFileComputerAway(props: Readonly<{
     const { reachability, scope, readCopySource } = props;
     const accountScope = useActiveServerAccountScope(scope.serverId);
     const computers = useOfficeComputerChoice({ scope: accountScope, away: scope.machineId });
-    return <OfficeComputerAwayLine computer={reachability.machineName} onChooseComputer={computers.length > 0 ? () => {
+    return <OfficeComputerAwayLine reachability={reachability} onChooseComputer={computers.length > 0 ? () => {
         const source = readCopySource();
         if (source) showOfficeComputerChoice(OfficeFileComputerChoiceDialog, { source, computers,
             away: { name: reachability.machineName, lastSeenAt: reachability.runtime.lastSeenAt } });

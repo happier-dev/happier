@@ -147,7 +147,7 @@ export function WorkspaceConnectedEditor(props: Readonly<{
     const waits = away && binding.readOpenedEdition !== undefined && (opened === null || reachability.gone);
     const awayLine = !away || waits || reachability.gone ? null : format && chrome.readCopyToChange
         ? <OfficeFileComputerAway reachability={reachability} scope={scope} readCopySource={chrome.readCopyToChange} />
-        : <OfficeComputerAwayLine computer={reachability.machineName} />;
+        : <OfficeComputerAwayLine reachability={reachability} />;
     const ordinary = (notice: React.ReactNode) => render.frame(
         <>{chrome.header(reviews, savedAt)}{awayLine ?? (withoutCheckout && !waits ? <OfficeFileToReadLine onServer={onServer} /> : null)}{notice}</>,
         waits ? <OfficeComputerAwayState reachability={reachability} />

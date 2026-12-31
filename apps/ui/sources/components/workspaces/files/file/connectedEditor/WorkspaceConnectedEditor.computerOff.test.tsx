@@ -8,6 +8,8 @@ import type { OpenedWorkspaceFileEdition, PluginSurfaceOpenableContentBinding } 
 import { createMachineFixture, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
+import { recordMachineRequestFailed } from '@/sync/domains/machines/reachability/machineReachability';
+import { t } from '@/text';
 
 const home = createHomeGovernanceHarness();
 const serverId = 'srv_office_computer_off';
@@ -62,6 +64,25 @@ it('keeps the same open viewer while its computer is off and when it comes back'
         await waitForHomeGovernance(() => expect(screen.findByTestId('office-computer-off')).toBeNull());
         expect(screen.findByTestId('viewer')?.props.accessibilityLabel).toBe('speaks for itself');
         expect(mounts).toHaveBeenCalledTimes(1);
+    } finally {
+        await screen.unmount();
+    }
+});
+
+it.each([
+    ['office-computer-off', { bytes: new Uint8Array([1]), sha256: 'a'.repeat(64), mimeType: 'application/x-test' }],
+    ['office-computer-off-waits', null],
+] as const)('calls a computer off only when it was seen going, not when nothing answers (%s)', async (line, opened) => {
+    const off = t('files.pane.page.computerOff', { machine: 'Shop computer' });
+    await presence(true);
+    const { screen } = await mount(opened);
+    try {
+        await act(async () => { recordMachineRequestFailed({ serverId, accountId: 'account-a', machineId: 'shop' }); });
+        await waitForHomeGovernance(() => expect(screen.findByTestId(line)).toBeTruthy());
+        expect(screen.getTextContent()).toContain(t('projects.checkouts.outOfReach', { machine: 'Shop computer' }));
+        expect(screen.getTextContent()).not.toContain(off);
+        await act(async () => { await presence(false); });
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(off));
     } finally {
         await screen.unmount();
     }
