@@ -17,6 +17,7 @@ import type {
 } from '@/sync/domains/connectedServices/connectedServiceQuotaGauge';
 
 import { AgentInputContentPopover } from './AgentInputContentPopover';
+import { useAgentInputUsagePopover } from './AgentInputUsagePopoverGroup';
 
 type AgentInputProviderUsageBadgeProps = Readonly<{
     viewModel: ConnectedServiceQuotaGaugeViewModel;
@@ -149,9 +150,7 @@ export const AgentInputProviderUsageBadge = React.memo(function AgentInputProvid
     const subscriptionTone = props.viewModel.subscription
         ? resolveConnectedServiceSubscriptionStatusTone(props.viewModel.subscription.status) : null;
     const anchorRef = React.useRef<any>(null);
-    const [isPinnedOpen, setIsPinnedOpen] = React.useState(false);
-    const [isHovered, setIsHovered] = React.useState(false);
-    const open = isPinnedOpen || isHovered;
+    const popover = useAgentInputUsagePopover();
     const rings = props.viewModel.usageRings.length > 0
         ? props.viewModel.usageRings
         : [{ meterId: props.viewModel.effectiveMeter.meterId, label: props.viewModel.effectiveMeter.label,
@@ -178,11 +177,9 @@ export const AgentInputProviderUsageBadge = React.memo(function AgentInputProvid
                 hitSlop={10}
                 accessibilityRole="button"
                 accessibilityLabel={accessibilityLabel}
-                onPress={() => {
-                    setIsPinnedOpen((previous) => !previous);
-                }}
-                onHoverIn={Platform.OS === 'web' ? () => setIsHovered(true) : undefined}
-                onHoverOut={Platform.OS === 'web' ? () => setIsHovered(false) : undefined}
+                onPress={popover.togglePinned}
+                onHoverIn={Platform.OS === 'web' ? () => popover.setHovered(true) : undefined}
+                onHoverOut={Platform.OS === 'web' ? () => popover.setHovered(false) : undefined}
                 // Press feedback only: hovering opens the preview popover and must not resize the gauge.
                 style={(state) => [
                     styles.badge,
@@ -218,12 +215,9 @@ export const AgentInputProviderUsageBadge = React.memo(function AgentInputProvid
             </View>
 
             <AgentInputContentPopover
-                open={open}
+                open={popover.open}
                 anchorRef={anchorRef}
-                onRequestClose={() => {
-                    setIsPinnedOpen(false);
-                    setIsHovered(false);
-                }}
+                onRequestClose={popover.close}
                 maxWidthCap={360}
                 testID="agent-input-provider-usage-popover"
                 content={(
@@ -294,7 +288,7 @@ export const AgentInputProviderUsageBadge = React.memo(function AgentInputProvid
                                             resetAtMs={row.resetAtMs}
                                             remainingPct={row.remainingPct}
                                             detailLabel={row.detailRightLabel}
-                                            presented={open}
+                                            presented={popover.open}
                                         />
                                     </Text>
                                 </View>

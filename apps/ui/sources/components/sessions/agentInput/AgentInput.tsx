@@ -94,6 +94,7 @@ import { AgentInputEngineDetail } from './components/AgentInputEngineDetail';
 import { AgentInputModelDiscoveryDetail, type AgentInputModelDetailState, type SessionModelDiscoveryContext } from './components/AgentInputModelDiscoveryDetail';
 import { AgentInputContextUsageBadge } from './components/AgentInputContextUsageBadge';
 import { AgentInputProviderUsageBadge } from './components/AgentInputProviderUsageBadge';
+import { AgentInputUsagePopoverGroup, useAgentInputUsagePopover } from './components/AgentInputUsagePopoverGroup';
 import { mergeOptionPickerProbes } from '@/components/sessions/pickers/mergeOptionPickerProbes';
 import { AgentInputAttachmentsRow } from './components/AgentInputAttachmentsRow';
 import { AgentInputOverlayLayer } from './components/AgentInputOverlayLayer';
@@ -533,7 +534,7 @@ function AgentInputHiddenUsageOverflow(props: AgentInputHiddenUsageOverflowProps
     const styles = stylesheet;
     const { theme } = useUnistyles();
     const anchorRef = React.useRef<any>(null);
-    const [open, setOpen] = React.useState(false);
+    const popover = useAgentInputUsagePopover();
     const contextUsageState = props.contextUsageState ?? null;
     const usedPercentageLabel = contextUsageState
         ? formatContextUsagePercent(contextUsageState.usedPercentage)
@@ -563,7 +564,7 @@ function AgentInputHiddenUsageOverflow(props: AgentInputHiddenUsageOverflowProps
                 testID="agent-input-hidden-usage-overflow"
                 accessibilityRole="button"
                 accessibilityLabel={t('agentInput.usageOverflow.accessibilityLabel')}
-                onPress={() => setOpen((value) => !value)}
+                onPress={popover.togglePinned}
                 style={({ pressed }) => [
                     styles.hiddenUsageOverflow,
                     { marginLeft: props.marginLeft ?? 0 },
@@ -573,9 +574,9 @@ function AgentInputHiddenUsageOverflow(props: AgentInputHiddenUsageOverflowProps
                 <Icon name="dots-three" size={14} color={theme.colors.text.secondary} />
             </Pressable>
             <AgentInputContentPopover
-                open={open}
+                open={popover.open}
                 anchorRef={anchorRef}
-                onRequestClose={() => setOpen(false)}
+                onRequestClose={popover.close}
                 maxWidthCap={340}
                 scrollEnabled={false}
                 testID="agent-input-hidden-usage-overflow-popover"
@@ -601,7 +602,7 @@ function AgentInputHiddenUsageOverflow(props: AgentInputHiddenUsageOverflowProps
                                         resetAtMs={providerUsageGauge.effectiveMeter.resetAtMs ?? providerUsageGauge.effectiveMeter.resetsAt}
                                         remainingPct={providerUsageGauge.remainingPct}
                                         detailLabel={providerUsageGauge.detailRightLabel}
-                                        presented={open}
+                                        presented={popover.open}
                                     />
                                 </Text>
                                 {providerUsageGauge.usedLimitLabel ? (
@@ -3460,7 +3461,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                                 const hiddenProviderUsageGauge = showOnlyOneGauge && !showProviderGauge ? props.providerUsageGauge : null;
                                 const showHiddenGaugeOverflow = Boolean(hiddenContextUsageState || hiddenProviderUsageGauge);
                                 return (
-                                    <>
+                                    <AgentInputUsagePopoverGroup>
                                         {showContextGauge && contextUsageState ? (
                                             <AgentInputContextUsageBadge showLabels={showUsageGaugeLabels} state={contextUsageState} />
                                         ) : null}
@@ -3482,7 +3483,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                                                 marginLeft={(showContextGauge || showProviderGauge) ? 8 : 0}
                                             />
                                         ) : null}
-                                    </>
+                                    </AgentInputUsagePopoverGroup>
                                 );
                             })()}
                         </View>

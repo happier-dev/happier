@@ -13,6 +13,7 @@ import {
     type ContextUsageState,
 } from '../contextWarning';
 import { AgentInputContentPopover } from './AgentInputContentPopover';
+import { useAgentInputUsagePopover } from './AgentInputUsagePopoverGroup';
 
 type WebHoverablePressableState = Readonly<{
     pressed: boolean;
@@ -42,8 +43,7 @@ export const AgentInputContextUsageBadge = React.memo(function AgentInputContext
 ) {
     const styles = stylesheet;
     const anchorRef = React.useRef<any>(null);
-    const [isPinnedOpen, setIsPinnedOpen] = React.useState(false);
-    const [isHovered, setIsHovered] = React.useState(false);
+    const popover = useAgentInputUsagePopover();
     const tone: TokenUsageTone = props.state.severity;
     const badgeValueLabel = React.useMemo(
         () => String(Math.max(0, Math.round(props.state.usedPercentage))),
@@ -69,7 +69,6 @@ export const AgentInputContextUsageBadge = React.memo(function AgentInputContext
         }),
         [contextWindowTokensLabel, usedPercentageLabel, usedTokensLabel],
     );
-    const open = isPinnedOpen || isHovered;
 
     return (
         <>
@@ -78,11 +77,9 @@ export const AgentInputContextUsageBadge = React.memo(function AgentInputContext
                 testID="agent-input-context-usage-badge"
                 accessibilityRole="button"
                 accessibilityLabel={popoverDetail}
-                onPress={() => {
-                    setIsPinnedOpen((previous) => !previous);
-                }}
-                onHoverIn={Platform.OS === 'web' ? () => setIsHovered(true) : undefined}
-                onHoverOut={Platform.OS === 'web' ? () => setIsHovered(false) : undefined}
+                onPress={popover.togglePinned}
+                onHoverIn={Platform.OS === 'web' ? () => popover.setHovered(true) : undefined}
+                onHoverOut={Platform.OS === 'web' ? () => popover.setHovered(false) : undefined}
                 style={(state) => {
                     const hovered = (state as WebHoverablePressableState).hovered === true;
                     return [
@@ -109,12 +106,9 @@ export const AgentInputContextUsageBadge = React.memo(function AgentInputContext
             </Pressable>
 
             <AgentInputContentPopover
-                open={open}
+                open={popover.open}
                 anchorRef={anchorRef}
-                onRequestClose={() => {
-                    setIsPinnedOpen(false);
-                    setIsHovered(false);
-                }}
+                onRequestClose={popover.close}
                 maxWidthCap={340}
                 scrollEnabled={false}
                 content={(
