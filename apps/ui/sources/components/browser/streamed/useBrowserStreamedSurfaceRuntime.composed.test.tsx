@@ -1998,6 +1998,13 @@ describe('useBrowserStreamedSurfaceRuntime', () => {
                 expect(details.tabsByKey[tab.key]).toBeDefined();
                 expect(screen.findByType(SurfaceStateCard).props.diagnosticCode).toBe('cdp_transport_closed');
                 expect(screen.findByType(BrowserShell).props.state.viewsById.popup.loadingState).toBe('failed');
+                if (closePath === 'adapter-unavailable-empty') {
+                    // The computer no longer has the page, so Close removes the tab without asking it.
+                    const { BrowserViewHost } = await import('../BrowserViewHost');
+                    await act(async () => { await screen.findByType(BrowserViewHost).props.onClosePage(); });
+                    await flushHookEffects({ cycles: 6, turns: 6 });
+                    expect(details.tabsByKey[tab.key]).toBeUndefined();
+                }
             }
         } finally {
             boundary.relaySend = null;
