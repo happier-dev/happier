@@ -16425,6 +16425,10 @@ export async function startDaemonSessionControlRuntime(
               normalizeOptionalString(candidate.happySessionId) ===
               normalizedSessionId,
           );
+          // A question asked while a guest's Session was still starting found nothing here to go to.
+          if (tracked?.scopedSessionRequester) {
+            params.getApiMachineForSessions()?.readWaitingForGuestSession(normalizedSessionId);
+          }
           if (tracked) {
             await publishReportedTerminalControlServiceability({
               tracked,

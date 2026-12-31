@@ -2478,7 +2478,13 @@ export async function bootstrapMachineSyncRuntime(
             }
           })).catch(error => logger.warn('[DAEMON RUN] Requester Follow recovery remains pending', serializeAxiosErrorForLog(error)));
           // One read for the whole pass; its cost must not grow with the number of sign-ins.
-          const pendingRecovery = listKeptScopedSessionIds().then(kept => Promise.all([...bindings.values()].map(async binding => {
+          const keptScopedSessions = listKeptScopedSessionIds();
+          // The Account read lists only this computer owner's Sessions; a guest's is asked for by the start kept of it.
+          const guestFollowRecovery = keptScopedSessions.then(kept => Promise.all([...kept].map(sessionId =>
+            reconcileFollowReceiver(sessionId, undefined, true).catch(error => logger.warn('[DAEMON RUN] Guest Follow recovery remains pending', {
+              sessionId, error: serializeAxiosErrorForLog(error),
+            })))));
+          const pendingRecovery = keptScopedSessions.then(kept => Promise.all([...bindings.values()].map(async binding => {
             await Promise.all([
               connectedApiMachine.requestSessionMessageReplyRecoveryForSession(binding.sessionId, { retryFailedPublications: true })
                 .catch(error => logger.warn('[DAEMON RUN] Requester reply recovery remains in original custody', error)),
@@ -2497,7 +2503,7 @@ export async function bootstrapMachineSyncRuntime(
               })(),
             ]);
           })));
-          await Promise.all([followRecovery, pendingRecovery, reopenWaitingScopedSessions(scopedReopenHost(retryAfterEndpointPublication))
+          await Promise.all([followRecovery, guestFollowRecovery, pendingRecovery, reopenWaitingScopedSessions(scopedReopenHost(retryAfterEndpointPublication))
             .catch(error => logger.warn('[DAEMON RUN] Stopped scoped Sessions could not be checked for waiting messages', serializeAxiosErrorForLog(error)))]);
           await refuseWaitingGuestStarts()
             .catch(error => logger.warn('[DAEMON RUN] Waiting guest starts could not be read', serializeAxiosErrorForLog(error)));

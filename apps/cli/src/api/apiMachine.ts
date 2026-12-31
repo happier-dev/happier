@@ -5145,6 +5145,13 @@ export class ApiMachineClient {
         return () => { this.sessionFollowRulesChangedListeners.delete(listener); };
     }
 
+    /** Reads what waits for another person's Session here: when their Home says so, and when the Session has just started. */
+    readWaitingForGuestSession(sessionId: string): void {
+        void this.notifySessionFollowRulesChanged({ full: false, workflowRunIds: [], receiverSessionIds: [sessionId], requesterOnly: true })
+            .catch(error => logger.warn('[API MACHINE] Waiting Session wake failed; it is asked for again on the next connect',
+                serializeAxiosErrorForLog(error)));
+    }
+
     private async notifySessionFollowRulesChanged(change: SessionFollowSourceInvalidation, discussionAudience?: HostEventAccountAudience): Promise<void> {
         // Start synchronous projection invalidations before any subscriber's
         // awaited recovery resumes. One failed consumer must not prevent a
@@ -8470,9 +8477,7 @@ export class ApiMachineClient {
             const receiver = sessionFollowReceiverWakeUpdate.safeParse(raw);
             if (receiver.success) {
                 if (receiver.data.machineId !== this.machine.id) return;
-                void this.notifySessionFollowRulesChanged({ full: false, workflowRunIds: [], receiverSessionIds: [receiver.data.sessionId], requesterOnly: true })
-                    .catch(error => logger.warn('[API MACHINE] Waiting Session wake failed; it is asked for again on the next connect',
-                        serializeAxiosErrorForLog(error)));
+                this.readWaitingForGuestSession(receiver.data.sessionId);
                 return;
             }
             const hint = pendingActivationRequestedUpdate.safeParse(raw);

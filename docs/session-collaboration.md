@@ -825,9 +825,10 @@ connecting is offered as well.
 That Account list covers only the computer owner's Sessions. When a waiting Session
 belongs to someone else, the Home sends the computer it runs on a content-free
 `session-follow-receiver-changed` wake; the daemon then reads and delivers with that
-person's own sign-in. A lost wake is recovered by the same read after the next connect.
-Without that sign-in on the computer the daemon does nothing: it never asks with the
-owner's, and the Session hears when it is next opened there.
+person's own sign-in, or without one with the start their Home signed for the Session.
+It never asks with the owner's. The daemon reads once more when such a Session reports
+that it started, because a question asked before that found nothing on the computer, and
+for each one it keeps after a connect, which also recovers a lost wake.
 Session arrivals select only that Session's Run interests from the projection,
 without another Follow-list request or an inventory scan. Exact Run/output,
 Workflow and Discussion changes retain their source-scoped reads. These interests
