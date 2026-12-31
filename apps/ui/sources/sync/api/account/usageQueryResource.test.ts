@@ -25,7 +25,7 @@ import { ScmWorkEvidenceReadResponseSchema, type ScmWorkEvidenceReadRequest, typ
 import { collectUsageWorkSources } from '@happier-dev/protocol/usage/usageWorkSources';
 import { collectUsageAnalyticsBatchDelivery, projectUsageAnalyticsBatchDelivery, resolveEffectiveUsageCostUsd } from '@happier-dev/protocol/usage/usageCost';
 import { aggregateUsageContributionCosts } from '@happier-dev/protocol/usage/usageAggregation';
-import { resolveUsagePageAggregation } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
+import { readUsageSessionToMerge, readUsageWorkCheckoutFacts, resolveUsagePageAggregation } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import { RetryableServerResponseError } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import { RPC_ERROR_CODES, RpcError } from '@happier-dev/protocol/rpcErrors';
 import { captureUiUsageQueryAccountContext, decodeUsageQueryResource, getRetainedQuotaPeriodKey, getUsageQueryResourceStore, invalidateUsageQueryResources, mergeRetainedUsageAllowance, readUiUsageQueryBatch, resolveUiUsageQueryAccountContext } from './usageQueryResource';
@@ -3820,7 +3820,8 @@ describe('usage query captured Resource adapter', () => {
       if (!request.path.startsWith('/test/work/')) return undefined;
       if (status !== 200) return Response.json({ error: status === 403 ? 'denied' : 'unavailable' }, { status });
       return Response.json(ScmWorkEvidenceReadResponseSchema.parse({ sessions: [{ sessionId: 'work-session',
-        status: 'partial', evidence: [], branchEvidence: hasEvidence ? [branchEvidence] : [] }] }));
+        status: 'partial', evidence: [], branchEvidence: hasEvidence ? [branchEvidence] : [],
+        ...(hasEvidence ? { changedTurnIds: ['turn'], pendingBranch: { repositoryKey: branchEvidence.repositoryKey, branch: branchEvidence.branch } } : {}) }] }));
     });
     const query = normalizeUsageQuery({ period: { startMs: 0, endMs: 1000 }, includeSessionEvidence: false });
     const accounting = [{ query, value: { ...value, contributions: [workContribution] }, status: 'available' as const }];
@@ -3837,6 +3838,9 @@ describe('usage query captured Resource adapter', () => {
     };
     const first = await read();
     expect(first.results[0]?.work?.branchAllocations[0]?.reason).toBe('allocated');
+    expect(readUsageWorkCheckoutFacts(first.results[0]!)).toEqual([
+      { sessionId: 'work-session', changed: true, pendingBranch: { repositoryKey: 'repo', branch: branchEvidence.branch } },
+    ]);
     status = 503;
     nowMs = 2000;
     let previous = first;
@@ -3847,10 +3851,14 @@ describe('usage query captured Resource adapter', () => {
         unreadSessions: { failed: 1 } });
     }
     status = 403;
-    expect((await read(previous)).results[0]?.work?.branchAllocations[0]?.reason).toBe('missing_evidence');
+    const refused = (await read(previous)).results[0]!;
+    expect(refused.work?.branchAllocations[0]?.reason).toBe('missing_evidence');
+    expect(readUsageWorkCheckoutFacts(refused)).toBeUndefined();
     status = 200;
     hasEvidence = false;
-    expect((await read(previous)).results[0]?.work?.branchAllocations[0]?.reason).toBe('missing_evidence');
+    const clean = (await read(previous)).results[0]!;
+    expect(clean.work?.branchAllocations[0]?.reason).toBe('missing_evidence');
+    expect(readUsageWorkCheckoutFacts(clean)).toBeUndefined();
   });
   it.each([
     { scenario: 'recovery', relative: false }, { scenario: 'empty-success', relative: false },
@@ -14457,13 +14465,14 @@ describe('usage query Work composition', () => {
       attributionScope: 'no_happier_checkpoint_overlap_observed', pullRequest: {
         provider: { id: 'forge', kind: 'github', displayName: 'Forge', baseUrl: 'https://github.com',
           nameWithOwner: 'owner/repo', urlSafety: { allowedSchemes: ['https:'] } },
-        number: 1, title: 'Work', url: 'https://github.com/owner/repo/pull/1', baseBranch: 'main', headBranch: 'feature', state: 'open' } };
+        number: 1, title: 'Work', url: 'https://github.com/owner/repo/pull/1', baseBranch: 'main', headBranch: 'feature', state: 'merged', mergedAtMs: 180 },
+      firstOwnCommitAtMs: 110 };
     storage.getState().applySessions([createSessionFixture({ id: 'session', active: true,
       serverId: captured.accountLifetime.scope.serverId, metadata: {
         machineId: 'work-machine', path: '/repo', host: 'test', homeDir: '/home/test',
       } })]);
     await publishMachineInventoryForTest(captured.accountLifetime.scope, [createHydratedPlainMachineFixture({ id: 'work-machine', accountId: 'account-a', machine: { activeAt: Date.now() } })]);
-    scmTransport.mockImplementation(async request => workBatch(request, { status: 'partial', evidence: [witness] }));
+    scmTransport.mockImplementation(async request => workBatch(request, { status: 'partial', evidence: [witness], changedTurnIds: ['turn'] }));
     storage.setState({ settings: { ...storage.getState().settings, scmGitRepoPreferredBackend: 'sapling' } });
     const result = await readUiUsageQueryBatch(captured, { queries: [query, other, workOnly, accountingOnly] });
     expect(scmTransport).toHaveBeenCalledTimes(2);
@@ -14518,6 +14527,10 @@ describe('usage query Work composition', () => {
       .toMatchObject([{ reason: 'missing_evidence', outcome: null }]);
     expect(shown.sources).toContainEqual({ source: 'work', status: 'partial', asOfMs: expect.any(Number) });
     expect(shown.howYouWork?.intervals?.agentTimeMs).toBe(100);
+    expect(readUsageWorkCheckoutFacts(shown)).toEqual([{ sessionId: 'session', changed: true }]);
+    expect(readUsageSessionToMerge(shown)).toEqual({ counted: 1, total: 1, medianDays: 179 / 86_400_000,
+      rows: [{ key: '["repo",1]', number: 1, title: 'Work', days: 179 / 86_400_000 }] });
+    expect(readUsageWorkCheckoutFacts(result.results.find(slice => slice.key === getUsageQueryKey(other))!)).toBeUndefined();
     const workSlice = result.results.find(slice => slice.key === getUsageQueryKey(workOnly))!;
     expect(workSlice.work?.allocations[0]?.reason).toBe('allocated');
     expect(workSlice.howYouWork?.intervals).toBeNull();
@@ -14613,7 +14626,7 @@ describe('usage query Work composition', () => {
       const laterOutage = await readUiUsageQueryBatch(captured, { queries: [query] }, undefined, refused);
       expect(laterOutage.results[0]?.work?.allocations[0]?.reason).toBe('missing_evidence');
     }
-    const { pullRequest: _pullRequest, ...checkpoint } = witness;
+    const { pullRequest: _pullRequest, firstOwnCommitAtMs: _firstOwnCommitAtMs, ...checkpoint } = witness;
     const branchWitness = { ...checkpoint, branch: { ref: 'refs/heads/standalone', headSha: 'b'.repeat(40) } };
     scmTransport.mockImplementation(async request => workBatch(request, { status: 'partial', evidence: [], branchEvidence: [branchWitness] }));
     const standalone = await readUiUsageQueryBatch(captured, { queries: [query] });

@@ -33,6 +33,8 @@ export {
 // Host-only: the Work view's Agent → Project → outcome bands, drawn from the Project ledger's own sums.
 export { UsageWorkFlow, type UsageWorkFlowLabels } from './usage/charts/UsageWorkFlow.js';
 export type { UsageWorkFlowCell, UsageWorkFlowEntry, UsageWorkFlowModel } from './usage/charts/usageWorkFlowLayout.js';
+// Host-only: the Work view's one merged pull request from its first Session on.
+export { UsageSessionToMerge, type UsageSessionToMergeLabels, type UsageSessionToMergeModel } from './usage/charts/UsageSessionToMerge.js';
 // Host-only: the one Store listing card the Publish preview and a creator's "Published in Store" draw.
 export { HappierStoreListingCard, type HappierStoreListingCardProps } from './capabilities/StoreListingCard.js';
 export {

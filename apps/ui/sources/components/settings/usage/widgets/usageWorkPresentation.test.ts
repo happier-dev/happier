@@ -62,7 +62,7 @@ function evidence(
   sessionId: string,
   turnId: string,
   number: number,
-  state: 'open' | 'merged' = 'merged',
+  state: 'open' | 'merged' | 'closed' = 'merged',
 ): UsageWorkEvidence {
   return {
     sessionId,
@@ -92,6 +92,21 @@ function evidence(
 }
 
 describe('Work coverage details', () => {
+  it('counts changed Sessions once and groups current dirty checkout facts by branch identity', () => {
+    const work = allocate({ contributions: ['commit', 'edit', 'shared', 'quiet'].map(id => contribution(id, id, 'turn')),
+      evidence: [evidence('commit', 'turn', 1)] });
+    const pendingBranch = { repositoryKey: 'repo', branch: { ref: 'refs/heads/work', headSha: 'b'.repeat(40) } };
+    const summary = summarizeUsageWork(work, work.fixtureContributions, { metric: 'tokens', costBasis: 'auto' }, undefined, undefined, [
+      { sessionId: 'commit', changed: true, pendingBranch },
+      { sessionId: 'edit', changed: true, pendingBranch },
+      { sessionId: 'edit', changed: true },
+      { sessionId: 'shared', changed: false, pendingBranch },
+      { sessionId: 'outside', changed: true, pendingBranch: { ...pendingBranch, repositoryKey: 'other' } },
+    ]);
+    expect(summary.funnel).toMatchObject({ sessions: 4, changedFiles: 2, committed: 1 });
+    expect(summary.uncommittedBranches).toEqual([pendingBranch]);
+  });
+
   it('includes usage without an identified Agent in the Work flow', () => {
     const work = allocate({
       contributions: [{ ...contribution('unidentified', 'session', 'turn'), agentId: null }],
@@ -564,7 +579,7 @@ describe('Work display grouping of the canonical allocation', () => {
     const branch = { ref: 'refs/heads/proof', headSha: 'c'.repeat(40) };
     const comparison = { targetSha: branch.headSha, method: 'changed_file_tree_comparison' as const,
       status: 'partial' as const, addedLines: 7, removedLines: 2 };
-    const witness = { ...evidence('s1', 't1', 9), repositoryKey: 'hosted-repo', branchRepositoryKey: 'repo',
+    const witness = { ...evidence('s1', 't1', 9, 'closed'), repositoryKey: 'hosted-repo', branchRepositoryKey: 'repo',
       branches: [branch], committedAtMs: 600, checkpointCommittedAtMs: 500,
       retainedChange: comparison };
     const branchWitness = { ...witness, repositoryKey: 'repo', branch };
@@ -576,7 +591,7 @@ describe('Work display grouping of the canonical allocation', () => {
       retainedChanges: [{ commitSha: 'b'.repeat(40), ...comparison }] });
     const summary = summarize(work, { metric: 'cost', costBasis: 'reported' });
     expect(summary.branches[0]).toMatchObject({ retainedChanges: [{ commitSha: 'b'.repeat(40), ...comparison }],
-      linkedPullRequests: [expect.objectContaining({ number: 9 })] });
+      linkedPullRequests: [expect.objectContaining({ number: 9, state: 'closed' })] });
     const old = summarizeSession(allocate({ contributions: [contribution('old', 's1', 't1')],
       evidence: [evidence('s1', 't1', 9)] }), { metric: 'cost', costBasis: 'reported' }, 's1');
     expect(old.turns[0]?.moments).toEqual([]);
@@ -661,7 +676,7 @@ describe('Work display grouping of the canonical allocation', () => {
       .toEqual([['ambiguous_outcome', 3], ['missing_evidence', 3], ['missing_turn', 3]]);
     // An ambiguous session is witnessed but never counted as an outcome; an unlinked one is neither.
     // A Session with a witnessed commit counts as committed, whether or not its amount could be linked.
-    expect(summary.funnel).toEqual({ sessions: 3, committed: 2, witnessed: 2 });
+    expect(summary.funnel).toEqual({ sessions: 3, changedFiles: 2, committed: 2, witnessed: 2 });
     // Each Project says why its own unlinked part is not linked, and those parts add back to it.
     for (const project of summary.projects) {
       expect(project.unallocatedReasons.reduce((sum, row) => sum + known(row.amount), 0)).toBe(project.unallocated);

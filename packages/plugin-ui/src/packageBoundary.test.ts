@@ -527,6 +527,7 @@ describe('author package boundary', () => {
           { from: './usage/charts/UsageDayHorizon.js', names: ['UsageDayHorizon', 'UsageLaterHorizon', 'usageDayHorizonCapacity', 'usageLaterHorizonCapacity', 'UsageDayHorizonRow', 'UsageDayHours'], typeOnly: false },
           { from: './usage/charts/UsageWorkFlow.js', names: ['UsageWorkFlow', 'UsageWorkFlowLabels'], typeOnly: false },
           { from: './usage/charts/usageWorkFlowLayout.js', names: ['UsageWorkFlowCell', 'UsageWorkFlowEntry', 'UsageWorkFlowModel'], typeOnly: true },
+          { from: './usage/charts/UsageSessionToMerge.js', names: ['UsageSessionToMerge', 'UsageSessionToMergeLabels', 'UsageSessionToMergeModel'], typeOnly: false },
           { from: './capabilities/StoreListingCard.js', names: ['HappierStoreListingCard', 'HappierStoreListingCardProps'], typeOnly: false },
           { from: '../components/WorkflowWaitCard.js', names: ['WorkflowWaitCard', 'WorkflowWaitSummary', 'projectWorkflowWaitV1', 'WorkflowWaitCardProps', 'WorkflowWaitSummaryProps', 'WorkflowWaitPresentation'], typeOnly: false },
           { from: './status/ComposerStatusBadge.js', names: ['HAPPIER_COMPOSER_STATUS_DISMISSIBLE_MIN_WIDTH'], typeOnly: false },

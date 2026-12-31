@@ -10,6 +10,7 @@ import { usePageRowMetrics } from '@/components/ui/lists/useResolvedItemDensity'
 import { useDeviceType } from '@/utils/platform/responsive';
 import { useWidgetFrameBodyCaption, useWidgetFrameBodyIdentity } from '@/components/widgets/frame/widgetFrameBodyCaption';
 import { t } from '@/text';
+import { fadeThemeColor } from '@/theme/parseThemeColor';
 import { usageAmountBarFill } from '../usageAccent';
 import { useUsageDrill, type UsageDrill } from '../usageDrill';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
@@ -46,7 +47,9 @@ import {
   UsageWorkUnpriced,
   UsageWorkUnread,
   usageWorkAllocationReasonLabel,
+  usageWorkBranchIdentity,
   usageWorkBranchName,
+  usageWorkNotCommittedTag,
   usageWorkPullRequestColor,
   usageWorkPullRequestState,
   usageWorkPullRequestTag,
@@ -60,10 +63,13 @@ import {
   useUsageWorkDisclosures,
 } from './UsageWorkParts';
 
-/** A card too narrow for columns: a compact footprint, or a measured width under a phone's. */
 /** The ledger tables' bars stand against their amounts (lab d2work). */
 const AMOUNT_BAR = { fromFigure: true } as const;
 
+/** How strongly the danger ink colours the bar of a branch closed without a merge (lab d2work). */
+const CLOSED_BAR_SHARE = 0.55;
+
+/** A card too narrow for columns: a compact footprint, or a measured width under a phone's. */
 const isCompactFootprint = (presentation: ReturnType<typeof useWidgetPresentation>) => presentation?.footprint.width === 'half'
   || presentation?.footprint.width === 'compact' || (presentation?.geometry?.width ?? Number.POSITIVE_INFINITY) < 420;
 
@@ -287,13 +293,17 @@ function UsageProjectLedgerRows(props: UsageBodyProps) {
     identityNames(row),
     row.sessions.length,
     row.perSession === null ? '' : format(row.perSession, row.moneyBasis),
-    branchNumbers(row) || (allocationRead ? '—' : ''),
+    branchNumbers(row) || (allocationRead && !notCommitted(row) ? '—' : ''),
     branchKept(row),
     cell(row.amount, row.moneyBasis),
   ];
+  // A pull request's state leads. Without one the branch says that its checkout holds changes nobody has committed (lab d2work).
+  const uncommitted = new Set(summary.uncommittedBranches.map(usageWorkBranchIdentity));
+  const notCommitted = (row: UsageWorkBranchRow) => row.linkedPullRequests.length === 0 && uncommitted.has(usageWorkBranchIdentity(row.branch));
   // Several PRs in different states have no one state: their row's detail says each.
   const branchTag = (row: UsageWorkBranchRow) => {
     const first = row.linkedPullRequests[0];
+    if (notCommitted(row)) return usageWorkNotCommittedTag();
     return !first || row.linkedPullRequests.some(pullRequest => readUsageWorkPullRequestState(pullRequest) !== readUsageWorkPullRequestState(first))
       ? undefined : usageWorkPullRequestTag(first);
   };
@@ -447,7 +457,7 @@ function UsageProjectLedgerRows(props: UsageBodyProps) {
     usageWorkBranchName(row.branch.branch.ref),
     identityNames(row),
     row.sessions.length,
-    ...(anyLinked ? [branchNumbers(row) || (allocationRead ? '—' : '')] : []),
+    ...(anyLinked ? [branchNumbers(row) || (allocationRead && (linkedColumns || !notCommitted(row)) ? '—' : '')] : []),
     ...(linkedColumns ? [''] : []),
     cell(row.amount, row.moneyBasis),
   ];
@@ -608,7 +618,10 @@ function UsageProjectLedgerRows(props: UsageBodyProps) {
             showProportionShares={false}
             valueFormatter={format}
             rowIds={summary.branches.map((row) => row.branch.key)}
-            proportionColors={summary.branches.map(() => usageAmountBarFill(appTheme))}
+            // What went into a branch closed without a merge keeps its amount, on a danger bar (lab d2work).
+            proportionColors={summary.branches.map(row => row.linkedPullRequests.length > 0
+              && row.linkedPullRequests.every(pullRequest => readUsageWorkPullRequestState(pullRequest) === 'closed')
+              ? fadeThemeColor(appTheme.colors.state.danger.foreground, CLOSED_BAR_SHARE) : usageAmountBarFill(appTheme))}
             proportionAppearance={AMOUNT_BAR}
             // A phone's one line holds the name and who worked on it (lab d2work-P); what the work is called opens with the row.
             rowTitles={summary.branches.map(row => table ? branchTitle(row) : { strong: usageWorkBranchName(row.branch.branch.ref) })}

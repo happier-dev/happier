@@ -5,7 +5,7 @@ import { readUsageCostTotalBound, resolveUsageCostBasis, type UsagePageCostProje
 import { readUsageContributionCount } from '@happier-dev/protocol/usage/usageJoinedContributions';
 import type { RepositoryCheckpointCommitEvidence } from '@happier-dev/protocol/sessions/changes/types';
 import type { UsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
-import type { UsageQueryResultSlice, UsageQuerySourceState } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
+import type { UsageQueryResultSlice, UsageQuerySourceState, UsageWorkCheckoutFact } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import { SCM_OPERATION_ERROR_CODES, type ScmPullRequestSummary } from '@happier-dev/protocol/scm';
 import { getScmUserFacingError } from '@/scm/operations/userFacingErrors';
 import { resolveUsageMeasuredTokens } from '@/sync/api/account/usageMeasuredTokens';
@@ -360,10 +360,14 @@ export type UsageWorkSummary = MoneyDisplay & Readonly<{
   sessions: readonly UsageWorkSessionRow[];
   /** The same records split by Agent, Project and outcome at once; together they are the total. */
   flow: readonly UsageWorkFlowSum[];
+  /** Current dirty checkouts grouped by exact local repository, branch ref and head. */
+  uncommittedBranches: readonly NonNullable<UsageWorkCheckoutFact['pendingBranch']>[];
   /** Agents by their exact amount, largest first (the scatter's identity slots). */
   agents: readonly (MoneyDisplay & Readonly<{ agentId: string; amount: number | null }>)[];
   funnel: Readonly<{
     sessions: number;
+    /** Lower bound from admitted checkpoint changes and commits. Absent without positive evidence. */
+    changedFiles?: number;
     /** Sessions with a witnessed commit, on a branch or in a PR. */
     committed: number;
     /** Sessions with a witnessed commit in a PR. */
@@ -647,6 +651,7 @@ export function summarizeUsageWork(
    * with before it joined a Project counts under that Project.
    */
   anchorOf?: (key: string) => string,
+  checkoutFacts?: readonly UsageWorkCheckoutFact[],
 ): UsageWorkSummary {
   const hasReportedTotalScope = contributions.some(contribution => contribution.cost.reportedTotalContributionIds !== undefined);
   const anchor = (key: string | null) => key === null || !anchorOf ? key : anchorOf(key);
@@ -846,6 +851,20 @@ export function summarizeUsageWork(
       linesKept: sessionLinesKept(row.kept.values()),
     }))
     .sort(byAmount);
+  const changedSessions = new Set<string>();
+  for (const [sessionId, row] of sessionRows) {
+    if (row.committed) changedSessions.add(sessionId);
+  }
+  const committed = changedSessions.size;
+  const uncommittedBranches = new Map<string, NonNullable<UsageWorkCheckoutFact['pendingBranch']>>();
+  for (const { sessionId, changed, pendingBranch } of checkoutFacts ?? []) {
+    if (!sessionRows.has(sessionId)) continue;
+    if (changed) changedSessions.add(sessionId);
+    if (pendingBranch) {
+      const { repositoryKey, branch: { ref, headSha } } = pendingBranch;
+      uncommittedBranches.set(JSON.stringify([repositoryKey, ref, headSha]), pendingBranch);
+    }
+  }
   return {
     total: total.amount,
     moneyBasis: total.moneyBasis,
@@ -859,13 +878,15 @@ export function summarizeUsageWork(
     branches: groupBranches(branchParts, basis, hasReportedTotalScope, anchor),
     projects,
     sessions,
+    uncommittedBranches: [...uncommittedBranches.values()],
     flow: [...flowRows.values()].map(({ amount, ...row }): UsageWorkFlowSum => ({ ...row, amount: amount.amount,
       moneyBasis: amount.moneyBasis, tokensFromParts: amount.tokensFromParts })).sort(byAmount),
     agents: sessionParts(agentAmounts).map((row) => ({ agentId: row.sessionId, amount: row.amount,
       moneyBasis: row.moneyBasis, tokensFromParts: row.tokensFromParts })),
     funnel: {
       sessions: sessions.length,
-      committed: [...sessionRows.values()].filter((row) => row.committed).length,
+      ...(changedSessions.size > 0 ? { changedFiles: changedSessions.size } : {}),
+      committed,
       witnessed: sessions.filter((row) => row.witnessed).length,
     },
   };

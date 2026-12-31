@@ -111,11 +111,17 @@ export function formatUsageLookbackPeriod(ms: number): string {
 
 /**
  * "6 d", "9 h", "38 min": how long a pull request stayed open, in its largest whole unit (lab d2work). The exact time
- * is the opened row's to say.
+ * is the opened row's to say. A figure of its own may keep a part of a day ("1.6 d").
  */
-export function formatUsageOpenTime(ms: number): string {
-  if (ms >= DAY_MS) return t('usage.board.howYouWork.durationDaysShort', { days: formatWithCachedNumberFormatter(Math.round(ms / DAY_MS)) });
+export function formatUsageOpenTime(ms: number, dayDigits = 0): string {
+  if (ms >= DAY_MS) return t('usage.board.howYouWork.durationDaysShort', { days: formatWithCachedNumberFormatter(ms / DAY_MS, undefined, { maximumFractionDigits: dayDigits }) });
   return ms >= HOUR_MS ? t('usage.board.howYouWork.durationHoursShort', { hours: Math.min(23, Math.round(ms / HOUR_MS)) }) : formatUsageDuration(ms);
+}
+
+/** "6 days", "9 hours", "38 minutes": the same largest whole unit written out, for a sentence (lab d2work "6 days to merge"). */
+export function formatUsageElapsedLong(ms: number): string {
+  const [value, unit] = ms >= DAY_MS ? [ms / DAY_MS, 'day'] : ms >= HOUR_MS ? [Math.min(23, ms / HOUR_MS), 'hour'] : [Math.max(1, ms / MINUTE_MS), 'minute'];
+  return formatWithCachedNumberFormatter(Math.round(value), undefined, { style: 'unit', unit, unitDisplay: 'long' });
 }
 
 /**

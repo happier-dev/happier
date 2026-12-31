@@ -2,7 +2,7 @@ import { getAppFormattingLocale } from '@/utils/datetime/cachedIntlFormatters';
 import * as React from 'react';
 import { formatHappierDataExactValue, type HappierChartDatum } from '@happier-dev/plugin-ui/presentation';
 import { UsageAccountingMetricSchema, type UsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
-import type { UsageQueryResultSlice } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
+import { readUsageSessionToMerge, readUsageWorkCheckoutFacts, type UsageQueryResultSlice, type UsageWorkCheckoutFact } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import type { UsageWorkContribution } from '@happier-dev/protocol/usage/usageOutcomeAllocation';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
@@ -35,6 +35,7 @@ function countLabels(labels: readonly string[]): Map<string, number> {
 
 const summaries = new WeakMap<object, {
   contributions: readonly UsageWorkContribution[];
+  checkoutFacts: readonly UsageWorkCheckoutFact[] | undefined;
   byKey: Map<string, UsageWorkSummary>;
 }>();
 const EMPTY_SESSION_IDENTITIES: readonly UsageWorkSessionIdentity[] = Object.freeze([]);
@@ -59,6 +60,7 @@ export function useUsageWork(
   const money = options?.shortMoney === true ? formatUsageCostShort : formatUsageCost;
   const captionsBasis = options?.captionsBasis === true;
   const work = slice.work;
+  const checkoutFacts = readUsageWorkCheckoutFacts(slice);
   const contributions = slice.accounting?.contributions;
   const view = useUsageAnalyticsView(slice, query);
   const projectNames = useUsageProjectNames(serverId, view?.breakdowns.projects);
@@ -71,8 +73,8 @@ export function useUsageWork(
     if (!work || !contributions) return null;
     const key = `${query.metric}\u0000${query.costBasis}\u0000${namesKey}\u0000${anchorOf.joinedKey}`;
     let cachedInput = summaries.get(work);
-    if (cachedInput?.contributions !== contributions) {
-      cachedInput = { contributions, byKey: new Map() };
+    if (cachedInput?.contributions !== contributions || cachedInput?.checkoutFacts !== checkoutFacts) {
+      cachedInput = { contributions, checkoutFacts, byKey: new Map() };
       summaries.set(work, cachedInput);
     }
     const cached = cachedInput.byKey.get(key);
@@ -80,10 +82,10 @@ export function useUsageWork(
     const built = summarizeUsageWork(work, contributions, {
       metric: query.metric,
       costBasis: query.costBasis,
-    }, namedProjectKeys, anchorOf.resolve);
+    }, namedProjectKeys, anchorOf.resolve, checkoutFacts);
     cachedInput.byKey.set(key, built);
     return built;
-  }, [work, contributions, query.metric, query.costBasis, namesKey, namedProjectKeys, anchorOf]);
+  }, [work, contributions, checkoutFacts, query.metric, query.costBasis, namesKey, namedProjectKeys, anchorOf]);
   // Money in the basis the page's selector names is bare; the selector says that basis once (clarity 1203 #9).
   const selectorKind = useUsagePageCostBasisKind();
   const formatWith = React.useCallback(
@@ -151,7 +153,7 @@ export function useUsageWork(
     return [row.projectKey, machinePlace(ids)] as const;
   })), [summary, machinePlace, qualifiedMachineIds]);
   const projectPlace = React.useCallback((projectKey: string | null) => projectPlaces.get(projectKey) ?? '', [projectPlaces]);
-  return { summary, format, formatExact, cell, datum, basisLabel, basisToSay, basisCaption, captioned, projectLabel: projectName, projectPlace, machinePlace, sessionLabel, navigateSession, machineNames };
+  return { summary, sessionToMerge: readUsageSessionToMerge(slice), format, formatExact, cell, datum, basisLabel, basisToSay, basisCaption, captioned, projectLabel: projectName, projectPlace, machinePlace, sessionLabel, navigateSession, machineNames };
 }
 
 /** Session controls need identity and labels even when an empty body consumes no Work amounts. */

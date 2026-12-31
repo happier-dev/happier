@@ -25,7 +25,7 @@ import { usageCostKindPhrase } from '../usageCostPresentation';
 import { Dimensions } from 'react-native';
 import { router } from 'expo-router';
 import { getPreferredLanguage, preloadTranslations, setPreferredLanguageFromSettings, t } from '@/text';
-import { ChartDatum, HappierDataTable, HappierDataMetric, HappierDataRows, HappierProgress, IntervalTimeline, OutcomeFunnel, OutcomeScatter, RankedRows, StackedSeriesChart, UsageDayHorizon, UsageOutcomesBody, UsageWorkFlow } from '@happier-dev/plugin-ui/presentation';
+import { ChartDatum, HappierDataTable, HappierDataMetric, HappierDataRows, HappierProgress, IntervalTimeline, OutcomeFunnel, OutcomeScatter, RankedRows, StackedSeriesChart, UsageDayHorizon, UsageOutcomesBody, UsageSessionToMerge, UsageWorkFlow } from '@happier-dev/plugin-ui/presentation';
 import { DEFAULT_USAGE_COACH_PREFERENCES_V1 } from '@happier-dev/protocol/account/settings/usageCoachPreferencesV1';
 import {
   getUsageQueryKey,
@@ -90,6 +90,7 @@ import { createProjectAccountRowCipherV1 } from '@happier-dev/protocol/projects/
 import { createProjectAccountRowsSync } from '@/sync/engine/projects/projectAccountRowsSync';
 import { WidgetFrameBodyCaptionContext } from '@/components/widgets/frame/widgetFrameBodyCaption';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
+import { StatusPill } from '@/components/ui/status/StatusPill';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { McpServerCatalogV1Schema } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
 import { applyMcpServerCatalogSnapshot, resetMcpServerCatalogSnapshotsForTests } from '@/sync/store/settings/mcpServerCatalogSnapshot';
@@ -2774,6 +2775,7 @@ describe('Work and Coach widget bodies', () => {
     );
     expect(screen.findByType(OutcomeFunnel).props.steps).toMatchObject([
       { id: 'sessions', value: 2 },
+      { id: 'changedFiles', value: 1 },
       { id: 'committed', value: 1 },
       { id: 'witnessed', value: 1 },
       { id: 'merged', value: 1 },
@@ -3224,7 +3226,7 @@ describe('Work and Coach widget bodies', () => {
     const screen = await renderScreen(<UsageOutcomesWidget {...props} slice={withFixtureWorkAccounting({ ...slice, work: ambiguous, workSummary: projectUsageWorkSummary(ambiguous.outcomes, true, { work: ambiguous, contributions: fixtureContributions(ambiguous) }) })}
       id="usage_outcomes" testID="outcomes" />);
     expect(screen.findByType(OutcomeFunnel).props.steps).toMatchObject([
-      { id: 'sessions', value: 1 }, { id: 'committed', value: 1 },
+      { id: 'sessions', value: 1 }, { id: 'changedFiles', value: 1 }, { id: 'committed', value: 1 },
       { id: 'witnessed', value: 1 }, { id: 'merged', value: 0 },
     ]);
   });
@@ -3689,6 +3691,91 @@ describe('Work view when Work links are only partly read (USAGE-UI-WORK-R5)', ()
     // Costs keeps the usage linked to each PR and leaves the Session funnel to Work (lab d2views COST).
     const perPr = await renderScreen(<UsageOutcomesWidget {...props} query={tokensQuery} slice={shipped} id="usage_outcomes" testID="costs" presentation={{ style: 'perPr' }} />);
     expect(perPr.findByType(UsageOutcomesBody).props.model).toMatchObject({ kind: 'work', funnel: undefined, groups: [{ rows: [{ value: 14 }] }] });
+  });
+
+  describe('what only the checkout and the Session start say (lab d2work)', () => {
+    const DAY = 86_400_000;
+    const monthQuery = normalizeUsageQuery({ ...tokensQuery, period: { startMs: 0, endMs: 30 * DAY } });
+    const branch = (name: string) => ({ ref: `refs/heads/${name}` as const, headSha: 'c'.repeat(40) });
+    /** Three Sessions, one Turn each: s1 on `glass`, s2 on `pricing-copy`, s3 linked to nothing. */
+    const rows = ['s1', 's2', 's3'].map((id, index) => ({ ...contribution(`on-${id}`, id, `t-${id}`), observedAtMs: (2 + index) * DAY }));
+    const linked = (id: string, name: string, number: number, state: 'merged' | 'closed', firstOwnCommitAtMs?: number): UsageWorkEvidence => {
+      const base = evidence(id, `t-${id}`, number);
+      return { ...base, branchRepositoryKey: 'repo', branches: [branch(name)], ...(firstOwnCommitAtMs === undefined ? {} : { firstOwnCommitAtMs }),
+        pullRequest: { ...base.pullRequest!, state, headBranch: name, createdAtMs: 3 * DAY, ...(state === 'merged' ? { mergedAtMs: 4 * DAY } : {}) } };
+    };
+    const onBranch = (id: string, name: string) => ({ sessionId: id, turnId: `t-${id}`, repositoryKey: 'repo', checkpointRef: `checkpoint/${id}`,
+      checkpointCommitSha: 'a'.repeat(40), commitSha: 'b'.repeat(40), attributionScope: 'no_happier_checkpoint_overlap_observed' as const, branch: branch(name) });
+    type Read = NonNullable<Parameters<typeof resolveUsagePageAggregation>[0]['work']>[number];
+    /** The page's own aggregation: only it carries the checkout facts and the Session starts to a widget. */
+    const read = (facts: Partial<Extract<Read, { status: 'available' }>>) => resolveUsagePageAggregation({ queries: [monthQuery], nowMs: 30 * DAY,
+      accounting: [{ query: monthQuery, status: 'available', value: { ...slice.accounting!, contributions: rows } }],
+      work: [{ query: monthQuery, status: 'available', asOfMs: 30 * DAY, evidence: [], branchEvidence: [], pullRequestReadSessions: ['s1', 's2', 's3'], ...facts }],
+    }, bundledUsageModelPriceCatalog).results[0]!;
+    const placed = (width: number, body: React.ReactNode) => <WidgetPresentationProvider value={{ size: 'large',
+      footprint: { columns: 2, columnSpan: 2, rowSpan: 4, width: 'full', height: 'tall' }, geometry: { width, height: 800 } }}>{body}</WidgetPresentationProvider>;
+
+    it('counts the Sessions that changed files between all Sessions and the committed ones', async () => {
+      const screen = await renderScreen(<UsageOutcomesWidget {...props} query={monthQuery} id="usage_outcomes" testID="outcomes" slice={read({
+        evidence: [linked('s1', 'glass', 2471, 'merged')], checkoutFacts: [{ sessionId: 's2', changed: true }] })} />);
+      expect(screen.findByType(OutcomeFunnel).props.steps.map((step: { label: string; value: number }) => [step.label, step.value])).toEqual([
+        [t('usage.board.work.sessionsColumn'), 3], [t('usage.board.work.funnelChangedFiles'), 2], [t('usage.board.work.funnelCommitted'), 1],
+        [t('usage.board.work.funnelWitnessed'), 1], [t('usage.board.work.funnelMerged'), 1]]);
+    });
+
+    const places = [['the table', 1000], ['a phone', 340]] as const;
+    const branchTags = async (width: number, facts: Parameters<typeof read>[0]) => {
+      const screen = await renderScreen(placed(width, <UsageProjectLedgerWidget {...props} query={monthQuery} slice={read(facts)} id="usage_project_ledger" testID="ledger" />));
+      const list = [...screen.findAllByType(HappierDataTable), ...screen.findAllByType(HappierDataRows)].find(node => node.props.testID === 'ledger.branches')!;
+      return (name: string) => {
+        const label: string | undefined = list.props.rowTags[list.props.rowTitles.findIndex((title: { strong: string }) => title.strong === name)]?.label;
+        return label && { label, variant: screen.findAllByType(StatusPill).find(node => node.props.label === label)?.props.variant };
+      };
+    };
+
+    it.each(places)('says on %s which branch has changes nobody committed', async (_place, width) => {
+      const tag = await branchTags(width, { branchEvidence: [onBranch('s1', 'glass'), onBranch('s2', 'pricing-copy'), onBranch('s3', 'docs-search')],
+        // The same branch name in another repository is another branch.
+        checkoutFacts: [{ sessionId: 's2', changed: true, pendingBranch: { repositoryKey: 'repo', branch: branch('pricing-copy') } },
+          { sessionId: 's3', changed: true, pendingBranch: { repositoryKey: 'elsewhere', branch: branch('docs-search') } }] });
+      expect(tag('pricing-copy')).toEqual({ label: t('usage.board.work.notCommitted'), variant: 'neutral' });
+      expect(tag('docs-search')).toBeUndefined();
+      expect(tag('glass')).toBeUndefined();
+    });
+
+    it.each(places)('marks on %s a branch whose pull request was closed without a merge', async (_place, width) => {
+      const tag = await branchTags(width, { evidence: [linked('s1', 'glass', 2471, 'closed')], branchEvidence: [onBranch('s1', 'glass')] });
+      expect(tag('glass')).toEqual({ label: expect.stringMatching(new RegExp(`^${t('usage.board.work.state_closed')}$`, 'i')), variant: 'danger' });
+    });
+
+    it('shows the middle time from the first Session to the merge with its chart, how many pull requests that counts, and nothing when no start is known', async () => {
+      const merged = [linked('s1', 'glass', 2471, 'merged', 3 * DAY), linked('s2', 'pricing-copy', 2480, 'merged', 3 * DAY)];
+      const show = (slice: UsageQueryResultSlice) => renderScreen(placed(480, <>
+        <UsageOutcomesWidget {...props} query={monthQuery} slice={slice} id="usage_outcomes" testID="bought" presentation={{ style: 'bought' }} />
+        <UsageOutcomesWidget {...props} query={monthQuery} slice={slice} id="usage_outcomes" testID="outcomes" />
+      </>));
+      const figure = (screen: Awaited<ReturnType<typeof show>>) => screen.findAllByType(HappierDataMetric).find(node => node.props.testID === 'bought.bought.sessionToMerge')?.props;
+      const start = (sessionId: string, days: number) => ({ sessionId, startedAtMs: days * DAY });
+
+      const part = await show(read({ evidence: merged, sessionStarts: [start('s1', 2.4)] }));
+      const counted = t('usage.board.work.sessionToMergeCounted', { counted: 1, total: 2 });
+      expect(figure(part)).toMatchObject({ label: t('usage.board.work.sessionToMerge'), value: '1.6 d', caption: expect.stringContaining(counted) });
+      const hint = part.findAllByType(ChartDatum).find(node => node.props.testID === 'bought.bought.sessionToMerge.detail');
+      expect(hint?.props.datum.subtitle).toContain(t('usage.board.work.sessionToMergeHint'));
+      const chart = part.findAllByType(UsageSessionToMerge)[0]!;
+      expect(chart.props.model).toMatchObject({ startMs: 2 * DAY, sessions: [{ id: 's1' }],
+        opened: { atMs: 3 * DAY }, merged: { atMs: 4 * DAY } });
+      expect(part.getTextContent()).toContain('#2471');
+
+      const whole = await show(read({ evidence: merged, sessionStarts: [start('s1', 2.4), start('s2', 1)] }));
+      expect(figure(whole)).toMatchObject({ value: '2.3 d', caption: t('usage.board.work.sessionToMergeCaption') });
+      expect(whole.findAllByType(ChartDatum).some(node => node.props.testID === 'bought.bought.sessionToMerge.detail')).toBe(false);
+
+      const none = await show(read({ evidence: merged }));
+      expect(figure(none)).toBeUndefined();
+      expect(none.findAllByType(UsageSessionToMerge)).toHaveLength(0);
+      expect(none.getTextContent()).not.toContain(t('usage.board.work.sessionToMerge'));
+    });
   });
 
   it('names the computer beside a branch only where two rows would read the same', async () => {

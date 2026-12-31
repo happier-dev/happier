@@ -134,12 +134,22 @@ export function usageWorkPullRequestColor(colors: UsageWorkColors, pullRequest: 
   return state === 'merged' ? colors.accent.purple : state === 'open' ? colors.state.success.foreground : undefined;
 }
 
-/** Its state in a pill of the same colour: "Merged", "Open", "Closed". */
+/** Its state in a pill of the same colour: "Merged", "Open"; "Closed", without a merge, in the danger tint (the lab's "Abandoned"). */
 export function usageWorkPullRequestTag(pullRequest: ScmPullRequestSummary): Readonly<{ label: string; badge: React.ReactNode }> {
   const words = usageWorkPullRequestState(pullRequest);
   const label = `${words.charAt(0).toLocaleUpperCase()}${words.slice(1)}`;
   return { label, badge: <UsageWorkPullRequestPill pullRequest={pullRequest} label={label} /> };
 }
+
+/** What is changed in a branch's checkout now and not committed: a branch without a pull request says it in its place, quietly (lab d2work). */
+export function usageWorkNotCommittedTag(): Readonly<{ label: string; badge: React.ReactNode }> {
+  const label = t('usage.board.work.notCommitted');
+  return { label, badge: <StatusPill variant="neutral" label={label} size="compact" hideDot /> };
+}
+
+/** One local branch at one commit: a branch of the same name elsewhere, or one that has moved on, is another. */
+export const usageWorkBranchIdentity = (row: Readonly<{ repositoryKey: string; branch: Readonly<{ ref: string; headSha: string }> }>) =>
+  JSON.stringify([row.repositoryKey, row.branch.ref, row.branch.headSha]);
 
 /** How strongly the merged purple tints its pill: the share the state tints take of their own ink. */
 const MERGED_TINT_SHARE = 0.12;
@@ -147,7 +157,7 @@ function UsageWorkPullRequestPill(props: Readonly<{ pullRequest: ScmPullRequestS
   const { theme } = useUnistyles();
   const state = readUsageWorkPullRequestState(props.pullRequest);
   const purple = theme.colors.accent.purple;
-  return <StatusPill variant={state === 'open' ? 'success' : 'neutral'} label={props.label} size="compact" hideDot
+  return <StatusPill variant={state === 'open' ? 'success' : state === 'closed' ? 'danger' : 'neutral'} label={props.label} size="compact" hideDot
     {...(state === 'merged' ? { foregroundColor: purple, style: { backgroundColor: fadeThemeColor(purple, MERGED_TINT_SHARE) } } : {})} />;
 }
 

@@ -4,7 +4,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { usePageRowMetrics } from '@/components/ui/lists/useResolvedItemDensity';
-import { HappierDataMetric, HappierPressable, UsageOutcomesBody, type UsageOutcomesModel } from '@happier-dev/plugin-ui/presentation';
+import { ChartDatum, HappierDataMetric, HappierPressable, UsageOutcomesBody, type UsageOutcomesModel } from '@happier-dev/plugin-ui/presentation';
 import { useWidgetPresentation } from '@happier-dev/plugin-ui';
 import { useWidgetFrameBodyCaption, useWidgetFrameBodyIdentity } from '@/components/widgets/frame/widgetFrameBodyCaption';
 import { useDeviceType } from '@/utils/platform/responsive';
@@ -39,6 +39,7 @@ import {
   usageWorkPullRequestTitleParts,
   useUsageWorkDisclosures,
 } from './UsageWorkParts';
+import { UsageSessionToMergeBody } from './UsageSessionToMergeBody';
 import { UsageShippedStyleBody } from './UsageChartStyleBodies';
 import { usageStyleCardName } from './usageRhythmStyle';
 import { usageEfficiencyStyles } from './usageBodyReadingRoom';
@@ -129,13 +130,13 @@ function UsageOutcomesEmpty(props: UsageBodyProps & Readonly<{
   );
 }
 
-/** What the period bought (lab `d2work` A): merged PRs, branches shipped and commits, each beside what one of them cost. */
+/** What the period bought (lab `d2work` A): merged PRs, branches shipped and commits, each beside what one of them cost, and how long a PR took. */
 function UsageOutcomesBought(props: UsageBodyProps) {
   const theme = useUsagePluginTheme();
   const phone = useDeviceType() === 'phone';
   const width = useWidgetPresentation()?.geometry?.width ?? 0;
   const pageHasDetail = useUsageWidgetPageHasCoverageDetail();
-  const { summary, captioned } = useUsageWork(props.slice, props.query, props.serverId);
+  const { summary, captioned, sessionToMerge } = useUsageWork(props.slice, props.query, props.serverId);
   const { period } = useUsageCardCaptionFacts(props.query);
   useWidgetFrameBodyCaption(joinUsageCaption(period));
   // The presentation owner mounted facts only after admitting this Work population.
@@ -144,23 +145,40 @@ function UsageOutcomesBought(props: UsageBodyProps) {
     // Work without a price leaves the whole, and so each piece's part, a lower bound.
     : t('usage.board.work.boughtEach', { count, amount: `${summary!.missingMoneyCount > 0 ? `${t('usage.board.page.atLeast')} ` : ''}${
       captioned(value, summary!.moneyBasis ?? null)}` });
-  const figures = [
+  type Figure = Readonly<{ id: string; label: string; value: number | string | null; caption?: string; hint?: string }>;
+  // The middle time of the PRs whose first Session is known. The card says how many that was only when it was not all of
+  // them; why the rest is missing is the figure's own hint.
+  const toMerge: readonly Figure[] = !sessionToMerge ? [] : [{ id: 'sessionToMerge', label: t('usage.board.work.sessionToMerge'),
+    value: formatUsageOpenTime(sessionToMerge.medianDays * DAY_MS, 1),
+    ...(sessionToMerge.counted < sessionToMerge.total ? {
+      caption: `${t('usage.board.work.sessionToMergeMedian')} · ${t('usage.board.work.sessionToMergeCounted', { counted: sessionToMerge.counted, total: sessionToMerge.total })}`,
+      hint: t('usage.board.work.sessionToMergeHint'),
+    } : { caption: phone ? t('usage.board.work.sessionToMergeMedian') : t('usage.board.work.sessionToMergeCaption') }) }];
+  const figures: readonly Figure[] = [
     { id: 'mergedPrs', label: t('usage.board.page.mergedPrs'), value: bought.mergedPrs, caption: each(bought.mergedPrs, bought.perMergedPr) },
+    // A phone pairs it with the merged PRs; a wide card ends with it (lab d2work P and A).
+    ...(phone ? toMerge : []),
     { id: 'branches', label: t('usage.board.work.boughtBranches'), value: bought.branches,
       caption: bought.medianBranch === null ? undefined
         : t('usage.board.work.boughtBranchMedian', { count: bought.branches, amount: captioned(bought.medianBranch, summary!.moneyBasis ?? null) }) },
     { id: 'commits', label: t('usage.board.work.commits'), value: bought.commits, caption: each(bought.commits, bought.perCommit) },
+    ...(phone ? [] : toMerge),
   ];
   return (
     <View style={styles.body} testID={`${props.testID}.bought`}>
       <View style={usageEfficiencyStyles.grid}>
         {/* A figure the read did not produce gets no slot (82B B2). */}
-        {figures.map(figure => figure.value === null ? null : (
-          <View key={figure.id} style={!phone && width >= BOUGHT_ONE_ROW_FROM_PX ? usageEfficiencyStyles.cellInRow : usageEfficiencyStyles.cell}>
-            <HappierDataMetric theme={theme} size="stat" showLabel testID={`${props.testID}.bought.${figure.id}`}
-              label={figure.label} value={figure.value} valueFormatter={formatTokenCountLong} caption={figure.caption} />
-          </View>
-        ))}
+        {figures.map(figure => {
+          if (figure.value === null) return null;
+          const metric = <HappierDataMetric theme={theme} size="stat" showLabel testID={`${props.testID}.bought.${figure.id}`}
+            label={figure.label} value={figure.value} valueFormatter={formatTokenCountLong} caption={figure.caption} />;
+          return (
+            <View key={figure.id} style={!phone && width >= BOUGHT_ONE_ROW_FROM_PX ? usageEfficiencyStyles.cellInRow : usageEfficiencyStyles.cell}>
+              {figure.hint ? <ChartDatum testID={`${props.testID}.bought.${figure.id}.detail`}
+                datum={{ label: figure.label, value: String(figure.value), subtitle: [figure.caption, figure.hint].filter(Boolean).join(' · ') }}>{metric}</ChartDatum> : metric}
+            </View>
+          );
+        })}
       </View>
       <UsageWorkPendingNotice notice={usageWorkLinksNotice(props.slice, pageHasDetail)} testID={`${props.testID}.workProgress`}
         fallback={<UsageCoverageLine slice={props.slice} sources={['work']} onRetry={props.model.refresh} testID={`${props.testID}.coverage`} />} />
@@ -170,15 +188,15 @@ function UsageOutcomesBought(props: UsageBodyProps) {
 
 /** From this width the figures share one row; narrower, they pair up as Efficiency's do. */
 const BOUGHT_ONE_ROW_FROM_PX = 480;
+const DAY_MS = 86_400_000;
 
 function UsageOutcomesFacts(props: UsageBodyProps) {
   const pageHasDetail = useUsageWidgetPageHasCoverageDetail();
   const theme = useUsagePluginTheme();
   const { theme: appTheme } = useUnistyles();
   const { fontSize, lineHeight } = usePageRowMetrics('list').subtitle;
-  const { summary: projected, format, cell, datum, basisToSay, captioned, sessionLabel, navigateSession } = useUsageWork(
-    props.slice, props.query, props.serverId, { captionsBasis: true, shortMoney: true },
-  );
+  const read = useUsageWork(props.slice, props.query, props.serverId, { captionsBasis: true, shortMoney: true });
+  const { summary: projected, format, cell, datum, basisToSay, captioned, sessionLabel, navigateSession } = read;
   // The presentation owner mounted facts only after admitting this Work population.
   const summary = projected!;
   const disclosures = useUsageWorkDisclosures(summary.outcomes.map(row => ({
@@ -207,6 +225,13 @@ function UsageOutcomesFacts(props: UsageBodyProps) {
             value: funnel.sessions,
             color: step,
           },
+          // Known only from Sessions seen to change files; without one the step is not said.
+          ...(funnel.changedFiles === undefined ? [] : [{
+            id: 'changedFiles',
+            label: t('usage.board.work.funnelChangedFiles'),
+            value: funnel.changedFiles,
+            color: step,
+          }]),
           {
             id: 'committed',
             label: t('usage.board.work.funnelCommitted'),
@@ -309,12 +334,15 @@ function UsageOutcomesFacts(props: UsageBodyProps) {
       sectionTitle={perPr ? undefined : <UsageWorkSectionTitle>{t('usage.board.work.prLabel')}</UsageWorkSectionTitle>}
       empty={<UsageBodyInsufficient testID={`${props.testID}.noPrs`} replacesContent={false}
         title={t('usage.board.work.noPrsTitle')} reason={notice.cause ?? t('usage.board.work.noPrsReason')} />}
-      coverage={<UsageWorkPendingNotice notice={notice} testID={`${props.testID}.workProgress`} fallback={<UsageCoverageLine
-        slice={props.slice}
-        sources={['work']}
-        onRetry={props.model.refresh}
-        testID={`${props.testID}.coverage`}
-      />} />} />;
+      coverage={<>
+        {perPr ? null : <UsageSessionToMergeBody slice={props.slice} query={props.query} serverId={props.serverId} testID={props.testID} work={read} />}
+        <UsageWorkPendingNotice notice={notice} testID={`${props.testID}.workProgress`} fallback={<UsageCoverageLine
+          slice={props.slice}
+          sources={['work']}
+          onRetry={props.model.refresh}
+          testID={`${props.testID}.coverage`}
+        />} />
+      </>} />;
 }
 
 const styles = StyleSheet.create((theme) => ({

@@ -5,9 +5,10 @@ import { sameStrictJsonValue } from '../json/strictJsonValue.js';
 import { getUsageQueryKey, normalizeUsageQuery, resolveUsageQueryPeriod, usageQueryToAnalyticsRequest, usageQueryNeedsContributionRows, type UsageQuery } from '../inputs/usageQuery.js';
 import { hasUsageAccountingCalendarDemand, type UsageAnalyticsQueryResponse } from './usageAnalyticsContracts.js';
 import { projectUsageCostFactTotals } from './usageCostFactTotals.js';
-import { allocateUsageOutcomes, resolveUsageMergedOutcomePeriod, summarizeUsageMergedOutcomes, projectUsageWorkSummary, resolveUsageWorkOutcomeAdmissions, type UsageMergedOutcomeSummary, type UsageWorkEvidence } from './usageOutcomeAllocation.js';
+import { allocateUsageOutcomes, resolveUsageMergedOutcomePeriod, summarizeUsageMergedOutcomes, summarizeUsageSessionToMerge, projectUsageWorkSummary, resolveUsageWorkOutcomeAdmissions, type UsageMergedOutcomeSummary, type UsageSessionStartFact, type UsageSessionToMerge, type UsageWorkEvidence } from './usageOutcomeAllocation.js';
 import { hasUsagePullRequestRead, isUsageWorkReadFailureCode, projectUsagePublicWorkLenses, readUsageWorkSessionTurns } from './usageWorkSources.js';
 import type { ScmBranchWorkEvidence } from '../scm/branches.js';
+import type { ScmWorkEvidenceSessionResult } from '../scm/workEvidence.js';
 import { resolveUsageHowYouWork, type UsageHowYouWorkDetailInput, type UsageSessionEvidenceCoverage } from './resolveUsageHowYouWork.js';
 import type { UsageWorkIntervalsInput } from './usageWorkIntervals.js';
 import type { ConnectedServiceQuotaGetResultV1 } from '../connect/providerAccountUsageHistorySchemasV1.js';
@@ -67,6 +68,8 @@ type UsageWorkReadProjection = Readonly<{
   work: UsageQueryResultSlice['work'];
   summary: UsageQueryResultSlice['workSummary'];
   profileLenses: ReturnType<typeof projectUsagePublicWorkLenses>;
+  checkoutFacts?: readonly UsageWorkCheckoutFact[];
+  sessionStarts?: readonly UsageSessionStartFact[];
 }>;
 type UsagePageProjections = {
   accountingReadAtMs?: number;
@@ -75,6 +78,7 @@ type UsagePageProjections = {
   coach: AdmittedUsageProjection<UsageQueryResultSlice['coach']>;
   work: AdmittedUsageProjection<UsageWorkReadProjection>;
   mergedOutcomes: AdmittedUsageProjection<UsageQueryResultSlice['mergedOutcomes']>;
+  sessionToMerge: AdmittedUsageProjection<UsageSessionToMerge | undefined>;
   planInsights: AdmittedUsageProjection<UsageQueryResultSlice['planInsights']>;
   costFactTotals: AdmittedUsageProjection<UsageQueryResultSlice['costFactTotals']>;
   comparisonCostFactTotals: AdmittedUsageProjection<UsageQueryResultSlice['costFactTotals']>;
@@ -88,6 +92,22 @@ type ProjectedUsageSlice = UsageQueryResultSlice & { [usagePageProjections]?: Us
 /** The admitted local read of the displayed accounting value. */
 export function readUsageAccountingReadAtMs(slice: Pick<UsageQueryResultSlice, 'sources'>): number | undefined {
   return (slice as ProjectedUsageSlice)[usagePageProjections]?.accountingReadAtMs;
+}
+
+export type UsageWorkCheckoutFact = Readonly<{
+  sessionId: string;
+  changed: boolean;
+  pendingBranch?: ScmWorkEvidenceSessionResult['pendingBranch'];
+}>;
+
+/** Private facts from the same in-process Work acquisition as the displayed slice. */
+export function readUsageWorkCheckoutFacts(slice: UsageQueryResultSlice): readonly UsageWorkCheckoutFact[] | undefined {
+  return slice.work ? (slice as ProjectedUsageSlice)[usagePageProjections]?.work.value.checkoutFacts : undefined;
+}
+
+/** Private elapsed time uses the admitted Work links and Home Session starts. */
+export function readUsageSessionToMerge(slice: UsageQueryResultSlice): UsageSessionToMerge | undefined {
+  return slice.work ? (slice as ProjectedUsageSlice)[usagePageProjections]?.sessionToMerge.value : undefined;
 }
 
 /** Shares and their legends read the admitted accounting cohort even when a sibling supplies private activity. */
@@ -140,7 +160,9 @@ function carryUsageProjectionInputs(value: UsageQueryResultSlice, source: UsageQ
     comparisonCostFactTotals: withValue(admitted.comparisonCostFactTotals, value.comparison?.costFactTotals),
   };
   const current = (value as ProjectedUsageSlice)[usagePageProjections];
-  if (current && current.accountingReadAtMs === admitted.accountingReadAtMs) {
+  if (current && current.accountingReadAtMs === admitted.accountingReadAtMs
+    && current.work.value.checkoutFacts === projected.work.value.checkoutFacts
+    && current.sessionToMerge.value === projected.sessionToMerge.value) {
     // A retained public slice must keep its identity even when a completed
     // reread refreshes its private projection basis. Memoize only that basis;
     // never replace or mutate any admitted public fact.
@@ -390,6 +412,8 @@ export type UsageWorkSourceSnapshot = Readonly<{
   evidence?: readonly UsageWorkEvidence[];
   branchEvidence?: readonly ScmBranchWorkEvidence[];
   pullRequestReadSessions?: readonly string[];
+  checkoutFacts?: readonly UsageWorkCheckoutFact[];
+  sessionStarts?: readonly UsageSessionStartFact[];
   status: UsageQuerySourceState['status'];
   asOfMs?: number;
   errorCode?: string;
@@ -730,14 +754,19 @@ export function withdrawUsageQueryWork(slice: UsageQueryResultSlice, input: Read
     .filter(witness => unreadBySession.get(witness.sessionId) !== 'not_entitled');
   const pullRequestReadSessions = (input.source?.pullRequestReadSessions ?? [])
     .filter(id => unreadBySession.get(id) !== 'not_entitled');
-  const readable = evidence.length > 0 || branchEvidence.length > 0 || pullRequestReadSessions.length > 0;
+  const checkoutFacts = (input.source?.checkoutFacts ?? readUsageWorkCheckoutFacts(slice))
+    ?.filter(fact => unreadBySession.get(fact.sessionId) !== 'not_entitled');
+  const sessionStarts = (input.source?.sessionStarts ?? (slice as ProjectedUsageSlice)[usagePageProjections]?.work.value.sessionStarts)
+    ?.filter(fact => unreadBySession.get(fact.sessionId) !== 'not_entitled');
+  const readable = evidence.length > 0 || branchEvidence.length > 0 || pullRequestReadSessions.length > 0
+    || (checkoutFacts?.length ?? 0) > 0;
   const previous = slice.sources.find(source => source.source === 'work');
   const asOfMs = readable ? previous?.asOfMs : undefined;
   const status = readable ? 'partial' : 'error';
   const errorCode = 'work_evidence_failed';
   const clock = asOfMs === undefined ? {} : { asOfMs };
   const source: UsageWorkSourceSnapshot = { query: slice.requestedQuery, status, errorCode, ...clock,
-    evidence, branchEvidence, pullRequestReadSessions, unreadSessions, unreadBySession: [...unreadBySession] };
+    evidence, branchEvidence, pullRequestReadSessions, checkoutFacts, sessionStarts, unreadSessions, unreadBySession: [...unreadBySession] };
 
   const { work: priorWork, workSummary: _summary, mergedOutcomes: priorMerged, publicProfileEvidence,
     [usagePageProjections]: projections, ...other } = slice as ProjectedUsageSlice;
@@ -762,7 +791,9 @@ export function withdrawUsageQueryWork(slice: UsageQueryResultSlice, input: Read
   if (projections) {
     // Keep accounting and detail projections while dropping the former Work inputs.
     replacement[usagePageProjections] = { ...projections,
-      work: { inputs: {}, value: { work, summary: workSummary, profileLenses: [] } },
+      work: { inputs: {}, value: { work, summary: workSummary, profileLenses: [], checkoutFacts, sessionStarts } },
+      sessionToMerge: { inputs: {}, value: work && sessionStarts?.length && priorMerged
+        ? summarizeUsageSessionToMerge(work, sessionStarts, priorMerged.period) : undefined },
       mergedOutcomes: { inputs: {}, value: replacement.mergedOutcomes } };
   }
   return { source, slice: replacement };
@@ -1124,10 +1155,12 @@ export function resolveUsagePageAggregation(input: UsagePageAggregationInput, fa
     const branchEvidence = readableWork ? workSnapshot?.branchEvidence : undefined;
     // Retained links are witnesses, but only this read establishes PR coverage.
     const readSessions = currentWork ? workSnapshot.pullRequestReadSessions : undefined;
+    const checkoutFacts = readableWork ? workSnapshot?.checkoutFacts : undefined;
+    const sessionStarts = readableWork ? workSnapshot?.sessionStarts : undefined;
     const countMergeDates = query.workProjection === 'summary' || query.population === 'public_eligible_personal';
     const workPeriod = countMergeDates && endMs !== undefined && endMs >= startMs ? { startMs, endMs } : undefined;
     const workFacts = projectAdmittedUsageInputs(admitted?.work, {
-      accounting: accountingValue, evidence: workEvidence, branchEvidence, readSessions,
+      accounting: accountingValue, evidence: workEvidence, branchEvidence, readSessions, checkoutFacts, sessionStarts,
       readable: readableWork, retaining: retainWork, pendingRetention: pendingWorkRetention,
       workPeriodStartMs: workPeriod?.startMs, workPeriodEndMs: workPeriod?.endMs,
       retained: retainedWork === admitted?.work.value.work && admitted?.work.inputs.retaining ? admitted.work.inputs.retained : retainedWork,
@@ -1151,7 +1184,7 @@ export function resolveUsagePageAggregation(input: UsagePageAggregationInput, fa
       const profileLenses = query.population === 'public_eligible_personal' && query.includeWorkEvidence && accountingValue
         && (workEvidence !== undefined || readSessions !== undefined)
         ? projectUsagePublicWorkLenses(accountingValue, workEvidence ?? [], readSessions, workPeriod) : [];
-      return { work, summary, profileLenses };
+      return { work, summary, profileLenses, checkoutFacts, sessionStarts };
     });
     const { work: workProjection, summary: workSummary, profileLenses } = workFacts.value;
     const pullRequestsRead = workSummary?.pullRequestsRead === true;
@@ -1166,6 +1199,11 @@ export function resolveUsagePageAggregation(input: UsagePageAggregationInput, fa
         timeZoneOffsetMinutes: query.timeZoneOffsetMinutes, pullRequestsRead });
       return pullRequestsRead || evidence.linkedMergedCount > 0 ? evidence : undefined;
     });
+    const mergeSessionStarts = workFacts.value.sessionStarts;
+    const sessionToMerge = projectAdmittedUsageInputs(admitted?.sessionToMerge, {
+      work: workProjection, sessionStarts: mergeSessionStarts, startMs: mergedPeriod?.startMs, endMs: mergedPeriod?.endMs,
+    }, () => workProjection && mergeSessionStarts?.length && mergedPeriod
+      ? summarizeUsageSessionToMerge(workProjection, mergeSessionStarts, mergedPeriod) : undefined);
     const retainedProfile = retainedDetail?.publicProfileEvidence
       ? retainPublicProfileDetail(retainedDetail.publicProfileEvidence) : undefined;
     const publicProfileEvidence = profileLenses.length ? {
@@ -1201,7 +1239,7 @@ export function resolveUsagePageAggregation(input: UsagePageAggregationInput, fa
       const comparisonCostFactTotals = projectAdmittedUsageInputs(admitted?.comparisonCostFactTotals, { facts: comparisonSnapshot?.value?.costFacts,
         available: comparisonSnapshot?.value !== undefined },
         () => comparisonSnapshot?.value === undefined ? undefined : projectUsageCostFactTotals(comparisonSnapshot.value.costFacts ?? []));
-      const projections: UsagePageProjections = { accountingReadAtMs: snapshot?.readAtMs, calendar, howYouWork: detailFacts, coach: coachFacts, work: workFacts, mergedOutcomes: mergedFacts,
+      const projections: UsagePageProjections = { accountingReadAtMs: snapshot?.readAtMs, calendar, howYouWork: detailFacts, coach: coachFacts, work: workFacts, mergedOutcomes: mergedFacts, sessionToMerge,
         planInsights, costFactTotals, comparisonCostFactTotals };
       const slice: ProjectedUsageSlice = {
         key, requestedQuery: query, shownQuery: query,

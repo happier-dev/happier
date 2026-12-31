@@ -4,13 +4,13 @@ import { isMachineRequestReachabilityFailureV1 } from '../machines/machineReacha
 import { resolveSessionWorkspaceRootForMachine } from '../sessions/metadata/sessionWorkspaceLocationV1.js';
 import { SCM_OPERATION_ERROR_CODES } from '../scm/operationError.js';
 import { getUsageQueryKey, type UsageQuery } from '../inputs/usageQuery.js';
-import { ScmWorkEvidenceReadResponseSchema, type ScmWorkEvidenceReadRequest, type ScmBranchWorkEvidence } from '../scm/index.js';
+import { ScmWorkEvidenceReadResponseSchema, type ScmWorkEvidenceReadRequest, type ScmWorkEvidenceSessionResult, type ScmBranchWorkEvidence } from '../scm/index.js';
 import { projectUsageWorkSummary, resolveUsageWorkOutcomeAdmissions, type UsageWorkEvidence } from './usageOutcomeAllocation.js';
 import { projectUsageAccountingSessionMembership, readUsageAccountingSessionMembership } from './usageAccountingMembership.js';
 import type { UsageAccountingSourceSnapshot, UsageWorkSourceSnapshot } from './resolveUsagePageAggregation.js';
 
 type WorkTargetFailure = Readonly<{ errorCode: string; httpStatus?: number; updateRequired?: OperationUpdateRequiredV1 }>;
-export type UsageWorkSessionTarget = Readonly<{ machineId: string; cwd: string }> | WorkTargetFailure;
+export type UsageWorkSessionTarget = Readonly<{ machineId: string; cwd: string; startedAtMs?: number }> | WorkTargetFailure;
 
 /** Work follows the exact Home Session's Machine and the workspace path published for that Machine. */
 export function resolveUsageWorkSessionTarget(
@@ -31,7 +31,8 @@ type UnreadReason = keyof UnreadSessions | 'machine_offline' | 'machine_admissio
 export type SessionWorkSourceResult = Readonly<(
     | { status: 'unsupported' | 'error' | 'unknown' }
     | { status: 'partial' | 'unsupported' | 'error'; evidence: readonly UsageWorkEvidence[]; branchEvidence?: readonly ScmBranchWorkEvidence[] }
-) & { unreadReason?: UnreadReason; pullRequestsRead?: true; targetFailure?: WorkTargetFailure; errorCode?: string }>;
+) & Pick<ScmWorkEvidenceSessionResult, 'changedTurnIds' | 'pendingBranch'>
+  & { startedAtMs?: number; unreadReason?: UnreadReason; pullRequestsRead?: true; targetFailure?: WorkTargetFailure; errorCode?: string }>;
 
 /** Sessions could not be read, whether or not every one of them gave the same named reason. */
 export function isUsageWorkReadFailureCode(code: string | undefined): boolean {
@@ -150,6 +151,7 @@ export async function collectUsageWorkSources(input: Readonly<{
         const results = new Map<string, SessionWorkSourceResult>();
         const pending = new Map<string, Promise<void>>();
         const machines = new Map<string, ScmWorkEvidenceReadRequest['sessions']>();
+        const sessionStarts = new Map<string, number>();
         const targets = await Promise.all(missing.map(async sessionId => {
             await input.assertCurrent();
             try {
@@ -174,6 +176,7 @@ export async function collectUsageWorkSources(input: Readonly<{
             const sessions = machines.get(target.machineId) ?? [];
             sessions.push({ sessionId, cwd: target.cwd, turnIds: [...turnsBySession.get(sessionId)!] });
             machines.set(target.machineId, sessions);
+            if (target.startedAtMs !== undefined) sessionStarts.set(sessionId, target.startedAtMs);
         }
         const read = async (machineId: string, sessions: ScmWorkEvidenceReadRequest['sessions']) => {
             try {
@@ -209,9 +212,13 @@ export async function collectUsageWorkSources(input: Readonly<{
                             : { status: 'error', unreadReason, errorCode, evidence: [], branchEvidence: [] });
                         continue;
                     }
+                    const startedAtMs = sessionStarts.get(session.sessionId);
                     results.set(session.sessionId, { status: row.status,
+                        ...(row.status === 'partial' && startedAtMs !== undefined ? { startedAtMs } : {}),
                         ...(row.pullRequestsRead === true ? { pullRequestsRead: true } : {}),
                         ...(row.errorCode === undefined ? {} : { unreadReason }),
+                        ...(row.changedTurnIds ? { changedTurnIds: row.changedTurnIds.filter(turnId => turns.has(turnId)) } : {}),
+                        ...(row.pendingBranch ? { pendingBranch: row.pendingBranch } : {}),
                         evidence: (row.evidence ?? []).filter(witness => turns.has(witness.turnId)),
                         ...(row.branchEvidence === undefined ? {} : { branchEvidence: row.branchEvidence.filter(witness => turns.has(witness.turnId)) }),
                     });
@@ -255,6 +262,16 @@ export async function collectUsageWorkSources(input: Readonly<{
             unreadSessions[reason] = (unreadSessions[reason] ?? 0) + 1;
             unreadBySession.push([selectedIds[index]!, reason]);
         }
+        const checkoutFacts = selectedIds.flatMap(sessionId => {
+            const source = sessions.get(sessionId)!;
+            const changed = source.changedTurnIds?.some(turnId => turns.has(JSON.stringify([sessionId, turnId]))) === true;
+            return changed || source.pendingBranch ? [{ sessionId, changed,
+                ...(source.pendingBranch ? { pendingBranch: source.pendingBranch } : {}) }] : [];
+        });
+        const sessionStarts = selectedIds.flatMap(sessionId => {
+            const { startedAtMs } = sessions.get(sessionId)!;
+            return startedAtMs === undefined ? [] : [{ sessionId, startedAtMs }];
+        });
         const failedReplacement = selected.length > 0 && selected.every(source => source.status === 'error' && !('evidence' in source));
         const readFailed = selected.some(source => source.status === 'error');
         const value = byQuery.get(key);
@@ -272,6 +289,8 @@ export async function collectUsageWorkSources(input: Readonly<{
             : hasOfflineMachine && (status === 'unknown' || status === 'partial') ? 'machine_offline' : undefined);
         if (asOfMs === undefined) return {
             query, status: 'pending', evidence, branchEvidence,
+            ...(checkoutFacts.length ? { checkoutFacts } : {}),
+            ...(sessionStarts.length ? { sessionStarts } : {}),
             retainWorkSessionIds: admittedIds.filter(sessionId => {
                 const session = sessions.get(sessionId);
                 return !session || (!('evidence' in session) && session.unreadReason !== undefined);
@@ -282,6 +301,8 @@ export async function collectUsageWorkSources(input: Readonly<{
         };
         return { query, ...(failedReplacement ? {} : { evidence, branchEvidence }), status,
             pullRequestReadSessions,
+            ...(checkoutFacts.length ? { checkoutFacts } : {}),
+            ...(sessionStarts.length ? { sessionStarts } : {}),
             ...(status === 'error' ? {} : { asOfMs }),
             ...(unreadBySession.length ? { unreadSessions, unreadBySession } : {}),
             ...(errorCode === undefined ? {} : { errorCode }),

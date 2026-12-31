@@ -1941,7 +1941,7 @@ function createUsageWorkTargetReader(context: UsageQueryAccountContext, signal?:
                     if (!row.ok) return { ...failureTarget(row.error), observedMetadataVersion };
                     const { session } = row.snapshot;
                     return { metadataVersion: session.metadataVersion, observedMetadataVersion,
-                        ...resolveUsageWorkSessionTarget(readSessionOwnerMetadataView(session)) };
+                        startedAtMs: session.createdAt, ...resolveUsageWorkSessionTarget(readSessionOwnerMetadataView(session)) };
                 }, error => ({ ...failureTarget(error), observedMetadataVersion })));
             }
         }
