@@ -13,7 +13,7 @@ import type { CustomModalInjectedProps } from '@/modal/types';
 
 import { ExperimentStartForm } from './ExperimentStartForm';
 import { describeExperimentVisitorNote } from './ExperimentVisitorFields';
-import { EMPTY_EXPERIMENT_START_DRAFT, readExperimentStartProblem, type ExperimentStartDraft, type ExperimentStartSubject } from './experimentStartDraft';
+import { EMPTY_EXPERIMENT_START_DRAFT, readExperimentEndsAt, readExperimentStartProblem, type ExperimentStartDraft, type ExperimentStartSubject } from './experimentStartDraft';
 
 export type ExperimentStartWindowInput = Readonly<{
     subject: ExperimentStartSubject;
@@ -38,24 +38,31 @@ export type ExperimentStartWindowInput = Readonly<{
 /** The one window that starts an experiment, from wherever it was opened. */
 export function ExperimentStartWindow(props: ExperimentStartWindowInput & CustomModalInjectedProps) {
     const { subject, onStart, onClose, setChrome } = props;
-    const [draft, setDraft] = React.useState<ExperimentStartDraft>(() => ({ ...EMPTY_EXPERIMENT_START_DRAFT, ...props.draft }));
+    const [draft, setDraft] = React.useState<ExperimentStartDraft>(() => {
+        const opened = { ...EMPTY_EXPERIMENT_START_DRAFT, ...props.draft };
+        const nowMs = Date.now();
+        return { ...opened, endsAtMs: opened.endsAtMs !== undefined && opened.endsAtMs > nowMs ? opened.endsAtMs : readExperimentEndsAt(opened.hours, nowMs) };
+    });
     const [starting, setStarting] = React.useState(false);
     const { theme } = useUnistyles();
     const gutter = useFlowSheetGutterPx();
     const visitors = draft.answerFrom === 'visitors' ? draft.visitors : undefined;
     const agent = draft.measurement === null && !visitors;
     const pending = starting || props.busy === true;
-    const refusal = pending ? null : props.problem ?? null;
-    const incomplete = readExperimentStartProblem(subject, draft) !== null;
+    const startProblem = readExperimentStartProblem(subject, draft);
+    const incomplete = startProblem !== null;
+    const refusal = pending ? null : startProblem === 'time_over' ? t('experiments.endsByOver') : props.problem ?? null;
     const blocked = !agent && props.blocked === true;
     const start = React.useCallback(async () => {
+        // The window may have stood open past the time that was chosen in it: draw it again, and it says so.
+        if (readExperimentStartProblem(subject, draft) !== null) return setDraft((current) => ({ ...current }));
         setStarting(true);
         try {
             if (await onStart(draft)) onClose();
         } finally {
             setStarting(false);
         }
-    }, [draft, onClose, onStart]);
+    }, [draft, onClose, onStart, subject]);
     const footer = React.useMemo(() => (
         <ModalCardFooterActions cancel={{ onPress: onClose, disabled: pending }} phoneCancel
             status={refusal} statusTone="danger" statusTestID="experiment-start-problem"

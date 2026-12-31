@@ -25,6 +25,8 @@ export type ExperimentStartSubject = Readonly<{
 export type ExperimentWay = 'keep_trying' | 'compare' | 'try_one_change';
 export type ExperimentBoldness = 'careful' | 'big_steps' | 'from_scratch';
 /** Between two tries: it goes on by itself, or asks. */
+/** Once it is good enough: stop there, or go on until a limit is reached. */
+export type ExperimentWhenEnough = 'stop' | 'go_on';
 export type ExperimentAfterRound = 'continue' | 'ask_me';
 export type ExperimentWhen = 'now' | 'schedule';
 export type ExperimentAim = 'enough' | '2' | '5' | '10' | '100' | 'own';
@@ -53,21 +55,39 @@ export type ExperimentStartDraft = Readonly<{
     versions: readonly string[];
     baselineVersion?: string;
     mustStay: readonly string[];
+    whenEnough: ExperimentWhenEnough;
     afterRound: ExperimentAfterRound;
     /** A window's own choice: a schedule is saved with the Workflow, not with the inputs. */
     when: ExperimentWhen;
     maxTries: string;
+    /** How long it may take: what was proposed, and what a schedule keeps for each of its starts. */
     hours: number;
+    /** The time chosen for this one start; the window sets it, and Start turns it into how long is left. */
+    endsAtMs?: number;
     note: string;
 }>;
 
 const AIM_TIMES = { '2': 2, '5': 5, '10': 10, '100': 100 } as const;
 export const EXPERIMENT_HOURS = [1, 3, 8, 24] as const;
+/** The times on offer are the full hours after these. */
+const EXPERIMENT_END_HOURS = [8, 6, 4] as const;
+
+/** When a start of now ends: one of the usual times on the full hour, a time that was agreed on elsewhere to the minute. */
+export function readExperimentEndsAt(hours: number, nowMs: number): number {
+    const end = new Date(nowMs + hours * 3_600_000);
+    if (EXPERIMENT_END_HOURS.some((usual) => usual === hours) && end.getTime() !== new Date(end).setMinutes(0, 0, 0)) end.setMinutes(60, 0, 0);
+    return end.getTime();
+}
+
+/** The times to choose from, the latest first; the chosen one is always among them. */
+export function listExperimentEnds(chosenMs: number, nowMs: number): readonly number[] {
+    return [...new Set([...EXPERIMENT_END_HOURS.map((hours) => readExperimentEndsAt(hours, nowMs)), chosenMs])].sort((left, right) => right - left);
+}
 
 /** A window opened where nothing has been said or measured yet. */
 export const EMPTY_EXPERIMENT_START_DRAFT: ExperimentStartDraft = {
     answerFrom: 'measurement', objective: '', comparator: 'lt', goodEnough: '', unit: '', measurement: null, aim: 'enough', ownAim: '', boldness: 'big_steps', way: 'keep_trying',
-    versions: [], mustStay: [], afterRound: 'continue', when: 'now', maxTries: '12', hours: 8, note: '',
+    versions: [], mustStay: [], whenEnough: 'stop', afterRound: 'continue', when: 'now', maxTries: '12', hours: 8, note: '',
 };
 
 export function readExperimentNumber(text: string): number | null {
@@ -120,7 +140,7 @@ export function listExperimentComparisonVersions(subject: ExperimentStartSubject
 }
 
 export type ExperimentStartProblem =
-    'objective_missing' | 'good_enough_missing' | 'good_enough_already' | 'unit_missing' | 'script_missing' | 'aim_not_further' | 'tries_missing' | 'versions_missing' | 'visitors_unplanned';
+    'objective_missing' | 'good_enough_missing' | 'good_enough_already' | 'unit_missing' | 'script_missing' | 'aim_not_further' | 'tries_missing' | 'versions_missing' | 'visitors_unplanned' | 'time_over';
 
 /** The one thing to put right before the start, or null. */
 export function readExperimentStartProblem(subject: ExperimentStartSubject, draft: ExperimentStartDraft, nowMs = Date.now()): ExperimentStartProblem | null {
@@ -132,6 +152,7 @@ export function readExperimentStartProblem(subject: ExperimentStartSubject, draf
     const visitors = draft.answerFrom === 'visitors';
     if (visitors && (subject.visitors?.away !== undefined || draft.visitors === undefined || readExperimentVisitorProblem(draft.visitors, nowMs) !== null)) return 'visitors_unplanned';
     if (!visitors && draft.measurement?.trim() === '') return 'script_missing';
+    if (!visitors && draft.when === 'now' && draft.endsAtMs !== undefined && draft.endsAtMs <= nowMs) return 'time_over';
     if (draft.way === 'compare' && !visitors) return listExperimentComparisonVersions(subject, draft).length < 2 ? 'versions_missing' : null;
     if (draft.way === 'keep_trying' || visitors) {
         if (draft.aim === 'own') {

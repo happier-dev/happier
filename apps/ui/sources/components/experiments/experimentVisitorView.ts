@@ -47,7 +47,7 @@ export type ExperimentVisitorNow =
         answerUntilMs: number;
     }>
     | Readonly<{ kind: 'too_late' }>
-    | Readonly<{ kind: 'back'; state: 'asked' | 'confirmed' | 'not_needed' | 'superseded' | 'unconfirmed'; place?: string; again?: boolean }>
+    | Readonly<{ kind: 'back'; state: 'asked' | 'confirmed' | 'not_needed' | 'superseded' | 'unconfirmed'; place?: string; again?: boolean; code?: string }>
     | Readonly<{ kind: 'kept'; by: 'person' | 'results'; name: string; line: string; state: 'asked' | 'confirmed' | 'refused'; problem?: string; code?: 'in_code' | 'out' }>;
 
 /** What an experiment with visitors adds to every other one. */

@@ -207,6 +207,16 @@ export const experiments = {
   options: "Options",
   optionsSummary: ({ tries, time }: Readonly<{ tries: string; time: string }>) => `At most ${tries} tries · Ends after ${time}`,
   optionsSummaryTime: ({ time }: Readonly<{ time: string }>) => `Ends after ${time}`,
+  atMostTries: ({ tries }: Readonly<{ tries: string; }>) => `At most ${tries} tries`,
+  triesLabel: "At most",
+  whenEnoughTitle: "When it’s good enough",
+  whenEnough: {
+    stop: { title: "Stop and show me", line: "You can still let it go on" },
+    go_on: { title: "Go on towards the aim", line: "Until a limit is reached" },
+  },
+  endsByTitle: "Everything ends by",
+  endsBy: ({ time }: Readonly<{ time: string }>) => `Everything ends by ${time}`,
+  endsByOver: "That time has passed. Choose a later one.",
   wayTitle: "How to go about it",
   ways: {
     keep_trying: { title: "Keep trying", line: "Each try builds on the best one so far" },

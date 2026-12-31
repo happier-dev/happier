@@ -197,6 +197,16 @@ export const experiments: ExperimentsCopy = {
   options: "选项",
   optionsSummary: ({ tries, time }) => `最多尝试 ${tries} 次 · ${time}后结束`,
   optionsSummaryTime: ({ time }) => `${time}后结束`,
+  atMostTries: ({ tries }) => `最多尝试 ${tries} 次`,
+  triesLabel: "最多",
+  whenEnoughTitle: "足够好之后",
+  whenEnough: {
+    stop: { title: "停下来给我看", line: "之后仍可让它继续" },
+    go_on: { title: "继续朝目标努力", line: "直到达到某个上限" },
+  },
+  endsByTitle: "全部结束时间",
+  endsBy: ({ time }) => `${time} 前全部结束`,
+  endsByOver: "这个时间已过。请选择更晚的时间。",
   wayTitle: "怎么做",
   ways: {
     keep_trying: { title: "不断尝试", line: "每次尝试都以目前最好的为基础" },

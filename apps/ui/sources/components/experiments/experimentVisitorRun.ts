@@ -144,7 +144,7 @@ function readNow(view: ExperimentView, record: ExperimentVisitorRecord, versions
         return read && words.numbers(read);
     };
     const { keep, restore, question, stage } = record;
-    if (restore) return { kind: 'back', state: restore.state, ...(restore.again ? { again: true } : {}) };
+    if (restore) return { kind: 'back', ...restore };
     if (keep) {
         const version = versions.get(keep.versionId);
         return version === undefined ? null : { kind: 'kept', by: keep.by, name: version.name, line: numbers(version.id) ?? '', state: keep.state, ...(keep.problem ? { problem: keep.problem } : {}) };

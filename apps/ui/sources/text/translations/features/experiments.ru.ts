@@ -202,6 +202,16 @@ export const experiments: ExperimentsCopy = {
   options: "Параметры",
   optionsSummary: ({ tries, time }) => `Попыток не больше ${tries} · Предел времени: ${time}`,
   optionsSummaryTime: ({ time }) => `Предел времени: ${time}`,
+  atMostTries: ({ tries }) => `Попыток не больше ${tries}`,
+  triesLabel: "Не больше",
+  whenEnoughTitle: "Когда станет достаточно хорошо",
+  whenEnough: {
+    stop: { title: "Остановиться и показать мне", line: "Потом всё равно можно продолжить" },
+    go_on: { title: "Продолжать к цели", line: "Пока не будет достигнут предел" },
+  },
+  endsByTitle: "Всё закончится к",
+  endsBy: ({ time }) => `Всё закончится к ${time}`,
+  endsByOver: "Это время уже прошло. Выберите более позднее.",
   wayTitle: "Как действовать",
   ways: {
     keep_trying: { title: "Пробовать дальше", line: "Каждая попытка исходит из лучшей на сегодня" },

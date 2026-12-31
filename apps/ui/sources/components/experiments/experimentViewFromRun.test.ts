@@ -145,7 +145,7 @@ const samples = (metric: Measure, ...values: number[]): Observation[] => values.
 
 function improve({
     primary = speed, goodEnough = primary, guards = [], repeats = 1, before = samples(primary, 3.4), retained,
-}: { retained?: { revision: string; observations: Observation[] }; primary?: Measure; goodEnough?: Measure; guards?: Measure[]; repeats?: number; before?: Observation[] } = {}) {
+}: { retained?: { revision: string; observations: Observation[] }; primary?: Measure; goodEnough?: Measure | null; guards?: Measure[]; repeats?: number; before?: Observation[] } = {}) {
     const run = occurrence();
     run.skipOtherWay('compare');
     const baseline = run.measurements('baseline', [], revisions[0]!, before, 'baseline-repeats');
@@ -471,6 +471,15 @@ describe('experiment Run page evidence', () => {
         run.loop({ kind: 'exhausted', rounds: 1 });
         await run.confirm(samples(speed, again));
         expect(run.view()).toMatchObject({ bestId: 'trials:0', confirmed: 'held', reached: false, end: 'tries' });
+    });
+
+    it('keeps showing what was called good enough where the experiment goes on past it', async () => {
+        const run = improve({ goodEnough: null });
+        await run.trial(samples(speed, 1.8));
+        expect(run.view('running')).toMatchObject({ measure: { target: 2 }, bestId: 'trials:0', reached: false, end: null });
+        run.loop({ kind: 'exhausted', rounds: 1 });
+        await run.confirm(samples(speed, 1.7));
+        expect(run.view()).toMatchObject({ measure: { target: 2 }, confirmed: 'held', end: 'tries' });
     });
 
     it('uses Today as the baseline and shows the other improvement as unchosen', async () => {

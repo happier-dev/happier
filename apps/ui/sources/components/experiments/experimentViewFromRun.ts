@@ -119,7 +119,8 @@ function createMeasure(rule: Rule | undefined, primary: Condition | undefined, u
     const { format, formatBare, formatSpelled } = createExperimentNumberFormat(unit);
     return {
         lowerIsBetter, format, formatBare, formatSpelled,
-        target: rule?.goodEnough ? toNumber(rule.goodEnough.target) : null,
+        // It is still what the start called good enough where the experiment goes on past it.
+        target: rule ? toNumber(primary?.target) : null,
         targetIncluded: comparator === 'lte' || comparator === 'gte',
         aim: toNumber(rule?.aimFor),
         formatChange: (from, to) => `${to < from ? '−' : '+'}${format(Math.abs(to - from))}`,

@@ -28,12 +28,14 @@ export type CountedStartFilterRefusal = Readonly<{
     status: 'refused'; reason: 'countedFilterRequiresPlaintext'; code: 'counted_filter_requires_plaintext'; failure: ActionExecuteFailure;
 }>;
 
+export type DeploymentVersionRefusal = 'noRight' | 'testRunning' | 'unavailable' | 'writesPending' | 'numbersAway';
+
 /** What came of a press. The page words each one. */
 export type DeploymentVersionEffectResult =
     | CountedStartFilterRefusal
     | Readonly<{ status: 'done' }>
     | Readonly<{ status: 'approval'; approvalId: string; approval: ActionApprovalRequestCreatedResult }>
-    | Readonly<{ status: 'refused'; reason: 'noRight' | 'testRunning' | 'unavailable' | 'writesPending' | 'numbersAway'; code: string; failure: ActionExecuteFailure }>
+    | Readonly<{ status: 'refused'; reason: DeploymentVersionRefusal; code: string; failure: ActionExecuteFailure }>
     /** The Changes page has settled its refresh. Its snapshot owns any read failure. */
     | Readonly<{ status: 'changedMeanwhile'; code: string; failure: ActionExecuteFailure }>
     /** The Home may have done it, but its answer never arrived. The refresh has settled. */

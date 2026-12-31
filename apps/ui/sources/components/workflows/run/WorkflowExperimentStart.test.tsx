@@ -40,6 +40,29 @@ describe('starting an experiment from a place that measured something', () => {
             goodEnough: { kind: 'measure', comparator: 'lt', target: '2', unit: 'seconds' }, mode: 'keep_trying', maxTries: 12 });
     });
 
+    it('ends by the time that was chosen, and does not start once that has passed', async () => {
+        const goodEnough = { kind: 'measure', id: 'goal', name: 'Load', measure: 'Load', subject: 'Product page', unit: 'seconds', comparator: 'lt', target: '2', precision: 1, mustStay: false, proof: 'self' } as const;
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(new Date(2026, 4, 4, 22, 40).getTime());
+        try {
+            const onRun = vi.fn();
+            const screen = await open({ onRun, values: { objective: 'Product page: load', measurement: './scripts/measure.sh', goodEnough, conditions: [goodEnough] } });
+            expect(screen.getTextContent()).toMatch(/Everything ends by 0?7:00/);
+            await screen.pressByTestIdAsync('experiment-start-options');
+            const ends = () => screen.root.findAll((node) => node.props.testID === 'experiment-start-ends' && typeof node.props.onSelect === 'function')[0]!;
+            await act(async () => { ends().props.onSelect(ends().props.items[1].id); });
+            clock.mockReturnValue(new Date(2026, 4, 5, 5, 1).getTime());
+            await screen.pressByTestIdAsync('experiment-start');
+            expect(onRun).not.toHaveBeenCalled();
+            expect(screen.findByTestId('experiment-start-problem')).toBeTruthy();
+            clock.mockReturnValue(new Date(2026, 4, 5, 1, 0).getTime());
+            await act(async () => { ends().props.onSelect(String(new Date(2026, 4, 5, 5).getTime())); });
+            await screen.pressByTestIdAsync('experiment-start');
+            expect(onRun.mock.calls[0]?.[0]).toMatchObject({ maxElapsedMs: 4 * 3_600_000 });
+        } finally {
+            clock.mockRestore();
+        }
+    });
+
     it('says that only what is committed takes part, and saves the experiment with days instead of starting it', async () => {
         const scope = { serverId: 'home', accountId: 'nora' };
         const project = { machineId: 'studio', directory: '/shop' };

@@ -197,6 +197,16 @@ export const experiments: ExperimentsCopy = {
   options: "オプション",
   optionsSummary: ({ tries, time }) => `最大${tries}回 · ${time}で終了`,
   optionsSummaryTime: ({ time }) => `${time}で終了`,
+  atMostTries: ({ tries }) => `最大${tries}回`,
+  triesLabel: "最大",
+  whenEnoughTitle: "十分よくなったら",
+  whenEnough: {
+    stop: { title: "止めて見せる", line: "その後も続けられます" },
+    go_on: { title: "目標に向けて続ける", line: "上限に達するまで" },
+  },
+  endsByTitle: "すべて終了する時刻",
+  endsBy: ({ time }) => `${time}までにすべて終了`,
+  endsByOver: "その時刻は過ぎています。もっと後の時刻を選んでください。",
   wayTitle: "進め方",
   ways: {
     keep_trying: { title: "試し続ける", line: "ここまでの最良をもとに次を試す" },

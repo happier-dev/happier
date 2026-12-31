@@ -23,15 +23,16 @@ import { initialExperimentVisitorDraft, type ExperimentVisitorDraft } from './ex
 import { ExperimentAnswerFields, ExperimentVisitorOptions } from './ExperimentVisitorFields';
 import { testDayWords } from '@/components/projects/deployments/versions/testNow';
 import { CopyValueField } from '@/components/ui/copy/CopyValueField';
-import { describeExperimentAimTimes, describeExperimentTime, writeExperimentReadingLine } from './experimentCopy';
+import { describeExperimentAimTimes, describeExperimentEndsAt, describeExperimentLimits, describeExperimentTime, writeExperimentReadingLine } from './experimentCopy';
 import {
-    EXPERIMENT_HOURS, isLowerBetter, listExperimentAims, listExperimentComparisonVersions, readExperimentAim, readExperimentAimTimes, readExperimentNumber, readExperimentStartProblem,
-    type ExperimentAfterRound, type ExperimentAim, type ExperimentBoldness, type ExperimentComparator, type ExperimentStartDraft, type ExperimentStartSubject, type ExperimentWay, type ExperimentWhen,
+    EXPERIMENT_HOURS, isLowerBetter, listExperimentAims, listExperimentComparisonVersions, listExperimentEnds, readExperimentAim, readExperimentAimTimes, readExperimentNumber, readExperimentStartProblem,
+    type ExperimentAfterRound, type ExperimentAim, type ExperimentBoldness, type ExperimentComparator, type ExperimentStartDraft, type ExperimentStartSubject, type ExperimentWay, type ExperimentWhen, type ExperimentWhenEnough,
 } from './experimentStartDraft';
 
 const BOLDNESS: readonly ExperimentBoldness[] = ['careful', 'big_steps', 'from_scratch'];
 const WAYS: readonly ExperimentWay[] = ['keep_trying', 'compare', 'try_one_change'];
 const DIRECTIONS: readonly ExperimentComparator[] = ['lt', 'gte'];
+const WHEN_ENOUGH: readonly ExperimentWhenEnough[] = ['stop', 'go_on'];
 const AFTER_ROUND: readonly ExperimentAfterRound[] = ['continue', 'ask_me'];
 const WHEN: readonly ExperimentWhen[] = ['now', 'schedule'];
 type MeasuredBy = 'agent' | 'script';
@@ -206,7 +207,7 @@ export function ExperimentStartForm(props: Readonly<{
 
             <View ref={optionsRef}>
                 <HappierDisclosureToggle testID="experiment-start-options" size="body" labelEmphasis="strong" label={t('experiments.options')} open={optionsOpen} onPress={() => setOptionsOpen((current) => !current)}
-                    summary={byVisitors ? optionsOpen ? undefined : t('experimentVisitors.start.summary', { rounds: visitorDraft.maxRounds, date: testDayWords(visitorDraft.endsAtMs) }) : draft.way === 'keep_trying' ? t('experiments.optionsSummary', { tries: draft.maxTries, time: describeExperimentTime(draft.hours) }) : t('experiments.optionsSummaryTime', { time: describeExperimentTime(draft.hours) })}
+                    summary={byVisitors ? optionsOpen ? undefined : t('experimentVisitors.start.summary', { rounds: visitorDraft.maxRounds, date: testDayWords(visitorDraft.endsAtMs) }) : optionsOpen ? undefined : describeExperimentLimits(draft, nowMs)}
                     caret={disclosure.renderCaret(optionsOpen)} focusColor={disclosure.focusColor} />
                 {optionsOpen ? (
                 <View style={styles.options}>
@@ -218,24 +219,33 @@ export function ExperimentStartForm(props: Readonly<{
                     </FieldItem>
                     <View style={styles.pair}>
                         {draft.way === 'keep_trying' ? (
-                            <FieldItem label={t('experiments.triesTitle')} style={styles.half}>
+                            <FieldItem label={t('experiments.triesLabel')} style={styles.half}>
                                 <FieldTextInput value={draft.maxTries} onChangeText={(maxTries) => onChange({ maxTries })} accessibilityLabel={t('experiments.triesTitle')}
                                     inputMode="numeric" error={problem === 'tries_missing' ? t('experiments.triesMissing') : null} testID="experiment-start-tries" />
                             </FieldItem>
                         ) : null}
-                        <FieldItem label={t('experiments.timeTitle')} style={styles.half}>
+                        {draft.when === 'now' && draft.endsAtMs !== undefined ? <FieldItem label={t('experiments.endsByTitle')} style={styles.half}>
+                            <ValueFieldSelect testID="experiment-start-ends" label={t('experiments.endsByTitle')} fill selectedId={String(draft.endsAtMs)}
+                                items={listExperimentEnds(draft.endsAtMs, problem === 'time_over' ? Date.now() : nowMs).map((atMs) => ({ id: String(atMs), title: describeExperimentEndsAt(atMs, nowMs) }))}
+                                onSelect={(id) => onChange({ endsAtMs: Number(id) })} />
+                        </FieldItem> : <FieldItem label={t('experiments.timeTitle')} style={styles.half}>
                             <ValueFieldSelect testID="experiment-start-time" label={t('experiments.timeTitle')} fill selectedId={String(draft.hours)}
                                 items={hourChoices.map((hours) => ({ id: String(hours), title: describeExperimentTime(hours) }))}
                                 onSelect={(id) => onChange({ hours: Number(id) })} />
-                        </FieldItem>
+                        </FieldItem>}
                     </View>
-                    {draft.way === 'keep_trying' ? (
+                    {draft.way === 'keep_trying' ? <>
+                        <FieldItem label={t('experiments.whenEnoughTitle')}>
+                            <ValueFieldSelect testID="experiment-start-when-enough" label={t('experiments.whenEnoughTitle')} fill selectedId={draft.whenEnough}
+                                items={WHEN_ENOUGH.map((id) => ({ id, title: t(`experiments.whenEnough.${id}.title`), subtitle: t(`experiments.whenEnough.${id}.line`) }))}
+                                onSelect={(id) => { const next = WHEN_ENOUGH.find((item) => item === id); if (next) onChange({ whenEnough: next }); }} />
+                        </FieldItem>
                         <FieldItem label={t('experiments.rounds.afterTitle')}>
                             <ValueFieldSelect testID="experiment-start-after" label={t('experiments.rounds.afterTitle')} fill selectedId={draft.afterRound}
-                                items={AFTER_ROUND.map((id) => ({ id, title: t(`experiments.rounds.after.${id}.title`), subtitle: t(`experiments.rounds.after.${id}.line`) }))}
+                                items={AFTER_ROUND.map((id) => ({ id, title: t(`experiments.rounds.after.${id}.title`), subtitle: id === 'continue' && draft.whenEnough === 'go_on' ? t('experiments.whenEnough.go_on.line') : t(`experiments.rounds.after.${id}.line`) }))}
                                 onSelect={(id) => { const next = AFTER_ROUND.find((item) => item === id); if (next) onChange({ afterRound: next }); }} />
                         </FieldItem>
-                    ) : null}
+                    </> : null}
                     {props.canSchedule && draft.measurement !== null ? (
                         <FieldItem label={t('experiments.rounds.whenTitle')}>
                             <ValueFieldSelect testID="experiment-start-when" label={t('experiments.rounds.whenTitle')} fill selectedId={draft.when}

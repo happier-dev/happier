@@ -61,5 +61,5 @@ export type ExperimentVisitorRecord = Readonly<{
         expired?: boolean;
     }>;
     keep?: Readonly<{ by: 'person' | 'results'; versionId: string; state: 'asked' | 'confirmed' | 'refused'; problem?: string }>;
-    restore?: Readonly<{ state: 'asked' | 'confirmed' | 'not_needed' | 'superseded' | 'unconfirmed'; again?: boolean }>;
+    restore?: Readonly<{ state: 'asked' | 'confirmed' | 'not_needed' | 'superseded' | 'unconfirmed'; again?: boolean; /** The site, as its own page names it. */ place?: string; /** What Stop got back from the site instead of a confirmation. */ code?: string }>;
 }>;

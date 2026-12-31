@@ -2,10 +2,27 @@ import * as React from 'react';
 
 import { t } from '@/text';
 
-import type { DeploymentVersionEffectResult } from './deploymentVersionViews';
+import { readDeploymentVersionRefusal } from './deploymentVersionActionResult';
+import type { DeploymentVersionEffectResult, DeploymentVersionRefusal } from './deploymentVersionViews';
 
 /** The line a person reads after a press that didn't go through at once. */
 export type VersionEffectNote = Readonly<{ tone: 'waits' | 'refused'; text: string; approvalId?: string }>;
+
+function describeRefusal(reason: DeploymentVersionRefusal, environment: string): string {
+    switch (reason) {
+        case 'noRight': return `${t('visitorVersions.noRight', { environment })} ${t('visitorVersions.noRightNothing')}`;
+        case 'testRunning': return t('visitorVersions.testDecides', { environment });
+        case 'writesPending': return t('visitorVersions.writesPending');
+        case 'numbersAway': return t('visitorVersions.numbersAway');
+        case 'unavailable': return t('visitorVersions.unavailable');
+    }
+}
+
+/** The same words for a change that was asked for somewhere else, from the Home's own answer. */
+export function describeVersionFailure(code: string, environmentName: string): string {
+    const reason = readDeploymentVersionRefusal(code);
+    return reason ? describeRefusal(reason, environmentName) : t('visitorVersions.failed');
+}
 
 export function versionEffectNote(result: DeploymentVersionEffectResult, environmentName: string,
     changedMeanwhile: string = t('visitorVersions.changedMeanwhile')): VersionEffectNote | null {
@@ -16,12 +33,7 @@ export function versionEffectNote(result: DeploymentVersionEffectResult, environ
         case 'answerLost': return { tone: 'refused', text: t('visitorVersions.answerLost') };
         case 'failed': return { tone: 'refused', text: t('visitorVersions.failed') };
         // The start window says it beside the filter, with the ways to go on.
-        case 'refused': return result.reason === 'countedFilterRequiresPlaintext' ? null : { tone: 'refused', text: result.reason === 'noRight'
-            ? `${t('visitorVersions.noRight', { environment: environmentName })} ${t('visitorVersions.noRightNothing')}`
-            : result.reason === 'testRunning' ? t('visitorVersions.testDecides', { environment: environmentName })
-            : result.reason === 'writesPending' ? t('visitorVersions.writesPending')
-            : result.reason === 'numbersAway' ? t('visitorVersions.numbersAway')
-                : t('visitorVersions.unavailable') };
+        case 'refused': return result.reason === 'countedFilterRequiresPlaintext' ? null : { tone: 'refused', text: describeRefusal(result.reason, environmentName) };
     }
 }
 

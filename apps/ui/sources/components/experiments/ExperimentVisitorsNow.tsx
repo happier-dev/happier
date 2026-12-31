@@ -3,6 +3,7 @@ import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { testDayWords } from '@/components/projects/deployments/versions/testNow';
+import { describeVersionFailure } from '@/components/projects/deployments/versions/useVersionEffect';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
@@ -81,7 +82,7 @@ function BackLine(props: Readonly<{ now: Extract<ExperimentVisitorNow, { kind: '
         case 'not_needed': return <ExperimentNowLine icon={stopped} title={t('experiments.endStopped')} line={t('experimentVisitors.back.nobody')} />;
         case 'superseded': return <ExperimentNowLine icon={stopped} title={t('experimentVisitors.back.released')} line={t('experimentVisitors.back.releasedLine')} />;
         case 'unconfirmed': return (
-            <ExperimentNowLine testID="experiment-visitor-unconfirmed" icon={<Icon name="warning-circle" size={ICON_SIZE.sm} color={theme.colors.state.warning.foreground} />} title={t('experimentVisitors.back.unknown')} line={now.place === undefined ? undefined : t('experimentVisitors.back.unknownLine', { place: now.place })}>
+            <ExperimentNowLine testID="experiment-visitor-unconfirmed" icon={<Icon name="warning-circle" size={ICON_SIZE.sm} color={theme.colors.state.warning.foreground} />} title={t('experimentVisitors.back.unknown')} line={now.place === undefined ? undefined : [t('experimentVisitors.back.unknownLine', { place: now.place }), ...(now.code === undefined ? [] : [describeVersionFailure(now.code, now.place)])].join(' ')}>
                 <ExperimentVisitorDots state="unknown" />
                 <View style={styles.buttons}>
                     {props.onTryAgain ? <RoundButton testID="experiment-visitor-try-again" size="small" title={t('experimentVisitors.back.tryAgain')} onPress={props.onTryAgain} /> : null}

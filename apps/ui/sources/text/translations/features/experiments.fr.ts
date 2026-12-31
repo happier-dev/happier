@@ -200,6 +200,16 @@ export const experiments: ExperimentsCopy = {
   options: "Options",
   optionsSummary: ({ tries, time }) => `${tries} essais au plus · Se termine après ${time}`,
   optionsSummaryTime: ({ time }) => `Se termine après ${time}`,
+  atMostTries: ({ tries }) => `${tries} essais au plus`,
+  triesLabel: "Au plus",
+  whenEnoughTitle: "Quand c’est assez bon",
+  whenEnough: {
+    stop: { title: "S’arrêter et me montrer", line: "Vous pourrez encore le laisser continuer" },
+    go_on: { title: "Continuer vers l’objectif", line: "Jusqu’à ce qu’une limite soit atteinte" },
+  },
+  endsByTitle: "Tout se termine à",
+  endsBy: ({ time }) => `Tout se termine à ${time}`,
+  endsByOver: "Cette heure est passée. Choisissez-en une plus tardive.",
   wayTitle: "Comment s’y prendre",
   ways: {
     keep_trying: { title: "Continuer d’essayer", line: "Chaque essai part du meilleur jusqu’ici" },

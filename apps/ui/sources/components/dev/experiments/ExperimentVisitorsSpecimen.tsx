@@ -58,6 +58,7 @@ export const EXPERIMENT_VISITOR_STATES: Readonly<Record<string, ExperimentVisito
     too_late: { kind: 'too_late' },
     stopping: { kind: 'back', state: 'asked', place: PLACE },
     unconfirmed: { kind: 'back', state: 'unconfirmed', place: PLACE },
+    unconfirmed_why: { kind: 'back', state: 'unconfirmed', place: PLACE, code: 'deployment_unavailable' },
     back: { kind: 'back', state: 'confirmed', place: PLACE },
     released: { kind: 'back', state: 'superseded', place: PLACE },
     kept,

@@ -118,7 +118,8 @@ export function readExperimentStart(inputs: unknown, known?: Readonly<{ heading?
             versions: versions.map((version) => version.id),
             ...(data.mode === 'compare' && versions[0] ? { baselineVersion: versions[0].id } : {}),
             mustStay: conditions.filter((condition) => condition.mustStay).map((condition) => condition.name),
-            ...(data.afterRound ? { afterRound: data.afterRound } : {}), ...(data.maxTries === undefined ? {} : { maxTries: String(data.maxTries) }), ...(data.maxElapsedMs === undefined ? {} : { hours: data.maxElapsedMs / HOUR_MS }), note: data.note ?? '',
+            // The experiment ends at a number that is good enough only when it is told one.
+            ...(data.goodEnough === null && goal ? { whenEnough: 'go_on' } : {}), ...(data.afterRound ? { afterRound: data.afterRound } : {}), ...(data.maxTries === undefined ? {} : { maxTries: String(data.maxTries) }), ...(data.maxElapsedMs === undefined ? {} : { hours: data.maxElapsedMs / HOUR_MS }), note: data.note ?? '',
             ...(data.answer ? { answerFrom: 'visitors', visitors: readVisitors(data, nowMs) } : {}),
         },
     };
@@ -169,7 +170,7 @@ function writeMustStay(draft: ExperimentStartDraft, from: readonly WorkflowGoalC
 }
 
 /** The starter's inputs with the person's choices; everything the window doesn't show stays as `original` has it. */
-export function writeExperimentStartInputs(subject: ExperimentStartSubject, draft: ExperimentStartDraft, original: Inputs = {}): Inputs {
+export function writeExperimentStartInputs(subject: ExperimentStartSubject, draft: ExperimentStartDraft, original: Inputs = {}, nowMs = Date.now()): Inputs {
     const parsed = inputsSchema.safeParse(original);
     const before = parsed.success ? parsed.data : undefined;
     const goalBefore = before?.conditions?.filter(isMeasured).find((condition) => !condition.mustStay)
@@ -194,13 +195,13 @@ export function writeExperimentStartInputs(subject: ExperimentStartSubject, draf
         measurement: draft.measurement?.trim() ?? '',
         mode: draft.way,
         versions: draft.way === 'compare' ? chosen : [],
-        goodEnough: goal,
+        goodEnough: draft.way === 'keep_trying' && draft.whenEnough === 'go_on' ? null : goal,
         aimFor: draft.way === 'keep_trying' ? describeAim(subject, draft) : '',
         boldness: draft.boldness,
         // A start that never said it keeps the starter's own answer.
         ...(original.afterRound === undefined && draft.afterRound === 'continue' ? {} : { afterRound: draft.way === 'keep_trying' ? draft.afterRound : 'continue' }),
         maxTries: draft.way === 'keep_trying' ? readExperimentNumber(draft.maxTries) ?? 1 : 1,
-        maxElapsedMs: draft.hours * HOUR_MS,
+        maxElapsedMs: draft.when === 'schedule' || draft.endsAtMs === undefined ? draft.hours * HOUR_MS : draft.endsAtMs - nowMs,
         note: draft.note.trim(),
     };
 }

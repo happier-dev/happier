@@ -1,7 +1,21 @@
 import { DEPLOYMENT_VERSION_TEST_RUNNING_REASON_V1 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
 import { ActionApprovalRequestCreatedResultSchema, isActionOutcomeUnknownErrorCodeV1, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
-import type { DeploymentVersionEffectResult } from './deploymentVersionViews';
+import type { DeploymentVersionEffectResult, DeploymentVersionRefusal } from './deploymentVersionViews';
+
+/** The answers of the Home that have words of their own on a site's page. */
+const REFUSALS: Readonly<Record<string, DeploymentVersionRefusal>> = {
+    deployment_access_denied: 'noRight',
+    // The Home reads what was counted so far before it starts anew; without it nothing is changed.
+    hosted_analytics_writes_pending: 'writesPending',
+    analytics_store_unavailable: 'numbersAway',
+    deployment_content_unavailable: 'unavailable',
+    deployment_unavailable: 'unavailable',
+};
+
+export function readDeploymentVersionRefusal(code: string | undefined): DeploymentVersionRefusal | undefined {
+    return code === undefined ? undefined : REFUSALS[code];
+}
 
 export async function settleDeploymentVersionActionResult(result: ActionExecuteResult,
     refresh: () => Promise<void>, validateOutput?: (output: unknown) => boolean): Promise<DeploymentVersionEffectResult> {
@@ -25,21 +39,14 @@ export async function settleDeploymentVersionActionResult(result: ActionExecuteR
             return { status: 'changedMeanwhile', code, failure: result };
         case 'counted_filter_requires_plaintext':
             return { status: 'refused', reason: 'countedFilterRequiresPlaintext', code, failure: result };
-        case 'deployment_access_denied':
-            return { status: 'refused', reason: 'noRight', code, failure: result };
-        // The Home reads what was counted so far before it starts anew; without it nothing is changed.
-        case 'hosted_analytics_writes_pending':
-            return { status: 'refused', reason: 'writesPending', code, failure: result };
-        case 'analytics_store_unavailable':
-            return { status: 'refused', reason: 'numbersAway', code, failure: result };
-        case 'deployment_content_unavailable':
-        case 'deployment_unavailable':
-            return { status: 'refused', reason: 'unavailable', code, failure: result };
-        default:
+        default: {
+            const reason = readDeploymentVersionRefusal(code);
+            if (reason) return { status: 'refused', reason, code, failure: result };
             if (result.effectAttempted !== false && (result.effectAttempted === true || isActionOutcomeUnknownErrorCodeV1(code))) {
                 await refresh();
                 return { status: 'answerLost', code, failure: result };
             }
             return { status: 'failed', code, retryable: readRecord(result.details).retryable === true, failure: result };
+        }
     }
 }

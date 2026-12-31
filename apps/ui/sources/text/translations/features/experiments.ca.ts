@@ -200,6 +200,16 @@ export const experiments: ExperimentsCopy = {
   options: "Opcions",
   optionsSummary: ({ tries, time }) => `${tries} intents com a màxim · Acaba després de ${time}`,
   optionsSummaryTime: ({ time }) => `Acaba després de ${time}`,
+  atMostTries: ({ tries }) => `${tries} intents com a màxim`,
+  triesLabel: "Com a màxim",
+  whenEnoughTitle: "Quan sigui prou bo",
+  whenEnough: {
+    stop: { title: "Aturar-se i mostrar-m’ho", line: "Encara pots deixar que continuï" },
+    go_on: { title: "Continuar cap a l’objectiu", line: "Fins que s’arribi a un límit" },
+  },
+  endsByTitle: "Tot s’acaba a les",
+  endsBy: ({ time }) => `Tot s’acaba a les ${time}`,
+  endsByOver: "Aquesta hora ja ha passat. Tria’n una de posterior.",
   wayTitle: "Com fer-ho",
   ways: {
     keep_trying: { title: "Continua provant", line: "Cada intent parteix del millor fins ara" },

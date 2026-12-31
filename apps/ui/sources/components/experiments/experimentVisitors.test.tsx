@@ -63,6 +63,22 @@ describe('an experiment whose visitors decide', () => {
         expect(await text('back')).toContain(back);
     });
 
+    it.each([
+        ['deployment_unavailable', 'Your Home can’t be reached right now.'],
+        ['deployment_access_denied', 'You can’t change what visitors get in Shop, live.'],
+        ['something_new', 'That didn’t work.'],
+    ])('says why a Stop was not confirmed, as the page of the site does (%s)', async (code, words) => {
+        const { ExperimentVisitorsNow } = await import('./ExperimentVisitorsNow');
+        const { now } = read({ rounds: [FIRST], restore: { state: 'unconfirmed', place: 'Shop, live', code } }).visitors!;
+        let again = 0;
+        const screen = await renderScreen(<ExperimentVisitorsNow now={now!} onTryAgain={() => { again += 1; }} onLook={() => {}} />);
+        expect(screen.getTextContent()).toContain('Shop, live didn’t confirm that everybody sees today’s version again.');
+        expect(screen.getTextContent()).toContain(words);
+        await screen.pressByTestIdAsync('experiment-visitor-try-again');
+        expect(again).toBe(1);
+        expect(screen.findByTestId('experiment-visitor-look')).toBeTruthy();
+    });
+
     it('shows only what the Run says about a round', () => {
         const bare = read({ stage: 'visitors', rounds: [{ round: 1, shown: ['a', 'gone'] }] });
         // Without the days nobody is told a date, and without a share nobody is told a number.
