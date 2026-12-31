@@ -13,7 +13,7 @@ import { registerMachineOperationCapabilitiesHandler } from '@/app/api/socket/ma
 import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
-import { mkdtemp, rm } from 'node:fs/promises';
+import { appendFile, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Server as SocketIOServer } from "socket.io";
@@ -1971,6 +1971,62 @@ describe("pendingMessageService (shared sessions)", () => {
         await createCurrentPendingPublisher({ accountId: owner.id, sessionId: session.id });
         expect.soft(await db.sessionPendingMessage.findUnique({ where: { sessionId_localId: { sessionId: session.id, localId: "run-b" } } })).toMatchObject({ deliveryState: "blocked", deliveryBlockedReason: "delivery_outcome_uncertain" });
         expect(await inTx((tx) => reconcileSessionPendingQueueStateInTx(tx, session.id))).toMatchObject({ pendingCount: 2, pendingBlockedCount: 0 });
+    });
+
+    it.each([
+        { phase: 'queued', before: 0, after: 1 },
+        { phase: 'claimed before handoff', before: 0, after: 0 },
+        { phase: 'claimed and acted on without settlement', before: 1, after: 1 },
+    ])('fences a Run input across abrupt publisher replacement when $phase', async ({ phase, before, after }) => {
+        await getOrCreateServerIdentityId();
+        const owner = await createAccount('run-replacement-owner');
+        const session = await createSession(owner.id);
+        const publisherAuthority = await createCurrentPendingPublisher({ accountId: owner.id, sessionId: session.id });
+        await db.machine.update({ where: { id: publisherAuthority.machineId }, data: {
+            installationId: `install-${publisherAuthority.machineId}`,
+            operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1, 2] } },
+            operationProtocolCapabilitiesRevision: 1,
+        } });
+        const localId = 'returned-answer';
+        const target = { actorUserId: owner.id, sessionId: session.id, targetExecutionRunId: 'run-a' };
+        const claim = { ...target, publisherAuthority, expectedSidechainId: 'run-sidechain' };
+        expect(await enqueuePendingMessage({ ...target, localId, ciphertext: 'answer', messageRole: 'user',
+            targetMachineId: publisherAuthority.machineId })).toMatchObject({ ok: true, didWrite: true });
+
+        const root = await mkdtemp(join(tmpdir(), 'happier-run-publisher-replacement-'));
+        try {
+            const journal = join(root, 'agent-received');
+            await appendFile(journal, '');
+            const received = async () => (await readFile(journal, 'utf8')).split('\n').filter(Boolean);
+            if (phase !== 'queued') {
+                const materialized = await materializeNextPendingMessage(claim);
+                expect(materialized).toMatchObject({ ok: true, didMaterialize: true, message: { localId } });
+                if (before) await appendFile(journal, `${localId}\n`);
+            }
+            expect(await received()).toHaveLength(before);
+
+            // Same computer, new publisher socket. The old runner left no undispatched custody or acceptance report.
+            const replacement = await publisherAuthority.presence.registerPublisher({ socket: {}, binding: publisherAuthority,
+                completeActivitySnapshot: { state: 'idle', activeCount: 0 } });
+            expect(replacement.status).toBe('registered');
+            if (replacement.status !== 'registered') throw new Error('Expected the new publisher');
+            const newClaim = { ...claim, publisherAuthority: { ...publisherAuthority, committedFence: replacement.committedFence } };
+            const materialized = await materializeNextPendingMessage(newClaim);
+            if (phase === 'queued') {
+                expect(materialized).toMatchObject({ ok: true, didMaterialize: true, message: { localId } });
+                await appendFile(journal, `${localId}\n`);
+                expect(await resolveAcceptedPendingDelivery({ ...newClaim, localId })).toMatchObject({ ok: true, didResolve: true });
+            } else {
+                expect(materialized).toMatchObject({ ok: true, didMaterialize: false });
+                expect(await listPendingMessages(target)).toMatchObject({ ok: true, pending: [
+                    { localId, deliveryStatus: { status: 'blocked', reason: 'delivery_outcome_uncertain' } },
+                ] });
+            }
+            expect(await materializeNextPendingMessage(newClaim)).toMatchObject({ ok: true, didMaterialize: false });
+            expect(await received()).toEqual(Array<string>(after).fill(localId));
+        } finally {
+            await rm(root, { recursive: true, force: true });
+        }
     });
 
     it("refuses accepted main settlement against an existing sidechain anchor", async () => {

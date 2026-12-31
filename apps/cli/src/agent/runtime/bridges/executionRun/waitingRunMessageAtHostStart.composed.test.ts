@@ -122,6 +122,48 @@ it('hands over what a person wrote to an ended Run while the Session was cut off
         } });
 });
 
+it('keeps the active Run claim with its binding during parallel reconciliation before the Home ACK', { timeout: 90_000 }, async () => {
+    const runId = 'run-kept';
+    const localId = 'waiting answer';
+    const native = createNativeSessionBoundary(reopenedConversation);
+    const claimReachedHome = Promise.withResolvers<void>();
+    const releaseClaimAck = Promise.withResolvers<void>();
+    const hosts = vi.spyOn(ExecutionRunHostBridge.prototype, 'setWorkerUpdatePublisher');
+
+    await withAdmittedSessionRun({ parentRuntime: true, resume: true, verifiedRunPendingSender: 'authenticatedAccount',
+        async beforeRunPendingClaimAck() {
+            claimReachedHome.resolve();
+            await releaseClaimAck.promise;
+        },
+        async beforeHostStart({ directory, agentIdentity, nativeOpen, leaveMessage }) {
+            nativeOpen.mockImplementation(native.open);
+            await leaveAnsweredRun(runId, { directory, agentIdentity });
+            leaveMessage(runId, localId);
+        },
+        run: async fixture => {
+            await claimReachedHome.promise;
+            try {
+                const bridge = hosts.mock.contexts.at(-1) as ExecutionRunHostBridge;
+                const rows = () => fixture.session.listExecutionRunPendingDeliveryStatuses(runId);
+                expect(await rows()).toMatchObject([{ localId, status: 'delivering' }]);
+                expect(fixture.session.hasPendingProviderInput(localId)).toBe(false);
+                await Promise.all([
+                    bridge.reconcilePendingExecutionRunTarget(runId),
+                    bridge.reconcilePendingExecutionRunTarget(runId),
+                ]);
+                expect(await rows()).toMatchObject([{ localId, status: 'delivering' }]);
+                expect(native.inputs).toEqual([]);
+            } finally {
+                releaseClaimAck.resolve();
+            }
+            await vi.waitFor(() => expect(native.inputs.map(input => input.inputIds)).toEqual([[localId]]));
+            native.complete('Answer read.');
+            await vi.waitFor(async () => expect(await fixture.session.listExecutionRunPendingDeliveryStatuses(runId)).toEqual([]));
+            expect(native.inputs.map(input => input.inputIds)).toEqual([[localId]]);
+            expect(native.opens).toMatchObject([{ kind: 'resume', providerSessionId: `thread-${runId}` }]);
+        } }).finally(() => hosts.mockRestore());
+});
+
 it.each(['stop', 'cancel_turn', 'report_read_unavailable'] as const)(
     'continues a reopened Run after a person stops its active turn with %s', { timeout: 90_000 }, async mode => {
     const runId = 'run-kept';
