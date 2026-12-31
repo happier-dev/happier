@@ -47,6 +47,48 @@ const { subscribeMountedWorkReadOwners } = await import('@/sync/ops/actions/moun
 afterEach(() => { standardCleanup(); actionOperationStore.reset(); });
 
 describe('the Session Work operation source', () => {
+    it('shows a stopped Session holding a saved piece outside the job in its own name and state', async () => {
+        const { bindTodoClaimV1, readTodoClaimedSessionIdV1 } = await import('@happier-dev/protocol/todos/todoSessionLinkV1');
+        const { buildSessionStopHoldV1 } = await import('@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1');
+        const { groupWorkForBoard } = await import('./workBoardEntries');
+        const { projectWork } = await import('./workProjection');
+        const { projectSessionWorkTaskPiece } = await import('./sessionWorkTaskItems');
+
+        const now = 100;
+        const worker = createSessionFixture({ id: 'outside', metadata: { name: 'Voucher desk', path: '/work', host: 'runner' },
+            active: true, activeAt: now, latestTurnStatus: 'in_progress' });
+        const saved = bindTodoClaimV1({ id: 'old-vouchers', title: 'Bring the old vouchers', done: false, createdAt: 1, updatedAt: 1 },
+            { sessionId: worker.id }, now);
+        const sessionId = readTodoClaimedSessionIdV1(saved);
+        if (!sessionId) throw new Error('Taking the Task must name its worker');
+        const piece = projectSessionWorkTaskPiece({ address: { ownerAccountId: 'account', taskId: saved.id },
+            title: saved.title, state: saved.state, claim: { sessionId } }, 'lead', 'account');
+        const helper = createSessionFixture({ id: 'helper', manager: { sessionId: 'lead' },
+            active: true, activeAt: now, latestTurnStatus: 'in_progress' });
+        const input = {
+            sessionId: 'lead', reportSessions: [toWorkReportSessionSource(helper, now)],
+            pieceSessions: [toWorkReportSessionSource(worker, now)],
+            pieceSources: [piece], agentEntries: [], managedRuns: [], workflowHeadlineRuns: [], ownTriggerRunIds: new Set<string>(),
+            describeAgentStatus: () => '', describeProgress: () => '',
+        };
+        const before = projectWork(input);
+        expect(before.pieces[0]?.group).toBe('working');
+
+        const hold = buildSessionStopHoldV1({ rawSession: { id: worker.id }, executionAuthority: 'present_user',
+            stopIntent: 'explicit_stop', requestId: 'stop-outside', requestedAtMs: now + 1 });
+        if (hold.kind !== 'hold') throw new Error('Stopping the worker must publish its hold');
+        const stopped = { ...worker, active: false, latestTurnStatus: 'cancelled' as const,
+            metadata: { ...worker.metadata!, sessionExplicitStopV1: hold.stop } };
+        const after = projectWork({ ...input,
+            pieceSessions: [toWorkReportSessionSource(stopped, now + 1)] }, before);
+
+        expect.soft(groupWorkForBoard(after).find(entry => entry.piece)?.workers).toMatchObject([
+            { title: 'Voucher desk', status: { state: 'stopped' } },
+        ]);
+        expect.soft(after.pieces[0]).toMatchObject({ group: 'stopped', workerKeys: ['session:outside'] });
+        expect.soft(after.sessions.map(item => item.key)).toEqual(['session:helper']);
+    });
+
     it('does not offer a Run-started Session as a handover helper', async () => {
         const { buildSessionSpawnNewArgs } = await import('@happier-dev/protocol/actions/executor/sessionSpawn');
         const { SessionAwarenessOriginV1Schema } = await import('@happier-dev/protocol/sessions/awareness/projectionV1');

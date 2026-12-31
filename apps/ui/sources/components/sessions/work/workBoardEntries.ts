@@ -14,7 +14,7 @@ export type WorkBoardEntry = Readonly<{ key: string; group: PieceGroup }>
 const EMPTY_BOARD: readonly WorkBoardEntry[] = Object.freeze([]);
 
 export function indexWorkItems(projection: WorkProjection): ReadonlyMap<string, WorkItem> {
-    return new Map([projection.sessions, projection.workflows, projection.backgroundRuns, projection.agents, projection.projectCommands]
+    return new Map([projection.sessions, projection.workflows, projection.backgroundRuns, projection.agents, projection.projectCommands, projection.pieceWorkers ?? []]
         .flatMap(section => section.map(item => [item.key, item] as const)));
 }
 

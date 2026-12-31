@@ -96,6 +96,7 @@ import {
     EMPTY_WORK_SUMMARY,
     areWorkSummariesEqual,
     projectWork,
+    readWorkSessionId,
     type WorkItem,
     type WorkManagedRunSource,
     type WorkProjection,
@@ -184,6 +185,7 @@ export function useSessionWorkSources(): SessionWorkSources | null {
 }
 
 const EMPTY_REPORT_SOURCES: readonly WorkReportSessionSource[] = Object.freeze([]);
+const EMPTY_WORK_SESSION_SOURCES = { reportSources: EMPTY_REPORT_SOURCES, pieceSessionSources: EMPTY_REPORT_SOURCES };
 const EMPTY_WORKER_REPORTS: readonly (Message | undefined)[] = Object.freeze([]);
 const EMPTY_SCOPE_KEYS: readonly string[] = Object.freeze([]);
 const EMPTY_STORAGE_SCOPE: StorageSubscriptionScope = Object.freeze({});
@@ -511,10 +513,27 @@ export function useSessionWorkSourcesOwner(params: Readonly<{
         [isSessionVisible, params.serverId, params.sessionId, relations]);
     const taskItems = usePresentedSessionTaskItems(params.accountScope, params.sessionId, reportIds, enabled, true);
     const pieceSources = React.useMemo(() => projectSessionWorkTaskPieces(taskItems), [taskItems]);
+    // A Task that changes gives new pieces; Sessions are read again only when other ones hold them.
+    const pieceSessionsKey = React.useMemo(() => {
+        const reported = new Set(reportIds);
+        const pieceSessionIds = new Set<string>();
+        for (const piece of pieceSources ?? []) {
+            for (const key of piece.workerKeys ?? []) {
+                const sessionId = readWorkSessionId(key);
+                if (sessionId && !reported.has(sessionId) && isSessionVisible({ sessionId, serverId: params.serverId })) {
+                    pieceSessionIds.add(sessionId);
+                }
+            }
+        }
+        return JSON.stringify([...pieceSessionIds]);
+    }, [isSessionVisible, params.serverId, pieceSources, reportIds]);
+    const workSessionIds = React.useMemo(() => ({
+        reported: new Set(reportIds), ids: [...reportIds, ...JSON.parse(pieceSessionsKey) as string[]],
+    }), [pieceSessionsKey, reportIds]);
     const reportSourcesScope = React.useMemo<StorageSubscriptionScope>(() => {
-        if (!enabled || reportIds.length === 0) return EMPTY_STORAGE_SCOPE;
+        if (!enabled || workSessionIds.ids.length === 0) return EMPTY_STORAGE_SCOPE;
         return {
-            sessions: reportIds,
+            sessions: workSessionIds.ids,
             artifactListedOpenApprovals: true,
             sessionListRowsByServerId: effectiveHomeKeys,
             sessionListIndexByServerId: effectiveHomeKeys,
@@ -522,7 +541,7 @@ export function useSessionWorkSourcesOwner(params: Readonly<{
             machineListStatusByServerId: effectiveHomeKeys,
             ...(targetsActiveServer ? {} : { machines: EMPTY_SCOPE_KEYS }),
         };
-    }, [effectiveHomeKeys, enabled, reportIds, targetsActiveServer]);
+    }, [effectiveHomeKeys, enabled, targetsActiveServer, workSessionIds]);
     // The lead's own machine and the latest update each report sent it, read where the Work tab shows them.
     const leadSessionScope = React.useMemo<StorageSubscriptionScope>(() => {
         if (!enabled || !params.sessionId) return EMPTY_STORAGE_SCOPE;
@@ -604,9 +623,9 @@ export function useSessionWorkSourcesOwner(params: Readonly<{
     // Every Session this one names, for its header, cards and panels alike: who leads it, who it leads and who
     // reported to it. One read of their list names, whichever of those surfaces is open.
     const namedSessions = React.useMemo(() => enabled && effectiveServerId && params.sessionId
-        ? [...new Set([...selectSessionAncestorIds(relations, params.sessionId), ...reportIds, ...Object.keys(workerUpdates ?? {})])]
+        ? [...new Set([...selectSessionAncestorIds(relations, params.sessionId), ...workSessionIds.ids, ...Object.keys(workerUpdates ?? {})])]
             .map(sessionId => ({ serverId: effectiveServerId, sessionId }))
-        : [], [enabled, effectiveServerId, params.sessionId, relations, reportIds, workerUpdates]);
+        : [], [enabled, effectiveServerId, params.sessionId, relations, workSessionIds, workerUpdates]);
     const presentation = useLayoutPresentationSignal();
     const leadsSessions = useStorage((state) => {
         const input = readLead(state);
@@ -622,23 +641,29 @@ export function useSessionWorkSourcesOwner(params: Readonly<{
     );
 
     // Retain the selected Work facts across usage, sequence and metadata updates that don't change what Work shows.
-    const reportSources = useStorage((state): readonly WorkReportSessionSource[] => {
+    const { reportSources, pieceSessionSources } = useStorage((state) => {
         const serverId = params.serverId;
-        if (!enabled || !serverId || reportIds.length === 0) return EMPTY_REPORT_SOURCES;
+        if (!enabled || !serverId || workSessionIds.ids.length === 0) return EMPTY_WORK_SESSION_SOURCES;
         const nowMs = Date.now();
-        return reportIds.flatMap(id => {
+        const reportSources: WorkReportSessionSource[] = [];
+        const pieceSessionSources: WorkReportSessionSource[] = [];
+        for (const id of workSessionIds.ids) {
             const input = readSessionRelationRecord(state.sessions, id, serverId, state.sessionListRowsByServerId);
-            if (!input) return [];
+            if (!input) continue;
+            const reported = workSessionIds.reported.has(id);
             const record = readSessionPresentationRecord(input);
             // An approval the Inbox lists is held beside the row, as the Sessions list reads it.
             const report = 'agentState' in record ? record
                 : projectSessionOpenApprovalRow(record, readSessionOpenApproval(state, { serverId, sessionId: id }));
-            return [toWorkReportSessionSource({ record: report, serverId,
+            const source = toWorkReportSessionSource({ record: report, serverId,
                 baseSession: 'record' in input ? input.baseSession : undefined }, nowMs, {
-                leadLocation, workerUpdate: workerUpdates?.[id],
-                lastWord: lastWords.get(id), stopScopeLifetime: operationBinding,
-            })];
-        });
+                leadLocation, workerUpdate: workerUpdates?.[id], lastWord: lastWords.get(id),
+                stopScopeLifetime: reported ? operationBinding : undefined,
+            });
+            if (reported) reportSources.push(source);
+            else pieceSessionSources.push(source);
+        }
+        return { reportSources, pieceSessionSources };
     }, reportSourcesScope, areSnapshotProjectionsEquivalent);
     const readFailureDiagnostic = useWorkReportFailureDiagnostics(reportSources, operationBinding, namedSessionsDemandActive);
 
@@ -666,6 +691,7 @@ export function useSessionWorkSourcesOwner(params: Readonly<{
             actionOperations,
             describeOperationStatus,
             reportSessions: reportSources,
+            pieceSessions: pieceSessionSources,
             readReportFailureDiagnostic: readFailureDiagnostic,
             agentEntries: entries,
             runMachines,
@@ -692,7 +718,7 @@ export function useSessionWorkSourcesOwner(params: Readonly<{
         }, previous);
         previousProjection.current = { sessionId: params.sessionId, serverId: operationServerId, accountId: operationAccountId, projection: next };
         return next;
-    }, [actionOperations, entries, leadCanWrite, managedRunSources, operationAccountId, operationServerId, ownTriggerRunIds, params.sessionId, pieceSources, readFailureDiagnostic, readSubagentForEntry, reportSources, runMachines, savedWorkNotice, subagents, nativeTasksRead, workCapacity, workflowActivity.activeRuns]);
+    }, [actionOperations, entries, leadCanWrite, managedRunSources, operationAccountId, operationServerId, ownTriggerRunIds, params.sessionId, pieceSources, pieceSessionSources, readFailureDiagnostic, readSubagentForEntry, reportSources, runMachines, savedWorkNotice, subagents, nativeTasksRead, workCapacity, workflowActivity.activeRuns]);
 
     const lifetime = useActiveServerAccountScopeLifetime(enabled);
     const readWork = useEventCallback(() => ({
