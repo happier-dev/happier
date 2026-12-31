@@ -1,5 +1,6 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import tweetnacl from 'tweetnacl';
 import { afterAll, describe, expect, it } from 'vitest';
 
@@ -21,7 +22,7 @@ import { readOwnAccountXWingPublicKey } from '../../../../apps/cli/src/api/encry
 import { prepareCliPrivateLabel } from '../../../../apps/cli/src/api/privateLabels';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
 import { readOwnApiTokenComputers } from '@/sync/ops/account/readOwnApiTokenComputers';
-import { connect, HappierTransportError } from '../../../../packages/sdk/src/index.public';
+import { connect, HappierTransportError, type HappierSessionSnapshot } from '../../../../packages/sdk/src/index.public';
 import { openSessionDataKey } from '../../../../packages/sdk/src/live/openSessionDataKey';
 import { createPqEnrolledTestAccount, createTestAuth, type TestSigningAuth } from '../../src/testkit/auth';
 import { buildTestAccountCliAuthCredentials, readTestHomeServerIdentityId, seedCliAuthForTestAccount } from '../../src/testkit/cliAuth';
@@ -34,15 +35,32 @@ import { createTempDirHandle } from '../../src/testkit/fs/tempDir';
 import { fetchJson } from '../../src/testkit/http';
 import { startInterruptibleTcpProxy } from '../../src/testkit/network/interruptibleTcpProxy';
 import { reserveAvailablePort } from '../../src/testkit/network/reserveAvailablePort';
-import { repoRootDir } from '../../src/testkit/paths';
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
-import { resolveTsxImportHookSpecifier, withWorkspaceSourceRuntime } from '../../src/testkit/process/tsxImportHook';
+import { withWorkspaceSourceRuntime } from '../../src/testkit/process/tsxImportHook';
 import { encryptDataKeyBase64 } from '../../src/testkit/rpcCrypto';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { fetchSessionV2 } from '../../src/testkit/sessions';
 import { waitFor } from '../../src/testkit/timing';
 
 const run = createRunDirs({ runLabel: 'core' });
+
+function orderedTranscriptRows({ transcript }: HappierSessionSnapshot) {
+  return transcript.messageIdsOldestFirst.map((id) => transcript.messagesById[id]!);
+}
+
+function durableRows(snapshot: HappierSessionSnapshot) {
+  return orderedTranscriptRows(snapshot).filter((row) => row.kind === 'agent-text' && row.text.startsWith('SDK-DURABLE-'));
+}
+
+function transcriptParity(snapshot: HappierSessionSnapshot) {
+  // Persisted order and identity are shared; a live tool card can retain its original
+  // permission placeholder timestamps and IDs, unlike a card rebuilt from history.
+  return {
+    rows: orderedTranscriptRows(snapshot).map(({ realID, seq, transcriptBlockIndex, kind }) =>
+      ({ realID, seq, transcriptBlockIndex, kind })),
+    recovered: durableRows(snapshot).map(({ id: _viewerRowId, ...row }) => row),
+  };
+}
 
 async function mintCredential(params: {
   baseUrl: string;
@@ -157,9 +175,6 @@ describe('core e2e: SDK live Session permissions and durable convergence', () =>
       } else {
         await seedCliAuthForTestAccount({ cliHome: daemonHome, serverUrl: baseUrl, mode: 'tokenOnly', auth });
       }
-      const cliRoot = resolve(repoRootDir(), 'apps/cli');
-      const hook = resolveTsxImportHookSpecifier();
-      if (!hook) throw new Error('Current-source CLI requires the repository tsx import hook');
       const agentEnv = {
         HAPPIER_HOME_DIR: daemonHome, HAPPIER_SERVER_URL: baseUrl, HAPPIER_WEBAPP_URL: baseUrl,
         HAPPIER_VARIANT: 'dev', HAPPIER_DISABLE_CAFFEINATE: '1',
@@ -169,9 +184,6 @@ describe('core e2e: SDK live Session permissions and durable convergence', () =>
       };
       const daemon = await startTestDaemon({ testDir, happyHomeDir: daemonHome, requireMachineControlReady: true,
         env: { ...process.env, ...agentEnv, CI: '1', HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '1' },
-        // No frozen snapshot/package: this daemon and its children consume the moving source checkout.
-        cliLaunchSpec: { command: process.execPath, args: ['--import', hook, resolve(cliRoot, 'src/index.ts')],
-          cwd: cliRoot, env: { TSX_TSCONFIG_PATH: resolve(cliRoot, 'tsconfig.json') } },
       });
       step('computer ready');
       const artifacts = new FailureArtifacts();
@@ -227,6 +239,7 @@ describe('core e2e: SDK live Session permissions and durable convergence', () =>
           && controller.getSnapshot().actions.respondToPermission, { timeoutMs: 20_000, context: 'SDK online with active agent' });
         expect(controller.getSnapshot().actions.respondToPermission).toBe(true);
 
+        const answeredRequests: Array<{ id: string; status: 'approved' | 'denied' }> = [];
         for (const approved of [true, false]) {
           await controller.send(`SDK fixture ${approved ? 'allow' : 'deny'} file write`);
           await waitFor(() => controller.getSnapshot().pendingRequests.some((request) => request.kind === 'permission'),
@@ -243,7 +256,9 @@ describe('core e2e: SDK live Session permissions and durable convergence', () =>
           await controller.respondToPermission({ id: pending.id, approved });
           await waitFor(() => !controller.getSnapshot().pendingRequests.some((request) => request.id === pending.id),
             { timeoutMs: 20_000, context: 'agent reconciles permission decision' });
-          expect(controller.getSnapshot().agentState?.completedRequests?.[pending.id]?.status).toBe(approved ? 'approved' : 'denied');
+          const status = approved ? 'approved' : 'denied';
+          expect(controller.getSnapshot().agentState?.completedRequests?.[pending.id]?.status).toBe(status);
+          answeredRequests.push({ id: pending.id, status });
         }
 
         const commit = async (localId: string, text: string) => {
@@ -258,9 +273,7 @@ describe('core e2e: SDK live Session permissions and durable convergence', () =>
           expect(result.status).toBe(200);
           return result.data;
         };
-        const sentinelRows = () => controller.getSnapshot().transcript.messageIdsOldestFirst
-          .map((id) => controller.getSnapshot().transcript.messagesById[id]!)
-          .filter((message) => message.kind === 'agent-text' && message.text.startsWith('SDK-DURABLE-'));
+        const sentinelRows = () => durableRows(controller.getSnapshot());
         step('both questions answered');
         const revisionLocalId = randomUUID();
         const original = await commit(revisionLocalId, 'SDK-DURABLE-original');
@@ -292,16 +305,19 @@ describe('core e2e: SDK live Session permissions and durable convergence', () =>
           { timeoutMs: 20_000, context: 'resumed viewer settles the in-flight permission' });
 
         if (variant === 'e2ee-action') {
-          // Compare the real two transports on the same persisted rows, including the repaired revision.
+          // Compare persisted row order, recovered contents, and answered requests across transports.
           const socketCredential = await mint(socketKey);
           const socketClient = connect({ endpoint: baseUrl, token: socketCredential.credential });
           try {
             const reference = await socketClient.sessions.get(sessionId).live({ transport: 'socket' });
             await waitFor(() => {
-              if (reference.getSnapshot().connection !== 'online') return false;
-              expect(controller.getSnapshot().transcript).toEqual(reference.getSnapshot().transcript);
-              return true;
-            }, { timeoutMs: 20_000, context: 'socket reference converges to the Action transcript' });
+              const socket = reference.getSnapshot();
+              return socket.connection === 'online'
+                && isDeepStrictEqual(transcriptParity(socket), transcriptParity(controller.getSnapshot()));
+            }, { timeoutMs: 20_000, context: 'socket reference matches Action persisted order and recovered contents' });
+            for (const { id, status } of [...answeredRequests, { id: interruptedPermission.id, status: 'approved' }]) {
+              expect(reference.getSnapshot().agentState?.completedRequests?.[id]?.status).toBe(status);
+            }
           } finally {
             await socketClient.close();
           }
