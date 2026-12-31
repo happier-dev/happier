@@ -1,3 +1,4 @@
+import { PluginError } from '@happier-dev/plugin-sdk';
 import { describe, expect, it, vi } from 'vitest';
 
 import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '../../internalTasks/identity.js';
@@ -57,6 +58,25 @@ describe('asking for a change on the returned Task edition', () => {
         if (kind === 'uncertain') await expect(send('Change it')).resolves.toMatchObject({ kind });
         expect(start).toHaveBeenCalledTimes(1);
         expect(post).not.toHaveBeenCalled();
+    });
+
+    it('says nothing was sent, and lets the person send again, when the App never started the send', async () => {
+        const { host, start, post } = boundary();
+        // The App's own refusal, before any computer or Home was asked: registration/actionHandlerInvocation.ts.
+        const error = new PluginError({ code: 'plugin_action_machine_required', message: 'Add or connect a machine to use this here.' });
+        start.mockRejectedValueOnce(Object.assign(error, { actionHandlerInvocation: 'notStarted' }));
+        const send = createTriageTaskChangeRequestV1(host, offer);
+        await expect(send('Change it')).resolves.toMatchObject({
+            kind: 'refused', reason: 'plugin_action_machine_required', message: 'Add or connect a machine to use this here.',
+        });
+        expect(post).not.toHaveBeenCalled();
+        await expect(send('Change it')).resolves.toMatchObject({ kind: 'sent' });
+    });
+
+    it('stays unclear when the send began and its answer was lost', async () => {
+        const { host, start } = boundary();
+        start.mockRejectedValueOnce(new PluginError({ code: 'timeout' }));
+        await expect(createTriageTaskChangeRequestV1(host, offer)('Change it')).resolves.toMatchObject({ kind: 'uncertain' });
     });
 
     it('keeps acceptance when the Activity write fails', async () => {

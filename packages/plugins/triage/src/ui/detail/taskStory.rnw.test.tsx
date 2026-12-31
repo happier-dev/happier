@@ -56,7 +56,8 @@ async function mountStory(entryRef: TriageEntryRefV1, editable: boolean, extra: 
   return await mountNode(<TriageTaskStory task={task} entryRef={entryRef} notes={null} renderAgentStep={() => null} {...extra} />, `${entryRef.entryId}-${editable}`);
 }
 
-async function mountNode(node: React.ReactElement, mountNonce: string) {
+async function mountNode(node: React.ReactElement, mountNonce: string,
+  presentActionFailure?: NonNullable<Parameters<typeof createPluginUiTestkit>[0]['handlers']>['presentActionFailure']) {
   const surface = defineUiSurface(() => node);
   let fixture!: PluginUiTestkit;
   await act(async () => {
@@ -69,7 +70,7 @@ async function mountNode(node: React.ReactElement, mountNonce: string) {
       surface,
       surfaceContext: createSurfaceContextFixture(),
       adapter: (bindings) => createPluginUiRnwSemanticSurfaceAdapter({ hostWork: true, overlays: true, actionBindings: { commit: bindings.commit } }),
-      handlers: { executeAction: ({ action, input }) => { transitions.push({ action, input }); return { status: 'applied' } as never; } },
+      handlers: { ...(presentActionFailure === undefined ? {} : { presentActionFailure }), executeAction: ({ action, input }) => { transitions.push({ action, input }); return { status: 'applied' } as never; } },
     });
   });
   mounted.push(fixture);
@@ -219,6 +220,16 @@ it('keeps the words of a refused request with the Task that waits again', async 
   expect(await fixture.getByRole('button', { name: 'Mark as done' })).toBeTruthy();
 });
 
+it('says what is missing when nothing could be sent', async () => {
+  const missing = 'Add or connect a machine to use this here.';
+  await mountNode(<AskedTask sent={[]} outcome={{ kind: 'refused', reason: 'plugin_action_machine_required', message: missing }} />, 'asked-no-computer',
+    async ({ failure }) => ({ reason: failure.message ?? failure.errorCode, nextStep: null, technicalDetails: [] }));
+  await askForChange(mounted.at(-1)!, 'Say the date as well.');
+  await vi.waitFor(async () => { await act(async () => {}); expect(document.body.textContent).toContain(missing); });
+  expect(document.body.textContent).toContain('It wasn’t sent');
+  expect(document.querySelector('textarea')!.value).toBe('Say the date as well.');
+});
+
 it('says so where the refused Task no longer waits for an answer', async () => {
   const fixture = await mountNode(<AskedTask sent={[]} comesBack={false} outcome={{ kind: 'refused', reason: 'linkPending' }} />, 'asked-gone');
   await askForChange(fixture, 'Say the date as well.');
@@ -284,12 +295,11 @@ it('leaves the result of an accepted Task to its changes, and keeps it where the
   expect(await plain.getByText('Both emails are written.')).toBeTruthy();
 });
 
-it('attributes a Run report to Save only when the result was recorded at Save', async () => {
+it('hands on that a Run report was recorded at Save, and leaves the card to the result', async () => {
   const scope = { serverId: 'home', accountId: 'owner' };
   const { source, ...localRef } = HAPPIER_TASK;
   const instance = { ...INTERNAL_TASK_DRAFT_V1, v: 1 as const,
     instance: { source, sourceInstanceId: '6a741117-c35d-47ee-9060-efb56c6ea275' } };
-  const caption = 'Result added when this was saved as a task';
 
   for (const [runId, version, addedAtSave] of [['ordinary', 5, false], ['saved', 0, true]] as const) {
     const runLink = { sessionId: 'worker', runId };
@@ -307,48 +317,10 @@ it('attributes a Run report to Save only when the result was recorded at Save', 
     const fixture = await mountStory(HAPPIER_TASK, true, { review }, { ...placement(true), complete: COMPLETE });
     expect(await fixture.getByRole('group', { name: `Run report ${runId}` })).toBeTruthy();
     expect(await fixture.getByRole('button', { name: 'Mark as done' })).toBeTruthy();
-    if (addedAtSave) {
-      expect(await fixture.queryByText(caption)).toBeTruthy();
-      const children = [...document.querySelector('[data-testid="triage-task-review"]')!.children];
-      const report = document.querySelector(`[role="group"][aria-label="Run report ${runId}"]`);
-      const card = children.findIndex(child => report !== null && child.contains(report));
-      expect(card).toBeGreaterThanOrEqual(0);
-      expect(children[card + 1]?.textContent).toBe(caption);
-    } else {
-      expect(await fixture.queryByText(caption)).toBeUndefined();
-    }
+    expect(document.body.textContent).not.toContain('saved as a task');
     const handover = buildTriageTaskHandoverFactsV1(result.taskFields, review?.earlierResult, []);
     if (addedAtSave) expect(handover.earlierResult).toHaveProperty('addedAtSave', true);
     else expect(handover.earlierResult).not.toHaveProperty('addedAtSave');
-    await fixture.dispose();
-    mounted.splice(mounted.indexOf(fixture), 1);
-  }
-});
-
-it('attributes a returned Session result to Save only when it was recorded at Save', async () => {
-  const scope = { serverId: 'home', accountId: 'owner' };
-  const { source, ...localRef } = HAPPIER_TASK;
-  const instance = { ...INTERNAL_TASK_DRAFT_V1, v: 1 as const,
-    instance: { source, sourceInstanceId: '6a741117-c35d-47ee-9060-efb56c6ea275' } };
-  const caption = 'Result added when this was saved as a task';
-
-  for (const addedAtSave of [true, false]) {
-    const todo = { id: localRef.entryId, title: 'Review the work', version: 6, state: 'ready_for_review', done: false,
-      createdAt: 1, updatedAt: 2,
-      lastReturned: { by: { sessionId: 'worker' }, version: 0,
-        ...(addedAtSave ? { addedAtSave: true as const } : {}) },
-    } satisfies TaskList['todos'][number];
-    const result = await getInternalTask({ v: 1, instance, localRef }, {
-      accountScope: scope, signal: new AbortController().signal,
-      services: { actions: { execute: async (id: string) => id === 'tasks.internal.read'
-        ? { status: 'applied', scope, todo }
-        : { status: 'ok', scope, todos: [], undoneOrder: [], completedOrder: [] } } },
-    } as unknown as TriageDataActionContext);
-    if (result.kind !== 'present') throw new Error('Expected the opened Task');
-    const fixture = await mountStory(HAPPIER_TASK, true, { review: readInternalTaskDetailDataV1(result.detailData) });
-    expect(await fixture.getByRole('group', { name: 'Comments on task-7' })).toBeTruthy();
-    if (addedAtSave) expect(await fixture.getByText(caption)).toBeTruthy();
-    else expect(await fixture.queryByText(caption)).toBeUndefined();
     await fixture.dispose();
     mounted.splice(mounted.indexOf(fixture), 1);
   }

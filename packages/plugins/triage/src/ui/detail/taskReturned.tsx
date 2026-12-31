@@ -119,10 +119,7 @@ export function TriageTaskReturned(props: Readonly<{
   const earlierResult = props.review?.earlierResult;
   const acceptance = props.review?.acceptance;
   const report = earlierResult?.report?.trim();
-  const added = earlierResult?.addedAtSave !== true ? null : (
-    <Text variant="meta" tone="muted" value={text('plugins.triage.tasks.review.addedAtSave', 'Result added when this was saved as a task')} />
-  );
-  const answer = runLink !== undefined ? <WorkerUpdateCard run={runLink} /> : !report ? null : (
+  const answered = runLink !== undefined ? <WorkerUpdateCard run={runLink} /> : !report ? null : (
     <Card padding="medium">
       <ContentPreview lines={REPORT_LINES}
         showMoreLabel={text('happier.plugin-ui.returnedAnswer.showMore', 'Show more')}
@@ -131,7 +128,7 @@ export function TriageTaskReturned(props: Readonly<{
       </ContentPreview>
     </Card>
   );
-  const result = props.showResult === false || (answer === null && added === null) ? null : <>{answer}{added}</>;
+  const result = props.showResult === false ? null : answered;
   const changesUrl = earlierResult?.pullRequestUrl;
   // The yes stands for the edition it was given to; one that waits for its own says so instead.
   const accepted = props.acceptedBy === undefined || acceptance?.by === undefined || acceptance.asked === true ? null : (
@@ -152,7 +149,7 @@ export function TriageTaskReturned(props: Readonly<{
   const returnedBy = props.agentName === undefined ? undefined
     : text('plugins.triage.tasks.returned.by', '{agent} brought it back.', { agent: props.agentName });
   if (complete === null && sending === null) {
-    const notSent = ask?.answer !== 'refused' ? null : <Status tone="warning"
+    const notSent = ask == null || ask.answer === null || ask.answer === 'changed' ? null : <Status tone="warning"
       label={text('plugins.triage.tasks.returned.notSentGone', 'It wasn’t sent, and the task no longer waits for your answer. Set it back to “{status}” to try again.',
         { status: text('plugins.triage.status.readyForReview', 'Ready for review') })} />;
     // The link leads to the result; without one, this is the only place to read it.

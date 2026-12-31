@@ -1,4 +1,5 @@
 import { isPluginError } from '@happier-dev/plugin-sdk';
+import { isPluginActionHandlerInvocationNotStartedAdvisory } from '@happier-dev/plugin-sdk/actions';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import { TRIAGE_DEFAULT_FIX_ACTION_ID_V1, type TriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
 
@@ -23,7 +24,7 @@ export type TriageTaskChangeRequestEntryV1 = Parameters<typeof requestTriageNewS
 export type TriageTaskChangeRequestResultV1 =
     | Readonly<{ kind: 'sent'; activityFailure?: TriageNewSessionFailureV1 }>
     | Readonly<{ kind: 'changed'; reason: 'task_version_conflict' }>
-    | Readonly<{ kind: 'refused'; reason: string; failure?: TriageNewSessionFailureV1; cause?: TriageEntrySessionDeliveryFailureV1['failureCause']; giveBackFailure?: TriageNewSessionFailureV1 }>
+    | Readonly<{ kind: 'refused'; reason: string; /** The host's own sentence for it. */ message?: string; failure?: TriageNewSessionFailureV1; cause?: TriageEntrySessionDeliveryFailureV1['failureCause']; giveBackFailure?: TriageNewSessionFailureV1 }>
     | Readonly<{ kind: 'uncertain'; failure?: TriageNewSessionFailureV1 }>
     | Readonly<{ kind: 'composerOpened' }>;
 
@@ -103,9 +104,11 @@ export function createTriageTaskChangeRequestV1(
             });
         } catch (error) {
             const failure = projectTriageNewSessionFailureV1(error);
-            if (!isPluginError(error) || error.data.effectAttempted !== false) return { kind: 'uncertain', failure };
+            if (!isPluginError(error) || (error.data.effectAttempted !== false && !isPluginActionHandlerInvocationNotStartedAdvisory(error))) {
+                return { kind: 'uncertain', failure };
+            }
             if (failure?.codes.some(code => unavailableRecipient.has(code))) return compose(version);
-            return { kind: 'refused', reason: error.code, failure, cause: error.data.failureCause };
+            return { kind: 'refused', reason: error.code, message: error.message, failure, cause: error.data.failureCause };
         }
         if ('type' in result && result.type === 'linkPending') {
             if (result.takeRefusal === 'task_version_conflict') return { kind: 'changed', reason: result.takeRefusal };
