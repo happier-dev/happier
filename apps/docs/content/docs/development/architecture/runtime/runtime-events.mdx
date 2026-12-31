@@ -7,7 +7,7 @@ description: Every kind of live runtime event an agent emits, generated from the
 runs. Provider leaves map whatever their agent natively produces into these, so
 the host sees one shape regardless of which agent is running.
 
-There are **31 event kinds**, plus context compaction, which is one kind with
+There are **32 event kinds**, plus context compaction, which is one kind with
 6 phases.
 
 <Callout type="info">
@@ -39,6 +39,7 @@ A turn starts, runs, and ends exactly once. `turn-complete`, `turn-failed` and `
 | `turn-start` |
 | `turn-progress` |
 | `turn-agent-id-observed` |
+| `turn-permission-observed` |
 | `turn-complete` |
 | `turn-failed` |
 | `turn-cancelled` |

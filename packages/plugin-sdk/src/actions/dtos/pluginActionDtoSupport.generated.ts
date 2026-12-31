@@ -118,6 +118,7 @@ export type SessionSpawnNewInputV2 = {
     teamCredentialBindings?: ActionDtoShape_55ef6ca9d48a461a;
     allowedTools?: string[] | undefined;
     unlistedTools?: 'ask' | 'deny' | undefined;
+    startSettings?: Record<string, JsonValue> | undefined;
 };
 export type SessionServerStartSpawnDraftV1 = {
     profileId?: string | undefined;
@@ -8882,6 +8883,13 @@ export type ProviderCatalogProbeModelV1 = Omit<Readonly<{
     name?: string | undefined;
     connectedAccountPurposes?: readonly ActionDtoShape_54909b83c4ebae92[] | undefined;
 }>;
+export type SessionStartSettingsV1 = {
+    [x: string]: {
+        value: JsonValue;
+        source: 'automation' | 'bot' | 'crew-row' | 'default' | 'group' | 'home' | 'member' | 'parent' | 'personal-project' | 'policy' | 'preset' | 'project' | 'request' | 'role' | 'step' | 'team' | 'workflow';
+        fixed?: true | undefined;
+    };
+};
 export type ProbedCatalogOptionValue = boolean | null | number | string;
 export type MachineSetupSourceFactsMapV1 = {
     [x: string]: Readonly<{
