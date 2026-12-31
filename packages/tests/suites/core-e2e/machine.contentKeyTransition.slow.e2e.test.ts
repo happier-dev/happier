@@ -72,10 +72,33 @@ describe('composed Machine content-key conversion', () => {
           entries: expect.arrayContaining([expect.objectContaining({ name: 'conversion-sentinel.txt' })]) } });
       };
       await assertDaemonControl();
-      const cliPreparation = await account.executeReviewed('machines.access.prepareKeys', machine.target, {
+      const prepareThroughCli = () => account.executeReviewed('machines.access.prepareKeys', machine.target, {
         externalActionTarget: { kind: 'machine', machineId },
       });
-      expect(cliPreparation, JSON.stringify(cliPreparation)).toMatchObject({ ok: true, result: { kind: 'prepared' } });
+      const unshared = await prepareThroughCli();
+      expect(unshared, JSON.stringify(unshared)).toMatchObject({ ok: true, result: { kind: 'pending_holder' } });
+
+      const recipient = await fixture.createAccount('content-key-recipient');
+      const recipientId = readAccountIdFromToken(recipient.auth.token);
+      if (!recipientId || recipientId === accountId) throw new Error('Expected a separate Machine recipient Account');
+      await setUsername(fixture.server.baseUrl, account.auth.token, 'conversion_owner');
+      await setUsername(fixture.server.baseUrl, recipient.auth.token, 'conversion_recipient');
+      await addFriend(fixture.server.baseUrl, account.auth.token, recipientId);
+      await addFriend(fixture.server.baseUrl, recipient.auth.token, accountId);
+      const principal = { kind: 'account' as const, accountId: recipientId };
+      const grantRecipient = async () => {
+        const granted = await account.executeAsPerson('machines.access.grant.set', { ...machine.target, principal, level: 'view' });
+        if (!granted.ok) throw new Error(`Machine share refused (${granted.errorCode})`);
+        expect(MachineAccessMutationResultV1Schema.parse(granted.result)).toMatchObject({
+          kind: 'saved', grant: { machineId, principal, level: 'view' },
+        });
+      };
+      await grantRecipient();
+      const shared = await prepareThroughCli();
+      expect(shared, JSON.stringify(shared)).toMatchObject({ ok: true, result: { kind: 'prepared' } });
+      // Keep the historical conversion unshared until the later recipient check.
+      expect(await account.executeAsPerson('machines.access.grant.remove', { ...machine.target, principal }))
+        .toMatchObject({ ok: true, result: { kind: 'removed', effectiveAccess: 'none' } });
       await machine.daemon.stop();
       const headers = { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
         Authorization: `Bearer ${account.auth.token}`, 'Content-Type': 'application/json' };
@@ -184,19 +207,7 @@ describe('composed Machine content-key conversion', () => {
       await machine.restart();
       await assertDaemonControl();
       await machine.daemon.stop();
-      const recipient = await fixture.createAccount('content-key-recipient');
-      const recipientId = readAccountIdFromToken(recipient.auth.token);
-      if (!recipientId || recipientId === accountId) throw new Error('Expected a separate Machine recipient Account');
-      await setUsername(fixture.server.baseUrl, account.auth.token, 'conversion_owner');
-      await setUsername(fixture.server.baseUrl, recipient.auth.token, 'conversion_recipient');
-      await addFriend(fixture.server.baseUrl, account.auth.token, recipientId);
-      await addFriend(fixture.server.baseUrl, recipient.auth.token, accountId);
-      const principal = { kind: 'account' as const, accountId: recipientId };
-      const granted = await account.executeAsPerson('machines.access.grant.set', { ...machine.target, principal, level: 'view' });
-      if (!granted.ok) throw new Error(`Machine share refused (${granted.errorCode})`);
-      expect(MachineAccessMutationResultV1Schema.parse(granted.result)).toMatchObject({
-        kind: 'saved', grant: { machineId, principal, level: 'view' },
-      });
+      await grantRecipient();
 
       const restarted = await read();
       // Exercise the disclosure guard with the opaque publication, even when
@@ -224,7 +235,15 @@ describe('composed Machine content-key conversion', () => {
       const recipientRead = await fetchJson<unknown>(`${fixture.server.baseUrl}/v1/machines/${machineId}`, {
         headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), Authorization: `Bearer ${recipient.auth.token}` },
       });
-      const { access: ownerAccess, recipientWorkPending: _pending, recipientWorkCursor: _cursor, ...row } = beforePlain;
+      const {
+        access: ownerAccess,
+        installationXWingPublicKey: _recipientKey,
+        installationXWingKeySignature: _recipientSignature,
+        installationKeySelfBindingV1: _installationSelfBinding,
+        recipientWorkPending: _pending,
+        recipientWorkCursor: _cursor,
+        ...row
+      } = beforePlain;
       if (!ownerAccess) throw new Error('Expected the custodian in the Machine projection');
       expect(recipientRead.status).toBe(200);
       expect(recipientRead.data).toStrictEqual({ machine: {
