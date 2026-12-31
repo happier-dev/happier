@@ -84,6 +84,7 @@ function TaskParticipantPickerBody({ accountLifetime, people, includeAccountPeop
         id: 'crew:' + crew.crewId,
         testID: 'task-participant-crew:' + crew.crewId,
         label: crew.name,
+        labelContent: <Text variant="body" emphasis="semiBold" numberOfLines={1}>{crew.name}</Text>,
         expandedContent: <CrewLineup crew={crew} agentIds={crewMarkAgentIds(crew, markId)} roles={roles} />,
         expandedContentVisibility: 'always',
         expandedContentInset: 'none',
@@ -206,7 +207,7 @@ function TaskParticipantPickerBody({ accountLifetime, people, includeAccountPeop
 }
 
 const styles = StyleSheet.create(theme => ({
-    lineup: { flexDirection: 'row', flexWrap: 'wrap', rowGap: theme.space.s8 },
+    lineup: { flexDirection: 'row', flexWrap: 'wrap', rowGap: theme.space.s8, paddingHorizontal: theme.space.s8, paddingBottom: theme.space.s8 },
     member: { width: '25%', alignItems: 'center', gap: theme.space.s2, paddingHorizontal: theme.space.s2 },
     face: { width: CREW_FACE_PX, height: CREW_FACE_PX, borderRadius: CREW_FACE_PX / 2, alignItems: 'center', justifyContent: 'center',
         borderWidth: StyleSheet.hairlineWidth, borderColor: theme.colors.border.default, backgroundColor: theme.colors.surface.base },
