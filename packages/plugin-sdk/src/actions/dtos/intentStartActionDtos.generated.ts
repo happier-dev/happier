@@ -3,7 +3,7 @@
 
 import type { ActionFailureCauseV1 } from '../../errors/index.js';
 import type { JsonValue } from '../../identity.js';
-import type { ActionDtoShape_00e8409e5044cd3f, ActionDtoShape_018437f8f05070dd, ActionDtoShape_0880dae39b356235, ActionDtoShape_0f45a1e0cf167913, ActionDtoShape_10fab732fb908174, ActionDtoShape_12ac0b4eec5a32ff, ActionDtoShape_161712a45994bb6d, ActionDtoShape_1782ffbe471bdb4b, ActionDtoShape_1f0b6ddfde650ce4, ActionDtoShape_23b90132f7ac3730, ActionDtoShape_2e835d0637e6fa6e, ActionDtoShape_33420d94bd0247b6, ActionDtoShape_347b8358bce15b6b, ActionDtoShape_352404a0da56eeca, ActionDtoShape_35743730220635d7, ActionDtoShape_37905f0b52c58cdf, ActionDtoShape_38c0fb41b0802f21, ActionDtoShape_3e6d807e2700dcc1, ActionDtoShape_40d6b0f462aaf1d6, ActionDtoShape_49f419f6f79a18ff, ActionDtoShape_4cbf4d689f88986c, ActionDtoShape_53a2d0a9410cf6e7, ActionDtoShape_56208fb7e9c2ea51, ActionDtoShape_5b67e82dd14f649a, ActionDtoShape_66b7d607d402735d, ActionDtoShape_6ea5395eb7bfa696, ActionDtoShape_73745b780294c1fa, ActionDtoShape_7539b2446ccfdfd4, ActionDtoShape_826fa773d164251e, ActionDtoShape_851adbd3afbc0878, ActionDtoShape_864722e2392066e5, ActionDtoShape_881b77367917a453, ActionDtoShape_8c84e9d84baa0a2f, ActionDtoShape_8de638e0ea1f08f8, ActionDtoShape_90709eeea7dcf513, ActionDtoShape_a019df93836fb806, ActionDtoShape_a79f9bd90b9c7a52, ActionDtoShape_ae223a603e00659a, ActionDtoShape_b5186509d38af838, ActionDtoShape_b5243c8c4dd0ce0a, ActionDtoShape_b72d4ec032684819, ActionDtoShape_bc55a0c4cb2352d5, ActionDtoShape_bce7f999355be2f9, ActionDtoShape_c7a57fb6d1994dd4, ActionDtoShape_ca63b370401fe808, ActionDtoShape_d1a809110aab0319, ActionDtoShape_d30c43461b78083a, ActionDtoShape_e023be00c4003bc3, ActionDtoShape_e378babac950067d, ActionDtoShape_e3f1e2e6046b0ae5, ActionDtoShape_f1edf10e3298501c, ActionDtoShape_f2e82aa80474f552, ActionDtoShape_f54f71599d5f5a63, ActionDtoShape_fdbb0e9ad417b386 } from './pluginActionDtoShapes.generated.js';
+import type { ActionDtoShape_00e8409e5044cd3f, ActionDtoShape_018437f8f05070dd, ActionDtoShape_0880dae39b356235, ActionDtoShape_0f45a1e0cf167913, ActionDtoShape_10fab732fb908174, ActionDtoShape_12ac0b4eec5a32ff, ActionDtoShape_161712a45994bb6d, ActionDtoShape_1782ffbe471bdb4b, ActionDtoShape_1f0b6ddfde650ce4, ActionDtoShape_23b90132f7ac3730, ActionDtoShape_2e835d0637e6fa6e, ActionDtoShape_33420d94bd0247b6, ActionDtoShape_347b8358bce15b6b, ActionDtoShape_352404a0da56eeca, ActionDtoShape_35743730220635d7, ActionDtoShape_38c0fb41b0802f21, ActionDtoShape_3e6d807e2700dcc1, ActionDtoShape_40d6b0f462aaf1d6, ActionDtoShape_49f419f6f79a18ff, ActionDtoShape_4a8c982dd633535c, ActionDtoShape_4cbf4d689f88986c, ActionDtoShape_53a2d0a9410cf6e7, ActionDtoShape_56208fb7e9c2ea51, ActionDtoShape_5b67e82dd14f649a, ActionDtoShape_66b7d607d402735d, ActionDtoShape_6ea5395eb7bfa696, ActionDtoShape_73745b780294c1fa, ActionDtoShape_7539b2446ccfdfd4, ActionDtoShape_826fa773d164251e, ActionDtoShape_851adbd3afbc0878, ActionDtoShape_864722e2392066e5, ActionDtoShape_881b77367917a453, ActionDtoShape_8c84e9d84baa0a2f, ActionDtoShape_8de638e0ea1f08f8, ActionDtoShape_90709eeea7dcf513, ActionDtoShape_a019df93836fb806, ActionDtoShape_a79f9bd90b9c7a52, ActionDtoShape_ae223a603e00659a, ActionDtoShape_b5186509d38af838, ActionDtoShape_b5243c8c4dd0ce0a, ActionDtoShape_b72d4ec032684819, ActionDtoShape_bc55a0c4cb2352d5, ActionDtoShape_bce7f999355be2f9, ActionDtoShape_c7a57fb6d1994dd4, ActionDtoShape_ca63b370401fe808, ActionDtoShape_d1a809110aab0319, ActionDtoShape_d30c43461b78083a, ActionDtoShape_e023be00c4003bc3, ActionDtoShape_e378babac950067d, ActionDtoShape_e3f1e2e6046b0ae5, ActionDtoShape_f1edf10e3298501c, ActionDtoShape_f2e82aa80474f552, ActionDtoShape_f54f71599d5f5a63, ActionDtoShape_fdbb0e9ad417b386 } from './pluginActionDtoShapes.generated.js';
 import type { SessionTargetV1 } from './pluginActionDtoSupport.generated.js';
 
 export type IntentStartActionInputById = {
@@ -104,7 +104,7 @@ export type IntentStartActionInputById = {
     };
     readonly "review.prepare_round": {
         reviewRound: ActionDtoShape_b5243c8c4dd0ce0a;
-        reviewInput: ActionDtoShape_37905f0b52c58cdf;
+        reviewInput: ActionDtoShape_4a8c982dd633535c;
         initialSkippedReviewers?: Record<string, true> | undefined;
         comparison?: undefined | {
             id: string;
@@ -181,7 +181,7 @@ export type IntentStartActionInputById = {
         machineId?: string | undefined;
         cwd?: string | undefined;
     };
-    readonly "review.start": ActionDtoShape_37905f0b52c58cdf;
+    readonly "review.start": ActionDtoShape_4a8c982dd633535c;
     readonly "review.import": {
         engineId: string;
         document: string;
