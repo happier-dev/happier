@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import type { WorkflowInvocationPathV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { WorkflowBlock, WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows';
 import { buildWorkflowEditorDraftFromDefinition, validateWorkflowEditorDraft } from '@/sync/domains/workflows/workflowAuthoring';
 import {
@@ -6,6 +7,7 @@ import {
   draftForWorkflowTestStep,
   filterWorkflowTestStepMockOutputs,
   listWorkflowTestStepResultReads,
+  readWorkflowOccurrenceValue,
   resolveWorkflowProducerOccurrencePath,
   resolveWorkflowStepOccurrencePath,
 } from './workflowStepOccurrence';
@@ -297,6 +299,31 @@ describe('what a Test step starts from', () => {
         occurrencePath: { blockId: 'judge', scope: round(index) }, ...(history === 'latest' ? { optional: true } : {}),
       })),
     );
+  });
+
+  it('opens and reads only the two exported branch leaves, restoring the recorded value after unpin', () => {
+    const branches = [{ id: 'left', blocks: [step('left-leaf')] }, { id: 'right', blocks: [step('right-leaf')] }];
+    const references = branches.map(branch => ({ kind: 'result' as const,
+      producer: { blockId: branch.id, scope: { kind: 'current' as const } }, path: [branch.blocks[0]!.id, 'name'],
+    }));
+    const { draft } = makeDraft([{ kind: 'parallel', id: 'work', failurePolicy: 'collect_outcomes', branches },
+      { ...step('consumer') as Extract<WorkflowBlock, { kind: 'step' }>, input: references },
+    ]);
+    const fromOccurrencePath = { blockId: 'consumer', scope: [] };
+    const paths = branches.map(branch => ({ blockId: branch.blocks[0]!.id,
+      scope: [{ kind: 'branch' as const, blockId: 'work', branchId: branch.id }],
+    }));
+    expect(listWorkflowTestStepResultReads(draft, fromOccurrencePath)).toEqual(paths.map(occurrencePath => ({ occurrencePath })));
+    const pinned = paths.map(occurrencePath => ({ occurrencePath, output: { name: occurrencePath.blockId } }));
+    const readProducerProgress = (path: WorkflowInvocationPathV1) => ({
+      kind: 'happier.workflow-progress.v1' as const, blockKind: 'step' as const, attempt: '0',
+      logicalInvocationRecordId: path.blockId, invocationPath: path, result: { name: 'recorded ' + path.blockId },
+    });
+    const read = (pins: readonly (typeof pinned)[number][]) => references.map(reference => readWorkflowOccurrenceValue({
+      draft, reference, consumerOccurrencePath: fromOccurrencePath, pins, readProducerProgress,
+    }));
+    expect(read(pinned)).toEqual(['left-leaf', 'right-leaf']);
+    expect(read(pinned.slice(1))).toEqual(['recorded left-leaf', 'right-leaf']);
   });
 
   it('leaves out unfinished steps the test never reaches, and keeps the problems of what it uses', () => {

@@ -543,6 +543,53 @@ describe('occurrence-seeded workflow execution', () => {
       calls: [['judge', [{ kind: 'evaluation_history', evaluations: expected }]]] });
   });
 
+  it('binds distinct exported branch leaf pins without a source Run', async () => {
+    const branches = [{ id: 'left', blocks: [step('left-leaf')] }, { id: 'right', blocks: [step('right-leaf')] }];
+    const workflow = definition([
+      { kind: 'parallel', id: 'work', failurePolicy: 'collect_outcomes', branches },
+      step('consumer', branches.map(branch => ({
+        kind: 'result', producer: { blockId: branch.id, scope: { kind: 'current' } }, path: [branch.blocks[0]!.id],
+      }))),
+    ]);
+    const calls: unknown[] = [];
+    const target = coordinator(undefined, async ({ step, input, beforeInputAdmission }) => {
+      await beforeInputAdmission();
+      calls.push([step.id, input.values]);
+      return { kind: 'completed', result: 'new' };
+    });
+    const result = await target.run({ runId: targetRunId, definition: workflow, inputs: {}, executionSeed: {
+      kind: 'test_step', fromOccurrencePath: { blockId: 'consumer', scope: [] },
+      mockOutputs: branches.map(branch => ({ output: branch.id,
+        occurrencePath: { blockId: branch.blocks[0]!.id, scope: [{ kind: 'branch', blockId: 'work', branchId: branch.id }] },
+      })),
+    } });
+    expect({ result, calls }).toEqual({ result: { state: 'succeeded' }, calls: [['consumer', ['left', 'right']]] });
+  });
+
+  it('counts exact exported branch leaf pins across rounds', async () => {
+    const parallel = { kind: 'parallel', id: 'work', failurePolicy: 'collect_outcomes',
+      branches: [{ id: 'left', blocks: [step('left-leaf')] }, { id: 'right', blocks: [step('right-leaf')] }],
+    } satisfies WorkflowDefinitionV1['blocks'][number];
+    const loop = { kind: 'loop', id: 'rounds', repetition: { kind: 'count', count: { kind: 'literal', value: 3 } },
+      body: [parallel, step('consumer', [{ kind: 'loop_trailing_count', producer: { blockId: 'left', scope: { kind: 'current' } },
+        path: ['left-leaf'], equals: 'yes' }])],
+    } satisfies WorkflowDefinitionV1['blocks'][number];
+    const round = (index: number) => ({ kind: 'iteration' as const, blockId: 'rounds', index });
+    const calls: unknown[] = [];
+    const target = coordinator(undefined, async ({ step, input, beforeInputAdmission }) => {
+      await beforeInputAdmission();
+      calls.push([step.id, input.values]);
+      return { kind: 'completed', result: 'new' };
+    });
+    const result = await target.run({ runId: targetRunId, definition: definition([loop]), inputs: {}, executionSeed: {
+      kind: 'test_step', fromOccurrencePath: { blockId: 'consumer', scope: [round(2)] },
+      mockOutputs: [0, 1, 2].map(index => ({ output: 'yes', occurrencePath: {
+        blockId: 'left-leaf', scope: [round(index), { kind: 'branch', blockId: 'work', branchId: 'left' }],
+      } })),
+    } });
+    expect({ result, calls }).toEqual({ result: { state: 'succeeded' }, calls: [['consumer', [3]]] });
+  });
+
   it('distinguishes the same Test Step in separate child calls', async () => {
     const childRef = 'builtin:seed-child';
     const child = definition([step('first'), step('second', [{ ...previous }]), step('third')]);

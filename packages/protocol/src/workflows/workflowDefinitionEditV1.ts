@@ -757,6 +757,16 @@ export function resolveWorkflowResultPathTarget(
   return producer !== undefined && 'kind' in producer ? { block: producer, pathIndex } : null;
 }
 
+export function resolveWorkflowBranchLeafResultPathTarget(
+  branch: WorkflowParallelBranch,
+  path: readonly (string | number)[],
+): ReturnType<typeof resolveWorkflowResultPathTarget> {
+  let members = 0;
+  const target = resolveWorkflowResultPathTarget(branch, path, () => { members += 1; });
+  // A nested loop or parallel occurrence needs another scope marker.
+  return target?.pathIndex === members ? target : null;
+}
+
 export function resolveWorkflowDraftResultPathTarget(
   draft: WorkflowDraftLists,
   producerId: string,

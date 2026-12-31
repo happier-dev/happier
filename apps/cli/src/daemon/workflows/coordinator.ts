@@ -173,6 +173,7 @@ import {
   readWorkflowProducerAtLocation,
   workflowStepsBeforeInvocation,
   resolveWorkflowProducerInFrame,
+  resolveWorkflowBranchLeafOccurrence,
   findWorkflowRootReferenceCompletionIndex,
   resolveWorkflowInvocationStructure,
   type WorkflowInvocationBindingRow,
@@ -1039,6 +1040,9 @@ function createResolutionRuntime(
     return record;
   };
   const readResultProducer = async (producer: WorkflowAuthoredProducerRef) => requireResultProducer(await binding.resolve(producer));
+  const readBranchMock = (producer: WorkflowAuthoredProducerRef, path: readonly (string | number)[]) =>
+    seed?.kind === 'test_step' ? binding.resolveBranchMock(producer, path) : undefined;
+
   const resultOf = async (record: WorkflowCoordinatorInvocation | undefined) => await readInvocationResult(record, store, frame, sessionContext);
   const provenanceOf = (row: WorkflowCoordinatorInvocation): Record<string, WorkflowJsonValue> => frame.resultContext.seed?.isMock(row.recordId)
     ? { kind: 'test_mock' as const }
@@ -1057,7 +1061,7 @@ function createResolutionRuntime(
       return row.judgedGoalRevision === undefined ? readWorkflowJudgedGoalRevisionV1(row.input?.input) : row.judgedGoalRevision;
     },
     resolveResultSource: async (producer, path) => {
-      const record = await readResultProducer(producer);
+      const record = (await readBranchMock(producer, path))?.row ?? await readResultProducer(producer);
       if (!record) throw new WorkflowInputResolutionError('missing_reference');
       const sourceOf = (row: WorkflowCoordinatorInvocation, displayName: string) => ({
         author: { kind: 'agent_session' as const,
@@ -1086,6 +1090,11 @@ function createResolutionRuntime(
       return { ...sourceOf(record, `Workflow result: ${producer.blockId}`), ...(entries.length ? { entries } : {}) };
     },
     resolveResultPath: async (producer, path, missingPathCode, projection) => {
+      const mock = await readBranchMock(producer, path);
+      if (mock) {
+        const value = await readInvocationResultPath(mock.row, mock.path, store, frame, sessionContext, missingPathCode, mock.block, onSelectedProducer);
+        return projection === 'comparison' ? projectWorkflowComparisonOperand(value, mock.block, mock.path) : value;
+      }
       if (projection !== 'comparison' && !path.includes(WORKFLOW_READING_RESULT_FIELD_V1)) {
         return await readInvocationResultPath(
           await readResultProducer(producer), path, store, frame, sessionContext, missingPathCode, undefined, onSelectedProducer,
@@ -1119,16 +1128,18 @@ function createResolutionRuntime(
       let count = 0;
       const firstIndex = loop.index - (selected.previous ? 1 : 0);
       for (let index = firstIndex; index >= 0; index -= 1) {
-        const mock = seed?.kind === 'test_step' ? seed.readMock({
-          blockId: reference.producer.blockId,
-          scope: [...loopFrame.parent!.scope, { kind: 'iteration', blockId: loop.blockId, index }],
-        }) : undefined;
+        const address = { blockId: reference.producer.blockId,
+          scope: [...loopFrame.parent!.scope, { kind: 'iteration' as const, blockId: loop.blockId, index }] };
+        const branchLeaf = seed?.kind === 'test_step' ? resolveWorkflowBranchLeafOccurrence(loopFrame.blocks, address, reference.path) : undefined;
+        const mock = seed?.kind === 'test_step' ? seed.readMock(branchLeaf?.occurrencePath ?? address) : undefined;
         const body = mock !== undefined || index === loop.index ? loopFrame
           : await readWorkflowLoopBodyFrame({ runId, store, frame: loopFrame, index });
         if (!body) break;
         const record = mock ?? await resolveWorkflowProducerInFrame({ runId, store, frame: body, blockId: reference.producer.blockId });
         try {
-          const value = await readInvocationResultPath(record, reference.path, store, frame, sessionContext, undefined, authoredProducer);
+          const value = mock && branchLeaf
+            ? await readInvocationResultPath(mock, reference.path.slice(branchLeaf.pathIndex), store, frame, sessionContext, undefined, branchLeaf.block)
+            : await readInvocationResultPath(record, reference.path, store, frame, sessionContext, undefined, authoredProducer);
           const projected = target && valuePath ? projectWorkflowComparisonOperand(value, target.block, valuePath) : value;
           if (!sameStrictJsonValue(projected, reference.equals)) break;
           count += 1;
