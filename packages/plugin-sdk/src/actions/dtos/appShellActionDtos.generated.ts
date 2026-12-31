@@ -342,6 +342,10 @@ export type AppShellActionResultById = {
                 serverId: string;
                 sessionId: string;
             } | {
+                kind: 'task_return';
+                key: string;
+                serverId: string;
+            } | {
                 kind: 'workflow_run';
                 key: string;
                 runId: string;
@@ -396,6 +400,10 @@ export type AppShellActionResultById = {
                 serverId: string;
                 id: string;
                 jumpSeq?: number | undefined;
+            } | {
+                kind: 'task_return';
+                serverId: string;
+                id: string;
             } | {
                 kind: 'workflow_run';
                 serverId: string;
