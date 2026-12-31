@@ -1394,6 +1394,7 @@ it.each([
     throw new Error('Run history is unavailable');
   };
   let historicalReadError: Error | undefined;
+  let listsRuns = true;
   const owner = createWorkflowAccountRunActionOwner({ ...ownerDeps({ execute: async operation => {
     if (operation.operation === 'get') {
       if (!historyAvailable && operation.runId !== runId) rejectHistoryRead();
@@ -1404,6 +1405,7 @@ it.each([
     }
     if (operation.operation === 'list') {
       if (!historyAvailable) rejectHistoryRead();
+      if (!listsRuns) throw Object.assign(new Error('forbidden'), { response: { status: 403, data: { error: 'run_access_denied' } } });
       const request = WorkflowRunListRequestV1Schema.parse(operation.request);
       expect(request).toMatchObject({ origin: 'direct', starter: 'current_account', states: ['succeeded'], sourceArtifactId });
       const rows = [...snapshots.values()].filter(snapshot => snapshot.run.state === 'succeeded').reverse();
@@ -1438,8 +1440,8 @@ it.each([
   });
   const context: ActionExecutorContext = { surface: 'ui', authority: 'present_user', callerPermissionMode: 'default',
     externalActionTarget: { kind: 'machine', machineId: 'machine-a', project: { machineId: 'machine-a', directory: '/repo' } } };
-  const press = (id: string, savedSource = true) => owner.execute({
-    actionId: 'workflow.run.start', context, input: WorkflowRunStartRequestV1Schema.parse({
+  const press = (id: string, savedSource = true, pressContext = context) => owner.execute({
+    actionId: 'workflow.run.start', context: pressContext, input: WorkflowRunStartRequestV1Schema.parse({
       runId: id, source: { kind: 'inline', definition: morningDigest, ...(savedSource ? { sourceArtifactId } : {}) }, inputs,
     }),
   });
@@ -1451,6 +1453,22 @@ it.each([
     historicalReadError = Object.assign(new Error('connection reset'), { code: 'ECONNRESET' });
     await expect(press(runId)).rejects.toMatchObject({ code: 'storage_unavailable' });
     historicalReadError = undefined;
+
+    // Restricted work on another person's computer can't list this person's Runs. Its digest starts without the earlier one.
+    const guestRunId = crypto.randomUUID();
+    listsRuns = false;
+    const target = { kind: 'machine' as const, machineId: 'machine-a', project: { machineId: 'machine-a', directory: '/repo' } };
+    const guestContext: ActionExecutorContext = { ...context, externalActionExecutionAuthorization:
+      ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'guest-start', binding: { serverIdentityId: 'home',
+        accountId: 'account-1', custodianAccountId: 'colleague', restrictedTarget: true, authentication: { kind: 'account', tokenEpoch: 0 },
+        machineId: 'machine-a', installationId: 'installed-machine', actionId: 'workflow.run.start', requestId: 'guest-start',
+        requestEnvelopeDigest: 'd'.repeat(43), accountEncryptionMode: 'plain', target } }) };
+    await expect(press(runId)).rejects.toMatchObject({ code: 'run_access_denied' });
+    await expect(press(guestRunId, true, guestContext)).resolves.toMatchObject({ admission: 'created' });
+    await expect(owner.execute({ actionId: 'workflow.run.get', input: { runId: guestRunId, includeUsage: false }, context }))
+      .resolves.toMatchObject({ acceptedContext: { morningDigestSpan: { kind: 'first', periodMs: 24 * 60 * 60 * 1000 } } });
+    listsRuns = true;
+    snapshots.delete(guestRunId);
 
     const unreadable = snapshots.get(unreadableId)!;
     snapshots.set(unreadableId, { ...unreadable, acceptedEnvelope: 'missing accepted content' });

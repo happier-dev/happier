@@ -8469,6 +8469,7 @@ it.each(['custodian', 'unrelated Account', 'encrypted occurrence replay'] as con
     expect(homes.requestsFor(mintPath), JSON.stringify(result)).toHaveLength(1);
     const { workflowRequesterConfirmation: named } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(homes.requestsFor(mintPath)[0]?.input);
     expect(named?.discussionId).toBe(answersDiscussion ? discussionId : undefined);
+    expect(named?.sourceRunId).toBe(replay?.runId);
     const delivered = homes.requestsFor(actionPath);
     if (signer === 'unrelated Account') {
         expect(result).toMatchObject({ ok: false, errorCode: 'admission_unavailable' });

@@ -167,7 +167,7 @@ import { PROJECT_SETUP_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/pro
 import { isProjectAccountRowActionIdV1, isSessionSurfaceReadRootActionIdV1, isWorkspaceSyncRelationshipWriteActionId, PROJECT_SESSION_DEFAULTS_GET_ACTION_ID_V1, readWorkspaceSyncSeedProofKindV1, SESSION_HANDOFF_ACTION_ID_V1, SESSION_STORED_CONVERSATION_READ_ACTION_IDS_V1, SESSION_TRANSCRIPT_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { resolveManagedSessionDefaultsTeamId } from '@happier-dev/protocol/teams/managedDefaults';
 import { deriveWorkspaceSyncRelationshipId, readWorkspaceSyncSourceAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { isExternalActionSessionBatchBodyBoundV1, isRestrictedWorkflowStartBindingV1, isScopedDetachedRunBindingV1, isScopedReviewStartBindingV1, readsOnlyNamedRunDiscussionV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { isExternalActionSessionBatchBodyBoundV1, isRestrictedWorkflowStartBindingV1, isScopedDetachedRunBindingV1, isScopedReviewStartBindingV1, readsOnlyNamedContentV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { SESSION_ORGANIZATION_BATCH_HTTP_PATH_V1 } from '@happier-dev/protocol/sessions/organization/batch';
 import { DeploymentDeployStorageInputV1Schema, DeploymentRollbackStorageInputV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { isDeploymentActionIdV1,
@@ -7197,7 +7197,7 @@ function isWorkflowRunActionHttpPurpose(verified: VerifiedSignedChildRequest,
         // exact derived read; C3 still owns grants, current keys and disclosure.
         if (proof.method.toUpperCase() !== 'GET' || proof.body !== undefined) return false;
         if (proof.path === '/v1/features/authenticated') return true;
-        if (readsOnlyNamedRunDiscussionV1(verified.binding)
+        if (readsOnlyNamedContentV1(verified.binding)
             && !isNamedDiscussionHttpRead(verified.binding.workflowRequesterConfirmation?.discussionId, proof)) return false;
         return isAccountActionHttpOperation('discussion.read', proof) || isDiscussionActionHttpPreparation(verified, proof);
     }
@@ -7255,6 +7255,13 @@ function isWorkflowRunActionHttpPurpose(verified: VerifiedSignedChildRequest,
     const body = proof.body as Readonly<Record<string, unknown>>;
     if (isRestrictedWorkflowStartBindingV1(verified.binding) && body.operation === 'admit'
         && body.runId !== verified.binding.workflowRequesterConfirmation.runId) return false;
+    // Restricted work on another person's computer keeps to its own Run. The Run it repeats it only reads.
+    if (verified.binding.actionId === WORKFLOW_RUN_START_ACTION_ID_V1 && readsOnlyNamedContentV1(verified.binding)) {
+        const { runId, sourceRunId } = verified.binding.workflowStartRuns ?? {};
+        const readsSource = sourceRunId !== undefined && body.runId === sourceRunId
+            && body.operation !== 'run-key.commit' && body.operation !== 'admit';
+        if ((runId === undefined || body.runId !== runId) && !readsSource) return false;
+    }
     const reattachFact = verified.binding.actionId === 'workflow.run.resume' && body.operation === 'invocations.fact'
         && (body.resolution === 'observed_terminal_execution' || body.resolution === 'root_list_progress')
         && Number.isSafeInteger(body.expectedRevision) && Number(body.expectedRevision) >= 0 && body.parentAttempt === undefined;

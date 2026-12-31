@@ -4891,7 +4891,7 @@ describe("external Action execution authorization", () => {
 
 
     it.each(['restricted', 'full'] as const)(
-        'reads only the Discussion a Workflow was started from on another person\'s computer (%s access)', async accessClass => {
+        'reads only the Discussion and the Runs a Workflow start names on another person\'s computer (%s access)', async accessClass => {
             const { computeActionInputApprovalDigestV1 } = await import('@happier-dev/protocol/actions/decisionAuthority');
             const fixture = await createFixture({ qualifiedPat: false });
             const guest = await db.account.create({ data: { encryptionMode: 'plain' } });
@@ -4915,9 +4915,22 @@ describe("external Action execution authorization", () => {
             const source = await discuss('Start the Workflow from here');
             const other = await discuss('Another Discussion of the same person');
             const { app } = await createApp(fixture.team.id, false, undefined, undefined, false, registerDiscussionRoutes);
-            const mint = async (from?: typeof source, named = from, repeats = false, confirmed = true) => {
-                const runId = crypto.randomUUID();
-                const input = getActionSpec('workflow.run.start').inputSchema.parse({ runId, source: { kind: 'inline', ...(repeats ? { replay: { runId: crypto.randomUUID() } } : {}), definition: {
+            const snapshot = await materializeWorkflowAcceptedSnapshotFixture({ definition: { version: 1, defaults: {}, inputs: [],
+                blocks: [{ kind: 'code', id: 'check', input: [], code: 'return 1;' }] }, context: { source: { kind: 'inline' }, inputs: {},
+                machineId: fixture.machine.id, executionTarget: { kind: 'session' }, workspaceTarget: { project: { machineId: fixture.machine.id,
+                    directory: '/repo', checkoutRootPath: '/repo' } }, origin: { kind: 'direct' }, authorization: { principal: { kind: 'host' } } } });
+            const createRun = async () => {
+                const id = crypto.randomUUID();
+                await db.automationRun.create({ data: { id, accountId: guest.id, originKind: 'direct', causeKind: null,
+                    workflowAcceptedSnapshotEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+                        mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId: guest.id, runId: id }, acceptedSnapshot: snapshot })),
+                    state: 'running', workflowCustodyState: 'pending', claimedByMachineId: fixture.machine.id,
+                    scheduledAt: new Date(), dueAt: new Date(), assignments: { create: { machineId: fixture.machine.id } } } });
+                return id;
+            };
+            const [ownRunId, earlierRunId, otherRunId] = [await createRun(), await createRun(), await createRun()];
+            const mint = async (from?: typeof source, named = from, repeats = false, confirmed = true, runId: string = crypto.randomUUID()) => {
+                const input = getActionSpec('workflow.run.start').inputSchema.parse({ runId, source: { kind: 'inline', ...(repeats ? { replay: { runId: earlierRunId } } : {}), definition: {
                     version: 1, defaults: {}, inputs: [], blocks: [{ kind: 'code', id: 'check', input: [], code: 'return 1;' }] } },
                     ...(from && !repeats ? { origin: { kind: 'discussion', discussion: { serverId: homeId, discussionId: from.id },
                         addressingMessageId: from.messageId } } : {}) });
@@ -4929,14 +4942,18 @@ describe("external Action execution authorization", () => {
                             ...(accessClass === 'restricted' && named ? { discussionId: named.id } : {}), requesterDisclosure: { custodianAccountId: fixture.account.id, effectiveAccessClass: accessClass } } } : {}),
                         envelope: { ...fixture.envelope, requestId: crypto.randomUUID(), input } } });
             };
-            const start = async (from?: typeof source, repeats = false, confirmed = true) => {
-                const minted = await mint(from, from, repeats, confirmed);
+            const authorize = async (from?: typeof source, named = from, repeats = false, confirmed = true, runId?: string) => {
+                const minted = await mint(from, named, repeats, confirmed, runId);
                 expect(minted.statusCode, minted.statusCode === 200 ? undefined : minted.body).toBe(200);
                 const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(minted.json());
                 expect(authorization.binding).toMatchObject({ accountId: guest.id, custodianAccountId: fixture.account.id });
                 expect(authorization.binding.restrictedWorkflowStart).toBe(accessClass === 'restricted' && confirmed ? true : undefined);
                 authorizationRequests.set(authorization.token, { target: authorization.binding.target,
                     requestId: authorization.binding.requestId, installationId: fixture.machine.installationId! });
+                return authorization;
+            };
+            const start = async (from?: typeof source, repeats = false, confirmed = true) => {
+                const authorization = await authorize(from, from, repeats, confirmed);
                 return async (discussion: typeof source) => {
                     const statuses = [];
                     for (const path of [`/v1/discussions/${discussion.id}`, `/v1/discussions/${discussion.id}/messages`]) {
@@ -4959,6 +4976,38 @@ describe("external Action execution authorization", () => {
                     unconfirmed: await unconfirmed(other),
                     repeated: await repeated(source), repeatedOther: await repeated(other) })
                     .toEqual({ source: [200, 200], other: elsewhere, unnamed: elsewhere, unconfirmed: elsewhere, repeated: [200, 200], repeatedOther: elsewhere });
+                const run = await authorize(undefined, undefined, true, true, ownRunId);
+                // An Agent's or an API key's start has no confirmation. It keeps its own Run all the same.
+                const unconfirmedRun = await authorize(undefined, undefined, true, false, ownRunId);
+                const { sealEncryptedDataKeyEnvelopeV1 } = await import('@happier-dev/protocol');
+                const expectedDataEncryptionKey = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'workflow-run', suite: 'self',
+                    dataKey: randomBytes(32), contentRoot: randomBytes(32), randomBytes }));
+                const store = async (runId: string, authorization = run) => {
+                    const answers: Record<string, number> = {};
+                    for (const [name, effectActionId, body] of [
+                        ['get', 'workflow.run.start', { operation: 'get' }],
+                        ['child get', 'workflow.run.get', { operation: 'get' }],
+                        ['census', 'workflow.run.start', { operation: 'run-key.census' }],
+                        ['steps', 'workflow.run.start', { operation: 'invocations.list', pageByteLimit: 4096 }],
+                        ['child steps', 'workflow.run.invocations.list', { operation: 'invocations.list', pageByteLimit: 4096 }],
+                        ['commit', 'workflow.run.start', { operation: 'run-key.commit', expectedDataEncryptionKey,
+                            recipientKeyEnvelopes: [] }],
+                    ] as const) {
+                        const path = '/v3/automations/runs/workflow-storage';
+                        const payload = { ...body, runId, publisherMachineId: fixture.machine.id };
+                        answers[name] = (await app.inject({ method: 'POST', url: path, payload, headers: machineHeaders({
+                            authorizationToken: authorization.token, effectActionId, method: 'POST', path, body: payload,
+                            privateKey: fixture.keyPair.secretKey }) })).statusCode;
+                    }
+                    return answers;
+                };
+                // A plain Run has no key to hand over, so an allowed commit answers 422.
+                const all = { get: 200, 'child get': 200, census: 200, steps: 200, 'child steps': 200, commit: 422 };
+                const none = { get: 401, 'child get': 401, census: 401, steps: 401, 'child steps': 401, commit: 401 };
+                expect({ own: await store(ownRunId), earlier: await store(earlierRunId), other: await store(otherRunId),
+                    unconfirmed: { own: await store(ownRunId, unconfirmedRun), other: await store(otherRunId, unconfirmedRun) } })
+                    .toEqual(accessClass === 'full' ? { own: all, earlier: all, other: all, unconfirmed: { own: all, other: all } }
+                        : { own: all, earlier: { ...all, commit: 401 }, other: none, unconfirmed: { own: all, other: none } });
                 if (accessClass === 'full') return;
                 expect((await mint(source, other)).statusCode).toBe(400);
                 expect((await mint(undefined, other)).statusCode).toBe(400);
@@ -5859,6 +5908,7 @@ describe("external Action execution authorization", () => {
 
                 const runId = crypto.randomUUID();
                 const discussionId = crypto.randomUUID();
+                const sourceRunId = crypto.randomUUID();
                 const inputs = {
                     [WORKFLOW_RUN_START_ACTION_ID_V1]: { runId, origin: { kind: 'discussion', discussion: { serverId: homeId, discussionId },
                         addressingMessageId: crypto.randomUUID() }, source: { kind: 'inline', definition: {
@@ -5879,7 +5929,7 @@ describe("external Action execution authorization", () => {
                 const envelope = sealExternalActionRequestV2({ writePolicy: 'invocation', binding, input, material, randomBytes,
                     projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 });
                 const workflowRequesterConfirmation = actionId === WORKFLOW_RUN_START_ACTION_ID_V1
-                    ? { runId, inputDigest: computeActionInputApprovalDigestV1(actionId, input), stepActionIds: [], discussionId,
+                    ? { runId, inputDigest: computeActionInputApprovalDigestV1(actionId, input), stepActionIds: [], discussionId, sourceRunId,
                         requesterDisclosure: { custodianAccountId: fixture.account.id, effectiveAccessClass: 'restricted' } }
                     : undefined;
                 const bearer = await shared.signInFor(requester.accountId, 'app');
@@ -5916,6 +5966,15 @@ describe("external Action execution authorization", () => {
                     expect({ named: await read(discussionId), other: await read(crypto.randomUUID()),
                         renamed: (await app.inject({ method: 'POST', url: mintUrl, headers: sign('POST', mintUrl, renamed), payload: renamed })).statusCode })
                         .toEqual({ named: 404, other: 401, renamed: 401 });
+                    const readRun = async (id: string) => {
+                        const url = '/v3/automations/runs/workflow-storage';
+                        const payload = { operation: 'get', runId: id, publisherMachineId: machineId };
+                        return (await app.inject({ method: 'POST', url, payload, headers: machineHeaders({ authorizationToken: authorization.token,
+                            effectActionId: actionId, method: 'POST', path: url, body: payload, privateKey: fixture.keyPair.secretKey }) })).statusCode;
+                    };
+                    // None of these Runs exists here: an allowed read finds nothing, a refused one isn't looked up.
+                    expect({ own: await readRun(runId), source: await readRun(sourceRunId), other: await readRun(crypto.randomUUID()) })
+                        .toEqual({ own: 404, source: 404, other: 401 });
                     const recipient = (await inTx(tx => readCurrentAccountResourceRecipientsInTx(tx, [requester.accountId]))).get(requester.accountId)?.recipient;
                     if (!recipient) throw new Error('Expected the requester’s current public key');
                     const dataKey = randomBytes(32);
@@ -8112,6 +8171,25 @@ describe("external Action execution authorization", () => {
                 expect(started.json()).toMatchObject({ binding: { restrictedSessionSpawnCodec: true, restrictedTarget: true } });
                 const agent = (await shared.mint(spawnAction, shared.spawnInput, { agent: true })).response;
                 expect(agent.json()).toMatchObject({ code: 'pq_account_foreign_machine' });
+            } finally { await app.close(); }
+        });
+
+        it.each(['own Machine', 'shared Machine'] as const)('gives an encrypted Account’s Agent on its %s no Workflow start on another person’s computer', async host => {
+            const { app, ...shared } = await sharedFullMachine('plain', 'team');
+            try {
+                await shared.registerInstallationKey();
+                await shared.startAgentSession(host);
+                const startAs = async (options: Parameters<typeof shared.mint>[2]) => {
+                    const input = getActionSpec('workflow.run.start').inputSchema.parse({ runId: crypto.randomUUID(), source: { kind: 'inline',
+                        definition: { version: 1, defaults: {}, inputs: [], blocks: [{ kind: 'action', id: 'list', actionId: 'session.list', input: {} }] } } });
+                    return (await shared.mint('workflow.run.start', input, options)).response.json();
+                };
+                // Restricted access: only a start the person confirmed names its Run, so nothing else gets one.
+                expect(await startAs({ agent: true })).toMatchObject({ code: 'pq_account_foreign_machine' });
+                expect(await startAs({ signIn: 'own CLI' })).toMatchObject({ code: 'pq_account_foreign_machine' });
+                await db.machine.update({ where: { id: shared.machineId }, data: { accessClass: 'restricted' } });
+                expect(await startAs({ agent: true })).toMatchObject({ code: 'target_unavailable' });
+                expect(await startAs({ signIn: 'own CLI' })).toMatchObject({ code: 'target_unavailable' });
             } finally { await app.close(); }
         });
 

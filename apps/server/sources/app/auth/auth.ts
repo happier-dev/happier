@@ -33,7 +33,7 @@ import { projectDeploymentNativeAdmissionV1,
 import { isDeploymentDomainChildActionIdV1, isDeploymentChildRootActionIdV1, isDeploymentBackupActionIdV1 } from '@happier-dev/protocol';
 import { TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { projectPresentSessionSpawnFirstInputCreationTagV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
-import { ACTION_INVOKE_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, SESSION_HANDOFF_ACTION_ID_V1, SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, SESSION_HANDOFF_ACTION_ID_V1, SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { isDeploymentBackupReadActionIdV1, isDeploymentApprovalMetadataPreparationActionIdV1, isDeploymentControllerSetActionIdV1,
     isDeploymentBackupEvidenceActionIdV1,
     DEPLOYMENT_ENVIRONMENT_MOVE_TO_REPOSITORY_ACTION_ID_V1, DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1,
@@ -103,7 +103,8 @@ import { projectExternalActionSessionPluginChildV1, projectExternalActionProject
 import { readExternalActionBindingAuthority, verifyExternalActionMachineRequestV1, type HandoffFiniteCarrierClaimV1Schema, type OwnedHandoffFiniteCarrierClaimV1Schema } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { RPC_METHODS as HANDOFF_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { readRestrictedTargetForAccountCustody, resolveEffectiveMachineAccessClassInTx, resolveMachineAdmission } from '@/app/machines/machineAccess';
-import { bindExternalActionExecutionAuthorizationHttpPathV1, isRestrictedWorkflowStartBindingV1, isScopedDetachedRunBindingV1, isScopedReviewStartBindingV1, type ExternalActionHandoffWorkspaceTargetAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { readWorkflowStartRunsV1 } from '@happier-dev/protocol/workflows/actionsV1';
+import { bindExternalActionExecutionAuthorizationHttpPathV1, isRestrictedWorkflowStartBindingV1, readsOnlyNamedContentV1, isScopedDetachedRunBindingV1, isScopedReviewStartBindingV1, type ExternalActionHandoffWorkspaceTargetAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { prepareSessionHandoffFiniteCarrier } from '@/app/machines/peer/mediation/prepareSessionHandoffFiniteCarrier';
 import { hasAdmittedExternalActionHandoffScope, projectExternalActionHandoffWorkspaceTargetAdmission, readAdmittedExternalActionHandoffMachineInTx, readAdmittedExternalActionHandoffPeerInTx } from './externalActionHandoffAdmission';
 import { projectWorkspaceSyncAdmissionInputV1, type WorkspaceSyncAdmissionInputV1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -1103,6 +1104,12 @@ class AuthModule {
             ...(selection?.fullRequesterStart ? { fullRequesterStart: true as const } : {}),
             ...(selection?.restrictedWorkflowStart ? { restrictedWorkflowStart: true as const } : {}) };
         const workflowRequesterConfirmation = context.workflowRequesterConfirmation;
+        // The Home reads a plain start itself. An encrypted one is sealed to the computer, so there the person's client names its Runs.
+        const workflowStartRuns = input.actionId === WORKFLOW_RUN_START_ACTION_ID_V1
+            && readsOnlyNamedContentV1({ ...bindingIdentity, accountId: input.accountId })
+            ? context.requestEnvelope?.v === 1 ? readWorkflowStartRunsV1(context.requestEnvelope.input)
+                : workflowRequesterConfirmation && { runId: workflowRequesterConfirmation.runId, sourceRunId: workflowRequesterConfirmation.sourceRunId }
+            : undefined;
         const requesterBinding = input.requesterOperationRead
             ? ExternalActionExecutionAuthorizationBindingV1Schema.safeParse({ ...input, ...bindingIdentity }) : undefined;
         if (requesterBinding?.success === false) throw refuse('binding_shape', 'invalid_envelope', { cause: requesterBinding.error });
@@ -1469,6 +1476,7 @@ class AuthModule {
             ...(verifiedPresentSessionInput ? { verifiedPresentSessionInput: true } : {}),
             ...(verifiedPresentSessionSpawnCreationTag ? { verifiedPresentSessionSpawnCreationTag } : {}),
             ...(workflowRequesterConfirmation ? { workflowRequesterConfirmation } : {}),
+            ...(workflowStartRuns ? { workflowStartRuns } : {}),
             ...(contributedActionId ? { contributedActionId } : {}),
             ...(designBuildArtifactId === undefined ? {} : { designBuildArtifactId }),
             ...(reviewCommentPublicationSelection ? { reviewCommentPublicationSelection } : {}),

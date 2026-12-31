@@ -54,7 +54,7 @@ import { MachineServiceLogsResourceContinuationV1Schema, MachineServiceLogsGener
 import { AccessibleMachineAccessV1Schema, MachineAccessClassV1Schema, MachineCustodianV1Schema, MachineAccessRoleV1Schema, MachineOfflineAvailabilityDiagnosticV1Schema, SocketRpcMachineAdmissionContextV1Schema } from '../machines/machineAccessV1.js';
 import { ENCRYPTED_DATA_KEY_OTHER_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '../crypto/encryptedDataKeyEnvelopeFormatV1.js';
 import { MachineInstallationIdentifierSchema, MachineInstallationProofV1Schema, MachineInstallationPublicIdentityV1Schema, MachineInstallationPublicKeySchema, MachineInstallationRecipientPublicationV1Schema, MachineInstallationXWingKeySignatureV1Schema, MachineInstallationXWingPublicKeySchema } from '../machines/identity/installationKeySchemas.js';
-import { WorkflowDirectRunAdmissionIdV1Schema } from '../workflows/workflowIdsV1.js';
+import { WorkflowDirectRunAdmissionIdV1Schema, WorkflowRunIdV1Schema } from '../workflows/workflowIdsV1.js';
 import { WorkflowRunStartRequestV1Schema, readWorkflowFullReplayRequestV1 } from '../workflows/actionsV1.js';
 import { WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID } from './workflowTriggerActionIds.js';
 export { MachineNpmProfileAdmissionResponseV1Schema as ExternalActionMachineNpmProfileAdmissionResponseV1Schema } from '../machines/machineAccessV1.js';
@@ -2024,10 +2024,17 @@ const WorkflowRequesterConfirmationV1Schema = lazyZodSchema(() => z.strictObject
   stepActionIds: z.optional(z.array(ExternalActionActionIdV1Schema)),
   /** The Discussion a Restricted Run answers on another person's computer. The Run reads no other one. */
   discussionId: z.optional(DiscussionIdSchema),
+  /** The earlier Run an encrypted start of that kind repeats. The Home reads a plain start itself. */
+  sourceRunId: z.optional(WorkflowRunIdV1Schema),
   requesterDisclosure: z.strictObject({
     custodianAccountId: ExternalActionTargetIdV1Schema,
     effectiveAccessClass: MachineAccessClassV1Schema,
   }),
+}));
+
+const WorkflowStartRunsV1Schema = lazyZodSchema(() => z.strictObject({
+  runId: WorkflowDirectRunAdmissionIdV1Schema,
+  sourceRunId: z.optional(WorkflowRunIdV1Schema),
 }));
 
 function requiresWorkflowRequesterConfirmationV1(binding: Readonly<{
@@ -2039,8 +2046,8 @@ function requiresWorkflowRequesterConfirmationV1(binding: Readonly<{
     && !binding.sessionActionOrigin && !binding.workflowActionOrigin && !binding.managedContinuation;
 }
 
-/** A Restricted Run on another person's computer reads the Discussion its signed start names, and no other. */
-export function readsOnlyNamedRunDiscussionV1(binding: Readonly<{
+/** A Restricted Run on another person's computer reads the Discussion and the Runs its signed start names, and no other. */
+export function readsOnlyNamedContentV1(binding: Readonly<{
   restrictedTarget?: true; accountId: string; custodianAccountId: string }>): boolean {
   return binding.restrictedTarget === true && binding.accountId !== binding.custodianAccountId;
 }
@@ -2179,6 +2186,8 @@ const externalActionExecutionAuthorizationRoutingShapeV1 = () => ({
     sessionActionSource: z.optional(ExternalActionSessionSourceV1Schema),
     workflowActionOrigin: z.optional(ExternalActionWorkflowOriginV1Schema),
     workflowRequesterConfirmation: z.optional(WorkflowRequesterConfirmationV1Schema),
+    /** Home names the Runs a Restricted start on another person's computer may use: its own, and the one it repeats to read. */
+    workflowStartRuns: z.optional(WorkflowStartRunsV1Schema),
     pendingResetStartAdmission: z.optional(ExternalActionPendingResetStartAdmissionV1Schema),
     approvalDecisionAdmission: z.optional(ExternalActionApprovalDecisionAdmissionV1Schema),
     deploymentReadAdmission: z.optional(DeploymentReadAdmissionV1Schema),
@@ -2329,9 +2338,10 @@ export const ExternalActionExecutionAuthorizationBindingV1Schema = lazyZodSchema
     context.addIssue({ code: 'custom', path: ['workflowRequesterConfirmation', 'brokerRental'],
       message: 'A rented installation accepts only its exact Restricted Workflow start' });
   }
-  if (value.workflowRequesterConfirmation?.discussionId !== undefined && !readsOnlyNamedRunDiscussionV1(value)) {
-    context.addIssue({ code: 'custom', path: ['workflowRequesterConfirmation', 'discussionId'],
-      message: 'Only a Restricted Workflow start on another person\'s computer names the Discussion it answers' });
+  const { discussionId, sourceRunId } = value.workflowRequesterConfirmation ?? {};
+  if ((discussionId !== undefined || sourceRunId !== undefined) && !readsOnlyNamedContentV1(value)) {
+    context.addIssue({ code: 'custom', path: ['workflowRequesterConfirmation'],
+      message: 'Only a Restricted Workflow start on another person\'s computer names the Discussion and the Run it reads' });
   }
   if (value.workflowRequesterConfirmation && (!requiresWorkflowRequesterConfirmationV1(value, value.workflowRequesterConfirmation.runId)
     || !('authentication' in value) || !value.restrictedWorkflowStart && value.authentication.kind !== 'account'

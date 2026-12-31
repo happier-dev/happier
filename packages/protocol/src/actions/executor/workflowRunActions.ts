@@ -101,7 +101,7 @@ import { TEST_INBOX_CODE_READ_ACTION_ID_V1 } from '../projectActionIdsV1.js';
 import { isWorkflowExecutionRunStartAndWaitV1 } from '../../workflows/workflowActionOutputRefusalV1.js';
 import { isHomeAdmittedPresentUserHostInvocation, isPresentUserHostInvocation, readApprovalReplayAskingSessionV1, resolveHostStampedAuthority } from '../invocationAuthority.js';
 import { isHomeKeptRunStartV1 } from '../externalActionBindingAuthority.js';
-import { isRestrictedWorkflowStartBindingV1 } from '../externalActionApi.js';
+import { isRestrictedWorkflowStartBindingV1, readsOnlyNamedContentV1 } from '../externalActionApi.js';
 import { isExternalRestrictedApprovalProfileIdV1 } from '../approvalProfiles.js';
 import { readPersonsYesV1 } from '../actionApprovalPolicy.js';
 import { computeActionInputApprovalDigestV1 } from '../decisionAuthority.js';
@@ -3056,7 +3056,10 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       }
       const missing = await missingAgents?.install(context.signal);
       if (missing) throw workflowError(missing.code, missing);
-      if (replaySource) await prepareRunRecipients(replayRequest!.runId, replaySource.enc,
+      // A Restricted start on another person's computer reads its own Run and the one it repeats, and changes no other.
+      const rootBinding = context.externalActionExecutionAuthorization?.binding;
+      const readsNamedRuns = rootBinding !== undefined && readsOnlyNamedContentV1(rootBinding);
+      if (replaySource && !readsNamedRuns) await prepareRunRecipients(replayRequest!.runId, replaySource.enc,
         replaySource.snapshot.keyCensus, () => replaySource.accepted.visibleTeamId, context.signal);
       let accepted = snapshot;
       if (accepted.origin && !accepted.origin.authenticatedStarterV1
@@ -3113,7 +3116,8 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       if (!testStep && isMorningDigestWorkflowV1(accepted.authoredDefinition)) {
         const signal = args.context.signal;
         const morningDigestSpan = await readMorningDigestAdmissionSpanV1({
-          accountId, runId: input.runId, scope: { origin: 'direct', sourceArtifactId },
+          // Without the list of earlier Runs, the digest covers its usual period.
+          accountId, runId: input.runId, scope: { origin: 'direct', sourceArtifactId: readsNamedRuns ? null : sourceArtifactId },
           readPage: async request => deps.storage.execute({ operation: 'list', request,
             pageByteLimit: EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES }, signal ? { signal } : {}),
           isDigest: async runId => {

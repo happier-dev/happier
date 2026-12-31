@@ -505,7 +505,7 @@ it.each([
   const runId = '3dd1f1f0-6d5a-4f0c-9d62-0f3f7a1c2b3d';
   const targetMachine = { kind: 'machine', machineId: 'alice-machine' } as const;
   const input = { runId, ...(runDiscussion ? { origin: { kind: 'discussion', discussion: { serverId: homeIdentityId, discussionId },
-      addressingMessageId: 'question' } } : {}),
+      addressingMessageId: 'question' }, testSelection: { kind: 'failed_in_run', runId: 'earlier-run' } } : {}),
     ...('namedSession' in row ? { inputs: { sessionId: 'named-guest-session' } } : {}),
     source: { kind: 'inline', definition: { version: 1, inputs: [], defaults: {}, blocks: [{
     kind: 'step', id: 'check', document: { text: 'Read the project', references: [], attachments: [] },
@@ -558,6 +558,7 @@ it.each([
   const { executionAuthorization } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(target.readReceived());
   if (!executionAuthorization) throw new Error('Expected the delivered Workflow authorization');
   expect(executionAuthorization.binding.workflowRequesterConfirmation?.discussionId).toBe(runDiscussion ? discussionId : undefined);
+  expect(executionAuthorization.binding.workflowRequesterConfirmation?.sourceRunId).toBe(runDiscussion ? 'earlier-run' : undefined);
   const opener = { authorization: executionAuthorization, includeInvocation: true, installationXWing: receiver.opener,
     machineId: 'alice-machine', installationId: 'alice-installation', serverIdentityId: homeIdentityId };
   const restricted = accessClass === 'restricted' ? await openManagedControllerActionCodecV1(opener) : undefined;

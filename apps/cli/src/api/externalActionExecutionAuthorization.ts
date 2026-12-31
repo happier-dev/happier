@@ -26,7 +26,7 @@ import { INTERNAL_TASK_LIST_ACTION_ID_V1, INTERNAL_TASK_READ_ACTION_ID_V1, TRIAG
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { PULL_REQUEST_REVIEW_TRIAGE_ACTION_IDS } from '@happier-dev/protocol/workflows/workflowEffectActionIdsV1';
 import { ACTION_INVOKE_ACTION_ID_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, SESSION_RUNTIME_REFRESH_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, isKeptRunContinuationActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
-import { WorkflowRunStartRequestV1Schema, projectWorkflowRequesterConfirmationInputV1, readWorkflowFullReplayRequestV1, readWorkflowRunMaterializationSourceV1, readWorkflowStartSourceRunIdV1 } from '@happier-dev/protocol/workflows/actionsV1';
+import { WorkflowRunStartRequestV1Schema, projectWorkflowRequesterConfirmationInputV1, readWorkflowFullReplayRequestV1, readWorkflowRunMaterializationSourceV1, readWorkflowRunStartSourceRunIdV1, readWorkflowStartSourceRunIdV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { readRestrictedWorkflowActionRefusalV1, readRestrictedWorkflowRunStepActionIdsV1, readWorkflowRunApprovalProfileIdsV1, readWorkflowRunLaunchSelectionsV1, readWorkflowRunSignInNeedsV1 } from '@happier-dev/protocol/workflows/workflowRunLaunchProfilesV1';
 import { projectRunStartEnvironmentSelectorV1, sealWorkflowStartEnvironmentsV1, withWorkflowRunPermissionDefaultsV1, type RunStartEnvironmentV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import { readWorkflowRunNamedSessionIdsV1, readWorkflowRunSavedSourcesV1 } from '@happier-dev/protocol/workflows/workflowRunSourcesV1';
@@ -2340,6 +2340,7 @@ async function prepareOriginalAccountAction(
   }) | undefined;
   let restrictedWorkflowStepActionIds: readonly string[] | undefined;
   let runDiscussionId: string | undefined;
+  let sourceRunId: string | undefined;
   let replaySourceKey: NonNullable<Parameters<typeof sealManagedControllerActionCodecV1>[0]['restrictedWorkflowBirth']>['replaySourceKey'];
   if (scopedWorkflowRequest?.success && machine?.access) {
     const choices = { request: scopedWorkflowRequest.data, savedSources: scopedWorkflowSources ?? [] };
@@ -2386,6 +2387,7 @@ async function prepareOriginalAccountAction(
       if (restrictedWorkflow && !fullReplay) restrictedWorkflowStepActionIds = readRestrictedWorkflowRunStepActionIdsV1(choices);
       if (restrictedWorkflow && !restrictedWorkflowStepActionIds) return fail('content_unavailable');
       runDiscussionId = restrictedWorkflow && foreign ? choices.request.origin?.discussion.discussionId ?? runDiscussionId : undefined;
+      sourceRunId = restrictedWorkflow && foreign && mode.mode === 'e2ee' ? readWorkflowRunStartSourceRunIdV1(choices.request) : undefined;
       if (namedSessionIds.length) return { ...fail('requester_account_material_unavailable'),
         error: 'Start this Workflow from the App to use its named Sessions on this computer.' };
       const sessionStartRules = fullGuestWorkflow ? await (async () => {
@@ -3096,6 +3098,7 @@ async function prepareOriginalAccountAction(
       ...confirmedWorkflowInput,
       ...(restrictedWorkflowStepActionIds ? { stepActionIds: [...restrictedWorkflowStepActionIds] } : {}),
       ...(runDiscussionId !== undefined ? { discussionId: runDiscussionId } : {}),
+      ...(sourceRunId !== undefined ? { sourceRunId } : {}),
       requesterDisclosure: { custodianAccountId, effectiveAccessClass: restrictedWorkflow ? 'restricted' as const : 'full' as const },
     } : undefined;
     const refuseGuestAdmission = (issuerPhase: string) => ({

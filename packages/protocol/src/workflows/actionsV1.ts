@@ -314,6 +314,20 @@ export function readWorkflowStartSourceRunIdV1(source: z.infer<typeof WorkflowRu
     : undefined;
 }
 
+/** The one earlier Run a start reads: the Run it repeats, or the Run whose failed tests it runs again. */
+export function readWorkflowRunStartSourceRunIdV1(request: Pick<WorkflowRunStartRequestV1, 'source' | 'testSelection'>): string | undefined {
+  return readWorkflowStartSourceRunIdV1(request.source)
+    ?? (request.testSelection?.kind === 'failed_in_run' ? request.testSelection.runId : undefined);
+}
+
+/** The Runs a readable start names: its own, and the one it repeats. */
+export function readWorkflowStartRunsV1(input: unknown): Readonly<{ runId: string; sourceRunId?: string }> | undefined {
+  const start = WorkflowRunStartRequestV1Schema.safeParse(input);
+  if (!start.success) return undefined;
+  const sourceRunId = readWorkflowRunStartSourceRunIdV1(start.data);
+  return { runId: start.data.runId, ...(sourceRunId === undefined ? {} : { sourceRunId }) };
+}
+
 type WorkflowSourceIdentity = Readonly<{
   kind: string;
   definitionId?: string;
