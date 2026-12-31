@@ -56,6 +56,9 @@ export const PluginDeclarativeCountedGroupsNodeV1Schema = lazyZodSchema(() => {
     data: PluginDeclarativeDataSourceV1Schema, rows: path,
     name: textField, count: z.strictObject({ path, type: z.literal('number') }),
     example: z.optional(textField), state: textField,
+    sourceName: z.optional(z.string().check(z.trim(), z.minLength(1))),
+    reading: z.optional(z.literal(true)),
+    requestId: z.optional(textField),
   });
 });
 export type PluginDeclarativeCountedGroupsNodeV1 = z.infer<typeof PluginDeclarativeCountedGroupsNodeV1Schema>;
@@ -72,7 +75,7 @@ export const PLUGIN_DECLARATIVE_DATA_NODE_V1_KINDS = Object.freeze(
   Object.keys(dataNodeSchemas) as PluginDeclarativeDataNodeV1['kind'][],
 );
 
-const countedGroupFields = ['name', 'count', 'example', 'state'] as const;
+const countedGroupFields = ['name', 'count', 'example', 'state', 'requestId'] as const;
 
 /** Messages describe the declared contract and group position without including submitted values. */
 export class PluginDeclarativeCountedGroupsError extends Error {}
@@ -110,8 +113,9 @@ export function excludePluginDeclarativeDataFieldsV1(
   }
   if (node.kind === 'countedGroups') {
     if (isExcluded(node.name) || isExcluded(node.count) || isExcluded(node.state)) return null;
-    const { example, ...groups } = node;
-    return example && isExcluded(example) ? groups : node;
+    const { example, requestId, ...groups } = node;
+    return { ...groups, ...(example && !isExcluded(example) ? { example } : {}),
+      ...(requestId && !isExcluded(requestId) ? { requestId } : {}) };
   }
   const { mark, ...table } = node;
   const columns = node.columns.filter((column) => !isExcluded(column.field));
@@ -125,12 +129,17 @@ function schemaAt(root: PluginJsonSchemaV2, path: readonly string[]): PluginJson
   return schema;
 }
 
-export function readPluginDeclarativeDataFieldV1(value: unknown, field: PluginDeclarativeDataFieldV1): string | number | boolean {
+function readPluginDeclarativeDataPathV1(value: unknown, path: readonly string[]): unknown {
   let current = value;
-  for (const key of field.path) {
-    if (!current || typeof current !== 'object' || Array.isArray(current) || !Object.prototype.hasOwnProperty.call(current, key)) throw new Error('declarative_data_field_invalid');
+  for (const key of path) {
+    if (!current || typeof current !== 'object' || Array.isArray(current) || !Object.hasOwn(current, key)) return undefined;
     current = (current as Readonly<Record<string, unknown>>)[key];
   }
+  return current;
+}
+
+export function readPluginDeclarativeDataFieldV1(value: unknown, field: PluginDeclarativeDataFieldV1): string | number | boolean {
+  const current = readPluginDeclarativeDataPathV1(value, field.path);
   if (typeof current !== field.type || (typeof current === 'number' && !Number.isFinite(current))) throw new Error('declarative_data_field_invalid');
   return current as string | number | boolean;
 }
@@ -198,6 +207,17 @@ export function validatePluginDeclarativeDataNodeV1(node: PluginDeclarativeDataN
   }
 }
 
+/** An unmapped row has no question link. */
+export function readPluginDeclarativeCountedGroupRequestIdV1(node: PluginDeclarativeCountedGroupsNodeV1, row: unknown): string | undefined {
+  if (!node.requestId) return undefined;
+  const id = readPluginDeclarativeDataPathV1(row, node.requestId.path);
+  if (id === undefined) return undefined;
+  if (typeof id !== 'string' || id.length === 0 || id.trim() !== id) {
+    throw new PluginDeclarativeCountedGroupsError('A countedGroups requestId must be a non-empty question request ID.');
+  }
+  return id;
+}
+
 function validateCountedGroupRows(node: PluginDeclarativeCountedGroupsNodeV1, value: unknown): void {
   let rows: readonly unknown[];
   try { rows = readPluginDeclarativeDataRowsV1(value, node.rows); }
@@ -206,6 +226,10 @@ function validateCountedGroupRows(node: PluginDeclarativeCountedGroupsNodeV1, va
     for (const key of countedGroupFields) {
       const field = node[key];
       if (!field) continue;
+      if (key === 'requestId') {
+        readPluginDeclarativeCountedGroupRequestIdV1(node, row);
+        continue;
+      }
       let scalar: string | number | boolean | undefined;
       try { scalar = readPluginDeclarativeDataFieldV1(row, field); }
       catch { /* Missing and mistyped values use the same repair message. */ }
@@ -237,9 +261,9 @@ export function freezePluginDeclarativeDataNodeV1(node: PluginDeclarativeDataNod
   }
   const rows = readPluginDeclarativeDataRowsV1(value, node.rows);
   if (node.kind === 'countedGroups') {
-    const { example } = node;
+    const { example, requestId: _requestId, ...groups } = node;
     return {
-      ...node, rows: [],
+      ...groups, rows: [],
       data: { kind: 'value', value: rows.map(row => ({
         name: readPluginDeclarativeDataFieldV1(row, node.name),
         count: readPluginDeclarativeDataFieldV1(row, node.count),

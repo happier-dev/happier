@@ -8,7 +8,7 @@ import { StackedSeriesChart, type StackedSeriesPlot } from '../presentation/data
 import { createHappierSeriesCategoryPoint, type HappierSeriesPoint } from '../presentation/data/dataModel.js';
 import { HappierDataMetric } from '../presentation/data/Metric.js';
 import { HappierDataRows, HappierDataTable } from '../presentation/data/DataRows.js';
-import { HappierCountedGroups, type HappierCountedGroupsWords } from '../presentation/data/CountedGroups.js';
+import { HappierCountedGroups, type HappierCountedGroupRequest, type HappierCountedGroupsWords } from '../presentation/data/CountedGroups.js';
 import { HappierHeading, HappierMetadata } from '../presentation/content/Foundation.js';
 import { HAPPIER_STATE_LINE_METRICS, HappierInfoState, HappierInfoTile, HappierStateLine } from '../presentation/state/InfoState.js';
 import { HappierList, HappierListItem, HappierListSection } from '../presentation/collection/List.js';
@@ -207,6 +207,10 @@ export type DeclarativeTablePaging = Readonly<{
 }>;
 
 export type DeclarativeNodeRenderContext = Readonly<{
+    resolveCountedGroupRequest?: (
+        node: Extract<PluginDeclarativeNodeV2, { kind: 'countedGroups' }>,
+        row: unknown,
+    ) => HappierCountedGroupRequest | undefined;
     tablePaging?: DeclarativeTablePaging;
     host: DeclarativeRenderingHost;
     presentationTheme: HappierUiTheme;
@@ -555,10 +559,17 @@ function renderParsedDeclarativeData(
         if (node.kind === 'countedGroups') {
             return <HappierCountedGroups key={key} testID={testID} theme={theme} label={context.localize(node.label)}
                 words={context.host.countedGroupsWords} width={context.widgetPresentation?.geometry?.width}
-                groups={rows.map((row) => ({ name: String(readPluginDeclarativeDataFieldV1(row, node.name)),
-                    count: Number(readPluginDeclarativeDataFieldV1(row, node.count)),
-                    ...(node.example ? { example: String(readPluginDeclarativeDataFieldV1(row, node.example)) } : {}),
-                    state: readPluginDeclarativeDataFieldV1(row, node.state) as PluginDeclarativeCountedGroupStateV1 }))} />;
+                sourceName={node.sourceName} reading={node.reading}
+                groups={rows.map((row) => {
+                    const request = context.resolveCountedGroupRequest?.(node, row);
+                    return {
+                        name: String(readPluginDeclarativeDataFieldV1(row, node.name)),
+                        count: Number(readPluginDeclarativeDataFieldV1(row, node.count)),
+                        ...(node.example ? { example: String(readPluginDeclarativeDataFieldV1(row, node.example)) } : {}),
+                        state: readPluginDeclarativeDataFieldV1(row, node.state) as PluginDeclarativeCountedGroupStateV1,
+                        ...(request ? { request } : {}),
+                    };
+                })} />;
         }
         const cells = rows.map((row) => node.columns.map((column) => readPluginDeclarativeDataFieldV1(row, column.field)));
         const shared = { ...collection!, rows: cells,

@@ -17,11 +17,19 @@ import { HAPPIER_DATA_METRICS, useHappierDataTextStyles } from './dataText.js';
 /** How far a group is; the declarative renderer hands in the declared state, so its type holds the two together. */
 export type HappierCountedGroupState = 'known' | 'needsYou' | 'asks';
 
+export type HappierCountedGroupRequestState = 'pending' | 'answered' | 'denied' | 'canceled' | 'unavailable';
+
+export type HappierCountedGroupRequest = Readonly<{
+  id: string;
+  state: HappierCountedGroupRequestState;
+}>;
+
 export type HappierCountedGroup = Readonly<{
   name: string;
   count: number;
   example?: string;
   state: HappierCountedGroupState;
+  request?: HappierCountedGroupRequest;
 }>;
 
 /** The host's words; amounts arrive already written in the reader's locale. */
@@ -38,6 +46,9 @@ export type HappierCountedGroupsProps = Readonly<{
   /** The collection's name, for assistive technology; the frame's title names it on screen. */
   label: string;
   groups: readonly HappierCountedGroup[];
+  /** A source the author reports having read. */
+  sourceName?: string;
+  reading?: true;
   words: HappierCountedGroupsWords;
   /** The body's width when its frame already knows it, so the first paint has the right columns. */
   width?: number;

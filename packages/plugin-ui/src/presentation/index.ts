@@ -136,3 +136,5 @@ export {
   type HappierMediaGridLine,
   type HappierMediaGridSection,
 } from './collection/MediaGrid.js';
+
+export type { HappierCountedGroupRequestState } from './data/CountedGroups.js';

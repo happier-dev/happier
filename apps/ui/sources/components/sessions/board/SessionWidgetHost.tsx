@@ -880,6 +880,7 @@ const SessionWidgetHostMemo = React.memo(function SessionWidgetHostInner(props: 
                         testID={`${testID}-declarative`}
                         document={state.item.source.document}
                         snapshot={state.item.snapshot !== undefined}
+                        session={{ sessionId: props.sessionId, serverId: props.serverId }}
                         declaredHeight={state.item.height.mode === 'auto' && props.heightBounds
                             ? resolveSessionBoardItemHeight({ height: state.item.height, bounds: props.heightBounds }).height : undefined}
                         // A preview is inert: it renders the same native content with no

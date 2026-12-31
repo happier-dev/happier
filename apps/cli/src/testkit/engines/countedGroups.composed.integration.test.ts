@@ -3,9 +3,17 @@ import { CallToolResultSchema } from '@modelcontextprotocol/core';
 import { expect, it, vi } from 'vitest';
 import { FeaturesResponseSchema } from '@happier-dev/protocol';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { ACTION_IDS } from '@happier-dev/protocol/actions/actionIds';
+import { normalizeSessionSurfaceDeclarativeDocumentV1 } from '@happier-dev/protocol/sessions/board';
+import { projectWidgetSnapshotPreviewV1 } from '@happier-dev/protocol/widgets';
+import { V2SessionByIdResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
+import { SessionNeedsYouRaiseOutputV1Schema } from '@happier-dev/protocol/sessions/permissions/v1';
+import { AgentStateSchema } from '@happier-dev/session-core/state';
 import { SessionBoardGetResultV1Schema, SessionBoardMutationActionResultV1Schema } from '@happier-dev/protocol/sessions/board/actions';
 
+import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { createHappierMcpServer } from '@/mcp/createHappierMcpServer';
+import { readSessionAgentState } from '@/session/actions/cliActionDeps/sessionStateReaders';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { openSessionStoredContent } from '@/session/transport/encryption/sessionStoredContentCodec';
 import { createProtectedFirstInputHomeHarness } from '@/testkit/backends/protectedFirstInputHome.composed.testkit';
@@ -23,6 +31,11 @@ import {
 import { db } from '../../../../server/sources/storage/db';
 import { decodeStoredContent } from '../../../../server/sources/storage/storedContent';
 
+import {
+  readSessionBoardCountedGroupRequestIds,
+  readSessionBoardCountedGroupRequestStates,
+} from '../../../../ui/sources/components/sessions/board/sessionBoardCountedGroupRequests';
+
 import { withClaudeEngine } from './claude';
 import { withCodexEngine } from './codex';
 import { openSession, type CloudHome } from './host';
@@ -32,6 +45,7 @@ import claudeQuestion from './recordings/claude-question.conversation.json';
 type CloudHomeSession = Awaited<ReturnType<CloudHome['createSession']>>;
 
 const title = 'Survey response groups';
+const sourceName = 'Customer appointment survey';
 const prompt = 'Summarize the survey responses, then ask for my choice.';
 const itemId = 'survey-groups';
 const textFallback = 'The survey groups are ready to review.';
@@ -42,12 +56,15 @@ const groups = [
   { name: 'Booking questions', count: 8, example: 'Asked about reminder options', state: 'asks' },
 ];
 
-function itemWithState(state: string) {
+function itemWithState(state: string, context?: { reading: true } | { sourceName: string }, requestId?: string) {
   return {
     v: 1, title, frame: 'card', height: { mode: 'auto', fallback: 'regular' },
     source: { kind: 'declarative', document: { version: 1, root: {
-      kind: 'countedGroups', label: title, rows: [],
-      data: { kind: 'value', value: groups.map(group => group.count === 9 ? { ...group, state } : group) },
+      kind: 'countedGroups', label: title, rows: [], ...context,
+      data: { kind: 'value', value: context && 'reading' in context ? [] : groups.map(group => group.count === 9
+        ? { ...group, state, ...(requestId ? { requestId } : {}) }
+        : group) },
+      ...(requestId ? { requestId: { path: ['requestId'], type: 'string' } } : {}),
       name: { path: ['name'], type: 'string' },
       count: { path: ['count'], type: 'number' },
       example: { path: ['example'], type: 'string' },
@@ -78,7 +95,7 @@ function answer(fixture: CloudHomeSession, id: string, key: string, choice: stri
     { id, approved: true, answers: { [key]: [choice] } }, { verifiedPeerAuthority: 'present_user' });
 }
 
-it('reopens one encrypted counted-groups visual after a person answers a native agent question', async () => {
+it('reopens one encrypted counted-groups visual after its linked question is answered, without a board write', async () => {
   const env = createEnvKeyScope(['HAPPIER_FEATURE_SESSIONS_BOARD__ENABLED', 'HAPPIER_FEATURE_SHARING_SESSION__ENABLED']);
   env.patch({ HAPPIER_FEATURE_SESSIONS_BOARD__ENABLED: '1', HAPPIER_FEATURE_SHARING_SESSION__ENABLED: '1' });
   const home = await createProtectedFirstInputHomeHarness();
@@ -92,7 +109,7 @@ it('reopens one encrypted counted-groups visual after a person answers a native 
     const serverUrl = await app.listen({ port: 0, host: '127.0.0.1' });
     const serverId = 'protected-first-input-home';
 
-    async function walk(engine: SimulatedEngine, ask: (fixture: CloudHomeSession) => Promise<() => Promise<void>>, withTool = true) {
+    async function walk(engine: SimulatedEngine, textOnlyAsk?: (fixture: CloudHomeSession) => Promise<void>) {
       const fixture = await home.createSession(prompt, {
         encrypted: true, enqueueViaAccountHttp: true, loopbackHomeUrl: serverUrl, metadata: { path: engine.cwd },
       });
@@ -111,18 +128,17 @@ it('reopens one encrypted counted-groups visual after a person answers a native 
             getMetadataSnapshot: () => fixture.client.getMetadataSnapshot(),
             getActiveTurnAdmissionWitness: conversation.readActiveTurnAdmissionWitness,
             getStoredContentEncryptionContext: () => fixture.client.getStoredContentEncryptionContext(),
-          }, { credentials: fixture.credentials, happierToolsEnabled: withTool });
+          }, { credentials: fixture.credentials, happierToolsEnabled: !textOnlyAsk });
           const [agentTransport, hostTransport] = InMemoryTransport.createLinkedPair();
           const agent = new Client({ name: 'recorded agent stand-in', version: '1.0.0' });
           try {
             await runtime.mcp.connect(hostTransport);
             await agent.connect(agentTransport);
             const storedItems = () => db.sessionSystemRecord.findMany({ where: { sessionId: fixture.sessionId, kind: 'item.v1' } });
-            if (!withTool) {
+            if (textOnlyAsk) {
               expect((await agent.listTools()).tools.map(tool => tool.name)).not.toContain('action_execute');
               await engine.vendor.say(textFallback);
-              const finish = await ask(fixture);
-              await finish();
+              await textOnlyAsk(fixture);
               await vi.waitFor(async () => {
                 const transcript = (await fixture.readTranscript()).map(row => fixture.openTranscriptContent(row.content));
                 const textAt = transcript.findIndex(content => JSON.stringify(content).includes(textFallback));
@@ -133,49 +149,47 @@ it('reopens one encrypted counted-groups visual after a person answers a native 
               expect(await storedItems()).toEqual([]);
               return;
             }
-            const upsert = async (state: string, expectedItemRevision: string | null, target = itemId) => {
-              const reply = CallToolResultSchema.parse(await agent.callTool({
-                name: 'action_execute',
-                arguments: { actionId: 'session.board.item.upsert', input: {
-                  destination: 'transcript', itemId: target, item: itemWithState(state), expectedItemRevision,
-                } },
-              }));
+            const execute = async (actionId: 'session.board.item.upsert' | 'session.needs_you.raise', input: object) => {
+              const reply = CallToolResultSchema.parse(await agent.callTool({ name: 'action_execute', arguments: { actionId, input } }));
               const content = reply.content.filter(part => part.type === 'text');
               expect(content).toHaveLength(1);
               return { isError: reply.isError ?? false, text: content[0]!.text, payload: JSON.parse(content[0]!.text) as unknown };
             };
-            const created = await upsert('needsYou', null);
-            expect(created.isError, created.text).toBe(false);
-            const initial = SessionBoardMutationActionResultV1Schema.parse(created.payload);
-            expect(initial.result.operation).toBe('upsert_item');
-            if (initial.result.operation !== 'upsert_item') throw new Error('Missing created item revision');
-            const initialRevision = initial.result.itemRevision;
+            const upsert = (state: string, expectedItemRevision: string | null, target = itemId,
+              context?: Parameters<typeof itemWithState>[1], requestId?: string) => execute('session.board.item.upsert', {
+                destination: 'transcript', itemId: target, item: itemWithState(state, context, requestId), expectedItemRevision,
+              });
+            const upserted = (reply: Awaited<ReturnType<typeof upsert>>) => {
+              expect(reply.isError, reply.text).toBe(false);
+              const result = SessionBoardMutationActionResultV1Schema.parse(reply.payload).result;
+              if (result.operation !== 'upsert_item') throw new Error('Missing item revision');
+              return result;
+            };
+            const openStoredItem = (row: Awaited<ReturnType<typeof storedItems>>[number]) => openSessionStoredContent({
+              ...fixture.client.getStoredContentEncryptionContext(), content: decodeStoredContent(row),
+            });
+
+            const reading = upserted(await upsert('needsYou', null, itemId, { reading: true }));
+            expect(openStoredItem((await storedItems())[0]!)).toMatchObject({ source: itemWithState('needsYou', { reading: true }).source });
+            const initial = upserted(await upsert('needsYou', reading.itemRevision, itemId, { sourceName }));
+
+            const raised = await execute('session.needs_you.raise', {
+              mode: 'continue', assumption: 'Use blue until answered', type: 'decision',
+              questions: [{ id: 'color', prompt: 'Which color?', type: 'singleChoice', choices: [
+                { id: 'red', label: 'Red' }, { id: 'blue', label: 'Blue' },
+              ] }],
+            });
+            expect(raised.isError, raised.text).toBe(false);
+            const { requestId } = SessionNeedsYouRaiseOutputV1Schema.parse(raised.payload);
+            const linked = upserted(await upsert('needsYou', initial.itemRevision, itemId, { sourceName }, requestId));
             const beforeAnswer = await storedItems();
             expect(beforeAnswer).toHaveLength(1);
-            expect(openSessionStoredContent({ ...fixture.client.getStoredContentEncryptionContext(),
-              content: decodeStoredContent(beforeAnswer[0]!),
-            })).toMatchObject({ source: itemWithState('needsYou').source });
 
-            const finish = await ask(fixture);
-            expect(await storedItems()).toEqual(beforeAnswer);
-            const changed = await upsert('known', initialRevision);
-            expect(changed.isError, changed.text).toBe(false);
-            const final = SessionBoardMutationActionResultV1Schema.parse(changed.payload);
-            expect(final.result.operation).toBe('upsert_item');
-            if (final.result.operation !== 'upsert_item') throw new Error('Missing updated item revision');
-            expect(final.result.itemRevision).not.toEqual(initialRevision);
-            const afterAnswer = await storedItems();
-            expect(afterAnswer).toHaveLength(1);
-
-            const stale = await upsert('asks', initialRevision);
+            const stale = await upsert('asks', initial.itemRevision);
             expect(stale).toMatchObject({ isError: true, payload: { errorCode: 'session_board_revision_conflict' } });
-            expect(await storedItems()).toEqual(afterAnswer);
-
             const invalid = await upsert('tentative', null, 'refused-group');
             expect(invalid).toMatchObject({ isError: true, payload: { errorCode: 'invalid_parameters' } });
             expect(invalid.text).toMatch(/group 2.*state.*known.*needsYou.*asks/i);
-            expect(await storedItems()).toEqual(afterAnswer);
-            await finish();
 
             const reader = createCliActionExecutorFromCredentials({ credentials: fixture.credentials, serverId, serverApiUrl: serverUrl,
               machineId: fixture.machineId, pluginActionExecutionOwner: 'current_process',
@@ -189,11 +203,50 @@ it('reopens one encrypted counted-groups visual after a person answers a native 
               return SessionBoardGetResultV1Schema.parse(result.result);
             };
             const inventory = await read();
-            expect(inventory.items).toMatchObject([{ itemId, title, revision: final.result.itemRevision }]);
-            const reopened = (await read({ itemIds: [itemId] })).items[0]?.item;
-            expect(reopened?.source).toMatchObject(itemWithState('known').source);
+            expect(inventory.items).toMatchObject([{ itemId, title, revision: linked.itemRevision }]);
 
-            const [row] = afterAnswer;
+            const reopen = async () => {
+              const reopened = (await read({ itemIds: [itemId] })).items[0]?.item;
+              if (reopened?.source.kind !== 'declarative') throw new Error('Missing declarative Board item');
+              const document = normalizeSessionSurfaceDeclarativeDocumentV1({
+                document: reopened.source.document, admittedHostActions: ACTION_IDS,
+              });
+              const response = await app.inject({
+                method: 'GET', url: `/v2/sessions/${fixture.sessionId}`,
+                headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), authorization: `Bearer ${fixture.token}` },
+              });
+              expect(response.statusCode).toBe(200);
+              const rawSession = V2SessionByIdResponseSchema.parse(response.json()).session;
+              expect(typeof rawSession.agentState).toBe('string');
+              expect(rawSession.agentState).not.toContain('Which color?');
+              const agentState = AgentStateSchema.parse(readSessionAgentState({
+                ...fixture.client.getStoredContentEncryptionContext(), rawSession,
+              }));
+              return { reopened, document, states: readSessionBoardCountedGroupRequestStates(
+                readSessionBoardCountedGroupRequestIds(document), agentState,
+              ) };
+            };
+            expect((await reopen()).states).toEqual({ [requestId]: 'pending' });
+            expect(await answer(fixture, requestId, 'color', 'red')).toBeUndefined();
+            await engine.vendor.finishTurn();
+
+            const { reopened, document, states } = await vi.waitFor(async () => {
+              const model = await reopen();
+              expect(model.states).toEqual({ [requestId]: 'answered' });
+              return model;
+            }, { timeout: 5000 });
+            expect(readSessionBoardCountedGroupRequestStates(Object.keys(states), null)).toEqual({ [requestId]: 'unavailable' });
+            expect(reopened.source).toEqual(itemWithState('needsYou', { sourceName }, requestId).source);
+            expect(await storedItems()).toEqual(beforeAnswer);
+            const snapshot = projectWidgetSnapshotPreviewV1({
+              document: { version: 1, root: document.root }, frozenByPath: new Map(),
+              asOf: '2026-12-30T00:00:00Z', provenance: [],
+            });
+            expect(snapshot).not.toBeNull();
+            expect(snapshot?.document.root).not.toHaveProperty('requestId');
+            expect(JSON.stringify(snapshot)).not.toContain(requestId);
+
+            const [row] = beforeAnswer;
             expect(row?.content).toBeNull();
             if (!row?.contentBytes?.byteLength) throw new Error('Missing stored item ciphertext');
             const rawTranscript = (await fixture.readTranscript()).map(row => row.content);
@@ -202,11 +255,11 @@ it('reopens one encrypted counted-groups visual after a person answers a native 
             const { contentBytes, ...storedMetadata } = row;
             const ciphertext = Buffer.from(contentBytes);
             const atRest = JSON.stringify({ board: storedMetadata, transcript: rawTranscript });
-            for (const text of [title, prompt, 'Which color?', ...groups.flatMap(group => [group.name, group.example])]) {
+            for (const text of [title, prompt, 'Which color?', sourceName, requestId, ...groups.flatMap(group => [group.name, group.example])]) {
               expect(atRest).not.toContain(text);
               expect(ciphertext.includes(Buffer.from(text))).toBe(false);
             }
-            return reopened?.source;
+            return reopened.source.kind;
           } finally {
             await agent.close();
             await runtime.mcp.close();
@@ -219,44 +272,19 @@ it('reopens one encrypted counted-groups visual after a person answers a native 
       }
     }
 
-    let claudeDocument: unknown;
     await withClaudeEngine(async engine => {
-      claudeDocument = await walk(engine, async fixture => {
-        await engine.vendor.replay(claudeQuestion.steps[0]!.frames);
-        const id = await readQuestion(fixture);
-        expect(await answer(fixture, id, 'Which color?', 'Red')).toBeUndefined();
-        // Keep the real recorded answer frames for the following step. Their
-        // result would close this turn before the stand-in can write the update.
-        await engine.vendor.replay(claudeQuestion.steps[1]!.frames.filter(frame => frame.type !== 'result'));
-        expect(await answer(fixture, id, 'Which color?', 'Blue')).toEqual({
-          ok: false, errorCode: 'permission_request_not_found', requestId: id,
-        });
-        return () => engine.vendor.replay(claudeQuestion.steps[1]!.frames.filter(frame => frame.type === 'result'));
-      });
+      expect(await walk(engine)).toBe('declarative');
     });
-
     await withCodexEngine(async engine => {
-      const codexDocument = await walk(engine, async fixture => {
-        // No Codex requestUserInput recording is available in the engine testkit.
-        const reply = engine.vendor.requestUserInput([{ id: 'decision', question: 'Which color?', options: [
-          { label: 'Red', description: 'Choose red' }, { label: 'Blue', description: 'Choose blue' },
-        ] }]);
-        void reply.catch(() => undefined);
-        const id = await readQuestion(fixture);
-        expect(await answer(fixture, id, 'decision', 'Red')).toBeUndefined();
-        expect(await reply).toEqual({ answers: { decision: { answers: ['Red'] } } });
-        return () => engine.vendor.finishTurn();
-      });
-      expect(codexDocument).toEqual(claudeDocument);
+      expect(await walk(engine)).toBe('declarative');
     });
-
     await withClaudeEngine(async engine => {
       await walk(engine, async fixture => {
         await engine.vendor.replay(claudeQuestion.steps[0]!.frames);
         const id = await readQuestion(fixture);
         expect(await answer(fixture, id, 'Which color?', 'Red')).toBeUndefined();
-        return () => engine.vendor.replay(claudeQuestion.steps[1]!.frames);
-      }, false);
+        await engine.vendor.replay(claudeQuestion.steps[1]!.frames);
+      });
     });
   } finally {
     await app.close();
