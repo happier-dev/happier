@@ -921,7 +921,7 @@ export default {
         ],
         [
           'Which encryption does Happier use?',
-          'Happier uses X-Wing (X25519 with ML-KEM-768) key wrapping for eligible recipients and ML-DSA-65 proofs for enrolled Accounts. Messages added to an existing Session after an ordinary upgrade use that Session’s existing key. Copies of a key sealed with X25519 alone keep that protection.\nHappier Voice, Always-On inbound payloads and the external model API are processed in transit, and any machine you choose to run a session on sees what is sent to it.',
+          'Happier uses X-Wing (X25519 with ML-KEM-768) key wrapping for eligible recipients and ML-DSA-65 proofs for enrolled Accounts. ML-KEM-768 and ML-DSA-65 are the sizes NIST recommends as the default. Computers and connection permissions still sign with Ed25519. We don’t claim CNSA 2.0, which asks for larger sizes. Messages added to an existing Session after an ordinary upgrade use that Session’s existing key. Copies of a key sealed with X25519 alone keep that protection.\nHappier Voice, Always-On inbound payloads and the external model API are processed in transit, and any machine you choose to run a session on sees what is sent to it.',
         ],
         [
           'Is there an audit log?',

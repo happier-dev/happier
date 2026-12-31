@@ -406,7 +406,8 @@ key yet gets no sealed request; it registers one at its daemon's next start.
 
 Limit: the pin and that signature are Ed25519. Recorded traffic stays closed to
 a later quantum computer. Somebody who can forge an Ed25519 signature while the
-request is sent, and controls the Home, is not stopped by it.
+request is sent, and controls the Home, is not stopped by it. NIST deprecated
+Ed25519 on 30 December 2026, so don't rely on that needing a quantum computer.
 
 For the Account's own Machine, requester sign-ins, managed codecs, finite wakes,
 prepared Session starts and workspace steps take the pin from `installationKeySelfBindingV1`, which the

@@ -2045,12 +2045,11 @@ while a plaintext recipient receives an explicit plain stored-content envelope t
 can read. A plaintext Account never receives fabricated Account E2EE material. Source, recipient,
 credential revision, configuration revision, authentication mode, and encryption binding are
 rechecked when material is written and read so a stale preparation cannot replace current material.
-An Account that has completed its content-root upgrade remains eligible for Direct
-delivery to its verified classical key until it rotates its recovery key. Recovery
-rotation retires the classical recipient key. The source census omits that key, the
-access census reports `recipient_binding_changed`, and new commits targeting that
-key are refused. Direct delivery to the rotated recipient requires a current X-Wing
-delivery path. Previously delivered material stays readable.
+Direct delivery to an encrypted Account needs its current X-Wing key. Without one,
+the source census reports `recipient_binding_changed` and the producer answers
+`recipient_unavailable`; nothing is sealed to the Account's classical key. The Home
+still accepts material stored for that classical key when it is read, until a
+recovery rotation retires the key.
 
 In 0.3 development, a signed `session.spawn_new` can page the requester's entitled
 credential catalog for the primary Team bound at mint and the admitted execution
@@ -2345,9 +2344,11 @@ Session reads still open predecessor envelopes stored before enrollment.
 An inconsistent signed binding results in unavailable.
 The clients verify the returned binding before sealing. OTHER verification
 uses the pinned Home, exact Account, and projected locator. Ordinary grant
-inspection and Session reads omit the preparation proof. Through the Team
-recipient census, a dishonest Home can still cause a classical seal for an
-enrolled recipient with a valid classical binding.
+inspection and Session reads omit the preparation proof. The Team
+recipient census cannot cause a classical seal: `sealAccountRecipientDataKey`
+seals for another Account only with its verified X-Wing key. What the Home writes
+itself for an Account that hasn't enrolled still goes to its classical key
+(`sealToAccountRecipient.ts`).
 
 Grant commit and Session birth use the same recipient selection. For OTHER,
 the grant transaction checks the current binding fingerprint before writing

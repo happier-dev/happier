@@ -37,7 +37,9 @@ That result has three limits:
 
 - **It covers the key exchange, not the certificate.** The certificates that
   identify the device and the gateway still use classical signatures, such as
-  RSA or ECDSA.
+  RSA or ECDSA. For new certificates, choose P-384 or RSA with at least 3072 bits:
+  NIST [deprecated P-256](https://csrc.nist.gov/projects/crypto-transitions/timelines)
+  in December 2026. P-384 and RSA follow after 2028.
 - **It covers one connection.** The browser or app to your gateway, a relay, and
   the gateway to your Home are separate connections. Each negotiates its own
   protection. See [Transport encryption](/self-hosting/iroh-relay#transport-encryption).

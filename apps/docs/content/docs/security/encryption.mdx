@@ -91,6 +91,10 @@ existing key. Copies of a key sealed with X25519 alone keep that protection. Any
 who kept a copy of an old content key can still open data encrypted with it.
 Existing sign-in tokens follow the usual expiry and revocation rules.
 
+Once your Account has its new keys, it signs in with ML-DSA-65, a post-quantum
+signature. Computers, connection permissions and sign-in tokens still use Ed25519
+signatures, which are not post-quantum.
+
 Replacing your recovery key gives new writes fresh keys and keeps your history
 readable. It signs you out everywhere: sign in to the app again with the new key, or
 with your password if you set one, then pair your terminals again. They can
