@@ -14,7 +14,7 @@ export function readConnectedAccountAuthenticationMode(service: QualifiedConnect
 }
 
 export function readPersonalConnectedAccountMachineRefusal(
-  account: QualifiedConnectedAccountRef, authenticationModeId: string | null, ownMachine: boolean,
+  account: Pick<QualifiedConnectedAccountRef, 'service'>, authenticationModeId: string | null, ownMachine: boolean,
 ) {
   if (ownMachine || authenticationModeId === null) return undefined;
   const mode = readConnectedAccountAuthenticationMode(account.service, authenticationModeId);
@@ -31,7 +31,7 @@ export class ConnectedAccountOwnMachineRequiredError extends Error {
 }
 
 export function assertPersonalConnectedAccountMachinePlacement(
-  account: QualifiedConnectedAccountRef, authenticationModeId: string | null, ownMachine: boolean,
+  account: Pick<QualifiedConnectedAccountRef, 'service'>, authenticationModeId: string | null, ownMachine: boolean,
 ): void {
   if (readPersonalConnectedAccountMachineRefusal(account, authenticationModeId, ownMachine)) {
     throw new ConnectedAccountOwnMachineRequiredError();

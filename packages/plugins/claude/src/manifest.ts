@@ -404,7 +404,15 @@ export const CLAUDE_PLUGIN = definePlugin({
             nonInteractiveStatusProbe: true,
             environmentVariables: ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN'],
             credentialPaths: ['~/.claude/.credentials.json', '~/.claude/.claude.json'],
-            loginLaunches: [{ kind: 'primary', args: [], initialInput: '/login\r' }],
+            loginLaunches: [{
+              kind: 'primary',
+              args: [],
+              initialInput: '/login\r',
+              connectedAccountAuthentication: {
+                service: CLAUDE_CONNECTED_ACCOUNT_SERVICE,
+                modeId: CLAUDE_NATIVE_IMPORT_MODE_ID,
+              },
+            }],
           },
         },
         primary: 'sessions',

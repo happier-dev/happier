@@ -1351,6 +1351,7 @@ export function resolveMachineRpcExternalActionEffectV1(method: string,
       || signIn !== 'start' && method === RPC_METHODS.DAEMON_TERMINAL_LIST
       || signIn !== 'cancel' && (method === AGENT_SIGN_IN_PREPARE_RPC_METHOD || method === RPC_METHODS.DAEMON_TERMINAL_ENSURE);
     return phase && binding.target.kind === 'machine' && binding.target.machineId === binding.machineId
+      && (binding.accountId === binding.custodianAccountId || resolveMachineRpcRoutePolicy(method).sharedMachineAccess !== 'custodian_only')
       && (!selectedTarget || selectedTarget.machineId === binding.machineId && selectedTarget.installationId === binding.installationId)
       ? binding.actionId : null;
   }

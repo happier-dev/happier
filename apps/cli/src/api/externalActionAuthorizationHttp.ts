@@ -10,7 +10,7 @@ import { createHttpStatusError } from '@/api/client/httpStatusError';
 import { SignedHomeAuthorizationHttpError } from '@/api/client/homeAuthorizationHttpFailure';
 import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
 import { logger } from '@/ui/logger';
-import type { MachineAvailabilityDiagnosticV1 } from '@happier-dev/protocol/machines/machineAccessV1';
+import { MACHINE_MANAGE_REQUIRED, MACHINE_MANAGE_REQUIRED_MESSAGE, type MachineAvailabilityDiagnosticV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { ExternalActionHttpErrorCodeSchema, projectExternalActionHttpFailureV1, type ExternalActionHttpErrorCode } from '@happier-dev/protocol/actions/externalActionHttpError';
 import { PQ_ACCOUNT_FOREIGN_MACHINE } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
 import { readActionFailureCauseV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -128,7 +128,10 @@ export async function mintExternalActionExecutionAuthorization(input: Readonly<{
       return { ok: false, code: 'auth_unavailable' };
     }
     const failure = projectExternalActionHttpFailureV1(refusal.data);
-    const code = 'code' in refusal.data ? refusal.data.code : refusal.data.error;
+    const wireCode = 'code' in refusal.data ? refusal.data.code : refusal.data.error;
+    // Home's mint route carries the Machine admission result inside the scope refusal.
+    const code = wireCode === 'credential_scope_denied' && failure.failureCause?.errorCode === MACHINE_MANAGE_REQUIRED
+      ? MACHINE_MANAGE_REQUIRED : wireCode;
     // A code-only Session mint denial still has a validated Home code and status.
     const failureCause: ExternalActionAuthorizationHttpFailure['failureCause'] = failure.failureCause
       ?? (input.sessionActionOrigin
@@ -137,7 +140,8 @@ export async function mintExternalActionExecutionAuthorization(input: Readonly<{
     // Home uses 409 for typed issuer refusals. The generic conflict retry only
     // applies when Home did not return a recognized refusal.
     return { ok: false, code,
-      ...(code === PQ_ACCOUNT_FOREIGN_MACHINE ? { error: failure.error } : {}),
+      ...(code === MACHINE_MANAGE_REQUIRED ? { error: MACHINE_MANAGE_REQUIRED_MESSAGE }
+        : code === PQ_ACCOUNT_FOREIGN_MACHINE ? { error: failure.error } : {}),
       ...(failure.requestId === undefined ? {} : { requestId: failure.requestId }),
       ...(failure.details === undefined ? {} : { details: failure.details }),
       ...(failureCause === undefined ? {} : { failureCause }),

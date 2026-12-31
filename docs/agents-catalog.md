@@ -2911,8 +2911,13 @@ probe owner. A startup manifest-only entry is not executable auth authority,
 and inventory does not retain an auth hook across runtime generations.
 
 Shared-Machine sign-in status uses the existing Machine RPC admission policy:
-Use may read `daemon.agents.signIn.status`, while sign-in preparation retains its
-existing custodian-only policy. The public `machines.agents.signIn.status` and
+Use may read `daemon.agents.signIn.status` and prepare a native login. The
+signed Actions to start, restart, or cancel sign-in require Manage. Connected
+Account authentication requires the Machine custodian. A native login can
+reference a Connected Account authentication mode. Terminal placement applies
+that mode's own-Machine requirement before either starting or reusing the PTY.
+Claude's native subscription login uses its personal subscription mode. The
+public `machines.agents.signIn.status` and
 `machines.agents.list` Actions bind to that status RPC and capability detection,
 respectively, so Action target admission consumes the same Machine policy.
 Status and inventory read phases spend that admitted Action's signed root.

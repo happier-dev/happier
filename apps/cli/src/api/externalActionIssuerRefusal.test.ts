@@ -112,11 +112,11 @@ describe('Session Action mint HTTP refusal', () => {
   });
 
   it.each([
-    { given: 'a code-only denial', supplied: undefined, expected: {
+    { given: 'a code-only denial', code: 'credential_scope_denied', supplied: undefined, expected: {
       phase: 'session.authorization.mint', errorClass: 'HttpStatusError', errorCode: 'credential_scope_denied', httpStatus: 403,
     } },
-    { given: 'an authored cause', supplied: authoredCause, expected: authoredCause },
-  ])('retains the Home refusal for $given', async ({ supplied, expected }) => {
+    { given: 'an authored cause', code: 'machine_manage_required', supplied: authoredCause, expected: authoredCause },
+  ])('retains the Home refusal for $given', async ({ code, supplied, expected }) => {
     const requestId = 'sample-mint-refusal';
     vi.spyOn(axios, 'post').mockResolvedValueOnce({
       status: 403,
@@ -131,10 +131,10 @@ describe('Session Action mint HTTP refusal', () => {
         sourceTurnId: 'sample-turn', requestId, callerPermissionMode: null },
     });
 
-    expect(result).toMatchObject({ ok: false, code: 'credential_scope_denied', requestId, failureCause: expected });
+    expect(result).toMatchObject({ ok: false, code, requestId, failureCause: expected });
     if (result.ok) throw new Error('Expected Home to refuse the mint');
     expect(projectSessionActionIssuerRefusal({ ...result, phase: 'mint', requiredFact: 'home_minted_authorization' }))
-      .toMatchObject({ ok: false, errorCode: 'credential_scope_denied', requestId, failureCause: expected });
+      .toMatchObject({ ok: false, errorCode: code, requestId, failureCause: expected });
   });
 });
 

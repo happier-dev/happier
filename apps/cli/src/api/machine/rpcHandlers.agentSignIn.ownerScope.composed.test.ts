@@ -10,6 +10,10 @@ import {
 } from '@happier-dev/protocol/daemon/agentSignIn';
 import { cancelMachineAgentSignIn, restartMachineAgentSignIn, startMachineAgentSignIn } from '@happier-dev/protocol/daemon/startAgentSignIn';
 import { DaemonTerminalCloseResponseSchema, DaemonTerminalEnsureResponseSchema, DaemonTerminalListResponseV1Schema } from '@happier-dev/protocol/daemon/terminal';
+import {
+  CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED,
+  CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED_MESSAGE,
+} from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
 import { MachineAccessGrantsListResponseV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 
@@ -243,4 +247,80 @@ it('shares a running native sign-in across devices and switches to a different l
   expect(spawn).toHaveBeenLastCalledWith(expect.objectContaining({ args: ['login'] }));
   const listed = DaemonTerminalListResponseV1Schema.parse(await fixture.invoke(RPC_METHODS.DAEMON_TERMINAL_LIST, {}));
   expect(listed).toMatchObject({ ok: true, terminals: [expect.objectContaining({ terminalId: switched.terminalId })] });
+});
+
+async function createSubscriptionSignInFixture() {
+  vi.stubEnv('HAPPIER_CLAUDE_PATH', process.execPath);
+  vi.stubEnv('HAPPIER_CODEX_PATH', process.execPath);
+  onTestFinished(() => vi.unstubAllEnvs());
+  const spawn = stubSignInPty();
+  const runtime = await createAdmittedPluginRuntimeFixture({
+    controller: pluginReloadController,
+    runtimeOptions: { pluginIds: ['happier.agent.claude', 'happier.agent.codex'] },
+  });
+  onTestFinished(() => runtime.dispose());
+  const ownerAccountId = 'subscription-machine-owner';
+  const guestAccountId = 'subscription-machine-guest';
+  const fixture = await createInstalledFilesystemMachineFixture({
+    accountId: ownerAccountId,
+    agentIsolation: { read: () => ({ enabled: false, status: { kind: 'disabled' }, workspaceRoots: [] }) },
+  });
+  await writeStoredCredentialsForServerId(fixture.serverId, fixture.bootstrap.credentials);
+  const clients = (actorAccountId: string) => {
+    const invoke = (method: string, input: unknown) => fixture.invoke(method, input, { actorAccountId, role: 'manage' });
+    const signIn: Parameters<typeof restartMachineAgentSignIn>[1] = {
+      prepare: input => invoke(AGENT_SIGN_IN_PREPARE_RPC_METHOD, input),
+      ensureTerminal: async input => DaemonTerminalEnsureResponseSchema.parse(await invoke(RPC_METHODS.DAEMON_TERMINAL_ENSURE, input)),
+      beginConnect: async () => { throw new Error('Expected native sign-in'); },
+      closeTerminal: async terminalId => DaemonTerminalCloseResponseSchema.parse(await invoke(RPC_METHODS.DAEMON_TERMINAL_CLOSE, { terminalId })),
+      listTerminals: async () => DaemonTerminalListResponseV1Schema.parse(await invoke(RPC_METHODS.DAEMON_TERMINAL_LIST, {})),
+    };
+    return { invoke, signIn };
+  };
+  return { machineId: fixture.machineId, guest: clients(guestAccountId), owner: clients(ownerAccountId), spawn };
+}
+
+it.each(['action start', 'app start', 'action restart', 'terminal ensure', 'terminal restart'] as const)(
+  'refuses a guest’s Claude subscription sign-in through %s before starting or replacing a terminal',
+  async path => {
+    const { machineId, guest, spawn } = await createSubscriptionSignInFixture();
+    const request = { machineId, agentId: 'claude', method: 'native' } as const;
+    const terminalKey = machineAgentSignInTerminalKey(machineId, request.agentId);
+    const launch = { kind: 'agent_login', agentId: request.agentId, launchId: 'primary' } as const;
+    let result: unknown;
+    if (path === 'action restart' || path === 'terminal restart') {
+      // A terminal acquired before admission changed must not be closed by a refused replacement.
+      const current = await guest.signIn.ensureTerminal({ terminalKey });
+      if (!current.ok) throw new Error(`Could not seed the live terminal: ${JSON.stringify(current)}`);
+      spawn.mockClear();
+      result = path === 'action restart'
+        ? await restartMachineAgentSignIn({ ...request, terminalId: current.terminalId }, guest.signIn)
+        : await guest.invoke(RPC_METHODS.DAEMON_TERMINAL_RESTART, { terminalKey, launch });
+      expect.soft(await guest.signIn.listTerminals()).toMatchObject({
+        ok: true, terminals: [expect.objectContaining({ terminalId: current.terminalId, ended: false })],
+      });
+    } else if (path === 'terminal ensure') {
+      result = await guest.signIn.ensureTerminal({ terminalKey, launch });
+    } else {
+      result = await startMachineAgentSignIn(request, {
+        ...guest.signIn,
+        ...(path === 'app start' ? { reviewNativeSignInLaunch: async () => true } : {}),
+      });
+    }
+    expect(result).toMatchObject({
+      ok: false,
+      errorCode: CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED,
+      error: CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED_MESSAGE,
+    });
+    expect(spawn).not.toHaveBeenCalled();
+  },
+);
+
+it('still opens the owner’s Claude login and a Manage guest’s Codex login', async () => {
+  const { machineId, owner, guest, spawn } = await createSubscriptionSignInFixture();
+  await expect(startMachineAgentSignIn({ machineId, agentId: 'claude', method: 'native' }, owner.signIn))
+    .resolves.toMatchObject({ terminalId: expect.any(String) });
+  await expect(startMachineAgentSignIn({ machineId, agentId: 'codex', method: 'native' }, guest.signIn))
+    .resolves.toMatchObject({ terminalId: expect.any(String) });
+  expect(spawn).toHaveBeenLastCalledWith(expect.objectContaining({ args: ['login'] }));
 });

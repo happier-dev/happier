@@ -141,7 +141,9 @@ describe('MachineRpcRoutePolicyV1', () => {
       expect(resolve(method, binding, { machineId: 'machine', installationId: 'other' })).not.toBe(binding.actionId);
     }
     const cancel = { ...binding, actionId: 'machines.agents.signIn.cancel' };
-    expect(resolve(CONNECTED_ACCOUNT_AUTHENTICATION_COMMAND_RPC_METHOD, binding)).toBe(binding.actionId);
+    expect(resolve(CONNECTED_ACCOUNT_AUTHENTICATION_COMMAND_RPC_METHOD, binding)).toBeNull();
+    expect(resolve(CONNECTED_ACCOUNT_AUTHENTICATION_COMMAND_RPC_METHOD, { ...binding, accountId: binding.custodianAccountId }))
+      .toBe(binding.actionId);
     expect(resolve(CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD, binding)).toBeNull();
     expect(resolve(CONNECTED_ACCOUNT_AUTHENTICATION_COMMAND_RPC_METHOD, cancel)).toBeNull();
     expect(resolve(RPC_METHODS.DAEMON_TERMINAL_LIST, cancel)).toBe(cancel.actionId);

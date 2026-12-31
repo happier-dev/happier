@@ -273,6 +273,42 @@ describe('Home relay Machine admission refusal cause', () => {
     });
   });
 
+  it.each([
+    ['machines.agents.signIn.start', { method: 'native' }],
+    ['machines.agents.signIn.restart', { terminalId: 'native-login' }],
+    ['machines.agents.signIn.cancel', { terminalId: 'native-login' }],
+  ] as const)('admits shared native sign-in mutations with Manage (%s)', async (actionId, input) => {
+    const { custodian, requester, machine, token } = await fixture();
+    const grant = (level: 'view' | 'admin') => inTx(tx => setEligibleMachineAccessGrantInTx(tx, {
+      actorAccountId: custodian.id, machineId: machine.id,
+      principal: { kind: 'account', accountId: requester.id }, level,
+    }));
+    await withApp(async app => {
+      const authorize = () => app.inject({
+        method: 'POST',
+        url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId),
+        headers: { authorization: `Bearer ${token}` },
+        payload: { v: 1, machineId: machine.id, envelope: {
+          v: 1, requestId: crypto.randomUUID(), target: { kind: 'machine', machineId: machine.id },
+          input: { machineId: machine.id, agentId: 'happier.scm.forge.github/gh', ...input },
+        } },
+      });
+
+      expect((await grant('view')).kind).toBe('saved');
+      const use = await authorize();
+      expect(use.statusCode, use.body).toBe(403);
+      expect(use.json()).toMatchObject({ failureCause: { errorCode: 'machine_manage_required' } });
+
+      expect((await grant('admin')).kind).toBe('saved');
+      const manage = await authorize();
+      expect(manage.statusCode, manage.body).toBe(200);
+      expect(ExternalActionExecutionAuthorizationV1Schema.parse(manage.json()).binding).toMatchObject({
+        actionId, accountId: requester.id, custodianAccountId: custodian.id,
+        machineId: machine.id, installationId: machine.installationId, admittedMachineRole: 'manage',
+      });
+    });
+  });
+
   it('keeps an unavailable granted Machine on its existing unavailability result', async () => {
     const { custodian, requester, machine, token } = await fixture();
     const granted = await inTx((tx) =>
