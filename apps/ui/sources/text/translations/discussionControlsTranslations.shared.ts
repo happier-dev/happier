@@ -5,6 +5,7 @@ type More = Readonly<{ first: string; count: number }>;
 /** The Discussion menu's check-in row (a positive switch: on keeps agents going here, F11) and the composer's Send to chip (C3 DISC-17, DISC-18). */
 export const discussionControlsCopy = {
   en: {
+    inviteSubjectIneligible: 'This Session or Agent can’t join the Discussion. Choose another one.',
     questionPostedStartFailed: ({ reason }: Readonly<{ reason: string }>) => `Question posted. Start failed. ${reason}`,
     commentsOnItems: 'Comments on items',
     taskShareRequired: 'Share first? Share the Task with the people you mentioned, then post again.',
@@ -135,6 +136,7 @@ export const discussionControlsCopy = {
     whoEmpty: 'No agents to choose yet',
   },
   ca: {
+    inviteSubjectIneligible: 'Aquesta sessió o aquest agent no es pot unir a la discussió. Tria’n un altre.',
     questionPostedStartFailed: ({ reason }: Readonly<{ reason: string }>) => `Pregunta publicada. No s’ha pogut iniciar. ${reason}`,
     commentsOnItems: 'Comentaris sobre elements',
     taskShareRequired: 'Vols compartir la tasca primer? Comparteix-la amb les persones que has mencionat i torna a publicar el missatge.',
@@ -265,6 +267,7 @@ export const discussionControlsCopy = {
     whoEmpty: 'Encara no hi ha agents per triar',
   },
   de: {
+    inviteSubjectIneligible: 'Diese Sitzung oder dieser Agent kann der Diskussion nicht beitreten. Wähle etwas anderes aus.',
     questionPostedStartFailed: ({ reason }: Readonly<{ reason: string }>) => `Frage veröffentlicht. Start fehlgeschlagen. ${reason}`,
     commentsOnItems: 'Kommentare zu Elementen',
     taskShareRequired: 'Zuerst teilen? Teile die Aufgabe mit den erwähnten Personen und poste dann erneut.',
@@ -395,6 +398,7 @@ export const discussionControlsCopy = {
     whoEmpty: 'Noch keine Agents zur Auswahl',
   },
   es: {
+    inviteSubjectIneligible: 'Esta sesión o este agente no puede unirse a la discusión. Elige otra opción.',
     questionPostedStartFailed: ({ reason }: Readonly<{ reason: string }>) => `Pregunta publicada. No se pudo iniciar. ${reason}`,
     commentsOnItems: 'Comentarios sobre elementos',
     taskShareRequired: '¿Compartir primero? Comparte la tarea con las personas que mencionaste y vuelve a publicar el mensaje.',
@@ -525,6 +529,7 @@ export const discussionControlsCopy = {
     whoEmpty: 'Aún no hay agentes para elegir',
   },
   fr: {
+    inviteSubjectIneligible: 'Cette session ou cet agent ne peut pas rejoindre la discussion. Choisissez-en un autre.',
     questionPostedStartFailed: ({ reason }: Readonly<{ reason: string }>) => `Question publiée. Le démarrage a échoué. ${reason}`,
     commentsOnItems: 'Commentaires sur les éléments',
     taskShareRequired: 'Partager d’abord ? Partage la tâche avec les personnes mentionnées, puis publie à nouveau le message.',
@@ -653,6 +658,7 @@ export const discussionControlsCopy = {
     whoEmpty: 'Aucun agent à choisir pour l’instant',
   },
   it: {
+    inviteSubjectIneligible: 'Questa sessione o questo agente non può unirsi alla discussione. Scegline un altro.',
     questionPostedStartFailed: ({ reason }: Readonly<{ reason: string }>) => `Domanda pubblicata. Avvio non riuscito. ${reason}`,
     commentsOnItems: 'Commenti sugli elementi',
     taskShareRequired: 'Vuoi condividere prima l’attività? Condividila con le persone che hai menzionato, poi pubblica di nuovo il messaggio.',
@@ -783,6 +789,7 @@ export const discussionControlsCopy = {
     whoEmpty: 'Ancora nessun agente da scegliere',
   },
   ja: {
+    inviteSubjectIneligible: 'このセッションまたはエージェントはディスカッションに参加できません。別のものを選んでください。',
     questionPostedStartFailed: ({ reason }: Readonly<{ reason: string }>) => `質問を投稿しました。開始できませんでした。 ${reason}`,
     commentsOnItems: '項目へのコメント',
     taskShareRequired: '先に共有しますか？ メンションした相手にタスクを共有してから、もう一度投稿してください。',
@@ -908,6 +915,7 @@ export const discussionControlsCopy = {
     whoEmpty: '選べるエージェントはまだありません',
   },
   pl: {
+    inviteSubjectIneligible: 'Ta sesja lub ten agent nie może dołączyć do dyskusji. Wybierz coś innego.',
     questionPostedStartFailed: ({ reason }: Readonly<{ reason: string }>) => `Pytanie opublikowane. Nie udało się uruchomić. ${reason}`,
     commentsOnItems: 'Komentarze do elementów',
     taskShareRequired: 'Najpierw udostępnić? Udostępnij zadanie osobom, które oznaczasz, a następnie opublikuj wiadomość ponownie.',
@@ -1036,6 +1044,7 @@ export const discussionControlsCopy = {
     whoEmpty: 'Nie ma jeszcze agentów do wyboru',
   },
   pt: {
+    inviteSubjectIneligible: 'Esta sessão ou este agente não pode entrar na discussão. Escolha outra opção.',
     questionPostedStartFailed: ({ reason }: Readonly<{ reason: string }>) => `Pergunta publicada. Não foi possível iniciar. ${reason}`,
     commentsOnItems: 'Comentários sobre itens',
     taskShareRequired: 'Compartilhar primeiro? Compartilhe a tarefa com as pessoas mencionadas e publique a mensagem novamente.',
@@ -1166,6 +1175,7 @@ export const discussionControlsCopy = {
     whoEmpty: 'Ainda não há agentes para escolher',
   },
   ru: {
+    inviteSubjectIneligible: 'Этот сеанс или агент не может присоединиться к обсуждению. Выберите другой вариант.',
     questionPostedStartFailed: ({ reason }: Readonly<{ reason: string }>) => `Вопрос опубликован. Не удалось запустить. ${reason}`,
     commentsOnItems: 'Комментарии к элементам',
     taskShareRequired: 'Сначала поделиться? Откройте доступ к задаче упомянутым людям, затем опубликуйте сообщение ещё раз.',
@@ -1291,6 +1301,7 @@ export const discussionControlsCopy = {
     whoEmpty: 'Пока нет агентов для выбора',
   },
   'zh-Hans': {
+    inviteSubjectIneligible: '此会话或智能体无法加入讨论。请选择其他选项。',
     questionPostedStartFailed: ({ reason }: Readonly<{ reason: string }>) => `问题已发布。启动失败。 ${reason}`,
     commentsOnItems: '条目评论',
     taskShareRequired: '要先分享任务吗？请先将任务分享给你提及的人，然后重新发布。',
@@ -1415,6 +1426,7 @@ export const discussionControlsCopy = {
     whoEmpty: '暂无可选的智能体',
   },
   'zh-Hant': {
+    inviteSubjectIneligible: '此工作階段或代理程式無法加入討論。請選擇其他選項。',
     questionPostedStartFailed: ({ reason }: Readonly<{ reason: string }>) => `問題已發佈。啟動失敗。 ${reason}`,
     commentsOnItems: '項目留言',
     taskShareRequired: '要先分享任務嗎？請先將任務分享給你提及的人，然後重新發布。',

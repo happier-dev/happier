@@ -775,16 +775,19 @@ export function DiscussionParticipantOperationLine(
       />
     );
   }
+  const inviteSubjectIneligible = operation.kind === 'failed'
+    && operation.action === 'invite' && operation.errorCode === 'discussion_subject_ineligible';
+  const title = operation.kind === 'checking'
+    ? t('session.collaboration.discussion.manage.checking')
+    : inviteSubjectIneligible
+      ? t('session.collaboration.discussion.controls.inviteSubjectIneligible')
+      : t('session.collaboration.discussion.manage.failed');
   return (
     <EmptyState
       testID="discussion-participants-operation"
       layout="line"
       lineDensity="menu"
-      title={
-        operation.kind === 'checking'
-          ? t('session.collaboration.discussion.manage.checking')
-          : t('session.collaboration.discussion.manage.failed')
-      }
+      title={title}
       primaryAction={canRetry ? {
         label: t('session.collaboration.discussion.retry'),
         onPress: () => retry(),

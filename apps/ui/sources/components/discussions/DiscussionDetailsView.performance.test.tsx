@@ -2934,6 +2934,30 @@ it('shares the mounted roster across queries, refreshes one invalidation, and st
     expect({ queryReads, membershipReads, hasNewMember }).toEqual({ queryReads: 1, membershipReads: 0, hasNewMember: true });
 });
 
+it('explains why the Discussion did not add an ineligible Session', async () => {
+    const { serverId, repository, accountLifetime } = await prepareLongDiscussion();
+    const { DiscussionParticipantOperationLine } = await import('./DiscussionInviteSheet');
+    const { useDiscussionParticipantManagement } = await import('./useDiscussionParticipantManagement');
+    const discussionId = 'committed-thread';
+    const invitePath = `/v1/discussions/${discussionId}/participants/invite`;
+    homes.answer(serverId, `POST ${invitePath}`, { status: 400, body: { error: 'discussion_subject_ineligible' } });
+    const management = await renderHook(() => useDiscussionParticipantManagement({
+        accountLifetime, discussionId, repository, enabled: true, summary: null,
+    }));
+    try {
+        await act(async () => {
+            await management.getCurrent().inviteExecutable({ kind: 'session', session: { serverId, sessionId: 'old-session' } });
+        });
+        expect(homes.requestsFor(invitePath)).toHaveLength(1);
+        expect(management.getCurrent().operation).toMatchObject({ kind: 'failed', errorCode: 'discussion_subject_ineligible' });
+        const screen = await renderScreen(<DiscussionParticipantOperationLine management={management.getCurrent()} serverId={serverId} />);
+        try {
+            expect(screen.getTextContent()).toContain('This Session or Agent can’t join the Discussion. Choose another one.');
+            expect(screen.findByTestId('discussion-participants-retry')).toBeNull();
+        } finally { await screen.unmount(); }
+    } finally { await management.unmount(); }
+});
+
 it('presents a refused Session invitation during Send without an unknown delivery or Retry', async () => {
     const { serverId, repository, fixture } = await prepareLongDiscussion();
     fixture.messages.splice(1);

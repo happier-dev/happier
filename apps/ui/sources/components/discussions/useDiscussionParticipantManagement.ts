@@ -68,7 +68,8 @@ export function projectDiscussionParticipantManagementFailure(action: Action, ou
         : { kind: outcome.errorCode === 'outcome_unknown' ? 'checking' : 'failed', action, errorCode: outcome.errorCode,
             ...(action === 'invite' && outcome.errorCode === 'discussion_access_forbidden' && outcome.missingAccountIds
                 ? { missingAccountIds: outcome.missingAccountIds } : {}) };
-    return { operation, canRetry: !(outcome.kind === 'failed' && outcome.sessionStart?.type === 'error' && outcome.sessionStart.retryable === false) };
+    return { operation, canRetry: !(outcome.kind === 'failed' && (outcome.errorCode === 'discussion_subject_ineligible'
+        || outcome.sessionStart?.type === 'error' && outcome.sessionStart.retryable === false)) };
 }
 const IDLE = Object.freeze({ kind: 'idle' } as const);
 export type DiscussionModelParticipantBirth =
@@ -329,7 +330,8 @@ export function useDiscussionParticipantManagement(input: Readonly<{
         return true;
     }, [unresolvedOwnerEffect]);
     const lastStart = currentResult?.modelAttempt?.sessionStart;
-    const canRetry = !(lastStart?.type === 'error' && lastStart.retryable === false);
+    const canRetry = !(lastStart?.type === 'error' && lastStart.retryable === false)
+        && !(operation.kind === 'failed' && operation.errorCode === 'discussion_subject_ineligible');
     const missingReaders = operation.kind === 'failed' ? operation.missingAccountIds : undefined;
     const retry = React.useCallback(() => {
         const attempt = retained.current;
