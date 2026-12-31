@@ -292,7 +292,8 @@ export function buildCausalSessionInputAdmissionV1(params: Readonly<{
   sourceTurnId: string;
   sourceInputId?: string;
   discussionAddressing?: SessionInputRequestV1['discussionAddressing'];
-  callerDepth: number;
+  /** Left out where the asking Session can't be read: the message then runs one level below its own Session. */
+  callerDepth?: number;
   via: 'action' | 'mcp';
   causalPermissionAuthority: SessionInputCausalPermissionAuthorityV1;
   actionRequestAttributionV1?: ActionRequestAttributionV1;
@@ -317,7 +318,7 @@ export function buildCausalSessionInputAdmissionV1(params: Readonly<{
       kind: 'happierSession',
       sourceSessionId: sourceSession.sourceSessionId,
       via: sourceSession.via,
-      callerDepth: params.callerDepth,
+      ...(params.callerDepth === undefined ? {} : { callerDepth: params.callerDepth }),
     }),
     request: SessionInputRequestV1Schema.parse({
       v: 1,

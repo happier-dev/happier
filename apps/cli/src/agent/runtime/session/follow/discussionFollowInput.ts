@@ -120,8 +120,6 @@ export function createDiscussionFollowInputIntake(input: Readonly<{
       if (!delivery.selected) return false;
       const replyReturn = producer?.replyReturn;
       const returnedAnswer = replyReturn && question.addressingV1.watcherSessionIds?.includes(addressing.participantSessionId);
-      // Another Agent's question carries that Agent's own Session as its reason, which this computer can't read for a person who isn't signed in here.
-      if (input.scoped && producer && !returnedAnswer) return false;
       const messages = returnedAnswer ? [question] : await readDiscussionInputMessages({ ...read, question });
       if (!messages) return false;
       const parts = messages.flatMap(message => message.content ? readDiscussionMessagePartsV1(message.content, 'preview') : []);
@@ -295,7 +293,7 @@ export function createDiscussionFollowInputIntake(input: Readonly<{
         ...(producer ? { sessionId: producer.sessionId } : {}),
         ...(displayName ? { displayName } : {}),
       };
-      if (producer) {
+      if (producer && !input.scoped) {
         const producerSessionId = producer.sessionId;
         const roster = DiscussionParticipantsListResponseV1Schema.safeParse(await discussionAction({
           actionId: 'discussion.participants.list', input: { discussionId: addressing.discussionId },
@@ -334,13 +332,21 @@ export function createDiscussionFollowInputIntake(input: Readonly<{
         transformedUserText: readDiscussionPromptText(question.content!, promptParticipant),
         ...(discussionContext.length ? { discussionContext } : {}),
       });
-      let actionRequestAttributionV1 = materializeActionRequestAttributionV1({
+      let actionRequestAttributionV1: ReturnType<typeof materializeActionRequestAttributionV1> | undefined = materializeActionRequestAttributionV1({
         requestRef: localId, requester: { serverId: serverIdentityId, accountId: question.authorAccountId },
         persona: { serverId: serverIdentityId, sessionId: input.session.sessionId },
         origin: { kind: 'discussion', discussion: { serverId: serverIdentityId, discussionId: addressing.discussionId }, messageId: question.id },
       });
       let admission = buildTrustedHostSessionInputAdmissionV1('agent');
-      if (producer) {
+      if (producer && input.scoped) {
+        const { sourceSession } = producer;
+        if (!sourceSession?.sourceInputId) return false;
+        // The Home proves which Agent asked and notes when another person set it off. What that Agent may do is kept where
+        // this person is signed in, so here its question names nobody as the one who asked, and only reads.
+        actionRequestAttributionV1 = undefined;
+        admission = buildCausalSessionInputAdmissionV1({ ...sourceSession,
+          causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'read-only' } });
+      } else if (producer) {
         const sourceSession = producer.sourceSession;
         if (!sourceSession?.sourceInputId) return false;
         const serverFeaturesSnapshot = input.session.getServerFeaturesSnapshot();
@@ -412,7 +418,7 @@ export function createDiscussionFollowInputIntake(input: Readonly<{
         message: renderQuestionText(),
         messageMeta: messageMeta(),
         inputAdmission: { provenance: admission.provenance, request: SessionInputRequestV1Schema.parse({ ...admission.request,
-          discussionAddressing: addressing, actionRequestAttributionV1, replyIntent: { mode: reply.mode } }) },
+          discussionAddressing: addressing, ...(actionRequestAttributionV1 ? { actionRequestAttributionV1 } : {}), replyIntent: { mode: reply.mode } }) },
         executionAuthority: 'account_automation', resumeInactiveSession: delivery.session.wake, unattendedStart: true,
         ...(input.spawnSession ? { spawnSession: input.spawnSession } : {}),
         ...(machineAdmissionTransport ? { machineAdmissionTransport } : {}), signal });

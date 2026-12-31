@@ -9814,7 +9814,7 @@ export async function verifyExternalActionMachineRpcExecution(
     const followReply = localStartInput?.reply;
     const scopedSessionFollowInput = guestStart && localStartInput?.requestedAction.kind === 'enqueue'
         && localStartInput.content.t === (binding.accountEncryptionMode === 'e2ee' ? 'encrypted' : 'plain')
-        && (followReply ? followReply.mode === 'return' && followReply.discussion && !followReply.workflow && !followReply.sourceSession
+        && (followReply ? followReply.mode === 'return' && followReply.discussion && !followReply.workflow
                 && !localStartInput.followDeliveryV1 && !localStartInput.followRelations
             : binding.accountEncryptionMode === 'e2ee' && localStartInput.followDeliveryV1
                 && 'sourceSessionId' in localStartInput.followDeliveryV1.original && localStartInput.followRelations?.length)

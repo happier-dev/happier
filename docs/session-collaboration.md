@@ -1191,7 +1191,12 @@ end of a turn and the return, that answer stays in the Session and the reviewer 
 stopped. If only its connection is down then, the end of its next turn returns it. Several reviewers there are refused in the preview. A Session
 that the person invites later in the App gets the key with the invitation. One that an
 Agent invited has no key: the Discussion says so and names the next step. A question from another
-Agent, a comment on a Doc passage and file uploads don't reach such a reviewer yet.
+Agent arrives with the Agent and turn that asked, which the Home compares with the
+message. If that Agent belongs to another person, the Home holds the question as a
+blocked message, as it does on the person's own computer. Otherwise the reviewer answers.
+That turn only reads and names nobody as the person who asked, because the computer
+can't look up what the asking Agent may do or whose message it worked on. A comment on a
+Doc passage and file uploads don't reach such a reviewer yet.
 A plain person's Session on that computer uses the same way without a key.
 
 Starting a Workflow from a Discussion likewise keeps its configuration and
