@@ -2,7 +2,10 @@ import { INLINE_REFERENCE_HREF_PREFIX_V1 } from '@happier-dev/protocol/runtime/i
 
 import { isStreamingIncompleteLinkHref } from './streaming/streamingMarkdownRepairConfig';
 
-export type MarkdownLinkNormalizationOptions = Readonly<{ workspaceFileLinks?: boolean }>;
+export type MarkdownLinkNormalizationOptions = Readonly<{
+    /** Whether the surface can open files. False leaves every file address as text; absent, only unqualified paths stay text. */
+    workspaceFileLinks?: boolean;
+}>;
 
 export type MarkdownLinkPolicy = Readonly<{
     isAcceptedAppProtocol(protocol: string): boolean;
@@ -147,7 +150,9 @@ export function normalizeMarkdownLinkUrl(
     if (lower.startsWith('javascript:') || lower.startsWith('data:')) return null;
     if (isMarkdownAppLinkUrl(candidate, policy)) return candidate;
     if (/\s|[\u0000-\u001F\u007F]/.test(candidate)) return null;
-    if (isExternallyOpenableMarkdownLink(candidate) || lower.startsWith('file://')) return candidate;
+    if (isExternallyOpenableMarkdownLink(candidate)) return candidate;
+    if (options.workspaceFileLinks === false) return null;
+    if (lower.startsWith('file://')) return candidate;
     if (policy.isWorkspaceFileLinkTarget(candidate, options.workspaceFileLinks === true)) return candidate;
     return null;
 }

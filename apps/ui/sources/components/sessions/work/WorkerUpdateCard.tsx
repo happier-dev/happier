@@ -17,6 +17,7 @@ import { resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogPr
 import { hasAgentIconMark } from '@/agents/catalog/catalog';
 import { AgentIcon } from '@/agents/registry/AgentIcon';
 import { useSessionTranscriptSource } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
+import { useTranscriptFileLinks } from '@/components/sessions/transcript/useTranscriptFileLinks';
 import { useCurrentWorkerUpdate } from '@/components/sessions/transcript/source/useCurrentWorkerUpdate';
 import { useTranscriptWorkflowRunAnswer } from '@/components/sessions/transcript/source/TranscriptWorkflowRunAnswer';
 import { buildSessionExecutionRunRouteHref } from '@/components/sessions/agents/navigation/buildSessionExecutionRunRouteHref';
@@ -34,11 +35,12 @@ import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
 import { workStatusWordStyle } from '@/components/work/status/workStatusTreatment';
 import { Typography } from '@/constants/Typography';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
-import { useActiveServerAccountScope, useActiveServerAccountScopeLifetime, useSessionDisplayNameSource, useWorkflowRun } from '@/sync/domains/state/storage';
+import { useActiveServerAccountScope, useActiveServerAccountScopeLifetime, useSessionDisplayNameSource, useSessionWorkspacePath, useWorkflowRun } from '@/sync/domains/state/storage';
 import { ClippedMarkdown } from '@/components/markdown/MarkdownExcerpt';
 import { MarkdownView } from '@/components/markdown/MarkdownView';
 import { t } from '@/text';
 import { findKnownModelName } from '@/sync/domains/models/knownModelName';
+import { deriveTranscriptInteraction } from '@/utils/sessions/deriveTranscriptInteraction';
 import { sessionDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
 import { formatShortRelativeTime } from '@/utils/time/formatShortRelativeTime';
 import { FindHighlightedText } from '@/components/ui/text/FindHighlightedText';
@@ -169,10 +171,26 @@ async function openDeliverable(reference: WorkerDeliverableReferenceV1, serverId
     }
 }
 
+type WorkerFileLinks = Pick<React.ComponentProps<typeof MarkdownView>, 'workspaceFileLinks' | 'onLinkPress'>;
+
+/**
+ * The files a worker names lie on its own Session's computer and in its folder, so they open there, through the
+ * opener its chat uses. Where this person can't open that Session's files, a path stays text.
+ */
+function useWorkerFileLinks(sessionId: string | null, serverId: string | null | undefined): WorkerFileLinks {
+    const session = useSessionDisplayNameSource(sessionId ?? '', serverId);
+    const workspacePath = useSessionWorkspacePath(sessionId, serverId);
+    const { canOpen, onMarkdownLinkPress } = useTranscriptFileLinks({
+        sessionId: sessionId ?? '', serverId, workspacePath, homeDir: session?.metadata?.homeDir,
+        canOpenFiles: workspacePath !== null && deriveTranscriptInteraction({ kind: 'session', access: session?.access }).canOpenFiles === true,
+    });
+    return { workspaceFileLinks: canOpen, onLinkPress: canOpen ? onMarkdownLinkPress : undefined };
+}
+
 /** What the worker wrote beside its result, in its own Markdown. */
-export function WorkerReportNotes({ deviations, nextStep }: Pick<WorkerUpdateV1, 'deviations' | 'nextStep'>) {
+export function WorkerReportNotes({ deviations, nextStep, fileLinks }: Pick<WorkerUpdateV1, 'deviations' | 'nextStep'> & Readonly<{ fileLinks?: WorkerFileLinks }>) {
     const find = useStructuredFindState();
-    const written = (field: string, text: string) => <MarkdownView testID={`worker-update-${field}`} markdown={text} profile="document" textStyle={styles.result}
+    const written = (field: string, text: string) => <MarkdownView testID={`worker-update-${field}`} markdown={text} profile="document" textStyle={styles.result} {...fileLinks}
         findSourceRanges={find.ranges(`structured-worker-${field}`)} findActive={find.findActive} />;
     return <>
         {deviations ? written('deviations', deviations) : null}
@@ -388,6 +406,7 @@ const WorkerUpdateCardBody = React.memo(function WorkerUpdateCardBody(props: Wor
     const run = useWorkflowRun(runInActiveHome ? update.workerId : null);
     const { canOpen } = useTranscriptWorkflowRunAnswer(pointer?.kind === 'workflow_run' ? pointer.runId : null, run !== null);
     const canInspect = update.canInspect && props.navigationEnabled !== false && transcriptSource.navigate !== null && pointer !== undefined && canOpen;
+    const fileLinks = useWorkerFileLinks(canInspect && pointer?.kind !== 'workflow_run' ? pointer?.sessionId ?? null : null, serverId);
     const experiment = run?.summary?.starterOrigin === IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN ? run.summary : null;
     const progress = run?.summary && experiment === null ? describeWorkflowRunProgress(run.summary.stepProgress) : null;
     // A run is named by its workflow when this device reads it, so the state word says the outcome once.
@@ -439,14 +458,14 @@ const WorkerUpdateCardBody = React.memo(function WorkerUpdateCardBody(props: Wor
             {review}
             {content.quietResult ? <StructuredFindText blockId="structured-worker-quietResult" testID="worker-update-result"
                 selectable style={styles.result} text={content.quietResult} /> : null}
-            {content.result ? <ClippedMarkdown testID="worker-update-result" markdownTestID="worker-update-result" markdown={content.result} lines={6} selectable textStyle={styles.result}
+            {content.result ? <ClippedMarkdown testID="worker-update-result" markdownTestID="worker-update-result" markdown={content.result} lines={6} selectable textStyle={styles.result} {...fileLinks}
                 showMore={t('session.returnedAnswer.showMore')} showLess={t('session.returnedAnswer.showLess')}
                 findBlockId="structured-worker-result" /> : null}
         </> : null)
         : props.children;
     const body = resultBody || content.issue || content.deviations || content.nextStep || update.deliverables?.length || answersAddress ? <>
         {resultBody}
-        <WorkerReportNotes deviations={content.deviations} nextStep={content.nextStep} />
+        <WorkerReportNotes deviations={content.deviations} nextStep={content.nextStep} fileLinks={fileLinks} />
         {content.issue ? <StructuredFindText blockId="structured-worker-issue" testID="worker-update-issue"
             selectable style={styles.issue} text={content.issue} /> : null}
         {content.issue && content.technicalLines.length ? <TechnicalDetailsDisclosure testID="worker-update-details-toggle"
