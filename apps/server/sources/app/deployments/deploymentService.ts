@@ -789,10 +789,11 @@ async function transitionAdmittedDeploymentInTx(tx: Tx, actorAccountId: string, 
         forwardManagedWebhook?: ForwardManagedPluginWebhookOperation;
         hosted?: HostedDeploymentReceipt;
         recoveringHostedObservation?: true;
+        supersededPushes?: readonly { id: string; revision: number }[];
     }>,
 ) {
     const { acceptedExecution, isController, isMember, authentication, executionBinding, forwardManagedWebhook, hosted,
-        recoveringHostedObservation } = authority;
+        recoveringHostedObservation, supersededPushes = [] } = authority;
     const removeEnvironment = row.operation === 'teardown' && DeploymentTeardownDispositionV1Schema.safeParse(row.teardownProof).success;
     const removedReplay = removeEnvironment && row.state === 'succeeded' && input.state === 'succeeded';
     const retiredProviderEffect = input.state === 'failed' && hosted?.outcome && 'error' in hosted.outcome
@@ -1123,10 +1124,37 @@ async function transitionAdmittedDeploymentInTx(tx: Tx, actorAccountId: string, 
             environmentId: row.environmentId, deploymentId: row.id, targetLinkId: row.targetLinkId, operation: row.operation,
             receiptRevision: seoAdmission.completion.revision, observedAt: seoAdmission.completion.occurredAt, now, triggers: seoTriggers });
     }
-    await publishDeploymentChangesInTx(tx, loaded, loaded.row.id, deploymentRevision, row.id,
-        !isDeepStrictEqual(projectDeploymentReceiptActivityV1(currentState),
-            projectDeploymentReceiptActivityV1(input.state)), accountIds,
-        completion, row.requestedByAccountId);
+    const publications: DeploymentChangePublicationEntry[] = [{
+        projectSourceId: loaded.source.id,
+        environmentId: row.environmentId,
+        revision: deploymentRevision,
+        deploymentId: row.id,
+        activityChanged: !isDeepStrictEqual(projectDeploymentReceiptActivityV1(currentState),
+            projectDeploymentReceiptActivityV1(input.state)),
+        accountIds,
+        completion,
+        completionRequesterAccountId: row.requestedByAccountId,
+    }];
+    if (supersededPushes.length > 0) {
+        const skipped = await tx.deployment.updateMany({
+            where: { id: { in: supersededPushes.map(push => push.id) }, environmentId: row.environmentId, state: 'queued' },
+            data: { state: DEPLOYMENT_SKIPPED_STATE_V1, settledAt: now, revision: { increment: 1 } },
+        });
+        if (skipped.count !== supersededPushes.length) throw new Error('Locked deployment receipt changed while skipping older pushes');
+        const activityChanged = !isDeepStrictEqual(projectDeploymentReceiptActivityV1('queued'),
+            projectDeploymentReceiptActivityV1(DEPLOYMENT_SKIPPED_STATE_V1));
+        for (const push of supersededPushes) {
+            publications.push({
+                projectSourceId: loaded.source.id,
+                environmentId: row.environmentId,
+                revision: push.revision + 1,
+                deploymentId: push.id,
+                activityChanged,
+                accountIds,
+            });
+        }
+    }
+    await publishDeploymentChangesBatchInTx(tx, publications);
     const result = receiptResult({ id: row.id, environmentId: row.environmentId, revision: deploymentRevision, state: input.state },
         environmentRevision, removeEnvironment && completeTeardown);
     return recoveringHostedObservation
@@ -1157,11 +1185,11 @@ export async function claimHostedDeploymentInTx(tx: Tx, input: Readonly<{ deploy
     const inputReceipt = inputRow ? readHostedDeploymentReceipt(inputRow.acceptedHostedOperation) : null;
     const pushRows = inputReceipt?.brokerPush ? (await tx.deployment.findMany({
         where: { environmentId: input.environmentId, state: 'queued', requestedByAccountId: { not: null }, cancelRequestedAt: null },
-        select: { id: true, acceptedHostedOperation: true },
+        select: { id: true, revision: true, acceptedHostedOperation: true },
     })).flatMap(row => {
         const receipt = readHostedDeploymentReceipt(row.acceptedHostedOperation);
         // Admission advances the locked Environment revision for every receipt.
-        return receipt?.brokerPush ? [{ id: row.id, admittedAtRevision: receipt.operation.operands.expectedRevision }] : [];
+        return receipt?.brokerPush ? [{ id: row.id, revision: row.revision, admittedAtRevision: receipt.operation.operands.expectedRevision }] : [];
     }).sort((left, right) => right.admittedAtRevision - left.admittedAtRevision) : [];
     const selectedId = pushRows[0]?.id ?? input.deploymentId;
     const row = selectedId === input.deploymentId ? inputRow
@@ -1176,19 +1204,13 @@ export async function claimHostedDeploymentInTx(tx: Tx, input: Readonly<{ deploy
     const result = await transitionAdmittedDeploymentInTx(tx, row.requestedByAccountId, row, {
         kind: 'stage', state: 'running', ...input, deploymentId: row.id, serverId: receipt.operation.operands.serverId,
         expectedRevision: row.revision, actionOperationId: row.actionOperationId,
-    }, { acceptedExecution: null, isController: true });
+    }, { acceptedExecution: null, isController: true, supersededPushes: pushRows.slice(1) });
     if (!result.ok) return null;
     const claimedReceipt: HostedDeploymentReceipt = receipt.brokerPush && receipt.operation.role === 'deploy'
         ? { ...receipt, operation: { ...receipt.operation, operands: {
             ...receipt.operation.operands, expectedTargetLinkRevision: row.targetLink.revision,
         } } }
         : receipt;
-    if (pushRows.length > 1) {
-        await tx.deployment.updateMany({
-            where: { id: { in: pushRows.slice(1).map(push => push.id) }, environmentId: input.environmentId, state: 'queued' },
-            data: { state: DEPLOYMENT_SKIPPED_STATE_V1, settledAt: await readTransactionDatabaseTime(tx), revision: { increment: 1 } },
-        });
-    }
     return authorizeHostedExecution({ ...row, requestedByAccountId: row.requestedByAccountId }, result.deploymentRevision, 'running', claimedReceipt);
 }
 

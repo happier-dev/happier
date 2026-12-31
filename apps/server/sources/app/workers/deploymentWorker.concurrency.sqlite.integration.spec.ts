@@ -4,10 +4,14 @@ import { fileURLToPath } from 'node:url';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
+import { createDeploymentReadControllerV1 } from '@happier-dev/deployments';
+import { ChangesResponseSchema } from '@happier-dev/protocol/changes';
+import { DeploymentReceiptGetResultV1Schema, readDeploymentAccountChangeV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { projectDeploymentReceiptCancellableV1 } from '@happier-dev/deployments/contracts/v1';
 import { DeploymentEnvironmentCreateResultV1Schema, hasDeploymentReceiptContentV1 } from '@happier-dev/protocol';
 import { DEPLOYMENT_BROKER_PRIVATE_EFFECT_HTTP_PATH_V1, DEPLOYMENT_BROKER_PRIVATE_OBSERVE_HTTP_PATH_V1 } from '@happier-dev/protocol/deployments/deploymentBrokerEffectV1';
 
+import { changesRoutes } from '@/app/api/routes/changes/changesRoutes';
 import { accountRoutes } from '@/app/api/routes/account/accountRoutes';
 import { registerDeploymentRoutes } from '@/app/api/routes/deployments/deploymentRoutes';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
@@ -138,6 +142,7 @@ describe('deploymentWorker concurrent Environments and keyed wake coalescing', (
         verify: (ctx: Readonly<{
             accountId: string;
             bearer: string;
+            get: (url: string) => Promise<{ statusCode: number; body: string; json: <T = unknown>() => T }>;
             createHostedEnv: (name: string) => Promise<Readonly<{
                 environmentId: string;
                 targetLinkId: string;
@@ -170,7 +175,11 @@ describe('deploymentWorker concurrent Environments and keyed wake coalescing', (
         vi.stubEnv('HAPPIER_DEPLOYMENT_CREDENTIAL_CUSTODY', 'broker');
         vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN', randomBytes(32).toString('base64url'));
 
-        await withAuthenticatedTestApp(registerDeploymentRoutes, async app => {
+        await withAuthenticatedTestApp(async app => {
+            changesRoutes(app);
+            await registerDeploymentRoutes(app);
+        }, async app => {
+            const get = (url: string) => app.inject({ method: 'GET', url, headers: { authorization: `Bearer ${bearer}` } });
             const post = (url: string, payload: object) => app.inject({
                 method: 'POST',
                 url,
@@ -275,7 +284,7 @@ describe('deploymentWorker concurrent Environments and keyed wake coalescing', (
                 return { environmentId: env.environmentId, targetLinkId, path, buildIntent, deployRaw, deploy, push };
             }
 
-            await verify({ accountId: account.id, bearer, createHostedEnv });
+            await verify({ accountId: account.id, bearer, get, createHostedEnv });
         }, { authentication: 'real' });
     }
 
@@ -507,7 +516,7 @@ describe('deploymentWorker concurrent Environments and keyed wake coalescing', (
         { name: 'one queued push', admitThird: false },
         { name: 'two queued pushes', admitThird: true },
     ])('deploys the last admitted commit after the running push settles with $name', async ({ admitThird }) => {
-        await withHostedEnvironments(async ({ createHostedEnv }) => {
+        await withHostedEnvironments(async ({ accountId, get, createHostedEnv }) => {
             const envA = await createHostedEnv('env-same');
             const firstStarted = deferred();
             const releaseFirst = deferred();
@@ -541,6 +550,21 @@ describe('deploymentWorker concurrent Environments and keyed wake coalescing', (
             });
             vi.stubGlobal('fetch', brokerTransport);
 
+            const unexpectedRead = async () => { throw new Error('Expected only the open receipt to be read'); };
+            const controller = createDeploymentReadControllerV1({
+                scope: { accountId, serverId },
+                transport: {
+                    listEnvironments: unexpectedRead,
+                    readEnvironment: unexpectedRead,
+                    listHistory: unexpectedRead,
+                    async readReceipt(scope, environmentId, deploymentId) {
+                        const response = await get(`/v1/deployments/environments/${environmentId}/deployments/${deploymentId}?serverId=${scope.serverId}`);
+                        const result = DeploymentReceiptGetResultV1Schema.parse(response.json());
+                        if (!result.ok) throw new Error(result.error);
+                        return { ok: true, value: { deployment: result.deployment, content: null } };
+                    },
+                },
+            });
             const worker = startDeploymentWorker({ concurrency: 4 });
             try {
                 const first = await envA.push(dep1Id, 'a'.repeat(40));
@@ -549,7 +573,9 @@ describe('deploymentWorker concurrent Environments and keyed wake coalescing', (
 
                 const second = await envA.push(dep2Id, 'b'.repeat(40));
                 expect(second).toMatchObject({ ok: true });
-                await expect(db.deployment.findUniqueOrThrow({ where: { id: dep2Id } })).resolves.toMatchObject({ state: 'queued' });
+                const openReceipt = controller.acquireReceipt(envA.environmentId, dep2Id, { mounted: true, visible: true, focused: true });
+                await openReceipt.refresh();
+                expect(openReceipt.getSnapshot().value?.deployment).toMatchObject({ id: dep2Id, state: 'queued' });
                 if (admitThird) {
                     const third = await envA.push(dep3Id, 'c'.repeat(40));
                     expect(third).toMatchObject({ ok: true });
@@ -557,6 +583,8 @@ describe('deploymentWorker concurrent Environments and keyed wake coalescing', (
                         .resolves.toMatchObject({ state: 'queued' });
                 }
                 expect(brokerTransport).toHaveBeenCalledTimes(1);
+                const cursor = await get('/v2/cursor');
+                expect(cursor.statusCode, cursor.body).toBe(200);
 
                 releaseFirst.resolve();
                 await vi.waitFor(async () => {
@@ -573,6 +601,17 @@ describe('deploymentWorker concurrent Environments and keyed wake coalescing', (
                     `start:${dep1Id}`, `finish:${dep1Id}`,
                     `start:${newestId}`, `finish:${newestId}`,
                 ]);
+                const changes = await get(`/v2/changes?after=${cursor.json<{ cursor: number }>().cursor}`);
+                expect(changes.statusCode, changes.body).toBe(200);
+                for (const change of ChangesResponseSchema.parse(changes.json()).changes) {
+                    const hint = readDeploymentAccountChangeV1(change);
+                    if (hint) controller.invalidate(hint);
+                }
+                await vi.waitFor(() => {
+                    expect(openReceipt.getSnapshot().value?.deployment, 'open receipt after the account changes').toMatchObject({
+                        id: dep2Id, state: admitThird ? 'skipped' : 'succeeded',
+                    });
+                });
 
                 const currentLink = await db.deploymentTargetLink.findUniqueOrThrow({ where: { id: envA.targetLinkId } });
                 expect(currentLink.activeDeploymentId).toBe(newestId);
@@ -584,6 +623,7 @@ describe('deploymentWorker concurrent Environments and keyed wake coalescing', (
                 ]);
                 await expect(db.deployment.findUniqueOrThrow({ where: { id: dep4Id } })).resolves.toMatchObject({ state: 'succeeded' });
             } finally {
+                controller.retire();
                 releaseFirst.resolve();
                 await worker.stop();
             }
