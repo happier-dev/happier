@@ -27,6 +27,7 @@ import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { encodeRequesterCredentials, type StoredCredentials } from '@/persistence';
 import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
 import { registerExternalActionRpcHandler } from '@/rpc/handlers/externalAction';
+import { createSocketRpcAbortError } from '@happier-dev/sync-client';
 import { ACTION_API_SERVER_ORIGIN } from '@happier-dev/protocol/socketRpc';
 import { EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, EXTERNAL_ACTION_RESOLVED_TARGET_HEADER, ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeSchema, parseExternalActionDaemonDispatchResult } from '@happier-dev/protocol/actions/externalActionApi';
 import type { RpcHandler, RpcRequest } from '@/api/rpc/types';
@@ -173,10 +174,12 @@ type ReviewRequest = Readonly<{
   cancelReviewAt?: 'readiness' | 'started' | 'answer lost';
   /** This computer stops being the installed host in the same moment. */
   hostStopped?: true;
+  transportDisconnected?: true;
   /** Starts the way a Workflow step does: prepared first, then run. */
   prepared?: true;
   /** After the reply was lost, the person stops the Run. */
   stopAfterCancel?: true;
+  replayAfterLostReply?: boolean;
   attachedEngine?: boolean;
   /** As the command line asks: the Session's uncommitted changes, without naming its folder. */
   sessionChanges?: boolean;
@@ -197,6 +200,7 @@ type ReviewRequest = Readonly<{
   unsignedForeignCaller?: boolean;
   /** The Session's own facts as this requester's Home reports them. */
   session?: 'readable' | 'another person' | 'another Machine';
+  rightWithdrawnBeforeStart?: boolean;
   /** The sender writes its own admitted Session into the authorization it sends. */
   forgedAdmission?: boolean;
   executorKeyPin?: 'missing' | 'mismatched';
@@ -494,6 +498,9 @@ async function startReview(request: ReviewRequest = {}) {
         || request.checkRunProofRequired && [EXECUTION_RUN_GET_ACTION_ID_V1, EXECUTION_RUN_LIST_ACTION_ID_V1]
           .some(id => path === `/v1/actions/${id}/execution-authorization/verify`)) {
         homeVerifications[verificationPhase]++;
+        if (request.rightWithdrawnBeforeStart) {
+          return { status: 403, data: { code: 'permission_denied' } };
+        }
         const resolvedTarget = decodeExternalActionResolvedTargetV1(String(config?.headers?.[EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]));
         if (resolvedTarget?.kind === 'session' && resolvedTarget.sessionId === otherSessionId) {
           return { status: 403, data: { ok: false, code: 'issuer_target' } };
@@ -556,6 +563,7 @@ async function startReview(request: ReviewRequest = {}) {
       const previous = artifacts.get(id);
       const accountId = artifactAccount(config?.headers);
       if (!accountId || previous && previous.ownerAccountId !== accountId) return { status: 404, data: {} };
+      if (path === '/v1/artifacts' && previous) return { status: 200, data: { ...previous, success: true } };
       const version = (previous?.seq ?? 0) + 1;
       const writesHeader = mutation.header !== undefined;
       const writesBody = mutation.body !== undefined;
@@ -583,7 +591,7 @@ async function startReview(request: ReviewRequest = {}) {
     const machineRequests: string[] = [];
     const outerRequestId = randomBytes(16).toString('hex');
     const reviewDiagnostics = request.cancelReviewAt ? vi.spyOn(logger, 'warnLocalFile') : undefined;
-    let beforeCut: { state: string; runIds: string[]; abortCode: unknown } | undefined;
+    let beforeCut: { state: string; runIds: string[] } | undefined;
     if (request.newRoundOf) {
       const startedBy = { serverId: homeId, accountId: request.newRoundOf.startedBy, machineId, installationId: installation.installationId };
       await retainExecutionRunState({ runId: retainedRunId, callId: 'call', sidechainId: 'side', sessionId: request.newRoundOf.sessionId ?? null,
@@ -640,6 +648,7 @@ async function startReview(request: ReviewRequest = {}) {
       vi.spyOn(executionRuns, 'start').mockImplementation(async (...args) => {
         receiverStages.push('Run owner entered');
         try { return await start(...args); }
+        catch (error) { receiverStages.push(`Run owner refused: ${String(error)}`); throw error; }
         finally { receiverStages.push('Run owner settled'); }
       });
       registerExecutionRunActionRpcHandlers(runRpc, { defaultSessionId: null, machineId, serverId: homeId,
@@ -747,21 +756,18 @@ async function startReview(request: ReviewRequest = {}) {
                 const currentArtifact = [...artifacts.values()][0];
                 if (!currentArtifact) throw new Error('Review has no durable round at the cancellation cut');
                 const metadata = currentArtifact.reviewMetadata as { state?: string } | undefined;
-                runRpc.cancelTransportRequest(outerRequestId);
-                const reason: unknown = options?.signal?.reason;
-                beforeCut = { state: metadata?.state ?? 'missing', runIds: executionRuns?.listPublic().map(run => run.runId) ?? [],
-                  abortCode: reason instanceof Error && 'code' in reason ? reason.code : undefined };
+                if (request.transportDisconnected) runRpc.cancelTransportRequests();
+                else runRpc.cancelTransportRequest(outerRequestId);
+                beforeCut = { state: metadata?.state ?? 'missing', runIds: executionRuns?.listPublic().map(run => run.runId) ?? [] };
               };
               if (request.cancelReviewAt === 'readiness' && artifacts.size > 0
                 && method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) cancelOuter();
               // An encrypted start asks nothing more between its round and its Run.
-              if (request.cancelReviewAt === 'readiness' && request.encrypted && method === SESSION_RPC_METHODS.EXECUTION_RUN_START) {
-                cancelOuter();
-                throw options?.signal?.reason;
-              }
+              if (request.cancelReviewAt === 'readiness' && request.encrypted && method === SESSION_RPC_METHODS.EXECUTION_RUN_START) cancelOuter();
+              if (request.hostStopped && beforeCut) throw new Error('Machine went offline');
               const answer = await runRpc.invokeLocal(method, input, options);
               if ((request.cancelReviewAt === 'started' || request.cancelReviewAt === 'answer lost') && method === SESSION_RPC_METHODS.EXECUTION_RUN_START) cancelOuter();
-              if (request.cancelReviewAt === 'answer lost' && method === SESSION_RPC_METHODS.EXECUTION_RUN_START) throw options?.signal?.reason;
+              if (request.cancelReviewAt === 'answer lost' && method === SESSION_RPC_METHODS.EXECUTION_RUN_START) throw createSocketRpcAbortError();
               receiverStages.push(`${method} returned`);
               return answer;
             } },
@@ -862,15 +868,30 @@ async function startReview(request: ReviewRequest = {}) {
         authentication, ...(request.agentSession ? { sessionActionOrigin } : {}) },
       placement: { machineId, target },
     };
+    const dispatchOnSocket = (requestId: string) => runRpc!.handleRequest({
+      method: `${machineId}:${EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1}`,
+      requestId, callerAuthority: 'present_user', authorization: ACTION_API_SERVER_ORIGIN, machineAdmission, params: dispatch,
+    }, undefined, 'authenticated_home_socket');
     const raw = request.cancelReviewAt && runRpc
-      ? await runRpc.handleRequest({ method: `${machineId}:${EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1}`,
-        requestId: outerRequestId, callerAuthority: 'present_user', authorization: ACTION_API_SERVER_ORIGIN, machineAdmission, params: dispatch,
-      }, undefined, 'authenticated_home_socket')
+      ? await dispatchOnSocket(outerRequestId)
       : await handlers.get(EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1)!(dispatch, { authorization: ACTION_API_SERVER_ORIGIN,
         ...(nativeEngine && (request.encrypted || request.restrictedInstallation)
           ? { signal: new AbortController().signal, machineAdmission } : {}),
       });
     receiverStages.push('signed action returned');
+    if (request.replayAfterLostReply) {
+      // The first caller never saw its result. Resend the same Action envelope using a fresh transport ID.
+      const [run] = executionRuns!.listPublic();
+      expect(run?.runId).toBeTypeOf('string');
+      const [reviewId] = artifacts.keys();
+      const replay = parseExternalActionDaemonDispatchResult(await dispatchOnSocket(randomBytes(16).toString('hex')));
+      expect(replay).toMatchObject({ kind: 'response', prepared: { response: { v: 1, execution: { ok: true, result: {
+        reviewRound: { reviewId, roundOrdinal: 1 },
+        results: [{ ok: true, result: { runId: run!.runId } }],
+      } } } } });
+      expect(artifacts.size).toBe(1);
+      expect(executionRuns!.listPublic().map(run => run.runId)).toEqual([run!.runId]);
+    }
     const result = parseExternalActionDaemonDispatchResult(raw);
     const response = result?.kind === 'response' ? result.prepared.response : null;
     const execution = response?.v === 2 && material && envelope.v === 2 ? openExternalActionResponseV2({ envelope: response, request: envelope,
@@ -1078,18 +1099,15 @@ async function startReview(request: ReviewRequest = {}) {
         return { state: round.state, runs: round.runs };
       };
       const reopened = await readRound();
-      if (request.cancelReviewAt === 'readiness') {
-        expect({ beforeCut, runOwnerEntered, runs, diagnostics, reopened }).toMatchObject({
-          beforeCut: { state: 'running', runIds: [], abortCode: 'SOCKET_RPC_ABORTED' },
+      if (request.hostStopped || request.transportDisconnected) {
+        expect({ beforeCut, runOwnerEntered, runs, reopened }).toMatchObject({
+          beforeCut: { state: 'running', runIds: [] },
           runOwnerEntered: false, runs: [],
-          ...(request.encrypted ? {} : { diagnostics: expect.arrayContaining([expect.objectContaining({ source: 'action.execution_run.fanout.start' })]) }),
-          // The settlement needs this computer's own custody, not only the person's root.
-          // The encrypted start was already sent, so nobody here knows that no Run began.
-          reopened: { state: request.hostStopped ? 'running' : request.encrypted ? 'failed' : 'cancelled', runs: [] },
+          reopened: { state: request.transportDisconnected ? 'cancelled' : 'running', runs: [] },
         });
       } else {
         const runId = runs[0]?.runId;
-        expect(runId).toBeTypeOf('string');
+        expect(runId, JSON.stringify({ execution, diagnostics, receiverStages, reopened })).toBeTypeOf('string');
         const status = executionRuns.get(runId!)?.status;
         expect(executionRuns.get(runId!)?.requesterWorkAttributionV1?.accountId).toBe(requesterId);
         if (request.stopAfterCancel) {
@@ -1099,10 +1117,11 @@ async function startReview(request: ReviewRequest = {}) {
         }
         turn.resolve();
         await executionRuns.waitForTerminal(runId!);
+        if (request.replayAfterLostReply) expect(reviewRuntimeOptions).toHaveLength(1);
         const eventual = await readRound();
         const answerLost = request.cancelReviewAt === 'answer lost';
         expect({ beforeCut, status, diagnostics, reopened, eventual }).toMatchObject({
-          beforeCut: { state: 'running', runIds: [runId], abortCode: 'SOCKET_RPC_ABORTED' },
+          beforeCut: { state: 'running', runIds: request.cancelReviewAt === 'readiness' ? [] : [runId] },
           status: 'running',
           reopened: answerLost ? { state: 'failed', runs: [] } : { state: 'running', runs: [{ kind: 'execution', runId }] },
           eventual: { state: request.stopAfterCancel ? 'cancelled' : 'completed', runs: [{ kind: 'execution', runId }] },
@@ -1350,6 +1369,7 @@ describe('a Review with a model reviewer sent to the Machine that holds its Sess
     { cancelReviewAt: 'started', installedAccountId: 'machine-custodian' },
     { cancelReviewAt: 'started', stopAfterCancel: true },
     { cancelReviewAt: 'readiness', hostStopped: true },
+    { cancelReviewAt: 'readiness', transportDisconnected: true },
     { cancelReviewAt: 'readiness', prepared: true, installedAccountId: 'machine-custodian' },
     { cancelReviewAt: 'readiness', encrypted: true, installedAccountId: 'machine-custodian' },
     { cancelReviewAt: 'started', encrypted: true, installedAccountId: 'machine-custodian' },
@@ -1357,6 +1377,21 @@ describe('a Review with a model reviewer sent to the Machine that holds its Sess
     // The requester's own computer saves findings with their sign-in; the signed path is another person's computer.
     reviewReturnsFinding = request.cancelReviewAt === 'started' && 'installedAccountId' in request;
     await startReview({ detachedEngine: true, ...request });
+  });
+
+  it('returns the same Review and Run when Start is replayed after its reply was lost', async () => {
+    await startReview({ detachedEngine: true, installedAccountId: 'machine-custodian',
+      cancelReviewAt: 'started', replayAfterLostReply: true });
+  });
+
+  it('refuses to record a Review or start a Run if Home withdraws the right before start', async () => {
+    const review = await startReview({ detachedEngine: true, installedAccountId: 'machine-custodian',
+      rightWithdrawnBeforeStart: true });
+    expect(review.execution).toMatchObject({ kind: 'invalid_request', errorCode: 'invalid_envelope',
+      failureCause: { nativeErrorReason: 'requester_prepare_refused' } });
+    expect(review.homeVerifications.ingress).toBe(1);
+    expect(review.artifacts.size).toBe(0);
+    expect(review.runOwnerEntered).toBe(false);
   });
 
   it('creates a signed detached native Run for the requester with one passive readiness read', async () => {

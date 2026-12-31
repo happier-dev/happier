@@ -20,8 +20,8 @@ import { isAdmittedReviewStartBindingV1 } from '@happier-dev/protocol/auth/restr
 import { readReviewDocumentEditionV1 } from '@happier-dev/protocol/actions/executor/review/rounds';
 import { readReviewEngineRunSelectionV1 } from '@happier-dev/protocol/actions/executor/review/engineRunSelection';
 import { ReviewNativeNewRoundInputV1Schema } from '@happier-dev/protocol/reviews/reviewRoundActionsV1';
-import { isSealedLimitedTokenReviewIdV1, type ReviewEngineReviewerSelectionV1, type ReviewStartInput } from '@happier-dev/protocol/reviews/reviewStart';
-import { ACTION_ID_FAMILIES_V1, EXECUTION_RUN_ENSURE_ACTION_ID_V1, EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1, EXECUTION_RUN_GET_ACTION_ID_V1, EXECUTION_RUN_SEND_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, isExecutionRunObservationActionIdV1, isKeptRunContinuationActionIdV1, isReviewRunStartActionIdV1, REVIEW_NEW_ROUND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { deriveAdmittedDetachedReviewIdV1, isSealedLimitedTokenReviewIdV1, type ReviewEngineReviewerSelectionV1, type ReviewStartInput } from '@happier-dev/protocol/reviews/reviewStart';
+import { ACTION_ID_FAMILIES_V1, EXECUTION_RUN_ENSURE_ACTION_ID_V1, EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1, EXECUTION_RUN_GET_ACTION_ID_V1, EXECUTION_RUN_SEND_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, isExecutionRunObservationActionIdV1, isKeptRunContinuationActionIdV1, isReviewRunStartActionIdV1, REVIEW_NEW_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { readAdmittedAgentStarterV1 } from '@happier-dev/protocol/actions';
 import { findActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
@@ -1090,10 +1090,14 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       const hasStartEnvironmentReceipt = invocation?.heldStartEnvironment?.receipt !== undefined
         || (Array.isArray(detachedStartEnvironments) && detachedStartEnvironments.some(environment => environment.receipt !== undefined));
       const workflowStep = actionOptions?.actionCaller?.kind === 'workflowRun';
-      // Local dispatch uses the admitted Review ID as its Run start key.
-      const sealedReviewReplay = sessionId === null && parsed.data.intent === 'review'
-        && isRecord(reviewRound) && reviewRound.roundOrdinal === 1 && typeof reviewRound.reviewId === 'string'
-        && isSealedLimitedTokenReviewIdV1(reviewRound.reviewId) && actionOptions?.actionRequestId === reviewRound.reviewId;
+      // A detached initial Review uses the signed request's Review ID as its Run start key.
+      const reviewStartBinding = (actionOptions?.externalActionExecutionAuthorization ?? callerAuthorization)?.binding;
+      const admittedReviewReplay = sessionId === null && parsed.data.intent === 'review' && isRecord(reviewRound)
+        && reviewRound.roundOrdinal === 1 && typeof reviewRound.reviewId === 'string'
+        && actionOptions?.actionRequestId === reviewRound.reviewId
+        && (reviewStartBinding?.actionId === REVIEW_START_ACTION_ID_V1
+          && deriveAdmittedDetachedReviewIdV1(reviewStartBinding) === reviewRound.reviewId
+          || isSealedLimitedTokenReviewIdV1(reviewRound.reviewId));
       const restrictedAttachedReview = sessionId !== null && reviewAuthorization?.binding.restrictedTarget === true;
       // The host that admitted the caller names the starter; this host's own reading comes second.
       const starterOrigin = [caller?.executionRunLaunchOrigin, actionOptions?.executionRunLaunchOrigin].find(origin =>
@@ -1151,7 +1155,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
         : undefined;
       const requestId = actionOptions?.actionRequestId;
       const admittedRunRequestId = workflowStep || prepareSharedWorkspace || hasStartEnvironmentReceipt
-        || invocation?.admittedGuestStart || sealedReviewReplay || restrictedAttachedReview
+        || invocation?.admittedGuestStart || admittedReviewReplay || restrictedAttachedReview
         ? requestId
         : requestId && runStartRequest.poolWorkerStart?.startOrigin === 'automatic'
           ? JSON.stringify(['pool-worker-start', hostHomeId, runAdmission.admittedAccountId, sessionId, callingRunId, requestId])

@@ -17,7 +17,7 @@ import { isApprovalRequestV2TerminalStatus } from '../../approvals/approvalReque
 import type { SessionInputAdmissionResultV1 } from '../../sessions/messages/sessionInputAdmission.js';
 import { normalizeId } from './inputReading.js';
 import { normalizeActionExecutorThrownError } from './resultProjection.js';
-import { readRpcErrorCode } from '../../rpc/errorIdentity.js';
+import { continueAfterSocketRpcCallerAbort, isSocketRpcCallerAbort } from '../../rpc/errorIdentity.js';
 import { approvalReadFailure } from './approvalRead.js';
 
 /**
@@ -28,14 +28,9 @@ import { approvalReadFailure } from './approvalRead.js';
 export function detachApprovedWorkFromDecider(context: ActionExecutorContext): ActionExecutorContext {
   const { signal, verifyMachineAdmissionCurrent } = context;
   if (!signal) return context;
-  const deciderLeft = () => signal.aborted && readRpcErrorCode(signal.reason) === 'SOCKET_RPC_ABORTED';
-  const work = new AbortController();
-  const stop = () => { if (!deciderLeft()) work.abort(signal.reason); };
-  if (signal.aborted) stop();
-  else signal.addEventListener('abort', stop, { once: true });
-  return { ...context, signal: work.signal,
+  return { ...context, signal: continueAfterSocketRpcCallerAbort(signal),
     ...(verifyMachineAdmissionCurrent ? { verifyMachineAdmissionCurrent: async () =>
-      deciderLeft() || await verifyMachineAdmissionCurrent() } : {}) };
+      isSocketRpcCallerAbort(signal) || await verifyMachineAdmissionCurrent() } : {}) };
 }
 
 type Replay = ReturnType<typeof createActionExecutor>['replayApprovedApprovalRequest'];

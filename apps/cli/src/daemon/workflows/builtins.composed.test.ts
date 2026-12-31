@@ -22,6 +22,7 @@ import { toCorpusStoredValue } from '../../../../../packages/plugins/triage/src/
 import { createTestkitCorpusCollections } from '../../../../../packages/plugins/triage/src/corpus/testkit/corpusCollections.test-support';
 import { registeredTriageActionHandler } from '../../../../../packages/plugins/triage/src/sessions/testkit/entrySessionTestkit.test-support';
 import axios from 'axios';
+import { createSocketRpcAbortError } from '@happier-dev/sync-client';
 import { readArtifactReturnedV1 } from '@happier-dev/protocol/artifacts/artifactReturnedV1';
 import { createAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { createKeepingArtifactHome } from '@/api/artifacts/accountArtifactStore.testkit';
@@ -309,6 +310,7 @@ type Fixtures = {
   realReviewComparison?: boolean;
   observeReviewComparison?: (input: z.infer<typeof ScmComparisonCaptureInputSchema>, context: ActionExecutorContext) => void;
   reviewCreateFailure?: ActionExecuteFailure;
+  onReviewCreated?: () => void;
   workDepthLimit?: number;
   attachPullRequest?: Parameters<typeof createSessionBoundScmAction>[1]['invokeSessionPullRequestBinding'];
   reviewCounts?: { total: number; needsDecision: number } | (() => { total: number; needsDecision: number });
@@ -413,6 +415,7 @@ function harness(fixtures: Fixtures = {}) {
     beforeCreate: () => {
       if (fixtures.reviewCreateFailure) throw createActionExecuteFailureError(fixtures.reviewCreateFailure);
     },
+    afterCreate: fixtures.onReviewCreated,
   });
   const aggregateReads: string[] = [];
   let store = createInMemoryWorkflowCoordinatorStore();
@@ -2920,7 +2923,12 @@ describe('built-ins through accepted materialization and native leaf adapters', 
         ? { check: 'selected check' } : undefined;
       const replayLeavesWorkUnchanged = correction === 'limit-unchanged' || correction === 'limit-options-unchanged';
       const correctionComparisons: z.infer<typeof ScmComparisonCaptureInputSchema>[] = [];
+      const page = new AbortController();
       const h = harness({ projectDirectory: cwd, realReviewComparison: true,
+        ...(correction === 'none' ? { onReviewCreated: () => {
+          expect(h.launches).toHaveLength(0);
+          page.abort(createSocketRpcAbortError());
+        } } : {}),
         prepareWorkspace: input => prepareWorkflowAcceptedWorkspaceTarget({ ...input,
           inspectLocation: async ({ candidatePath }) => ({
             inspection: { rootPath: runGit(candidatePath, ['rev-parse', '--show-toplevel']).trim() },
@@ -2967,7 +2975,7 @@ describe('built-ins through accepted materialization and native leaf adapters', 
       });
       const ui = { surface: 'ui', serverId: 'home', authority: 'present_user', callerPermissionMode: 'default',
         defaultSessionId: 'origin', defaultSessionMachineId: workspace.machineId,
-        externalActionTarget: { kind: 'session', sessionId: 'origin' } } as const;
+        externalActionTarget: { kind: 'session', sessionId: 'origin' }, signal: page.signal } as const;
       const start = await h.executeAction('review.start', {
         sessionId: 'origin', cwd, scope: 'changes', instructions: 'Review the pending change.', then: 'improve', automaticFixRounds: correction === 'addressed' || correction === 'withdrawn' ? 2 : 1,
         reviewers: [engine, otherEngine].slice(0, reviewerCount).map(engineId => ({ kind: 'engine', engineId })),
@@ -5372,7 +5380,13 @@ describe('built-ins through accepted materialization and native leaf adapters', 
   it('runs a multi-reviewer Review and reopens its older Workflow snapshot without a cost approval', async () => {
     await withDeepSecSpawn(async ({ accountId, directory, bin, native, assertSpawned }) => {
       const approvalsCreate = vi.fn(async () => ({ artifactId: 'unexpected-review-approval' }));
+      const page = new AbortController();
       const h = harness({ accountId, projectDirectory: directory, deepSecEngine,
+        onReviewCreated: () => {
+          if (page.signal.aborted) return;
+          expect(h.launches).toHaveLength(0);
+          page.abort(createSocketRpcAbortError());
+        },
         nativeDetachedRuns: native, approvalsCreate,
         prepareWorkspace: input => prepareWorkflowAcceptedWorkspaceTarget({ ...input,
           pathIsDirectory: async () => true,
@@ -5408,7 +5422,7 @@ describe('built-ins through accepted materialization and native leaf adapters', 
           mode: 'repository_security_audit', preferredExecutablePath: join(bin, 'deepsec') },
           runnerAgentTarget: otherAgentTarget },
         { kind: 'engine', engineId: otherEngine }],
-      }, ui('review.start', requestId));
+      }, { ...ui('review.start', requestId), ...(then === 'report' ? { signal: page.signal } : {}) });
       const result = await startReview('app-review-start', 'report');
       expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { admission: 'created' } });
       if (!result.ok) throw new Error('Review admission failed');
@@ -5423,6 +5437,13 @@ describe('built-ins through accepted materialization and native leaf adapters', 
       expect(startedSnapshot.approvedOperation).toBeUndefined();
       expect(startedSnapshot.inputs.reviewInput).not.toHaveProperty('reviewers.0.options.confirmedCostWarning');
       await runRound(run.id);
+      const round = ReviewRoundBindingV1Schema.parse(startedSnapshot.inputs.reviewRound);
+      expect((await h.readReview(round.reviewId))?.rounds).toEqual([expect.objectContaining({
+        state: 'completed', reviewerIds: ['step-1-reviewer-1', 'step-1-reviewer-2'],
+        runs: expect.arrayContaining([expect.objectContaining({ kind: 'workflow', runId: run.id })]),
+      })]);
+      expect(h.store.list().find(row => row.runId === run.id && row.blockId === 'step-1-reviewer-2'))
+        .toMatchObject({ lifecycle: 'completed' });
       expect(approvalsCreate).not.toHaveBeenCalled();
       await assertSpawned();
 

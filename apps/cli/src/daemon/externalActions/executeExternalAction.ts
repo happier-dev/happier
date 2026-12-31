@@ -1,3 +1,4 @@
+import { continueAfterSocketRpcCallerAbort } from '@happier-dev/protocol/rpc/errorIdentity';
 import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { createExternalActionContinuationCipherV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { retainRequestPluginCollectionQuery } from '@/daemon/sessionEncryption/requesterAccountActionContext';
@@ -671,6 +672,10 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
       ...diagnostic, stage, branch, envelopeVersion: envelope.data.v,
     }); } catch { /* File diagnostics cannot change custody. */ }
   };
+  // Review carries the prepared Account ports into its reviewers after the round is recorded.
+  // Ingress still waits on the original signal and checks it before executing the Action.
+  const requesterSignal = actionId.data === REVIEW_START_ACTION_ID_V1
+    ? continueAfterSocketRpcCallerAbort(input.signal) : input.signal;
   const prepareOwnAccount = executionAuthorization?.success && input.prepareRequesterAccountContext !== undefined
     // A Restricted computer holds nobody's sign-in, its owner's included: their start runs without one, like a guest's.
     && !pressedWorkflowStart && !scopedDetachedRun && !matchesInstalledRestrictedSpawnScope(undefined, executionAuthorization.data)
@@ -695,7 +700,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     const preparedRequester = await runExternalActionPhase('requester_prepare', input.currentMachineId, () =>
       readRequesterHomeWithinActionLifetime(async () => await input.prepareRequesterAccountContext!({ authorization,
         ...(externalSessionCloudPat ? { ownExternalSessionCloudRead: true as const } : {}),
-        ...(input.signal ? { signal: input.signal } : {}) }), input.signal), input.signal);
+        ...(requesterSignal ? { signal: requesterSignal } : {}) }), input.signal), input.signal);
     trace('requester_prepare.end');
     requesterContext = preparedRequester.ok ? preparedRequester.value : null;
     if (requesterContext?.guestWorkProof) scopedWorkProof = requesterContext.guestWorkProof;
@@ -1589,7 +1594,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
   // Home admitted this exact root above. Finite work keeps the same local port
   // as RPC ingress; withdrawal applies at the next signed request.
   const originalRootCurrentness = originalAuthorization
-    ? async () => !input.signal?.aborted && input.isInstallationCurrent?.() !== false
+    ? async () => !requesterSignal?.aborted && input.isInstallationCurrent?.() !== false
     : undefined;
   const nativeContributedDeployment = actionId.data === ACTION_INVOKE_ACTION_ID_V1
     && needsDaemonDeploymentActionDeps(actionId.data, admittedAuthorization?.binding.deploymentReadAdmission);
