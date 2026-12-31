@@ -421,7 +421,7 @@ describe('Work tool visibility in the mounted Session transcript', () => {
             transcriptGroupingMode: 'turns',
             transcriptGroupToolCalls: false,
             toolViewTimelineChromeMode: 'activity_feed',
-            ...(withCredentialAsk ? { permissionPromptSurface: 'composer' } : {}),
+            ...(withCredentialAsk ? { permissionPromptSurface: 'composer' as const } : {}),
         } as const;
         homes.answer(serverId, '/v2/account/settings', {
             body: { version: 1, content: { t: 'plain', v: transcriptSettings } },
