@@ -1116,7 +1116,8 @@ describe('default Action executor mode and catalog contracts', () => {
     expect(result).toMatchObject({ ok: false, errorCode: 'target_unavailable', effectAttempted: false,
       failureCause: { httpStatus: 409 } });
     expect(result.ok ? undefined : result.details).toMatchObject({ diagnostic: offlineInputDiagnostic });
-    expect(homes.requests.filter(request => request.path.includes('/session.message.send') || request.path.endsWith('/pending'))).toEqual([]);
+    expect(homes.requests.filter(request => request.path.includes('/session.message.send')
+      || request.path.split('?')[0] === `/v2/sessions/${sessionId}/pending`)).toEqual([]);
   });
 
   it.each(['offline', 'other refusal', 'unknown delivery'] as const)('presents the real Design handoff for %s', async scenario => {
@@ -1832,25 +1833,25 @@ describe('default Action executor mode and catalog contracts', () => {
       body.restore();
     }
   });
-  it('withdraws acquired metadata writer authority on a same-Home semantic invalidation before CAS', async () => {
+  it('withdraws acquired metadata writer authority after a same-Home encryption migration before CAS', async () => {
     const sessionId = 'retired-metadata-writer';
     installSession(sessionId, { path: '/private/captured-account', flavor: 'claude' });
     storage.setState({ sessions: {} });
     const { sync } = await import('@/sync/sync');
-    const { invalidateAccountEncryptionModeCacheForChanges } = await import('@/sync/api/account/apiAccountEncryptionMode');
+    const { invalidateAccountEncryptionModeCache } = await import('@/sync/api/account/apiAccountEncryptionMode');
     const publication = sync.patchSessionMetadataWithRetry(sessionId, metadata => {
-      // The real tuple has already been acquired. An unknown self hint is a
-      // conservative encryption withdrawal, including between read and CAS.
+      // The real tuple has already been acquired. Deliver the invalidation
+      // issued by a successful Account encryption migration before the CAS.
       expect(homes.requests.some(request => request.path.split('?')[0] === `/v2/sessions/${sessionId}`
         && request.input === null)).toBe(true);
-      invalidateAccountEncryptionModeCacheForChanges([{ kind: 'account', entityId: 'self' }]);
+      invalidateAccountEncryptionModeCache({ serverId });
       return { ...metadata, approvalReviewerEnabled: true };
     }, { serverId });
     await expect(publication).rejects.toMatchObject({ code: 'account_encryption_currentness_changed' });
     expect(homes.requestsFor(`/v2/sessions/${sessionId}`).filter(request => request.input !== null)).toHaveLength(0);
   });
   it.each(['success', 'malformed', 'unmatched', 'unmatched-agent-before', 'unmatched-agent-after', 'retired-conflict'] as const)(
-    'retains only a matched metadata commit receipt without projecting after semantic withdrawal during ACK consumption (%s)', async ack => {
+    'retains only a matched metadata commit receipt after a same-Home encryption migration during ACK consumption (%s)', async ack => {
     const sessionId = 'committed-metadata-before-withdrawal';
     const metadata = { path: '/private/captured-account', host: 'test.local', flavor: 'claude' };
     const read = installSession(sessionId, metadata, serverId, 1, createPlainSessionCurrentProjectionRecordFixture({
@@ -1870,13 +1871,13 @@ describe('default Action executor mode and catalog contracts', () => {
       homes.answer(serverId, `/v2/sessions/${sessionId}`, answer);
       homes.answer(serverId, `/v2/sessions/${sessionId}?accessProjectionVersion=1`, answer);
     }
-    const { invalidateAccountEncryptionModeCacheForChanges } = await import('@/sync/api/account/apiAccountEncryptionMode');
+    const { invalidateAccountEncryptionModeCache } = await import('@/sync/api/account/apiAccountEncryptionMode');
     setRuntimeFetch(createSessionReadBatchFetchBoundary(async (input, init) => {
       const response = await homes.request(input, init);
       const url = new URL(input instanceof Request ? input.url : String(input));
       if (init?.method !== 'PATCH' || url.pathname !== `/v2/sessions/${sessionId}`) return response;
       // The real Home has committed and returned its strict success envelope.
-      // Deliver a semantic wake while the client consumes those ACK bytes.
+      // Deliver the encryption migration invalidation while the client consumes the ACK.
       const bytes = ack === 'malformed' ? new TextEncoder().encode(JSON.stringify({ success: true }))
         : ack === 'unmatched' ? new TextEncoder().encode(JSON.stringify(SessionMetadataTuplePatchSuccessV1Schema.parse({
           success: true, metadataLayoutVersion: 1, sharedMetadata: { version: initialRevision + 99 },
@@ -1888,7 +1889,7 @@ describe('default Action executor mode and catalog contracts', () => {
           }))) : new Uint8Array(await response.arrayBuffer());
       return new Response(new ReadableStream<Uint8Array>({
         pull(controller) {
-          invalidateAccountEncryptionModeCacheForChanges([{ kind: 'account', entityId: 'self' }], { serverId });
+          invalidateAccountEncryptionModeCache({ serverId });
           controller.enqueue(bytes);
           controller.close();
         },
