@@ -11,6 +11,7 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
+import { ANALYTICS_DIRECT_SOURCE_KEY } from '@happier-dev/plugins-telemetry/capture-views';
 
 import { isProductViewBreakdown, type ProductViewBreakdown } from './productAnalyticsReads';
 import { showDeploymentSheet } from '../deploymentSheet';
@@ -19,6 +20,7 @@ import {
   formatProductChange,
   formatProductCount,
   formatProductShare,
+  productBreakdownKeyLabel,
 } from './productAnalyticsFormat';
 import {
   productRowDeltaTone,
@@ -328,7 +330,7 @@ export function ProductBreakdownCard(
                           : 'excluded'
                   }
                   onPress={
-                    dimension
+                    dimension && row.key !== ANALYTICS_DIRECT_SOURCE_KEY
                       ? () =>
                           props.onFilter({
                             dimension,
@@ -387,7 +389,8 @@ const BreakdownRow = React.memo(function BreakdownRow(
   const fraction = row.value === null ? null : Math.max(0.02, row.value / props.max);
   const count = row.value === null ? '—' : formatProductCount(row.value, locale);
   const occurrences = row.occurrences === undefined ? null : formatProductCount(row.occurrences, locale);
-  const labelParts = [row.key];
+  const rowLabel = productBreakdownKeyLabel(row.key);
+  const labelParts = [rowLabel];
   if (props.showConversion && occurrences !== null) {
     labelParts.push(`${t('deploymentTelemetry.product.cards.events')}: ${occurrences}`,
       `${t('deploymentTelemetry.product.cards.columns.actors')}: ${count}`,
@@ -428,7 +431,7 @@ const BreakdownRow = React.memo(function BreakdownRow(
             props.state === 'excluded' ? styles.struck : null,
           ]}
         >
-          {row.key}
+          {productBreakdownKeyLabel(row.key)}
         </Text>
         {!props.showConversion && occurrences !== null ? (
           <Text variant="micro" style={styles.quiet}>
@@ -522,7 +525,7 @@ function ImpactRow(
           numberOfLines={1}
           style={[styles.rowKey, props.mono ? styles.mono : styles.ink]}
         >
-          {row.key}
+          {productBreakdownKeyLabel(row.key)}
         </Text>
       </View>
       <Text variant="body" style={styles.count}>
@@ -670,7 +673,7 @@ function ProductBreakdownDrawer(
   }, [nextOffset, readPage]);
   const needle = query.trim().toLocaleLowerCase();
   const rows = React.useMemo(
-    () => needle === '' ? list.rows : list.rows.filter((row) => row.key.toLocaleLowerCase().includes(needle)),
+    () => needle === '' ? list.rows : list.rows.filter((row) => productBreakdownKeyLabel(row.key).toLocaleLowerCase().includes(needle)),
     [needle, list.rows],
   );
   const max = React.useMemo(() => Math.max(1, ...list.rows.map((row) => row.value ?? 0)), [list.rows]);
@@ -699,7 +702,7 @@ function ProductBreakdownDrawer(
         state="none"
         testID={`${testID}.row.${item.key}`}
         onPress={
-          dimension
+          dimension && item.key !== ANALYTICS_DIRECT_SOURCE_KEY
             ? () => {
                 onFilter({ dimension, operator: 'is', value: item.key });
                 onClose();

@@ -434,6 +434,7 @@ const de: Shared_deploymentTelemetryTranslations.Copy = {
     cards: {
       pages: 'Seiten',
       sources: 'Quellen',
+      direct: 'Direkt',
       events: 'Ereignisse',
       devices: 'Geräte',
       segments: {

@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createPostgresqlObservationNormalizer } from '@happier-dev/databases/postgresql';
 import { TELEMETRY_ANALYTICS_SCHEMAS_V1 } from '@happier-dev/database-protocol';
+import { ANALYTICS_DIRECT_SOURCE_KEY } from '@happier-dev/analytics/attribution';
 import { PAGE_EVENT_MISSING_ANALYTICS_NAME_V1 } from '@happier-dev/protocol/deployments/telemetryAnalyticsV1';
 import { readPostSiteVisits } from '../../../social/src/posting.js';
 import { scheduledPosts } from '../../../social/src/postRecords.js';
@@ -945,7 +946,7 @@ function storeContract(open: () => Promise<StoreFixture>) {
             [{ kind: 'path' }, [row('/other', 2, 2), row('', 1, null), row('/first'), row('/last')]],
             [{ kind: 'entry' }, [row('/other', 2, 2), row('/first')]],
             [{ kind: 'exit' }, [row('/other', 2, 2), row('/last')]],
-            [{ kind: 'referrer' }, [row('https://example.test/a')]],
+            [{ kind: 'referrer' }, [row(ANALYTICS_DIRECT_SOURCE_KEY, 2, 2), row('https://example.test/a')]],
             [{ kind: 'utm_source' }, [row('search')]], [{ kind: 'utm_medium' }, [row('cpc')]],
             [{ kind: 'utm_campaign' }, [row('launch')]], [{ kind: 'event' }, [row('$pageview', 5, 3), row('buy', 4, 3)]],
             [{ kind: 'property', key: planKey }, [row(quote)]],
@@ -962,6 +963,32 @@ function storeContract(open: () => Promise<StoreFixture>) {
         expect(await store.queryBreakdown({ ...window(), dimension: { kind: 'event' }, limit: 1,
             filters: [{ kind: 'path', operator: 'is', value: '/first' }] }))
             .toEqual({ rows: [row('$pageview')], hasMore: false });
+        const referrer = await store.queryBreakdown({ ...window(), dimension: { kind: 'referrer' }, limit: 6 });
+        expect(referrer.rows.filter(({ key }) => key !== ANALYTICS_DIRECT_SOURCE_KEY))
+            .toEqual([row('https://example.test/a')]);
+    });
+
+    it('aggregates direct arrivals for only all-direct actors and preserves source rows', async () => {
+        const { store } = fixture;
+        await store.ingest(partition, [
+            { id: 'direct-1', at: start + 1, name: '$pageview', path: '/one', actorId: 'direct' },
+            { id: 'direct-2', at: start + 2, name: '$pageview', path: '/two', actorId: 'direct' },
+            { id: 'direct-3', at: start + 3, name: '$pageview', path: '/three', actorId: 'direct' },
+            { id: 'named-1', at: start + 4, name: '$pageview', path: '/named', actorId: 'named', referrer: 'named.example' },
+            { id: 'named-2', at: start + 5, name: '$pageview', path: '/inside', actorId: 'named' },
+            { id: 'campaign', at: start + 6, name: '$pageview', path: '/campaign', actorId: 'campaign', utm_source: 'newsletter' },
+            { id: 'mixed-1', at: start + 7, name: '$pageview', path: '/direct', actorId: 'mixed' },
+            { id: 'mixed-2', at: start + 8, name: '$pageview', path: '/named', actorId: 'mixed', referrer: 'mixed.example' },
+            { id: 'anonymous', at: start + 9, name: '$pageview', path: '/anonymous' },
+        ]);
+        const result = await store.queryBreakdown({ ...window(), dimension: { kind: 'referrer' }, limit: 6 });
+        expect(result).toEqual({ rows: [row(ANALYTICS_DIRECT_SOURCE_KEY, 3, 1), row('mixed.example'), row('named.example')], hasMore: false });
+        expect(result.rows.filter(({ key }) => key !== ANALYTICS_DIRECT_SOURCE_KEY))
+            .toEqual([row('mixed.example'), row('named.example')]);
+        expect(await store.queryBreakdown({ ...window(), dimension: { kind: 'referrer' }, limit: 1 }))
+            .toEqual({ rows: [row(ANALYTICS_DIRECT_SOURCE_KEY, 3, 1)], hasMore: true });
+        expect((await store.queryBreakdown({ ...window(), since: start + 4, dimension: { kind: 'referrer' }, limit: 6 })).rows)
+            .not.toContainEqual(expect.objectContaining({ key: ANALYTICS_DIRECT_SOURCE_KEY }));
     });
 
     it('orders funnels at millisecond precision and uses the exact midpoint median', async () => {

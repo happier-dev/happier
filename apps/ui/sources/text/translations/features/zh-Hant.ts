@@ -448,6 +448,7 @@ const zhHant: Shared_deploymentTelemetryTranslations.Copy = {
     cards: {
       pages: '頁面',
       sources: '來源',
+      direct: '直接造訪',
       events: '事件',
       devices: '裝置',
       segments: {

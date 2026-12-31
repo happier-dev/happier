@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { ANALYTICS_DIRECT_SOURCE_KEY } from '@happier-dev/plugins-telemetry/capture-views';
 import { Pressable, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
@@ -40,7 +41,7 @@ const ENOUGH = 30;
 
 /** A row as people say it: a referrer that is missing was typed in. */
 export function partRowWords(kind: TestPartKind, key: string | null): string {
-    if (key === null || key === '') {
+    if (key === null || key === '' || (kind === 'referrer' && key === ANALYTICS_DIRECT_SOURCE_KEY)) {
         return kind === 'referrer' ? t('visitorVersions.typedIn') : kind === 'utm_campaign' ? t('visitorVersions.noCampaign') : kind === 'next' ? t('visitorVersions.leftSite') : t('visitorVersions.notKnown');
     }
     const device = kind === 'device' ? DEVICES[key] : undefined;
@@ -82,8 +83,9 @@ export const TestParts = React.memo(function TestParts({ card, kind, onKind, par
             ) : part.rows.map((row) => {
                 const words = partRowWords(kind, row.key), visitors = visitorsOf(row);
                 const figures = choices.map((choice) => partVersionFigure(row, choice.id, measure));
+                const canOpenProduct = !!onOpenProduct && !(kind === 'referrer' && row.key === ANALYTICS_DIRECT_SOURCE_KEY);
                 return (
-                    <Pressable key={row.key ?? ''} testID={`visitor-test.part.${card.id}.row.${row.key ?? ''}`} disabled={!onOpenProduct} onPress={() => onOpenProduct?.({ kind, key: row.key })} accessibilityRole={onOpenProduct ? 'button' : undefined}
+                    <Pressable key={row.key ?? ''} testID={`visitor-test.part.${card.id}.row.${row.key ?? ''}`} disabled={!canOpenProduct} onPress={() => canOpenProduct && onOpenProduct?.({ kind, key: row.key })} accessibilityRole={canOpenProduct ? 'button' : undefined}
                         accessibilityLabel={`${words}. ${t('visitorVersions.people', { people: formatWithCachedNumberFormatter(visitors) })}. ${figures.join(', ')}`} style={styles.row}>
                         {({ hovered }: Readonly<{ pressed: boolean; hovered?: boolean }>) => <>
                             <View style={styles.label}>

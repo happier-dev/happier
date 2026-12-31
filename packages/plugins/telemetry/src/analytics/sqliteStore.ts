@@ -3,7 +3,7 @@ import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1 as limits, type DaemonDatabase
     type DaemonDatabaseMigrationReadTransaction, type DaemonDatabaseMigrationTransaction,
     type DaemonDatabaseValue } from '@happier-dev/plugin-sdk/storage';
 import type { AnalyticsBreakdownDimensionV1, AnalyticsFunnelStepV1 } from '@happier-dev/database-protocol';
-import { ANALYTICS_PUBLICATION_CAMPAIGN_KEY } from '@happier-dev/analytics/attribution';
+import { ANALYTICS_CAMPAIGN_KEYS, ANALYTICS_DIRECT_SOURCE_KEY, ANALYTICS_PUBLICATION_CAMPAIGN_KEY } from '@happier-dev/analytics/attribution';
 import { sizedCapturePage } from '../store/capturePage.js';
 import { captureUpsert, writeCaptureRows } from '../store/writeRows.js';
 import { liveActivePageLimit, projectAnalyticsExport, type AnalyticsExportEvent, type AnalyticsStore, type AnalyticsWindow } from './types.js';
@@ -213,6 +213,22 @@ export function createSqliteAnalyticsStore(
                 FROM (SELECT properties, actorId FROM analyticsEvents WHERE ${where}) scoped,
                     json_each(scoped.properties) property WHERE property.key = ?`;
             bindings = [...params, typedProperty.key];
+        } else if (kind === 'referrer') {
+            const campaignKeys = ANALYTICS_CAMPAIGN_KEYS.map(key => `'${key}'`).join(', ');
+            const directPageview = `referrer IS NULL AND utm_source IS NULL AND utm_medium IS NULL AND utm_campaign IS NULL
+                AND NOT EXISTS (SELECT 1 FROM json_each(COALESCE(properties, '{}')) property WHERE property.key IN (${campaignKeys}))`;
+            source = `SELECT ${value.sql} AS key, actorId, 1 AS position FROM analyticsEvents WHERE ${where}
+                UNION ALL
+                SELECT '${ANALYTICS_DIRECT_SOURCE_KEY}' AS key, actorId, 1 AS position
+                FROM analyticsEvents
+                WHERE ${where} AND name = '${pageview}' AND actorId IS NOT NULL AND actorId <> ''
+                    AND actorId IN (
+                        SELECT actorId FROM analyticsEvents
+                        WHERE ${where} AND name = '${pageview}' AND actorId IS NOT NULL AND actorId <> ''
+                        GROUP BY actorId
+                        HAVING SUM(CASE WHEN ${directPageview} THEN 0 ELSE 1 END) = 0
+                    )`;
+            bindings = [...params, ...params, ...params];
         } else {
             source = isEndpoint ? `SELECT path AS key, actorId, ROW_NUMBER() OVER (PARTITION BY actorId ORDER BY at ${order}, rowid ${order}) AS position
                 FROM analyticsEvents WHERE ${where} AND name = '${pageview}' AND path IS NOT NULL AND actorId IS NOT NULL`

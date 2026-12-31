@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { ANALYTICS_DIRECT_SOURCE_KEY } from '@happier-dev/plugins-telemetry/capture-views';
 import type { DeploymentReadDemandV1 } from '@happier-dev/deployments';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
@@ -70,6 +71,8 @@ export function useDeploymentTestNumbers(lifetime: ServerAccountScopeLifetime, p
         parts: { devices, sources, pages }, way: testWay(way.reading, reading, version),
         ...(way.status === 'unavailable' && !way.reading ? { wayRefused: { code: way.failure?.code ?? null, ...(way.failure?.retryable === false ? {} : { retry: () => void way.retry() }) } } : {}),
         onOpenProduct: (row, versionId) => router.push(buildDeploymentTestProductHref({ serverId: lifetime.scope.serverId, projectSourceId, environmentId }, testId, versionId,
-            row && row.key !== null ? { dimension: PRODUCT_DIMENSIONS[row.kind], operator: 'is', value: row.key } : undefined)),
+            row && row.key !== null && row.key !== ANALYTICS_DIRECT_SOURCE_KEY
+                ? { dimension: PRODUCT_DIMENSIONS[row.kind], operator: 'is', value: row.key }
+                : undefined)),
     };
 }

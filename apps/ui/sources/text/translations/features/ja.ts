@@ -440,6 +440,7 @@ const ja: Shared_deploymentTelemetryTranslations.Copy = {
     cards: {
       pages: 'ページ',
       sources: '流入元',
+      direct: '直接アクセス',
       events: 'イベント',
       devices: 'デバイス',
       segments: {

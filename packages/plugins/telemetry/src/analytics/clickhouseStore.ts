@@ -1,6 +1,6 @@
 import { metricPeriodAlignment } from '@happier-dev/plugin-sdk/database';
 import { TELEMETRY_ANALYTICS_SCHEMAS_V1, type AnalyticsBreakdownDimensionV1, type AnalyticsFunnelStepV1 } from '@happier-dev/database-protocol';
-import { ANALYTICS_PUBLICATION_CAMPAIGN_KEY } from '@happier-dev/analytics/attribution';
+import { ANALYTICS_CAMPAIGN_KEYS, ANALYTICS_DIRECT_SOURCE_KEY, ANALYTICS_PUBLICATION_CAMPAIGN_KEY } from '@happier-dev/analytics/attribution';
 import type { AnalyticsEventV1, AnalyticsStore, AnalyticsWindow } from './types.js';
 import { liveActivePageLimit, projectAnalyticsExport, type AnalyticsExportEvent } from './types.js';
 import { projectRetention, retentionQuery, type RetentionRow } from './retention.js';
@@ -420,6 +420,26 @@ export function createClickHouseAnalyticsStore(options: {
                 value = 'true', '1', value = 'false', '0', value)`;
             source = `WITH ${raw} AS value SELECT ${key} AS key, actor_id
                 FROM analytics_events FINAL WHERE ${where} AND value != ''`;
+        } else if (dimension.kind === 'referrer') {
+            const campaignKeys = ANALYTICS_CAMPAIGN_KEYS.map(key => `'${key}'`).join(', ');
+            const directPageview = `isNull(referrer) AND isNull(utm_source) AND isNull(utm_medium) AND isNull(utm_campaign)
+                AND NOT hasAny(mapKeys(properties), [${campaignKeys}])`;
+            source = `WITH
+                scoped AS (SELECT * FROM analytics_events FINAL WHERE ${where}),
+                direct_actors AS (
+                    SELECT actor_id FROM scoped
+                    WHERE name = '${pageview}' AND actor_id != ''
+                    GROUP BY actor_id
+                    HAVING countIf(${directPageview}) = count()
+                ),
+                referrer_sources AS (
+                    SELECT referrer AS key, actor_id FROM scoped
+                    UNION ALL
+                    SELECT '${ANALYTICS_DIRECT_SOURCE_KEY}' AS key, actor_id FROM scoped
+                    WHERE name = '${pageview}' AND actor_id != ''
+                        AND actor_id IN (SELECT actor_id FROM direct_actors)
+                )
+                SELECT key, actor_id FROM referrer_sources`;
         } else {
             source = `SELECT ${columnByDimension[dimension.kind]} AS key, actor_id FROM analytics_events FINAL WHERE ${where}`;
         }
@@ -693,13 +713,34 @@ export function createClickHouseAnalyticsStore(options: {
         },
         async queryOverviewBreakdowns(input) {
             const { where, params } = selection(input);
-            const dimExprs = input.kinds.map(kind => `('${kind}', ${columnByDimension[kind]})`).join(', ');
+            const ordinaryKinds = input.kinds.filter(kind => kind !== 'referrer');
+            const ctes = [`scoped AS (SELECT * FROM analytics_events FINAL WHERE ${where})`];
+            const sources: string[] = [];
+            if (ordinaryKinds.length) {
+                const dimExprs = ordinaryKinds.map(kind => `('${kind}', ${columnByDimension[kind]})`).join(', ');
+                sources.push(`SELECT pair.1 AS dim, pair.2 AS key, actor_id
+                    FROM (SELECT arrayJoin([${dimExprs}]) AS pair, actor_id FROM scoped)`);
+            }
+            if (input.kinds.includes('referrer')) {
+                const campaignKeys = ANALYTICS_CAMPAIGN_KEYS.map(key => `'${key}'`).join(', ');
+                const directPageview = `isNull(referrer) AND isNull(utm_source) AND isNull(utm_medium) AND isNull(utm_campaign)
+                    AND NOT hasAny(mapKeys(properties), [${campaignKeys}])`;
+                ctes.push(`direct_actors AS (
+                    SELECT actor_id FROM scoped
+                    WHERE name = '${pageview}' AND actor_id != ''
+                    GROUP BY actor_id
+                    HAVING countIf(${directPageview}) = count()
+                )`);
+                sources.push(`SELECT 'referrer' AS dim, referrer AS key, actor_id FROM scoped
+                    UNION ALL
+                    SELECT 'referrer' AS dim, '${ANALYTICS_DIRECT_SOURCE_KEY}' AS key, actor_id FROM scoped
+                    WHERE name = '${pageview}' AND actor_id != ''
+                        AND actor_id IN (SELECT actor_id FROM direct_actors)`);
+            }
             const rows = await query<{ dim: string; key: string; events: number; actors: number }>(`
+                WITH ${ctes.join(',\n')}
                 SELECT dim, key, ${counts}
-                FROM (
-                    SELECT arrayJoin([${dimExprs}]) AS pair, pair.1 AS dim, pair.2 AS key, actor_id
-                    FROM analytics_events FINAL WHERE ${where}
-                )
+                FROM (${sources.join(' UNION ALL\n')})
                 WHERE key IS NOT NULL
                 GROUP BY dim, key
                 ORDER BY dim ASC, events DESC, key ASC

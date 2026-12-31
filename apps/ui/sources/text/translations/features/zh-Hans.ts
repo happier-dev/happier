@@ -439,6 +439,7 @@ const zhHans: Shared_deploymentTelemetryTranslations.Copy = {
     cards: {
       pages: '页面',
       sources: '来源',
+      direct: '直接访问',
       events: '事件',
       devices: '设备',
       segments: {

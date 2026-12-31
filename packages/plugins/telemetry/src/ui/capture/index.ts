@@ -32,3 +32,4 @@ export {
 } from '../widgets/telemetryWidgetModel.js';
 /** The regression check Workflow an Environment's Telemetry setup opens prefilled (P7 J3). */
 export { TELEMETRY_REGRESSION_WORKFLOW_ID_V1 } from '../../regressionWorkflowId.js';
+export { ANALYTICS_DIRECT_SOURCE_KEY } from '@happier-dev/analytics/attribution';
