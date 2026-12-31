@@ -16,7 +16,7 @@ const StoredEventDefinition = createStoredReadSchema(AutomationEventTriggerDefin
 export function requestsManagedSep3415Webhook(trigger: AutomationTriggerDefinition | undefined): boolean {
     if (trigger?.kind !== 'pluginEvent' || trigger.eventRef.pluginId !== SEP3415_MCP_EVENTS_PLUGIN_ID_V1) return false;
     if (trigger.observationTransport.kind === 'durablePush') return true;
-    if (!('sourceConfig' in trigger)) return trigger.managedSep3415Webhook !== undefined;
+    if (!('sourceConfig' in trigger)) return 'managedSep3415Webhook' in trigger && trigger.managedSep3415Webhook !== undefined;
     return readSep3415ManagedWebhookSourceV1(trigger.eventRef, trigger.sourceConfig) !== null;
 }
 
