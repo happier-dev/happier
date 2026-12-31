@@ -12,7 +12,7 @@ import {
   findConflictingConnectedAccountAlternative,
 } from '@happier-dev/plugin-sdk/connected-accounts';
 import { CODEX_PROVIDER_SECRET_ENV_KEY, CODEX_PROVIDER_OWNED_ENV_KEYS } from '../providerBinding/adapter.js';
-import { buildCodexNativeUpstreamProvider, codexNativeUpstreamConfigOverrides, CODEX_NATIVE_UPSTREAM_CONFIG_ENV, type CodexProviderBindingEngineConfigV1 } from '../providerBinding/runtimeConfig.js';
+import { buildCodexNativeUpstreamProvider, codexNativeUpstreamConfigOverrides, CODEX_NATIVE_UPSTREAM_CONFIG_ENV } from '../providerBinding/runtimeConfig.js';
 import { CODEX_WORKSPACE_ACCESS_TOKEN_PURPOSE, CODEX_WORKSPACE_ACCESS_TOKEN_SERVICE } from '../../connectedAccounts/workspaceAccessToken.js';
 
 const OPENAI_API_KEY_ACCOUNT = {
@@ -80,26 +80,46 @@ export function usesCodexOpenAiApiKey(modelProvider: string | undefined): boolea
   return modelProvider === codexKeyAccountModelProvider(OPENAI_API_KEY_ACCOUNT.purpose);
 }
 
-function prepareEnvironment(environment: AgentLaunchEnvironment, row: typeof CODEX_KEY_ACCOUNTS[number]): Readonly<{ launchEnvironment: AgentLaunchEnvironment; config: CodexProviderBindingEngineConfigV1 }> {
+function prepareEnvironment(
+  environment: AgentLaunchEnvironment,
+  row: typeof CODEX_KEY_ACCOUNTS[number],
+  target: 'native' | 'reviewRunner' = 'native',
+) {
   const secret = environment.values[row.key];
   const baseUrl = row.base ? environment.values[row.base] : 'https://api.openai.com/v1';
   if (!secret || !baseUrl) throw new PluginError({ code: 'codex_connected_account_material_unavailable', message: 'The selected API key is unavailable. Reconnect the account.' });
   const modelProvider = codexKeyAccountModelProvider(row.purpose);
-  const config: CodexProviderBindingEngineConfigV1 = { v: 1, modelProvider, config: { [`model_providers.${modelProvider}`]: {
-    ...buildCodexNativeUpstreamProvider(baseUrl), env_key: CODEX_PROVIDER_SECRET_ENV_KEY } } };
-  const owned = new Set<string>(CODEX_PROVIDER_OWNED_ENV_KEYS.map(name => name.toUpperCase()));
-  owned.add(row.key.toUpperCase());
-  if (row.base) owned.add(row.base.toUpperCase());
-  const values = { ...Object.fromEntries(Object.entries(environment.values).filter(([name]) => !owned.has(name.toUpperCase()))),
-    [CODEX_PROVIDER_SECRET_ENV_KEY]: secret, [CODEX_NATIVE_UPSTREAM_CONFIG_ENV]: JSON.stringify(config) };
-  return { config, launchEnvironment: { values, unset: [...new Set([...environment.unset, ...CODEX_PROVIDER_OWNED_ENV_KEYS, row.key, ...(row.base ? [row.base] : [])])].filter(name => !(name in values)) } };
+  // Review engines consume the runner descriptor directly. Keep its credential
+  // under the selected account's key so a native Codex open can use that same material.
+  const envKey = target === 'native' ? CODEX_PROVIDER_SECRET_ENV_KEY : row.key;
+  const config = { v: 1, modelProvider, config: { [`model_providers.${modelProvider}`]: {
+    ...buildCodexNativeUpstreamProvider(baseUrl), env_key: envKey } } };
+  const owned = new Set<string>([...CODEX_PROVIDER_OWNED_ENV_KEYS, CODEX_NATIVE_UPSTREAM_CONFIG_ENV, row.key, ...(row.base ? [row.base] : [])]);
+  const values = {
+    ...Object.fromEntries(Object.entries(environment.values).filter(([name]) => !owned.has(name.toUpperCase()))),
+    [envKey]: secret,
+    ...(target === 'native' ? { [CODEX_NATIVE_UPSTREAM_CONFIG_ENV]: JSON.stringify(config) }
+      : row.base ? { [row.base]: baseUrl } : {}),
+  };
+  return { config, launchEnvironment: {
+    values, unset: [...new Set([...environment.unset, ...owned])].filter(name => !(name in values)),
+  } };
 }
 
 /** An address of another vendor names no default model. Codex's own default is OpenAI's, so an OpenAI key starts on it. */
 const MODEL_REQUIRED = 'Choose a model for the selected Codex Connected Account.';
 
-export function prepareCodexConnectedAccountKeyRequest<T extends Pick<AgentSessionOpenRequest, 'launchEnvironment' | 'connectedAccounts' | 'configuration' | 'providerBinding'>>(request: T): T {
-  const purposes = request.connectedAccounts?.map(selection => selection.purpose) ?? [];
+type CodexKeyRequest = Pick<AgentSessionOpenRequest, 'launchEnvironment' | 'connectedAccounts' | 'configuration' | 'providerBinding'
+  | 'runnerConnectedAccountPurposes'>;
+
+export function readCodexConnectedAccountPurposes(
+  request: Pick<CodexKeyRequest, 'runnerConnectedAccountPurposes' | 'connectedAccounts'>,
+): readonly string[] {
+  return request.runnerConnectedAccountPurposes ?? request.connectedAccounts?.map(selection => selection.purpose) ?? [];
+}
+
+export function prepareCodexConnectedAccountKeyRequest<T extends CodexKeyRequest>(request: T): T {
+  const purposes = readCodexConnectedAccountPurposes(request);
   const row = selectedKey(purposes, Boolean(request.providerBinding));
   if (purposes.includes(CODEX_WORKSPACE_ACCESS_TOKEN_PURPOSE)) {
     return { ...request, launchEnvironment: prepareWorkspaceTokenHome(request.launchEnvironment ?? { values: {}, unset: [] }) };
@@ -114,7 +134,7 @@ export const prepareCodexConnectedAccountLaunchEnvironment: NonNullable<AgentCon
   const row = selectedKey(purposes);
   if (row) {
     if (row.base) requireAgentLaunchModelId(input.modelId, MODEL_REQUIRED);
-    const { launchEnvironment, config } = prepareEnvironment(input.launchEnvironment, row);
+    const { launchEnvironment, config } = prepareEnvironment(input.launchEnvironment, row, 'reviewRunner');
     return { purposes, launchEnvironment, materialization: { v: 1, kind: 'engineConfig', engineConfig: config } };
   }
   if (purposes.length) {

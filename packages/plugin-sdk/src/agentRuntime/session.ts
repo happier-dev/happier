@@ -798,6 +798,8 @@ export type AgentSessionOpenRequest =
     /** Immutable host preference, supplied only to a runtime declaring native idle compaction. */
     idleCompaction?: AgentSessionIdleCompactionPreferenceV1;
     connectedAccounts?: readonly AgentSessionConnectedAccountSelection[];
+    /** Host-applied model-source selection for a Run opened as a native Session conversation. */
+    runnerConnectedAccountPurposes?: readonly string[];
     mcpServers?: Readonly<Record<string, AgentSessionMcpLaunchConfig>>;
     /** Host-resolved startup failure policy; optional servers may be skipped. */
     mcpServersStrictMode?: boolean;

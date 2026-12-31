@@ -855,7 +855,12 @@ describe('materializeConnectedServicesForSpawn', () => {
         launchEnvironment: { values: result.env, unset: result.unsetEnvKeys ?? [] } });
       const final = { ...prepared.launchEnvironment.values };
       for (const name of prepared.launchEnvironment.unset) delete final[name];
-      expect(final[agentId === 'claude' ? 'ANTHROPIC_API_KEY' : 'HAPPIER_CODEX_PROVIDER_API_KEY']).toBe('selected-kimi-secret');
+      const keyName = agentId === 'claude' ? 'ANTHROPIC_API_KEY' : 'KIMI_API_KEY';
+      expect(final[keyName]).toBe('selected-kimi-secret');
+      if (prepared.materialization?.kind === 'engineConfig') {
+        const { config, modelProvider } = prepared.materialization.engineConfig;
+        expect(config).toMatchObject({ [`model_providers.${modelProvider}`]: { env_key: keyName } });
+      }
       expect(prepared.materialization?.kind).toBe(agentId === 'claude' ? 'spawnEnv' : 'engineConfig');
       expect(JSON.stringify(final)).not.toContain('machine-secret');
       expect(prepared.purposes).toEqual(['kimi-code-api-key']);

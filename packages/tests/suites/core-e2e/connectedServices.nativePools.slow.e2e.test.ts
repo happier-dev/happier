@@ -5,11 +5,14 @@ import { networkInterfaces } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFailed, onTestFinished } from 'vitest';
 import {
-  EXECUTION_RUN_GET_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, EXECUTION_RUN_STOP_ACTION_ID_V1,
+  EXECUTION_RUN_ENSURE_ACTION_ID_V1, EXECUTION_RUN_GET_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1,
+  EXECUTION_RUN_STOP_ACTION_ID_V1,
+  REVIEW_START_ACTION_ID_V1,
   SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_MODEL_SET_ACTION_ID_V1, SESSION_PENDING_SEND_NOW_ACTION_ID_V1,
   SESSION_RUNTIME_REFRESH_ACTION_ID_V1,
   SESSION_SPAWN_NEW_ACTION_ID_V1, SESSION_STOP_ACTION_ID_V1, SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1,
 } from '@happier-dev/protocol/actions/actionIds';
+import { readReviewStartActionResultV1 } from '@happier-dev/protocol/actions/specs/executionRunCompletion';
 import { isSessionUsageLimitRecoveryForIssue, readSessionUsageLimitRecoveryFromMetadata, readSessionUsageLimitWaitFromMetadata } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES } from '@happier-dev/agents/agent-ids';
 import {
@@ -26,7 +29,10 @@ import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugi
 import { ProviderConnectionIdSchema, type SessionModelSelection } from '@happier-dev/protocol/providers';
 import { DaemonProviderModelProjectionResponseV1Schema } from '@happier-dev/protocol/rpc/providers';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
+import { installPersonFirstUseAnswerBoundary, installPersonTransientConfirmationBoundary } from '@happier-tests/ui-action-client';
+import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
 
+import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
 import { admitConnectedAccountContentSeal } from '../../../../apps/cli/src/daemon/connectedServices/accountScopedCryptoMaterial';
 import { decryptStoredSessionPayload, openSessionForRead } from '../../../../apps/cli/src/session/transport/encryption/sessionEncryptionContext';
 
@@ -44,17 +50,22 @@ import { createRunDirs } from '../../src/testkit/runDir';
 import { readDecryptedSessionMetadataV2 } from '../../src/testkit/sessionHandoffMetadata';
 import { fetchSessionV2 } from '../../src/testkit/sessions';
 import { waitFor, waitForApi } from '../../src/testkit/timing';
+import { execGit, initGitRepo } from '../../src/testkit/uiE2e/gitRepoFixtures';
 
-// This test uses invented accounts and a local pretend vendor; it does not cover shared or borrowed accounts or real vendors.
+// The box uses invented accounts and a local pretend vendor.
 const tlsDir = process.env.HAPPIER_E2E_POOL_VENDOR_TLS_DIR;
 
 async function openNativePoolFixture(
   tlsDir: string,
   registerCleanup: (fn: () => Promise<void>) => void,
   accountMode: 'plain' | 'e2ee' = 'plain',
+  shareComputer = false,
 ) {
   expect(Object.values(networkInterfaces()).flat().every(address =>
     address?.internal || address?.address === '160.79.104.10')).toBe(true);
+  await expect(fetch('http://192.0.2.1', { signal: AbortSignal.timeout(3_000) })).rejects.toMatchObject({
+    cause: { code: 'ENETUNREACH' },
+  });
   const vendor = await startConnectedServicesPoolVendor({
     key: await readFile(join(tlsDir, 'vendor.key')),
     cert: await readFile(join(tlsDir, 'vendor.pem')),
@@ -63,8 +74,9 @@ async function openNativePoolFixture(
   const run = createRunDirs({ runLabel: 'native-connected-account-pools' });
   const fixture = await startProjectDaemonFixture({
     testDir: run.testDir('home'), dbProvider: 'sqlite',
+    ...(shareComputer ? { personActionSurface: 'coreAction', observeActionRequests: true } as const
+      : { daemonAuthentication: 'existing-terminal' } as const),
     serverStartupTimeoutMs: 180_000,
-    daemonAuthentication: 'existing-terminal',
     serverEnv: {
       HAPPIER_FEATURE_PROVIDERS__ENABLED: '1', HAPPIER_API_RATE_LIMITS_ENABLED: '0',
       HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional', HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: accountMode,
@@ -72,23 +84,52 @@ async function openNativePoolFixture(
   });
   registerCleanup(() => fixture.stop());
   const owner = await fixture.createAccount('owner', accountMode === 'plain' ? { encryptionMode: 'plain' } : {});
+  const guest = shareComputer ? await fixture.createAccount('guest', { encryptionMode: 'plain' }) : undefined;
+  const guestId = guest ? readAccountIdFromToken(guest.auth.token) : undefined;
+  if (guest) {
+    await fixture.claimHomeOwner(owner);
+    const ownerId = readAccountIdFromToken(owner.auth.token);
+    if (!guestId || !ownerId || guestId === ownerId) throw new Error('Expected two separate Accounts');
+    const created = await owner.executeAsPerson('teams.create', { v: 1, name: 'Shared computer',
+      initialOwnerAccountId: ownerId, requestKey: randomUUID() });
+    if (!created.ok) throw new Error(`Team creation failed: ${JSON.stringify(created)}`);
+    const team = TeamSummaryV1Schema.parse(created.result);
+    expect(await owner.executeAsPerson('teams.members.add', { v: 1, teamId: team.id, accountId: guestId,
+      role: 'member', historyAccess: 'all_existing' })).toMatchObject({ ok: true });
+  }
   const openCodeBin = run.testDir('opencode-bin');
   await mkdir(openCodeBin, { recursive: true });
   await writeOpenCodeResponsesBoundary(openCodeBin, { echo: true, stopOpenRequest: true });
   const machine = await fixture.enrollDaemon(owner, { preserveRuntimeOnRestart: true, env: {
     HAPPIER_OPENCODE_BACKEND_MODE: 'server', HAPPIER_OPENCODE_PATH: join(openCodeBin, 'opencode'),
   } });
+  if (guest && guestId) {
+    const shared = await owner.executeAsPerson('machines.access.grant.set', {
+      ...machine.target, principal: { kind: 'account', accountId: guestId }, level: 'view', accessClass: 'full',
+    });
+    expect(shared, JSON.stringify(shared)).toMatchObject({ ok: true, result: { kind: 'saved' } });
+    expect(await owner.executeAsPerson('machines.access.prepareKeys', machine.target)).toMatchObject({ ok: true });
+    const grant = await guest.executeAsPerson('machines.access.grants.list', {
+      ...machine.target, includeAccessClass: true, includeGrantAccessClass: true,
+    });
+    expect(grant, JSON.stringify(grant)).toMatchObject({ ok: true, result: { access: {
+      accessState: 'ready', effectiveAccessClass: 'full',
+    } } });
+  }
   execFileSync('git', ['init', '--quiet', machine.workspaceDir]);
   const baseUrl = fixture.server.baseUrl;
   const sealCredential = await admitConnectedAccountContentSeal({
     accountMode, credentials: owner.credentials, serverBaseUrl: baseUrl, kind: 'credential', randomBytes,
   });
 
-  async function setupPool(backend: 'claude' | 'codex' | 'pi', name: string = backend, apiKey = false, extraProfile = false) {
+  async function setupPool(backend: 'claude' | 'codex' | 'pi', name: string = backend, apiKey = false, extraProfile = false, person = owner) {
     const legacyServiceId = backend === 'claude'
       ? apiKey ? 'anthropic' : 'claude-subscription'
       : apiKey ? 'openai' : 'openai-codex';
-    const group = { serverBaseUrl: baseUrl, authToken: owner.auth.token, legacyServiceId, groupId: `${name}-pool` } as const;
+    const group = { serverBaseUrl: baseUrl, authToken: person.auth.token, legacyServiceId, groupId: `${name}-pool` } as const;
+    const seal = person === owner ? sealCredential : await admitConnectedAccountContentSeal({
+      accountMode, credentials: person.credentials, serverBaseUrl: baseUrl, kind: 'credential', randomBytes,
+    });
     const service = resolveQualifiedConnectedAccountServiceForLegacyServiceId(legacyServiceId);
     const first = `${name}-first`;
     const second = `${name}-second`;
@@ -103,11 +144,11 @@ async function openNativePoolFixture(
         ...fakePoolIdentity(accountId), ...(backend === 'claude' ? { organizationId: `org-${accountId}` } : {}),
       };
       const saved = await fetchJson(`${baseUrl}/v4/connect/qualified/credential`, {
-        method: 'POST', headers: { authorization: `Bearer ${owner.auth.token}`, 'content-type': 'application/json' },
+        method: 'POST', headers: { authorization: `Bearer ${person.auth.token}`, 'content-type': 'application/json' },
         body: JSON.stringify({
           ref: { service, accountId }, authenticationModeId: apiKey ? 'api-key' : 'oauth', expectedCredentialRevision: null,
           metadata: apiKey ? {} : { providerIdentity, scopes: backend === 'claude' ? poolClaudeScopes : [] },
-          content: sealCredential({ v: 1, values }),
+          content: seal({ v: 1, values }),
         }),
       });
       expect(saved.status, JSON.stringify(saved.data)).toBe(200);
@@ -125,14 +166,14 @@ async function openNativePoolFixture(
     }, apiKey, backend === 'pi' ? { v: 1, updatedAt: Date.now(), ref: {
       agentTargetKey: `agent:${buildQualifiedPluginContributionKey(BUNDLED_AGENT_CONTRIBUTION_IDENTITIES.pi)}`,
       providerConnectionId: null, modelId: 'openai/gpt-5.4',
-    } } : selection);
+    } } : selection, person);
     async function disconnect(accountId: string) {
       const expectedCredentialRevision = credentialRevisions.get(accountId);
       if (!expectedCredentialRevision) throw new Error('Missing fixture credential revision');
       const ref = encodeQualifiedConnectedAccountV4StructuredQueryValue(QualifiedConnectedAccountRefSchema, { service, accountId });
       const query = new URLSearchParams({ ref, expectedCredentialRevision, cleanupGroupReferences: 'true' });
       const result = await fetchJson(`${baseUrl}/v4/connect/qualified/credential?${query}`, {
-        method: 'DELETE', headers: { authorization: `Bearer ${owner.auth.token}` },
+        method: 'DELETE', headers: { authorization: `Bearer ${person.auth.token}` },
       });
       expect(result.status, JSON.stringify(result.data)).toBe(200);
     }
@@ -142,21 +183,26 @@ async function openNativePoolFixture(
   async function spawnSession(backend: 'claude' | 'codex' | 'opencode' | 'pi', bindingsByServiceId: Record<string, {
     source: 'connected';
   } & ({ selection: 'group'; groupId: string } | { selection: 'profile'; profileId: string })> = {},
-    apiKey = false, selection?: SessionModelSelection) {
+    apiKey = false, selection?: SessionModelSelection, person = owner) {
     const identity = BUNDLED_AGENT_CONTRIBUTION_IDENTITIES[backend];
-    const result = await joinSessionStart({ executeAsPerson: owner.execute }, machine.target.serverId,
-      await owner.execute(SESSION_SPAWN_NEW_ACTION_ID_V1, {
+    const execute = person === owner ? owner.execute : person.executeAsPerson;
+    const result = await joinSessionStart({ executeAsPerson: execute }, machine.target.serverId,
+      await execute(SESSION_SPAWN_NEW_ACTION_ID_V1, {
         creationKey: randomUUID(), executionTarget: machine.target,
         directory: { kind: 'path', path: machine.workspaceDir },
         agentTarget: { kind: 'agent', identity }, terminal: { mode: 'plain' },
-        permissionMode: backend === 'opencode' ? 'default' : 'yolo',
+        permissionMode: person !== owner ? 'read-only' : backend === 'opencode' ? 'default' : 'yolo',
         approvalProfileId: null,
         connectedServices: { v: 2, bindingsByServiceId },
         ...(selection ? { modelSelection: selection } : backend === 'codex' ? { modelSelection: { v: 1, updatedAt: Date.now(), ref: {
           agentTargetKey: `agent:${buildQualifiedPluginContributionKey(identity)}`, providerConnectionId: null, modelId: apiKey ? 'gpt-5.4' : 'gpt-6.2-sol',
         } } } : {}),
       }));
-    if (!result.ok) throw new Error(`Session admission failed: ${JSON.stringify(result)}`);
+    if (!result.ok) {
+      const http = fixture.requestProxy?.entries().filter(request => (request.statusCode ?? 0) >= 400)
+        .map(({ method, path, statusCode }) => ({ method, path: new URL(path, baseUrl).pathname, statusCode }));
+      throw new Error(`Session admission failed: ${JSON.stringify(result)}; HTTP errors: ${JSON.stringify(http)}`);
+    }
     const started = SessionSpawnNewActionResultV1Schema.parse(result.result);
     if (started.type !== 'success') throw new Error(`Session did not start: ${JSON.stringify(started)}`);
     return started.sessionId;
@@ -233,10 +279,156 @@ async function openNativePoolFixture(
   }
 
   return {
-    vendor, machine, owner, server: fixture.server, baseUrl, sealCredential, setupPool, spawnSession, send, answer, expectSessionReply, getSession, sawTurn,
+    vendor, machine, owner, guest, server: fixture.server, baseUrl, sealCredential, setupPool, spawnSession, send, answer, expectSessionReply, getSession, sawTurn,
     readPending, readTranscript, readUserMessages, openCodeBin,
   };
 }
+
+describe.skipIf(process.platform !== 'linux' || !tlsDir)('boxed native Codex Run credentials', () => {
+  it.for(['owner single', 'owner pool', 'guest'] as const)('uses the selected Codex credential in Runs and Reviews (%s)', async role => {
+    if (!tlsDir) throw new Error('Start the Linux box with scripts/test-native-connected-account-pools.sh');
+    if (role === 'guest') {
+      onTestFinished(installPersonFirstUseAnswerBoundary());
+      onTestFinished(installPersonTransientConfirmationBoundary());
+    }
+    const box = await openNativePoolFixture(tlsDir, cleanup => onTestFinished(cleanup), 'plain', role === 'guest');
+    const { owner, guest, vendor, setupPool, sawTurn, machine } = box;
+    const person = guest ?? owner;
+    const execute = guest?.executeAsPerson ?? owner.execute;
+    const firstRequest = vendor.requests.length;
+    onTestFailed(() => {
+      console.info('Fake vendor requests:', JSON.stringify(vendor.requests.slice(firstRequest).slice(-24)));
+    });
+
+    const pool = await setupPool('codex', `delegate-${role.replaceAll(' ', '-')}-key`, true, false, person);
+    const ambientAccount = 'computer-chatgpt';
+    const ambient = fakePoolOAuthValues('codex', ambientAccount);
+    const codexHome = join(process.env.HOME!, '.codex');
+    const authPath = join(codexHome, 'auth.json');
+    await mkdir(codexHome, { recursive: true });
+    await writeFile(authPath, JSON.stringify({
+      auth_mode: 'chatgpt',
+      tokens: { access_token: ambient.accessToken, id_token: ambient.idToken,
+        refresh_token: ambient.refreshToken, account_id: ambient.providerAccountId },
+      last_refresh: new Date().toISOString(),
+    }), { flag: 'wx', mode: 0o600 });
+    onTestFinished(() => rm(authPath));
+    vendor.addAccount(ambientAccount, ambient.accessToken);
+
+    const sessionId = await pool.spawn(role === 'owner single' ? 'profile' : 'pool');
+    onTestFinished(async () => { await execute(SESSION_STOP_ACTION_ID_V1, { sessionId }); });
+    const getSession = () => fetchSessionV2(box.baseUrl, person.auth.token, sessionId);
+    async function send(message: string, runId?: string) {
+      const localId = randomUUID();
+      const sent = await execute(SESSION_MESSAGE_SEND_ACTION_ID_V1, { sessionId, message, localId, reply: 'none',
+        ...(runId ? { recipient: { kind: 'execution_run', runId } } : {}) });
+      expect(sent, JSON.stringify(sent)).toMatchObject({ ok: true, result: { status: 'accepted' } });
+      return localId;
+    }
+    async function expectVendor(firstRequest: number, instructions: string, account: string) {
+      const modelRequests = () => vendor.requests.slice(firstRequest).filter(request => request.path.endsWith('/responses'));
+      await waitForApi(async () => {
+        const requests = modelRequests();
+        for (const request of requests) expect(request.account, JSON.stringify(request)).toBe(account);
+        return sawTurn(account, instructions, 200)
+          && requests.some(request => request.path === '/v1/responses' && request.status === 200);
+      }, { timeoutMs: 90_000, failFast: true, context: instructions });
+      console.info('Codex credential at vendor:', JSON.stringify({ role, instructions, account }));
+    }
+    async function startRun(instructions: string, account: string) {
+      const firstRequest = vendor.requests.length;
+      const start = await execute(EXECUTION_RUN_START_ACTION_ID_V1, {
+        sessionId, intent: 'delegate', instructions, localInputId: randomUUID(),
+        backendTarget: { kind: 'agent', identity: BUNDLED_AGENT_CONTRIBUTION_IDENTITIES.codex },
+        permissionMode: 'yolo', retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'request_response',
+      });
+      if (!start.ok) throw new Error(`Delegate Run admission failed: ${JSON.stringify(start)}`);
+      const { runId } = ExecutionRunStartResponseSchema.parse(start.result);
+      onTestFinished(async () => { await execute(EXECUTION_RUN_STOP_ACTION_ID_V1, { sessionId, runId }); });
+      await expectVendor(firstRequest, instructions, account);
+      return runId;
+    }
+    async function waitForSessionAnswer(input: string, account: string) {
+      await waitForApi(async () => {
+        const session = await getSession();
+        return sawTurn(account, input, 200) && session.latestTurnStatus === 'completed' && session.pendingCount === 0;
+      }, { timeoutMs: 120_000, failFast: true, context: input });
+    }
+
+    const warmup = 'Warm up the Session using its OpenAI key.';
+    const beforeWarmup = vendor.requests.length;
+    await send(warmup);
+    await waitForSessionAnswer(warmup, pool.first);
+    await expectVendor(beforeWarmup, warmup, pool.first);
+    const runId = await startRun('Answer this request from the first delegate Run.', pool.first);
+    let activeKey = pool.first;
+    if (role !== 'owner single') {
+      vendor.exhaustApiKey(pool.first);
+      const rotate = 'Move the Session to the next key in its pool.';
+      await send(rotate);
+      await waitForSessionAnswer(rotate, pool.second);
+      expect(sawTurn(pool.first, rotate, 429)).toBe(true);
+      expect(await fetchQualifiedConnectedAccountGroup(pool.group)).toMatchObject({ activeConnectedAccountId: pool.second });
+      activeKey = pool.second;
+    }
+
+    const continuation = 'Use the current key for the delegate Run follow-up.';
+    const beforeContinuation = vendor.requests.length;
+    const continuationId = await send(continuation, runId);
+    await expectVendor(beforeContinuation, continuation, activeKey);
+    const settled = await execute(EXECUTION_RUN_GET_ACTION_ID_V1, { sessionId, runId, waitForInputId: continuationId });
+    if (!settled.ok) throw new Error(`Delegate Run read failed: ${JSON.stringify(settled)}`);
+    expect(ExecutionRunGetResponseSchema.parse(settled.result).run).toMatchObject({
+      runId, status: 'running', inputTurns: { last: { state: 'completed', inputIds: [continuationId] } },
+    });
+
+    const stopped = await execute(EXECUTION_RUN_STOP_ACTION_ID_V1, { sessionId, runId });
+    expect(stopped, JSON.stringify(stopped)).toMatchObject({ ok: true });
+    const closed = await execute(SESSION_STOP_ACTION_ID_V1, { sessionId });
+    expect(closed, JSON.stringify(closed)).toMatchObject({ ok: true });
+    await waitForApi(async () => !(await getSession()).active,
+      { timeoutMs: 90_000, failFast: true, context: 'Session host exited before daemon restart' });
+    await machine.restart();
+    const afterRestart = 'Reopen this Session after its daemon restarts.';
+    const beforeRestartAnswer = vendor.requests.length;
+    await send(afterRestart);
+    await waitForSessionAnswer(afterRestart, activeKey);
+    await expectVendor(beforeRestartAnswer, afterRestart, activeKey);
+    const reopened = await execute(EXECUTION_RUN_ENSURE_ACTION_ID_V1, { sessionId, runId, resume: true });
+    expect(reopened, JSON.stringify(reopened)).toMatchObject({ ok: true, result: { ok: true } });
+    const retained = 'Answer through the same retained delegate Run after the daemon restart.';
+    const beforeRetainedRun = vendor.requests.length;
+    await send(retained, runId);
+    await expectVendor(beforeRetainedRun, retained, activeKey);
+    await startRun('Answer this request from the second delegate Run.', activeKey);
+
+    await initGitRepo({ repoDir: machine.workspaceDir });
+    const reviewFile = join(machine.workspaceDir, 'review.txt');
+    await writeFile(reviewFile, 'Original line\n');
+    execGit(machine.workspaceDir, ['add', 'review.txt']);
+    execGit(machine.workspaceDir, ['commit', '-m', 'Create Review fixture baseline']);
+    await writeFile(reviewFile, 'Changed line\n');
+    const instructions = 'Review the modified line in the file.';
+    const beforeReview = vendor.requests.length;
+    const reviewers = [{ kind: 'engine' as const, engineId: 'codex' }];
+    const reviewInput = {
+      sessionId, reviewers, instructions, changeType: 'uncommitted', reviewCommentAuthorIntent: 'open',
+    };
+    const review = guest
+      ? await (await guest.actionsFromAccountCli()).executeReviewed(REVIEW_START_ACTION_ID_V1, reviewInput, {
+        defaultSessionId: sessionId,
+        executionRunTargetMachineId: machine.target.machineId,
+        externalActionTarget: { kind: 'machine', machineId: machine.target.machineId, project: {
+          machineId: machine.target.machineId, directory: machine.workspaceDir,
+        } },
+      })
+      : await execute(REVIEW_START_ACTION_ID_V1, reviewInput);
+    if (!review.ok) throw new Error(`Review admission failed: ${JSON.stringify(review)}`);
+    const started = readReviewStartActionResultV1(review.result, { reviewers });
+    expect(started).toMatchObject({ kind: 'native', runs: [expect.objectContaining({ runId: expect.any(String) })] });
+    await expectVendor(beforeReview, instructions, activeKey);
+  }, 720_000);
+});
 
 describe.skipIf(process.platform !== 'linux' || !tlsDir)('boxed native account pools', () => {
   const cleanups: (() => Promise<void>)[] = [];

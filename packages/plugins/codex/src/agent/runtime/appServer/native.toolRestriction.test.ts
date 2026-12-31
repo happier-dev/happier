@@ -3,6 +3,7 @@ import type { AgentSessionRuntimeContext } from '@happier-dev/plugin-sdk/agents/
 
 import { openCodexNativeAppServerConversation } from './native.js';
 import { prepareCodexConnectedAccountKeyRequest } from '../connectedAccountKeys.js';
+import { CODEX_WORKSPACE_ACCESS_TOKEN_PURPOSE } from '../../../connectedAccounts/workspaceAccessToken.js';
 
 const configuration = {
   mode: { value: null, updatedAtMs: 0 }, model: { value: null, updatedAtMs: 0 },
@@ -26,6 +27,22 @@ describe('Codex tool restriction launch boundaries', () => {
     const beforeLaunch = { services: { exec: { readEnvironment: () => ({}) } } } as AgentSessionRuntimeContext;
     await expect(openCodexNativeAppServerConversation(request, beforeLaunch))
       .rejects.toMatchObject({ code: 'agent_startup_transport_failed', retryable: false });
+  });
+
+  it.each(['cloud', 'daemonProxy'] as const)('refuses a retained Run workspace token on %s', async transport => {
+    const providerSessionId = '5db9d20b-19f9-41b8-a786-0f42369fd81d';
+    const context = {
+      signal: new AbortController().signal,
+      services: { exec: { readEnvironment: () => ({}) } },
+    } as AgentSessionRuntimeContext;
+    await expect(openCodexNativeAppServerConversation({
+      kind: 'resume', sessionId: 'retained-run', cwd: '/workspace', providerSessionId,
+      runnerConnectedAccountPurposes: [CODEX_WORKSPACE_ACCESS_TOKEN_PURPOSE],
+      launchEnvironment: { values: { CODEX_HOME: '/selected-account-home' }, unset: [] },
+      runtimeDescriptorV1: {
+        v: 1, agentId: 'codex', agent: { backendMode: 'appServer', providerSessionId, appServerTransport: transport },
+      },
+    }, context)).rejects.toMatchObject({ code: 'agent_startup_transport_failed', retryable: false });
   });
 
   it.each([

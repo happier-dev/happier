@@ -52,7 +52,7 @@ export type AgentExecutionRunOpenRequest =
       environment?: Readonly<Record<string, string>>;
     }>>;
     /** Host-produced model-source purposes, independent of inherited environment contents. */
-    runnerConnectedAccountPurposes?: readonly string[];
+    runnerConnectedAccountPurposes?: AgentSessionOpenRequest['runnerConnectedAccountPurposes'];
     /** Runner Agent-owned translation of those selected credentials for the engine. */
     runnerConnectedAccountMaterialization?: AgentSessionProviderBinding['materialization'];
     launchEnvironment?: AgentLaunchEnvironment;

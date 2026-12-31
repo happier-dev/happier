@@ -10,6 +10,7 @@ import type { AgentSessionModelsSource } from '@happier-dev/plugin-sdk/agents/ru
 import { withCodexNativeAttachFixture } from './appServer/runtime.nativeAttach.test-support.js';
 import { projectAgentConnectedAccountLaunchCatalogEntry } from '../../../../../../apps/cli/src/plugins/projection/registry/agentCatalogEntryHooks.js';
 import { buildCodexNativeAcpRuntimeOptions } from '../acp/backend.js';
+import { createCodexAgentRuntime } from './engine.js';
 import { CODEX_WORKSPACE_ACCESS_TOKEN_PURPOSE, CODEX_WORKSPACE_ACCESS_TOKEN_SERVICE } from '../../connectedAccounts/workspaceAccessToken.js';
 
 it('prepares selected Kimi Responses configuration through the registered Codex launch', async () => {
@@ -53,6 +54,26 @@ it.each([null, 'default'])('refuses an unresolved selected account model (%s) be
   })).toThrow(expect.objectContaining({ details: { failureCause: expect.objectContaining({ failureReason: 'model_selection_required' }) } }));
 });
 
+it('requires a model for an alternate base even when a previous launch prepared the key', () => {
+  const purpose = 'kimi-code-api-key';
+  const configuration = { model: { value: 'kimi-for-coding', updatedAtMs: 0 }, mode: { value: null, updatedAtMs: 0 },
+    permissionIntent: { value: 'default' as const, updatedAtMs: 0 }, options: {} };
+  const prepared = prepareCodexConnectedAccountKeyRequest({
+    runnerConnectedAccountPurposes: [purpose], configuration,
+    launchEnvironment: { values: { KIMI_API_KEY: 'pool-a', KIMI_CODE_BASE_URL: 'https://api.kimi.com/coding/v1' }, unset: [] },
+  });
+  const retainedRequest = {
+    ...prepared,
+    configuration: { ...configuration, model: { value: 'default', updatedAtMs: 1 } },
+    runnerConnectedAccountMaterialization: {
+      v: 1, kind: 'engineConfig', engineConfig: JSON.parse(prepared.launchEnvironment.values.HAPPIER_CODEX_NATIVE_UPSTREAM_CONFIG!),
+    },
+  };
+  expect(() => prepareCodexConnectedAccountKeyRequest(retainedRequest)).toThrow(expect.objectContaining({
+    details: { failureCause: expect.objectContaining({ failureReason: 'model_selection_required' }) },
+  }));
+});
+
 it.each([null, 'default'])("starts on Codex's own default model with an OpenAI key (%s)", model => {
   const request = prepareCodexConnectedAccountKeyRequest({ connectedAccounts: [{ purpose: 'openai-api-key',
     account: { service: { pluginId: 'happier.voice.openai', localId: 'openai' }, accountId: 'selected' } }],
@@ -62,7 +83,62 @@ it.each([null, 'default'])("starts on Codex's own default model with an OpenAI k
   expect(request.launchEnvironment?.values.HAPPIER_CODEX_PROVIDER_API_KEY).toBe('selected-secret');
   expect(prepareCodexConnectedAccountLaunchEnvironment({ purposes: ['openai-api-key'], modelId: model ?? undefined,
     launchEnvironment: { values: { HAPPIER_CONNECTED_OPENAI_API_KEY: 'selected-secret' }, unset: [] } }).launchEnvironment.values)
-    .toMatchObject({ HAPPIER_CODEX_PROVIDER_API_KEY: 'selected-secret' });
+    .toMatchObject({ HAPPIER_CONNECTED_OPENAI_API_KEY: 'selected-secret' });
+});
+
+it('refuses a Run whose selected OpenAI key is unavailable even with machine sign-in', () => {
+  expect(() => prepareCodexConnectedAccountKeyRequest({
+    runnerConnectedAccountPurposes: ['openai-api-key'],
+    launchEnvironment: { values: { OPENAI_API_KEY: 'ambient-key', CODEX_HOME: '/machine-home' }, unset: [] },
+  })).toThrow(expect.objectContaining({ code: 'codex_connected_account_material_unavailable' }));
+});
+
+it.each(['available', 'missing'] as const)('reopens the retained Run with stale prepared pool credentials and the current key %s', async availability => {
+  const purpose = 'openai-api-key';
+  const poolA = prepareCodexConnectedAccountKeyRequest({
+    runnerConnectedAccountPurposes: [purpose],
+    launchEnvironment: { values: { HAPPIER_CONNECTED_OPENAI_API_KEY: 'pool-a' }, unset: [] },
+  }).launchEnvironment;
+  const poolB = availability === 'available' ? { HAPPIER_CONNECTED_OPENAI_API_KEY: 'pool-b' } : {};
+  const runtime = createCodexAgentRuntime({
+    plugin: { id: PLUGIN_MANIFEST.id, version: PLUGIN_MANIFEST.version },
+    agent: { id: 'codex' },
+    signal: new AbortController().signal,
+  });
+  const launchedKeys: (string | undefined)[] = [];
+  await withCodexNativeAttachFixture(async fixture => {
+    if (availability === 'missing') {
+      await expect(fixture.openConfiguredSession('fresh-thread')).rejects
+        .toMatchObject({ code: 'codex_connected_account_material_unavailable' });
+      expect(launchedKeys).toEqual([]);
+      expect(fixture.requests).toEqual([]);
+      return;
+    }
+    const session = await fixture.openConfiguredSession('fresh-thread');
+    try {
+      expect(launchedKeys).not.toContain('pool-a');
+      expect(launchedKeys).toContain('pool-b');
+      expect(fixture.requests.some(request => request.method === 'thread/resume')).toBe(true);
+    } finally { await session.dispose(); }
+  }, {
+    initiallyMaterialized: true,
+    sessionExecutionRunId: 'retained-run',
+    processEnv: { ...poolA.values, ...poolB },
+    sessionFactory: {
+      open(request, context) {
+        const previousPreparation = {
+          runnerConnectedAccountMaterialization: {
+            v: 1, kind: 'engineConfig', engineConfig: JSON.parse(poolA.values.HAPPIER_CODEX_NATIVE_UPSTREAM_CONFIG!),
+          },
+        };
+        return runtime.sessions.open({ ...request, ...previousPreparation, runnerConnectedAccountPurposes: [purpose] }, context);
+      },
+    },
+    observer: {
+      recordAppServerRequest() {},
+      recordLaunch({ env }) { launchedKeys.push(env?.HAPPIER_CODEX_PROVIDER_API_KEY); },
+    },
+  });
 });
 
 it('preserves ordinary native workload identity without a selected model source', () => {
@@ -139,7 +215,16 @@ it('prepares the registered runner account route through the host catalog withou
       launchEnvironment: { values: { HAPPIER_CONNECTED_OPENAI_API_KEY: 'selected-secret', CODEX_API_KEY: 'ambient', KEEP_ME: 'preserved' }, unset: [] } });
     expect(prepared.purposes).toEqual(['openai-api-key']);
     expect(prepared.materialization).toMatchObject({ v: 1, kind: 'engineConfig', engineConfig: { config: expect.any(Object) } });
-    expect(prepared.launchEnvironment.values.HAPPIER_CODEX_PROVIDER_API_KEY).toBe('selected-secret');
+    if (prepared.materialization?.kind !== 'engineConfig') throw new Error('Missing engine config');
+    const { config, modelProvider } = prepared.materialization.engineConfig;
+    expect(config).toMatchObject({
+      [`model_providers.${modelProvider}`]: { env_key: 'HAPPIER_CONNECTED_OPENAI_API_KEY' },
+    });
+    const nativeOpen = prepareCodexConnectedAccountKeyRequest({
+      runnerConnectedAccountPurposes: prepared.purposes, launchEnvironment: prepared.launchEnvironment,
+    });
+    expect(nativeOpen.launchEnvironment.values.HAPPIER_CODEX_PROVIDER_API_KEY).toBe('selected-secret');
+    expect(nativeOpen.launchEnvironment.values.HAPPIER_CONNECTED_OPENAI_API_KEY).toBeUndefined();
     expect(prepared.launchEnvironment.values.CODEX_API_KEY).toBeUndefined();
     expect(prepared.launchEnvironment.values.KEEP_ME).toBe('preserved');
     const native = await prepare({ purposes: [], launchEnvironment: { values: { CODEX_HOME: '/machine-home' }, unset: [] } });

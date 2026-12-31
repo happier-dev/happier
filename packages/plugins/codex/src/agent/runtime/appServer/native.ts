@@ -87,6 +87,7 @@ import { CODEX_CODE_MODE_SETTING_KEY } from '../../../agentSettings/definition.j
 import { readCodexReasoningSummaries } from '../../../agentSettings/reasoningSummaries.js';
 import { createCodexCloudSession, requireCodexCloudGitHubOrigin } from './cloudExec.js';
 import { CODEX_WORKSPACE_ACCESS_TOKEN_PURPOSE } from '../../../connectedAccounts/workspaceAccessToken.js';
+import { readCodexConnectedAccountPurposes } from '../connectedAccountKeys.js';
 
 type CodexSharedAppServer = NonNullable<Awaited<ReturnType<typeof createCodexSharedAppServer>>>;
 
@@ -1073,9 +1074,10 @@ export async function openCodexNativeAppServerConversation(
     ? { ...session, descriptor: runtimeDescriptor, turn: createCloudTurnRuntime(session.request, session.context.signal) }
     : null;
   const processEnv = readLaunchEnvironment(request, context.services.exec);
+  const usesWorkspaceToken = readCodexConnectedAccountPurposes(request).includes(CODEX_WORKSPACE_ACCESS_TOKEN_PURPOSE);
   if (cloud) {
     const { request, context, descriptor, turn } = cloud;
-    if (request.providerBinding || request.connectedAccounts?.some(selection => selection.purpose === CODEX_WORKSPACE_ACCESS_TOKEN_PURPOSE) || processEnv[CODEX_NATIVE_UPSTREAM_CONFIG_ENV]) {
+    if (request.providerBinding || usesWorkspaceToken || processEnv[CODEX_NATIVE_UPSTREAM_CONFIG_ENV]) {
       throw new PluginError({ code: 'agent_startup_transport_failed', retryable: false,
         message: 'Codex Cloud requires the native Cloud login.' });
     }
@@ -1097,8 +1099,7 @@ export async function openCodexNativeAppServerConversation(
     throw new PluginError({ code: 'agent_startup_transport_failed', retryable: false,
       message: 'Codex Cloud requires the original thread UUID.' });
   }
-  if (appServerTransport === 'daemonProxy' && (session?.request.connectedAccounts?.some(selection => selection.purpose === CODEX_WORKSPACE_ACCESS_TOKEN_PURPOSE)
-    || processEnv[CODEX_NATIVE_UPSTREAM_CONFIG_ENV])) {
+  if (appServerTransport === 'daemonProxy' && (usesWorkspaceToken || processEnv[CODEX_NATIVE_UPSTREAM_CONFIG_ENV])) {
     throw new PluginError({ code: 'agent_startup_transport_failed', retryable: false,
       message: 'The already-running Codex server cannot apply the selected Connected Account. Open a new Session for this model source.' });
   }
