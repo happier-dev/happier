@@ -165,7 +165,7 @@ it.each(['plain', 'e2ee'] as const)('uses the Team defaults and keeps Start, Sen
         expect(result).toMatchObject({ runId: expect.any(String) });
         const { runId } = result as { runId: string };
         expect(manager.get(runId)).toMatchObject({ approvalProfileId: 'builtin:read_only', approvalProfileTeamOrGroupDerived: true,
-            permissionMode: 'read-only', launch: { connectedServicesSelection: selectedAccount, modelId: 'team-model' } });
+            permissionMode: 'read_only', launch: { connectedServicesSelection: selectedAccount, modelId: 'team-model' } });
         const requester = await manager.captureRequester(runId);
         expect(requester).toMatchObject({ attribution, runSignIns: signIns });
         expect(requester?.bootstrap).toBeUndefined();
