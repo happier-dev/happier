@@ -2057,6 +2057,53 @@ describe('createVoiceInferenceWorkerLifecycle', () => {
     }
   });
 
+  it('waits for the active install at Stop after the queued caller cancels', async () => {
+    const homeDir = await createHomeDir();
+    const { createVoiceInferenceWorkerLifecycle } = await importLifecycleModuleForHome(homeDir);
+    const { manifest } = createZipformerCatalogManifest();
+    const enteredInstall = deferred<void>();
+    const activeAborted = deferred<void>();
+    const finishInstall = deferred<void>();
+    const lifecycle = createVoiceInferenceWorkerLifecycle({
+      installerOps: {
+        fetchManifest: async ({ signal }) => {
+          enteredInstall.resolve();
+          signal?.addEventListener('abort', () => activeAborted.resolve(), { once: true });
+          // The installer still owns its cleanup after observing daemon cancellation.
+          await finishInstall.promise;
+          signal?.throwIfAborted();
+          return manifest;
+        },
+      },
+    });
+
+    const active = lifecycle.installModel({ packId: manifest.packId });
+    void active.catch(() => undefined);
+    const queuedLifetime = new AbortController();
+    let stopped = false;
+    try {
+      await enteredInstall.promise;
+      const queued = lifecycle.installModel({ packId: manifest.packId, signal: queuedLifetime.signal });
+      // Recovery has settled. Let the second install reach the held lifecycle lock.
+      await new Promise<void>(resolve => setImmediate(resolve));
+      queuedLifetime.abort();
+      await expect(queued).rejects.toMatchObject({ code: 'cancelled' });
+
+      const stop = lifecycle.stop().then(() => { stopped = true; });
+      await activeAborted.promise;
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(stopped).toBe(false);
+
+      finishInstall.resolve();
+      await expect(active).rejects.toMatchObject({ name: 'AbortError' });
+      await stop;
+    } finally {
+      finishInstall.resolve();
+      await lifecycle.stop();
+      await active.catch(() => undefined);
+    }
+  });
+
   it('aborts an in-flight model-pack install so stop does not wait behind the lifecycle lock', async () => {
     const homeDir = await createHomeDir();
     const { createVoiceInferenceWorkerLifecycle } = await importLifecycleModuleForHome(homeDir);

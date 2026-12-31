@@ -257,7 +257,7 @@ export function createVoiceInferenceWorkerLifecycle(params?: VoiceInferenceWorke
   // warm resources that event must retire.
   const warmPublicPluginIdByPackId = new Map<string, string>();
   const stopScopedController = new AbortController();
-  const stopScopedPackIds = new Set<string>();
+  const activeInstallPackIds = new Set<string>();
   let publicInvalidationTail = Promise.resolve();
   let unsubscribePublicInvalidations: (() => void) | null = null;
   let publicInvalidationEpoch = 0;
@@ -737,6 +737,21 @@ export function createVoiceInferenceWorkerLifecycle(params?: VoiceInferenceWorke
     }
   }
 
+  function runStopScopedInstall(
+    packId: string,
+    signal: AbortSignal,
+    install: () => Promise<DaemonVoiceInferenceModelStatus>,
+  ): Promise<DaemonVoiceInferenceModelStatus> {
+    return concurrencyCoordinator.runLifecycleExclusive(packId, async () => {
+      activeInstallPackIds.add(packId);
+      try {
+        return await install();
+      } finally {
+        activeInstallPackIds.delete(packId);
+      }
+    }, { signal });
+  }
+
   async function getModelsStatus(packIds?: readonly string[] | null, projection?: 'inventory') {
     const requestedPackIds = packIds && packIds.length > 0 ? [...new Set(packIds)] : undefined;
     const mode = projection ?? (requestedPackIds ? 'detail' : 'inventory');
@@ -925,9 +940,8 @@ export function createVoiceInferenceWorkerLifecycle(params?: VoiceInferenceWorke
       unsubscribePublicInvalidations = null;
       await publicInvalidationTail;
       await params?.onStop?.();
-      // Release the resources this worker actually owns, including queued model
-      // uses and installs. Installed-but-cold packs have no runtime to retire.
-      const packIds = new Set([...warmRuntimeByPackId.keys(), ...inUseCountByPackId.keys(), ...stopScopedPackIds]);
+      // Join active installs and retire runtimes, including packs retained by queued model use.
+      const packIds = new Set([...warmRuntimeByPackId.keys(), ...inUseCountByPackId.keys(), ...activeInstallPackIds]);
       for (const packId of packIds) {
         await concurrencyCoordinator.runLifecycleExclusive(packId, async () => {
           await clearWarmRuntimeForPack(packId);
@@ -992,34 +1006,29 @@ export function createVoiceInferenceWorkerLifecycle(params?: VoiceInferenceWorke
         if (!isDaemonVoiceRuntimeFamilySupported(runtimeFamily)) {
           throw createVoiceInferenceError('unsupported_runtime_family');
         }
-        stopScopedPackIds.add(normalizedPackId);
-        try {
-          return await concurrencyCoordinator.runLifecycleExclusive(normalizedPackId, async () => {
-            const signal = installSignal;
-            if (ifMissing) {
-              const current = await buildModelStatus(normalizedPackId, await readPublicModelPackSnapshot([normalizedPackId]));
-              if (current.installState === 'installed' && current.runtimeSupported) return current;
-            }
-            await installBookkeeping.install({
-              modelId: normalizedPackId,
-              version: descriptor.contribution!.manifest.version,
-              manifestHash: deriveVoiceModelPackManifestDigestV1(descriptor.contribution!.manifest),
-              kind: descriptor.contribution!.manifest.kind,
-              model: descriptor.contribution!.manifest.model,
-              cancelSignal: callerSignal,
-              performInstall: async (reportProgress) => {
-                await publicModelPacks!.install({ key: normalizedPackId, signal, reportProgress: async progress => {
-                  notifyProgress?.(progress);
-                  await reportProgress(progress);
-                } });
-              },
-            });
-            await clearWarmRuntimeForPack(normalizedPackId);
-            return await buildModelStatus(normalizedPackId, await readPublicModelPackSnapshot([normalizedPackId]));
-          }, { signal: installSignal });
-        } finally {
-          stopScopedPackIds.delete(normalizedPackId);
-        }
+        return await runStopScopedInstall(normalizedPackId, installSignal, async () => {
+          const signal = installSignal;
+          if (ifMissing) {
+            const current = await buildModelStatus(normalizedPackId, await readPublicModelPackSnapshot([normalizedPackId]));
+            if (current.installState === 'installed' && current.runtimeSupported) return current;
+          }
+          await installBookkeeping.install({
+            modelId: normalizedPackId,
+            version: descriptor.contribution!.manifest.version,
+            manifestHash: deriveVoiceModelPackManifestDigestV1(descriptor.contribution!.manifest),
+            kind: descriptor.contribution!.manifest.kind,
+            model: descriptor.contribution!.manifest.model,
+            cancelSignal: callerSignal,
+            performInstall: async (reportProgress) => {
+              await publicModelPacks!.install({ key: normalizedPackId, signal, reportProgress: async progress => {
+                notifyProgress?.(progress);
+                await reportProgress(progress);
+              } });
+            },
+          });
+          await clearWarmRuntimeForPack(normalizedPackId);
+          return await buildModelStatus(normalizedPackId, await readPublicModelPackSnapshot([normalizedPackId]));
+        });
       }
       const safePackId = assertVoiceInferencePackIdFilesystemSafe(normalizedPackId);
       const catalogEntry = getModelPackCatalogEntry(safePackId);
@@ -1029,43 +1038,38 @@ export function createVoiceInferenceWorkerLifecycle(params?: VoiceInferenceWorke
       ) {
         throw createVoiceInferenceError('unsupported_runtime_family');
       }
-      stopScopedPackIds.add(safePackId);
-      try {
-        return await concurrencyCoordinator.runLifecycleExclusive(safePackId, async () => {
-          const signal = installSignal;
-          if (ifMissing) {
-            const current = await buildModelStatus(safePackId, new Map());
-            if (current.installState === 'installed' && current.runtimeSupported) return current;
-          }
-          const manifest = await fetchManifest({ packId: safePackId, signal });
-          if (enforceCatalogRuntimeManifest) {
-            assertDaemonVoiceRuntimeManifestCompatible(safePackId, manifest);
-          }
-          await installBookkeeping.install({
-            modelId: safePackId,
-            version: manifest.version,
-            manifestHash: hashVoiceModelPackManifest(manifest),
-            kind: manifest.kind,
-            model: manifest.model,
-            cancelSignal: callerSignal,
-            performInstall: async (reportProgress) => {
-              await installModelPack({
-                packsRootDir: paths.packsRootDir,
-                manifest,
-                signal,
-                reportProgress: async progress => {
-                  notifyProgress?.(progress);
-                  await reportProgress(progress);
-                },
-              });
-            },
-          });
-          await clearWarmRuntimeForPack(safePackId);
-          return await buildModelStatus(safePackId, await readPublicModelPackSnapshot([safePackId]));
-        }, { signal: installSignal });
-      } finally {
-        stopScopedPackIds.delete(safePackId);
-      }
+      return await runStopScopedInstall(safePackId, installSignal, async () => {
+        const signal = installSignal;
+        if (ifMissing) {
+          const current = await buildModelStatus(safePackId, new Map());
+          if (current.installState === 'installed' && current.runtimeSupported) return current;
+        }
+        const manifest = await fetchManifest({ packId: safePackId, signal });
+        if (enforceCatalogRuntimeManifest) {
+          assertDaemonVoiceRuntimeManifestCompatible(safePackId, manifest);
+        }
+        await installBookkeeping.install({
+          modelId: safePackId,
+          version: manifest.version,
+          manifestHash: hashVoiceModelPackManifest(manifest),
+          kind: manifest.kind,
+          model: manifest.model,
+          cancelSignal: callerSignal,
+          performInstall: async (reportProgress) => {
+            await installModelPack({
+              packsRootDir: paths.packsRootDir,
+              manifest,
+              signal,
+              reportProgress: async progress => {
+                notifyProgress?.(progress);
+                await reportProgress(progress);
+              },
+            });
+          },
+        });
+        await clearWarmRuntimeForPack(safePackId);
+        return await buildModelStatus(safePackId, await readPublicModelPackSnapshot([safePackId]));
+      });
     },
     acceptModelPackLicense: async (input) => {
       if (!publicModelPacks) throw createVoiceInferenceError('unsupported_runtime_family');
