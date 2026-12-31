@@ -122,7 +122,11 @@ export function createPluginAccountResourceClient(input: Readonly<{
         }
         return { ...selected, current };
     };
-    const invocation = async (signal?: AbortSignal, onReadAuthorityRetired?: () => void) => {
+    const invocation = async (
+        signal?: AbortSignal,
+        onReadAuthorityRetired?: () => void,
+        onWatchResult?: (failure: string | null) => void,
+    ) => {
         const selected = await resolve(signal);
         // The exact committed registration already admits the Resource. Only a
         // declaration that uses host capabilities needs the manifest's policy.
@@ -140,6 +144,7 @@ export function createPluginAccountResourceClient(input: Readonly<{
         const actions = createPluginSurfaceResourceActionServices({ registration: selected.registration,
             sourceCustody: projectedOrigin!.sourceCustody, context: input.context, signal: cancellation.signal, isCurrent,
             ...(input.actionExecutionTarget ? { contributedAction: input.actionExecutionTarget } : {}),
+            ...(onWatchResult ? { onWatchResult } : {}),
             retireObservation() {
                 if (!isCurrent()) return;
                 try { onReadAuthorityRetired?.(); } finally { controller.abort(); }
@@ -194,7 +199,12 @@ export function createPluginAccountResourceClient(input: Readonly<{
         },
         async watchResource(resource, listener, options) {
             assertReference(resource);
-            const bound = await invocation(options?.signal, () => expire());
+            const bound = await invocation(options?.signal, () => expire(), failure => {
+                // Initial read settlement must see its own outcome before watch status is published.
+                void baseline.then(() => {
+                    if (!closed && bound.isCurrent()) listener({ kind: 'watch-status', failure });
+                }).catch(() => {});
+            });
             let admit!: () => void;
             let refuse!: (error: unknown) => void;
             const admission = new Promise<void>((resolve, reject) => { admit = resolve; refuse = reject; });
@@ -238,7 +248,7 @@ export function createPluginAccountResourceClient(input: Readonly<{
                     catch { /* The existing Resource event already withdrew this read authority. */ }
                 }
             };
-            try {
+            const baseline = Promise.resolve().then(async () => {
                 if (!bound.isCurrent()) throw Object.assign(new Error('Resource operation was aborted'), { code: 'plugin_resource_aborted' });
                 bound.options.signal.addEventListener('abort', onAbort, { once: true });
                 const observed = Promise.resolve(bound.runtime.observe(() => {
@@ -255,17 +265,20 @@ export function createPluginAccountResourceClient(input: Readonly<{
                 });
                 await awaitResourceOperation(observed, bound.options.signal);
                 releaseAttachment();
-                const baseline = await input.readBaseline(bound.options.signal);
+                return input.readBaseline(bound.options.signal);
+            });
+            try {
+                const snapshot = await baseline;
                 if (!bound.isCurrent()) throw Object.assign(new Error('Resource operation was aborted'), { code: 'plugin_resource_aborted' });
                 // Read refusal does not retire the admitted observation. Wait
                 // for a real producer change instead of reopening this watch.
-                if (baseline.error?.retryable === false
-                    && PluginCollectionReadErrorCodeV1Schema.safeParse(baseline.error.code).success) return { dispose };
-                if (baseline.error || !baseline.value || !baseline.digest) {
-                    throw Object.assign(new Error(baseline.error?.message ?? 'Resource baseline is unavailable'),
-                        baseline.error ?? { code: 'plugin_resource_unavailable' });
+                if (snapshot.error?.retryable === false
+                    && PluginCollectionReadErrorCodeV1Schema.safeParse(snapshot.error.code).success) return { dispose };
+                if (snapshot.error || !snapshot.value || !snapshot.digest) {
+                    throw Object.assign(new Error(snapshot.error?.message ?? 'Resource baseline is unavailable'),
+                        snapshot.error ?? { code: 'plugin_resource_unavailable' });
                 }
-                return { dispose, admittedDigest: baseline.digest };
+                return { dispose, admittedDigest: snapshot.digest };
             } catch (error) {
                 refuse(error);
                 if (attaching === admission) attaching = null;

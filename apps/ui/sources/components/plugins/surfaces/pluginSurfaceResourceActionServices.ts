@@ -17,6 +17,7 @@ export function createPluginSurfaceResourceActionServices(input: Readonly<{
     signal: AbortSignal;
     isCurrent(): boolean;
     retireObservation(): void;
+    onWatchResult?(failure: string | null): void;
     resolveContributedAction: NonNullable<DispatchPluginSurfaceActionInput['resolveContributedAction']>;
     contributedAction?: DispatchPluginSurfaceActionInput['contributedAction'];
     hostAction?: DispatchPluginSurfaceActionInput['hostAction'];
@@ -110,6 +111,7 @@ export function createPluginSurfaceResourceActionServices(input: Readonly<{
             try {
                 const subscription = await observePluginSurfaceActionRead({
                     signal: cancellation.signal, isCurrent, invalidate, retire: input.retireObservation,
+                    ...(input.onWatchResult ? { watchResult: input.onWatchResult } : {}),
                     async invoke(observation, signal) {
                         const { result, details } = await dispatch(action, value, signal, options?.signal, observation);
                         if (!result.ok) throw new PluginError({ code: result.reason, message: result.message, details });

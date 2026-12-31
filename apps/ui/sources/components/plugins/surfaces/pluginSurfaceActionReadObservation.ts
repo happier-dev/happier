@@ -11,6 +11,7 @@ export async function observePluginSurfaceActionRead(input: Readonly<{
     isCurrent(): boolean;
     invalidate(): void;
     retire?(): void;
+    watchResult?(failure: string | null): void;
     invoke(observation: NonNullable<DispatchPluginSurfaceActionInput['readObservation']>, signal: AbortSignal): Promise<PluginUiJsonValueV1>;
 }>): Promise<Disposable> {
     const controller = new AbortController();
@@ -49,6 +50,11 @@ export async function observePluginSurfaceActionRead(input: Readonly<{
                 void dispose();
                 try { (input.retire ?? input.invalidate)(); } catch { /* Local retirement remains authoritative. */ }
             },
+            ...(input.watchResult ? { watchResult(failure: string | null) {
+                if (!disposed && input.isCurrent() && !cancellation.signal.aborted) {
+                    try { input.watchResult?.(failure); } catch { /* One observer cannot fail its producer. */ }
+                }
+            } } : {}),
             accept(next) {
                 if (disposed || cancellation.signal.aborted) {
                     const pending = next.dispose();

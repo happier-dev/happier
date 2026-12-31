@@ -274,6 +274,16 @@ it.each([
     const openedAtMs = Date.UTC(2026, 11, 31, 10);
     let latestHostedPeriod: { since: number; until: number } | undefined;
     let hostedReads = 0;
+    const firstEnvironment = 'hosted-analytics-environment';
+    const secondEnvironment = 'another-analytics-environment';
+    const secondArtifactId = 'c0efd41f-cb8f-4e16-bc01-4ba3e2f727a0';
+    const switchSource = source === 'hosted analytics' && surface === 'Board' && mode === 'plain';
+    let refuseSecondWatch = true;
+    let secondWatchRequests = 0;
+    let reconnectSecond: (() => void) | undefined;
+    let refuseAnalyticsRead = false;
+    const watchAnswers = new Map<string, boolean>();
+    const subscriptions = new Map<string, () => void>();
     let notifyHostedAnalytics: (() => void) | undefined;
     const connection = await restoreServerAccountForTest({ serverUrl: `https://${scenarioId}.widget-auto.test`, serverIdentityId, accountId,
         credentials,
@@ -285,10 +295,23 @@ it.each([
             vi.spyOn(socket, 'emitWithAck').mockImplementation(async (event, ...args) => {
                 if (event !== HOSTED_ANALYTICS_WATCH_EVENT_V1) return emitWithAck(event, ...args);
                 const demand = HostedAnalyticsWatchV1Schema.parse(args[0]);
-                notifyHostedAnalytics = () => {
+                const accepted = demand.environmentId !== secondEnvironment || !refuseSecondWatch;
+                watchAnswers.set(demand.environmentId, accepted);
+                if (demand.environmentId === secondEnvironment) {
+                    secondWatchRequests++;
+                    reconnectSecond = () => {
+                        subscriptions.delete(secondEnvironment);
+                        socket.id = `hosted-view-watch-${secondWatchRequests}`;
+                        for (const listener of socket.listeners('connect')) listener();
+                    };
+                }
+                if (!accepted) return { ok: false, code: 'hosted_analytics_watch_unavailable' };
+                const notify = () => {
                     const notice = HostedAnalyticsChangedV1Schema.parse({ v: 1, subscriptionId: demand.subscriptionId });
                     for (const listener of socket.listeners(HOSTED_ANALYTICS_CHANGED_EVENT_V1)) listener(notice);
                 };
+                subscriptions.set(demand.environmentId, notify);
+                if (demand.environmentId === firstEnvironment) notifyHostedAnalytics = notify;
                 return { ok: true };
             });
         },
@@ -301,6 +324,9 @@ it.each([
             if (path === HOSTED_ANALYTICS_QUERY_PATH_V1) {
                 const query = HostedAnalyticsQueryInputV1Schema.parse(JSON.parse(String(init?.body)));
                 expect(query.operation).toBe('breakdown');
+                if (refuseAnalyticsRead) {
+                    return Response.json({ ok: false, code: 'deployment_access_denied' }, { status: 403 });
+                }
                 latestHostedPeriod = { since: query.input.since, until: query.input.until };
                 const result = TELEMETRY_ANALYTICS_SCHEMAS_V1.breakdown.result.parse({
                     rows: [{ key: `Hosted analytics page ${hostedValue}`, events: hostedValue, uniqueActors: hostedValue - 1 }],
@@ -327,15 +353,19 @@ it.each([
     await publishMachineInventoryForTest(lifetime.scope, []);
     const artifacts = await captureLazyActionAccountContext(lifetime.scope.serverId);
     try {
-        await artifacts.createArtifactDocument({ artifactId, ...encodeAnalyticsViewArtifact(sqlite ? {
-            title: 'SQLite orders', source: { kind: 'database-query', savedQuery: sqlite.savedQuery },
-            presentation: { kind: 'table' },
-        } : {
+        const hostedSource = (environmentId: string) => encodeAnalyticsViewArtifact({
             title: 'Hosted pageviews', source: { kind: 'product-analytics', query: { operation: 'breakdown', input: {
-                serverId: lifetime.scope.serverId, environmentId: 'hosted-analytics-environment', since: savedAtMs - dayMs, until: savedAtMs,
+                serverId: lifetime.scope.serverId, environmentId, since: savedAtMs - dayMs, until: savedAtMs,
                 dimension: { kind: 'path' }, limit: 10,
             } } }, presentation: { kind: 'chart', measure: 'events' },
-        }) });
+        });
+        await artifacts.createArtifactDocument({ artifactId, ...(sqlite ? encodeAnalyticsViewArtifact({
+            title: 'SQLite orders', source: { kind: 'database-query', savedQuery: sqlite.savedQuery },
+            presentation: { kind: 'table' },
+        }) : hostedSource(firstEnvironment)) });
+        if (switchSource) {
+            await artifacts.createArtifactDocument({ artifactId: secondArtifactId, ...hostedSource(secondEnvironment) });
+        }
         expect(artifactStore.read(artifactId)?.encryptionMode).toBe(mode);
     } finally {
         artifacts.dispose();
@@ -347,18 +377,22 @@ it.each([
         definition: { kind: 'installed' as const, surface: { pluginId: ANALYTICS_VIEWS_PLUGIN_ID, localId: ANALYTICS_VIEW_WIDGET_ID } },
         bindings: { artifactId: { kind: 'value' as const, value: artifactId } },
     };
-    const renderSurface = () => renderScreen(<InjectedAuthProvider credentials={connection.credentials}>
+    const surfaceContent = (viewArtifactId = artifactId) => <InjectedAuthProvider credentials={connection.credentials}>
         <MainAppTabStateProvider><AppPaneProvider><CurrentUiContextProvider><SideChatHost enabled>
         <AppShellPluginUiProjectionProvider>
             {surface === 'Board' ? <BoardCard boardId={owner.boardId}
-                placement={{ kind: 'widget', ref: { surface: scope, instanceId: instance.id }, instance, size: 'full' }}
+                placement={{ kind: 'widget', ref: { surface: scope, instanceId: instance.id },
+                    instance: viewArtifactId === artifactId ? instance : {
+                        ...instance, bindings: { artifactId: { kind: 'value', value: viewArtifactId } },
+                    }, size: 'full' }}
                 scope={scope} admittedViewer={lifetime.scope} size="full" index={0} count={1} snapshotSlot={snapshotSlot}
                 dispatch={async () => { throw new Error('Viewing the card must not write the Board'); }} active testID="widget-auto" />
                 : <PluginAppPageScreen {...ANALYTICS_VIEW_DETAIL_SURFACE_V1}
                     subPath={analyticsViewDetailLocationV1({ artifactId }).subPath ?? ''} />}
         </AppShellPluginUiProjectionProvider>
         </SideChatHost></CurrentUiContextProvider></AppPaneProvider></MainAppTabStateProvider>
-    </InjectedAuthProvider>);
+    </InjectedAuthProvider>;
+    const renderSurface = () => renderScreen(surfaceContent());
     if (exerciseReopen) placementGate = createDeferred<void>();
     const clock = exerciseReopen ? vi.spyOn(Date, 'now').mockReturnValue(openedAtMs) : undefined;
     if (clock) onTestFinished(() => { clock.mockRestore(); });
@@ -440,6 +474,65 @@ it.each([
         await showsAnalytics();
         await flushHookEffects();
         expect(hostedReads).toBe(readsBeforeChange + 1);
+        if (switchSource) {
+            hostedValue = 61;
+            await screen.update(surfaceContent(secondArtifactId));
+            await showsAnalytics();
+            await vi.waitFor(() => expect(watchAnswers.get(secondEnvironment)).toBe(false));
+            await flushHookEffects();
+
+            // The server only fans a committed change out to admitted watches.
+            const readsBeforeUnwatchedChange = hostedReads;
+            await act(async () => {
+                hostedValue = 62;
+                subscriptions.get(secondEnvironment)?.();
+            });
+            await flushHookEffects();
+            expect(hostedReads).toBe(readsBeforeUnwatchedChange);
+            const retryId = 'plugin-declarative-document-source-retry';
+            expect(screen.findHostByTestId(retryId), 'A chart with a refused watch should offer Retry').not.toBeNull();
+            expect(screen.findByTestId('plugin-declarative-document-source-status:stale')).not.toBeNull();
+            expect(screen.getTextContent()).toContain('Hosted analytics page 61');
+
+            expect(secondWatchRequests).toBe(1);
+            await act(async () => reconnectSecond!());
+            expect(secondWatchRequests, 'Reconnect should redeclare a refused watch').toBe(2);
+            expect(screen.findHostByTestId(retryId)).not.toBeNull();
+            expect(screen.findByTestId('plugin-declarative-document-source-status:stale')).not.toBeNull();
+
+            await flushHookEffects();
+            expect(secondWatchRequests, 'A refused acknowledgement must not cause another request').toBe(2);
+            refuseSecondWatch = false;
+            await act(async () => reconnectSecond!());
+            expect(secondWatchRequests, 'The next reconnect should retry without a press').toBe(3);
+            await vi.waitFor(() => expect(watchAnswers.get(secondEnvironment)).toBe(true));
+            await showsAnalytics();
+            expect(screen.findHostByTestId(retryId)).toBeNull();
+
+            await act(async () => {
+                hostedValue = 63;
+                subscriptions.get(secondEnvironment)!();
+            });
+            await showsAnalytics();
+
+            refuseSecondWatch = true;
+            await act(async () => reconnectSecond!());
+            await vi.waitFor(() => expect(screen.findHostByTestId(retryId)).not.toBeNull());
+            refuseSecondWatch = false;
+            hostedValue = 64;
+            await screen.pressByTestIdAsync(retryId);
+            await showsAnalytics();
+            expect(screen.findHostByTestId(retryId)).toBeNull();
+
+            await act(async () => {
+                refuseAnalyticsRead = true;
+                subscriptions.get(secondEnvironment)!();
+            });
+            await vi.waitFor(() => {
+                expect(screen.findByTestId('plugin-declarative-document-source-status:unavailable')).not.toBeNull();
+                expect(screen.getTextContent()).not.toContain('Hosted analytics page 64');
+            });
+        }
         if (surface === 'View page' || exerciseReopen) {
             await screen.unmount();
             clock?.mockReturnValue(openedAtMs + dayMs);

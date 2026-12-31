@@ -472,6 +472,7 @@ export type DispatchPluginSurfaceActionInput = Readonly<{
     readObservation?: Readonly<{
         invalidate(): void;
         retire?(): void;
+        watchResult?(failure: string | null): void;
         accept(subscription: import('@happier-dev/plugin-sdk').Disposable): void;
     }>;
     /** Host-only placement for an effect already owned by a mounted Account client. */
@@ -2292,6 +2293,7 @@ async function executeClientContributedAction(
                     resolveMachine: resolveAccountMachine,
                     isMachineAvailable: accountSessionTarget ? undefined : input.isMachineAvailable,
                     ...(input.readObservation?.retire ? { retireReadObservation: input.readObservation.retire } : {}),
+                    ...(input.readObservation?.watchResult ? { onReadWatchResult: input.readObservation.watchResult } : {}),
                     ...(!accountSessionTarget && input.contributedAction ? { machine: {
                         machineId: input.contributedAction.machineId,
                         serverId: input.contributedAction.serverId,

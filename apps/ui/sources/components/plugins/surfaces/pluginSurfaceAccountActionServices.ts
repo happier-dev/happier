@@ -72,6 +72,7 @@ export function createPluginSurfaceAccountActionServices(input: Readonly<{
     accountLifetime: ActiveServerAccountScopeLifetime;
     signal: AbortSignal;
     retireReadObservation?(): void;
+    onReadWatchResult?(failure: string | null): void;
     machine?: Readonly<{ machineId: string; serverId?: string | null }>;
     resolveMachine?(): Promise<Readonly<{ machineId: string; serverId?: string | null }> | undefined>;
     isMachineAvailable?(): boolean;
@@ -182,12 +183,13 @@ export function createPluginSurfaceAccountActionServices(input: Readonly<{
             const subscription = await observePluginSurfaceActionRead({
                 signal: cancellation.signal, isCurrent, invalidate,
                 ...(input.retireReadObservation ? { retire: input.retireReadObservation } : {}),
+                ...(input.onReadWatchResult ? { watchResult: input.onReadWatchResult } : {}),
                 async invoke(observation, signal) {
                     if (action === DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1) {
                         const source = HostedAnalyticsSourceAddressV1Schema.parse(value);
                         observation.accept({ dispose: observeHostedAnalyticsChanges({
                             ...source, lifetime: input.accountLifetime, signal,
-                        }, observation.invalidate) });
+                        }, observation.invalidate, observation.watchResult) });
                         return null;
                     }
                     return input.execute(action, value, {
