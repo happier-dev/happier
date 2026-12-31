@@ -212,10 +212,12 @@ retries, and subscribing again starts a fresh subscription. When a Home
 restarts, events until the next renewal are lost.
 
 Revoking a connection or its parent credential ends its subscriptions. Deleting
-a Session ends subscriptions addressed to that Session. All-Session subscriptions
-continue. Home sends a terminal notice on an open stream or makes one signed
-terminal call to the webhook address. The subscription ends even if the webhook
-receiver fails.
+a Session ends subscriptions addressed to that Session. If the connection loses
+access to a shared Session, Home ends any open stream addressed to that Session.
+All-Session subscriptions continue and deliver events for Sessions the connection
+can still read. Home sends a terminal notice when it ends an open stream. For a
+webhook subscription that ends on credential revocation or Session deletion, Home
+makes one signed terminal call and ends the subscription even if delivery fails.
 
 ### Choose what an assistant can do
 

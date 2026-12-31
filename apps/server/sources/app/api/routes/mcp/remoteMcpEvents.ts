@@ -323,11 +323,15 @@ export function createRemoteMcpEvents({ dispatch, fetch = fetchPublicWebhook }: 
         return occurrence.name === "session.needs_you" ? { ...waiting, ...said } : { ...said, ...waiting };
     }
 
-    async function deliver(subscription: Subscription, occurrence: McpEventOccurrence): Promise<void> {
-        if (readLiveSubscription(subscription.id) !== subscription) return;
-        const principal = await auth.verifyCurrentApiTokenPrincipal({
+    function readCurrentPrincipal(subscription: Subscription) {
+        return auth.verifyCurrentApiTokenPrincipal({
             accountId: subscription.accountId, principalId: subscription.accountId, credentialId: subscription.credentialId,
         });
+    }
+
+    async function deliver(subscription: Subscription, occurrence: McpEventOccurrence): Promise<void> {
+        if (readLiveSubscription(subscription.id) !== subscription) return;
+        const principal = await readCurrentPrincipal(subscription);
         if (!principal) {
             await terminate(subscription);
             return;
@@ -562,8 +566,25 @@ export function createRemoteMcpEvents({ dispatch, fetch = fetchPublicWebhook }: 
         });
     }
 
+    function retireSessionStreamAccess(sessionId: string): void {
+        for (const subscription of subscriptions.values()) {
+            const { subject, webhook } = subscription;
+            if (webhook || !subject || !("sessionId" in subject) || subject.sessionId !== sessionId) continue;
+            void readCurrentPrincipal(subscription).then(async principal => {
+                if (!principal) {
+                    await terminate(subscription);
+                } else if (!await canReceive(principal, subject)) {
+                    await terminate(subscription, "This connection can no longer read this Session");
+                }
+            }).catch((error: unknown) => {
+                warn({ module: "mcp-events", error }, "Retiring Session event access failed");
+            });
+        }
+    }
+
     return {
         attach,
+        retireSessionStreamAccess,
         close: () => {
             stopListening();
             for (const subscription of [...subscriptions.values()]) release(subscription);

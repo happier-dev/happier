@@ -6229,8 +6229,11 @@ credential or its parent. After physical Session deletion commits,
 The holder ends subscriptions addressed to that Session and keeps all-Session
 subscriptions open. The holder removes the record before sending a terminal
 notification (`-32024`) on the stream or making one signed terminal webhook
-attempt. Deploy the deletion writer and the holders together to close targeted
-subscriptions across the Home.
+attempt. The committed Session access-change notification also reaches each
+holder through the existing Session access listener. The event holder uses its
+Session read decision to close affected named streams with the same terminal
+error. Deploy the access and deletion publishers with the holders to close
+targeted streams across the Home.
 
 ### Widget instance placement (development)
 

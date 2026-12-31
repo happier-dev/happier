@@ -762,6 +762,7 @@ export function registerRemoteMcpRoutes(
     const requestContext = new WeakMap<Request, FastifyRequest>();
     let skills: Promise<SkillCatalog> | undefined;
     const events = createRemoteMcpEvents({ dispatch, ...dependencies.events });
+    app.retireRemoteMcpSessionStreamAccess = events.retireSessionStreamAccess;
     const mcp = createMcpHandler(async ({ requestInfo }) => {
         const request = requestInfo && requestContext.get(requestInfo);
         const mcpServer = new McpServer(REMOTE_MCP_SERVER_INFO, { capabilities: REMOTE_MCP_CAPABILITIES });

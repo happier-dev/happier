@@ -12,6 +12,7 @@ import Fastify from "fastify";
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from "fastify-type-provider-zod";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { startSocket } from "@/app/api/socket";
 import type { ExternalActionDaemonDispatcher } from "@/app/api/socket/externalActionDispatcher";
 import { enableAuthentication } from "@/app/api/utils/enableAuthentication";
 import { auth } from "@/app/auth/auth";
@@ -19,9 +20,11 @@ import { eventRouter } from "@/app/events/eventRouter";
 import { createStandardWebhooksHmacVerifierV1 } from "@/app/plugins/webhooks/verifiers/catalog";
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { createPresentUserSessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication.testkit";
+import { deleteSessionAccessGrantInTx, putSessionAccessGrantInTx } from "@/app/session/access/sessionAccessGrantService";
 import { applySessionTurnMutation, updateSessionAgentState } from "@/app/session/sessionWriteService";
 import { cancelWorkflowRun } from "@/app/workflows/workflowRunService";
 import { db } from "@/storage/db";
+import { inTx } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { preparePlainAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
 
@@ -760,6 +763,53 @@ describe("events a connected assistant subscribes to", () => {
             expect(deliveries).toHaveLength(1);
         } finally {
             await secondHolder.close();
+        }
+    });
+
+    it("ends a named stream when a quiet Session is unshared and keeps the all-Session stream open", async () => {
+        app.addHook("preClose", startSocket(app as never));
+        const collaborator = await connect();
+        const shared = await createSession(owner.accountId);
+        await db.session.update({ where: { id: shared.id }, data: { currentStorageState: "hosted" } });
+        await db.userRelationship.create({
+            data: { fromUserId: owner.accountId, toUserId: collaborator.accountId, status: "friend" },
+        });
+        const other = await createSession(collaborator.accountId);
+        const grant = {
+            actorAccountId: owner.accountId,
+            authentication,
+            sessionId: shared.id,
+            subject: { kind: "account" as const, accountId: collaborator.accountId },
+        };
+        const sharedAccess = await inTx(tx => putSessionAccessGrantInTx(tx, {
+            ...grant, grant: { accessLevel: "view", canApprovePermissions: false },
+        }));
+        expect(sharedAccess, JSON.stringify(sharedAccess)).toMatchObject({ ok: true, changed: true });
+        const address = await app.listen({ port: 0, host: "127.0.0.1" });
+        const stream = await openStream(address, shared.id, "session.finished", collaborator.token);
+        const all = await openStream(address, undefined, "session.finished", collaborator.token);
+        try {
+            for (const opened of [stream, all]) {
+                await vi.waitFor(() => expect(opened.messages[0]?.method).toBe("notifications/events/active"));
+            }
+
+            expect(await inTx(tx => deleteSessionAccessGrantInTx(tx, grant))).toMatchObject({ ok: true, changed: true });
+            await other.turn("begin", "t1");
+            await other.turn("complete", "t1");
+            await vi.waitFor(() => expect(all.messages[1]).toMatchObject({
+                method: "notifications/events/event", params: { data: { sessionId: other.id } },
+            }));
+            expect(all.ended).toBe(false);
+
+            await vi.waitFor(() => expect(stream.ended).toBe(true));
+            expect(stream.messages.slice(1)).toMatchObject([
+                { method: "notifications/events/terminated", params: {
+                    error: { code: -32024 }, _meta: { [MCP_SUBSCRIPTION_ID_META_KEY]: 7 },
+                } },
+                { id: 7, result: { resultType: "complete" } },
+            ]);
+        } finally {
+            await Promise.all([stream.close(), all.close()]);
         }
     });
 
