@@ -2933,14 +2933,18 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     // The deploy provider and Home are outside this run. Keep the starter's real builder,
     // check result and switch receipts, with test answers in place of waiting for visitors.
     const starter = builtin('improve-through-experiments');
-    const round = starter.blocks.find(block => block.id === 'visitor-rounds');
-    if (round?.kind !== 'loop') throw new Error('Missing visitor round');
+    const visitor = starter.blocks.find(block => block.id === 'visitor-experiment');
+    if (visitor?.kind !== 'group') throw new Error('Missing visitor experiment');
+    const round = visitor.body.find(block => block.id === 'visitor-rounds');
+    if (round?.kind !== 'loop') throw new Error('Missing visitor rounds');
+    const work = round.body[0];
+    if (work?.kind !== 'group') throw new Error('Missing visitor round');
     const literal = (value: WorkflowJsonValue) => ({ kind: 'literal' as const, value });
     const iteration = { kind: 'iteration', field: 'index' } as const;
     const isRound = (index: number) => ({ kind: 'compare' as const, operator: 'eq' as const, left: iteration, right: literal(index) });
     const exists = (blockId: string, ...path: string[]) => ({ kind: 'exists' as const,
       value: { kind: 'result' as const, producer: { blockId, scope: { kind: 'current' as const } }, path } });
-    const body = round.body.flatMap((block): typeof round.body => {
+    const body = work.body.flatMap((block): typeof work.body => {
       switch (block.id) {
         case 'visitor-build':
           if (block.kind !== 'step') throw new Error('Missing visitor builder');
@@ -2972,9 +2976,13 @@ describe('built-ins through accepted materialization and native leaf adapters', 
           return [];
       }
     });
+    // Recording the round and its result at the Home are outside this run.
+    const { always: _finish, ...experiment } = visitor;
+    const { always: _record, ...roundWork } = work;
     const definition = WorkflowDefinitionV1Schema.parse({ ...starter,
-      blocks: [starter.blocks.find(block => block.id === 'visitor-environment'), { ...round, body }],
-      finalOutput: { kind: 'result', producer: { blockId: 'visitor-rounds', scope: { kind: 'current' } }, path: [] },
+      blocks: [{ ...experiment,
+        body: visitor.body.map(block => block === round ? { ...round, body: [{ ...roundWork, body }] } : block) }],
+      finalOutput: { kind: 'result', producer: { blockId: visitor.id, scope: { kind: 'current' } }, path: ['visitor-rounds'] },
     });
     const input = {
       objective: 'Increase sign-ups', conditions: [{ kind: 'measure', id: 'signup', name: 'Sign-ups',
