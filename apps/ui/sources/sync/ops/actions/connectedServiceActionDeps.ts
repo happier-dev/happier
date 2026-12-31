@@ -108,6 +108,11 @@ export function createUiConnectedServiceAction(
                 } : {}),
                 sealAccountCredential: async payload => {
                     const mode = await content.resolveAccountMode('fresh-authority');
+                    if (mode === 'plain') {
+                        const broker = await import('@/sync/ops/connectedAccounts/connectedAccountBroker');
+                        await broker.requireEncryptionForHomeHeldSignIn(
+                            broker.inspectUiDeploymentBrokerProfileCustody(account.serverId, account), async () => mode);
+                    }
                     assertCurrent();
                     return content.seal('credential', mode, payload);
                 },

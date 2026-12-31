@@ -1,4 +1,4 @@
-import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createActionExecuteFailureError, parseActionExecuteFailure, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { GITHUB_CHANNEL_APP_CONNECTED_ACCOUNT_MODE_ID } from '@happier-dev/protocol/identity/githubApps';
 import { GITHUB_CONNECTED_ACCOUNT_SERVICE } from '@happier-dev/plugin-sdk/connected-accounts';
 import { resolveConnectedAccountAccessMode } from '@/components/settings/connectedServices/model/resolveConnectedAccountAccessMode';
@@ -527,14 +527,14 @@ const ConnectedAccountServiceController = React.memo(
     const accountDirectIdRef = React.useRef<string | null>(null);
     const [busy, setBusy] = React.useState(false);
     // Presentation reads which step failed so it can explain what the person can safely do next.
-    const [{ code: errorCode, phase: errorPhase, requestId: errorRequestId, detailsCode: errorDetailsCode, diagnostic: errorDiagnostic }, setError] = React.useState<{
+    const [{ code: errorCode, phase: errorPhase, requestId: errorRequestId, detailsCode: errorDetailsCode, diagnostic: errorDiagnostic, failureCause: errorFailureCause }, setError] = React.useState<{
         code: string | null; phase: 'load' | 'change' | 'oauthCompletion'; requestId?: string; detailsCode?: string;
-        diagnostic?: PluginDiagnosticDataV1;
+        diagnostic?: PluginDiagnosticDataV1; failureCause?: ActionFailureCauseV1;
     }>({ code: null, phase: 'change' });
     const setErrorCode = React.useCallback((code: string | null, phase: 'load' | 'change' | 'oauthCompletion' = 'change', requestId?: string,
-        detailsCode?: string, diagnostic?: PluginDiagnosticDataV1) => {
+        detailsCode?: string, diagnostic?: PluginDiagnosticDataV1, failureCause?: ActionFailureCauseV1) => {
         setError(previous => phase === 'load' && code !== null && previous.code !== null && previous.phase !== 'load'
-            ? previous : { code, phase, requestId, detailsCode, diagnostic });
+            ? previous : { code, phase, requestId, detailsCode, diagnostic, failureCause });
     }, []);
     const panelRef = React.useRef(controllerProps.panel);
     panelRef.current = controllerProps.panel;
@@ -754,7 +754,8 @@ const ConnectedAccountServiceController = React.memo(
             completeSetup(saved);
             return true;
         } catch (error) {
-            if (isAccountControllerCurrent() && draftEpoch === setupAttemptEpochRef.current) setErrorCode(readConnectedServiceSettingsErrorCode(error) ?? 'connected_service_request_failed');
+            if (isAccountControllerCurrent() && draftEpoch === setupAttemptEpochRef.current) setErrorCode(readConnectedServiceSettingsErrorCode(error) ?? 'connected_service_request_failed',
+                'change', undefined, undefined, undefined, parseActionExecuteFailure(error)?.failureCause);
             return false;
         } finally { if (isAccountControllerCurrent() && draftEpoch === setupAttemptEpochRef.current) setBusy(false); }
     }, [accountDirectMode, getAccountSignal, completeSetup, executeAction, isAccountControllerCurrent, panelIntent, readAccountDirectTarget, renameAccount, service, setErrorCode]);
@@ -1986,6 +1987,7 @@ const ConnectedAccountServiceController = React.memo(
         status: errorDiagnostic ? 'unavailable' : attempt && 'code' in attempt && attempt.code === errorCode ? attempt.status : undefined,
         diagnostic: errorDiagnostic ?? (attempt && 'code' in attempt && attempt.code === errorCode && 'diagnostic' in attempt
             ? attempt.diagnostic : undefined),
+        failureCause: errorFailureCause,
     } : null;
     const setupErrorRecovery = resolveConnectedServiceSettingsErrorRecovery(setupError);
     const existingAccountId = panelIntent?.kind === 'add' ? readAlreadyConnectedAccountId(setupError) : null;

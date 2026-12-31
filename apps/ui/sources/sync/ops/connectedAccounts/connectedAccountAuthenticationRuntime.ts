@@ -23,7 +23,7 @@ import { captureSavedSecretReferenceRevisionsInContext, readSavedSecretReference
 import { randomUUID } from '@/platform/randomUUID';
 import { getServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
-import { bindUiBrokerAccount, connectedAccountBrokerFailure, createBoundUiConnectedAccountBroker } from './connectedAccountBroker';
+import { bindUiBrokerAccount, createBoundUiConnectedAccountBroker, requireEncryptionForHomeHeldSignIn } from './connectedAccountBroker';
 import { createUiConnectedAccountAttemptTransactions } from './connectedAccountAttemptTransactions';
 import { createUiConnectedAccountCredentialPersistence } from './connectedAccountCredentialPersistence';
 import { createUiConnectedAccountEstablishedMaterializer } from './connectedAccountEstablishedRuntime';
@@ -205,11 +205,8 @@ export async function createUiConnectedAccountAuthenticationRuntime(input: Reado
                 const descriptor = mode(request.modeId);
                 const runtimeMode = input.selected.runtime.authentication.modes[request.modeId];
                 if (!descriptor || !runtimeMode) throw new ConnectedAccountAuthenticationModeUnavailableError();
-                if (binding.kind !== 'none' && binding.cloud && !usesBroker(request.modeId)
-                    && (await persistence.content.resolveAccountMode()) === 'plain') {
-                    // The same sign-in works once the Account is encrypted; the other causes of this code don't change with it.
-                    return connectedAccountBrokerFailure('broker_signer_unavailable', { phase: 'connected_account.admission',
-                        errorClass: 'Error', errorCode: 'account_encryption_required', httpStatus: null });
+                if (!usesBroker(request.modeId)) {
+                    await requireEncryptionForHomeHeldSignIn(binding, () => persistence.content.resolveAccountMode());
                 }
                 return { service: input.declaration.service, descriptor,
                     serviceName: resolvePluginLocalizedStringV2Text(input.declaration.descriptor.title),

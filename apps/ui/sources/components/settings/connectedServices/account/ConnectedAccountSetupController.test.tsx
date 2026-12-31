@@ -1332,6 +1332,7 @@ describe('ConnectedAccountSetupController real ownership', () => {
             homeServerIdentityId: 'srv_connected_account_setup' }, source: 'manual' });
         account = await restoreServerAccountForTest({
             serverUrl: 'https://connected-account-setup.example.test', accountId: 'account-a',
+            additionalRequestOrigins: ['https://api-alpha.happier.dev'],
             request: async (url, init) => {
                 const parsed = new URL(String(url));
                 httpRequests.push(parsed);
@@ -1911,6 +1912,44 @@ describe('ConnectedAccountSetupController real ownership', () => {
             await vi.waitFor(() => expect(authenticationCommands).toContainEqual({
                 operation: 'submitManual', attemptId: 'gemini-attempt-2', fields: { credentialsJson: correctedJson },
             }));
+        } finally { await screen.unmount(); }
+    });
+
+    it('says a direct API key needs encryption on Happier Cloud before an unencrypted Account sends it', async () => {
+        const declared = BUNDLED_ACCOUNT_CONNECTED_SERVICE_DECLARATIONS['happier.agent.cursor/cursor-account']!.descriptor.authentication;
+        const modes = declared.modes.map(mode => PluginConnectedAccountAuthenticationModeV2Schema.parse(mode))
+            .filter(mode => mode.kind === 'manual' && mode.accountDirectSave);
+        expect(modes).toHaveLength(1);
+        const cloudOrigin = 'https://api-alpha.happier.dev';
+        const home = await adoptHomeProfile({ descriptor: { serverUrl: account.home.serverUrl, canonicalServerUrl: cloudOrigin,
+            homeServerIdentityId: 'srv_connected_account_setup' }, source: 'manual' });
+        expect(home).toMatchObject({ id: account.home.id, canonicalServerUrl: cloudOrigin });
+        const cursor = { pluginId: 'happier.agent.cursor', localId: 'cursor-account' };
+        installDescription({ ...described, service: cursor, descriptor: { ...described.descriptor, id: cursor.localId,
+            authentication: { defaultModeId: modes[0]!.id, modes } } }, 'cursor');
+        const features = createRootLayoutFeaturesResponse({ features: { connectedServices: { enabled: true } },
+            capabilities: { connectedServices: { credentialDelete: { revisionGuard: true }, qualifiedAccounts: { protocolVersion: 4 } } } });
+        primeServerFeaturesSnapshot({ serverId: account.home.id, snapshot: { status: 'ready', features } });
+        const sent: string[] = [];
+        const previousHttp = handleHttp;
+        handleHttp = async (rawUrl, init) => {
+            const path = new URL(String(rawUrl)).pathname;
+            if (path === '/v1/features' || path === '/v1/features/authenticated') return Response.json(features);
+            if (typeof init?.body === 'string' && init.body.includes('cloud-direct-key')) {
+                sent.push(path);
+                // The Home's own answer to a value it could read.
+                return Response.json({ error: 'broker_operation_unavailable' }, { status: 503 });
+            }
+            return previousHttp(rawUrl, init);
+        };
+        const screen = await renderScreen(element(selection, cursor));
+        try {
+            await vi.waitFor(() => expect(screen.findHostByTestId('connected-account-manual:token'), screen.getTextContent()).not.toBeNull());
+            await act(async () => screen.changeTextByTestId('connected-account-manual:token', 'cloud-direct-key'));
+            await screen.pressByTestIdAsync('connected-account-manual:submit');
+            await vi.waitFor(() => expect({ sent, explained: screen.getTextContent().includes(t('connectedServices.errors.signInNeedsEncryption')) })
+                .toEqual({ sent: [], explained: true }));
+            expect(onConnected).not.toHaveBeenCalled();
         } finally { await screen.unmount(); }
     });
 

@@ -93,8 +93,8 @@ export function readConnectedServiceSettingsErrorDiagnostic(error: unknown) {
 /** The typed cause behind a refusal whose code several situations share. */
 function readDiagnosticCauseCode(error: unknown): string | null {
     const details = readConnectedServiceSettingsErrorDiagnostic(error)?.details;
-    if (!details || typeof details !== 'object' || !('failureCause' in details)) return null;
-    const cause = ActionFailureCauseV1Schema.safeParse(details.failureCause);
+    const cause = ActionFailureCauseV1Schema.safeParse(details && typeof details === 'object' && 'failureCause' in details
+        ? details.failureCause : asErrorLike(error).failureCause);
     return cause.success ? cause.data.errorCode : null;
 }
 

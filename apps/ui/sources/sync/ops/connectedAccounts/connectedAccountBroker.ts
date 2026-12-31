@@ -190,6 +190,15 @@ export function bindUiBrokerAccount(account: LazyActionAccountContext, signal?: 
 
 export const resolveUiDeploymentBrokerCustody = bindUiBrokerAccount;
 
+/** Happier Cloud keeps no sign-in it could read. One the Broker doesn't hold needs an encrypted Account, whichever way it is saved. */
+export async function requireEncryptionForHomeHeldSignIn(custody: Readonly<{ kind: 'none' } | { kind: 'bound' | 'unbound'; cloud: boolean }>,
+    readAccountMode: () => Promise<'plain' | 'e2ee'>): Promise<void> {
+    if (custody.kind === 'none' || !custody.cloud || await readAccountMode() !== 'plain') return;
+    // The same sign-in works once the Account is encrypted; the other causes of this code don't change with it.
+    connectedAccountBrokerFailure('broker_signer_unavailable', { phase: 'connected_account.admission',
+        errorClass: 'Error', errorCode: 'account_encryption_required', httpStatus: null });
+}
+
 export function createUiConnectedAccountBroker(account: LazyActionAccountContext, signal?: AbortSignal,
     pin: AppConfig['happierCloudBrokerPin'] = loadAppConfig().happierCloudBrokerPin) {
     const binding = bindUiBrokerAccount(account, signal, pin);
