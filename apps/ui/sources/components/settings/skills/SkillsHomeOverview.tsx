@@ -23,6 +23,7 @@ import { Icon } from '@/components/ui/icons/Icon';
 import { PageHeader } from '@/components/ui/layout/PageHeader';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { resolveItemGroupContentHorizontalInsetPx } from '@/components/ui/lists/itemGroupSpacing';
+import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
@@ -712,7 +713,7 @@ function withEmphasizedCounts(
 }
 
 const styles = StyleSheet.create((theme) => ({
-  inset: { paddingHorizontal: resolveItemGroupContentHorizontalInsetPx() },
+  inset: { paddingHorizontal: resolveItemGroupContentHorizontalInsetPx() + PAGE_LIST_METRICS.headingOpticalInsetPx },
   reach: { gap: theme.space.s16, marginTop: theme.space.s8 },
   reachRow: {
     flexDirection: 'row',
