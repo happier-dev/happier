@@ -1,6 +1,7 @@
 import { X509Certificate } from 'node:crypto';
 import dns from 'node:dns';
 import { readFile } from 'node:fs/promises';
+import { createServer as createHttpServer } from 'node:http';
 import { createServer } from 'node:https';
 import { PassThrough } from 'node:stream';
 import { fileURLToPath } from 'node:url';
@@ -9,6 +10,12 @@ import { promisify } from 'node:util';
 import { getCACertificates, setDefaultCACertificates, type TLSSocket } from 'node:tls';
 import { describe, expect, it, vi } from 'vitest';
 import { createHomeQrReverseInviteV2, encodeHomeQrInviteV2Payload } from '@happier-dev/protocol';
+import {
+  ACCOUNT_DIRECTORY_ME_HTTP_PATH_V1,
+  buildAccountDirectoryHomeHttpPathV1,
+  buildAccountDirectoryLinkHttpPathV1,
+} from '@happier-dev/protocol/auth/accountDirectory';
+import { ACCOUNT_DIRECTORY_PRIVATE_LABEL_RECIPIENT_CENSUS_PATH } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
 import { parseOrganizationPolicyV1 } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -69,12 +76,19 @@ const acceptedCertificateToken = `e30.${Buffer.from(JSON.stringify({
 })).toString('base64url')}.fixture`;
 
 const certificateHomeIdentity = 'srv_certificate_home';
+const issuerIdentity = 'srv_fixture_account_service';
+const issuerSigning = {
+  keyId: '0'.repeat(64),
+  publicKeyBase64Url: Buffer.alloc(32).toString('base64url'),
+};
+const directoryLinkPath = buildAccountDirectoryLinkHttpPathV1(issuerIdentity);
 
 type RedirectedPath = '/v1/features' | '/v1/features/authenticated' | '/v1/auth/entry' | '/v1/auth/request/status';
 type KeptAddressOrder = 'add then observe' | 'observe then set';
 type RecordedRequest = Readonly<{
   route: 'saved' | 'announced';
   path: string | undefined;
+  method?: string;
   presentedClientCertificate: boolean;
   authenticated: boolean;
 }>;
@@ -138,7 +152,8 @@ async function withCertificateHome(run: (home: Readonly<{
     }, async (request, response) => {
       const socket = request.socket as TLSSocket;
       const presentedClientCertificate = socket.authorized && socket.getPeerCertificate().fingerprint256 === clientFingerprint;
-      requests.push({ route, path: request.url, presentedClientCertificate, authenticated: Boolean(request.headers.authorization) });
+      requests.push({ route, path: request.url, presentedClientCertificate, authenticated: Boolean(request.headers.authorization),
+        ...(request.url === directoryLinkPath ? { method: request.method } : {}) });
       response.setHeader('content-type', 'application/json');
       if (route === 'saved' && savedRedirect && request.url?.split('?')[0] === savedRedirect.path) {
         response.writeHead(302, { location: savedRedirect.sameOrigin ? '/v1/features-alias' : `${announced}${request.url}` }).end();
@@ -184,6 +199,14 @@ async function withCertificateHome(run: (home: Readonly<{
         response.end(JSON.stringify({ state: 'requested', expiresAt: Date.now() + 240_000 }));
       } else if (request.url?.startsWith('/v1/auth/request/status?')) {
         response.end(JSON.stringify({ status: 'not_found', declined: true }));
+      } else if (request.url === directoryLinkPath && request.headers.authorization) {
+        request.resume();
+        if (request.method === 'PUT') {
+          response.end(JSON.stringify({ v: 1, issuerServerIdentityId: issuerIdentity, issuerSubjectId: 'fixture-account',
+            issuerSigningKeyId: issuerSigning.keyId, issuerSigningPublicKeyBase64Url: issuerSigning.publicKeyBase64Url }));
+        } else {
+          response.end(JSON.stringify({ v: 1, deleted: true, issuerServerIdentityId: issuerIdentity }));
+        }
       } else if (request.url === '/v1/auth/pairing/start' && request.method === 'POST') {
         request.resume();
         response.writeHead(409).end();
@@ -1001,6 +1024,118 @@ describe('certificate Home saved at a second HTTPS address', () => {
       }, { keptAddressOrder: 'add then observe', declineAnnouncedAddress: true, admitSavedAddress: route !== 'unlisted' });
     },
   );
+
+  it.each([true, false])('uses the invocation Home for pair, link and unlink (kept address admitted: %s)', async (admitSavedAddress) => {
+    await withCertificateHome(async ({ saved, announced, profileId, requests, homeDir, output }) => {
+      const { getActiveServerProfile } = await import('@/server/serverProfiles');
+      const { createCliAccountServiceSessionOwner } = await import('@/auth/accountService/cliAccountServiceSession');
+      const { dispatchCli } = await import('@/cli/dispatch');
+      const environment = createEnvKeyScope(['HAPPIER_ACTIVE_SERVER_ID', 'HAPPIER_SERVER_URL',
+        'HAPPIER_LOCAL_SERVER_URL', 'HAPPIER_PUBLIC_SERVER_URL', 'HAPPIER_WEBAPP_URL']);
+      const focusRequests: string[] = [];
+      const focusServer = createHttpServer((request, response) => {
+        focusRequests.push(request.url ?? '');
+        response.setHeader('content-type', 'application/json');
+        if (request.url?.startsWith('/v1/features')) {
+          response.end(JSON.stringify({ features: {}, capabilities: {
+            ...CURRENT_HOME_CAPABILITIES, server: { canonicalServerUrl: focusUrl },
+            serverIdentity: { serverIdentityId: 'srv_focused_home' },
+          } }));
+        } else response.writeHead(409).end();
+      });
+      const issuerServer = createHttpServer(async (request, response) => {
+        response.setHeader('content-type', 'application/json');
+        if (request.url === '/v1/features') {
+          response.end(JSON.stringify({ features: {}, capabilities: {
+            ...CURRENT_HOME_CAPABILITIES,
+            accountDirectory: { version: 1, homeDirectory: true, homeEnrollment: true, homeLoginAssertion: issuerSigning },
+            serverIdentity: { serverIdentityId: issuerIdentity }, server: { canonicalServerUrl: issuerUrl },
+          } }));
+        } else if (request.url === ACCOUNT_DIRECTORY_ME_HTTP_PATH_V1 && request.headers.authorization) {
+          response.end(JSON.stringify({ v: 1, accountId: 'fixture-account', encryptionMode: 'plain',
+            displayName: null, avatar: null, linkedAuthenticationMethods: [] }));
+        } else if (request.url === ACCOUNT_DIRECTORY_PRIVATE_LABEL_RECIPIENT_CENSUS_PATH && request.headers.authorization) {
+          request.resume();
+          response.end(JSON.stringify({ contentEncryptionMode: 'plain', recipients: [] }));
+        } else if (request.url === buildAccountDirectoryHomeHttpPathV1(certificateHomeIdentity) && request.method === 'PUT'
+            && request.headers.authorization) {
+          const chunks: Buffer[] = [];
+          for await (const chunk of request) chunks.push(Buffer.from(chunk));
+          const { label, connectionDescriptor } = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+          response.end(JSON.stringify({ v: 1, homeServerIdentityId: certificateHomeIdentity, canonicalServerUrl: announced,
+            label: { content: label.content, recipientEnvelope: null }, connectionDescriptor,
+            createdAtMs: 1_700_000_000_000, updatedAtMs: 1_700_000_000_000, preferred: false }));
+        } else response.writeHead(404).end();
+      });
+      async function listen(server: ReturnType<typeof createHttpServer>) {
+        await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+        const address = server.address();
+        if (!address || typeof address === 'string') throw new Error('Fixture did not bind');
+        return `http://127.0.0.1:${address.port}`;
+      }
+      const [focusUrl, issuerUrl] = await Promise.all([listen(focusServer), listen(issuerServer)]);
+      try {
+        const token = 'fixture-kept-home';
+        await writeCredentialsTokenOnlyForServerId(profileId, { token });
+        await observeServerProfileHomeConnection({ profileId, serverUrl: saved, token });
+        const focus = await addServerProfile({ name: 'Focused Home', serverUrl: focusUrl, webappUrl: focusUrl, use: true });
+        await writeCredentialsTokenOnlyForServerId(focus.id, { token: 'fixture-focus-home' });
+        reloadConfiguration();
+        const session = createCliAccountServiceSessionOwner({ happyHomeDir: homeDir });
+        const service = await session.selectService({ endpoint: issuerUrl, serverIdentityId: issuerIdentity,
+          canonicalServerUrl: issuerUrl,
+          advertisedMethods: { keyLoginAvailable: true, oauthProviderIds: [], preferredProvisionProviderId: null } });
+        await session.replaceCredential({ service, credential: { token: 'fixture-service' } });
+
+        const before = requests.length;
+        async function run(...args: string[]) {
+          output.logs.length = 0;
+          try {
+            await dispatchCli({ args, rawArgv: args, terminalRuntime: null });
+          } finally {
+            environment.restore();
+            reloadConfiguration();
+          }
+        }
+        if (!admitSavedAddress) {
+          for (const verb of ['link-account', 'unlink-account']) {
+            await run('--server', profileId, 'home', verb, '--json');
+            expect.soft(JSON.parse(output.logs.join('\n'))).toMatchObject({
+              ok: false, error: { code: 'HOME_CREDENTIAL_DESTINATION_UNVERIFIED', message: expect.stringContaining(announced) },
+            });
+          }
+          expect(requests.slice(before)).toEqual([]);
+          expect(focusRequests).toEqual([]);
+          return;
+        }
+
+        await run('--server', profileId, 'home', 'pair-device', '--copy-link');
+        await run('--server-url', saved, 'home', 'link-account');
+        expect.soft(output.logs.join('\n')).toContain('This Home is now available on your other devices.');
+        await run('--server', profileId, 'home', 'unlink-account');
+        expect.soft(output.logs.join('\n')).toContain('Stopped future account-based sign-in for this Home.');
+        expect.soft(requests.slice(before)).toEqual(expect.arrayContaining([
+          expect.objectContaining({ route: 'saved', path: '/v1/auth/pairing/start', authenticated: true }),
+          expect.objectContaining({ route: 'saved', path: directoryLinkPath, method: 'PUT', authenticated: true }),
+          expect.objectContaining({ route: 'saved', path: directoryLinkPath, method: 'DELETE', authenticated: true }),
+        ]));
+        expect.soft(requests.slice(before).filter(request => request.route === 'announced')).toEqual([]);
+        expect.soft(focusRequests).toEqual([]);
+        expect((await getActiveServerProfile()).id).toBe(focus.id);
+
+        const beforeExplicit = requests.length;
+        await run('home', 'unlink-account', '--home', profileId);
+        expect.soft(requests.slice(beforeExplicit)).toEqual(expect.arrayContaining([
+          expect.objectContaining({ route: 'saved', path: directoryLinkPath, method: 'DELETE', authenticated: true }),
+        ]));
+        await run('home', 'pair-device', '--copy-link');
+        expect(focusRequests).toContain('/v1/features/authenticated');
+        expect((await getActiveServerProfile()).id).toBe(focus.id);
+      } finally {
+        await Promise.all([focusServer, issuerServer].map(server => new Promise<void>(resolve => server.close(() => resolve()))));
+      }
+    }, { keptAddressOrder: 'add then observe', declineAnnouncedAddress: true, admitSavedAddress });
+  });
 
   it('refuses stdin approval at a public-only kept address and names its gateway', async () => {
     await withCertificateHome(async ({ saved, announced, profileId, output, requests, countGatewayConnections }) => {

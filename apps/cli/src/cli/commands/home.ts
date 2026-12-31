@@ -697,6 +697,7 @@ export async function handleHomeCommand(
   argsRaw: string[],
   deps: HomeCommandDeps = DEFAULT_DEPS,
   signal?: AbortSignal,
+  invocationHomeProfileId?: string,
 ): Promise<void> {
   const subcommand = argsRaw[0];
   if (!subcommand || subcommand === 'help' || subcommand === '--help' || subcommand === '-h') {
@@ -1095,6 +1096,7 @@ export async function handleHomeCommand(
   if (subcommand === 'pair-device') {
     if (sshFlag.value) throw Object.assign(new Error('--ssh is not supported by home pair-device.'), { code: 'invalid_params' });
     const homeFlag = takeFlagValue(args, '--home');
+    const homeProfileId = homeFlag.value ?? invocationHomeProfileId;
     const copyLinkFlag = takeFlag(homeFlag.rest, '--copy-link');
     const taskStreamFlag = takeFlag(copyLinkFlag.rest, '--system-task-stream');
     if (taskStreamFlag.rest.length > 0) throw new Error(`Unknown home pair-device arguments: ${taskStreamFlag.rest.join(' ')}`);
@@ -1105,7 +1107,7 @@ export async function handleHomeCommand(
       if (!deps.pairDevice) throw Object.assign(new Error('Direct Home device pairing is unavailable in this build.'), { code: 'pair_device_unavailable' });
       const { encodeCliDirectHomeQrTaskStreamEvent } = await import('@/auth/directHomeQr/runCliDirectHomeQr');
       const outcome = await deps.pairDevice({
-        ...(homeFlag.value ? { profileRef: homeFlag.value } : {}),
+        ...(homeProfileId ? { profileRef: homeProfileId } : {}),
         copyLink: false,
         signal,
         onInvite: ({ link }) => console.log(encodeCliDirectHomeQrTaskStreamEvent({ v: 1, kind: 'home_pair_device.invite', link })),
@@ -1119,7 +1121,7 @@ export async function handleHomeCommand(
       throw Object.assign(new Error('A terminal is required to render the QR code; use --copy-link for the explicit link-only flow.'), { code: 'interactive_required' });
     }
     const outcome = await deps.pairDevice({
-      ...(homeFlag.value ? { profileRef: homeFlag.value } : {}),
+      ...(homeProfileId ? { profileRef: homeProfileId } : {}),
       copyLink: copyLinkFlag.present,
       signal,
     });
@@ -1145,11 +1147,12 @@ export async function handleHomeCommand(
   if (subcommand === 'link-account') {
     if (sshFlag.value) throw Object.assign(new Error('--ssh is not supported by home link-account.'), { code: 'invalid_params' });
     const homeFlag = takeFlagValue(args, '--home');
+    const homeProfileId = homeFlag.value ?? invocationHomeProfileId;
     const relinkFlag = takeFlag(homeFlag.rest, '--relink');
     if (relinkFlag.rest.length > 0) throw new Error(`Unknown home link-account arguments: ${relinkFlag.rest.join(' ')}`);
     if (!deps.linkAccount) throw Object.assign(new Error('Account-based Home linking is unavailable in this build.'), { code: 'link_account_unavailable' });
     const outcome = await deps.linkAccount({
-      ...(homeFlag.value ? { homeServerIdentityId: homeFlag.value } : {}),
+      ...(homeProfileId ? { homeServerIdentityId: homeProfileId } : {}),
       relink: relinkFlag.present,
       signal,
     });
@@ -1174,10 +1177,11 @@ export async function handleHomeCommand(
   if (subcommand === 'unlink-account') {
     if (sshFlag.value) throw Object.assign(new Error('--ssh is not supported by home unlink-account.'), { code: 'invalid_params' });
     const homeFlag = takeFlagValue(args, '--home');
+    const homeProfileId = homeFlag.value ?? invocationHomeProfileId;
     if (homeFlag.rest.length > 0) throw new Error(`Unknown home unlink-account arguments: ${homeFlag.rest.join(' ')}`);
     if (!deps.unlinkAccount) throw Object.assign(new Error('Account-based Home unlinking is unavailable in this build.'), { code: 'unlink_account_unavailable' });
     const outcome = await deps.unlinkAccount({
-      ...(homeFlag.value ? { homeServerIdentityId: homeFlag.value } : {}),
+      ...(homeProfileId ? { homeServerIdentityId: homeProfileId } : {}),
       signal,
     });
     if (outcome.kind === 'unlinked') {
@@ -2095,7 +2099,7 @@ export async function handleHomeCliCommand(
 ): Promise<void> {
   const json = wantsJson(context.args);
   try {
-    await handleHomeCommand(context.args.slice(1), deps, context.signal);
+    await handleHomeCommand(context.args.slice(1), deps, context.signal, context.explicitServerSelection?.activeServerId);
   } catch (error) {
     const errorRecord = isRecord(error) ? error : null;
     const rawCode = typeof errorRecord?.code === 'string' ? errorRecord.code : null;
@@ -2129,6 +2133,7 @@ export async function handleHomeCliCommand(
       'home_credentials_unavailable',
       'account_service_credentials_unavailable',
       'home_transport_unavailable',
+      'HOME_CREDENTIAL_DESTINATION_UNVERIFIED',
       'link_account_failed',
     ]);
     const mapped = rawCode && (errorRecord?.personalHomeTaskFailure === true || expectedHomeCodes.has(rawCode))

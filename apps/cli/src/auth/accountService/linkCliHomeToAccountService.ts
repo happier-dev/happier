@@ -8,9 +8,11 @@ import { ACCOUNT_DIRECTORY_PRIVATE_LABEL_RECIPIENT_CENSUS_PATH, ACCOUNT_DIRECTOR
 import { CliPrivateLabelError, prepareCliPrivateLabel } from '@/api/privateLabels';
 import { admitCliReportedAccountMode, CliAccountModeDowngradeUnverifiedError } from '@/api/client/accountModeAdmission';
 
+import { KeptHomeEnrollmentDestinationError } from '@/auth/terminalAuthEnrollmentClient';
 import { acquireTerminalAuthEnrollmentRuntime } from '@/auth/terminalAuthEnrollmentRuntime';
 import { readStoredCredentialsForServerId } from '@/persistence';
 import { getActiveServerProfile, getServerProfile, type ServerProfile } from '@/server/serverProfiles';
+import { resolveSavedCliHomeEnrollmentSelection } from '@/server/homeTarget';
 import { runWithServerProfileSelection } from '@/server/serverSelection';
 import { HomeClientCertificateUnavailableError } from '@/server/homeClientCertificateFiles';
 import { createAccountServiceTransportFetch, fetchWithConfiguredHomeTransport, prepareConfiguredManagedCertificateForUrl } from '@/utils/proxy/resolveHomeTransportForUrl';
@@ -42,7 +44,7 @@ export type CliHomeLinkResult =
   | Readonly<{ kind: 'cancelled' }>
   | Readonly<{
       kind: 'failed';
-      refusal?: CliAccountModeDowngradeUnverifiedError | CredentialRequestRedirectError;
+      refusal?: CliAccountModeDowngradeUnverifiedError | CredentialRequestRedirectError | KeptHomeEnrollmentDestinationError;
     }>;
 
 export type CliHomeUnlinkResult =
@@ -118,7 +120,9 @@ export async function linkCliHomeToAccountService(input: CliHomeLinkInput): Prom
   try {
     return await publishCliHomeLink(input);
   } catch (error) {
-    if (error instanceof CredentialRequestRedirectError) return { kind: 'failed', refusal: error };
+    if (error instanceof CredentialRequestRedirectError || error instanceof KeptHomeEnrollmentDestinationError) {
+      return { kind: 'failed', refusal: error };
+    }
     throw error;
   }
 }
@@ -230,7 +234,9 @@ async function publishCliHomeLink(input: CliHomeLinkInput): Promise<CliHomeLinkR
         return { accountId: me.accountId, encryptionMode };
       },
       publishLinkToHome: async ({ credential, issuerSubjectId, relink }) => withDirectoryHomeProfile(profile, async () => {
-        const acquired = await acquireTerminalAuthEnrollmentRuntime(descriptor, undefined, input.signal);
+        const enrollment = await resolveSavedCliHomeEnrollmentSelection(profile);
+        const acquired = await acquireTerminalAuthEnrollmentRuntime(enrollment, undefined, input.signal);
+        if (!acquired.ok && acquired.error instanceof KeptHomeEnrollmentDestinationError) throw acquired.error;
         if (!acquired.ok) throw new CliHomeTransportUnavailableError();
         try {
           const body = AccountDirectoryLinkPutRequestV1Schema.parse({
@@ -293,7 +299,8 @@ async function publishCliHomeLink(input: CliHomeLinkInput): Promise<CliHomeLinkR
   if (result.kind === 'linked') return result;
   if (result.kind === 'cancelled') return { kind: 'cancelled' };
   if (result.kind === 'unavailable') return { kind: 'unavailable', reason: result.reason };
-  if (result.error instanceof HomeClientCertificateUnavailableError || result.error instanceof CredentialRequestRedirectError) {
+  if (result.error instanceof HomeClientCertificateUnavailableError || result.error instanceof CredentialRequestRedirectError
+    || result.error instanceof KeptHomeEnrollmentDestinationError) {
     throw result.error;
   }
   if (result.error instanceof CliAccountModeDowngradeUnverifiedError) {
@@ -339,7 +346,9 @@ export async function unlinkCliHomeFromAccountService(input: Readonly<{
   if (input.signal?.aborted) return { kind: 'cancelled' };
 
   return withDirectoryHomeProfile(linked.profile, async () => {
-    const acquired = await acquireTerminalAuthEnrollmentRuntime(linked.descriptor, undefined, input.signal);
+    const enrollment = await resolveSavedCliHomeEnrollmentSelection(linked.profile);
+    const acquired = await acquireTerminalAuthEnrollmentRuntime(enrollment, undefined, input.signal);
+    if (!acquired.ok && acquired.error instanceof KeptHomeEnrollmentDestinationError) throw acquired.error;
     if (!acquired.ok) return { kind: 'unavailable', reason: 'home_transport_unavailable' };
     try {
       await parsedRequest({

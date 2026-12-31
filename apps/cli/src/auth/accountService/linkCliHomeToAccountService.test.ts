@@ -83,12 +83,16 @@ vi.mock('@/server/serverProfiles', () => ({
   getActiveServerProfile: async () => ({
     id: 'profile-home-a',
     name: 'Home A',
+    serverUrl: descriptor.canonicalServerUrl,
+    webappUrl: descriptor.canonicalServerUrl,
     homeConnectionDescriptor: descriptor,
     homeConnectionDescriptorAuthority: 'exact',
   }),
   getServerProfile: async () => ({
     id: 'profile-home-a',
     name: 'Home A',
+    serverUrl: descriptor.canonicalServerUrl,
+    webappUrl: descriptor.canonicalServerUrl,
     homeConnectionDescriptor: descriptor,
     homeConnectionDescriptorAuthority: 'exact',
   }),

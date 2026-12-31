@@ -394,11 +394,14 @@ describe('removeServerProfileUiAction', () => {
 
     it.each([
         { startWithMain: false, otherBinding: 'none' },
+        { startWithMain: false, otherBinding: 'none', usesHttpMain: true },
         { startWithMain: false, otherBinding: 'shared' },
         { startWithMain: true, otherBinding: 'none' },
         { startWithMain: true, otherBinding: 'shared' },
         { startWithMain: true, otherBinding: 'replacement' },
-    ] as const)('retires only the displaced certificate after Replace and Forget ($startWithMain, $otherBinding)', async ({ startWithMain, otherBinding }) => {
+    ] as const)('retires only the displaced certificate after Replace and Forget ($startWithMain, $otherBinding, HTTP main=$usesHttpMain)', async (scenario) => {
+        const { startWithMain, otherBinding } = scenario;
+        const usesHttpMain = 'usesHttpMain' in scenario;
         process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = randomScope();
         const localStorage = installLocalStorageMock();
         nativeBindings.active = true;
@@ -406,9 +409,9 @@ describe('removeServerProfileUiAction', () => {
         const mainOrigin = 'https://gateway.example.test:9443';
         const otherOrigin = 'https://gateway.example.test:10443';
         const alternate = alternateOrigin + '/home';
-        const main = mainOrigin + '/home';
+        const main = usesHttpMain ? 'http://127.0.0.1:3005' : mainOrigin + '/home';
         const oldAddress = startWithMain ? main : alternate;
-        const nextAddress = startWithMain ? alternate : main;
+        const nextAddress = startWithMain ? alternate : mainOrigin + '/home';
         const oldOrigin = new URL(oldAddress).origin;
         const nextOrigin = new URL(nextAddress).origin;
         const serverIdentityId = 'srv_replaced_certificate_address';

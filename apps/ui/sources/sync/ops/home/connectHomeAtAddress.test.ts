@@ -929,6 +929,81 @@ describe('connectHomeAtAddress', () => {
         expect(notice).not.toContain('canonical.example.test');
     });
 
+    it('restores a manually connected URL-only HTTPS Home on cold start', async () => {
+        vi.resetModules();
+        browser = await installBrowserRuntimeForTests({ url: 'https://client.example.test/' });
+        const main = 'http://127.0.0.1:3005';
+        advertisedFeatures = createRootLayoutFeaturesResponse({ capabilities: {
+            server: { canonicalServerUrl: main }, serverIdentity: { serverIdentityId: homeIdentity },
+        } });
+        const { operation, profiles } = await owner();
+        const connected = await operation.connectHomeAtAddress(input({ source: 'manual' }));
+        if (connected.kind !== 'connected') throw new Error('Expected the HTTPS address to connect');
+        expect(connected.profile.homeConnectionDescriptor).toBeUndefined();
+        await profiles.setActiveServerId(connected.profile.id);
+        expect(profiles.getActiveServerSnapshot().selectedConnectionAddress).toBe(enteredUrl);
+
+        vi.resetModules();
+        const reloaded = await owner();
+        expect(reloaded.profiles.getActiveServerSnapshot()).toMatchObject({
+            serverId: homeIdentity, serverUrl: main, selectedConnectionAddress: enteredUrl, runtimeOrigin: enteredUrl,
+        });
+        expect(reloaded.profiles.getSavedHomeConnectionAddress({ serverIdentityId: homeIdentity, canonicalServerUrl: main })).toBe(enteredUrl);
+
+        boundary.fetch.mockClear();
+        const { getServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+        expect(await getServerFeaturesSnapshot({ force: true })).toMatchObject({ status: 'ready', serverIdentityId: homeIdentity });
+        const origins = new Set(boundary.fetch.mock.calls.map(([url]) => new URL(String(url)).origin));
+        expect(origins).toEqual(new Set([enteredUrl]));
+    });
+
+    it.each(['signed out', 'signed in'] as const)('switches typed HTTPS addresses with an HTTP main address (%s)', async (account) => {
+        vi.resetModules();
+        browser = await installBrowserRuntimeForTests({ url: 'https://client.example.test/' });
+        const main = 'http://127.0.0.1:3005';
+        const second = 'https://other-address.example.test';
+        advertisedFeatures = createRootLayoutFeaturesResponse({ capabilities: {
+            server: { canonicalServerUrl: main }, serverIdentity: { serverIdentityId: homeIdentity },
+        } });
+        const { operation, profiles } = await owner();
+        const initial = await operation.connectHomeAtAddress(input({ source: 'manual' }));
+        if (initial.kind !== 'connected') throw new Error('Expected the first address to connect');
+        if (account === 'signed in') {
+            const descriptor = { v: 1, revision: 1, canonicalServerUrl: main, homeServerIdentityId: homeIdentity,
+                endpoints: [{ kind: 'https', url: enteredUrl }] } as const;
+            await profiles.adoptHomeProfile({ descriptor, source: 'manual' });
+            advertisedFeatures = { ...featurePayload(), capabilities: {
+                ...featurePayload().capabilities, server: { canonicalServerUrl: main },
+            }, homeConnectionDescriptor: descriptor };
+            const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+            expect(await TokenStorage.setCredentialsForServerUrl(main, { serverId: homeIdentity }, {
+                token: 'eyJhbGciOiJub25lIn0.eyJzdWIiOiJhY2NvdW50X2EifQ.sig',
+            })).toBe(true);
+        }
+        await profiles.setActiveServerId(initial.profile.id);
+        const target = { serverIdentityId: homeIdentity, canonicalServerUrl: main };
+        expect(profiles.getSavedHomeConnectionAddress(target)).toBe(enteredUrl);
+        const confirmCanonicalUrl = vi.fn(async () => false);
+        const toSecond = input({ serverUrl: second, source: 'manual', confirmCanonicalUrl });
+        boundary.fetch.mockClear();
+        expect.soft(await operation.connectHomeAtAddress(toSecond)).toEqual({ kind: 'declined' });
+        expect(profiles.getSavedHomeConnectionAddress(target)).toBe(enteredUrl);
+        expect(boundary.fetch.mock.calls.some(([url]) => String(url).endsWith('/v1/features/authenticated'))).toBe(false);
+        confirmCanonicalUrl.mockResolvedValue(true);
+        expect(await operation.connectHomeAtAddress(toSecond)).toMatchObject({ kind: 'connected' });
+        expect.soft(profiles.getSavedHomeConnectionAddress(target)).toBe(second);
+
+        vi.resetModules();
+        const reloaded = await owner();
+        expect.soft(reloaded.profiles.getActiveServerSnapshot().runtimeOrigin).toBe(second);
+        expect.soft(reloaded.profiles.getSavedHomeConnectionAddress(target)).toBe(second);
+        expect(await reloaded.operation.connectHomeAtAddress(input({ source: 'manual' }))).toMatchObject({ kind: 'connected' });
+        expect(reloaded.profiles.getSavedHomeConnectionAddress(target)).toBe(enteredUrl);
+        const { removeServerProfileUiAction } = await import('@/components/serverProfiles/removeServerProfileUiAction');
+        await removeServerProfileUiAction({ profileId: initial.profile.id, serverUrl: main });
+        expect(reloaded.profiles.getServerProfileById(initial.profile.id)).toBeNull();
+    });
+
     it('remembers the entered address across a cold reload and asks when the Home names another main address', async () => {
         const { operation, profiles } = await owner();
         const confirmCanonicalUrl = vi.fn(async () => true);

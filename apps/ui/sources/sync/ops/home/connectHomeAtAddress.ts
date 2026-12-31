@@ -243,7 +243,7 @@ async function connectAtPreparedAddress(
     const retainsHttpsMain = existingMainAddress !== undefined
         && isHomeApplicationTransportDowngrade(existingMainAddress, enteredUrl);
     // A fresh Home can use loopback as its signing audience while the App keeps
-    // the HTTPS address it reached. An existing HTTPS Home keeps its address.
+    // the HTTPS address it reached. A Home's offer cannot downgrade a saved HTTPS route.
     const rejectsOfferedUrl = existing
         ? isHomeApplicationTransportDowngrade(resolveHomeConnectionAddress(existing), validOfferedUrl, existing.canonicalServerUrl)
         : !isLoopbackServerUrl(validOfferedUrl) && isHomeApplicationTransportDowngrade(enteredUrl, validOfferedUrl);
@@ -251,8 +251,12 @@ async function connectAtPreparedAddress(
     // address and the saved main one, like for every other Home; a link keeps the saved address.
     const typedAddress = !advisoryDescriptor && input.source !== 'url' && input.source !== 'notification' && !input.useMainAddress;
     const savedMainAddress = typedAddress && resolution?.kind === 'resolved' ? existingMainAddress : undefined;
+    // Compare a person's HTTPS entry to the saved main address when the Home's offer was refused.
+    const typedHttpsAddress = typedAddress && input.addressEnteredByPerson !== false && resolveHomeClientCertificateOrigin(enteredUrl);
     const advertisedUrl = retainsHttpsMain ? existingMainAddress
-        : rejectsOfferedUrl ? '' : validOfferedUrl || (savedMainAddress ?? '');
+        : (rejectsOfferedUrl ? '' : validOfferedUrl)
+            || ((!rejectsOfferedUrl || typedHttpsAddress) ? savedMainAddress : undefined)
+            || '';
     const expectedIdentity = input.expectedServerIdentityId?.trim();
     if ((expectedIdentity && learnedIdentity?.trim() !== expectedIdentity)
         || (advisoryDescriptor && (learnedIdentity !== advisoryDescriptor.homeServerIdentityId
