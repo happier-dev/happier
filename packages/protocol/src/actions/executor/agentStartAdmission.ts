@@ -414,7 +414,7 @@ export async function prepareSessionStartActionInvocationV1(
     });
     const roster = await pendingRoster;
     if (roster && !roster.ok) throw roster.error;
-    const preset = context.admittedWorkflowStepStart === 'session.spawn_new' ? context.admittedWorkflowSessionPreset : undefined;
+    const preset = context.admittedWorkflowSessionPreset;
     const defaults = preset && preset.profileId === prepared.profileId && resolvedDefaults.startProvenance
         ? { ...resolvedDefaults, startProvenance: { ...resolvedDefaults.startProvenance,
             profileId: preset.profileId, profileRevision: preset.revision } }

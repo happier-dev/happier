@@ -35,6 +35,8 @@ import { bindWorkflowActionInputV1 } from '@happier-dev/protocol/workflows/mater
 import { ScmComparisonCaptureInputSchema } from '@happier-dev/protocol/scm/diffSummary';
 import { reviewReviewerIdForSelectionV1 } from '@happier-dev/protocol/reviews/reviewStart';
 
+import { projectSessionSpawnStartV1 } from '@happier-dev/protocol/sessions/creation/projectSessionSpawnStartV1';
+
 const workspace = { machineId: 'machine', directory: '/repo', checkoutRootPath: '/repo' };
 const authorization = { principal: { kind: 'host' as const }, admittedPermissionCeiling: 'default' as const };
 const executionTarget = { kind: 'session' as const };
@@ -1602,16 +1604,40 @@ describe('workflow Action leaves', () => {
       resourceId: 'team-auth', deliveryMode: 'brokered', expectedResourceRevision: 7 }];
     const accepted = frozen(leaf);
     const store = createInMemoryWorkflowCoordinatorStore();
-    const completed: WorkflowMaterializedLeafV1 = { ...accepted, admittedPresetSecretBindingsV1: { requirements: [], bindings: {} },
+    const completed: WorkflowMaterializedLeafV1 = { ...accepted, selection: { profileRevision: { record: 2 } },
+      admittedPresetSecretBindingsV1: { requirements: [], bindings: {} },
       actionInput: { ...accepted.actionInput, teamCredentialBindings, permissionMode: 'read-only' } };
-    // Only the input the Action is handed matters here; the machine transport beyond it is absent.
-    await createWorkflowCoordinator({ store, executeStep: async () => { throw new Error('Agent dispatch'); },
+    const born: Parameters<NonNullable<ActionExecutorDeps['sessionSpawnNew']>>[0][] = [];
+    const key = buildBackendTargetKeyV2(agentTarget);
+    const executor = createTestActionExecutor({
+      prepareSessionSpawnNewInput: async (input, _context, documents) => {
+        const projected = projectSessionSpawnStartV1(input, {
+          documents, managed: {}, routingFor: candidate => candidate === key ? { key, target: agentTarget } : undefined,
+        });
+        if (!projected.ok) throw new Error(projected.refusal.code);
+        return { input: projected.input, defaults: { context: {}, authoredChoices: {}, startProvenance: projected.provenance } };
+      },
+      sessionSpawnNew: async args => {
+        born.push(args);
+        return { type: 'success', disposition: 'created', sessionId: 'started-by-action',
+          executionTarget: { serverId: 'home', machineId: 'machine' },
+          organizationPlacement: { folderId: null, tagIds: [] }, initialInput: { status: 'notRequested' } };
+      },
+    });
+    const runId = 'completed-by-preset';
+    const result = await createWorkflowCoordinator({ store, executeStep: async () => { throw new Error('Agent dispatch'); },
       resolveWorkspace: async () => ({ ok: true, workspace }),
-      action: { executor: createTestActionExecutor({}), buildContext: async () => ({ surface: 'cli', authority: 'account_automation' }),
+      action: { executor, buildContext: async () => ({ surface: 'cli', authority: 'account_automation',
+          serverId: 'home', runtimeAccountId: 'account', executionRunWorkflowRunId: runId, agentStartWorkDepth: 1,
+          actionCaller: { kind: 'workflowRun', runId, authorization } }),
         observeRun: async () => { throw new Error('No Run to observe'); } },
-    }).run({ runId: 'completed-by-preset', definition: definition([leaf]), materializedLeaves: [completed], inputs: { topic: 'Goals' }, executionTarget, authorization });
+    }).run({ runId, definition: definition([leaf]), materializedLeaves: [completed], inputs: { topic: 'Goals' }, executionTarget, authorization });
+    expect(result, JSON.stringify(store.list().map(({ reason, reasonMessage }) => ({ reason, reasonMessage })))).toMatchObject({ state: 'succeeded' });
     expect(store.list().find(row => row.blockId === leaf.id)?.execution).toMatchObject({ kind: 'action',
       input: { title: 'Goals', permissionMode: 'read-only', teamCredentialBindings } });
+    expect(born).toMatchObject([{ context: { sessionCreationDefaults: { startProvenance: {
+      profileId: 'team-start', profileRevision: { record: 2 },
+    } } } }]);
   });
 
   it('substitutes workflow values inside Action text with the encoding its frozen field type declares', async () => {

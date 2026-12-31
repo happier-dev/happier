@@ -5345,7 +5345,7 @@ async function executeActionBlock(
       ...(selected.admittedPresetSecretBindingsV1 ? { admittedPresetSecretBindingsV1: selected.admittedPresetSecretBindingsV1 } : {}),
       ...(actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 && typeof input.profileId === 'string'
         && frozen.actionInput?.profileId === input.profileId && selected.selection.profileRevision
-        ? { approvedLaunchProfile: { profileId: input.profileId, revision: selected.selection.profileRevision } } : {}),
+        ? { admittedWorkflowSessionPreset: { profileId: input.profileId, revision: selected.selection.profileRevision } } : {}),
       ...(actionSessionId === undefined ? {} : { defaultSessionId: actionSessionId }),
       ...(target ? readWorkflowStepSecretsFact({ source: context.source, authoredDefinition: context.authoredDefinition,
         path: { blockId: leaf.id, scope }, actionId: formatQualifiedPluginActionId(target), input, readInputSchema: () => schema }) : {}),

@@ -1312,7 +1312,7 @@ export type ActionExecutorContext = Readonly<{
 
   /** Host-owned: the start an admitted Workflow step makes from its frozen selection. A step's own Action call never has it. */
   admittedWorkflowStepStart?: 'session.spawn_new' | 'execution.run.start';
-  /** Preset provenance captured by admission for this native Workflow Session start. */
+  /** Preset provenance captured by admission for this Workflow Session start. */
   admittedWorkflowSessionPreset?: Readonly<{ profileId: string;
     revision: import('../../profiles/launchProfileRevisionV1.js').LaunchProfileRevisionV1 }>;
   /** In-process only. References from the admitted Role for a fresh detached Workflow step. */
