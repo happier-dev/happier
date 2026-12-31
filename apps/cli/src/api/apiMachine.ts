@@ -14,7 +14,7 @@ import { registerManagedRepositoryHookFromHome } from './machine/writeManagedRep
 import { createAccountDeliveryPresence, isAccountDeliveryPresenceEntity } from '@/notifications/activity/accountDeliveryPresence';
 import type { SessionHostDeliveryPresenceFrame } from '@/session/transport/rpc/localSessionRpcChannel';
 import { projectAccountEntitiesInvalidationForHost } from '@/daemon/events/accountEntityInvalidation';
-import { AccountKvChangeHintV1Schema } from '@happier-dev/protocol/changes/accountKv';
+import { safeReadAccountKvChangeHintV1 } from '@happier-dev/protocol/changes/accountKv';
 import { artifactKindsMayIncludeKindV1, readArtifactKindsChangeHintV1 } from '@happier-dev/protocol/changes';
 import { APPROVAL_ARTIFACT_KINDS_V1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
 import { TEAM_CREDENTIAL_SHARES_KV_KEY_V1 } from '@happier-dev/protocol/teams/credentials/shareRecordV1';
@@ -48,7 +48,7 @@ import type { AutomationAssignmentChanges } from '@/daemon/automation/automation
 import { ACCOUNT_CHANGES_PAGE_LIMIT_V1, AUTOMATION_SETTINGS_CHANGE_ENTITY_ID, AUTOMATION_SOURCE_STATUS_CHANGE_ENTITY_ID, buildMachineAutomationAssignmentResidencyChangeEntityIdV1, changeRowsAlreadyHeld, isAutomationDefinitionChangeV1, isChangesPageFull, readAutomationRunSummaryAutomationIdV1, readConnectedServicesAccountChangeV1, readPushedAccountChangesPageV1, readProviderAccountUsageRefreshRecordIdV1, readSessionWorkflowOriginChangedV1, readWorkflowRunChangeHintV1 } from '@happier-dev/protocol/changes';
 import type { QualifiedConnectedAccountServiceRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { safeParsePluginDomainChangeEntry } from '@happier-dev/protocol/changes/pluginDomain';
-import { ManagedMachinePolicyChangeHintV1Schema } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
+import { safeReadManagedMachinePolicyChangeHintV1 } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
 import { ManagedWakeTargetV1Schema } from '@happier-dev/protocol/machines/managed/managedIntentV1';
 import { projectManagedActivityPresenceV1, type ActivityDecisionV1 } from '@happier-dev/protocol/machines/managed/activityDecisionV1';
 import { createActionExecuteFailureError, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -348,7 +348,7 @@ import { PEER_TCP_TUNNEL_RELAY_SOCKET_EVENT } from '@happier-dev/protocol/machin
 import type { ExternalSessionTranscriptInvalidationV1, ExternalSessionOperationSocketCommandV1, ExternalSessionOperationSocketResponseV1, ExternalSessionStatusDemandDaemonMessageV1, MachineLiveStreamRelayEnvelopeV1, PeerTcpTunnelRelayEnvelope, ExactSessionTurnEndMutationV1 } from '@happier-dev/protocol';
 import { fetchChanges, fetchChangesAccountId } from './changes';
 import { hasUsablePushedChangesPage, MACHINE_ACCOUNT_CHANGE_KINDS, takePushedChangesPage, type QueuedPushedChangesPage } from './machine/machineAccountChangePages';
-import { buildProjectAccountRowPhysicalKeyV1, ProjectAccountRowChangeHintV1Schema, type ProjectAccountRowKeyV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
+import { readProjectAccountRowChangeHintV1, type ProjectAccountRowKeyV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { readAccountChangesCursor, writeAccountChangesCursor } from '@/persistence';
 import {
     publishPluginAccountCollectionWatchInvalidation,
@@ -9342,7 +9342,7 @@ export class ApiMachineClient {
                 let hasPresetAcquisitionChange = false;
                 const managedPolicyIds = changes.flatMap(change => {
                     if (change.kind !== 'account' || asRecord(change.hint)?.managedMachinePolicy !== true) return [];
-                    const hint = ManagedMachinePolicyChangeHintV1Schema.safeParse(change.hint);
+                    const hint = safeReadManagedMachinePolicyChangeHintV1(change.hint);
                     if (!hint.success || (hint.data.machineId !== undefined && hint.data.machineId !== this.machine.id
                         && !hint.data.wakeMachineIds?.includes(this.machine.id))) return [];
                     if (hint.data.presetAcquisition) {
@@ -9393,10 +9393,8 @@ export class ApiMachineClient {
                 }))];
                 const hasWebhookAdmissionChange = webhookAdmissionPluginIds.length > 0;
                 const changedProjectRowKeys = changes.flatMap((change) => {
-                    if (change.kind !== 'account') return [];
-                    const hint = ProjectAccountRowChangeHintV1Schema.safeParse(change.hint);
-                    return hint.success
-                        && change.entityId === buildProjectAccountRowPhysicalKeyV1(hint.data.key) ? [hint.data.key] : [];
+                    const hint = readProjectAccountRowChangeHintV1(change);
+                    return hint ? [hint.key] : [];
                 });
                 const savedSecretCatalogChange = readSavedSecretCatalogInvalidation(changes);
                 const hasConnectedMetadataCatalogChange = changes.some(change => change.kind === 'account'
@@ -9691,7 +9689,7 @@ export class ApiMachineClient {
                 if (hasTeamChange || connectedServicesChanges.some(change => change.sharedSource === true)) facts.push('teams');
                 if (hasTeamCredentialMaterialChange) facts.push('team-credential-material');
                 if (changes.some(change => {
-                    const hint = change.kind === 'kv' ? AccountKvChangeHintV1Schema.safeParse(change.hint) : null;
+                    const hint = change.kind === 'kv' ? safeReadAccountKvChangeHintV1(change.hint) : null;
                     return hint !== null && (!hint.success || 'full' in hint.data || hint.data.keys.includes(TEAM_CREDENTIAL_SHARES_KV_KEY_V1));
                 })) facts.push('team-credential-shares');
                 if (hasConnectedServicesChange) facts.push('connected-services');

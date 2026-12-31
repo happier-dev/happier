@@ -5,6 +5,7 @@ export { AutomationEventAdmitDefinitionSelectorV1Schema, type AutomationEventAdm
 import { AutomationSubjectV1Schema, AutomationSubjectContextV1Schema } from './automationSubjectV1.js';
 import { lazyDefinition, lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
+import { exactAnswerPart } from '../json/storedReadSchema.js';
 import { AutomationObservationOnlyIntentV1Schema } from './automationEventSetupResultV1.js';
 import { AutomationOverlapPolicyV1Schema } from './automationTriggerDefinition.js';
 import { asProtocolZod, projectZodProtocolSchema } from "../plugins/actions/internalProtocolZodAdapter.js";
@@ -437,7 +438,7 @@ export type AutomationEventAdmitResultV1 = z.infer<typeof AutomationEventAdmitRe
 export const AutomationEventAdmitContinuationV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({
     kind: z.literal('ready'),
-    accountCurrentness: AutomationAccountCurrentnessWitnessV1Schema,
+    accountCurrentness: exactAnswerPart(AutomationAccountCurrentnessWitnessV1Schema),
   }),
   z.strictObject({
     kind: z.literal('stopped'),

@@ -1,3 +1,4 @@
+import { answerReader } from '../../json/storedReadSchema.js';
 import { exactAnswerPart } from '../../json/storedReadSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
@@ -39,6 +40,11 @@ export const ManagedMachinePolicyChangeHintV1Schema = lazyZodSchema(() => z.stri
   presetAcquisition: z.optional(z.literal(true)),
 }));
 export type ManagedMachinePolicyChangeHintV1 = z.infer<typeof ManagedMachinePolicyChangeHintV1Schema>;
+const managedMachinePolicyHintAnswer = answerReader(ManagedMachinePolicyChangeHintV1Schema);
+
+export function safeReadManagedMachinePolicyChangeHintV1(value: unknown) {
+  return managedMachinePolicyHintAnswer.safeParse(value);
+}
 
 /**
  * Managed inventory invalidation from a committed change row.
@@ -50,7 +56,7 @@ export function readManagedMachineInventoryChangeV1(change: Readonly<{ kind: str
   if (change.entityId === HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1) return true;
   const hint = change.hint;
   if (change.entityId === 'self' || hint === null || typeof hint !== 'object' || !('managedMachinePolicy' in hint)) return null;
-  const parsed = ManagedMachinePolicyChangeHintV1Schema.safeParse(hint);
+  const parsed = safeReadManagedMachinePolicyChangeHintV1(hint);
   if (!parsed.success) return true;
   return parsed.data.presetAcquisition === true ? false : change.entityId;
 }

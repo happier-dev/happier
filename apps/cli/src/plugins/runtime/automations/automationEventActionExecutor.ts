@@ -8,6 +8,7 @@ import { AUTOMATION_EVENT_ACTION_IDS_V1, AutomationEventActionOutputSchemasV1, A
 import { PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } from '@happier-dev/protocol/plugins/installations/manifests';
 import { PluginMachineMaterializationRefV1Schema } from '@happier-dev/protocol/plugins/availability/materializationRefV1';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import type { AutomationEventAdmitInputV1, AutomationEventSourceDefinitionV1 } from '@happier-dev/protocol/automations/automationActionSpecsV1';
 import type { ActionExecutorDeps, AutomationEventActionHttpCallerV1, AutomationEventActionHttpRequestByIdV1, AutomationEventAdmitHttpRequestV1, AutomationEventAdmitItemResultV1, AutomationEventAdmitResultV1, AutomationEventActionIdV1, AutomationEventSourceStatusReportV1, AutomationEventSourcesListInputV1, AutomationEventSourcesListTransportV1, PluginMachineMaterializationRefV1, PluginWebhookInvocationReferenceV1 } from '@happier-dev/protocol';
 
@@ -36,6 +37,9 @@ import {
   readCurrentPluginWebhookInvocationSignalV1,
   recordCurrentPluginWebhookAutomationAdmissionResultV1,
 } from '../webhooks/pluginWebhookInvocationReference';
+
+const automationEventAdmitHttpAnswer = answerReader(AutomationEventAdmitHttpResultV1Schema);
+const automationEventSourceStatusAnswer = answerReader(AutomationEventActionOutputSchemasV1['automation.event.source.status.report']);
 
 type AutomationEventActionArgs = Parameters<NonNullable<ActionExecutorDeps['automationEventAction']>>[0];
 type ExecuteAutomationEventAction = (args: Omit<AutomationEventActionArgs, 'input'> & { input: unknown }) => Promise<unknown>;
@@ -202,9 +206,9 @@ function createDefaultTransport(credentials: Pick<StoredCredentials, 'token'>): 
       });
       // Admission alone has a private server continuation that E2 consumes
       // before projecting the public Action result back to the plugin.
-      return actionId === 'automation.event.admit'
-        ? AutomationEventAdmitHttpResultV1Schema.parse(response.data)
-        : AutomationEventActionOutputSchemasV1[actionId].parse(response.data);
+      if (actionId === 'automation.event.admit') return automationEventAdmitHttpAnswer.parse(response.data);
+      if (actionId === 'automation.event.source.status.report') return automationEventSourceStatusAnswer.parse(response.data);
+      return AutomationEventActionOutputSchemasV1[actionId].parse(response.data);
     },
   });
 }
@@ -645,9 +649,9 @@ export function createAutomationEventActionExecutor(params: Readonly<{
             appendUnavailableTail();
             break;
           }
-          let callResult: ReturnType<typeof AutomationEventAdmitHttpResultV1Schema.safeParse>;
+          let callResult: ReturnType<typeof automationEventAdmitHttpAnswer.safeParse>;
           try {
-            callResult = AutomationEventAdmitHttpResultV1Schema.safeParse(
+            callResult = automationEventAdmitHttpAnswer.safeParse(
               await executeTransport('automation.event.admit', request.data),
             );
           } catch {

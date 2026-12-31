@@ -72,7 +72,7 @@ import { normalizePendingDeliveryBlockedReason, type PendingDeliveryBlockedReaso
 import { PendingMessageRequestedActionV1Schema, PendingRequestedActionV1Schema, PendingRequestedActionV1StoredSchema, PendingResetStartSetResultV1Schema, DEFAULT_PENDING_REQUESTED_ACTION_V1, PENDING_NATIVE_ANSWER_REQUESTED_ACTION, PendingNativeAnswerMethodV1Schema, PendingNativeAnswerRefusalV1Schema, type PendingMessageRequestedActionV1, type PendingRequestedActionV1, type PendingResetStartSetResultV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { AutonomousExchangeRootV1Schema } from '@happier-dev/protocol/sessions/messages/autonomousExchangeV1';
 import { SESSION_FOLLOW_INPUT_LOCAL_ID_PREFIX_V1, SessionFollowReceiptDeliveryV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
-import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
+import { answerReader, createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1, SessionPendingMessageComposerAdmissionAcceptedRequestV1Schema, type SessionPendingMessageComposerAdmissionAcceptedRequestV1, type SessionPendingMessageComposerAdmissionPrepareResponseV1 } from '@happier-dev/protocol/sessions/userMessageRpc';
 import { HAPPIER_SKILL_MENTIONS_METADATA_KEY, HAPPIER_VENDOR_PLUGIN_MENTIONS_METADATA_KEY, HappierStructuredInputV1Schema, HappierStructuredInputV1StoredSchema, RawIngressStructuredInputV1Schema, RawIngressStructuredInputV1StoredSchema, readIngressComposerAttachmentSelectionV1, type RawIngressStructuredInputV1, type HappierStructuredInputV1 } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import { PendingMessageMutationFingerprintV1Schema } from '@happier-dev/protocol/sessions/pending/pendingMessageMutationFingerprintV1';
@@ -1044,7 +1044,7 @@ function parsePendingRows(raw: unknown, serverId: string): { rows: PendingRow[];
         const authorAccountId = item.authorAccountId;
         const requestedActionResult = item.requestedAction === undefined || item.requestedAction === null
             ? { success: true as const, data: DEFAULT_PENDING_REQUESTED_ACTION_V1 }
-            : PendingRequestedActionV1Schema.safeParse(item.requestedAction);
+            : pendingRequestedActionAnswer.safeParse(item.requestedAction);
         const requestedActionMalformed = item.requestedActionMalformed === true || !requestedActionResult.success;
 
         if (localId === null) continue;
@@ -1095,7 +1095,7 @@ function parsePendingRows(raw: unknown, serverId: string): { rows: PendingRow[];
 
         const activationHoldReason = PendingActivationHoldReasonV1Schema.safeParse(item.activationHoldReason);
         const autonomousExchangeRoot = AutonomousExchangeRootV1Schema.safeParse(item.autonomousExchangeRoot);
-        const recovery = PendingDeliveryRecoveryV1Schema.safeParse(item.recovery);
+        const recovery = pendingDeliveryRecoveryAnswer.safeParse(item.recovery);
         const failure = PendingDeliveryFailureV1Schema.safeParse(item.failure);
         const hostFollowInput = SessionFollowReceiptDeliveryV1Schema.safeParse(item.hostFollowInput);
         out.push({
@@ -1272,6 +1272,9 @@ function coercePendingUserTextRecord(
 
     return { rawRecord: record, text, displayText };
 }
+
+const pendingRequestedActionAnswer = answerReader(PendingRequestedActionV1Schema);
+const pendingDeliveryRecoveryAnswer = answerReader(PendingDeliveryRecoveryV1Schema);
 
 const enqueueCommitTailsByScopedSession = new Map<string, Promise<void>>();
 const pendingCancellationRequestedLocalIdsByScopedSession = new Map<string, Set<string>>();

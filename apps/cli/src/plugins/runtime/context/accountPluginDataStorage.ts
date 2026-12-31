@@ -42,7 +42,7 @@ import { encodePluginCollectionIndexTuplePrefixV1, getPluginCollectionScalarKind
 import { PLUGIN_COLLECTION_PRESENCE_HTTP_PATH_V1, PluginCollectionPresenceRequestV1Schema, PluginCollectionPresenceResultV1Schema,
     type PluginCollectionPresenceRequestV1, type PluginCollectionPresenceResultV1 } from '@happier-dev/protocol/plugins/data/collectionPresenceV1';
 import { compilePluginJsonSchema, createPluginJsonSchemaZodValueAdapter, preparePluginJsonSchema } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
-import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
+import { answerReader, createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { isValidPluginJsonSchemaValue } from '@happier-dev/protocol/plugins/actions/protocol-composable-schema';
 import { createPluginCollectionLogicalRowReaderV1, decodePluginCollectionLogicalRowV1, encodePluginCollectionLogicalValueV1, preparePluginCollectionLogicalMutationRequestV1, type PluginCollectionRowKeyV1, type PluginCollectionLogicalEncodeOutcomeV1 } from '@happier-dev/protocol/plugins/data/collectionLogicalCodecV1';
 import { normalizeStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
@@ -309,6 +309,7 @@ const COLLECTION_WRITERS_CLAIM_HTTP_PATH = PluginAvailabilityActionHttpPathsV1[
 ];
 /** A present-user release selection outranks the claim; that is a settled answer. */
 const COLLECTION_WRITERS_CLAIM_SETTLED_REFUSAL = 'plugin_intent_release_selected';
+const collectionWriterClaimBatchAnswer = answerReader(PluginAvailabilityCollectionWritersClaimBatchOutputV1Schema);
 
 type CandidatePreparationStageRequest = ReturnType<
     typeof PluginCollectionCandidatePreparationStageRequestV1Schema.parse
@@ -1903,7 +1904,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                     encodedBody: string,
                 ) => {
                     let supportsSharedSchemas = false;
-                    const output = PluginAvailabilityCollectionWritersClaimBatchOutputV1Schema.parse(await context.post({
+                    const output = collectionWriterClaimBatchAnswer.parse(await context.post({
                         path: PLUGIN_AVAILABILITY_COLLECTION_WRITERS_CLAIM_BATCH_HTTP_PATH_V1,
                         credentials,
                         body: { claims: items },

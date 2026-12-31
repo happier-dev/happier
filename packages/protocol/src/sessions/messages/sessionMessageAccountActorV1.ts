@@ -1,5 +1,5 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { createStoredReadSchema } from '../../json/storedReadSchema.js';
+import { answerReader, createStoredReadSchema } from '../../json/storedReadSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 
 import { AccountDisplayProfileV1Schema } from '../../account/accountDisplayProfileV1.js';
@@ -30,10 +30,12 @@ export const SessionMessageAccountActorV1Schema = lazyZodSchema(() => z.strictOb
 
 export type SessionMessageAccountActorV1 = z.infer<typeof SessionMessageAccountActorV1Schema>;
 
+const sessionMessageAccountActorAnswer = answerReader(SessionMessageAccountActorV1Schema);
+
 export function parseSessionMessageAccountActorV1(
   value: unknown,
 ): SessionMessageAccountActorV1 | null {
-  const parsed = SessionMessageAccountActorV1Schema.safeParse(value);
+  const parsed = sessionMessageAccountActorAnswer.safeParse(value);
   return parsed.success ? parsed.data : null;
 }
 

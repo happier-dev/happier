@@ -163,12 +163,12 @@ describe('pendingQueueV2 decrypt mapping', () => {
             deliveryState: 'blocked', deliveryBlockedReason: 'delivery_outcome_uncertain',
             position: 0, createdAt: 1, updatedAt: 1 };
         for (const recovery of [{ canSendAsNew: true }, { canSendAsNew: false }, undefined,
-            { canSendAsNew: 'true' }, { canSendAsNew: true, replyProgress: {} }]) {
+            { canSendAsNew: 'true' }, { canSendAsNew: true, zzNewField: true, replyProgress: {} }]) {
             await fetchAndApplyPendingMessagesV2({ sessionId, encryption,
                 request: async () => Response.json({ pending: [{ ...row, recovery }] }) });
             const message = storage.getState().sessionPending[sessionId]?.messages[0];
-            if (recovery && typeof recovery.canSendAsNew === 'boolean' && !('replyProgress' in recovery)) {
-                expect(message).toMatchObject({ pendingRecovery: recovery });
+            if (recovery && typeof recovery.canSendAsNew === 'boolean') {
+                expect(message?.pendingRecovery).toEqual({ canSendAsNew: recovery.canSendAsNew });
             } else {
                 expect(message?.pendingRecovery).toBeUndefined();
             }
@@ -477,15 +477,14 @@ describe('pendingQueueV2 decrypt mapping', () => {
                     {
                         localId: 'send-now',
                         content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'send' } } },
-                        requestedAction: { v: 1, kind: 'send_now' },
+                        requestedAction: { v: 1, kind: 'send_now', zzNewField: true },
                         status: 'queued', position: 0, createdAt: 1, updatedAt: 1,
                     },
                     {
                         localId: 'malformed',
                         content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'bad' } } },
-                        requestedActionMalformed: true,
+                        requestedAction: { v: 4, kind: 'send_now', zzNewField: true },
                         status: 'queued',
-                        deliveryStatus: { status: 'blocked', reason: 'unsupported_action' },
                         position: 1, createdAt: 2, updatedAt: 2,
                     },
                 ],

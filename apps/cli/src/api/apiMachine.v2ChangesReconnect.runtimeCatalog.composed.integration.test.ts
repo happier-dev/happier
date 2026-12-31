@@ -821,11 +821,11 @@ describe('ApiMachineClient /v2/changes reconnect', () => {
             client as unknown as { syncChangesOnConnect(options: { reason: 'live' | 'reconnect' }): Promise<void> }
         ).syncChangesOnConnect({ reason });
         const entry: ChangeEntry = { cursor: 1, kind: 'account', entityId: 'managed-row', changedAt: 1,
-            hint: { managedMachinePolicy: true, machineId: machine.id } };
+            hint: { managedMachinePolicy: true, machineId: machine.id, zzNewField: true } };
         try {
             changes = [{ ...entry, hint: null },
                 { ...entry, hint: { managedMachinePolicy: true, machineId: 'another-controller' } },
-                { ...entry, hint: { managedMachinePolicy: true, machineId: machine.id, unexpected: true } }];
+                { ...entry, hint: { managedMachinePolicy: 'yes', machineId: machine.id } }];
             await sync();
             expect(notifications).toEqual([]);
             // The policy runtime owns its enrolled-Machine set. The feed
@@ -2077,7 +2077,7 @@ describe('ApiMachineClient /v2/changes reconnect', () => {
             if (url.endsWith('/v1/account/profile')) return { status: 200, data: { id: 'project-row-account' } };
             if (url.endsWith('/v1/account/encryption')) return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
             if (url.includes('/v2/changes')) return { status: 200, data: { changes: [
-                { cursor: 4, kind: 'account', entityId: buildProjectAccountRowPhysicalKeyV1(key), changedAt: 1, hint: { projectAccountRow: true, key, revision: 2 } },
+                { cursor: 4, kind: 'account', entityId: buildProjectAccountRowPhysicalKeyV1(key), changedAt: 1, hint: { projectAccountRow: true, key, revision: 2, zzNewField: true } },
             ], nextCursor: 4 } };
             throw new Error(`unexpected url: ${url}`);
         });
@@ -2781,7 +2781,7 @@ describe('ApiMachineClient /v2/changes reconnect', () => {
         expect(order).toEqual(['activation', 'cursor']);
     });
 
-    it('accepts only the strict exact-Machine non-content Pending ephemeral carrier without advancing its Account cursor', async () => {
+    it('accepts only the exact-Machine Pending ephemeral carrier, leaves new fields out, without advancing its Account cursor', async () => {
         const machine: Machine = { id: 'machine-1', encryptionKey: new Uint8Array(32).fill(7), encryptionVariant: 'legacy',
             metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0 };
         const socket = createMachineSocket();
@@ -2796,8 +2796,7 @@ describe('ApiMachineClient /v2/changes reconnect', () => {
             machineId: machine.id, installationId: 'installation-1' };
         const hint = { type: 'pending-activation-requested', target, requestId: 'pending-request', requestedAt: 12, pendingVersion: 9 };
         socket.trigger('ephemeral', { ...hint, target: { ...target, machineId: 'other-machine' } });
-        socket.trigger('ephemeral', { ...hint, prompt: 'must-not-be-accepted' });
-        socket.trigger('ephemeral', hint);
+        socket.trigger('ephemeral', { ...hint, prompt: 'must-not-be-carried' });
         await vi.waitFor(() => expect(activation).toHaveBeenCalledExactlyOnceWith({
             sessionId: target.sessionId, target, requestId: hint.requestId, requestedAt: hint.requestedAt,
             pendingVersion: hint.pendingVersion, source: 'live',

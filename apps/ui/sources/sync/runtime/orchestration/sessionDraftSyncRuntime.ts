@@ -1,5 +1,5 @@
-import { SESSION_DRAFT_SOCKET_EVENT, SessionDraftSocketUpdateV1Schema, type SessionDraftSocketUpdateV1 } from '@happier-dev/protocol/drafts/sessionDrafts';
-import { SESSION_DRAFT_V2_SOCKET_EVENT, SessionDraftSocketUpdateV2Schema, type SessionDraftAddressV2, type SessionDraftSocketUpdateV2 } from '@happier-dev/protocol/drafts/sessionDraftsV2';
+import { SESSION_DRAFT_SOCKET_EVENT, type SessionDraftSocketUpdateV1 } from '@happier-dev/protocol/drafts/sessionDrafts';
+import { SESSION_DRAFT_V2_SOCKET_EVENT, readSessionDraftChangeHint, type SessionDraftAddressV2, type SessionDraftSocketUpdateV2 } from '@happier-dev/protocol/drafts/sessionDraftsV2';
 
 import {
     areServerAccountScopesEqual,
@@ -49,14 +49,10 @@ export class SessionDraftRuntimeHydrationGate {
 export function parseSessionDraftSocketWake(payload: unknown): SessionDraftSocketUpdateV1 | SessionDraftSocketUpdateV2 | null {
     if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return null;
     const { type, ...hint } = payload as Record<string, unknown>;
-    const schema = type === SESSION_DRAFT_SOCKET_EVENT
-        ? SessionDraftSocketUpdateV1Schema
-        : type === SESSION_DRAFT_V2_SOCKET_EVENT
-            ? SessionDraftSocketUpdateV2Schema
-            : null;
-    if (!schema) return null;
-    const parsed = schema.safeParse(hint);
-    return parsed.success ? parsed.data : null;
+    const version = type === SESSION_DRAFT_SOCKET_EVENT ? 1 : type === SESSION_DRAFT_V2_SOCKET_EVENT ? 2 : null;
+    if (version === null) return null;
+    const update = readSessionDraftChangeHint(hint);
+    return update?.v === version ? update : null;
 }
 
 export async function materializeSessionDraftSocketWake(params: Readonly<{

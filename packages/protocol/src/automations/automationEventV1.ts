@@ -12,7 +12,7 @@ import { AUTOMATION_EVENT_DECIMAL_V1_PATTERN, readAutomationJsonPointerArrayInde
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { AutomationObservationOnlyIntentV1Schema, PluginEventAutomationSetupResultV1Schema } from './automationEventSetupResultV1.js';
-import { createStoredReadSchema, defineStoredReadProjection } from '../json/storedReadSchema.js';
+import { createStoredReadSchema, defineStoredReadProjection, exactAnswerPart } from '../json/storedReadSchema.js';
 
 import {
   AutomationReplyHandoffStateV1Schema,
@@ -866,14 +866,14 @@ export const AutomationEventStoredDefinitionProjectionV1Schema = lazyZodSchema((
   automationId: asProtocolZod(AutomationIdV1Schema),
   triggerId: AutomationTriggerIdSchema,
   triggerRevision: AutomationTriggerRevisionSchema,
-  eventRef: asProtocolZod(AutomationQualifiedPluginContributionRefV1Schema),
+  eventRef: exactAnswerPart(asProtocolZod(AutomationQualifiedPluginContributionRefV1Schema)),
   sourceSelectorId: AutomationSourceSelectorIdV1Schema,
   sourceContractVersion: POSITIVE_SAFE_INTEGER_SCHEMA,
-  observationTransport: AutomationEventSourceObservationTransportV1Schema,
-  storedDefinitionEnvelope: AutomationStoredContentEnvelopeV1Schema,
+  observationTransport: exactAnswerPart(AutomationEventSourceObservationTransportV1Schema),
+  storedDefinitionEnvelope: exactAnswerPart(AutomationStoredContentEnvelopeV1Schema),
   /** For the private host opening a sealed definition originally saved as polling. */
   managedRepositoryHook: z.optional(z.literal(true)),
-  payloadSchema: PluginJsonSchemaV2Schema,
+  payloadSchema: exactAnswerPart(PluginJsonSchemaV2Schema),
   subjectServerId: z.optional(MachineTargetV1Schema.shape.serverId),
   subjectProjections: z.optional(z.array(PluginSubjectProjectionV1Schema)),
   subjectKinds: z.optional(z.array(PluginSubjectKindContributionV1Schema)),
@@ -891,7 +891,7 @@ export const AutomationEventStoredDefinitionsReadResultV1Schema = lazyZodSchema(
   z.strictObject({
     kind: z.literal('page'),
     revision: UNSIGNED_DECIMAL_BIGINT_SCHEMA,
-    eventDeclarationRelease: AutomationEventDeclarationReleaseV1Schema,
+    eventDeclarationRelease: exactAnswerPart(AutomationEventDeclarationReleaseV1Schema),
     // Opaque host-private scope evidence. The public source-list Action never
     // exposes it; the adopted-definition owner uses it to invalidate a local
     // cursor when the generic endpoint target changes without a catalog edit.
@@ -902,7 +902,7 @@ export const AutomationEventStoredDefinitionsReadResultV1Schema = lazyZodSchema(
   z.strictObject({
     kind: z.literal('unchanged'),
     revision: UNSIGNED_DECIMAL_BIGINT_SCHEMA,
-    eventDeclarationRelease: AutomationEventDeclarationReleaseV1Schema,
+    eventDeclarationRelease: exactAnswerPart(AutomationEventDeclarationReleaseV1Schema),
     scope: z.optional(PRIVATE_STORED_DEFINITION_SCOPE_SCHEMA),
     checkpointRetirements: zMini.optional(AutomationEventCheckpointRetirementsV1Schema),
   }),

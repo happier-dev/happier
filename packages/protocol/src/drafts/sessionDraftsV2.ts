@@ -1,5 +1,5 @@
 import { z } from '../zodRuntimePolicy.js';
-import { createStoredReadSchema } from '../json/storedReadSchema.js';
+import { answerReader, createStoredReadSchema, exactAnswerPart } from '../json/storedReadSchema.js';
 import { ProjectOpenDraftDocumentV2Schema } from '../projects/openProjectDraftV1.js';
 import { DiscussionCommentItemModeV1Schema } from '../discussions/artifactCommentRecipientsV1.js';
 import { DocPassageRefV1Schema } from '../artifacts/artifactCollaborationV1.js';
@@ -31,6 +31,7 @@ import {
   DraftFieldV1Schema,
   SESSION_DRAFT_NEW_SESSION_ADDRESS_PREFIX_V1,
   SessionDraftAddressV1Schema,
+  SessionDraftChangeHintV1Schema,
   SessionDraftDocumentV1Schema,
   SessionDraftExpectedRevisionV1Schema,
   SessionDraftPrivatePayloadV1Schema,
@@ -39,6 +40,7 @@ import {
   canonicalSessionDraftAddressV1,
   createSessionDraftAuthoringFieldsSchema,
   type SessionDraftAddressV1,
+  type SessionDraftChangeHintV1,
   type SessionDraftDocumentV1,
 } from './sessionDrafts.js';
 
@@ -556,10 +558,23 @@ export type SessionDraftMutateResponseV2 = z.infer<typeof SessionDraftMutateResp
 export const SessionDraftChangeHintV2Schema = z.strictObject({
   v: z.literal(2),
   sessionDraftV2: z.literal(true),
-  address: SessionDraftAddressV2Schema,
+  address: exactAnswerPart(SessionDraftAddressV2Schema),
   revision: z.number().check(z.int(), z.nonnegative()),
   status: z.enum(['present', 'deleted']),
 });
 export type SessionDraftChangeHintV2 = z.infer<typeof SessionDraftChangeHintV2Schema>;
 export const SessionDraftSocketUpdateV2Schema = SessionDraftChangeHintV2Schema;
 export type SessionDraftSocketUpdateV2 = SessionDraftChangeHintV2;
+
+const draftChangeHintV1Answer = answerReader(SessionDraftChangeHintV1Schema);
+const draftChangeHintV2Answer = answerReader(SessionDraftChangeHintV2Schema);
+
+export function readSessionDraftChangeHint(
+  value: unknown,
+): SessionDraftChangeHintV1 | SessionDraftChangeHintV2 | null {
+  // Draft notifications are address-only. They never deliver draft content.
+  if (!value || typeof value !== 'object' || 'content' in value) return null;
+  const reader = 'v' in value && value.v === 2 ? draftChangeHintV2Answer : draftChangeHintV1Answer;
+  const parsed = reader.safeParse(value);
+  return parsed.success ? parsed.data : null;
+}

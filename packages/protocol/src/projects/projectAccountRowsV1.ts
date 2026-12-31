@@ -1,6 +1,6 @@
 import * as z from '../zodRuntimePolicy.js';
 import { lazyDefinition } from '../lazyZodSchema.js';
-import { createStoredReadSchema, exactAnswerPart } from '../json/storedReadSchema.js';
+import { answerReader, createStoredReadSchema, exactAnswerPart } from '../json/storedReadSchema.js';
 import { isAccountScopedBlobCiphertextForKind } from '../crypto/accountScopedCipherEnvelope.js';
 import { ManagedWorkspaceRefV2WriteSchema, WorkspaceRefV2MachineWriteSchema } from '../workspaces/workspaceRefV1.js';
 import { WorkspaceExecutionSettingsV1Schema } from '../workspaces/projectWorkerPreferencesV1.js';
@@ -240,3 +240,21 @@ export const ProjectAccountRowMutationResponseV1Schema = lazyDefinition(() => z.
 ]));
 export type ProjectAccountRowMutationResponseV1 = z.infer<typeof ProjectAccountRowMutationResponseV1Schema>;
 export const ProjectAccountRowChangeHintV1Schema = lazyDefinition(() => z.strictObject({ projectAccountRow: z.literal(true), key: ProjectAccountRowKeyV1Schema, revision: RevisionSchema }));
+
+const projectAccountRowChangeHintAnswer = answerReader(ProjectAccountRowChangeHintV1Schema);
+
+/** Advisory metadata can evolve independently of the exact Account row address. */
+export function readProjectAccountRowChangeHintV1(change: Readonly<{ kind: string; entityId: string; hint?: unknown }>) {
+    if (change.kind !== 'account' || !change.entityId.startsWith(PROJECT_ACCOUNT_ROWS_KV_PREFIX_V1)) return null;
+    const hint = change.hint;
+    // A Project row cannot also carry an Account settings change.
+    if (hint !== null && typeof hint === 'object' && 'settingsVersion' in hint) return null;
+    const parsed = projectAccountRowChangeHintAnswer.safeParse(hint);
+    if (!parsed.success) return null;
+    try {
+        return formatProjectAccountRowPhysicalKeyV1(parsed.data.key) === change.entityId ? parsed.data : null;
+    } catch (error) {
+        if (error instanceof URIError) return null;
+        throw error;
+    }
+}

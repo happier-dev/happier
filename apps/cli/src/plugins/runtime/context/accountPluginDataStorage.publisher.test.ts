@@ -48,6 +48,7 @@ describe('release-less declaration installation publisher', () => {
     const requests: Array<{ path: string; body: unknown; wireBytes: number; publisher: string | undefined; authorization: string | undefined }> = [];
     const storedDigests = new Set<string>();
     let supportsSharedSchemas = false;
+    let newerHome = false;
     const server = createServer(async (request, response) => {
         request.setEncoding('utf8');
         let raw = '';
@@ -82,7 +83,10 @@ describe('release-less declaration installation publisher', () => {
         };
         if (batch) {
             const { claims } = PluginAvailabilityCollectionWritersClaimBatchInputV1Schema.parse(decoded.body);
-            response.end(JSON.stringify({ results: claims.map(claim) }));
+            const results = claims.map(claim);
+            response.end(JSON.stringify(newerHome
+                ? { results: results.map(result => ({ ...result, zzNewField: true })), zzNewField: true }
+                : { results }));
             return;
         }
         const result = claim(PluginAvailabilityCollectionWritersClaimActionInputV1Schema.parse(decoded.body));
@@ -99,6 +103,7 @@ describe('release-less declaration installation publisher', () => {
     beforeEach(async () => {
         requests.length = 0;
         supportsSharedSchemas = false;
+        newerHome = false;
         storedDigests.clear();
         home = await createTempDir('happier-declaration-publisher-');
         env.patch({ HAPPIER_HOME_DIR: home, HAPPIER_SERVER_URL: 'https://declaration-home.invalid',
@@ -166,7 +171,8 @@ describe('release-less declaration installation publisher', () => {
         expect(claimed.manifest.contributes.providers[0]).not.toHaveProperty('managedRuntime');
     });
 
-    it('probes the startup set in one request and sends bodies only for missing digests', async () => {
+    it.each([false, true])('publishes the startup set with additive Home fields = %s', async additive => {
+        newerHome = additive;
         const manifests = new Map(Array.from({ length: 3 }, (_, index) => {
             const manifest = PluginManifestV2Schema.parse({ schemaVersion: 2, id: 'example.batch-' + index,
                 version: '1.0.0', displayName: 'Batch declaration ' + index,

@@ -133,6 +133,8 @@ describe('CapabilitiesSchema (server capabilities)', () => {
     expect(CapabilitiesSchema.parse({ guestCli })).toHaveProperty('guestCli', guestCli);
     for (const invalid of [
       { ...guestCli, source: 'public-release' },
+      { ...guestCli, zzNewField: true },
+      { ...guestCli, payloads: [{ ...payload, zzNewField: true }] },
       { ...guestCli, payloads: [{ ...payload, sha256: 'A'.repeat(64) }] },
       { ...guestCli, payloads: [{ ...payload, target: { os: 'windows', arch: 'x64' } }] },
       { ...guestCli, payloads: [{ ...payload, url: 'file:///tmp/cli.tar.gz' }] },
@@ -169,9 +171,18 @@ describe('CapabilitiesSchema (server capabilities)', () => {
       expect(parsed.serverRelease).toEqual({ version: '0.2.10' });
     }
   });
+  it('retains the Home host fact when its answer includes new fields', () => {
+    const homeHostFact = { kind: 'known', machineName: 'workstation', platform: 'linux', mobility: 'stationary' };
+    const read = (fact: unknown) => FeaturesResponseSchema.parse({ features: homeFeatures, homeHostFact: fact }).homeHostFact;
+    expect(read({ ...homeHostFact, zzNewField: true })).toEqual(homeHostFact);
+    expect(read({ ...homeHostFact, mobility: 'future', zzNewField: true })).toBeUndefined();
+  });
+
   it('reads Home Connected Account publication support without dropping sibling capabilities', () => {
     const machines = { connectedAccountAuthentication: { protocolVersions: [1] }, transfer: { serverRouted: { maxBytes: 42 } } };
-    expect(CapabilitiesSchema.parse({ machines }).machines).toMatchObject(machines);
+    expect(CapabilitiesSchema.parse({
+      machines: { ...machines, connectedAccountAuthentication: { protocolVersions: [1], zzNewField: true } },
+    }).machines).toMatchObject(machines);
     expect(Reflect.get(CapabilitiesSchema.parse({}).machines, 'connectedAccountAuthentication')).toBeUndefined();
     const parsed = CapabilitiesSchema.parse({ machines: { ...machines, connectedAccountAuthentication: { protocolVersions: [2] } } });
     expect(Reflect.get(parsed.machines, 'connectedAccountAuthentication')).toBeUndefined();
@@ -179,18 +190,22 @@ describe('CapabilitiesSchema (server capabilities)', () => {
   });
   it('reads Home spawn epoch support independently and withdraws only an unknown leaf', () => {
     const machines = { sessionSpawn: { protocolVersions: [1, 2, 3, 4] }, transfer: { serverRouted: { maxBytes: 42 } } };
-    expect(CapabilitiesSchema.parse({ machines }).machines).toMatchObject(machines);
+    expect(CapabilitiesSchema.parse({
+      machines: { ...machines, sessionSpawn: { protocolVersions: [1, 2, 3, 4], zzNewField: true } },
+    }).machines).toMatchObject(machines);
     expect(Reflect.get(CapabilitiesSchema.parse({}).machines, 'sessionSpawn')).toBeUndefined();
-    for (const malformed of [{ protocolVersions: [3] }, { protocolVersions: [1, 2, 3, 4, 5] }, true]) {
+    for (const malformed of [{ protocolVersions: [3] }, { protocolVersions: [1, 2, 3, 4, 5] }, { protocolVersions: [1, 2, 3, 4, 5], zzNewField: true }, true]) {
       const parsed = CapabilitiesSchema.parse({ machines: { ...machines, sessionSpawn: malformed } });
       expect(Reflect.get(parsed.machines, 'sessionSpawn')).toBeUndefined();
       expect(parsed.machines.transfer.serverRouted.maxBytes).toBe(42);
     }
   });
-  it('reads exact Home requester-isolation support without poisoning unrelated capabilities', () => {
+  it('reads the Home requester-isolation version without poisoning unrelated capabilities', () => {
     const machines = { requesterExecutionIsolation: { protocolVersions: [1] }, transfer: { serverRouted: { maxBytes: 42 } } };
-    expect(CapabilitiesSchema.parse({ machines }).machines).toMatchObject(machines);
-    for (const malformed of [{ protocolVersions: [2] }, { protocolVersions: [1], effective: true }, true]) {
+    expect(CapabilitiesSchema.parse({
+      machines: { ...machines, requesterExecutionIsolation: { protocolVersions: [1], effective: true } },
+    }).machines.requesterExecutionIsolation).toEqual({ protocolVersions: [1] });
+    for (const malformed of [{ protocolVersions: [2] }, { effective: true }, { protocolVersions: [1, 2], effective: true }, true]) {
       const parsed = CapabilitiesSchema.parse({ machines: { ...machines, requesterExecutionIsolation: malformed } });
       expect(Reflect.get(parsed.machines, 'requesterExecutionIsolation')).toBeUndefined();
       expect(parsed.machines.transfer.serverRouted.maxBytes).toBe(42);

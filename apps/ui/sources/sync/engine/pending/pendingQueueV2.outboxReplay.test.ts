@@ -203,7 +203,8 @@ describe('pendingQueueV2 requested-action replay', () => {
     const wireActor = { v: 1, accountId: 'other-account', profile: AccountDisplayProfileV1Schema.parse({
       firstName: 'Bob', lastName: null, username: null, avatarUrl: null,
     }) };
-    await refresh({ accountActor: wireActor });
+    await refresh({ accountActor: { ...wireActor, zzNewField: true,
+      profile: { ...wireActor.profile, zzNewField: true, email: 'private@example.test' } } });
     expect(storage.getState().sessionPending[sessionId]?.messages[0]?.accountActor).toEqual({ ...wireActor, serverId: outboxScope.serverId });
     await refresh({ accountActor: { ...wireActor, profile: { ...wireActor.profile, email: 'private@example.test' } } });
     expect(storage.getState().sessionPending[sessionId]?.messages[0]?.accountActor).toEqual({ ...wireActor, serverId: outboxScope.serverId });

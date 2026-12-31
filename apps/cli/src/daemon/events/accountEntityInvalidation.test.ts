@@ -47,7 +47,7 @@ describe('Account retained-fact invalidation addresses', () => {
                 { cursor: 2, kind: 'pluginDomain', entityId: 'pluginDomain/example.tasks/data-kv', changedAt: 2,
                     hint: { pluginDomain: 'dataKv', pluginId: 'example.tasks', full: true } },
                 { cursor: 3, kind: 'kv', entityId: 'self', changedAt: 3,
-                    hint: { keys: ['machine-outcome:v1:changed'] } },
+                    hint: { keys: ['machine-outcome:v1:changed'], zzNewField: true } },
                 { cursor: 4, kind: 'pluginDomain', entityId: 'pluginDomain/example.tasks/settings', changedAt: 4,
                     hint: { pluginDomain: 'settings', pluginId: 'example.tasks', scope: 'account', revision: 1 } },
                 // Values are not a hint contract and must never reach host Events.
@@ -61,7 +61,7 @@ describe('Account retained-fact invalidation addresses', () => {
             dataKvChanges: [
                 { pluginDomain: 'dataKv', pluginId: 'happier.machine.services', keys: ['health:source'] },
                 { pluginDomain: 'dataKv', pluginId: 'example.tasks', full: true },
-            ], accountKvChanges: [{ keys: ['machine-outcome:v1:changed'] }] } });
+            ], accountKvChanges: [{ keys: ['machine-outcome:v1:changed'] }, { keys: ['machine-outcome:v1:private'] }] } });
         expect(AccountEntitiesInvalidatedHostEventV1Schema.parse(event?.payload)).toEqual(event?.payload);
     });
 

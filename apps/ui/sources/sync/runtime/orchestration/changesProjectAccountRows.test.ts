@@ -106,7 +106,8 @@ describe('Project Account row durable changes', () => {
                     if ((prior?.revision ?? 'absent') !== mutation.expectedRevision) return { status: 'conflict', key: mutation.key, revision: prior?.revision ?? -1 };
                     const row = { key: mutation.key, revision: (prior?.revision ?? -1) + 1, content: mutation.content };
                     rows.set(id, row); updated.push(row);
-                    changes.push(hintChange(ProjectAccountRowChangeHintV1Schema.parse({ projectAccountRow: true, key: row.key, revision: row.revision }), id));
+                    const hint = ProjectAccountRowChangeHintV1Schema.parse({ projectAccountRow: true, key: row.key, revision: row.revision });
+                    changes.push(hintChange({ ...hint, zzNewField: true }, id));
                 }
                 return { status: 'updated', rows: updated, cursor: 7 };
             },
@@ -171,7 +172,7 @@ describe('Project Account row durable changes', () => {
         expect(second.store.getState().projectAccountRows).toMatchObject({ status: 'ready', coverage: 'complete', lastReadyAtMs: 1_000,
             workspaceRefs: [{ id: 'ref', label: 'After', lastOpenedAtMs: 43 }] });
         expect(refreshed).toEqual([]);
-        expect(changes).toEqual([hintChange()]);
+        expect(changes).toEqual([hintChange({ projectAccountRow: true, key, revision: 1, zzNewField: true })]);
         expect(listReads).toBe(listsBeforeHint);
         expect(exactReads).toEqual([key, key]);
         expect(second.store.getState().projectAccountRows?.authoringSessionsByPhysicalKey?.[physicalKey])
@@ -197,6 +198,7 @@ describe('Project Account row durable changes', () => {
     it.each([
         hintChange({ projectAccountRow: true, key: { ...key, id: 'other' }, revision: 1 }),
         hintChange({ projectAccountRow: true, key, revision: 1, settingsVersion: 9 }),
+        hintChange({ projectAccountRow: true, key: { ...key, zzNewField: true }, revision: 1 }),
         hintChange({ projectAccountRow: false, key, revision: 1 }),
         hintChange(undefined, 'self'),
         hintChange(null),

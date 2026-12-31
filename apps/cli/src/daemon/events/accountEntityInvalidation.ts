@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import type { UpdateBody } from '@happier-dev/protocol/updates';
 import { PluginDomainDataKvChangeHintSchema } from '@happier-dev/protocol/changes/pluginDomainDataKv';
-import { AccountKvChangeHintV1Schema } from '@happier-dev/protocol/changes/accountKv';
+import { safeReadAccountKvChangeHintV1 } from '@happier-dev/protocol/changes/accountKv';
 import type { HostEventEnvelopeV1 } from '@happier-dev/protocol';
 import type { McpServerCatalogSnapshotV1 } from '@happier-dev/protocol/mcp/servers/serverCatalogV1';
 import { MCP_SERVER_CATALOG_ACCOUNT_KEY_V1 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
@@ -25,7 +25,7 @@ export function projectAccountEntitiesInvalidationForHost(body: Extract<UpdateBo
             const hint = PluginDomainDataKvChangeHintSchema.safeParse(row.hint);
             if (hint.success) dataKvChanges.push(hint.data);
         } else if (row.kind === 'kv') {
-            const hint = AccountKvChangeHintV1Schema.safeParse(row.hint);
+            const hint = safeReadAccountKvChangeHintV1(row.hint);
             if (hint.success) accountKvChanges.push(hint.data);
         } else if (row.kind === 'artifact') {
             artifactsChanged = true;

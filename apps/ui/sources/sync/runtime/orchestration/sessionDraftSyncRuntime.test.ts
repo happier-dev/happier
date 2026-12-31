@@ -247,7 +247,10 @@ describe('sessionDraftSyncRuntime', () => {
             address: { kind: 'newSession', draftId: '00000000-0000-4000-8000-000000000010' },
             revision: 4, status: 'present',
         };
-        expect(parseSessionDraftSocketWake({ type: 'session-draft-v2-updated', ...hint })).toEqual(hint);
+        expect(parseSessionDraftSocketWake({ type: 'session-draft-v2-updated', ...hint, zzNewField: true })).toEqual(hint);
+        expect(parseSessionDraftSocketWake({ type: 'session-draft-v2-updated', ...hint,
+            address: { ...hint.address, zzNewField: true },
+        })).toBeNull();
         expect(parseSessionDraftSocketWake({ type: 'session-draft-updated', ...hint })).toBeNull();
         expect(parseSessionDraftSocketWake({ type: 'session-draft-v2-updated', ...hint, content: 'private' })).toBeNull();
     });
@@ -265,6 +268,7 @@ describe('sessionDraftSyncRuntime', () => {
             address: { kind: 'newSession' as const, draftId: '018f47ac-7f52-7aa4-8f25-8f17149101a0' },
             revision: 2,
             status: 'deleted' as const,
+            zzNewField: true,
         };
 
         await expect(materializeSessionDraftSocketWake({

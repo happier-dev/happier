@@ -1,7 +1,7 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { UsageTimingBoundsV1Schema } from '../../usage/usageTimingV1.js';
-import { createStoredReadSchema } from '../../json/storedReadSchema.js';
+import { createStoredReadSchema, exactAnswerPart } from '../../json/storedReadSchema.js';
 import { QualifiedConnectedServiceUsageSourceV4Schema } from '../../connect/qualifiedConnectedAccountProjectionsV4.js';
 import { ProviderAccountUsageRecordIdSchema, ProviderAccountUsageHistoryWitnessV1Schema } from '../../connect/providerAccountUsagePrimitives.js';
 import { SessionPendingMessageInputV1Schema, SessionPendingWithdrawResultV1Schema } from '../control/pendingWithdrawV1.js';
@@ -35,7 +35,7 @@ const PendingOrdinaryRequestedActionV1Schema = lazyZodSchema(() => z.strictObjec
 }));
 export const PendingMessageRequestedActionV1Schema = lazyZodSchema(() => z.union([
   PendingOrdinaryRequestedActionV1Schema,
-  z.strictObject({ v: z.literal(1), kind: z.literal('reset_start'), reset: PendingResetStartBindingV1Schema }),
+  z.strictObject({ v: z.literal(1), kind: z.literal('reset_start'), reset: exactAnswerPart(PendingResetStartBindingV1Schema) }),
   // Recovery changes execution authority and cannot be ignored by a V1 reader.
   z.strictObject({ v: z.literal(2), kind: z.literal('recover_execution_run') }),
 ]));

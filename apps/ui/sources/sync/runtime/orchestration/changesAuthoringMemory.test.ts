@@ -11,7 +11,7 @@ import { createAuthoringMemoryCipher } from '@/sync/encryption/authoringMemoryEn
 describe('authoring memory durable changes', () => {
     it('materializes the exact row before advancing the durable cursor, without settings refresh', async () => {
         const planned = planSyncActionsFromChanges([{ cursor: 7, kind: 'account', entityId: 'authoring-memory:lastUsedProfile',
-            changedAt: 1, hint: { authoringMemory: true, key: 'lastUsedProfile', revision: 2 } }]);
+            changedAt: 1, hint: { authoringMemory: true, key: 'lastUsedProfile', revision: 2, zzNewField: true } }]);
         expect(planned.invalidate.settings).toBe(false);
         expect(planned.invalidate.profile).toBe(false);
         const refreshed: string[] = [];

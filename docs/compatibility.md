@@ -7535,7 +7535,10 @@ declares that Home accepts this representation and enforces its admission
 contract. It is not a grant, native-readiness result or effective-isolation
 observation. Daemon publication must negotiate this fact and omit exactly the
 new leaf when Home support is missing, malformed or unsupported, preserving
-owner operations and unrelated capability leaves. The existing daemon
+owner operations and unrelated capability leaves. Additive fields beside the
+versions leave known protocol advertisements readable. The advertised version
+lists keep their exact validation, and clients use those lists for negotiation.
+The existing daemon
 publication resolver consumes the existing Home-snapshot resolver for this negotiation,
 including when no unrelated capability is ready. Daemon composition retains its
 existing feature-refresh owner; negotiation adds no direct feature request, timer
@@ -12617,6 +12620,10 @@ persisted in `SessionShare` remain effective and readable in 0.3 through the sam
 access evaluator, independently of that decision.
 
 ### Session draft rollout
+
+Clients ignore additive metadata on address-only Session draft change hints and
+socket wakes. The version, address, revision and status must still be readable.
+A hint carrying draft content is rejected.
 
 The current development UI stores browser draft repositories and pending-message outboxes in
 IndexedDB, outside Web Storage's small synchronous quota. Native clients retain MMKV. Browser
@@ -22188,6 +22195,10 @@ Cold starts and retired Account scopes take full censuses. A bodyless match
 confirms the applied Project rows as ready without reopening their content.
 When a temporary connection failure leaves the applied rows in place, the
 next retry uses their validator.
+
+The App and daemon can consume additive metadata in a Project row change hint
+from a newer Home. The hint's exact row key must still match its change-feed
+entity ID, and the hint cannot also describe an Account settings change.
 
 ## Compact revoked Machine census rows (unreleased 0.3)
 

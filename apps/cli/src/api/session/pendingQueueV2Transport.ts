@@ -51,6 +51,8 @@ import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaq
 import { PendingActivationAuthorizationV1Schema, PendingActivationHoldReasonV1Schema, PendingMessageWithdrawOutcomeV1Schema, type PendingActivationHoldReasonV1 } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
 import { PENDING_RESET_START_RECEIVERS_PATH_V1, PENDING_RESET_STARTS_READ_BATCH_PATH, PendingResetStartReceiversV1Schema, PendingResetStartsReadBatchInputV1Schema, PendingResetStartsReadInputV1Schema, PendingResetStartsReadResultV1Schema, type PendingResetStartsReadInputV1, type PendingResetStartsReadResultV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 
+const pendingRequestedActionAnswer = answerReader(PendingRequestedActionV1Schema);
+const pendingDeliveryRecoveryAnswer = answerReader(PendingDeliveryRecoveryV1Schema);
 const pendingResetReceiversAnswer = answerReader(PendingResetStartReceiversV1Schema);
 const pendingAcceptedAnswer = answerReader(AcceptedPendingSettlementResponseV1Schema);
 const pendingAdmissionAnswer = answerReader(SessionPendingAdmissionSettlementResponseV1Schema);
@@ -1084,7 +1086,7 @@ export async function listPendingQueueV2ResetStartDemands(params: Readonly<{
         if (Reflect.get(row, 'status') !== 'queued' || Reflect.get(row, 'deliveryState') != null
             || Reflect.get(row, 'recipient') != null) return [];
         const localId = readPendingLocalId(Reflect.get(row, 'localId'));
-        const action = PendingRequestedActionV1Schema.safeParse(Reflect.get(row, 'requestedAction'));
+        const action = pendingRequestedActionAnswer.safeParse(Reflect.get(row, 'requestedAction'));
         return localId && action.success && action.data.kind === 'reset_start' ? [{ localId, reset: action.data.reset }] : [];
     });
 }
@@ -1306,7 +1308,7 @@ export async function listPendingQueueV2DeliveryStatusesFromServer(params: {
         if (!localId || seen.has(localId)) continue;
         seen.add(localId);
         const deliveryStatus = readPendingDeliveryStatusFromRecord(record);
-        const requestedAction = PendingRequestedActionV1Schema.safeParse(record.requestedAction);
+        const requestedAction = pendingRequestedActionAnswer.safeParse(record.requestedAction);
         const activationHoldReason = record.activationHoldReason === undefined
             ? undefined
             : PendingActivationHoldReasonV1Schema.safeParse(record.activationHoldReason).data;
@@ -1317,7 +1319,7 @@ export async function listPendingQueueV2DeliveryStatusesFromServer(params: {
             ...(requestedAction.success ? { requestedAction: requestedAction.data } : {}),
             ...(record.startedWorkReturnAdmitted === true ? { startedWorkReturnAdmitted: true as const } : {}),
             ...(typeof record.createdAt === 'number' ? { createdAt: record.createdAt } : {}),
-            ...(PendingDeliveryRecoveryV1Schema.safeParse(record.recovery).data?.canSendAsNew ? { canSendAsNew: true as const } : {}) });
+            ...(pendingDeliveryRecoveryAnswer.safeParse(record.recovery).data?.canSendAsNew ? { canSendAsNew: true as const } : {}) });
     }
     return entries;
 }

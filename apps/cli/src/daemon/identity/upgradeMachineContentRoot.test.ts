@@ -322,7 +322,7 @@ it('gets the Account key for a paired 0.2 computer from a trusted device, replac
         const network = (await import('axios')).default;
         vi.spyOn(network, 'get').mockImplementation(async url => {
             expect(url).toBe(`${serverUrl}${buildMachineContentRootUpgradePathV1(machineId)}`);
-            return { status: 200, data: { enrollment, slot } };
+            return { status: 200, data: { enrollment, slot: slot && { ...slot, zzNewField: true }, zzNewField: true } };
         });
         vi.spyOn(network, 'post').mockImplementation(async (_url, body: unknown) => {
             const operation = MachineContentRootUpgradeOperationV1Schema.parse(body);
