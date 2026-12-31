@@ -2457,8 +2457,6 @@ export class ApiClient {
       workspaceRefId: session.metadata.workspaceId ?? undefined,
       primaryTeamId: session.committedLaunchTuple?.rawSession.effectiveAccess?.primaryTeamId,
     }, defaultsLoader) : undefined;
-    // Start the requesting Account's Project read here so no Send starts a second defaults read.
-    const autonomousCheckInManagedDefaults = readManagedDefaults?.().catch(() => null);
     const readDiscussionAutonomousCheckIn = createDiscussionAutonomousCheckInReader({
       credentials: this.credential,
       serverId,
@@ -2517,7 +2515,6 @@ export class ApiClient {
         sessionOptions.machineAdmissionTransport,
       localMachineId: this.localMachineId,
       onSessionFollowInvalidated: publishSessionFollowWakeInvalidation,
-      autonomousCheckInManagedDefaults,
       ...(readManagedDefaults ? { readManagedDefaults } : {}),
       readDiscussionAutonomousCheckIn,
       initialRegisteredSessionStateFieldMutations: sessionOptions.initialRegisteredSessionStateFieldMutations,

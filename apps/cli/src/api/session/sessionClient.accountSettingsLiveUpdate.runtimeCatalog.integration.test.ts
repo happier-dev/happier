@@ -494,13 +494,12 @@ describe('ApiSessionClient live account settings convergence', () => {
         }
 
         const { client: receiving } = createClient({
-            autonomousCheckInManagedDefaults: { teamDefaults: {
+            readManagedDefaults: async () => ({ teamDefaults: {
                 team: { settings: { automaticFixRounds: { maxRounds: 6 } } }, groups: {},
-            } },
+            } }),
         }, 'repair-receiver');
         let projectMaxRounds = 2;
         const { client: otherProject } = createClient({
-            autonomousCheckInManagedDefaults: { projectDefaults: { settings: { automaticFixRounds: { maxRounds: 2 } } } },
             readManagedDefaults: async () => ({ projectDefaults: { settings: { automaticFixRounds: { maxRounds: projectMaxRounds } } } }),
         }, 'repair-project');
         const { client: noChoices } = createClient({}, 'repair-default');
@@ -520,7 +519,7 @@ describe('ApiSessionClient live account settings convergence', () => {
         expect(await receiving.readCurrentAutomaticFixRounds()).toMatchObject({ status: 'unavailable' });
     });
 
-    it('uses the admitted Project check-in at a Follow wake, then the Member and Team as nearer choices are cleared', async () => {
+    it('uses the Project check-in, read once at the first Follow wake, then the Member and Team as nearer choices are cleared', async () => {
         const credentials = { token: 'fake-token', encryption: null } as const;
         readStoredCredentialsMock.mockResolvedValue(credentials);
         for (const [index, [personalProjectDefaults, memberChoice, expected]] of ([
@@ -531,29 +530,36 @@ describe('ApiSessionClient live account settings convergence', () => {
             const rawSettings = memberChoice ? { coordinationAutonomousCheckIn: { afterTurns: 2 } } : {};
             setActiveAccountSettingsSnapshot({ source: 'network', rawSettings, settings: accountSettingsParse(rawSettings),
                 settingsVersion: index + 1, loadedAtMs: index + 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials) });
+            const readManagedDefaults = vi.fn(async () => ({
+                personalProjectDefaults,
+                teamDefaults: { team: { settings: { coordinationAutonomousCheckIn: { afterTurns: 7 } } }, groups: {} },
+            })).mockRejectedValueOnce(new Error('Home unreachable'));
             const { client, sessionSocket } = createClient({
-                autonomousCheckInManagedDefaults: {
-                    personalProjectDefaults,
-                    teamDefaults: { team: { settings: { coordinationAutonomousCheckIn: { afterTurns: 7 } } }, groups: {} },
-                },
+                readManagedDefaults,
                 getServerFeaturesSnapshot: () => ({ status: 'ready', features: FeaturesResponseSchema.parse({
                     features: { sessions: { enabled: true, autonomousExchange: { enabled: true } } }, capabilities: {},
                 }) }),
             });
+            let wakes = 0;
             sessionSocket.emitWithAck.mockImplementation(async (event: string, payload: unknown) => {
                 if (event !== SESSION_FOLLOW_OBSERVE_PENDING_EVENT_V1) throw new Error(`Unexpected event ${event}`);
                 const request = SessionFollowObservePendingRequestV1Schema.parse(payload);
-                expect(request.wakeAdmission?.autonomousCheckIn).toEqual(expected);
+                expect(request.wakeAdmission?.autonomousCheckIn).toEqual(wakes === 0 ? undefined : expected);
                 return { ok: true, v: 1, sessionId: request.sessionId, publisherGeneration: '1',
                     currentSourceSessionIds: ['source'], observations: [],
                     wakeAdmission: { status: 'allowed', originatingDiscussion: null } };
             });
             const frontier = { transcriptSeq: 0, readyEventSeq: 0, agentStateVersion: 0, turn: null };
-            expect(await client.observePendingSessionFollow({ wakeAdmission: {
-                eventLocalId: 'session-follow-wake:project',
-                observations: [{ sourceSessionId: 'source', relation: 'follower', policy: { preset: 'everything' },
-                    expected: frontier, consumed: { ...frontier, transcriptSeq: 1 } }],
-            } })).toMatchObject({ wakeAdmission: { status: 'allowed' } });
+            expect(readManagedDefaults).not.toHaveBeenCalled();
+            // A failed read holds only its own wake; a successful one serves every later wake.
+            for (; wakes < 3; wakes++) {
+                expect(await client.observePendingSessionFollow({ wakeAdmission: {
+                    eventLocalId: `session-follow-wake:project-${wakes}`,
+                    observations: [{ sourceSessionId: 'source', relation: 'follower', policy: { preset: 'everything' },
+                        expected: frontier, consumed: { ...frontier, transcriptSeq: 1 } }],
+                } })).toMatchObject({ wakeAdmission: { status: 'allowed' } });
+            }
+            expect(readManagedDefaults).toHaveBeenCalledTimes(2);
         }
     });
 

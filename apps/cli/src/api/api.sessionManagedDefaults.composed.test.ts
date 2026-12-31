@@ -54,6 +54,9 @@ it('finds the shared Project and Team of a running Session whose Home this compu
       metadataLayoutVersion: 1, metadata: { v: 1, machineId: 'machine', path: '/repo' }, agentState: null }),
     { durableMutationDeliveryInitiallyActive: false });
 
+    await new Promise(resolve => setImmediate(resolve));
+    // Starting the Session reads nothing for these choices; the first use does.
+    expect(vi.mocked(axios.get).mock.calls.filter(([url]) => String(url).endsWith('/v1/account/encryption'))).toHaveLength(0);
     expect(await client.readCurrentManagedDefaults()).toMatchObject({
       primaryTeamId: 'team',
       projectDefaults: { settings: { coordinationHelperQuietReport: { afterMinutes: 2 } } },

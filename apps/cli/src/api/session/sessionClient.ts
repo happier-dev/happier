@@ -687,9 +687,9 @@ export type ApiSessionClientOptions = Readonly<{
     getSimulatorPreviewRoutes?: (() => SimulatorPreviewRoutes | null) | null;
     getPeerMediationObservabilityRuntimeActionContext?: (() => DaemonPeerMediationObservabilityRuntimeActionContext | null) | null;
     getServerFeaturesSnapshot?: (() => CliServerFeaturesSnapshot | undefined) | null;
-    /** C3's captured-Account settings reader: undefined inherits; null is unavailable. */
-    autonomousCheckInManagedDefaults?: ManagedSessionDefaultsContext | Promise<ManagedSessionDefaultsContext | null>;
+    /** What this Session's Project, Team and Home choose, read when something needs it. */
     readManagedDefaults?: () => Promise<ManagedSessionDefaultsContext | undefined>;
+    /** `undefined`: the Discussion has no choice of its own; `null`: it can't be read. */
     readDiscussionAutonomousCheckIn?: (origin: DiscussionAddressV1) => Promise<Readonly<{ afterTurns: number | null }> | undefined | null>;
     createCapabilitiesApiClient?: NonNullable<
         Parameters<typeof registerSessionClientRuntimeHandlers>[0]
@@ -746,7 +746,7 @@ export class ApiSessionClient extends EventEmitter {
     private readonly metadataAuthorityKind: SessionMetadataAuthority['kind'];
     private readonly runtimePrincipalAccountId: string | null;
     private readonly ownerCredentials: StoredCredentials | null;
-    private readonly autonomousCheckInManagedDefaults: ApiSessionClientOptions['autonomousCheckInManagedDefaults'];
+    private autonomousCheckInDefaults: Promise<ManagedSessionDefaultsContext | null | undefined> | undefined;
     private readonly readManagedDefaults: ApiSessionClientOptions['readManagedDefaults'];
     private readonly readDiscussionAutonomousCheckIn: ApiSessionClientOptions['readDiscussionAutonomousCheckIn'];
     private readonly transport: SessionClientTransport;
@@ -1606,7 +1606,6 @@ export class ApiSessionClient extends EventEmitter {
             this.readInjectedOwnerCredentials = metadataAuthority.kind === 'owner'
                 ? metadataAuthority.readCurrentCredentials ?? null
                 : null;
-            this.autonomousCheckInManagedDefaults = options.autonomousCheckInManagedDefaults;
             this.readManagedDefaults = options.readManagedDefaults;
             this.readDiscussionAutonomousCheckIn = options.readDiscussionAutonomousCheckIn;
             this.getAccountEncryptionCurrentness = options.getAccountEncryptionCurrentness
@@ -3550,6 +3549,14 @@ export class ApiSessionClient extends EventEmitter {
         }
     }
 
+    /** Read at the first wake that asks and kept for the later ones; a failed read is tried again at the next. */
+    private readAutonomousCheckInDefaults(): Promise<ManagedSessionDefaultsContext | null | undefined> {
+        return this.autonomousCheckInDefaults ??= this.readCurrentManagedDefaults().catch(() => {
+            this.autonomousCheckInDefaults = undefined;
+            return null;
+        });
+    }
+
     private async readCurrentSessionLeveledSetting<Id extends LeveledSettingIdV1>(
         id: Id,
         options: Readonly<{
@@ -3559,7 +3566,7 @@ export class ApiSessionClient extends EventEmitter {
         }> = {},
     ): Promise<LeveledSettingDecisionV1<LeveledSettingValueV1<Id>> | null> {
         if (!this.hasOwnerMetadataAuthority()) return null;
-        const defaults = await (options.readDefaults ? options.readDefaults() : this.autonomousCheckInManagedDefaults);
+        const defaults = await (options.readDefaults ? options.readDefaults() : this.readAutonomousCheckInDefaults());
         if (defaults === null || this.closed) return null;
         const choose = (settings: LeveledSettingChoicesV1 | undefined, nearer: readonly LeveledSettingNearerLayerV1[] | undefined) =>
             resolveLeveledSettingV1({ ...defaults, id, memberDefaults: { ...defaults?.memberDefaults, settings }, nearer });
