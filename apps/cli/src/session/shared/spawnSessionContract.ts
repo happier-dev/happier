@@ -1,4 +1,5 @@
 import type { AcpCatalogUnavailableError } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
+import { type RoleWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/roleWorkspaceWritesV1';
 import type { LaunchProfileRevisionV1 } from '@happier-dev/protocol/profiles/launchProfileRevisionV1';
 import type { SessionMessageCollectBirthV1 } from '@happier-dev/protocol/teams/leveledSettingsV1';
 import { z } from 'zod/mini';
@@ -139,7 +140,7 @@ export interface SpawnSessionOptions extends SessionCreateOriginFieldsV1 {
   startSettingsApplied?: import('@happier-dev/protocol/sessions/creation/sessionStartProvenanceV1').SessionStartSettingsV1;
   authoringOrigin?: import('@happier-dev/protocol/plugins/ui').PluginUiNewSessionSeedOriginV1;
   /** Authored Session ceiling, committed before the native runner opens. */
-  workspaceWrites?: 'allow' | 'deny';
+  workspaceWrites?: RoleWorkspaceWritesV1;
   nativeSandbox?: 'on' | 'off';
   /** Original cold-start operation, retained only until native Session open. Never serialized. */
   projectSetupOperation?: import('@/workspaces/projectSetup/projectSetupExecution').ProjectSetupOperationContext;

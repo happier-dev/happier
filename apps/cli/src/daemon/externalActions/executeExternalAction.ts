@@ -1,5 +1,6 @@
 import { continueAfterSocketRpcCallerAbort } from '@happier-dev/protocol/rpc/errorIdentity';
 import { readHostedArtifactPublicationSessionV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { resolveWorkspaceWritesV1 } from '@happier-dev/protocol';
 import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { createExternalActionContinuationCipherV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { retainRequestPluginCollectionQuery } from '@/daemon/sessionEncryption/requesterAccountActionContext';
@@ -1876,6 +1877,10 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     ? invocation?.requesterPolicy
     : controllerInvocation?.requesterPolicy && getActionSpec(actionId.data).originalExecution?.requesterCredentials === 'none'
       ? controllerInvocation.requesterPolicy : undefined;
+  const workflowSessionLeaf = admittedAuthorization
+    ? projectExternalActionWorkflowSessionLeafContextV1(admittedAuthorization) : undefined;
+  const workspaceWrites = resolveWorkspaceWritesV1(invocation?.workspaceWrites, workflowSessionLeaf?.workspaceWrites,
+    sessionActionOrigin?.workspaceWrites);
   let context: RpcActionExecutorContext = {
     ...(reservedDiscussionParticipantLaunch ? { reservedDiscussionParticipantLaunch } : {}),
     ...(keptReviewSession && root ? { openRequesterSessionHere: async (sessionId, signal) =>
@@ -1960,7 +1965,6 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
       ...(!envelope.data.managedCreationCodec && invocation.presentUserConfirmation
         ? { presentUserConfirmation: invocation.presentUserConfirmation } : {}),
       ...(invocation.callerInputConstraints ? { callerInputConstraints: invocation.callerInputConstraints } : {}),
-      ...(invocation.workspaceWrites ? { workspaceWrites: invocation.workspaceWrites } : {}),
       ...(ownInvocation?.defaultSessionId ? { defaultSessionId: ownInvocation.defaultSessionId } : {}),
       ...(sessionCreationDefaults ? { sessionCreationDefaults } : {}),
       ...(actionId.data === SESSION_SPAWN_NEW_ACTION_ID_V1 && ownInvocation?.admittedSessionBirthSettings
@@ -1973,7 +1977,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     ...(admittedSessionCollectorPolicy
       ? { externalRequesterPolicy: admittedSessionCollectorPolicy }
       : requesterPolicy ? { externalRequesterPolicy: requesterPolicy } : {}),
-    ...(admittedAuthorization ? projectExternalActionWorkflowSessionLeafContextV1(admittedAuthorization) : {}),
+    ...workflowSessionLeaf,
     ...(actionId.data === 'session.handoff' && admittedAuthorization?.binding.handoffAdmission?.recap
         && !admittedAuthorization.binding.handoffContinuation && !admittedAuthorization.binding.handoffPreflight
         && admittedAuthorization.binding.custodianAccountId === admittedAuthorization.binding.accountId
@@ -1986,6 +1990,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
           },
         } : {}),
     ...(sessionActionOrigin ? projectSessionActionOriginContextV1(sessionActionOrigin) : {}),
+    ...(workspaceWrites === undefined ? {} : { workspaceWrites }),
     ...(registryThemeContent ? { registryThemeContent } : {}),
     ...(serviceDatabaseFinding && input.machineAdmission && input.machineAdmission.actorAccountId !== input.machineAdmission.custodianAccountId
       ? { serviceDatabaseFinding } : {}),

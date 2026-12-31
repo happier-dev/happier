@@ -1,4 +1,5 @@
 import { ConnectedServiceBindingsV2Schema, type ConnectedServiceBindingsV2 } from '../../connect/connectedServiceBindings.js';
+import { RoleWorkspaceWritesV1Schema } from '../../prompts/roles/roleWorkspaceWritesV1.js';
 import { ProviderDefaultModelSelectionsByAgentTargetKeyV1Schema } from '../../providers/selection/v1.js';
 import type { ActiveConnectedAccountPoolMemberV4, QualifiedConnectedAccountGroupRef } from '../../connect/qualifiedConnectedAccountsV4.js';
 import { createSharedPoolRunSignInRefusalV1, packWorkflowStartContentV1, resolveSharedPoolStartModelV1, type WorkflowRunSignInsV1 } from '../../workflows/workflowRunSignInsV1.js';
@@ -240,7 +241,7 @@ export const AdmittedRestrictedSessionRunStartV1Schema: z.ZodMiniType<AdmittedRe
   inheritsSessionAgent: z.optional(z.literal(true)),
   agentStartAdmission: z.strictObject({
     workDepth: SessionWorkDepthV1Schema,
-    workspaceWrites: z.optional(z.enum(['allow', 'deny'])),
+    workspaceWrites: z.optional(RoleWorkspaceWritesV1Schema),
   }),
 }));
 

@@ -1,3 +1,4 @@
+import { type RoleWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/roleWorkspaceWritesV1';
 import type { Metadata, PermissionMode } from '@/api/types';
 import type { AgentCompositionToolSelection } from '@/plugins/runtime/hooks/execution/dispatchAgentTurnHooks';
 import type {
@@ -9,7 +10,7 @@ import type { RoleSourceReader } from '@/session/roles/roleSources';
 import type { SessionSkillReadItemV1 } from '@happier-dev/protocol/prompts/library/skills/skillReadV1';
 import type { HappyMcpSessionClient } from '../startHappyServer';
 import type { bindHappierSessionTasks } from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionWorkState';
-type WorkspaceWritesPolicyPreparation = (workspaceWrites: 'allow' | 'deny', context: import('@happier-dev/protocol').ActionExecutorContext) => Promise<Readonly<{ ok: true }> | Readonly<{ ok: false; errorCode: string }>>;
+type WorkspaceWritesPolicyPreparation = (workspaceWrites: RoleWorkspaceWritesV1, context: import('@happier-dev/protocol').ActionExecutorContext) => Promise<Readonly<{ ok: true }> | Readonly<{ ok: false; errorCode: string }>>;
 
 export type RunnerMcpSessionContextAccessors = Readonly<{
   sessionWakeControl?: import('@happier-dev/protocol').ActionExecutorDeps['sessionWakeControl'];
@@ -23,7 +24,7 @@ export type RunnerMcpSessionContextAccessors = Readonly<{
   readAdmittedSkill?: HappyMcpSessionClient['readAdmittedSkill'];
   getCurrentResolvedRoles?: () => ResolvedRolesSnapshotV1;
   readRoleSources?: RoleSourceReader;
-  getCurrentWorkspaceWrites?: () => 'allow' | 'deny' | undefined;
+  getCurrentWorkspaceWrites?: () => RoleWorkspaceWritesV1 | undefined;
   applySessionPlanConfinement?: (modeId: string) => Promise<boolean | (() => void)>;
   prepareSessionPlanContinuation?: () => (() => void) | undefined;
   prepareWorkspaceWritesPolicy?: WorkspaceWritesPolicyPreparation;
@@ -54,7 +55,7 @@ export type RunnerMcpSessionWithContext<TSession> = TSession & {
   readAdmittedSkill?: RunnerMcpSessionContextAccessors['readAdmittedSkill'];
   getCurrentResolvedRoles?: () => ResolvedRolesSnapshotV1;
   readRoleSources?: RoleSourceReader;
-  getCurrentWorkspaceWrites?: () => 'allow' | 'deny' | undefined;
+  getCurrentWorkspaceWrites?: () => RoleWorkspaceWritesV1 | undefined;
   applySessionPlanConfinement?: RunnerMcpSessionContextAccessors['applySessionPlanConfinement'];
   prepareSessionPlanContinuation?: RunnerMcpSessionContextAccessors['prepareSessionPlanContinuation'];
 

@@ -731,9 +731,11 @@ describe('createExecutionRunRpcActionExecutor', () => {
       ...AGENT_EXECUTION_RUN_START_REQUEST,
       sessionId: null,
       localInputId: 'workflow-input-1',
-    }, { workflowObservationSink })).resolves.toMatchObject({ runId: 'run_detached_1' });
+      workspaceWrites: 'ask',
+    }, { workflowObservationSink, workspaceWrites: 'deny' })).resolves.toMatchObject({ runId: 'run_detached_1' });
     expect(start).toHaveBeenCalledWith(expect.objectContaining({
       localInputId: 'workflow-input-1',
+      workspaceWrites: 'deny',
       workflowObservationSink,
     }), undefined);
   });

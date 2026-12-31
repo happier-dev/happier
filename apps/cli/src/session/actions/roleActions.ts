@@ -1,3 +1,4 @@
+import { readWorkspaceWritesTighteningV1, resolveWorkspaceWritesV1, type RoleWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/roleWorkspaceWritesV1';
 import { randomUUID } from 'node:crypto';
 import { createAccountRoleActionExecutorV1, prepareSessionCrewRowMetadataEditV1, RoleActionRefusalV1 } from '@happier-dev/protocol/prompts/roles/accountRoleActions';
 import { RoleActionInputSchemasV1 } from '@happier-dev/protocol/prompts/roles/roleActionsV1';
@@ -16,7 +17,7 @@ import { applySessionRoleEditToMetadata, SessionRoleEditSchema } from '@happier-
 type RoleArtifactStore = Pick<ReturnType<typeof createAccountArtifactStore>,
   'read' | 'list' | 'create' | 'update' | 'delete' | 'accessGrants'>;
 export type RoleWorkspaceWritesPolicyPreparer = (
-  workspaceWrites: 'allow' | 'deny', context: ActionExecutorContext,
+  workspaceWrites: RoleWorkspaceWritesV1, context: ActionExecutorContext,
 ) => Promise<Readonly<{ ok: true }> | Readonly<{ ok: false; errorCode: string }>>;
 
 function refuse(code: string): never {
@@ -180,25 +181,24 @@ export function createRoleActionExecutor(params: Readonly<{
         if (!selection.ok) refuse(selection.refusal.code);
         const previousWorkspaceWrites = readSessionWorkspaceWritesV1(metadata, { roleSourceInventory: inventory, settingsOverrides });
         // The target's latest policy and the caller's ceiling both remain monotone.
-        if (context.authority !== 'present_user' && selection.selection.workspaceWrites === 'allow'
-          && (context.workspaceWrites === 'deny' || previousWorkspaceWrites === 'deny')) refuse('role_policy_denied');
+        if (context.authority !== 'present_user' && resolveWorkspaceWritesV1(context.workspaceWrites, previousWorkspaceWrites, selection.selection.workspaceWrites) !== selection.selection.workspaceWrites) refuse('role_policy_denied');
         context.signal?.throwIfAborted();
         return { workspaceWrites: selection.selection.workspaceWrites, previousWorkspaceWrites };
       };
       let candidate = readCandidate();
-      let preparedDeny = false;
+      const preparedWorkspaceWrites = readWorkspaceWritesTighteningV1(candidate.workspaceWrites, candidate.previousWorkspaceWrites);
       // Relaxation is synchronized from accepted owner metadata, never before enqueue.
-      if (candidate.workspaceWrites === 'deny' && candidate.previousWorkspaceWrites !== 'deny' && params.prepareWorkspaceWritesPolicy) {
-        const prepared = await params.prepareWorkspaceWritesPolicy('deny', context);
+      if (preparedWorkspaceWrites && params.prepareWorkspaceWritesPolicy) {
+        const prepared = await params.prepareWorkspaceWritesPolicy(preparedWorkspaceWrites, context);
         if (!prepared.ok) refuse(prepared.errorCode);
-        preparedDeny = true;
-      } else if (candidate.workspaceWrites === 'deny' && candidate.previousWorkspaceWrites !== 'deny') refuse('role_policy_unenforceable');
+      } else if (preparedWorkspaceWrites) refuse('role_policy_unenforceable');
       await params.beforeSessionMutation?.(context, request.sessionId);
       candidate = readCandidate();
       // A concurrent edit may make the requested selection newly require native deny.
-      if (!preparedDeny && candidate.workspaceWrites === 'deny' && candidate.previousWorkspaceWrites !== 'deny') {
+      const nextWorkspaceWrites = readWorkspaceWritesTighteningV1(candidate.workspaceWrites, candidate.previousWorkspaceWrites);
+      if (nextWorkspaceWrites && nextWorkspaceWrites !== preparedWorkspaceWrites) {
         if (!params.prepareWorkspaceWritesPolicy) refuse('role_policy_unenforceable');
-        const prepared = await params.prepareWorkspaceWritesPolicy('deny', context);
+        const prepared = await params.prepareWorkspaceWritesPolicy(nextWorkspaceWrites, context);
         if (!prepared.ok) refuse(prepared.errorCode);
         await params.beforeSessionMutation?.(context, request.sessionId);
         readCandidate();
@@ -247,9 +247,10 @@ export function createRoleActionExecutor(params: Readonly<{
         if (context.authority !== 'present_user' && 'roleId' in request) {
           const before = resolveRoleSelectionV1({ roleId: request.roleId, roleSourceInventory: inventory, settingsOverrides, sessionRoles: current });
           const after = resolveRoleSelectionV1({ roleId: request.roleId, roleSourceInventory: inventory, settingsOverrides, sessionRoles: configuration });
-          if (after.ok && after.selection.workspaceWrites === 'allow'
-            && (context.workspaceWrites === 'deny' || (before.ok && before.selection.workspaceWrites === 'deny'))) refuse('role_policy_denied');
-          if (before.ok && before.selection.workspaceWrites === 'deny' && !after.ok) refuse('role_policy_denied');
+          const nextWrites = after.ok ? after.selection.workspaceWrites : 'allow';
+          if (resolveWorkspaceWritesV1(context.workspaceWrites, before.ok ? before.selection.workspaceWrites : undefined, nextWrites) !== nextWrites) {
+            refuse('role_policy_denied');
+          }
         }
         // Reject malformed authoritative data before acknowledging a queued edit, not only at replay.
         const workspaceWrites = readSessionWorkspaceWritesV1(nextMetadata, layers);
@@ -258,19 +259,19 @@ export function createRoleActionExecutor(params: Readonly<{
         return { configuration, workspaceWrites, previousWorkspaceWrites };
       };
       let candidate = readCandidate();
-      let preparedDeny = false;
+      const preparedWorkspaceWrites = readWorkspaceWritesTighteningV1(candidate.workspaceWrites, candidate.previousWorkspaceWrites);
       // Tightening is safe before enqueue; relaxation waits for the durable owner
       // value to be observed by the host at its next prompt admission.
-      if (candidate.workspaceWrites === 'deny' && candidate.previousWorkspaceWrites !== 'deny' && params.prepareWorkspaceWritesPolicy) {
-        const prepared = await params.prepareWorkspaceWritesPolicy('deny', context);
+      if (preparedWorkspaceWrites && params.prepareWorkspaceWritesPolicy) {
+        const prepared = await params.prepareWorkspaceWritesPolicy(preparedWorkspaceWrites, context);
         if (!prepared.ok) refuse(prepared.errorCode);
-        preparedDeny = true;
-      } else if (candidate.workspaceWrites === 'deny' && candidate.previousWorkspaceWrites !== 'deny') refuse('role_policy_unenforceable');
+      } else if (preparedWorkspaceWrites) refuse('role_policy_unenforceable');
       await params.beforeSessionMutation?.(context, request.sessionId);
       candidate = readCandidate();
-      if (!preparedDeny && candidate.workspaceWrites === 'deny' && candidate.previousWorkspaceWrites !== 'deny') {
+      const nextWorkspaceWrites = readWorkspaceWritesTighteningV1(candidate.workspaceWrites, candidate.previousWorkspaceWrites);
+      if (nextWorkspaceWrites && nextWorkspaceWrites !== preparedWorkspaceWrites) {
         if (!params.prepareWorkspaceWritesPolicy) refuse('role_policy_unenforceable');
-        const prepared = await params.prepareWorkspaceWritesPolicy('deny', context);
+        const prepared = await params.prepareWorkspaceWritesPolicy(nextWorkspaceWrites, context);
         if (!prepared.ok) refuse(prepared.errorCode);
         await params.beforeSessionMutation?.(context, request.sessionId);
         candidate = readCandidate();

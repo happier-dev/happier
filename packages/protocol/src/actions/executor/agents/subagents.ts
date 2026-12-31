@@ -1,3 +1,4 @@
+import { resolveWorkspaceWritesV1 } from '../../../prompts/roles/roleWorkspaceWritesV1.js';
 import { SharedRunWorktreePlacementV1Schema, type SharedRunWorktreePlacementV1 } from '../../../execution/runs/startRequest.js';
 import { ExecutionRunStartResponseSchema } from '../../../execution/runs/responseSchemas.js';
 import { readRecord } from '../../../inputs/inputRecords.js';
@@ -249,7 +250,7 @@ export async function dispatchAgentsSubagents1(inv: Pick<CoreInvocation, 'action
                 { ...executionRunDispatchOpts,
                   ...(attachedTaskStart && index > 0 && actionRequestId
                     ? { actionRequestId: JSON.stringify([actionRequestId, index]) } : {}),
-                  ...(ctx.agentStartWorkDepth !== undefined ? { workDepth: ctx.agentStartWorkDepth, agentStartContext: ctx.agentStartContext, workspaceWrites: ctx.agentStartWorkspaceWrites, sessionAgentSpawnPolicyV1: ctx.sessionAgentSpawnPolicyV1 } : {}) }, ctx,
+                  ...(ctx.agentStartWorkDepth !== undefined ? { workDepth: ctx.agentStartWorkDepth, agentStartContext: ctx.agentStartContext, workspaceWrites: resolveWorkspaceWritesV1(executionRunDispatchOpts?.workspaceWrites, ctx.agentStartWorkspaceWrites), sessionAgentSpawnPolicyV1: ctx.sessionAgentSpawnPolicyV1 } : {}) }, ctx,
               );
           };
           let producerStart: ReturnType<typeof startOne> | undefined;

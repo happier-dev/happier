@@ -22,7 +22,7 @@ import {
   BROWSER_ANNOTATION_HOST_ACTION_IDS,
 } from './browser.js';
 import type { RuntimeActionSpecFamily } from './common.js';
-import { isBrowserVoiceActionIdV1, readBrowserVoiceActionBindingV1, type BrowserBridgeActionIdV1 } from '../actionIdsBrowser.js';
+import { BROWSER_HAR_SAVE_ACTION_ID_V1, isBrowserVoiceActionIdV1, readBrowserVoiceActionBindingV1, type BrowserBridgeActionIdV1 } from '../actionIdsBrowser.js';
 import {
   COMPUTER_RUNTIME_ACTION_INPUT_SCHEMAS,
   COMPUTER_RUNTIME_ACTION_OUTPUT_SCHEMAS,
@@ -217,6 +217,7 @@ function createRuntimeActionSpecFor<
     ...(typeof titleCopy === 'object' ? { titleKey: titleCopy.titleKey } : {}),
     ...(RUNTIME_ACTION_ORIGINAL_EXECUTION[actionId] ? { originalExecution: RUNTIME_ACTION_ORIGINAL_EXECUTION[actionId] } : {}),
     ...RUNTIME_ACTION_CONFIRMATION_FACTS[actionId],
+    ...(actionId === BROWSER_HAR_SAVE_ACTION_ID_V1 ? { workspaceWrite: true } : {}),
     description: executorReal ? humanDescription : RUNTIME_ACTION_PROJECTION_CONTRACT_DESCRIPTION,
     safety: RUNTIME_DANGER_ACTION_IDS.has(actionId) ? 'danger' : 'safe',
     placements: [],

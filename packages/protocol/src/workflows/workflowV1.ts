@@ -1,3 +1,4 @@
+import { RoleWorkspaceWritesV1Schema } from '../prompts/roles/roleWorkspaceWritesV1.js';
 import { HomeViewCheckBindingV1Schema, type HomeViewCheckBindingV1 } from '../dataViews/homeViewCheckV1.js';
 import { WorkflowStarterOriginV1Schema, type WorkflowStarterOriginV1 } from './workflowStarterOriginV1.js';
 import { BrowserOpenViewCommandV1Schema } from '../browser/control/v1.js';
@@ -268,7 +269,7 @@ export type WorkflowStepExecutionSelection = z.infer<typeof WorkflowStepExecutio
 
 /** A frozen launch choice, carried by accepted leaves and their retained runtime selection. */
 export const WorkflowAcceptedStepExecutionSelectionV1Schema = lazyZodSchema(() => z.extend(z.omit(WorkflowStepExecutionSelectionSchema, { settings: true }), {
-  workspaceWrites: z.optional(z.literal('deny')),
+  workspaceWrites: z.optional(RoleWorkspaceWritesV1Schema),
   helperQuietReport: z.optional(AcceptedHelperQuietReportV1Schema),
   profileRevision: z.optional(LaunchProfileRevisionV1Schema),
   sessionMessageCollect: z.optional(AcceptedSessionMessageCollectV1Schema),

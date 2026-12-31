@@ -1,4 +1,5 @@
 import type { AccountSettings } from '../../account/settings/accountSettings.js';
+import { resolveWorkspaceWritesV1 } from '../../prompts/roles/roleWorkspaceWritesV1.js';
 import type { ProjectSessionDefaultsV1 } from '../../projects/projectSessionDefaultsV1.js';
 import { BackendTargetKeyV2Schema, buildBackendTargetKeyV2, parseBackendTargetKeyV2, type BackendTargetKeyV2 } from '../../backends/targets/backendTargetRefV2.js';
 import type { AgentExecutionTargetV1 } from '../../agents/executionTargetV1.js';
@@ -224,8 +225,10 @@ export function prepareSessionStartV1(input: ResolveSessionStartV1Input) {
   if (input.role?.ok === false) return input.role;
   const role = input.role?.selection;
   // A workspace ceiling travels even before the receiving Machine chooses an Agent.
-  const workspaceWrites = [composer.configuration, preset?.configuration, row?.configuration]
-    .some(configuration => configuration?.workspaceWrites === 'deny') ? 'deny' as const : undefined;
+  const writeCeiling = resolveWorkspaceWritesV1(
+    role?.workspaceWrites, composer.configuration?.workspaceWrites, preset?.configuration?.workspaceWrites, row?.configuration?.workspaceWrites,
+  );
+  const workspaceWrites = writeCeiling === 'allow' ? undefined : writeCeiling;
   const setupTargetKey = (setup: Setup | undefined) => {
     const target = setup && getProfileDefaultBackendTarget(setup);
     return target ? buildBackendTargetKeyV2(target) : undefined;

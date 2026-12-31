@@ -1,3 +1,4 @@
+import { roleInstructionsFromTextV1 } from '../prompts/roles/roleInstructionsV1.js';
 import { describe, expect, it, vi } from 'vitest';
 
 import { createActionExecutor as createCoreActionExecutor, type ActionExecutorDeps } from './actionExecutor';
@@ -1756,11 +1757,13 @@ describe('createActionExecutor (review.start)', () => {
   });
   it('stamps one fresh group on every engine Run, including detached Workflow fanout', async () => {
     const starts: Array<Record<string, unknown>> = [];
+    const limits: unknown[] = [];
     const records = createInMemoryReviewRecordPortV1();
     const reviewRound = await admitNativeReviewRound(records);
     const executor = createActionExecutor({ reviewRecords: () => records,
-      executionRunStart: async (_sessionId, input) => {
+      executionRunStart: async (_sessionId, input, options) => {
         starts.push(input);
+        limits.push(options?.workspaceWrites);
         return { runId: `run-${starts.length}`, callId: `call-${starts.length}`, sidechainId: `call-${starts.length}` };
       },
       executionRunCheckProtocolV2: async () => ({ ok: true }),
@@ -1768,13 +1771,30 @@ describe('createActionExecutor (review.start)', () => {
     } as ActionExecutorDeps);
     const input = { reviewers: [{ kind: 'engine', engineId: 'codex' }, { kind: 'engine', engineId: 'claude' }], reviewRound, comparisonId, instructions: 'Review.', display: { groupId: 'caller-forged' } };
     await executor.execute('review.start', { ...input, sessionId: 's1' }, { surface: 'ui' });
-    await executor.execute('review.start', { ...input, reviewRound: await admitNativeReviewRound(records, 'other-native-review') }, {
+    await executor.execute('review.start', { ...input, reviewers: [
+      { kind: 'engine', engineId: 'codex', roleId: 'strict' }, { kind: 'engine', engineId: 'claude' },
+    ], reviewRound: await admitNativeReviewRound(records, 'other-native-review') }, {
       surface: 'agent', defaultSessionId: 'origin-session', executionRunTargetMachineId: 'machine-1',
-      agentStartContext: workflowStartContext,
+      executionRunWorkflowRunId: 'workflow-1', agentStartWorkDepth: 1,
+      agentStartContext: { ...workflowStartContext, callerLimits: { workspaceWrites: 'ask' },
+        roles: { strict: { roleId: 'strict', name: 'Strict reviewer', instructions: roleInstructionsFromTextV1('Read only'),
+          runsAs: { kind: 'background_run', intent: 'review' }, workspaceWrites: 'deny', secondOpinion: 'off', enabled: true } } },
       externalActionTarget: { kind: 'machine', machineId: 'machine-1', project: { machineId: 'machine-1', directory: '/repo' } },
       actionCaller: { kind: 'workflowRun', runId: 'workflow-1', authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'read-only' } },
     });
     expect(starts).toHaveLength(4);
+    expect(limits.slice(2)).toEqual(['deny', 'ask']);
+    await executor.execute('review.start', {
+      ...input, reviewers: [{ kind: 'engine', engineId: 'claude', workspaceWrites: 'deny' }],
+      reviewRound: await admitNativeReviewRound(records, 'explicit-read-only'),
+    }, {
+      surface: 'agent', defaultSessionId: 'origin-session', executionRunTargetMachineId: 'machine-1',
+      executionRunWorkflowRunId: 'workflow-1', agentStartWorkDepth: 1, agentStartContext: workflowStartContext,
+      reviewReviewerLaunchInputs: { 0: { workspaceWrites: 'ask' } },
+      externalActionTarget: { kind: 'machine', machineId: 'machine-1', project: { machineId: 'machine-1', directory: '/repo' } },
+      actionCaller: { kind: 'workflowRun', runId: 'workflow-1', authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'read-only' } },
+    });
+    expect(limits).toEqual([undefined, undefined, 'deny', 'ask', 'deny']);
     const groups = starts.map((start) => (start.display as { groupId?: string } | undefined)?.groupId);
     expect(groups[0]).toEqual(expect.any(String));
     expect(groups[0]).not.toBe('caller-forged');

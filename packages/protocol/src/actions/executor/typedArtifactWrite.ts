@@ -1,3 +1,4 @@
+import { resolveWorkspaceWritesV1 } from '../../prompts/roles/roleWorkspaceWritesV1.js';
 import { ArtifactActionInputSchemasV1, ArtifactActionOutputSchemasV1 } from '../../artifacts/artifactActionsV1.js';
 import { getArtifactKindPolicyV1 } from '../../artifacts/artifactSharingV1.js';
 import { RoleActionInputSchemasV1, RoleActionOutputSchemasV1 } from '../../prompts/roles/roleActionsV1.js';
@@ -42,10 +43,11 @@ async function widensRoleV1(actionId: string, input: unknown, context: ActionExe
   const update = RoleActionInputSchemasV1[actionId].safeParse(input);
   if (!update.success) return false;
   if (update.data.role.automations?.length) return true;
-  if (update.data.role.workspaceWrites !== 'allow' || !roleActionExecute) return false;
+  if (!roleActionExecute) return false;
+  const requestedWrites = update.data.role.workspaceWrites ?? 'allow';
   try {
     const saved = RoleActionOutputSchemasV1['roles.get'].safeParse(await roleActionExecute({ actionId: 'roles.get', input: { roleId: update.data.roleId }, context }));
-    return saved.data?.role.workspaceWrites !== 'allow';
+    return !saved.data || resolveWorkspaceWritesV1(requestedWrites, saved.data.role.workspaceWrites) !== requestedWrites;
   } catch { return true; } // The writer refuses a Role it can't open with its own reason.
 }
 

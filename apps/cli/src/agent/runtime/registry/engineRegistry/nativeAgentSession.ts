@@ -1,3 +1,4 @@
+import type { RoleWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/roleWorkspaceWritesV1';
 import { SESSION_CAPABILITY_NOTICE_SIDECAR_KEY } from '@happier-dev/protocol/sessions/messages/sessionCapabilityNoticeV1';
 import { PROJECT_SETUP_LEFT_OUT_NOTICE } from '@/workspaces/projectSetup/projectAgentNativeLaunch';
 import { readNativeForkCopiedHistoryBeforeMs } from '@happier-dev/protocol/sessions/metadata/sessionForkV1';
@@ -1259,7 +1260,7 @@ async function buildNativeAgentSessionOpenInputs(
     metadata: Readonly<Record<string, unknown>>,
     providerBindingHandoff: ProviderBindingLaunchHandoffV1 | undefined,
     hostPermissionMode: string,
-    getWorkspaceWrites: (() => 'allow' | 'deny' | undefined) | undefined,
+    getWorkspaceWrites: (() => RoleWorkspaceWritesV1 | undefined) | undefined,
     buildOptions: Readonly<{
         agent: EngineResolutionAgent;
         runtimeDescriptorV1: AgentSessionOpenRequest['runtimeDescriptorV1'];

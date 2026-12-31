@@ -1,3 +1,4 @@
+import { resolveWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/roleWorkspaceWritesV1';
 import { randomUUID } from 'node:crypto';
 import type { AgentConversationOpener, AgentLaunchEnvironment, AgentRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
 import { buildActionExecutorContextForRpc } from '@/rpc/handlers/_actionDispatchAdapter';
@@ -105,7 +106,7 @@ export function resolveSessionOwnedRunToolPolicy(params: Readonly<{
         permissionMode: options.permissionMode,
         cwd: options.cwd,
         backendId: params.agentId,
-        workspaceWrites: readSessionWorkspaceWritesV1(params.parentMetadata) === 'deny' ? 'deny' : options.workspaceWrites,
+        workspaceWrites: resolveWorkspaceWritesV1(readSessionWorkspaceWritesV1(params.parentMetadata), options.workspaceWrites),
         allowedTools: options.start?.allowedTools,
         unlistedTools: options.start?.unlistedTools,
         ...(Object.hasOwn(options, 'causalPermissionAuthority') ? { causalPermissionAuthority: options.causalPermissionAuthority } : {}),

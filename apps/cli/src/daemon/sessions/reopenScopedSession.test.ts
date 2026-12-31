@@ -444,6 +444,11 @@ describe('reopening a stopped Session of another person', () => {
     expect(metadata).toHaveProperty('tellLeadWhenQuietAfterMs', birthSettings.tellLeadWhenQuietAfterMs);
   });
 
+  it('keeps a stricter refreshed workspace limit when reopening a guest Session', () => {
+    const reopened = keepSessionStartLimits({ workspaceWrites: 'ask' }, { workspaceWrites: 'deny', work: {} });
+    expect(reopened.workspaceWrites).toBe('deny');
+  });
+
   it('reopens for input returned before dispatch when its runner ended', async () => {
     await stopGuestSession();
     answer = () => detail({});

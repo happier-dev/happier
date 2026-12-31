@@ -1,3 +1,4 @@
+import { resolveWorkspaceWritesV1 } from '../../../prompts/roles/roleWorkspaceWritesV1.js';
 import { isWindowsAbsoluteWorkspacePathV1 } from '../../../workspaces/readWorkspacePathSpellingV1.js';
 import { groupReviewImplementationFindingsV1 } from '../../../workflows/builtins/implementReviewFindings.js';
 import { isActionFamilyId } from '../actionFamilies.js';
@@ -58,6 +59,7 @@ import type { JsonObject } from '../../../json/strictJsonValue.js';
 import { reviewStartExecutionRunCompletion } from '../../specs/executionRunCompletion.js';
 import { readReviewReviewerIdentitiesV1 } from './readReviewerIdentities.js';
 import { readReviewEngineRunSelectionV1 } from './engineRunSelection.js';
+import { readAdmittedAgentStartV1 } from '../agentStartAdmission.js';
 import { takeReviewSessionSetupV1 } from './sessionSetup.js';
 import { readReviewStartEngineInventoryV1, selectReviewEngineItemV1, type ReviewEngineAdmissionV1 } from './engineAdmission.js';
 
@@ -984,13 +986,20 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
         if (!deps.reviewEnginesList) return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
         const engineSelections = reviewInput.reviewers.flatMap((selection, index) => selection.kind === 'engine'
           ? [{ selection, index, reviewerId: reviewInput.reviewReviewerId ?? reviewReviewerIdForSelectionV1(index) }] : []);
+        const workflowRoles = ctx.actionCaller?.kind === 'workflowRun'
+          && readAdmittedAgentStartV1(actionId, ctx, readRecord(reviewInput))
+          ? ctx.agentStartContext?.roles : undefined;
         const admittedEngineSelections = [];
         for (const entry of engineSelections) {
           const hostLaunch = ctx.reviewReviewerLaunchInputs?.[entry.index];
           const sessionConfigOptionOverrides = mergeReviewSessionConfigOptionsV1(
             reviewInput.sessionConfigOptionOverrides, entry.selection.sessionConfigOptionOverrides,
           );
-          const engineInput = { ...reviewInput, ...entry.selection, sessionConfigOptionOverrides, ...hostLaunch, intent: hostLaunch?.intent };
+          const roleId = hostLaunch?.roleId ?? entry.selection.roleId ?? reviewInput.roleId;
+          const workflowRoleWrites = typeof roleId === 'string' ? workflowRoles?.[roleId]?.workspaceWrites : undefined;
+          const workspaceWrites = resolveWorkspaceWritesV1(entry.selection.workspaceWrites, hostLaunch?.workspaceWrites, workflowRoleWrites);
+          const engineInput = { ...reviewInput, ...entry.selection, sessionConfigOptionOverrides, ...hostLaunch,
+            intent: hostLaunch?.intent, workspaceWrites };
           const runSelection = readReviewEngineRunSelectionV1(entry.selection.engineId, engineInput);
           if (!runSelection || (engineInput.teamCredentialSessionBindingConsent
             && engineInput.teamCredentialSessionBindingConsent.sessionId !== sessionId)) {
@@ -1205,7 +1214,9 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
               },
               {
                 ...reviewLaunchOptions,
-                ...(ctx.agentStartWorkDepth !== undefined ? { workDepth: ctx.agentStartWorkDepth, agentStartContext: ctx.agentStartContext, workspaceWrites: ctx.agentStartWorkspaceWrites, sessionAgentSpawnPolicyV1: ctx.sessionAgentSpawnPolicyV1 } : {}),
+                workspaceWrites: resolveWorkspaceWritesV1(reviewLaunchOptions?.workspaceWrites, ctx.agentStartWorkspaceWrites,
+                  engineInput.workspaceWrites, ctx.agentStartContext?.callerLimits?.workspaceWrites),
+                ...(ctx.agentStartWorkDepth !== undefined ? { workDepth: ctx.agentStartWorkDepth, agentStartContext: ctx.agentStartContext, sessionAgentSpawnPolicyV1: ctx.sessionAgentSpawnPolicyV1 } : {}),
               }, reviewContext,
             );
           },

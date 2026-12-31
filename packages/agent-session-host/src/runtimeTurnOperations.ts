@@ -1,3 +1,4 @@
+import { type RoleWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/roleWorkspaceWritesV1';
 import type {
   AgentRuntimeFacetsV1,
   AgentSessionRuntimeEvent,
@@ -69,7 +70,7 @@ export type RuntimeTurnConfigUpdate = Readonly<{
   providerBinding?: AgentSessionProviderBinding;
   permissionMode?: string | null;
   /** Host-resolved role ceiling, independent of permission intent. */
-  workspaceWrites?: 'allow' | 'deny';
+  workspaceWrites?: RoleWorkspaceWritesV1;
   configOption?: Readonly<{
     id: string;
     value: string | number | boolean | null;

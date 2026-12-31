@@ -1,3 +1,4 @@
+import { type RoleWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/roleWorkspaceWritesV1';
 import type { PersonalSessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
 import type { AcpConfigOptionOverridesV1, ConnectedServiceBindingsV2, SecretReferenceOverlayV1, TeamCredentialProviderModelSelectionV1 } from '@happier-dev/protocol';
 import { readPersistedBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
@@ -26,7 +27,7 @@ import type { ExecutionRunAppliedParentSelection } from './runtime/openInputs';
  */
 export type ExecutionRunResumeBackendOptions = Readonly<{
   nativeSandbox?: NonNullable<ExecutionRunState['launch']>['nativeSandbox'];
-  workspaceWrites?: 'allow' | 'deny';
+  workspaceWrites?: RoleWorkspaceWritesV1;
   modelId?: string;
   runnerAgentTarget?: NonNullable<ExecutionRunState['launch']>['runnerAgentTarget'];
   modelSelectionSource?: 'explicit' | 'inherited';
@@ -71,7 +72,7 @@ export function resolveExecutionRunResumeBackendOptions(args: Readonly<{
     } } : {}),
     ...(launch?.runnerAgentTarget ? { runnerAgentTarget: launch.runnerAgentTarget } : {}),
     ...(launch?.nativeSandbox !== undefined ? { nativeSandbox: launch.nativeSandbox } : {}),
-    ...(run.workspaceWrites !== undefined ? { workspaceWrites: run.workspaceWrites === 'allow' ? 'allow' : 'deny' } : {}),
+    ...(run.workspaceWrites !== undefined ? { workspaceWrites: run.workspaceWrites } : {}),
     modelSelectionSource: launch?.modelSelectionSource
       ?? (launch?.selectionSource === 'explicit' ? 'explicit' : 'inherited'),
     ...(launch?.modelId ? { modelId: launch.modelId } : {}),

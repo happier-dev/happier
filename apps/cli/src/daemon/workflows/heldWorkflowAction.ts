@@ -1,12 +1,14 @@
 import { randomBytes } from 'node:crypto';
 
 import { APPROVAL_NOT_SUPPORTED_REASONS_V1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { invokeHostReviewedChildV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
 import { verifyAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { createWorkflowActionApprovalSigningInputV1, digestWorkflowActionApprovalInputV1, WorkflowActionApprovalFactsV1Schema } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 
 import type { AutomationAccountCurrentnessWitnessV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
 import type { ActionExecuteFailure, ActionExecutorContext, ActionPrepareResult } from '@happier-dev/protocol';
-import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
+import { getActionSpec, projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
+import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { doesRestrictedWorkflowStepNeedRequesterAccountV1 } from '@happier-dev/protocol/workflows/workflowRunLaunchProfilesV1';
 import { isPressedMachineSetupStepV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { ActionIdSchema, isReviewRecordStepActionIdV1, isScmActionIdV1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
@@ -151,7 +153,19 @@ export async function prepareWorkflowRunActionApproval({
       }
     }
     if (!valid) return { kind: 'settled', result: failed('approval_rejected') };
-    context = { ...context, bypassApprovals: true };
+    // Keep the signed answer tied to the recorded input. The executor matches the review against its parsed input.
+    const parsedInput = getActionSpec(actionId).inputSchema.safeParse(question.input);
+    const reviewInput = parsedInput.success ? projectNativeJsonValueForTransport(parsedInput.data) : question.input;
+    const admitted = await invokeHostReviewedChildV1({
+      parent: { actionId: 'workflow.run.invocations.complete_review', personDecision: true,
+        input: { runId, invocation: { recordId: answer.recordId } } },
+      child: { action: actionId, role: question.actionRecordId, input: reviewInput },
+      context, invocationServices: context.invocationServices, reviewAdmitted: true,
+      execute: async (_input, reviewedContext) => ({
+        kind: 'ready' as const, context: { ...reviewedContext, bypassApprovals: true },
+      }),
+    });
+    return 'ok' in admitted ? { kind: 'settled', result: admitted } : admitted;
   }
   return { kind: 'ready', context };
 }

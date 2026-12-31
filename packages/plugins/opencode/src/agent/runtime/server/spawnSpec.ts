@@ -1,3 +1,4 @@
+import { type RoleWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/roleWorkspaceWritesV1';
 import type { ManagedServiceSpec } from '@happier-dev/plugin-sdk/managed-services';
 import { AGENT_SESSION_MCP_CONTEXT_FILE_ENV, isWindowsSystemEnvKey, OPEN_CODE_STYLE_CONTINUE_AFTER_REJECT_CONFIG, resolveOpenCodeStylePermissions } from '@happier-dev/plugin-sdk/agents/runtime';
 import { OPEN_CODE_REQUEST_AUTH_PROVIDERS } from '../../auth/services/purposes.js';
@@ -109,7 +110,7 @@ export function buildOpenCodeManagedLaunchEnvironment(
   permissionMode: string | null | undefined,
   configParts: readonly OpenCodeConfigPart[] = [],
   additionalEnv?: Readonly<Record<string, string>>,
-  workspaceWrites?: 'allow' | 'deny',
+  workspaceWrites?: RoleWorkspaceWritesV1,
   policyConfigParts: readonly OpenCodeConfigPart[] = [],
 ): Readonly<Record<string, string>> {
   const { [OPENCODE_CONFIG_CONTENT_ENV_KEY]: additionalContent, ...additionalValues } = additionalEnv ?? {};
@@ -119,12 +120,12 @@ export function buildOpenCodeManagedLaunchEnvironment(
     ...Object.fromEntries(OPENCODE_CHILD_LAUNCH_ENV_KEYS.flatMap((key) => readInheritedEntry(env, key))),
     ...permissionEnv,
     ...additionalValues,
-    ...(workspaceWrites === 'deny' ? permissionEnv : {}),
+    ...((workspaceWrites === 'deny' || workspaceWrites === 'ask') ? permissionEnv : {}),
   }, [
     ...configParts,
     ...(additionalContent === undefined ? [] : [readOpenCodeConfigPart(additionalContent)]),
     ...policyConfigParts,
-    ...(workspaceWrites === 'deny' ? [{ permission: resolveOpenCodeStylePermissions(permissionMode, workspaceWrites) }] : []),
+    ...((workspaceWrites === 'deny' || workspaceWrites === 'ask') ? [{ permission: resolveOpenCodeStylePermissions(permissionMode, workspaceWrites) }] : []),
   ]);
 }
 
@@ -144,7 +145,7 @@ export function buildOpenCodeManagedServerSpawnSpec(params: Readonly<{
   systemToolId: OpenCodeSystemToolId;
   env?: Readonly<Record<string, string>>;
   permissionMode?: string | null;
-  workspaceWrites?: 'allow' | 'deny';
+  workspaceWrites?: RoleWorkspaceWritesV1;
   configParts?: readonly OpenCodeConfigPart[];
   /** Config this host generated to enforce its own policy; never user or Provider input. */
   policyConfigParts?: readonly OpenCodeConfigPart[];

@@ -747,7 +747,7 @@ export async function executeContributedAction(params: Readonly<{
     ? (definition: ResolvedActionDefinition, surfaceDefault: boolean, actionInput: unknown,
         contributedActionWrites: boolean,
         environmentAdmission?: ActionEnvironmentApprovalScopeAdmissionV1,
-        includeOriginProfile = true, targetApprovalScope?: ActionArtifactApprovalScopeV1 | ActionPluginTargetApprovalScopeV1) => {
+        includeOriginProfile = true, targetApprovalScope?: ActionArtifactApprovalScopeV1 | ActionPluginTargetApprovalScopeV1, workspaceWriteAsks = false) => {
         const manifestDefault = guestAgentChild
           ? pluginActionRequiresPresentUserIntent(definition, 'agent', actionInput, declarationAuthority) : surfaceDefault;
         const context = { ...reviewContext, ...(boundApprovalProfile ? { approvalProfile: boundApprovalProfile } : {}), surface: admittedReviewOperation || ownPressChild ? reviewContext?.surface
@@ -773,7 +773,7 @@ export async function executeContributedAction(params: Readonly<{
           }
         }
         const routing = resolveActionApprovalRouting({ actionId: ACTION_INVOKE_ACTION_ID_V1, profileActionId: contributedActionSettingsId,
-          contributedActionWrites,
+          contributedActionWrites, workspaceWriteAsks,
           spec: getActionSpec(ACTION_INVOKE_ACTION_ID_V1), settings: accountActionsSettings,
           approvalScope: environmentAdmission?.scope ?? targetApprovalScope,
           ...(environmentAdmission?.targetApproval ? { targetApproval: environmentAdmission.targetApproval } : {}),
@@ -1456,6 +1456,12 @@ export async function executeContributedAction(params: Readonly<{
               : answeredBySavedAllow ? 'answeredBySavedAllow' : false;
           },
         } : {}),
+      ...(resolveContributedApproval ? {
+        requiresCheckoutWriteApproval: (parsedInput: unknown, environmentAdmission?: ActionEnvironmentApprovalScopeAdmissionV1,
+          artifactApprovalScope?: ActionArtifactApprovalScopeV1) => resolveContributedApproval(
+          action.definition, false, parsedInput, true, environmentAdmission, true, artifactApprovalScope, true,
+        ).required !== false,
+      } : {}),
       ...(requestCurrentIntent ? { requestCurrentIntent } : {}),
     } as const;
     type TargetResult = Awaited<ReturnType<typeof targetActionInvocations.invoke>>;

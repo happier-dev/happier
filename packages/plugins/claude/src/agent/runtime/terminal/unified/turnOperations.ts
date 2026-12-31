@@ -1,3 +1,5 @@
+import { RoleWorkspaceWritesV1Schema } from '@happier-dev/protocol/prompts/roles/roleWorkspaceWritesV1';
+import { type RoleWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/roleWorkspaceWritesV1';
 import { createClaudeRuntimeAuthIdentity, type ClaudeRuntimeAuthIdentity } from '../../../auth/services/runtime/requestIdentity.js';
 import { extractToolResultBlocksFromSdkMessage } from '../../remote/sdk/streamEvents.js';
 import { releaseUsageLimitDialogBeforePromptInjection } from './usageLimitPromptInjection.js';
@@ -449,7 +451,7 @@ export type ClaudeUnifiedTerminalTurnOperationsParams = Readonly<{
   machineAllowedPermissionIntents?: AgentSessionOpenRequest['machineAllowedPermissionIntents'];
   allowedTools?: readonly string[];
   unlistedTools?: 'ask' | 'deny';
-  workspaceWrites?: 'allow' | 'deny';
+  workspaceWrites?: RoleWorkspaceWritesV1;
   nativeSandbox?: 'on' | 'off';
   responseLocations?: ReturnType<typeof resolveClaudeUnifiedTerminalResponseLocations>;
   knownProviderSession?: Readonly<{
@@ -2252,6 +2254,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
       const nativePermissionMode = resolveClaudePermissionModeFromRuntimeMode({
         permissionMode: launchPermissionMode ?? 'default',
         agentModeId: launchAgentModeId,
+        workspaceWrites: launchWorkspaceWrites,
       });
       const resumeId = requestedResumeProviderSessionId ?? state.providerSessionId
         ?? params.knownProviderSession?.providerSessionId;
@@ -4664,12 +4667,13 @@ export function createClaudeUnifiedTerminalTurnOperations(
       const update = configurationUpdate.modeId === null
         ? { ...configurationUpdate, modeId: 'default' }
         : configurationUpdate;
-      if ((update.workspaceWrites === 'allow' || update.workspaceWrites === 'deny')
-        && update.workspaceWrites !== launchWorkspaceWrites) {
+      const workspaceWritesUpdate = RoleWorkspaceWritesV1Schema.safeParse(update.workspaceWrites);
+      if (workspaceWritesUpdate.success
+        && workspaceWritesUpdate.data !== launchWorkspaceWrites) {
         if (state.handle) return rememberRuntimeConfigUpdateOutcome(Object.freeze({
           status: 'requires_restart', reason: 'role_policy_restart_required',
         } as const), 'runtime_config_blocked');
-        launchWorkspaceWrites = update.workspaceWrites;
+        launchWorkspaceWrites = workspaceWritesUpdate.data;
       }
       const nextProviderModel = update.providerBinding === undefined
         ? undefined

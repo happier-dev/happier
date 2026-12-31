@@ -1,3 +1,4 @@
+import { type RoleWorkspaceWritesV1 } from '../../prompts/roles/roleWorkspaceWritesV1.js';
 import type { WorkStartPreferencesV1 } from '../../sessions/workStartPreferencesV1.js';
 import type { SideChatCurrentUiRouteV1 } from '../../plugins/ui/currentUiContextRoute.js';
 import type {
@@ -793,7 +794,7 @@ export type ActionExecutorContext = Readonly<{
   /** App blocks from the accepted Setup Run, private to the signed native invocation. */
   machineSetupAppBlockIds?: readonly string[];
   /** Per-selection native launch projection decided by Agent admission; never Action/RPC input. */
-  reviewReviewerLaunchInputs?: Readonly<Record<number, Readonly<Record<string, unknown>> & Readonly<{ intent?: import('../../execution/runs/runPrimitives.js').ExecutionRunIntent }>>>;
+  reviewReviewerLaunchInputs?: Readonly<Record<number, Readonly<Record<string, unknown>> & Readonly<{ intent?: import('../../execution/runs/runPrimitives.js').ExecutionRunIntent; workspaceWrites?: RoleWorkspaceWritesV1 }>>>;
   /** The sending client opens the previous Run's reviewer choice locally, before issuing the native request. */
   reviewNewRoundChoicesReceipt?: string;
   /** Host-local: automatic work reads a Run it then acts on only under a key the Account made. Never Action/RPC input. */
@@ -942,7 +943,7 @@ export type ActionExecutorContext = Readonly<{
   /** Host-validated readable page context; supplies no execution or storage authority. Never decoded from Action input. */
   widgetAreaContext?: Readonly<{ surface: WidgetSurfaceRefV1; values: Readonly<Record<string, readonly import('../../json/strictJsonValue.js').JsonValue[]>> }>;
   /** Effective host-stamped role policy; never accepted from Action input. */
-  workspaceWrites?: 'allow' | 'deny';
+  workspaceWrites?: RoleWorkspaceWritesV1;
   /** An SDK child of a verified, read-only contributed PAT root, stamped by the target handler. */
   admittedReadOnlyContributedAction?: true;
   /** Host-only nested source-read constraint; never accepted from Action input. */
@@ -1441,7 +1442,7 @@ export type ActionExecutorContext = Readonly<{
   /** Role already opened with the row, including when its Run resumes after approval. */
   startedCrewRunRole?: ResolvedRoleV1;
   /** Canonical selected child role ceiling, not an Action request field. */
-  agentStartWorkspaceWrites?: 'allow' | 'deny';
+  agentStartWorkspaceWrites?: RoleWorkspaceWritesV1;
 
   /**
    * Opaque host-private permission-store binding for an in-process detached
@@ -1903,7 +1904,7 @@ type ExecutionRunActionOptions = Readonly<{
   /** The admitted starter of this Run, never part of the public Run request. */
   executionRunLaunchOrigin?: ExecutionRunHostLaunchOrigin;
   agentStartContext?: AgentStartContextV1;
-  workspaceWrites?: 'allow' | 'deny';
+  workspaceWrites?: RoleWorkspaceWritesV1;
   sessionAgentSpawnPolicyV1?: unknown;
   signal?: AbortSignal;
 }>;
@@ -3004,7 +3005,7 @@ export type ActionExecutorDeps = Readonly<{
       roleIds: readonly string[];
       selection: import('../../sessions/agentStartSelectionV1.js').SessionAgentStartSelectionV1 }> | null>;
   /** Live Session role owner; checked again after deferred approval/prepared invocation. */
-  getCurrentWorkspaceWrites?: () => 'allow' | 'deny' | undefined;
+  getCurrentWorkspaceWrites?: () => RoleWorkspaceWritesV1 | undefined;
   /**
    * Probes the exact target before `session.spawn_new` can materialize a raw
    * directory. A returned approval is retained by the existing Action

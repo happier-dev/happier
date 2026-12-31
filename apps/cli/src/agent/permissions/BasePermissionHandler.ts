@@ -1,3 +1,4 @@
+import type { RoleWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/roleWorkspaceWritesV1';
 import { isNativePlanExit, mayCarryPermissionModeAfterPlan } from './nativePlanExit';
 import { evaluatePermissionResponseAuthorityV1 } from '@happier-dev/agents/permissions';
 import { readAcpSessionModeIntentFromMetadata } from '@happier-dev/agents/session/state/metadataReaders';
@@ -767,7 +768,7 @@ export abstract class BasePermissionHandler {
     private readonly onAbortRequested: (() => void | Promise<void>) | null;
     private readonly getAccountSettingsSnapshotFn: () => AccountSettings | null;
     private readonly getCodingPromptBehaviorFn: (() => CodingPromptBehaviorV1 | null) | null;
-    private readonly getWorkspaceWrites: (() => 'allow' | 'deny' | undefined) | null;
+    private readonly getWorkspaceWrites: (() => RoleWorkspaceWritesV1 | undefined) | null;
     private readonly getAccountRoleOverrides: () => AccountRoleOverridesReadV1;
     private readonly toolTrace: (() => ToolNormalizationSourceV3 | null) | null;
     private readonly triggerAbortCallbackOnAbortDecision: boolean;
@@ -803,7 +804,7 @@ export abstract class BasePermissionHandler {
      */
     protected abstract getLogPrefix(): string;
 
-    protected readWorkspaceWrites(): 'allow' | 'deny' | undefined {
+    protected readWorkspaceWrites(): RoleWorkspaceWritesV1 | undefined {
         if (this.getWorkspaceWrites) return this.getWorkspaceWrites();
         const metadata = this.session.getMetadataSnapshot();
         const read = this.getAccountRoleOverrides();
@@ -980,7 +981,7 @@ export abstract class BasePermissionHandler {
             readNotificationAccountOperation?: () => SavedSecretOperationContextV1 | undefined;
             getCodingPromptBehavior?: (() => CodingPromptBehaviorV1 | null) | null;
             /** Canonical host resolution includes Artifact/plugin and workflow role layers. */
-            getWorkspaceWrites?: (() => 'allow' | 'deny' | undefined) | null;
+            getWorkspaceWrites?: (() => RoleWorkspaceWritesV1 | undefined) | null;
             getAccountSettingsSecretsReadKeys?: (() => ReadonlyArray<Uint8Array | null | undefined>) | null;
             onAbortRequested?: (() => void | Promise<void>) | null;
             toolTrace?: (() => ToolNormalizationSourceV3 | null) | null;

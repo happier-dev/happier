@@ -10,6 +10,7 @@ import { RoleActionInputSchemasV1, RoleActionOutputSchemasV1 } from '@happier-de
 import { RoleActionRefusalV1 } from '@happier-dev/protocol/prompts/roles/accountRoleActions';
 import { isSessionCrewRowActionIdV1 } from '@happier-dev/protocol/prompts/roles/roleActionIdsV1';
 import { readSessionWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
+import { resolveWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/roleWorkspaceWritesV1';
 import { readSessionRolesV1, writeSessionRoleConfigurationV1ToMetadata } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 import { applySessionRoleEditToMetadata, SESSION_ROLE_NOT_SAVED_V1, SESSION_ROLE_SAVED_BY_REQUESTER_V1, SessionRoleEditSchema } from '@happier-dev/protocol/prompts/roles/sessionRoleEditV1';
 import { resolveActionAgentStartContextV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
@@ -125,7 +126,7 @@ export function createCliRolesActionDeps(
             settingsOverrides: overridesRead.overrides,
           });
           request = { ...request, context: { ...request.context,
-            workspaceWrites: currentWrites === 'deny' || request.context.workspaceWrites === 'deny' ? 'deny' : currentWrites } };
+            workspaceWrites: resolveWorkspaceWritesV1(currentWrites, request.context.workspaceWrites) } };
         }
         // Session callers can expand from their exact admitted lead baseline.
         if (request.actionId === 'session.roles.apply_to_reports'

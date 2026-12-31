@@ -1,12 +1,13 @@
+import { type RoleWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/roleWorkspaceWritesV1';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
 import type { RuntimeConfigUpdateOutcomeV1 } from '@happier-dev/agent-session-host/runtimeTurnOperations';
 
 /** Native preparation may tighten early, but relaxation waits for owner-state dispatch. */
 export function createWorkspaceWritesPolicyPreparation(params: Readonly<{
-  update: (workspaceWrites: 'allow' | 'deny') => Promise<RuntimeConfigUpdateOutcomeV1 | void>;
+  update: (workspaceWrites: RoleWorkspaceWritesV1) => Promise<RuntimeConfigUpdateOutcomeV1 | void>;
 }>) {
-  return async (workspaceWrites: 'allow' | 'deny' | undefined, actionContext?: ActionExecutorContext) => {
-    if (workspaceWrites !== 'deny' && actionContext) return { ok: true as const };
+  return async (workspaceWrites: RoleWorkspaceWritesV1 | undefined, actionContext?: ActionExecutorContext) => {
+    if ((workspaceWrites === undefined || workspaceWrites === 'allow') && actionContext) return { ok: true as const };
     // No Role means remove its ceiling, not change the caller's permission intent.
     const result = await params.update(workspaceWrites ?? 'allow');
     if (result?.status === 'applied') return { ok: true as const };

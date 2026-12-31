@@ -1,3 +1,4 @@
+import type { RoleWorkspaceWritesV1 } from '@happier-dev/protocol';
 import { executionRunKindForIntent, readExecutionRunBackgroundTaskIdV1 } from '@happier-dev/protocol/execution/runs/startRequest';
 import { ExecutionRunGetResponseSchema, ExecutionRunStartResponseSchema, ExecutionRunStopResponseSchema, type ExecutionRunError, type ExecutionRunGetResponse, type ExecutionRunStatus, type ExecutionRunStopResponse } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { parseActionExecuteFailure, readActionErrorCodeV1, type ActionExecuteFailure, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -152,7 +153,7 @@ export async function runLlmTaskInWorkspace(params: Readonly<{
     task: LlmTaskIdV1;
     instructions?: string;
     resolvedRunner?: LlmTaskRunnerConfigV1;
-    workspaceWrites?: 'deny';
+    workspaceWrites?: RoleWorkspaceWritesV1;
     continueObservationAfterTimeout?: boolean;
     /** Contextual title carried onto the underlying execution.run.start operation when surfaced in Activity/Inbox. */
     operationTitle?: string;

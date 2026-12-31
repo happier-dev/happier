@@ -1,3 +1,4 @@
+import { type RoleWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/roleWorkspaceWritesV1';
 import type { SessionDirectoryIntentV1 } from '@happier-dev/protocol/sessions/creation/sessionDirectoryIntentV1';
 import { z } from 'zod/mini';
 import { buildVoiceConversationBirthMetadataV1 } from '@happier-dev/protocol/voice/voiceConversationBirthV1';
@@ -470,7 +471,7 @@ export type CommittedLaunchMetadataOptionsV1 = Readonly<{
   sessionConfigOptionOverrides?: AcpConfigOptionOverridesV1;
   allowedTools?: readonly string[];
   unlistedTools?: 'ask' | 'deny';
-  workspaceWrites?: 'allow' | 'deny';
+  workspaceWrites?: RoleWorkspaceWritesV1;
   nativeSandbox?: 'on' | 'off';
   identity?: SessionIdentityAdditions;
   attestedContext?: SessionAttestedContextV1;
@@ -484,7 +485,7 @@ export type CommittedLaunchMetadataOptionsV1 = Readonly<{
 /** All fresh row creators use the same birth facts; source metadata cannot choose a child's kind. */
 export function applyInitialSessionCreationFactsToMetadata<TMetadata extends SessionMetadata & Pick<SessionBirthMetadataFieldsV1, 'work' | 'approvalProfileId' | 'approvalProfileTeamOrGroupDerived'>>(
     metadata: TMetadata,
-    facts: Readonly<{ allowedTools?: readonly string[]; unlistedTools?: 'ask' | 'deny'; workspaceWrites?: 'allow' | 'deny'; nativeSandbox?: 'on' | 'off'; identity?: SessionIdentityAdditions;
+    facts: Readonly<{ allowedTools?: readonly string[]; unlistedTools?: 'ask' | 'deny'; workspaceWrites?: RoleWorkspaceWritesV1; nativeSandbox?: 'on' | 'off'; identity?: SessionIdentityAdditions;
         /** The manager this Session starts under. Its start instructions name it, so no later message repeats it. */
         manager?: SessionManagerV1; tellLeadWhenQuietAfterMs?: SessionBirthMetadataFieldsV1['tellLeadWhenQuietAfterMs']; attestedContext?: SessionAttestedContextV1; memoryEnabled?: boolean; promptStack?: SessionPromptStackV1; approvalProfileId?: string | null; approvalProfileTeamOrGroupDerived?: boolean;
         authoringOrigin?: PluginUiNewSessionSeedOriginV1; initialToolCalls?: TranscriptToolCalls; initialTitle?: string;

@@ -1,3 +1,4 @@
+import { type RoleWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/roleWorkspaceWritesV1';
 import type { AgentSessionProviderBinding, AgentSessionSkillDelivery } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { QueryOptions } from '../../../sdk/types.js';
 import { buildClaudeHookSettingsOverlay } from '../../../hooks/settings.js';
@@ -17,7 +18,7 @@ import type { ClaudeAgentSdkTurnOperationsParams } from './session.js';
 /** Turn and resumed control queries share every prefix-affecting launch decision. */
 export async function buildClaudeSdkQueryLaunchOptions(params: ClaudeAgentSdkTurnOperationsParams, state: ClaudePermissionModeInput & Readonly<{
     skills: AgentSessionSkillDelivery | undefined;
-    workspaceWrites: 'allow' | 'deny';
+    workspaceWrites: RoleWorkspaceWritesV1;
     modelId: string | null;
     providerModel: AgentSessionProviderBinding['model'] | undefined;
     fallbackModel: string | null;

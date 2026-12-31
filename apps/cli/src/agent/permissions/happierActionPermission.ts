@@ -86,7 +86,7 @@ export function resolveHappierActionPermission(params: Readonly<{
   if (start?.kind === 'execution_run' && start.source === 'subagents_plan'
     && params.callerSession && targetsCallerSession(operands, 'sessionId', params.callerSession, params.defaultSessionId)
     && operands.target === undefined && (operands.intent === undefined || operands.intent === start.intent)
-    && (operands.workspaceWrites === undefined || operands.workspaceWrites === 'deny')
+    && (operands.workspaceWrites === undefined || operands.workspaceWrites === 'ask' || operands.workspaceWrites === 'deny')
     && ExecutionRunActionPermissionModeSchema.safeParse(operands.permissionMode ?? 'read_only').data === 'read_only') {
     // The Run's existing launch policy must enforce the ceiling even after the lead leaves Plan.
     return { decision: 'approved', confinedRunInput: { ...operands, permissionMode: 'read_only', workspaceWrites: 'deny' } };

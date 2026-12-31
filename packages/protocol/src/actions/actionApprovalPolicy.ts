@@ -232,6 +232,8 @@ export type ResolveActionApprovalRoutingArgs = Readonly<{
   /** Availability and Account policy were already resolved by the authenticated requester. */
   externalRequesterPolicy?: Pick<NonNullable<ActionExecutorContext['externalRequesterPolicy']>, 'approvalRequired' | 'actionChoices'>;
   requiredByPolicy?: boolean;
+  /** The admitted Role requires an answer for this workspace effect. */
+  workspaceWriteAsks?: boolean;
   /** A replay consumes the recorded decision instead of resolving a fresh Ask. */
   approvalReplay?: boolean;
   /** Trusted, invocation-specific requirement supplied by the admitting host. */
@@ -802,6 +804,16 @@ export function resolveActionApprovalRouting(args: ResolveActionApprovalRoutingA
   const credentialRequiresApproval = profiled?.credentialRequiresApproval === true;
   const surface = args.context?.surface;
   const approvalAlreadyOwned = args.approvalReplay || args.approvalOwner === 'receiver' || approvalControl;
+  const sessionConsents = args.context?.sessionApprovalConsents;
+  const readSessionChoice = (scope?: ActionApprovalPolicyScopeV1) => surface == null ? 'default'
+    : readSessionApprovalConsentModeV1(sessionConsents?.rows ?? [], { actionId: policyActionId, audience: surface, scope });
+  const workspaceWriteAsk = args.workspaceWriteAsks === true && !args.approvalReplay && !args.reviewAdmitted
+    && !hasExactApprovedOperationStep(args.approvedOperation, policyActionId, args.input)
+    && !isHostAdmittedReviewedChildPolicyV1(args.approvedOperation, policyActionId, args.input);
+  const scopeChoice = workspaceWriteAsk && args.approvalScope ? readSessionChoice(args.approvalScope) : 'default';
+  const workspaceWriteAllowedInSession = workspaceWriteAsk
+    && (scopeChoice === 'allowed' || scopeChoice === 'default' && readSessionChoice() === 'allowed');
+  const workspaceWriteRequiresApproval = workspaceWriteAsk && !workspaceWriteAllowedInSession;
   const ownUiInvocation = isOwnUiInvocation(args.actionId, args.context);
   const directReviewInvocation = ownUiInvocation
     || isSignedCliMachineGrantReviewInvocationV1(args.actionId, args.context)
@@ -851,7 +863,7 @@ export function resolveActionApprovalRouting(args: ResolveActionApprovalRoutingA
   const uiConfirmationRequired = !deciderRequirement && !args.inputRequired && directReviewInvocation && (preparedReviewRequired
     || !args.reviewAdmitted && personConfirmationRequired
     || !args.reviewAdmitted && !args.context?.bypassApprovals
-    && (args.requiredByPolicy === true || args.childReviewRequired || profileControlRequired
+    && (workspaceWriteRequiresApproval || args.requiredByPolicy === true || args.childReviewRequired || profileControlRequired
       || args.externalRequesterPolicy?.approvalRequired === true || explicitPreference === true
       // A legacy marker answers only the default; exact admitted consent answers Ask above.
       || args.context?.presentUserConfirmation?.actionId !== args.actionId && asksForAnotherPersonsButton(args, settings)
@@ -865,7 +877,7 @@ export function resolveActionApprovalRouting(args: ResolveActionApprovalRoutingA
       || args.externalRequesterPolicy?.approvalRequired !== true && args.defaultConfirmation !== true
         && hasSessionYesToBrowserStepsV1(policyActionId, args.input, args.context))
     && args.context?.authority !== 'present_user' && args.context?.bypassApprovals !== true;
-  let admittedBySessionAllow = false;
+  let admittedBySessionAllow = workspaceWriteAllowedInSession && !approvalAlreadyOwned;
   const readSettingsApproval = (currentSettings: ActionsSettingsV1 | null | undefined,
     sessionAllow?: Readonly<{ required?: boolean }>) => {
     // When the signed requester supplied the decision for an Action that runs without their sign-in,
@@ -911,7 +923,7 @@ export function resolveActionApprovalRouting(args: ResolveActionApprovalRoutingA
     ? true
     : args.reviewAdmitted === true || directReviewInvocation
     ? false
-    : args.requiredByPolicy === true || (credentialRequiresApproval && (args.approvalOwner !== 'receiver' || isFileEditorMutationActionId(args.actionId))) ? true
+    : workspaceWriteRequiresApproval || args.requiredByPolicy === true || (credentialRequiresApproval && (args.approvalOwner !== 'receiver' || isFileEditorMutationActionId(args.actionId))) ? true
     : readPersonsYesV1(args.context, policyActionId, args.input, args.reviewedParentActionId) === 'named_token'
     // The owner of the shared computer or database chose this Ask, not the person who made the token.
     ? args.externalRequesterPolicy?.approvalRequired === true || args.targetApproval?.databaseAgentLevel === 'readWriteAsk'
@@ -992,7 +1004,7 @@ export function resolveActionApprovalRouting(args: ResolveActionApprovalRoutingA
     }
   }
   // Approval replay answers the admitted operation once; a profile is never a new authority.
-  const ordinaryRequired = deciderRequirement !== undefined || !approvalControl
+  const ordinaryRequired = deciderRequirement !== undefined || !approvalControl && workspaceWriteRequiresApproval || !approvalControl
     && (args.inputRequired || !directReviewInvocation && preparedReviewRequired || (args.context?.bypassApprovals === true
       ? false
       : effectiveRequiredByPolicy || (!directReviewInvocation && profileControlRequired)));
@@ -1060,8 +1072,7 @@ export function resolveActionApprovalRouting(args: ResolveActionApprovalRoutingA
     && requiredByPolicy && settings !== args.settings && !readSettingsApproval(args.settings);
 
   // The Session's own Always covers the save of the Artifact it edits, as its choice for one Artifact does. An Account waiver does not.
-  const allowedInSession = surface != null && readSessionApprovalConsentModeV1(args.context?.sessionApprovalConsents?.rows ?? [],
-    { actionId: policyActionId, audience: surface }) === 'allowed';
+  const allowedInSession = readSessionChoice() === 'allowed';
   const answeredBySavedAllow = !required && settings != null && (
     args.approvalScope?.kind === 'artifact'
       ? args.context?.callerSurface !== 'foreign_session_html'

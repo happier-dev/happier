@@ -1,3 +1,4 @@
+import type { RoleWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/roleWorkspaceWritesV1';
 import { classifyWorkerUpdateEventV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 import { readSessionMessageCollectV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { runCleanupSteps } from '@/agent/runtime/cleanupBackendRunResources';
@@ -672,7 +673,7 @@ export type HostSessionRuntimeFactoryParams = Readonly<{
   getPermissionMode: () => PermissionMode;
   /** Where the chosen Mode and options are read when the Agent is reopened; the Session's metadata by default. */
   readConfigurationMetadata?: () => Metadata | null;
-  getWorkspaceWrites?: () => 'allow' | 'deny' | undefined;
+  getWorkspaceWrites?: () => RoleWorkspaceWritesV1 | undefined;
   resolveFreshSessionSystemPrompt?: SessionPromptPlanResolver;
   // Effective thinking/keepalive is host-owned: the session loop's
   // `setThinkingState` is the single writer, because it is the only path that

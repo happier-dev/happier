@@ -1,3 +1,4 @@
+import { type RoleWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/roleWorkspaceWritesV1';
 import type { ConnectedServiceRunTeamPoolSelection } from '@/daemon/connectedServices/runs/materializeContract';
 
 import type { resolvePoolRunTeamAccount } from '@/session/services/poolTeamCredentialLaunch';
@@ -210,7 +211,7 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
     causalPermissionAuthority?: SessionInputCausalPermissionAuthorityV1;
     reviewVerification?: CreateCliExecutionRunBackendParams['reviewVerification'];
     permissionMode: string;
-    workspaceWrites?: 'allow' | 'deny';
+    workspaceWrites?: RoleWorkspaceWritesV1;
     /** Normalized Protocol settings; the outer input normalizes raw settings exactly once. */
     accountSettings?: AccountSettings | null;
     connectedServices?: ConnectedServiceBindingsV2 | null;
@@ -1120,7 +1121,7 @@ export function createExecutionRunRuntime(opts: Readonly<{
     causalPermissionAuthority?: SessionInputCausalPermissionAuthorityV1;
     reviewVerification?: CreateCliExecutionRunBackendParams['reviewVerification'];
     permissionMode: string;
-    workspaceWrites?: 'allow' | 'deny';
+    workspaceWrites?: RoleWorkspaceWritesV1;
     accountSettings?: Readonly<Record<string, unknown>> | null;
     connectedServices?: ConnectedServiceBindingsV2 | null;
     providerConnectedServices?: ConnectedServiceBindingsV2;

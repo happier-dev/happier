@@ -8,6 +8,7 @@ import { buildBackendTargetKeyV2, parseBackendTargetKeyV2 } from '../../backends
 import type { RoleSourceInventoryV1 } from './accountRoleActions.js';
 import { listRolesLeftOutV1, type RoleLeftOutV1 } from './roleLeftOutV1.js';
 import { buildQualifiedPluginContributionKey } from '../../plugins/contributionIdentity.js';
+import { RoleWorkspaceWritesV1Schema, resolveWorkspaceWritesV1, type RoleWorkspaceWritesV1 } from './roleWorkspaceWritesV1.js';
 
 export type ResolveRoleSelectionV1Input = Readonly<{
   roleId: string;
@@ -51,7 +52,7 @@ export function readSessionWorkspaceWriteRoleSourceIdV1(metadata: unknown): stri
 export function readSessionWorkspaceWritesV1(
   metadata: unknown,
   layers: Omit<ResolveRoleSelectionV1Input, 'roleId' | 'sessionRoles'> = {},
-): 'allow' | 'deny' | undefined {
+): RoleWorkspaceWritesV1 | undefined {
   const policy = readSessionWorkspaceWritesPolicyV1(metadata, layers);
   return policy === null ? 'deny' : policy;
 }
@@ -60,18 +61,20 @@ export function readSessionWorkspaceWritesV1(
 export function readSessionWorkspaceWritesPolicyV1(
   metadata: unknown,
   layers: Omit<ResolveRoleSelectionV1Input, 'roleId' | 'sessionRoles'> = {},
-): 'allow' | 'deny' | undefined | null {
+): RoleWorkspaceWritesV1 | undefined | null {
   const authored = metadata && typeof metadata === 'object' ? Reflect.get(metadata, 'workspaceWrites') : undefined;
   const sessionRoles = readSessionRolesV1(metadata);
   if (!sessionRoles && metadata && typeof metadata === 'object' && 'work' in metadata
     && metadata.work && typeof metadata.work === 'object' && 'sessionRolesV1' in metadata.work) return null;
-  let workspaceWrites: 'allow' | 'deny' | undefined;
+  let workspaceWrites: RoleWorkspaceWritesV1 | undefined;
   if (sessionRoles?.roleId) {
     const role = resolveRoleSelectionV1({ ...layers, roleId: sessionRoles.roleId, sessionRoles });
     if (!role.ok) return null;
     workspaceWrites = role.selection.workspaceWrites;
   }
-  return authored !== undefined && authored !== 'allow' ? 'deny' : workspaceWrites;
+  if (authored === undefined || authored === 'allow') return workspaceWrites;
+  const parsed = RoleWorkspaceWritesV1Schema.safeParse(authored);
+  return resolveWorkspaceWritesV1(parsed.success ? parsed.data : 'deny', workspaceWrites);
 }
 
 /** Resolve the strict declaration, including disabled Roles that remain editable. */

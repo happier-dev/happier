@@ -1,4 +1,5 @@
 import { ReviewDocumentEditionV1Schema } from '../../reviews/reviewKindsV1.js';
+import { resolveWorkspaceWritesV1 } from '../../prompts/roles/roleWorkspaceWritesV1.js';
 import { requiresWorkflowRunBirthV1 } from '../../workflows/workflowInvocationIdentityV1.js';
 import { TELEMETRY_COLLECTOR_OWNER_OPEN_REQUIRED_V1 } from '../../deployments/deploymentTelemetryV1.js';
 import { isWorkflowMachineVitalsReadActionIdV1 } from '../../actions/specs/machineVitalsActionIdsV1.js';
@@ -364,8 +365,7 @@ export function projectExternalActionRequesterInvocationContextV1(
   retained: Readonly<Pick<ExternalActionRequesterInvocationV1, 'actionRequestAttributionV1' | 'reviewedParent' | 'presentUserSessionSend' | 'mountedHostedUiAction' | 'sessionListAccess'>
     & Pick<ActionExecutorContext, 'presentUserConfirmation'>> = {},
 ): ExternalActionRequesterInvocationV1 | null {
-  const workspaceWrites = context.workspaceWrites === 'deny' || context.agentStartWorkspaceWrites === 'deny'
-    ? 'deny' : context.workspaceWrites ?? context.agentStartWorkspaceWrites;
+  const workspaceWrites = resolveWorkspaceWritesV1(context.workspaceWrites, context.agentStartWorkspaceWrites);
   const parsed = ExternalActionRequesterInvocationV1Schema.safeParse({
     caller: projectExternalActionRequesterCallerV1(context.actionCaller), surface: context.surface, authority: context.authority,
     ...(context.callerPermissionMode !== undefined ? { callerPermissionMode: typeof context.callerPermissionMode === 'string'

@@ -4,6 +4,7 @@ import { mkdtemp, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createActionExecutor, type ActionExecutorDeps } from '@happier-dev/protocol/actions';
+import { WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { ActionIdSchema, ActionSessionAddressV1Schema, AutomationRunCauseSchema, createWorkflowAccountRunActionOwner, DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, ExecutionRunResultContractV1Schema, ResolvedRoleV1Schema, withExecutionRunStartFailureDetails, type WorkflowAccountRunActionDeps } from '@happier-dev/protocol';
 import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
@@ -997,15 +998,15 @@ describe('workflow Action leaves', () => {
     expect(effects).toBe(1);
     expect(store.list().find((row) => row.blockId === goal.id)?.lifecycle).toBe('completed');
   });
-  it('admits a named Action role from the frozen leaf selection without a live role lookup', async () => {
-    let starts = 0;
+  it('keeps the built Action ceiling when launching the named Role from the frozen leaf selection', async () => {
+    const limits: unknown[] = [];
     const agentTarget = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } };
     const targetKey = buildBackendTargetKeyV2(agentTarget);
     const requestIds: (string | undefined)[] = [];
     const executor = createTestActionExecutor({ executionRunCheckProtocolV2: async () => ({ ok: true }),
       executionRunStart: async (_sessionId, _request, options) => {
         requestIds.push(options?.actionRequestId);
-        starts++; return { runId: 'role-run', callId: 'call', sidechainId: 'call' };
+        limits.push(options?.workspaceWrites); return { runId: 'role-run', callId: 'call', sidechainId: 'call' };
       },
       reviewEnginesList: async () => ({ items: [{ value: targetKey, label: 'Codex' }] }),
     });
@@ -1015,13 +1016,13 @@ describe('workflow Action leaves', () => {
     } };
     const role = ResolvedRoleV1Schema.parse({ roleId: 'pinned-reviewer', name: 'Reviewer', instructions: roleInstructionsFromTextV1('Review'),
       engine: { agentTargetKey: targetKey },
-      runsAs: { kind: 'background_run', intent: 'review' }, workspaceWrites: 'deny', secondOpinion: 'off', enabled: true });
+      runsAs: { kind: 'background_run', intent: 'review' }, workspaceWrites: 'ask', secondOpinion: 'off', enabled: true });
     const store = createInMemoryWorkflowCoordinatorStore();
     const coordinator = createWorkflowCoordinator({ store, executeStep: async () => { throw new Error('Agent'); },
       resolveWorkspace: async () => ({ ok: true, workspace }),
       action: { executor, buildContext: async (input) => {
         const selected = ResolvedRoleV1Schema.safeParse('role' in input ? input.role : undefined);
-        return { surface: 'agent', authority: 'account_automation', sessionAgentSpawnPolicyV1: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1,
+        return { surface: 'agent', authority: 'account_automation', agentStartWorkspaceWrites: 'deny', sessionAgentSpawnPolicyV1: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1,
           agentStartContext: { caller: { kind: 'originless', runId: input.runId, runDepth: input.workDepth },
             baseline: { machineId: workspace.machineId, directory: workspace.directory }, ledSubtreeSessionIds: [],
             roles: selected.success ? { [selected.data.roleId]: selected.data } : {}, workDepthLimit: 4,
@@ -1031,7 +1032,7 @@ describe('workflow Action leaves', () => {
     const result = await coordinator.run({ runId: 'role-action', definition: definition([leaf]), inputs: {}, executionTarget,
       authorization, materializedLeaves: [{ ...frozen(leaf), role, selection: { agentTarget } }] });
     expect(result.state, result.reason).toBe('succeeded');
-    expect(starts).toBe(1);
+    expect(limits).toEqual(['deny']);
     const launch = store.list().find((row) => row.blockId === leaf.id)?.execution;
     expect(launch).toMatchObject({ kind: 'action', actionRequestId: expect.any(String) });
     expect(requestIds).toEqual([launch?.kind === 'action' ? launch.actionRequestId : undefined]);
@@ -1677,6 +1678,26 @@ describe('workflow Action leaves', () => {
     expect(await coordinator.run(params)).toMatchObject({ state: 'outcome_uncertain' });
     expect(await coordinator.run(params)).toMatchObject({ state: 'outcome_uncertain' });
     expect(effects).toBe(1);
+  });
+
+  it('requires an exact child Run ID before a Workflow start Action can reach an approval under Ask', async () => {
+    const leaf: WorkflowActionLeafV1 = { kind: 'action', id: 'start-child', actionId: WORKFLOW_RUN_START_ACTION_ID_V1,
+      input: { source: { kind: 'literal', value: { kind: 'inline', definition: definition([goal]) } } } };
+    const executor = createTestActionExecutor({});
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const prepare = vi.spyOn(executor, 'prepare');
+    const coordinator = createWorkflowCoordinator({ store, executeStep: async () => { throw new Error('Agent dispatch'); },
+      resolveWorkspace: async () => ({ ok: true, workspace }),
+      action: { executor, buildContext: async () => ({
+        surface: 'agent', authority: 'account_automation', workspaceWrites: 'ask',
+      }), observeRun: async () => { throw new Error('No launch'); } },
+    });
+    expect(await coordinator.run({ runId: 'parent-run', definition: definition([leaf]), materializedLeaves: [frozen(leaf)],
+      inputs: {}, executionTarget, authorization })).toMatchObject({ state: 'failed', reason: 'invalid_input' });
+    expect(store.list().find(row => row.blockId === leaf.id)).toMatchObject({
+      validationIssues: expect.arrayContaining([expect.objectContaining({ pointer: '/runId' })]),
+    });
+    expect(prepare).not.toHaveBeenCalled();
   });
 
   it('rejects a runtime input binding with pointer issues before Action admission', async () => {

@@ -1,3 +1,4 @@
+import type { RoleWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/roleWorkspaceWritesV1';
 import type { ApiSessionClient } from '@/api/session/sessionClient';
 
 import { ProviderEnforcedPermissionHandler } from './handler';
@@ -15,7 +16,7 @@ export function createProviderEnforcedPermissionHandler(params: {
   getAccountSettings?: (() => AccountSettings | null) | null;
   readNotificationAccountOperation?: () => SavedSecretOperationContextV1 | undefined;
   getCodingPromptBehavior?: (() => CodingPromptBehaviorV1 | null) | null;
-  getWorkspaceWrites?: (() => 'allow' | 'deny' | undefined) | null;
+  getWorkspaceWrites?: (() => RoleWorkspaceWritesV1 | undefined) | null;
   getMcpToolContext?: (() => import('@/mcp/runtime/resolveMcpToolIdentity').McpToolPolicyContext | null) | null;
   getAccountSettingsSecretsReadKeys?: (() => ReadonlyArray<Uint8Array | null | undefined>) | null;
   onAbortRequested?: (() => void | Promise<void>) | null;

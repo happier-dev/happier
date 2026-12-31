@@ -1,5 +1,14 @@
+import Fastify from 'fastify';
 import { describe, expect, it, vi } from 'vitest';
+import { bindExternalActionExecutionAuthorizationHttpPathV1,
+  ExternalActionExecutionAuthorizationRequestV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
+import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
+import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
+import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { createActionExecutor, describeApprovalRequestFields } from '@happier-dev/protocol/actions';
+import { createActionAutomationPortV1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
 import { createBlockingApprovalCoordinator } from '@happier-dev/protocol/actions/blockingApprovalCoordinator';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { APPROVAL_NOT_SUPPORTED_REASONS_V1 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -19,7 +28,7 @@ import { AutomationRunCauseSchema, deriveAutomationOccurrenceKeyV1, type JsonVal
 import { formatWorkflowDefinitionRefV1, WorkflowApprovedOperationV1Schema, WorkflowDefinitionV1Schema } from '@happier-dev/protocol/workflows';
 import { WorkflowActionFailureV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
-import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
+import { ActionIdSchema, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { OTHER_PERSON_MACHINE_REACH_ERROR_V1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { bindApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
@@ -28,11 +37,108 @@ import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/action
 
 describe('workflow built-in Action approval holds', () => {
   it.each([
+    { mode: 'Ask', workspaceWrites: 'ask' },
+    { mode: 'Require', workspaceWrites: 'allow' },
+  ] as const)('runs an approved step with a schema default exactly once under $mode', async ({ mode, workspaceWrites }) => {
+    await withConfiguredDaemonTestHome({ prefix: 'held-workflow-ask-' }, async () => {
+      const runId = 'pressed-run';
+      const machineId = 'held-machine';
+      const serverIdentityId = 'home';
+      const origin = 'https://held-workflow-ask.example.invalid';
+      await updateMachineRegistration(() => ({ machineId }));
+      const { installationId } = await readOrCreateInstallationIdentity();
+      const actionId = 'scm.repository.clone';
+      const provider = { id: 'happier.scm.forge.github/github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' };
+      const repository = { nameWithOwner: 'example/repo', webUrl: 'https://github.com/example/repo', visibility: 'public' };
+      const input = { provider, repository, destinationParentPath: '/projects', destinationDirectoryName: 'repo',
+        protocol: 'https', confirmed: true, authorizationToken: 'clone-repository' };
+      // The provider schema fills this field even when the Workflow author omitted it.
+      const normalizedInput = { ...input, provider: { ...provider, urlSafety: { allowedSchemes: ['https:'] } } };
+      const actionRecordId = 'step';
+      const creationKey = `workflow:${runId}:${actionRecordId}`;
+      const target = { kind: 'machine' as const, machineId };
+      const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'custodian', sid: 'installed',
+        provenance: { v: 1, kind: 'restricted_machine', authority: 'account_automation' },
+        restrictedMachine: { v: 1, homeId: serverIdentityId, machineId, installationId },
+      })).toString('base64url')}.signature`, encryption: null };
+      const app = Fastify();
+      app.post(bindExternalActionExecutionAuthorizationHttpPathV1(actionId), async request => {
+        expect(request.headers.authorization).toBe(`Bearer ${credentials.token}`);
+        const { envelope, enrolledWorkflowRunStep } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(request.body);
+        expect(enrolledWorkflowRunStep).toEqual({ runId, creationKey });
+        expect(envelope).toEqual({ v: 1, requestId: creationKey, target, input });
+        return { v: 1, token: 'home-signed-step', binding: { actionId, authentication: { kind: 'account', tokenEpoch: 0 },
+          accountId: 'requester', custodianAccountId: 'custodian', accountEncryptionMode: 'plain', admittedMachineRole: 'manage',
+          serverIdentityId, machineId, installationId, requestId: creationKey, target, restrictedTarget: true,
+          requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+          enrolledWorkflowRunStep: { runId, creationKey, pressed: true } } };
+      });
+      const restoreHttp = installAxiosFastifyAdapter({ app, origin });
+      let questions = 0;
+      try {
+        const cloneRepository = vi.fn(async () => ({ success: true, destinationPath: '/projects/repo',
+          cloneProtocol: 'https', cloneUrl: 'https://github.com/example/repo.git', repository: { ...repository, provider } }));
+        const executor = createActionExecutor({
+          ...createUnavailableActionTransportDeps(), readApprovedOperation: async () => null, scmActionExecute: cloneRepository,
+          actionAutomations: createActionAutomationPortV1({ accountId: 'requester', seed: async () => ({ v: 1, rows: [] }),
+            settle: async () => { throw new Error('No matching Automation'); } }),
+        });
+        const store = createInMemoryWorkflowCoordinatorStore();
+        const questionRecord = await store.ensureIntent({ key: 'question', recordId: 'question', runId, blockId: 'question',
+          blockKind: 'wait', path: { blockId: 'question', scope: [] }, memberOrdinal: '0',
+          attempt: 0, acceptedAtMs: 1, lifecycle: 'pending' });
+        const prepared = await prepareEnrolledRunAction({
+          credentials, runId, machineId, serverId: serverIdentityId, serverIdentityId, serverHttpBaseUrl: origin,
+          admission: {
+            pressed: { runId, accountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null } },
+            machineAdmission: { actorAccountId: 'requester', custodianAccountId: 'custodian', machineId,
+              installationId, role: 'manage', encryptionMode: 'plain' },
+            verifyMachineAdmissionCurrent: async () => true,
+          },
+          isAcceptedStep: (key, stepAction) => key === creationKey && stepAction === actionId,
+          prepare: (context, options) => executor.prepare(actionId, input, context, options),
+        }, actionId, input, {
+          surface: 'agent', authority: 'account_automation', workspaceWrites,
+          actionsSettings: ActionsSettingsV1Schema.parse(mode === 'Require'
+            ? { v: 1, actions: { [actionId]: { approvalRequiredSurfaces: ['agent'] } } }
+            : { v: 1, approvalWaivedSurfaces: { [actionId]: ['agent'] } }),
+          actionCaller: { kind: 'workflowRun', runId, authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' } },
+          executionRunWorkflowRunId: runId, runtimeAccountId: 'requester', serverId: serverIdentityId, serverIdentityId,
+          externalActionTarget: { ...target, project: { machineId, directory: '/repo' } },
+          actionRequestId: creationKey, workflowSessionInput: { purpose: 'invocation', runId, invocationRecordId: actionRecordId },
+        }, {
+          actionRecordId, trackPreparation: prepare => prepare(), read: async () => undefined,
+          ask: async question => {
+            questions++;
+            expect(cloneRepository).not.toHaveBeenCalled();
+            return { ...questionRecord, lifecycle: 'completed', contentRevision: '1',
+              result: { ...question, answer: { decision: 'allow', revision: '0' } } };
+          },
+        });
+        if (prepared?.kind !== 'ready') throw new Error(JSON.stringify(prepared));
+        expect(cloneRepository).not.toHaveBeenCalled();
+        expect(questions).toBe(1);
+        const result = await prepared.invocation.run();
+        expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { success: true } });
+        expect(cloneRepository).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ actionId, input: normalizedInput,
+          context: expect.objectContaining({ runtimeAccountId: 'requester' }) }));
+      } finally {
+        restoreHttp();
+        await app.close();
+      }
+    });
+  });
+
+  it.each([
     { mode: 'plain', rawActionId: 'machines.command.run', input: { command: 'printf test' }, askExpected: true,
       expected: { errorCode: 'approval_rejected', effectAttempted: false } },
     { mode: 'e2ee', rawActionId: 'machines.command.run', input: { command: 'printf test' }, askExpected: false,
       expected: { errorCode: 'approvals_not_supported', failureCause: {
         nativeErrorReason: APPROVAL_NOT_SUPPORTED_REASONS_V1.requestCreationUnavailable } } },
+    { mode: 'plain', rawActionId: WORKFLOW_RUN_START_ACTION_ID_V1, input: {
+      runId: '52bd37c4-99c6-41cf-90a5-3a1be2b1e031',
+      source: { kind: 'saved', definitionId: 'child', revision: { headerVersion: 1, bodyVersion: 1 } },
+    }, askExpected: false, expected: { errorCode: 'requester_account_material_unavailable', effectAttempted: false } },
     { mode: 'plain', rawActionId: 'session.folders.list', input: {}, askExpected: false,
       expected: { errorCode: 'requester_account_material_unavailable', effectAttempted: false } },
   ] as const)('settles $rawActionId before dispatch for a $mode requester without an approval pin (Ask: $askExpected)', async ({
@@ -64,7 +170,9 @@ describe('workflow built-in Action approval holds', () => {
       isAcceptedStep: creationKey => creationKey === `workflow:${runId}:step`,
       prepare: (context, options) => executor.prepare(actionId, input, context, options),
     }, actionId, input, {
-      surface: 'agent', authority: 'account_automation', actionCaller: { kind: 'workflowRun', runId,
+      surface: 'agent', authority: 'account_automation',
+      ...(actionId === WORKFLOW_RUN_START_ACTION_ID_V1 ? { workspaceWrites: 'ask' as const } : {}),
+      actionCaller: { kind: 'workflowRun', runId,
         authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' } },
       executionRunWorkflowRunId: runId, runtimeAccountId: 'requester', serverId: 'home', serverIdentityId: 'home',
       externalActionTarget: { kind: 'machine', machineId, project: { machineId, directory: '/repo' } },

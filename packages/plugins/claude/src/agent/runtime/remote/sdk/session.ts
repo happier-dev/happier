@@ -1,3 +1,5 @@
+import { RoleWorkspaceWritesV1Schema } from '@happier-dev/protocol/prompts/roles/roleWorkspaceWritesV1';
+import { type RoleWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/roleWorkspaceWritesV1';
 import type { ClaudeGoalPublicationReceipt } from '../../goalControl/nativeControl.js';
 import { isClaudeProgressUpdate } from '../../../transcripts/thinkingDisplay.js';
 import { createClaudeRuntimeAuthIdentity } from '../../../auth/services/runtime/requestIdentity.js';
@@ -979,7 +981,7 @@ export type ClaudeAgentSdkTurnOperationsParams = Readonly<{
     agentModeId?: string | null | undefined;
     allowedTools?: readonly string[];
     unlistedTools?: 'ask' | 'deny';
-    workspaceWrites?: 'allow' | 'deny';
+    workspaceWrites?: RoleWorkspaceWritesV1;
     nativeSandbox?: 'on' | 'off';
     happierSessionId?: string | null;
     executionRunId?: string;
@@ -1125,11 +1127,12 @@ export function createClaudeAgentSdkTurnOperations(
         permissionMode: params.permissionMode,
         agentModeId: params.agentModeId,
     };
+    let currentWorkspaceWrites = params.workspaceWrites ?? 'allow';
     const livePermissionModeFor = (mode: ClaudePermissionModeInput): ClaudeProviderPermissionMode =>
-        params.unlistedTools === 'deny' ? 'dontAsk' : resolveClaudePermissionModeFromRuntimeMode(mode);
+        params.unlistedTools === 'deny' ? 'dontAsk'
+            : resolveClaudePermissionModeFromRuntimeMode({ ...mode, workspaceWrites: currentWorkspaceWrites });
     let synchronizedNativePermissionMode: ClaudeProviderPermissionMode | null = livePermissionModeFor(currentPermission);
     let permissionModeUpdate = Promise.resolve();
-    let currentWorkspaceWrites = params.workspaceWrites ?? 'allow';
     let currentModelId = readString(params.initialModelId) ?? params.initialModelOverride ?? null;
     let currentModelSelection = params.initialResetToDefault ? 'default' : readString(params.initialModelId);
     let currentProviderModel = params.providerModel;
@@ -3614,7 +3617,7 @@ export function createClaudeAgentSdkTurnOperations(
                             ...(currentModelId ? ['--model', currentModelId] : []),
                             ...buildClaudeEffortCliArgs({ modelId: currentModelId, effort: currentEffort,
                                 ...(currentProviderModel ? { providerModel: currentProviderModel } : {}) }),
-                            ...buildClaudePermissionModeArgs(resolveClaudePermissionModeFromRuntimeMode(currentPermission), {
+                            ...buildClaudePermissionModeArgs(livePermissionModeFor(currentPermission), {
                                 explicitDefault: readClaudeSessionPermissionModeOverride(currentPermission.agentModeId) === 'default',
                             }),
                             ...terminalMcpConfig.args,
@@ -3624,7 +3627,7 @@ export function createClaudeAgentSdkTurnOperations(
                         cwd: params.directory,
                         skillOverrides,
                         mcpToolPolicy: params.mcpToolPolicy,
-                        permissionMode: resolveClaudePermissionModeFromRuntimeMode(currentPermission),
+                        permissionMode: livePermissionModeFor(currentPermission),
                         launchSettings: currentUltracode && isClaudeUltracodeSupportedModelId(currentModelId, currentProviderModel)
                             ? { ultracode: true } : {},
                         workspaceWrites: currentWorkspaceWrites,
@@ -4173,8 +4176,9 @@ export function createClaudeAgentSdkTurnOperations(
                 return { status: 'unsupported' as const, reason: 'effort_unsupported_by_installed_cli' };
             }
             let launchSettingsChanged = false;
-            if ((update.workspaceWrites === 'allow' || update.workspaceWrites === 'deny')
-                && update.workspaceWrites !== currentWorkspaceWrites) {
+            const workspaceWritesUpdate = RoleWorkspaceWritesV1Schema.safeParse(update.workspaceWrites);
+            if (workspaceWritesUpdate.success
+                && workspaceWritesUpdate.data !== currentWorkspaceWrites) {
                 if (turnInFlight || pendingSubmission || backgroundQueries.size > 0
                     || providerActivityLedger.hasUnsettledProviderTasks()) {
                     return { status: 'requires_restart' as const, reason: 'role_policy_restart_required' };
@@ -4182,7 +4186,7 @@ export function createClaudeAgentSdkTurnOperations(
                 const previousQuery = disposeQuery !== retainedIdleQuery?.query ? disposeQuery : null;
                 await invalidateRetainedQueryReuse();
                 await previousQuery?.dispose();
-                currentWorkspaceWrites = update.workspaceWrites;
+                currentWorkspaceWrites = workspaceWritesUpdate.data;
                 launchSettingsChanged = true;
             }
             if (readString(configOption?.id) === CLAUDE_CONTEXT_USAGE_REFRESH_CONFIG_OPTION_ID) {

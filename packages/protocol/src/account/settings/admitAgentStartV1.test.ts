@@ -33,6 +33,14 @@ describe('admitAgentStartV1', () => {
       .toMatchObject({ ok: true, stamped: { workDepth: 0 } });
   });
 
+  it.each(['ask', 'deny'] as const)('starts a Yes Role with its caller’s %s limit', workspaceWrites => {
+    const policy = DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1;
+    const context: AgentStartContextV1 = { ...baseline, callerLimits: { workspaceWrites } };
+    const request: AgentStartRequestV1 = { kind: 'spawn_new', facts: {}, roleId: role.roleId };
+    expect(admitAgentStartV1(policy, request, context))
+      .toMatchObject({ ok: true, stamped: { workspaceWrites, callerLimits: { workspaceWrites } } });
+  });
+
   it('carries one place to direct work and leaves unlimited work unstamped', () => {
     const request: AgentStartRequestV1 = { kind: 'execution_run', source: 'execution_run', facts: { agentTarget: target },
       backendTargets: [target], intent: 'delegate' };

@@ -610,12 +610,19 @@ function createExtensionRegistrations(
   return Object.freeze(registrations);
 }
 
+function readWorkspacePermissionIntent(
+  configuration: Pick<AgentSessionConfigurationSnapshot, 'permissionIntent' | 'workspaceWrites'> | null | undefined,
+  intent = configuration?.permissionIntent.value,
+) {
+  return configuration?.workspaceWrites === 'ask' && (intent === 'yolo' || intent === 'safe-yolo') ? 'default' : intent;
+}
+
 function projectPermissionModeLaunchTransport(
   transport: PluginAgentAcpTransport,
   request: PublicAcpOpenRequest,
   definition: AgentAcpRuntimeDefinition | undefined,
 ): PluginAgentAcpTransport {
-  const permissionIntent = request.configuration?.permissionIntent.value;
+  const permissionIntent = readWorkspacePermissionIntent(request.configuration);
   const argv = definition?.permissionModeArgv;
   if (!permissionIntent || !argv) return transport;
 
@@ -2866,7 +2873,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
       }
       if (!allowUnavailableWorkflow) throw new Error('ACP session workflow mode is unavailable');
     }
-    const modeId = resolveDelegatedBuildMode(configuration.permissionIntent.value);
+    const modeId = resolveDelegatedBuildMode(readWorkspacePermissionIntent(configuration) ?? null);
     if (modeId) await backend.setSessionMode(sessionId, modeId);
   };
   const readOpenedModelOption = () => resolveSessionModelConfigOption(
@@ -2903,10 +2910,9 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     const modelChanged = configurationFieldChanged(previous?.model, update.model);
     const modelSetAtLaunch = options.launchModel?.id === update.model.value
       && (applyOptions?.initial || previous?.model.value === update.model.value);
-    const permissionChanged = configurationFieldChanged(
-      previous?.permissionIntent,
-      update.permissionIntent,
-    );
+    const permissionChanged = configurationFieldChanged(previous?.permissionIntent, update.permissionIntent)
+      || (previous?.workspaceWrites !== update.workspaceWrites
+        && (previous?.workspaceWrites === 'ask' || update.workspaceWrites === 'ask'));
     const optionUpdates = Object.entries(update.options).filter(([id, value]) => {
       const prior = previous?.options[id];
       return prior ? value.updatedAtMs > prior.updatedAtMs : value.value !== null;
@@ -3018,7 +3024,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
       } else if (modeChanged || permissionChanged) {
         // Native overrides own the ACP mode until cleared. A null mapping leaves the Agent its own
         // policy: the mode it opened with. An Agent that reported none keeps the mode it is in.
-        const permissionIntent = nextConfiguration.permissionIntent.value;
+        const permissionIntent = readWorkspacePermissionIntent(nextConfiguration) ?? null;
         let selection = permissionIntent === null ? null : permissionMapping?.[permissionIntent];
         const advertisedModes = backend.getSessionModeState();
         const mappedMode = applyOptions?.admittedInputMode ?? resolvePermissionMode(selection, advertisedModes);
@@ -3371,10 +3377,10 @@ async function createPublicAcpConversationFromAwaitableAdapter(
         permissionIntent = executionRunPermissionIntentV1(authority.effectiveCallerPermissionMode);
       }
       if (permissionIntent !== undefined) {
-        const admittedPermissionIntent = permissionIntent;
+        const admittedPermissionIntent = readWorkspacePermissionIntent(currentConfiguration, permissionIntent) ?? permissionIntent;
         const apply = async (): Promise<AgentSessionConfigurationResult> => {
-          const currentPermissionIntent = currentConfiguration?.permissionIntent.value ?? 'default';
-          const launchPermissionIntent = request.configuration?.permissionIntent.value ?? 'default';
+          const currentPermissionIntent = readWorkspacePermissionIntent(currentConfiguration) ?? 'default';
+          const launchPermissionIntent = readWorkspacePermissionIntent(request.configuration) ?? 'default';
           // Keep the native launch mode when the admitted policy and selected mode have not changed.
           if (admittedPermissionIntent === launchPermissionIntent && admittedPermissionIntent === currentPermissionIntent
             && (currentConfiguration?.mode.value ?? null) === (request.configuration?.mode.value ?? null)) {

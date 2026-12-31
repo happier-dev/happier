@@ -137,6 +137,7 @@ export type PluginInvocationServicesSeed = Readonly<{
     externalActionContext?: PluginExternalActionContext;
     /** Original host-admitted Action source; never part of the public plugin context. */
     approvalContext?: ActionExecutorContext;
+    authorizeWorkspaceWrite?: () => Promise<void>;
     /** Normalized operands captured by the admitted Action owner, never discovery metadata. */
     actionInput?: unknown;
     /** Invocation-local source selection shared by enumeration and nested dispatch. */

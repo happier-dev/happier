@@ -2162,7 +2162,11 @@ describe('workflow detached Execution Run step executor', () => {
     const execute = createWorkflowDetachedExecutionRunStepExecutor({
       actionExecutor,
       buildActionContext: () => ({ ...buildActionContext(), sessionAgentSpawnPolicyV1: { v: 1, allowModelOverride: false },
-        agentStartWorkspaceWrites: 'deny' }),
+        agentStartWorkspaceWrites: 'deny',
+        agentStartContext: { caller: { kind: 'originless', runId: 'workflow-1', runDepth: 1 },
+          baseline: { machineId: 'machine-1', directory: '/repo' }, roles: {}, ledSubtreeSessionIds: [],
+          workDepthLimit: 4, callerPermissionCeiling: 'default', callerLimits: { workspaceWrites: 'ask' } },
+      }),
       workDepth: 2,
       resolveRoleInstructions: () => 'Frozen reviewer instructions',
       resolveSharedRunConversation: async () => null,
@@ -2185,7 +2189,7 @@ describe('workflow detached Execution Run step executor', () => {
             agentTargetKey: targetKey ?? nativeRef.agentTargetKey }
           : { ...teamRef, source } };
     const result = await execute(baseParams({
-      execution: { ...baseParams().execution, modelSelection, profileId: 'launch-profile-1', projectContext },
+      execution: { ...baseParams().execution, modelSelection, profileId: 'launch-profile-1', projectContext, workspaceWrites: 'ask' },
       beforeInputAdmission,
       ...(retained ? { input: { ...baseParams().input, renderedText: frozenText } } : {}),
     }));
@@ -2196,7 +2200,7 @@ describe('workflow detached Execution Run step executor', () => {
     }
     expect(result, JSON.stringify(result)).toMatchObject({ kind: 'completed' });
     expect(executionRunStart).toHaveBeenCalledWith(null, expect.objectContaining({
-      projectContext,
+      projectContext, workspaceWrites: 'deny',
       instructions: retained ? frozenText : expect.stringContaining('Frozen reviewer instructions'),
       ...(source === 'team_resource'
         ? { teamCredentialModel: { kind: 'team_credential_provider_model', ...teamRef } }

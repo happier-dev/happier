@@ -1,3 +1,4 @@
+import { resolveWorkspaceWritesV1, RoleWorkspaceWritesV1Schema } from '../../prompts/roles/roleWorkspaceWritesV1.js';
 import { getProfileDefaultBackendTarget } from '../../profiles/profileCompatibility.js';
 import type { AiLaunchProfile } from '../../profiles/read.js';
 import { EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, SUBAGENTS_DELEGATE_START_ACTION_ID_V1, WORKFLOW_STORE_ACTION_IDS_V1 } from '../actionIds.js';
@@ -576,6 +577,11 @@ export async function openCrewRunStartV1(
         && model === undefined && credentials === undefined && !hasAuthoredModel && !authoredCredentials;
     const config = fields.configuration && input.sessionConfigOptionOverrides === undefined && input.configOptions === undefined
         ? buildSessionConfigOptionOverridesFromServerStart(fields.configuration) : undefined;
+    const requestedWrites = z.optional(RoleWorkspaceWritesV1Schema).safeParse(request.workspaceWrites);
+    if (!requestedWrites.success) return {
+        ...actionInputIssueFailure({ code: 'custom', path: ['workspaceWrites'], message: 'Invalid workspace write limit' }), effectAttempted: false,
+    };
+    const workspaceWrites = resolveWorkspaceWritesV1(requestedWrites.data, selection.workspaceWrites);
     return { ok: true as const, retainedSessionOnly, startedCrewRow: opened.startedCrewRow, machineId, preset: named.preset, rowPreset: opened.rowPreset,
         role: opened.role, input: {
         ...request, sessionId,
@@ -592,7 +598,7 @@ export async function openCrewRunStartV1(
             ? { approvalProfileId: fields.approvalProfileId } : {}),
         ...(credentials === undefined ? {} : { connectedServices: credentials }),
         ...(config ? { sessionConfigOptionOverrides: config } : {}),
-        ...(selection.workspaceWrites ? { workspaceWrites: selection.workspaceWrites } : {}),
+        ...(workspaceWrites ? { workspaceWrites } : {}),
         ...(fields.capabilitySelection ? { capabilitySelection: fields.capabilitySelection } : {}),
         ...(preset && actionId === EXECUTION_RUN_START_ACTION_ID_V1 ? {
             ...(input.codingPromptBehaviorOverrides === undefined && fields.codingPromptBehaviorOverrides
@@ -1497,7 +1503,7 @@ export function limitAgentStartToCallerV1<Input extends Readonly<Record<string, 
         ...(kind === 'spawn_new' && workspaceWrites ? { configuration: { ...(configuration ?? {
             mode: { value: null, updatedAtMs: 0 }, model: { value: null, updatedAtMs: 0, selectionSource: 'inherited' },
             permissionIntent: { value: null, updatedAtMs: 0 }, options: {},
-        }), workspaceWrites } } : {}),
+        }), workspaceWrites: resolveWorkspaceWritesV1(configuration?.workspaceWrites, workspaceWrites) } } : {}),
     };
 }
 /** A Role start that names no model of its own and runs its caller's, on the caller's Agent. */

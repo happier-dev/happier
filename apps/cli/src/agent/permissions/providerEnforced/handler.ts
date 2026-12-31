@@ -1,3 +1,4 @@
+import type { RoleWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/roleWorkspaceWritesV1';
 /**
  * ProviderEnforcedPermissionHandler
  *
@@ -41,6 +42,7 @@ import { applyNativePermissionImmediateDecision, resolveNativePermissionImmediat
 
 import {
   readToolPermissionFacts,
+  readWorkspaceWriteToolCeiling,
   resolveImmediateToolPermission,
   resolvePermissionModeAfterPlan,
   resolvePendingRunToolPermission,
@@ -57,7 +59,7 @@ type HandlerOpts = Readonly<{
   getAccountSettings?: (() => AccountSettings | null) | null;
   readNotificationAccountOperation?: () => SavedSecretOperationContextV1 | undefined;
   getCodingPromptBehavior?: (() => CodingPromptBehaviorV1 | null) | null;
-  getWorkspaceWrites?: (() => 'allow' | 'deny' | undefined) | null;
+  getWorkspaceWrites?: (() => RoleWorkspaceWritesV1 | undefined) | null;
   getMcpToolContext?: (() => McpToolPolicyContext | null) | null;
   getAccountSettingsSecretsReadKeys?: (() => ReadonlyArray<Uint8Array | null | undefined>) | null;
   onAbortRequested?: (() => void | Promise<void>) | null;
@@ -239,10 +241,11 @@ export class ProviderEnforcedPermissionHandler extends BasePermissionHandler {
     context: ToolPermissionCallContext | undefined,
     facts: ReturnType<typeof readToolPermissionFacts>,
     acceptsListedToolApproval = false,
+    workspaceWriteToolCeiling?: ReturnType<typeof readWorkspaceWriteToolCeiling> | null,
   ): PermissionResult | null {
     const session = this.session;
     return resolveImmediateToolPermission({
-      toolName, toolInput: input, context, facts,
+      toolName, toolInput: input, context, facts, workspaceWriteToolCeiling,
       session: {
         nativeSandboxOn: session.getMetadataSnapshot?.()?.nativeSandbox === 'on',
         readCallerSession: () => {
@@ -288,8 +291,9 @@ export class ProviderEnforcedPermissionHandler extends BasePermissionHandler {
   ): PermissionResult | null {
     if (!context?.nativeChoices && isAgentStructuredQuestionRequest({ toolName, source: context?.source })) return null;
     // The preflight offer cannot answer an already pending prompt on a later mode change.
+    const writeCeiling = readWorkspaceWriteToolCeiling(toolName, input, facts, this.readWorkspaceWrites());
     const immediate = this.resolveImmediateDecision(toolName, input, context, facts,
-      context?.buildNativeChoices?.acceptsListedToolApproval);
+      context?.buildNativeChoices?.acceptsListedToolApproval, writeCeiling ?? null);
     if (immediate || facts.nativePlanExit || context?.requireExplicitApproval) return immediate;
 
     const { effective, mcpTool } = facts;
@@ -299,6 +303,7 @@ export class ProviderEnforcedPermissionHandler extends BasePermissionHandler {
     const sessionAnswer = resolveSessionAnswer({ toolName, toolInput: input, context, facts,
       recorded: this.getAllowedToolIdentifiersForOwner(owner, facts.askFirstModeVersion) });
     if (sessionAnswer) return sessionAnswer;
+    if (writeCeiling === 'ask') return null;
     if (mcpTool?.decision.approval !== 'ask'
       && (facts.sessionModeKind !== 'plan' || sessionGrantCountsNow(facts, toolName, input))
       && this.isAllowedBySessionToolPolicy(toolName, input)) {

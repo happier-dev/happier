@@ -1,3 +1,4 @@
+import { resolveWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/roleWorkspaceWritesV1';
 import { logger } from '@/ui/logger';
 import { areWorkflowRetainedRuntimeSelectionsEqualV1, projectWorkflowRetainedRuntimeSelectionV1, WorkflowRetainedRuntimeSelectionV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { assertNonEscalatingPermissionMode } from '@happier-dev/protocol/actions/permissionPrivilege';
@@ -614,6 +615,7 @@ function buildNativeAgentRunStartInput(params: Readonly<{
   executionParams: Parameters<WorkflowStepExecutor>[0];
   sessionId: null;
   localInputId: string;
+  startContext: Pick<RpcActionExecutorContext, 'agentStartWorkspaceWrites'>;
   instructions: string;
   permissionMode: string;
   selection: WorkflowRetainedRuntimeSelectionV1;
@@ -624,6 +626,9 @@ function buildNativeAgentRunStartInput(params: Readonly<{
     ? projectActionWorkflowSelectionInputV1('execution.run.start', {}, { modelSelection })
     : undefined;
   const { allowedTools, unlistedTools } = selection;
+  const workspaceWrites = resolveWorkspaceWritesV1(
+    selection.workspaceWrites, executionParams.execution.workspaceWrites, params.startContext.agentStartWorkspaceWrites,
+  );
   return {
     sessionId,
     intent: 'agent',
@@ -639,7 +644,7 @@ function buildNativeAgentRunStartInput(params: Readonly<{
     ...(selection.approvalProfileId === undefined ? {} : { approvalProfileId: selection.approvalProfileId }),
     // The Session vocabulary's launch Profile; the Run's own profileId names its plugin execution Profile.
     ...(selection.profileId ? { launchProfileId: selection.profileId } : {}),
-    ...(selection.workspaceWrites ? { workspaceWrites: selection.workspaceWrites } : {}),
+    ...(workspaceWrites ? { workspaceWrites } : {}),
     ...(selection.codingPromptBehaviorOverrides === undefined ? {}
       : { codingPromptBehaviorOverrides: selection.codingPromptBehaviorOverrides }),
     ...(selection.secretReferenceOverlay ? { secretReferenceOverlay: selection.secretReferenceOverlay } : {}),
@@ -681,6 +686,9 @@ function workflowExecutionRunStartContext(
     // still carries its accepted authorization and currentness checks; it is
     // not a new Agent request that would re-admit or increment the Run depth.
     agentStartWorkDepth: workDepth + 1,
+    agentStartWorkspaceWrites: resolveWorkspaceWritesV1(
+      context.agentStartWorkspaceWrites, context.agentStartContext?.callerLimits?.workspaceWrites, role?.workspaceWrites,
+    ),
     actionRequestId: `${localInputId}:execution-run-start`,
   };
 }
@@ -1164,6 +1172,7 @@ export function createWorkflowDetachedExecutionRunStepExecutor(
             ...buildNativeAgentRunStartInput({
               executionParams: params,
               sessionId: null,
+              startContext,
               localInputId,
               instructions,
               selection,
@@ -1203,6 +1212,7 @@ export function createWorkflowDetachedExecutionRunStepExecutor(
           ...buildNativeAgentRunStartInput({
             executionParams: params,
             sessionId: null,
+            startContext,
             localInputId,
             instructions,
             selection,

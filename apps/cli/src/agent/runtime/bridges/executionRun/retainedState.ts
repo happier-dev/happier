@@ -1,3 +1,4 @@
+import { RoleWorkspaceWritesV1Schema } from '@happier-dev/protocol/prompts/roles/roleWorkspaceWritesV1';
 import { z } from 'zod/mini';
 import { HeldExecutionRunAgentSchema } from '@/subprocess/supervision/sessionHolder';
 import { parseDelegateOutputV1 } from '@happier-dev/protocol/messages/structured/delegateOutputV1';
@@ -69,7 +70,7 @@ const RetainedRunStateSchema = z.strictObject({
   authoredWorkingFolder: z.optional(z.literal(true)),
   authoredConnectedServiceIds: z.optional(z.array(z.string())),
   intentInput: z.optional(z.unknown()), display: z.optional(ExecutionRunDisplaySchema),
-  permissionMode: z.string().check(z.minLength(1)), workspaceWrites: z.optional(z.enum(['allow', 'deny'])),
+  permissionMode: z.string().check(z.minLength(1)), workspaceWrites: z.optional(RoleWorkspaceWritesV1Schema),
   approvalProfileId: z.optional(z.nullable(ApprovalProfileIdV1Schema)),
   approvalProfileTeamOrGroupDerived: z.optional(z.boolean()),
   retentionPolicy: ExecutionRunRetentionPolicySchema, runClass: ExecutionRunClassSchema, ioMode: ExecutionRunIoModeSchema,

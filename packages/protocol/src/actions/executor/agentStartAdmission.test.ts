@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { actionStartTargetUnavailableV1, readAdmittedAgentStartV1, prepareSessionStartActionInvocationV1, admitActionAgentStartV1, isAgentStartActionInvocationV1, resolveActionAgentStartContextV1, resolveActionAgentStartRequestsV1, resolveRunStartModelAndConfig, stampAgentStartSelectionV1 } from './agentStartAdmission.js';
+import { actionStartTargetUnavailableV1, readAdmittedAgentStartV1, limitAgentStartToCallerV1, prepareSessionStartActionInvocationV1, admitActionAgentStartV1, isAgentStartActionInvocationV1, resolveActionAgentStartContextV1, resolveActionAgentStartRequestsV1, resolveRunStartModelAndConfig, stampAgentStartSelectionV1 } from './agentStartAdmission.js';
 import { BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 } from '../../bots/templates/botTemplateActionIdsV1.js';
 import { SessionModelSelectionSchema } from '../../providers/selection/v2.js';
 import { ProviderBoundModelRefSchema } from '../../providers/selection/v1.js';
@@ -21,6 +21,12 @@ import { refuseExecutionRunStartOutsideCallerGrantV1 } from './executionRuns.js'
 const nativeTarget = { kind: 'agent' as const, identity: { pluginId: 'native.agent', localId: 'agent' } };
 const roleTarget = { kind: 'agent' as const, identity: { pluginId: 'role.agent', localId: 'agent' } };
 const callerTarget = { kind: 'agent' as const, identity: { pluginId: 'caller.agent', localId: 'agent' } };
+
+it('preserves a stricter Session launch configuration when the caller can ask', () => {
+  const request = { configuration: { workspaceWrites: 'deny' } };
+  expect(limitAgentStartToCallerV1(request, 'spawn_new', { callerLimits: { workspaceWrites: 'ask' } }))
+    .toMatchObject({ configuration: { workspaceWrites: 'deny' } });
+});
 
 describe('an evaluated helper choice', () => {
   const request = { sessionId: 'parent', backendTarget: nativeTarget, intent: 'delegate', instructions: 'Inspect the result',

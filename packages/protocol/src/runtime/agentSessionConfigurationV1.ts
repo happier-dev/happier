@@ -8,6 +8,7 @@ import { McpToolLaunchPoliciesV1Schema, type McpToolLaunchPolicyV1 } from '../mc
 import { AgentPermissionIntentV1Schema, AgentSessionToolPolicyShapeV1 } from './permissionIntentV1.js';
 import { AGENT_SESSION_RUNTIME_LIMITS_CANDIDATE_V1 as LIMITS } from './agentSessionLimitsV1.js';
 import { exactString, ProviderIdSchema, SafeIntegerSchema } from './agentSessionScalarsV1.js';
+import { RoleWorkspaceWritesV1Schema } from '../prompts/roles/roleWorkspaceWritesV1.js';
 
 // Creation provenance consumes configuration without the runtime event graph.
 const TimestampedAgentValueV1Schema = <ValueSchema extends z.core.SomeType>(
@@ -76,7 +77,7 @@ const AgentSessionConfigurationSnapshotCoreV1Schema = lazyZodSchema(() => z.stri
   }),
   permissionIntent: TimestampedAgentValueV1Schema(zMini.nullable(asProtocolZod(AgentPermissionIntentV1Schema))),
   /** Host role restriction; independent of the permission intent used as delegation ceiling. */
-  workspaceWrites: z.optional(z.enum(['allow', 'deny'])),
+  workspaceWrites: z.optional(RoleWorkspaceWritesV1Schema),
   nativeSandbox: z.optional(AgentNativeSandboxChoiceV1Schema),
   options: z.record(
     exactString(LIMITS.hostIndexedIdMaxCodeUnits),

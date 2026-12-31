@@ -1,3 +1,4 @@
+import { type RoleWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/roleWorkspaceWritesV1';
 import type {
   AgentSessionCapabilitySupportLevel,
   AttachSessionMetadataV1,
@@ -741,7 +742,7 @@ export type AgentSessionConfigurationSnapshot = Readonly<{
   }>;
   permissionIntent: TimestampedAgentValue<AgentPermissionIntent | null>;
   /** Host-resolved role restriction. An Agent that cannot enforce deny must refuse before effects. */
-  workspaceWrites?: 'allow' | 'deny';
+  workspaceWrites?: RoleWorkspaceWritesV1;
   /** Resolved native sandbox choice, independent of permission intent and approval policy. */
   nativeSandbox?: 'on' | 'off';
   options: Readonly<Record<string, TimestampedAgentValue<AgentConfigurationScalar>>>;

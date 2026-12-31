@@ -1,3 +1,4 @@
+import type { RoleWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/roleWorkspaceWritesV1';
 import type { RpcLocalActionContext } from '@/api/rpc/types';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 import type { ActionExecuteResult, ActionExecutorContext } from '@happier-dev/protocol';
@@ -375,7 +376,7 @@ export type CliActionDepsParams = Readonly<{
   getAgentStartRunCaller?: () => import('../resolveCliAgentStartContextV1').AgentStartRunCallerBinding | null;
   getCurrentTurnWorkDepth?: (expectedTurnId?: string) => number | undefined;
   getCurrentResolvedRoles?: () => ResolvedRolesSnapshotV1;
-  getCurrentWorkspaceWrites?: () => 'allow' | 'deny' | undefined;
+  getCurrentWorkspaceWrites?: () => RoleWorkspaceWritesV1 | undefined;
   readRoleSources?: RoleSourceReader;
   readPluginRoles?: () => readonly PluginRoleContributionV1[];
   /** Already-admitted declarations from this host's current executable registry lease; never wakes a daemon. */

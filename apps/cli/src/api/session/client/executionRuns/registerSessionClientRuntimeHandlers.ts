@@ -1,3 +1,4 @@
+import type { RoleWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/roleWorkspaceWritesV1';
 import { createActionExecuteFailureError, isActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { buildSessionRunnerUnavailableRefusal } from '@happier-dev/protocol/rpcErrors';
 import { actionStartTargetUnavailableV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
@@ -190,7 +191,7 @@ export function registerSessionClientRuntimeHandlers(
         getCurrentSessionSkillItems?: import('@/mcp/runtime/applyRunnerMcpSessionContext').RunnerMcpSessionContextAccessors['getCurrentSessionSkillItems'];
         readRoleSources?: RoleSourceReader;
         getCurrentResolvedRoles?: () => import('@happier-dev/protocol').ResolvedRolesSnapshotV1;
-        getCurrentWorkspaceWrites?: () => 'allow' | 'deny' | undefined;
+        getCurrentWorkspaceWrites?: () => RoleWorkspaceWritesV1 | undefined;
         prepareWorkspaceWritesPolicy?: RoleWorkspaceWritesPolicyPreparer;
         sessionRuntimeControls?: SessionRuntimeControls | null;
         revalidateExplicitUserRequest?: NonNullable<Parameters<typeof registerSessionHandlers>[2]>['revalidateExplicitUserRequest'];

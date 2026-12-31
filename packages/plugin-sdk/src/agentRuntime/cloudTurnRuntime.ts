@@ -140,7 +140,7 @@ export function createCloudTurnRuntime(
 ) {
   const configuration = request.configuration;
   const permissionIntent = configuration?.permissionIntent.value;
-  if (configuration?.workspaceWrites === 'deny' || configuration?.unlistedTools !== undefined
+  if ((configuration?.workspaceWrites !== undefined && configuration?.workspaceWrites !== 'allow') || configuration?.unlistedTools !== undefined
     || (permissionIntent && permissionIntent !== 'default' && permissionIntent !== 'yolo')) {
     throw new PluginError({
       code: unsupportedCloudPermissionPolicy.code,

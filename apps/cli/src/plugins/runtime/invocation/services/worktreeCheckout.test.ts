@@ -70,8 +70,8 @@ async function guestCheckoutFixture() {
         qualifiedId: 'test.worktree/write', occurrenceId: 'occurrence' }, { surface: 'agent', hostAccessRequests: [{ required: true,
             request: { id: 'checkout', reason: 'Edit the work', capability: 'filesystem', scope: { access, locations: [{ root: 'workspace' }] } },
         }] }).serviceBinding;
-    const bind = (access: ('read' | 'write')[], workspaceWrites?: 'deny') => bindWorktreeCheckoutAdmission({ machineId,
-        seed: { signal, approvalContext: { ...checkoutContext, workspaceWrites },
+    const bind = (access: ('read' | 'write')[], workspaceWrites?: ActionExecutorContext['workspaceWrites'], authorizeWorkspaceWrite?: () => Promise<void>) => bindWorktreeCheckoutAdmission({ machineId,
+        seed: { signal, authorizeWorkspaceWrite, approvalContext: { ...checkoutContext, workspaceWrites },
             retainCleanup: cleanup => onTestFinished(() => cleanup.dispose()) },
         binding: select(access), readAccount: async () => ({ account: { authorization, effectActionId: actionId }, serverId,
             homeServerId: serverId, serverHttpBaseUrl: 'https://worktree.test' }),
@@ -121,4 +121,23 @@ it('refuses another Account’s checkout through the requester’s own row read 
     expect(post).toHaveBeenCalledTimes(1);
     expect(opened).toEqual([]);
     expect(await readFile(join(custodian, 'work.json'), 'utf8')).toBe('private work');
+});
+
+it('waits for the Role’s answer only before opening a writable checkout', async () => {
+    const { machineId, workspaceId, bind, opened } = await guestCheckoutFixture();
+    let answer!: () => void;
+    const authorize = vi.fn(() => new Promise<void>(resolve => { answer = resolve; }));
+    const admit = bind(['read', 'write'], 'ask', authorize);
+    expect(await admit({ workspaceId, machineId, access: 'read' })).not.toHaveProperty('replaceFile');
+    expect(authorize).not.toHaveBeenCalled();
+    await expect(admit({ workspaceId: 'missing', machineId, access: 'write' })).resolves.toBeUndefined();
+    expect(authorize).not.toHaveBeenCalled();
+
+    const pending = admit({ workspaceId, machineId, access: 'write' });
+    await vi.waitFor(() => expect(authorize).toHaveBeenCalledOnce());
+    expect(opened).toHaveLength(1);
+    answer();
+    expect(await pending).toHaveProperty('replaceFile');
+    await expect(bind(['read', 'write'], 'ask')({ workspaceId, machineId, access: 'write' }))
+        .rejects.toMatchObject({ code: 'access_denied' });
 });

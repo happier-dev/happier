@@ -1,5 +1,6 @@
 import { answerReader } from '../../json/storedReadSchema.js';
 import { LeveledSettingChoicesV1Schema } from '../../teams/leveledSettingChoicesV1.js';
+import { RoleWorkspaceWritesV1Schema } from '../../prompts/roles/roleWorkspaceWritesV1.js';
 import { QualifiedConnectedAccountRefSchema } from '../../connect/qualifiedConnectedAccountPersistence.js';
 import { readLeveledSettingChoiceV1, SESSION_MESSAGE_COLLECT_SETTING_ID, SessionMessageCollectBirthV1Schema } from '../../teams/leveledSettingsV1.js';
 import { AgentSessionProviderEnvironmentV1Schema, AgentSessionProviderResumeV1Schema } from '../../runtime/agentSessionConfigurationV1.js';
@@ -1148,7 +1149,7 @@ const SessionOwnerRuntimeV1Schema = lazyZodSchema(() => z.strictObject({
   sessionMessageCollect: z.optional(SessionMessageCollectBirthV1Schema),
   approvalProfileId: z.optional(z.nullable(ApprovalProfileIdV1Schema)),
   approvalProfileTeamOrGroupDerived: z.optional(z.boolean()),
-  workspaceWrites: z.optional(z.enum(['allow', 'deny'])),
+  workspaceWrites: z.optional(RoleWorkspaceWritesV1Schema),
   nativeSandbox: z.optional(z.enum(['on', 'off'])),
   externalSessionOperationV1: z.optional(ExternalSessionOperationStateV1Schema),
   terminal: z.optional(SessionOwnerTerminalV1Schema),

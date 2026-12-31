@@ -1,3 +1,4 @@
+import { type RoleWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/roleWorkspaceWritesV1';
 import type { SharedRunWorkspaceDraft } from '@/agent/runtime/session/process/executionRunSnapshotProtocol';
 import type { NativeSessionDirectoryResult } from '@/rpc/handlers/fileSystem/sessionDirectoryEffect';
 import type { WorkspaceAddressV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
@@ -209,7 +210,7 @@ export type ExecutionRunManagerStartParams = Readonly<{
   approvalProfileTeamOrGroupDerived?: boolean;
   /** Host-captured creation choice, retained independently of later defaults. */
   nativeSandbox?: AgentSessionConfigurationSnapshotV1['nativeSandbox'];
-  workspaceWrites?: 'allow' | 'deny';
+  workspaceWrites?: RoleWorkspaceWritesV1;
   retentionPolicy: 'ephemeral' | 'resumable';
   runClass: 'bounded' | 'long_lived';
   ioMode: 'request_response' | 'streaming';
@@ -344,7 +345,7 @@ export type ExecutionRunState = Readonly<{
   permissionMode: string;
   approvalProfileId?: string | null;
   approvalProfileTeamOrGroupDerived?: boolean;
-  workspaceWrites?: 'allow' | 'deny';
+  workspaceWrites?: RoleWorkspaceWritesV1;
   retentionPolicy: ExecutionRunManagerStartParams['retentionPolicy'];
   runClass: ExecutionRunManagerStartParams['runClass'];
   ioMode: ExecutionRunManagerStartParams['ioMode'];

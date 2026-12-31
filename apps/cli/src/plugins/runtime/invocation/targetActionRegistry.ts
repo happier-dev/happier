@@ -321,6 +321,9 @@ export type InvokeTargetActionParams = Readonly<{
         environmentAdmission?: ActionEnvironmentApprovalScopeAdmissionV1, isReadOnly?: boolean,
         targetApprovalScope?: ActionArtifactApprovalScopeV1 | ActionPluginTargetApprovalScopeV1) => boolean | NonNullable<ActionApprovalRoutingDecision['deciderRequirement']> | 'answeredBySavedAllow'
         | { allowedInSession: true; answeredBySavedAllow?: true; instruction?: string };
+    /** Uses ordinary Action policy for a write requested at the checkout port. */
+    requiresCheckoutWriteApproval?: (input: unknown, environmentAdmission?: ActionEnvironmentApprovalScopeAdmissionV1,
+        artifactApprovalScope?: ActionArtifactApprovalScopeV1) => boolean;
     resolveEnvironmentApprovalScope?: ActionExecutorDeps['resolveEnvironmentApprovalScope'];
     /** Present only when the daemon operation runner already owns this invocation. */
     operationProgress?: TargetActionOperationProgressPort;
@@ -328,6 +331,7 @@ export type InvokeTargetActionParams = Readonly<{
     operationOwnerUpdate?: import('@happier-dev/protocol').ActionExecutorContext['operationOwnerUpdate'];
     /** Host-private custody admission; never projected into plugin context. */
     beforeHandlerInvocation?: () => Promise<void>;
+    authorizeWorkspaceWrite?: () => Promise<void>;
     /** Live host-owned managed credential lease, never selected by plugin code. */
     exactPurposeBindingSubjectId?: string;
     /** Host-private custodian broker grant: Home verified this exact Team resource, purpose, and input digest. */
@@ -955,6 +959,7 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                         ? { ...context, admittedReadOnlyContributedAction: true as const } : context } : {}),
                     ...(approvedCollections ? { approvedCollections } : {}),
                     actionInput: input,
+                    ...(invocation.authorizeWorkspaceWrite ? { authorizeWorkspaceWrite: invocation.authorizeWorkspaceWrite } : {}),
                     ...(invocation.selectedActionInputCarrier
                         ? { selectedActionInputCarrier: invocation.selectedActionInputCarrier }
                         : {}),
@@ -1915,6 +1920,7 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                         handlerInput,
                         Object.freeze({
                             ...invocation,
+                            ...(args.authorizeWorkspaceWrite ? { authorizeWorkspaceWrite: args.authorizeWorkspaceWrite } : {}),
                             ...(recordOperationCredentialUse ? { approvalContext: {
                                 ...invocation.approvalContext,
                                 recordOperationCredentialUse: (use: ActionOperationCredentialUseV1) => {
@@ -1988,6 +1994,8 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                     ...(invocation.sessionId ? { sessionId: invocation.sessionId } : {}),
                     signal: lifetime.signal,
                     ...(invocation.replayPlacement ? { replayPlacement: invocation.replayPlacement } : {}),
+                    ...(invocation.approvalContext?.workspaceWrites === 'ask' ? { requiresCheckoutWriteApproval: () =>
+                        invocation.requiresCheckoutWriteApproval?.(preparedInput.input, environmentAdmission, artifactApprovalScope) ?? true } : {}),
                     ...(requireCurrentIntent ? { requireCurrentIntent } : {}),
                     ...(invocation.askedForSavedData ? { askedForSavedData: true } : {}),
                     ...(invocation.approvalContext ? { approvalContext: invocation.approvalContext } : {}),

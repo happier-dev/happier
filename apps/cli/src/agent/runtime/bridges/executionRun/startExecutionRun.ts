@@ -1,3 +1,4 @@
+import { resolveWorkspaceWritesV1, type RoleWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/roleWorkspaceWritesV1';
 import type { PrepareExecutionRunWorkspaceTarget } from './executionRunTypes';
 import { readOpenedLaunchProfileRevisionV1 } from '@happier-dev/protocol/profiles/launchProfileRevisionV1';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -408,7 +409,7 @@ type StartExecutionRunArgs = Readonly<{
     backendTarget?: BackendTargetRefV1;
     runnerAgentTarget?: import('@happier-dev/protocol').AgentExecutionTargetV1;
     permissionMode: string;
-    workspaceWrites?: 'allow' | 'deny';
+    workspaceWrites?: RoleWorkspaceWritesV1;
     causalPermissionAuthority?: SessionInputCausalPermissionAuthorityV1;
     actionRequestAttributionV1?: import('@happier-dev/protocol/actions/actionRequestAttributionV1').ActionRequestAttributionV1;
     modelId?: string;
@@ -785,8 +786,10 @@ async function startAdmittedExecutionRunInWorkspace(
         params: {
           ...args.params,
           instructions: [plan.text, ...workflowRoleBlocks, args.params.instructions ?? ''].filter(Boolean).join('\n\n'),
-          ...(role ? { workspaceWrites: heldReviewRoles || args.params.workspaceWrites === 'deny'
-            || role.workspaceWrites === 'deny' && !mayChangeFiles ? 'deny' : 'allow' } : {}),
+          ...(role ? { workspaceWrites: resolveWorkspaceWritesV1(
+            heldReviewRoles ? 'deny' : args.params.workspaceWrites,
+            role.workspaceWrites === 'deny' && mayChangeFiles ? undefined : role.workspaceWrites,
+          ) ?? 'allow' } : {}),
           ...(secondOpinionInput ? { intentInput: secondOpinionInput } : {}),
         },
       };

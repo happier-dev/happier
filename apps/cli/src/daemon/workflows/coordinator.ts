@@ -1,3 +1,4 @@
+import { resolveWorkspaceWritesV1 } from '@happier-dev/protocol';
 import { LOCAL_SERVICE_LAUNCHER_START_ACTION_ID_V1 } from '@happier-dev/protocol/local/services/actionIdsV1';
 import { readRunDatabaseStartOutput } from '@/daemon/local/services/launch/runDatabase';
 import { DISCUSSION_READ_ACTION_ID_V1 } from '@happier-dev/protocol/discussions/actionIds';
@@ -5346,7 +5347,7 @@ async function executeActionBlock(
       context.dispatchedBrowserSets.set(invocationRecordId, inherit);
       context.browserRun.rulesFinishes.set(invocationRecordId, { finish, read, browserSessionId });
     };
-    const builtActionContext: WorkflowActionApprovalContext = { ...await context.holds.track(() => context.deps.action!.buildContext({ runId: context.runId, invocationRecordId, authorization: context.authorization,
+    const baseActionContext = await context.holds.track(() => context.deps.action!.buildContext({ runId: context.runId, invocationRecordId, authorization: context.authorization,
       source: context.source, sourceKey: context.sourceKey, frozenChildrenSavedBy: context.frozenChildrenSavedBy,
       startReviewedProfile: context.startReviewedProfiles?.get(leaf.id),
       readFinishedSteps: async () => context.deps.store.listByLifecycle({ runId: context.runId, lifecycles: ['completed'] }),
@@ -5357,7 +5358,8 @@ async function executeActionBlock(
       ...(frozen.approvalProfileSource ? { workflowApprovalProfileSource: frozen.approvalProfileSource } : {}),
       ...(selected.role ? { role: selected.role } : {}),
       ...(selected.inputRoles ? { inputRoles: selected.inputRoles } : {}),
-      ...(effectSignal ? { signal: effectSignal } : {}) })), actionRequestId,
+      ...(effectSignal ? { signal: effectSignal } : {}) }));
+    const builtActionContext: WorkflowActionApprovalContext = { ...baseActionContext, actionRequestId,
       browserRequestRulesRun: { workspace: actionWorkspace,
         ...(context.observeOutsideServiceOrigin ? { observeOutsideServiceOrigin: context.observeOutsideServiceOrigin } : {}),
         ...(context.sourceKey === '$root' && context.answerRecording ? { answerRecording: context.answerRecording } : {}),
@@ -5411,7 +5413,7 @@ async function executeActionBlock(
       ...(workflowAgentDefault ? { workflowAgentDefault } : {}),
       ...(workflowDefaultSessionPresetId === undefined ? {} : { workflowDefaultSessionPresetId }),
       ...(admittedStartDepth === undefined ? {} : { agentStartWorkDepth: admittedStartDepth,
-        ...(selected.role ? { agentStartWorkspaceWrites: selected.role.workspaceWrites } : {}) }) };
+        agentStartWorkspaceWrites: resolveWorkspaceWritesV1(baseActionContext.agentStartWorkspaceWrites, selected.role?.workspaceWrites) }) };
     // Review preparation proves the exact invocation even for a named Review without Session bindings.
     if (frozen.sessionAuthorityBindings?.length || (builtinActionId.success && isWorkflowReviewSessionScopeAction(builtinActionId.data))) {
       await ensurePersisted();

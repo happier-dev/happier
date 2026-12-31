@@ -1,5 +1,6 @@
 import { readSessionPlacementProjectFilesV1 } from '@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1';
 import { DISCUSSION_READ_ACTION_ID_V1 } from '@happier-dev/protocol/discussions/actionIds';
+import { resolveWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/roleWorkspaceWritesV1';
 import { WORK_SPENDING_LIMIT_REACHED_V1 } from '@happier-dev/protocol/automations/automationTriggerDispositionV1';
 import { resolveWorkSpendingLimitPeriodV1 } from '@happier-dev/protocol/usage/workSpendingLimitV1';
 import { scheduledWorkSpendingLimitUsageActions } from '@/api/checkScheduledWorkSpendingLimit';
@@ -5185,7 +5186,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         const context = await params.execution.detachedRun.buildActionContext(executionParams);
         return {
           ...context,
-          ...(role ? { agentStartWorkspaceWrites: context.agentStartWorkspaceWrites === 'deny' ? 'deny' : role.workspaceWrites } : {}),
+          ...(role ? { agentStartWorkspaceWrites: resolveWorkspaceWritesV1(context.agentStartWorkspaceWrites, role.workspaceWrites) } : {}),
           executionRunPermissionRequestStore: createPermissionRequestStore(workflowInvocationKey({
             runId: executionParams.runId,
             blockId: executionParams.invocation.invocationPath.blockId,

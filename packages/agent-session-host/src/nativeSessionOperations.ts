@@ -1,3 +1,4 @@
+import type { RoleWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/roleWorkspaceWritesV1';
 import { raceWithAbort } from '@happier-dev/cli-common/plugins/http';
 import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
 import { randomUUID } from 'node:crypto';
@@ -107,7 +108,7 @@ export type NativeAgentSessionDirectFacets = Readonly<{
     openedWithoutConnectedServices?: () => boolean;
     providerBinding?: AgentSessionOpenRequest['providerBinding'];
     projectModelId?: (modelId: AgentSessionModelsSnapshot['currentModelId']) => AgentSessionModelsSnapshot['currentModelId'];
-    getWorkspaceWrites?: () => 'allow' | 'deny' | undefined;
+    getWorkspaceWrites?: () => RoleWorkspaceWritesV1 | undefined;
     goals?: AgentSessionGoalControl;
     goalTurnAuthority?: Readonly<{
         readSetter: () => string | undefined;

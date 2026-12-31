@@ -1,6 +1,7 @@
 import { parsePermissionIntentAlias } from '@happier-dev/agents';
 import { readAuthoredSessionModelSelection } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { resolveWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/roleWorkspaceWritesV1';
 import { SessionModelSelectionV1Schema } from '@happier-dev/protocol/providers/selection/v1';
 import { readRetainedProviderSessionIdV1 } from '@happier-dev/protocol/runtime';
 import { SessionSpawnNewInputV2BaseSchema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
@@ -26,7 +27,9 @@ export function resolveWorkflowSessionAuthoring(input: Readonly<{
   const sessionChoices = Object.fromEntries(WORKFLOW_SESSION_LAUNCH_FIELD_IDS.map(field => [field,
     launch?.[field] !== undefined ? launch[field] : authoredSelection[field]])) as Pick<SessionSpawnNewSelectionV2, WorkflowSessionLaunchFieldId>;
   const launchConfiguration = launch?.configuration;
-  const workspaceWrites = authoredSelection.workspaceWrites ?? launchConfiguration?.workspaceWrites;
+  const workspaceWrites = resolveWorkspaceWritesV1(
+    authoredSelection.workspaceWrites, launchConfiguration?.workspaceWrites,
+  );
   const retainedProviderSessionId = readRetainedProviderSessionIdV1(launchConfiguration?.providerSessionResume);
   const configuredModelSelection = launch && launchConfiguration?.model.value
     ? SessionModelSelectionV1Schema.parse({ v: 1, updatedAt: launchConfiguration.model.updatedAtMs,

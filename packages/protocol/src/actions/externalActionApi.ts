@@ -1,5 +1,6 @@
 import { ARTIFACT_PUBLISH_FROM_FILE_ACTION_ID_V1 } from '../artifacts/artifactActionIdsV1.js';
 import { QualifiedConnectedAccountRefSchema } from '../connect/qualifiedConnectedAccountPersistence.js';
+import { RoleWorkspaceWritesV1Schema } from '../prompts/roles/roleWorkspaceWritesV1.js';
 import { ConnectedServiceCredentialRevisionV1Schema } from '../connect/connectedServiceSchemas.js';
 import { WorkflowRunSavedSourceV1Schema } from '../workflows/workflowRunSourcesV1.js';
 import { WorkflowRunProviderSignInsV1Schema } from '../workflows/workflowRunSignInsV1.js';
@@ -1926,7 +1927,7 @@ export const ExternalActionWorkflowOriginV1Schema = lazyZodSchema(() => z.strict
     runDepth: z.number().check(z.int(), z.nonnegative()),
     runOriginSessionId: z.optional(ExternalActionTargetIdV1Schema),
     directory: z.string().check(z.minLength(1)),
-    workspaceWrites: z.enum(['allow', 'deny']),
+    workspaceWrites: RoleWorkspaceWritesV1Schema,
   })),
 }).check(z.refine(value => value.sessionStartLeaf
   ? !value.sessionLeaf && !value.sessionAuthority && !value.reviewedChild

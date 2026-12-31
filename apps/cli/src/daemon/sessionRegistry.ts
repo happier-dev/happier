@@ -1,3 +1,4 @@
+import { RoleWorkspaceWritesV1Schema } from '@happier-dev/protocol/prompts/roles/roleWorkspaceWritesV1';
 import type { PermissionIntent } from '@happier-dev/agents';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { ConnectedAccountServiceKeySchema } from '@happier-dev/protocol/connect/connectedServiceBindings';
@@ -121,7 +122,7 @@ const ScopedSessionRequesterSchema = lazyZodSchema(() => z.strictObject({
     allowedTools: z._default(z.nullable(z.readonly(z.array(z.string()))), []),
     unlistedTools: z._default(z.nullable(z.enum(['ask', 'deny'])), 'deny'),
     nativeSandbox: z._default(z.nullable(z.enum(['on', 'off'])), 'on'),
-    workspaceWrites: z._default(z.nullable(z.enum(['allow', 'deny'])), 'deny'),
+    workspaceWrites: z._default(z.nullable(RoleWorkspaceWritesV1Schema), 'deny'),
     approvalProfileId: z._default(z.nullable(ApprovalProfileIdV1Schema), READ_ONLY_APPROVAL_PROFILE_ID),
     approvalProfileTeamOrGroupDerived: z._default(z.nullable(z.boolean()), true),
     sessionMessageCollect: z.optional(SessionMessageCollectBirthV1Schema),

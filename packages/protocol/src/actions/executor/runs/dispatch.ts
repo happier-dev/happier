@@ -1,3 +1,4 @@
+import { resolveWorkspaceWritesV1 } from '../../../prompts/roles/roleWorkspaceWritesV1.js';
 import { readExecutionRunMissingMethodRefusal } from '../../../execution/runs/protocolSupport.js';
 import { DEFAULT_EXECUTION_RUN_SEND_DELIVERY } from '../../../execution/runs/runPrimitives.js';
 import { resolveDetachedRunTargetMachineId, resolveExecutionRunScope, withoutExecutionRunScope, resolveServerIdForExecutionRunScope } from '../sessionScope.js';
@@ -135,7 +136,7 @@ export async function dispatchRunsDispatch1(inv: Pick<CoreInvocation, 'actionId'
             };
           }
           let rawStartResult: unknown;
-          if (ctx.agentStartWorkDepth !== undefined) dispatchOpts = { ...dispatchOpts, workDepth: ctx.agentStartWorkDepth, agentStartContext: ctx.agentStartContext, workspaceWrites: ctx.agentStartWorkspaceWrites, sessionAgentSpawnPolicyV1: ctx.sessionAgentSpawnPolicyV1 };
+          if (ctx.agentStartWorkDepth !== undefined) dispatchOpts = { ...dispatchOpts, workDepth: ctx.agentStartWorkDepth, agentStartContext: ctx.agentStartContext, workspaceWrites: resolveWorkspaceWritesV1(dispatchOpts?.workspaceWrites, ctx.agentStartWorkspaceWrites), sessionAgentSpawnPolicyV1: ctx.sessionAgentSpawnPolicyV1 };
           let startResult: ActionExecuteResult;
           try {
             dispatchFacts.executionRunStartDispatched = true;
@@ -417,7 +418,7 @@ export async function dispatchRunsDispatch1(inv: Pick<CoreInvocation, 'actionId'
             }
             if (ctx.agentStartWorkDepth !== undefined) dispatchOpts = { ...dispatchOpts,
               workDepth: ctx.agentStartWorkDepth, agentStartContext: ctx.agentStartContext,
-              workspaceWrites: ctx.agentStartWorkspaceWrites, sessionAgentSpawnPolicyV1: ctx.sessionAgentSpawnPolicyV1 };
+              workspaceWrites: resolveWorkspaceWritesV1(dispatchOpts?.workspaceWrites, ctx.agentStartWorkspaceWrites), sessionAgentSpawnPolicyV1: ctx.sessionAgentSpawnPolicyV1 };
           }
           const res = await deps.executionRunEnsureOrStart(sessionId, {
             ...(data.runId ? { runId: data.runId } : {}),

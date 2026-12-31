@@ -155,6 +155,14 @@ describe('RPC action dispatch adapter', () => {
         expect(sourceContext.callerInputConstraints?.models).toEqual(models);
     });
 
+    it('keeps the strictest limit between local and signed Session authority', () => {
+        expect(buildActionExecutorContextForRpc({
+            localActionContext: { workspaceWrites: 'deny' },
+            sessionActionOrigin: { v: 1, caller: { kind: 'session', sessionId: 'agent', starterDepth: 0, turnDepth: 0 },
+                sourceTurnId: 'turn', requestId: 'request', callerPermissionMode: 'default', workspaceWrites: 'ask' },
+        }).workspaceWrites).toBe('deny');
+    });
+
     it('uses verified forwarded authority and refuses an unstamped forwarded caller', () => {
         expect(buildActionExecutorContextForRpc({ callerAuthority: 'present_user' }))
             .toMatchObject({ authority: 'present_user' });

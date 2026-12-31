@@ -1703,6 +1703,7 @@ function terminalSurface(): NonNullable<AgentRuntime['surfaces']>['terminal'] {
       const permissionMode = request.configuration ? resolveClaudePermissionModeFromRuntimeMode({
         permissionMode: request.configuration.permissionIntent.value ?? 'default',
         agentModeId,
+        workspaceWrites: request.configuration.workspaceWrites,
       }) : null;
       return {
         argv: await resolveClaudeSessionLaunchSettingsOverlayArgs({

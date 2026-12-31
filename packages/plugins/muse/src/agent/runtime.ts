@@ -36,9 +36,11 @@ const MUSE_PERMISSIONS = {
 type MusePermissionConfiguration = Pick<AgentSessionConfigurationUpdate, 'permissionIntent' | 'workspaceWrites' | 'nativeSandbox'>;
 
 function musePermissions(configuration: MusePermissionConfiguration | undefined) {
-  const selected = MUSE_PERMISSIONS[configuration?.workspaceWrites === 'deny' ? 'read-only'
-    : configuration?.permissionIntent.value ?? 'default'];
-  return selected.permissionProfile === ':read-only' || configuration?.nativeSandbox === undefined ? selected
+  const writes = configuration?.workspaceWrites;
+  const intent = configuration?.permissionIntent.value ?? 'default';
+  const selected = MUSE_PERMISSIONS[writes === 'deny' ? 'read-only'
+    : writes === 'ask' && (intent === 'yolo' || intent === 'safe-yolo') ? 'default' : intent];
+  return selected.permissionProfile === ':read-only' || writes === 'ask' || configuration?.nativeSandbox === undefined ? selected
     : { ...selected, permissionProfile: configuration.nativeSandbox === 'off' ? ':unrestricted' : ':ask-me' };
 }
 
@@ -122,7 +124,7 @@ async function openMuseConversation<SessionId extends string | undefined>(
   const nativeMcpConfig: Readonly<Record<string, JsonValue>> = selectedMcp.length ? { config: { mcpServers: nativeMcpServers } } : {};
   const permissions = musePermissions(request.configuration);
   const explicitNativeProfile = request.configuration?.permissionIntent.value != null
-    || request.configuration?.workspaceWrites === 'deny';
+    || request.configuration?.workspaceWrites === 'deny' || request.configuration?.workspaceWrites === 'ask';
   const explicitPermissions = explicitNativeProfile || request.configuration?.nativeSandbox !== undefined;
   if (request.configuration?.mode.value) throw new PluginError({ code: 'unsupported', message: 'Native Muse behavior modes are unavailable.' });
   const workflowSnapshots = new Map<string, SessionWorkflowRunSnapshotV1>();
@@ -318,7 +320,7 @@ async function openMuseConversation<SessionId extends string | undefined>(
     let currentNativeSandbox = request.configuration?.nativeSandbox;
     const applyPermissions = async (configuration: MusePermissionConfiguration,
       options?: { signal?: AbortSignal }) => {
-      const hasPermissionIntent = configuration.permissionIntent.value !== null || configuration.workspaceWrites === 'deny';
+      const hasPermissionIntent = configuration.permissionIntent.value !== null || configuration.workspaceWrites === 'deny' || configuration.workspaceWrites === 'ask';
       const nativeSandbox = configuration.nativeSandbox ?? currentNativeSandbox;
       if (!hasPermissionIntent && nativeSandbox === undefined) {
         return { status: 'applied' as const, changed: [] };

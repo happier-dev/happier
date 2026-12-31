@@ -48,6 +48,10 @@ import { DeploymentTeardownInputV1Schema } from '@happier-dev/protocol/deploymen
 import { DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { projectDeploymentNativeAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentCandidatePublicationV1';
 import { DeploymentBackupRestorePrepareInputV1Schema } from '@happier-dev/protocol/deployments/deploymentBackupRestoreV1';
+import { resolveRolesSnapshotV1 } from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
+import { createProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/createHandler';
+import { ServerBoundPermissionRpcHandlerManager } from '@/agent/permissions/testkit/serverBoundPermissionRpcHandlerManager';
+import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
 import type { JsonObject } from '@happier-dev/protocol/json/strictJsonValue';
 
 afterEach(() => vi.restoreAllMocks());
@@ -56,7 +60,7 @@ async function pausedWorkflow(encrypted = false, dispatch = false, originalAutho
   preparedContent?: Readonly<{ contentArtifactId: string; contentHeaderVersion: number; contentBodyVersion: number }>,
   origin: WorkflowAcceptedOriginV1 = { kind: 'direct' },
   runOrigin?: Parameters<typeof createWorkflowRunStorageTestkit>[0]['origin'],
-  nativeSendArtifactId?: string, restoreInput?: Readonly<{ actionInput: JsonObject; storedInput: JsonObject }>, freshStart = false, visibleTeamId?: string, definitionRevision?: number) {
+  nativeSendArtifactId?: string, restoreInput?: Readonly<{ actionInput: JsonObject; storedInput: JsonObject }>, freshStart = false, visibleTeamId?: string, definitionRevision?: number, roleAsks = false) {
   const runId = '52bd37c4-99c6-41cf-90a5-3a1be2b1e031';
   const accountId = 'owner';
   const invocationId = 'exact-child';
@@ -68,6 +72,10 @@ async function pausedWorkflow(encrypted = false, dispatch = false, originalAutho
   const sessionCreationKey = readWorkflowStepSessionCreationKey(runId, invocationId);
   const environmentVariables = { WORKFLOW_VALUE: 'value-from-accepted-run' };
   const placement = { machineId: 'away', directory: '/work', checkoutRootPath: '/work' };
+  const role = roleAsks ? {
+    ...resolveRolesSnapshotV1({ defaultEngine: { agentTargetKey: 'agent:happier.agent.codex/codex' } }).builder!,
+    workspaceWrites: 'ask' as const,
+  } : undefined;
   const actionInput = restoreInput?.actionInput ?? { serverId: 'identity', environmentId: 'environment', targetLinkId: 'target',
     expectedRevision: 1, expectedTargetLinkRevision: 1, requestKey: 'teardown', reason: 'manual' as const, ...preparedContent };
   const definition = { version: 1, inputs: [], defaults: {}, blocks: [
@@ -76,16 +84,23 @@ async function pausedWorkflow(encrypted = false, dispatch = false, originalAutho
       : { kind: 'action', id: blockId, actionId, input: {} },
   ] };
   const accepted = WorkflowAcceptedSnapshotV1Schema.parse({ startedBy: 'user', authoredDefinition: definition, definition,
-    materializedLeaves: [freshStart ? { sourceKey: '$root', blockId, kind: 'step', selection: { agentTarget, environmentVariables, connectedServices: null, allowedTools: ['read'], unlistedTools: 'deny',
+    materializedLeaves: [freshStart ? { sourceKey: '$root', blockId, kind: 'step', selection: { agentTarget, environmentVariables, connectedServices: null,
+      ...(role ? { workspaceWrites: 'allow' } : { allowedTools: ['read'], unlistedTools: 'deny' }),
       ...(definitionRevision !== undefined ? { profileId: 'original-preset', profileRevision: { record: 3 } } : {}) },
-      authoredWorkspace: { kind: 'inherit' }, executionTarget: { kind: 'session' } }
+      authoredWorkspace: { kind: 'inherit' }, executionTarget: { kind: 'session' },
+      ...(role ? { role, participant: { kind: 'model', launch: {
+        roleId: role.roleId, agentTarget, executionTarget: { serverId: 'identity', machineId: 'away' },
+        directory: { kind: 'path', path: placement.directory },
+        configuration: { mode: { value: null, updatedAtMs: 0 }, model: { value: null, updatedAtMs: 0 },
+          permissionIntent: { value: 'yolo', updatedAtMs: 0 }, options: {}, workspaceWrites: role.workspaceWrites },
+      } } } : {}) }
       : { sourceKey: '$root', blockId, kind: 'action', selection: {},
       authoredWorkspace: { kind: 'inherit' }, executionTarget: { kind: 'session' }, actionId, actionInput,
       actionContract: { inputSchema: { type: 'object' }, outputSchema: {} } }],
     frozenChildren: {}, workDepth: dispatch ? 3 : 0, metadata: null, inputs: {}, machineId: 'host', executionTarget: { kind: 'session' },
     workspaceTarget: { project: { machineId: 'host', directory: '/repo', checkoutRootPath: '/repo' } },
     source: runOrigin?.kind === 'automation' ? { kind: 'automation', automationId: runOrigin.automationId } : { kind: 'inline' }, origin,
-    authorization: { admittedPermissionCeiling: freshStart ? 'read-only' : 'default', principal: originalAuthorization && 'credentialId' in originalAuthorization.binding
+    authorization: { admittedPermissionCeiling: freshStart && !role ? 'read-only' : 'default', principal: originalAuthorization && 'credentialId' in originalAuthorization.binding
       ? { kind: 'api', accountId, principalId: originalAuthorization.binding.principalId,
         credentialId: originalAuthorization.binding.credentialId } : { kind: 'host' },
       ...(originalAuthorization ? { externalActionExecutionAuthorization: originalAuthorization } : {}) } });
@@ -252,6 +267,45 @@ describe('accepted Workflow Action approval replay', () => {
     } } });
     expect(wrongRow).toBeNull();
   });
+  it('asks before writing in a fresh Session on the receiving computer when its frozen Role asks', async () => {
+    const h = await pausedWorkflow(false, true, undefined, undefined, { kind: 'direct' },
+      undefined, undefined, undefined, true, undefined, undefined, true);
+    const target = { kind: 'machine', machineId: 'away' } as const;
+    const requestId = h.sessionCreationKey;
+    const context = { actionRequestId: requestId, externalActionExecutionAuthorization: { ...h.authorization, binding: {
+      ...h.authorization.binding, actionId: 'session.spawn_new' as const, requestId, target, machineId: target.machineId,
+      workflowActionOrigin: { runId: h.runId, requestId, sessionStartLeaf: { invocationId: h.invocationId } },
+      workflowSessionStartAdmission: { publisherMachineId: 'host', requesterOwnsPublisher: true },
+    } } };
+    const admission = await h.readAdmission({ runId: h.runId, context });
+    if (!admission) throw new Error('Expected the committed leaf');
+    const acceptedStart = await readWorkflowSessionStartAdmission({
+      admission, context, machineId: 'away',
+      openedInput: { executionTarget: { serverId: 'identity', machineId: 'away' }, creationKey: requestId,
+        directory: { kind: 'path', path: h.placement.directory } },
+      teamRead: { credentials: { token: 'account-token', encryption: null },
+        serverId: 'identity', serverHttpBaseUrl: 'https://home.example' },
+    });
+    expect(acceptedStart).toMatchObject({
+      input: { configuration: { workspaceWrites: 'ask' } },
+      context: { admittedSessionRolesV1: { roleId: 'builder', sessionRoles: { builder: { workspaceWrites: 'ask' } } } },
+    });
+    const session = createMutableApiSessionClientFixture({ sessionId: 'away-session' });
+    const rpc = new ServerBoundPermissionRpcHandlerManager(session.sessionId);
+    vi.spyOn(session.rpcHandlerManager, 'registerHandler').mockImplementation((name, handler) => rpc.registerHandler(name, handler));
+    const permissions = createProviderEnforcedPermissionHandler({ session, logPrefix: '[AwaySession]',
+      getWorkspaceWrites: () => acceptedStart?.input.configuration?.workspaceWrites });
+    permissions.setPermissionMode('yolo');
+    const write = permissions.handleToolCall('edit', 'Edit', { file_path: '/work/file' });
+    try {
+      await vi.waitFor(() => expect(session.getAgentStateSnapshot()?.requests?.edit).toBeTruthy());
+      await rpc.handlers.get('permission')?.({ id: 'edit', approved: true, decision: 'approved' });
+      await expect(write).resolves.toMatchObject({ decision: 'approved' });
+    } finally {
+      await session.close();
+    }
+  });
+
   it.each([false, true])('lets only the requester’s own Run publisher use a profile that waives Session startup approval (owns publisher=%s)', async requesterOwnsPublisher => {
     const actionId = 'session.spawn_new';
     const profile = ApprovalProfileV1Schema.parse({

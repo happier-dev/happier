@@ -1,3 +1,4 @@
+import { RoleWorkspaceWritesV1Schema } from '../../prompts/roles/roleWorkspaceWritesV1.js';
 import { SessionAuthoringCheckoutCreationDraftV1Schema } from '../../sessions/authoring/creationFieldsV1.js';
 import * as zMini from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
@@ -516,7 +517,7 @@ export const ExecutionRunStartRequestBaseSchema = lazyZodSchema(() => z.looseObj
   sharedWorkspacePlacement: z.optional(SharedRunWorktreePlacementV1Schema),
   poolWorkerStart: z.optional(MachinePoolWorkerStartV1Schema),
   /** Existing Agent workspace ceiling, independent of tool permission mode. */
-  workspaceWrites: z.optional(z.literal('deny')),
+  workspaceWrites: z.optional(RoleWorkspaceWritesV1Schema),
   kind: z.optional(ExecutionRunKindSchema),
   roleId: z.optional(z.string().check(z.trim(), z.minLength(1))),
   /** Launch Profile selection; profileId remains the plugin execution Profile. */

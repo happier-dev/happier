@@ -1,3 +1,4 @@
+import { resolveWorkspaceWritesV1 } from '../../prompts/roles/roleWorkspaceWritesV1.js';
 import type { ActionExecutorContext, ActionExecutorDeps } from './types.js';
 import { readHostAdmittedReviewedChildV1 } from './deploymentRoleChild.js';
 import { ExecutionRunHostLaunchOriginSchema, type ExecutionRunHostLaunchOrigin } from '../../execution/runs/startRequest.js';
@@ -404,7 +405,10 @@ export async function startExecutionRunWithSelectionV1(
   const notGranted = refuseExecutionRunStartOutsideCallerGrantV1(admitted, context);
   if (notGranted) return notGranted;
   const { request: startRequest, ...starter } = separateHostLaunchOrigin(admitted);
+  const workspaceWrites = resolveWorkspaceWritesV1(admitted.workspaceWrites, opts?.workspaceWrites,
+    context.agentStartWorkspaceWrites, context.workspaceWrites, current?.callerLimits?.workspaceWrites);
   return deps.executionRunStart(sessionId, startRequest, { ...opts, ...starter,
+    ...(workspaceWrites === undefined ? {} : { workspaceWrites }),
     ...(context.reviewVerification ? { reviewVerification: context.reviewVerification } : {}),
     ...(current ? { agentStartContext: current } : {}),
     ...(context.admittedRestrictedSessionRunStart

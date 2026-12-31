@@ -14,6 +14,7 @@ import { projectSessionModelSelectionV2ToV1, readSessionModelSelectionProviderCo
 import type { SessionModelRefV2, SessionModelSelection } from '../../providers/selection/schemas.js';
 import type { AcpConfigOptionOverridesV1 } from '../../sessions/metadata/metadataOverridesV1.js';
 import { PROVIDER_REASONING_EFFORT_OPTION_ID, readProviderReasoningEffortSelection } from '../../providers/catalog/reasoningEffort.js';
+import { RoleWorkspaceWritesV1Schema } from './roleWorkspaceWritesV1.js';
 
 /** Role V1 is an executable declaration: every object boundary is closed. */
 export const RoleEngineV1Schema = lazyZodSchema(() => z.strictObject({
@@ -142,7 +143,7 @@ export const RoleArtifactV1Schema = lazyZodSchema(() => z.strictObject({
   automations: z.optional(z.array(SessionInitialTriggerV1Schema)),
   engine: z.optional(RoleEngineV1Schema),
   runsAs: RoleRunsAsV1Schema,
-  workspaceWrites: z.enum(['allow', 'deny']),
+  workspaceWrites: RoleWorkspaceWritesV1Schema,
   secondOpinion: z.enum(['off', 'encouraged']),
   canDelegateToOtherRoles: z.optional(z.boolean()),
   enabled: z.boolean(),

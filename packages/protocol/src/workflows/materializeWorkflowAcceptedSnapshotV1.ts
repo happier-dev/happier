@@ -1,3 +1,5 @@
+import type { RoleWorkspaceWritesV1 } from '../prompts/roles/roleWorkspaceWritesV1.js';
+import { resolveWorkspaceWritesV1 } from '../prompts/roles/roleWorkspaceWritesV1.js';
 import { readEmptyOptionalWorkflowCommandInputV1, readWorkflowShellCommandInputV1, WorkflowMachineCommandInputV1Schema } from './stepActionsV1.js';
 import { projectWorkflowReadingReportInputV1 } from './workflowReportDeclarationV1.js';
 import { readWorkflowBrowserDefaultFieldsV1 } from '../actions/specs/browser.js';
@@ -123,7 +125,7 @@ export type ReadWorkflowFixedReadConnectedAccountV1 = (request: Readonly<{
 export type WorkflowMaterializationEffectsV1 = Readonly<{
   resolveSessionTarget?: ResolveWorkflowSessionTargetV1;
   /** Effective Role policy for an admitted existing Session, read with the same authorization as its placement. */
-  readSessionWorkspaceWrites?: (sessionId: string) => Promise<'allow' | 'deny' | undefined>;
+  readSessionWorkspaceWrites?: (sessionId: string) => Promise<RoleWorkspaceWritesV1 | undefined>;
   readOriginGoal?: (sessionId: string) => Promise<Parameters<typeof bindKeepGoingGoalSourcesV1>[1] | null>;
   /** Admission against the original caller's canonical Session corpus, not Account access. */
   admitSessionAuthority?: (target: WorkflowResolvedSessionTargetV1) => Promise<boolean>;
@@ -357,7 +359,7 @@ function agentLeaf(snapshot: Pick<WorkflowAcceptedSnapshotV1, 'machineId' | 'wor
       engine: { agentTargetKey: buildBackendTargetKeyV2(launch.agentTarget),
         ...roleEngineModelFieldsV1(readAuthoredSessionModelSelection(launch)?.ref) },
       runsAs: { kind: 'session' },
-      workspaceWrites: launch.configuration?.workspaceWrites === 'deny' ? 'deny' : leaf.role?.workspaceWrites ?? 'allow',
+      workspaceWrites: resolveWorkspaceWritesV1(launch.configuration?.workspaceWrites, leaf.role?.workspaceWrites) ?? 'allow',
       facts: start.facts };
   }
   const agentTargetKey = buildBackendTargetKeyV2(selection.agentTarget!);
@@ -370,7 +372,7 @@ function agentLeaf(snapshot: Pick<WorkflowAcceptedSnapshotV1, 'machineId' | 'wor
       ...(effort !== undefined ? { effort } : {}) },
     runsAs: leaf.executionTarget.kind === 'session' ? { kind: 'session' }
       : { kind: 'background_run', intent: leaf.role?.runsAs.kind === 'background_run' ? leaf.role.runsAs.intent : 'delegate' },
-    workspaceWrites: selection.workspaceWrites ?? leaf.role?.workspaceWrites ?? 'allow',
+    workspaceWrites: resolveWorkspaceWritesV1(selection.workspaceWrites, leaf.role?.workspaceWrites) ?? 'allow',
     facts: {
       machineId: snapshot.machineId,
       directory: (selection.conversation?.kind === 'fresh' ? selection.conversation.directory : undefined)
@@ -1721,11 +1723,12 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
                     profileRevision = effective.profileRevision;
                     // A launch that brings no configuration of its own takes the Preset's, before what its Role adds.
                     const setUp = chosenLaunch.configuration ? undefined : portable.configuration;
+                    const workspaceWrites = resolveWorkspaceWritesV1(current.configuration?.workspaceWrites, portable.configuration?.workspaceWrites);
                     projected = { ...current,
                       ...(setUp ? { configuration: { ...current.configuration, ...setUp,
                         options: { ...current.configuration?.options, ...setUp.options } } }
-                        : current.configuration && portable.configuration?.workspaceWrites === 'deny'
-                          ? { configuration: { ...current.configuration, workspaceWrites: 'deny' } } : {}),
+                        : current.configuration && workspaceWrites !== undefined
+                          ? { configuration: { ...current.configuration, workspaceWrites } } : {}),
                       permissionMode: effective.permissionMode ?? 'default',
                       ...(effective.approvalProfileId !== undefined ? { approvalProfileId: effective.approvalProfileId } : {}),
                       ...(effective.connectedServices != null ? { connectedServices: effective.connectedServices } : {}),
@@ -2102,7 +2105,7 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
         const originSessionId = input.context.origin?.originSessionId;
         if (reAdmitFix) {
           for (const choice of choices) {
-            const refused = readReviewFixWorkspaceWriteRefusalV1(choice.selection.workspaceWrites ?? choice.role?.workspaceWrites)
+            const refused = readReviewFixWorkspaceWriteRefusalV1(resolveWorkspaceWritesV1(choice.selection.workspaceWrites, choice.role?.workspaceWrites))
               ?? (choice.participant?.kind === 'model'
                 ? readReviewFixWorkspaceWriteRefusalV1(choice.participant.launch.configuration?.workspaceWrites) : null);
             if (refused) return { ok: false, error: { code: refused.code, blockId: leaf.id } };

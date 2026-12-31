@@ -2,6 +2,7 @@ import { supportsAgentWorkspaceWriteDenial } from '@happier-dev/protocol/plugins
 import { readSessionWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
 import type { AgentStartCallerLimitsV1 } from '@happier-dev/protocol/account/settings/admitAgentStartV1';
 import type { ExecutionRunState } from './executionRunTypes';
+import { resolveWorkspaceWritesV1, type RoleWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/roleWorkspaceWritesV1';
 import { selectExecutionRunSessionAdapter, type ExecutionRunSessionAdapterInput,
     type ExecutionRunSessionAdapterSelection } from './retainedInteractionEligibility';
 
@@ -12,8 +13,9 @@ export type ExecutionRunRolePolicyDecision = Readonly<
 
 /** The write and tool limits a Run works under, its Session's write denial included. What its Agent starts gets no more. */
 export function readExecutionRunStartLimits(run: ExecutionRunState | null | undefined, sessionMetadata?: unknown): AgentStartCallerLimitsV1 {
+    const workspaceWrites = resolveWorkspaceWritesV1(run?.workspaceWrites, readSessionWorkspaceWritesV1(sessionMetadata));
     return {
-        ...(run?.workspaceWrites === 'deny' || readSessionWorkspaceWritesV1(sessionMetadata) === 'deny' ? { workspaceWrites: 'deny' } : {}),
+        ...(workspaceWrites === undefined || workspaceWrites === 'allow' ? {} : { workspaceWrites }),
         ...(run?.launch?.unlistedTools === 'deny' ? { onlyTools: run.launch.allowedTools ?? [] } : {}),
     };
 }
@@ -21,7 +23,7 @@ export function readExecutionRunStartLimits(run: ExecutionRunState | null | unde
 /** Reports the policy of the adapter Run start actually selects. Does not admit a Run. */
 export function decideExecutionRunRolePolicy(input: ExecutionRunSessionAdapterInput & Readonly<{
     executionRunCapabilities: Parameters<typeof supportsAgentWorkspaceWriteDenial>[0];
-    workspaceWrites: 'allow' | 'deny' | undefined;
+    workspaceWrites: RoleWorkspaceWritesV1 | undefined;
 }>): ExecutionRunRolePolicyDecision {
     const surface = selectExecutionRunSessionAdapter(input);
     const capabilities = surface === 'native_execution_run' ? input.executionRunCapabilities : input.sessionCapabilities;

@@ -19,6 +19,14 @@ describe('resolveClaudeNativeLaunchSettings', () => {
     expect(settings.sandbox).toEqual({ enabled: false, excludedCommands: ['trusted-tool'] });
     expect(settings.permissions.defaultMode).toBe('default');
   });
+  it.each(['interactive_terminal', 'noninteractive_sdk'] as const)('keeps sandboxed writes in approval for %s', interactionKind => {
+    const args = resolveClaudeLaunchSettingsOverlayArgs({ args: ['--settings', JSON.stringify({
+      sandbox: { enabled: true, autoAllowBashIfSandboxed: true },
+    })], interactionKind, permissionMode: 'default', launchSettings: {}, workspaceWrites: 'ask' });
+    const settings = JSON.parse(args[args.indexOf('--settings') + 1] ?? '{}');
+    expect(settings.sandbox).toEqual({ enabled: true, autoAllowBashIfSandboxed: false });
+  });
+
   it.each(['interactive_terminal', 'noninteractive_sdk'] as const)('brings command questions in plan mode to Happier for %s launches', interactionKind => {
     // The mode can change while Claude runs, so every start with a chosen mode carries the setting.
     for (const permissionMode of ['default', 'plan', 'auto', 'bypassPermissions']) {

@@ -1,3 +1,4 @@
+import type { RoleWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/roleWorkspaceWritesV1';
 import { isPidPresent } from '@happier-dev/cli-common/process';
 import type { SpawnSessionOptions } from '@/session/shared/spawnSessionContract';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -52,7 +53,7 @@ export type PreparedForegroundAgentRuntimeAdmission = Readonly<{
   startProvenance?: SpawnSessionOptions['startProvenance'];
   initialSessionRolesV1?: import('@happier-dev/protocol/prompts/roles/sessionRolesSnapshot').SessionRolesV1;
   initialTriggerDrafts?: readonly SessionInitialTriggerV1[];
-  workspaceWrites?: 'deny';
+  workspaceWrites?: RoleWorkspaceWritesV1;
   sessionMessageCollect?: import('@happier-dev/protocol/teams/leveledSettingsV1').SessionMessageCollectBirthV1;
   /** Team slot bindings admitted for the daemon’s Session birth. */
   teamCredentialBindings?: SessionTeamCredentialBindingIntentListV1;

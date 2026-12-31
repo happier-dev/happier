@@ -1,4 +1,5 @@
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
+import { resolveWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/roleWorkspaceWritesV1';
 import { resolveExecutionRunAgentDefaultSelection } from '@/agent/runtime/bridges/executionRun/runtime/openInputs';
 import { deriveSessionCreationTagV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { materializeWorkspaceRefForMachineRoot } from '@/workspaces/workspaceRefsV1';
@@ -1226,8 +1227,9 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
         // Detached admission uses the accepted requester's private catalog owner.
         // Attached Runs acquire their reader from the retained Session snapshot.
         readNativeOfferedModel: requester?.readNativeOfferedModel,
-        workspaceWrites: restrictedStart ? restrictedStart.agentStartAdmission.workspaceWrites
-          : parsed.data.workspaceWrites ?? actionOptions?.workspaceWrites,
+        workspaceWrites: resolveWorkspaceWritesV1(
+          restrictedStart?.agentStartAdmission.workspaceWrites, parsed.data.workspaceWrites, actionOptions?.workspaceWrites,
+        ),
         workDepth: restrictedStart?.agentStartAdmission.workDepth ?? actionOptions?.workDepth ?? 0,
         // The outer Action/RPC scope is authoritative; a passthrough field in
         // the nested start request must not select a second scope.

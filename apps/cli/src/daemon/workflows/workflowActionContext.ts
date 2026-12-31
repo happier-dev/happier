@@ -1,3 +1,4 @@
+import { resolveWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/roleWorkspaceWritesV1';
 import type { ActionExecutorContext, ActionExecutorDeps, WorkflowAcceptedAuthorizationV1, WorkflowAcceptedOriginV1, WorkflowAcceptedSnapshotV1, WorkflowActionLeafV1, WorkflowProjectTargetV1 } from '@happier-dev/protocol';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readActionSecretInputPaths } from '@happier-dev/protocol/actions/actionInputHintsRuntime';
@@ -32,7 +33,9 @@ import { readWorkflowStartReviewedProfiles, type WorkflowStartReviewedProfile } 
 /** Says which of the starting Run's limits a step works under, so a missing tool is no riddle. */
 export function describeWorkflowCallerLimits({ callerLimits }: Pick<WorkflowAcceptedAuthorizationV1, 'callerLimits'>): string | undefined {
   const { workspaceWrites, onlyTools } = callerLimits ?? {};
-  const limits = [...(workspaceWrites ? ['may not change files'] : []),
+  const writes = workspaceWrites === 'deny' ? 'may not change files'
+    : workspaceWrites === 'ask' ? 'must ask before changing files' : undefined;
+  const limits = [...(writes ? [writes] : []),
     ...(onlyTools ? [onlyTools.length ? `may use only these tools: ${onlyTools.join(', ')}` : 'may not use tools'] : [])];
   return limits.length ? `The Run that started this Workflow ${limits.join(' and ')}. This step has the same limits.` : undefined;
 }
@@ -464,7 +467,7 @@ export function createWorkflowActionContextResolver(
       ...(requester?.machineAdmission && execution.authorization.principal.kind === 'host'
         ? { admittedHostWorkflowRequester: requester.machineAdmission } : {}),
       defaultSessionId: execution.originSessionId ?? null,
-      workspaceWrites: callerLimits?.workspaceWrites ?? execution.role?.workspaceWrites ?? 'allow',
+      workspaceWrites: resolveWorkspaceWritesV1(callerLimits?.workspaceWrites, execution.role?.workspaceWrites),
       externalActionTarget: context.externalActionTarget ?? { kind: 'machine' as const, machineId: execution.workspace.machineId,
         project: { machineId: execution.workspace.machineId, directory: execution.workspace.directory,
           ...(execution.workspace.workspaceRefId ? { workspaceRefId: execution.workspace.workspaceRefId } : {}) } },

@@ -1,3 +1,4 @@
+import type { RoleWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/roleWorkspaceWritesV1';
 import { isSessionHappierToolsEnabled } from '@happier-dev/protocol/reach/sessionCapabilityMetadataV1';
 import type { IncomingMessage, OutgoingHttpHeaders, ServerResponse } from "node:http";
 import { json } from 'node:stream/consumers';
@@ -83,7 +84,7 @@ export type HappyMcpSessionClient = {
     getSecretSources?: import('@/mcp/runtime/applyRunnerMcpSessionContext').RunnerMcpSessionContextAccessors['getSecretSources'];
     getCurrentResolvedRoles?(): import('@happier-dev/protocol').ResolvedRolesSnapshotV1;
     readRoleSources?: import('@/session/roles/roleSources').RoleSourceReader;
-    getCurrentWorkspaceWrites?(): 'allow' | 'deny' | undefined;
+    getCurrentWorkspaceWrites?(): RoleWorkspaceWritesV1 | undefined;
     applySessionPlanConfinement?: import('@/mcp/runtime/applyRunnerMcpSessionContext').RunnerMcpSessionContextAccessors['applySessionPlanConfinement'];
     prepareWorkspaceWritesPolicy?: import('@/mcp/runtime/applyRunnerMcpSessionContext').RunnerMcpSessionContextAccessors['prepareWorkspaceWritesPolicy'];
     sessionId: string;

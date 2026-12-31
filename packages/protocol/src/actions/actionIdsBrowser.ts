@@ -47,7 +47,8 @@ export function isBrowserDiagnosticsInteractionActionIdV1(actionId: string): act
   return (BROWSER_DIAGNOSTICS_INTERACTION_ACTION_IDS as readonly string[]).includes(actionId);
 }
 
-export const BROWSER_HAR_ACTION_IDS = ['browser.har.record.start', 'browser.har.record.stop', 'browser.har.record.save'] as const;
+export const BROWSER_HAR_SAVE_ACTION_ID_V1 = 'browser.har.record.save';
+export const BROWSER_HAR_ACTION_IDS = ['browser.har.record.start', 'browser.har.record.stop', BROWSER_HAR_SAVE_ACTION_ID_V1] as const;
 export function isBrowserHarActionIdV1(actionId: string): actionId is typeof BROWSER_HAR_ACTION_IDS[number] {
   return (BROWSER_HAR_ACTION_IDS as readonly string[]).includes(actionId);
 }

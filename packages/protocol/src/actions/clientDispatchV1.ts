@@ -1,4 +1,5 @@
 import { AccountErasureConsentV1Schema } from '../auth/accountErasureReviewBindingV1.js';
+import { RoleWorkspaceWritesV1Schema } from '../prompts/roles/roleWorkspaceWritesV1.js';
 import { ACCOUNT_DELETE_ACTION_ID_V1 } from './accountLifecycleActionIdsV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
@@ -166,7 +167,7 @@ export const UiActionDispatchRequestV1Schema = lazyZodSchema(() => z.strictObjec
     authority: ActionRequiredAuthoritySchema,
     defaultSessionId: z.optional(z.string().check(z.minLength(1))),
     defaultSessionMachineId: z.optional(z.string().check(z.minLength(1))),
-    agentStartWorkspaceWrites: z.optional(z.enum(['allow', 'deny'])),
+    agentStartWorkspaceWrites: z.optional(RoleWorkspaceWritesV1Schema),
     // Host provenance, never Action input. Nested owners recheck the grant and
     // keep their own approval policy; the root's bypass/signature is not delegated.
     actionCaller: z.optional(ApprovalExecutionOriginCallerV1Schema),

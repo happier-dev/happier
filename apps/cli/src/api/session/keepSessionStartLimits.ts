@@ -1,3 +1,5 @@
+import { resolveWorkspaceWritesV1, RoleWorkspaceWritesV1Schema } from '@happier-dev/protocol';
+
 type StartLimits = Readonly<Partial<Record<'work' | 'allowedTools' | 'unlistedTools' | 'workspaceWrites' | 'nativeSandbox'
   | 'tellLeadWhenQuietAfterMs' | 'sessionMessageCollect' | 'permissionMode' | 'permissionModeUpdatedAt' | 'approvalProfileId' | 'approvalProfileTeamOrGroupDerived' | 'replaySeedV1', unknown>>>;
 
@@ -8,13 +10,16 @@ type StartLimits = Readonly<Partial<Record<'work' | 'allowedTools' | 'unlistedTo
  * person's permission mode and receiving Session's collection interval stay too, as does the recap of a Session that moved here.
  */
 export function keepSessionStartLimits<T extends object>(held: StartLimits | Readonly<Record<string, unknown>> | null,
-  refreshed: T & Pick<StartLimits, 'work'>): T {
+  refreshed: T & Pick<StartLimits, 'work' | 'workspaceWrites'>): T {
   const heldWork = readWork(held);
   const roles = heldWork && 'sessionRolesV1' in heldWork ? heldWork.sessionRolesV1 : undefined;
+  const heldWrites = RoleWorkspaceWritesV1Schema.safeParse(held?.workspaceWrites).data;
+  const refreshedWrites = RoleWorkspaceWritesV1Schema.safeParse(refreshed.workspaceWrites).data;
+  const workspaceWrites = resolveWorkspaceWritesV1(heldWrites, refreshedWrites);
   return {
     ...refreshed,
     ...(held?.unlistedTools === 'deny' ? { allowedTools: held.allowedTools, unlistedTools: held.unlistedTools } : {}),
-    ...(held?.workspaceWrites === 'deny' ? { workspaceWrites: held.workspaceWrites } : {}),
+    ...(workspaceWrites && workspaceWrites !== refreshedWrites ? { workspaceWrites } : {}),
     ...(held?.nativeSandbox === 'on' ? { nativeSandbox: held.nativeSandbox } : {}),
     ...(held?.tellLeadWhenQuietAfterMs === undefined ? {} : { tellLeadWhenQuietAfterMs: held.tellLeadWhenQuietAfterMs }),
     ...(held?.sessionMessageCollect === undefined ? {} : { sessionMessageCollect: held.sessionMessageCollect }),

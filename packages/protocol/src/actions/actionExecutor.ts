@@ -1,3 +1,4 @@
+import { resolveWorkspaceWritesV1, type RoleWorkspaceWritesV1 } from '../prompts/roles/roleWorkspaceWritesV1.js';
 import { LOCAL_SERVICE_STOP_MANAGED_ACTION_ID_V1 } from '../local/services/actionIdsV1.js';
 import { readActionWorkflowOriginRunIdV1 } from './actionRequestAttributionV1.js';
 import { ARTIFACT_PUBLISH_FROM_FILE_ACTION_ID_V1 } from '../artifacts/artifactActionIdsV1.js';
@@ -2093,12 +2094,12 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     return null;
   }
 
-  function workspaceWriteFailure(
+  function readWorkspaceWriteAdmission(
     spec: ActionSpec,
     input: unknown,
     ctx: ActionExecutorContext,
-  ): ActionExecuteFailure | null {
-    let currentWorkspaceWrites: 'allow' | 'deny' | undefined;
+  ): ActionExecuteFailure | { ok: true; asksForWrite: boolean } {
+    let currentWorkspaceWrites: RoleWorkspaceWritesV1 | undefined;
     try { currentWorkspaceWrites = deps.getCurrentWorkspaceWrites?.(); }
     catch (error) {
       return withActionFailureCauseDiagnostic({ ok: false as const, errorCode: 'role_policy_unavailable', error: 'role_policy_unavailable' },
@@ -2108,7 +2109,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       spec, actionInput: input, workspaceWrites: ctx.workspaceWrites, currentWorkspaceWrites,
       agentCaller: isAgentCaller(ctx), isReadOnlyWorkspaceShellCommand: deps.isReadOnlyWorkspaceShellCommand,
     });
-    return admission.ok ? null : { ok: false, errorCode: admission.errorCode, error: admission.errorCode };
+    return admission.ok ? admission : { ok: false, errorCode: admission.errorCode, error: admission.errorCode };
   }
 
   function pluginActionCallerPolicyFailure(
@@ -3349,12 +3350,9 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         ...(origin.data.sessionInputSource !== undefined ? { sessionInputSource: origin.data.sessionInputSource } : {}),
         ...(origin.data.discussionReplyReturn ? { discussionReplyReturn: origin.data.discussionReplyReturn } : {}),
         ...(origin.data.reviewCommentActor ? { reviewCommentPrincipal: { actor: origin.data.reviewCommentActor } } : {}),
-        ...(origin.data.externalActionExecutionAuthorization
-          && 'authentication' in origin.data.externalActionExecutionAuthorization.binding
-          && origin.data.externalActionExecutionAuthorization.binding.sessionActionOrigin?.workspaceWrites
-          ? { workspaceWrites: origin.data.externalActionExecutionAuthorization.binding.sessionActionOrigin.workspaceWrites }
-          : {}),
       } : {}),
+      workspaceWrites: resolveWorkspaceWritesV1(retainedPluginContext?.context.workspaceWrites, liveWorkflowContext?.workspaceWrites,
+        origin?.success ? origin.data.externalActionExecutionAuthorization?.binding.sessionActionOrigin?.workspaceWrites : undefined),
       ...(replaySessionTargets ? { sessionTargetsV1: replaySessionTargets } : {}),
       // Input-dependent placement retains its originating caller so approval
       // cannot change custody. Fixed client Actions replay as the deciding person.
@@ -3493,7 +3491,9 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       ...(request.v === 2 && request.admittedSessionBirthSettings
         ? { admittedSessionBirthSettings: request.admittedSessionBirthSettings } : {}),
       ...(request.v === 2 && request.startedCrewRunRow ? { startedCrewRunRow: request.startedCrewRunRow,
-        startedCrewRunRole: request.startedCrewRunRole, agentStartWorkspaceWrites: request.startedCrewRunRole?.workspaceWrites } : {}),
+        startedCrewRunRole: request.startedCrewRunRole, agentStartWorkspaceWrites: resolveWorkspaceWritesV1(
+          request.startedCrewRunRole?.workspaceWrites, liveWorkflowContext?.agentStartWorkspaceWrites,
+          retainedPluginContext?.context.agentStartWorkspaceWrites) } : {}),
       ...(persistedDirectoryApproval?.success
         ? { sessionCreationDirectoryApproval: persistedDirectoryApproval.data }
         : {}),
@@ -4992,8 +4992,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       && !isSameHome(readRecord(admittedInput).serverId, ctx.serverId, ctx)) {
       return { ok: false, errorCode: 'server_scope_mismatch', error: 'server_scope_mismatch' };
     }
-    const workspaceFailure = workspaceWriteFailure(spec, admittedInput, ctx);
-    if (workspaceFailure) return workspaceFailure;
+    const workspaceAdmission = readWorkspaceWriteAdmission(spec, admittedInput, ctx);
+    if (!workspaceAdmission.ok) return workspaceAdmission;
     if (actionId === SCM_CHANGE_DISCARD_ACTION_ID_V1) {
       const listed = await listPendingScmDiscard({ deps, input: admittedInput, context: ctx });
       if (!listed.ok) return listed;
@@ -5275,7 +5275,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     // is consumed here, never re-decided with this host's credentials.
     const admittedStart = readAdmittedAgentStartV1(actionId, ctx, readRecord(admittedInput));
     if (admittedStart) ctx = { ...ctx, agentStartWorkDepth: admittedStart.workDepth,
-      ...(admittedStart.workspaceWrites ? { agentStartWorkspaceWrites: admittedStart.workspaceWrites } : {}),
+      agentStartWorkspaceWrites: resolveWorkspaceWritesV1(ctx.agentStartWorkspaceWrites, admittedStart.workspaceWrites),
       ...(actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 && admittedStart.sessionStartRunNamespace ? { sessionStartRunNamespace: admittedStart.sessionStartRunNamespace } : {}),
     };
     // An approval records the Start's depth, not its context. Read that back from the accepted Run, whole.
@@ -5294,7 +5294,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         : ctx.actionCaller.authorization.callerLimits
       : undefined;
     if (stepLimits) {
-      if (stepLimits.workspaceWrites) ctx = { ...ctx, agentStartWorkspaceWrites: stepLimits.workspaceWrites };
+      if (stepLimits.workspaceWrites) ctx = { ...ctx, agentStartWorkspaceWrites: resolveWorkspaceWritesV1(ctx.agentStartWorkspaceWrites, stepLimits.workspaceWrites) };
       if (actionId === 'session.spawn_new') admittedInput = limitAgentStartToCallerV1(readRecord(admittedInput), 'spawn_new', { callerLimits: stepLimits });
     }
     const admittedWorkflowLeafDepth = admittedStart?.workDepth;
@@ -5335,7 +5335,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       if (crew?.ok) {
         ctx = { ...ctx, startedCrewRunRow: crew.startedCrewRow, startedCrewRunRole: crew.role,
           executionRunTargetMachineId: crew.machineId, expectedSessionMachineId: crew.machineId,
-          agentStartWorkspaceWrites: crew.role?.workspaceWrites };
+          agentStartWorkspaceWrites: resolveWorkspaceWritesV1(ctx.agentStartWorkspaceWrites, crew.role?.workspaceWrites) };
         admittedInput = deps.projectPersonCrewRunStart
           ? await deps.projectPersonCrewRunStart(crew.input, ctx)
           : crew.input;
@@ -5457,9 +5457,9 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           const frozenStamp: StampedStartV1 | undefined = admittedWorkflowLeafDepth === undefined
             || (start.kind !== 'execution_run' && start.kind !== 'spawn_new') ? undefined
             : { workDepth: admittedWorkflowLeafDepth,
-                ...(frozenRole ? { roleId: frozenRole.roleId, workspaceWrites: frozenRole.workspaceWrites,
+                ...(frozenRole ? { roleId: frozenRole.roleId,
                   ...(frozenRole.runsAs.kind === 'background_run' ? { intent: frozenRole.runsAs.intent } : {}) } : {}),
-                ...(stepLimits?.workspaceWrites ? { workspaceWrites: stepLimits.workspaceWrites } : {}),
+                workspaceWrites: resolveWorkspaceWritesV1(frozenRole?.workspaceWrites, ctx.agentStartWorkspaceWrites, stepLimits?.workspaceWrites),
               };
           const admission = frozenStamp ? { ok: true as const, stamped: frozenStamp }
             : admitActionAgentStartV1(ctx, start, admissionContext, ctx.sessionHelperAdmissionV1 ? {
@@ -5497,7 +5497,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             if (reviewRoster && reviewerIndex !== undefined && reviewer) {
               if (reviewer.kind === 'model') reviewRoster[reviewerIndex] = { ...reviewer, launch: { ...reviewer.launch, ...stampedInput } };
               else if (reviewer.kind === 'engine') {
-                reviewReviewerLaunchInputs[reviewerIndex] = { ...stampedInput, intent: admission.stamped.intent };
+                reviewReviewerLaunchInputs[reviewerIndex] = { ...stampedInput, intent: admission.stamped.intent,
+                  workspaceWrites: admission.stamped.workspaceWrites };
                 const projected = Object.fromEntries(Object.entries(stampedInput)
                   .filter(([key, value]) => value !== undefined && Object.hasOwn(ReviewEngineReviewerSelectionV1Schema.shape, key)));
                 reviewRoster[reviewerIndex] = { ...reviewer, ...projected,
@@ -5512,7 +5513,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             }
           }
           ctx = { ...ctx, agentStartContext: startContext ?? undefined, agentStartWorkDepth: admission.stamped.workDepth,
-            agentStartWorkspaceWrites: admission.stamped.workspaceWrites,
+            agentStartWorkspaceWrites: reviewRoster ? ctx.agentStartWorkspaceWrites
+              : resolveWorkspaceWritesV1(ctx.agentStartWorkspaceWrites, admission.stamped.workspaceWrites),
             ...('admittedRestrictedSessionRunStart' in admission && admission.admittedRestrictedSessionRunStart
               ? { admittedRestrictedSessionRunStart: admission.admittedRestrictedSessionRunStart } : {}),
             ...(admission.stamped.workCapacityShareV1 === undefined ? {} : { agentStartWorkCapacityShareV1: admission.stamped.workCapacityShareV1 }) };
@@ -6258,7 +6260,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     const resolveBaseApprovalRouting = (executionContext: ActionExecutorContext,
       approvedOperation?: Pick<NonNullable<Awaited<ReturnType<NonNullable<ActionExecutorDeps['readApprovedOperation']>>>>, 'parent' | 'steps'> | null,
       savedAnswers?: ActionsSettingsV1) => {
-      const context = actionPolicyContext(actionId, childReviewRequired
+      const context = actionPolicyContext(actionId, childReviewRequired || workspaceAdmission.asksForWrite
         ? { ...executionContext, bypassApprovals: false } : admittedReviewedChild
         ? { ...executionContext, bypassApprovals: true } : executionContext);
       const foreignAudiencePolicyActionId = readForeignAudiencePolicyActionId(actionId, admittedInput, context);
@@ -6288,6 +6290,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         ...(approvalScope ? { approvalScope } : {}),
         ...(approvedOperation ? { approvedOperation } : {}),
         ...(sharedRequesterEffect ? { defaultConfirmation: true } : {}),
+        workspaceWriteAsks: workspaceAdmission.asksForWrite,
         ...(retainHostOperationApproval ? { retainHostOperationApproval: true } : {}),
         hasSessionActionConfirmation: !!deps.sessionActionConfirmation,
         shareConsentGranted: computerSelection ? computerSelection.consentGranted : ctx.shareConsentGranted === true,
@@ -6316,7 +6319,9 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       ? existingAdmission?.workflowApprovedOperation ?? null
       : undefined;
     const reviewedBefore = readHostReviewedChildOperationV1(ctx, actionId, admittedInput) ?? retainedWorkflowApprovedOperation;
-    let baseApprovalRouting: ActionApprovalRoutingDecision = existingAdmission && !workflowRunId && !liveEnvironmentScope || hasSessionQuestionAnswerOrigin(actionId, ctx)
+    const canReuseApprovalRouting = existingAdmission && !workflowRunId && !liveEnvironmentScope
+      && (!workspaceAdmission.asksForWrite || existingAdmission.reviewAdmitted || existingAdmission.allowedInSession);
+    let baseApprovalRouting: ActionApprovalRoutingDecision = canReuseApprovalRouting || hasSessionQuestionAnswerOrigin(actionId, ctx)
       ? { required: false, flow: 'deferred' as const, result: 'none' as const,
         ...(existingAdmission?.allowedInSession && !options?.approvalReplay && !ctx.approvedActionReplay
           ? { allowedInSession: true as const } : {}),
@@ -11956,8 +11961,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         ...(prepared.discussionReplyReturn ? { discussionReplyReturn: prepared.discussionReplyReturn } : {}) };
     }
     const spec = getActionSpec(actionId);
-    const workspaceFailure = workspaceWriteFailure(spec, input, ctx);
-    if (workspaceFailure) return settlePrepareResult(actionId, workspaceFailure);
+    const workspaceAdmission = readWorkspaceWriteAdmission(spec, input, ctx);
+    if (!workspaceAdmission.ok) return settlePrepareResult(actionId, workspaceAdmission);
     // Released attached send cannot be approximated by the Session queue's delivery modes.
     if (actionId === 'execution.run.send' && isReleasedAttachedExecutionRunSend(input, ctx)) {
       return settlePrepareResult(actionId, refuseExecutionRunSendV1('not_continuing'));

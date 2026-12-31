@@ -1,3 +1,4 @@
+import { type RoleWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/roleWorkspaceWritesV1';
 import { realpathSync } from 'node:fs';
 import { resolve } from 'node:path';
 
@@ -161,22 +162,33 @@ export function isOutwardOrDestructiveShellCommand(command: string): boolean {
 }
 
 export function isWorkspaceWriteDeniedByRole(input: Readonly<{
-    workspaceWrites?: 'allow' | 'deny';
+    workspaceWrites?: RoleWorkspaceWritesV1;
     toolName: string;
     toolInput?: unknown;
     cwd?: string;
     /** Classified by the canonical MCP policy owner, never by the tool spelling. */
     mcpEffectClass?: 'read' | 'write' | 'unknown';
 }>): boolean {
-    if (input.workspaceWrites !== 'deny' || resolveAgentRequestKind(input.toolName) === 'user_action') return false;
+    return input.workspaceWrites === 'deny' && isWorkspaceWriteEffectByRole(input);
+}
+
+export function isWorkspaceShellToolName(toolName: string): boolean {
+    const normalized = toolName.trim().toLowerCase();
+    return normalized === 'bash' || normalized === 'execute' || normalized === 'shell';
+}
+
+export function isWorkspaceWriteEffectByRole(input: Readonly<{
+    toolName: string;
+    toolInput?: unknown;
+    cwd?: string;
+    mcpEffectClass?: 'read' | 'write' | 'unknown';
+}>): boolean {
+    if (resolveAgentRequestKind(input.toolName) === 'user_action') return false;
     const invocation = resolveHappierActionInvocation({ toolName: input.toolName, input: input.toolInput });
-    if (invocation) {
-        return isActionWorkspaceWriteV1(getActionSpec(invocation.actionId), invocation.input, isReadOnlyWorkspaceShellCommand);
-    }
+    if (invocation) return isActionWorkspaceWriteV1(getActionSpec(invocation.actionId), invocation.input, isReadOnlyWorkspaceShellCommand);
     if (input.mcpEffectClass !== undefined) return input.mcpEffectClass !== 'read';
     if (isSharedPermissionSafeToolName(input.toolName)) return false;
-    const normalized = input.toolName.trim().toLowerCase();
-    if (normalized === 'bash' || normalized === 'execute' || normalized === 'shell') {
+    if (isWorkspaceShellToolName(input.toolName)) {
         const command = extractShellCommand(input.toolInput);
         return !command || !isReadOnlyWorkspaceShellCommand(command, input.cwd, input.toolInput);
     }

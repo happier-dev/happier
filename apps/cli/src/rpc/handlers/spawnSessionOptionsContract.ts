@@ -1,3 +1,4 @@
+import { RoleWorkspaceWritesV1Schema } from '@happier-dev/protocol/prompts/roles/roleWorkspaceWritesV1';
 import { SessionStartProvenanceV1Schema, SessionStartSettingsV1Schema } from '@happier-dev/protocol/sessions/creation/sessionStartProvenanceV1';
 import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
 import { ApprovalProfileIdV1Schema } from '@happier-dev/protocol/actions/approvalProfiles';
@@ -251,7 +252,7 @@ const SpawnDaemonSessionRequestCompatSchema = lazyZodSchema(() => (<I extends z.
   runtimeDescriptorV1: z.optional(RuntimeDescriptorV1Schema),
   permissionMode: z.optional(SpawnSessionPermissionModeSchema),
   ...AgentSessionToolPolicyShapeV1,
-  workspaceWrites: z.optional(z.enum(['allow', 'deny'])),
+  workspaceWrites: z.optional(RoleWorkspaceWritesV1Schema),
   nativeSandbox: z.optional(z.enum(['on', 'off'])),
   permissionModeUpdatedAt: z.optional(z.number().check(z.int())),
   agentModeId: z.optional(z.string().check(z.trim(), z.minLength(1))),

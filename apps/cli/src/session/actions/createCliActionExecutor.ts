@@ -1,3 +1,4 @@
+import { resolveWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/roleWorkspaceWritesV1';
 import { projectRequesterReviewKey, readRequesterReviewKey, readRequesterWorkspaceSyncRows, readRestrictedProjectCopySourceSeal, rebindRequestPluginCollectionQuery, retainRequesterReviewKey, retainRequesterWorkspaceSyncRows } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { openInstalledControllerCodec } from '@/daemon/externalActions/openInstalledControllerCodec';
 import { readExternalActionRequesterPolicy } from '@happier-dev/protocol/actions/actionApprovalPolicy';
@@ -944,8 +945,7 @@ export function createCliActionHost(params: CliActionExecutorParams):
     ...(authorization ? { externalActionExecutionAuthorization: authorization } : {}),
     ...(verifiedRequester ? { verifiedExternalActionRequester: verifiedRequester } : {}),
     ...((currentWorkspaceWrites || context?.workspaceWrites) ? {
-      workspaceWrites: currentWorkspaceWrites === 'deny' || context?.workspaceWrites === 'deny'
-        ? 'deny' as const : currentWorkspaceWrites ?? context?.workspaceWrites,
+      workspaceWrites: resolveWorkspaceWritesV1(currentWorkspaceWrites, context?.workspaceWrites),
     } : {}),
     surface,
     authority,

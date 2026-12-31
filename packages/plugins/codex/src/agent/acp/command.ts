@@ -1,3 +1,4 @@
+import { type RoleWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/roleWorkspaceWritesV1';
 import { resolveManagedDependencyCommand } from '@happier-dev/plugin-sdk/managed-services/native';
 import { buildCodexReasoningSummaryConfig, type CodexReasoningSummaries } from '../../agentSettings/reasoningSummaries.js';
 import { CODEX_ACP_MANAGED_DEPENDENCY } from '../installables/definition.js';
@@ -9,7 +10,7 @@ export type CodexAcpSpawnSpec = { command: string; args: string[] };
 
 export type ResolveCodexAcpSpawnOptions = Readonly<{
   permissionMode?: string;
-  workspaceWrites?: 'allow' | 'deny';
+  workspaceWrites?: RoleWorkspaceWritesV1;
   nativeSandbox?: 'on' | 'off';
   reasoningSummaries?: CodexReasoningSummaries;
   env?: Readonly<Record<string, string | undefined>>;
@@ -35,7 +36,7 @@ function appendPermissionModeDerivedOverrides(
   opts: ResolveCodexAcpSpawnOptions,
 ): CodexAcpSpawnSpec {
   const mode = opts.permissionMode;
-  if (!mode && opts.nativeSandbox === undefined && opts.workspaceWrites !== 'deny') return spec;
+  if (!mode && opts.nativeSandbox === undefined && (opts.workspaceWrites === undefined || opts.workspaceWrites === 'allow')) return spec;
 
   const policy = resolveCodexTerminalPermissionPolicy(
     mode ?? 'default', opts.workspaceWrites, undefined, opts.nativeSandbox,

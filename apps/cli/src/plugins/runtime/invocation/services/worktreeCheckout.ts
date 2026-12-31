@@ -17,7 +17,7 @@ export type OpenWorktreeCheckout = (input: Readonly<{
 
 export function bindWorktreeCheckoutAdmission(input: Readonly<{
     machineId: string;
-    seed: Pick<PluginInvocationServicesSeed, 'approvalContext' | 'signal' | 'retainCleanup'>;
+    seed: Pick<PluginInvocationServicesSeed, 'approvalContext' | 'signal' | 'retainCleanup' | 'authorizeWorkspaceWrite'>;
     binding: PluginInvocationServiceBinding;
     readAccount(): Promise<Readonly<{ account: ProjectAccountRowsInput; serverId: string; homeServerId: string; serverHttpBaseUrl: string }> | undefined>;
     openFilesystem: OpenWorktreeCheckout;
@@ -43,6 +43,13 @@ export function bindWorktreeCheckoutAdmission(input: Readonly<{
         }));
         const ref = resolveWorkspaceRefById(workspaceRefs, workspaceId, homeServerId);
         if (!ref || isManagedWorkspaceRefV2(ref) || ref.machineId !== machineId) return undefined;
+        if (access === 'write' && context.workspaceWrites === 'ask') {
+            if (!input.seed.authorizeWorkspaceWrite) {
+                throw new PluginError({ code: 'access_denied', message: 'The checkout write needs approval' });
+            }
+            await input.seed.authorizeWorkspaceWrite();
+            signal.throwIfAborted();
+        }
         const checkout = await input.openFilesystem({ rootPath: ref.rootPath, context, signal, retainCleanup });
         if (!checkout) return undefined;
         const { readFiles, readFileRange, listDirectory, replaceFile, openReadTransfer } = checkout;

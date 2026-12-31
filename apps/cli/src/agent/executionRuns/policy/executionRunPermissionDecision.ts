@@ -1,3 +1,4 @@
+import { type RoleWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/roleWorkspaceWritesV1';
 import type { AcpPermissionHandler } from '@/agent/acp/AcpBackend';
 import type {
   AcpPermissionCallContext,
@@ -69,7 +70,7 @@ export function createExecutionRunPermissionHandler(args: Readonly<{
   cwd?: string;
   allowedTools?: AgentSessionConfigurationSnapshotV1['allowedTools'];
   unlistedTools?: AgentSessionConfigurationSnapshotV1['unlistedTools'];
-  workspaceWrites?: 'allow' | 'deny';
+  workspaceWrites?: RoleWorkspaceWritesV1;
   backendId: string;
   causalPermissionAuthority?: AcpPermissionCausalAuthority;
   reviewVerification?: Parameters<typeof prepareRunToolPolicy>[0]['reviewVerification'];

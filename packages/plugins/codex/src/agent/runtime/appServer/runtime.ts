@@ -1,3 +1,4 @@
+import { RoleWorkspaceWritesV1Schema, type RoleWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/roleWorkspaceWritesV1';
 import { agentSessionMcpStreamableHttp, normalizeAcpPermissionIntent } from '@happier-dev/plugin-sdk/agents/runtime';
 import { CODEX_OPENAI_CONNECTED_ACCOUNT_SERVICE_KEY } from '../../../constants.js';
 import { createCodexManagedHooks } from './managedHooks.js';
@@ -410,7 +411,7 @@ type CodexAppServerRuntimeParams = CodexAppServerRuntimeTarget & Readonly<{
   configOverrides?: readonly string[];
   initialModelId?: string | null;
   initialCollaborationModeId?: string | null;
-  initialWorkspaceWrites?: 'allow' | 'deny';
+  initialWorkspaceWrites?: RoleWorkspaceWritesV1;
   initialNativeSandbox?: 'on' | 'off';
   initialPermissionMode?: string;
   initialProviderBinding?: CodexProviderBindingEngineConfigV1 | null;
@@ -4923,8 +4924,8 @@ export function createCodexAppServerRuntime(
       const collaborationModeId = trimStringValue(updateRecord?.collaborationModeId);
       const requestedPermissionMode = trimStringValue(updateRecord?.permissionMode);
       const nextPermissionMode = requestedPermissionMode ?? currentPermissionMode;
-      const nextWorkspaceWrites = updateRecord?.workspaceWrites === 'allow' || updateRecord?.workspaceWrites === 'deny'
-        ? updateRecord.workspaceWrites : currentWorkspaceWrites;
+      const workspaceWritesUpdate = RoleWorkspaceWritesV1Schema.safeParse(updateRecord?.workspaceWrites);
+      const nextWorkspaceWrites = workspaceWritesUpdate.success ? workspaceWritesUpdate.data : currentWorkspaceWrites;
       const nextPermissionPolicy = nextPermissionMode
         ? resolveCodexTerminalPermissionPolicy(nextPermissionMode, nextWorkspaceWrites, params.toolRestriction?.unlistedTools, params.initialNativeSandbox)
         : null;

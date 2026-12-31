@@ -105,6 +105,65 @@ describe('hands-off Action admission', () => {
     await expect(prepared.invocation.run()).resolves.toMatchObject({ ok: false, errorCode: 'workspace_write_denied' });
     expect(scmActionExecute).not.toHaveBeenCalled();
   });
+  it('asks before an Action writes with an Ask workspace limit despite an Account waiver', async () => {
+    const actionId = 'scm.repository.init';
+    const approvalsCreate = vi.fn(async () => ({ artifactId: 'write-approval' }));
+    const scmActionExecute = vi.fn(async () => ({ success: true, alreadyInitialized: false }));
+    const executor = createExecutor({ approvalsCreate, scmActionExecute, readActionsSettings: () => ActionsSettingsV1Schema.parse({
+      v: 1, approvalWaivedSurfaces: { [actionId]: ['rpc'] },
+    }) });
+    const result = await executor.execute(actionId, { cwd: '/repo' }, {
+      surface: 'rpc', workspaceWrites: 'ask', serverId: 'home', runtimeAccountId: 'account', defaultSessionMachineId: 'machine',
+    });
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId: 'write-approval' } });
+    expect(scmActionExecute).not.toHaveBeenCalled();
+  });
+
+  it('asks before saving reviewed browser answers and refuses the save under Never', async () => {
+    const actionId = 'browser.har.record.save';
+    const runtimeActionExecute = vi.fn(async () => ({ ok: false as const, errorCode: 'host_called', error: 'host_called' }));
+    const executor = createExecutor({ runtimeActionExecute, approvalsCreate: async () => ({ artifactId: 'har-approval' }),
+      readActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { [actionId]: ['agent'] } }),
+    });
+    const ctx = { surface: 'agent', authority: 'account_automation', serverId: 'home', runtimeAccountId: 'account',
+      actionCaller: { kind: 'session', sessionId: 'self', starterDepth: 0, turnDepth: 0 } } as const;
+    const input = { recordingFile: 'answers.har' };
+    await expect(executor.execute(actionId, input, { ...ctx, workspaceWrites: 'ask' }))
+      .resolves.toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId: 'har-approval' } });
+    await expect(executor.execute(actionId, input, { ...ctx, workspaceWrites: 'deny' }))
+      .resolves.toMatchObject({ ok: false, errorCode: 'workspace_write_denied' });
+    expect(runtimeActionExecute).not.toHaveBeenCalled();
+  });
+
+  it('honors the calling Session’s saved Always Allow under an Ask workspace limit', async () => {
+    const actionId = 'scm.repository.init';
+    const approvalsCreate = vi.fn(async () => ({ artifactId: 'write-approval' }));
+    const scmActionExecute = vi.fn(async () => ({ success: true, alreadyInitialized: false }));
+    const executor = createExecutor({ approvalsCreate, scmActionExecute,
+      readSessionApprovalConsents: async () => ({ sessionId: 'self', rows: [{ actionId, audience: 'agent', mode: 'allowed' }] }),
+    });
+    await expect(executor.execute(actionId, { cwd: '/repo' }, { surface: 'agent', workspaceWrites: 'ask',
+      authority: 'account_automation', actionCaller: { kind: 'session', sessionId: 'self', starterDepth: 0, turnDepth: 0 },
+    })).resolves.toMatchObject({ ok: true, result: { success: true } });
+    expect(approvalsCreate).not.toHaveBeenCalled();
+  });
+
+  it('asks when the live workspace limit tightens after preparing a write', async () => {
+    let workspaceWrites: 'allow' | 'ask' = 'allow';
+    const approvalsCreate = vi.fn(async () => ({ artifactId: 'write-approval' }));
+    const scmActionExecute = vi.fn(async () => ({ success: true, alreadyInitialized: false }));
+    const executor = createExecutor({ approvalsCreate, scmActionExecute, getCurrentWorkspaceWrites: () => workspaceWrites });
+    const prepared = await executor.prepare('scm.repository.init', { cwd: '/repo' }, {
+      surface: 'rpc', bypassApprovals: true, serverId: 'home', runtimeAccountId: 'account', defaultSessionMachineId: 'machine',
+    });
+    expect(prepared.kind).toBe('ready');
+    if (prepared.kind !== 'ready') throw new Error('Expected an admitted invocation');
+    workspaceWrites = 'ask';
+    const result = await prepared.invocation.run();
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId: 'write-approval' } });
+    expect(scmActionExecute).not.toHaveBeenCalled();
+  });
+
   it('refuses a workspace-writing Action before approval and preserves read Actions', async () => {
     const scmActionExecute = vi.fn(async () => ({ success: true, alreadyInitialized: false }));
     const executor = createExecutor({ scmActionExecute, machinesList: async () => ({ items: [] }) });
@@ -117,12 +176,12 @@ describe('hands-off Action admission', () => {
     })).resolves.toMatchObject({ ok: true, result: { items: [] } });
   });
 
-  it('an agent cannot relax hands-off on its own session, even with approval bypass', async () => {
+  it.each(['deny', 'ask'] as const)('an agent cannot relax %s on its own Session, even with approval bypass', async workspaceWrites => {
     const executor = createExecutor();
     await expect(executor.execute(ActionIdSchema.parse('session.roles.override.set'), {
       sessionId: 'session-self', roleId: 'orchestrator', workspaceWrites: 'allow',
     }, {
-      surface: 'agent', defaultSessionId: 'session-self', workspaceWrites: 'deny', bypassApprovals: true,
+      surface: 'agent', defaultSessionId: 'session-self', workspaceWrites, bypassApprovals: true,
     })).resolves.toMatchObject({ ok: false, errorCode: 'workspace_write_escalation_denied' });
   });
 

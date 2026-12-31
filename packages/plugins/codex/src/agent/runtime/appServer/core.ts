@@ -1,3 +1,4 @@
+import { type RoleWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/roleWorkspaceWritesV1';
 import type {
   AgentSessionCompactRequest,
   AgentSessionCompactResult,
@@ -223,7 +224,7 @@ export type CodexAppServerSession = Readonly<{
   updateConfig?(update: Readonly<{
     modelId?: string;
     permissionMode?: string;
-    workspaceWrites?: 'allow' | 'deny';
+    workspaceWrites?: RoleWorkspaceWritesV1;
     activeSessionPolicyTurnId?: string;
     collaborationModeId?: string;
     configOption?: Readonly<Record<string, unknown>>;

@@ -1,4 +1,5 @@
 export * from './roleArtifactV1.js';
+export * from './roleWorkspaceWritesV1.js';
 export * from './rolesV1.js';
 export * from './builtInRolesV1.js';
 export * from './resolveRoleSelectionV1.js';

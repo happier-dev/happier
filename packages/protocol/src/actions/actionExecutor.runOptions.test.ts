@@ -197,7 +197,7 @@ it('carries the exact review after a refused Run start and accepts it on retry',
 });
 
 function createRunPresetActionPort(presetId: string, fields: () => Readonly<{ agentTargetKey?: string; permission?: 'read-only' | 'yolo'; crewId?: string; model?: false;
-  connectedAccounts?: unknown; approvalProfileId?: string; effort?: string; workspaceWrites?: 'allow' | 'deny';
+  connectedAccounts?: unknown; approvalProfileId?: string; effort?: string; workspaceWrites?: 'allow' | 'ask' | 'deny';
   secret?: 'personal' | 'stored' | 'deleted' | 'unbound'; capabilitySelection?: unknown; codingPromptBehaviorOverrides?: unknown }>) {
   return createProfileActionExecuteV1({ operations: createProfileOperations({
     readCatalog: () => {
@@ -233,7 +233,7 @@ function createRunPresetActionPort(presetId: string, fields: () => Readonly<{ ag
 
 it.each(['ui', 'cli'] as const)('starts a Run with its Preset’s workspace limit from %s', async surface => {
   const presetId = 'read-only-workspace';
-  let workspaceWrites: 'allow' | 'deny' = 'allow';
+  let workspaceWrites: 'allow' | 'ask' | 'deny' = 'allow';
   const deps = createDeps({ profileActionExecute: createRunPresetActionPort(presetId,
     () => ({ agentTargetKey: START_TARGET_KEY, permission: 'yolo', workspaceWrites })) });
   const executor = createActionExecutor(deps);
@@ -245,6 +245,10 @@ it.each(['ui', 'cli'] as const)('starts a Run with its Preset’s workspace limi
   workspaceWrites = 'deny';
   expect(await start()).toMatchObject({ ok: true });
   expect(ExecutionRunStartRequestSchema.parse(requests[1]![1])).toMatchObject({ workspaceWrites: 'deny' });
+  workspaceWrites = 'ask';
+  const askStart = await start();
+  expect(askStart.ok).toBe(true);
+  expect(ExecutionRunStartRequestSchema.parse(requests[2]![1])).toMatchObject({ workspaceWrites: 'ask' });
 });
 
 it('explains why a Run cannot start when its Preset is no longer visible', async () => {
@@ -3211,8 +3215,19 @@ it.each([
   expect(vi.mocked(deps.executionRunStart!).mock.calls.map(call => call[1])).toMatchObject([{ permissionMode: testCase.started }]);
 });
 
+it('narrows a Plan Run with an Ask workspace limit to read-only before checking the token grant', async () => {
+  const deps = createDeps({ profileActionExecute: createRunPresetActionPort(MODE_LIMITED_PRESET_ID,
+    () => ({ agentTargetKey: START_TARGET_KEY, permission: 'yolo', workspaceWrites: 'ask' })) });
+  const { permissionMode: _mode, ...start } = RUN_START_BASE;
+  const result = await createActionExecutorWithEmptyAutomationPort(deps).execute('execution.run.start', {
+    ...start, intent: 'plan', presetId: MODE_LIMITED_PRESET_ID,
+  }, tokenContext('execution.run.start', { permissionModes: ['read-only'] }));
+  expect(result).toMatchObject({ ok: true });
+  expect(vi.mocked(deps.executionRunStart!).mock.calls.map(call => call[1]))
+    .toMatchObject([{ permissionMode: 'read_only', workspaceWrites: 'ask' }]);
+});
+
 it.each([
-  { name: 'takes a Plan Run\'s mode from its Preset', actionId: 'execution.run.start', errorCode: 'permission_mode_not_granted' },
   { name: 'needs the mode itself on ensure-or-start', actionId: 'execution.run.ensure_or_start', errorCode: 'invalid_parameters' },
   { name: 'reads the named mode on ensure-or-start', actionId: 'execution.run.ensure_or_start', permissionMode: 'yolo', errorCode: 'permission_mode_not_granted' },
 ] as const)('refuses a read-only API token before the Run starts: $name', async testCase => {

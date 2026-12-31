@@ -18,7 +18,9 @@ export function readPiToolListRefusal(configuration?: AgentSessionOpenRequest['c
 export function resolvePiConfiguredPermissionMode(
   configuration?: Pick<NonNullable<AgentSessionOpenRequest['configuration']>, 'permissionIntent' | 'workspaceWrites'>,
 ): PiPermissionMode | undefined {
-  return configuration?.workspaceWrites === 'deny' ? 'read-only' : configuration?.permissionIntent.value ?? undefined;
+  // Pi has no native approval callback. Keep its non-writing catalog when a Role requires an answer.
+  const ceiling = configuration?.workspaceWrites;
+  return ceiling === 'deny' || ceiling === 'ask' ? 'read-only' : configuration?.permissionIntent.value ?? undefined;
 }
 
 type PiPermissionIntent = 'default' | 'read-only' | 'safe-yolo' | 'yolo' | 'plan';
