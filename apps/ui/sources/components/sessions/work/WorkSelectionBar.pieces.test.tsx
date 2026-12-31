@@ -4,6 +4,7 @@ import { act } from 'react-test-renderer';
 import { View } from 'react-native';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACP_CATALOG_ROWS_ROUTE_V1, AcpCatalogRecordV1Schema, type AcpCatalogRecordV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { buildWorkBoardItemKeyV1 } from '@happier-dev/protocol/boards/workBoardV1';
 
 import { installSessionSubagentCommonModuleMocks } from '@/components/sessions/agents/sessionSubagentTestHelpers';
@@ -54,9 +55,11 @@ let starts: ((action: string, input: unknown, context?: { externalActionTarget?:
 let order: string[];
 let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>>;
 let initial: ReturnType<typeof storage.getState>;
+let acpCatalog: AcpCatalogRecordV1 | undefined;
 
 beforeEach(async () => {
     starts = undefined;
+    acpCatalog = undefined;
     order = ['Table', 'Cart', 'Form', 'Pages'];
     tasks = {
         Cart: { state: 'ready_for_review', version: 4, returnToAccept: 4 }, Menu: { state: 'ready_for_review', version: 7, returnToAccept: 6 },
@@ -89,6 +92,9 @@ beforeEach(async () => {
             const path = new URL(String(url)).pathname;
             if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
             if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+            if (path === ACP_CATALOG_ROWS_ROUTE_V1 && acpCatalog) return Response.json({
+                status: 'present', revision: 1, content: { t: 'plain', v: acpCatalog },
+            });
             if (path === '/v2/account/settings') return Response.json({ content: null, version: 0 });
             if (path === '/v2/sessions/helper') return Response.json({ session: createPlainSessionCurrentProjectionRecordFixture({
                 id: 'helper', active: true, metadataVersion: 1,
@@ -263,6 +269,98 @@ it('gives chosen pieces to a new agent, asks a lost start for the same start aga
     expect(second.get('Search')).toEqual(first.get('Search'));
     expect(second.get('Form')).toEqual({ ...first.get('Form'), take: { expectedVersion: 6 } });
     expect(execute.mock.calls.filter(([action]) => action === 'session.stop')).toHaveLength(1);
+});
+
+it('names the configured agent on the stored result with its Give to menu title', async () => {
+    const { execFile } = await import('node:child_process');
+    const { promisify } = await import('node:util');
+    const { fileURLToPath } = await import('node:url');
+    const { buildConfiguredAcpAgentSelectionV1 } = await import('@happier-dev/protocol/agents/executionTargetV1');
+    const { normalizeRawMessage } = await import('@happier-dev/session-core/raw');
+    const { createReducer, reducer } = await import('@happier-dev/session-core/reducer');
+    const { buildSessionListRenderableFromSession } = await import('@/sync/domains/session/listing/sessionListRenderable');
+    const { AppSessionTranscriptSourceProvider } = await import('@/components/sessions/transcript/source/appSessionTranscriptSource');
+    const { TranscriptEventRow } = await import('@/components/sessions/transcript/events/TranscriptEventRow');
+    const { WorkGiveVerb } = await import('./WorkGiveVerb');
+    const { serverId, credentials } = connection;
+    const catalogTitle = 'Shop agent';
+    acpCatalog = AcpCatalogRecordV1Schema.parse({ v: 1, definitions: [{
+        id: 'shop', name: 'shop', title: catalogTitle,
+        launch: { kind: 'npm', package: 'fixture', version: '1.0', args: [] }, createdAt: 1, updatedAt: 1,
+    }] });
+
+    const onGive = vi.fn<React.ComponentProps<typeof WorkGiveVerb>['onGive']>();
+    const wrapper = ({ children }: React.PropsWithChildren) => <InjectedAuthProvider credentials={credentials}>{children}</InjectedAuthProvider>;
+    const menu = await renderScreen(<WorkGiveVerb lead={{ sessionId: 'lead', serverId, expectedAccountId: 'nora' }}
+        applies={1} total={1} holderAgentIds={new Set()} busy={false} disabled={false} onGive={onGive} />, { wrapper });
+    await menu.pressByTestIdAsync('work-selection-give');
+    const definition = () => menu.root.findAll(node => typeof node.type === 'string'
+        && /^work-give-to:.*:definition:shop$/.test(String(node.props.testID ?? '')))[0];
+    await vi.waitFor(() => expect(definition(), menu.getTextContent()).toBeDefined());
+    expect(menu.getTextContent()).toContain(catalogTitle);
+    await menu.pressByTestIdAsync(definition()!.props.testID);
+    const chosen = onGive.mock.calls[0]?.[0];
+    if (chosen?.agentTarget.kind !== 'agent' || !chosen.agentTarget.definitionId) throw new Error('Expected the configured Agent to be chosen');
+    await menu.unmount();
+
+    const workerId = 'returned-shop-work';
+    const selection = buildConfiguredAcpAgentSelectionV1(chosen.agentTarget.definitionId);
+    const metadata = { flavor: selection.flavor, runtimeDescriptorV1: selection.runtimeDescriptorV1, machineId: chosen.machineId, path: chosen.directory, host: 'mac',
+        acpConfiguredBackendV1: { v: 1 as const, updatedAt: 1, backendId: chosen.agentTarget.definitionId, title: 'The old title' } };
+    const row = buildSessionListRenderableFromSession(createSessionFixture({ id: workerId, serverId, metadata }));
+    storage.getState().applyServerScopedSessionListRows(serverId, [row], { source: 'query', mode: 'append' });
+
+    // Run the real CLI source projection with only its Home read and journal write at the test boundary.
+    const repo = new URL('../../../../../../', import.meta.url);
+    const loader = new URL('packages/cli-common/registerSourceRuntime.mjs', repo);
+    const cli = new URL('apps/cli/', repo);
+    const turn = { id: 'shop-turn', status: 'completed' };
+    const source = { id: workerId, encryptionMode: 'plain', metadata: JSON.stringify(metadata), metadataVersion: 1,
+        active: true, activeAt: 1, updatedAt: 1, latestTurnId: turn.id, latestTurnStatus: turn.status };
+    const { stdout } = await promisify(execFile)(process.execPath, [
+        '--conditions=happier-source', '--import', loader.href, '--input-type=module', '-e', `
+        import { createSessionFollowSourceHydrator } from './src/agent/runtime/session/follow/sessionFollowSourceHydrator.ts';
+        import { createHostWorkerUpdatePublication } from './src/agent/runtime/session/contextOnly/hostWorkerUpdatePublication.ts';
+        import { SessionFollowInputV1Schema, resolveSessionFollowTurnEventV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
+        const { source, turn } = JSON.parse(process.argv[1]);
+        const assistant = { role: 'agent', content: { type: 'acp', agentId: 'customAcp',
+            data: { type: 'message', message: 'The checkout now shows opening hours.' } } };
+        const messages = [{ id: 'shop-answer', seq: 1, localId: null, createdAt: 1, content: { t: 'plain', v: assistant } }];
+        const session = { sessionId: 'lead', runSessionFollowSourceRequest: ({ request }) => request() };
+        const hydrate = createSessionFollowSourceHydrator({
+            session, credentials: { token: 'test-token' },
+            sourceMaterialResolver: { installPreparedDataKey: () => 'installed', resolveForHydration: () => ({ mode: 'plain' }) },
+            deps: { fetchRunnerSourceProjection: async () => ({ source, messages, terminalTurnFinishedAt: 2 }) },
+        });
+        const delivery = SessionFollowInputV1Schema.parse({ v: 1, delivery: 'wake',
+            original: { sourceSessionId: source.id, sourceTurn: turn }, event: resolveSessionFollowTurnEventV1(turn) });
+        const result = await hydrate({ signal: new AbortController().signal, observation: {
+            kind: 'admitted_input', localInputId: 'followed-shop', sourceSessionId: source.id, destinationSessionId: 'lead',
+            delivery, userMessageSeq: 1, effectiveDelivery: null,
+            delivered: { transcriptSeq: 0, turn: null }, observed: { transcriptSeq: 1, turn },
+        } });
+        if (!result?.workerUpdate) throw new Error('The stored worker response did not produce a result');
+        const localId = 'shop-report';
+        const publisher = createHostWorkerUpdatePublication({ agentId: 'codex', getSession: () => ({
+            ...session,
+            enqueueAgentMessageCommitted: async (agentId, data) => {
+                process.stdout.write(JSON.stringify({ role: 'agent', content: { type: 'acp', agentId, data } }));
+                return { persisted: true, delivered: true, committedSequence: 1 };
+            },
+        }) });
+        await publisher.commitWorkerUpdateEvents([{ localId, update: result.workerUpdate }]);
+        `, JSON.stringify({ source, turn }),
+    ], { cwd: fileURLToPath(cli), env: { ...process.env, TSX_TSCONFIG_PATH: fileURLToPath(new URL('tsconfig.json', cli)) } });
+    const raw = normalizeRawMessage('shop-report', 'shop-report', 2, JSON.parse(stdout), { seq: 1 });
+    if (!raw) throw new Error('Expected a stored result record');
+    const [report] = reducer(createReducer(), [raw]).messages;
+    if (report?.kind !== 'agent-event' || report.event.type !== 'worker-update') throw new Error('Expected a worker report row');
+    expect(report.event.update.result).toBe('The checkout now shows opening hours.');
+
+    const card = await renderScreen(<AppSessionTranscriptSourceProvider sessionId="lead" serverId={serverId}>
+        <TranscriptEventRow event={report.event} sessionId="lead" serverId={serverId} messageId={report.id} />
+    </AppSessionTranscriptSourceProvider>, { wrapper });
+    expect(card.findHostByTestId('worker-update-engine')?.props.children, card.getTextContent()).toBe(catalogTitle);
 });
 
 it('says which computer trouble kept a new agent from starting', async () => {

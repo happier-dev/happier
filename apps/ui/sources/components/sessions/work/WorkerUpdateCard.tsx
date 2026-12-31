@@ -1,4 +1,7 @@
 import * as React from 'react';
+import { isLegacyCustomAcpAgentId } from '@happier-dev/agents/compat/customAcp';
+import { areSameAgentRoutingIdentity } from '@happier-dev/agents/runtime/identity/routing';
+import { CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN } from '@happier-dev/protocol/workflows/workflowStarterOriginV1';
@@ -6,6 +9,8 @@ import { classifyWorkerUpdateEventV1, type WorkerDeliverableReferenceV1, type Wo
 import type { FollowDeliveryProjectionV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowDeliveryProjectionV1';
 import type { WorkerUpdateFollowMatchV1 } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
 import type { FollowDeliveryMuteScopeV1 } from '@happier-dev/protocol/sessions/follow/sessionDeliveryMuteV1';
+import type { SessionListRenderableSession } from '@/sync/domains/session/listing/sessionListRenderable';
+import { useRoleEngineCatalog } from '@/components/roles/catalog/useRoleEnginePresentation';
 import { useSessionDeliveryMute } from '@/components/sessions/follow/useSessionDeliveryMute';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { HAPPIER_WORK_UPDATE_CARD_MARK_SIZE_PX, HappierWorkUpdateCard, type HappierWorkUpdateCardFact, joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
@@ -35,7 +40,7 @@ import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
 import { workStatusWordStyle } from '@/components/work/status/workStatusTreatment';
 import { Typography } from '@/constants/Typography';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
-import { useActiveServerAccountScope, useActiveServerAccountScopeLifetime, useSessionDisplayNameSource, useSessionWorkspacePath, useWorkflowRun } from '@/sync/domains/state/storage';
+import { useActiveServerAccountScope, useActiveServerAccountScopeLifetime, useSessionDisplayNameSource, useSessionListRowSelector, useSessionWorkspacePath, useWorkflowRun } from '@/sync/domains/state/storage';
 import { ClippedMarkdown } from '@/components/markdown/MarkdownExcerpt';
 import { MarkdownView } from '@/components/markdown/MarkdownView';
 import { t } from '@/text';
@@ -73,7 +78,11 @@ function buildWorkerUpdateDisplayText(update: WorkerUpdateV1, options: Readonly<
     const age = options.at === undefined ? '' : formatShortRelativeTime(options.at);
     const kind = describeWorkKind(update.workerKind);
     const engine = update.engine;
-    const engineLabel = engine ? resolveAgentCatalogTitle(engine.agentId) : null;
+    // A Session follow report only carries the shared runner identity for configured Agents.
+    const usesConfiguredAgentTitle = update.workerKind === 'session' && engine !== undefined && !engine.modelId
+        && (isLegacyCustomAcpAgentId(engine.agentId)
+            || areSameAgentRoutingIdentity(engine.agentId, CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1.localId));
+    const engineLabel = engine && !usesConfiguredAgentTitle ? resolveAgentCatalogTitle(engine.agentId) : null;
     const model = engine?.modelId ? findKnownModelName({ agentId: engine.agentId, agentTargetKey: engine.agentId, modelId: engine.modelId, serverId: null }) ?? engine.modelId : null;
     // A failed worker's result that carries its runtime issue is that failure, not a result: the shared
     // presenter says it once, as one line, and keeps the raw text for Details.
@@ -118,6 +127,7 @@ function buildWorkerUpdateDisplayText(update: WorkerUpdateV1, options: Readonly<
         technicalLines: hidesCause ? [] : workflowProblem && update.result ? [{ key: 'output', label: t('toolView.output'), value: update.result }] : issue.technicalLines,
         reset: issue.reset,
         engine: engineLabel ? joinHappierFacts(engineLabel, model) : null,
+        usesConfiguredAgentTitle,
         truncated: update.truncated ? t('sessionWork.workerUpdate.truncated') : null,
         inspect: options.canInspect ? (update.transcriptPointer?.kind === 'session' ? t('runs.openSession') : t('runs.openRun')) : null,
     };
@@ -142,6 +152,21 @@ export function projectWorkerUpdateFindText(update: WorkerUpdateV1, options: Rea
 function useWorkerTitle(update: WorkerUpdateV1, serverId: string | null | undefined, runName?: string): string {
     const source = useSessionDisplayNameSource(update.workerKind === 'session' ? update.workerId : '', serverId);
     return update.workerKind === 'session' && source ? sessionDisplayTitle(source, serverId) : runName || workerUpdateFallbackTitle(update);
+}
+
+function readWorkerAgentTargetKey(row: SessionListRenderableSession | null) {
+    return row?.agentTargetKey ?? null;
+}
+
+function ConfiguredWorkerEngineFact({ serverId, sessionId }: Readonly<{ serverId: string; sessionId: string }>) {
+    const targetKey = useSessionListRowSelector(serverId, sessionId, readWorkerAgentTargetKey);
+    return targetKey ? <ConfiguredWorkerEngineTitle serverId={serverId} targetKey={targetKey} /> : null;
+}
+
+function ConfiguredWorkerEngineTitle({ serverId, targetKey }: Readonly<{ serverId: string; targetKey: string }>) {
+    const { entries } = useRoleEngineCatalog(serverId);
+    const title = entries.find(entry => entry.kind === 'configuredBackend' && entry.backendTargetKey === targetKey)?.title;
+    return title ? <Text testID="worker-update-engine" numberOfLines={1} style={styles.fact}>{title}</Text> : null;
 }
 
 const WorkerMark = React.memo(function WorkerMark(props: Readonly<{ update: WorkerUpdateV1 }>) {
@@ -408,7 +433,6 @@ const WorkerUpdateCardBody = React.memo(function WorkerUpdateCardBody(props: Wor
         const ranges = find.ranges(`structured-worker-${field}`);
         return ranges?.length ? <FindHighlightedText text={text} ranges={ranges} /> : text;
     };
-    const engine = update.engine;
     const pointer = update.transcriptPointer;
     const serverId = props.serverId ?? transcriptSource.serverId;
     // The run's own progress and name, when this device already knows the run in its exact Home (the active
@@ -494,8 +518,10 @@ const WorkerUpdateCardBody = React.memo(function WorkerUpdateCardBody(props: Wor
     if (progress) facts.push({ id: 'progress', label: progress });
     if (content.reset) facts.push({ id: 'reset', label: <StructuredFindText blockId="structured-worker-reset"
         testID="worker-update-reset" style={styles.fact} text={content.reset} /> });
-    if (engine) {
-        facts.push({ id: 'engine', label: <StructuredFindText blockId="structured-worker-engine" testID="worker-update-engine" numberOfLines={1} style={styles.fact} text={content.engine ?? ''} /> });
+    if (content.engine) {
+        facts.push({ id: 'engine', label: <StructuredFindText blockId="structured-worker-engine" testID="worker-update-engine" numberOfLines={1} style={styles.fact} text={content.engine} /> });
+    } else if (content.usesConfiguredAgentTitle && serverId && transcriptSource.kind === 'app') {
+        facts.push({ id: 'engine', label: <ConfiguredWorkerEngineFact serverId={serverId} sessionId={update.workerId} /> });
     }
     if (content.truncated) {
         facts.push({ id: 'truncated', label: <StructuredFindText blockId="structured-worker-truncated" testID="worker-update-truncated" numberOfLines={1} style={styles.fact} text={content.truncated} /> });

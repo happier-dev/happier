@@ -152,7 +152,7 @@ import { MarkdownInteractiveOptionsFrameContext, type MarkdownInteractiveOptions
 import { mayHaveSuggestedReplies, SuggestedReplySubmitContext } from '@/components/sessions/transcript/suggestedReplies';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { createWorkflowInvocationRoute } from '@/sync/domains/workflows/workflowRunRoute';
-import { getSessionName } from '@/utils/sessions/sessionUtils';
+import { readableSessionDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
 import { TranscriptJumpAttention } from '@/components/sessions/transcript/navigation/TranscriptJumpHighlightOverlay';
 import { TranscriptMessageCursorAddressContext, useTranscriptMessageCursorFocused } from '@/components/sessions/transcript/messageCursor/transcriptMessageCursorStore';
 import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
@@ -341,9 +341,9 @@ const demandedProvenanceSenders = new WeakMap<object, Set<string>>();
  */
 function useSessionProvenanceLabel(sourceSessionId: string, serverId?: string | null): string {
   const transcript = useOptionalSessionTranscriptSource();
-  const source = useSessionDisplayNameSource(sourceSessionId, serverId);
-  const held = source !== null;
   const homeServerId = serverId ?? transcript?.serverId ?? null;
+  const source = useSessionDisplayNameSource(sourceSessionId, homeServerId);
+  const held = source !== null;
   React.useEffect(() => {
     if (held || transcript?.kind !== 'app') return;
     const demanded = demandedProvenanceSenders.get(transcript) ?? new Set<string>();
@@ -358,7 +358,8 @@ function useSessionProvenanceLabel(sourceSessionId: string, serverId?: string | 
       if (result.kind === 'retryable_failure' || result.kind === 'awaiting_push') demanded.delete(key);
     }, () => { demanded.delete(key); });
   }, [held, homeServerId, sourceSessionId, transcript]);
-  return source ? t('message.provenanceFrom', { source: getSessionName(source, serverId) }) : t('message.provenanceFromOtherSession');
+  const title = readableSessionDisplayTitle(source);
+  return title ? t('message.provenanceFrom', { source: title }) : t('message.provenanceFromOtherSession');
 }
 
 function SessionMessageProvenanceAttribution(props: Readonly<{

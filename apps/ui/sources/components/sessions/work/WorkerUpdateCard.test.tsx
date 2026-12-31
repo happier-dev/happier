@@ -365,7 +365,7 @@ describe('WorkerUpdateCard hosted navigation', () => {
         expect(screen.findAllHostsByTestId('worker-update-pointer')).toHaveLength(0);
         expect(screen.getTextContent()).not.toContain('sess_raw_worker_7f3');
         expect(screen.getTextContent()).not.toContain('4127');
-        expect(screen.getTextContent()).toContain('Custom ACP Agent');
+        expect(screen.getTextContent()).toContain('crews.customAgent');
         expect(screen.getTextContent()).not.toContain('happier.agent');
     });
 

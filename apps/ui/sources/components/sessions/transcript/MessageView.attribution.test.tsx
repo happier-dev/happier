@@ -19,6 +19,7 @@ import { buildSessionHostOnboardingInputV1 } from '@happier-dev/protocol/session
 import { normalizeRawMessage } from '@happier-dev/session-core/raw';
 import { createReducer, reducer } from '@happier-dev/session-core/reducer';
 import { buildContinuationResumePrompt } from '../../../../../cli/src/daemon/connectedServices/continuation/continuationResumePrompt';
+import { buildCausalSessionInputAdmissionV1 } from '../../../../../cli/src/session/services/sessionInputAdmissionIdentity';
 import { createContinuationLocalId } from '../../../../../cli/src/daemon/connectedServices/continuation/continuationLocalId';
 
 const attributionBoundaries = vi.hoisted(() => ({
@@ -806,6 +807,45 @@ describe('MessageView Account attribution', () => {
         );
         expect(screen.findHostByTestId('transcript-plugin-attribution:spoken-message')).toBeNull();
     });
+
+    it('names an unopened sender from the list row in a new transcript and follows a rename', async () => {
+        const { buildSessionListRenderableFromSession } = await import('@/sync/domains/session/listing/sessionListRenderable');
+        const { sessionDisplayTitle } = await import('@/utils/sessions/sessionDisplayTitle');
+        const home = await upsertServerProfile({ serverUrl: 'https://new-transcript-sender.example.test' });
+        const receiverId = 'invitation';
+        const senderId = 'old-vouchers';
+        const originalTitle = 'Take the old vouchers along';
+        const sender = createSessionFixture({ id: senderId, serverId: home.id,
+            metadata: { ...createSessionFixture().metadata!, name: originalTitle } });
+        storage.getState().applySessions([createSessionFixture({ id: senderId, serverId: undefined, metadata: null })]);
+        const listRow = buildSessionListRenderableFromSession(sender);
+        storage.getState().applyServerScopedSessionListRows(home.id, [listRow], { source: 'query', mode: 'append' });
+        expect(sessionDisplayTitle(listRow, home.id)).toBe(originalTitle);
+
+        const admission = buildCausalSessionInputAdmissionV1({
+            sourceSessionId: senderId, sourceTurnId: 'sending-turn', via: 'mcp',
+            causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' },
+        });
+        const message = committedHostMessage('opening-hours', 'send-opening-hours', 'Please add the opening hours.',
+            settleHostMessage(admission));
+        expect(message.meta?.happierProvenanceV1).toEqual(admission.provenance);
+        const screen = await renderBareScreen(<AppSessionTranscriptSourceProvider sessionId={receiverId} serverId={home.id}>
+            <MessageViewWithSessionCommon sessionId={receiverId} metadata={null} message={message}
+                forkCommon={{ ...settingsDefaults, executionRunsEnabled: false, agentSwitchingEnabled: false, sessionForkSupportSource: null }}
+                messageDisplayCommon={{ ...settingsDefaults, workspacePath: null, debugInformationEnabled: false }}
+                toolChromeCommon={settingsDefaults} toolRouteCommon={{ reducerState: null }} />
+        </AppSessionTranscriptSourceProvider>);
+        const readByline = () => screen.findHostByTestId(`transcript-provenance-attribution:${message.id}`)?.props.accessibilityLabel;
+        expect(readByline(), screen.getTextContent()).toBe(`message.provenanceFrom(source=${originalTitle})`);
+
+        const renamed = buildSessionListRenderableFromSession({ ...sender, seq: 2, metadataVersion: 2,
+            metadata: { ...sender.metadata!, name: 'Voucher opening hours' } }, listRow);
+        await act(async () => {
+            storage.getState().applyServerScopedSessionListRows(home.id, [renamed], { source: 'query', mode: 'append' });
+        });
+        expect(readByline()).toBe('message.provenanceFrom(source=Voucher opening hours)');
+    });
+
 
     it('names the sending Session only from the transcript Home', async () => {
         const homeA = await upsertServerProfile({ serverUrl: 'https://producer-home-a.example.test' });
