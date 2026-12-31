@@ -23799,6 +23799,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `groupGrants` (text_list): Group grants
 - `keyEnvelopes` (json): Key envelopes
 - `termsAcceptance` (json): Terms acceptance
+- `brokerCredentialTransfer` (json): Broker credential transfer
 
 ## `secrets.shared.delete`
 
@@ -26262,7 +26263,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `machineSetupPlanInput` (json): Machine software setup — Install the selected software on this Machine before starting the Agent. This spawn approval includes setup.
 - `organizationPlacement` (json): Organization placement
 - `agentTarget` (json): Agent target — Copy the selected catalog row's complete agentTarget. A configured Agent uses &#123;kind:"agent",identity:&#123;pluginId,localId&#125;,definitionId&#125;; definitionId belongs beside identity.
-- `modelSelection` (json): Model selection — Native model options carry a model id in option.value. Use &#123;v:1,ref:&#123;agentTargetKey,providerConnectionId:null,modelId:option.value&#125;,updatedAt:&lt;milliseconds&gt;&#125;, with the selected Agent target key. Provider catalog choices retain their structured ref. A Connected Account profile is not a providerConnectionId.
+- `modelSelection` (json): Model — Native model options carry a model id in option.value. Use &#123;v:1,ref:&#123;agentTargetKey,providerConnectionId:null,modelId:option.value&#125;,updatedAt:&lt;milliseconds&gt;&#125;, with the selected Agent target key. Provider catalog choices retain their structured ref. A Connected Account profile is not a providerConnectionId.
 - `title` (text): Title
 - `permissionMode` (text): Permission mode — Canonical intent: default, read-only, safe-yolo, yolo, plan. Use "read-only" for reading and planning; some agents can still make edits.
 - `allowedTools` (json): Allowed tool rules

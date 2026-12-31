@@ -804,6 +804,7 @@ export type MachineConnectionActionResultById = {
         machineRevoked: true;
         providerCleanup: 'pending';
         retryable: boolean;
+        permissionWithdrawalError?: string | undefined;
     } | ActionDtoShape_16fb9acc9411fc89 | {
         ok: true;
         machineAlreadyRevoked: boolean;
