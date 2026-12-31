@@ -198,7 +198,7 @@ describe.skipIf(process.platform !== 'linux')('native input settlement and recov
     } finally { await driver.close(); }
   });
 
-  it.each([false, true])('reselects an uncertain native source only after process exit and fresh observation (pending viewer: %s)', async pendingViewer => {
+  it.each([[false, false], [true, false], [false, true]])('reselects an uncertain native source only after process exit and fresh observation (pending viewer: %s, connection lost: %s)', async (pendingViewer, lostBeforeRepair) => {
     let failClick = true;
     let nextCapture = 0;
     let viewerCaptures = 0;
@@ -237,6 +237,11 @@ describe.skipIf(process.platform !== 'linux')('native input settlement and recov
       .toMatchObject({ status: 'interrupted', completion: 'unknown' });
     expect(source.status().uncertain).toBe(true);
     const oldTransport = native.instances[0]!;
+    if (lostBeforeRepair) {
+      // The connection is gone, but its program can still deliver the click.
+      oldTransport.onerror?.(new Error('connection lost'));
+      await expect(source.observe()).rejects.toMatchObject({ code: 'driver_unavailable' });
+    }
     native.close.mockImplementation(async (transport: { onclose?: () => void }) => {
       if (transport !== oldTransport) transport.onclose?.();
     });
@@ -244,6 +249,8 @@ describe.skipIf(process.platform !== 'linux')('native input settlement and recov
     const repair = routes.dispatch('computer.target.select', { machineId: 'machine', target }, context)
       .then(result => { finished = true; return result; });
     await vi.waitFor(() => expect(oldTransport.close).toHaveBeenCalledOnce());
+    // Time enough for a repair that doesn't wait for the old program.
+    await new Promise(resolve => setTimeout(resolve, 100));
     expect(finished).toBe(false);
     expect(registry.list()[0]?.computer).toBe(source);
     failClick = false;

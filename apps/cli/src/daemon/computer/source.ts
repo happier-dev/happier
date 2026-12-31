@@ -65,6 +65,23 @@ export function createComputerCaptureSource({ previousInputControl, ...input }: 
   let driver: ReturnType<typeof createManagedComputerDriver> | null = null;
   const getDriver = () => driver ??= input.createDriver?.()
     ?? createManagedComputerDriver({ displayId: input.target.displayId, executablePath: input.executablePath, environment: input.environment, provider });
+  /**
+   * A driver program can end by itself. The read that notices says so; the next one starts a new program.
+   * After input without a known end the old program stays here, because choosing a window waits until it is gone.
+   */
+  async function readDriver<T>(read: (native: Awaited<ReturnType<typeof createManagedComputerDriver>>) => Promise<T>): Promise<T> {
+    const current = getDriver();
+    try {
+      return await read(await current);
+    } catch (error) {
+      if (!closed && !control.getStatus().uncertain && driver === current
+        && readActionErrorCodeV1(error) === 'driver_unavailable') {
+        driver = null;
+        void current.then(native => native.close()).catch(() => undefined);
+      }
+      throw error;
+    }
+  }
   type Capture = Awaited<ReturnType<Awaited<ReturnType<typeof createManagedComputerDriver>>['capture']>> & Readonly<{ provider: ComputerProviderIdV1 }>;
   let latest: Pick<Capture, 'png' | 'geometry'> | null = null;
   let modelCaptureId: string | null = null;
@@ -131,13 +148,15 @@ export function createComputerCaptureSource({ previousInputControl, ...input }: 
     if (requestedBy === 'agent') { agentCaptures += 1; publishStatus(); }
     try {
       const epoch = control.getStatus().controlEpoch;
-      const native = await getDriver();
-      signal?.throwIfAborted();
-      const { capture, binding } = await native.prepareCapture(input.target, { signal });
-      signal?.throwIfAborted();
-      if (closed) throw new Error('capture_source_unavailable');
-      if (!control.observe(epoch)) throw new ComputerDriverError('stale_capture');
-      native.bindCapture(binding);
+      const capture = await readDriver(async native => {
+        signal?.throwIfAborted();
+        const prepared = await native.prepareCapture(input.target, { signal });
+        signal?.throwIfAborted();
+        if (closed) throw new Error('capture_source_unavailable');
+        if (!control.observe(epoch)) throw new ComputerDriverError('stale_capture');
+        native.bindCapture(prepared.binding);
+        return prepared.capture;
+      });
       modelCaptureId = capture.captureId;
       modelCapture = { geometry: capture.geometry, accessibility: capture.accessibility };
       publish(capture);
@@ -148,7 +167,7 @@ export function createComputerCaptureSource({ previousInputControl, ...input }: 
     // Stream startup and acknowledged demand join the same native frame read.
     framePending ??= (async () => {
       if (closed) throw new Error('capture_source_unavailable');
-      const frame = await (await getDriver()).captureFrame(input.target);
+      const frame = await readDriver(native => native.captureFrame(input.target));
       if (closed) throw new Error('capture_source_unavailable');
       publish(frame);
     })().finally(() => { framePending = null; });
@@ -345,17 +364,17 @@ export function createComputerCaptureSource({ previousInputControl, ...input }: 
       // installed driver. Keep its proven selection and authoritative uncertain
       // status readable until admitted target selection retires the process.
       if (control.getStatus().uncertain) return { target: input.target, title, ...(appName ? { appName } : {}) };
-      const native = await getDriver();
-      const target = (await native.listTargets()).find(entry =>
+      const target = (await readDriver(native => native.listTargets())).find(entry =>
         computerTargetKey(entry.target) === computerTargetKey(input.target));
       if (target) {
         title = target.title ?? '';
         appName = target.appName;
         return target;
       }
-      if (input.target.kind !== 'window') return;
+      const { target: shared } = input;
+      if (shared.kind !== 'window') return;
       try {
-        await native.probeWindow(input.target);
+        await readDriver(native => native.probeWindow(shared));
       } catch (error) {
         const reason = readActionErrorCodeV1(error);
         if (isComputerTargetLossReason(reason)) throw error;
@@ -403,7 +422,7 @@ export function createComputerCaptureSource({ previousInputControl, ...input }: 
       // fact remains readable without starting or reviving a native process.
       if (closed || control.getStatus().uncertain) return status();
       try {
-        const grants = await (await getDriver()).checkPermissions();
+        const grants = await readDriver(native => native.checkPermissions());
         return { ...status(), grants };
       } catch (error) {
         if (control.getStatus().uncertain) return status();

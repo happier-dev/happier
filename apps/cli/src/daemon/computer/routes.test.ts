@@ -845,6 +845,28 @@ describe('native computer route authority', () => {
         .toMatchObject({ errorCode: 'computer_target_not_open' });
     } finally { await routes.dispose(); }
   });
+  it('starts a new driver for the open window after the old one died', async () => {
+    installBothDrivers();
+    const registry = createMachineLiveStreamCaptureRegistry();
+    const routes = createComputerRoutes({ machineId: 'machine', registry, executablePath: '/managed/cua-driver', defaultDisplayId: ':73' });
+    const human = { authority: 'present_user' as const, defaultSessionId: 'session' };
+    const choose = async () => {
+      expect(await routes.dispatch('computer.target.select', { machineId: 'machine', target: cuaTarget, access: 'use' }, human))
+        .toMatchObject({ selectedTarget: cuaTarget, access: 'use' });
+      return registry.list()[0]!.sourceId;
+    };
+    const look = (sourceId: string) => routes.dispatch('computer.query', { machineId: 'machine', sourceId }, human);
+    try {
+      const first = await choose();
+      expect(await look(first)).toMatchObject({ status: 'queried' });
+      expect(await choose()).toBe(first);
+      native.instances.at(-1)!.onclose?.();
+      expect(await look(first)).toMatchObject({ ok: false, errorCode: 'driver_unavailable' });
+      // The App asks for the open window before it shares one again.
+      expect(await routes.dispatch('computer.target.get', { machineId: 'machine' }, human)).toMatchObject({ selectedTarget: cuaTarget });
+      expect(await look(await choose())).toMatchObject({ status: 'queried' });
+    } finally { await routes.dispose(); }
+  });
   it('resolves the native route owner at dispatch without unrelated feature refresh', async () => {
     const routes = createComputerRoutes({ machineId: 'machine', executablePath: '/managed/cua-driver', registry: createMachineLiveStreamCaptureRegistry() });
     const execute = createDaemonRuntimeActionExecutor({ env: { NODE_ENV: 'test' }, resolveRouteOwners: () => ({ computer: routes }), resolveServerFeaturesSnapshot: () => undefined });
