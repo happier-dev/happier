@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { decodeBase64, encodeBase64, signAccountContentKeyBindingV1 } from '@happier-dev/protocol';
-import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { encodeBase64, signAccountContentKeyBindingV1 } from '@happier-dev/protocol';
 import { sealPreparedSessionGrantRecipientV1 } from '@happier-dev/protocol/sessions/access/sessionRecipientEnvelopeBindingV1';
 import tweetnacl from 'tweetnacl';
 
@@ -20,7 +19,7 @@ function classicalBinding() {
         contentPublicKey: encodeBase64(content.publicKey),
         contentPublicKeySig: encodeBase64(signature),
     };
-    return { content, preparation };
+    return preparation;
 }
 
 function seal(prepared: unknown, dataKey = tweetnacl.randomBytes(32)) {
@@ -30,15 +29,8 @@ function seal(prepared: unknown, dataKey = tweetnacl.randomBytes(32)) {
 }
 
 describe('sealPreparedSessionGrantRecipientV1', () => {
-    it('seals a verified classical binding for the selected Account', async () => {
-        const { content, preparation } = classicalBinding();
-        const dataKey = tweetnacl.randomBytes(32);
-        const sealed = await seal(preparation, dataKey);
-        if (!sealed) throw new Error('Expected the prepared envelope');
-        expect(openEncryptedDataKeyEnvelopeV1({
-            envelope: decodeBase64(sealed.encryptedDataKey),
-            recipientSecretKeyOrSeed: content.secretKey,
-        })).toEqual(dataKey);
+    it('refuses a prepared recipient with only a classical binding', async () => {
+        await expect(seal(classicalBinding())).rejects.toMatchObject({ code: 'session_access_invalid_recipient_envelope' });
     });
 
     it.each(['encryption_setup_required', 'plain_account', 'encryption_inconsistent'] as const)(
@@ -47,11 +39,11 @@ describe('sealPreparedSessionGrantRecipientV1', () => {
         },
     );
 
-    it('rejects stale signatures, the wrong Account, and shapes without a selected arm', async () => {
-        const { preparation } = classicalBinding();
+    it('rejects a stale classical binding, the wrong Account, and shapes without a selected arm', async () => {
+        const preparation = classicalBinding();
         for (const invalid of [
             { ...preparation, contentPublicKey: encodeBase64(tweetnacl.box.keyPair().publicKey) },
-            { ...preparation, recipientAccountId: 'other-account' },
+            { kind: 'unavailable', recipientAccountId: 'other-account', reason: 'encryption_setup_required' },
             { user: { id: recipientAccountId } },
         ]) {
             await expect(seal(invalid)).rejects.toMatchObject({ code: 'session_access_invalid_recipient_envelope' });

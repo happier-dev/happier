@@ -225,13 +225,6 @@ export const PrepareSessionGrantRecipientResponseV1Schema = lazyZodSchema(() => 
     pqEnrollment: AccountPqCurrentBindingProofSchema,
   }),
   z.strictObject({
-    kind: z.literal('legacy'),
-    recipientAccountId: AccountPqEnrollmentFactsV1Schema.shape.accountId,
-    recipientEd25519Pk: AccountPqEnrollmentFactsV1Schema.shape.ed25519Pk,
-    contentPublicKey: z.string().check(z.minLength(1)),
-    contentPublicKeySig: z.string().check(z.minLength(1)),
-  }),
-  z.strictObject({
     kind: z.literal('unavailable'),
     recipientAccountId: AccountPqEnrollmentFactsV1Schema.shape.accountId,
     reason: AccountRecipientEnvelopeUnavailableReasonSchema,

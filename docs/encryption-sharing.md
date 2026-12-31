@@ -2345,9 +2345,9 @@ Session reads still open predecessor envelopes stored before enrollment.
 An inconsistent signed binding results in unavailable.
 The clients verify the returned binding before sealing. OTHER verification
 uses the pinned Home, exact Account, and projected locator. Ordinary grant
-inspection and Session reads omit the preparation proof. A dishonest Home can
-cause the client to seal a direct grant classically for an enrolled recipient
-with a valid classical binding, as it can with the Team recipient census.
+inspection and Session reads omit the preparation proof. Through the Team
+recipient census, a dishonest Home can still cause a classical seal for an
+enrolled recipient with a valid classical binding.
 
 Grant commit and Session birth use the same recipient selection. For OTHER,
 the grant transaction checks the current binding fingerprint before writing

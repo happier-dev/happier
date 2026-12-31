@@ -1,3 +1,5 @@
+import { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { AccountEncryptionCurrentnessResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
@@ -2500,12 +2502,10 @@ describe('Session access HTTP adapter', () => {
     const callerMachineKey = new Uint8Array(32).fill(7);
     const callerPublicKey = deriveBoxPublicKeyFromSeed(callerMachineKey);
     const sessionDataKey = new Uint8Array(32).fill(9);
-    const recipientContentKey = tweetnacl.box.keyPair();
-    const recipientSigningKey = tweetnacl.sign.keyPair();
-    const recipientContentKeySignature = signAccountContentKeyBindingV1({
-      accountSigningSecretKey: recipientSigningKey.secretKey,
-      contentPublicKey: recipientContentKey.publicKey,
-    });
+    const homeId = 'srv_home';
+    const accountSecret = new Uint8Array(32).fill(52);
+    const recipient = await createArtifactOwnerRecipientFixture({ homeId, accountId: 'recipient-account', accountSecret });
+    const recipientKey = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(deriveAccountContentRootV2(accountSecret)));
     const publishedCallerEnvelope = encodeBase64(sealEncryptedDataKeyEnvelopeV1({
       purpose: 'session',
       suite: 'legacy',
@@ -2519,8 +2519,8 @@ describe('Session access HTTP adapter', () => {
     // exists. The trusted host must still prepare current material; only the
     // physical transaction may decide that an existing tuple can be reused.
     app.post('/v2/sessions/access-grants/list', async request => (request.body as { prepareRecipientEnvelope?: boolean }).prepareRecipientEnvelope ? {
-      kind: 'legacy', recipientAccountId: 'recipient-account', recipientEd25519Pk: encodeBase64(recipientSigningKey.publicKey, 'base64url'),
-      contentPublicKey: encodeBase64(recipientContentKey.publicKey), contentPublicKeySig: encodeBase64(recipientContentKeySignature),
+      kind: 'other', recipientAccountId: 'recipient-account',
+      recipientEd25519Pk: recipient.recipientEd25519Pk, pqEnrollment: recipient.signedXWingRecipient,
     } : ownerSessionAccessGrants([{
       grant: {
         subject: { kind: 'account', accountId: 'recipient-account' },
@@ -2564,6 +2564,7 @@ describe('Session access HTTP adapter', () => {
         encryption: { type: 'dataKey', publicKey: callerPublicKey, machineKey: callerMachineKey },
       },
       serverId: 'home',
+      serverIdentityId: homeId,
       serverHttpBaseUrl: 'http://access.test',
     });
     const publicInput = {
@@ -2590,7 +2591,7 @@ describe('Session access HTTP adapter', () => {
     expect(physical.accountEnvelopeInput.v).toBe(1);
     expect(openEncryptedDataKeyEnvelopeV1({
       envelope: Buffer.from(physical.accountEnvelopeInput.encryptedDataKey, 'base64'),
-      recipientSecretKeyOrSeed: recipientContentKey.secretKey,
+      recipient: recipientKey, kem: await loadXWingDraft11(), purpose: 'session',
     })).toEqual(sessionDataKey);
   });
 
@@ -2803,8 +2804,10 @@ describe('Session access HTTP adapter', () => {
   it('does not submit a sealed direct-recipient envelope after the credential is replaced', async () => {
     acceptEncryptedSessionShareStatement();
     const managerKey = tweetnacl.box.keyPair();
-    const recipientContentKey = tweetnacl.box.keyPair();
-    const recipientSigningKey = tweetnacl.sign.keyPair();
+    const homeId = 'srv_home';
+    const recipient = await createArtifactOwnerRecipientFixture({
+      homeId, accountId: 'recipient-account', accountSecret: new Uint8Array(32).fill(52),
+    });
     const sessionDataKey = new Uint8Array(32).fill(19);
     const ownerEnvelope = encodeBase64(sealEncryptedDataKeyEnvelopeV1({
       purpose: 'session',
@@ -2836,12 +2839,8 @@ describe('Session access HTTP adapter', () => {
     app.post('/v2/sessions/access-grants/list', async () => {
       credentialCurrent = false;
       return {
-        kind: 'legacy', recipientAccountId: 'recipient-account', recipientEd25519Pk: encodeBase64(recipientSigningKey.publicKey, 'base64url'),
-        contentPublicKey: encodeBase64(recipientContentKey.publicKey),
-        contentPublicKeySig: encodeBase64(signAccountContentKeyBindingV1({
-          accountSigningSecretKey: recipientSigningKey.secretKey,
-          contentPublicKey: recipientContentKey.publicKey,
-        })),
+        kind: 'other', recipientAccountId: 'recipient-account',
+        recipientEd25519Pk: recipient.recipientEd25519Pk, pqEnrollment: recipient.signedXWingRecipient,
       };
     });
     app.post('/v2/sessions/access-grants/set', async () => {
@@ -2853,6 +2852,7 @@ describe('Session access HTTP adapter', () => {
       credentials,
       isCredentialCurrent: async () => credentialCurrent,
       serverId: 'home',
+      serverIdentityId: homeId,
       serverHttpBaseUrl: 'http://access.test',
     });
 

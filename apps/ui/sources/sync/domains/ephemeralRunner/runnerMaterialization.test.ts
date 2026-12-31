@@ -1,3 +1,4 @@
+import { makeSignedAccountResourceRecipient } from '@/dev/testkit/harness/accountResourceRecipient';
 import { createPredecessorSessionOwnerWriteContentFixture } from '@/dev/testkit/fixtures/sessionDisplayFixtures';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Platform } from 'react-native';
@@ -586,21 +587,18 @@ describe('creator Runner review and materialization', () => {
                 ),
             }, activationSecretKey: fixture.activationKey.secretKey, installationSecretKey: fixture.installationKey.secretKey,
         });
-        const recipientContent = tweetnacl.box.keyPair();
-        const recipientSigning = tweetnacl.sign.keyPair();
-        const recipientContentSignature = signAccountContentKeyBindingV1({
-            accountSigningSecretKey: recipientSigning.secretKey,
-            contentPublicKey: recipientContent.publicKey,
+        const reader = await makeSignedAccountResourceRecipient({
+            homeId: fixture.binding.homeServerIdentityId, accountId: 'ready-reader',
+            recoverySecret: new Uint8Array(32).fill(52),
         });
         const prepareRecipient = vi.fn(async (path: string, init: RequestInit) => {
             expect(path).toBe(PREPARE_INITIAL_SESSION_GRANT_RECIPIENT_PATH_V1);
             const { recipientAccountId } = JSON.parse(String(init.body));
             return Response.json(recipientAccountId === 'ready-reader' ? {
-                kind: 'legacy',
+                kind: 'other',
                 recipientAccountId,
-                recipientEd25519Pk: encodeBase64(recipientSigning.publicKey, 'base64url'),
-                contentPublicKey: encodeBase64(recipientContent.publicKey, 'base64'),
-                contentPublicKeySig: encodeBase64(recipientContentSignature, 'base64'),
+                recipientEd25519Pk: reader.projection.recipientEd25519Pk,
+                pqEnrollment: reader.projection.signedXWingRecipient,
             } : { kind: 'unavailable', recipientAccountId, reason: 'encryption_setup_required' });
         });
         const xWing = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(material.contentRoot!));
@@ -676,7 +674,8 @@ describe('creator Runner review and materialization', () => {
                 ? readyGrant.accountEnvelopeInput?.encryptedDataKey
                 : undefined;
             const readerKey = envelope && openEncryptedDataKeyEnvelopeV1({
-                envelope: decodeBase64(envelope, 'base64'), recipientSecretKeyOrSeed: recipientContent.secretKey,
+                envelope: decodeBase64(envelope, 'base64'), recipient: await createXWingDraft11Recipient(reader.xWingSeed),
+                kem, purpose: 'session',
             });
             if (!readerKey) throw new Error('Expected the direct reader to open the Session key');
             expect(await new AES256Encryption(readerKey).decrypt([decodeBase64(sharedRequest.session.metadata, 'base64')]))

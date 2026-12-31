@@ -14,11 +14,10 @@ import {
 } from '@happier-dev/protocol/sessions';
 import { describe, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
-import { signAccountContentKeyBindingV1 } from '@happier-dev/protocol/crypto/accountContentKeyBindingV1';
 import { decodeEncryptedDataKeyEnvelopeV1Base64, openEncryptedDataKeyEnvelopeV1, readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_SELF_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
-import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { SESSION_LAUNCH_HEADER_V1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { deriveSessionCreationTagV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import type { AccountEncryptionIdentity } from '@happier-dev/sync-client';
@@ -795,25 +794,28 @@ it.each([{ accountMode: 'plain', recipientReady: false }, { accountMode: 'e2ee',
     const encryption = accountMode === 'plain' ? null : await createEncryptionFromAuthCredentials(credentials);
     const initialAccess = { grants: [{ subject: { kind: 'account' as const, accountId: 'recipient' }, accessLevel: 'view' as const, canApprovePermissions: false }] };
     const organizationPlacement = { folderId: 'folder', tagIds: ['tag'] };
-    const recipient = tweetnacl.box.keyPair();
-    const signing = tweetnacl.sign.keyPair();
+    const homeId = 'srv_browser_birth';
+    const recoverySecret = new Uint8Array(32).fill(52);
+    const signedXWingRecipient = recipientReady ? await createFirstAccountPqEnrollmentFromRecoverySecretV1({
+        homeId, accountId: 'recipient', recoverySecret, randomBytes: tweetnacl.randomBytes,
+    }) : null;
     const calls: string[] = [];
     let posted: unknown;
     await createSessionCreateOrLoad({ accountOwnerContent: createPredecessorSessionOwnerWriteContentFixture(accountMode, credentials), credentials, accountMode, encryption, tag: 'selected-birth', metadata: { name: 'Bot' },
         initialAccess, primaryTeamId: 'team', organizationPlacement, teamCredentialBindings: [], manager: { sessionId: 'lead' },
+        recipientHomeId: homeId,
         randomBytes: tweetnacl.randomBytes, assertCurrent: () => {},
         request: async (path, init) => {
             calls.push(path);
-            if (path === '/v2/sessions/access-grants/prepare-initial-recipient') return Response.json(recipientReady ? {
-                kind: 'legacy', recipientAccountId: 'recipient', recipientEd25519Pk: encodeBase64(signing.publicKey, 'base64url'),
-                contentPublicKey: encodeBytes(recipient.publicKey),
-                contentPublicKeySig: encodeBytes(signAccountContentKeyBindingV1({ accountSigningSecretKey: signing.secretKey,
-                    contentPublicKey: recipient.publicKey })),
+            if (path === '/v2/sessions/access-grants/prepare-initial-recipient') return Response.json(signedXWingRecipient ? {
+                kind: 'other', recipientAccountId: 'recipient', recipientEd25519Pk: signedXWingRecipient.binding.ed25519Pk,
+                pqEnrollment: signedXWingRecipient,
             } : { kind: 'unavailable', recipientAccountId: 'recipient', reason: 'encryption_setup_required' });
             const body = JSON.parse(String(init.body)); posted = body;
             if (recipientReady) {
                 const key = openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(body.initialAccess.grants[0].accountEnvelopeInput.encryptedDataKey, 'base64'),
-                    recipientSecretKeyOrSeed: recipient.secretKey });
+                    recipient: await createXWingDraft11Recipient(deriveAccountXWingSeedV1(deriveAccountContentRootV2(recoverySecret))),
+                    kem: await loadXWingDraft11(), purpose: 'session' });
                 expect(key).toEqual(await encryption!.decryptEncryptionKey(body.dataEncryptionKey, { dataKeyPurpose: undefined }));
                 const codec = await encryption!.openEncryption(key);
                 const [shared] = await codec.decrypt([decodeBase64(body.sharedMetadata.ciphertext, 'base64')]);
