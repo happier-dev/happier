@@ -39,6 +39,14 @@ export type ApiTokenStartChoices = Pick<ExternalActionExecutionAuthorizationBind
 
 const CONNECTED_START_UNAVAILABLE = 'This connected account can’t be used for a start with an API key on this computer. Start it in the Happier app, or use a Team account.';
 
+function brokerStartUnavailable(): ActionExecuteFailure {
+    return {
+        ...brokerUnavailable(),
+        effectAttempted: false,
+        error: 'This API key can’t use the selected credential on this computer. Start the Session in the Happier app.',
+    };
+}
+
 /**
  * A start by a person's own API key on somebody else's Machine is signed without the key, so that Machine never
  * learns the key's limits or the person's Action settings. Home answers here what it would read from them.
@@ -97,11 +105,12 @@ export async function admitApiTokenGuestStart(input: Readonly<{
         let startProvider: ApiTokenStartChoices['startProvider'];
         const startSavedSecrets: NonNullable<ApiTokenStartChoices['startSavedSecrets']> = [];
         for (const { name, credential: { resourceId, resourceRevision } } of secrets ?? []) {
+            if (startSavedSecrets.some(secret => secret.resourceId === resourceId)) continue;
             const selected = { resourceId, resourceRevision };
             const opened = await openStartSavedSecretsInTx(tx, principal.accountId, [selected]);
             if (!opened) return savedSecretUnavailable(name);
-            if ('error' in opened) return { ...brokerUnavailable(), effectAttempted: false };
-            if (!startSavedSecrets.some(secret => secret.resourceId === resourceId)) startSavedSecrets.push(selected);
+            if ('error' in opened) return brokerStartUnavailable();
+            startSavedSecrets.push(selected);
         }
         if (providerId && model) {
             const row = await readProviderConnectionsRowInTx(tx, { accountId: principal.accountId });
@@ -142,7 +151,7 @@ export async function admitApiTokenGuestStart(input: Readonly<{
                 if (named.length !== ids.size) return providerSecretUnavailable();
                 const opened = await openStartSavedSecretsInTx(tx, principal.accountId, named);
                 if (!opened) return providerSecretUnavailable();
-                if ('error' in opened) return { ...brokerUnavailable(), effectAttempted: false };
+                if ('error' in opened) return brokerStartUnavailable();
                 startSavedSecrets.push(...named);
             }
         }
@@ -150,7 +159,7 @@ export async function admitApiTokenGuestStart(input: Readonly<{
         for (const { credential: { service, accountId } } of connected) {
             const ref = { service, accountId };
             const selected = await openStartConnectedAccountInTx(tx, { accountId: principal.accountId, machineId, requestId, ref });
-            if (!selected.ok && selected.error === 'broker_operation_unavailable') return { ...brokerUnavailable(), effectAttempted: false };
+            if (!selected.ok && selected.error === 'broker_operation_unavailable') return brokerStartUnavailable();
             if (!selected.ok) return { ok: false as const, errorCode: selected.error, effectAttempted: false,
                 error: selected.error === CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED ? CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED_MESSAGE : CONNECTED_START_UNAVAILABLE };
             startConnectedAccounts.push({ ref, credentialRevision: selected.credentialRevision });
