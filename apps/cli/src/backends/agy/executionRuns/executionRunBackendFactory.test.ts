@@ -91,7 +91,7 @@ describe.skipIf(process.platform === 'win32')('agy executionRunBackendFactory', 
     { permissionMode: 'no_tools', restricted: 'no_tools', expectedModes: [] },
     { permissionMode: 'workspace_write', restricted: null, expectedModes: ['auto'] },
     { permissionMode: 'yolo', restricted: null, expectedModes: ['auto'] },
-    { permissionMode: 'full_access', restricted: null, expectedModes: [] },
+    { permissionMode: 'full_access', restricted: null, expectedModes: ['auto'] },
   ] as const)('launches $permissionMode with the expected args, modes, and settings overlay', async ({ permissionMode, restricted, expectedModes }) => {
     await withTempDir('agy-exec-mode-', async (dir) => {
       const home = join(dir, 'home');
