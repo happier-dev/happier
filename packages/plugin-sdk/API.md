@@ -3505,6 +3505,7 @@
 | `./protocol` | `startsOnlyPreviewDatabase` | value | any |
 | `./protocol` | `stripMarkdown` | value | any |
 | `./protocol` | `tryReadGitHubChannelRepositoryCredentialSelectionV1` | value | any |
+| `./protocol` | `validateTodoGraphV1` | value | any |
 | `./providers` | `ANTHROPIC_NATIVE_CREDENTIAL_TRANSPORTS_V1` | value | any |
 | `./providers` | `AgentProviderRequirementsV1` | type | any |
 | `./providers` | `BundledProviderCatalogParserId` | type | any |
