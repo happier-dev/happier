@@ -65,7 +65,7 @@ function ComparedDesign({ title, showHeading, value, media, pinned, signal }: Re
 export function DesignStoreUpdate(props: Readonly<{
     kind: 'designTemplate' | 'designSystem';
     copy: DesignStoreCopy;
-    readSaved(): SavedDesign | Promise<SavedDesign | undefined>;
+    readSaved(signal: AbortSignal): Promise<SavedDesign | undefined>;
     artifactId: string;
     serverId: string;
     executeAction: DesignArtifactExecute;
@@ -123,9 +123,15 @@ export function DesignStoreUpdate(props: Readonly<{
         finally { if (!life?.aborted) setPending(false); }
     }
     async function review() {
-        const saved = await props.readSaved();
-        if (life?.aborted) return;
+        const saved = await props.readSaved(options.signal);
+        if (options.signal.aborted) return;
         if (!saved) throw new Error(say('plugins.design.ui.theSavedStoreCopyIs', 'The saved Store copy is unavailable.'));
+        const accepted = saved.copy.lineage.source;
+        const observed = copy.lineage.source;
+        if (accepted.sourceId !== observed.sourceId || accepted.itemId !== observed.itemId || accepted.version !== observed.version) {
+            setStatus(undefined);
+            return;
+        }
         const current = evaluateStoreCopyUpdateV1({ lineage: saved.copy.lineage, currentContentHash: saved.copy.contentHash,
             upstream: { kind: 'available', latestVersion: source.version } });
         if (current.state === 'up_to_date') { setStatus(current); return; }

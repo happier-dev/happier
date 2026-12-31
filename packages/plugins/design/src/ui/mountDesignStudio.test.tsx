@@ -10,7 +10,7 @@ import { act } from 'react';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { computeSha256HexDigest, PluginError, type JsonValue, type PluginServices } from '@happier-dev/plugin-sdk';
 import { ArtifactActionInputSchemasV1, DESIGN_PREVIEW_ARTIFACT_KIND_V1, DESIGN_SYSTEM_ARTIFACT_KIND_V1, type ArtifactRevisionV1 } from '@happier-dev/plugin-sdk/resources';
-import { DiscussionReplyInputV1Schema, PROJECT_SOURCE_READ_ACTION_ID_V1, ProjectPagesListOutputV1Schema, REGISTRY_SOURCE_CREATE_ACTION_ID_V1, type ActionExecutionOptions, type ActionsService, type DiscussionOpenedMessageV1, type ProjectsListOutputV1 } from '@happier-dev/plugin-sdk/actions';
+import { DiscussionReplyInputV1Schema, PROJECT_SOURCE_READ_ACTION_ID_V1, ProjectPagesListOutputV1Schema, REGISTRY_UPDATES_CHECK_ACTION_ID_V1, REGISTRY_SOURCE_CREATE_ACTION_ID_V1, type ActionExecutionOptions, type ActionsService, type DiscussionOpenedMessageV1, type ProjectsListOutputV1 } from '@happier-dev/plugin-sdk/actions';
 import { decodeBase64, encodeBase64, type DiscussionMessagePartV1 } from '@happier-dev/plugin-sdk/protocol';
 import type { StorageService } from '@happier-dev/plugin-sdk/storage';
 import { createPluginTestkit, createPluginUiTestkit, createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
@@ -437,6 +437,38 @@ it('checks an unreachable Store source again on Retry while the editor stays ope
   await vi.waitFor(() => expect(root.textContent).toContain('Update available · v2'));
   expect(root.textContent).not.toContain('Can’t check updates.');
   expect(root.querySelector('.dce-main')).toBe(editor);
+});
+
+it.each(['work/scratch', 'system/northstar'])('retires the Store offer when the saved copy changes in %s', async subPath => {
+  const isSystem = subPath.startsWith('system');
+  const kind = isSystem ? 'designSystem' : 'designTemplate';
+  const content = isSystem ? SYSTEM : createPricingWork();
+  const body = JSON.stringify(content);
+  let accepted = 1;
+  const { root, executeAction } = await mountStudio({ subPath,
+    readArtifact: async ({ artifactId = 'scratch' }) => ({
+      bytes: new Uint8Array(),
+      result: { artifact: { artifactId, body, access: 'owner', ownerAccountId: 'person',
+        header: { kind: content.kind, title: 'Northstar', storeLineage: {
+          source: { sourceId: 'community', itemId: 'northstar', version: String(accepted) },
+          baseContentHash: computeSha256HexDigest(body),
+        } },
+        revision: { headerVersion: accepted, bodyVersion: accepted }, seq: 1, updatedAt: 1, createdAt: 1,
+      } },
+    }),
+    workAction: async id => {
+      if (id === REGISTRY_UPDATES_CHECK_ACTION_ID_V1) return { checkedAt: 1, results: [{ kind, key: 'northstar',
+        upstream: { state: 'update_available', latest: { kind: 'version', version: '2' } } }] };
+      if (id === DESIGN_ACTION_IDS.restore) return { artifactId: 'scratch', revision: { headerVersion: 4, bodyVersion: 4 } };
+      throw new Error(id);
+    },
+  });
+  const offer = await vi.waitFor(() => button(root, 'Update available · v2'));
+  accepted = 3;
+  await act(async () => offer.click());
+  expect(executeAction).not.toHaveBeenCalledWith(DESIGN_ACTION_IDS.restore, expect.anything(), expect.anything());
+  expect(offer.isConnected).toBe(false);
+  expect(root.querySelector(isSystem ? '.dss-pvb' : '.dce-main')).not.toBeNull();
 });
 
 it.each(['work/scratch', 'system/northstar'])('compares the saved Store copy with its pinned update in %s', async subPath => {
