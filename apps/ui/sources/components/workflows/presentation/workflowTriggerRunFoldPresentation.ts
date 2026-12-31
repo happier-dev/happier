@@ -81,6 +81,11 @@ export function formatReviewImproveEnd(outcome: WorkflowLoopOutcomeV1 | null | u
   }
 }
 
+/** How a loop that recorded only its own end finished, in words; null when that end has none. */
+export function formatWorkflowLoopEnd(outcome: WorkflowLoopOutcomeV1 | null | undefined, catalogRef?: string | null): string | null {
+  return outcome?.kind === 'exhausted' ? formatWorkflowLoopExhaustion(outcome.rounds, catalogRef) : formatReviewImproveEnd(outcome);
+}
+
 /** The loop ended with work left: its rounds ran out, or a Review's fix changed nothing. */
 export function workflowLoopEndedWithWorkLeft(outcome: WorkflowLoopOutcomeV1 | null | undefined): boolean {
   return outcome?.kind === 'exhausted' || readReviewImproveStopReasonV1(outcome) === REVIEW_IMPROVE_STOP_REASON_V1.unchangedWork;
@@ -208,8 +213,7 @@ export function describeWorkflowTriggerRunFold(
   }
   return {
     verb: workflowName ?? t('workflows.run.untitled'),
-    details: line(turns, improveEnd
-      ?? (outcome?.kind === 'exhausted' ? formatWorkflowLoopExhaustion(outcome.rounds) : stateWord)),
+    details: line(turns, formatWorkflowLoopEnd(outcome) ?? stateWord),
     meta: trigger,
     icon: entry?.icon ?? null,
     workflowName,

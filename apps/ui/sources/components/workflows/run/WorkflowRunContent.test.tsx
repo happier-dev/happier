@@ -3,6 +3,9 @@ import { WORKFLOW_FINAL_REPORT_RESULT_V1 } from '@happier-dev/protocol/workflows
 import { normalizeWorkflowRunResultPreview } from '@/components/workflows/presentation/resultPreview';
 import { MACHINE_SETUP_APPLY_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import type { WorkflowBlock } from '@happier-dev/protocol/workflows/workflowV1';
+import { buildReviewStepsWorkflowV1 } from '@happier-dev/protocol/workflows/builtins/reviewAndConverge';
+import { REVIEW_IMPROVE_STOP_REASON_V1 } from '@happier-dev/protocol/reviews/reviewApplyV1';
+import { ReviewStartInputSchema } from '@happier-dev/protocol/reviews/reviewStart';
 import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
@@ -7272,6 +7275,46 @@ describe('WorkflowRunContent Report card (Plan D UD4)', () => {
     const unreported = await finished({ definition });
     expect(unreported.findByTestId('workflow-run-report')).toBeNull();
     await unreported.unmount();
+  });
+
+  const improve = () => buildReviewStepsWorkflowV1(ReviewStartInputSchema.parse({ sessionId: 'session-1', instructions: 'Review it.',
+    reviewers: [{ kind: 'engine', engineId: 'claude' }], then: 'improve', automaticFixRounds: 2 }), { reviewId: 'review-1', roundOrdinal: 1 }).definition;
+  it.each([
+    { result: { kind: 'decision', value: REVIEW_IMPROVE_STOP_REASON_V1.nothingConfirmed }, says: 'reviewImprove.nothingConfirmed' },
+    { result: { kind: 'decision', value: REVIEW_IMPROVE_STOP_REASON_V1.confirmedFindingsFixed }, says: 'reviewImprove.fixedConfirmed' },
+    { result: { kind: 'decision', value: REVIEW_IMPROVE_STOP_REASON_V1.unchangedWork }, says: 'reviewImprove.changedNothing' },
+    { result: { kind: 'exhausted', rounds: 3 }, says: 'workflows.triggerRunFold.stoppedAfterRounds' },
+    { result: { kind: 'decision', value: REVIEW_IMPROVE_STOP_REASON_V1.noConfirmedFindings }, says: null },
+  ] as const)('says once how a Review that fixes and reviews again ended ($result), with no table of raw values', async ({ result, says }) => {
+    const ended = { definition: improve(), result, loopOutcome: result, resultLabel: normalizeWorkflowRunResultPreview(result)?.display, finalOutputInvocationId: 'inv-improve' };
+    const screen = await finished({ ...ended, invocations: [createWorkflowInvocationIndexFixture({ id: 'inv-improve', sequence: '1', lifecycle: 'completed' })] });
+    if (says) expect(screen.getTextContent().split(says)).toHaveLength(2);
+    expect(screen.findByTestId('workflow-run-report')).toBeNull();
+    if ('value' in result) expect(screen.getTextContent()).not.toContain(result.value);
+    await screen.unmount();
+
+    // A failed step takes the outcome's place, so the Report says the end in the same words.
+    const partly = await finished({ ...ended, invocations: [createWorkflowInvocationIndexFixture({ id: 'inv-improve', sequence: '1', lifecycle: 'completed' }),
+      createWorkflowInvocationIndexFixture({ id: 'inv-failed', sequence: '2', lifecycle: 'failed' })], firstFailedInvocationId: 'inv-failed' });
+    if (says) expect(partly.findByTestId('workflow-run-report-fields-value')).not.toBeNull();
+    else expect(partly.findByTestId('workflow-run-report')).toBeNull();
+    if (says) expect(partly.getTextContent().split(says)).toHaveLength(2);
+    if ('value' in result) expect(partly.getTextContent()).not.toContain(result.value);
+    await partly.unmount();
+  });
+
+  it('reads the choice a repeat ended on as a Decision', async () => {
+    const definition = createWorkflowDefinitionFixture({ blocks: [{ kind: 'loop', id: 'tries', name: 'Try', body: [{ kind: 'step', id: 'draft', name: 'Draft',
+      document: { text: 'Draft', references: [], attachments: [] }, input: [], result: { kind: 'text' } }],
+      repetition: { kind: 'evaluate', history: 'none', maxIterations: 3, evaluator: { kind: 'step', id: 'judge', name: 'Judge', document: { text: 'Decide', references: [], attachments: [] },
+        input: [], result: { kind: 'decision', decisions: ['continue', 'approved'] } } } }],
+      finalOutput: { kind: 'result', producer: { blockId: 'tries', scope: { kind: 'current' } }, path: ['outcome'] } });
+    const result = { kind: 'decision', value: 'approved', reason: 'Every section is there' } as const;
+    const screen = await finished({ definition, result, loopOutcome: result, resultLabel: normalizeWorkflowRunResultPreview(result)?.display });
+    expect(screen.findAllByType(StatusPill).some((pill) => pill.props.testID === 'workflow-run-report-decision' && pill.props.label === 'approved')).toBe(true);
+    expect(screen.findByTestId('workflow-run-report-decision-reason')?.props.children).toBe('Every section is there');
+    expect(screen.findByTestId('workflow-run-report-fields-value')).toBeNull();
+    await screen.unmount();
   });
 
   it('reads a Decision as its chosen value', async () => {

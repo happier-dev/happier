@@ -310,6 +310,25 @@ it.each([
   } finally { await screen.unmount(); }
 });
 
+it.each([
+  ['asks a question', { kind: 'user_action_required', requestIds: ['ask'] }, 'sessionAgentActivity.attention.userAction', 'session.reviewFindings.actions.answerQuestion'],
+  ['asks for a permission', { kind: 'permission_required', requestIds: ['shell'] }, 'sessionAgentActivity.attention.permission', 'inbox.work.detail.openApproval'],
+] as const)('says what a reviewer whose own Run %s waits for, while its step only says that it waits', async (_what, attention, label, action) => {
+  const { screen, t, textOf, rowText, openRuns } = await openRunningReview([await reviewerStep(0, running, '1'),
+    await reviewerStep(1, { lifecycle: 'waiting_for_approval', awaits: 'native-asks' }, '1')],
+  native => ExecutionRunPublicStateSchema.parse({ runId: native, callId: 'call', sidechainId: 'side', intent: 'review',
+    backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, permissionMode: 'default', retentionPolicy: 'resumable',
+    runClass: 'bounded', ioMode: 'streaming', status: 'running', startedAtMs: 1, attention }));
+  try {
+    await vi.waitFor(() => expect(textOf('review-detail:glance')).toContain(t(label)));
+    const { ReviewDetailView } = await import('./ReviewDetailView');
+    expect(screen.findByType(ReviewDetailView).props.primaryAction).toMatchObject({ testID: 'review-detail:waiting-run', title: t(action) });
+    expect(t(action)).not.toBe(action);
+    await openRuns();
+    expect(rowText(1)).toContain(t(label));
+  } finally { await screen.unmount(); }
+});
+
 it('counts a retried reviewer by its newest attempt', async () => {
   const { screen, t, textOf } = await openRunningReview([
     await reviewerStep(0, published, '1'), await reviewerStep(1, providerFailed, '1', { superseded: true }),

@@ -118,7 +118,11 @@ it.each([
   } finally { await screen.unmount(); }
 });
 
-it('says a reviewer needs approval and opens its Run to answer', async () => {
+it.each([
+  ['needs approval', { kind: 'permission_required', requestIds: ['shell'] }, 'sessionAgentActivity.attention.permission', 'inbox.work.detail.openApproval'],
+  ['asks a question', { kind: 'user_action_required', requestIds: ['ask'] }, 'sessionAgentActivity.attention.userAction', 'session.reviewFindings.actions.answerQuestion'],
+  ['does both', { kind: 'permission_required', requestIds: ['shell', 'ask'], questionRequestIds: ['ask'] }, 'sessionAgentActivity.attention.both', 'inbox.work.detail.openApproval'],
+] as const)('says a reviewer %s and opens its Run to answer', async (_what, attention, waits, action) => {
   const reviewId = 'waiting-review';
   const runId = 'waiting-run';
   fixture = await createSessionFilesViewFixture({
@@ -132,7 +136,7 @@ it('says a reviewer needs approval and opens its Run to answer', async () => {
         runId, callId: 'call', sidechainId: 'side', intent: 'review',
         backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, permissionMode: 'default',
         retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'streaming', status: 'running', startedAtMs: 1,
-        attention: { kind: 'permission_required', requestIds: ['shell'] },
+        attention,
       }) };
     },
   });
@@ -151,11 +155,12 @@ it('says a reviewer needs approval and opens its Run to answer', async () => {
   const { ModalProvider } = modal.module;
   const screen = await fixture.render(<ModalProvider><ReviewDetailHost artifact={artifact} bodyState="ready" onRetry={() => {}} /></ModalProvider>);
   try {
-    const label = t('sessionAgentActivity.attention.permission');
+    const label = t(waits);
     await vi.waitFor(() => expect(screen.findByType(ReviewDetailView).props.rounds[0].groups[0].participants[0])
       .toMatchObject({ state: label, tone: 'attention' }), { timeout: 5000 });
     expect(screen.findByType(ReviewDetailView).props.glance).toMatchObject({ sentence: label, tone: 'attention' });
-    expect(screen.findByType(ReviewDetailView).props.primaryAction).toMatchObject({ testID: 'review-detail:waiting-run' });
+    expect(screen.findByType(ReviewDetailView).props.primaryAction).toMatchObject({ testID: 'review-detail:waiting-run', title: t(action) });
+    expect(t(action)).not.toBe(action);
     await screen.pressByTestIdAsync('review-detail:waiting-run');
     await vi.waitFor(() => expect(modal.spies.show).toHaveBeenCalledWith(expect.objectContaining({
       props: expect.objectContaining({ runId, serverId: scope.serverId, workspace: { machineId: scope.machineId } }) })));

@@ -126,8 +126,8 @@ export type ReviewRoundReviewer = Readonly<{
   findingsCount: number | null;
   /** Its run as its Machine last answered (Agent and model), when read. */
   run: ExecutionRunPublicState | null;
-  /** What its step in the running round's Workflow run waits for from a person. */
-  waitsFor?: 'permission' | 'user_action';
+  /** What it waits for from a person while it runs, as its own Run says, else its step in the round's Workflow run. */
+  waitsFor?: NonNullable<ReturnType<typeof projectExecutionRunAttentionKinds>>;
   /** How far its own tool says it is, while it runs. */
   progress?: ReviewerProgress;
 }>;
@@ -144,14 +144,14 @@ export function reviewRoundReviewerOutcomeLabel(outcome: ReviewRoundReviewerOutc
   return reviewStateLabel(outcome);
 }
 
-/** What a running reviewer waits for a person to do ("Needs approval"), from its own Run or Workflow step; null while it works. */
-export function reviewRoundReviewerWaitingLabel(
-  reviewer: Pick<ReviewRoundReviewer, 'outcome'> & Partial<Pick<ReviewRoundReviewer, 'run' | 'waitsFor'>>,
-): string | null {
-  const attention = reviewer.outcome === 'running' ? reviewer.run?.attention : undefined;
-  if (!attention) return reviewer.outcome === 'running' && reviewer.waitsFor
-    ? resolveSessionAgentActivityAttention([reviewer.waitsFor])?.label ?? null : null;
-  return resolveSessionAgentActivityAttention(projectExecutionRunAttentionKinds(attention) ?? [])?.label ?? null;
+/** What a running reviewer waits for a person to do ("Needs approval"); null while it works. */
+export function reviewRoundReviewerWaitingLabel(reviewer: Partial<Pick<ReviewRoundReviewer, 'waitsFor'>>): string | null {
+  return resolveSessionAgentActivityAttention(reviewer.waitsFor ?? [])?.label ?? null;
+}
+
+/** The button that leads to where a waiting reviewer is answered, in the words of the same fact. */
+export function reviewRoundReviewerAnswerLabel(reviewer: Pick<ReviewRoundReviewer, 'waitsFor'>): string {
+  return t(reviewer.waitsFor?.includes('permission') ? 'inbox.work.detail.openApproval' : 'session.reviewFindings.actions.answerQuestion');
 }
 
 /** Where the running reviewers' own tools are ("Part 3 of 12"), each by name once more than one reviews. */
@@ -161,7 +161,7 @@ export function reviewerProgressFacts(reviewers: readonly Readonly<{ name: strin
 }
 
 /** A failed reviewer's typed cause is its status; a waiting one says what it needs; a partial result keeps its coverage label. */
-export function reviewRoundReviewerStateLabel(reviewer: Pick<ReviewRoundReviewer, 'outcome' | 'reason'> & Partial<Pick<ReviewRoundReviewer, 'run' | 'waitsFor' | 'progress'>>): string | null {
+export function reviewRoundReviewerStateLabel(reviewer: Pick<ReviewRoundReviewer, 'outcome' | 'reason'> & Partial<Pick<ReviewRoundReviewer, 'waitsFor' | 'progress'>>): string | null {
   return reviewRoundReviewerWaitingLabel(reviewer) ?? (reviewer.outcome === 'failed' && reviewer.reason ? reviewer.reason
     : reviewer.outcome ? joinHappierFacts(reviewRoundReviewerOutcomeLabel(reviewer.outcome), ...reviewerProgressFacts([{ name: null, progress: reviewer.progress }])) : null);
 }
@@ -523,8 +523,8 @@ export function projectReviewRoundReviewers(
   roster?: NamedRound,
   /** The running round's reviewers that ended or wait, from its Workflow run (`projectRoundReviewerSteps`). */
   steps?: ReadonlyMap<string, ReviewRoundReviewerStep>,
-  /** Where the running reviewers' own tools are, when their runs are named by the Workflow run alone. */
-  progress?: ReadonlyMap<string, ReviewerProgress>,
+  /** The running reviewers' own runs, when they are named by the Workflow run alone. */
+  live?: ReadonlyMap<string, ExecutionRunPublicState>,
 ): readonly ReviewRoundReviewer[] {
   if (round.state !== 'running') {
     if (round.reviewerOutcomes === undefined) return round.reviewerIds.map(reviewerId => ({
@@ -547,11 +547,14 @@ export function projectReviewRoundReviewers(
     const status = read?.run?.status ?? null;
     const settled: ReviewRoundReviewerOutcome | null = status === null || status === 'running' ? null
       : status === 'succeeded' ? 'completed' : status === 'cancelled' ? 'cancelled' : 'failed';
-    const position = settled === null ? read?.run?.reviewProgress ?? progress?.get(reviewerId) : undefined;
+    const working = settled === null ? read?.run ?? live?.get(reviewerId) : undefined;
+    const position = working?.reviewProgress;
+    // A step that waits for its reviewer's run knows only that it waits; the run says for what.
+    const waitsFor = projectExecutionRunAttentionKinds(working?.attention) ?? (settled === null && own ? [own] : undefined);
     return { reviewerId, ...reviewRoundReviewerIdentity(round, reviewerId, roster), outcome: settled ?? 'running', reason: null,
       runId: reference?.runId, startedAt: read?.run?.startedAtMs, finishedAt: read?.run?.finishedAtMs,
       findingsCount: read?.findingsCount ?? null, run: read?.run ?? null,
-      ...(position ? { progress: position } : {}), ...(own ? { waitsFor: own } : {}) };
+      ...(position ? { progress: position } : {}), ...(waitsFor ? { waitsFor } : {}) };
   });
 }
 

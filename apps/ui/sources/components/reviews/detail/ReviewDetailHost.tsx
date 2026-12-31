@@ -69,7 +69,7 @@ import { formatElapsedDuration } from '@/components/machines/durationWords';
 import { resolveExecutionRunAgentMarkId } from '@/components/sessions/runs/resolveExecutionRunBackendLabel';
 import { AgentIcon } from '@/agents/registry/AgentIcon';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
-import { projectReviewRoundReviewers, REVIEW_CREW_WORDS, reviewCommentEngineName, reviewCrewWorkLabel, reviewRoundCrew, reviewRoundScorerCount, reviewRoundReviewerIdentity, reviewRoundReviewerOutcomeLabel, reviewRoundReviewerStateLabel, reviewRoundReviewerWaitingLabel,
+import { projectReviewRoundReviewers, REVIEW_CREW_WORDS, reviewCommentEngineName, reviewCrewWorkLabel, reviewRoundCrew, reviewRoundScorerCount, reviewRoundReviewerIdentity, reviewRoundReviewerAnswerLabel, reviewRoundReviewerOutcomeLabel, reviewRoundReviewerStateLabel, reviewRoundReviewerWaitingLabel,
   reviewRosterOf, projectRoundReviewerSteps, reviewRoundReviewerRowCount, reviewRoundFailureReason, reviewRoundUnfinishedReviewers, reviewerProgressFacts, reviewerSignInRoute, type ReviewRoundReviewer, type ReviewRoundReviewerRead, type ReviewRoundReviewerStep } from '../reviewRoundReviewers';
 import { useReviewRoundSignInRoutes } from '../useReviewRoundSignInRoutes';
 import type { ReviewRetriedReviewer } from './useReviewNewRound';
@@ -902,16 +902,16 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   const stopAction = stopTargetKey !== null && stopControl?.key === stopTargetKey ? stopControl.action : null;
   // Which of a running round's reviewers ended or wait for approval, from the same Workflow run Stop acts on.
   const [reviewerSteps, setReviewerSteps] = React.useState<ReviewerSteps>();
-  const reviewerProgress = React.useMemo(() => new Map(liveReviewerRuns?.flatMap(({ reviewerId, source }) => {
+  const liveRunByReviewer = React.useMemo(() => new Map(liveReviewerRuns?.flatMap(({ reviewerId, source }) => {
     const run = questionRuns.runs.get(source.runId)?.run;
-    return run?.status === 'running' && run.reviewProgress ? [[reviewerId, run.reviewProgress] as const] : [];
+    return run?.status === 'running' ? [[reviewerId, run] as const] : [];
   })), [liveReviewerRuns, questionRuns.runs]);
   const selectedRoundProjection = React.useMemo(() => {
     if (!round) return undefined;
-    const reviewers = projectReviewRoundReviewers(round, questionRuns.runs, roster, reviewerSteps, reviewerProgress);
+    const reviewers = projectReviewRoundReviewers(round, questionRuns.runs, roster, reviewerSteps, liveRunByReviewer);
     const unfinished = reviewRoundUnfinishedReviewers(round, reviewers);
     return { reviewers, unfinished };
-  }, [questionRuns.runs, reviewerProgress, reviewerSteps, roster, round]);
+  }, [questionRuns.runs, liveRunByReviewer, reviewerSteps, roster, round]);
   const findings = useReviewFindingsModel<ReviewFindingsMember>({ members: questionRuns.members, record: findingRound, openedReviewers,
     reviewerCount: round?.reviewerIds.length ?? 0, scope, accountLifetime: binding,
     serverId: scope?.serverId ?? null, sessionId: null, canAct: canEdit, pending: comments.pending,
@@ -1538,7 +1538,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   // A reviewer that waits for the person leads to its Run, where they answer; Stop then waits under "…".
   const openWaitingRun = waitingReviewer ? openReviewRun(round?.runs.find(item => item.runId === waitingReviewer.runId),
     waitingReviewer.runId ? null : runningWorkflowRunId) : null;
-  const answerAction = openWaitingRun ? { title: t(waitingReviewer?.waitsFor === 'user_action' ? 'session.reviewFindings.actions.answerQuestion' : 'inbox.work.detail.openApproval'), testID: 'review-detail:waiting-run',
+  const answerAction = waitingReviewer && openWaitingRun ? { title: reviewRoundReviewerAnswerLabel(waitingReviewer), testID: 'review-detail:waiting-run',
     onPress: openWaitingRun } : null;
   const primaryAction = submitLeads ? { title: t('reviewWalkthrough.detail.submitReview'), onPress: openSubmit }
     : answerAction ? answerAction

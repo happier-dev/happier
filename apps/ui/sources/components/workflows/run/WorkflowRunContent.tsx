@@ -1076,8 +1076,10 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
     // is a Review keeps WorkflowRunReview in that place. It reads only the Run's own result, never a step body.
     const runReport = React.useMemo(() => (
         hasSettledOutcome && props.run.state === 'succeeded' && !finalOutputIsReview
-            ? resolveWorkflowRunReport({ definition: props.definition, result: props.result }) : null
-    ), [finalOutputIsReview, hasSettledOutcome, props.definition, props.result, props.run.state]);
+            ? resolveWorkflowRunReport({ definition: props.definition, result: props.result, catalogRef: props.catalogRef }) : null
+    ), [finalOutputIsReview, hasSettledOutcome, props.catalogRef, props.definition, props.result, props.run.state]);
+    // How its loop ended is the page's outcome already, unless a failed step took that place.
+    const showsReport = runReport !== null && (!runReport.loopEnd || (coverage.knownFailure && runReport.value !== null));
     const runReportReference = React.useMemo(() => (runReport !== null && props.definition?.finalOutput
         ? formatWorkflowValueReference(props.definition, props.definition.finalOutput) : null), [props.definition, runReport]);
 
@@ -2169,7 +2171,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
                 </View>
             )}
 
-            {runReport === null ? null : <WorkflowRunReportCard report={runReport} referenceLabel={runReportReference}
+            {!showsReport ? null : <WorkflowRunReportCard report={runReport} referenceLabel={runReportReference}
                 improve={{ serverId: props.serverId ?? null, ...(props.run.where ? { target: props.run.where } : {}) }}
                 {...(navigationScope ? { results: { serverId: navigationScope.serverId, runId: props.run.id, enabled: props.active !== false } } : {})}
                 testIDPrefix={`${testIDPrefix}-report`} phone={phone}
