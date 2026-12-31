@@ -11052,6 +11052,8 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             secretPlaceholder: '輸入時會隱藏',
             secretGiven: '已提供機密資訊。',
             answerHidden: '已隱藏',
+            withdrawnHelperEnded: '這個助手已結束',
+            withdrawnHelperStopped: '這個助手已被停止',
             notePlaceholder: '新增備註（選填）',
             tellLeadAsk: ({ name }: { name: string }) => `也要告訴 ${name} 嗎？`,
             tellLeadAction: '告訴負責工作階段',

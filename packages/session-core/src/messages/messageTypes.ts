@@ -11,6 +11,7 @@ import type { NativePermissionChoiceAnswerV1, NativePermissionChoicesV1, NativeP
 
 import type { SessionMessageToolOutputAvailability } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
 import type { JsonObject } from '@happier-dev/protocol/json/strictJsonValue';
+import type { AgentState } from '../state/agentState.js';
 
 export type McpAppToolResultReference = Readonly<{
     appRef: string;
@@ -59,6 +60,7 @@ export type ToolCall = {
         status: 'pending' | 'approved' | 'denied' | 'canceled';
         kind?: string;
         reason?: string;
+        canceledCause?: NonNullable<AgentState['completedRequests']>[string]['canceledCause'];
         mode?: string;
         allowedTools?: string[];
         decision?: 'approved' | 'approved_for_session' | 'approved_execpolicy_amendment' | 'denied' | 'abort';

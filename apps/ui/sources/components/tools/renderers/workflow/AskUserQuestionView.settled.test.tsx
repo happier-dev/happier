@@ -195,6 +195,22 @@ it.each(questionRows)('keeps what was asked and says once that it ended without 
     expect(screen.getTextContent()).not.toContain(t('approvals.status.canceled'));
 });
 
+it.each(questionRows.flatMap(([chrome, Row]) => ([
+    ['run_ended', 'Execution run ended', () => t('tools.askUserQuestion.withdrawnHelperEnded')],
+    ['run_turn_stopped', 'Execution run turn stopped', () => t('tools.askUserQuestion.withdrawnHelperStopped')],
+    [undefined, 'The plan changed', () => 'The plan changed'],
+] as const).map(([canceledCause, reason, words]) => ({ chrome, Row, canceledCause, reason, words }))))('says why a question closed in a $chrome row (cause: $canceledCause)', async ({ Row, canceledCause, reason, words }) => {
+    const tool = makeToolCall({ id, name: 'AskUserQuestion', state: 'error', createdAt: 12, completedAt: 40, result: { error: reason },
+        input: { questions: [{ ...question, header: undefined }] },
+        permission: { id, turnId, status: 'canceled', kind: 'user_action', reason, ...(canceledCause ? { canceledCause } : {}) } });
+    const screen = await renderWithSessionTranscriptSource(
+        <AppPaneProvider><Row tool={tool} sessionId="worker" serverId={serverId} messageId="closed-question" metadata={null} /></AppPaneProvider>,
+        createTestSessionTranscriptSource({ sessionId: 'worker', serverId }),
+    );
+    expect(screen.getTextContent()).toContain(`${t('tools.askUserQuestion.withdrawn')} · ${words()}`);
+    if (canceledCause) expect(screen.getTextContent()).not.toContain(reason);
+});
+
 it('opens one editable note and sends exactly one confirmation to the lead on this Home', async () => {
     const delivered = vi.fn((_input: unknown) => ({ status: 'accepted', localId: 'settled-note' }));
     await serveDelivery(delivered);

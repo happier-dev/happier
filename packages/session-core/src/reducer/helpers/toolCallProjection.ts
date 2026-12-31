@@ -14,6 +14,7 @@ export type ReducerStoredPermission = {
     source?: string;
     kind?: string;
     reason?: string;
+    canceledCause?: NonNullable<ToolCall['permission']>['canceledCause'];
     mode?: string;
     allowedTools?: string[];
     // Backward-compatible field name used by some clients/agents.
@@ -45,6 +46,7 @@ export function buildToolPermissionFromStored(
         status: permission.status,
         kind: permission.kind,
         reason: permission.reason,
+        ...(permission.canceledCause ? { canceledCause: permission.canceledCause } : {}),
         mode: permission.mode,
         allowedTools: resolveStoredPermissionAllowedTools(permission),
         decision: permission.decision,
@@ -105,6 +107,7 @@ export function buildReducerStoredPermissionFromCompletedRequest(completed: Read
     turnId?: string;
     source?: string;
     reason?: string | null;
+    canceledCause?: ReducerStoredPermission['canceledCause'];
     mode?: string | null;
     allowedTools?: unknown;
     allowTools?: unknown;
@@ -149,6 +152,7 @@ export function buildReducerStoredPermissionFromCompletedRequest(completed: Read
         source: completed.source,
         kind: typeof completed.kind === 'string' ? completed.kind : undefined,
         reason: completed.reason || undefined,
+        ...(completed.canceledCause ? { canceledCause: completed.canceledCause } : {}),
         mode: completed.mode || undefined,
         allowedTools: getCompletedAllowedTools(completed),
         decision: completed.decision || undefined,

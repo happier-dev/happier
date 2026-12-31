@@ -860,8 +860,19 @@ describe('AgentStateRequestStore', () => {
                 await answer;
             }
             expect(Object.keys(session.agentState.requests!).sort()).toEqual(retained.sort());
-            expect(session.agentState.completedRequests?.[stopped]?.status).toBe('canceled');
-            expect(session.agentState.completedRequests?.[applying]?.status).toBe('canceled');
+            expect(session.agentState.completedRequests?.[stopped]).toMatchObject({
+                status: 'canceled', canceledCause: 'run_turn_stopped',
+            });
+            expect(session.agentState.completedRequests?.[applying]).toMatchObject({
+                status: 'canceled', canceledCause: 'run_turn_stopped',
+            });
+
+            await store.cancelRunRequests(runId);
+            expect(session.agentState.completedRequests?.[retained[1]]).toMatchObject({
+                status: 'canceled', canceledCause: 'run_ended',
+            });
+            expect(session.agentState.completedRequests?.[stopped]?.canceledCause).toBe('run_turn_stopped');
+            expect(Object.keys(session.agentState.requests!)).toEqual([retained[0]]);
         } finally { store.dispose(); }
     });
 

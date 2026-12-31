@@ -13465,6 +13465,8 @@ localTailscale: {
       answered: '回答済み',
       answeredElsewhere: '別のデバイスで',
       withdrawn: '不要になりました',
+      withdrawnHelperEnded: 'ヘルパーは終了しました',
+      withdrawnHelperStopped: 'ヘルパーは停止されました',
       lasting: '今後も適用されます',
       rememberThis: '記憶する',
       remembered: '保存しました',

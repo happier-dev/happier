@@ -2008,6 +2008,7 @@ export class AgentStateRequestStore {
         await this.cancelRequests({
             scope: { runId, turn },
             reason: turn ? 'Execution run turn stopped' : 'Execution run ended',
+            canceledCause: turn ? 'run_turn_stopped' : 'run_ended',
             decision: 'abort',
             requestIds: [],
         });
@@ -2017,6 +2018,7 @@ export class AgentStateRequestStore {
         scope?: 'foreground' | (Readonly<{ runId: string }> & RunRequestRetirement);
         preserveQuestions?: boolean;
         reason: string;
+        canceledCause?: AgentStateCompletedEntry['canceledCause'];
         decision?: string;
         requestIds: readonly string[];
         pluginId?: string;
@@ -2110,6 +2112,7 @@ export class AgentStateRequestStore {
                         entry.completedAt = now;
                         entry.status = 'canceled';
                         entry.reason = params.reason;
+                        if (params.canceledCause) entry.canceledCause = params.canceledCause;
                         if (typeof params.decision === 'string') {
                             entry.decision = params.decision;
                         }

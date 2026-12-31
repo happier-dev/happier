@@ -1154,7 +1154,9 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
     // The asker withdrew it: the reason replaces the form; nothing is left to answer. An answer given before that stays below.
     if (!submissionOutcome && !unsentAnswer && requestEnded) {
         const reason = tool.permission?.status === 'canceled'
-            ? tool.permission.reason
+            ? tool.permission.canceledCause === 'run_ended' ? t('tools.askUserQuestion.withdrawnHelperEnded')
+                : tool.permission.canceledCause === 'run_turn_stopped' ? t('tools.askUserQuestion.withdrawnHelperStopped')
+                : tool.permission.reason
             : archivedAt != null ? t('workflows.events.sessionArchived') : null;
         return (
             <ToolSectionView>

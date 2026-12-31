@@ -14098,6 +14098,8 @@ const enTools = {
     answered: 'Answered',
     answeredElsewhere: 'on another device',
     withdrawn: 'No longer needed',
+    withdrawnHelperEnded: 'this helper has ended',
+    withdrawnHelperStopped: 'this helper was stopped',
     lasting: 'Applies from now on',
     rememberThis: 'Remember this',
     remembered: 'Saved',

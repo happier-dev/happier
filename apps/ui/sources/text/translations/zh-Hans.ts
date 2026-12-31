@@ -12883,6 +12883,8 @@ export const zhHans: TranslationStructure = {
       answered: '已回答',
       answeredElsewhere: '在另一台设备上',
       withdrawn: '不再需要',
+      withdrawnHelperEnded: '这个助手已结束',
+      withdrawnHelperStopped: '这个助手已被停止',
       lasting: '从现在起生效',
       rememberThis: '记住',
       remembered: '已保存',

@@ -13076,6 +13076,8 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
       answered: 'Отвечено',
       answeredElsewhere: 'на другом устройстве',
       withdrawn: 'Больше не нужно',
+      withdrawnHelperEnded: 'помощник закончил',
+      withdrawnHelperStopped: 'помощник остановлен',
       lasting: 'Действует с этого момента',
       rememberThis: 'Запомнить',
       remembered: 'Сохранено',

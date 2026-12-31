@@ -72,6 +72,7 @@ const AgentStateObjectSchema = z.looseObject({
         currentHandler: z.optional(SessionQuestionHandlerV1Schema),
         answeredBy: z.optional(SessionQuestionHandlerV1Schema),
         status: z.enum(['canceled', 'denied', 'approved']),
+        canceledCause: z.catch(z.optional(z.enum(['run_ended', 'run_turn_stopped'])), undefined),
         reason: z.nullish(z.string()),
         mode: z.nullish(z.string()),
         allowedTools: z.nullish(z.array(z.string())),
