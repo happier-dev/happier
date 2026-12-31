@@ -7106,6 +7106,20 @@ describe('managed Machine detail', () => {
         expect(titles).not.toContain(t('managedMachines.detail.happierTag'));
         expect(titles).not.toContain(t('managedMachines.detail.nativeIdentity'));
     });
+    it('says why setup was interrupted when the machine could not open its steps', async () => {
+        const machine = { id: 'unopened-setup', homeId: 'home', custodianAccountId: 'owner',
+            launch: { provider: { pluginId: 'custom.provisioner', localId: 'native' }, schemaVersion: 1, name: 'Unopened', choices: {} },
+            enrolledMachineId: 'guest', resource: { contributionRef: { pluginId: 'custom.provisioner', localId: 'native' }, schemaVersion: 1, value: { id: 'native' } },
+            allocation: 'bound', creationState: 'active', desired: 'start', desiredWhen: 'now', intentRevision: 1,
+            machineSetup: { setup: { scripts: [{ body: 'true' }] }, state: 'failed', errorCode: 'machine_setup_content_unavailable' },
+            observation: { observedAt: 9, availability: 'present', power: 'running', storage: 'retained' },
+            retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false } as unknown as ManagedMachineFullV1;
+        const screen = await renderScreen(<ManagedCreationProgress machine={machine} operation={null}
+            setupRecovery={{ retry: vi.fn(), skip: vi.fn() }} />);
+        expect(screen.getTextContent()).toContain(t('managedMachines.creation.interruptedTitle'));
+        expect(screen.getTextContent()).toContain(t('managedMachines.creation.setupUnopenedCause'));
+        expect(screen.tree.findAllByType(RoundButton).map(node => node.props.title)).toContain(t('managedMachines.creation.continueSetup'));
+    });
     it('keeps a stopped Setup with an unfinished installation to one action and one fold for everything else', async () => {
         const code = 'bootstrap.native_status_unreadable';
         const machine: ManagedMachineFullV1 = { id: 'stopped-setup', homeId: 'home', custodianAccountId: 'owner',

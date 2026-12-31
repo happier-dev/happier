@@ -54,6 +54,8 @@ export type ManagedRunPresentation =
       /** What `onCancel` does, where "Cancel" says too little. */
       cancelLabel?: string;
       onRetry?: () => void;
+      /** What `onRetry` does, where "Retry" would claim that something failed. */
+      retryLabel?: string;
       /** Retry is the composer's own Send, so it carries the draft as it is now; the composer binds it. */
       retrySends?: true;
       /** What it waits for is answered on this machine's page; the composer binds the way there. */
@@ -234,7 +236,7 @@ function ManagedRunFailureActions(props: Readonly<{ run: Extract<ManagedRunPrese
             testID="pendingMessages.managedRun.openMachine" />
         ) : null}
         {run.onRetry ? (
-          <RoundButton size="small" disabled={run.busy} title={t('common.retry')} onPress={run.onRetry}
+          <RoundButton size="small" disabled={run.busy} title={run.retryLabel ?? t('common.retry')} onPress={run.onRetry}
             testID="pendingMessages.managedRun.retry" />
         ) : null}
       </View>

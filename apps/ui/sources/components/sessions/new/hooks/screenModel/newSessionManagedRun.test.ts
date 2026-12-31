@@ -466,6 +466,26 @@ describe('a one-off creation above the composer (owner ruling 2026-12-05)', () =
     ]);
   });
 
+  it.each(['machine_setup_content_unavailable', 'account_encryption_currentness_unavailable'])('says that setup steps the machine could not open (%s) were interrupted, and offers to continue them', (code) => {
+    const run = presentNewSessionManagedRun(
+      draft({
+        progress: {
+          kind: 'failed',
+          code,
+          managedId: row.id,
+          machineSetup: { setup: { scripts: [{ body: 'pnpm install' }] }, state: 'failed', errorCode: code },
+          retrySetupAvailable: true,
+          continueWithoutSetupAvailable: true,
+        },
+        retrySetup: () => {},
+      }),
+    );
+    if (run?.kind !== 'run' || !run.failure) throw new Error('Expected a failed run');
+    expect(run.title).toBe(t('managedMachines.creation.interruptedTitle'));
+    expect(run.failure.cause).toBe(t('managedMachines.creation.setupUnopenedCause'));
+    expect(run.retryLabel).toBe(t('managedMachines.creation.continueSetup'));
+  });
+
   it('collapses to the one-line ready line once every stage is done, before the Session opens', () => {
     const run = presentNewSessionManagedRun(
       draft({

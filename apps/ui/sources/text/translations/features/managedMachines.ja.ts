@@ -408,6 +408,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             readyIn: ({ name, time }: { name: string; time: string }) => `${name} は ${time} で準備完了`,
             ready: ({ name }: { name: string }) => `${name} の準備ができました`,
             setupFailedCause: "マシンは参加しましたが、セットアップの手順が完了しませんでした。再試行すると同じマシンでセットアップをもう一度実行します。",
+            setupUnopenedCause: "マシンはセットアップの手順を開けませんでした。",
             startingStep: ({ name, current, total }: { name: string; current: number; total: number }) => `${name} を起動中 · ${current}/${total}`,
             join: ({ home }: { home: string }) => `${home} に参加`,
             creating: ({ name }: { name: string }) => `${name} を作成しています`,

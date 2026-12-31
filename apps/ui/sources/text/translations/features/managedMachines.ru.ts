@@ -408,6 +408,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             readyIn: ({ name, time }: { name: string; time: string }) => `${name} готова за ${time}`,
             ready: ({ name }: { name: string }) => `${name} готова`,
             setupFailedCause: "Машина подключилась, но шаг настройки не завершился. Повторная попытка снова запустит настройку на той же машине.",
+            setupUnopenedCause: "Машина не смогла открыть шаги настройки.",
             startingStep: ({ name, current, total }: { name: string; current: number; total: number }) => `Запуск ${name} · ${current} из ${total}`,
             join: ({ home }: { home: string }) => `Присоединиться к ${home}`,
             creating: ({ name }: { name: string }) => `Создание ${name}`,

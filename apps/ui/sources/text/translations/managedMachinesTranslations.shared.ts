@@ -416,6 +416,7 @@ export const managedMachinesEn = {
             readyIn: ({ name, time }: { name: string; time: string }) => `${name} ready in ${time}`,
             ready: ({ name }: { name: string }) => `${name} is ready`,
             setupFailedCause: "The machine joined, but a setup step didn’t finish. Retrying runs setup again on this same machine.",
+            setupUnopenedCause: "The machine couldn’t open its setup steps.",
             startingStep: ({ name, current, total }: { name: string; current: number; total: number }) => `Starting ${name} · ${current} of ${total}`,
             join: ({ home }: { home: string }) => `Join ${home}`,
             setup: "Set up",

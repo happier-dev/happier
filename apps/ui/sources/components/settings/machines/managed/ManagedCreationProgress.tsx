@@ -300,6 +300,7 @@ export function ManagedCreationProgress(props: Readonly<{ machine: ManagedMachin
             <Item title={setupActionPending === 'retry' ? t('managedMachines.creation.setupRunning', { name: machine.launch.name })
                 : setup?.state === 'failed' && !setup.interrupted ? t('managedMachines.creation.setupFailed', { name: machine.launch.name })
                 : t('managedMachines.creation.interruptedTitle')} titleLines={0}
+                subtitle={setup?.interrupted && setupActionPending !== 'retry' ? t('managedMachines.creation.setupUnopenedCause') : undefined} subtitleLines={0}
                 mode="info" showChevron={false}
                 testID="managed-machine.setup" accessoryLayout="adaptive"
                 rightElement={retrySetup || skipSetup ? <View style={setupActions}>

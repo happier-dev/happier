@@ -6,7 +6,7 @@ import {
 import { resolveAgentCatalogProjection } from '@/agents/backendCatalog/agentCatalogProjection';
 import { describeInlineMachineAgentStartRefusal, isMachineAgentStartRefusalCode, readMachineAgentInstallFailureCode } from '@/components/machines/agents/presentMachineAgentStartRefusal';
 import { describeManagedLifecycleState } from '@/components/settings/machines/managed/managedLifecyclePresentation';
-import { describeManagedCreationFailureCode, describeManagedInstallationFailure } from './managedCreationPresentation';
+import { describeManagedCreationFailureCode, describeManagedInstallationFailure, isManagedSetupUnopened } from './managedCreationPresentation';
 import { describeManagedActionFailureDiagnostic } from './managedNativeFailurePresentation';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
@@ -231,6 +231,7 @@ export function presentManagedCreationRun(
   const code = progress.kind === 'failed' ? progress.code : described.operation?.error?.errorCode;
   const diagnostic = code && describeManagedActionFailureDiagnostic(code, described.operation?.error?.details);
   const setupFailed = described.failed && described.setup !== undefined;
+  const setupInterrupted = setupFailed && isManagedSetupUnopened(described.setup?.errorCode);
   // None is a failure of the start: its state could not be read, the person stopped it, or its Delete failed.
   const settled = progress.kind !== 'failed' ? null
     : progress.stateUnread ? { title: t('managedMachines.creation.unreadTitle', { name: machineName }), cause: t('managedMachines.creation.unreadCause') }
@@ -244,18 +245,19 @@ export function presentManagedCreationRun(
   const detailsSayMore = code !== undefined && describeManagedActionFailureDiagnostic(code, described.operation?.error?.details, undefined,
     progress.kind === 'failed' && progress.diagnosticDetail ? progress.failureCause : undefined) !== code;
   const unworded = !failedStep || detailsSayMore ? t('approvals.failureUnworded') : '';
-  const cause = settled ? settled.cause : setupFailed ? t('managedMachines.creation.setupFailedCause')
+  const cause = settled ? settled.cause : setupInterrupted ? t('managedMachines.creation.setupUnopenedCause') : setupFailed ? t('managedMachines.creation.setupFailedCause')
     : described.failureMessage ?? (described.failed ? code ? unworded : t('newSession.failedToStart') : null);
   const stoppedAtStep = failedStep && described.failed && code && cause === unworded
     ? t('managedMachines.creation.stoppedAtStep', { step: CREATION_STAGE_TITLE[failedStep.id]() }) : undefined;
   return {
-    title: settled ? settled.title : setupFailed ? t('managedMachines.creation.setupFailedTitle', { name: machineName })
+    title: settled ? settled.title : setupInterrupted ? t('managedMachines.creation.interruptedTitle') : setupFailed ? t('managedMachines.creation.setupFailedTitle', { name: machineName })
       : described.failed ? t('managedMachines.creation.startFailed', { name: machineName })
       : described.stopping ? t('runs.stop.stoppingLabel')
       : progress.kind === 'approval' ? t('managedMachines.creation.approval', { name: machineName })
       : t('managedMachines.creation.starting', { name: machineName }),
     steps,
     activeStepStartedAtMs: runSteps.find(step => step.state === 'running')?.startedAt ?? null,
+    ...(setupInterrupted && !settled ? { retryLabel: t('managedMachines.creation.continueSetup') } : {}),
     failureCode: described.failed && !settled && !setupFailed ? code : undefined,
     failure: described.failed && cause !== null ? { cause, ...(stoppedAtStep ? { stoppedAtStep } : {}), ...(diagnostic && !(progress.kind === 'failed' && progress.stoppedByPerson) ? { details: diagnostic } : {}) } : null,
     line: settled ? settled.title : described.failed ? t('managedMachines.creation.startFailedQueued')

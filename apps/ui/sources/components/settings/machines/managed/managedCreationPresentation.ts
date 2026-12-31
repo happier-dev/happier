@@ -130,9 +130,12 @@ export function managedCreationSetup(machine: ManagedMachineReadSnapshotV1, oper
         : setup.state === 'failed'
             ? setup.operation?.operationId === HOSTED_BOOTSTRAP_LOGIN_RETIREMENT ? ['delete'] : ['retrySetup', 'continueWithoutSetup', 'delete']
             : retryPending ? ['retrySetup'] : [];
-    const interrupted = setup.errorCode === 'machine_setup_content_unavailable'
-        || setup.errorCode === 'account_encryption_currentness_unavailable';
-    return { ...setup, recoveryActions, interrupted };
+    return { ...setup, recoveryActions, interrupted: isManagedSetupUnopened(setup.errorCode) };
+}
+
+/** The machine could not open its setup, so none of its steps failed. The person's App can open it and go on. */
+export function isManagedSetupUnopened(errorCode: string | undefined): boolean {
+    return errorCode === 'machine_setup_content_unavailable' || errorCode === 'account_encryption_currentness_unavailable';
 }
 
 /**

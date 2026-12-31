@@ -408,6 +408,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             readyIn: ({ name, time }: { name: string; time: string }) => `${name} in ${time} bereit`,
             ready: ({ name }: { name: string }) => `${name} ist bereit`,
             setupFailedCause: "Der Rechner ist beigetreten, aber ein Einrichtungsschritt wurde nicht abgeschlossen. Ein erneuter Versuch führt die Einrichtung auf demselben Rechner erneut aus.",
+            setupUnopenedCause: "Der Rechner konnte seine Einrichtungsschritte nicht öffnen.",
             startingStep: ({ name, current, total }: { name: string; current: number; total: number }) => `${name} wird gestartet · ${current} von ${total}`,
             join: ({ home }: { home: string }) => `${home} beitreten`,
             creating: ({ name }: { name: string }) => `${name} wird erstellt`,

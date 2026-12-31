@@ -408,6 +408,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             readyIn: ({ name, time }: { name: string; time: string }) => `${name} 已就緒，用時 ${time}`,
             ready: ({ name }: { name: string }) => `${name} 已就緒`,
             setupFailedCause: "機器已加入，但有一個設定步驟未完成。重試會在同一台機器上重新執行設定。",
+            setupUnopenedCause: "機器無法開啟設定步驟。",
             startingStep: ({ name, current, total }: { name: string; current: number; total: number }) => `正在啟動 ${name} · 第 ${current}/${total} 步`,
             join: ({ home }: { home: string }) => `加入 ${home}`,
             creating: ({ name }: { name: string }) => `正在建立 ${name}`,
