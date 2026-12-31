@@ -474,19 +474,20 @@ export function applyInitialSessionCreationFactsToMetadata<TMetadata extends Ses
         accountSettings?: Readonly<Record<string, unknown>> }>,
 ): Omit<TMetadata, keyof SessionIdentityAdditions | 'work' | 'allowedTools' | 'unlistedTools' | 'workspaceWrites' | 'nativeSandbox' | 'attestedContext' | 'approvalProfileId' | 'approvalProfileTeamOrGroupDerived' | 'lastNotifiedManagerSessionId' | 'tellLeadWhenQuietAfterMs'> & SessionIdentityAdditions & { lastNotifiedManagerSessionId?: string }
     & Pick<SessionBirthMetadataFieldsV1, 'allowedTools' | 'unlistedTools' | 'workspaceWrites' | 'nativeSandbox' | 'attestedContext' | 'approvalProfileId' | 'approvalProfileTeamOrGroupDerived' | 'tellLeadWhenQuietAfterMs'> & { work: NonNullable<SessionBirthMetadataFieldsV1['work']> } {
-    const { bot: _inheritedBot, botFace: _inheritedBotFace, createdAsBot: _inheritedCreatedAsBot,
+    const { bot: _inheritedBot, botFace: _inheritedBotFace, createdAsBot: _inheritedCreatedAsBot, skipMemoryUpkeep: _inheritedUpkeepChoice,
         approvalProfileId: inheritedApprovalProfileId, approvalProfileTeamOrGroupDerived: inheritedApprovalProfileTeamOrGroupDerived, allowedTools: _inheritedAllowedTools,
         unlistedTools: _inheritedUnlistedTools, workspaceWrites: _inheritedWorkspaceWrites,
         nativeSandbox: _inheritedNativeSandbox, lastNotifiedManagerSessionId: _inheritedManager,
         tellLeadWhenQuietAfterMs: _inheritedQuietInterval,
         attestedContext: _inheritedAttestation, work, ...base } = facts.initialTitle
         ? applyDisplayTitleSessionMetadata(metadata, { title: facts.initialTitle, staleBehavior: 'bump-if-value-changed' }) : metadata;
-    const identity = facts.identity === undefined ? undefined : SessionIdentityAdditionsV1Schema.parse(facts.identity);
+    // Leaving out the upkeep is a choice for the start alone; the Session doesn't keep it.
+    const { skipMemoryUpkeep: _upkeepChoice, ...identity } = facts.identity === undefined ? {} : SessionIdentityAdditionsV1Schema.parse(facts.identity);
     const approvalProfileId = facts.approvalProfileId === undefined ? inheritedApprovalProfileId
         : z.nullable(ApprovalProfileIdV1Schema).parse(facts.approvalProfileId);
     const approvalProfileTeamOrGroupDerived = facts.approvalProfileTeamOrGroupDerived
         ?? (facts.approvalProfileId === undefined ? inheritedApprovalProfileTeamOrGroupDerived : false);
-    const memorySetting = identity?.bot?.kind === 'bot' ? 'memoryUseInNewBots' : 'memoryUseInNewSessions';
+    const memorySetting = identity.bot?.kind === 'bot' ? 'memoryUseInNewBots' : 'memoryUseInNewSessions';
     const memoryEnabled = facts.memoryEnabled ?? ACCOUNT_SETTING_DEFINITIONS[memorySetting].schema.parse(
         facts.accountSettings && Object.prototype.propertyIsEnumerable.call(facts.accountSettings, memorySetting)
             ? facts.accountSettings[memorySetting] : undefined,

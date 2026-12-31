@@ -90,6 +90,13 @@ describe('metadataWriters', () => {
     expect(metadataWriters.applyInitialSessionCreationFactsToMetadata(copied, {})).not.toHaveProperty('lastNotifiedManagerSessionId');
   });
 
+  it('leaves the choice to skip the upkeep out of the Session', () => {
+    const identity = { createdAsBot: true, skipMemoryUpkeep: true } as const;
+    const kept = metadataWriters.applyInitialSessionCreationFactsToMetadata(identity, { identity });
+    expect(kept).toHaveProperty('createdAsBot', true);
+    expect(kept).not.toHaveProperty('skipMemoryUpkeep');
+  });
+
   it('writes the birth preference into private metadata using the mutable view binding', () => {
     const metadata = metadataWriters.buildCommittedLaunchMetadata({ options: { initialToolCalls: 'hidden' } });
     const owner = createSessionOwnerMetadataV1({ metadata });
