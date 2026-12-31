@@ -63,7 +63,7 @@ async function signIn(id: string, mode: Mode) {
 /** One signed-in device: its Account's KV and Task routes over HTTP. Only the client's cipher is a stand-in; the Home never opens it. */
 function device(baseUrl: string, account: Awaited<ReturnType<typeof signedInAccount>>, batchBaseUrl = baseUrl, options?: {
     accountCipher?: AccountKvCipher;
-    taskCrypto?: Pick<TaskResourceClientOptionsV1['crypto'], 'open' | 'openKey'>;
+    taskCrypto?: Pick<TaskResourceClientOptionsV1['crypto'], 'open' | 'openKey'> & Partial<Pick<TaskResourceClientOptionsV1['crypto'], 'seal'>>;
     spending?: Parameters<typeof executeInternalTaskAction>[0]['spending'];
 }) {
     const scope = { serverId: 'home', accountId: account.id };
@@ -132,6 +132,46 @@ function device(baseUrl: string, account: Awaited<ReturnType<typeof signedInAcco
         save: async (plan: object) => InternalTaskCreateOutputSchema.parse(await run('tasks.internal.create', { plan })),
         lookUp: async (plan: object) => InternalTaskReadOutputSchema.parse(await run('tasks.internal.read', { plan })),
         remove: (taskId: string) => run('tasks.internal.delete', { taskId }) };
+}
+
+type EncryptedAccount = Awaited<ReturnType<typeof createEnrolledE2eeFixtureAccount>>;
+const sealTask = async (value: unknown, key: Uint8Array) => privacyKit.encodeBase64(await sealSessionDataKeyBundleV0(value, key));
+
+/** A signed-in device that seals and opens with its Account's own keys. */
+async function encryptedDevice(baseUrl: string, keys: Pick<EncryptedAccount, 'id' | 'cliEncryption' | 'openDataKey'>) {
+    const account = await signIn(keys.id, 'e2ee');
+    const { accountScopedWriteV2At } = await db.account.findUniqueOrThrow({ where: { id: keys.id } });
+    const taskCrypto = {
+        openKey: (envelope: string) => keys.openDataKey(privacyKit.decodeBase64(envelope), 'task'),
+        open: async (sealed: string, key: Uint8Array) => {
+            const result = await openSessionDataKeyBundleV0(privacyKit.decodeBase64(sealed), key);
+            if (result.status !== 'authenticated') throw new Error(result.status);
+            return result.value;
+        },
+        seal: sealTask,
+    };
+    return { ...device(baseUrl, account, baseUrl, { taskCrypto, accountCipher: createAccountKvCipher({
+        mode: 'e2ee', material: keys.cliEncryption,
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: accountScopedWriteV2At?.getTime() ?? null }),
+        dataKeyCipher: key => ({
+            seal: value => sealTask(value, key),
+            open: value => openSessionDataKeyBundleV0(privacyKit.decodeBase64(value), key),
+        }),
+    }) }), account, taskCrypto };
+}
+
+/** The first share of a Task: its content moves under a key of its own, sealed to both people. */
+async function shareEncryptedTask(author: Awaited<ReturnType<typeof encryptedDevice>>, readerId: string, taskId: string, accessLevel: 'view' | 'edit') {
+    const { value, version } = await author.port.read(`todo.${taskId}`);
+    const dataKey = randomBytes(32);
+    const [ownerKeyEnvelope, readerKeyEnvelope] = await Promise.all([author.account.id, readerId]
+        .map(id => sealResourceRecipientEnvelopeFixture(id, 'task', dataKey)));
+    const share = await author.send('PUT', `/v1/tasks/${author.account.id}/${taskId}/grants`, {
+        principal: { kind: 'account', accountId: readerId }, accessLevel,
+        promotion: { expectedVersion: version, content: { t: 'encrypted', k: 'task', c: await sealTask(value, dataKey) },
+            ownerKeyEnvelope, recipientKeyEnvelopes: [readerKeyEnvelope] },
+    });
+    expect(share.status, JSON.stringify(share.body)).toBe(200);
 }
 
 /** The agent names its Tasks anew each time it offers the same work. */
@@ -544,27 +584,11 @@ describe('Saved plan through the Home', () => {
     it('does not expose a released helper Session in the content opened by an E2EE viewer', async () => {
         const ownerKeys = await createEnrolledE2eeFixtureAccount();
         const readerKeys = await createEnrolledE2eeFixtureAccount();
-        const owner = await signIn(ownerKeys.id, 'e2ee');
-        const reader = await signIn(readerKeys.id, 'e2ee');
-        await makeShareEligibleForTest(owner.id, reader.id);
+        await makeShareEligibleForTest(ownerKeys.id, readerKeys.id);
         await withAuthenticatedTestApp(app => { kvRoutes(app); taskRoutes(app); }, async app => {
             const baseUrl = await app.listen({ port: 0, host: '127.0.0.1' });
-            const { accountScopedWriteV2At } = await db.account.findUniqueOrThrow({ where: { id: owner.id } });
-            const author = device(baseUrl, owner, baseUrl, { accountCipher: createAccountKvCipher({
-                mode: 'e2ee', material: ownerKeys.cliEncryption,
-                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: accountScopedWriteV2At?.getTime() ?? null }),
-                dataKeyCipher: key => ({
-                    seal: async value => privacyKit.encodeBase64(await sealSessionDataKeyBundleV0(value, key)),
-                    open: value => openSessionDataKeyBundleV0(privacyKit.decodeBase64(value), key),
-                }),
-            }) });
-            const openKey = (envelope: string) => readerKeys.openDataKey(privacyKit.decodeBase64(envelope), 'task');
-            const open = async (sealed: string, key: Uint8Array) => {
-                const result = await openSessionDataKeyBundleV0(privacyKit.decodeBase64(sealed), key);
-                if (result.status !== 'authenticated') throw new Error(result.status);
-                return result.value;
-            };
-            const viewer = device(baseUrl, reader, baseUrl, { taskCrypto: { openKey, open } });
+            const author = await encryptedDevice(baseUrl, ownerKeys);
+            const viewer = await encryptedDevice(baseUrl, readerKeys);
             const helperSessionId = 'builder-session-e2ee';
             const saved = await author.save({ source: { kind: 'session_work', id: `session:${helperSessionId}` }, sessionId: 'lead', tasks: [
                 { id: `session:${helperSessionId}`, title: 'Build', work: { state: 'working', attempt: { sessionId: helperSessionId } } },
@@ -574,32 +598,118 @@ describe('Saved plan through the Home', () => {
             expect(await author.run('tasks.internal.transition', { taskId, expectedVersion: 0, state: 'unstarted',
                 claim: { kind: 'release' } }, { sessionId: helperSessionId })).toMatchObject({ status: 'applied' });
 
-            const { value, version } = await author.port.read(`todo.${taskId}`);
-            const dataKey = randomBytes(32);
-            const [ownerKeyEnvelope, readerKeyEnvelope] = await Promise.all([
-                sealResourceRecipientEnvelopeFixture(owner.id, 'task', dataKey),
-                sealResourceRecipientEnvelopeFixture(reader.id, 'task', dataKey),
-            ]);
-            const url = `/v1/tasks/${owner.id}/${taskId}`;
-            const share = await app.inject({ method: 'PUT', url: `${url}/grants`, headers: owner.headers, payload: {
-                principal: { kind: 'account', accountId: reader.id }, accessLevel: 'view',
-                promotion: { expectedVersion: version, content: { t: 'encrypted', k: 'task', c: privacyKit.encodeBase64(await sealSessionDataKeyBundleV0(value, dataKey)) },
-                    ownerKeyEnvelope, recipientKeyEnvelopes: [readerKeyEnvelope] },
-            } });
-            expect(share.statusCode, share.body).toBe(200);
-            const resource = await app.inject({ method: 'GET', url, headers: reader.headers });
+            await shareEncryptedTask(author, readerKeys.id, taskId, 'view');
+            const resource = await app.inject({ method: 'GET', url: `/v1/tasks/${ownerKeys.id}/${taskId}`, headers: viewer.account.headers });
             expect(resource.statusCode, resource.body).toBe(200);
             const { content, encryptedDataKey } = resource.json();
             expect(content).toMatchObject({ t: 'encrypted', k: 'task' });
-            const readerKey = await openKey(encryptedDataKey);
-            expect(readerKey).toEqual(new Uint8Array(dataKey));
-            const opened = await open(content.c, readerKey!);
+            const readerKey = await viewer.taskCrypto.openKey(encryptedDataKey);
+            const opened = await viewer.taskCrypto.open(content.c, readerKey!);
             expect(opened).toMatchObject({ id: taskId });
             expect.soft(JSON.stringify(opened)).not.toContain(helperSessionId);
-            const exact = await viewer.run('tasks.internal.read', { ownerAccountId: owner.id, taskId });
+            const exact = await viewer.run('tasks.internal.read', { ownerAccountId: ownerKeys.id, taskId });
             expect(exact).toMatchObject({ status: 'applied', todo: { id: taskId, hadEarlierWorker: true } });
             expect(JSON.stringify(exact)).not.toContain(helperSessionId);
         }, { authentication: 'real' });
+    });
+
+    describe('further work beside an encrypted Task that others can open', () => {
+        const work = (name: string) => ({ sessionId: 'lead', source: { kind: 'session_work' as const, id: name }, title: 'Release job',
+            tasks: [{ id: name, title: name }] });
+        type Device = Awaited<ReturnType<typeof encryptedDevice>>;
+        const applied = async (saving: ReturnType<Device['save']>) => {
+            const saved = await saving;
+            if (saved.status !== 'plan_applied') throw new Error(JSON.stringify(saved));
+            return { jobTaskId: saved.jobTaskId, taskId: saved.tasks[0]!.taskId };
+        };
+        const readTask = async (viewer: Device, address: { ownerAccountId: string; taskId: string }) => {
+            const read = InternalTaskReadOutputSchema.parse(await viewer.run('tasks.internal.read', address));
+            if (read.status !== 'applied') throw new Error(JSON.stringify(read));
+            return read.todo;
+        };
+        async function withTwoPeople(run: (people: {
+            author: Device; reader: Device; unopened: Device; address: (taskId: string) => { ownerAccountId: string; taskId: string };
+        }) => Promise<void>) {
+            const [ownerKeys, readerKeys] = [await createEnrolledE2eeFixtureAccount(), await createEnrolledE2eeFixtureAccount()];
+            await makeShareEligibleForTest(ownerKeys.id, readerKeys.id);
+            await withAuthenticatedTestApp(app => { kvRoutes(app); taskRoutes(app); }, async app => {
+                const baseUrl = await app.listen({ port: 0, host: '127.0.0.1' });
+                const author = await encryptedDevice(baseUrl, ownerKeys);
+                await run({ author, reader: await encryptedDevice(baseUrl, readerKeys),
+                    unopened: await encryptedDevice(baseUrl, { ...ownerKeys, openDataKey: async () => null }),
+                    address: taskId => ({ ownerAccountId: ownerKeys.id, taskId }) });
+            }, { authentication: 'real' });
+        }
+
+        it('adds a third part to a shared job, which only its owner can open until it is shared too', async () => {
+            await withTwoPeople(async ({ author, reader, address }) => {
+                const first = await applied(author.save(work('Build')));
+                const { jobTaskId, taskId: secondId } = await applied(author.save(work('Test')));
+                await shareEncryptedTask(author, reader.account.id, jobTaskId!, 'view');
+
+                author.state.dropReply = true;
+                expect(await author.save(work('Docs'))).toMatchObject({ status: 'uncertain' });
+                const third = await applied(author.save(work('Docs')));
+                expect(third.jobTaskId).toBe(jobTaskId);
+                expect(await readTask(author, address(third.taskId))).toMatchObject({ title: 'Docs', parentId: jobTaskId });
+                expect((await author.port.read('todo.index')).value).toMatchObject({ undoneOrder: [jobTaskId, first.taskId, secondId, third.taskId] });
+
+                expect(await readTask(reader, address(jobTaskId!))).toMatchObject({ title: 'Release job', group: true });
+                expect(await reader.run('tasks.internal.read', address(third.taskId))).toMatchObject({ status: 'refused', reason: 'task_not_found' });
+                await shareEncryptedTask(author, reader.account.id, third.taskId, 'view');
+                expect(await readTask(reader, address(third.taskId))).toMatchObject({ title: 'Docs' });
+            });
+        });
+
+        it.each(['the next helper', 'a plan that joins it'] as const)('moves a shared Task into a job with %s', async how => {
+            await withTwoPeople(async ({ author, reader, address }) => {
+                const { taskId } = await applied(author.save(work('Build')));
+                await shareEncryptedTask(author, reader.account.id, taskId, 'view');
+                const second = await applied(author.save(how === 'the next helper' ? work('Test')
+                    : { ...work('Test'), source: { kind: 'plan_run', id: 'run' }, joins: taskId }));
+                expect(second.jobTaskId).toBeDefined();
+                for (const id of [taskId, second.taskId]) {
+                    expect(await readTask(author, address(id))).toMatchObject({ parentId: second.jobTaskId });
+                }
+                expect(await readTask(reader, address(taskId))).toMatchObject({ title: 'Build' });
+                expect(await reader.run('tasks.internal.read', address(second.jobTaskId!))).toMatchObject({ status: 'refused', reason: 'task_not_found' });
+            });
+        });
+
+        it('adds to a job another person took over and changed at the same moment, without undoing either', async () => {
+            await withTwoPeople(async ({ author, reader, address }) => {
+                await applied(author.save(work('Build')));
+                const { jobTaskId } = await applied(author.save(work('Test')));
+                const job = address(jobTaskId!);
+                await shareEncryptedTask(author, reader.account.id, job.taskId, 'edit');
+                const edit = async (person: Device, change: object) => expect(await person.run('tasks.internal.edit',
+                    { ...job, expectedVersion: (await readTask(person, job)).version, ...change })).toMatchObject({ status: 'applied' });
+                await edit(author, { ask: { ask: reader.account.id } });
+                await edit(reader, { ask: 'take' });
+
+                author.state.beforeBatch = async () => {
+                    author.state.beforeBatch = undefined;
+                    await edit(reader, { fields: { title: 'My release' } });
+                };
+                const third = await applied(author.save(work('Docs')));
+                expect(third.jobTaskId).toBe(jobTaskId);
+                for (const person of [author, reader]) {
+                    expect(await readTask(person, job)).toMatchObject({ title: 'My release', owner: reader.account.id, ask: { answer: 'taken' } });
+                }
+            });
+        });
+
+        it('changes nothing when this device cannot open the shared job', async () => {
+            await withTwoPeople(async ({ author, reader, unopened }) => {
+                await applied(author.save(work('Build')));
+                const { jobTaskId } = await applied(author.save(work('Test')));
+                await shareEncryptedTask(author, reader.account.id, jobTaskId!, 'view');
+                const stored = () => db.userKVStore.findMany({ where: { accountId: author.account.id }, orderBy: { key: 'asc' } });
+                const before = await stored();
+                expect(await unopened.save(work('Docs'))).toEqual({ status: 'refused', reason: 'task_content_unavailable' });
+                expect(await stored()).toEqual(before);
+            });
+        });
     });
 
     it('saves an Allow in encrypted Task content and rechecks the next agent Take', async () => {

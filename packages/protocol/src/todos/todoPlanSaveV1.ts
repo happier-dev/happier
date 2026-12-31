@@ -6,7 +6,7 @@ import { readRecord } from '../inputs/inputRecords.js';
 import { retainStoredFields } from '../json/retainStoredFields.js';
 import { replaceStoredObject } from '../json/storedReadSchema.js';
 import { TaskResourceClientErrorV1, type OpenedTaskResourceV1, type TaskResourceClientV1 } from './taskResourceClientV1.js';
-import type { AccountJsonKvCollectionPort, AccountJsonKvMutation } from './todoActionOperationsV1.js';
+import type { AccountJsonKvCollectionPort } from './todoActionOperationsV1.js';
 import { bindTodoClaimV1, createTodoItemV1, hasTodoEarlierWorkV1, rememberTodoWorker, resolveTodoStateV1, TodoIndexV1StoredSchema, TodoItemV1StoredSchema, type TodoItemV1 } from './todoSessionLinkV1.js';
 
 type TodoPlan = z.infer<typeof InternalTaskPlanCreateInputSchema>['plan'];
@@ -136,6 +136,9 @@ function underWay(todo: TodoItemV1) {
 
 type PlanRow = { todo: TodoItemV1; storedTodo: unknown; version: number; opened?: OpenedTaskResourceV1 };
 type Rows = ReadonlyMap<string, PlanRow | null>;
+
+const isPlanConflict = (error: unknown): error is TaskResourceClientErrorV1 => error instanceof TaskResourceClientErrorV1
+  && (error.code === 'task_version_conflict' || error.code === 'task_not_found');
 
 function openPlanKvRow(id: string, row: { value: unknown; version: number }): PlanRow | null | 'deleted' | undefined {
   if (row.value === null) return row.version >= 0 ? 'deleted' : undefined;
@@ -277,7 +280,7 @@ export async function executeTodoPlanSaveV1({ plan, lookUpOnly, scope, port, res
   };
 
   type IndexRow = Awaited<ReturnType<AccountJsonKvCollectionPort['read']>>;
-  const prepareInitialWrite = async ({ draft, address, initial, indexRow, privatePlans, joined, existingJob }: {
+  const saveInitial = async ({ draft, address, initial, indexRow, privatePlans, joined, existingJob }: {
     draft: TodoPlan; address: ReturnType<typeof addressTodoPlan>; initial: ReturnType<typeof buildParts>; indexRow: IndexRow;
     privatePlans?: Record<string, unknown>; joined?: PlanRow | null; existingJob?: PlanRow;
   }) => {
@@ -296,14 +299,12 @@ export async function executeTodoPlanSaveV1({ plan, lookUpOnly, scope, port, res
     const joinedPart = joined && { ...joined.todo, parentId: rootId };
     const refusal = await validate(joinedPart ? [...rows, joinedPart] : rows, joined ? { joined: joined.todo } : undefined);
     if (refusal) return { refusal };
-    const mutations: AccountJsonKvMutation[] = rows.map(todo => existingJob && todo.id === rootId
-      ? { key: taskKey(rootId), version: existingJob.version, value: retainStoredFields(existingJob.storedTodo, existingJob.todo, todo) }
-      : { key: taskKey(todo.id), value: todo, version: -1 });
+    const writes: { todo: TodoItemV1; current?: PlanRow }[] = rows.map(todo => ({ todo, current: todo.id === rootId ? existingJob : undefined }));
     let undoneOrder = [...index.undoneOrder, ...initialIds.filter(id => id !== existingJob?.todo.id)];
     const parts = privatePlans === undefined ? [] : initial.parts.map(part => recordPart(part, 0));
     if (joined && joinedPart) {
       const id = joinedPart.id;
-      mutations.push({ key: taskKey(id), version: joined.version, value: retainStoredFields(joined.storedTodo, joined.todo, joinedPart) });
+      writes.push({ todo: joinedPart, current: joined });
       undoneOrder = [...index.undoneOrder.filter(taskId => taskId !== id), rootId,
         ...(joinedPart.done ? [] : [id]), ...initial.parts.map(part => part.id)];
       // This part came from the person, outside authored matching and removal.
@@ -314,9 +315,28 @@ export async function executeTodoPlanSaveV1({ plan, lookUpOnly, scope, port, res
       ? { savedWorkRoots: { ...readRecord(readRecord(indexRow.value).savedWorkRoots), [workSessionKey(draft.sessionId)]: rootId } } : {};
     const indexValue = retainStoredFields(indexRow.value, index, { ...index, undoneOrder, ...workRoot });
     const saved: SavedPlan = { digest: proposal, nextTask: initial.nextTask, nextPhase: initial.nextPhase, parts };
-    mutations.push({ key: INDEX_KEY, version: indexRow.version, value: privatePlans === undefined || jobTaskId === undefined ? indexValue
-      : { ...indexValue, savedPlans: { ...privatePlans, [rootId]: saved } } });
-    return { mutations };
+    const nextIndex = { version: indexRow.version, value: privatePlans === undefined || jobTaskId === undefined ? indexValue
+      : { ...indexValue, savedPlans: { ...privatePlans, [rootId]: saved } } };
+    const existing = (existingJob ?? joined)?.opened;
+    let results: readonly { key: string }[];
+    // Account storage can't seal a Task under the key it is shared with.
+    if (resources && existing?.dataKey) {
+      try {
+        ({ results } = await resources.savePlanBatch({
+          root: existing, writes: writes.map(({ todo, current }) => ({ todo, current: current?.opened })), checks: [], removals: [], index: nextIndex,
+        }));
+      } catch (error) {
+        if (!isPlanConflict(error)) throw error;
+        return { conflicts: error.key === undefined ? [] : [error.key] };
+      }
+    } else {
+      const written = await mutate([...writes.map(({ todo, current }) => ({ key: taskKey(todo.id), version: current?.version ?? -1,
+        value: current ? retainStoredFields(current.storedTodo, current.todo, todo) : todo })), { key: INDEX_KEY, ...nextIndex }]);
+      if (!written.success) return { conflicts: written.errors.map(({ key }) => key) };
+      results = written.results;
+    }
+    const keys = new Set(results.map(({ key }) => key));
+    return { complete: [...writes.map(({ todo }) => taskKey(todo.id)), INDEX_KEY].every(key => keys.has(key)) };
   };
 
   const workSource = plan.source.kind === 'session_work';
@@ -393,7 +413,6 @@ export async function executeTodoPlanSaveV1({ plan, lookUpOnly, scope, port, res
         return workReply(undefined, liveRows.length > 0 ? job?.todo.id : undefined);
       }
       if (lookUpOnly) return refuse('task_plan_not_saved');
-      if (job?.opened?.dataKey || standalone?.opened?.dataKey) return refuse('task_join_shared_encrypted');
 
       const tasks = plan.tasks.filter(task => pending.has(taskKey(workIds.get(task.id)!)));
       const draft = { ...plan, tasks };
@@ -404,28 +423,24 @@ export async function executeTodoPlanSaveV1({ plan, lookUpOnly, scope, port, res
         ? partId(joined?.todo.id ?? firstId, 'job', 0) : undefined);
       const address = { ...authored, rootId: jobTaskId ?? firstId, jobTaskId };
       const initial = buildParts(draft, address.rootId, jobTaskId !== undefined, scope.accountId, now, undefined, workIds);
-      const prepared = await prepareInitialWrite({ draft, address, initial, indexRow, joined, existingJob: job });
-      if (prepared.refusal) return { status: 'refused', ...prepared.refusal };
-      const written = await mutate(prepared.mutations);
-      if (written.success) {
-        const keys = new Set(written.results.map(row => row.key));
-        return prepared.mutations.every(row => keys.has(row.key))
+      const written = await saveInitial({ draft, address, initial, indexRow, joined, existingJob: job });
+      if (written.refusal) return { status: 'refused', ...written.refusal };
+      if (!written.conflicts) {
+        return written.complete
           ? workReply(plan.milestones?.map(({ id }, position) => ({ milestoneId: id, taskId: initial.parts[position]!.id })), jobTaskId)
           : { status: 'uncertain', reason: 'task_receipt_incomplete' };
       }
 
       const previousSize = pending.size;
-      for (const conflict of written.errors) {
-        const task = pending.get(conflict.key);
-        if (!task) continue;
-        const row = openPlanKvRow(workIds.get(task.id)!, conflict);
-        if (row === null) return refuse('task_content_unavailable');
-        if (row !== undefined) remember(task, row);
+      for (const key of written.conflicts) {
+        const task = pending.get(key);
+        // The next read replaces this when the Task is there. A key that conflicts and reads absent has a tombstone.
+        if (task) remember(task, 'deleted');
       }
       // Preflight can report every mismatched row, while an atomic rollback can name just one.
       if (pending.size < previousSize) conflictsWithoutProgress = 0;
       else if (++conflictsWithoutProgress === 2) return refuse('task_conflict');
-      indexRow = written.errors.find(row => row.key === INDEX_KEY) ?? await port.read(INDEX_KEY);
+      indexRow = await port.read(INDEX_KEY);
     }
   }
 
@@ -460,7 +475,6 @@ export async function executeTodoPlanSaveV1({ plan, lookUpOnly, scope, port, res
         if (joined === null) return refuse('task_content_unavailable');
         if (joined.todo.parentId !== undefined) return refuse('task_join_already_parented');
         if (joined.todo.group) return refuse('task_join_group');
-        if (joined.opened?.dataKey) return refuse('task_join_shared_encrypted');
       }
       return lookUpOnly ? refuse('task_plan_not_saved') : null;
     }
@@ -522,7 +536,7 @@ export async function executeTodoPlanSaveV1({ plan, lookUpOnly, scope, port, res
       if (error.code === 'task_has_discussion' && error.key?.startsWith(ACCOUNT_JSON_KV_PREFIXES.todo)) {
         return { status: 'refused', reason: error.code, taskId: error.key.slice(ACCOUNT_JSON_KV_PREFIXES.todo.length) };
       }
-      if (error.code === 'task_version_conflict' || error.code === 'task_not_found') return await existing(await inspect(), false) ?? changed;
+      if (isPlanConflict(error)) return await existing(await inspect(), false) ?? changed;
       throw error;
     }
   };
@@ -533,21 +547,18 @@ export async function executeTodoPlanSaveV1({ plan, lookUpOnly, scope, port, res
     const before = await existing(state, !lookUpOnly);
     if (before) return before;
     const { indexRow, privatePlans, joined } = state;
-    const prepared = await prepareInitialWrite({ draft: plan, address, initial, indexRow, privatePlans, joined });
-    if (prepared.refusal) return { status: 'refused', ...prepared.refusal };
-    const { mutations } = prepared;
-    const written = await mutate(mutations);
-    if (written.success) {
-      const keys = new Set(written.results.map(row => row.key));
-      return mutations.every(row => keys.has(row.key)) ? applied(initial.parts.map(({ id }) => id), () => true, jobTaskId)
+    const written = await saveInitial({ draft: plan, address, initial, indexRow, privatePlans, joined });
+    if (written.refusal) return { status: 'refused', ...written.refusal };
+    if (!written.conflicts) {
+      return written.complete ? applied(initial.parts.map(({ id }) => id), () => true, jobTaskId)
         : { status: 'uncertain', reason: 'task_receipt_incomplete' };
     }
-    const conflictingTasks = written.errors.filter(row => row.key !== INDEX_KEY);
+    const conflictingTasks = written.conflicts.filter(key => key !== INDEX_KEY);
     if (conflictingTasks.length > 0) {
       const latest = await existing(await inspect(), false);
       if (latest) return latest;
       // A new key conflicted and now reads absent: Home has its tombstone.
-      const editedOriginal = joins !== undefined && conflictingTasks.every(row => row.key === taskKey(joins));
+      const editedOriginal = joins !== undefined && conflictingTasks.every(key => key === taskKey(joins));
       return refuse(editedOriginal ? 'task_conflict' : 'task_plan_deleted');
     }
   }
