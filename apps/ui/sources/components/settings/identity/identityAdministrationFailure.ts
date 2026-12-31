@@ -316,6 +316,7 @@ export function identityAdministrationFailureMessage(code: string, context?: 'ma
     }
     switch (code) {
         case 'outcome_unknown': return t('homeGovernance.errorOutcomeUnknown');
+        case 'identity_provider_credential_required': return t('identityAdministration.secretRequired');
         case 'broker_signer_unavailable': return t('identityAdministration.errorKeysOtherDevice');
         case 'broker_operation_unavailable': return t('identityAdministration.errorKeyServiceRefused');
         case 'workos_organization_link_required': return t('identityAdministration.errorWorkosLinkRequired');

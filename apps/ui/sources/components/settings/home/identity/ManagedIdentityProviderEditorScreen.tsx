@@ -33,7 +33,7 @@ import { HomeAdministrationSection } from '../governance/HomeAdministrationSecti
 import type { HomeAdministrationContext } from '../governance/homeAdministrationContext';
 import { homeAdministrationIdentityProviderPath, homeAdministrationSignInProvidersPath } from '../governance/homeAdministrationRoutes';
 import { useManagedIdentityProviderClient, useManagedIdentityProviders } from './useManagedIdentityProviders';
-import { managedIdentityProviderFailure, type ManagedIdentityProviderFailure } from './managedIdentityProviderClient';
+import { managedIdentityProviderFailure, type ManagedIdentityProviderFailure, type ManagedOidcCreate } from './managedIdentityProviderClient';
 import { ManagedOidcProviderFields, managedOidcValidationMessage, type ManagedOidcProviderInputRefs } from './ManagedOidcProviderFields';
 import {
     EMPTY_MANAGED_OIDC_PROVIDER_DRAFT,
@@ -75,8 +75,9 @@ export const ManagedOidcProviderEditorContent = React.memo(function ManagedOidcP
     onRefreshRequested?: () => void;
     onSaved: (provider: ManagedIdentityProviderV1, callbacks: ManagedIdentityProviderSaveCallbacks) => Promise<ManagedIdentityProviderSaveResult> | ManagedIdentityProviderSaveResult;
     onApprovalPending?: (registration: ActionApprovalRegistration) => void;
+    createProvider?: ManagedOidcCreate;
     additionalDirty?: boolean;
-    additionalFields?: (editable: boolean) => React.ReactNode;
+    additionalFields?: (editable: boolean, created: ManagedIdentityProviderV1 | null) => React.ReactNode;
     testIdPrefix?: string;
     saveTestId?: string;
 }>) {
@@ -421,7 +422,9 @@ export const ManagedOidcProviderEditorContent = React.memo(function ManagedOidcP
                     config: managedOidcConfigFromDraft(draft),
                     clientSecret: draft.clientSecret,
                 } as const;
-                const created = await client.execute('identity.providers.create', createInput, {
+                const createProvider: ManagedOidcCreate = props.createProvider
+                    ?? ((providerClient, input, options) => providerClient.execute('identity.providers.create', input, options));
+                const created = await createProvider(client, createInput, {
                     onApprovalSucceeded: async (savedProvider) => {
                         await finishSavedProvider(savedProvider);
                     },
@@ -481,7 +484,7 @@ export const ManagedOidcProviderEditorContent = React.memo(function ManagedOidcP
             if (operationInFlightRef.current === operationIdentity) operationInFlightRef.current = null;
             setSaving(false);
         }
-    }, [appliedDraft, client, commitPending, continueAfterProviderUpdate, draft, draftOrigin, finishSavedProvider, owner, props.onRefreshRequested, provider, replaceProviderSecret, replacementSecret, reportApprovalPending, reportError, reportFailure, reportSaveApprovalFailure]);
+    }, [appliedDraft, client, commitPending, continueAfterProviderUpdate, draft, draftOrigin, finishSavedProvider, owner, props.createProvider, props.onRefreshRequested, provider, replaceProviderSecret, replacementSecret, reportApprovalPending, reportError, reportFailure, reportSaveApprovalFailure]);
 
     useUnsavedChangesBeforeRemoveGuard({
         ignoreRef,
@@ -550,7 +553,7 @@ export const ManagedOidcProviderEditorContent = React.memo(function ManagedOidcP
                     />
                 </ItemGroup>
             ) : null}
-            {props.additionalFields?.(fieldsEditable)}
+            {props.additionalFields?.(fieldsEditable, createdProvider)}
             {revisionConflict && provider ? <ItemGroup description={t('identityAdministration.settingsChangedElsewhere')}>{draftOrigin?.resourceId !== provider.id || provider.revision > draftOrigin.revision ? <Item testID="identity-provider-reload-conflict" title={t('common.refresh')} onPress={reloadConflictedProvider} showChevron={false} /> : props.onRefreshRequested ? <Item testID="identity-provider-refresh-conflict" title={t('common.refresh')} onPress={props.onRefreshRequested} showChevron={false} /> : null}</ItemGroup> : null}
             <ItemGroup description={validationMessage ?? undefined}>
                 {validationRecovery}

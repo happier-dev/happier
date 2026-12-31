@@ -65,6 +65,8 @@ export const BrokerSignInOutcomeV1Schema = lazyZodSchema(() => z.strictObject({
         email: z.optional(signInIdentityField()), emailVerified: z.optional(z.boolean()),
         organizationId: z.optional(signInIdentityField()), connectionId: z.optional(signInIdentityField()),
         idpId: z.optional(z.nullable(signInIdentityField())),
+        groups: z.optional(z.nullable(z.readonly(z.array(signInIdentityField())))),
+        groupsIncomplete: z.optional(z.boolean()),
     }),
     membership: z.enum(['allowed', 'denied']),
 }));

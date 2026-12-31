@@ -218,11 +218,15 @@ describe("oidcIdentityProvider.connect (integration)", () => {
         })).resolves.toEqual({ providerLogin: "login@example.test" });
     });
 
-    it("replaces only the signing-in member's mapped Group contributions from complete Team claims", async () => {
+    it("preserves mapped Team groups when group evidence is incomplete and clears them when the claim is absent", async () => {
         const account = await db.account.create({ data: { publicKey: `pk-${Date.now()}-oidc-groups` } });
+        const otherAccount = await db.account.create({ data: { publicKey: `pk-${Date.now()}-other-oidc-groups` } });
         const team = await db.team.create({ data: { name: "OIDC Group Team" } });
         const membership = await db.teamMembership.create({
             data: { teamId: team.id, accountId: account.id, role: "member" },
+        });
+        const otherMembership = await db.teamMembership.create({
+            data: { teamId: team.id, accountId: otherAccount.id, role: "member" },
         });
         const instance = await db.identityProviderInstance.create({
             data: {
@@ -288,21 +292,30 @@ describe("oidcIdentityProvider.connect (integration)", () => {
             profile: { sub: "sub-groups", groups: ["Engineering-Claim"] },
             accessToken: "access-token",
         });
-        await expect(db.teamGroupMembershipExternalContribution.findUnique({
-            where: { teamGroupId_teamMembershipId_externalGroupBindingId: {
-                teamGroupId: group.id,
-                teamMembershipId: membership.id,
-                externalGroupBindingId: binding.id,
-            } },
-        })).resolves.not.toBeNull();
+        await provider.connect({
+            ctx: Context.create(otherAccount.id),
+            profile: { sub: "other-sub-groups", groups: ["Engineering-Claim"] },
+            accessToken: "access-token",
+        });
+        const listContributions = () => db.teamGroupMembershipExternalContribution.findMany({
+            where: { externalGroupBindingId: binding.id },
+            orderBy: { teamMembershipId: "asc" },
+        });
+        const before = await listContributions();
+        expect(before.map(({ teamMembershipId }) => teamMembershipId)).toEqual([membership.id, otherMembership.id].sort());
 
         await provider.connect({
             ctx: Context.create(account.id),
-            profile: { sub: "sub-groups", groups: [] },
+            profile: { sub: "sub-groups", groups: [], _claim_names: { groups: "source" } },
             accessToken: "access-token",
         });
-        await expect(db.teamGroupMembershipExternalContribution.count({
-            where: { externalGroupBindingId: binding.id },
-        })).resolves.toBe(0);
+        await expect(listContributions()).resolves.toEqual(before);
+
+        await provider.connect({
+            ctx: Context.create(account.id),
+            profile: { sub: "sub-groups" },
+            accessToken: "access-token",
+        });
+        await expect(listContributions()).resolves.toEqual(before.filter(({ teamMembershipId }) => teamMembershipId === otherMembership.id));
     });
 });

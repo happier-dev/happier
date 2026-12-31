@@ -1,3 +1,4 @@
+import type { OidcBrokerCredentialV1 } from "@happier-dev/protocol/identity/oidcBrokerV1";
 import type { OidcProviderConfig } from "@/app/auth/providers/managed/identityProviderDocuments";
 import {
     createIdentityProviderInstanceInTx,
@@ -11,6 +12,7 @@ import {
     setIdentityProviderInstanceEnabledInTx,
     updateIdentityProviderInstanceInTx,
 } from "@/app/auth/providers/managed/identityProviderInstanceLifecycle";
+import { withdrawManagedOidcBrokerCredential } from "@/app/auth/providers/managed/managedOidcBrokerHome";
 import {
     resolveOAuthRuntimeByIdInTx,
     resolveRuntimeInTx,
@@ -40,6 +42,7 @@ import { recordHomeAdministrationEventInTx } from "@/app/home/audit/homeAdminist
 import { readHomeGovernanceAccountInTx, resolveHomeGovernanceAuthority } from "./homeCapabilities";
 import { readHomeIdentityMethodWithdrawalBlockerInTx } from "@/app/teams/identity/homeIdentityMethodWithdrawal";
 import { publishHomeGovernanceChangedInTx } from "./governanceChanges";
+import { readHomeConfigEnvInTx } from "@/app/home/settings/homeSettings";
 import { readHomeGovernancePolicyInTx, resolveTeamProviderKindPolicy } from "./governancePolicy";
 
 async function canManageHomeAuthenticationInTx(tx: Tx, actorAccountId: string): Promise<boolean> {
@@ -176,8 +179,10 @@ export async function createHomeManagedOidcProvider(input: Readonly<{
     actorAccountId: string;
     owner?: ProviderCatalogContext;
     displayName: string;
-    config: Omit<OidcProviderConfig, "v" | "kind">;
-    clientSecret: string;
+    config: Omit<OidcProviderConfig, "v" | "kind" | "brokerCredential">;
+    clientSecret?: string;
+    brokerCredential?: OidcBrokerCredentialV1;
+    brokerProviderId?: string;
 }> & Partial<TeamOperationAuthenticationContext>) {
     return await inTx(async (tx) => {
         await acquireHomeProviderMutationAdmissionInTx(tx, input);
@@ -188,9 +193,12 @@ export async function createHomeManagedOidcProvider(input: Readonly<{
             owner,
             kind: "oidc",
             displayName: input.displayName,
-            config: { v: 1, kind: "oidc", ...input.config },
-            secrets: { v: 1, kind: "oidc", clientSecret: input.clientSecret },
+            config: { v: 1, kind: "oidc", ...input.config,
+                ...(input.brokerCredential ? { brokerCredential: input.brokerCredential } : {}) },
+            secrets: input.clientSecret === undefined ? null : { v: 1, kind: "oidc", clientSecret: input.clientSecret },
+            ...(input.brokerProviderId ? { brokerProviderId: input.brokerProviderId } : {}),
             createdByAccountId: input.actorAccountId,
+            ...(input.brokerCredential ? { env: await readHomeConfigEnvInTx(tx, input.env) } : {}),
         });
         if (result.status === "created") {
             await publishCommittedHomeProviderMutationInTx(tx, owner, result.instance.id, true, {
@@ -238,7 +246,8 @@ export async function replaceHomeManagedIdentityProviderSecret(input: Readonly<{
     owner?: ProviderCatalogContext;
     id: string;
     expectedRevision: number;
-    clientSecret: string;
+    clientSecret?: string;
+    brokerCredential?: OidcBrokerCredentialV1;
 }> & Partial<TeamOperationAuthenticationContext>) {
     return await inTx(async (tx) => {
         await acquireHomeProviderMutationAdmissionInTx(tx, input);
@@ -252,7 +261,8 @@ export async function replaceHomeManagedIdentityProviderSecret(input: Readonly<{
             id: input.id,
             owner,
             expectedRevision: input.expectedRevision,
-            secrets: { v: 1, kind: "oidc", clientSecret: input.clientSecret },
+            secrets: input.clientSecret === undefined ? null : { v: 1, kind: "oidc", clientSecret: input.clientSecret },
+            ...(input.brokerCredential ? { brokerCredential: input.brokerCredential } : {}),
         });
         await publishCommittedHomeProviderMutationInTx(tx, owner, input.id, result.status === "applied", {
             actorAccountId: input.actorAccountId,
@@ -582,12 +592,29 @@ export async function deleteHomeManagedIdentityProvider(input: Readonly<{
     owner?: ProviderCatalogContext;
     id: string;
     expectedRevision: number;
+    signal?: AbortSignal;
 }> & Partial<TeamOperationAuthenticationContext>) {
+    const owner = providerOwner(input);
+    if (owner.kind === "team") {
+        const preflight = await preflightDeleteHomeManagedIdentityProvider(input);
+        if (preflight.status === "ready") {
+            if (!preflight.canRemove) {
+                return { status: "blocked" as const, identityCount: preflight.identityCount, connectionCount: preflight.connectionCount };
+            }
+            const config = preflight.instance.config;
+            if (config.kind === "oidc" && config.brokerCredential
+                && (!input.signal || !await withdrawManagedOidcBrokerCredential(config.brokerCredential, input.signal))) {
+                return { status: "broker_operation_unavailable" as const };
+            }
+        } else if (preflight.status !== "unreadable") {
+            return preflight;
+        }
+    }
+
     return await inTx(async (tx) => {
         await acquireHomeProviderMutationAdmissionInTx(tx, input);
         const denied = await authorizeProviderOwnerInTx(tx, input);
         if (denied) return denied;
-        const owner = providerOwner(input);
         // Named before it is gone, so Activity can still say which provider was removed.
         const removing = await tx.identityProviderInstance.findUnique({
             where: { id: input.id },

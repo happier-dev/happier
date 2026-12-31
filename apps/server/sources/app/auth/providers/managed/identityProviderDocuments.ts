@@ -1,5 +1,6 @@
 import { z } from "zod/mini";
-import { normalizeOidcAllowRules } from "@/app/auth/providers/oidc/oidcProviderConfig";
+import { OidcBrokerCredentialV1Schema } from "@happier-dev/protocol/identity/oidcBrokerV1";
+import { normalizeOidcAllowRules } from "@happier-dev/protocol/identity/providers";
 import {
     TeamIdentityConnectionExternalReferenceV1Schema,
     TeamIdentityConnectionSettingsV1Schema,
@@ -36,6 +37,7 @@ const OidcProviderConfigSchema = z.strictObject({
     allow: z.pipe(OidcAllowRulesSchema, z.transform((allow: z.infer<typeof OidcAllowRulesSchema>) => normalizeOidcAllowRules(allow))),
     fetchUserInfo: z.boolean(),
     storeRefreshToken: z.boolean(),
+    brokerCredential: z.optional(OidcBrokerCredentialV1Schema),
     ui: z.strictObject({
         buttonColor: z.nullable(NonEmptyStringSchema),
         iconHint: z.nullable(NonEmptyStringSchema),

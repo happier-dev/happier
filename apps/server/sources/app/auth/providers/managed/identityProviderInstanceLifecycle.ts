@@ -1,4 +1,8 @@
-import { isHappierCloudCredentialDeployment } from '@/app/serverUrls/effectiveServerUrls';
+import { isHappierCloudCredentialDeployment, resolveConfiguredPublicServerUrl } from '@/app/serverUrls/effectiveServerUrls';
+import { sameBrokerOwnerV1 } from '@happier-dev/protocol/broker/brokerEntryV1';
+import { projectOidcBrokerSignInBinding, type OidcBrokerCredentialV1 } from '@happier-dev/protocol/identity/oidcBrokerV1';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/sameStrictJsonValue';
+import { oauthCallbackUrl } from '@/app/oauth/oauthCallbackUrl';
 import { randomUUID } from "node:crypto";
 import { normalizeTeamAuthenticationPolicyV1, TeamAuthenticationPolicyV1Schema } from '@happier-dev/protocol/auth/entry';
 
@@ -178,6 +182,8 @@ async function applyProviderAuthenticationContextEffectsInTx(
 function projectInstance(row: IdentityProviderInstanceSafeRow): IdentityProviderInstanceView | null {
     const parsed = parseIdentityProviderConfig(row.kind, row.config);
     if (!parsed.ok) return null;
+    if (parsed.value.kind === "oidc" && parsed.value.brokerCredential
+        && !sameBrokerOwnerV1(parsed.value.brokerCredential.owner, instanceOwner(row))) return null;
     const testFields = [
         row.lastSuccessfulTestAt,
         row.lastSuccessfulTestRuntimeFingerprint,
@@ -216,6 +222,9 @@ function readSecrets(
 ): IdentityProviderSecrets | null | undefined {
     const config = admittedConfig ? { ok: true as const, value: admittedConfig } : parseIdentityProviderConfig(row.kind, row.config);
     if (!config.ok || (row.encryptedSecrets !== null && isHappierCloudCredentialDeployment())) return undefined;
+    if (config.value.kind === "oidc" && config.value.brokerCredential) {
+        return row.encryptedSecrets === null ? null : undefined;
+    }
     const parsed = decryptIdentityProviderSecrets({
         id: row.id,
         kind: config.value.kind,
@@ -337,8 +346,10 @@ export function projectIdentityProviderRuntimeFacts(row: IdentityProviderInstanc
         runtime: instance && secrets !== undefined
             ? { status: "ready", instance, secrets }
             : { status: "unreadable" },
-        secretHealth: row.encryptedSecrets === null ? "not_configured"
-            : secrets === undefined ? "unreadable" : "configured",
+        secretHealth: instance?.config.kind === "oidc" && instance.config.brokerCredential
+            ? (secrets === null ? "configured" : "unreadable")
+            : row.encryptedSecrets === null ? "not_configured"
+                : secrets === undefined ? "unreadable" : "configured",
     };
 }
 
@@ -455,13 +466,17 @@ export async function createIdentityProviderInstanceInTx(tx: Tx, input: Readonly
     displayName: string;
     config: unknown;
     secrets: unknown;
+    brokerProviderId?: string;
     githubAppInstallationId?: string;
     createdByAccountId: string | null;
 }>): Promise<CreateIdentityProviderInstanceResult> {
     const recheckAdmission = await acquireIdentityProviderMutationAdmissionInTx(tx,
         { owner: input.owner, additionalAccountIds: input.createdByAccountId ? [input.createdByAccountId] : [] });
     const config = parseIdentityProviderConfig(input.kind, input.config);
-    const secrets = parseIdentityProviderSecrets(input.kind, input.secrets);
+    const brokerCredential = config.ok && config.value.kind === "oidc" ? config.value.brokerCredential : undefined;
+    const secrets = brokerCredential && input.secrets === null
+        ? { ok: true as const, value: null }
+        : parseIdentityProviderSecrets(input.kind, input.secrets);
     const displayName = input.displayName.trim();
     if (!config.ok || !secrets.ok || !displayName || displayName.length > 256) {
         return { status: "invalid_document" };
@@ -479,13 +494,20 @@ export async function createIdentityProviderInstanceInTx(tx: Tx, input: Readonly
     })) return { status: "invalid_document" };
 
     const env = input.env ?? process.env;
+    const publicServerUrl = brokerCredential ? resolveConfiguredPublicServerUrl(env) : undefined;
+    if (brokerCredential ? (!input.brokerProviderId || !publicServerUrl
+        || !sameBrokerOwnerV1(brokerCredential.owner, input.owner)
+        || brokerCredential.returnUrl !== oauthCallbackUrl(publicServerUrl, input.brokerProviderId)
+        || input.secrets !== null || !isHappierCloudCredentialDeployment())
+        : input.brokerProviderId !== undefined) return { status: "invalid_document" };
     const reservedIds = new Set([
         ...resolveDeploymentProviderSnapshot(env).modules.map((module) => module.id.trim().toLowerCase()),
         ...resolveAuthMethodRegistry(env).map((method) => method.id.trim().toLowerCase()),
         "anonymous",
     ]);
-    let id = randomUUID();
+    let id = input.brokerProviderId ?? randomUUID();
     while (reservedIds.has(id) || await tx.identityProviderInstance.findUnique({ where: { id }, select: { id: true } })) {
+        if (input.brokerProviderId !== undefined) return { status: "invalid_document" };
         id = randomUUID();
     }
     const row = await tx.identityProviderInstance.create({
@@ -518,7 +540,7 @@ export async function updateIdentityProviderInstanceInTx(tx: Tx, input: Readonly
     expectedRevision: number;
     displayName?: string;
     config?: unknown;
-}>): Promise<InstanceMutationResult> {
+}>): Promise<InstanceMutationResult | Readonly<{ status: "credential_required" }>> {
     const recheckAdmission = await acquireIdentityProviderMutationAdmissionInTx(tx,
         { ...input, intent: input.config === undefined ? "content" : "exclusive" });
     const current = await tx.identityProviderInstance.findUnique({ where: { id: input.id }, select: instanceRuntimeSelect });
@@ -532,6 +554,13 @@ export async function updateIdentityProviderInstanceInTx(tx: Tx, input: Readonly
         const parsed = parseIdentityProviderConfig(currentView.kind, input.config);
         if (!parsed.ok) return { status: "invalid_document" };
         config = parsed.value;
+        if (config.kind === "oidc" && config.brokerCredential) return { status: "invalid_document" };
+        if (currentView.config.kind === "oidc" && config.kind === "oidc" && currentView.config.brokerCredential) {
+            if (!sameStrictJsonValue(projectOidcBrokerSignInBinding(config), projectOidcBrokerSignInBinding(currentView.config))) {
+                return { status: "credential_required" };
+            }
+            config = { ...config, brokerCredential: currentView.config.brokerCredential };
+        }
     }
     if (
         currentView.config.kind === "oidc"
@@ -573,6 +602,7 @@ export async function replaceIdentityProviderSecretsInTx(tx: Tx, input: Readonly
     owner: ProviderCatalogContext;
     expectedRevision: number;
     secrets: unknown;
+    brokerCredential?: OidcBrokerCredentialV1;
 }>): Promise<InstanceMutationResult | Readonly<{ status: "broker_operation_unavailable" }>> {
     const recheckAdmission = await acquireIdentityProviderMutationAdmissionInTx(tx, input);
     const current = await tx.identityProviderInstance.findUnique({ where: { id: input.id }, select: instanceRuntimeSelect });
@@ -580,9 +610,13 @@ export async function replaceIdentityProviderSecretsInTx(tx: Tx, input: Readonly
     const currentView = projectInstance(current);
     if (current.revision !== input.expectedRevision) return { status: "revision_conflict", instance: currentView };
     if (!currentView) return { status: "invalid_document" };
-    const secrets = parseIdentityProviderSecrets(currentView.kind, input.secrets);
+    const previous = currentView.config.kind === "oidc" ? currentView.config.brokerCredential : undefined;
+    const secrets = previous && input.secrets === null && input.brokerCredential
+        && sameStrictJsonValue(previous, input.brokerCredential)
+        ? { ok: true as const, value: null }
+        : parseIdentityProviderSecrets(currentView.kind, input.secrets);
     if (!secrets.ok) return { status: "invalid_document" };
-    if (secrets.value !== null && isHappierCloudCredentialDeployment()) return { status: "broker_operation_unavailable" };
+    if (secrets.value !== null && (previous || isHappierCloudCredentialDeployment())) return { status: "broker_operation_unavailable" };
     const updated = await tx.identityProviderInstance.updateMany({
         where: { id: input.id, ownerTeamId: ownerTeamId(input.owner), revision: input.expectedRevision },
         data: {

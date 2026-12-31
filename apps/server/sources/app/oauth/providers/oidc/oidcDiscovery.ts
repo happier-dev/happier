@@ -10,6 +10,7 @@ import {
     OutboundIdentityEndpointError,
     redactEndpoint,
     type OutboundIdentityNetworkPolicy,
+    type OutboundNetworkPolicy,
 } from "@/app/net/outboundIdentityNetworkPolicy";
 import type { OidcAuthProviderInstanceConfig } from "@/app/auth/providers/oidc/oidcProviderConfig";
 import { isLoopbackHostname } from '@happier-dev/protocol/server/urls/loopbackHostname';
@@ -103,6 +104,45 @@ function reclaimUnreachableDiscovery(instanceId: string, currentCredentialDigest
     }
 }
 
+type OidcDiscoverySettings = Pick<OidcAuthProviderInstanceConfig,
+    'issuer' | 'clientId' | 'clientSecret' | 'clientAuthenticationMethod' | 'httpTimeoutSeconds'>;
+
+export async function discoverOidcConfigurationWithFetch(
+    instance: OidcDiscoverySettings,
+    fetch: oidcClient.CustomFetch,
+    networkPolicy: OutboundNetworkPolicy,
+): Promise<oidcClient.Configuration> {
+    let issuer: URL;
+    try {
+        issuer = new URL(instance.issuer);
+    } catch {
+        throw new OutboundIdentityEndpointError(
+            "outbound_scheme_forbidden",
+            "<unparseable-issuer>",
+            "issuer is not a valid absolute URL",
+        );
+    }
+
+    // The connector owns the loopback-development decision. No discovery, token, or
+    // UserInfo call may independently opt out of TLS or address validation.
+    const allowsInsecureIssuer =
+        issuer.protocol === "http:" && networkPolicy.allowLoopbackHttp && isLoopbackHostname(issuer.hostname);
+    const execute: Array<(config: oidcClient.Configuration) => void> = [oidcClient.enableNonRepudiationChecks];
+    if (allowsInsecureIssuer) execute.push(oidcClient.allowInsecureRequests);
+
+    const configuration = await oidcClient.discovery(
+        issuer,
+        instance.clientId,
+        instance.clientSecret,
+        instance.clientAuthenticationMethod === "client_secret_basic"
+            ? oidcClient.ClientSecretBasic(instance.clientSecret)
+            : oidcClient.ClientSecretPost(instance.clientSecret),
+        { timeout: instance.httpTimeoutSeconds, [oidcClient.customFetch]: fetch, execute },
+    );
+    assertDiscoveredOidcMetadata(configuration, instance.issuer, networkPolicy);
+    return configuration;
+}
+
 export async function discoverOidcConfiguration(
     instance: OidcAuthProviderInstanceConfig,
     runtimeFingerprint: string,
@@ -130,45 +170,10 @@ export async function discoverOidcConfiguration(
     const pending = (async (): Promise<oidcClient.Configuration> => {
         reclaimUnreachableDiscovery(instance.id, currentCredentialDigest, Date.now());
 
-        let issuer: URL;
-        try {
-            issuer = new URL(instance.issuer);
-        } catch {
-            throw new OutboundIdentityEndpointError(
-                "outbound_scheme_forbidden",
-                "<unparseable-issuer>",
-                "issuer is not a valid absolute URL",
-            );
-        }
-
-        // The connector owns the loopback-development decision. No discovery, token, or
-        // UserInfo call may independently opt out of TLS or address validation.
-        const allowsInsecureIssuer =
-            issuer.protocol === "http:" && networkPolicy.allowLoopbackHttp && isLoopbackHostname(issuer.hostname);
-
         const outbound = createOutboundIdentityFetch({ policy: networkPolicy });
-        const execute: Array<(config: oidcClient.Configuration) => void> = [oidcClient.enableNonRepudiationChecks];
-        if (allowsInsecureIssuer) execute.push(oidcClient.allowInsecureRequests);
-
-        const options: oidcClient.DiscoveryRequestOptions = {
-            timeout: instance.httpTimeoutSeconds,
-            // Retained by `openid-client` for JWKS, token, refresh, and UserInfo requests.
-            [oidcClient.customFetch]: outbound.fetch as oidcClient.CustomFetch,
-            execute,
-        };
-
         let config: oidcClient.Configuration;
         try {
-            config = await oidcClient.discovery(
-                issuer,
-                instance.clientId,
-                instance.clientSecret,
-                instance.clientAuthenticationMethod === "client_secret_basic"
-                    ? oidcClient.ClientSecretBasic(instance.clientSecret)
-                    : oidcClient.ClientSecretPost(instance.clientSecret),
-                options,
-            );
-            assertDiscoveredOidcMetadata(config, instance.issuer, networkPolicy);
+            config = await discoverOidcConfigurationWithFetch(instance, outbound.fetch as oidcClient.CustomFetch, networkPolicy);
         } catch (error) {
             await outbound.close();
             throw error;
@@ -218,7 +223,7 @@ function isEntraAuthority(issuer: unknown): boolean {
 function assertDiscoveredOidcMetadata(
     config: oidcClient.Configuration,
     expectedIssuer: string,
-    networkPolicy: OutboundIdentityNetworkPolicy,
+    networkPolicy: OutboundNetworkPolicy,
 ): void {
     const metadata = config.serverMetadata();
     const entra = isEntraAuthority(expectedIssuer);

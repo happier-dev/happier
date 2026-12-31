@@ -1,3 +1,4 @@
+import { normalizeOidcAllowRules } from '@happier-dev/protocol/identity/providers';
 import { readFileSync } from "node:fs";
 import { readHomeConfigValueSource } from "@/app/home/settings/homeConfigProvenance";
 import { isLoopbackHostname } from '@happier-dev/protocol/server/urls/loopbackHostname';
@@ -200,19 +201,6 @@ function parseStringList(
         out.push(trimmed);
     }
     return out;
-}
-
-/** Comparison keys only: never use this normalization for the opaque OIDC subject. */
-export function normalizeOidcAllowRules(allow: OidcAuthProviderInstanceConfig["allow"]) {
-    const normalizeIds = (values: readonly string[]) => values.map((value) => value.trim().toLowerCase()).filter(Boolean);
-    return {
-        usersAllowlist: normalizeIds(allow.usersAllowlist),
-        emailDomains: normalizeIds(allow.emailDomains)
-            .map((value) => value.startsWith("@") ? value.slice(1) : value)
-            .filter(Boolean),
-        groupsAny: normalizeIds(allow.groupsAny),
-        groupsAll: normalizeIds(allow.groupsAll),
-    };
 }
 
 function parseAllow(

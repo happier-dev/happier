@@ -1,12 +1,16 @@
 import type { z } from 'zod/mini';
 import { homeDomainActionInputSchemaV1, homeDomainActionOutputSchemaV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
-import { type ManagedIdentityProviderActionIdV1, ManagedIdentityProviderCreateInputV1Schema, ManagedIdentityProviderErrorV1Schema, ManagedIdentityProviderLifecycleInputV1Schema, ManagedIdentityProviderRemovePreflightInputV1Schema, ManagedIdentityProviderRemovePreflightResultV1Schema, ManagedIdentityProviderRemoveResultV1Schema, ManagedIdentityProviderSecretReplaceInputV1Schema, ManagedIdentityProviderTestConsumeInputV1Schema, ManagedIdentityProviderTestConsumeResultV1Schema, ManagedIdentityProviderTestStartInputV1Schema, ManagedIdentityProviderTestStartResultV1Schema, ManagedIdentityProvidersListInputV1Schema, ManagedIdentityProvidersListResultV1Schema, ManagedIdentityProviderUpdateInputV1Schema, ManagedIdentityProviderV1Schema, ManagedOidcIdentityProviderV1Schema } from '@happier-dev/protocol/identity/providers';
-import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { type ManagedIdentityProviderActionIdV1, type ManagedOidcProviderConfigV1, ManagedIdentityProviderCreateInputV1Schema, ManagedIdentityProviderErrorV1Schema, ManagedIdentityProviderLifecycleInputV1Schema, ManagedIdentityProviderRemovePreflightInputV1Schema, ManagedIdentityProviderRemovePreflightResultV1Schema, ManagedIdentityProviderRemoveResultV1Schema, ManagedIdentityProviderSecretReplaceInputV1Schema, ManagedIdentityProviderTestConsumeInputV1Schema, ManagedIdentityProviderTestConsumeResultV1Schema, ManagedIdentityProviderTestStartInputV1Schema, ManagedIdentityProviderTestStartResultV1Schema, ManagedIdentityProvidersListInputV1Schema, ManagedIdentityProvidersListResultV1Schema, ManagedIdentityProviderUpdateInputV1Schema, ManagedIdentityProviderV1Schema, ManagedOidcIdentityProviderV1Schema } from '@happier-dev/protocol/identity/providers';
+import { parseActionExecuteFailure, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { isAuthoritativeScopedSnapshotRefusalKind } from '@/sync/domains/scope/scopedSnapshotFacts';
-import { homeDomainFailureCode } from '@/sync/api/home/homeDomainActions';
+import { createHomeDomainActionExecutorForScope, homeDomainFailureCode } from '@/sync/api/home/homeDomainActions';
+import {
+    MANAGED_IDENTITY_PROVIDER_CREATE_ACTION_ID_V1, MANAGED_IDENTITY_PROVIDER_REPLACE_SECRET_ACTION_ID_V1,
+} from '@happier-dev/protocol/identity/providersActionIdsV1';
 import { scopedHomeActionExecutor } from '@/sync/ops/actions/scopedHomeActionExecutor';
+import { prepareManagedOidcBrokerCredential } from '@/sync/ops/connectedAccounts/managedOidcBrokerAdministration';
 import { classifyHomeActionOutcome, type HomeActionFailure } from '@/sync/ops/home/homeActionOutcome';
 import { resolveApprovalSettledReadFailure, resolveIdentityAdministrationFailureRetryable } from '@/components/settings/identity/identityAdministrationFailure';
 import {
@@ -75,6 +79,8 @@ export type ManagedIdentityProviderActionResult<TValue> =
 
 export type ManagedIdentityProviderExecuteOptions<TValue> = Readonly<{
     signal?: AbortSignal;
+    localCreateAllow?: ManagedOidcProviderConfigV1['allow'];
+    currentProvider?: z.infer<typeof ManagedOidcIdentityProviderV1Schema>;
     onApprovalPending?: (registration: ActionApprovalRegistration) => void;
     onApprovalSucceeded?: (value: TValue) => void | Promise<void>;
     onApprovalFailed?: (code: string, failure?: ActionExecuteFailure) => void;
@@ -93,6 +99,12 @@ export type ManagedIdentityProviderClient = Readonly<{
     ) => Promise<ManagedIdentityProviderActionResult<ManagedIdentityProviderActionOutputMap[TActionId]>>;
 }>;
 
+export type ManagedOidcCreate = (
+    client: ManagedIdentityProviderClient,
+    input: ManagedIdentityProviderActionInputMap['identity.providers.create'],
+    options: ManagedIdentityProviderExecuteOptions<ManagedIdentityProviderActionOutput<'identity.providers.create'>>,
+) => Promise<ManagedIdentityProviderActionResult<ManagedIdentityProviderActionOutput<'identity.providers.create'>>>;
+
 export function createManagedIdentityProviderClient(scope: ServerAccountScope): ManagedIdentityProviderClient {
     const executeHomeAction = scopedHomeActionExecutor(scope);
     return Object.freeze({
@@ -105,7 +117,47 @@ export function createManagedIdentityProviderClient(scope: ServerAccountScope): 
             if (!parsedInput.success) {
                 return { kind: 'failed', failure: { code: 'invalid_parameters', retryable: false } };
             }
-            const actionResult = await executeHomeAction(actionId, parsedInput.data, {
+            // The Action owner must settle confirmation before enrolling or rotating a private credential.
+            const execute = actionId === MANAGED_IDENTITY_PROVIDER_CREATE_ACTION_ID_V1 || actionId === MANAGED_IDENTITY_PROVIDER_REPLACE_SECRET_ACTION_ID_V1
+                ? scopedHomeActionExecutor(scope, {
+                    homeDomainAction: async (args) => {
+                        const dispatch = createHomeDomainActionExecutorForScope(scope);
+                        let wireInput = args.input;
+                        try {
+                            if (args.actionId === MANAGED_IDENTITY_PROVIDER_CREATE_ACTION_ID_V1) {
+                                const local = ManagedIdentityProviderCreateInputV1Schema.parse(args.input);
+                                const { owner, config, clientSecret, displayName } = local;
+                                if (clientSecret !== undefined) {
+                                    const prepared = await prepareManagedOidcBrokerCredential({
+                                        scope, owner, config, clientSecret, signal: args.signal,
+                                    });
+                                    if (prepared) wireInput = { owner, config, displayName, ...prepared };
+                                    else if (options?.localCreateAllow) {
+                                        wireInput = { ...local, config: { ...config, allow: options.localCreateAllow } };
+                                    }
+                                }
+                            } else if (args.actionId === MANAGED_IDENTITY_PROVIDER_REPLACE_SECRET_ACTION_ID_V1) {
+                                const local = ManagedIdentityProviderSecretReplaceInputV1Schema.parse(args.input);
+                                const { owner, id, expectedRevision, clientSecret } = local;
+                                const current = options?.currentProvider?.id === id && options.currentProvider.revision === expectedRevision
+                                    ? options.currentProvider : undefined;
+                                const previous = current?.brokerCredential ? { id, credential: current.brokerCredential } : undefined;
+                                if (clientSecret !== undefined) {
+                                    const prepared = await prepareManagedOidcBrokerCredential({
+                                        scope, owner, config: previous ? current?.config : undefined, clientSecret, previous, signal: args.signal,
+                                    });
+                                    if (prepared) wireInput = { owner, id, expectedRevision, brokerCredential: prepared.brokerCredential };
+                                }
+                            }
+                        } catch (error) {
+                            const failure = parseActionExecuteFailure(error);
+                            return failure ?? { ok: false, errorCode: 'broker_operation_unavailable', error: 'broker_operation_unavailable' };
+                        }
+                        return await dispatch({ ...args, input: wireInput });
+                    },
+                })
+                : executeHomeAction;
+            const actionResult = await execute(actionId, parsedInput.data, {
                 surface: 'ui',
                 authority: 'present_user',
                 serverId: scope.serverId,

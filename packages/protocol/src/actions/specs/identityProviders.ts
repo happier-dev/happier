@@ -1,11 +1,11 @@
 import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
-import { z } from '../../zodRuntimePolicy.js';
-import { lazyZodSchema } from '../../lazyZodSchema.js';
 import {
   MANAGED_IDENTITY_PROVIDER_ACTION_IDS_V1,
   MANAGED_IDENTITY_PROVIDER_ACTION_INPUT_SCHEMAS_V1,
   MANAGED_IDENTITY_PROVIDER_ACTION_OUTPUT_SCHEMAS_V1,
   MANAGED_IDENTITY_PROVIDER_ACTION_PATHS_V1,
+  ManagedIdentityProviderCreateReviewInputV1Schema,
+  ManagedIdentityProviderSecretReplaceReviewInputV1Schema,
   type ManagedIdentityProviderActionIdV1,
 } from '../../identity/providers.js';
 import type { PreNormalizedActionSpec } from '../actionSpecs.js';
@@ -90,9 +90,9 @@ export const MANAGED_IDENTITY_PROVIDER_ACTION_SPECS: readonly PreNormalizedActio
   MANAGED_IDENTITY_PROVIDER_ACTION_IDS_V1.map((id): PreNormalizedActionSpec => {
     const metadata = METADATA[id];
     const reviewSchema = id === 'identity.providers.create'
-      ? lazyZodSchema(() => z.omit(MANAGED_IDENTITY_PROVIDER_ACTION_INPUT_SCHEMAS_V1['identity.providers.create'], { clientSecret: true }))
+      ? ManagedIdentityProviderCreateReviewInputV1Schema
       : id === 'identity.providers.secret.replace'
-        ? lazyZodSchema(() => z.omit(MANAGED_IDENTITY_PROVIDER_ACTION_INPUT_SCHEMAS_V1['identity.providers.secret.replace'], { clientSecret: true }))
+        ? ManagedIdentityProviderSecretReplaceReviewInputV1Schema
         : undefined;
     return {
       id, approval: { result: 'required' },

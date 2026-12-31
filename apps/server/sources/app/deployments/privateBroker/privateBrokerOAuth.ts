@@ -54,6 +54,7 @@ export type HostedBrokerOAuth = Readonly<{
 
 type SignInOptions = OAuthOptions & Readonly<{
     binding: JsonValue;
+    owner: BrokerScopedEntryHeaderV1['owner'];
     credentialValues: Values;
     configurationSecrets: Values;
     entryDigest: string;
@@ -67,7 +68,7 @@ export type HostedBrokerSignIn = Readonly<{
     authenticationModeIds: Readonly<Record<string, readonly string[]>>;
     begin: (input: SignInOptions & OAuthCallbackInput & Readonly<{ pkce: { method: 'S256'; challenge: string } }>) =>
         Promise<{ authorizationUrl: string; attemptCredentials: Values }>;
-    complete: (input: SignInOptions & OAuthCallbackInput & Readonly<{ code: string; pkceVerifier: string; attemptCredentials: Values }>) =>
+    complete: (input: SignInOptions & OAuthCallbackInput & Readonly<{ code: string; iss?: string; pkceVerifier: string; attemptCredentials: Values }>) =>
         Promise<BrokerSignInOutcomeV1>;
 }>;
 
@@ -118,7 +119,7 @@ export function registerBrokerOAuth(app: FastifyInstance, store: Awaited<ReturnT
         const row = permission.entry;
         if (!row.scope.owner || !row.envelope || !settings.matchesCredentialMode(row.scope, row.oauth_completed === true)
             || row.scope.homeId !== homeId || row.scope.brokerId !== brokerId || !sameBrokerOwnerV1(owner, row.scope.owner)) return;
-        return { scope: row.scope, envelope: row.envelope, entryDigest };
+        return { scope: row.scope, envelope: row.envelope, entryDigest, owner };
     }
 
     async function openSignInMode(
@@ -134,7 +135,7 @@ export function registerBrokerOAuth(app: FastifyInstance, store: Awaited<ReturnT
         const credentials = await openBrokerStoredEntrySecret(settings, scope, entry.envelope, brokerEntrySecret);
         if (!credentials) return;
         const options: SignInOptions = {
-            binding, destination: scope.destination, configurationValues: scope.settings,
+            binding, owner: entry.owner, destination: scope.destination, configurationValues: scope.settings,
             credentialValues: credentials.credentialValues, configurationSecrets: credentials.configurationValues, http, signal,
             entryDigest: entry.entryDigest,
             readRetainedResult: settings.readRetainedResult,
@@ -194,7 +195,8 @@ export function registerBrokerOAuth(app: FastifyInstance, store: Awaited<ReturnT
     }
 
     async function finishSignIn(
-        attempt: BrokerSignInAttempt, verifier: string, state: string, stateDigest: string, callbackUrl: string, code: string | undefined, signal: AbortSignal,
+        attempt: BrokerSignInAttempt, verifier: string, state: string, stateDigest: string, callbackUrl: string,
+        code: string | undefined, iss: string | undefined, signal: AbortSignal,
     ) {
         const entry = await readSignInEntry(attempt.admission);
         if (!entry) return brokerFailure('broker_credential_withdrawn');
@@ -208,7 +210,8 @@ export function registerBrokerOAuth(app: FastifyInstance, store: Awaited<ReturnT
             const provider = await openSignInMode(entry, attempt.admission.actionId, fixed.binding, signal);
             if (!staged || !provider) return brokerUnavailable();
             const outcome = await provider.mode.complete({
-                ...provider.options, code, state, callbackUrl, pkceVerifier: staged.verifier, attemptCredentials: staged.attemptCredentials,
+                ...provider.options, code, state, callbackUrl, pkceVerifier: staged.verifier,
+                attemptCredentials: staged.attemptCredentials, ...(iss === undefined ? {} : { iss }),
             });
             return { ok: true as const, ...BrokerSignInOutcomeV1Schema.parse(outcome) };
         } catch (error) {
@@ -229,7 +232,8 @@ export function registerBrokerOAuth(app: FastifyInstance, store: Awaited<ReturnT
         if (!attempt) return reply.redirect(appCallbackUrl, 303);
         if (attempt.sign_in) {
             const signIn = attempt.sign_in;
-            const result = await finishSignIn(signIn, attempt.verifier, answer.state, stateDigest, callbackUrl, answer.code || undefined, createRequestAbortSignal(reply));
+            const result = await finishSignIn(signIn, attempt.verifier, answer.state, stateDigest, callbackUrl,
+                answer.code || undefined, answer.iss, createRequestAbortSignal(reply));
             const envelope = await sealBrokerEntrySecret(key, signInResultContext(signIn.attemptDigest), result);
             await store.settleSignInOAuth(signIn.attemptDigest, envelope, Date.now());
             return reply.redirect(formatBrokerSignInReturnV1(signIn.returnUrl, signIn.attemptDigest), 303);

@@ -2,6 +2,7 @@ import { PluginError } from '@happier-dev/cli-common/plugins/errors';
 import type { HttpService } from '@happier-dev/cli-common/plugins/http';
 import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contributionIdentity';
 import type { BrokerEntryHeaderV1, BrokerPressV1 } from '@happier-dev/protocol/broker/brokerJobV1';
+import { OIDC_BROKER_PLUGIN_ID } from '@happier-dev/protocol/identity/oidcBrokerV1';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 
 import type { BrokerHostedOperation, HostedBrokerContribution } from '@/app/deployments/privateBroker/privateBrokerJobs';
@@ -63,6 +64,11 @@ export function createHostedBrokerProviderFetch(http: Pick<HttpService, 'request
 type CredentialMode = Pick<BrokerEntryHeaderV1, 'ref' | 'authenticationModeId'>;
 const bundled: Readonly<Record<string, Declaration>> = {
     ...hostedBrokerPluginImports,
+    [OIDC_BROKER_PLUGIN_ID]: {
+        actions: {},
+        oauth: {},
+        load: () => import('@/app/oauth/providers/oidc/oidcHostedBroker'),
+    },
     [GITHUB_MANAGED_APP_BROKER_PLUGIN_ID]: {
         actions: GITHUB_MANAGED_APP_BROKER_OPERATIONS,
         oauth: GITHUB_MANAGED_APP_BROKER_OAUTH,

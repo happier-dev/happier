@@ -1,5 +1,5 @@
 import type { AuthProviderId } from '@happier-dev/protocol/auth/providers';
-import { normalizeOidcAllowRules } from "@/app/auth/providers/oidc/oidcProviderConfig";
+import { normalizeOidcAllowRules } from "@happier-dev/protocol/identity/providers";
 import { managedGitHubAppUserAuthorizationCallbackUrl } from "@/app/integrations/github/githubManagedAppManifest";
 import { oauthCallbackUrl } from "@/app/oauth/oauthCallbackUrl";
 import type {

@@ -241,11 +241,13 @@ function matchesCredentialMode(readOAuth: ReadOAuthMode, scope: Parameters<ReadO
     return readOAuth(scope) === hasCompletion;
 }
 
+export const brokerProviderNetworkPolicy = { address: { kind: 'publicOnly' }, allowedPorts: 'any', allowLoopbackHttp: false } as const;
+
 export function registerPrivateBrokerJobRoutes(
     app: FastifyInstance, store: Awaited<ReturnType<typeof connectPrivateBrokerStore>>, settings: BrokerJobSettings,
 ) {
     const outbound = createOutboundFetch({
-        policy: { address: { kind: 'publicOnly' }, allowedPorts: 'any', allowLoopbackHttp: false },
+        policy: brokerProviderNetworkPolicy,
         streamBody: true,
         fetchAtBoundary: settings.fetchProvider,
         resolveAddresses: settings.resolveProviderAddresses,

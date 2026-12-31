@@ -9,6 +9,7 @@ import { TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes
 import { findTestInstanceByTypeContainingText } from '@/dev/testkit/render/renderScreen';
 import { createDeferred, renderScreen, standardCleanup } from '@/dev/testkit';
 import { reactNativeWebAppState } from '@/dev/testkit/mocks/reactNative';
+import { managedIdentityProviderFixture } from '@/dev/testkit/fixtures/homeGovernanceFixtures';
 import { teamCapabilitiesFixture, teamSummaryFixture, teamIdentityConnectionFixture } from '@/dev/testkit/fixtures/teamFixtures';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
@@ -129,6 +130,50 @@ describe('IdentityConnectionDetailScreen test return', () => {
         await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('homeGovernance.forbiddenBody')));
         expect(screen.findByTestId('identity-connection-retry')).toBeNull();
         expect(screen.findByTestId('identity-connection-sign-in')).toBeNull();
+    });
+
+    it('shows signed Team rules and keeps both resources unchanged when a rule change requires the secret', async () => {
+        const owner = { kind: 'team' as const, teamId: 'team-1' };
+        const fixture = managedIdentityProviderFixture({ owner });
+        if (fixture.kind !== 'oidc') throw new Error('Expected the Team OpenID fixture');
+        const allow = {
+            usersAllowlist: ['member'], emailDomains: ['example.test'], groupsAny: ['platform'], groupsAll: ['employees'],
+        };
+        connection = teamIdentityConnectionFixture({
+            provider: { id: fixture.id, kind: 'oidc', displayName: fixture.displayName },
+            allowedActions: ['teams.identity.connections.settings.update'],
+            settings: { v: 1, kind: 'oidc', allowedUsers: [], allowedEmailDomains: ['legacy.test'], groupsAny: [], groupsAll: [] },
+        });
+        serveConnection();
+        const digest = 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
+        const provider = {
+            ...fixture, revision: 6, config: { ...fixture.config, allow },
+            brokerCredential: {
+                v: 1, homeId: 'home-id', brokerId: 'private-id', owner, entryDigest: digest,
+                permission: { permissionId: '2ea589ea-5c45-47c7-ab55-22107e42d441', permissionDigest: digest },
+                callbackUrl: 'https://private.example/v1/broker/oauth/callback',
+                returnUrl: 'https://home.example/oauth/' + fixture.id + '/callback',
+            },
+        };
+        answer('identity.providers.list', { items: [provider], unreadableCount: 0 });
+        const providerUpdate = path('identity.providers.update');
+        harness.answer(serverId, providerUpdate, { status: 409, body: { error: 'identity_provider_credential_required' } });
+        const screen = await renderDetail();
+        await waitForHomeGovernance(() => expect(screen.findByTestId('identity-settings-allowed-domains')?.props.value).toBe('example.test'));
+        expect(screen.findByTestId('identity-settings-allowed-users')?.props.value).toBe('member');
+        expect(screen.findByTestId('identity-settings-groups-any')?.props.value).toBe('platform');
+        expect(screen.findByTestId('identity-settings-groups-all')?.props.value).toBe('employees');
+        await act(async () => screen.changeTextByTestId('identity-settings-allowed-domains', 'other.test'));
+        await screen.pressByTestIdAsync('identity-settings-save');
+        expect(harness.requestsFor(providerUpdate).map(request => request.input)).toEqual([
+            { id: provider.id, owner, expectedRevision: provider.revision, config: { ...provider.config, allow: { ...allow, emailDomains: ['other.test'] } } },
+        ]);
+        expect(harness.requestsFor(updatePath)).toHaveLength(0);
+        await waitForHomeGovernance(() => {
+            expect(screen.findByTestId('identity-connection-failure')).not.toBeNull();
+            expect(screen.getTextContent()).toContain(t('identityAdministration.secretRequired'));
+        });
+        expect(screen.findByTestId('identity-settings-allowed-domains')?.props.value).toBe('other.test');
     });
 
     it('keeps both saved OIDC group lists when editing an allowed user', async () => {

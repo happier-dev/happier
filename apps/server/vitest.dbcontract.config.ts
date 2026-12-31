@@ -27,6 +27,7 @@ export default defineConfig({
             "sources/startServer.s3Availability.integration.spec.ts",
             "sources/app/api/routes/account/accountRoutes.profile.core.integration.spec.ts",
             "sources/app/api/routes/auth/authRoutes.accountSignIns.integration.spec.ts",
+            "sources/app/api/routes/home/homeManagedIdentityProviderRoutes.integration.spec.ts",
             "sources/app/api/routes/auth/authRoutes.mtlsSignedInMapping.feat.auth.mtls.integration.spec.ts",
             "sources/app/teams/directory/directoryProjectionRepository.sqlCost.sqlite.integration.spec.ts",
             "scripts/**/*.dbcontract.spec.ts",

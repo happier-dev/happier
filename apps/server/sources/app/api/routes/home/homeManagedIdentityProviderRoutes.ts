@@ -8,6 +8,7 @@ import { z } from "zod/mini";
 
 import { homeDomainActionPathForMethod } from "@/app/api/routes/actions/homeDomainActionRoute";
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
+import { createRequestAbortSignal } from "@/app/api/utils/createRequestAbortSignal";
 import {
     createHomeManagedOidcProvider,
     consumeHomeManagedIdentityProviderTest,
@@ -56,7 +57,9 @@ function projectProvider(
     teamConsumers: readonly ManagedIdentityProviderTeamConsumerV1[],
     publicServerUrl: string | undefined,
 ): ManagedIdentityProviderV1 {
-    const callbackUrl = identityProviderCallbackUrl(publicServerUrl, instance);
+    const callbackUrl = instance.config.kind === "oidc" && instance.config.brokerCredential
+        ? instance.config.brokerCredential.callbackUrl
+        : identityProviderCallbackUrl(publicServerUrl, instance);
     const common = {
         v: 1 as const,
         ...(callbackUrl ? { callbackUrl } : {}),
@@ -92,10 +95,12 @@ function projectProvider(
     if (instance.kind !== "oidc" || instance.config.kind !== "oidc") {
         throw new Error("identity_provider_unreadable");
     }
+    const { brokerCredential, ...config } = instance.config;
     return {
         ...common,
         kind: "oidc" as const,
-        config: instance.config,
+        config,
+        ...(brokerCredential ? { brokerCredential } : {}),
         secret: {
             configured: secretHealth === "configured",
             health: secretHealth === "not_configured" ? "missing" as const : secretHealth,
@@ -217,11 +222,13 @@ async function mutationError(result: Readonly<{ status: string; instance?: Ident
                         ? "identity_provider_issuer_immutable"
                         : result.status === "in_use"
                             ? "identity_provider_in_use"
-                        : result.status === "provider_unavailable"
-                            ? "identity_provider_disabled"
-                            : result.status === "validation_failed" && "error" in result
-                                ? validationError(result.error)
-                                : "identity_provider_invalid";
+                            : result.status === "credential_required"
+                                ? "identity_provider_credential_required"
+                                : result.status === "provider_unavailable"
+                                    ? "identity_provider_disabled"
+                                    : result.status === "validation_failed" && "error" in result
+                                        ? validationError(result.error)
+                                        : "identity_provider_invalid";
     return {
         code,
         status: errorStatus(code),
@@ -290,7 +297,9 @@ export function registerHomeManagedIdentityProviderRoutes(app: Fastify): void {
                 owner: request.body.owner,
                 displayName: request.body.displayName,
                 config,
-                clientSecret: request.body.clientSecret,
+                ...(request.body.id === undefined ? {} : { brokerProviderId: request.body.id }),
+                ...(request.body.clientSecret === undefined ? {} : { clientSecret: request.body.clientSecret }),
+                ...(request.body.brokerCredential === undefined ? {} : { brokerCredential: request.body.brokerCredential }),
                 ...readTeamOperationAuthenticationFromRequest(request),
             });
             if (result.status !== "created") {
@@ -349,7 +358,8 @@ export function registerHomeManagedIdentityProviderRoutes(app: Fastify): void {
                 owner: request.body.owner,
                 id: request.body.id,
                 expectedRevision: request.body.expectedRevision,
-                clientSecret: request.body.clientSecret,
+                ...(request.body.clientSecret === undefined ? {} : { clientSecret: request.body.clientSecret }),
+                ...(request.body.brokerCredential === undefined ? {} : { brokerCredential: request.body.brokerCredential }),
                 ...readTeamOperationAuthenticationFromRequest(request),
             });
             if (result.status !== "applied") {
@@ -549,6 +559,7 @@ export function registerHomeManagedIdentityProviderRoutes(app: Fastify): void {
                 owner: request.body.owner,
                 id: request.body.id,
                 expectedRevision: request.body.expectedRevision,
+                signal: createRequestAbortSignal(reply),
                 ...readTeamOperationAuthenticationFromRequest(request),
             });
             if (result.status !== "deleted") {

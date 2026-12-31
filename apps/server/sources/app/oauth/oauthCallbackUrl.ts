@@ -1,7 +1,8 @@
-import { buildPublicHomeUrl } from '@/app/serverUrls/effectiveServerUrls';
+import {
+  HOME_OAUTH_CALLBACK_ROUTE_V1, resolveHomeOAuthCallbackUrlV1,
+} from '@happier-dev/protocol/connect/oauthAuthorizationResponse';
 
-/** The route every OAuth provider's browser redirect returns to on this Home. */
-export const OAUTH_CALLBACK_ROUTE = '/v1/oauth/:provider/callback';
+export const OAUTH_CALLBACK_ROUTE = HOME_OAUTH_CALLBACK_ROUTE_V1;
 
 /**
  * The address `OAUTH_CALLBACK_ROUTE` answers at for one provider: what an administrator registers at
@@ -12,5 +13,5 @@ export function oauthCallbackUrl(
   publicServerUrl: string,
   providerId: string,
 ): string {
-  return buildPublicHomeUrl(publicServerUrl, OAUTH_CALLBACK_ROUTE.replace(':provider', providerId)).href;
+  return resolveHomeOAuthCallbackUrlV1(publicServerUrl, providerId);
 }

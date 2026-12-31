@@ -22,7 +22,7 @@ import { TeamSection } from '../TeamSection';
 import { teamIdentityConnectionPath } from '../teamsRoutes';
 import { createIdentityAdministrationClient } from './identityAdministrationClient';
 import { teamGitHubAppSurface } from './TeamGitHubAppScreens';
-import { connectionSettingsFromDraft, type OidcConnectionSettingsDraft } from './teamIdentitySetup';
+import { teamOidcSetupSubmit, type OidcConnectionSettingsDraft } from './teamIdentitySetup';
 import { IdentityWorkosSetupContent } from './IdentityWorkosSetupContent';
 
 const EMPTY_CONNECTION_SETTINGS: OidcConnectionSettingsDraft = Object.freeze({
@@ -53,17 +53,15 @@ const OidcSetupContent = React.memo(function OidcSetupContent(props: Readonly<{
         setConnectionSettings((current) => ({ ...current, [key]: value }));
         setConnectionSettingsDirty(true);
     }, []);
+    const { createProvider, connectProvider } = React.useMemo(
+        () => teamOidcSetupSubmit(identityClient, props.address.teamId, connectionSettings),
+        [connectionSettings, identityClient, props.address.teamId],
+    );
     const onSaved = React.useCallback(async (provider: ManagedIdentityProviderV1, callbacks: ManagedIdentityProviderSaveCallbacks) => {
         const openConnection = (connectionId: string) => callbacks.leave(
             () => router.replace(teamIdentityConnectionPath(props.address, connectionId)),
         );
-        const connection = await identityClient.execute('teams.identity.connections.create', {
-            v: 1,
-            teamId: props.address.teamId,
-            providerInstanceId: provider.id,
-            externalReference: { v: 1, kind: 'oidc' },
-            settings: connectionSettingsFromDraft(connectionSettings),
-        }, {
+        const connection = await connectProvider(provider, {
             onApprovalSucceeded: (value) => openConnection(value.connection.id),
             onApprovalFailed: callbacks.onApprovalFailed,
         });
@@ -74,22 +72,26 @@ const OidcSetupContent = React.memo(function OidcSetupContent(props: Readonly<{
         }
         openConnection(connection.value.connection.id);
         return { kind: 'completed' } as const;
-    }, [connectionSettings, identityClient, props.address, router]);
+    }, [connectProvider, props.address, router]);
 
     return <>
         <ManagedOidcProviderEditorContent
             scope={props.scope}
             owner={{ kind: 'team', teamId: props.address.teamId }}
             mutationsAvailable={props.mutationsAvailable}
+            createProvider={createProvider}
             additionalDirty={connectionSettingsDirty}
             testIdPrefix="team-oidc"
             saveTestId="team-oidc-create"
-            additionalFields={(editable) => <ItemGroup title={t('teams.authentication.detail.restrictions')}>
-                <Item title={t('teams.authentication.detail.allowedUsers')} accessoryLayout="stacked" showChevron={false} rightElement={<FieldTextInput testID="team-oidc-allowed-users" accessibilityLabel={t('teams.authentication.detail.allowedUsers')} value={connectionSettings.allowedUsers} editable={editable} multiline onChangeText={(value) => updateConnectionSettings('allowedUsers', value)} />} />
-                <Item title={t('teams.authentication.detail.allowedDomains')} accessoryLayout="stacked" showChevron={false} rightElement={<FieldTextInput testID="team-oidc-allowed-domains" accessibilityLabel={t('teams.authentication.detail.allowedDomains')} value={connectionSettings.allowedEmailDomains} editable={editable} multiline autoCapitalize="none" onChangeText={(value) => updateConnectionSettings('allowedEmailDomains', value)} />} />
-                <Item title={t('identityAdministration.groupsAny')} subtitle={t('identityAdministration.allowRulesHint')} accessoryLayout="stacked" showChevron={false} rightElement={<FieldTextInput testID="team-oidc-groups-any" accessibilityLabel={t('identityAdministration.groupsAny')} value={connectionSettings.groupsAny} editable={editable} multiline onChangeText={(value) => updateConnectionSettings('groupsAny', value)} />} />
-                <Item title={t('identityAdministration.groupsAll')} subtitle={t('identityAdministration.allowRulesHint')} accessoryLayout="stacked" showChevron={false} rightElement={<FieldTextInput testID="team-oidc-groups-all" accessibilityLabel={t('identityAdministration.groupsAll')} value={connectionSettings.groupsAll} editable={editable} multiline onChangeText={(value) => updateConnectionSettings('groupsAll', value)} />} />
-            </ItemGroup>}
+            additionalFields={(canEdit, created) => {
+                const editable = canEdit && !(created?.kind === 'oidc' && created.brokerCredential);
+                return <ItemGroup title={t('teams.authentication.detail.restrictions')}>
+                    <Item title={t('teams.authentication.detail.allowedUsers')} accessoryLayout="stacked" showChevron={false} rightElement={<FieldTextInput testID="team-oidc-allowed-users" accessibilityLabel={t('teams.authentication.detail.allowedUsers')} value={connectionSettings.allowedUsers} editable={editable} multiline onChangeText={(value) => updateConnectionSettings('allowedUsers', value)} />} />
+                    <Item title={t('teams.authentication.detail.allowedDomains')} accessoryLayout="stacked" showChevron={false} rightElement={<FieldTextInput testID="team-oidc-allowed-domains" accessibilityLabel={t('teams.authentication.detail.allowedDomains')} value={connectionSettings.allowedEmailDomains} editable={editable} multiline autoCapitalize="none" onChangeText={(value) => updateConnectionSettings('allowedEmailDomains', value)} />} />
+                    <Item title={t('identityAdministration.groupsAny')} subtitle={t('identityAdministration.allowRulesHint')} accessoryLayout="stacked" showChevron={false} rightElement={<FieldTextInput testID="team-oidc-groups-any" accessibilityLabel={t('identityAdministration.groupsAny')} value={connectionSettings.groupsAny} editable={editable} multiline onChangeText={(value) => updateConnectionSettings('groupsAny', value)} />} />
+                    <Item title={t('identityAdministration.groupsAll')} subtitle={t('identityAdministration.allowRulesHint')} accessoryLayout="stacked" showChevron={false} rightElement={<FieldTextInput testID="team-oidc-groups-all" accessibilityLabel={t('identityAdministration.groupsAll')} value={connectionSettings.groupsAll} editable={editable} multiline onChangeText={(value) => updateConnectionSettings('groupsAll', value)} />} />
+                </ItemGroup>;
+            }}
             onSaved={onSaved}
             onApprovalPending={props.requestApproval}
         />

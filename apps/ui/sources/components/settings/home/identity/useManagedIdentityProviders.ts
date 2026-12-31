@@ -36,13 +36,14 @@ export function useManagedIdentityProviders(
     owner: ManagedIdentityProviderOwnerV1 = { kind: 'home' },
     onApprovalPending?: (registration: ActionApprovalRegistration) => void,
     requiredProviderId?: string,
+    enabled = true,
 ): Readonly<{
     state: ManagedIdentityProviderState;
     refresh: () => void;
 }> {
     const client = useManagedIdentityProviderClient(scope);
     const ownerTeamId = owner.kind === 'team' ? owner.teamId : null;
-    const { queryKey, binding, resolving } = useManagedIdentityObservationTarget(scope, ownerTeamId);
+    const { queryKey, binding, resolving } = useManagedIdentityObservationTarget(scope, ownerTeamId, enabled);
     const [observation, setObservation] = React.useState(() => ({
         queryKey, binding,
         state: retainedState(binding ? managedIdentityProviderObservations.get(queryKey) : undefined),
@@ -66,7 +67,7 @@ export function useManagedIdentityProviders(
     const refresh = React.useCallback(() => setGeneration((value) => value + 1), []);
 
     React.useEffect(() => {
-        if (resolving) return;
+        if (!enabled || resolving) return;
         const controller = new AbortController();
         const stored = binding ? managedIdentityProviderObservations.get(queryKey) : undefined;
         setObservation(current => ({
@@ -94,9 +95,9 @@ export function useManagedIdentityProviders(
             }));
         });
         return () => controller.abort();
-    }, [binding, client, generation, ownerTeamId, queryKey, resolving]);
+    }, [binding, client, enabled, generation, ownerTeamId, queryKey, resolving]);
 
-    useManagedIdentityWake(scope.serverId, ownerTeamId, refresh);
+    useManagedIdentityWake(scope.serverId, ownerTeamId, refresh, enabled);
 
     return React.useMemo(() => ({ state, refresh }), [refresh, state]);
 }

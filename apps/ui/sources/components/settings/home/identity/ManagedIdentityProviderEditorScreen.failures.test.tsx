@@ -122,7 +122,7 @@ describe('managed provider failures through the real Action client', () => {
     it('covers all managed provider refusals the validation route can emit', () => {
         // These codes belong to provider update and removal. Validation can
         // emit every other managed-provider code through its declared boundary.
-        const lifecycleOnly = new Set(['identity_provider_issuer_immutable', 'identity_provider_in_use']);
+        const lifecycleOnly = new Set(['identity_provider_issuer_immutable', 'identity_provider_credential_required', 'identity_provider_in_use']);
         expect(new Set([
             ...settledValidationRefusals.map(refusal => refusal.code),
             validationConflict,
