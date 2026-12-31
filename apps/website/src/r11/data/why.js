@@ -218,7 +218,7 @@ export default {
         ['A worktree each', 'A folder, a branch and ports of its own. At the end the branches come together.'],
         ['A sandbox each', 'You read what comes back before it reaches your files.'],
         ['Good for you if', 'you have a strong opinion about this, or none: a lead can choose for its helpers.'],
-      ])}${more([['/features/parallel-agents', 'How close together should they work?'], ['/features/projects#worktrees', 'A worktree for every agent']])}`, bikes.mount, { bleed: true }),
+      ])}${more([['/features/parallel-agents', 'One folder, or one each?'], ['/features/projects#worktrees', 'A worktree for every agent']])}`, bikes.mount, { bleed: true }),
 
     reason('sandboxes', 'Your laptop, a sandbox, a server, the cloud. All at&nbsp;once.', 'You don’t pick one forever. Run everyday work directly on your laptop, isolate a risky refactor in a sandbox on your own machine or server, offload heavy tests to a dedicated team cloud VM, and spin up an ephemeral cloud sandbox for an overnight issue. All four in the same workspace.',
       `${computeTopologyHTML({ id: 'why-ctp', initial: 'laptop' })}${more([['/features/machines', `Compare all ${PROVIDER_COUNT} machine and sandbox provisioners`]])}`, (el) => mountComputeTopology(el)),

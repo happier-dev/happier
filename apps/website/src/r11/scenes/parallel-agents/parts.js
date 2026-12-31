@@ -13,11 +13,20 @@ export const head = (id, more = '') => `<svg class="pa-h" viewBox="0 0 100 74" a
 /** The whole agent, 100 by 130, its feet on the bottom edge. */
 export const bot = (id, more = '') => `<svg class="pa-r" viewBox="0 0 100 130" aria-hidden="true"><path class="pa-r__l" d="M40 104v18" stroke="#2c2f45" stroke-width="12" stroke-linecap="round"/><path class="pa-r__l pa-r__l--2" d="M60 104v18" stroke="#2c2f45" stroke-width="12" stroke-linecap="round"/><path d="M50 14V5" stroke="#2c2f45" stroke-width="3"/><circle cx="50" cy="5" r="4.500" fill="${coat(id)}"/><rect x="25" y="62" width="50" height="50" rx="14" fill="${coat(id)}"/><rect x="43" y="56" width="14" height="9" fill="#2c2f45"/><rect x="19" y="12" width="62" height="47" rx="15" fill="${coat(id)}"/><rect x="25" y="17.500" width="50" height="36" rx="10" fill="#1a1c2e"/>${sign(id, 37, 22.5, 26, LOOK[id][1])}<g class="pa-r__a"><path d="M27 72q-12 8-10 22" fill="none" stroke="${coat(id)}" stroke-width="9" stroke-linecap="round"/><circle cx="17" cy="95" r="6" fill="#2c2f45"/></g><g class="pa-r__a pa-r__a--2"><path d="M73 72q12 8 10 22" fill="none" stroke="${coat(id)}" stroke-width="9" stroke-linecap="round"/><circle cx="83" cy="95" r="6" fill="#2c2f45"/></g>${more}</svg>`;
 
+/** Hundreds of them: each maker's agent is drawn once (SYMBOLS, in the opening) and used again. A crowd is one picture that is painted once and only leans,
+ *  so two hundred cost no more than one. `spots` are [x, feet, width, agent]; x and feet are measured in the stage. */
+const KINDS = Object.keys(LOOK);
+export const SYMBOLS = `<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>${KINDS.map((id) => `<symbol id="pa-one-${id}" viewBox="0 0 100 130" overflow="visible">${bot(id).replace(/^<svg[^>]*>|<\/svg>$/g, '')}</symbol>`).join('')}</defs></svg>`;
+export const kind = (n) => TEN[(n * 7 + Math.floor(n / 10) * 3) % 10];
+export const many = (spots) => spots.map(([x, y, w, id]) => `<use href="#pa-one-${id}" x="${(x - w / 2).toFixed(1)}" y="${(y - w * 1.3).toFixed(1)}" width="${w}" height="${(w * 1.3).toFixed(1)}"/>`).join('');
+
 /** A stage `h` high. `back` and `front` are drawn from x -1300 to 1300, `html` stands between them at the same places. */
 const draw = (h, inner, cls) => `<svg class="${cls}" viewBox="-1300 0 2600 ${h}" aria-hidden="true">${inner}</svg>`;
 export const stage = (h, back, html = '', front = '') => `<div class="pa-s" style="--h:${h}"><div class="pa-w">${draw(h, back, 'pa-v')}${html}${front ? draw(h, front, 'pa-v pa-v--f') : ''}</div></div>`;
 /** Something that stands at (x, y), its feet in the middle below, `w` wide. */
 export const put = (cls, x, y, w, inner, more = '') => `<i class="pa-p ${cls}" style="left:${x - w / 2}px;bottom:calc(var(--h) * 1px - ${y}px);width:${w}px"${more}>${inner}</i>`;
+/** The same thing, already moved to where it stands without a script. */
+export const moved = (html, css) => html.replace('style="', `style="${css};`);
 /** Something said at (x, y), the tip of the bubble. */
 export const quote = (cls, x, y, text, right = false) => `<p class="pa-q ${cls}" style="${right ? `right:${-x}px` : `left:${x}px`};bottom:calc(var(--h) * 1px - ${y}px)"${right ? ' data-r' : ''}>${text}</p>`;
 export const keys = (label, list, at = 0) => `<div class="pa-k" role="group" aria-label="${label}">${list.map((x, i) => `<button type="button" aria-pressed="${i === at}">${x}</button>`).join('')}</div>`;

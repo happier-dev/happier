@@ -91,7 +91,7 @@ export default {
         ['Developed in Switzerland', 'The people who build Happier work there, and Swiss law applies to its terms. The servers of Happier Cloud run in the European Union.'],
         ['End-to-end encrypted', 'On an encrypted Account your sessions are locked on your device. Happier Cloud and a relay of your own work that way by default.'],
         ['Post-quantum ready', 'New Session keys have post-quantum-ready encryption. <a href="#post-quantum-covered">What it covers, and what it doesn’t</a>.'],
-        ['Or a bunker of your own', 'A Personal Home keeps everything on your own computer, unencrypted there so that search works. <a href="/features/self-hosting">How to run one</a>.'],
+        ['Or a bunker of your own', 'A Personal Home stores your data unencrypted on its own computer, so that search works there. <a href="/features/self-hosting">How to run one</a>.'],
       ])}`,
       mount: swissMount,
       bleed: true,
@@ -141,6 +141,8 @@ export default {
       html: `${TABLE}${facts([
         ['Existing Session keys', 'See the <a href="#architecture">storage policy</a> for what ordinary upgrades mean for existing Session keys and earlier key wraps.'],
         ['Who can read the content.', 'The computer that runs your agent can read what you send it for that work. Hosted services you turn on can process the data they receive, including Happier Voice and Always-On inbound payloads.'],
+        ['From 0.2 to 0.3', 'An Account that comes from 0.2 is covered once it has finished its encryption upgrade. Then the keys of your other encrypted items are, too.'],
+        ['What a Home still sees', 'Who shares with whom, and when. No lock on a key hides that. <a href="#what-we-see">What else we see</a>.'],
         ['Plaintext stays plaintext', 'When a Home stores Sessions in plaintext mode, its server can read them. No lock on a key changes that.'],
       ])}`,
     },

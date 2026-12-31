@@ -1,20 +1,28 @@
 // Parallel agents (/features/parallel-agents): choose how your agents share the code, and let other computers do the heavy work. A live scene opens each
-// chapter (../scenes/parallel-agents): a laptop that takes off, ten in a bed, a lift that beeps, four pens on one ruler, a snowman with two hats, a dog
-// and four doors, and twice the app itself (a session, the Workers page).
+// chapter (../scenes/parallel-agents): a laptop that takes off, too many cooks, a lift that beeps, four pens on one ruler, a snowman with two hats, a dog
+// and four doors, a luggage belt, a gym, fairy lights, escalators, a hotel's key board, and three times the app itself (a session, Workers, Work).
 // Truth: .project/plans/2026-12-27-agents-at-work/07-start-with-the-right-setup.md (U1 to U3, U7), .project/plans/teams-lane-12/30 and 31 (workers),
 // projectWorkersTranslations.shared.ts (the app's words), docs organize/projects-and-worktrees and sessions/session-handoff (sync and conflicts).
+// Work and its number at once: SessionWorkComputersLine, useWorkLimit; one cause, one repair: workFailureCause, WorkFailureCards; one take, one holder:
+// todoActionOperationsV1 (task_claimed); Run at most, Accept new work: projectWorkersTranslations; pausing and stopping: stepInTranslations, stayInCharge.
 // What the page may say: a script goes away by its name, other commands only where that is allowed, and nothing an agent types is rerouted; output comes
 // back, files stay where they were made; a run that is lost isn't started again by itself; all busy means a line, a cloud computer starts when no other
 // one can take it. Pools and sandboxes belong to Machines, folders on a server to Remote workspaces, worktrees and ports to Projects.
 import { facts } from '../scenes/markup.js';
-import * as bed from '../scenes/parallel-agents/bed.js';
+import * as belt from '../scenes/parallel-agents/belt.js';
+import * as board from '../scenes/parallel-agents/board.js';
+import * as bulbs from '../scenes/parallel-agents/bulbs.js';
+import * as cooks from '../scenes/parallel-agents/cooks.js';
 import * as dogs from '../scenes/parallel-agents/dogs.js';
+import * as gym from '../scenes/parallel-agents/gym.js';
 import * as jet from '../scenes/parallel-agents/jet.js';
+import * as keyboard from '../scenes/parallel-agents/keyboard.js';
 import * as lift from '../scenes/parallel-agents/lift.js';
 import * as pens from '../scenes/parallel-agents/pens.js';
 import * as run from '../scenes/parallel-agents/run.js';
 import * as settings from '../scenes/parallel-agents/settings.js';
 import * as snowman from '../scenes/parallel-agents/snowman.js';
+import * as stairs from '../scenes/parallel-agents/stairs.js';
 
 const more = (...links) => `<p class="ed-more">${links.map(([href, label]) => `<a href="${href}">${label} →</a>`).join('')}</p>`;
 /** A scene, what else is true about it, and where to read on. */
@@ -52,8 +60,8 @@ export default {
 
   hero: {
     layout: 'center',
-    title: 'Ten agents at work.<br>Not a sound from your laptop.',
-    lede: 'Let them share one folder, or give each a worktree or a sandbox of its own. The tests and builds run on your other&nbsp;computers.',
+    title: 'Two hundred agents at work.<br>Not a sound from your laptop.',
+    lede: 'Spread them over your computers, in one folder, in worktrees or in sandboxes. Their tests and builds go to whoever has&nbsp;room.',
     scene: jet.html,
     mount: jet.mount,
   },
@@ -61,9 +69,9 @@ export default {
   sections: [
     {
       id: 'choose',
-      title: 'How close together<br>should they work?',
+      title: 'Too many cooks?<br>Give them a pot each.',
       lede: 'All in one folder, each in a Git worktree, or each in a sandbox of its own. You choose, for every&nbsp;job.',
-      ...scene(bed, [
+      ...scene(cooks, [
         ['One folder', 'Everybody sees every change at once, and there is nothing to merge. Good when they talk to each other. Not so good when two want the same file.'],
         ['A worktree each', 'A folder and a branch of its own, with its own ports. Nobody types over anybody. At the end the branches have to come together.'],
         ['A sandbox or a computer each', 'What breaks in there stays in there. It takes a moment to start, and you read what comes back before it reaches your files.'],
@@ -71,12 +79,23 @@ export default {
       ], ['#which-way', 'Which way suits you?'], ['/features/projects#worktrees', 'How worktrees work'], ['/features/machines#isolation', 'What a sandbox keeps in']),
     },
     {
+      id: 'one-each',
+      title: 'Two hands on<br>the same suitcase?',
+      lede: 'With hundreds of agents, two of them pick the same work sooner or later. So put it in a list of tasks. Whoever takes one has it, and the others see that it’s&nbsp;gone.',
+      ...scene(belt, [
+        ['One takes it', 'If two reach for a task in the same moment, one gets it. The other is told that somebody works on it, and nothing starts twice.'],
+        ['Only what can start', 'A task that waits for another one isn’t offered. As soon as that one is done, it is.'],
+        ['The name stays on it', 'You see who has which task, and when it came back. If somebody can’t go on, give it to the next.'],
+        ['No list? No problem', 'A lead splits the job itself and gives each helper a part of its own.'],
+      ], ['/features/tasks', 'One page for a hundred tasks'], ['/features/agent-swarms', 'How a lead shares out the work']),
+    },
+    {
       id: 'heavy',
       title: 'The agents stay.<br>The heavy work goes.',
       lede: 'In one folder all goes well until everybody runs the tests. So they go on editing here, and the heavy commands go to computers that can carry&nbsp;them.',
       ...scene(lift, [
-        ['Editing is light', 'Ten agents that read and write files hardly bother a laptop. Ten test runs take every processor it has.'],
-        ['The folder stays where it is', 'All ten keep working in it, and nobody has to merge anything. What travels is a copy of the files.'],
+        ['Editing is light', 'Agents that read and write files hardly bother a processor. Their test runs take every one there is, and with a hundred agents somebody is always testing.'],
+        ['The folder stays where it is', 'Everybody keeps working in it, and nobody has to merge anything. What travels is a copy of the files.'],
         ['What comes back', 'Every line it prints, while it runs, and whether it passed. The files a build makes stay where it ran.'],
         ['Not too many at once', 'Say how many runs a computer takes at the same time. The others wait there, in order.'],
       ], ['#goes-and-stays', 'What goes, what stays'], ['/features/remote-workspaces#pool-at-work', 'Watch a pool at work']),
@@ -115,6 +134,17 @@ export default {
       ], ['/features/machines#pools', 'Machine Pools'], ['/features/agent-swarms#room', 'The same for agents: as many as fit']),
     },
     {
+      id: 'in-line',
+      title: 'A hundred test runs.<br>Everybody gets a turn.',
+      lede: 'Say how many runs each computer takes at the same time. The next ones wait there, in the order they came, and begin by&nbsp;themselves.',
+      ...scene(gym, [
+        ['Two on the old one', '“Run at most” is a number on each computer. The big one can stay without a limit.'],
+        ['In order', 'First come, first served. Every run shows whether it is waiting, copying, starting or running.'],
+        ['No more today', 'Switch off “Accept new work”, and what it has begun is finished. The next runs go to your other computers.'],
+        ['Changed your mind?', 'Take a run out of the line before it begins, or stop one that is running.'],
+      ], ['/features/machines#pools', 'Put computers into a pool']),
+    },
+    {
       id: 'what-the-agent-sees',
       title: 'It runs the tests.<br>It reads the answer.',
       lede: 'Your agent doesn’t need to know your computers. It calls a script by its name and gets the output in the same place as&nbsp;ever.',
@@ -135,6 +165,50 @@ export default {
         ['Where scripts run', 'Yours, for this folder. A teammate keeps her own list, because her computers aren’t yours.'],
         ['Only this time', 'Say it in the message, or choose it beside Run. The next one follows your settings again.'],
       ], ['/features/teams#settings-levels', 'Settings on every level']),
+    },
+    {
+      id: 'two-hundred',
+      title: 'Two hundred at once?<br>Or twelve? Your number.',
+      lede: 'Every block is a piece of the job, every dot an agent at work. Change how many may work at once while they are at it, and watch the board fill&nbsp;up.',
+      ...scene(board, [
+        ['For whatever starts next', 'Another number counts for the next ones. A lower one stops nobody.'],
+        ['As many as they carry', 'Without a number, each computer takes what it can bear, and the next agent goes to another or waits for room.'],
+        ['What needs you comes first', 'A question that holds up nine pieces is one card at the top of the board, and you answer it right there.'],
+        ['On your phone, too', 'The same board, the same number and the same answers, wherever you are.'],
+      ], ['/features/agent-swarms#everyone', 'More of the Work page'], ['/features/agent-swarms#room', 'When is a computer full?'], ['/features/mobile', 'Happier on your phone']),
+    },
+    {
+      id: 'one-cause',
+      title: 'Eighty-four stopped.<br>One thing is broken.',
+      lede: 'When many agents stop at once, it is hardly ever eighty-four problems. Happier shows the one reason once, with everybody who waits for&nbsp;it.',
+      ...scene(bulbs, [
+        ['Sorted by reason', 'Signed out, a limit, a computer that is off, a question: everybody the same thing stopped stands on one card.'],
+        ['The way there is on the card', 'Sign in, open the computer or answer. You don’t have to look for the place.'],
+        ['They go on where they were', 'What was made is kept. Try again takes only those that failed.'],
+        ['More than one account?', 'Then a limit doesn’t have to stop anybody: sessions change to the next account of the group.'],
+      ], ['/features/decisions', 'Answer once, for everybody'], ['/features/usage', 'Several accounts, one after the other']),
+    },
+    {
+      id: 'finish-or-stop',
+      title: 'Let them finish.<br>Or press the red button.',
+      lede: 'Two ways to stop two hundred agents. Pause new work, and everybody completes the piece they are on. Or stop all of them, in the middle of&nbsp;it.',
+      ...scene(stairs, [
+        ['Pause new work', 'Nothing new begins until you allow it. Meanwhile you read what came back.'],
+        ['Stop all', 'You see how many it will be before you confirm. Whoever doesn’t answer is named, so you know who may still run.'],
+        ['Go on with all', 'Conversations, files and branches stay. Everybody starts where they had stopped, or everybody but one.'],
+        ['Or only some', 'One agent, one crew, or all who failed the same way. The others keep working.'],
+      ], ['/features/agent-swarms#follow-and-stop', 'Stop one crew, keep the rest']),
+    },
+    {
+      id: 'all-back',
+      title: 'Two hundred branches out.<br>Who isn’t back?',
+      lede: 'An agent in a worktree comes back with a branch, and with a pull request if you like. You see at once which ones are missing, and&nbsp;why.',
+      ...scene(keyboard, [
+        ['It sees it through', 'The session that opened a pull request can watch its checks. If one fails, it repairs it, up to three rounds, and then asks you.'],
+        ['What goes in is up to you', 'It never merges by itself and never force-pushes.'],
+        ['Read them faster', 'Let agents of another maker review them first. You begin with what they found.'],
+        ['The empty folders go', 'Copies whose branch is in are offered for removal. Unfinished work stays, and it says why.'],
+      ], ['/features/issues#pr-watch', 'Watch a pull request'], ['/features/reviews', 'Reviews by agents'], ['/features/projects#cleanup', 'Tidy up old worktrees']),
     },
     { type: 'custom', id: 'goes-and-stays', title: 'What goes,<br>what stays.', lede: 'A good rule: what makes the fan howl may go. What makes the code yours&nbsp;stays.', html: GOES },
     { type: 'custom', id: 'which-way', title: 'Which way<br>suits you?', lede: 'All four are good. Mix them: three agents in one folder, and the one with the wild idea in a&nbsp;sandbox.', html: WAYS },
@@ -198,6 +272,7 @@ export default {
       id: 'faq',
       title: 'Questions about<br>parallel agents',
       items: [
+        ['Can I really run hundreds of agents at once?', 'Yes, over several computers. Ten on one laptop usually go well. But each agent is a program of its own that needs memory, and each of them runs tests, so with hundreds you spread both: the agents over your computers and cloud computers, and their heavy commands over a pool. Every computer takes only <a href="/features/agent-swarms#room">as many as it carries</a>, and you can set a number for the whole job.'],
         ['Can several coding agents work in the same folder?', 'Yes. They see each other’s changes at once, and there is nothing to merge afterwards. It goes well when they work on one job together and have different parts of it: one writes, one tests, one reviews. If two want to change the same lines, let them talk to each other, or give one of them a worktree.'],
         ['Git worktrees or one folder: which is better?', 'Worktrees are better for tasks that have nothing to do with each other, because each gets its own branch and pull request. One folder is better for a single job that several agents share. A worktree is a second folder, not a wall: a command that goes wrong can still reach your other files. For that you want a <a href="/features/machines#isolation">sandbox</a>.'],
         ['How do I run many agents without my laptop getting hot?', 'Send the heavy commands away. Mark your test, typecheck and build scripts as “Any worker” and choose a computer or a pool for them. The agents keep editing in the folder on your laptop, and other computers do the part that makes the fan spin. Or start some of the agents on another computer altogether.'],
@@ -209,6 +284,7 @@ export default {
         ['What do the other computers get to see?', 'The files of that project, because without them there is nothing to test. Not <code>.git</code>, not your secrets, and nothing of your other projects. A script that needs a key gets that key while it runs. On the way everything is encrypted. If you borrow a teammate’s computer, she can read the files on it, but isn’t shown your commands or their output.'],
         ['Do I need a server for this?', 'No. The old computer under your desk is a good start. A cloud computer can join later, for the days when that isn’t enough. Each needs Happier on it, and the tools your scripts use.'],
         ['Can my team use the same computers?', 'Yes, if you let them. Each of you decides where your own scripts go, and each computer can say how much it takes at once. <a href="/features/machines#share">How sharing a computer works</a>.'],
+        ['How do I keep two agents from doing the same work?', 'Give them a list of <a href="/features/tasks">tasks</a>. An agent takes one before it begins, and from then on it has a holder. If another one tries, it’s told that somebody works on it and nothing starts. Without a list, a lead gives each helper a part of its own.'],
         ['Does it work without Git?', 'One folder and sandboxes do, and so does sending commands away. Worktrees are a part of Git, so they need a repository.'],
       ],
     },

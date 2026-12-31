@@ -1,6 +1,6 @@
-// Happier for companies: a page of its own at /enterprise. First what it is for: a whole company and its agents working in one place, told as one
-// customer's wish that goes through thirteen stops (#journey), then what each trade gets, how they work together and what they bring along. Then
-// control, for the security person, and the first week, for whoever decides. Live scenes (../scenes/enterprise) open each chapter
+// Happier for companies: a page of its own at /enterprise, in the order a company decides: who has the say (#rollout and on), how it gets to hundreds
+// of computers and people (#first-morning), the daily work, told as one customer's wish that goes through thirteen stops (#journey), then what it
+// costs, the bad day, and straight answers. Live scenes (../scenes/enterprise) open each chapter
 // with something every office has been through; below them is the exact part, to be checked line by line.
 //
 // What the page may say: encryption claims are for supported Session content on encrypted Accounts; a Home can read content stored in plaintext
@@ -12,19 +12,25 @@ import { NAMED_AGENTS } from '../agentRoster';
 import * as A from '../engines/aui.js';
 import { computeTopologyHTML, mountComputeTopology } from '../engines/compute-topology.js';
 import { treeMark } from '../engines/tree-mark.js';
+import * as blind from '../scenes/enterprise/blind.js';
 import * as camel from '../scenes/enterprise/camel.js';
 import * as caravan from '../scenes/enterprise/caravan.js';
+import * as cars from '../scenes/enterprise/cars.js';
 import * as commute from '../scenes/enterprise/commute.js';
+import * as ebike from '../scenes/enterprise/ebike.js';
 import * as journey from '../scenes/enterprise/journey.js';
 import * as notes from '../scenes/enterprise/notes.js';
 import * as party from '../scenes/enterprise/party.js';
 import * as plant from '../scenes/enterprise/plant.js';
 import * as pocket from '../scenes/enterprise/pocket.js';
 import * as printer from '../scenes/enterprise/printer.js';
+import * as rides from '../scenes/enterprise/rides.js';
+import * as rollout from '../scenes/enterprise/rollout.js';
 import * as snow from '../scenes/enterprise/snow.js';
 import * as tabs from '../scenes/enterprise/tabs.js';
 import * as tower from '../scenes/enterprise/tower.js';
 import * as tray from '../scenes/enterprise/tray.js';
+import * as usual from '../scenes/enterprise/usual.js';
 import * as week from '../scenes/enterprise/week.js';
 import * as whisper from '../scenes/enterprise/whisper.js';
 import { facts } from '../scenes/markup.js';
@@ -167,6 +173,18 @@ const READERS = `<ol class="en-read"><li data-can="yes"><b>You and authorized te
 const WHERE = `<div class="en-where"><div><h3>Happier Cloud</h3><p>Built in Switzerland, and hosted in the EU. Nothing to install or keep running: start a team, invite people and connect your machines.</p>${link('/plans', 'See the plans')}</div><div><h3>Your own servers</h3><p>Free, with the same features. Run the Home inside your network on one Docker container with SQLite, or on Kubernetes with Postgres, S3 and Redis.</p>${link(SELF_HOST, 'Self-host guide')}</div></div>
   <p class="en-foot">Choose the house you want to stay in: an Account and its data belong to one Home. <a href="#faq">What that means if you change later</a></p>`;
 
+/** What a legal department asks for: [what, what it says, where it stands]. From docs/legal; keep the numbers in step with it. */
+const LEGAL = 'https://docs.happier.dev/legal/';
+const PAPERS = `<dl class="en-pap">${[
+  ['Data processing agreement', 'Under GDPR Article 28 and the Swiss FADP. It applies by itself when a company uses Happier Cloud, and there is a signed copy if you need one.', 'dpa', 'Read it'],
+  ['Who processes what', 'Every company that handles data for Happier Cloud, for which feature and where. You hear of a new one at least 30 days before, and can object.', 'subprocessors', 'See the list'],
+  ['If something leaks', 'We tell you without undue delay, where feasible within 48 hours after we know, with what you need for your own reports.', 'dpa', 'The exact words'],
+  ['If somebody finds a hole', 'Reports are answered within 5 business days and judged within 10. Fixes come with a public notice.', 'security', 'How we handle it'],
+  ['When you leave', 'Export your data first. Afterwards it is deleted within 90 days, except what the law makes us keep.', 'dpa', 'What is deleted'],
+  ['What we don’t have', 'No certificate, and no audit from outside. The code is public, so your people can look for themselves.', 'security', 'What protects data'],
+].map(([what, says, page, label]) => `<div><dt>${what}</dt><dd>${says} ${link(LEGAL + page, label)}</dd></div>`).join('')}</dl>
+  <p class="en-foot">Run your own Home, and your data stays on your servers. Then these papers cover only what you still use from us.</p>`;
+
 // What a month looks like for whoever pays (#first-month). The numbers are the example's.
 const MONTH = A.sheet('The first month', 'Board · 24 people and their agents', `
   ${A.group({ title: 'What came of it', rows: [
@@ -205,13 +223,17 @@ export default {
 
   sections: [
     {
-      type: 'custom',
-      id: 'journey',
-      title: 'One wish.<br>The whole way through.',
-      lede: '“Can I choose when to pick up my bread?” A bakery shop, thirteen stops, and everybody plays the same ball. Hit it on, and see who is there and what they do in Happier.',
-      html: journey.html,
-      mount: journey.mount,
-      bleed: true,
+      type: 'gets',
+      id: 'start-here',
+      title: 'What does your company<br>want to know first?',
+      items: [
+        { icon: 'lock', title: 'Who has the say?', text: 'One policy file for every computer, your own sign-in, keys that stay put, and a list of who changed what.', href: '#rollout' },
+        { icon: 'team', title: 'How do we get everybody in?', text: 'Hundreds of computers and people, each ready on the first morning.', href: '#first-morning' },
+        { icon: 'sessions', title: 'What do we do with it all day?', text: 'From one customer’s wish to the answer she gets, with everybody who works on it.', href: '#journey' },
+        { icon: 'gauge', title: 'What does it cost?', text: 'Limits that hold, for people, for keys and for rented computers. And what came of it.', href: '#spending' },
+        { icon: 'repeat', title: 'What if something goes wrong?', text: 'Your Home is down, a computer is gone, or we are. The work goes on.', href: '#continuity' },
+        { icon: 'file', title: 'What does legal need?', text: 'The data agreement, who processes what and where, and how we report a leak.', href: '#papers' },
+      ],
     },
 
     {
@@ -219,16 +241,305 @@ export default {
       id: 'why',
       title: 'Why teams pick Happier',
       items: [
-        { icon: 'repeat', title: 'From the idea to the customer', text: 'Talk, plan, design, build, review, put online, watch, repair and answer, in one place and with nothing retold.', href: '#journey' },
-        { icon: 'plug', title: 'With whatever you have', text: 'Own subscriptions, a shared one, API keys or a gateway, in any mix, on laptops, your servers or rented computers.', href: '#any-mix' },
-        { icon: 'clock', title: 'In your company within a week', text: 'Two people begin on Monday. On Friday a first real thing goes out, and everybody had a part in it.', href: '#first-week' },
-        { icon: 'apps', title: 'Design, launch and deploys beside the code', text: 'Designers, marketers and operators work in the same project as the engineers and their agents, so context is not lost between tools.', href: '#workspace' },
-        { icon: 'sessions', title: 'Nobody fixes the same bug twice', text: 'See who is responsible for each shared fix, and steer a teammate’s agent without taking over their laptop.', href: '#together' },
-        { icon: 'agent', title: 'Any agent, any model, any machine', text: 'Claude Code, Codex, Cursor and the rest run on shared sandboxes, your servers or laptops, under the same rules.', href: '#compute' },
-        { icon: 'lock', title: 'Encrypted on your devices', text: 'Encrypted Accounts protect supported Session content end to end. Your Home can read content stored in plaintext mode.', href: '#hosting' },
+        { icon: 'devices', title: 'One file for every computer', text: 'Your Home, your agents and your limits on hundreds of computers, sent with the device management you have.', href: '#rollout' },
         { icon: 'check', title: 'Your sign-in, your rules', text: 'SSO and directory sync, approvals per action and machine, and managed computers configured with policy.json.', href: '#governance' },
         { icon: 'key', title: 'Model keys never handed out', text: 'Members run models through a shared account while the key stays on one machine, with limits per person.', href: '#credentials' },
+        { icon: 'lock', title: 'Encrypted on your devices', text: 'Encrypted Accounts protect supported Session content end to end. Your Home can read content stored in plaintext mode.', href: '#hosting' },
+        { icon: 'person', title: 'A first morning without a ticket', text: 'New people sign in with the company’s account, and repositories, models and a first task are ready.', href: '#first-morning' },
+        { icon: 'clock', title: 'In your company within a week', text: 'Two people begin on Monday. On Friday a first real thing goes out, and everybody had a part in it.', href: '#first-week' },
+        { icon: 'plug', title: 'With whatever you have', text: 'Own subscriptions, a shared one, API keys or a gateway, in any mix, on laptops, your servers or rented computers.', href: '#any-mix' },
+        { icon: 'agent', title: 'Any agent, any model, any machine', text: 'Claude Code, Codex, Cursor and the rest run on shared sandboxes, your servers or laptops, under the same rules.', href: '#compute' },
+        { icon: 'repeat', title: 'From the idea to the customer', text: 'Talk, plan, design, build, review, put online, watch, repair and answer, in one place and with nothing retold.', href: '#journey' },
+        { icon: 'sessions', title: 'Nobody fixes the same bug twice', text: 'See who is responsible for each shared fix, and steer a teammate’s agent without taking over their laptop.', href: '#together' },
+        { icon: 'apps', title: 'Design, launch and deploys beside the code', text: 'Designers, marketers and operators work in the same project as the engineers and their agents, so context is not lost between tools.', href: '#workspace' },
+        { icon: 'gauge', title: 'Limits that hold', text: 'For a person, a key and the computers you rent. When the month is used up, nothing new starts.', href: '#spending' },
       ],
+    },
+
+    {
+      type: 'gets',
+      id: 'they-will-ask',
+      title: 'What your security team will ask.',
+      lede: 'Send them this list. Behind each question is the exact answer, also where the answer has a limit.',
+      items: [
+        { icon: 'lock', title: 'Who can read our conversations?', text: 'You, the people and the computers you give a session to. What the Home can and can’t read is said per storage mode.', href: '#storage' },
+        { icon: 'person', title: 'What happens when somebody leaves?', text: 'One account is disabled, and its sign-ins, computers and tokens stop with it.', href: '#leaving' },
+        { icon: 'key', title: 'Where are our keys?', text: 'On the computer you choose. Whoever uses a shared account never receives its key.', href: '#credentials' },
+        { icon: 'check', title: 'Who can stop an agent?', text: 'Every action can be off, ask first or be allowed, and the policy file sets the highest mode on the computers you manage.', href: '#who-decides' },
+        { icon: 'file', title: 'Can we see what was changed?', text: 'Home Activity names the person, the thing, the action and how it ended.', href: '#home-activity' },
+        { icon: 'server', title: 'Can we run it ourselves?', text: 'Yes, with the same features, on one container or on Kubernetes. The code is there to be read.', href: '#hosting' },
+        { icon: 'devices', title: 'Can we set it for everybody?', text: 'Yes, with one policy file: your Home, the agents, the highest mode, plugins that must be there and plugins that may not.', href: '#rollout' },
+        { icon: 'team', title: 'Are our people being watched?', text: 'No. Each person decides what of their own use a Team sees, and what they wrote is never part of it.', href: '#your-numbers' },
+        { icon: 'repeat', title: 'What if you are gone tomorrow?', text: 'The code is public, your own server is free, and your sessions can be taken along.', href: '#continuity' },
+        { icon: 'plan', title: 'Where is the data agreement?', text: 'It applies by itself. So does the notice before a new company processes your data.', href: '#papers' },
+      ],
+    },
+
+    // ── Who has the say: the file, the sign-in, the plugins, the rules, the keys, the people, the papers.
+    {
+      type: 'custom',
+      id: 'rollout',
+      title: 'One file.<br>Every computer.',
+      lede: 'You decide which Home counts, which agents may run and how far they go. Put it in one file, and hundreds of Happier installations follow it. Change a line and watch.',
+      html: `${rollout.html}${facts([
+        ['Sent the way you send the rest', 'With your device management: a file on Windows and Linux, a file or a profile on macOS, and the same policy for managed iPhones, iPads and Android phones. No password or key goes in.'],
+        ['Tried before it goes out', '<code>happier policy check</code> finds a mistake in a draft, and <code>happier policy show</code> says what holds on a computer and where it came from.'],
+        ['A typing error opens no door', 'A file with a mistake isn’t skipped. Happier says which field is wrong, and sets up nothing until it is right.'],
+        ['Straight to their Team', 'Name a Team in the file, and people see its sign-in as soon as they open the app. <a href="/features/managed-sign-in#managed-devices">Laptops, phones and servers</a>'],
+      ])}`,
+      mount: rollout.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'spotlights',
+      id: 'governance-spots',
+      label: 'Sign-in and model credentials, in the app',
+      items: [
+        {
+          id: 'sign-in',
+          title: 'Sign in the way your company does.',
+          text: 'People sign in with your identity provider: Okta, Entra ID, SAML through WorkOS, GitHub or a certificate on each work device. Test it on yourself first, and see who a change affects before you save it. Directory groups such as Release Engineering become Groups in Happier.',
+          points: [
+            'Owner and Admin roles are granted by Team owners, never minted by the directory',
+            'Decide whether Teams may use the Home’s providers; providers set by your deployment show as read-only',
+            'Invite by link or email, or admit people from your directory',
+            'Send the same settings to work laptops and phones',
+          ],
+          link: { href: '/features/managed-sign-in', label: 'How company sign-in works' },
+          pic: { ...SIGN_IN, alt: 'Sign-in providers for a Home: GitHub sign-in ready, WorkOS needing a client ID, Okta tested, Entra ID needing a retest, Acme SSO set by the deployment, and a GitHub App verified on two organisations' },
+          cap: 'GitHub, WorkOS and company sign-in for one Home.',
+        },
+        {
+          id: 'share-an-account',
+          flip: true,
+          title: 'You share it by name.',
+          text: 'Pick a Team, a Group or a person, and the account is theirs to use. Teammates use the account through your machine; the key never leaves it.',
+          points: ['You see everybody who can use it, in one sheet', 'Take a name off, and it counts from the next request'],
+          link: { href: '/features/secrets', label: 'Every way to share a secret' },
+          pic: { ...SHARE, alt: 'Share sheet for a connected model account: the owner, a friend and a Team at Can use it, with runs going through the owner’s machine' },
+          cap: 'Teammates use the account through your machine; the key never leaves it.',
+        },
+      ],
+    },
+
+    {
+      type: 'custom',
+      id: 'company-plugins',
+      title: 'Which plugins may in?<br>You decide, once.',
+      lede: 'A company car has a first-aid kit, may have fluffy dice, and doesn’t play La Cucaracha. Say the same about plugins, once, for every computer you manage.',
+      html: `${cars.html}${facts([
+        ['A list of your own', 'Your plugins stand in the Store beside the others. The packages can come from your own npm registry, inside your network.'],
+        ['The same answer for everybody', 'The app, the command line and the agents all go by it. An agent can’t install what you have blocked.'],
+        ['The tools of an MCP server', 'Set each one to Off, Ask or Allow. One that doesn’t say it only reads counts as one that writes. <a href="/features/plugins#tool-rules">A light for every tool</a>'],
+        ['What it is, and what it isn’t', 'It decides what Happier installs and loads. A plugin that runs is trusted code, so choose yours with care. <a href="/features/plugins#trust-boundary">What a plugin can do</a>'],
+      ])}`,
+      mount: cars.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'custom',
+      id: 'governance',
+      title: 'Set the rule once.<br>It works nights, too.',
+      lede: 'A rule in a wiki needs somebody who reads it. A rule in Happier’s policy file is already on every computer you manage, and holds when nobody is looking.',
+      html: `${notes.html}${facts([
+        ['One file, sent your way', 'Install <code>policy.json</code> with the device management you already use. The desktop app, the CLI and the daemon read it when they start.'],
+        ['What it can hold', 'Your Home, the agents you allow, the highest permission mode, settings for new sessions, and features that stay off.'],
+        ['Suggest or lock', 'A suggested setting is where people start. A locked one says who set it, and how to reach them.'],
+        ['As far as your computers go', 'It covers the computers you manage. On somebody’s own computer, your Home and your Teams still decide what they can open. <a href="/features/managed-sign-in#devices">See managed devices</a>'],
+      ])}`,
+      mount: notes.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'custom',
+      id: 'who-decides',
+      title: 'Every layer has an owner.',
+      lede: 'For organisations growing from ten developers to hundreds, without one vendor cloud. The Home owner decides who gets in and what is kept, Team admins what is shared, your MDM what each desktop runs, and approvals guard each action.',
+      html: layers,
+    },
+
+    {
+      type: 'extras',
+      id: 'controls',
+      title: 'What you can set,<br>and what you can see.',
+      items: [
+        { icon: 'check', title: 'Production asks first, staging moves on', text: 'Every action works from the app, agents, automations, voice, the CLI and MCP. Set each to Off, Ask first or Allowed per machine, and optionally enable the separate opt-in Approval reviewer for routine tool prompts.', href: '/features/actions' },
+        { icon: 'database', title: 'Data access per database', text: 'Choose who may change data in each Environment and set agents to None, Read, or Read and write. Everyone else reads only, and agent writes ask first with the exact SQL.', href: '/features/databases' },
+        { icon: 'team', title: 'Team sharing defaults', text: 'Set whether sessions start private, shared or always shared, who may share outside the Team and who sees Reviews. Archive a Team to stop its access and keep its history.', href: '/features/teams' },
+        { icon: 'clock', title: 'Retention with a dry run', text: 'Set how long the Home keeps inactive sessions, usage records, automation runs and audit history, and count what each rule would delete before it runs.', href: '/features/self-hosting' },
+        { icon: 'file', title: 'See every admin change', text: 'Home Activity records administration and confirmed Machine events with actor, resource, action and outcome, and never logs secret values.', href: '/features/self-hosting' },
+        { icon: 'devices', title: 'Device sign-ins &amp; offboarding', text: 'See every device and terminal signed in to an account and sign them out, with its API tokens if you choose. Disable an account, and directory sync removes people from Teams.', href: '/security' },
+        { icon: 'key', title: 'Recovery key', text: 'A recovery key restores an encrypted account on a new device. The Home cannot do it for you, because it cannot read your sessions.', href: '/security' },
+        { icon: 'globe', title: 'What may leave the company', text: 'Let anyone share outside the Team, only admins, or nobody. Turn public links off for the whole Home, and set the personal browser to Allow, Capture only or Block.', href: '/features/teams#session-policy' },
+        { icon: 'plug', title: 'Tools of MCP servers', text: 'Off, Ask or Allow for each tool. It also works where Claude Code only accepts servers from your company’s list.', href: '/features/plugins#tool-rules' },
+        { icon: 'search', title: 'Your logs stay with you', text: 'Traces, logs and stack traces of your apps stay on a computer you own.', href: '/features/telemetry#privacy' },
+        { icon: 'terminal', title: 'Scoped API tokens', text: 'Account tokens carry only the access they were granted, expire when you choose and can be revoked. Team credentials issue their own broker keys.', href: '/features/cli-sdk' },
+        { icon: 'lock', title: 'See who used each secret', text: 'Saved secrets and Team credentials show who used a value and who revealed it, as separate events.', href: '/features/secrets' },
+      ],
+    },
+
+    {
+      type: 'spotlights',
+      id: 'home-activity',
+      label: 'Home Activity',
+      items: [
+        {
+          id: 'activity',
+          title: 'See who changed what across the Home.',
+          text: 'Activity records Team membership, Home administration and confirmed Machine events. Each entry names the person, the resource, the action and how it ended, including refusals.',
+          points: [
+            'Filter by Teams, Home or Machines',
+            'Policy changes show beside the requests they allowed or refused',
+            'The opt-in Approval reviewer is separate: it answers routine tool prompts, never Action requests',
+          ],
+          link: { href: '/features/actions#approvals', label: 'Set Action policies' },
+          pic: { html: HOME_ACTIVITY, ar: 1.15, w: 480, alt: 'Activity for the Northstar Home: an invitation, public links turned off, a machine enrolled, and a refused Action policy change.' },
+          cap: 'Four events today, each with its person, resource and outcome.',
+        },
+      ],
+    },
+
+    {
+      type: 'custom',
+      id: 'hosting',
+      title: 'Hosted by us or by you.<br>The same either way.',
+      lede: 'Happier Cloud or your own servers, with the same features. You choose the house. Your agents run on the machines you pick, whichever it is.',
+      html: `${commute.html}${WHERE}`,
+      mount: commute.mount,
+      bleed: true,
+    },
+
+    { type: 'custom', id: 'storage', title: 'Encryption and storage', lede: 'Who can read a shared session, wherever your Home runs.', html: READERS },
+
+    {
+      type: 'custom',
+      id: 'credentials',
+      title: 'Share models,<br>not keys.',
+      lede: 'Teammates run models on a shared account through Happier’s broker, while the key stays on the machine that holds it.',
+      html: `${camel.html}${facts([
+        ['Any account you have', 'Share a connected account (Anthropic, OpenAI, Google, OpenRouter or your own gateway) with a Team, a Group or chosen people.'],
+        ['Limits that count', 'Per credential, member, Group or person, on requests, tokens or cost. A request policy narrows models, request formats and reasoning effort.'],
+        ['Off the list', 'Remove someone and their next brokered request stops. Track shared-credential use by person, model or session.'],
+        ['If a value is really needed', 'Give it as a saved secret, encrypted end to end. Brokered is the default; giving the value directly is a separate choice, and the share sheet says so. <a href="/features/shared-access">Shared access, for everything your teams use</a>. <a href="/features/teams#keys">How key sharing works</a>'],
+      ])}`,
+      mount: camel.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'custom',
+      id: 'your-numbers',
+      title: 'You decide what<br>your company sees.',
+      lede: 'What agents cost is the company’s business. What somebody wrote to them isn’t. Each person decides how much of their own use a Team sees, and it begins with nothing.',
+      html: `${blind.html}${facts([
+        ['For the works council', 'Nothing about a person’s own use is shared until that person chooses it. Prompts, messages, code, file names, folders and computers are never part of it.'],
+        ['Changed at any time', 'Choose less, and it counts at once, also for the days before. Leave the Team, and the Home deletes the names.'],
+        ['Seen before it’s saved', 'The page shows your own line the way the owners will read it.'],
+        ['What the Team shares is counted', 'For accounts and keys that belong to the company, use is recorded by person, model and session, because somebody has to pay for it. <a href="#credentials">Shared accounts</a>'],
+      ])}`,
+      mount: blind.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'custom',
+      id: 'leaving',
+      title: 'Somebody leaves.<br>The work stays.',
+      lede: 'Disable the account, and everything that hangs on it stops together. Nobody goes through a list of twenty places.',
+      html: `${pocket.html}${facts([
+        ['At once', 'Disabling an account signs it out on every device, disconnects its computers and revokes its access tokens.'],
+        ['With your directory', 'Directory sync takes people off a Team when they leave your directory. Sign-in alone does not, so pair the two.'],
+        ['What stays', 'What they wrote and shared with the Team stays, with their name. So do the documents, roles, crews and presets the Team owns. If only they can open a result, Happier names it and asks them to pass the key on before they leave the Team. A secret somebody has already read can’t be recalled: change that one.'],
+        ['Not sure yet?', 'Suspend them in the Team instead. Their Groups are kept, and access comes back when you say so.'],
+      ])}`,
+      mount: pocket.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'custom',
+      id: 'papers',
+      title: 'The small print,<br>in ordinary size.',
+      lede: 'For whoever has to sign it. Each line leads to the full text.',
+      html: PAPERS,
+    },
+
+    // ── Getting it to everybody: the first morning, the first week, computers and accounts.
+    {
+      type: 'custom',
+      id: 'first-morning',
+      title: 'Her first day.<br>Everything is ready.',
+      lede: 'She has never been here, and everything she needs is already on the counter. You prepare it once. Whoever joins after that is working the same morning.',
+      html: `${usual.html}${facts([
+        ['You choose what new members get', 'Repositories, computers, keys, defaults and a first task. <b>Preview as a member</b> shows it the way they will see it.'],
+        ['Three ways in', 'An invitation by link, email or QR code, your company’s sign-in page, or your directory, which brings people and their Groups by itself.'],
+        ['Nobody hands over a key', 'She may use the company’s accounts, and the keys stay where they are. If something is missing, it says what and for which repository.'],
+        ['What was before counts, too', 'You decide whether newcomers see earlier shared sessions or start from the day they join. <a href="/features/teams#team-setup">How a Team prepares a first day</a>'],
+      ])}`,
+      mount: usual.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'custom',
+      id: 'first-week',
+      title: 'On Monday, two of you.<br>On Friday, everybody.',
+      lede: 'You don’t need a project for it. Nobody has to give up the agent or the tools they like, and you decide each day how far you go.',
+      html: week.html,
+      mount: week.mount,
+    },
+
+    {
+      type: 'custom',
+      id: 'compute',
+      title: 'Any agent, on any machine.<br>Each on its own tray.',
+      lede: 'Every member gets an isolated sandbox on a team server or in the cloud, and nobody is handed a cloud token. Developer laptops stay in the mix.',
+      html: `${tray.html}${facts([
+        ['Presets the Team approved', 'Members start sandboxes from them. Each preset sets how many run at once and how long they live.'],
+        ['Yours, and only yours', 'A sandbox is enrolled to the member who started it, and is created when they press Send. The preset decides when it is removed. <a href="/features/teams#forgotten">See how forgotten ones are found</a>'],
+        ['Somebody leaves', 'Remove them, and their next launch is refused.'],
+        ['The same everywhere', 'Claude Code, Codex, OpenCode, Cursor, Antigravity and any ACP agent keep the same session, transcript and permission model in a cloud sandbox, a VPC server or a laptop. <a href="/agents">See every agent</a>'],
+      ])}`,
+      mount: tray.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'custom',
+      id: 'compute-map',
+      title: 'Pick a computer.<br>See what runs there.',
+      lede: 'Compute without lock-in: a laptop, your server, a cloud sandbox or a server the whole Team shares.',
+      html: `${MAP}${ways}`,
+      mount: mountComputeTopology,
+    },
+
+    {
+      type: 'custom',
+      id: 'any-mix',
+      title: 'Bring your own.<br>Or take the company’s.',
+      lede: 'Whatever your company has, everybody gets agents: people’s own subscriptions, a shared one, API keys or a gateway, on laptops, on your servers or on computers you rent. Try your mix.',
+      html: `${snow.html}${facts([
+        ['Your own', 'People sign in with the plan they already have. It stays theirs, and nobody else uses it.'],
+        ['Shared, without the key', 'A shared account runs through a computer that holds it. The others work with it and never receive the key, on the models and within the limits you set for the Team, a Group or one person.'],
+        ['Keys and gateways', 'Anthropic, OpenAI, Google, OpenRouter, Vercel AI Gateway or a gateway of your own, paid by use. <a href="/features/providers">Models and providers</a>'],
+        ['Each maker’s rules apply', 'Which plans may be shared is up to whoever sells them. Cursor, Devin and Kiro are used with each person’s own sign-in. <a href="/features/shared-access">How sharing without the key works</a>'],
+      ])}`,
+      mount: snow.mount,
+      bleed: true,
+    },
+
+    // ── The daily work: one wish from the idea to the answer, and everybody who works on it.
+    {
+      type: 'custom',
+      id: 'journey',
+      title: 'One wish.<br>The whole way through.',
+      lede: '“Can I choose when to pick up my bread?” A bakery shop, thirteen stops, and everybody plays the same ball. Hit it on, and see who is there and what they do in Happier.',
+      html: journey.html,
+      mount: journey.mount,
+      bleed: true,
     },
 
     {
@@ -439,186 +750,12 @@ export default {
 
     {
       type: 'custom',
-      id: 'any-mix',
-      title: 'Bring your own.<br>Or take the company’s.',
-      lede: 'Whatever your company has, everybody gets agents: people’s own subscriptions, a shared one, API keys or a gateway, on laptops, on your servers or on computers you rent. Try your mix.',
-      html: `${snow.html}${facts([
-        ['Your own', 'People sign in with the plan they already have. It stays theirs, and nobody else uses it.'],
-        ['Shared, without the key', 'A shared account runs through a computer that holds it. The others work with it and never receive the key, on the models and within the limits you set for the Team, a Group or one person.'],
-        ['Keys and gateways', 'Anthropic, OpenAI, Google, OpenRouter, Vercel AI Gateway or a gateway of your own, paid by use. <a href="/features/providers">Models and providers</a>'],
-        ['Each maker’s rules apply', 'Which plans may be shared is up to whoever sells them. Cursor, Devin and Kiro are used with each person’s own sign-in. <a href="/features/shared-access">How sharing without the key works</a>'],
-      ])}`,
-      mount: snow.mount,
-      bleed: true,
-    },
-
-    {
-      type: 'custom',
-      id: 'compute',
-      title: 'Any agent, on any machine.<br>Each on its own tray.',
-      lede: 'Every member gets an isolated sandbox on a team server or in the cloud, and nobody is handed a cloud token. Developer laptops stay in the mix.',
-      html: `${tray.html}${facts([
-        ['Presets the Team approved', 'Members start sandboxes from them. Each preset sets how many run at once and how long they live.'],
-        ['Yours, and only yours', 'A sandbox is enrolled to the member who started it, and is created when they press Send. The preset decides when it is removed. <a href="/features/teams#forgotten">See how forgotten ones are found</a>'],
-        ['Somebody leaves', 'Remove them, and their next launch is refused.'],
-        ['The same everywhere', 'Claude Code, Codex, OpenCode, Cursor, Antigravity and any ACP agent keep the same session, transcript and permission model in a cloud sandbox, a VPC server or a laptop. <a href="/agents">See every agent</a>'],
-      ])}`,
-      mount: tray.mount,
-      bleed: true,
-    },
-
-    {
-      type: 'custom',
-      id: 'compute-map',
-      title: 'Pick a computer.<br>See what runs there.',
-      lede: 'Compute without lock-in: a laptop, your server, a cloud sandbox or a server the whole Team shares.',
-      html: `${MAP}${ways}`,
-      mount: mountComputeTopology,
-    },
-
-    {
-      type: 'custom',
-      id: 'credentials',
-      title: 'Share models,<br>not keys.',
-      lede: 'Teammates run models on a shared account through Happier’s broker, while the key stays on the machine that holds it.',
-      html: `${camel.html}${facts([
-        ['Any account you have', 'Share a connected account (Anthropic, OpenAI, Google, OpenRouter or your own gateway) with a Team, a Group or chosen people.'],
-        ['Limits that count', 'Per credential, member, Group or person, on requests, tokens or cost. A request policy narrows models, request formats and reasoning effort.'],
-        ['Off the list', 'Remove someone and their next brokered request stops. Track shared-credential use by person, model or session.'],
-        ['If a value is really needed', 'Give it as a saved secret, encrypted end to end. Brokered is the default; giving the value directly is a separate choice, and the share sheet says so. <a href="/features/shared-access">Shared access, for everything your teams use</a>. <a href="/features/teams#keys">How key sharing works</a>'],
-      ])}`,
-      mount: camel.mount,
-      bleed: true,
-    },
-
-    {
-      type: 'custom',
       id: 'who-brought-them',
       title: 'Let the agents in.<br>Know who brought them.',
       lede: 'Every agent works for somebody. You see whom, and what it is unsure about goes to that person.',
       html: party.html,
       mount: party.mount,
       bleed: true,
-    },
-
-    {
-      type: 'custom',
-      id: 'governance',
-      title: 'Set the rule once.<br>It works nights, too.',
-      lede: 'A rule in a wiki needs somebody who reads it. A rule in Happier’s policy file is already on every computer you manage, and holds when nobody is looking.',
-      html: `${notes.html}${facts([
-        ['One file, sent your way', 'Install <code>policy.json</code> with the device management you already use. The desktop app, the CLI and the daemon read it when they start.'],
-        ['What it can hold', 'Your Home, the agents you allow, the highest permission mode, settings for new sessions, and features that stay off.'],
-        ['Suggest or lock', 'A suggested setting is where people start. A locked one says who set it, and how to reach them.'],
-        ['As far as your computers go', 'It covers the computers you manage. On somebody’s own computer, your Home and your Teams still decide what they can open. <a href="/features/managed-sign-in#devices">See managed devices</a>'],
-      ])}`,
-      mount: notes.mount,
-      bleed: true,
-    },
-
-    {
-      type: 'spotlights',
-      id: 'governance-spots',
-      label: 'Sign-in and model credentials, in the app',
-      items: [
-        {
-          id: 'sign-in',
-          title: 'Sign in the way your company does.',
-          text: 'People sign in with your identity provider: Okta, Entra ID, SAML through WorkOS, GitHub or a certificate on each work device. Test it on yourself first, and see who a change affects before you save it. Directory groups such as Release Engineering become Groups in Happier.',
-          points: [
-            'Owner and Admin roles are granted by Team owners, never minted by the directory',
-            'Decide whether Teams may use the Home’s providers; providers set by your deployment show as read-only',
-            'Invite by link or email, or admit people from your directory',
-            'Send the same settings to work laptops and phones',
-          ],
-          link: { href: '/features/managed-sign-in', label: 'How company sign-in works' },
-          pic: { ...SIGN_IN, alt: 'Sign-in providers for a Home: GitHub sign-in ready, WorkOS needing a client ID, Okta tested, Entra ID needing a retest, Acme SSO set by the deployment, and a GitHub App verified on two organisations' },
-          cap: 'GitHub, WorkOS and company sign-in for one Home.',
-        },
-        {
-          id: 'share-an-account',
-          flip: true,
-          title: 'You share it by name.',
-          text: 'Pick a Team, a Group or a person, and the account is theirs to use. Teammates use the account through your machine; the key never leaves it.',
-          points: ['You see everybody who can use it, in one sheet', 'Take a name off, and it counts from the next request'],
-          link: { href: '/features/secrets', label: 'Every way to share a secret' },
-          pic: { ...SHARE, alt: 'Share sheet for a connected model account: the owner, a friend and a Team at Can use it, with runs going through the owner’s machine' },
-          cap: 'Teammates use the account through your machine; the key never leaves it.',
-        },
-      ],
-    },
-
-    {
-      type: 'custom',
-      id: 'leaving',
-      title: 'Somebody leaves.<br>The work stays.',
-      lede: 'Disable the account, and everything that hangs on it stops together. Nobody goes through a list of twenty places.',
-      html: `${pocket.html}${facts([
-        ['At once', 'Disabling an account signs it out on every device, disconnects its computers and revokes its access tokens.'],
-        ['With your directory', 'Directory sync takes people off a Team when they leave your directory. Sign-in alone does not, so pair the two.'],
-        ['What stays', 'What they wrote and shared with the Team stays, with their name. If only they can open a result, Happier names it and asks them to pass the key on before they leave the Team. A secret somebody has already read can’t be recalled: change that one.'],
-        ['Not sure yet?', 'Suspend them in the Team instead. Their Groups are kept, and access comes back when you say so.'],
-      ])}`,
-      mount: pocket.mount,
-      bleed: true,
-    },
-
-    {
-      type: 'custom',
-      id: 'hosting',
-      title: 'Hosted by us or by you.<br>The same either way.',
-      lede: 'Happier Cloud or your own servers, with the same features. You choose the house. Your agents run on the machines you pick, whichever it is.',
-      html: `${commute.html}${WHERE}`,
-      mount: commute.mount,
-      bleed: true,
-    },
-
-    { type: 'custom', id: 'storage', title: 'Encryption and storage', lede: 'Who can read a shared session, wherever your Home runs.', html: READERS },
-
-    {
-      type: 'custom',
-      id: 'who-decides',
-      title: 'Every layer has an owner.',
-      lede: 'For organisations growing from ten developers to hundreds, without one vendor cloud. The Home owner decides who gets in and what is kept, Team admins what is shared, your MDM what each desktop runs, and approvals guard each action.',
-      html: layers,
-    },
-
-    {
-      type: 'extras',
-      id: 'controls',
-      title: 'What you can set,<br>and what you can see.',
-      items: [
-        { icon: 'check', title: 'Production asks first, staging moves on', text: 'Every action works from the app, agents, automations, voice, the CLI and MCP. Set each to Off, Ask first or Allowed per machine, and optionally enable the separate opt-in Approval reviewer for routine tool prompts.', href: '/features/actions' },
-        { icon: 'database', title: 'Data access per database', text: 'Choose who may change data in each Environment and set agents to None, Read, or Read and write. Everyone else reads only, and agent writes ask first with the exact SQL.', href: '/features/databases' },
-        { icon: 'team', title: 'Team sharing defaults', text: 'Set whether sessions start private, shared or always shared, who may share outside the Team and who sees Reviews. Archive a Team to stop its access and keep its history.', href: '/features/teams' },
-        { icon: 'clock', title: 'Retention with a dry run', text: 'Set how long the Home keeps inactive sessions, usage records, automation runs and audit history, and count what each rule would delete before it runs.', href: '/features/self-hosting' },
-        { icon: 'file', title: 'See every admin change', text: 'Home Activity records administration and confirmed Machine events with actor, resource, action and outcome, and never logs secret values.', href: '/features/self-hosting' },
-        { icon: 'devices', title: 'Device sign-ins &amp; offboarding', text: 'See every device and terminal signed in to an account and sign them out, with its API tokens if you choose. Disable an account, and directory sync removes people from Teams.', href: '/security' },
-        { icon: 'key', title: 'Recovery key', text: 'A recovery key restores an encrypted account on a new device. The Home cannot do it for you, because it cannot read your sessions.', href: '/security' },
-        { icon: 'terminal', title: 'Scoped API tokens', text: 'Account tokens carry only the access they were granted, expire when you choose and can be revoked. Team credentials issue their own broker keys.', href: '/features/cli-sdk' },
-        { icon: 'lock', title: 'See who used each secret', text: 'Saved secrets and Team credentials show who used a value and who revealed it, as separate events.', href: '/features/secrets' },
-      ],
-    },
-
-    {
-      type: 'spotlights',
-      id: 'home-activity',
-      label: 'Home Activity',
-      items: [
-        {
-          id: 'activity',
-          title: 'See who changed what across the Home.',
-          text: 'Activity records Team membership, Home administration and confirmed Machine events. Each entry names the person, the resource, the action and how it ended, including refusals.',
-          points: [
-            'Filter by Teams, Home or Machines',
-            'Policy changes show beside the requests they allowed or refused',
-            'The opt-in Approval reviewer is separate: it answers routine tool prompts, never Action requests',
-          ],
-          link: { href: '/features/actions#approvals', label: 'Set Action policies' },
-          pic: { html: HOME_ACTIVITY, ar: 1.15, w: 480, alt: 'Activity for the Northstar Home: an invitation, public links turned off, a machine enrolled, and a refused Action policy change.' },
-          cap: 'Four events today, each with its person, resource and outcome.',
-        },
-      ],
     },
 
     {
@@ -635,6 +772,8 @@ export default {
         { icon: 'rocket', title: 'Deployments and servers', text: 'From repository to production with previews, on servers Happier hardens and updates for you, or platforms you choose.', href: '/features/deployments' },
         { icon: 'database', title: 'Databases', text: 'Browse, tune and back up databases, with editing and agent access set per Environment.', href: '/features/databases' },
         { icon: 'pulse', title: 'Monitoring', text: 'Health checks and traces; a failing check becomes a session with the evidence attached.', href: '/features/monitoring' },
+        { icon: 'search', title: 'Search', text: 'What was solved in March is found in December. The question travels to the computers, the words stay there.', href: '/features/search' },
+        { icon: 'agent', title: 'Agent swarms & Crews', text: 'A lead splits a large job among many agents and reports once, and you can stop all of them together.', href: '/features/agent-swarms' },
         { icon: 'gauge', title: 'Usage & cost', text: 'Spend and quotas per account, and account pools that switch when one reaches its limit.', href: '/features/usage-limits' },
         { icon: 'apps', title: 'Plugins, MCP & Code Mode', text: 'MCP servers, skills and plugins, including ones from your private Git repositories, follow each person to every machine.', href: '/features/plugins' },
         { icon: 'terminal', title: 'CLI, API & SDK', text: 'Drive sessions, reviews and workflows from scripts and CI with scoped API tokens.', href: '/features/cli-sdk' },
@@ -642,13 +781,20 @@ export default {
       ],
     },
 
+    // ── What it costs, what came of it, and the bad day.
     {
       type: 'custom',
-      id: 'first-week',
-      title: 'On Monday, two of you.<br>On Friday, everybody.',
-      lede: 'You don’t need a project for it. Nobody has to give up the agent or the tools they like, and you decide each day how far you go.',
-      html: week.html,
-      mount: week.mount,
+      id: 'spending',
+      title: 'Set the budget.<br>It stops there.',
+      lede: 'Your company’s own cloud account, for everybody in the Team and without showing them the key. You say what it may cost, and there it ends.',
+      html: `${rides.html}${facts([
+        ['For a day, a month and a person', 'One limit for all providers together, and hours a month for each member. Somebody needs more? Give that one more.'],
+        ['The cheap one first', 'Put your providers in order, say which sizes may be started, and take one out of service without stopping what runs on it.'],
+        ['Forgotten ones are found', 'Once an hour Happier looks for computers it made and nobody knows any more. They may still cost money, so they stand in the list. <a href="/features/teams#forgotten">Forgotten, and still running</a>'],
+        ['A budget only tells you', 'Set an amount for the Team, a person or a project. It says early whether the month will last, and never stops anybody’s work.'],
+      ])}`,
+      mount: rides.mount,
+      bleed: true,
     },
 
     {
@@ -669,20 +815,21 @@ export default {
     },
 
     {
-      type: 'gets',
-      id: 'they-will-ask',
-      title: 'What your security team will ask.',
-      lede: 'Send them this list. Behind each question is the exact answer, also where the answer has a limit.',
-      items: [
-        { icon: 'lock', title: 'Who can read our conversations?', text: 'You, the people and the computers you give a session to. What the Home can and can’t read is said per storage mode.', href: '#storage' },
-        { icon: 'person', title: 'What happens when somebody leaves?', text: 'One account is disabled, and its sign-ins, computers and tokens stop with it.', href: '#leaving' },
-        { icon: 'key', title: 'Where are our keys?', text: 'On the computer you choose. Whoever uses a shared account never receives its key.', href: '#credentials' },
-        { icon: 'check', title: 'Who can stop an agent?', text: 'Every action can be off, ask first or be allowed, and the policy file sets the highest mode on the computers you manage.', href: '#who-decides' },
-        { icon: 'file', title: 'Can we see what was changed?', text: 'Home Activity names the person, the thing, the action and how it ended.', href: '#home-activity' },
-        { icon: 'server', title: 'Can we run it ourselves?', text: 'Yes, with the same features, on one container or on Kubernetes. The code is there to be read.', href: '#hosting' },
-      ],
+      type: 'custom',
+      id: 'continuity',
+      title: 'If Happier is down,<br>your work goes on.',
+      lede: 'A tool that a whole company works with has to have an answer for the bad day. Ours is that your work never depends on us alone.',
+      html: `${ebike.html}${facts([
+        ['One server, or several', 'Start with one container. For more people run several API servers on Postgres and Redis, on Kubernetes if you like. <a href="/features/self-hosting#topology-sim">From one to many</a>'],
+        ['Watched like the rest', 'The server speaks Prometheus. Four Grafana dashboards and a set of alerts are in the repository.'],
+        ['Brought back to a minute', 'Postgres can be restored to a point in time, and the guide says how to practise it. The databases of your apps have their own <a href="/features/databases#backups-drills">backups and drills</a>.'],
+        ['Taken along', 'Everybody can export their sessions as Markdown or JSON, whenever they like. <a href="/open#if-we-stop">What happens if we stop</a>'],
+      ])}`,
+      mount: ebike.mount,
+      bleed: true,
     },
 
+    // ── Straight answers, and the start.
     {
       type: 'faq',
       id: 'faq',
@@ -732,6 +879,30 @@ export default {
         [
           'Can we deploy on Kubernetes and manage desktop apps with MDM?',
           'Yes. Start small with one Docker container backed by SQLite, or use the Kubernetes recipe with external Postgres and S3-compatible storage behind your ingress. Add Redis when you run several API replicas.\nInstall policy.json on managed computers using your device management tools or your deployment process. Desktop, CLI and daemon read it at startup to set or lock the Account service and Home, preselect defaults, list allowed agents, set the highest permission mode, and turn features off.',
+        ],
+        [
+          'Where does the policy file go, and how do we test it?',
+          'On macOS to /Library/Application Support/Happier/policy.json or into a configuration profile, on Linux to /etc/happier/policy.json, and on Windows to Happier\\policy.json in Program Files. Managed phones get the same policy through their app configuration.\n<code>happier policy check --file</code> reads a draft without touching anything, <code>happier policy templates</code> makes the profile for macOS, and <code>happier policy show</code> says what holds on a computer. Restart the app and the daemon after a change: each reads the file when it starts. For Windows there is no Group Policy template, so send the file itself.',
+        ],
+        [
+          'Can people get around the policy?',
+          'Not in the app: a locked setting can’t be changed there, by command or by an agent, and a Home that is locked also refuses other addresses and codes. The file is as safe as the computer it lies on. Somebody with administrator rights can change it, and it is no protection against a modified app. What people may open is decided by your Home and your Teams, on every computer.',
+        ],
+        [
+          'Can we control which plugins and MCP servers are used?',
+          'Plugins: name a catalogue of your own, the plugins that must be installed, and those that can’t be. Happier refuses a blocked one in the app, on the command line and for agents.\nMCP servers: set every tool to Off, Ask or Allow. If your company already gives Claude Code a list of allowed servers, Happier’s own connection can be allowed on it.',
+        ],
+        [
+          'What does a Team’s owner see about a person?',
+          'Their role, their Groups, their computers by number, and what they used of the company’s accounts. Of a person’s own accounts nothing, until that person shares totals, projects or session titles. Prompts, messages, code, file names and folders are never shared as usage. Encrypted conversations open for nobody because of a role.',
+        ],
+        [
+          'Is there a data processing agreement?',
+          'Yes, under GDPR Article 28 and the Swiss FADP. It is part of the terms and applies by itself when a company uses Happier Cloud. You are told about a new subprocessor at least 30 days ahead and can object, and about a breach of your data without undue delay, where feasible within 48 hours. If you run your own Home, your data isn’t with us at all. <a href="https://docs.happier.dev/legal/dpa" target="_blank" rel="noopener">Read the agreement</a>',
+        ],
+        [
+          'What happens when our Home is down?',
+          'People start their agents in the terminal as always, on their own computers, and the sessions are filled in when the Home is back. The computer has to have reached the Home once before. Starts from the phone or for somebody else have to wait.\nTo make it rarer, run several API servers on Postgres and Redis and let Prometheus watch them.',
         ],
         [
           'Is Happier open source, and can our security team audit the code?',

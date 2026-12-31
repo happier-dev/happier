@@ -26,3 +26,4 @@
   .sc--quantum .nqt__w--a { --x: -166 !important; --y: 226 !important; } .sc--quantum .nqt__w--b { --x: 172 !important; --y: 226 !important; }
   .sc--quantum .nqt__c:nth-of-type(13) { translate: 146px 0; } .sc--quantum .nqt__c:nth-of-type(14) { translate: -148px -22px; }
 }
+.sc--quantum .sc__h p:not(.sc__more) a { text-decoration: underline; text-decoration-color: var(--fg-3); text-underline-offset: 3px; }

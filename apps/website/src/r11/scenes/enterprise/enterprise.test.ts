@@ -23,7 +23,7 @@ const press = (root: Element, name: string) => [...root.querySelectorAll('button
 const line = (root: Element) => root.querySelector('.en-say > span')!.textContent;
 
 it('keeps every chapter other pages and saved links point to', () => {
-    for (const id of ['journey', 'who-brought-them', 'by-trade', 'live-sessions', 'in-one-room', 'compute-map', 'storage', 'who-decides', 'controls', 'leaving', 'any-mix', 'first-week', 'why', 'workspace', 'together', 'compute', 'sandboxes-on-demand', 'hosts-or-laptops', 'run-it-yourself', 'hosting', 'governance', 'governance-spots', 'sign-in', 'credentials', 'home-activity', 'activity', 'more', 'faq']) expect(document.getElementById(id), id).not.toBeNull();
+    for (const id of ['journey', 'who-brought-them', 'by-trade', 'live-sessions', 'in-one-room', 'compute-map', 'storage', 'who-decides', 'controls', 'leaving', 'any-mix', 'first-week', 'why', 'workspace', 'together', 'compute', 'sandboxes-on-demand', 'hosts-or-laptops', 'run-it-yourself', 'hosting', 'governance', 'governance-spots', 'sign-in', 'credentials', 'home-activity', 'activity', 'more', 'faq', 'rollout', 'company-plugins', 'your-numbers', 'papers', 'first-morning', 'spending', 'continuity']) expect(document.getElementById(id), id).not.toBeNull();
     for (const link of document.querySelectorAll('a[href^="#"]')) expect(document.getElementById(link.getAttribute('href')!.slice(1))).not.toBeNull();
     expect(document.querySelectorAll('h1')).toHaveLength(1);
 });
@@ -103,4 +103,65 @@ it('lights the house of whoever runs the Home', () => {
     press(street, 'Hosted by us');
     expect(street.querySelector<HTMLElement>('.en-way')!.dataset.to).toBe('0');
     expect(line(street)).toContain('We run the Home');
+});
+
+it('tells in the order a company decides: control, everybody in, the daily work, cost, the bad day, the start', () => {
+    const at = (id: string) => page.sections.findIndex((s: { id: string }) => s.id === id);
+    const order = ['rollout', 'governance-spots', 'credentials', 'leaving', 'papers', 'first-morning', 'compute', 'journey', 'together', 'spending', 'continuity', 'faq', 'get-started'].map(at);
+    expect(order).not.toContain(-1);
+    expect(order).toEqual([...order].sort((a, b) => a - b));
+});
+
+it('changes the settings of every computer with one line of the file, and gives them back', () => {
+    const floor = open('rollout'), voice = [...floor.querySelectorAll('[role="switch"]')].find((b) => b.getAttribute('aria-label') === 'Turn voice off') as HTMLButtonElement;
+    const row = floor.querySelector('[data-rule="3"]')!;
+    expect([voice.getAttribute('aria-checked'), row.hasAttribute('data-off')]).toEqual(['true', false]);
+    voice.click();
+    expect([voice.getAttribute('aria-checked'), row.hasAttribute('data-off')]).toEqual(['false', true]);
+    expect(line(floor)).toContain('Three rules on 312 computers');
+    voice.click();
+    expect(line(floor)).toContain('Four rules on 312 computers');
+});
+
+it('shows a new colleague her sign-in, her setup and her first task', () => {
+    const cafe = open('first-morning'), shown = () => cafe.querySelector('.en-us__board > [data-on]')!.textContent;
+    press(cafe, 'She signs in');
+    expect(shown()).toContain('Continue with Okta');
+    press(cafe, 'It’s all there');
+    expect(shown()).toContain('shop-web');
+    press(cafe, 'She begins');
+    expect(shown()).toContain('Suggested by Maya');
+});
+
+it('says required, optional and blocked about a company’s plugins', () => {
+    const lot = open('company-plugins'), row = () => lot.querySelector('.en-cc__s [data-on]')!.textContent;
+    for (const [button, word] of [['Take the kit out', 'Required'], ['Hang up some dice', 'Install'], ['Fit the musical horn', 'Blocked']]) { press(lot, button!); expect(row()).toContain(word); }
+});
+
+it('shows a Team no more of a person’s own use than that person opens, and never what they wrote', () => {
+    const office = open('your-numbers'), seen = () => [...office.querySelectorAll('.en-bl__v [data-n]:not([data-shut])')].map((r) => r.textContent).join(' ');
+    press(office, 'Nothing');
+    expect(seen()).toBe('');
+    press(office, 'Projects');
+    expect(seen()).toContain('Checkout');
+    expect(seen()).not.toContain('Tax rounding');
+    press(office, 'Projects and titles');
+    expect(seen()).toContain('Tax rounding');
+    expect(office.textContent).toContain('Never shown, whatever you choose');
+});
+
+it('starts no computer when the month’s limit is zero', () => {
+    const shop = open('spending');
+    expect(shop.querySelectorAll('ol > li[data-on]')).not.toHaveLength(0);
+    press(shop, 'Nothing starts');
+    expect(shop.querySelectorAll('ol > li[data-on]')).toHaveLength(0);
+    expect(line(shop)).toContain('Zero means zero');
+});
+
+it('goes on without the battery, and without us', () => {
+    const road = open('continuity');
+    press(road, 'Your Home is down');
+    expect(line(road)).toContain('still a bicycle');
+    press(road, 'Happier is gone');
+    expect(line(road)).toContain('The code is public');
 });
