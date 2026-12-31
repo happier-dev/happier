@@ -2063,7 +2063,12 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
           executeOnRequester: {
             input: { ...readRecord(spec.projectObservationInput?.(parsed.data) ?? parsed.data),
               creation: projectBotTemplateInstantiationRequesterInputV1(parsed.data).creation },
-            run: async () => (await resolveExecutor(credentials)).execute(actionId, parsed.data, requesterContext),
+            run: async () => {
+              if (!params.actionsSettingsProvider) {
+                await ensureCliActionPolicySettings(credentials, resolveActionServerApiUrl());
+              }
+              return (await resolveExecutor(credentials)).execute(actionId, parsed.data, requesterContext);
+            },
           },
         })) };
       }

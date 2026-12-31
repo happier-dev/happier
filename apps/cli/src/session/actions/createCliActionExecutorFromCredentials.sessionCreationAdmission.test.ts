@@ -286,10 +286,14 @@ describe('paired terminal Action admission', () => {
     });
 
     it.each([
-        { method: 'execute', admitted: false }, { method: 'prepare', admitted: false },
-        { method: 'execute', admitted: true }, { method: 'prepare', admitted: true },
-    ] as const)('admits template $method locally before reading its source without requiring any daemon (admitted=$admitted)', async ({ method, admitted }) => {
-        await withConfiguredDaemonTestHome({ prefix: 'happier-template-requester-admission-' }, async () => {
+        { method: 'execute', admitted: false, disabled: false }, { method: 'prepare', admitted: false, disabled: false },
+        { method: 'execute', admitted: true, disabled: false }, { method: 'prepare', admitted: true, disabled: false },
+        { method: 'execute', admitted: true, disabled: true }, { method: 'prepare', admitted: true, disabled: true },
+    ] as const)('admits template $method locally before reading its source without requiring any daemon (admitted=$admitted, disabled by requester=$disabled)', async ({ method, admitted, disabled }) => {
+        await withConfiguredDaemonTestHome({ prefix: 'happier-template-requester-admission-',
+            env: disabled ? { HAPPIER_ACCOUNT_SETTINGS_MODE: 'auto' } : undefined }, async () => {
+            resetActiveAccountSettingsSnapshotForTests();
+            onTestFinished(resetActiveAccountSettingsSnapshotForTests);
             const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner', tokenEpoch: 4,
                 provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
             const input = { source: { kind: 'artifact' as const, serverId: 'srv_home', artifactId: '84a6bc9c-0418-44f6-a593-8a751bde13e0' },
@@ -301,6 +305,12 @@ describe('paired terminal Action admission', () => {
                 if (String(url).includes('/v1/artifacts/')) {
                     sourceReads.push(String(url));
                     return { status: 404, data: { error: 'not_found' } };
+                }
+                if (disabled && String(url) === 'https://home.test/v1/account/security') return { status: 404, data: {} };
+                if (disabled && String(url) === 'https://home.test/v2/account/settings') {
+                    return { status: 200, data: { version: 1, content: { t: 'plain', v: {
+                        actionsSettingsV1: { v: 1, actions: { 'template.instantiate': { enabled: false } } },
+                    } } } };
                 }
                 expect(String(url)).toBe('https://home.test/v1/account/encryption');
                 return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
@@ -327,7 +337,7 @@ describe('paired terminal Action admission', () => {
             const executor = createCliActionExecutorFromCredentials({
                 credentials: { token, encryption: null, credentialProvenance: 'stored_session' }, externalActionClient: true,
                 serverId: configuration.activeServerId, serverIdentityId: 'srv_home', serverApiUrl: 'https://home.test',
-                actionsSettingsProvider: { getActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1 }) },
+                ...(disabled ? {} : { actionsSettingsProvider: { getActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1 }) } }),
             });
             const context = { surface: 'cli' as const, authority: 'present_user' as const };
             const result = method === 'execute' ? await executor.execute('template.instantiate', input, context)
@@ -335,7 +345,10 @@ describe('paired terminal Action admission', () => {
                     const prepared = await executor.prepare('template.instantiate', input, context);
                     return prepared.kind === 'ready' ? prepared.invocation.run() : prepared.result;
                 })();
-            if (admitted) {
+            if (disabled) {
+                expect(result).toMatchObject({ ok: false, errorCode: 'action_disabled' });
+                expect(sourceReads).toEqual([]);
+            } else if (admitted) {
                 expect(sourceReads).toHaveLength(1);
                 expect(result).toMatchObject({ ok: false });
             } else {
