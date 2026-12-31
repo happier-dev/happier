@@ -40,6 +40,7 @@ type SessionMetadataUpdateScope = Readonly<{
     timeoutMs?: number;
     authority?: ServerAccountRequestAuthority;
     isCurrent?: () => boolean;
+    ensureAccountCurrent?: () => Promise<void>;
 }>;
 
 type SessionMetadataUpdateParams =
@@ -127,6 +128,7 @@ export async function emitSessionMetadataTuplePatch(params: Readonly<{
     commitTeamModel?: SessionDirectTeamModelCommitV1;
     retainedPlain?: SessionMetadataRetainedPlainWriteV1;
     assertCurrent: () => void;
+    ensureAccountCurrent?: () => Promise<void>;
 }>): Promise<UpdateMetadataAck> {
     const knownOwnerEnvelopes = params.retainedPlain?.knownOwnerEnvelopes;
     const parsedPatch = parseSessionMetadataTuplePatch(knownOwnerEnvelopes && 'ownerMetadata' in params.patch
@@ -139,6 +141,7 @@ export async function emitSessionMetadataTuplePatch(params: Readonly<{
     const patch = knownOwnerEnvelopes && 'ownerMetadata' in params.patch && 'ownerMetadata' in parsedPatch
         ? { ...parsedPatch, expectedOwnerMetadata: params.patch.expectedOwnerMetadata, ownerMetadata: params.patch.ownerMetadata }
         : parsedPatch;
+    if (params.ensureAccountCurrent) await params.ensureAccountCurrent();
     params.assertCurrent();
     const response = params.commitTeamModel && patch.mode === 'owner_team_credential_binding'
         ? await params.commitTeamModel(patch).then(({ status, body }) =>
@@ -266,6 +269,7 @@ async function emitInactiveModelIntentLegacyPatch(params: Readonly<{
     context: Awaited<ReturnType<typeof resolveServerAccountRequestContext>>;
     request: (path: string, init?: RequestInit) => Promise<Response>;
     assertCurrent: () => void;
+    ensureAccountCurrent?: () => Promise<void>;
 }>): Promise<UpdateMetadataAck> {
     const parsed =
         SessionMetadataInactiveModelIntentPatchV1Schema.safeParse({
@@ -281,6 +285,7 @@ async function emitInactiveModelIntentLegacyPatch(params: Readonly<{
     if (!parsed.success) {
         return INVALID_TUPLE_RESPONSE;
     }
+    if (params.ensureAccountCurrent) await params.ensureAccountCurrent();
     params.assertCurrent();
     const response = await params.request(
         `/v2/sessions/${encodeURIComponent(params.sessionId)}`,
@@ -353,6 +358,7 @@ async function emitLegacySessionMetadataUpdate(params: Readonly<{
     usageTimingV1?: UsageSessionTimingV1;
     context: Awaited<ReturnType<typeof resolveServerAccountRequestContext>>;
     assertCurrent: () => void;
+    ensureAccountCurrent?: () => Promise<void>;
     transferCarrierCustody: () => (() => Promise<void>) | undefined;
 }>): Promise<UpdateMetadataAck> {
     const payload = {
@@ -365,6 +371,7 @@ async function emitLegacySessionMetadataUpdate(params: Readonly<{
         ? params.context.targetServerId
         : getAppliedActiveServerSnapshot().serverId;
     return await runWithHomeCredentialRequestSignal(serverId, async (signal) => {
+        if (params.ensureAccountCurrent) await params.ensureAccountCurrent();
         params.assertCurrent();
         if (params.context.scope === 'active') {
             const result = await apiSocket.emitWithAck<UpdateMetadataAck>(
@@ -382,6 +389,7 @@ async function emitLegacySessionMetadataUpdate(params: Readonly<{
             ),
         );
         try {
+            if (params.ensureAccountCurrent) await params.ensureAccountCurrent();
             params.assertCurrent();
             const result = await emitWithAckCancellable<UpdateMetadataAck>({
                 socket,
@@ -441,6 +449,7 @@ export async function emitSessionMetadataUpdateWithServerScope(
             commitTeamModel: params.commitTeamModel,
             request,
             assertCurrent,
+            ensureAccountCurrent: params.ensureAccountCurrent,
         });
     }
     if (params.sessionExpectation) {
@@ -453,6 +462,7 @@ export async function emitSessionMetadataUpdateWithServerScope(
             context,
             request,
             assertCurrent,
+            ensureAccountCurrent: params.ensureAccountCurrent,
         });
     }
     return await emitLegacySessionMetadataUpdate({
@@ -462,6 +472,7 @@ export async function emitSessionMetadataUpdateWithServerScope(
         usageTimingV1: params.usageTimingV1,
         context,
         assertCurrent,
+        ensureAccountCurrent: params.ensureAccountCurrent,
         transferCarrierCustody: () => {
             if (params.authority) {
                 const transferCarrierCustody = params.authority.transferCarrierCustody;

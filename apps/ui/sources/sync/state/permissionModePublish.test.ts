@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
+import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createOperationAccountIdentitySource } from '@/sync/api/account/operationAccountCurrentness';
 import type { Metadata } from '@happier-dev/session-core/state';
 import { publishPermissionModeToMetadata } from './permissionModePublish';
 
@@ -51,6 +53,19 @@ describe('publishPermissionModeToMetadata', () => {
                 permissionModeUpdatedAt: 10,
             }),
         ]);
+    });
+
+    it('preserves Account currentness refusal when publishing permission mode', async () => {
+        const source = createOperationAccountIdentitySource({ credentials: { token: 'test-token' },
+            request: async () => Response.error() });
+        source.dispose();
+        const publish = publishPermissionModeToMetadata({
+            sessionId: 's1', permissionMode: 'safe-yolo', permissionModeUpdatedAt: 11,
+            updateSessionMetadataWithRetry: async () => { source.assertCurrent(); },
+        });
+        const failure = await publish.then(() => undefined, parseActionExecuteFailure);
+        expect(failure).toMatchObject({ ok: false, errorCode: 'account_encryption_currentness_changed',
+            failureCause: { errorCode: 'account_encryption_currentness_changed' } });
     });
 
     it('maps UI metadata port failures to session-state publish errors', async () => {

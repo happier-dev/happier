@@ -6769,6 +6769,7 @@ class Sync {
                 if (!credentials) throw new Error('Session metadata update requires exact Account credentials');
                 accountCurrentnessSource ??= createOperationAccountCurrentnessSource({
                     credentials, request: exactAuthority.request, serverId: exactAuthority.scope.serverId,
+                    revalidateOnAccountChanges: true,
                 });
                 const result = await fetchSessionByIdWithServerScope({
                     authority: exactAuthority,
@@ -6818,6 +6819,7 @@ class Sync {
                 credentials: this.credentials,
                 request: this.requestViaConfiguredSocket,
                 serverId: resolvedServerIdOverride ?? this.getAppliedTransportTarget()?.serverId,
+                revalidateOnAccountChanges: true,
             });
             const result = await fetchSessionByIdWithServerScope({
                 sessionId,
@@ -7046,6 +7048,7 @@ class Sync {
                         teamCredentialBindings: payload.teamCredentialBindings, assertCurrent,
                     });
                 }
+                const ensureAccountCurrent = accountCurrentnessSource?.ensureCurrent;
                 const result = 'sid' in payload
                     ? await emitSessionMetadataUpdateWithServerScope({
                         sessionId,
@@ -7060,7 +7063,7 @@ class Sync {
                             : {}),
                         ...scope,
                         ...(exactAuthority ? { authority: exactAuthority } : {}),
-                        isCurrent,
+                        isCurrent, ensureAccountCurrent,
                     })
                     : await emitSessionMetadataUpdateWithServerScope({
                         sessionId,
@@ -7069,7 +7072,7 @@ class Sync {
                         ...(directTeamModelCommit ? { commitTeamModel: directTeamModelCommit } : {}),
                         ...scope,
                         ...(exactAuthority ? { authority: exactAuthority } : {}),
-                        isCurrent,
+                        isCurrent, ensureAccountCurrent,
                     });
                 committedTeamModel = result.result === 'success' && 'mode' in payload && payload.mode === 'owner_team_credential_binding'
                     ? payload.teamCredentialBindings.find(binding => binding.slot.kind === 'provider_model') : undefined;
