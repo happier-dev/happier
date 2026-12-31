@@ -6258,6 +6258,35 @@ describe("pendingMessageService (shared sessions)", () => {
             .resolves.toMatchObject({ ok: true, didMaterialize: true, message: { localId, sentAgainAfterRefusal: true } });
     });
 
+    it.each([null, "requeue-blocked-run"])("puts a blocked message back in its place in the queue (Run %s)", async (targetExecutionRunId) => {
+        const owner = await createAccount("requeue-blocked");
+        const session = await createSession(owner.id);
+        const scope = { actorUserId: owner.id, sessionId: session.id, targetExecutionRunId };
+        const [localId, later] = [`blocked-${randomUUID()}`, `later-${randomUUID()}`];
+        const publisherAuthority = await createCurrentPendingPublisher({ accountId: owner.id, sessionId: session.id });
+        await enqueuePendingMessage({ actorUserId: owner.id, sessionId: session.id, localId, ciphertext: "unchanged" });
+        await enqueuePendingMessage({ actorUserId: owner.id, sessionId: session.id, localId: later, ciphertext: "later" });
+        await db.sessionPendingMessage.updateMany({ where: { sessionId: session.id }, data: { targetExecutionRunId } });
+        expect(await blockPendingDelivery({ ...scope, publisherAuthority, localId, reason: "provider_unavailable_before_acceptance" }))
+            .toMatchObject({ ok: true, didUpdate: true });
+
+        expect(await restorePendingMessage({ ...scope, localId })).toMatchObject({ ok: true, pendingBlockedCount: 0 });
+        expect(await listPendingMessages(scope)).toMatchObject({ ok: true, pending: [
+            { localId, deliveryStatus: { status: "queued" } }, { localId: later, deliveryStatus: { status: "queued" } },
+        ] });
+        // The same press again finds it waiting and changes nothing.
+        expect(await restorePendingMessage({ ...scope, localId })).toMatchObject({ ok: true, pendingBlockedCount: 0 });
+    });
+
+    it("refuses to put back a blocked message the Agent may already have", async () => {
+        const owner = await createAccount("requeue-uncertain");
+        const session = await createSession(owner.id);
+        const input = { actorUserId: owner.id, sessionId: session.id, localId: `uncertain-${randomUUID()}` };
+        await enqueuePendingMessage({ ...input, ciphertext: "unchanged" });
+        await blockPendingDelivery({ ...input, reason: "delivery_outcome_uncertain" });
+        expect(await restorePendingMessage(input)).toEqual({ ok: false, error: "delivery-settlement-conflict" });
+    });
+
     it("releases the refused input ahead of an already-waiting Send now", async () => {
         const owner = await db.account.create({ data: createSignedAccountContentBinding(), select: { id: true } });
         const session = await createSession(owner.id);

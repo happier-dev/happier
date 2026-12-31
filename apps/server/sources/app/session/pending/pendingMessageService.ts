@@ -6641,9 +6641,11 @@ export async function restorePendingMessage(params: {
             }
 
             const target = { status: "queued" } as const;
+            const previous = readPendingDeliveryStatus(existing);
             let reservedPosition: number | undefined;
-            if (canTransitionPendingDeliveryStatus(existing, target) && readPendingDeliveryStatus(existing).status === "discarded") {
-                const position = await peekNextPendingQueuePosition(tx, sessionId);
+            if (canTransitionPendingDeliveryStatus(existing, target) && previous.status !== "queued") {
+                // A blocked message never left the queue and keeps its place.
+                const position = previous.status === "discarded" ? await peekNextPendingQueuePosition(tx, sessionId) : undefined;
                 reservedPosition = position;
                 const sentAgain = isRefusedInputSentAgainByPerson(existing, params.authentication);
                 const requestedAction = sentAgain || wasRefusedInputSentAgain(existing.requestedAction)
@@ -6654,7 +6656,7 @@ export async function restorePendingMessage(params: {
                     data: {
                         ...pendingRequeuedDeliveryData(),
                         ...(requestedAction ? { requestedAction: storedRequestedAction(requestedAction, sentAgain) } : {}),
-                        position,
+                        ...(position === undefined ? {} : { position }),
                     },
                 });
             }
@@ -6662,7 +6664,7 @@ export async function restorePendingMessage(params: {
             const { pendingVersion, pendingCount, pendingBlockedCount, recipientCursors, } = await applyPendingSessionStateChange({
                 tx,
                 sessionId,
-                pendingCountDelta: targetExecutionRunId === null && existing.status === "discarded" ? 1 : 0,
+                ...pendingQueueCountChange(targetExecutionRunId, previous, target),
                 ...(reservedPosition !== undefined ? { pendingQueueSeq: reservedPosition } : {}),
             });
             return { ok: true, pendingVersion, pendingCount, pendingBlockedCount, recipientCursors, };
