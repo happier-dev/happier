@@ -109,9 +109,9 @@ export type ProvidersActionInputById = {
         deployment?: ActionDtoShape_8a38464082810d9b;
         template?: undefined | ActionDtoShape_606eac3cdd2b56d4;
         displayNameMode?: 'automatic' | 'custom' | undefined;
+        modelSettings?: Record<string, null | ActionDtoShape_f4cd9d89e29ec08e> | undefined;
         gatewayPlacement?: ActionDtoShape_8ca4a38154ecc653;
         roleModels?: Record<string, string> | null | undefined;
-        modelSettings?: Record<string, null | ActionDtoShape_f4cd9d89e29ec08e> | undefined;
         machineId?: string | undefined;
     };
     readonly "providers.connections.endpoint.set": {
@@ -161,8 +161,8 @@ export type ProvidersActionInputById = {
         connectedAccountTarget?: ActionDtoShape_d6cdae8f0954230c;
         application?: ActionDtoShape_60aff03e69a6ecab;
         agentTargetKey: string;
-        connectedServices?: ActionDtoShape_545fef31e0a5b41d;
         nativeSource?: ActionDtoShape_1e52173b2f5af9e7;
+        connectedServices?: ActionDtoShape_545fef31e0a5b41d;
         includeDirectMaterialization?: true | undefined;
         includeTeamCredentialRequestPolicySupport?: true | undefined;
         providerConnection?: ActionDtoShape_fb2da1a22384e4c3;

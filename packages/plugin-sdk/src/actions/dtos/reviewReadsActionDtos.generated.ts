@@ -313,6 +313,7 @@ export type ReviewReadsActionResultById = {
                             targetId: string;
                             coverage: 'complete' | 'partial' | 'unavailable';
                             chapters: ActionDtoShape_e6bfb1e0d8289160[];
+                            outcomeReason?: 'capture_failed' | 'capture_unavailable' | 'expired' | 'logout' | 'media_persistence_failed' | 'permission_denied' | 'policy_revoked' | 'retention_limit' | 'session_closed' | 'unsupported' | 'user_canceled' | 'user_discarded' | 'user_stopped' | undefined;
                             sessionId?: string | undefined;
                             mediaRef?: ActionDtoShape_d95bf4eeed0c4027;
                             durationMs?: number | undefined;

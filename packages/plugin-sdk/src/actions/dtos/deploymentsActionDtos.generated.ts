@@ -229,15 +229,15 @@ export type DeploymentsActionInputById = {
             organizationPlacement?: ActionDtoShape_beea9a08a1d1e054;
             roleId?: string | undefined;
             sessionPlacement?: ActionDtoShape_6b3aed6bb5458e02;
-            modelSelection?: ActionDtoShape_4685e08d92e0e4b6;
-            connectedServices?: ActionDtoShape_e29cc244f1469c58;
             unlistedTools?: 'ask' | 'deny' | undefined;
             capabilitySelection?: ActionDtoShape_e069595ef30f6e3e;
             crewId?: string | undefined;
             codingPromptBehaviorOverrides?: ActionDtoShape_80f39f2dad3a2e04;
             promptStack?: ActionDtoShape_0e2ce2e2a55954bc;
+            connectedServices?: ActionDtoShape_e29cc244f1469c58;
             placementOrigin?: ActionDtoShape_7422862546408acd;
             projectContext?: ActionDtoShape_332d7bf5230aed05;
+            modelSelection?: ActionDtoShape_4685e08d92e0e4b6;
             secretReferenceOverlay?: ActionDtoShape_161712a45994bb6d;
             agentModeId?: string | undefined;
             multiProviderPoolId?: null | string | undefined;

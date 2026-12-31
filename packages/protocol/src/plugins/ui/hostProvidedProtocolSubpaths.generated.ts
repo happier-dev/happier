@@ -3357,6 +3357,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/sessions/organization/tags',
     '@happier-dev/protocol/sessions/pending/acceptedPendingSettlementV1',
     '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1',
+    '@happier-dev/protocol/sessions/pending/pendingClaimCollectionV1',
     '@happier-dev/protocol/sessions/pending/pendingLocalId',
     '@happier-dev/protocol/sessions/pending/pendingMessageMutationFingerprintV1',
     '@happier-dev/protocol/sessions/pending/pendingProviderAction',

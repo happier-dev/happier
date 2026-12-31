@@ -511,9 +511,9 @@ export type ExecutionRunControlActionResultById = {
                 resetAtMs: null | number;
                 issueFingerprint: string;
                 armedAtMs: number;
+                maxAttempts: number;
                 nextCheckAtMs: null | number;
                 attemptCount: number;
-                maxAttempts: number;
                 lastProbeError: null | string;
             };
             usageLimitResetAtMs?: null | number | undefined;
