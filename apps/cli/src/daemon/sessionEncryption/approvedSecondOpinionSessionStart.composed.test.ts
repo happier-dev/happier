@@ -27,6 +27,7 @@ import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { HostAgentIsolationLaunchSnapshot } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import * as installationStore from '@/daemon/identity/store';
 import * as persistence from '@/persistence';
+import type { MachineActionDirectTargetTransport } from '@/session/actions/cliActionDeps/types';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import { createDiscussionFollowInputIntake } from '@/agent/runtime/session/follow/discussionFollowInput';
@@ -51,6 +52,12 @@ import { applySessionTurnMutation, createSessionMessage } from '../../../../serv
 import { enqueuePendingMessageByAuthenticatedMachine, materializeNextPendingMessage, resolveAcceptedPendingDelivery,
   settlePendingInputAdmission } from '../../../../server/sources/app/session/pending/pendingMessageService';
 import { inTx } from '../../../../server/sources/storage/inTx';
+
+/** An owner this path must not reach. */
+const unmounted = (owner: string) => new Proxy(() => {}, {
+  get: (_target, key) => { throw new Error(`${owner}.${String(key)} is outside this path`); },
+  apply: () => { throw new Error(`${owner} is outside this path`); },
+}) as never;
 
 let homeDatabase: LightSqliteHarness;
 beforeAll(async () => {
@@ -88,7 +95,11 @@ it.each([
 ] satisfies { choice: string; failure: string | null; computer?: 'other' | 'colleague'; profile?: 'local' }[])('replays an Agent approval into the installed $choice reviewer (failure: $failure, computer: $computer, profile: $profile)', async ({ choice, failure, computer, profile }) => {
   const { DiscussionMessageV1Schema } = await import('@happier-dev/protocol/discussions');
   const { ApprovalRequestV2Schema } = await import('@happier-dev/protocol/approvals/approvalRequestV1');
-  const { createCliActionExecutorFromCredentials } = await import('@/session/actions/createCliActionExecutorFromCredentials');
+  const { createDaemonExternalActionExecution, createRequesterAccountOperationContext, requiresPortableSessionSpawnServerIdentity } = await import('@/daemon/externalActions/execution');
+  const { createHostActionOperationRuntime } = await import('@/daemon/actionOperations/createHostActionOperationRuntime');
+  const cliExecutor = await import('@/session/actions/createCliActionExecutorFromCredentials');
+  const { createDaemonShutdownCancellationDomains } = await import('@/daemon/startup/shutdownCancellationDomains');
+  const { pluginReloadController } = await import('@/plugins/runtime/reload/singleton');
   const { registerSessionSpawnNewRpcHandlers } = await import('@/rpc/handlers/sessionLifecycle');
   const { createMachineSessionDirectTargetTransport } = await import('@/rpc/handlers/sessionServerStartLifecycleAdapter');
   const { createSpawnNewSessionLifecycleActionHandler } = await import('@/session/actions/lifecycle/createSpawnNewSessionLifecycleActionHandler');
@@ -205,6 +216,8 @@ it.each([
   const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'opinion-root', binding: {
     accountId, custodianAccountId: accountId, authentication: { kind: 'account', tokenEpoch: 1 },
     serverIdentityId: home, machineId: sourceMachine, installationId: 'source-installation', accountEncryptionMode: 'plain',
+    // Home signs the person's role on the asking computer into the root.
+    admittedMachineRole: 'manage',
     actionId: 'discussion.second_opinion.start', requestId: envelope.requestId, target: envelope.target,
     sessionActionSource: { machineId: sourceMachine, installationId: 'source-installation' },
     sessionActionOrigin: { v: 1, caller, sourceTurnId: 'original-turn', callerPermissionMode: 'default', requestId: envelope.requestId },
@@ -299,9 +312,25 @@ it.each([
     const localMethods: string[] = [];
     let inLocalPreparation = false;
     let localPreflightResult: unknown;
-    const localTransport = { machineId: targetMachine, invoke: (method: string, ...args: [unknown, Parameters<InstanceType<typeof RpcHandlerManager>['invokeLocal']>[2]?]) => {
+    let unprovenStart: { carried: boolean; result: unknown } | undefined;
+    let installedTransport: MachineActionDirectTargetTransport | undefined;
+    const createCliExecutor = cliExecutor.createCliActionExecutorFromCredentials;
+    vi.spyOn(cliExecutor, 'createCliActionExecutorFromCredentials').mockImplementation(deps => {
+      installedTransport = deps.machineActionDirectTargetTransport;
+      return createCliExecutor(deps);
+    });
+    const localTransport = { machineId: targetMachine, invoke: (method: string, ...args: [unknown, Parameters<InstanceType<typeof RpcHandlerManager>['invokeLocal']>[2]?]): Promise<unknown> => {
       localMethods.push(method);
       const directory = method === RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT;
+      if (directory && choice === 'Claude Preset' && computer === 'other' && !unprovenStart) {
+        // The same call with a reviewed child that only looks like the host's own.
+        const [request, options] = args;
+        const child = options?.rpcContext?.reviewedChildActionContext;
+        unprovenStart = { carried: child !== undefined, result: undefined };
+        return installedTransport!.invoke(method, request, { ...options, rpcContext: { ...options?.rpcContext,
+          reviewedChildActionContext: { ...Object.fromEntries(Object.entries(child ?? {})) } } })
+          .then(result => { unprovenStart!.result = result; return localTransport.invoke(method, ...args); });
+      }
       if (directory) inLocalPreparation = true;
       return receiver.invokeLocal(method, ...args).then(result => {
         if (directory) localPreflightResult = result;
@@ -312,7 +341,11 @@ it.each([
         return result;
       }).finally(() => { if (directory) inLocalPreparation = false; });
     } };
-    const spawnLifecycleHandler = createSpawnNewSessionLifecycleActionHandler({ serverId: receiverServerId, spawnSession: async options => {
+    const spawnLifecycleHandler = createSpawnNewSessionLifecycleActionHandler({ serverId: receiverServerId,
+      // The launched process is the boundary: it reports that its Agent opened.
+      stopSession: async () => true,
+      awaitAgentSessionOpen: async ({ sessionId }) => ({ status: 'opened', request: { kind: 'create', sessionId, cwd: happyHomeDir } }),
+      spawnSession: async options => {
         launchRequests.push(options);
         reviewerBootstrap = options.requesterSessionBootstrap;
         if (failure === 'requester_cleanup') {
@@ -355,15 +388,45 @@ it.each([
         ...request, purpose: request.purpose ?? { kind: 'external_action' }, machineId: targetMachine, serverId: receiverServerId,
         serverHttpBaseUrl: url, resolveCurrentMachineExecutionOriginContext: async () => ({ machineId: targetMachine, serverIdentityId: home }),
         ownCredentials: installedCredentials,
-        createExecutor: (requester, identity) => createCliActionExecutorFromCredentials({
-          credentials: requester.credentials, serverId: receiverServerId, serverApiUrl: url, serverIdentityId: home, machineId: targetMachine,
-          externalActionMachineInstallationId: identity.installationId, externalActionMachineRequestPrivateKey: identity.privateKey,
-          savedSecretOperationContext: requester.savedSecretOperationContext,
-          sessionSpawnDirectTargetTransport: launchTransport,
-          readHostedSessionMetadata: sessionId => sessionId === sourceSession ? metadata : undefined,
-          machineActionDirectTargetTransport: localTransport,
-        }),
+        createExecutor: requester => createExternal(requester.credentials, undefined, undefined, undefined, undefined, undefined, requester),
       }) });
+    const operations = createHostActionOperationRuntime({ serverId: receiverServerId, machineId: targetMachine,
+      resolveAccountId: async () => installedAccountId });
+    // The daemon's own executor runs an admitted request of the installed Account, so its transport carries the folder check.
+    const createExternal = createDaemonExternalActionExecution({
+      params: { machineId: targetMachine, serverId: receiverServerId, serverBaseUrl: url, credentials: installedCredentials,
+        getApiMachineForSessions: () => new Proxy({ getMachineEncryptionMode: () => 'plain' as const, invokeLocalMachineAction: localTransport.invoke, ...operations },
+          { get: (own, key) => key === 'then' ? undefined : key in own ? Reflect.get(own, key) 
+            // Its other owners are built with the executor and stay unused here.
+            : String(key).startsWith('create') ? () => unmounted(`apiMachine.${String(key)}`) : unmounted(`apiMachine.${String(key)}`) }) as never,
+        resolveSessionSpawnDirectTargetTransport: () => launchTransport,
+        resolveServerFeaturesSnapshot: () => ({ status: 'ready', provenance: 'authenticated', features: FeaturesResponseSchema.parse(features) }),
+        resolveCurrentMachineExecutionOriginContext: async () => ({ machineId: targetMachine, serverIdentityId: home }) },
+      readHostedSessionMetadata: sessionId => sessionId === sourceSession ? metadata : undefined,
+      requiresPortableSessionSpawnServerIdentity,
+      requesterAccountOperationContext: createRequesterAccountOperationContext({ machineId: targetMachine,
+        custodianAccountId: installedAccountId, installationIdentity: installation }),
+      acquireDaemonPluginRuntimeRegistryLease: unmounted('pluginRuntimeLease'),
+      shutdownCancellationDomains: createDaemonShutdownCancellationDomains(),
+      isSessionCallerCurrent: async () => true,
+      externalActionApprovalExecutionOriginCurrentness: async () => true,
+      externalActionIngressOwner: undefined,
+      externalActionContributedApprovalReplay: null,
+      observeContributedPluginExecution: unmounted('pluginExecution'),
+      relayDiscussionAgentPublication: unmounted('discussion'),
+      externalActionInstallationIdentity: installation,
+      ownerRemainder: unmounted('processRemainder'),
+      isRuntimePublicationQuiescing: () => false,
+      pluginRuntimeController: pluginReloadController,
+      connectedAccountRequestAuthRegistry: unmounted('connectedAccounts'),
+      requireConnectedAccountRequestAuthHttpPort: unmounted('connectedAccountHttp'),
+      localServicesActionFeatureGate: unmounted('localServicesGate'),
+      localServicesRuntimeActionRoutes: unmounted('localServicesRoutes'),
+      localServicesRuntime: unmounted('localServices'),
+      externalActionContributedInvoker: null,
+      externalActionContributedDefinitionLister: null,
+      externalActionTranscriptFollowLeaseRegistry: null,
+    });
     registerSessionSpawnNewRpcHandlers({ rpcHandlerManager: receiver, sessionSpawnDirectTargetTransport: launchTransport,
       sessionCreationInstallation: installation,
       requesterBootstrapBoundary: { installedCredentials, serverId: receiverServerId, serverHttpBaseUrl: url, happyHomeDir,
@@ -787,6 +850,10 @@ it.each([
     }
     if ((computer === 'other' || admittedGuest) && !failure) {
       expect(localPreflightResult, failureContext).toMatchObject({ ok: true, directory: happyHomeDir });
+    }
+    if (choice === 'Claude Preset' && computer === 'other') {
+      expect(unprovenStart, failureContext).toMatchObject({ carried: true,
+        result: { errorCode: 'filesystem_identity_custody_unavailable' } });
     }
     if (failure === 'requester_home_disconnect') {
       expect(observerDisconnected, failureContext).toBe(true);

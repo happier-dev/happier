@@ -36,7 +36,7 @@ import { observeAccountChanges } from "@/api/observeAccountChanges";
 import type { ActionExecuteResult, ActionExecutorContext } from "@happier-dev/protocol";
 import type { RpcActionExecutorContext } from "@/rpc/handlers/_actionDispatchAdapter";
 import { projectNativeJsonValueForTransport, sameStrictJsonValue } from "@happier-dev/protocol/json/strictJsonValue";
-import { invokeHostAdmittedSignedReviewedChildV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
+import { readHostReviewedChildReceivingAdmissionV1, invokeHostAdmittedSignedReviewedChildV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
 import { BACKUP_RECEIVER_SETUP_CHILDREN_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { isDeploymentBackupConfigureNativeAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentCandidatePublicationV1';
 import { arePluginMachineMaterializationRefsEqual } from "@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1";
@@ -1947,11 +1947,15 @@ resolveServerFeaturesSnapshot?: () =>
                 invoke: async (method, request, options) => {
                   const ingress = resolveRequesterIngress(options?.localActionContext ?? executionContext);
                   const approvedStep = readWorkflowReplayRequester(options?.localActionContext);
+                  // A start received from another computer keeps this computer's own proven admission of this
+                  // call; the ingress above would name the computer that asked.
+                  const received = readHostReviewedChildReceivingAdmissionV1(options?.rpcContext?.reviewedChildActionContext);
+                  const carriesReceivedStart = received !== null && options?.admissionResult?.machineAdmission === received;
                   return await apiMachineForSessions
                     .invokeLocalMachineAction(method, request, { ...options,
                       // The step that asked is still waiting: its Agent's questions go to it, as without an Ask.
                       ...(approvedStep ? readHeldWorkflowStepInteraction(approvedStep) : {}),
-                      ...(ingress ? { rpcContext: ingress } : {}),
+                      ...(ingress && !carriesReceivedStart ? { rpcContext: ingress } : {}),
                       ...(approvedStep?.workflowRoleReferences ? { localActionContext: { ...options?.localActionContext,
                         workflowRoleReferences: approvedStep.workflowRoleReferences } }
                         : options?.localActionContext ?? ingress?.localActionContext
