@@ -7,6 +7,7 @@ import type { ProtocolComposerRefV1 } from '@happier-dev/plugin-sdk/protocol';
 import {
     TriageEntryRefV1Schema,
     TriageSourceInstanceRefV1Schema,
+    TriageSourceInstanceIdV1Schema,
 } from '@happier-dev/triage-protocol/v1';
 import type { TriageEntryRefV1, TriageSourceInstanceRefV1 } from '@happier-dev/triage-protocol/v1';
 
@@ -52,12 +53,20 @@ import { sameTriageSourceIdentity } from '../corpus/identity/components.js';
  * entry/connection pair below.
  */
 
+/** The issue a Fix PR was opened from. Improve verifies the live relation. */
+export const TriageFixIssueRefV1Schema = defineProtocolObject({
+    entryRef: TriageEntryRefV1Schema,
+    sourceInstanceId: TriageSourceInstanceIdV1Schema,
+}, { policy: 'closed' });
+export type TriageFixIssueRefV1 = ReturnType<typeof TriageFixIssueRefV1Schema.parse>;
+
 export type TriageEntryDetailLaunchInputV1 = Readonly<{
     v: 1;
     kind: 'entryDetail';
     entryRef: TriageEntryRefV1;
     sourceInstance: TriageSourceInstanceRefV1;
     originComposer?: ProtocolComposerRefV1;
+    fixIssue?: TriageFixIssueRefV1;
 }>;
 
 /**
@@ -71,6 +80,7 @@ export const TriageEntryDetailLaunchInputV1Schema = defineProtocolObject({
     entryRef: TriageEntryRefV1Schema,
     sourceInstance: TriageSourceInstanceRefV1Schema,
     originComposer: ProtocolComposerRefV1Schema.optional(),
+    fixIssue: TriageFixIssueRefV1Schema.optional(),
 }, { policy: 'closed' });
 
 export type TriageEntryDetailLaunchInputParseResultV1 =
@@ -90,23 +100,16 @@ export function buildTriageEntryDetailLaunchInput(input: Readonly<{
     sourceInstance: TriageSourceInstanceRefV1;
     /** Present only when a mounted Composer opened this detail. */
     originComposer?: ProtocolComposerRefV1;
+    fixIssue?: TriageFixIssueRefV1;
 }>): TriageEntryDetailLaunchInputV1 {
-    // An app-origin launch omits the key rather than carrying `undefined`: the
-    // absent address and the unresolvable one are different facts downstream.
-    return input.originComposer === undefined
-        ? {
-            v: 1,
-            kind: 'entryDetail',
-            entryRef: input.entryRef,
-            sourceInstance: input.sourceInstance,
-        }
-        : {
-            v: 1,
-            kind: 'entryDetail',
-            entryRef: input.entryRef,
-            sourceInstance: input.sourceInstance,
-            originComposer: input.originComposer,
-        };
+    return {
+        v: 1,
+        kind: 'entryDetail',
+        entryRef: input.entryRef,
+        sourceInstance: input.sourceInstance,
+        ...(input.originComposer === undefined ? {} : { originComposer: input.originComposer }),
+        ...(input.fixIssue === undefined ? {} : { fixIssue: input.fixIssue }),
+    };
 }
 
 export function parseTriageEntryDetailLaunchInput(
@@ -115,7 +118,7 @@ export function parseTriageEntryDetailLaunchInput(
     const parsed = TriageEntryDetailLaunchInputV1Schema.safeParse(value);
     if (!parsed.success) return { status: 'invalid', reason: 'shape' };
 
-    const candidate = parsed.data as TriageEntryDetailLaunchInputV1;
+    const candidate: TriageEntryDetailLaunchInputV1 = parsed.data;
     const { entryRef, sourceInstance } = candidate;
     // A connection to another source could never have observed this entry, so
     // the pair is a refusal rather than a substitution — the same rule the

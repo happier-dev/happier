@@ -30,6 +30,7 @@ import {
 } from './sourceSurface.js';
 import { useTriageEntryDetail } from './useTriageEntryDetail.js';
 import { openTriageEntryDetails } from '../../composer/openEntryDetails.js';
+import type { TriageFixIssueRefV1 } from '../../composer/entryDetailLaunchInput.js';
 import {
   useTriageFixPullRequests,
   type TriageFixPullRequestsStateV1,
@@ -58,6 +59,7 @@ export type TriageDetailFixPullRequestV1 = Readonly<{
   /** Pull requests the reader can link, from their own projection. */
   pickable: readonly TriageFixPullRequestPickV1[];
   navigation: TriageDetailFixPullRequestNavigationV1 | null;
+  fixIssue?: TriageFixIssueRefV1;
 }>;
 
 function findRow(rows: readonly TriageListRowV1[], ref: TriageEntryRefV1): TriageListRowV1 | null {
@@ -126,6 +128,7 @@ function matchesFixPullRequest(candidate: TriageFixPullRequestV1, selected: Tria
 export function useTriageFixPullRequestNavigationBinding(
   candidate: TriageFixPullRequestV1 | null,
   selected: TriageSelectedObservationV1 | null,
+  fixIssue?: TriageFixIssueRefV1,
 ): TriageDetailFixPullRequestNavigationV1 | null {
   const host = usePluginHostApi();
   const owner = usePluginUiEphemeralSharedScope();
@@ -154,14 +157,14 @@ export function useTriageFixPullRequestNavigationBinding(
         try {
           return await openTriageEntryDetails({ hostApi: host, entryRef: candidate.entryRef,
             sourceInstance: { source: candidate.entryRef.source, sourceInstanceId },
-            signal: merged.signal });
+            fixIssue, signal: merged.signal });
         } finally {
           merged.dispose();
         }
       },
       openExternal: async () => { if (isCurrent() && url !== null) await host.openExternalLink(url); },
     } satisfies TriageDetailFixPullRequestNavigationV1;
-  }, [candidate, host, observation, sourceInstanceId, witness]);
+  }, [candidate, fixIssue, host, observation, sourceInstanceId, witness]);
 }
 
 export function useTriageDetailFixPullRequest(input: Readonly<{
@@ -218,7 +221,11 @@ export function useTriageDetailFixPullRequest(input: Readonly<{
   const detail = useTriageEntryDetail(demandFixMount ? detailSource : null);
   const lookup = primary === null ? null : readTriageSourceDetailContributionV1(context, primary.entryRef.source);
   const surface = lookup?.kind === 'admitted' ? lookup.surface : null;
-  const navigation = useTriageFixPullRequestNavigationBinding(primary, selected);
+  const originEntry = fixInput?.entryRef;
+  const originInstanceId = fixInput?.sourceContext.instance.instance.sourceInstanceId;
+  const fixIssue = useMemo(() => originEntry === undefined || originInstanceId === undefined ? undefined
+    : { entryRef: originEntry, sourceInstanceId: originInstanceId }, [originEntry, originInstanceId]);
+  const navigation = useTriageFixPullRequestNavigationBinding(primary, selected, fixIssue);
   const detailTabs = primary === null
     ? undefined
     : readTriageSourceDescriptorV1(context, primary.entryRef.source)
@@ -255,6 +262,6 @@ export function useTriageDetailFixPullRequest(input: Readonly<{
   const primarySnapshot = selected?.observation.snapshot;
   const primaryUrl = selected?.observation.locator.webUrl;
   const facts = primarySnapshot?.facts;
-  return useMemo(() => ({ state, mount, detailTabs, facts, primarySnapshot, primaryUrl, pickable, navigation }),
-    [detailTabs, facts, mount, navigation, pickable, primarySnapshot, primaryUrl, state]);
+  return useMemo(() => ({ state, mount, detailTabs, facts, primarySnapshot, primaryUrl, pickable, navigation, fixIssue }),
+    [detailTabs, facts, fixIssue, mount, navigation, pickable, primarySnapshot, primaryUrl, state]);
 }

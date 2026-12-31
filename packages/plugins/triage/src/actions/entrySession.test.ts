@@ -49,7 +49,7 @@ import { fromCorpusStoredRow, toCorpusStoredValue } from '../corpus/collections/
 import type { CorpusSessionLinkRowV1 } from '../corpus/collections/rows.js';
 import { deriveSessionLinkTag } from '../corpus/identity/tags.js';
 import { createTestkitCorpusCollections } from '../corpus/testkit/corpusCollections.test-support.js';
-import { readAdmittedReview, readReviewOutcome } from '../corpus/marks/setPinned.js';
+import { readAdmittedReview, readReviewOutcome, setFixPullRequest } from '../corpus/marks/setPinned.js';
 import { administerConfiguredSourceInstance } from '../corpus/configuration/administerConfiguredSourceInstance.js';
 import {
     TESTKIT_SOURCE_INSTANCE_ID, TRIAGE_TESTKIT_SOURCE,
@@ -79,7 +79,7 @@ import { INTERNAL_TASK_DESCRIPTOR_V1 } from '../internalTasks/contribution.js';
 import { TRIAGE_DEFAULT_FIX_ACTION_ID_V1 } from '@happier-dev/triage-protocol/v1';
 import { TRIAGE_DEFAULT_ACTIONS_V1, type TriageActionV1 } from '../settings/actions.js';
 import { startTriageEntrySession } from './entrySession.js';
-import { executeInternalTaskAction, type AccountJsonKvRow } from '@happier-dev/protocol/todos/todoActionOperationsV1';
+import { executeInternalTaskAction, type AccountJsonKvCollectionPort, type AccountJsonKvRow } from '@happier-dev/protocol/todos/todoActionOperationsV1';
 import {
     TESTKIT_LINK_DISPLAY,
     TESTKIT_PULL_REQUEST_INVENTORY,
@@ -375,11 +375,13 @@ function createFormalReviewContext(input: Readonly<{
     verifyResult: unknown;
     events: string[];
     reviewStartResult?: unknown;
+    startReview?: () => unknown;
     captureResult?: unknown;
     expectedComparisonSource?: unknown;
     expectedReviewInputs?: Readonly<Record<string, unknown>>;
     expectedEngineIds?: readonly string[];
     collections?: CorpusCollectionsV1;
+    linkedIssueContext?: PluginInvocationContext;
 }>): PluginInvocationContext {
     const review = input.expectedReview ?? formalReviewInput().review;
     const collections = input.collections ?? createTestkitCorpusCollections().collections;
@@ -400,16 +402,18 @@ function createFormalReviewContext(input: Readonly<{
                 id: START_INPUT_BASE.entryRef.kindId,
                 workflowSubject: 'pullRequest',
                 displayName: 'Pull request',
-            }],
+            }, ...(input.linkedIssueContext === undefined ? [] : [{
+                id: 'issue', workflowSubject: 'issue', displayName: 'Issue',
+            }])],
         },
-        operations: { listInstances: {}, scan: {}, get: {}, verifyReviewWorkspace: operation },
+        operations: { listInstances: {}, scan: {}, get: 'get-issue', verifyReviewWorkspace: operation },
         surfaces: { detail: {} },
     } as unknown as TriageAdmittedSourceV1];
 
     return {
         signal: new AbortController().signal,
         services: {
-            storage: { account: { collection: () => collections.userMarks } },
+            storage: input.linkedIssueContext?.services.storage ?? { account: { collection: () => collections.userMarks } },
             targetedContributions: {
                 observeForSelf: () => ({
                     readCurrent: async () => {
@@ -425,6 +429,12 @@ function createFormalReviewContext(input: Readonly<{
                     selectedInput: unknown,
                     options: unknown,
                 ) => {
+                    if (selectedOperation === 'get-issue' && input.linkedIssueContext !== undefined) {
+                        const execute = input.linkedIssueContext.services.actions.executeAdmittedTargetedOperation as (
+                            operation: unknown, operand: unknown, options: unknown,
+                        ) => Promise<unknown>;
+                        return await execute(selectedOperation, selectedInput, options);
+                    }
                     input.events.push('source.verifyReviewWorkspace');
                     expect(selectedOperation).toBe(operation);
                     expect(selectedInput).toEqual({
@@ -448,6 +458,10 @@ function createFormalReviewContext(input: Readonly<{
                 },
                 execute: async (actionId: string, actionInput: unknown) => {
                     input.events.push(actionId);
+                    if (input.linkedIssueContext !== undefined && (actionId.startsWith('tasks.internal.') || actionId === 'session.status.get')) {
+                        const execute = input.linkedIssueContext.services.actions.execute as (id: string, operand: unknown) => Promise<unknown>;
+                        return await execute(actionId, actionInput);
+                    }
                     if (actionId === 'scm.diffSummary.capture') {
                         expect(actionInput).toEqual({
                             sessionId: 'session-a',
@@ -477,6 +491,7 @@ function createFormalReviewContext(input: Readonly<{
                         },
                         ...input.expectedReviewInputs,
                     }));
+                    if (input.startReview !== undefined) return input.startReview();
                     return input.reviewStartResult ?? reviewStartFanout({
                         'engine-a': 'started',
                         'engine-b': 'started',
@@ -1670,11 +1685,12 @@ describe('the Session-start Action a mounted header can actually press', () => {
 
     it.each([
         { name: 'created Session' },
+        { name: 'Task with a worker and pieces', hasPieces: true },
         { name: 'archive refused', archiveFailure: true },
         { name: 'chosen Session', chosen: true },
         { name: 'uncertain Take', uncertain: true },
         { name: 'resumed unknown Send', resumed: true },
-    ])('settles a losing outside Take for a $name', async ({ archiveFailure, chosen, uncertain, resumed }) => {
+    ])('settles a losing outside Take for a $name', async ({ archiveFailure, chosen, uncertain, resumed, hasPieces }) => {
         const scope = { serverId: 'home', accountId: 'requester' };
         const rows = new Map<string, AccountJsonKvRow>();
         const port = {
@@ -1691,12 +1707,15 @@ describe('the Session-start Action a mounted header can actually press', () => {
         const entryRef = testkitEntryRef({ kindId: 'issue' });
         const holder = { sessionId: 'winner' };
         const taskId = 'losing-issue';
-        const writer = (actionId: 'tasks.internal.create' | 'tasks.internal.transition', input: unknown) =>
-            executeInternalTaskAction({ actionId, input, scope, port, requireCurrent() {}, createId: () => taskId });
+        const writer = (actionId: 'tasks.internal.create' | 'tasks.internal.transition', input: unknown, newId = taskId) =>
+            executeInternalTaskAction({ actionId, input, scope, port, requireCurrent() {}, createId: () => newId });
         if (!uncertain) expect(await writer('tasks.internal.create', {
             fields: { title: 'The issue', about: entryRef },
             claim: { kind: 'take', takeKey: 'earlier-press', attemptBinding: holder },
         })).toMatchObject({ status: 'applied' });
+        if (hasPieces) expect(await writer('tasks.internal.create', {
+            fields: { title: 'A piece of the issue Task', parentId: taskId },
+        }, 'piece')).toMatchObject({ status: 'applied', todo: { parentId: taskId } });
         const { collections } = createTestkitCorpusCollections();
         const invoker = createTestkitActionInvoker({ spawn: [spawnSuccess(), spawnSuccess({ sessionId: 'session-b' })] });
         const archives: unknown[] = [];
@@ -1707,7 +1726,7 @@ describe('the Session-start Action a mounted header can actually press', () => {
                 return { success: true, sessionId: 'session-a' };
             }
             if (id === 'tasks.internal.create') {
-                const answer = await writer(id, value);
+                const answer = await writer(id, value, hasPieces ? 'new-issue-task' : taskId);
                 if (uncertain) throw new PluginError({ code: 'action_outcome_unknown', effectAttempted: true });
                 return answer;
             }
@@ -1750,6 +1769,12 @@ describe('the Session-start Action a mounted header can actually press', () => {
         expect(rows.get(`todo.${taskId}`)).toMatchObject({ version: 0, value: {
             attemptBinding: uncertain ? { sessionId: 'session-a' } : holder,
         } });
+        if (hasPieces) {
+            expect(rows.has('todo.new-issue-task')).toBe(false);
+            expect(archives).toEqual([{ sessionId: 'session-a' }]);
+            controller.dispose();
+            return;
+        }
         if (chosen || uncertain || resumed) {
             expect(archives).toEqual([]);
             expect(result).not.toHaveProperty('restartRequired');
@@ -2205,13 +2230,13 @@ describe('the Session-start Action a mounted header can actually press', () => {
         }, false, false);
         const sharedContext = await createContext(collections, undefined, executeShared, false, true);
         await expect(invoke(bind('shared-session'), 'denied', denied)).rejects.toMatchObject({ code: 'not_found' });
-        const ownClaim = await invoke(bind('shared-session'), 'shared-send', sharedContext);
-        expect(ownClaim.taskClaim).toMatchObject({ task: { ownerAccountId: 'requester', taskId: 'requester-task' }, version: 0 });
-        expect(rows.get('todo.requester-task')).toMatchObject({ version: 0, value: {
+        const sharedClaim = await invoke(bind('shared-session'), 'shared-send', sharedContext);
+        expect(sharedClaim.taskClaim).toMatchObject({ task: sharedAddress, version: 5 });
+        expect(shared).toMatchObject({ version: 5, content: { t: 'plain', v: {
             state: 'started', attemptBinding: { sessionId: 'shared-session' }, takeReceipt: { requester: 'requester' },
-        } });
-        expect(shared).toMatchObject({ version: 4, content: { t: 'plain', v: sharedTask } });
-        expect(rows.size).toBe(3);
+        } } });
+        expect(rows.has('todo.requester-task')).toBe(false);
+        expect(rows.size).toBe(2);
     });
 
     it('gives the shared Task to the selected Session and releases only the returned attempt', async () => {
@@ -2938,6 +2963,253 @@ describe('the Session-start Action a mounted header can actually press', () => {
 });
 
 describe('the registered formal Review transition', () => {
+    it.each([
+        'improve', 'review', 'refused', 'standalone', 'explicit', 'unrelated', 'at work',
+        'ready for review', 'colleague', 'unreadable', 'multiple links', 'incomplete links', 'task choices',
+        'refusal before launch', 'no Review run', 'unknown Review launch', 'failed give back',
+        'dismissed link', 'unreadable issue', 'incomplete explicit link', 'uncertain Take',
+        'started then refused in the same Session', 'unknown then refused in the same Session',
+        'shared with me', 'my Session on a shared Task', 'paused shared Task', 'work in a job', 'finished Task',
+    ] as const)('takes the linked issue before sending work for %s', async mode => {
+        const { collections } = createTestkitCorpusCollections();
+        const then = mode === 'review' ? undefined : 'improve';
+        const request = formalReviewInput(then === undefined ? {} : { then });
+        const issue = { ...request.review.entryRef, kindId: 'issue', entryId: 'linked-issue' };
+        const otherIssue = { ...issue, entryId: 'other-issue' };
+        const worker = { sessionId: 'fixing-session' };
+        const events: string[] = [];
+        const scope = { serverId: 'home', accountId: 'requester' };
+        const rows = new Map<string, AccountJsonKvRow>();
+        const port: AccountJsonKvCollectionPort = {
+            read: async key => rows.get(key) ?? { value: null, version: -1 },
+            list: async () => [...rows.values()],
+            mutate: async mutations => ({ success: true, results: mutations.map(({ key, value, version }) => {
+                rows.set(key, { key, value, version: version + 1 });
+                return { key, version: version + 1 };
+            }) }),
+        };
+        const paused = mode === 'paused shared Task';
+        const shared = paused || mode === 'shared with me' || mode === 'my Session on a shared Task';
+        const child = mode === 'work in a job';
+        const colleague = mode === 'colleague' || mode === 'shared with me' || child;
+        const cleanRefusal = mode === 'refusal before launch' || mode === 'no Review run' || mode === 'failed give back';
+        const secondStart = mode === 'started then refused in the same Session' || mode === 'unknown then refused in the same Session';
+        const firstUnknown = mode === 'unknown then refused in the same Session';
+        const failsLaunch = cleanRefusal || mode === 'unknown Review launch' || firstUnknown;
+        const incomplete = mode === 'incomplete links' || mode === 'incomplete explicit link';
+        const explicit = mode === 'explicit' || mode === 'incomplete explicit link';
+        let visibleResource: unknown;
+        const resources: TaskResourceClientOptionsV1 | undefined = shared ? {
+            accountId: scope.accountId, requireCurrent() {},
+            request: async ({ method, path }) => {
+                expect(method).toBe('GET');
+                if (path === '/v1/tasks') return { status: 200, body: { tasks: [visibleResource] } };
+                expect(path).toBe('/v1/tasks/owner/first-task');
+                return { status: 200, body: visibleResource };
+            },
+            crypto: { randomBytes: () => new Uint8Array(32), openKey: async () => null, open: async () => null,
+                openAccount: async () => ({ value: null }), seal: async () => '', sealAccount: async () => '' },
+        } : undefined;
+        const take = (createId: string, input: unknown, inventory?: TaskResourceClientOptionsV1) => executeInternalTaskAction({
+            actionId: 'tasks.internal.create', input, scope, requireCurrent() {}, createId: () => createId, port,
+            ...(inventory === undefined ? {} : { resources: inventory }),
+        });
+        const storage = !incomplete ? collections : {
+            ...collections,
+            sessionLinks: {
+                ...collections.sessionLinks,
+                query: async (...args: Parameters<typeof collections.sessionLinks.query>) => {
+                    if (args[0].index === CORPUS_SESSION_LINKS_INDEX_ID.bySession) throw new Error('Links for this session are unavailable');
+                    return collections.sessionLinks.query(...args);
+                },
+            },
+        };
+        const linkedIssueContext = await createContext(storage, undefined, async (id, value) => {
+            if (id === 'tasks.internal.transition') {
+                if (mode === 'failed give back') return { status: 'refused', reason: 'task_version_conflict' };
+                return executeInternalTaskAction({
+                    actionId: id, input: value, scope, port, requireCurrent() {}, createId: () => 'unused',
+                });
+            }
+            if (id === 'tasks.internal.list') return executeInternalTaskAction({
+                actionId: id, input: value, scope, port, requireCurrent() {}, createId: () => 'unused',
+            });
+            if (id === 'session.status.get') {
+                expect(value).toEqual(worker);
+                if (mode === 'unreadable') throw new PluginError({ code: 'session_unavailable' });
+                const level = colleague ? 'edit' : 'owner';
+                return SessionStatusActionResultV1Schema.parse({ session: {
+                    id: worker.sessionId, createdAt: 1, updatedAt: 2, active: true, activeAt: 2, encryption: null,
+                    archivedAt: null, effectiveAccess: { v: 1, level,
+                        sources: level === 'owner' ? [{ kind: 'owner' }] : [{ kind: 'direct', shareId: 'share' }],
+                        capabilities: projectLegacySessionAccessCapabilitiesV1({ level }),
+                    },
+                } });
+            }
+            expect(id).toBe('tasks.internal.create');
+            expect(value).toMatchObject({ fields: { about: issue, title: testkitSnapshot().title },
+                claim: { kind: 'take', attemptBinding: { sessionId: request.sessionId } } });
+            if (mode === 'refused') return { status: 'refused', reason: 'permission_denied' };
+            if (mode === 'uncertain Take') throw new PluginError({ code: 'action_outcome_unknown' });
+            return take('improved-task', value, resources);
+        }, true, mode !== 'unreadable issue');
+        const issueOrigin = explicit || mode === 'unrelated';
+        if (explicit) {
+            const display = { title: 'Linked', scopeLabel: 'Tracker' };
+            expect(await setFixPullRequest({ collections, entryRef: issue, displayAtMark: display,
+                fixPullRequest: request.review.entryRef, fixPullRequestWorkflowSubject: 'pullRequest',
+                linked: true, displayAtLink: display, nowMs: 1 })).toEqual({ status: 'linked' });
+        }
+        if (mode !== 'unrelated' && mode !== 'standalone') {
+            const refs = [request.review.entryRef, issue, ...(
+                explicit || mode === 'multiple links' ? [otherIssue] : [])];
+            for (const entryRef of refs) {
+                expect(await linkEntryToSession({ collections, entryRef, sessionId: worker.sessionId,
+                    display: TESTKIT_LINK_DISPLAY, nowMs: 1 })).toMatchObject({ status: 'linked' });
+            }
+        }
+        if (mode === 'dismissed link') {
+            expect(await setFixPullRequest({ collections, entryRef: issue,
+                displayAtMark: { title: 'Linked', scopeLabel: 'Tracker' },
+                fixPullRequest: request.review.entryRef, linked: false, nowMs: 2 })).toEqual({ status: 'unlinked' });
+        }
+        let reviewCalls = 0;
+        const context = createFormalReviewContext({ events, collections: storage, linkedIssueContext,
+            verifyResult: { kind: 'verified', pullRequest: { number: 17 } },
+            ...(then === undefined ? {} : { expectedReviewInputs: { then } }),
+            ...(failsLaunch || secondStart ? { startReview: () => {
+                expect(rows.get('todo.improved-task')?.value).toMatchObject({
+                    state: 'started', attemptBinding: { sessionId: request.sessionId },
+                });
+                if (secondStart && ++reviewCalls === 1 && !firstUnknown) return reviewStartFanout({
+                    'engine-a': 'started', 'engine-b': 'started',
+                });
+                if (mode === 'no Review run') return reviewStartFanout({
+                    'engine-a': 'unavailable', 'engine-b': 'unavailable',
+                });
+                if (mode === 'unknown Review launch' || (firstUnknown && reviewCalls === 1)) throw new PluginError({ code: 'action_outcome_unknown' });
+                throw new PluginError({ code: 'workspace_unavailable', effectAttempted: false });
+            } } : {}),
+        });
+        const occupied = mode === 'at work' || mode === 'ready for review' || mode === 'colleague' || mode === 'unreadable';
+        if (occupied || mode === 'task choices' || shared || child || mode === 'finished Task') {
+            const first = await take('first-task', { fields: { title: 'The issue', about: issue },
+                claim: { kind: 'take', attemptBinding: worker, takeKey: 'first' } });
+            if (first.status !== 'applied') throw new Error('Expected the old worker to take the issue');
+            if (paused) {
+                expect(await executeInternalTaskAction({
+                    actionId: 'tasks.internal.edit', scope, requireCurrent() {}, createId: () => 'unused', port,
+                    input: { taskId: first.todo.id, expectedVersion: first.todo.version, fields: { hold: {} } },
+                })).toMatchObject({ status: 'applied' });
+            }
+            if (shared || child) {
+                const row = rows.get('todo.first-task');
+                if (!row || typeof row.value !== 'object' || row.value === null) throw new Error('Missing Task row');
+                if (child) {
+                    const job = await executeInternalTaskAction({
+                        actionId: 'tasks.internal.create', scope, requireCurrent() {}, createId: () => 'old-job', port,
+                        input: { fields: { title: 'Deliver the fix' } },
+                    });
+                    expect(job).toMatchObject({ status: 'applied' });
+                    // A stored child still carries its original Session claim after moving into a job.
+                    rows.set('todo.first-task', { ...row, value: { ...row.value, parentId: 'old-job' } });
+                } else {
+                    visibleResource = TaskResourceV1Schema.parse({
+                        ownerAccountId: 'owner', taskId: first.todo.id,
+                        version: row.version, access: 'view', encryptionMode: 'plain', encryptedDataKey: null,
+                        content: { t: 'plain', v: row.value },
+                    });
+                }
+            }
+            if (mode === 'finished Task') {
+                expect(await executeInternalTaskAction({
+                    actionId: 'tasks.internal.transition', scope, requireCurrent() {}, createId: () => 'unused', port,
+                    claimant: worker, input: { taskId: first.todo.id, expectedVersion: first.todo.version,
+                        state: 'completed', claim: { kind: 'result', report: 'Finished.' } },
+                })).toMatchObject({ status: 'applied', todo: { done: true } });
+            }
+            if (mode === 'ready for review') {
+                expect(await executeInternalTaskAction({
+                    actionId: 'tasks.internal.transition', scope, requireCurrent() {}, createId: () => 'unused', port,
+                    claimant: worker, input: { taskId: first.todo.id, expectedVersion: first.todo.version,
+                        state: 'ready_for_review', claim: { kind: 'result', report: 'Fixed in the pull request.' } },
+                })).toMatchObject({ status: 'applied' });
+            }
+            if (mode === 'task choices') {
+                // Older data can contain several Tasks about the same issue.
+                const original = rows.get('todo.first-task')!;
+                rows.set('todo.other-task', { ...original, key: 'todo.other-task',
+                    value: { ...first.todo, id: 'other-task', title: 'Other Task' } });
+            }
+        }
+        const before = structuredClone(rows);
+        const handler = registeredHandler(TRIAGE_START_PULL_REQUEST_REVIEW_ACTION_LOCAL_ID_V1);
+        const input = TriageStartPullRequestReviewInputV1Schema.parse({ ...request, ...(issueOrigin ? {
+            fixIssue: { entryRef: issue, sourceInstanceId: TESTKIT_SOURCE_INSTANCE_ID },
+        } : {}) });
+        const result = handler(input, { ...context, requestId: 'first-review' });
+        if (secondStart) {
+            if (firstUnknown) await expect(result).rejects.toMatchObject({ code: 'action_outcome_unknown' });
+            else await expect(result).resolves.toMatchObject({ status: 'accepted' });
+            const claimed = structuredClone(rows.get('todo.improved-task'));
+            expect(claimed?.value).toMatchObject({ state: 'started', attemptBinding: { sessionId: request.sessionId } });
+            await expect(handler(input, { ...context, requestId: 'second-review' })).rejects.toMatchObject({
+                code: 'workspace_unavailable', data: { effectAttempted: false },
+            });
+            expect(rows.get('todo.improved-task')).toEqual(claimed);
+            return;
+        }
+        const held = colleague || mode === 'unreadable';
+        if (paused) {
+            await expect(result).rejects.toMatchObject({ code: 'on_hold', data: { effectAttempted: false } });
+        } else if (held) {
+            await expect(result).rejects.toMatchObject({ code: 'task_claimed', data: { effectAttempted: false,
+                details: { status: 'task_claimed', holder: worker } } });
+        } else if (failsLaunch) {
+            const code = mode === 'unknown Review launch' ? 'action_outcome_unknown'
+                : mode === 'no Review run' ? 'review_engine_unavailable' : 'workspace_unavailable';
+            await expect(result).rejects.toMatchObject({ code });
+            if (mode === 'failed give back') await expect(result).rejects.toMatchObject({
+                data: { diagnostics: expect.arrayContaining([expect.objectContaining({ code: 'task_version_conflict' })]) },
+            });
+        } else if (mode === 'uncertain Take') {
+            await expect(result).rejects.toMatchObject({ code: 'action_outcome_unknown' });
+            const error = await result.catch(error => error);
+            expect(error.data).not.toHaveProperty('effectAttempted');
+        } else if (mode === 'task choices') {
+            await expect(result).rejects.toMatchObject({ code: 'task_choices', data: { effectAttempted: false,
+                details: { status: 'task_choices', choices: expect.arrayContaining([
+                    expect.objectContaining({ task: { ownerAccountId: 'requester', taskId: 'first-task' } }),
+                    expect.objectContaining({ task: { ownerAccountId: 'requester', taskId: 'other-task' } }),
+                ]) } } });
+        } else if (mode === 'unrelated') {
+            await expect(result).rejects.toMatchObject({ code: 'sourceUnavailable' });
+        } else if (mode === 'refused') {
+            await expect(result).rejects.toMatchObject({ code: 'permission_denied', data: { effectAttempted: false } });
+        } else {
+            await expect(result).resolves.toMatchObject({ status: 'accepted' });
+        }
+        const taking = occupied || shared || child || failsLaunch || mode === 'finished Task' || mode === 'improve'
+            || mode === 'explicit' || mode === 'refused' || mode === 'task choices' || mode === 'uncertain Take';
+        const sends = !held && !paused && mode !== 'task choices' && mode !== 'unrelated' && mode !== 'refused' && mode !== 'uncertain Take';
+        expect(events.filter(event => event === 'tasks.internal.create' || event === 'session.status.get' || event === 'review.start'))
+            .toEqual([
+                ...(taking ? ['tasks.internal.create'] : []),
+                ...(held || mode === 'at work' || mode === 'my Session on a shared Task' ? ['session.status.get'] : []),
+                ...(sends ? ['review.start'] : []),
+            ]);
+        if (cleanRefusal && mode !== 'failed give back') {
+            expect(rows.get('todo.improved-task')?.value).toMatchObject({ state: 'unstarted', about: issue });
+            expect(rows.get('todo.improved-task')?.value).not.toHaveProperty('attemptBinding');
+        } else if (mode === 'improve' || mode === 'explicit' || failsLaunch || mode === 'finished Task') {
+            expect(rows.get('todo.improved-task')?.value).toMatchObject({
+                state: 'started', about: issue, attemptBinding: { sessionId: request.sessionId },
+            });
+        } else {
+            expect(rows).toEqual(before);
+        }
+    });
+
     it('retains pinned Changes for a report-only person Review without launching executable work', async () => {
         const records = createInMemoryReviewRecordPortV1();
         const person = { kind: 'person' as const, principal: { kind: 'account' as const, accountId: 'requested-person' }, required: true };

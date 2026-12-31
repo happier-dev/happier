@@ -153,11 +153,11 @@ function fitFixPullRequestsActionResult(result: TriageReadFixPullRequestsResultV
     }).result;
 }
 
-export function createTriageReadFixPullRequestsActionHandler(): TriageDataActionHandler<
-    TriageReadFixPullRequestsInputV1,
-    TriageReadFixPullRequestsResultV1
-> {
-    return async (input, context: TriageDataActionContext) => {
+type FixPullRequestReadContext = Parameters<typeof createTriageSourceSessionRelations>[0]
+    & Parameters<typeof requireTriageAccountStorage>[0];
+
+export function createTriageReadFixPullRequestsActionHandler() {
+    return async (input: TriageReadFixPullRequestsInputV1, context: FixPullRequestReadContext): Promise<TriageReadFixPullRequestsResultV1> => {
         throwIfAborted(context.signal);
         const collections = bindCorpusCollections(requireTriageAccountStorage(context));
         let selected: Parameters<typeof createTriageSourceSessionRelations>[2];

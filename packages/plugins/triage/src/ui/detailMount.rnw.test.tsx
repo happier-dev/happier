@@ -4879,7 +4879,7 @@ describe('opening a row into the source detail', () => {
 
     it.each([
         { settled: false, word: 'In progress' }, { settled: true, word: 'Ready for review' },
-    ])('shows whose running Task stands on the issue ($word), opens it, and still offers my own start', async ({ settled, word }) => {
+    ])('shows whose running Task stands on the issue ($word) and opens the Task', async ({ settled, word }) => {
         const scope = { serverId: 'task-home', accountId: 'task-viewer' };
         const taskId = 'a53badec-991d-4c1a-8747-078c17d09b5f';
         const about = { source: SOURCE, kindId: 'pull-request', collisionScope: 'example/repository', entryId: '17' };
@@ -4911,9 +4911,8 @@ describe('opening a row into the source detail', () => {
         const tasks = () => document.querySelector('[data-testid="triage-story-linked-tasks"]');
         await vi.waitFor(() => expect(tasks()?.textContent ?? '').toContain(`Bob Stone · ${word}`));
         expect(tasks()?.querySelector('[aria-label="Bob Stone"], [data-testid*="avatar"]')).not.toBeNull();
-        await expect(shell.getByRole('button', { name: 'Start a Session' })).resolves.toBeDefined();
         await expect(shell.queryByRole('button', { name: 'Open Session' })).resolves.toBeUndefined();
-        await act(async () => { await shell.press(await shell.getByRole('button', { name: 'Untangle the normalizer' })); });
+        await act(async () => { await shell.press(await shell.getByRole('button', { name: 'Open the Task' })); });
         await vi.waitFor(() => expect(opens).toHaveLength(1));
         expect(parseTriageRouteSubPathV1(opens[0].subPath).selection)
             .toEqual({ source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(taskId) });

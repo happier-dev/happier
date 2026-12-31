@@ -46,6 +46,7 @@ import {
     TriagePrepareReviewWorkspaceResultV1Schema,
     TriageVerifyReviewWorkspaceResultV1Schema,
 } from '@happier-dev/triage-protocol/v1';
+import { TriageFixIssueRefV1Schema } from '../composer/entryDetailLaunchInput.js';
 import { MAX_TRIAGE_LIST_WINDOW_ROWS_V1 } from '../projection/listWindow.js';
 import { TriageEntrySessionLinkDisplayV1Schema } from './sessionLinksProtocol.js';
 import { TriageNewSessionFailureV1Schema } from '../ui/header/newSessionSeedCommand.js';
@@ -602,6 +603,7 @@ const TriageSelectedPullRequestReviewInputMembersV1 = {
 export const TriageStartPullRequestReviewInputV1Schema = defineProtocolObject({
     ...TriageSelectedPullRequestReviewInputMembersV1,
     ...TriagePullRequestReviewChoiceMembersV1,
+    fixIssue: TriageFixIssueRefV1Schema.optional(),
 }, { policy: 'closed' });
 export type TriageStartPullRequestReviewInputV1 = ReturnType<
     typeof TriageStartPullRequestReviewInputV1Schema.parse

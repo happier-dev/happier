@@ -191,7 +191,8 @@ describe('off-page fix PR Account lifetime', () => {
       expect(opened).toHaveLength(1);
       expect(opened[0]?.view).toEqual({ pluginId: 'happier.triage', localId: 'triage' });
       expect(parseTriageEntryDetailLaunchInput(opened[0]?.input)).toMatchObject({ status: 'valid',
-        input: { entryRef: pullRequestRef, sourceInstance: { source, sourceInstanceId } } });
+        input: { entryRef: pullRequestRef, sourceInstance: { source, sourceInstanceId },
+          fixIssue: { entryRef: alertRef, sourceInstanceId } } });
       expect(reads.filter(action => action === 'entries/reobserve-v1')).toHaveLength(usesExactRead ? 1 : 0);
       expect(detailInputs).toEqual([{ v: 1, entryRef: pullRequestRef, sourceInstanceId, ...(usesExactRead ? { sourceInstanceRowId } : {}) }]);
       if (origin === 'native') {

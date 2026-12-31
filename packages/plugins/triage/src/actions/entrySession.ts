@@ -1,4 +1,4 @@
-import { isInternalTaskReferenceV1 } from '../internalTasks/identity.js';
+import { isInternalTaskReferenceV1, isOutsideTaskSubjectV1 } from '../internalTasks/identity.js';
 import { readInternalTaskStartBlockV1, readInternalTaskStartTextV1 } from '../internalTasks/taskStart.js';
 import { readInternalTask } from '../internalTasks/source.js';
 import { releaseInternalTaskForSession, takeInternalTaskForSession } from '../internalTasks/takeForSession.js';
@@ -6,12 +6,13 @@ import { executeInContext } from './contextActions.js';
 import { REVIEW_START_ACTION_ID } from './actionIdsReview.js';
 import { readCurrentPrepareReviewWorkspace, verifyTriagePullRequestReviewWorkspace } from './entryReviewWorkspace.js';
 import { readTriageAdmittedSourceIndexV1 } from './accountDataSources.js';
-import { checkTriageOutsideTaskSource, takeTriageOutsideTaskForSession } from './outsideTaskTake.js';
+import { admitTriageOutsideTaskForImprove, observeTriageOutsideTaskSource, takeTriageOutsideTaskForSession } from './outsideTaskTake.js';
 import { readAccountDataSourceRecordsV1 } from '../corpus/configuration/accountDataSources.js';
 import type { TriageDataActionContext, TriageDataActionHandler } from './dataContext.js';
 import { PluginError, type JsonValue, type PluginInvocationContext, } from '@happier-dev/plugin-sdk';
 import { isPluginActionApprovalRequestCreated, type ActionHandler, type PluginActionResultById } from '@happier-dev/plugin-sdk/actions';
-import { isPluginError } from '@happier-dev/plugin-sdk/errors';
+import { isActionOutcomeUnknownErrorCodeV1, isPluginError } from '@happier-dev/plugin-sdk/errors';
+import { throwIfAborted } from '@happier-dev/plugin-sdk/async';
 import {
     type TriageVerifyReviewWorkspaceResultV1,
 } from '@happier-dev/triage-protocol/v1';
@@ -23,6 +24,11 @@ import { projectTriageNewSessionFailureV1, type TriageNewSessionFailureV1 } from
 import { bindCorpusCollections } from '../corpus/collections/bindCorpusCollections.js';
 import { configuredSourceInstanceIsOwnedBy, findConfiguredSourceInstanceRow } from '../corpus/configuration/administerConfiguredSourceInstance.js';
 import { CORPUS_SOURCE_INSTANCE_LIFECYCLE } from '../corpus/collections/ids.js';
+import { readTriageNativeFixPullRequests } from './fixPullRequests.js';
+import {
+    readFixPullRequestChoices, readFixPullRequestSources, readTriageCoLinkedEntries, resolveFixPullRequests,
+} from '../corpus/marks/fixPullRequests.js';
+import type { TriageTaskClaimReceiptV1 } from './taskTakeProtocol.js';
 import { setAdmittedReview } from '../corpus/marks/setPinned.js';
 import { renderSourceQualifiedId, sameTriageEntryReference } from '../corpus/identity/components.js';
 import { requireTriageAccountStorage } from '../requiredAccountStorage.js';
@@ -389,6 +395,97 @@ function isJsonRecord(value: JsonValue): value is Readonly<Record<string, JsonVa
     return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+async function takeLinkedIssueForPullRequestImprove(
+    { review, sessionId, fixIssue }: TriageStartPullRequestReviewInputV1,
+    context: PluginInvocationContext,
+) {
+    const collections = bindCorpusCollections(requireTriageAccountStorage(context));
+    const sourceRelations = createTriageSourceSessionRelations(context, collections);
+    const linkRead = { collections, sourceRelations, signal: context.signal };
+    const readChoices = (entryRef: typeof review.entryRef) => readFixPullRequestChoices({ ...linkRead, entryRef });
+    const readLinks = (entryRef: typeof review.entryRef) => readFixPullRequestSources({ ...linkRead, entryRef });
+    const view = await sourceRelations.readSources({ entryRef: fixIssue?.entryRef ?? review.entryRef })
+        .catch(() => { throwIfAborted(context.signal); return undefined; });
+    if (view === undefined) return;
+    const { sources, configured } = view;
+    const workflowSubjectOf = (entryRef: typeof review.entryRef) => sources.get(renderSourceQualifiedId(entryRef.source))
+        ?.descriptor.kinds.find(kind => kind.id === entryRef.kindId)?.workflowSubject ?? null;
+    const projection = { workflowSubjectOf, observationOf: () => null };
+    const hasPullRequest = (links: Parameters<typeof resolveFixPullRequests>[0]) =>
+        resolveFixPullRequests(links, projection).candidates.some(({ entryRef }) => sameTriageEntryReference(entryRef, review.entryRef));
+
+    let issue = fixIssue;
+    if (issue === undefined) {
+        const { coLinked, incomplete } = await readTriageCoLinkedEntries({ ...linkRead, entryRef: review.entryRef });
+        if (incomplete) return;
+        const knownIssues = coLinked.filter(link => isOutsideTaskSubjectV1(workflowSubjectOf(link.entryRef)));
+        const linkedIssues = await Promise.all(knownIssues.map(async link => {
+            const choice = await readChoices(link.entryRef);
+            return hasPullRequest({ ...choice, incomplete: false,
+                coLinked: [{ ...link, entryRef: review.entryRef }] }) ? link : undefined;
+        })).catch(() => { throwIfAborted(context.signal); return undefined; });
+        if (linkedIssues === undefined) return;
+        const [only, ...others] = linkedIssues.filter(link => link !== undefined);
+        if (only?.sourceInstanceId === undefined || others.length > 0) return;
+        issue = { entryRef: only.entryRef, sourceInstanceId: only.sourceInstanceId };
+    }
+    const explicitLinks = fixIssue === undefined ? undefined
+        : await readLinks(fixIssue.entryRef).catch(() => { throwIfAborted(context.signal); return undefined; });
+    if (fixIssue !== undefined && (explicitLinks === undefined || explicitLinks.incomplete
+        || explicitLinks.dismissed.some(entryRef => sameTriageEntryReference(entryRef, review.entryRef)))) return;
+
+    const source = await observeTriageOutsideTaskSource(issue, context);
+    if (source.kind === 'unavailable') {
+        if (fixIssue === undefined) return;
+        throw new PluginError({ code: source.failure?.codes[0] ?? 'sourceUnavailable',
+            effectAttempted: false, retryable: source.retryable,
+            ...(source.failure === undefined ? {} : { details: projectNativeJsonValueForTransport(source.failure) }),
+        });
+    }
+    if (fixIssue !== undefined && explicitLinks !== undefined) {
+        const instance = configured.records.find(({ value }) => configuredSourceInstanceIsOwnedBy(value, fixIssue.entryRef.source)
+            && value.configured.instance.sourceInstanceId === fixIssue.sourceInstanceId)?.value.configured;
+        if (instance === undefined || !isOutsideTaskSubjectV1(workflowSubjectOf(fixIssue.entryRef))) {
+            throw new PluginError({ code: 'sourceUnavailable', effectAttempted: false });
+        }
+        if (!hasPullRequest(explicitLinks)) {
+            const native = await readTriageNativeFixPullRequests({
+                v: 1, entryRef: fixIssue.entryRef, sourceContext: { instance, lastKnownLocator: source.locator },
+            }, {
+                sourceRelations,
+                execute: (operation, input, options) => context.services.actions.executeAdmittedTargetedOperation(operation, input, options),
+                signal: context.signal,
+            });
+            if (native.incomplete) return;
+            if (!hasPullRequest({ ...explicitLinks, native: native.candidates })) {
+                throw new PluginError({ code: 'sourceUnavailable', effectAttempted: false });
+            }
+        }
+    }
+    const take = await admitTriageOutsideTaskForImprove({ entryRef: issue.entryRef, title: source.title, sessionId }, context);
+    if (take === undefined) return;
+    if (take.status === 'taken') return take.claimOwnedByCall === true ? take.receipt : undefined;
+    throw new PluginError({ code: 'reason' in take ? take.reason : take.status,
+        ...('message' in take && take.message !== undefined ? { message: take.message } : {}),
+        ...(take.status === 'uncertain' ? {} : { effectAttempted: false }),
+        details: projectNativeJsonValueForTransport(take) });
+}
+
+async function releaseRefusedImproveClaim(
+    claim: TriageTaskClaimReceiptV1 | undefined,
+    sessionId: TriageStartPullRequestReviewInputV1['sessionId'],
+    context: PluginInvocationContext,
+    refusal: PluginError,
+): Promise<PluginError> {
+    if (claim?.task === undefined) return refusal;
+    const release = await releaseInternalTaskForSession(claim.task, sessionId, claim, context)
+        .catch(error => ({ kind: 'failed' as const, code: isPluginError(error) ? error.code : 'action_failed' }));
+    if (release.kind === 'released') return refusal;
+    return new PluginError({ ...refusal.data, diagnostics: [
+        ...(refusal.data.diagnostics ?? []), { code: release.code, severity: 'error' },
+    ] });
+}
+
 /**
  * The terminal selected-PR review transition: one carrier-backed reread,
  * generic scope production, then the incumbent generic Review owner. Authoring
@@ -429,6 +526,7 @@ export function createTriageStartPullRequestReviewActionHandler(): ActionHandler
             const { sourceResult: _sourceResult, ...refusal } = verified;
             return refusal;
         }
+        const claim = admission.data.then === 'improve' ? await takeLinkedIssueForPullRequestImprove(input, context) : undefined;
         const reviewStartInput = {
             ...admission.data,
             scmPullRequestReviewScope: verified.scope,
@@ -437,7 +535,10 @@ export function createTriageStartPullRequestReviewActionHandler(): ActionHandler
         // Projection omits optional undefined members without changing the validated native Action shape.
         const fanout = await context.services.actions.execute(REVIEW_START_ACTION_ID,
             projectNativeJsonValueForTransport(reviewStartInput) as typeof reviewStartInput,
-            context.signal === undefined ? undefined : { signal: context.signal });
+            context.signal === undefined ? undefined : { signal: context.signal }).catch(async (error: unknown) => {
+            if (!isPluginError(error) || error.data.effectAttempted !== false || isActionOutcomeUnknownErrorCodeV1(error.code)) throw error;
+            throw await releaseRefusedImproveClaim(claim, input.sessionId, context, error);
+        });
         const parsed = readReviewStartActionResultV1(fanout, admission.data);
         let relationFailure: TriageNewSessionFailureV1 | undefined;
         if (parsed.kind !== 'outcome_unknown' && parsed.reviewRound !== undefined) {
@@ -461,8 +562,9 @@ export function createTriageStartPullRequestReviewActionHandler(): ActionHandler
             const [firstRefusal, ...otherRefusals] = parsed.failed;
             // A person-only Review has no executable reviewers and can still be admitted.
             if (firstRefusal !== undefined) {
-                throw new PluginError({
+                const refusal = new PluginError({
                     code: firstRefusal.errorCode,
+                    effectAttempted: false,
                     // The launch owner's typed cause reaches the caller unchanged.
                     ...(parsed.startRefusal?.failureCause === undefined ? {} : { failureCause: parsed.startRefusal.failureCause }),
                     diagnostics: otherRefusals.map(({ errorCode }) => ({ code: errorCode, severity: 'error' as const })),
@@ -470,6 +572,7 @@ export function createTriageStartPullRequestReviewActionHandler(): ActionHandler
                         reviewResult: fanout, review: parsed.reviewRound, failure: relationFailure,
                     }),
                 });
+                throw await releaseRefusedImproveClaim(claim, input.sessionId, context, refusal);
             }
         }
         if (parsed.kind !== 'outcome_unknown') {
@@ -648,8 +751,8 @@ export async function startTriageEntrySessionInContext(
     const takeWillDeliver = take !== undefined && 'kind' in take && input.delivery !== undefined
         && (input.resume === undefined || input.resume.phase === 'creationPending' || input.resume.delivery === undefined);
     if (takeWillDeliver) {
-        const source = await checkTriageOutsideTaskSource(input, context);
-        if (source !== null) {
+        const source = await observeTriageOutsideTaskSource(input, context);
+        if (source.kind === 'unavailable') {
             return { v: 1, type: 'workspacePreparationFailed', reason: source.retryable ? 'failed' : 'refused',
                 retryable: source.retryable, ...(source.failure === undefined ? {} : { failure: source.failure }) };
         }

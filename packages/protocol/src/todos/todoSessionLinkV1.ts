@@ -7,7 +7,7 @@ import { sameStrictJsonValue } from '../json/strictJsonValue.js';
 import { sameTriageEntryReference, TriageEntryRefV1Schema, type TriageEntryRefV1 } from '../tasks/entryRefV1.js';
 import { asProtocolZod, projectZodProtocolSchema } from '../plugins/actions/internalProtocolZodAdapter.js';
 import { defineProtocolArray, defineProtocolLiteral, defineProtocolNumber, defineProtocolObject, defineProtocolString, defineProtocolUnion, type ProtocolComposableSchema } from '../plugins/actions/protocolComposableSchema.js';
-import { TaskResourceAddressV1Schema, TaskResourceErrorV1Schema, TaskResourceVersionV1Schema } from './taskResourceV1.js';
+import { buildTaskAddressKeyV1, TaskResourceAddressV1Schema, TaskResourceErrorV1Schema, TaskResourceVersionV1Schema, type TaskResourceV1 } from './taskResourceV1.js';
 import { ScmCommitOidSchema } from '../scm/commitPublication.js';
 import { WorkerKeptArtifactAddressV1ProtocolSchema } from '../sessions/relations/workerUpdateV1.js';
 import { DiscussionAddressV1Schema } from '../discussions/references.js';
@@ -420,25 +420,38 @@ export function resolveTodoReadinessV1(todo: Pick<TodoItemV1, 'done' | 'state' |
 }
 
 /**
- * Select loose work from the requester's already-open inventory. Parent IDs
- * are relative to the owning Account, and children need not match About.
- * Work saved here for another Responsible person is theirs, not the requester's.
+ * Reuse existing work about the issue from the inventory the requester can read.
+ * Only the requester's own loose work can use the outside archived-worker replacement.
  */
 export function selectTodoOutsideTakeV1<T extends Readonly<{
-  todo: Pick<TodoItemV1, 'id' | 'done' | 'parentId' | 'group' | 'about' | 'assignee' | 'owner'>;
+  todo: Pick<TodoItemV1, 'id' | 'done' | 'parentId' | 'group' | 'about' | 'assignee' | 'owner'
+    | 'attemptBinding' | 'hold' | 'state' | 'workSaveEndedAttempt'>;
   ownerAccountId: string;
-}>>(inventory: readonly T[], requesterAccountId: string, about: TriageEntryRefV1): Readonly<{ kind: 'choices'; candidates: readonly T[] }>
-  | Readonly<{ kind: 'selected'; candidate: T }>
+  access?: TaskResourceV1['access'];
+}>>(inventory: readonly T[], requesterAccountId: string, about: TriageEntryRefV1,
+  readReadiness?: (candidate: T) => TodoReadinessV1 | undefined): Readonly<{ kind: 'choices'; candidates: readonly T[] }>
+  | Readonly<{ kind: 'selected'; candidate: T; loose: boolean }>
   | Readonly<{ kind: 'none' }> {
-  const owned = inventory.filter(row => row.ownerAccountId === requesterAccountId);
-  const parents = new Set(owned.map(({ todo }) => todo.parentId));
-  const candidates = owned.filter(({ todo }) => !todo.done && todo.parentId === undefined
-    && todo.group !== true && !parents.has(todo.id) && todo.about !== undefined
-    && (readTodoResponsibleAccountIdV1(todo) ?? requesterAccountId) === requesterAccountId
-    && sameTriageEntryReference(todo.about, about));
+  const parents = new Set<string>();
+  for (const { todo, ownerAccountId } of inventory) {
+    if (todo.parentId !== undefined) parents.add(buildTaskAddressKeyV1({ ownerAccountId, taskId: todo.parentId }));
+  }
+  const isParent = ({ todo, ownerAccountId }: T) => parents.has(buildTaskAddressKeyV1({ ownerAccountId, taskId: todo.id }));
+  const candidates = inventory.filter(row => {
+    const { todo, access } = row;
+    if (todo.done || todo.about === undefined || !sameTriageEntryReference(todo.about, about)
+      || todo.group || (!todo.attemptBinding && isParent(row))) return false;
+    if (access !== 'view' || todo.attemptBinding || todo.hold || resolveTodoStateV1(todo) === 'ready_for_review') return true;
+    const readiness = readReadiness?.(row);
+    return readiness?.ready === false && readiness.reason === 'on_hold';
+  });
   if (candidates.length > 1) return { kind: 'choices', candidates };
   const candidate = candidates[0];
-  return candidate === undefined ? { kind: 'none' } : { kind: 'selected', candidate };
+  if (candidate === undefined) return { kind: 'none' };
+  const { todo, ownerAccountId } = candidate;
+  const loose = ownerAccountId === requesterAccountId && todo.parentId === undefined && !isParent(candidate)
+    && (readTodoResponsibleAccountIdV1(todo) ?? requesterAccountId) === requesterAccountId;
+  return { kind: 'selected', candidate, loose };
 }
 
 /** A different attempt needs an explicit replacement to take active or returned work. */
@@ -598,7 +611,7 @@ export function transitionTodoClaimV1(todo: TodoItemV1, state: TodoStateV1,
     const canReplace = claim.replaceAttempt && readTodoOutsideTakeWorkBlockV1(readiness) !== undefined;
     if (readiness?.ready !== true && !canReplace) {
       if (claim.takeKey !== undefined && reason !== undefined
-        && (['task_claimed', 'on_hold'] as readonly string[]).includes(reason)) return { ok: false, reason };
+        && (['task_claimed', 'on_hold', 'task_review_pending'] as readonly string[]).includes(reason)) return { ok: false, reason };
       return { ok: false, reason: 'task_not_ready' };
     }
     const updated = bindTodoClaimV1(todo, attemptBinding, now);

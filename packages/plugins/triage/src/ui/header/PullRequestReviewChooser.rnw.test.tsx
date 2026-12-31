@@ -23,7 +23,8 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { TRIAGE_START_PULL_REQUEST_REVIEW_ACTION_LOCAL_ID_V1, TriagePreparePullRequestReviewResultV1Schema, TriageStartPullRequestReviewInputV1Schema } from '../../actions/entrySessionProtocol.js';
 import { createTriageStartPullRequestReviewActionHandler } from '../../actions/entrySession.js';
 import type { TriagePendingPullRequestReviewV1, TriageReviewChooserPhaseV1 } from './useEntrySessionStart.js';
-import { TriagePullRequestReviewChooser } from './PullRequestReviewChooser.js';
+import { TriagePullRequestReviewChooser, type TriagePullRequestReviewChooserPropsV1 } from './PullRequestReviewChooser.js';
+import { TriageTaskChoicesNotice } from '../TaskChoicesNotice.js';
 import { readTriageActionsForSurface } from '../../actions/actionsCatalog.js';
 import { mutateTriageAction, TRIAGE_ACTIONS_ACCOUNT_KV_KEY_V1 } from '../../settings/actions.js';
 import { createTestkitAccountKv } from '../../settings/testkit/accountKv.test-support.js';
@@ -108,7 +109,8 @@ async function mountChooser(executeAction: (
 ) => Promise<SelectActionInputResult> = async () => ({ kind: 'reviewComposition', input: DEFAULT_REVIEW_INPUT }),
 catalog = createReviewCatalog(), notifications: string[] = [],
 pending = PENDING, onPresentFailure?: (failure: PluginUiActionFailureV1) => void,
-openResource: (reference: unknown) => Promise<void> = async () => { throw new Error('Unexpected resource'); }): Promise<Readonly<{
+openResource: (reference: unknown) => Promise<void> = async () => { throw new Error('Unexpected resource'); },
+taskNotice: Pick<TriagePullRequestReviewChooserPropsV1, 'linkedSessionTitle' | 'renderTaskChoices'> = {}): Promise<Readonly<{
   fixture: PluginUiTestkit;
   focusedLabels: readonly string[];
   /** The Review button pressed again, as the action row forwards it. */
@@ -131,6 +133,7 @@ openResource: (reference: unknown) => Promise<void> = async () => { throw new Er
         {formRequest > 0 ? (
           <TriagePullRequestReviewChooser
             pending={pending}
+            {...taskNotice}
             formRequest={formRequest}
             takeFormRequest={() => {
               if (taken.current === formRequest) return false;
@@ -466,6 +469,43 @@ describe('the mounted selected-PR review chooser', () => {
       TRIAGE_START_PULL_REQUEST_REVIEW_ACTION_LOCAL_ID_V1,
       'session.open',
     ]);
+  });
+
+  it.each([false, true])('shows the Improve Task holder only when the page can read its title (%s)', async canReadTitle => {
+    const { fixture } = await mountChooser(async () => {
+      throw new PluginError({ code: 'task_claimed', effectAttempted: false, details: {
+        status: 'task_claimed', task: { ownerAccountId: 'owner', taskId: 'issue-task' },
+        holder: { sessionId: 'old-worker' },
+      } });
+    }, undefined, undefined, undefined, PENDING, undefined, undefined, {
+      linkedSessionTitle: sessionId => canReadTitle && sessionId === 'old-worker' ? 'Fixing the issue' : undefined,
+    });
+
+    const page = document.body.textContent;
+    expect(page).toContain('nothing was sent');
+    expect(page?.includes('Fixing the issue')).toBe(canReadTitle);
+    expect(page).not.toContain('old-worker');
+    await expect(fixture.getByRole('button', { name: 'Open session' })).resolves.toBeDefined();
+  });
+
+  it('uses the existing Task chooser when Improve finds several Tasks', async () => {
+    const opened: string[] = [];
+    const { fixture } = await mountChooser(async () => {
+      throw new PluginError({ code: 'task_choices', effectAttempted: false, details: {
+        status: 'task_choices', choices: [
+          { task: { ownerAccountId: 'owner', taskId: 'first-task' }, title: 'First Task' },
+          { task: { ownerAccountId: 'owner', taskId: 'second-task' }, title: 'Second Task' },
+        ],
+      } });
+    }, undefined, undefined, undefined, PENDING, undefined, undefined, {
+      renderTaskChoices: choices => <TriageTaskChoicesNotice tasks={choices.map(({ task, title }) => ({
+        id: task.taskId, title, open: () => { opened.push(task.taskId); },
+      }))} />,
+    });
+
+    await fixture.press(await fixture.getByRole('button', { name: 'Second Task' }));
+    expect(opened).toEqual(['second-task']);
+    await expect(fixture.getByRole('button', { name: 'Open session' })).resolves.toBeDefined();
   });
 
   it.each([false, true])('shows the typed Home refusal on the PR (effect attempted=%s)', async effectAttempted => {

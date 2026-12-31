@@ -209,62 +209,79 @@ describe('taking an outside issue', () => {
   it.each([
     { saved: 'as Responsible', responsible: { owner: 'bob' } },
     { saved: 'as the person assigned, in the older form', responsible: { assignee: { kind: 'person', accountId: 'bob' } } },
-  ] as const)('takes my own new Task and leaves the one saved here with Bob $saved', async ({ responsible }) => {
+  ] as const)('refuses a second Take when Bob is at work on the Task saved here $saved', async ({ responsible }) => {
     const { port, rows } = planGraphFixture();
+    const holder = { sessionId: 'bobs-worker' };
     const bobs = { key: 'todo.bobs', version: 4,
-      value: { ...createTodoItemV1({ id: 'bobs', title: 'Fix it later', about }, 1), ...responsible, attemptBinding: { sessionId: 'bobs-worker' }, claimedAt: 1, state: 'started' as const } };
+      value: { ...createTodoItemV1({ id: 'bobs', title: 'Fix it later', about }, 1), ...responsible, attemptBinding: holder, claimedAt: 1, state: 'started' as const } };
     rows.set(bobs.key, structuredClone(bobs));
-    let loseReply = true;
-    const losing = { ...port, mutate: async (input: Parameters<typeof port.mutate>[0]) => {
-      const written = await port.mutate(input);
-      if (!loseReply) return written;
-      loseReply = false;
-      throw new Error('reply lost');
-    } } satisfies AccountJsonKvCollectionPort;
 
-    const mine = { status: 'applied', claimOwnedByCall: true, todo: { id: 'mine', attemptBinding: { sessionId: 'worker' } } };
-    await expect(start(losing, 'worker', 'press', 'mine')).resolves.toMatchObject(mine);
-    await expect(start(port, 'worker', 'press', 'third')).resolves.toMatchObject(mine);
-    await expect(start(port, 'pressed-again')).resolves.toMatchObject({ status: 'task_claimed', task: { taskId: 'mine' } });
-
-    expect([...rows.keys()].sort()).toEqual(['todo.bobs', 'todo.index', 'todo.mine']);
-    expect(rows.get(bobs.key)).toEqual(bobs);
+    await expect(start(port, 'worker')).resolves.toEqual({
+      status: 'task_claimed', task: { ownerAccountId: 'account', taskId: 'bobs' }, holder,
+    });
+    expect([...rows.values()]).toEqual([bobs]);
   });
 
-  it('takes my Task without a question when one saved here is Bob\'s', async () => {
+  it('returns both unfinished Tasks when one is saved here for Bob', async () => {
     const { port, rows } = planGraphFixture();
-    rows.set('todo.bobs', { key: 'todo.bobs', version: 4, value: { ...createTodoItemV1({ id: 'bobs', title: 'Fix it later', about }, 1), owner: 'bob' } });
-    rows.set('todo.mine', { key: 'todo.mine', version: 2, value: { ...createTodoItemV1({ id: 'mine', title: 'Fix it now', about }, 1), owner: 'account' } });
-    await expect(start(port, 'worker')).resolves.toMatchObject({ status: 'applied', todo: { id: 'mine', attemptBinding: { sessionId: 'worker' } } });
-    expect(rows.get('todo.bobs')).toMatchObject({ version: 4 });
+    const bobs = { key: 'todo.bobs', version: 4, value: { ...createTodoItemV1({ id: 'bobs', title: 'Fix it later', about }, 1), owner: 'bob' } };
+    const mine = { key: 'todo.mine', version: 2, value: { ...createTodoItemV1({ id: 'mine', title: 'Fix it now', about }, 1), owner: 'account' } };
+    rows.set(bobs.key, bobs);
+    rows.set(mine.key, mine);
+    await expect(start(port, 'worker')).resolves.toMatchObject({ status: 'task_choices', choices: expect.arrayContaining([
+      { task: { ownerAccountId: 'account', taskId: 'bobs' }, title: bobs.value.title },
+      { task: { ownerAccountId: 'account', taskId: 'mine' }, title: mine.value.title },
+    ]) });
+    expect([...rows.values()]).toEqual([bobs, mine]);
   });
 
-  it('never takes my job whose only pieces are Bob\'s', async () => {
+  it('takes new work when only a job for the issue matches and preserves its other pieces', async () => {
     const { port, rows } = planGraphFixture();
     rows.set('todo.job', { key: 'todo.job', version: 2, value: createTodoItemV1({ id: 'job', title: 'Release', about }, 1) });
     rows.set('todo.piece', { key: 'todo.piece', version: 3, value: { ...createTodoItemV1({ id: 'piece', title: 'Check it' }, 1), parentId: 'job', owner: 'bob' } });
-    await expect(start(port, 'mine')).resolves.toMatchObject({ status: 'applied', todo: { id: 'mine' } });
+    await expect(start(port, 'mine')).resolves.toMatchObject({ status: 'applied', todo: { id: 'mine', attemptBinding: { sessionId: 'mine' } } });
     expect(rows.get('todo.job')).toMatchObject({ version: 2 });
+    expect(rows.get('todo.piece')).toMatchObject({ version: 3 });
   });
 
-  it('creates a personal Task when the only match is a colleague’s view-only Task', async () => {
+  it.each(['idle', 'paused', 'paused parent'] as const)('handles a colleague’s %s view-only Task', async state => {
     const { port, rows } = planGraphFixture();
     const accountId = 'account';
-    const todo = createTodoItemV1({ id: 'colleague-task', title: 'The colleague Task', about }, 1);
+    const hold = { at: 1, by: { kind: 'person', accountId: 'colleague' } };
+    const todo = { ...createTodoItemV1({ id: 'colleague-task', title: 'The colleague Task', about }, 1),
+      ...(state === 'paused' ? { hold } : state === 'paused parent' ? { parentId: 'job' } : {}) };
     const resource = { ownerAccountId: 'colleague', taskId: todo.id, version: 4, access: 'view',
       encryptionMode: 'e2ee', encryptedDataKey: encodeBase64(new Uint8Array(ENCRYPTED_DATA_KEY_ENVELOPE_V1_BYTES)),
       content: { t: 'encrypted', k: 'task', c: JSON.stringify(todo) } };
-    expect(await executeInternalTaskAction({ actionId: 'tasks.internal.create',
+    const parent = { ...resource, taskId: 'job', content: { ...resource.content, c: JSON.stringify({
+      ...createTodoItemV1({ id: 'job', title: 'The colleague job' }, 1), group: true, hold,
+    }) } };
+    const tasks = state === 'paused parent' ? [resource, parent] : [resource];
+    const result = await executeInternalTaskAction({ actionId: 'tasks.internal.create',
       scope: { accountId, serverId: 'home' }, port, requireCurrent() {}, createId: () => 'new-task',
       input: { fields: { title: 'Fix', about }, claim: { kind: 'take', takeKey: 'press', attemptBinding: { sessionId: 'worker' } } },
       resources: { accountId, requireCurrent() {},
-        request: async ({ method, path }) => method === 'GET' && path === '/v1/tasks'
-          ? { status: 200, body: { tasks: [resource] } } : { status: 404, body: { error: 'task_not_found' } },
+        request: async ({ method, path }) => {
+          if (method === 'GET' && (path === '/v1/tasks' || path.startsWith('/v1/tasks?'))) {
+            return { status: 200, body: { tasks, selectionApplied: true } };
+          }
+          if (method === 'GET' && path === '/v1/tasks/colleague/job' && state === 'paused parent') return { status: 200, body: parent };
+          expect(path).toBe('/v1/tasks/colleague/colleague-task');
+          return method === 'GET' ? { status: 200, body: resource }
+            : { status: 403, body: { error: 'task_access_forbidden' } };
+        },
         crypto: { randomBytes: length => new Uint8Array(length), openKey: async () => new Uint8Array(32),
           openAccount: async () => { throw new Error('Shared content uses its own key'); },
           open: async value => JSON.parse(value), seal: async value => JSON.stringify(value), sealAccount: async () => '' } },
-    })).toMatchObject({ status: 'applied', todo: { id: 'new-task', about, attemptBinding: { sessionId: 'worker' } } });
-    expect(rows.has('todo.new-task')).toBe(true);
+    });
+    if (state !== 'idle') {
+      expect(result).toMatchObject({ status: 'refused', reason: 'on_hold',
+        task: { ownerAccountId: 'colleague', taskId: 'colleague-task' } });
+      expect(rows.has('todo.new-task')).toBe(false);
+      return;
+    }
+    expect(result).toMatchObject({ status: 'applied', todo: { id: 'new-task', attemptBinding: { sessionId: 'worker' } } });
+    expect(rows.get('todo.new-task')?.value).toMatchObject({ about, attemptBinding: { sessionId: 'worker' } });
   });
 
   it.each(['received', 'lost'])('arbitrates an explicit shared Take and replays its exact address with a %s write reply', async reply => {

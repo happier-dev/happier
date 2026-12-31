@@ -8,13 +8,13 @@ type SessionReadContext = Pick<TriageDataActionContext, 'signal'> & Readonly<{
 }>;
 
 /** Read the exact Session under the current invocation's requester. */
-export async function readTriageOwnedArchivedSession(sessionId: SessionId, context: SessionReadContext) {
+export async function readTriageOwnedSession(sessionId: SessionId, context: SessionReadContext) {
     try {
         const status = SessionStatusActionResultV1Schema.safeParse(await context.services.actions.execute(
             'session.status.get', { sessionId }, { signal: context.signal }));
         if (!status.success || !('session' in status.data)) return null;
         const { session } = status.data;
-        return session.id === sessionId && typeof session.archivedAt === 'number' && session.effectiveAccess?.level === 'owner'
+        return session.id === sessionId && session.effectiveAccess?.level === 'owner'
             ? session : null;
     } catch (error) {
         if (isHostCancellation(error, context.signal)) throw error;

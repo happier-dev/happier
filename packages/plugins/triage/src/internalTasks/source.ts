@@ -130,7 +130,7 @@ export type IssueOwnTask = IssueLinkedTask & Readonly<{
   claim?: Readonly<{ attemptBinding: NonNullable<Task['attemptBinding']>; claimedAt: Task['claimedAt'] }>;
 }>;
 export type IssueFixBlock =
-  | Readonly<{ reason: 'task_claimed' | 'task_review_pending'; task: IssueOwnTask }>
+  | Readonly<{ reason: 'task_claimed' | 'task_review_pending'; task: IssueOwnTask; archivedTakeEligible?: false }>
   | Readonly<{ reason: 'task_choices'; tasks: readonly IssueOwnTask[] }>;
 
 export type IssueTaskEnding = Readonly<{
@@ -170,7 +170,7 @@ export function projectDetailTaskLinks(pass: TaskList | null, webUrl: string | u
   if (pass === null || (issueRef === undefined && webUrl === undefined)) return UNREAD_DETAIL_TASKS;
   const seen = new Set<string>();
   const ownTasks = new Map<Task, IssueOwnTask>();
-  const inventory: { todo: Task; ownerAccountId: string }[] = [];
+  const inventory: { todo: Task; ownerAccountId: string; access?: Task['access'] }[] = [];
   const tasks: IssueLinkedTask[] = [];
   const work: IssueTaskWork[] = [];
   let jobs: ReturnType<typeof projectInternalTaskJobsV1> | undefined;
@@ -184,7 +184,7 @@ export function projectDetailTaskLinks(pass: TaskList | null, webUrl: string | u
     const key = taskKey(task.id, owner);
     if (seen.has(key)) continue;
     seen.add(key);
-    inventory.push({ todo: task, ownerAccountId: owner });
+    inventory.push({ todo: task, ownerAccountId: owner, access: task.access });
     const { about, handoff, lastReturned, report } = task;
     const linked = issueRef !== undefined && webUrl !== undefined && task.links?.some(link => link.url === webUrl) === true;
     const isAbout = issueRef !== undefined && about !== undefined && sameTriageEntryReference(about, issueRef);
@@ -242,14 +242,16 @@ export function projectDetailTaskLinks(pass: TaskList | null, webUrl: string | u
     choices.push({ ...projected, linked });
   }
   if (issueRef === undefined) return { ...UNREAD_DETAIL_TASKS, returns, mergeTask: returns.length === 1 ? mergeTask : null };
-  const selection = selectTodoOutsideTakeV1(inventory, pass.scope.accountId, issueRef);
+  const selection = selectTodoOutsideTakeV1(inventory, pass.scope.accountId, issueRef, ({ todo }) => todo.readiness);
   let fixBlock: IssueFixBlock | null = null;
   if (selection.kind === 'choices') {
     fixBlock = { reason: 'task_choices', tasks: selection.candidates.map(({ todo }) => ownTasks.get(todo)!) };
   } else if (selection.kind === 'selected') {
     const { todo } = selection.candidate;
     const reason = readTodoOutsideTakeWorkBlockV1(todo.readiness);
-    if (reason !== undefined) fixBlock = { reason, task: ownTasks.get(todo)! };
+    if (reason !== undefined) fixBlock = {
+      reason, task: ownTasks.get(todo)!, ...(selection.loose ? {} : { archivedTakeEligible: false as const }),
+    };
   }
   return { tasks, work, choices: [...openChoices, ...closedChoices], returns, issueEndings, ownTasks: [...ownTasks.values()], fixBlock, mergeTask: null };
 }

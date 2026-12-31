@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { PluginError } from '@happier-dev/plugin-sdk';
-import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
+import { readPluginActionFailureAuthorPayload } from '@happier-dev/plugin-sdk/actions';
+import { projectNativeJsonValueForTransport, TodoOutsideTakeFailureV1ProtocolSchema, type TodoOutsideTakeFailureV1 } from '@happier-dev/plugin-sdk/protocol';
 import type { ReviewStartInput } from '@happier-dev/plugin-sdk/reviews';
 import {
   Button,
@@ -14,10 +15,13 @@ import {
 import { isPluginActionConfirmationDeclined, useExecutePluginAction } from '@happier-dev/plugin-ui/hostApi';
 
 import type { TaskResourceAddressV1 } from '../../internalTasks/identity.js';
+import type { TriageFixIssueRefV1 } from '../../composer/entryDetailLaunchInput.js';
 import { TRIAGE_START_PULL_REQUEST_REVIEW_ACTION_LOCAL_ID_V1 } from '../../actions/entrySessionProtocol.js';
 import { prepareTriagePullRequestReviewContinuationV1, settleTriagePullRequestReviewContinuationV1, type TriagePullRequestReviewContinuationOutcomeV1 } from '../../sessions/pullRequestReviewContinuation.js';
 import { ActionFailureDetails } from '../ActionFailureDetails.js';
 import { useLinkedSessionOpen } from '../detail/useLinkedSessionOpen.js';
+import { readTaskTakeRefusalCopyV1 } from '../detail/taskGive.js';
+import { TRIAGE_SEVERAL_TASKS_COPY_V1, TRIAGE_TASK_TAKEN_FIRST_COPY_V1 } from '../list/bulkSessionOutcome.js';
 import { presentTriageMountedUiActionFailure } from '../mountedActions.js';
 import {
   isTriageReviewChooserBusyV1,
@@ -31,6 +35,9 @@ import {
 export type TriagePullRequestReviewChooserPropsV1 = Readonly<{
   pending: TriagePendingPullRequestReviewV1;
   task?: TaskResourceAddressV1 | undefined;
+  fixIssue?: TriageFixIssueRefV1;
+  linkedSessionTitle?: (sessionId: string) => string | undefined;
+  renderTaskChoices?: (choices: Extract<TodoOutsideTakeFailureV1, { status: 'task_choices' }>['choices']) => React.ReactNode;
   /** Changes when the start form is asked for: the Session became ready, or Review was pressed again. */
   formRequest: number;
   /** The entry's controller hands out each ask once. */
@@ -127,7 +134,7 @@ export function TriagePullRequestReviewChooser(
     if (signal === undefined || signal.aborted) return;
     setPhase({ kind: 'choosing' });
     const prepared = await prepareTriagePullRequestReviewContinuationV1(host, pending, undefined,
-      { signal, draft: compositionDraft.current });
+      { signal, draft: compositionDraft.current, fixIssue: props.fixIssue });
     if (signal.aborted) { setPhase({ kind: 'idle' }); return; }
     if (prepared.draft !== undefined) compositionDraft.current = prepared.draft;
     if (prepared.kind !== 'ready') { await settleReview(prepared); return; }
@@ -176,13 +183,30 @@ export function TriagePullRequestReviewChooser(
         : 'The linked session could not be opened.',
   };
 
+  const takeResult = failed?.failure === 'reviewRefused' && failed.hostFailure?.effectAttempted === false
+    ? TodoOutsideTakeFailureV1ProtocolSchema.safeParse(readPluginActionFailureAuthorPayload(failed.hostFailure.details).details)
+    : undefined;
+  const take = takeResult?.success === true ? takeResult.data : undefined;
+  const taskCopy = take?.status === 'task_claimed'
+    ? { labelKey: TRIAGE_TASK_TAKEN_FIRST_COPY_V1.key, label: TRIAGE_TASK_TAKEN_FIRST_COPY_V1.fallback }
+    : take?.status === 'refused' ? readTaskTakeRefusalCopyV1(take.reason) : undefined;
+  const holderTitle = take?.status === 'task_claimed' ? props.linkedSessionTitle?.(take.holder.sessionId) : undefined;
+  const failureFallback = take === undefined ? text(notice.labelKey, notice.label)
+    : text('plugins.triage.surface.session.handoffUnavailable', 'This action could not be completed.');
+
   return (
     <Stack gap="small">
-      {failed?.hostFailure === undefined ? (
+      {take?.status === 'task_choices' ? props.renderTaskChoices?.(take.choices) ?? (
+        <Status tone="warning" labelKey={TRIAGE_SEVERAL_TASKS_COPY_V1.key} label={TRIAGE_SEVERAL_TASKS_COPY_V1.fallback} />
+      ) : taskCopy !== undefined ? (
+        <Status tone="warning" {...taskCopy} />
+      ) : failed?.hostFailure === undefined ? (
         <Status tone="warning" {...notice} />
       ) : (
-        <ActionFailureDetails {...failed.hostFailure} inline={{ fallback: text(notice.labelKey, notice.label), diagnostics: failed.hostFailure.diagnostics }} />
+        <ActionFailureDetails {...failed.hostFailure} inline={{ fallback: failureFallback, diagnostics: failed.hostFailure.diagnostics }} />
       )}
+      {holderTitle ? <Status tone="muted"
+        label={text('plugins.triage.tasks.give.started', '{session} started on it.', { session: holderTitle })} /> : null}
       <Row gap="small" align="center" wrap>
         {mustOnlyOpen ? null : (
           <Button titleKey="plugins.triage.surface.loadMore.retry" title="Try again" variant="primary"

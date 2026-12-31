@@ -41,6 +41,7 @@ export type TriageCoLinkedEntryV1 = Readonly<{
     entryRef: TriageEntryRefV1;
     displayPath: string;
     linkedAtMs: number;
+    sourceInstanceId?: string;
 }>;
 
 export type TriageFixPullRequestSourcesV1 = Readonly<{
@@ -62,21 +63,38 @@ export async function readFixPullRequestSources(input: Readonly<{
     entryRef: TriageEntryRefV1;
     signal?: AbortSignal;
 }>): Promise<TriageFixPullRequestSourcesV1> {
+    const [choice, relations] = await Promise.all([
+        readFixPullRequestChoices(input),
+        readTriageCoLinkedEntries(input),
+    ]);
+    return Object.freeze({ ...choice, ...relations });
+}
+
+export async function readFixPullRequestChoices(input: Readonly<{
+    collections: FixReadCollections;
+    entryRef: TriageEntryRefV1;
+    signal?: AbortSignal;
+}>): Promise<Pick<TriageFixPullRequestSourcesV1, 'linked' | 'dismissed'>> {
     const { collections, entryRef } = input;
     const options: PluginCancellationOptions | undefined = input.signal ? { signal: input.signal } : undefined;
-
-    const [stored, sessionsOutcome] = await Promise.all([
-        deriveUserMarkTag(collections.userMarks, entryRef, options)
-            .then((markTag) => collections.userMarks.get(markTag, options)),
-        input.sourceRelations.read({ entryRef })
-            .then((value) => ({ ok: true as const, value }))
-            .catch(() => ({ ok: false as const })),
-    ]);
+    const markTag = await deriveUserMarkTag(collections.userMarks, entryRef, options);
+    const stored = await collections.userMarks.get(markTag, options);
     const choice = stored ? fromCorpusStoredRow<CorpusUserMarkRowV1>(stored).value.fixPullRequests : undefined;
+    return { linked: choice?.linked ?? [], dismissed: choice?.dismissed ?? [] };
+}
 
+export async function readTriageCoLinkedEntries(input: Readonly<{
+    sourceRelations: FixSessionRelations;
+    entryRef: TriageEntryRefV1;
+    signal?: AbortSignal;
+}>): Promise<Pick<TriageFixPullRequestSourcesV1, 'coLinked' | 'incomplete'>> {
+    const { entryRef } = input;
+    const sessionsOutcome = await input.sourceRelations.read({ entryRef })
+        .then((value) => ({ ok: true as const, value }))
+        .catch(() => ({ ok: false as const }));
     if (!sessionsOutcome.ok) {
         throwIfAborted(input.signal);
-        return Object.freeze({ linked: choice?.linked ?? [], dismissed: choice?.dismissed ?? [], coLinked: [], incomplete: true });
+        return { coLinked: [], incomplete: true };
     }
     const sessions = sessionsOutcome.value;
     let incomplete = sessions.kind !== 'complete';
@@ -98,6 +116,7 @@ export async function readFixPullRequestSources(input: Readonly<{
                     entryRef: sibling.entryRef,
                     displayPath: sibling.displayPath,
                     linkedAtMs: sibling.linkedAtMs,
+                    ...(sibling.sourceInstanceId === undefined ? {} : { sourceInstanceId: sibling.sourceInstanceId }),
                 });
             } else if (seen.linkedAtMs < sibling.linkedAtMs) {
                 coLinked.set(key, { ...seen, linkedAtMs: sibling.linkedAtMs });
@@ -106,8 +125,6 @@ export async function readFixPullRequestSources(input: Readonly<{
     }
 
     return Object.freeze({
-        linked: choice?.linked ?? [],
-        dismissed: choice?.dismissed ?? [],
         coLinked: Object.freeze([...coLinked.values()]),
         incomplete,
     });
@@ -234,6 +251,8 @@ export function resolveFixPullRequests(
     const draftsByEntry = new Map<string, Draft>();
 
     for (const link of sources.linked) {
+        const key = JSON.stringify(entryReferenceComponents(link.entryRef));
+        if (dismissed.has(key)) continue;
         const subject = projection.workflowSubjectOf(link.entryRef);
         if (isKnownNonPullRequestSubject(subject)) continue;
         const observation = subject === null ? null : projection.observationOf(link.entryRef);
@@ -249,7 +268,6 @@ export function resolveFixPullRequests(
             linkedAtMs: link.linkedAtMs,
         };
         drafts.push(draft);
-        const key = JSON.stringify(entryReferenceComponents(link.entryRef));
         if (!draftsByEntry.has(key)) draftsByEntry.set(key, draft);
     }
     for (const coLinked of sources.coLinked) {

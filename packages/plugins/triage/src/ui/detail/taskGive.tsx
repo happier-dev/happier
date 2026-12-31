@@ -14,9 +14,15 @@ const REFUSED: Readonly<Record<string, Readonly<{ key: string; title: string }>>
   task_version_conflict: { key: 'changed', title: 'This task changed meanwhile. Nothing was sent. Look at it, then try again.' },
 });
 
+export function readTaskTakeRefusalCopyV1(code: string): Readonly<{ labelKey: string; label: string }> | undefined {
+  if (code === 'task_review_pending') return { labelKey: 'plugins.triage.status.readyForReview', label: 'Ready for review' };
+  const words = REFUSED[code];
+  return words === undefined ? undefined : { labelKey: `plugins.triage.tasks.give.refused.${words.key}`, label: words.title };
+}
+
 export function readTaskGiveRefusalV1(result: TriageStartEntrySessionResultV1 | undefined): string | null {
   if (result?.type === 'linkPending') return result.takeRefusal ?? null;
-  if (result?.type === 'creationFailed' && (result.failureCode === 'task_not_ready' || result.failureCode === 'on_hold')) {
+  if (result?.type === 'creationFailed' && (result.failureCode === 'task_not_ready' || result.failureCode === 'task_review_pending' || result.failureCode === 'on_hold')) {
     return result.failureCode;
   }
   return null;
@@ -54,11 +60,13 @@ export function TaskGiveNotice(props: Readonly<{
   }, []);
   const refusal = readTaskGiveRefusalV1(props.result);
   if (refusal !== null) {
-    const words = REFUSED[refusal] ?? { key: 'other', title: 'This task could not be given. Nothing was sent.' };
+    const words = readTaskTakeRefusalCopyV1(refusal) ?? {
+      labelKey: 'plugins.triage.tasks.give.refused.other', label: 'This task could not be given. Nothing was sent.',
+    };
     const { result } = props;
     return (
       <Stack gap="small">
-        <Banner tone="warning" title={text(`plugins.triage.tasks.give.refused.${words.key}`, words.title)} />
+        <Banner tone="warning" title={text(words.labelKey, words.label)} />
         {props.existing || result.type !== 'linkPending' ? null : (
           <Row gap="small" align="center" wrap>
             <Button size="small" variant="secondary" busy={opener.busySessionId !== null}

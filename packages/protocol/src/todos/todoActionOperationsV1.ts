@@ -564,11 +564,12 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
         if (error instanceof TaskResourceClientErrorV1 && error.code === 'task_resource_unsupported') return undefined;
         throw error;
       });
-      const candidates = opened?.tasks.map(({ todo, resource }) => ({
-        todo, version: resource.version, ownerAccountId: resource.ownerAccountId,
-      })) ?? (await args.port.list('todo.')).filter(row => row.key !== 'todo.index').map(row => ({
-        todo: parseTodo(row.key.slice(5), row.value), version: row.version, ownerAccountId: args.scope.accountId,
-      }));
+      const candidates: (TaskGraphRow & { version: number; access?: OpenedTaskResourceV1['resource']['access'] })[] =
+        opened?.tasks.map(({ todo, resource }) => ({
+          todo, version: resource.version, ownerAccountId: resource.ownerAccountId, access: resource.access,
+        })) ?? (await args.port.list('todo.')).filter(row => row.key !== 'todo.index').map(row => ({
+          todo: parseTodo(row.key.slice(5), row.value), version: row.version, ownerAccountId: args.scope.accountId,
+        }));
       args.requireCurrent();
       const replay = outsideClaim.replay;
       if (replay) {
@@ -576,7 +577,10 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
           && todo.id === replay.taskId && todo.about !== undefined && sameTriageEntryReference(todo.about, about));
         if (!selected?.todo.attemptBinding) return { status: 'refused', reason: 'task_claim_lost' };
       } else {
-        const selection = selectTodoOutsideTakeV1(candidates, args.scope.accountId, about);
+        const graph = candidates.some(({ todo, access }) => access === 'view' && todo.parentId !== undefined)
+          ? await readTodoReadinessGraphV1([], { rows: candidates, unavailable: opened?.unavailableTasks ?? [] }, args.scope.accountId)
+          : undefined;
+        const selection = selectTodoOutsideTakeV1(candidates, args.scope.accountId, about, row => graph?.readiness(row));
         if (selection.kind === 'choices') return {
           status: 'task_choices',
           choices: selection.candidates.map(({ todo, ownerAccountId }) => ({ task: { ownerAccountId, taskId: todo.id }, title: todo.title })),

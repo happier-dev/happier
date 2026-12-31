@@ -128,7 +128,7 @@ import {
 } from '../list/sections.js';
 import { isTriageTakeOverV1 } from '../list/bulkSessionOutcome.js';
 import { TriageBulkActionBar, TriageBulkActionPicker, planTriageBulkOfferedActionsV1 } from '../list/BulkActionBar.js';
-import { useTriageRetainedComposerOriginV1 } from './retainedComposerOrigin.js';
+import { useTriageRetainedEntryDetailLaunchV1 } from './retainedComposerOrigin.js';
 import {
   projectTriageBulkSelectedEntriesV1,
   type TriageBulkSelectedEntryV1,
@@ -1564,8 +1564,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
    * which reads as the surface losing the entry and finding it again.
    */
   const heldRow = React.useRef<TriageLastKnownRowV1 | null>(null);
-  /** The originating draft this detail may disclose evidence into, held by its own owner. */
-  const detailOriginComposer = useTriageRetainedComposerOriginV1({
+  const detailLaunch = useTriageRetainedEntryDetailLaunchV1({
     launch: props.launch,
     selectedEntryRef: surface.selection?.entryRef ?? null,
   });
@@ -2132,7 +2131,8 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
           const launch = selection === null ? undefined : buildTriageEntryDetailLaunchInput({
             entryRef: selection.entryRef,
             sourceInstance: { source: selection.entryRef.source, sourceInstanceId: selection.sourceInstanceId },
-            ...(detailOriginComposer === null ? {} : { originComposer: detailOriginComposer }),
+            originComposer: detailLaunch?.originComposer,
+            fixIssue: detailLaunch?.fixIssue,
           });
           await hostApi.openSurface(TRIAGE_ENTRY_DETAIL_DESTINATION_V1, launch, { subPath: location.subPath, signal });
           break;
@@ -2190,7 +2190,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
       }
     }
     return { status: 'applied' };
-  }, [creatingTask, taskDraftWrite.busy, closeTaskDraft, configuredActions.actions, selectedBulkWorkflowSubjects, addSourceOffers, configureOffers, editingSources, launchActionEditor, connectSource, sourceHealthRows, retryConfiguredSources, sourcesUnreachable, bulkSelection, bulkSessions, chooseCollectionView, chooseDetailTab, chooseDoneExpanded, collection.actions, collection.expanded, collection.keys, collectionWindow, surfaceContext, detailOriginComposer, detailTabs, detailSessions, detailFixRetry, hostApi, loadMoreEntries, loadMorePins, marks.retry, pinsUnreachable, props.tasksPage, readEntryActivation, readSourceDescriptor, refreshPage, refreshState.kind, savedViews.retry, selectView, selectedKey, sessionActivity.retry, sessionActivityUnavailable, settleLensEditBeforeDurable, surface, taskAudience, viewsUnreachable, visibleOrder]);
+  }, [creatingTask, taskDraftWrite.busy, closeTaskDraft, configuredActions.actions, selectedBulkWorkflowSubjects, addSourceOffers, configureOffers, editingSources, launchActionEditor, connectSource, sourceHealthRows, retryConfiguredSources, sourcesUnreachable, bulkSelection, bulkSessions, chooseCollectionView, chooseDetailTab, chooseDoneExpanded, collection.actions, collection.expanded, collection.keys, collectionWindow, surfaceContext, detailLaunch, detailTabs, detailSessions, detailFixRetry, hostApi, loadMoreEntries, loadMorePins, marks.retry, pinsUnreachable, props.tasksPage, readEntryActivation, readSourceDescriptor, refreshPage, refreshState.kind, savedViews.retry, selectView, selectedKey, sessionActivity.retry, sessionActivityUnavailable, settleLensEditBeforeDurable, surface, taskAudience, viewsUnreachable, visibleOrder]);
   const mountedOperationRef = React.useRef(runMountedOperation);
   React.useLayoutEffect(() => { mountedOperationRef.current = runMountedOperation; }, [runMountedOperation]);
   React.useLayoutEffect(() => sharedScope === null || !surfaceActivity.active ? undefined : bindTriageMountedUiActions(
@@ -3056,7 +3056,8 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
         target={actionTarget}
         actions={configuredActions}
         onEditAction={editAction}
-        originComposer={detailOriginComposer}
+        originComposer={detailLaunch?.originComposer ?? null}
+        fixIssue={detailLaunch?.fixIssue}
         pin={detailPinAction!}
         onClose={dismissDetail}
       />

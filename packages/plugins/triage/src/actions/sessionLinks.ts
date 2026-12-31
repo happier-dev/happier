@@ -1,5 +1,5 @@
 import { PluginError } from '@happier-dev/plugin-sdk';
-import { checkTriageOutsideTaskSource, takeTriageOutsideTaskForSession } from './outsideTaskTake.js';
+import { observeTriageOutsideTaskSource, takeTriageOutsideTaskForSession } from './outsideTaskTake.js';
 import { releaseInternalTaskForSession, takeInternalTaskForSession } from '../internalTasks/takeForSession.js';
 import type { TriageDataActionContext, TriageDataActionHandler } from './dataContext.js';
 import { SessionIdSchema } from '@happier-dev/plugin-sdk/sessions';
@@ -37,8 +37,8 @@ export function createTriageLinkEntryToSessionActionHandler(): TriageDataActionH
         }
         if ('take' in input) {
             if ('kind' in input.take) {
-                const source = await checkTriageOutsideTaskSource(input, context);
-                if (source !== null) throw new PluginError({ code: source.failure?.codes[0] ?? 'sourceUnavailable', retryable: source.retryable });
+                const source = await observeTriageOutsideTaskSource(input, context);
+                if (source.kind === 'unavailable') throw new PluginError({ code: source.failure?.codes[0] ?? 'sourceUnavailable', retryable: source.retryable });
                 const collections = bindCorpusCollections(requireTriageAccountStorage(context));
                 const link = await createTriageSourceSessionRelations(context, collections).write({
                     entryRef: input.entryRef, sourceInstanceId: input.sourceInstanceId, display: input.display,
