@@ -4,6 +4,7 @@ import {
   type TodoItemV1,
 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
 import { internalTaskRef, projectDetailTaskLinks, type TaskList } from './source.js';
+import { executeInternalTaskAction, type AccountJsonKvCollectionPort } from '@happier-dev/protocol/todos/todoActionOperationsV1';
 
 const scope = { accountId: 'viewer', serverId: 'home' };
 const about = { source: { pluginId: 'happier.github', localId: 'github-issues' }, kindId: 'issue',
@@ -32,25 +33,29 @@ it('uses the qualified about reference and keeps link-only matches distinct from
         claim: { attemptBinding, claimedAt: 2 } },
       { address: internalTaskRef('finished', 'viewer', 'viewer'), state: 'completed', inJob: false },
     ],
-    fixBlock: { reason: 'task_claimed', task: { address: internalTaskRef('mine', 'viewer', 'viewer') } },
+    fixBlock: null,
   });
   expect(result.choices.map(task => task.address.entryId)).toEqual(['link']);
   expect(result.ownTasks?.[1]?.claim).toBeUndefined();
   expect(project(listed(linked)).ownTasks).toEqual([]);
 });
 
-it('carries shared ownership and responsibility and offers the same choices as outside Take', () => {
-  const foreign = { ...listed(bindTodoClaimV1(item('shared', { owner: 'responsible', parentId: 'other-job' }), attemptBinding, 2)),
+it('carries shared ownership and responsibility and blocks Fix only for eligible loose work', () => {
+  const foreign = { ...listed(bindTodoClaimV1(item('shared', { owner: 'responsible' }), attemptBinding, 2)),
     ownerAccountId: 'other', access: 'edit' as const };
   expect(project(foreign)).toMatchObject({
     ownTasks: [{ address: internalTaskRef('shared', 'other', 'viewer'), ownership: 'shared',
-      ownerAccountId: 'other', responsibleAccountId: 'responsible', inJob: true, claim: { attemptBinding } }],
-    fixBlock: { reason: 'task_claimed' },
+      ownerAccountId: 'other', responsibleAccountId: 'responsible', inJob: false, claim: { attemptBinding } }],
+    fixBlock: null,
   });
   expect(project({ ...foreign, access: 'view' })).toMatchObject({ ownTasks: [{ ownership: 'shared' }], fixBlock: null });
-  expect(project(foreign, listed(item('mine', { parentId: 'job' })))).toMatchObject({
-    fixBlock: { reason: 'task_choices', tasks: [{ address: internalTaskRef('shared', 'other', 'viewer') },
-      { address: internalTaskRef('mine', 'viewer', 'viewer') }] },
+  const mine = listed(bindTodoClaimV1(item('mine'), attemptBinding, 2));
+  expect(project(foreign, mine)).toMatchObject({
+    fixBlock: { reason: 'task_claimed', task: { address: internalTaskRef('mine', 'viewer', 'viewer') } },
+  });
+  expect(project(foreign, mine, listed(item('second')))).toMatchObject({
+    fixBlock: { reason: 'task_choices', tasks: [{ address: internalTaskRef('mine', 'viewer', 'viewer') },
+      { address: internalTaskRef('second', 'viewer', 'viewer') }] },
   });
 });
 
@@ -71,4 +76,89 @@ it('allows a new Fix after a release or give-back and keeps a returned Task read
   const outcome = project(listed(returned.todo));
   expect(outcome).toMatchObject({ ownTasks: [{ state: 'ready_for_review' }], fixBlock: { reason: 'task_review_pending' } });
   expect(outcome.ownTasks?.[0]?.claim).toBeUndefined();
+});
+
+
+const address = (taskId: string) => ({ ownerAccountId: scope.accountId, taskId });
+
+function outsideTakeFixture(...todos: TodoItemV1[]) {
+  const rows = new Map<string, { key: string; value: unknown; version: number }>(todos.map(todo => [`todo.${todo.id}`, { key: `todo.${todo.id}`, value: todo, version: 7 }]));
+  const port: AccountJsonKvCollectionPort = {
+    read: async key => rows.get(key) ?? { value: null, version: -1 },
+    list: async () => [...rows.values()],
+    mutate: async mutations => ({ success: true, results: mutations.map(({ key, value, version }) => {
+      expect(rows.get(key)?.version ?? -1).toBe(version);
+      rows.set(key, { key, value, version: version + 1 });
+      return { key, version: version + 1 };
+    }) }),
+  };
+  const run = (actionId: 'tasks.internal.create' | 'tasks.internal.transition' | 'tasks.internal.list', input: unknown) =>
+    executeInternalTaskAction({ actionId, input, scope, port, claimant: attemptBinding, requireCurrent() {},
+      createId: () => 'new' });
+  const claim = { kind: 'take', takeKey: 'send-1', attemptBinding };
+  return {
+    version: (id: string) => rows.get(`todo.${id}`)?.version,
+    take: (replay?: ReturnType<typeof address>) => run('tasks.internal.create', {
+      fields: { title: 'New work', about }, claim: { ...claim, ...(replay === undefined ? {} : { replay }) },
+    }),
+    takePiece: () => run('tasks.internal.transition', { ...address('piece'), state: 'started', expectedVersion: 7, claim }),
+    page: async () => {
+      const list = await run('tasks.internal.list', {});
+      if (list.status !== 'ok') throw new Error('Expected Task inventory for the issue page');
+      return projectDetailTaskLinks(list, webUrl, about);
+    },
+  };
+}
+
+it.each([
+  { label: 'a job piece', tasks: [item('job', { about: undefined }), item('piece', { parentId: 'job' })] },
+  { label: 'a job identified by a child for a different issue', tasks: [
+    item('job'), item('piece', { parentId: 'job', about: { ...about, entryId: '43' } }),
+  ] },
+  { label: 'a declared empty job', tasks: [item('job', { group: true })] },
+])('creates loose work alongside $label', async ({ tasks }) => {
+  const fixture = outsideTakeFixture(...tasks);
+  await expect(fixture.take()).resolves.toMatchObject({
+    status: 'applied', todo: { id: 'new', version: 0, attemptBinding },
+  });
+  for (const task of tasks) expect(fixture.version(task.id)).toBe(7);
+  await expect(fixture.page()).resolves.toMatchObject({
+    fixBlock: { reason: 'task_claimed', task: { address: internalTaskRef('new', 'viewer', 'viewer'), version: 0 } },
+  });
+});
+
+it('offers only loose choices and reuses the one loose Task alongside a job and its piece', async () => {
+  const job = item('job');
+  const piece = item('piece', { parentId: job.id });
+  const first = item('first', { title: 'First loose Task' });
+  const second = item('second', { title: 'Second loose Task' });
+  const choices = outsideTakeFixture(job, piece, first, second);
+  await expect(choices.take()).resolves.toEqual({ status: 'task_choices', choices: [
+    { task: address(first.id), title: first.title }, { task: address(second.id), title: second.title },
+  ] });
+  await expect(choices.page()).resolves.toMatchObject({ fixBlock: { reason: 'task_choices', tasks: [
+    { address: internalTaskRef(first.id, 'viewer', 'viewer'), title: first.title },
+    { address: internalTaskRef(second.id, 'viewer', 'viewer'), title: second.title },
+  ] } });
+  for (const task of [job, piece, first, second]) expect(choices.version(task.id)).toBe(7);
+
+  const finished = transitionTodoItemV1(second, 'completed', 3);
+  const single = outsideTakeFixture(job, piece, first, finished);
+  await expect(single.take()).resolves.toMatchObject({ status: 'applied', todo: { id: first.id, version: 8 } });
+  for (const task of [job, piece, finished]) expect(single.version(task.id)).toBe(7);
+  await expect(single.page()).resolves.toMatchObject({ fixBlock: { reason: 'task_claimed', task: {
+    address: internalTaskRef(first.id, 'viewer', 'viewer'), version: 8,
+  } } });
+});
+
+it('replays the exact Take receipt for an explicitly chosen job piece', async () => {
+  const fixture = outsideTakeFixture(item('job'), item('piece', { parentId: 'job' }), item('loose'));
+  await expect(fixture.takePiece()).resolves.toMatchObject({ status: 'applied', todo: { id: 'piece', version: 8 } });
+  await expect(fixture.take(address('piece'))).resolves.toMatchObject({
+    status: 'applied', claimOwnedByCall: true, todo: { id: 'piece', version: 8 },
+  });
+  await expect(fixture.page()).resolves.toMatchObject({ fixBlock: null });
+  expect(fixture.version('job')).toBe(7);
+  expect(fixture.version('loose')).toBe(7);
+  expect(fixture.version('piece')).toBe(8);
 });

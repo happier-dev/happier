@@ -144,7 +144,7 @@ import { createScrollViewNearViewportTracker } from '@/components/widgets/nearVi
 import { resolveAppLocalDateTimePicker } from '@/components/ui/dateTime/LocalDateTimeEditor';
 import { KeyboardStickyFooter } from '@/components/ui/keyboardAvoidance/KeyboardStickyFooter';
 import { PageAsideColumns } from '@/components/ui/layout/PageAsideColumns';
-import { PagePinnedBar } from '@/components/ui/layout/PagePinnedBar';
+import { PagePinnedBar, usePageFieldOpen } from '@/components/ui/layout/PagePinnedBar';
 import { HorizontalScrollEdgeMask } from '@/components/ui/scroll/HorizontalScrollEdgeMask';
 import { useIsBottomSheet } from '@/modal/components/card/sheetDragDismiss';
 import type { BotFaceProps, PageAsideColumnsProps, PagePinnedBarProps, KeyboardStickyFooterProps } from '@happier-dev/plugin-ui/components';
@@ -648,6 +648,7 @@ function createPluginUiPrivatePresentationRenderers(direction?: PluginUiIconDire
     renderPageAsideColumns(input: Omit<PageAsideColumnsProps, 'fallback'>) {
         return <PageAsideColumns {...input} />;
     },
+    usePageFieldOpen,
     renderPagePinnedBar(input: Omit<PagePinnedBarProps, 'fallback'>) {
         return <PagePinnedBar {...input} style={input.style as StyleProp<ViewStyle>} />;
     },

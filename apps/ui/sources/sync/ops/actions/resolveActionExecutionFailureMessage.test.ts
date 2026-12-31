@@ -33,6 +33,11 @@ import { presentActionExecutionFailure, presentPluginSettingSaveFailure, resolve
 import { resolveSessionSpawnErrorDetailFailureMessage, resolveSessionSpawnNewResultFailureMessage } from './sessionSpawnFailurePresentation';
 
 describe('Action failure presentation', () => {
+    it('tells the person to choose when several of their Tasks are about the issue', () => {
+        expect(resolveActionExecutionFailureMessage({ ok: false, errorCode: 'task_choices', error: 'task_choices' }, 'Fallback'))
+            .toBe('Nothing was started: several of your Tasks are about this. Open the one you want done and start it there.');
+    });
+
     it('localizes a shared pool start refusal for the requester', async () => {
         await preloadTranslations('fr');
         const previous = getPreferredLanguage();

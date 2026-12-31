@@ -99,7 +99,7 @@ const { MultiPaneHost } = await import('@/components/ui/panels/MultiPaneHost');
 const { FloatingChromeClearedFrame } = await import('@/components/ui/layout/FloatingChromeClearedFrame');
 const { RetainedPresentationSlotBinder, RetainedPresentationSlotsProvider } =
   await import('@/components/ui/presentation/retainedPresentationSlots');
-const { PagePinnedBar } = await import('@/components/ui/layout/PagePinnedBar');
+const { PagePinnedBar, usePageFieldOpen } = await import('@/components/ui/layout/PagePinnedBar');
 await import('../NewSessionScreen');
 
 afterEach(async () => {
@@ -494,7 +494,8 @@ it('keeps the dock clearance and scroll room in the column that opened it', asyn
 it.each([390, 1440])('gives the page-owned composer the bottom only at %ipx and restores the same footer on close', async (width) => {
   dimensions.width = width;
   dimensions.pathname = '/first-task';
-  const footer = <PagePinnedBar testID="page-owned-bar"><button type="button">Continue</button></PagePinnedBar>;
+  const PageHead = () => <p data-testid="page-head">{usePageFieldOpen() ? 'field open' : 'page acts'}</p>;
+  const footer = <PagePinnedBar testID="page-owned-bar"><button type="button">Continue</button><PageHead /></PagePinnedBar>;
   const viewport = vi.spyOn(Dimensions, 'get').mockImplementation(() => ({
     width, height: WINDOW_HEIGHT, scale: 1, fontScale: 1,
   }));
@@ -502,10 +503,13 @@ it.each([390, 1440])('gives the page-owned composer the bottom only at %ipx and 
   try {
     page = await renderDockedPage(footer);
     const dock = page;
+    const head = () => dock.host.querySelector('[data-testid="page-head"]')?.textContent;
+    expect(head()).toBe('page acts');
     const bar = dock.host.querySelector<HTMLElement>('[data-testid="page-owned-bar"]')!;
     await React.act(async () => { expect(interceptNewSessionEntry('/new?draftId=page-owned-test', null, true)).toBe(true); });
     await vi.waitFor(() => expect(dock.host.querySelector('[data-testid="new-session-docked-host"]')).not.toBeNull());
     expect(dock.host.querySelector('[data-testid="page-owned-bar"]')).toBe(bar);
+    expect(head()).toBe('field open');
     expect(getComputedStyle(bar).display === 'none').toBe(width === 390);
     expect(bar.getAttribute('aria-hidden') === 'true').toBe(width === 390);
     if (width === 390) {
@@ -523,6 +527,7 @@ it.each([390, 1440])('gives the page-owned composer the bottom only at %ipx and 
     await React.act(async () => dismiss!.click());
     await vi.waitFor(() => expect(getComputedStyle(bar).display).not.toBe('none'));
     expect(bar.getAttribute('aria-hidden')).not.toBe('true');
+    await vi.waitFor(() => expect(head()).toBe('page acts'));
     if (width === 390) {
       await React.act(async () => { expect(interceptNewSessionEntry('/new?draftId=page-owned-test', null, true)).toBe(true); });
       expect(getComputedStyle(bar).display).toBe('none');

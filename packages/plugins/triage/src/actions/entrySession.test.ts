@@ -1730,22 +1730,20 @@ describe('the Session-start Action a mounted header can actually press', () => {
         const executeShared = async (id: unknown, input: unknown) => {
             if (id !== 'tasks.internal.create' && id !== 'tasks.internal.transition') throw new Error(String(id));
             return executeInternalTaskAction({ actionId: id, input, scope, port, resources, requireCurrent() {},
-                createId: () => { throw new Error('Requester must use the shared Task'); } });
+                createId: () => 'requester-task' });
         };
         const denied = await createContext(collections, undefined, async () => {
             throw new Error('A caller refused by the source must not reach the Task owner');
         }, false, false);
         const sharedContext = await createContext(collections, undefined, executeShared, false, true);
         await expect(invoke(bind('shared-session'), 'denied', denied)).rejects.toMatchObject({ code: 'not_found' });
-        const sharedClaim = await invoke(bind('shared-session'), 'shared-send', sharedContext);
-        expect(sharedClaim.taskClaim).toMatchObject({ task: sharedAddress, version: 5 });
-        expect(shared.content).toMatchObject({ t: 'plain', v: { state: 'started', attemptBinding: { sessionId: 'shared-session' },
-            takeReceipt: { requester: 'requester' } } });
-        const release = bindPluginUiNewSessionStartRefusalV1(intent, sharedClaim, 'shared-session');
-        if (release === null) throw new Error('Expected to give the shared Task back');
-        await invoke(release, 'shared-release', sharedContext);
-        expect(shared).toMatchObject({ version: 6, content: { t: 'plain', v: { state: 'unstarted' } } });
-        expect(rows.size).toBe(2);
+        const ownClaim = await invoke(bind('shared-session'), 'shared-send', sharedContext);
+        expect(ownClaim.taskClaim).toMatchObject({ task: { ownerAccountId: 'requester', taskId: 'requester-task' }, version: 0 });
+        expect(rows.get('todo.requester-task')).toMatchObject({ version: 0, value: {
+            state: 'started', attemptBinding: { sessionId: 'shared-session' }, takeReceipt: { requester: 'requester' },
+        } });
+        expect(shared).toMatchObject({ version: 4, content: { t: 'plain', v: sharedTask } });
+        expect(rows.size).toBe(3);
     });
 
     it('gives the shared Task to the selected Session and releases only the returned attempt', async () => {

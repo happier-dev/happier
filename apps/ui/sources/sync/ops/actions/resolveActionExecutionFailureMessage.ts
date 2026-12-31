@@ -320,6 +320,7 @@ function readFailureMessage(value: unknown, options?: FailureMessageOptions): st
     if (!record) return null;
     const code = record.errorCode ?? record.code ?? record.rpcErrorCode;
     if (code === 'task_claimed') return t('inbox.actionOperations.taskAlreadyClaimed');
+    if (code === 'task_choices') return t('plugins.triage.surface.actions.severalTasks');
     if (code === 'on_hold') return t('plugins.triage.tasks.hold.startDisabled');
     const archiveShareFailure = describePresetArchiveShareRecordFailure(code, record.details);
     if (archiveShareFailure) return archiveShareFailure;

@@ -4348,6 +4348,49 @@ describe('opening a row into the source detail', () => {
         await expect(pr.queryByRole('menuitem', { name: linkLabel })).resolves.toBeUndefined();
     }, 60_000);
 
+    it('asks which Task is meant before Add instructions opens a field', async () => {
+        const about = { source: SOURCE, kindId: 'pull-request', collisionScope: 'example/repository', entryId: '17' };
+        const rows = ['Accept every postcode', 'Tell the customers'].map((title, index) => {
+            const id = `a53badec-991d-4c1a-8747-078c17d09b5${index}`;
+            return { key: `todo.${id}`, version: 1, value: { id, title, about, state: 'unstarted', done: false, createdAt: 1, updatedAt: 1 } };
+        });
+        const port: AccountJsonKvCollectionPort = {
+            async read(key) { return rows.find(row => row.key === key) ?? { value: null, version: -1 }; },
+            async list() { return structuredClone(rows); },
+            async mutate() { throw new Error('Asking which Task is meant writes nothing.'); },
+        };
+        const opens: PluginUiTestkitOpenSurfaceInput[] = [];
+        const openNewSession = vi.fn();
+        const shell = await mountShell({
+            fixPullRequestState: 'unprojected', accountData: true,
+            detailHost: {
+                openNewSession,
+                openSurface: request => { opens.push(request); },
+                async executeAction({ action, input }) {
+                    if (action !== 'tasks.internal.list') return;
+                    return executeInternalTaskAction({ actionId: action, input, port, requireCurrent() {},
+                        scope: { serverId: 'fixture-server', accountId: 'fixture-account' },
+                        createId() { throw new Error('Asking which Task is meant creates nothing.'); } });
+                },
+            },
+        });
+        await openTheRow(shell);
+        const press = async (role: 'button' | 'menuitem', name: string | RegExp) => {
+            const target = await vi.waitFor(async () => {
+                const match = (await shell.queryAllByRole(role)).find(candidate => candidate.state?.disabled !== true
+                    && (typeof name === 'string' ? candidate.name === name : name.test(candidate.name ?? '')));
+                if (match === undefined) throw new Error(`No available ${role} named ${name}`);
+                return match;
+            });
+            await act(async () => { await shell.press(target); });
+        };
+        await press('button', /fix options/i);
+        await press('menuitem', 'Add instructions…');
+        await press('button', 'Tell the customers');
+        expect(openNewSession).not.toHaveBeenCalled();
+        expect(opens.map(open => parseTriageRouteSubPathV1(open.subPath).selection?.entryId)).toEqual(['a53badec-991d-4c1a-8747-078c17d09b51']);
+    }, 60_000);
+
     it('offers private work only to the person Responsible for a colleague’s Task, and names exactly that Task', async () => {
         const entryId = 'a53badec-991d-4c1a-8747-078c17d09b5f';
         const label = 'Work on my own…';

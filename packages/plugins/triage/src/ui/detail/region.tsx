@@ -720,15 +720,17 @@ function TriageEntryScopedActionRegion(props: Readonly<{
     return controller.resolveAndStart(async () => {
       const resolved = await resolveStartRequest(request);
       if (resolved?.kind !== 'ready') return resolved;
-      if (resolved.request.action.target.kind === 'agent' && resolved.request.action.target.delivery === 'send') {
+      if (resolved.request.action.target.kind === 'agent') {
+        const sendsNow = resolved.request.action.target.delivery === 'send';
         const take = planTriageEntryTaskTakeV1(resolved.request.action, resolved.request);
-        if (take === null) return { kind: 'unavailable' as const };
-        if (take && 'kind' in take && take.kind === 'outside' && fixBlock.current !== null) {
-          // Work already on it leads the page by itself; several Tasks of this issue are the person's choice.
-          return fixBlock.current.reason !== 'task_choices' ? null : { kind: 'severalTasks' as const,
-            tasks: fixBlock.current.tasks.map(({ address, title }) => ({ id: triageEntryRowKey(address), title,
-              open: () => { void props.onOpenTask(address); } })) };
-        }
+        if (take === null && sendsNow) return { kind: 'unavailable' as const };
+        const block = take && 'kind' in take && take.kind === 'outside' ? fixBlock.current : null;
+        // Several Tasks of this issue are the person's choice, before a field is opened for one of them.
+        if (block?.reason === 'task_choices') return { kind: 'severalTasks' as const,
+          tasks: block.tasks.map(({ address, title }) => ({ id: triageEntryRowKey(address), title,
+            open: () => { void props.onOpenTask(address); } })) };
+        // Work already on it leads the page by itself.
+        if (block !== null && sendsNow) return null;
       }
       // The page can be replaced during the read. Its present controller then owns the start.
       if (startSession.current !== controller.start) {

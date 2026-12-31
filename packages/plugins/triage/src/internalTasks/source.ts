@@ -115,8 +115,8 @@ export const UNREAD_DETAIL_TASKS = {
 export function projectDetailTaskLinks(pass: TaskList | null, webUrl: string | undefined, issueRef: TriageEntryRefV1 | undefined) {
   if (pass === null || (issueRef === undefined && webUrl === undefined)) return UNREAD_DETAIL_TASKS;
   const seen = new Set<string>();
-  const ownTasks: IssueOwnTask[] = [];
-  const matches: { todo: Task; access: Task['access']; projected: IssueOwnTask }[] = [];
+  const ownTasks = new Map<Task, IssueOwnTask>();
+  const inventory: { todo: Task; ownerAccountId: string }[] = [];
   const tasks: IssueLinkedTask[] = [];
   const returns: DetailTaskReturn[] = [];
   const openChoices: IssueTaskChoice[] = [];
@@ -126,6 +126,7 @@ export function projectDetailTaskLinks(pass: TaskList | null, webUrl: string | u
     const key = taskKey(task.id, owner);
     if (seen.has(key)) continue;
     seen.add(key);
+    inventory.push({ todo: task, ownerAccountId: owner });
     const { about, handoff, lastReturned, report } = task;
     const linked = issueRef !== undefined && webUrl !== undefined && task.links?.some(link => link.url === webUrl) === true;
     const isAbout = issueRef !== undefined && about !== undefined && sameTriageEntryReference(about, issueRef);
@@ -148,8 +149,7 @@ export function projectDetailTaskLinks(pass: TaskList | null, webUrl: string | u
         assignee: task.assignee, inJob: task.parentId !== undefined,
         ...(task.attemptBinding === undefined ? {} : { claim: { attemptBinding: task.attemptBinding, claimedAt: task.claimedAt } }),
       };
-      ownTasks.push(ownTask);
-      matches.push({ todo: task, access: task.access, projected: ownTask });
+      ownTasks.set(task, ownTask);
       continue;
     }
     if (webUrl === undefined) continue;
@@ -159,16 +159,16 @@ export function projectDetailTaskLinks(pass: TaskList | null, webUrl: string | u
     choices.push({ ...projected, linked });
   }
   if (issueRef === undefined) return { ...UNREAD_DETAIL_TASKS, returns };
-  const selection = selectTodoOutsideTakeV1(matches);
+  const selection = selectTodoOutsideTakeV1(inventory, pass.scope.accountId, issueRef);
   let fixBlock: IssueFixBlock | null = null;
   if (selection.kind === 'choices') {
-    fixBlock = { reason: 'task_choices', tasks: selection.candidates.map(({ projected }) => projected) };
+    fixBlock = { reason: 'task_choices', tasks: selection.candidates.map(({ todo }) => ownTasks.get(todo)!) };
   } else if (selection.kind === 'selected') {
-    const { todo, projected } = selection.candidate;
+    const { todo } = selection.candidate;
     const reason = readTodoOutsideTakeWorkBlockV1(todo.readiness);
-    if (reason !== undefined) fixBlock = { reason, task: projected };
+    if (reason !== undefined) fixBlock = { reason, task: ownTasks.get(todo)! };
   }
-  return { tasks, choices: [...openChoices, ...closedChoices], returns, ownTasks, fixBlock };
+  return { tasks, choices: [...openChoices, ...closedChoices], returns, ownTasks: [...ownTasks.values()], fixBlock };
 }
 
 function blockerRef(blocker: NonNullable<Task['blockedBy']>[number], ownerAccountId: string, viewerAccountId: string): TriageEntryRefV1 {

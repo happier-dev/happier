@@ -10,6 +10,7 @@ import {
 import { Button, defineUiSurface } from '@happier-dev/plugin-ui';
 import { TELEMETRY_EXCEPTION_ISSUE_TRANSITION_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import { PluginUiPresentationHostProviderInternal, useOptionalPluginUiPresentationHost } from '../../../../../plugin-ui/src/presentationHost/context.js';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -21,6 +22,7 @@ import {
   resolveTriageReviewPreparationV1,
   TRIAGE_ACTION_BAND_CONTROLS_TEST_ID_V1,
   TRIAGE_ACTION_BAND_ROOM_TEST_ID_V1,
+  TRIAGE_ACTION_ROW_VERBS_TEST_ID_V1,
   TriageEntryActionControls,
   type TriageEntryActionRequestV1,
 } from './entryActionControls.js';
@@ -517,6 +519,41 @@ describe('the mounted configured entry action controls', () => {
     await expect(fixture.queryByRole('menuitem', { name: 'Fix' })).resolves.toBeUndefined();
     await act(async () => { await fixture.press(await fixture.getByRole('menuitem', { name: 'Ask' })); });
     expect(requests.map(request => request.action.actionId)).toEqual(['ask']);
+  });
+
+  it.each([
+    ['issue', 'none'],
+    // Its field doesn't name the work in a head of its own, so its verbs stay.
+    ['pullRequest', 'flex'],
+  ] as const)('leaves acting to the open field on a page about %s (verbs: %s) and gives the verbs back when it closes', async (workflowSubject, whileOpen) => {
+    let setOpen!: (open: boolean) => void;
+    const Page = () => {
+      const [open, update] = React.useState(false);
+      setOpen = update;
+      const host = useOptionalPluginUiPresentationHost()!;
+      return <PluginUiPresentationHostProviderInternal host={{ ...host, usePageFieldOpen: () => open }}>
+        <TriageEntryActionControls
+          target={{ kind: 'entry', sectionId: 'open', entryRef: testkitEntryRef(), sourceInstanceId: '11111111-1111-4111-8111-111111111111' }}
+          actions={PR_AGENT_ACTIONS} workflowSubject={workflowSubject} viewerIsAuthor={false} reviewPreparation="unsupported"
+          onAction={() => undefined} />
+      </PluginUiPresentationHostProviderInternal>;
+    };
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'field-open', mountNonce: whileOpen },
+      authorPlugin: { id: 'happier.triage', version: '0.0.0' },
+      surface: defineUiSurface(Page),
+      surfaceContext: createSurfaceContextFixture(),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
+      handlers: {},
+    });
+    mounted.push(fixture);
+    await fixture.findByRole('button', { name: 'Ask' });
+    const verbs = document.querySelector(`[data-testid="${TRIAGE_ACTION_ROW_VERBS_TEST_ID_V1}"]`)!;
+    expect(getComputedStyle(verbs).display).toBe('flex');
+    await act(async () => { setOpen(true); });
+    expect(getComputedStyle(verbs).display).toBe(whileOpen);
+    await act(async () => { setOpen(false); });
+    expect(getComputedStyle(verbs).display).toBe('flex');
   });
 
   it('names the Tasks when several are about the issue, and opens the pressed one', async () => {

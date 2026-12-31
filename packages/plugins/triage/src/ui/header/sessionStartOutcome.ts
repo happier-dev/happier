@@ -300,9 +300,11 @@ function outsideTakeNotice(
   const failureCode = 'reason' in take ? take.reason : take.status;
   const copy = take.status === 'task_claimed' || failureCode === 'task_version_conflict'
     ? TRIAGE_TASK_TAKEN_FIRST_COPY_V1
-    : canRetryTriageOutsideTakeV1(take)
-      ? { key: 'plugins.triage.surface.session.handoffUncertain', fallback: 'Happier could not confirm this action. Press again to resume the same request.' }
-      : { key: 'plugins.triage.surface.session.handoffUnavailable', fallback: 'This action could not be completed.' };
+    : failureCode === 'task_choices'
+      ? { key: 'plugins.triage.surface.actions.severalTasks', fallback: 'Nothing was started: several of your Tasks are about this. Open the one you want done and start it there.' }
+      : canRetryTriageOutsideTakeV1(take)
+        ? { key: 'plugins.triage.surface.session.handoffUncertain', fallback: 'Happier could not confirm this action. Press again to resume the same request.' }
+        : { key: 'plugins.triage.surface.session.handoffUnavailable', fallback: 'This action could not be completed.' };
   return Object.freeze({ ...notice('warning', copy.key, copy.fallback, result.failure), failureCode });
 }
 

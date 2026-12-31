@@ -586,21 +586,24 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
         throw error;
       });
       const candidates = opened?.tasks.map(({ todo, resource }) => ({
-        todo, version: resource.version, ownerAccountId: resource.ownerAccountId, access: resource.access,
+        todo, version: resource.version, ownerAccountId: resource.ownerAccountId,
       })) ?? (await args.port.list('todo.')).filter(row => row.key !== 'todo.index').map(row => ({
         todo: parseTodo(row.key.slice(5), row.value), version: row.version, ownerAccountId: args.scope.accountId,
       }));
       args.requireCurrent();
       const replay = outsideClaim.replay;
-      const selection = selectTodoOutsideTakeV1(candidates.filter(({ todo, ownerAccountId }) => todo.about
-        && sameTriageEntryReference(todo.about, about)
-        && (!replay || (replay.ownerAccountId === ownerAccountId && replay.taskId === todo.id))));
-      if (selection.kind === 'choices') return {
-        status: 'task_choices',
-        choices: selection.candidates.map(({ todo, ownerAccountId }) => ({ task: { ownerAccountId, taskId: todo.id }, title: todo.title })),
-      };
-      if (selection.kind === 'selected') selected = selection.candidate;
-      if (replay && !selected?.todo.attemptBinding) return { status: 'refused', reason: 'task_claim_lost' };
+      if (replay) {
+        selected = candidates.find(({ todo, ownerAccountId }) => ownerAccountId === replay.ownerAccountId
+          && todo.id === replay.taskId && todo.about !== undefined && sameTriageEntryReference(todo.about, about));
+        if (!selected?.todo.attemptBinding) return { status: 'refused', reason: 'task_claim_lost' };
+      } else {
+        const selection = selectTodoOutsideTakeV1(candidates, args.scope.accountId, about);
+        if (selection.kind === 'choices') return {
+          status: 'task_choices',
+          choices: selection.candidates.map(({ todo, ownerAccountId }) => ({ task: { ownerAccountId, taskId: todo.id }, title: todo.title })),
+        };
+        if (selection.kind === 'selected') selected = selection.candidate;
+      }
     }
     const transition: ReturnType<typeof InternalTaskTransitionInputSchema.parse> | null = outsideClaim && selected
       ? { taskId: selected.todo.id, ownerAccountId: selected.ownerAccountId, expectedVersion: selected.version,

@@ -1103,6 +1103,306 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
   });
 
   it.each([
+    ...(['Add instructions', 'saved composer', 'unsettled fallback', 'settled fallback'] as const).flatMap(entry => [
+      { entry, competingTake: false }, { entry, competingTake: true },
+    ]),
+    { entry: 'Only link it', competingTake: false },
+    { entry: 'Ask', competingTake: false },
+    { entry: 'Investigate', competingTake: false },
+  ])('sends an outside entry from the authored composer ($entry, competing Take $competingTake)', async ({ entry, competingTake }) => {
+    const { useCreateNewSession, sessionSpawnNewRpcSpy, seedOwnedSession } = await setupHarness({ taskPendingInput: true });
+    const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+    const { installPortableAccountPluginReleaseForTest } = await import('@/dev/testkit/harness/portableAccountPlugin');
+    const { createPluginOpenNewSessionHandler } = await import('@/components/plugins/surfaces/pluginOpenNewSessionHostApi');
+    const { readNewSessionDraftFromRepository } = await import('../../composer/newSessionDraftRepositoryAdapter');
+    const { TRIAGE_PLUGIN } = await import('../../../../../../../packages/plugins/triage/src/definition');
+    const { createTriageEntrySessionStartController } = await import('../../../../../../../packages/plugins/triage/src/sessions/entrySessionStartController');
+    const { applyTriageActionLaunchModeV1, TRIAGE_DEFAULT_ACTIONS_V1 } =
+      await import('../../../../../../../packages/plugins/triage/src/settings/actions');
+    const { TRIAGE_DEFAULT_FIX_ACTION_ID_V1, TRIAGE_DEFAULT_INVESTIGATE_ACTION_ID_V1 } = await import('@happier-dev/triage-protocol/v1');
+    const { TRIAGE_LINK_ENTRY_TO_SESSION_ACTION_LOCAL_ID_V1, TriageLinkEntryToSessionActionResultV1Schema } =
+      await import('../../../../../../../packages/plugins/triage/src/actions/sessionLinksProtocol');
+    const { createTestkitCorpusCollections } = await import('../../../../../../../packages/plugins/triage/src/corpus/testkit/corpusCollections.test-support');
+    const { testkitEntryRef, testkitLocator, testkitSnapshot, testkitViewer } =
+      await import('../../../../../../../packages/plugins/triage/src/corpus/testkit/observations.test-support');
+    const { testkitConfiguredInstance, testkitReadOnlySourceSnapshot, TESTKIT_LINK_DISPLAY, TESTKIT_SPAWN_REQUEST } =
+      await import('../../../../../../../packages/plugins/triage/src/sessions/testkit/entrySessionTestkit.test-support');
+    const { CORPUS_SOURCE_INSTANCES_COLLECTION_ID, CORPUS_SOURCE_INSTANCE_LIFECYCLE, CORPUS_SESSION_LINKS_COLLECTION_ID,
+      CORPUS_SESSION_LINKS_INDEX_ID, CORPUS_USER_MARKS_COLLECTION_ID } =
+      await import('../../../../../../../packages/plugins/triage/src/corpus/collections/ids');
+    const { toCorpusStoredValue } = await import('../../../../../../../packages/plugins/triage/src/corpus/collections/rowCodec');
+    const { executeInternalTaskAction } = await import('@happier-dev/protocol/todos/todoActionOperationsV1');
+
+    const accountLifetime = captureActiveServerAccountScopeLifetime();
+    if (!accountLifetime) throw new Error('Expected creator Account custody');
+    const { scope } = accountLifetime;
+    const { manifest } = TRIAGE_PLUGIN;
+    const { collections, control } = createTestkitCorpusCollections();
+    const isTaking = entry !== 'Only link it' && entry !== 'Ask' && entry !== 'Investigate';
+    const entryRef = testkitEntryRef({ kindId: entry === 'Investigate' ? 'error' : 'issue' });
+    const selected = testkitConfiguredInstance({ accountId: 'other-tracker-account' });
+    const sourceInstance = { ...selected.instance, sourceInstanceId: '22222222-2222-4222-8222-222222222222' };
+    for (const [instanceTag, configured] of [
+      ['a'.repeat(43), testkitConfiguredInstance()],
+      ['b'.repeat(43), { ...selected, instance: sourceInstance, localInstanceKey: 'example/other-repository' }],
+    ] as const) {
+      control.sourceInstances.seed(toCorpusStoredValue({
+        instanceTag, configured, lifecycle: CORPUS_SOURCE_INSTANCE_LIFECYCLE.active, configuredAtMs: 1,
+        sourceQualifiedId: entryRef.source.pluginId + '/' + entryRef.source.localId,
+      }));
+    }
+
+    type Row = import('@happier-dev/protocol/todos/todoActionOperationsV1').AccountJsonKvRow;
+    const rows = new Map<string, Row>();
+    const port = {
+      read: async (key: string) => rows.get(key) ?? { value: null, version: -1 },
+      list: async (prefix: string) => [...rows.values()].filter(row => row.key.startsWith(prefix)),
+      mutate: async (updates: readonly Row[]) => {
+        const errors = updates.flatMap(row => {
+          const prior = rows.get(row.key) ?? { key: row.key, value: null, version: -1 };
+          return prior.version === row.version ? [] : [prior];
+        });
+        if (errors.length) return { success: false as const, errors };
+        const results = updates.map(row => ({ ...row, version: row.version + 1 }));
+        for (const row of results) rows.set(row.key, row);
+        return { success: true as const, results };
+      },
+    };
+    const taskRows = () => [...rows.values()].filter(row => row.key !== 'todo.index');
+    let nextTaskId = 0;
+    const createTask = (input: unknown) => executeInternalTaskAction({
+      actionId: 'tasks.internal.create', input, scope, port, requireCurrent() {}, createId: () => 'outside-task-' + ++nextTaskId,
+    });
+    const sourceReads: unknown[] = [];
+    const admittedMessages: unknown[] = [];
+    taskPendingWrite.handle = body => { admittedMessages.push({ body, tasks: taskRows() }); };
+    const installed = await installPortableAccountPluginReleaseForTest({
+      manifest,
+      accountLifetime,
+      publishProjection: true,
+      activate(api) {
+        return TRIAGE_PLUGIN.activateAccount({ ...api, actions: {
+          register(id, handler, options) {
+            if (id !== TRIAGE_LINK_ENTRY_TO_SESSION_ACTION_LOCAL_ID_V1) {
+              api.actions.register(id, handler, options);
+              return;
+            }
+            api.actions.register(id, (value, context) => {
+              // Supply the Account database and external tracker at their service ports.
+              const collection = ((definition: { id: string }) => {
+                if (definition.id === CORPUS_SOURCE_INSTANCES_COLLECTION_ID) return collections.sourceInstances;
+                if (definition.id === CORPUS_SESSION_LINKS_COLLECTION_ID) return collections.sessionLinks;
+                if (definition.id === CORPUS_USER_MARKS_COLLECTION_ID) return collections.userMarks;
+                throw new Error('Unexpected Collection ' + definition.id);
+              }) as typeof context.services.storage.account.collection;
+              const execute = (async (actionId: string, input: unknown, ...args: unknown[]) => {
+                if (actionId === 'tasks.internal.create') return createTask(input);
+                return Reflect.apply(context.services.actions.execute, context.services.actions, [actionId, input, ...args]);
+              }) as typeof context.services.actions.execute;
+              const executeAdmittedTargetedOperation = (async (operation: unknown, input: { instance: unknown; localRef: unknown }) => {
+                expect(operation).toBe('get-issue');
+                sourceReads.push(input.instance);
+                return { kind: 'present', localRef: input.localRef,
+                  locator: testkitLocator(), snapshot: testkitSnapshot(), viewer: testkitViewer() };
+              }) as typeof context.services.actions.executeAdmittedTargetedOperation;
+              return handler(value, { ...context, services: { ...context.services,
+                actions: { ...context.services.actions, execute, executeAdmittedTargetedOperation },
+                storage: { account: { ...context.services.storage.account, collection } },
+                targetedContributions: { observeForSelf<TContribution>() {
+                  const contributions: readonly unknown[] = testkitReadOnlySourceSnapshot().contributions.map(source => ({
+                    ...source, operations: { ...source.operations, get: 'get-issue' },
+                    descriptor: { ...source.descriptor, kinds: [
+                      ...source.descriptor.kinds, { id: 'error', workflowSubject: 'errorIssue', displayName: 'Error' },
+                    ] },
+                  }));
+                  return {
+                    readCurrent: async () => ({ occurrenceId: 'triage-release',
+                      sourceCustody: { kind: 'development' as const, registeredRootId: 'triage-root' },
+                      contributions: contributions as readonly TContribution[] }),
+                    dispose() {},
+                  };
+                } },
+              } });
+            }, options);
+          },
+        } });
+      },
+    });
+
+    nativeTriageActionHost.enabled = true;
+    const openNewSession = createPluginOpenNewSessionHandler({
+      pluginId: manifest.id, contributionLocalId: TRIAGE_APP_PAGE_LOCAL_ID_V1,
+      accountLifetime, isCurrent: accountLifetime.isCurrent,
+      executeSelectedOperation: async () => { throw new Error('Unexpected workspace preparation'); },
+    });
+    const starts: unknown[] = [];
+    const controller = createTriageEntrySessionStartController({
+      version: () => ({ methods: ['openNewSession'] }),
+      openNewSession,
+      async executeAction(_action: unknown, input: unknown) {
+        if (typeof _action === 'string' && _action === 'projects.list') return { items: [], truncated: false };
+        if (entry !== 'settled fallback') throw new Error('Unexpected one-click start');
+        starts.push(input);
+        return { v: 1, type: 'creationFailed', failureCode: 'machine_target_not_current' };
+      },
+    } as unknown as import('../../../../../../../packages/plugins/triage/src/sessions/entrySessionStartController').TriageStartHostV1);
+    try {
+      if (entry === 'Only link it') {
+        const { PluginHostApiProvider } = await import('@happier-dev/plugin-ui/advanced');
+        const { createHostApiStub } = await import('../../../../../../../packages/plugin-ui/src/surfaceFixture.testSupport');
+        const { useTriageLinkEntryOnly } = await import('../../../../../../../packages/plugins/triage/src/ui/detail/useLinkEntryOnly');
+        const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+        const { createPluginActionCallerContext } = await import('@/components/plugins/surfaces/pluginActionCallerContext');
+        const { ACTION_INVOKE_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/actionIds');
+        const sessionId = 'existing-session';
+        seedOwnedSession(sessionId);
+        const executor = createDefaultActionExecutor();
+        const hostApi = createHostApiStub(undefined, {
+          selectActionInput: async () => ({ kind: 'sessionAddress' as const, session: { serverId: scope.serverId, sessionId } }),
+          async executeAction(localId, input, options) {
+            const result = await executor.execute(ACTION_INVOKE_ACTION_ID_V1, { action: { pluginId: manifest.id, localId }, input }, {
+              ...createPluginActionCallerContext({ pluginId: manifest.id, contributionLocalId: TRIAGE_APP_PAGE_LOCAL_ID_V1 }),
+              surface: 'ui', serverId: scope.serverId, runtimeAccountId: scope.accountId, signal: options?.signal,
+            });
+            if (!result.ok) throw new Error(result.errorCode ?? result.error);
+            return TriageLinkEntryToSessionActionResultV1Schema.parse(result.result);
+          },
+        });
+        const link = await renderHook(() => useTriageLinkEntryOnly({
+          entry: { entryRef, sourceInstanceId: sourceInstance.sourceInstanceId },
+          display: TESTKIT_LINK_DISPLAY, onLinked() {},
+        }), { wrapper: ({ children }: React.PropsWithChildren) => React.createElement(PluginHostApiProvider, { hostApi, children }) });
+        try {
+          act(() => link.getCurrent().link());
+          await vi.waitFor(() => expect(link.getCurrent().outcome).toEqual({ status: 'linked', sessionId }));
+          const links = await collections.sessionLinks.query({
+            index: CORPUS_SESSION_LINKS_INDEX_ID.bySession, prefix: [sessionId], order: 'asc',
+          });
+          expect(links.rows).toHaveLength(1);
+          expect(rows.size).toBe(0);
+          expect(sessionSpawnNewRpcSpy).not.toHaveBeenCalled();
+          expect(admittedMessages).toEqual([]);
+          return;
+        } finally {
+          await link.unmount();
+        }
+      }
+      const actionId = entry === 'Ask' ? 'ask' : entry === 'Investigate' ? TRIAGE_DEFAULT_INVESTIGATE_ACTION_ID_V1 : TRIAGE_DEFAULT_FIX_ACTION_ID_V1;
+      const defaultAction = TRIAGE_DEFAULT_ACTIONS_V1.find(action => action.actionId === actionId)!;
+      const startFix = applyTriageActionLaunchModeV1(defaultAction, 'start')!;
+      const action = entry === 'Add instructions' ? applyTriageActionLaunchModeV1(startFix, 'review')!
+        : entry.endsWith('fallback') ? startFix : defaultAction;
+      newSessionPush.mockClear();
+      controller.getSnapshot().start({
+        action, entryRef, sourceInstance,
+        workflowSubject: entry === 'Investigate' ? 'errorIssue' : 'issue',
+        presentation: { label: 'The issue' }, display: { ...TESTKIT_LINK_DISPLAY, title: 'The issue' },
+        resolvedReferences: { status: 'resolved' },
+        ...(isTaking ? { fixButton: true as const } : {}),
+        ...(entry === 'Add instructions' ? { savedAction: startFix, launchMode: 'review' as const,
+          pageOwned: { title: 'Fix #17' } } : {}),
+        ...(entry === 'settled fallback' ? { settlement: { ...TESTKIT_SPAWN_REQUEST,
+          executionTarget: { serverId: scope.serverId, machineId: 'm1' },
+          directory: { kind: 'path', path: '/tmp' },
+        } } : {}),
+      });
+      const { phase } = await controller.waitForSettled();
+      expect(starts).toHaveLength(entry === 'settled fallback' ? 1 : 0);
+      if (starts.length) expect(starts[0]).toMatchObject({ take: { kind: 'outside' }, sourceInstanceId: sourceInstance.sourceInstanceId });
+      expect(newSessionPush.mock.calls[0]?.[0], JSON.stringify(phase)).toMatchObject({
+        pathname: '/new', params: { draftId: expect.any(String), draftAccountId: scope.accountId },
+      });
+      const { params: { draftId } } = newSessionPush.mock.calls[0][0] as { params: { draftId: string } };
+      const address = { scope, draftId };
+      const draft = readNewSessionDraftFromRepository(address);
+      expect(draft?.postCreateAction).toMatchObject({ intent: { input: { entryRef, sourceInstanceId: sourceInstance.sourceInstanceId } } });
+      expect(rows.size).toBe(0);
+      expect(sessionSpawnNewRpcSpy).not.toHaveBeenCalled();
+      expect(admittedMessages).toEqual([]);
+
+      const winner = { sessionId: 'winning-session' };
+      if (competingTake) {
+        await expect(createTask({ fields: { title: 'The issue', about: entryRef },
+          claim: { kind: 'take', attemptBinding: winner, takeKey: 'competing-press' },
+        })).resolves.toMatchObject({ status: 'applied', todo: { attemptBinding: winner } });
+      }
+      const previousTasks = taskRows();
+      const editedText = 'Check the cache and add a regression case.';
+      const promptStore = createNewSessionPromptStore(draft?.input ?? '');
+      const router = { push: vi.fn(), replace: vi.fn() };
+      const hook = await renderHook(() => useCreateNewSession(buildCreateSessionHookParams({
+        draftId, draftScope: scope, targetServerId: scope.serverId, router, promptStore,
+      }) as never));
+      const { useNewSessionComposerDocument } = await import('./screenModel/useNewSessionComposerDocument');
+      const { ingestPluginManifestV2 } = await import('@happier-dev/protocol/plugins/manifest/ingest');
+      const { compilePluginJsonSchema } = await import('@happier-dev/protocol/plugins/actions/json-schema-validation');
+      const parsed = ingestPluginManifestV2(manifest);
+      if (!parsed.ok) throw new Error('Expected the Triage manifest');
+      const attachmentCatalog = Object.fromEntries(parsed.manifest.contributes.composerAttachments.map(definition => {
+        const id = manifest.id + '/' + definition.id;
+        return [id, { id, pluginId: manifest.id, identity: { pluginId: manifest.id, localId: definition.id },
+          occurrenceId: 'triage-release', definition, valueValidator: compilePluginJsonSchema(definition.valueSchema) }];
+      }));
+      const persistedAttachments = [] as const;
+      const composer = await renderHook(() => useNewSessionComposerDocument({
+        draftId, draftScope: scope, promptStore, scopeKey: draftId, persistedAttachments,
+        persistedAttachmentSeeds: draft?.composerAttachmentSeeds,
+        composerAttachmentEntriesById: attachmentCatalog,
+        canSubmitRef: React.useRef(true), isSubmitting: false,
+      }));
+      try {
+        act(() => { promptStore.setPrompt(editedText); });
+        const snapshot = composer.getCurrent().captureSubmissionSnapshot();
+        expect(snapshot).toMatchObject({ text: editedText });
+        await act(async () => { await hook.getCurrent().handleCreateSession({
+          afterSend: 'open', inputTextOverride: snapshot!.text,
+        }); });
+        expect(sessionSpawnNewRpcSpy, JSON.stringify(modalAlertSpy.mock.calls)).toHaveBeenCalledTimes(1);
+        const [spawn] = sessionSpawnNewRpcSpy.mock.calls[0];
+        const links = await collections.sessionLinks.query({
+          index: CORPUS_SESSION_LINKS_INDEX_ID.bySession, prefix: ['sess_new'], order: 'asc',
+        });
+        expect(links.rows).toHaveLength(1);
+        if (!isTaking) {
+          expect(spawn.initialInput).toMatchObject({ text: editedText });
+          expect(rows.size).toBe(0);
+          expect(admittedMessages).toEqual([]);
+          return;
+        }
+
+        expect(spawn.initialInput).toBeUndefined();
+        expect(sourceReads).toEqual([expect.objectContaining({ instance: sourceInstance, binding: selected.binding })]);
+        if (competingTake) {
+          expect(taskRows()).toEqual(previousTasks);
+          expect(admittedMessages).toEqual([]);
+          expect(composer.getCurrent().captureSubmissionSnapshot()?.text).toBe(editedText);
+          expect(readNewSessionDraftFromRepository(address)).toMatchObject({ input: editedText, postCreateAction: draft?.postCreateAction });
+          expect(router.replace).not.toHaveBeenCalled();
+          hook.getCurrent().startFailureLine?.secondaryAction?.onPress();
+          expect(modalAlertSpy.mock.lastCall?.join(' ')).toContain('task_claimed');
+          return;
+        }
+        expect(taskRows()).toHaveLength(1);
+        expect(admittedMessages).toEqual([{
+          body: expect.objectContaining({ content: { t: 'plain', v: expect.objectContaining({
+            content: expect.objectContaining({ text: editedText }),
+          }) } }),
+          tasks: [expect.objectContaining({ value: expect.objectContaining({
+            about: entryRef, attemptBinding: { sessionId: 'sess_new' },
+          }) })],
+        }]);
+      } finally {
+        await composer.unmount();
+        await hook.unmount();
+      }
+    } finally {
+      nativeTriageActionHost.enabled = false;
+      controller.dispose();
+      await installed.dispose();
+    }
+  });
+
+  it.each([
     'agent', 'linked', 'refused', 'confirmation', 'account-mismatch',
     'docked-fix-start', 'docked-add-instructions', 'docked-outside-issue', 'docked-investigate', 'docked-refused', 'docked-plain',
     'docked-fix-review', 'docked-add-instructions-review', 'docked-walkthrough',

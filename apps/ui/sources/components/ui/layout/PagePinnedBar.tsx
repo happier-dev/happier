@@ -18,6 +18,11 @@ import { useSetting } from '@/sync/domains/state/storage';
  */
 export const PagePinnedBarGutterContext = React.createContext(0);
 
+/** Whether this page's own message field is open over it: until it closes, the field is the page's one place to act. */
+export function usePageFieldOpen(): boolean {
+    return usePageOwnedNewSessionPath() === useDestinationPathname();
+}
+
 /**
  * A page's pinned action bar: a sibling below the page's scroll, never scrolled off, on the page's
  * material under a hairline. It owns how that bar clears the bottom of the screen, so no page does the
@@ -52,7 +57,7 @@ function PageNavigationPinnedBar(props: Omit<PagePinnedBarProps, 'appearance'>) 
     const materialColor = useHappierMaterialColorResolver();
     const insets = useChromeSafeAreaInsets();
     const { clearance, reserved } = useFloatingChromeClearanceReservation();
-    const covered = usePageOwnedNewSessionPath() === useDestinationPathname();
+    const covered = usePageFieldOpen();
     const claimsBottom = useClaimPhoneBottomForPageBar(true, covered);
     const hidden = claimsBottom && covered;
     const gutter = React.useContext(PagePinnedBarGutterContext);

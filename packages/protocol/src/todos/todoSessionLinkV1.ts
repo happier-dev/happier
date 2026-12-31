@@ -3,8 +3,7 @@ import { z } from '../zodRuntimePolicy.js';
 import { createStoredReadSchema } from '../json/storedReadSchema.js';
 import { retainStoredFields } from '../json/retainStoredFields.js';
 import { sameStrictJsonValue } from '../json/strictJsonValue.js';
-import { hasResourceAccessLevelV1, type ResourceCallerAccessV1 } from '../teams/resourceGrantAccessV1.js';
-import { TriageEntryRefV1Schema } from '../tasks/entryRefV1.js';
+import { sameTriageEntryReference, TriageEntryRefV1Schema, type TriageEntryRefV1 } from '../tasks/entryRefV1.js';
 import { asProtocolZod, projectZodProtocolSchema } from '../plugins/actions/internalProtocolZodAdapter.js';
 import { defineProtocolArray, defineProtocolLiteral, defineProtocolNumber, defineProtocolObject, defineProtocolString, defineProtocolUnion, type ProtocolComposableSchema } from '../plugins/actions/protocolComposableSchema.js';
 import { TaskResourceAddressV1Schema, TaskResourceErrorV1Schema, TaskResourceVersionV1Schema } from './taskResourceV1.js';
@@ -379,14 +378,21 @@ export function resolveTodoReadinessV1(todo: Pick<TodoItemV1, 'done' | 'state' |
   return todo.attemptBinding ? { ready: false, reason: 'task_claimed' } : { ready: true };
 }
 
-/** Select among About matches for an outside Take. Legacy personal rows have no access field. */
+/**
+ * Select loose work from the requester's already-open inventory. Parent IDs
+ * are relative to the owning Account, and children need not match About.
+ */
 export function selectTodoOutsideTakeV1<T extends Readonly<{
-  todo: Pick<TodoItemV1, 'done'>;
-  access?: ResourceCallerAccessV1 | undefined;
-}>>(matches: readonly T[]): Readonly<{ kind: 'choices'; candidates: readonly T[] }>
+  todo: Pick<TodoItemV1, 'id' | 'done' | 'parentId' | 'group' | 'about'>;
+  ownerAccountId: string;
+}>>(inventory: readonly T[], requesterAccountId: string, about: TriageEntryRefV1): Readonly<{ kind: 'choices'; candidates: readonly T[] }>
   | Readonly<{ kind: 'selected'; candidate: T }>
   | Readonly<{ kind: 'none' }> {
-  const candidates = matches.filter(({ todo, access }) => !todo.done && hasResourceAccessLevelV1(access ?? 'owner', 'edit'));
+  const owned = inventory.filter(row => row.ownerAccountId === requesterAccountId);
+  const parents = new Set(owned.map(({ todo }) => todo.parentId));
+  const candidates = owned.filter(({ todo }) => !todo.done && todo.parentId === undefined
+    && todo.group !== true && !parents.has(todo.id) && todo.about !== undefined
+    && sameTriageEntryReference(todo.about, about));
   if (candidates.length > 1) return { kind: 'choices', candidates };
   const candidate = candidates[0];
   return candidate === undefined ? { kind: 'none' } : { kind: 'selected', candidate };

@@ -181,7 +181,7 @@ describe('taking an outside issue', () => {
     expect(rows.has('todo.new-task')).toBe(true);
   });
 
-  it.each(['received', 'lost'])('arbitrates a shared Task and replays the winner with a %s write reply', async reply => {
+  it.each(['received', 'lost'])('arbitrates an explicit shared Take and replays its exact address with a %s write reply', async reply => {
     const todo = createTodoItemV1({ id: 'existing', title: 'The existing shared Task', about }, 1);
     const { port, rows } = planGraphFixture();
     let resource = { ownerAccountId: 'owner', taskId: todo.id, version: 4, access: 'edit', encryptionMode: 'e2ee',
@@ -204,22 +204,27 @@ describe('taking an outside issue', () => {
       if (reply === 'lost') throw new Error('write response lost');
       return { status: 200, body: resource };
     };
-    const take = (accountId: string) => executeInternalTaskAction({ actionId: 'tasks.internal.create',
-      scope: { accountId, serverId: 'home' }, port, requireCurrent() {}, createId: () => 'unused',
-      input: { fields: { title: 'Incoming title', about }, claim: { kind: 'take', takeKey: 'operation', attemptBinding: { sessionId: 'worker' } } },
-      resources: { accountId, requireCurrent() {}, request,
-        crypto: { randomBytes: length => new Uint8Array(length), openKey: async () => new Uint8Array(32),
-          openAccount: async () => { throw new Error('Shared content uses its own key'); },
-          open: async value => JSON.parse(value), seal: async value => JSON.stringify(value), sealAccount: async () => '' } },
+    const address = { ownerAccountId: 'owner', taskId: todo.id };
+    const claim = { kind: 'take', takeKey: 'operation', attemptBinding: { sessionId: 'worker' } };
+    const run = (accountId: string, actionId: 'tasks.internal.create' | 'tasks.internal.transition', input: unknown) =>
+      executeInternalTaskAction({ actionId, input, scope: { accountId, serverId: 'home' }, port, requireCurrent() {},
+        createId: () => 'unused', resources: { accountId, requireCurrent() {}, request,
+          crypto: { randomBytes: length => new Uint8Array(length), openKey: async () => new Uint8Array(32),
+            openAccount: async () => { throw new Error('Shared content uses its own key'); },
+            open: async value => JSON.parse(value), seal: async value => JSON.stringify(value), sealAccount: async () => '' } },
+      });
+    const take = (accountId: string) => run(accountId, 'tasks.internal.transition', {
+      ...address, expectedVersion: 4, state: 'started', claim,
     });
     const requesters = ['requester', 'another-account'];
     const results = await Promise.all(requesters.map(take));
     const winner = results.findIndex(result => result.status === 'applied');
     expect(winner).toBeGreaterThanOrEqual(0);
     expect(results[winner]).toMatchObject({ status: 'applied', todo: { id: todo.id, ownerAccountId: 'owner', title: todo.title } });
-    expect(results[1 - winner]).toMatchObject({ status: 'task_claimed',
-      task: { ownerAccountId: 'owner', taskId: todo.id }, holder: { sessionId: 'worker' } });
-    expect(await take(requesters[winner])).toEqual(results[winner]);
+    expect(results[1 - winner]).toEqual({ status: 'refused', reason: 'task_claimed' });
+    expect(await run(requesters[winner], 'tasks.internal.create', {
+      fields: { title: 'Incoming title', about }, claim: { ...claim, replay: address },
+    })).toEqual(results[winner]);
     expect(resource.version).toBe(5);
     expect(rows.size).toBe(0);
   });

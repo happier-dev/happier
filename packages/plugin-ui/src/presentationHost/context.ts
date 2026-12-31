@@ -538,6 +538,8 @@ export type PluginUiPresentationHost = Readonly<{
   /** One incumbent checklist owns selection, disclosure and log-body presentation. */
   renderPlanChecklistCard?(input: Omit<PlanChecklistCardProps, 'fallback'>): ReactNode;
   renderPageAsideColumns?(input: Omit<PageAsideColumnsProps, 'fallback'>): ReactNode;
+  /** Hook: whether the message field this page opened stands over it. */
+  usePageFieldOpen?(): boolean;
   renderPagePinnedBar?(input: Omit<PagePinnedBarProps, 'fallback'>): ReactNode;
   /** The existing native alpha-mask leaf; web uses the shared CSS mask directly. */
   renderHorizontalScrollEdgeMask?(input: import('../components/HorizontalScrollEdgeMask.js').HorizontalScrollEdgeMaskProps): ReactNode;
@@ -913,6 +915,11 @@ const NO_HOME_CHANNEL_APPS: PluginUiHomeChannelApps = Object.freeze({
 /** The channel apps this Home runs itself; none where the host doesn't offer them. */
 export function useHomeChannelApps(): PluginUiHomeChannelApps {
   return useOptionalPluginUiPresentationHost()?.useHomeChannelApps?.() ?? NO_HOME_CHANNEL_APPS;
+}
+
+/** Whether the message field this page opened stands over it; the page then leaves acting to the field. */
+export function usePageFieldOpen(): boolean {
+  return useOptionalPluginUiPresentationHost()?.usePageFieldOpen?.() ?? false;
 }
 
 /** Native plugin surfaces use the app's Settings destination owner. */

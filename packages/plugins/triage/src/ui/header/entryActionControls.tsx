@@ -15,6 +15,7 @@ import {
   usePluginTranslation,
   usePluginHostApi,
 } from '@happier-dev/plugin-ui';
+import { usePageFieldOpen } from '@happier-dev/plugin-ui/advanced';
 import { PinnedLeadAction } from '@happier-dev/plugin-ui/components';
 import { isPluginActionConfirmationDeclined, projectPluginActionControlExecutionV1 } from '@happier-dev/plugin-ui/hostApi';
 import type {
@@ -35,6 +36,7 @@ import {
   readTriageActionIntentV1,
   type TriageActionIntentV1,
 } from '../../settings/actions.js';
+import { isOutsideTaskSubjectV1 } from '../../internalTasks/identity.js';
 import type { TriageActionTargetV1 } from '../state/actionTarget.js';
 import {
   createTriageSourceWriteMenuItem,
@@ -333,11 +335,14 @@ export function TriageEntryActionControls(
   props: TriageEntryActionControlsPropsV1,
 ): React.ReactElement {
   const { target, actions, workflowSubject, reviewPreparation, viewerIsAuthor, onAction, sendControl } = props;
+  // While an issue's own field is open, sending there is the one thing to do, so its head shows no verbs beside it.
+  const pageFieldOpen = usePageFieldOpen();
+  const fieldOpen = pageFieldOpen && isOutsideTaskSubjectV1(workflowSubject);
   // The press that is starting keeps its own button until it has settled, though its Task is already taken by then.
   const worked = props.starting === true ? undefined : props.worked;
   const isWorked = worked !== undefined;
   const leadInstead = worked === undefined ? props.leadInstead
-    : <Button title={worked.title} variant="secondary" busy={worked.busy} onPress={worked.open} />;
+    : <Button title={worked.title} variant="secondary" {...(props.compact === true ? {} : { size: 'small' as const })} busy={worked.busy} onPress={worked.open} />;
   const text = usePluginTranslation();
   const [moreOpen, setMoreOpen] = React.useState(false);
   const compact = props.compact === true;
@@ -769,7 +774,7 @@ export function TriageEntryActionControls(
   // Facts first, the verbs at the far end of the eye's path (polish-1130 §2): Ask, the primary, then "…" on the trailing
   // edge at the same x on every page.
   const verbs = (
-    <Row gap="small" align="center" style={VERBS_STYLE_V1} testID={TRIAGE_ACTION_ROW_VERBS_TEST_ID_V1}>
+    <Row gap="small" align="center" style={fieldOpen ? VERBS_HIDDEN_STYLE_V1 : VERBS_STYLE_V1} testID={TRIAGE_ACTION_ROW_VERBS_TEST_ID_V1}>
       {controls}
       {hasOverflow ? moreControl : null}
     </Row>
@@ -870,6 +875,8 @@ export const TRIAGE_ACTION_BAND_CONTROLS_TEST_ID_V1 = 'triage-action-band-contro
 /** The verbs stand at the far end of the action row, after the entry's state and properties. */
 const VERBS_STYLE_V1 = Object.freeze({ marginLeft: 'auto' as const, justifyContent: 'flex-end' as const, flexShrink: 0,
   alignSelf: 'flex-start' as const });
+/** Hidden, not taken out: the verb that opened the field gets the focus back when it closes. */
+const VERBS_HIDDEN_STYLE_V1 = Object.freeze({ ...VERBS_STYLE_V1, display: 'none' as const });
 /** The state and properties: whatever the verbs leave, never pushing them to a line of their own. */
 const LEADING_STYLE_V1 = Object.freeze({ flexGrow: 1, flexShrink: 1, flexBasis: 0, minWidth: 0 });
 export const TRIAGE_ACTION_ROW_LEADING_TEST_ID_V1 = 'triage-action-row-leading';
