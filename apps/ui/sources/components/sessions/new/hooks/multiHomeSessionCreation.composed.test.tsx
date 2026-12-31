@@ -4493,7 +4493,7 @@ describe('multi-Home Session creation composition', () => {
         } finally { await hook.unmount(); }
     });
 
-    it.each(['removed', 'read_delayed', 'read_failed', 'failed', 'already_delivered', 'delivery_unknown', 'opens', 'computer_unavailable', 'lost_acknowledgement'] as const)('hands off a prepared Bot first turn through the Home (%s)', async outcome => {
+    it.each(['removed', 'read_delayed', 'read_failed', 'failed', 'already_delivered', 'delivery_unknown', 'opens', 'computer_unavailable', 'lost_acknowledgement', 'send_before_prepared_read', 'send_before_prepared_read_unavailable'] as const)('hands off a prepared Bot first turn through the Home (%s)', async outcome => {
         const { BotTemplateReleaseV1Schema, projectBotTemplateArtifactHeaderV1 } = await import('@happier-dev/protocol/bots/templates/botTemplateV1');
         const { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } = await import('@happier-dev/protocol/profiles/v2/schema');
         const { PROMPT_LIBRARY_ROWS_ROUTE_V1 } = await import('@happier-dev/protocol/prompts/library/promptLibraryRowsV1');
@@ -4538,6 +4538,10 @@ describe('multi-Home Session creation composition', () => {
         const presets = new Map<string, { id: string; revision: number; content: ReturnType<typeof ProfileRowMutationV1Schema.parse>['content'] }>();
         const withdrawal = createDeferred<void>();
         const initialRead = createDeferred<void>();
+        const { MACHINE_PREPARED_BIRTH_PROJECTION_V1, MachineReadBatchRequestV1Schema } = await import('@happier-dev/protocol/machines/machineReadBatchV1');
+        const preparedTargetRead = createDeferred<'available' | 'unavailable'>();
+        let preparedTargetReadStarted = false;
+        let preparedTargetReadRecovered = false;
         const delaysRead = outcome === 'read_delayed' || outcome === 'read_failed';
         const removes = outcome === 'removed' || outcome === 'read_delayed' || outcome === 'computer_unavailable';
         const delivered = outcome === 'already_delivered' || outcome === 'delivery_unknown';
@@ -4577,7 +4581,17 @@ describe('multi-Home Session creation composition', () => {
                     const row = createPlainMachineRowFixture({ id, machine, accountId: 'account-a' });
                     return { ...row, accessClass: 'full', ...oldInstallation };
                 };
-                if (pathname.endsWith('/read-batch')) return createMachineReadBatchResponseFixture(init?.body, machineRow);
+                if (pathname.endsWith('/read-batch')) {
+                    if ((outcome === 'send_before_prepared_read' || outcome === 'send_before_prepared_read_unavailable')
+                        && new Headers(init?.headers).get('accept') === MACHINE_PREPARED_BIRTH_PROJECTION_V1
+                        && MachineReadBatchRequestV1Schema.parse(JSON.parse(String(init?.body))).machineIds.includes(oldMachine)) {
+                        preparedTargetReadStarted = true;
+                        if (!preparedTargetReadRecovered && await preparedTargetRead.promise === 'unavailable') {
+                            return Response.json({ error: 'unavailable' }, { status: 503 });
+                        }
+                    }
+                    return createMachineReadBatchResponseFixture(init?.body, machineRow);
+                }
                 return Response.json({ machine: machineRow(pathname.split('/').at(-1)!) });
             }
             if (pathname === `${PROMPT_LIBRARY_ROWS_ROUTE_V1}/role-overrides`) return Response.json({ status: 'absent' });
@@ -4704,6 +4718,38 @@ describe('multi-Home Session creation composition', () => {
         const readStart = () => readBot().start;
         const readDraft = () => readNewSessionDraftFromRepository({ scope, draftId });
         try {
+            if (outcome === 'send_before_prepared_read' || outcome === 'send_before_prepared_read_unavailable') {
+                await vi.waitFor(() => expect(preparedTargetReadStarted).toBe(true));
+                await screen.pressByTestIdAsync('new-session-composer-send');
+                // The web composer defers creation until the press event has finished.
+                await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+                expect(preparedBirths).toHaveLength(0);
+                if (outcome === 'send_before_prepared_read_unavailable') {
+                    // Keep the computer offline while the Home's target read fails and recovers.
+                    await act(async () => {
+                        preparedTargetRead.resolve('unavailable');
+                        await new Promise(resolve => setTimeout(resolve, 0));
+                    });
+                    const notice = screen.findByTestId('bot-draft-start');
+                    expect(notice).toBeTruthy();
+                    expect(screen.getTextContent(notice!).split(/\s+/)).toContain('botTemplates.computerOff');
+                    expect(preparedBirths).toHaveLength(0);
+                    expect(admitted).toHaveLength(0);
+                    expect(readDraft()).toMatchObject({ input: firstText, selectedMachineId: oldMachine });
+                    expect(composerText(screen.root.findByType(AgentInput))).toBe(firstText);
+                    preparedTargetReadRecovered = true;
+                    await screen.pressByTestIdAsync('new-session-composer-send');
+                } else {
+                    await act(async () => { preparedTargetRead.resolve('available'); });
+                }
+                await vi.waitFor(() => expect(readStart()?.waiting?.machineId).toBe(oldMachine));
+                expect(admitted).toHaveLength(1);
+                expect(preparedBirths).toEqual([expect.any(String)]);
+                expect(admitted[0]).toMatchObject({ targetMachineId: oldMachine, preparedFirstMessage: true, content: { t: 'plain',
+                    v: { role: 'user', content: { type: 'text', text: firstText } } } });
+                expect(receiver.requests).toHaveLength(0);
+                return;
+            }
             await vi.waitFor(() => {
                 const { template, start } = readBot();
                 expect({ template: template && { status: template.status, refusal: template.refusal?.reason,

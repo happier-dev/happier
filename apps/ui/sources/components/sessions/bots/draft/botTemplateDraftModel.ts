@@ -70,6 +70,8 @@ export type BotDraftStartModel = Readonly<{
   offline?: true;
   /** The Home holds the first message and starts the Bot by itself once the computer is on. */
   startsWhenOn?: true;
+  /** Send can ask the Home to prepare this offline Bot’s first message. */
+  canAttemptOfflinePreparation?: true;
   /** The first message is sent and the Home holds it for this computer. `withdraw` takes it back into the draft. */
   waiting?: Readonly<{ machineId: string; withdraw: () => void }>;
   /** The Home ended the wait. Take back the retained message before sending again. */

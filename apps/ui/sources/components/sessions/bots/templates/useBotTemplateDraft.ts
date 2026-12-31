@@ -102,25 +102,44 @@ export function useBotTemplateDraft({ address: openedAddress, draftId, scope, se
         projectBotTemplateInitialTriggersV1(content?.pausedWorkflows).length > 0, [content?.pausedWorkflows]);
     const recipientAccountId = execution.binding?.scope.accountId;
     const offlineTarget = canPrepareSetup && computer.state === 'offline' && serverId && machineId && recipientAccountId
-        ? JSON.stringify([serverId, recipientAccountId, machineId, directoryKind, hasInitialTriggers]) : null;
-    const [preparedTarget, setPreparedTarget] = React.useState<string | null>(null);
+        ? JSON.stringify([releaseKey, serverId, recipientAccountId, machineId, directoryKind, hasInitialTriggers]) : null;
+    const [preparedTarget, setPreparedTarget] = React.useState<{ key: string; startsWhenOn: boolean } | null>(null);
+    const preparedTargetRead = React.useRef<{ key: string; read: () => Promise<boolean> } | null>(null);
     React.useEffect(() => {
+        setPreparedTarget(null);
         if (!offlineTarget || !serverId || !machineId || !recipientAccountId) return;
         const controller = new AbortController();
-        const read = async () => {
+        const readTarget = async () => {
             const account = await captureLazyActionAccountContext(serverId, controller.signal, undefined, { serverId, accountId: recipientAccountId });
             try {
                 const target = await readUiPreparedBirthTarget(account, machineId, controller.signal);
-                if (!controller.signal.aborted) {
-                    setPreparedTarget(canPrepareBotStartWhileOffline(target, { directoryKind, hasInitialTriggers }) ? offlineTarget : null);
-                }
+                if (controller.signal.aborted) return false;
+                const startsWhenOn = canPrepareBotStartWhileOffline(target, { directoryKind, hasInitialTriggers });
+                setPreparedTarget({ key: offlineTarget, startsWhenOn });
+                return startsWhenOn;
             } finally {
                 account.dispose();
             }
         };
-        void read().catch(() => { if (!controller.signal.aborted) setPreparedTarget(null); });
-        return () => controller.abort();
+        let request: Promise<boolean> | undefined;
+        const read = () => request ??= readTarget().catch(() => {
+            // Share the pending read. If it fails, the next Send can ask the same Home again.
+            request = undefined;
+            return false;
+        });
+        preparedTargetRead.current = { key: offlineTarget, read };
+        void read();
+        return () => {
+            preparedTargetRead.current = null;
+            controller.abort();
+        };
     }, [directoryKind, hasInitialTriggers, machineId, offlineTarget, recipientAccountId, serverId]);
+    const readOfflinePreparation = React.useCallback(async () => {
+        const current = preparedTargetRead.current;
+        return current !== null && current.key === offlineTarget
+            && await current.read() && preparedTargetRead.current === current;
+    }, [offlineTarget]);
+    const preparedTargetDecision = preparedTarget && preparedTarget.key === offlineTarget ? preparedTarget.startsWhenOn : undefined;
     const hasUpkeep = content?.pausedWorkflows?.some(workflow => workflow.kind === 'memoryUpkeep');
     const scopedStart = useServerScopedMachine(serverId, hasUpkeep ? machineId : null,
         machine => machine?.access?.sessionStart === 'scoped');
@@ -331,7 +350,8 @@ export function useBotTemplateDraft({ address: openedAddress, draftId, scope, se
     } : undefined;
     return {
         model, requestSend,
-        startsWhenOn: offlineTarget !== null && preparedTarget === offlineTarget,
+        startsWhenOn: preparedTargetDecision === true,
+        readOfflinePreparation: offlineTarget !== null && preparedTargetDecision !== false ? readOfflinePreparation : undefined,
         requiredSoftware: content?.needs.software.filter(need => need.requirement === 'required'),
         execute: address ? execute : undefined,
         instructions,
