@@ -1,9 +1,12 @@
 import { createRequesterHopFixture } from '@/testkit/auth/requesterHop';
+import { randomBytes } from 'node:crypto';
 import axios from 'axios';
 import { expect, it, vi } from 'vitest';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import {
-  computeTeamCredentialSourceMemberKeyV1, createTeamCredentialDirectMaterialStoredV1,
+  computeTeamCredentialSourceMemberKeyV1, createTeamCredentialDirectMaterialOtherV1, createTeamCredentialDirectMaterialStoredV1,
   TeamCredentialDirectMaterialPayloadV1Schema,
 } from '@happier-dev/protocol/teams/credentials/directMaterialV1';
 import { matchesTeamCredentialProviderApplicationV1 } from '@happier-dev/protocol/teams/credentials/providerModelCatalogV1';
@@ -34,14 +37,15 @@ it.each([
   { surface: 'detached Run', requester: 'guest', audience: 'guest', admitted: false, noModels: true },
   { surface: 'detached Run', requester: 'guest', audience: 'guest', admitted: false, modelDenied: true },
   { surface: 'Session', requester: 'guest', audience: 'guest', admitted: true },
+  { surface: 'Session', requester: 'custodian', audience: 'custodian', admitted: true, encrypted: true },
   // On another person's Machine only the key their own device opened counts; without it nothing else is asked.
   { surface: 'Session', requester: 'guest', audience: 'guest', admitted: true, lentKey: 'held' },
   { surface: 'Session', requester: 'guest', audience: 'guest', admitted: false, lentKey: 'gone' },
   // The admitted guest's key and selected model suffice even without their sign-in or a model list.
   { surface: 'Session', requester: 'custodian', audience: 'guest', admitted: true, lentKey: 'held', signedStart: true },
   { surface: 'detached Run', requester: 'guest', audience: 'outsider', admitted: false },
-])('opens a $surface as $requester against the $audience-only Team offer ($admitted/$teamHidden/$noModels/$modelDenied/$lentKey)', async ({
-  surface, requester, audience, admitted, teamHidden, noModels, modelDenied, lentKey, signedStart,
+])('opens a $surface as $requester against the $audience-only Team offer ($admitted/$teamHidden/$noModels/$modelDenied/$lentKey/$encrypted)', async ({
+  surface, requester, audience, admitted, teamHidden, noModels, modelDenied, lentKey, signedStart, encrypted,
 }) => {
   const controller = createPluginReloadController();
   const fixture = await createManagedRunLaunchFixture({ controller, catalogModels: [{
@@ -122,6 +126,12 @@ it.each([
           endpoints: [{ endpointTemplateId: application.endpointTemplateId, normalizedUrl: providerUrl,
             protocol: application.protocol, publicHeaders: {}, credentialTransport }] } },
     });
+    const installedSecret = encrypted ? new Uint8Array(32).fill(23) : undefined;
+    const recipientMode = installedSecret ? 'e2ee' : 'plain';
+    const stored = installedSecret
+      ? createTeamCredentialDirectMaterialOtherV1({ payload, kem: await loadXWingDraft11(), randomBytes,
+          recipientPublicKey: (await createXWingDraft11Recipient(deriveAccountXWingSeedV1(deriveAccountContentRootV2(installedSecret)))).publicKey })
+      : createTeamCredentialDirectMaterialStoredV1({ payload, recipientMode: 'plain' });
     material.mockImplementation(async (url, body, config) => {
       if (url !== `${serverHttpBaseUrl}/v2/teams/team/credential-resources/${selection.resourceId}/direct-material`
         || config?.headers?.Authorization !== recipientBearer) {
@@ -131,8 +141,7 @@ it.each([
         consumer: surface === 'Session' ? { kind: 'session', sessionId: identities.agentSession.sessionId }
           : { kind: 'execution_run', executionRunId: 'run', workerMachineId: machineId } });
       return { status: 200, data: {
-        status: 'ready', recipientMode: 'plain',
-        stored: createTeamCredentialDirectMaterialStoredV1({ payload, recipientMode: 'plain' }),
+        status: 'ready', recipientMode, stored,
         expected: { homeServerIdentityId: payload.homeServerIdentityId, teamId: payload.teamId,
           resourceId: payload.resourceId, resourceRevision: payload.resourceRevision, recipientAccountId: audience,
           sourceMemberKey, sourceVersion },
@@ -140,7 +149,7 @@ it.each([
     });
     encryption.mockImplementation(async (url, config) => url === `${serverHttpBaseUrl}/v1/account/encryption`
       && config?.headers?.Authorization === recipientBearer
-      ? { status: 200, data: { mode: 'plain', updatedAt: 1 } }
+      ? { status: 200, data: { mode: recipientMode, updatedAt: 1 } }
       : { status: 403, data: {} });
     const operation = requester === 'guest' ? createInvocationSavedSecretOperationContextV1({
       credentials: identities.atHop.credentials, serverHttpBaseUrl,
@@ -150,7 +159,8 @@ it.each([
     const { accountId, credentials } = identities.installed;
     const openBinding = (input: Parameters<typeof openDaemonSessionTeamCredentialProviderBinding>[0]) =>
       openDaemonSessionTeamCredentialProviderBinding(input, {
-        machineId, accountId, serverId: 'home', serverHttpBaseUrl: daemonHome, credentials, happyHomeDir,
+        machineId, accountId, serverId: 'home', serverHttpBaseUrl: daemonHome, happyHomeDir,
+        credentials: installedSecret ? { ...credentials, encryption: { type: 'legacy', secret: installedSecret } } : credentials,
         controller, resolveTrustRoots: () => [],
       });
     if (surface === 'Session') {
@@ -178,9 +188,15 @@ it.each([
         return;
       }
       const binding = await opened;
-      await binding.cleanup();
-      expect(material).toHaveBeenCalledTimes(1);
-      expect(encryption).toHaveBeenCalledTimes(1);
+      try {
+        expect(binding.providerBinding.model).toMatchObject({ id: selection.modelId });
+        expect(binding.providerBinding.upstream).toMatchObject({ normalizedUrl: providerUrl });
+        expect(binding.additionalRedactionValues).toContain('fixture-direct-material');
+        expect(material).toHaveBeenCalledTimes(1);
+        expect(encryption).toHaveBeenCalledTimes(1);
+      } finally {
+        await binding.cleanup();
+      }
       return;
     }
     const prepareRun = createDetachedRunTeamCredentialProviderBindingPreparer(openBinding, () => machineId);

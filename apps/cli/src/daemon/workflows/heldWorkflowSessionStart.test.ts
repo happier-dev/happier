@@ -18,8 +18,9 @@ import { deriveAccountMlDsa65PublicKey } from '@happier-dev/protocol/crypto/acco
 import { prepareAutomationKeptStartGrantV1, sealRetainedArmedWorkflowV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import { AutomationKeptStartClaimV1Schema } from '@happier-dev/protocol/automations/automationApiV3';
 import { readKeptWorkflowSavedSettingsV1 } from '@happier-dev/protocol/projects/loadManagedSessionDefaultsContextV1';
-import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
@@ -97,7 +98,14 @@ import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/sett
 import { readRunProvidersV1 } from '@happier-dev/protocol/workflows/workflowRunProvidersV1';
 import { resolveWorkflowRunPoolSignInsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import type { TeamCredentialProviderModelSelectionV1 } from '@happier-dev/protocol/teams/credentials/providerModelSelectionV1';
+import {
+  computeTeamCredentialSourceMemberKeyV1, createTeamCredentialDirectMaterialOtherV1,
+  teamCredentialDirectMaterialPathV1, TeamCredentialDirectMaterialOpenRequestV1Schema,
+  type TeamCredentialDirectMaterialMineResponseV1,
+} from '@happier-dev/protocol/teams/credentials/directMaterialV1';
 import { TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, TeamCredentialResourceDiscoverInputV1Schema, TeamCredentialResourceDiscoveryPageV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
+import { readRestrictedSpawnTeamSelectionV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
+import { createRequesterTeamCredentialDirectMaterialClient } from '@/daemon/connectedServices/directMaterial/teamCredentialDirectMaterialClient';
 import { readOrCreateInstallationIdentity, readOrCreateInstallationXWingSeed } from '@/daemon/identity/store';
 import { refreshWorkflowPoolSignIns } from '@/daemon/connectedServices/sessionGrants/lendConnectedAccounts';
 import { buildSessionRunnerRespawnDescriptorV1FromSpawnOptions } from '@/daemon/processSupervision/sessionRunnerRespawnDescriptor';
@@ -932,6 +940,61 @@ describe('prepareHeldWorkflowSessionStart', () => {
       } });
       expect(f.nativeLaunches).toHaveLength(1);
     }, accessClass);
+  });
+
+  it('refuses a guest’s direct Team model by name when a Full Workflow holds only their public key', async () => {
+    await withGuestRun('guest', async f => {
+      f.home.sealsRequesterSignIn = true;
+      const agentTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } as const;
+      const modelSelection = { v: 2, updatedAt: 1, ref: { source: 'team_resource', teamId: 'team-a', resourceId: 'shared-anthropic',
+        expectedResourceRevision: 7, deliveryMode: 'direct', agentTargetKey: buildBackendTargetKeyV2(agentTarget),
+        modelId: 'claude-sonnet-4-5' } } as const satisfies SessionModelSelection;
+      const sourceMember = { kind: 'connected_account', service: anthropic, connectedAccountId: 'carol-anthropic' } as const;
+      const target = { homeServerIdentityId: homeId, teamId: modelSelection.ref.teamId, resourceId: modelSelection.ref.resourceId,
+        resourceRevision: modelSelection.ref.expectedResourceRevision, recipientAccountId: f.sharedAccount.borrower,
+        sourceVersion: 'anthropic-key-revision' };
+      const expected = { ...target, sourceMemberKey: computeTeamCredentialSourceMemberKeyV1(sourceMember) };
+      const credential = { v: 1, values: { token: 'valid-carol-anthropic-key' } } as const;
+      const recipientPublicKey = f.guest.accountXWingPublicKey;
+      if (!recipientPublicKey) throw new Error('Expected the guest’s admitted public key');
+      const stored = createTeamCredentialDirectMaterialOtherV1({ recipientPublicKey,
+        payload: { v: 1, domain: 'happier.team-credential-direct-material', ...target, sourceMember,
+          material: { kind: 'qualified_connected_account', authenticationModeId: 'api-key', credential,
+            configuration: { values: {}, secretValues: {} } } },
+        kem: await loadXWingDraft11(), randomBytes });
+      // An existing Session's admitted pick lets the same requester read the same ciphertext on either computer.
+      const sessionId = 'guest-existing-session';
+      const selection = readRestrictedSpawnTeamSelectionV1({
+        connectedServices: undefined, teamCredentialBindings: undefined, modelSelection,
+      })?.[0];
+      if (!selection?.direct) throw new Error('Expected the direct Team model selection');
+      const post = f.post.getMockImplementation()!;
+      f.post.mockImplementation(async (url, sent, config) => {
+        if (new URL(String(url)).pathname !== teamCredentialDirectMaterialPathV1(expected)) return post(url, sent, config);
+        const request = TeamCredentialDirectMaterialOpenRequestV1Schema.parse(sent);
+        expect(config?.headers?.Authorization).toBe(`Bearer ${token(f.sharedAccount.borrower)}`);
+        expect(request).toMatchObject({ resourceId: selection.pick.resourceId, slot: selection.pick.slot,
+          consumer: { kind: 'session', sessionId } });
+        return { status: 200, data: { status: 'ready', recipientMode: 'e2ee', stored, expected } satisfies TeamCredentialDirectMaterialMineResponseV1 };
+      });
+      const { use } = selection.direct;
+      const open = (credentials: StoredCredentials) => createRequesterTeamCredentialDirectMaterialClient({ credentials,
+        serverHttpBaseUrl: 'http://home.test', readAccountEncryptionMode: async () => 'e2ee',
+      }).open({ teamId: expected.teamId, resourceId: expected.resourceId, ...use,
+        consumer: { kind: 'session', sessionId } });
+      await expect(open({ ...f.guest, encryption: { type: 'legacy', secret: secrets.guest } })).resolves.toMatchObject({
+        ok: true, payload: { recipientAccountId: f.sharedAccount.borrower, sourceMember, material: { credential } },
+      });
+      await expect(open(f.held)).rejects.toBeInstanceOf(PairingContentRelinkRequiredError);
+
+      const creationKey = `workflow:${runId}:step`;
+      await expect(f.prepare(f.held, creationKey, undefined, undefined, agentTarget, undefined, undefined, modelSelection)).rejects.toMatchObject({
+        code: 'team_credential_provider_binding_unavailable', message: expect.stringContaining(modelSelection.ref.modelId),
+      });
+      expect(f.births).toEqual([]);
+      expect(f.nativeLaunches).toEqual([]);
+      expect(f.home.grants).toEqual([]);
+    });
   });
 
   it('reopens the guest’s admitted Session on its original shared model after a pool change and refuses a new step after withdrawal', async () => {
