@@ -107,6 +107,7 @@ import { useSessionWorkUsed } from '@/components/sessions/stayInCharge/SessionWo
 import { SaveWorkAsTasksContext, WriteToLeadContext } from './WorkRowEnd';
 import { readHandOverHelpers } from '@/components/sessions/stayInCharge/handOverFacts';
 import { readSavedTaskHandoverSelections, readWorkSpendingJob } from './sessionWorkTaskItems';
+import { readHandOverRuns } from '@/components/sessions/stayInCharge/handOverRuns';
 import { openHandOver } from '@/components/sessions/stayInCharge/handOverPageState';
 import { useSessionCockpitSurfaceNavigation } from '@/components/workspaceCockpit/session/SessionCockpitSurfaceNavigation';
 import { WorkGoOnLine } from './WorkGoOnLine';
@@ -523,7 +524,8 @@ export const SessionWorkView = React.memo((props: Readonly<{
     const { action: pauseJobAction, line: pausedJobLine } = useWorkJobPause(presented && canConfigureReviewer ? sources : null);
     // Its page stands in the chat, which on a phone is another screen of the same Session.
     const cockpit = useSessionCockpitSurfaceNavigation();
-    const canHandOver = session?.owner === undefined && (readHandOverHelpers(projection).length > 0 || readSavedTaskHandoverSelections(sources?.taskItems).length > 0);
+    const canHandOver = session?.owner === undefined && (readHandOverHelpers(projection).length > 0
+        || readHandOverRuns(projection, props.sessionId).length > 0 || readSavedTaskHandoverSelections(sources?.taskItems).length > 0);
     const menuActions = React.useMemo(() => canConfigureReviewer && sessionServerId
         ? [...roleMenuActions, ...(canHandOver ? [{
             id: 'handOver',

@@ -396,6 +396,9 @@ const ExecutionRunUsageLimitRecoverySchema = lazyZodSchema(() => z.strictObject(
 
 export const ExecutionRunPublicStateSchema: z.ZodMiniObject<{
     runId: z.ZodMiniString<string>;
+    resultRecipientSessionId: z.ZodMiniOptional<z.ZodMiniString<string>>;
+    resultOutstanding: z.ZodMiniOptional<z.ZodMiniBoolean<boolean>>;
+    resultHostMachineId: z.ZodMiniOptional<z.ZodMiniString<string>>;
     originWorkflowRunId: z.ZodMiniOptional<z.ZodMiniString<string>>;
     workflowOwnsRunFailure: z.ZodMiniOptional<z.ZodMiniLiteral<true>>;
     startedByAccountId: z.ZodMiniOptional<z.ZodMiniString<string>>;
@@ -441,6 +444,10 @@ export const ExecutionRunPublicStateSchema: z.ZodMiniObject<{
     startContentOmissions: z.ZodMiniOptional<typeof RunStartContentOmissionsV1Schema>;
 }, z.core.$loose> = lazyZodSchema(() => z.looseObject({
   runId: z.string().check(z.minLength(1)),
+  /** Owner-only result delivery on Run reads. */
+  resultRecipientSessionId: z.optional(z.string().check(z.minLength(1))),
+  resultOutstanding: z.optional(z.boolean()),
+  resultHostMachineId: z.optional(z.string().check(z.minLength(1))),
   /** Retained host launch provenance, never authored execution input. */
   originWorkflowRunId: z.optional(z.string().check(z.minLength(1))),
   workflowOwnsRunFailure: z.optional(z.literal(true)),
@@ -511,6 +518,9 @@ export type ExecutionRunPublicState = z.infer<typeof ExecutionRunPublicStateSche
  */
 export const ExecutionRunSessionUpdateStateSchema = lazyZodSchema(() => z.looseObject({
   ...ExecutionRunPublicStateSchema.shape,
+  resultRecipientSessionId: z.optional(z.pipe(z.unknown(), z.transform((): undefined => undefined))),
+  resultOutstanding: z.optional(z.pipe(z.unknown(), z.transform((): undefined => undefined))),
+  resultHostMachineId: z.optional(z.pipe(z.unknown(), z.transform((): undefined => undefined))),
   workspace: z.optional(z.pipe(z.unknown(), z.transform((): undefined => undefined))),
   attention: z.optional(ExecutionRunAttentionWitnessSchema),
   display: z.optional(z.pipe(z.unknown(), z.transform((): undefined => undefined))),

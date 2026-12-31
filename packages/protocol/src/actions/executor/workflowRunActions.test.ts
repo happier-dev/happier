@@ -1346,7 +1346,7 @@ function ownerDeps(storage: WorkflowAccountRunActionDeps['storage']): WorkflowAc
   };
 }
 
-it.each(['person', 'own Agent', 'another person', 'Run-started', 'archived recipient'] as const)(
+it.each(['person', 'own Agent', 'another person', 'Run-started', 'archived recipient', 'lost reply'] as const)(
   'hands over an encrypted Workflow result only for the owner and outside a Run (%s)', async caller => {
     if (!acceptedSnapshotResult.ok) throw new Error('snapshot_fixture_failed');
     const snapshot = runSnapshot();
@@ -1366,6 +1366,8 @@ it.each(['person', 'own Agent', 'another person', 'Run-started', 'archived recip
     let recipientSessionId = 'session-a';
     const owner = createWorkflowAccountRunActionOwner({ ...ownerDeps({ execute: async operation => {
       if (operation.operation === 'get') return snapshot;
+      if (operation.operation === 'list') return { runs: [snapshot.run],
+        acceptedEnvelopesByRunId: { [runId]: snapshot.acceptedEnvelope }, keyCensusByRunId: { [runId]: snapshot.keyCensus } };
       if (operation.operation === 'delivery.handover') {
         if (caller === 'archived recipient') throw Object.assign(new Error('ineligible_state'), { code: 'ineligible_state' });
         if (operation.recipientSessionId === 'legacy-session') {
@@ -1380,22 +1382,31 @@ it.each(['person', 'own Agent', 'another person', 'Run-started', 'archived recip
           envelope: parseWorkflowStoredContentEnvelopeV1(operation.recipientEnvelope),
         })).toEqual({ kind: 'available', recipientSessionId: 'session-b' });
         recipientSessionId = operation.recipientSessionId;
+        if (caller === 'lost reply') throw new TypeError('Failed to fetch');
         return { runId: operation.runId, recipientSessionId };
       }
       throw new Error(`unexpected_storage_operation:${operation.operation}`);
     } }), resolveEncryption: async () => encryption, randomBytes });
-    const context: ActionExecutorContext = caller === 'person' || caller === 'Run-started' || caller === 'archived recipient' ? { authority: 'present_user' } : {
+    const context: ActionExecutorContext = caller === 'person' || caller === 'Run-started' || caller === 'archived recipient' || caller === 'lost reply' ? { authority: 'present_user' } : {
       surface: 'cli', authority: 'account_automation', serverId: 'home', runtimeAccountId: 'account-1',
       actionCaller: { kind: 'session', sessionId: 'session-a', starterDepth: 0, turnDepth: 0 },
       actionRequestAttributionV1: { requestRef: 'turn', requester: {
         serverId: 'home', accountId: caller === 'own Agent' ? 'account-1' : 'account-2',
       }, persona: { serverId: 'home', sessionId: 'session-a' }, origin: null },
     };
+    if (caller === 'person' || caller === 'Run-started') {
+      const work = await owner.execute({ actionId: 'workflow.run.list', input: { originSessionId: 'session-a' }, context });
+      expect(work.runs).toMatchObject([{ id: runId, resultFollowsRun: caller === 'Run-started' }]);
+    }
     const effect = owner.execute({ actionId: WORKFLOW_RUN_HANDOVER_ACTION_ID_V1,
       input: { runId, expectedRecipientSessionId: 'session-a', recipientSessionId: 'session-b' }, context });
     if (caller === 'Run-started' || caller === 'another person' || caller === 'archived recipient') {
       await expect(effect.catch(readActionErrorCodeV1)).resolves.toBe(caller === 'another person' ? 'permission_denied' : 'ineligible_state');
       expect(recipientSessionId).toBe('session-a');
+    } else if (caller === 'lost reply') {
+      const error = await effect.catch(error => error);
+      expect(recipientSessionId).toBe('session-b');
+      expect(error).toMatchObject({ code: 'workflow_outcome_unresolved', cause: { message: 'Failed to fetch' } });
     } else {
       await expect(effect).resolves.toEqual({ runId, recipientSessionId: 'session-b' });
       expect(recipientSessionId).toBe('session-b');

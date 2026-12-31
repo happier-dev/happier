@@ -13,6 +13,7 @@ import { WorkSpendingLimit } from '@/components/sessions/stayInCharge/WorkSpendi
 import { firstWorkSpendingLimit } from '@/components/sessions/stayInCharge/spendingLimitTerms';
 import { WorkUsed } from '@/components/sessions/stayInCharge/SessionWorkUsed';
 import { HandOverBoard, HandOverWay, type HandOverGood } from '@/components/sessions/stayInCharge/HandOverBoard';
+import { describeHandOverRuns, type HandOverRun, type RunHandOver } from '@/components/sessions/stayInCharge/handOverRuns';
 import { describeRefusedJobs } from '@/components/sessions/stayInCharge/handOverSavedJobs';
 import { HandOverForm } from '@/components/sessions/stayInCharge/HandOverPage';
 import { readHandOverFacts } from '@/components/sessions/stayInCharge/handOverFacts';
@@ -124,6 +125,40 @@ function PersonScene({ moment }: Readonly<{ moment: string }>) {
         savedJobs={saved ? [specimenJob('Gift cards')] : []} jobChoices={moment === 'jobs' ? <View>{['Gift cards', 'Memberships'].map(name => <HandOverWay key={name} testID="specimen-job" icon="list-checks" title={name} selected={name === 'Gift cards'} onPress={noop} />)}</View> : null} moveJobs={async () => []} onNothingMoved={noop} person={person} saveAsTasks={noop} saved={null} onBegin={noop} /></View>;
 }
 
+const specimenRun = (key: string, title: string, kind: HandOverRun['kind'], reachable = true): HandOverRun =>
+    ({ key, title, runId: key, kind, recipientSessionId: 'lead', reachable, ...(reachable ? {} : { machineName: 'Shop' }) });
+const specimenRuns = [specimenRun('catalogue', 'Spring catalogue', 'workflow'), specimenRun('prices', 'Check every price against last year’s orders and the supplier’s list', 'workflow'),
+    specimenRun('review', 'Review the checkout', 'execution'), specimenRun('stock', 'Count the stock', 'execution', false)];
+const notAllowed: RunHandOver = { state: 'failed', failure: { ok: false, errorCode: 'action_not_admitted', error: 'action_not_admitted' }, retry: {} };
+const noAnswer: RunHandOver = { state: 'maybe', failure: { ok: false, errorCode: 'action_outcome_unknown', error: 'action_outcome_unknown' }, retry: {} };
+const offlineNow: RunHandOver = { state: 'failed', failure: { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' }, retry: {} };
+const runMoments: Readonly<Record<string, readonly RunHandOver[]>> = {
+    moving: [{ state: 'over' }, { state: 'moving' }, { state: 'moving' }],
+    over: [{ state: 'over' }, { state: 'over' }, { state: 'over' }],
+    mixed: [{ state: 'asked' }, noAnswer, offlineNow],
+    refused: [notAllowed, notAllowed, { state: 'over' }],
+};
+
+/** Runs among what goes over: on the page before the press, and on its board after it. */
+function RunsScene({ moment }: Readonly<{ moment: string }>) {
+    const lifetime = useActiveServerAccountScopeLifetime();
+    const phone = useDeviceType() === 'phone';
+    const outcomes = runMoments[moment];
+    if (!lifetime) return null;
+    if (!outcomes) {
+        const facts = readHandOverFacts({ projection: limitedWork.projection, metadata: null, question: null });
+        return <View style={[styles.pageScene, phone ? styles.pageScenePhone : null]}><HandOverForm sessionId="lead" title="Gift cards" agentId="claude" agent="Claude" lifetime={lifetime} accountId="me" below={null} phone={phone}
+            facts={moment === 'only' ? { ...facts, helpers: [], todo: [], asking: [] } : { ...facts, goal: 'Gift cards are live on Friday at 9:00', back: backPieces }} runs={specimenRuns}
+            savedJobs={[]} moveJobs={async () => []} onNothingMoved={noop} person={{ ...nobodyAsked, person: null }} saveAsTasks={noop} saved={null} onBegin={noop} /></View>;
+    }
+    return <View style={styles.scene}><HandOverBoard
+        goods={[...goods('over').filter(good => good.key === 'goal' || good.key === 'helpers').map(good => good.key === 'helpers' ? { ...good, helpers: helpers.map(helper => ({ ...helper, stays: false })) } : good),
+            ...describeHandOverRuns({ runs: specimenRuns, stays: new Set(), serverId: lifetime.scope.serverId, onTryAgain: noop, readMove: key => outcomes[specimenRuns.findIndex(run => run.key === key)] })]}
+        from={{ title: 'Claude', line: t('stayInCharge.ledUntil', { time: '15:34' }), mark: <AgentIcon agentId="claude" size={24} />, past: true }}
+        to={{ title: 'The new checkout', line: t('stayInCharge.leadsThereNow', { agent: 'Codex' }), mark: <AgentIcon agentId="codex" size={24} /> }}
+        notes={[{ key: 'stays', text: t('stayInCharge.oldChatOpen', { agent: 'Claude' }) }, { key: 'keeps', text: t('stayInCharge.keepAnswering', { names: 'Count the stock', count: 1, agent: 'Claude' }) }]} /></View>;
+}
+
 /** The page as a phone's Session screen shows it: its name and the way back to Work above it. */
 function UsedOnPhone() {
     usePaneHeaderSlotContent(React.useMemo(() => ({ subpage: { title: t('stayInCharge.usedTitle'), onBack: noop, closes: true } }), []));
@@ -169,6 +204,7 @@ export function StayInChargeSpecimen({ only }: Readonly<{ only: string | null }>
                 header={{ slotKey: 'work', title: t('sessionWork.title') }}><UsedOnPhone /></SessionCockpitFullscreenSurface></View> : null}
             {shows('pause') ? <View style={styles.scene}>{pausing.map(item => <WorkItemRow key={item.key} item={item} onOpen={noop} />)}</View> : null}
             {only?.startsWith('person-') ? <PersonScene key={only} moment={only.slice('person-'.length)} /> : null}
+            {only?.startsWith('runs-') ? <RunsScene key={only} moment={only.slice('runs-'.length)} /> : null}
             {shows('jobs-refused') ? <View style={styles.scene}>
                 <HandOverBoard from={{ title: 'Claude', line: t('stayInCharge.leadsUntilNow'), mark: <AgentIcon agentId="claude" size={24} /> }}
                     to={{ title: 'The new checkout', line: 'Codex', mark: <AgentIcon agentId="codex" size={24} /> }}

@@ -24,10 +24,10 @@ export type HandOverFacts = Readonly<{
     asker: string | null;
 }>;
 
-/** The helpers that answer to this chat itself; who works under one of them goes along with it. A step of a Workflow answers to its run and stays. */
+/** Only direct helpers move individually. Work started by a Run follows its Run. */
 export function readHandOverHelpers(projection: WorkProjection | null | undefined): readonly HandOverHelper[] {
-    return projection?.sessions.flatMap(({ title, open, parentKey, runStep }) =>
-        parentKey === null && !runStep && open.kind === 'session' ? [{ key: open.sessionId, title }] : []) ?? [];
+    return projection?.sessions.flatMap(({ title, open, parentKey, startedByRun }) =>
+        parentKey === null && !startedByRun && open.kind === 'session' ? [{ key: open.sessionId, title }] : []) ?? [];
 }
 
 export function readAsker(projection: WorkProjection | null): string | null {

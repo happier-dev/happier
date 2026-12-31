@@ -1,6 +1,6 @@
 import { acquireSessionAccountCursorLocksInTx } from "@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx";
 import { openWorkflowResultRecipientStoredEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
-import { workflowDeliveryRecipient, workflowDeliveryResultConditions, workflowResultRecipient, workflowResultRecipientSelect, workflowResultRecipientWhere } from './workflowResultRecipient';
+import { hasOutstandingWorkflowResult, workflowDeliveryRecipient, workflowDeliveryResultConditions, workflowResultRecipient, workflowResultRecipientSelect, workflowResultRecipientWhere } from './workflowResultRecipient';
 import { mayInjectSessionContextInTx } from '@/app/session/access/sessionContextInjection';
 import { resolveEffectiveSessionAccessForSessionsInTx } from '@/app/session/access/sessionAccess';
 import { isDeepStrictEqual } from 'node:util';
@@ -11,6 +11,7 @@ import type { DeploymentAuthentication } from '@/app/deployments/deploymentAdmis
 import { executeWorkflowRunOnStop, readWorkflowRunOnStop } from './runs/workflowRunOnStop';
 import type { WorkflowRunReadingEntryV1, WorkflowRunReadingsRequestV1, WorkflowRunReadingsResultV1 } from '@happier-dev/protocol/workflows/workflowRunReadingsV1';
 import { hostedAlertObservationEvent, hostedAlertReadingEvent } from '@/app/dataViews/hostedDataViewAlertRunEvents';
+import { workflowResultFollowsRunV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { WorkflowStarterOriginV1Schema, type WorkflowStarterOriginV1 } from '@happier-dev/protocol/workflows/workflowStarterOriginV1';
 import { WORKFLOW_RUN_REVISION_MEMBER_ORDINAL_V1, isWorkflowRunRevisionRecordV1, workflowRunRevisionRecordIdV1, type WorkflowRunRevisionRecordV1, type WorkflowRunRevisionRangeV1, type WorkflowRunRevisionSubmissionV1, WORKFLOW_ADMISSION_REVIEW_SLOT_V1, isWorkflowAdmissionReviewInvocationV1, isWorkflowActionApprovalInvocationV1, workflowAdmissionReviewIdV1, type WorkflowPaidWorkObservationV1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { serializeUsageCostUsd } from '@happier-dev/protocol/usage/usageMoney';
@@ -311,7 +312,9 @@ function projectRun(row: WorkflowRunRow, viewerAccountId: string = row.accountId
         }
         : { kind: "direct", ...(row.originSessionId !== null ? { originSessionId: row.originSessionId } : {}) };
     const isScheduleDate = origin.kind === "automation" && origin.cause?.kind === "trigger" && origin.cause.triggerKind === "schedule";
+    const recipient = viewerAccountId === row.accountId ? workflowResultRecipient(row) : null;
     return {
+        ...(recipient === null ? {} : { resultRecipientSessionId: recipient, resultOutstanding: hasOutstandingWorkflowResult(row) }),
         id: row.id,
         sourceArtifactId: row.sourceArtifactId,
         ...(starterOrigin.success ? { starterOrigin: starterOrigin.data } : {}),
@@ -2206,15 +2209,14 @@ export async function handoverWorkflowRunResult(params: Readonly<{
             configuringAccountId: accountId, sourceSessionId: originSessionId, destinationSessionId: recipientSessionId, authentication,
         })).ok) throw new WorkflowRunServiceError("run_access_denied");
         if (workflowResultRecipient(row) !== expectedRecipientSessionId) throw new WorkflowRunServiceError("currentness_conflict");
-        const hasOutcome = AUTOMATION_RUN_TERMINAL_STATES.some(state => state === row.state);
-        if (hasOutcome && row.originDeliveryAckRevision >= row.revision) throw new WorkflowRunServiceError("ineligible_state");
+        if (!hasOutstandingWorkflowResult(row)) throw new WorkflowRunServiceError("ineligible_state");
         if (mode === "plain") {
             const snapshot = openWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode,
                 binding: { v: 1, purpose: "accepted_snapshot", accountId, runId },
                 envelope: parseWorkflowStoredContentEnvelopeV1(row.workflowAcceptedSnapshotEnvelope),
             });
             if (snapshot.kind !== "available") throw new WorkflowRunServiceError("content_unavailable");
-            if (snapshot.content.origin?.executionRunStarter) throw new WorkflowRunServiceError("ineligible_state");
+            if (workflowResultFollowsRunV1(snapshot.content)) throw new WorkflowRunServiceError("ineligible_state");
         }
         const returningToOrigin = recipientSessionId === originSessionId;
         if (!returningToOrigin && mode === "e2ee" && recipient.encryptionMode !== "e2ee") {
@@ -2238,7 +2240,9 @@ export async function handoverWorkflowRunResult(params: Readonly<{
             data: { resultRecipientSessionId: returningToOrigin ? null : recipientSessionId, resultRecipientEnvelope: recipientEnvelope, updatedAt: row.updatedAt },
         });
         if (updated.count !== 1) throw new WorkflowRunServiceError("currentness_conflict");
-        if (hasOutcome) await publishWorkflowDeliveryInTx(tx, { accountId, runId, revision: row.revision, sessionId: recipientSessionId, wake: true });
+        if (AUTOMATION_RUN_TERMINAL_STATES.some(state => state === row.state)) {
+            await publishWorkflowDeliveryInTx(tx, { accountId, runId, revision: row.revision, sessionId: recipientSessionId, wake: true });
+        }
         return { runId, recipientSessionId };
     }, { transactionClass: "workflow-handover-result" });
 }

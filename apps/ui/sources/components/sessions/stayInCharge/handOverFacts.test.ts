@@ -17,7 +17,7 @@ it('takes the lead’s helpers along and leaves the steps of a Workflow with the
     const projection = projectWork({ sessionId: 'lead', agentEntries: [], workflowHeadlineRuns: [], managedRuns: [], ownTriggerRunIds: new Set(),
         describeAgentStatus: ({ status }) => status, describeProgress: () => '',
         reportSessions: [...helpers, '1 · Take the photos', '2 · Sort them', '3 · Hang them'].map((title, index) => ({ sessionId: title, managerSessionId: 'lead', title,
-            agentId: null, facts: [], statusFacts, stalled: false, archived: false, ...(index < helpers.length ? {} : { workflowRunId: 'photos' }) })) });
+            agentId: null, facts: [], statusFacts, stalled: false, archived: false, ...(index < helpers.length ? {} : { origin: { kind: 'run_step', runId: 'photos' } }) })) });
     expect(projection.sessions).toHaveLength(7);
     expect(readHandOverHelpers(projection).map(({ title }) => title).sort()).toEqual([...helpers].sort());
 });

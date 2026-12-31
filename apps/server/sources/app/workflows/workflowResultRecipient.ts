@@ -19,6 +19,13 @@ export function workflowResultRecipientWhere(sessionId: string | Prisma.StringNu
     ] };
 }
 
+export function hasOutstandingWorkflowResult(row: RecipientRow & {
+    state: string; revision: number; originDeliveryAckRevision: number | null;
+}): boolean {
+    return row.originSessionId !== null && row.originDeliveryAckRevision !== null &&
+        (!AUTOMATION_RUN_TERMINAL_STATES.some(state => state === row.state) || row.originDeliveryAckRevision < row.revision);
+}
+
 export function workflowDeliveryRecipient(row: RecipientRow & { state: string }): string | null {
     return AUTOMATION_RUN_TERMINAL_STATES.some(state => state === row.state)
         ? workflowResultRecipient(row)

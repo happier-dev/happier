@@ -5,7 +5,16 @@ import type { ExecutionRunActivityNotification } from './executionRunActivityBus
 export function keepKnownRunDetails(next: ExecutionRunPublicState, known: ExecutionRunPublicState | undefined): ExecutionRunPublicState {
     const display = next.display ? undefined : known?.display;
     const workspace = next.workspace ? undefined : known?.workspace;
-    return display || workspace ? { ...next, ...(display ? { display } : {}), ...(workspace ? { workspace } : {}) } : next;
+    const sameRunningRun = known?.status === 'running' && next.status === 'running' && next.runId === known.runId
+        && next.callId === known.callId && next.startedAtMs === known.startedAtMs;
+    const result = sameRunningRun && known.resultRecipientSessionId ? {
+        resultRecipientSessionId: known.resultRecipientSessionId,
+        resultOutstanding: known.resultOutstanding,
+        resultHostMachineId: known.resultHostMachineId,
+    } : undefined;
+    return display || workspace || result
+        ? { ...result, ...next, ...(display ? { display } : {}), ...(workspace ? { workspace } : {}) }
+        : next;
 }
 
 /** Apply the bus's validated projection while retaining fetched result fields.

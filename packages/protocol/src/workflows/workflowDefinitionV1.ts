@@ -375,6 +375,10 @@ export const WorkflowAcceptedOriginV1Schema = lazyZodSchema(() => z.strictObject
 }));
 export type WorkflowAcceptedOriginV1 = z.infer<typeof WorkflowAcceptedOriginV1Schema>;
 
+export function workflowResultFollowsRunV1(accepted: Readonly<{ origin?: WorkflowAcceptedOriginV1 }>): boolean {
+  return accepted.origin?.executionRunStarter !== undefined;
+}
+
 export const WorkflowAcceptedAutomationSourceV1Schema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('automation'),
   automationId: asProtocolZod(AutomationIdV1Schema),

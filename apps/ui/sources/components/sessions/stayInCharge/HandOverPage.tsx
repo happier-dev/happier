@@ -47,10 +47,12 @@ import { describeRefusedJobs, moveSavedJobs, type SavedJobMoveOutcome } from './
 import { describeHandOverSummary, readAsker, readHandOverFacts, type HandOverFacts, readJobFacts } from './handOverFacts';
 import { describeHelperPiles, type HelperHandOver, readHelperHandOver } from './handOverHelpers';
 import { HandOverBoard, HandOverWay, type HandOverGood } from './HandOverBoard';
+import { describeHandOverRuns, moveHandOverRun, readHandOverRuns, type HandOverRun, type RunHandOver } from './handOverRuns';
 import { closeHandOver } from './handOverPageState';
 import { useHandOverPerson } from './useHandOverPerson';
 
 type Destination = Readonly<{ sessionId: string; title: string; agentId: string | null; agent: string | null }>;
+type HandoverMove = Readonly<{ kind: 'helper'; outcome: HelperHandOver } | { kind: 'run'; outcome: RunHandOver }>;
 type Told = Readonly<{ state: 'moving' | 'over' } | { state: 'failed'; reason: string }>;
 /** The saved jobs go first: one that is refused keeps everything else here, and those that went over stay over. */
 type Jobs = Readonly<{ state: 'moving' | 'over' | 'failed'; outcomes: ReadonlyMap<string, SavedJobMoveOutcome> }>;
@@ -77,8 +79,9 @@ export function HandOverPage({ sessionId, lifetime, scopeId }: Readonly<{ sessio
     const projection = sources?.projection ?? null;
     const phone = useDeviceType() === 'phone';
     const needsYou = React.useMemo(() => projection ? groupWorkByState(projection).needsYou : [], [projection]);
-    const [begun, setBegun] = React.useState<HandOverFacts | null>(null);
-    const { question, held } = useAskedQuestion(begun ? begun.asker : readAsker(projection), serverId, sessionId);
+    const [begun, setBegun] = React.useState<Readonly<{ facts: HandOverFacts; runs: readonly HandOverRun[] }> | null>(null);
+    const runs = React.useMemo(() => readHandOverRuns(projection, sessionId), [projection, sessionId]);
+    const { question, held } = useAskedQuestion(begun ? begun.facts.asker : readAsker(projection), serverId, sessionId);
     const facts = React.useMemo(() => readHandOverFacts({ projection, metadata: session ? readSessionOwnerMetadataView(session) : null, question }), [projection, question, session]);
     const title = sessionDisplayTitle(session, serverId) ?? t('session.untitled');
     const agentId = session ? readSessionPresentationAgentId(session) : null;
@@ -122,10 +125,10 @@ export function HandOverPage({ sessionId, lifetime, scopeId }: Readonly<{ sessio
         // A phone gives the page the whole screen, so a question that waits stands under it.
         below={phone && sources ? <SessionWorkerQuestion scopeId={scopeId} sources={sources} needsYou={needsYou} /> : null} phone={phone}
         // From the press on the page tells what was handed over, not what is left here afterwards.
-        facts={begun ?? facts} questionHeld={held} savedJobs={savedJobs} moveJobs={moveJobs} onNothingMoved={() => setHanding(null)}
+        facts={begun?.facts ?? facts} runs={begun?.runs ?? runs} questionHeld={held} savedJobs={savedJobs} moveJobs={moveJobs} onNothingMoved={() => setHanding(null)}
         // A later read of Tasks this page already knows holds nothing up.
         unread={taskItems?.items.complete === false ? taskItems.items.nativeTasksRead : undefined} onReadAgain={taskItems?.items.refresh}
-        saveAsTasks={saving.action?.onPress} saved={saving.line} onBegin={() => setBegun(current => current ?? facts)} />;
+        saveAsTasks={saving.action?.onPress} saved={saving.line} onBegin={() => setBegun(current => current ?? { facts, runs })} />;
 }
 
 function HandOverJobForm({ selectedJob, leads, onChanged, ...form }: Omit<React.ComponentProps<typeof HandOverForm>, 'person'> & Readonly<{
@@ -152,9 +155,9 @@ function useAskedQuestion(asker: string | null, serverId: string, sessionId: str
 }
 
 /** The page over facts somebody hands it; exported for the dev scene. */
-export function HandOverForm({ sessionId, title, agentId, agent, lifetime, accountId, facts, savedJobs, moveJobs, onNothingMoved, unread, onReadAgain, person, questionHeld = false, saveAsTasks, saved, onBegin, below, phone, jobChoices, jobFacts = facts, onChooseJob, choosesPerson = false }: Readonly<{
+export function HandOverForm({ sessionId, title, agentId, agent, lifetime, accountId, facts, runs = EMPTY_RUNS, savedJobs, moveJobs, onNothingMoved, unread, onReadAgain, person, questionHeld = false, saveAsTasks, saved, onBegin, below, phone, jobChoices, jobFacts = facts, onChooseJob, choosesPerson = false }: Readonly<{
     sessionId: string; title: string; agentId: string | null; agent: string; lifetime: ServerAccountScopeLifetime; accountId: string;
-    facts: HandOverFacts; savedJobs: readonly SavedTaskHandoverSelection[];
+    facts: HandOverFacts; runs?: readonly HandOverRun[]; savedJobs: readonly SavedTaskHandoverSelection[];
     moveJobs: (to: string, jobs: readonly SavedTaskHandoverSelection[]) => Promise<readonly SavedJobMoveOutcome[]>;
     /** Every job was refused, so the page is as it was before the press. */
     onNothingMoved: () => void;
@@ -175,7 +178,7 @@ export function HandOverForm({ sessionId, title, agentId, agent, lifetime, accou
     // "A person" was pressed while nothing here is saved yet.
     const [needsTasks, setNeedsTasks] = React.useState(false);
     const [stays, setStays] = React.useState<ReadonlySet<string>>(NOBODY);
-    const [moves, setMoves] = React.useState<ReadonlyMap<string, HelperHandOver>>(NOT_BEGUN);
+    const [moves, setMoves] = React.useState<ReadonlyMap<string, HandoverMove>>(NOT_BEGUN);
     const [jobs, setJobs] = React.useState<Jobs | null>(null);
     const [told, setTold] = React.useState<Told | null>(null);
     const [noteId] = React.useState(randomUUID);
@@ -183,6 +186,8 @@ export function HandOverForm({ sessionId, title, agentId, agent, lifetime, accou
     const [reading, setReading] = React.useState(false);
     const [endedAtMs, setEndedAtMs] = React.useState<number | null>(null);
     const going = helpers.filter(helper => !stays.has(helper.key));
+    const goingRuns = runs.filter(run => run.reachable && !stays.has(run.key));
+    const helperMoves = new Map([...moves].flatMap(([key, move]) => move.kind === 'helper' ? [[key, move.outcome] as const] : []));
     const somebody = person.person;
     // Who was asked has it on their side; what they can see, and what goes on here, doesn't change with the question.
     const asked = person.answer === 'asked' || person.answer === 'taken';
@@ -191,7 +196,7 @@ export function HandOverForm({ sessionId, title, agentId, agent, lifetime, accou
     const shown = toPerson ? jobFacts : facts;
     const message = person.note?.text ?? wording ?? (toPerson
         ? describeHandOverSummary({ facts: jobFacts, title: person.jobTitle ?? title, forPerson: true, names: '' })
-        : describeHandOverSummary({ facts, title, names: formatAgentNameListFolded(going.map(helper => helper.title), 6) }));
+        : describeHandOverSummary({ facts, title, names: formatAgentNameListFolded([...going, ...goingRuns].map(({ title: name }) => name), 6) }));
     const jobOutcomes = [...(jobs?.outcomes.values() ?? [])];
     // Jobs that were all refused leave everything as it was, so the person can press again.
     const begun = moves.size > 0 || jobs?.state === 'moving' || jobOutcomes.some(({ error }) => error === null);
@@ -205,7 +210,20 @@ export function HandOverForm({ sessionId, title, agentId, agent, lifetime, accou
         const failure = await sendNoteToLead({ sessionId: to.sessionId, message, localId: noteId, serverId, expectedAccountId: accountId });
         setTold(failure ? { state: 'failed', reason: failure.message ?? failure.title } : { state: 'over' });
     };
-    const move = async (to: Destination, keys: readonly string[], chosenJobs = savedJobs) => {
+    const noteHandover = async (to: Destination) => {
+        if (endedAtMs !== null) return;
+        setEndedAtMs(current => current ?? Date.now());
+        // An agent of the same name says nothing new, so its chat is named.
+        const name = to.agent && to.agent !== agent ? to.agent : to.title;
+        recordSessionWorkEvent({ lifetime, leadSessionId: sessionId, kind: 'lead_changed', helpers: [{ name, sessionId: to.sessionId }], key: `lead_changed:${noteId}:${to.sessionId}` });
+        if (told?.state !== 'over') await tell(to);
+    };
+    const moveRun = async (to: Destination, run: HandOverRun, previous?: Extract<RunHandOver, { state: 'failed' | 'maybe' }>) => {
+        const outcome = await moveHandOverRun({ run, from: sessionId, to: to.sessionId, lifetime, previous });
+        setMoves(current => new Map([...current, [run.key, { kind: 'run', outcome } as const]]));
+        return outcome;
+    };
+    const move = async (to: Destination, keys: readonly string[], chosenJobs = savedJobs, chosenRuns: readonly HandOverRun[] = EMPTY_RUNS) => {
         if (!lifetime.isCurrent() || waits || jobs?.state === 'moving') return;
         setReading(false);
         let jobsWent = jobs?.state === 'over';
@@ -227,20 +245,20 @@ export function HandOverForm({ sessionId, title, agentId, agent, lifetime, accou
             setJobs(jobsWent ? { state: 'over', outcomes: settled } : null);
         }
         onBegin();
-        setMoves(current => new Map([...current, ...keys.map(key => [key, { state: 'moving' }] as const)]));
-        const settled = await Promise.all(keys.map(async (key): Promise<HelperHandOver> => {
+        setMoves(current => new Map([
+            ...current,
+            ...keys.map(key => [key, { kind: 'helper', outcome: { state: 'moving' } }] as const),
+            ...chosenRuns.map(run => [run.key, { kind: 'run', outcome: { state: 'moving' } }] as const),
+        ]));
+        const helperSettlements = keys.map(async (key): Promise<HelperHandOver> => {
             const result = await setSessionManager({ sessionId: key, managerSessionId: to.sessionId, expectedManagerSessionId: sessionId,
                 serverId, expectedAccountId: accountId, confirmed: true }).catch(() => null);
             const outcome: HelperHandOver = result ? readHelperHandOver(result) : { state: 'maybe' };
-            setMoves(current => new Map([...current, [key, outcome]]));
+            setMoves(current => new Map([...current, [key, { kind: 'helper', outcome } as const]]));
             return outcome;
-        }));
-        if (!jobsWent && !settled.some(outcome => outcome.state === 'over')) return;
-        setEndedAtMs(current => current ?? Date.now());
-        // An agent of the same name says nothing new, so its chat is named.
-        const name = to.agent && to.agent !== agent ? to.agent : to.title;
-        recordSessionWorkEvent({ lifetime, leadSessionId: sessionId, kind: 'lead_changed', helpers: [{ name, sessionId: to.sessionId }], key: `lead_changed:${noteId}:${to.sessionId}` });
-        if (told?.state !== 'over') await tell(to);
+        });
+        const settled = await Promise.all([...helperSettlements, ...chosenRuns.map(run => moveRun(to, run))]);
+        if (jobsWent || settled.some(outcome => outcome.state === 'over')) await noteHandover(to);
     };
     const askPerson = () => { setReading(false); void person.ask(message); };
     const choosePerson = useEventCallback(() => {
@@ -303,10 +321,18 @@ export function HandOverForm({ sessionId, title, agentId, agent, lifetime, accou
             line: shown.question ?? formatAgentNameListFolded(shown.asking, 3), ...words,
             // The helper went over; its question follows once its own computer has seen that.
             ...(past && questionHeld && facts.asker && !stays.has(facts.asker) ? { state: 'waiting', line: t('stayInCharge.waitingForComputer') } : {}) } satisfies HandOverGood] : []),
-        ...describeHelperPiles({ helpers, stays, moves, onTryAgain: keys => { if (destination) void move(destination, keys); } }),
+        ...describeHelperPiles({ helpers, stays, moves: helperMoves, onTryAgain: keys => { if (destination) void move(destination, keys); } }),
+        ...describeHandOverRuns({ runs, stays, serverId, readMove: key => {
+            const move = moves.get(key);
+            return move?.kind === 'run' ? move.outcome : undefined;
+        }, onTryAgain: (run, previous) => {
+            if (!destination || !lifetime.isCurrent()) return;
+            setMoves(current => new Map([...current, [run.key, { kind: 'run', outcome: { state: 'moving' } } as const]]));
+            void moveRun(destination, run, previous).then(outcome => outcome.state === 'over' && noteHandover(destination));
+        } }),
         ...describeRefusedJobs({ outcomes: jobOutcomes, moving: jobs?.state === 'moving', onTryAgain: destination && !waits ? refused => {
             const key = buildTaskAddressKeyV1(refused);
-            void move(destination, going.map(helper => helper.key), savedJobs.filter(address => buildTaskAddressKeyV1(address) === key));
+            void move(destination, going.map(helper => helper.key), savedJobs.filter(address => buildTaskAddressKeyV1(address) === key), goingRuns);
         } : undefined }),
         ...(person.refusal && destination === null ? [{ key: 'job', icon: 'list-checks', title: person.readFailed || !somebody || person.refusalOf !== 'question' ? person.jobTitle ?? title : t('stayInCharge.personNotAsked', { person: somebody.name }),
             line: person.readFailed ? t('stayInCharge.personJobUnread') : person.shareFailures ? person.shareFailures.pieces > 0 ? t('stayInCharge.personPiecesUnshared', { count: person.shareFailures.pieces }) : t('stayInCharge.personJobUnshared') : person.refusal, state: 'failed',
@@ -319,7 +345,7 @@ export function HandOverForm({ sessionId, title, agentId, agent, lifetime, accou
     const summary = <Text testID="hand-over-summary" accessibilityRole="button" accessibilityState={{ expanded: reading }} style={styles.link}
         onPress={() => setReading(current => !current)}>{t('stayInCharge.summaryWord')}</Text>;
     const [before, after] = (toPerson ? t('stayInCharge.personSummary', { agent, person: somebody.name, summary: SPLIT }) : t('stayInCharge.oldChatStays', { agent, summary: SPLIT })).split(SPLIT);
-    const keeps = helpers.filter(helper => stays.has(helper.key)).map(helper => helper.title);
+    const keeps = [...helpers.filter(helper => stays.has(helper.key)), ...runs.filter(run => !moves.has(run.key) && (stays.has(run.key) || !run.reachable))].map(({ title: name }) => name);
     // A person takes over what the Home keeps as Tasks; work that isn't saved yet is saved first.
     const needs = needsTasks && !leadsSavedJob ? <View testID="hand-over-needs-tasks" style={styles.needs}>
         <Text style={styles.needsWords}>{t('stayInCharge.personNeedsTasks')}</Text>
@@ -335,8 +361,8 @@ export function HandOverForm({ sessionId, title, agentId, agent, lifetime, accou
             </> : !begun ? <>
             <RoundButton testID="hand-over-close" size="normal" display="inverted" title={t('common.cancel')} onPress={close} />
             {toPerson ? <RoundButton testID="hand-over-ask" size="normal" style={phone ? styles.wide : undefined} title={t('stayInCharge.givePerson', { person: somebody.name })}
-                disabled={person.busy || !person.ready} onPress={askPerson} /> : needs ? null : <RoundButton testID="hand-over-go" size="normal" style={phone ? styles.wide : undefined} title={t('stayInCharge.handOverTo')} disabled={destination === null || waits !== undefined || (going.length === 0 && !leadsSavedJob)}
-                onPress={() => { if (destination) void move(destination, going.map(helper => helper.key)); }} />}
+                disabled={person.busy || !person.ready} onPress={askPerson} /> : needs ? null : <RoundButton testID="hand-over-go" size="normal" style={phone ? styles.wide : undefined} title={t('stayInCharge.handOverTo')} disabled={destination === null || waits !== undefined || (going.length === 0 && goingRuns.length === 0 && !leadsSavedJob)}
+                onPress={() => { if (destination) void move(destination, going.map(helper => helper.key), savedJobs, goingRuns); }} />}
         </> : <>
             <RoundButton testID="hand-over-old" size="normal" display="inverted" title={t('stayInCharge.openOldChat', { agent })} onPress={() => open(sessionId)} />
             {past && destination ? <RoundButton testID="hand-over-open" size="normal" style={phone ? styles.wide : undefined} title={t('stayInCharge.goToThatChat')} onPress={() => open(destination.sessionId)} /> : null}
@@ -393,7 +419,8 @@ export function HandOverForm({ sessionId, title, agentId, agent, lifetime, accou
 
 const NOTHING_ASKED = { question: null, held: false };
 const NOBODY: ReadonlySet<string> = new Set();
-const NOT_BEGUN: ReadonlyMap<string, HelperHandOver> = new Map();
+const NOT_BEGUN: ReadonlyMap<string, HandoverMove> = new Map();
+const EMPTY_RUNS: readonly HandOverRun[] = [];
 /** Stands for the pressable word inside a sentence whose word order is the language's own. */
 const SPLIT = '\u2063';
 
@@ -405,12 +432,12 @@ const styles = StyleSheet.create(theme => ({
     actionsPhone: { marginTop: 0, paddingHorizontal: 16, paddingVertical: 8 },
     // Two buttons leave the sentence no room beside them on a phone.
     actionsWrap: { flexWrap: 'wrap' },
-    waits: { ...Typography.variant('label', 'regular'), lineHeight: 18, color: theme.colors.text.secondary, flex: 1 },
+    waits: { ...Typography.variant('body', 'regular'), lineHeight: 18, color: theme.colors.text.secondary, flex: 1 },
     waitsAbove: { flexGrow: 0, flexShrink: 0, flexBasis: '100%' },
     message: { gap: 6 },
     jobs: { gap: 2, paddingTop: 4 },
     jobsTitle: { ...Typography.variant('label', 'medium'), color: theme.colors.text.secondary, paddingHorizontal: 12, paddingVertical: 4 },
     needs: { gap: 8, alignItems: 'flex-start', paddingHorizontal: 9, paddingVertical: 4 },
-    needsWords: { ...Typography.variant('label', 'regular'), lineHeight: 18, color: theme.colors.text.secondary },
+    needsWords: { ...Typography.variant('body', 'regular'), lineHeight: 18, color: theme.colors.text.secondary },
     wide: { flex: 1 },
 }));

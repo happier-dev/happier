@@ -47,6 +47,41 @@ const { subscribeMountedWorkReadOwners } = await import('@/sync/ops/actions/moun
 afterEach(() => { standardCleanup(); actionOperationStore.reset(); });
 
 describe('the Session Work operation source', () => {
+    it('does not offer a Run-started Session as a handover helper', async () => {
+        const { buildSessionSpawnNewArgs } = await import('@happier-dev/protocol/actions/executor/sessionSpawn');
+        const { SessionAwarenessOriginV1Schema } = await import('@happier-dev/protocol/sessions/awareness/projectionV1');
+        const { deriveSessionCreationTagV1 } = await import('@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1');
+        const { readHandOverHelpers } = await import('@/components/sessions/stayInCharge/handOverFacts');
+        const { projectWork } = await import('./workProjection');
+
+        const sessionId = 'lead';
+        const now = Date.now();
+        const report = (id: string, runId?: string) => {
+            const start = buildSessionSpawnNewArgs({ creationKey: id, manager: { sessionId } }, {
+                surface: 'agent', authority: 'account_automation', serverId: 'home', runtimeAccountId: 'account',
+                actionCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 },
+                defaultSessionId: sessionId, agentStartWorkDepth: 1,
+                ...(runId ? { runtimeRunId: runId, sessionStartRunNamespace: deriveSessionCreationTagV1({
+                    callerCreationNamespace: 'execution-run', creationKey: runId,
+                }) } : {}),
+            });
+            if (!start.ok) throw new Error('Session start was refused');
+            // The Home publishes the stamped origin and manager of the new Session.
+            const origin = SessionAwarenessOriginV1Schema.parse({ kind: start.args.originKind });
+            return toWorkReportSessionSource(createSessionFixture({
+                id, active: true, activeAt: now, manager: start.args.manager, origin,
+            }), now);
+        };
+        const projection = projectWork({
+            sessionId, reportSessions: [report('ordinary-helper'), report('run-child', 'parent-run')],
+            agentEntries: [], managedRuns: [], workflowHeadlineRuns: [], ownTriggerRunIds: new Set(),
+            describeAgentStatus: ({ status }) => status, describeProgress: () => '',
+        });
+
+        expect(projection.sessions.map(({ key }) => key)).toEqual(['session:ordinary-helper', 'session:run-child']);
+        expect(readHandOverHelpers(projection).map(({ key }) => key)).toEqual(['ordinary-helper']);
+    });
+
     it('refreshes same-ref Instructions from an Allow-mode Agent write without an approval and ignores unrelated Artifact wakes', async () => {
         const { createPlainArtifactHomeFixture } = await import('@/dev/testkit/harness/artifactStoreBoundary');
         const { withUiPromptLibraryArtifactStore } = await import('@/sync/ops/promptLibrary/promptLibraryArtifactStore');

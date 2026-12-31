@@ -7,6 +7,9 @@ export type SessionSubagentStatus = SessionSubagentStatusSourceV1;
 
 export type SessionSubagentRunRef = Readonly<{
     runId: string;
+    resultRecipientSessionId?: string;
+    resultOutstanding?: boolean;
+    resultHostMachineId?: string;
     /** Parsed at the canonical transcript boundary; display provenance only, never authority. */
     launchOrigin?: ExecutionRunLaunchOrigin | null;
     backendId?: string | null;

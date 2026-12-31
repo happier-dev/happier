@@ -277,7 +277,7 @@ describe('projectWork', () => {
         const runId = 'repository-sweep';
         const run = createWorkflowRunSummaryFixture({ id: runId, revision: 7 });
         const reportSessions = [
-            report({ sessionId: 'running-step', managerSessionId: 'lead', workflowRunId: runId }),
+            report({ sessionId: 'running-step', managerSessionId: 'lead', origin: { kind: 'run_step', runId } }),
             report({ sessionId: 'outside-helper', managerSessionId: 'lead' }),
         ];
         const agentEntries = [

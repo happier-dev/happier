@@ -598,6 +598,21 @@ describe('workflow run body store', () => {
         expect(mergeWorkflowRunBodies(delivered, [waiting])).toBe(delivered);
     });
 
+    it('accepts a fresh result recipient from the Work read at the same Run revision', () => {
+        const run = summary({ id: 'run-1', revision: 4, origin: 'direct' });
+        const control = workflowRunRowFromSummary(run);
+        const firstRead = workflowRunRowFromSummary({ ...run,
+            resultRecipientSessionId: 'original', resultOutstanding: true, resultFollowsRun: false });
+        const nextRead = workflowRunRowFromSummary({ ...run,
+            resultRecipientSessionId: 'successor', resultOutstanding: true, resultFollowsRun: false });
+        const stored = mergeWorkflowRunBodies({}, [control]);
+        const before = mergeWorkflowRunBodies(stored, [firstRead]);
+        expect(before['run-1']?.summary?.resultRecipientSessionId).toBe('original');
+        const after = mergeWorkflowRunBodies(before, [nextRead]);
+        expect(after['run-1']?.summary?.resultRecipientSessionId).toBe('successor');
+        expect(mergeWorkflowRunBodies(after, [control])).toBe(after);
+    });
+
     it('refreshes server attention independently of unchanged parent revision and timestamp', () => {
         const run = summary({ id: 'run-1', revision: 4 });
         const clear = { ...run, invocationAttentionRequired: false, attentionRequired: false };

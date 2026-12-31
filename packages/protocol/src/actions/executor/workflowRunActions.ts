@@ -67,7 +67,7 @@ import { readWorkflowRunDisplayMetadataV1, readWorkflowRunSourceSavedByV1 } from
 import { z as zodMiniCore0 } from '../../zodRuntimePolicy.js';
 
 import { WorkflowAcceptedSnapshotV1Schema, WorkflowApprovedOperationV1Schema, type WorkflowApprovedOperationV1, type WorkflowRunExecutionSeedV1,
-  type WorkflowAcceptedSnapshotListingV1, type WorkflowAcceptedSnapshotV1, type WorkflowRunAcceptedContentV1, type WorkflowDefinitionSavedByV1, type WorkflowRunDisplaySummaryV1, readWorkflowRunRequesterStartV1, workflowRunStepNameKeyV1 } from '../../workflows/workflowDefinitionV1.js';
+  type WorkflowAcceptedSnapshotListingV1, type WorkflowAcceptedSnapshotV1, type WorkflowRunAcceptedContentV1, type WorkflowDefinitionSavedByV1, type WorkflowRunDisplaySummaryV1, readWorkflowRunRequesterStartV1, workflowRunStepNameKeyV1, workflowResultFollowsRunV1 } from '../../workflows/workflowDefinitionV1.js';
 import { deriveWorkflowDestinationsV1, WorkflowDiscussionOriginV1Schema, type WorkflowDiscussionOriginV1 } from '../../workflows/workflowDestinationsV1.js';
 import { listWorkflowAcceptedLeafSelectionsV1, resolveWorkflowAcceptedStepSelectionV1, resolveWorkflowStepSelectionV1,
   workflowSelectionChoosesEngineV1 } from '../../workflows/workflowStepSelectionV1.js';
@@ -1483,7 +1483,8 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           if (isNotFound(error)) throw error;
           const repositoryWorkflowList = operation.operation === 'list'
             && record(operation.request).repositoryWorkflowLookupKeys !== undefined;
-          translateStorageError(error, operation.operation === 'admit' ? { unconfirmedWrite: 'workflow_outcome_unresolved' }
+          translateStorageError(error, operation.operation === 'admit' || operation.operation === 'delivery.handover'
+            ? { unconfirmedWrite: 'workflow_outcome_unresolved' }
             : repositoryWorkflowList ? { repositoryWorkflowList: true } : {});
         }
         deps.assertCurrent?.();
@@ -6020,6 +6021,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
             let projected: WorkflowRunPrivateMetadataV1 | null;
             let where: WorkflowRunSummaryV1['where'] = null;
             let startedBy: WorkflowRunSummaryV1['startedBy'] = null;
+            let resultFollowsRun: boolean | undefined;
             let sourceSavedBy: WorkflowRunSummaryV1['sourceSavedBy'];
             let sourceWorkflow: WorkflowRunSummaryV1['sourceWorkflow'];
             let stepProgress: WorkflowRunSummaryV1['stepProgress'] = null;
@@ -6172,6 +6174,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
                 matchesDestination = args.input.targetSessionId === undefined || targetSessionIds.includes(args.input.targetSessionId);
                 if (underSessionIds !== null) matchesUnder ||= targetSessionIds.some(id => underSessionIds.has(id));
                 startedBy = accepted.startedBy;
+                if (census.access === 'owner') resultFollowsRun = workflowResultFollowsRunV1(accepted);
                 sourceSavedBy = readWorkflowRunSourceSavedByV1(accepted) ?? undefined;
                 if (accepted.source.kind === 'repo') sourceWorkflow = projectWorkflowListedRepositorySourceV1(accepted.source);
                 const workspaceTarget = accepted.workspaceTarget;
@@ -6212,6 +6215,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
               row: activity ? activityRun : { ...publicRun, origin, where, startedBy, stepProgress, stepProgressCurrentness, answerRecording, outsideServiceOrigins, startWaitReason, heldStep,
                 ...(run.state === 'skipped' && observedAgentTurns !== undefined ? { observedAgentTurns } : {}),
                 ...(skippedSummary === undefined ? {} : { skippedSummary }),
+                ...(resultFollowsRun === undefined ? {} : { resultFollowsRun }),
                 ...(sourceSavedBy ? { sourceSavedBy } : {}),
                 ...(sourceWorkflow === undefined ? {} : { sourceWorkflow }) },
             };
@@ -6307,7 +6311,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     if (args.actionId === WORKFLOW_RUN_HANDOVER_ACTION_ID_V1) {
       try {
         const { accountId, enc, accepted } = preopenedAccepted ?? await readAccepted(args.input.runId, args.context.signal, undefined, preopenedSnapshot);
-        if (accepted.origin?.executionRunStarter) throw workflowError('ineligible_state');
+        if (workflowResultFollowsRunV1(accepted)) throw workflowError('ineligible_state');
         const { runId, recipientSessionId } = args.input;
         const recipientEnvelope = recipientSessionId === accepted.origin?.originSessionId ? null
           : serializeWorkflowStoredContentEnvelopeV1(sealWorkflowResultRecipientStoredEnvelopeV1({

@@ -157,6 +157,7 @@ import { createLazyExecutionRunHostRuntime } from './hostRuntime/lazy';
 import { borrowExecutionRunRuntimeTurn } from './hostRuntime/borrowedTurn';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { ExecutionRunHandoverInputSchema } from '@happier-dev/protocol/actions/specs/executionRuns';
+import { WORKFLOW_RESULT_RECIPIENT_ENCRYPTION_REQUIRED_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { fetchSessionById } from '@/session/transport/http/sessionsHttp';
 import { resolveSessionMessageAdmissionTimeoutMs } from '@/session/transport/shared/sessionTimeouts';
@@ -7599,6 +7600,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         });
         if (!accepted) {
           return { ok: false, errorCode: 'content_unavailable',
+            details: { reason: WORKFLOW_RESULT_RECIPIENT_ENCRYPTION_REQUIRED_V1 },
             error: "This result is end-to-end encrypted. Choose one of your own end-to-end encrypted Sessions." };
         }
       } catch {

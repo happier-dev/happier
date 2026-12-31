@@ -4717,6 +4717,9 @@ describe("workflowRunService (integration)", () => {
             expect(moves.find(response => response.statusCode === 409)?.json()).toMatchObject({ error: "currentness_conflict" });
             const successorId = moves.findIndex(response => response.statusCode === 200) === 0 ? successors[0]!.id : successors[1]!.id;
             expect(moves.find(response => response.statusCode === 200)?.json()).toEqual({ runId, recipientSessionId: successorId });
+            expect((await listWorkflowRuns({ accountId: owner.accountId, originSessionId: owner.sessionId,
+                pageByteLimit: EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES })).runs.find(run => run.id === runId))
+                .toMatchObject({ resultRecipientSessionId: successorId, resultOutstanding: true });
             if (mode === "e2ee") {
                 await db.session.update({ where: { id: owner.sessionId }, data: { encryptionMode: "plain" } });
                 expect((await move(runId, owner.sessionId, successorId)).json()).toEqual({ runId, recipientSessionId: owner.sessionId });

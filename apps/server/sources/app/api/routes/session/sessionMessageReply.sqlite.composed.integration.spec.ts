@@ -387,6 +387,14 @@ describe('original Session input reply custody', () => {
             onTestFinished(() => warnings.mockRestore());
             const input = { signal: new AbortController().signal };
             if (nested) expect(await choose(reopened, successor.session.id)).toMatchObject({ ok: true });
+            const { listExecutionRuns } = await import('../../../../../../cli/src/session/services/executionRuns');
+            const work = await listExecutionRuns({
+                token, sessionId: origin.session.id, requesterAccountId: account.id, request: {}, skipLiveRpc: true,
+                ...(encryptionMode === 'e2ee' ? { mode: 'e2ee' as const, ctx: origin.ctx } : { mode: 'plain' as const, ctx: null }),
+            });
+            expect(work).toMatchObject({ ok: true, data: { runs: expect.arrayContaining([
+                expect.objectContaining({ runId: run.runId, resultRecipientSessionId: successor.session.id, resultOutstanding: true }),
+            ]) } });
             if (scenario === 'different key at delivery') {
                 await serveSuccessorKey(tweetnacl.randomBytes(32));
                 expect(await reopened.prepareWorkerUpdates(origin.session.id, input)).toEqual([]);

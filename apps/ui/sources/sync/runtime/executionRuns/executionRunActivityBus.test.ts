@@ -126,7 +126,7 @@ describe('executionRunActivityBus', () => {
         } finally { unsubscribe(); }
     });
 
-    it('keeps the title of a known Run and reads the list for Runs it does not know', async () => {
+    it('keeps the title and result recipient of a known Run and reads the list for Runs it does not know', async () => {
         const address = { serverId: 'home-titles', sessionId: 'titled-roster' };
         const run = (runId: string, extra: object = {}) => ExecutionRunPublicStateSchema.parse({
             runId, callId: `call-${runId}`, sidechainId: `sidechain-${runId}`, intent: 'delegate',
@@ -140,15 +140,19 @@ describe('executionRunActivityBus', () => {
             const { runs, finishedRuns } = readRunningExecutionRunRosterSnapshot(address);
             return Object.fromEntries([...runs, ...finishedRuns].map(row => [row.runId, `${row.status}: ${row.display?.title}`]));
         };
-        let listed = [run('known')];
+        let listed = [run('known', { resultRecipientSessionId: address.sessionId, resultOutstanding: true, resultHostMachineId: 'shop' })];
         const read = vi.fn(async () => listed);
         const unsubscribe = subscribeRunningExecutionRunRoster(address, () => {}, read, () => true);
         try {
             await vi.waitFor(() => expect(readRunningExecutionRunRosterSnapshot(address).loading).toBe(false));
             update('known', { turnInFlight: true });
             expect(titles()).toEqual({ known: 'running: Title of known' });
+            expect(readRunningExecutionRunRosterSnapshot(address).runs[0]).toMatchObject({
+                resultRecipientSessionId: address.sessionId, resultOutstanding: true, resultHostMachineId: 'shop',
+            });
             update('known', { status: 'succeeded', finishedAtMs: 456 });
             expect(titles()).toEqual({ known: 'succeeded: Title of known' });
+            expect(readRunningExecutionRunRosterSnapshot(address).finishedRuns[0]?.resultOutstanding).toBeUndefined();
             expect(read).toHaveBeenCalledTimes(1);
 
             listed = [run('known', { status: 'succeeded', finishedAtMs: 456 }), run('new-1'), run('new-2'), run('new-3'), run('new-4')];

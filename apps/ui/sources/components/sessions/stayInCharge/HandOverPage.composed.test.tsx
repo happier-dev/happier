@@ -49,6 +49,7 @@ import { SessionWorkSourcesProvider, type SessionWorkSources } from '@/component
 
 // The saved job's own call, which leaves for the Home; everything else keeps its real way.
 const editJob = vi.hoisted(() => vi.fn());
+let runHost: ReturnType<typeof createUiActionExecutorBoundary> | undefined;
 let homeTask: ((action: string, input: unknown) => Promise<unknown>) | null = null;
 const editOutcomes: unknown[] = [];
 let useRealTaskEdits = false;
@@ -56,7 +57,9 @@ vi.mock('@/sync/ops/actions/frontDoorRuntimeActionExecutor', async importOrigina
     const actual = await importOriginal<typeof import('@/sync/ops/actions/frontDoorRuntimeActionExecutor')>();
     return { ...actual, createFrontDoorActionExecute: (): ReturnType<typeof actual.createFrontDoorActionExecute> => {
         const execute = actual.createFrontDoorActionExecute();
+        const isRun = (action: string) => action.startsWith('workflow.run.') || action.startsWith('execution.run.');
         return Object.assign((async (action, ...rest) => {
+            if (runHost && isRun(action)) return runHost.execute(action, ...rest);
             if (action === 'tasks.internal.edit') {
                 if (!useRealTaskEdits) return editJob(...rest);
                 const outcome = await execute(action, ...rest);
@@ -64,12 +67,23 @@ vi.mock('@/sync/ops/actions/frontDoorRuntimeActionExecutor', async importOrigina
                 return outcome;
             }
             return homeTask && action.startsWith('tasks.internal.') ? homeTask(action, rest[0]) : execute(action, ...rest);
-        }) as typeof execute, { confirmed: execute.confirmed });
+        }) as typeof execute, { confirmed: ((action, ...rest) => runHost && isRun(action)
+            ? runHost.executeConfirmed(action, ...rest) : execute.confirmed(action, ...rest)) as typeof execute.confirmed });
     } };
 });
 
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 
+import { createActionExecutorBoundaryFixture, createUiActionExecutorBoundary } from '@/dev/testkit/fixtures/actionExecutorBoundary';
+import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
+import { EXECUTION_RUN_HANDOVER_ACTION_ID_V1, EXECUTION_RUN_LIST_ACTION_ID_V1, WORKFLOW_RUN_HANDOVER_ACTION_ID_V1, WORKFLOW_RUN_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ExecutionRunHandoverInputSchema } from '@happier-dev/protocol/actions/specs/executionRuns';
+import { ExecutionRunListResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { WorkflowRunHandoverRequestV1Schema, WorkflowRunListRequestV1Schema, WorkflowRunListResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { projectWork } from '@/components/sessions/work/workProjection';
+import { deriveExecutionRunSubagents } from '@/sync/domains/session/subagents/executionRuns/deriveExecutionRunSubagents';
+import { deriveAgentActivityEntries, toLocalAgentActivityEntry } from '@happier-dev/session-core/transcript';
 import type { HandOverGood } from './HandOverBoard';
 import { HandOverPage } from './HandOverPage';
 
@@ -129,6 +143,7 @@ beforeEach(async () => {
     computers = [];
     work = workOf({});
     homeTask = null;
+    runHost = undefined;
     pickPerson.mockReset();
     postedNote.mockClear();
     editJob.mockReset().mockResolvedValue({ ok: true, result: { status: 'applied' } });
@@ -234,7 +249,7 @@ async function handOver(before?: (screen: Awaited<ReturnType<typeof renderScreen
 it('hands every helper over and tells the new lead after one press, without asking again for each helper', async () => {
     const { sessions } = work.projection;
     // A step of a Workflow answers to its run: it isn't counted and doesn't move.
-    work = workOf({ sessions: [...sessions, { ...sessions[0]!, key: 'session:photos', title: 'Take the photos', runStep: true, open: { kind: 'session', sessionId: 'photos' } }] });
+    work = workOf({ sessions: [...sessions, { ...sessions[0]!, key: 'session:photos', title: 'Take the photos', startedByRun: true, open: { kind: 'session', sessionId: 'photos' } }] });
     await handOver(async screen => { expect(screen.getTextContent()).not.toContain('Take the photos'); expect(screen.findByTestId('hand-over:helper:tests')).not.toBeNull(); expect(screen.findByTestId('hand-over:helper:photos')).toBeNull(); });
     await vi.waitFor(() => expect([...moved.keys()].sort()).toEqual(['page', 'tests']), SLOW);
     expect([...moved.values()]).toEqual(Array(2).fill(expect.objectContaining({ managerSessionId: 'next-lead', expectedManagerSessionId: 'lead' })));
@@ -292,6 +307,93 @@ it('gives the saved job to the new lead first, and lets the rest follow', async 
     expect(editJob.mock.calls.map(([input]) => input)).toEqual([{ ownerAccountId: 'account_a', taskId: 'job', expectedVersion: 4, expectedLeadSessionId: 'lead',
         fields: { assignee: { kind: 'session', sessionId: 'next-lead' } } }]);
     expect([...moved.keys()].sort()).toEqual(['page', 'tests']);
+});
+
+it('moves selected Runs independently and resolves lost and conflicting replies from their owners', async () => {
+    const workflowId = 'cfe93e6d-5e85-4157-a704-67903014e5a0';
+    const nestedId = '52d40ce6-06e1-4f4f-9f2d-cd09b6d32f89';
+    const recipients = new Map<string, string>([workflowId, nestedId, 'review', 'offline', 'excluded'].map(id => [id, 'lead']));
+    const attempts: Array<[string, string]> = [];
+    const readWorkflow = (id: string) => createWorkflowRunSummaryFixture({ id, resultRecipientSessionId: recipients.get(id),
+        resultOutstanding: true, resultFollowsRun: id === nestedId });
+    const readRun = (runId: string) => ({
+        runId, callId: runId, sidechainId: runId, intent: 'review', status: 'running', permissionMode: 'read_only',
+        retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response', startedAtMs: 1,
+        backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+        resultRecipientSessionId: recipients.get(runId), resultOutstanding: true,
+        resultHostMachineId: runId === 'offline' ? 'shop' : 'studio',
+    });
+    function handover(runId: string, input: { recipientSessionId: string; expectedRecipientSessionId: string }) {
+        attempts.push([runId, input.expectedRecipientSessionId]);
+        if (input.expectedRecipientSessionId !== recipients.get(runId)) return { ok: false, errorCode: 'currentness_conflict', error: 'The result recipient changed' };
+        recipients.set(runId, input.recipientSessionId);
+        return { runId, recipientSessionId: input.recipientSessionId };
+    }
+    runHost = createUiActionExecutorBoundary(createActionExecutorBoundaryFixture({
+        executionRunList: async () => ({ runs: ['review', 'offline', 'excluded'].map(readRun) }),
+        executionRunGet: async (_session, { runId }) => ({ run: readRun(runId) }),
+        executionRunAction: async (_session, { runId, actionId, input }) => {
+            expect(actionId).toBe(EXECUTION_RUN_HANDOVER_ACTION_ID_V1);
+            const result = handover(runId, ExecutionRunHandoverInputSchema.parse(input));
+            return 'ok' in result ? result : { ok: true, data: { result } };
+        },
+        workflowAction: async ({ actionId, input }) => {
+            if (actionId === WORKFLOW_RUN_LIST_ACTION_ID_V1) return {
+                runs: (WorkflowRunListRequestV1Schema.parse(input).runIds ?? [workflowId, nestedId]).map(readWorkflow), metadataByRunId: {},
+            };
+            if (actionId !== WORKFLOW_RUN_HANDOVER_ACTION_ID_V1) throw new Error(actionId);
+            expect(editJob).toHaveBeenCalledOnce();
+            const request = WorkflowRunHandoverRequestV1Schema.parse(input);
+            const result = handover(request.runId, request);
+            expect(result).toHaveProperty('recipientSessionId');
+            throw createActionExecuteFailureError({ ok: false, errorCode: 'workflow_outcome_unresolved', error: 'workflow_outcome_unresolved' });
+        },
+    }), 'account_a');
+    const context = { surface: 'ui' as const, serverId: account.home.id, expectedAccountId: 'account_a' };
+    const workflows = await runHost.execute(WORKFLOW_RUN_LIST_ACTION_ID_V1, {}, context);
+    const runs = await runHost.execute(EXECUTION_RUN_LIST_ACTION_ID_V1, { sessionId: 'lead' }, context);
+    expect(workflows).toMatchObject({ ok: true });
+    if (!runs.ok) throw new Error(JSON.stringify(runs));
+    if (!workflows.ok || !runs.ok) throw new Error('Work reads failed');
+    const listed = ExecutionRunListResponseSchema.parse(runs.result).runs;
+    const subagents = deriveExecutionRunSubagents({ messages: [], activeExecutionRuns: listed });
+    const input = {
+        sessionId: 'lead', reportSessions: [], agentEntries: deriveAgentActivityEntries({
+            headline: null, local: subagents.map(subagent => toLocalAgentActivityEntry({ subagent })),
+        }).entries, workflowHeadlineRuns: [], ownTriggerRunIds: new Set<string>(),
+        managedRuns: WorkflowRunListResultV1Schema.parse(workflows.result).runs.map(run => ({ run, title: run.id === nestedId ? 'Nested Workflow' : 'Workflow to give' })),
+        describeAgentStatus: () => 'Working', describeProgress: () => '',
+        readExecutionRunResult: (entryId: string) => subagents.find(agent => agent.id === entryId)?.runRef,
+        runMachines: new Map([['studio', { name: 'Studio', reachability: 'reachable' as const }], ['shop', { name: 'Shop', reachability: 'unreachable' as const }]]),
+    };
+    const projection = projectWork(input);
+    work = withSavedJob(workOf({ workflows: projection.workflows, backgroundRuns: projection.backgroundRuns }));
+    const screen = await handOver(async shown => {
+        expect(shown.findByTestId(`hand-over:run:${workflowId}`)).not.toBeNull();
+        expect(shown.findByTestId(`hand-over:run:${nestedId}`)).toBeNull();
+        expect(shown.getTextContent()).toContain('Shop');
+        // A Run on a computer that is off can't be chosen, and the page says it stays.
+        expect(shown.findByTestId('hand-over:helper:agent:execution_run:offline')?.props.disabled).toBe(true);
+        await shown.pressByTestIdAsync('hand-over:helper:agent:execution_run:excluded');
+        expect(shown.getTextContent()).toContain('keep answering to');
+        // A second device moved the Run while this page was open.
+        recipients.set('review', 'someone-else');
+    });
+    const retry = 'hand-over:agent:execution_run:review:again';
+    await vi.waitFor(() => expect(screen.findByTestId(retry)).not.toBeNull(), SLOW);
+    await vi.waitFor(() => {
+        const goods: readonly HandOverGood[] = screen.findAll(node => Array.isArray(node.props.goods))[0]!.props.goods;
+        expect(goods).toContainEqual(expect.objectContaining({ key: `run:${workflowId}`, state: 'over' }));
+    }, SLOW);
+    expect([...moved.keys()].sort()).toEqual(['page', 'tests']);
+    expect(recipients.get('offline')).toBe('lead');
+    expect(recipients.get('excluded')).toBe('lead');
+    // The new lead is told which Runs it has now.
+    expect(JSON.stringify(told[0]!.content)).toContain('Workflow to give');
+    await screen.pressByTestIdAsync(retry);
+    await vi.waitFor(() => expect(recipients.get('review')).toBe('next-lead'), SLOW);
+    expect(attempts).toContainEqual(['review', 'someone-else']);
+    expect(attempts.filter(([id]) => id === workflowId)).toHaveLength(1);
 });
 
 it('keeps everybody here and sends no note when the saved job is refused, and can be pressed again', async () => {

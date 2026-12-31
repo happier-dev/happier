@@ -322,6 +322,11 @@ export type WorkflowRunMachineEndCodeV1 = typeof WORKFLOW_RUN_MACHINE_ENDED_V1
   | typeof WORKFLOW_RUN_MACHINE_HOURS_USED_V1 | typeof WORKFLOW_RUN_MACHINE_TIME_LIMIT_V1 | 'spend_limit_reached';
 
 export const WorkflowRunSummaryV1Schema = lazyZodSchema(() => z.strictObject({
+  /** The current assignment in Home's result-delivery record, for the Run owner. */
+  resultRecipientSessionId: z.optional(preservedBoundedNfcString(191, 'Session ids')),
+  resultOutstanding: z.optional(z.boolean()),
+  /** Read from the same accepted origin that the handover Action uses. */
+  resultFollowsRun: z.optional(z.boolean()),
   /** Public origin projected by the authorized starter-origin list. */
   starterOrigin: z.optional(WorkflowStarterOriginV1Schema),
   /** Display-only attribution from this occurrence's opened, frozen accepted source. */

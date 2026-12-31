@@ -602,6 +602,21 @@ async function acknowledgeRetainedRunTerminal(input: RetainedExecutionRunWorkerU
   }
 }
 
+/** The result address and pending state read by both Work and the handover Action. */
+export function projectRetainedExecutionRunResult(
+  record: RetainedExecutionRunRecord | null,
+  sessionId: string,
+  ownerAccountId: string | undefined,
+) {
+  if (!record || record.state.sessionId !== sessionId || !isInstalledAccountExecutionRun({
+    run: record.state, installedAccountId: ownerAccountId,
+  })) return undefined;
+  return {
+    resultRecipientSessionId: record.resultRecipientSessionId ?? sessionId,
+    resultOutstanding: record.state.status === 'running' || Boolean(record.terminalEventId),
+  };
+}
+
 /** The host serializes result selection with the terminal checkpoint and its acknowledgement. */
 export async function handoverRetainedExecutionRunResult(input: Readonly<{
   runId: string; sessionId: string; recipientSessionId: string; expectedRecipientSessionId: string; ownerAccountId: string;
@@ -612,14 +627,13 @@ export async function handoverRetainedExecutionRunResult(input: Readonly<{
   const { runId, sessionId, recipientSessionId, expectedRecipientSessionId, ownerAccountId } = input;
   return await serializeRetainedStateWrite(runId, async () => {
     const record = await readRetainedExecutionRunRecord(runId);
-    if (!record || record.state.sessionId !== sessionId || !isInstalledAccountExecutionRun({
-      run: record.state, installedAccountId: ownerAccountId,
-    })) return { ok: false, errorCode: 'run_access_denied', error: 'The Run must belong to this Account' };
+    const result = projectRetainedExecutionRunResult(record, sessionId, ownerAccountId);
+    if (!record || !result) return { ok: false, errorCode: 'run_access_denied', error: 'The Run must belong to this Account' };
     const pending = record.terminalEventId;
-    if (record.state.status !== 'running' && !pending) {
+    if (!result.resultOutstanding) {
       return { ok: false, errorCode: 'ineligible_state', error: 'This Run has already returned its result' };
     }
-    const current = record.resultRecipientSessionId ?? sessionId;
+    const current = result.resultRecipientSessionId;
     if (current !== expectedRecipientSessionId) {
       return { ok: false, errorCode: 'currentness_conflict', error: 'The result recipient changed' };
     }

@@ -15,6 +15,7 @@ import { narrowWorkAuthority } from '@/agent/runtime/bridges/executionRun/takeEx
 import { SessionInputCausalPermissionAuthorityV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputCausalPermissionAuthorityV1';
 import type { ExecutionRunRequestedBy, ExecutionRunReviewRoundCustody, ExecutionRunState } from '@/agent/runtime/bridges/executionRun/executionRunTypes';
 import { projectExecutionRunGetResponse } from '@/agent/runtime/bridges/executionRun/publicState';
+import { projectRetainedExecutionRunResult, readRetainedExecutionRunRecord } from '@/daemon/executionRunRegistry';
 import { resolveExecutionRunLaunchAuthority } from '@/agent/runtime/bridges/executionRun/requesterScope';
 import { isPluginError, PluginError } from '@happier-dev/cli-common/plugins/errors';
 import { REQUESTER_ADMITTED_FACTS_UNAVAILABLE } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
@@ -635,6 +636,13 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
     const { runtimeAccountId: _hostAccountId, ...callerIdentity } = caller ?? {};
     return readAdmittedActionRequesterAccountId(callerIdentity)
       ?? (sessionOwner ? params.context.runtimeAccountId ?? params.context.guestSessionRequesterAccountId : undefined);
+  }
+
+  async function readRunResult(runId: string, sessionId: string, requesterAccountId: string | undefined) {
+    if (!requesterAccountId || requesterAccountId !== params.context.runtimeAccountId) return undefined;
+    const record = await readRetainedExecutionRunRecord(runId);
+    const result = projectRetainedExecutionRunResult(record, sessionId, requesterAccountId);
+    return result && { ...result, resultHostMachineId: params.context.machineId };
   }
 
   /** A protected Session scopes Run access to the admitted requester. */
@@ -1421,7 +1429,15 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       const list = params.manager.listPublicForRequest(listRequest, sessionId, opts?.requesterWorkAttributionV1,
         readProtectedObservationAccountId(sessionId, opts?.runtimeAccountContext),
         readDetachedWorkProof(sessionId, opts?.runtimeAccountContext));
-      return list ?? executionRunNotFound();
+      if (!list) return executionRunNotFound();
+      if (sessionId === null) return list;
+      const requester = readSessionObservationAccountId(sessionId, opts?.runtimeAccountContext);
+      if (!requester || requester !== params.context.runtimeAccountId) return list;
+      const runs = await Promise.all(list.runs.map(async run => ({
+        ...run,
+        ...await readRunResult(run.runId, sessionId, requester),
+      })));
+      return { ...list, runs };
     },
     executionRunGet: async (sessionId, request, opts) => {
       const disabled = ensureEnabled();
@@ -1480,8 +1496,10 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
             return undefined;
           })
         : undefined;
+      const result = sessionId === null ? undefined : await readRunResult(run.runId, sessionId, requesterAccountId);
       const response = {
         ...projected,
+        ...(result ? { run: { ...projected.run, ...result } } : {}),
         ...offers,
         ...(transcript ? { transcript } : {}),
         ...(usageLimitRecoveryTarget ? { usageLimitRecoveryTarget } : {}),

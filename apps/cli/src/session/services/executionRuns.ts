@@ -16,7 +16,7 @@ import { readRpcErrorCode, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErro
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { configuration } from '@/configuration';
 import { createRunSignInRequiredFailure, matchesScopedWorkProof } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
-import { listExecutionRunMarkers, readExecutionRunMarker, reconcileRetainedExecutionRunRecord, reconcileRetainedExecutionRunRecords } from '@/daemon/executionRunRegistry';
+import { listExecutionRunMarkers, projectRetainedExecutionRunResult, readExecutionRunMarker, reconcileRetainedExecutionRunRecord, reconcileRetainedExecutionRunRecords } from '@/daemon/executionRunRegistry';
 import { projectExecutionRunGetResponse, projectExecutionRunPublicState } from '@/agent/runtime/bridges/executionRun/publicState';
 import { readEffectiveReviewFindings } from '@/agent/reviews/normalize/readEffectiveReviewFindings';
 import { readRetainedReviewFindings } from '@/agent/reviews/normalize/readRetainedReviewFindings';
@@ -302,7 +302,10 @@ async function getRetainedExecutionRun(
                 .map((candidate) => [candidate.state.runId, candidate.state])), original);
         },
     });
-    return { ok: true, data: ExecutionRunGetResponseSchema.parse(data) };
+    return { ok: true, data: ExecutionRunGetResponseSchema.parse({
+        ...data,
+        run: { ...data.run, ...projectRetainedExecutionRunResult(record, sessionId, requesterAccountId) },
+    }) };
 }
 
 /** The installed Action can inspect retained state for its admitted requester. */
@@ -420,11 +423,17 @@ async function tryListTranscriptBackedExecutionRuns(
 async function buildExecutionRunListFallbackRuns(
     params: ExecutionRunRpcContext & Readonly<{ request: ExecutionRunListRequest }>,
 ): Promise<Readonly<{ runs: readonly ExecutionRunPublicState[]; hasRecoveredRuns: boolean }>> {
+    const installedAccountId = readAccountIdFromToken(params.token) ?? undefined;
+    const ownerAccountId = params.requesterAccountId === undefined || params.requesterAccountId === installedAccountId
+        ? installedAccountId : undefined;
     const [markerOutcome, transcriptOutcome, retainedOutcome] = await Promise.allSettled([
         listMarkerBackedExecutionRuns(params),
         tryListTranscriptBackedExecutionRuns(params),
         listRetainedExecutionRunRecords(params.sessionId, params.requesterAccountId)
-            .then(records => records.map(record => projectExecutionRunPublicState(record.state))),
+            .then(records => records.map(record => ({
+                ...projectExecutionRunPublicState(record.state),
+                ...projectRetainedExecutionRunResult(record, params.sessionId, ownerAccountId),
+            }))),
     ]);
     if (markerOutcome.status === 'rejected') throw markerOutcome.reason;
     if (retainedOutcome.status === 'rejected') throw retainedOutcome.reason;
