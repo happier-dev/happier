@@ -8,6 +8,7 @@ import { resolveExternalSessionTagLookupCandidates } from '@/api/session/externa
 import { lookupSessionsByTags } from '@/session/transport/http/sessionsHttp';
 import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 
+import { ExternalSessionProviderFailureError } from '@/session/external/providerOps';
 import { createDeferred } from '@/testkit/async/deferred';
 import { createAgentSessionsInventory, type LocalHistorySource } from './inventory';
 
@@ -182,6 +183,44 @@ describe('local history inventory', () => {
         }]);
         // The pile, Review and Trash name a Session the way the page does.
         expect(await inventory.find([companion], true)).toMatchObject([{ remoteSessionId: 'session', title: 'Fix the invoice total' }]);
+    });
+
+    it('admits a listed log from a healthy source while preserving the failure for the unreadable roots', async () => {
+        const path = '/fixture/healthy/session.jsonl';
+        const failure = new ExternalSessionProviderFailureError({
+            code: 'agent_error', operation: 'listCandidates', message: 'Fixture enumeration failed',
+        });
+        const healthy: LocalHistorySource = {
+            key: { agentId: 'healthy', sourceKey: 'fixture' }, label: 'Healthy', storage: 'files',
+            async resolveRoots() { return ['/fixture/healthy']; },
+            async listMetadata() {
+                return [{ remoteSessionId: 'fixture', updatedAtMs: 100, logFacts: { primaryPath: path, sizeBytes: 2 } }];
+            },
+            async describe() {
+                return [{ remoteSessionId: 'fixture', exists: true, paths: [path], mtimeMs: 100, sizeBytes: 2, subagentTranscripts: 0 }];
+            },
+        };
+        const unreadable: LocalHistorySource = {
+            ...healthy, key: { agentId: 'unreadable', sourceKey: 'fixture' },
+            async resolveRoots() { return ['/fixture/unreadable']; },
+            async listMetadata() { throw failure; },
+        };
+        const inventory = createAgentSessionsInventory({
+            discover: async () => [healthy, unreadable], readKept: async () => [],
+        });
+        const release = inventory.retainView();
+        try {
+            const page = await inventory.list({});
+            expect(page).toMatchObject({
+                rows: [{ paths: [path] }],
+                unavailableSources: [{ source: unreadable.key, code: 'agent_error' }],
+            });
+            await expect(inventory.find([page.rows[0]!.paths![0]!], true)).resolves.toMatchObject([{ paths: [path] }]);
+            await expect(inventory.find(['/fixture/unreadable/other.jsonl'], true)).rejects.toBe(failure);
+            await expect(inventory.find(['/fixture'], true)).rejects.toBe(failure);
+        } finally {
+            release();
+        }
     });
 
     it('enumerates metadata once for a watched view and enriches only the selected page', async () => {

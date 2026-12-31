@@ -774,8 +774,12 @@ export function summarizeUsageWork(
       if (contribution.agentId) session.agents.add(contribution.agentId);
       if (provider && providerKey && !session.providers.has(providerKey)) session.providers.set(providerKey, provider);
       session.witnessed ||= row.evidence.length > 0;
-      session.committed ||= row.evidence.length > 0 || (branchAllocation?.evidence.length ?? 0) > 0;
-      for (const evidence of [row.evidence, branchAllocation?.evidence ?? []]) for (const { commitSha, retainedChange } of evidence) {
+      // Missing turns and evidence cannot contribute commits or retained lines.
+      const branchEvidence = branchAllocation?.reason === 'missing_turn' || branchAllocation?.reason === 'missing_evidence'
+        ? undefined
+        : branchAllocation?.evidence;
+      session.committed ||= row.evidence.length > 0 || (branchEvidence?.length ?? 0) > 0;
+      for (const evidence of [row.evidence, branchEvidence ?? []]) for (const { commitSha, retainedChange } of evidence) {
         if (!retainedChange) continue;
         const atTarget = session.kept.get(retainedChange.targetSha) ?? new Map<string, SessionRetainedChange>();
         atTarget.set(commitSha, retainedChange);

@@ -369,12 +369,15 @@ export function createAgentSessionsInventory(deps: Readonly<{
     async function find(paths: readonly string[], management = false): Promise<readonly AgentSessionInventoryItem[]> {
         if (!paths.length) return [];
         const watchedSnapshot = hasView() && snapshot ? readSnapshot() : undefined;
-        const watchedEntries = watchedSnapshot ? (await watchedSnapshot).flatMap(outcome => {
-            if ('value' in outcome) return outcome.value;
-            // A partial file census cannot prove custody of a persisted path.
-            if (outcome.source.storage === 'files') throw outcome.failure;
-            return [];
-        }) : [];
+        const census = watchedSnapshot ? await watchedSnapshot : [];
+        for (const outcome of census) {
+            if (!('failure' in outcome) || outcome.source.storage !== 'files') continue;
+            const roots = await outcome.source.resolveRoots?.() ?? [];
+            // An incomplete census cannot prove custody within or above its roots.
+            if (!roots.length || roots.some(root => paths.some(path =>
+                storagePathContains(root, path) || storagePathContains(path, root)))) throw outcome.failure;
+        }
+        const watchedEntries = census.flatMap(outcome => 'value' in outcome ? outcome.value : []);
         const known = await findWithin(paths, watchedEntries, management);
         const knownPaths = createStoragePathIndex(known.flatMap(row => row.paths ?? []), path => path);
         const remaining = paths.filter(path => !knownPaths.hasAncestor(path));

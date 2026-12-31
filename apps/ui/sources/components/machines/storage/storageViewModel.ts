@@ -76,6 +76,8 @@ export function describeStorageFailure(failure: Omit<MachineStorageFailure, 'ok'
             reason: t('machineStorage.states.machineAccessDenied'),
         } : failure?.reason === 'policy_unavailable' ? {
             reason: t('machineStorage.states.policyUnavailableReason'),
+        } : code === 'agent_error' ? {
+            reason: t('machineStorage.localHistory.sourceUnavailable'),
         } : options?.machine && failure?.reason === 'older_happier' ? {
             reason: t('machineStorage.states.notReported', { machine: options.machine }),
         } : options?.machine && notAnswering ? {
