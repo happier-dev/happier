@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import { decodeEncryptedDataKeyEnvelopeV1Base64, openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
-import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { ENCRYPTED_DATA_KEY_OTHER_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { ScheduledArtifactKeyHandoffSchema, ScheduledArtifactMediaHandoffSchema, scheduledMediaWorkerRecipientTag, verifyScheduledArtifactBindingTag,
     type ScheduledArtifactBinding, type ScheduledArtifactKeyHandoff, type ScheduledArtifactMediaHandoff,
@@ -117,12 +117,10 @@ export async function openScheduledArtifactKey(input: Readonly<{
     const envelope = decodeEncryptedDataKeyEnvelopeV1Base64(input.handoff.keyEnvelope);
     if (!envelope) return null;
     const tag = envelope[0];
-    if (tag !== ENCRYPTED_DATA_KEY_LEGACY_TAG && tag !== ENCRYPTED_DATA_KEY_OTHER_TAG) return null;
+    if (tag !== ENCRYPTED_DATA_KEY_OTHER_TAG) return null;
     const worker = await input.readWorkerRecipient(tag);
-    if (!worker || worker.tag !== tag || input.handoff.binding.recipientKeyId !== worker.recipientKeyId) return null;
-    const key = worker.tag === ENCRYPTED_DATA_KEY_LEGACY_TAG
-        ? openEncryptedDataKeyEnvelopeV1({ envelope, recipientSecretKeyOrSeed: worker.secretKey })
-        : openEncryptedDataKeyEnvelopeV1({ envelope, recipient: worker.recipient, kem: await loadXWingDraft11(), purpose: 'artifact' });
+    if (!worker || input.handoff.binding.recipientKeyId !== worker.recipientKeyId) return null;
+    const key = openEncryptedDataKeyEnvelopeV1({ envelope, recipient: worker.recipient, kem: await loadXWingDraft11(), purpose: 'artifact' });
     return key && verifyScheduledArtifactBindingTag(key, input.handoff.binding, input.handoff.bindingTag) ? key : null;
 }
 

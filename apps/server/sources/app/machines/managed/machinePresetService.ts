@@ -1134,7 +1134,7 @@ export async function migrateAccountManagedMachinePresetsForModeInTx(
             }
             const reviewed = row.reviewedFacts;
             if (reviewed && typeof reviewed === 'object' && !Array.isArray(reviewed) && Object.hasOwn(reviewed, 'setup')) {
-                const { setup: _setup, ...retained } = reviewed;
+                const { setup: _setup, ...retained } = reviewed as Prisma.JsonObject;
                 data.reviewedFacts = Object.keys(retained).length ? retained : DbNull;
             }
             const setup = createStoredReadSchema(ManagedMachineSetupV1Schema).safeParse(row.machineSetup).data;
