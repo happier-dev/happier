@@ -4,7 +4,6 @@ import { listSelectedProviderCredentialRefsV1, type SelectedProviderConnectionV1
 import { LentConnectedAccountsRefusedError, SESSION_RESTART_REFUSAL } from '@/daemon/connectedServices/sessionGrants/lentConnectedAccounts';
 import { readProviderProjectionSnapshot } from '@/providers/settings/read';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
-import type { SessionModelTransitionRequestV1 } from '@happier-dev/protocol/sessions/control/modelTransitionV1';
 import { openSessionModelTransitionProviderV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { withInstallationXWingIdentity } from '@/daemon/externalActions/openInstalledControllerCodec';
 import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
@@ -13,7 +12,7 @@ import type { TrackedSession } from '../types';
 
 /** The kept start supplies the scope of the exact Session and installation, without using the installed Account. */
 export async function openSessionModelTransitionProvider({ sealed, requester, sessionId }: Readonly<{
-  sealed: NonNullable<SessionModelTransitionRequestV1['requesterProviderConnection']>;
+  sealed: Parameters<typeof openSessionModelTransitionProviderV1>[0]['sealed'];
   requester: ScopedSessionRequester;
   sessionId: string;
 }>): Promise<SelectedProviderConnectionV1 | null> {
