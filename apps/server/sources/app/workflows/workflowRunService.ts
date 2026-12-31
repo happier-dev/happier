@@ -4579,7 +4579,9 @@ export async function commitWorkflowInvocationFact(params: WorkflowInvocationFac
             contentRevision: current.contentRevision + 1n,
             updatedAt: now,
         };
-        const resumedRun = recoveredRootProgress && run.errorCode === "held_by_person"
+        const recoveredHeldStep = observation && resolvesObservedTerminal
+            && current.lifecycle === "needs_attention" && lifecycle === "completed";
+        const resumedRun = (recoveredRootProgress || recoveredHeldStep) && run.errorCode === "held_by_person"
             ? await resumeAfterPersonHoldInTx(tx, { ...run, id: params.runId }, now)
             : null;
         const postUpdateRun: WorkflowRunMutationRow = resumedRun
@@ -5069,7 +5071,7 @@ async function applyWorkflowBoundaryTransitionInTx(tx: Tx, current: WorkflowRunF
 }
 
 async function resumeAfterPersonHoldInTx(tx: Tx, run: WorkflowRunMutationRow & { id: string }, now: Date) {
-    // Recovery has published the settled frontier. Use the same eligibility and
+    // Recovery has settled an invocation. Use the same frontier eligibility and
     // claim transition as the person's Continue, including its Stop fence.
     const eligible = await readWorkflowRunFrontierContinuationsInTx(tx, [run]);
     if (!eligible.has(run.id)) return null;

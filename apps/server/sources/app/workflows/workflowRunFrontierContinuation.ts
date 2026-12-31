@@ -4,9 +4,11 @@ import { portableQueryChunks } from '@/storage/portableQueryChunks';
 
 /** The existing boundary Continue can advance a settled frontier without retrying it. */
 export async function readWorkflowRunFrontierContinuationsInTx(tx: Tx, runs: readonly Readonly<{
-    id: string; state: string; workflowCustodyState: string | null;
+    id: string; state: string; errorCode: string | null; workflowCustodyState: string | null;
 }>[]): Promise<ReadonlySet<string>> {
-    const runIds = [...new Set(runs.filter(run => run.state === 'interrupted' && run.workflowCustodyState === 'pending').map(run => run.id))];
+    const candidates = new Map(runs.filter(run => run.state === 'interrupted' && run.workflowCustodyState === 'pending')
+        .map(run => [run.id, run.errorCode] as const));
+    const runIds = [...candidates.keys()];
     if (runIds.length === 0) return new Set();
     // Eligibility needs only admitted indexes, including E2EE Runs. Read the
     // candidate set together; ordinary Run projections never visit history.
@@ -58,14 +60,18 @@ export async function readWorkflowRunFrontierContinuationsInTx(tx: Tx, runs: rea
         if (!root || root.lifecycle !== 'running') continue;
         const indexOf = (row: Row) => ({ id: row.id, parentRecordId: row.parentRecordId,
             memberOrdinal: row.memberOrdinal.toString(), attempt: row.attempt.toString() });
+        const personHeld = candidates.get(runId) === 'held_by_person';
         let frontier = [root];
         let completedMember = false;
         let settled = true;
         while (frontier.length && settled) {
-            const runningIds = frontier.filter(row => row.lifecycle === 'running').map(row => row.id);
-            const members = runningIds.length === 0
+            // A person hold propagates up the containing frames. Their exact
+            // leaf outcomes can settle before the coordinator reopens them.
+            const openIds = frontier.filter(row => row.lifecycle === 'running'
+                || (personHeld && row.lifecycle === 'needs_attention')).map(row => row.id);
+            const members = openIds.length === 0
                 ? new Map<string, Row[]>()
-                : await readWorkflowInvocationMembersV1({ parentRecordIds: runningIds, indexOf,
+                : await readWorkflowInvocationMembersV1({ parentRecordIds: openIds, indexOf,
                     readChildren: async ids => ids.flatMap(id => byParent.get(id) ?? []),
                     readPreviousParents: async ids => new Map(ids.map(id => [id, previous.get(id)])) });
             const next: Row[] = [];
@@ -75,7 +81,7 @@ export async function readWorkflowRunFrontierContinuationsInTx(tx: Tx, runs: rea
                 if (row.lifecycle === 'completed') { completedMember = true; continue; }
                 if (row.lifecycle === 'skipped') continue;
                 const children = members.get(row.id) ?? [];
-                if (row.lifecycle !== 'running' || children.length === 0) {
+                if (children.length === 0) {
                     settled = false;
                     break;
                 }

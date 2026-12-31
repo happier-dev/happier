@@ -149,9 +149,10 @@ async function acceptedEnvelope(params: { accountId: string; runId: string; mach
         acceptedSnapshot: await acceptedSnapshotFixture(params),
     }));
 }
-async function acceptedSnapshotFixture(params: { machineId: string; originSessionId?: string; automationId?: string; deliver?: boolean; permission?: "default" | "read-only"; definition?: WorkflowDefinitionV1 }) {
+async function acceptedSnapshotFixture(params: { machineId: string; originSessionId?: string; automationId?: string; deliver?: boolean; permission?: "default" | "read-only"; definition?: WorkflowDefinitionV1; effects?: Parameters<typeof materializeWorkflowAcceptedSnapshotFixture>[0]["effects"] }) {
     const origin = { kind: "direct" as const, ...(params.originSessionId ? { originSessionId: params.originSessionId } : {}) };
     return await materializeWorkflowAcceptedSnapshotFixture({
+        effects: params.effects,
         definition: params.definition ?? (params.permission ? { ...definition, defaults: { ...definition.defaults, permissionMode: params.permission } } : definition),
         context: {
             source: params.automationId ? { kind: "automation", automationId: params.automationId } : { kind: "inline" },
@@ -3978,7 +3979,8 @@ describe("workflowRunService (integration)", () => {
             hasExecution: false })).toMatchObject({ resumeBoundary: true });
     });
 
-    it("continues after recovery receives the exact reply from a Session held by the person", async () => {
+    it.each(["root", "parallel", "loop", "child Workflow"] as const)(
+        "%s continues after recovery receives the exact reply from a Session held by the person", async (frame) => {
         const [{ createWorkflowCoordinator }, { DurableWorkflowCoordinatorStore }, { createWorkflowInvocationRecoveryFactWriter },
             { openWorkflowCheckpointStoredEnvelopeV1 }] = await Promise.all([
             import("../../../../cli/src/daemon/workflows/coordinator"),
@@ -3994,10 +3996,23 @@ describe("workflowRunService (integration)", () => {
         const rootId = randomUUID();
         const workspace = { machineId: seeded.machineId, directory: "/repo", checkoutRootPath: "/repo" };
         const [step] = definition.blocks;
-        const snapshot = await acceptedSnapshotFixture({ ...seeded, definition: { ...definition, blocks: [
-            { ...step!, execution: { conversation: { kind: "existing_session", sessionId: seeded.sessionId, machineId: seeded.machineId } } },
-            { ...step!, id: "following" },
-        ] } });
+        const heldStep = { ...step!, execution: { conversation: {
+            kind: "existing_session" as const, sessionId: seeded.sessionId, machineId: seeded.machineId,
+        } } };
+        const first: WorkflowDefinitionV1["blocks"][number] = frame === "parallel" ? {
+            kind: "parallel", id: "parallel", failurePolicy: "collect_outcomes",
+            branches: [{ id: "settled", blocks: [{ ...step!, id: "other" }] }, { id: "held", blocks: [heldStep] }],
+        } : frame === "loop" ? {
+            kind: "loop", id: "repeat", repetition: { kind: "count", count: { kind: "literal", value: 1 } }, body: [heldStep],
+        } : frame === "child Workflow" ? {
+            kind: "workflow", id: "child", workflowRef: "builtin:child", input: {},
+        } : heldStep;
+        const snapshot = await acceptedSnapshotFixture({
+            ...seeded, definition: { ...definition, blocks: [first, { ...step!, id: "following" }] },
+            effects: frame === "child Workflow" ? {
+                readWorkflowDefinition: async () => ({ sourceKey: "builtin:child", definition: { ...definition, blocks: [heldStep] } }),
+            } : undefined,
+        });
         const sealed = sealWorkflowRunAcceptedEnvelopesV1({ mode: "plain", accountId: seeded.accountId, runId,
             acceptedSnapshot: snapshot });
         await admitWorkflowRun({ ...seeded, runId, origin: { kind: "direct" }, ...sealed });
@@ -4027,36 +4042,49 @@ describe("workflowRunService (integration)", () => {
         try {
             const store = await DurableWorkflowCoordinatorStore.load({ ...seeded, runId, parentAttempt: 1, rootRecordId: rootId,
                 revision: initialized.run.revision, storage, encryption, checkpoint,
-                authoredDefinition: snapshot.authoredDefinition, definition: snapshot.definition });
+                authoredDefinition: snapshot.authoredDefinition, definition: snapshot.definition, frozenChildren: snapshot.frozenChildren });
             const dispatched: string[] = [];
+            const siblingSettled = Promise.withResolvers<void>();
             const localInputId = randomUUID();
             const runCoordinator = async (coordinatorStore: typeof store, held: boolean) => await createWorkflowCoordinator({
                 store: coordinatorStore, rootInvocationRecordId: rootId,
                 resolveWorkspace: async () => ({ ok: true, workspace }),
+                onInvocationSettled: async ({ invocation }) => {
+                    if (invocation.blockId === "other" && invocation.lifecycle === "completed") siblingSettled.resolve();
+                },
                 executeStep: async ({ step, beforeInputAdmission, onInputAccepted }) => {
+                    const needsPerson = held && step.id === "step";
+                    if (needsPerson && frame === "parallel") await siblingSettled.promise;
                     dispatched.push(step.id);
                     await beforeInputAdmission();
-                    await onInputAccepted({ kind: "session", sessionId: seeded.sessionId, localInputId: held ? localInputId : randomUUID() });
-                    return held ? { kind: "needs_attention", code: "held_by_person" } : { kind: "completed", result: "next reply" };
+                    await onInputAccepted({ kind: "session", sessionId: seeded.sessionId, localInputId: needsPerson ? localInputId : randomUUID() });
+                    return needsPerson ? { kind: "needs_attention", code: "held_by_person" } : { kind: "completed", result: "next reply" };
                 },
             }).run({ ...snapshot, runId });
             const result = await runCoordinator(store, true);
             if (result.state !== "interrupted") throw new Error(`Expected the Session hold to interrupt the Run: ${result.state}`);
             expect(result.reason).toBe("held_by_person");
-            expect(dispatched).toEqual(["step"]);
+            const firstDispatches = frame === "parallel" ? ["other", "step"] : ["step"];
+            expect(dispatched).toEqual(firstDispatches);
             const current = await getWorkflowRun({ ...seeded, runId });
             const interrupted = WorkflowRunSummaryV1Schema.parse(await storage.execute({ operation: "transition", runId, parentAttempt: 1,
                 accountCurrentness: witness, expectedRevision: current.run.revision, state: result.state,
                 errorCode: result.reason, checkpointEnvelope: current.checkpointEnvelope! }));
-            const invocationId = (await db.workflowRunInvocation.findFirstOrThrow({ where: {
-                runId, parentRecordId: rootId, memberOrdinal: 0n,
-            }, select: { id: true } })).id;
+            const heldLeaf = (await store.listByLifecycle({ runId, lifecycles: ["needs_attention"] }))
+                .find(invocation => invocation.blockId === "step");
+            if (!heldLeaf) throw new Error("Missing persisted held Session step");
+            if (frame !== "root") {
+                const container = await db.workflowRunInvocation.findFirstOrThrow({ where: {
+                    runId, parentRecordId: rootId, memberOrdinal: 0n,
+                } });
+                expect(container.lifecycle).toBe("needs_attention");
+            }
 
             // Recreate the recovery owner with only persisted Home state, as after a restart.
             const recovery = createWorkflowInvocationRecoveryFactWriter({ ...seeded, run: interrupted, parentAttempt: 1,
                 expectedRevision: interrupted.revision,
                 storage, encryption, resolveReviewServices: async () => null, requesterWorkAttributionV1: undefined });
-            const held = await recovery.readInvocation(invocationId);
+            const held = await recovery.readInvocation(heldLeaf.recordId);
             expect(held).toMatchObject({ index: { lifecycle: "needs_attention" }, progress: {
                 execution: { sessionId: seeded.sessionId, localInputId },
             } });
@@ -4087,9 +4115,10 @@ describe("workflowRunService (integration)", () => {
             const resumedStore = await DurableWorkflowCoordinatorStore.load({
                 ...seeded, runId, parentAttempt: claim.run.attempt, rootRecordId: rootId, revision: active.revision, storage, encryption,
                 checkpoint: { ...reopened.content, frontier: { ...reopened.content.frontier, paused: false } },
+                authoredDefinition: snapshot.authoredDefinition, definition: snapshot.definition, frozenChildren: snapshot.frozenChildren,
             });
             await expect(runCoordinator(resumedStore, false)).resolves.toMatchObject({ state: "succeeded" });
-            expect(dispatched).toEqual(["step", "following"]);
+            expect(dispatched).toEqual([...firstDispatches, "following"]);
         } finally {
             machine.close();
             await app.close();

@@ -297,7 +297,9 @@ export function createWorkflowInvocationRecoveryFactWriter(params: Readonly<{
   };
   const refreshRootStepProgress = async (options?: Readonly<{ fresh?: boolean }>): Promise<LoadedProjectionStore | undefined> => {
     const loaded = await loadProjectionStore(false, options);
-    if (loaded) {
+    // A resumed Run's new claim owns its projection. The old recovery
+    // store can still supply the committed invocation to result delivery.
+    if (loaded && (params.expectedRevision === undefined || loaded.run.state === 'interrupted')) {
       await loaded.store.refreshStepProgress();
       invocationCache.delete(loaded.root.index.id);
     }
