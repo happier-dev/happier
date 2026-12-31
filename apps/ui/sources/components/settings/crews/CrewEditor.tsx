@@ -10,7 +10,7 @@ import type { RoleArtifactV1 } from '@happier-dev/protocol/prompts/roles/roleArt
 import { hasResourceAccessLevelV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 
 import { ArtifactCreateOwnerField } from '@/components/artifacts/owner/ArtifactCreateOwnerField';
-import type { ArtifactTeamOwner } from '@/components/artifacts/owner/useArtifactOwnerChoices';
+import { readArtifactTeamOwnerChoices, type ArtifactTeamOwner } from '@/components/artifacts/owner/useArtifactOwnerChoices';
 import { useNavigation } from '@/components/appShell/workspace/destinationRoute';
 import { AgentGlyphSlotMark } from '@/agents/registry/AgentIcon';
 import { CrewMark } from '@/agents/presentation/CrewMark';
@@ -23,10 +23,10 @@ import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { useCommitOnBlurDraft, type RegisterCommitOnBlurDraft } from '@/components/ui/forms/useCommitOnBlurDraft';
 import { useCommitOnBlurDrafts } from '@/components/ui/forms/useCommitOnBlurDrafts';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
-import { Icon } from '@/components/ui/icons/Icon';
+import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { PageHeader } from '@/components/ui/layout/PageHeader';
-import { PageHeaderMenu, type PageHeaderMenuAction } from '@/components/ui/layout/PageHeaderEntityParts';
-import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { PageHeaderMenu, type PageHeaderMenuAction, type PageHeaderMenuIntent } from '@/components/ui/layout/PageHeaderEntityParts';
+import { Avatar } from '@/components/ui/avatar/Avatar';
 import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
 import { ItemAddRow } from '@/components/ui/lists/ItemAddRow';
 import { useCollectionDraftTitle } from '@/components/ui/lists/collection/CollectionDraftTitle';
@@ -37,6 +37,7 @@ import { ItemList } from '@/components/ui/lists/ItemList';
 import { ManagedSectionCount } from '@/components/settings/machines/managed/ManagedSectionCount';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { Text } from '@/components/ui/text/Text';
+import type { PopoverAnchor } from '@/components/ui/popover/_types';
 import type { TreeInstruction } from '@/components/ui/treeDragDrop/treeDragDropTypes';
 import { useProjectCrewReferences } from '@/hooks/projects/useProjectCrewReferences';
 import { Modal } from '@/modal';
@@ -46,6 +47,7 @@ import { describeRolePurpose, roleDisplayName, type RoleCatalogEntry } from '@/s
 import type { RoleCatalogState } from '@/components/roles/catalog/useRoleCatalog';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
+import { useDeviceType } from '@/utils/platform/responsive';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { useUnsavedDraftNavigationGuard } from '@/utils/navigation/useUnsavedDraftNavigationGuard';
 
@@ -104,7 +106,8 @@ type CrewEditorProps = Readonly<{
     onStart?: (crewId: string) => void;
     onShare?: (crewId: string, crew: CrewArtifactV1) => void;
     onPublish?: (crewId: string) => void;
-    onCopy?: (crew: CrewArtifactV1, intent: Parameters<PageHeaderMenuAction['onSelect']>[0]) => void;
+    /** A copy to a Team or to yourself, or to whoever the person picks. */
+    onCopy?: (crew: CrewArtifactV1, to: Readonly<{ kind: 'owner'; owner: ArtifactTeamOwner | undefined } | { kind: 'choose'; anchor?: PopoverAnchor }>) => unknown;
     /** What starts this crew, after its rows. */
     usedBy?: React.ReactNode;
     createRole?: (role: RoleArtifactV1) => Promise<ActionExecuteResult>;
@@ -144,6 +147,7 @@ export function CrewEditor(props: CrewEditorProps) {
     const [adding, setAdding] = React.useState<AddRow | null>(null);
     const [focusJobRowId, setFocusJobRowId] = React.useState<string | null>(null);
     const [iconOpen, setIconOpen] = React.useState(false);
+    const [copyTeams, setCopyTeams] = React.useState(() => readCopyTeams(props.scope));
     const [needsLater, setNeedsLater] = React.useState(false);
     const [moveError, setMoveError] = React.useState<string | null>(null);
     const rows = React.useMemo(() => projectCrewRows(crew), [crew]);
@@ -341,18 +345,26 @@ export function CrewEditor(props: CrewEditorProps) {
     const teamName = saved?.ownerDisplayName;
     const own = saved ? crewReferences.get(saved.crewId) : undefined;
     const sharedBy = own?.kind === 'ready' ? own.sharedBy : undefined;
-    const menuActions: PageHeaderMenuAction[] = [
-        ...(saved && props.onCopy ? [{ id: 'copyTo', title: t('artifacts.browser.actions.copyTo'), testID: 'crew.copyTo',
-            opensChooser: true, disabled: offline, onSelect: (intent: Parameters<PageHeaderMenuAction['onSelect']>[0]) => props.onCopy?.(crew, intent) }] : []),
-        ...(ownership?.canDelete ? [{ id: 'delete', title: t('crews.deleteCrew'), destructive: true, disabled: offline, onSelect: async () => {
+    const { onCopy, onShare, onPublish } = props;
+    const menuActions: PageHeaderMenuAction[] = saved ? [
+        // Each Team by name (lab owner:copy); until the Teams are known here, the chooser reads them.
+        ...(!onCopy ? [] : copyTeams === null ? [{ id: 'copyTo', category: 'use', title: t('artifacts.browser.actions.copyTo'), testID: 'crew.copyTo', icon: 'users' as const,
+            opensChooser: true, disabled: offline, onSelect: (intent?: PageHeaderMenuIntent) => { onCopy(crew, { kind: 'choose', anchor: intent?.anchor }); } }]
+            : copyTeams.map((team, index) => ({ id: `copyTo:${team.id}`, category: 'use', testID: `crew.copyTo.${team.id}`, title: t('crews.copyToTeam', { name: team.title }),
+                subtitle: index === 0 ? t('crews.copyToTeamHint', { name: team.title }) : undefined, disabled: offline,
+                iconElement: <Avatar id={team.id} monogram={team.title} square size={ICON_SIZE.sm} imageUrl={team.logo?.url ?? null} thumbhash={team.logo?.thumbhash ?? null} />,
+                onSelect: () => { onCopy(crew, { kind: 'owner', owner: { kind: 'team', teamId: team.id } }); } }))),
+        ...(onCopy ? [{ id: 'duplicate', category: 'use', title: t('roles.settings.duplicate'), testID: 'crew.duplicate', icon: 'copy' as const, disabled: offline,
+            onSelect: () => { onCopy(crew, { kind: 'owner', owner: undefined }); } }] : []),
+        ...(ownership?.canShare && onShare ? [{ id: 'share', category: 'use', title: t('crews.shareMore'), subtitle: ownership.yours ? t('crews.shareHint') : undefined, testID: 'crew.share',
+            icon: 'share-network' as const, disabled: offline, onSelect: () => { onShare(saved.crewId, crew); } }] : []),
+        ...(ownership?.yours && onPublish ? [{ id: 'publish', category: 'use', title: t('crews.publish'), icon: 'storefront' as const, disabled: offline, onSelect: () => { onPublish(saved.crewId); } }] : []),
+        ...(ownership?.canDelete ? [{ id: 'delete', category: 'delete', title: t('crews.deleteCrew'), icon: 'x' as const, destructive: true, disabled: offline, onSelect: async () => {
             if (await Modal.confirm(t('crews.deleteCrew'), crew.name, { destructive: true, confirmText: t('common.delete') })) await model.remove();
         } }] : []),
-        ...(ownership?.yours && props.onPublish ? [{ id: 'publish', title: t('crews.publish'), disabled: offline, onSelect: () => { if (saved) props.onPublish?.(saved.crewId); } }] : []),
-    ];
-    const menu = menuActions.length > 0 ? <PageHeaderMenu testID="crew.menu" actions={menuActions} /> : undefined;
-    // Share stands beside Start session (lab crewPage:a); the rest stays in the ⋯.
-    const share = saved && ownership?.canShare && props.onShare ? <RoundButton testID="crew.share" size="small" display="secondary"
-        title={t('crews.share')} disabled={offline} onPress={() => props.onShare?.(saved.crewId, crew)} /> : undefined;
+    ] : [];
+    const menu = menuActions.length > 0 ? <PageHeaderMenu testID="crew.menu" actions={menuActions}
+        onOpenChange={open => { if (open) setCopyTeams(readCopyTeams(props.scope)); }} /> : undefined;
 
     // Where a copied crew came from, as the listing read when it was copied.
     const { storeCopy } = saved ?? model.current;
@@ -404,7 +416,7 @@ export function CrewEditor(props: CrewEditorProps) {
                         const icon = choice ?? undefined;
                         void model.commit('identity', current => current.icon === icon ? current : { ...current, icon });
                     }} />} /> : mark}
-            actions={share} start={start} menu={menu} onClose={props.onClose} owner={owner} />}
+            start={start} menu={menu} onClose={props.onClose} owner={owner} />}
         {offlineNotice ? <SurfaceFreshnessLine testID="crew.offline" glyph="cloud-slash" asOf={offlineSince}
             reason={t(offlineNotice)} /> : null}
         {creating && props.portability ? <StaysBehindNotice testID="crew.staysBehind" {...props.portability} /> : null}
@@ -458,7 +470,6 @@ function CrewEditorHeader(props: Readonly<{
     registerDraft: RegisterCommitOnBlurDraft;
     meta: React.ComponentProps<typeof PageHeader>['meta'];
     leading: React.ReactNode;
-    actions?: React.ReactNode;
     menu?: React.ReactNode;
     start?: Readonly<{ disabled: boolean; onPress: () => void }>;
     onClose: () => void;
@@ -469,6 +480,8 @@ function CrewEditorHeader(props: Readonly<{
     const { model, editable } = props;
     const { crew, saved } = model.current;
     const creating = saved === null;
+    // A phone's bar holds it beside the ⋯ (lab crewPage:p).
+    const phone = useDeviceType() === 'phone';
     const { offline, registerDraft, onIdentityDirtyChange } = props;
     const nameField = useCommitOnBlurDraft({
         value: crew.name, offline, registerDraft,
@@ -510,10 +523,9 @@ function CrewEditorHeader(props: Readonly<{
     };
     const primaryAction = creating
         ? { testID: 'crew.create', title: t('crews.create'), disabled: props.offline || props.rosterBlocked || !name.trim() || model.pending === 'identity', onPress: create }
-        : props.start ? { testID: 'crew.start', title: t('crews.start'), ...props.start } : undefined;
+        : props.start ? { testID: 'crew.start', title: t(phone ? 'crews.startShort' : 'crews.start'), accessibilityLabel: t('crews.start'), presentation: 'secondary' as const, ...props.start } : undefined;
 
-    // A new crew's Create goes where every new thing's does, a phone's bar included; a saved crew keeps Start by its name.
-    return <PageHeader title={name || t('crews.newCrew')} alwaysShowTitle markSpan="title" actionsPlacement={creating ? undefined : 'page'}
+    return <PageHeader title={name || t('crews.newCrew')} alwaysShowTitle markSpan="title"
         meta={props.meta} leading={props.leading}
         titleEditor={editable ? { testID: 'crew.name', accessibilityLabel: t('crews.name'), placeholder: creating ? t('crews.namePlaceholder') : t('crews.name'),
             autoFocus: creating && !crew.name, value: name, onChangeText: nameField.onChangeText, onCommit: nameField.onBlur } : undefined}
@@ -521,10 +533,12 @@ function CrewEditorHeader(props: Readonly<{
         descriptionEditor={editable ? { testID: 'crew.description', accessibilityLabel: t('crews.description'),
             placeholder: t('crews.description'), value: description, onChangeText: descriptionField.onChangeText,
             onCommit: descriptionField.onBlur } : undefined}
-        actions={props.actions} primaryAction={primaryAction} menu={props.menu}
+        primaryAction={primaryAction} menu={props.menu}
         cancelAction={creating ? { testID: 'crew.cancel', title: t('common.cancel'), onPress: props.onClose } : undefined}
         status={model.pending === 'identity' ? <ActivitySpinner /> : undefined} />;
 }
+
+const readCopyTeams = (scope: ServerAccountScope | null | undefined) => scope ? readArtifactTeamOwnerChoices(scope) : null;
 
 function sameAddPlace(left: AddRow, right: AddRow): boolean {
     return left.kind === 'lead' || right.kind === 'lead' ? left.kind === right.kind

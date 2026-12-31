@@ -33,7 +33,7 @@ export type RegistryShelfUnavailable = Readonly<{
 }>;
 
 export type RegistryShelfHost = Readonly<{
-  Section: React.ComponentType<Readonly<{ title: string; description?: string; count?: number; surface: 'none'; action?: React.ReactNode; children?: React.ReactNode }>>;
+  Section: React.ComponentType<Readonly<{ title: string; description?: string; count?: number; titleAccessory?: React.ReactNode; surface: 'none'; action?: React.ReactNode; children?: React.ReactNode }>>;
   BrowseAll: React.ComponentType<Readonly<{ testID: string; title: string; destination: true; onPress: () => void }>>;
   Row: React.ComponentType<Readonly<{ rowRole: 'catalogRow'; testID: string; title: string; subtitle?: string; icon?: React.ReactNode; rightElement?: React.ReactNode; showChevron: false; onPress: () => void }>>;
   Scope: React.ComponentType<Readonly<{ renderPageScroller: (children: React.ReactNode) => React.ReactNode; children: React.ReactNode }>>;
@@ -46,13 +46,15 @@ export type RegistryShelfProps<Item> = Readonly<{
     description?: string;
     /** How many the section holds, beside its title (the same count every list section draws); a host without a count slot ignores it. */
     count?: number;
+    /** An inline mark after the title, before the count (whose the shelf is); a host without the slot ignores it. */
+    titleAccessory?: React.ReactNode;
     items: readonly Item[];
     projection: RegistryShelfProjection<Item>;
     loading: boolean;
     /** The source could not be read: its reason and Retry sit in the shelf's own slot, under any retained cards. */
     unavailable?: RegistryShelfUnavailable;
     /** The quiet line under the card's name (a publisher, a repository, the source). */
-    where: (card: Item) => string | null;
+    where: (card: Item) => React.ReactNode;
     glyph?: (card: Item) => React.ReactNode;
     action: (card: Item) => React.ReactNode;
     /** Inspect the listing or open its saved home; the action remains an independent target. */
@@ -134,11 +136,13 @@ export function HappierRegistryShelf<Item>(props: RegistryShelfProps<Item> & Rea
   );
   if (cards.length === 0 && !props.loading && !props.unavailable) return null;
   const lone = (props.perRow ?? SHELF_SIZE) === SHELF_SIZE && !props.showAll && cards.length === 1 ? cards[0]! : null;
+  const loneWhere = lone ? where(lone) : null;
   return (
     <props.host.Section
       title={props.title}
       {...(props.description ? { description: props.description } : {})}
       {...(props.count === undefined ? {} : { count: props.count })}
+      {...(props.titleAccessory === undefined ? {} : { titleAccessory: props.titleAccessory })}
       surface="none"
       {...(props.browseAll
         ? {
@@ -160,7 +164,7 @@ export function HappierRegistryShelf<Item>(props: RegistryShelfProps<Item> & Rea
             rowRole="catalogRow"
             testID={`${testID}.${projection.testID(lone)}.row`}
             title={projection.title(lone)}
-            subtitle={projection.description(lone) ?? where(lone) ?? undefined}
+            subtitle={projection.description(lone) ?? (typeof loneWhere === 'string' ? loneWhere : undefined)}
             icon={glyph?.(lone) ?? undefined}
             rightElement={action(lone)}
             showChevron={false}

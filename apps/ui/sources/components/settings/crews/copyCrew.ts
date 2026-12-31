@@ -29,6 +29,20 @@ export async function copyCrew(input: Readonly<{
     return body ? await createCrewEditorActions(action.execute).create(body, owner) : null;
 }
 
+/** Copies a Crew where the person said, opens the copy, or says why there is none. */
+export async function runCrewCopy({ onCopied, ...input }: Parameters<typeof copyCrew>[0] & Readonly<{ onCopied: (crewId: string) => void }>): Promise<boolean> {
+    const copied = await copyCrew(input);
+    if (!copied) return false;
+    if (!copied.ok) return showCopyFailure(copied);
+    onCopied(copied.value.crewId);
+    return true;
+}
+
+function showCopyFailure(result: CrewActionFailure): false {
+    Modal.alert(t('common.error'), presentActionExecutionFailure(result, t('crews.loadFailed')).reason);
+    return false;
+}
+
 export function showCrewCopyTo(input: Readonly<{
     scope: ServerAccountScope;
     source: CrewArtifactV1 | Readonly<{ crewId: string }>;
@@ -36,24 +50,16 @@ export function showCrewCopyTo(input: Readonly<{
     anchor?: PopoverAnchor;
 }>) {
     const { scope, source, onCopied, anchor } = input;
-    const showFailure = (result: CrewActionFailure) => {
-        Modal.alert(t('common.error'), presentActionExecutionFailure(result, t('crews.loadFailed')).reason);
-        return false;
-    };
     return showArtifactCopyDestinationSheet({ scope, copy: async (owner, action) => {
         let crew: CrewArtifactV1;
         if ('crewId' in source) {
             const result = await createCrewEditorActions(action.execute).get(source.crewId);
             if (!action.isCurrent()) return false;
-            if (!result.ok) return showFailure(result);
+            if (!result.ok) return showCopyFailure(result);
             crew = result.value.crew;
         } else {
             crew = source;
         }
-        const copied = await copyCrew({ crew, scope, owner, action });
-        if (!copied) return false;
-        if (!copied.ok) return showFailure(copied);
-        onCopied(copied.value.crewId);
-        return true;
+        return await runCrewCopy({ crew, scope, owner, action, onCopied });
     } }, anchor);
 }

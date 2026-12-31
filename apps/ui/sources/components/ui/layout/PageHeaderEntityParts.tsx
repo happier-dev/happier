@@ -48,6 +48,8 @@ export type PageHeaderMenuAction = Readonly<{
     category?: string;
     /** The row's glyph. A menu shows its rows' glyphs only when every row has one (`PageHeaderMenu` decides). */
     icon?: IconName;
+    /** A row about somebody (a Team) shows their picture in the glyph's place. */
+    iconElement?: React.ReactNode;
     /** The row opens a chooser's sheet (a folded Machine chooser): it takes the menu's own "›", as a submenu row does. */
     opensChooser?: boolean;
 }>;
@@ -90,7 +92,7 @@ export const PageHeaderMenu = React.memo(function PageHeaderMenu(props: Readonly
         onOpenChange?.(open);
     }, [onOpenChange, open]);
     // One menu, one icon column: its rows show their glyphs only when every row has one.
-    const showsIcons = props.actions.length > 0 && props.actions.every((action) => action.icon !== undefined);
+    const showsIcons = props.actions.length > 0 && props.actions.every((action) => action.icon !== undefined || action.iconElement !== undefined);
     const toItem = React.useCallback((action: PageHeaderMenuAction): DropdownMenuItem => ({
         id: action.id,
         title: altHeld && action.alternateTitle !== undefined ? action.alternateTitle : action.title,
@@ -100,7 +102,8 @@ export const PageHeaderMenu = React.memo(function PageHeaderMenu(props: Readonly
         ...(action.subtitle ? { subtitle: action.subtitle } : {}),
         ...(action.category ? { category: action.category } : {}),
         ...(action.checked === undefined ? {} : { checked: action.checked }),
-        ...(showsIcons && action.icon ? { icon: <Icon name={action.icon} size={16} color={theme.colors.text.secondary} /> } : {}),
+        ...(showsIcons ? { icon: action.iconElement ?? (action.icon
+            ? <Icon name={action.icon} size={16} color={action.destructive ? theme.colors.state.danger.foreground : theme.colors.text.secondary} /> : undefined) } : {}),
         // The menu draws the check of a checked row.
         ...(action.loading
             ? { rightElement: <ActivitySpinner size="small" color={theme.colors.text.secondary} /> }

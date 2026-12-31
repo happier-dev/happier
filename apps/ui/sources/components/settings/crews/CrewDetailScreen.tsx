@@ -12,6 +12,7 @@ import { presentArtifactGone } from '@/components/artifacts/presentLockedArtifac
 import { prepareTeamArtifactDraft } from '@/components/artifacts/owner/prepareTeamArtifactDraft';
 import { teamSharedKindPath } from '@/components/settings/teams/teamsRoutes';
 import { showDocumentShareSheet } from '@/components/sharing/documents/showDocumentShareSheet';
+import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { PageHeader } from '@/components/ui/layout/PageHeader';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { RetainedPanelSurface } from '@/components/ui/panels/RetainedPanelSurface';
@@ -30,7 +31,7 @@ import { t } from '@/text';
 import { CrewEditor } from './CrewEditor';
 import { CREWS_COLLECTION_ROOT, crewRoute, crewSettingsHref } from './crewCollectionRoutes';
 import { readCrewOwnership } from './crewOwnerGroups';
-import { showCrewCopyTo } from './copyCrew';
+import { runCrewCopy, showCrewCopyTo } from './copyCrew';
 import { isCrewGone, type CrewEditorActions } from './crewEditorActions';
 import type { CrewRowSetupControl } from './CrewRosterRow';
 import { CrewRowSetupField } from './CrewRowSetupField';
@@ -64,6 +65,7 @@ function ScopedCrewDetail({ api, scope, binding, execute, crewId, crewDraftId, f
     onStart: (crewId: string) => void;
 }>) {
     const router = useRouter();
+    const copyAction = useMountedActionExecution(scope);
     const roles = useRoleCatalog(serverId, binding ?? undefined, !serverId || binding !== null);
     const { usesFocusedSettings, settings } = useScopedAccountSettingsValues(scope, ['workDepthLimit'], { requireAccepted: true });
     const depthRead = useScopedAccountSettingObservation(!usesFocusedSettings && settings === null ? binding : null, 'workDepthLimit');
@@ -119,10 +121,11 @@ function ScopedCrewDetail({ api, scope, binding, execute, crewId, crewDraftId, f
                 addCreatedRoles(scope, [{ roleId: RoleActionOutputSchemasV1['roles.create'].parse(result.result).roleId, role }]);
             }
             return result;
-        }} onStart={onStart} onCopy={scope ? (crew, intent) => showCrewCopyTo({
-            scope, source: crew, anchor: intent?.anchor,
-            onCopied: id => router.replace(crewSettingsHref(crewRoute(id), serverId)),
-        }) : undefined} onShare={scope ? (artifactId, crew) => showDocumentShareSheet({
+        }} onStart={onStart} onCopy={scope ? (crew, to) => {
+            const onCopied = (id: string) => router.replace(crewSettingsHref(crewRoute(id), serverId));
+            if (to.kind === 'owner') return runCrewCopy({ crew, scope, owner: to.owner, action: copyAction, onCopied });
+            showCrewCopyTo({ scope, source: crew, anchor: to.anchor, onCopied });
+        } : undefined} onShare={scope ? (artifactId, crew) => showDocumentShareSheet({
             scope, artifactId, kind: 'crew.v1', kindLabel: t('crews.crew'),
             name: crew.name, description: crew.description, linkPath: crewRoute(artifactId),
         }) : undefined} resolveOpenRole={roleId => roles.entries.some(entry => entry.roleId === roleId)

@@ -14,8 +14,9 @@ type CrewMarkProps = Readonly<{
   /** The resolved display mark ids in roster order, with the lead first when known. */
   agentIds: readonly (string | null)[];
   size: number;
-  /** The card and page head have room for the full stack. Lists use the default icon slot. `cluster`: up to four in a square. */
-  presentation?: 'slot' | 'stack' | 'cluster';
+  /** The card and page head have room for the full stack. Lists use the default icon slot. `cluster`: up to four in a square. `line`: its
+   *  different Agents side by side before the names in it, whatever glyph the Crew has. */
+  presentation?: 'slot' | 'stack' | 'cluster' | 'line';
   color?: string;
   testID?: string;
 }>;
@@ -37,6 +38,12 @@ function selectMarkIds(agentIds: CrewMarkProps['agentIds'], count: number): Crew
 
 /** A Crew's chosen glyph or its agents' marks, in the same leading box as an Agent or icon. */
 export function CrewMark({ icon, agentIds, size, presentation = 'slot', color, testID }: CrewMarkProps) {
+  if (presentation === 'line') {
+    const known = [...new Set(agentIds)].filter(agentId => agentId !== null).slice(0, 3);
+    return known.length === 0 ? null : <View testID={testID} aria-hidden style={styles.line}>
+      {known.map(agentId => <AgentIcon key={agentId} agentId={agentId} size={size} color={color} />)}
+    </View>;
+  }
   // Agents nobody can name yet say nothing; one crew glyph does.
   if (icon || agentIds.every(agentId => agentId === null)) {
     return <Icon name={icon ? resolvePluginUiIconName(icon) : 'users'} size={size} color={color} testID={testID} />;
@@ -91,6 +98,7 @@ const styles = StyleSheet.create((theme) => ({
   top: { position: 'absolute', top: 0, start: 0 },
   bottom: { position: 'absolute', bottom: 0, end: 0 },
   stack: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s4 },
+  line: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s4, flexShrink: 0 },
   disc: { alignItems: 'center', justifyContent: 'center', backgroundColor: theme.colors.surface.base },
   clusterDisc: { position: 'absolute', borderWidth: 1, borderColor: theme.colors.border.default },
   overflow: { color: theme.colors.text.secondary, fontVariant: ['tabular-nums'] },

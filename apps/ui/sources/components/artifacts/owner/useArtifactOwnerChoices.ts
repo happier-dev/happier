@@ -22,6 +22,12 @@ export function readSoleArtifactOwnerChoice(scope: ServerAccountScope) {
     return teams && !teams.some(canCreateTeamOwnedArtifact) ? personalChoice() : null;
 }
 
+/** The Teams this person can create for, without asking the Home. `null`: the directory isn't fully known here. */
+export function readArtifactTeamOwnerChoices(scope: ServerAccountScope) {
+    return readCompleteActiveMemberTeamsDirectory(scope)?.filter(canCreateTeamOwnedArtifact)
+        .map(team => ({ id: team.id, title: team.name, logo: team.logo })) ?? null;
+}
+
 export function useArtifactOwnerChoices(serverId: string | null, enabled: boolean) {
     const serverIds = React.useMemo(() => serverId ? [serverId] : [], [serverId]);
     const directory = useTeamsDirectory({ serverIds, enabled: enabled && serverId !== null });

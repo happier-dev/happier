@@ -318,7 +318,7 @@ it('says who is in each crew under its name, and in a starter before it is yours
         .some(node => node.props.subtitle === 'Builder, Writer, Scout +1')).toBe(true);
 });
 
-it('draws the Agent a listed crew starts on from its presets, on the home and the rail', async () => {
+it('draws the Agent a listed crew starts on from its presets, on its home card’s mark and foot and in the rail', async () => {
     const preset = (id: string, preferredAgentTargetKey?: string) => LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id, name: id,
         createdAt: 1, updatedAt: 1, ...(preferredAgentTargetKey ? { preferredAgentTargetKey } : {}) });
     const setup = (presetId: string) => ({ kind: 'preset' as const, presetId, presetName: presetId });
@@ -329,7 +329,7 @@ it('draws the Agent a listed crew starts on from its presets, on the home and th
     await measureMountedCollections(screen);
     await vi.waitFor(() => {
         const marks = screen.findAllByType(CrewMark).filter(mark => mark.props.agentIds.length === 2 && mark.props.agentIds.includes('codex'));
-        expect(marks.map(mark => mark.props.agentIds)).toEqual([['codex', 'codex'], ['codex', 'codex']]);
+        expect(marks.map(mark => mark.props.agentIds)).toEqual([['codex', 'codex'], ['codex', 'codex'], ['codex', 'codex']]);
     });
 });
 

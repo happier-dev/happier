@@ -40,7 +40,7 @@ function useCrewCopyRoster(copy: PortableCrewV1, loadInventory = true) {
 
 /** Fits any leading slot; a card, with room beside its title, asks for the full stack. */
 export function CrewCopyMark({ copy, size, presentation }: Readonly<{
-    copy: PortableCrewV1; size: number; presentation?: 'slot' | 'stack';
+    copy: PortableCrewV1; size: number; presentation?: 'slot' | 'stack' | 'line';
 }>) {
     // The preview glyph uses known Agents. The opened Crew owns its inventory demand.
     const { rows, agentIdForRow } = useCrewCopyRoster(copy, false);

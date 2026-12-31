@@ -1,4 +1,6 @@
 import * as React from 'react';
+import { View } from 'react-native';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierCollectionListMark, joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 
 import { CrewMark } from '@/agents/presentation/CrewMark';
@@ -10,7 +12,7 @@ import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { RegistryShelf, type RegistryShelfProjection } from '@/components/capabilities/add/RegistryShelf';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
-import { Icon } from '@/components/ui/icons/Icon';
+import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { PageHeader } from '@/components/ui/layout/PageHeader';
 import { ItemAddRow } from '@/components/ui/lists/ItemAddRow';
 import { ItemList } from '@/components/ui/lists/ItemList';
@@ -18,6 +20,7 @@ import { useCollectionDraftTitle } from '@/components/ui/lists/collection/Collec
 import { COLLECTION_LIST_SEARCH_THRESHOLD, CollectionDraftRow, CollectionList, CollectionListGroupLabel, CollectionNavigationRow, CollectionRows } from '@/components/ui/lists/collection/CollectionList';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
 
@@ -93,7 +96,7 @@ export function CrewSettingsHome() {
             title={t('crews.emptyTitle')} subtitle={t('crews.homeDescription')}
             primaryAction={{ label: t('crews.newCrew'), testID: 'settings.crews.empty.new', onPress: add }}
             secondaryAction={{ label: t('crews.describe'), testID: 'settings.crews.empty.describe', onPress: describe }} /> :
-            <PageHeader title={t('crews.title')} description={t('crews.homeDescription')} alwaysShowTitle
+            <PageHeader title={t('crews.title')} description={t('crews.homeDescription')} alwaysShowTitle actionsPlacement="page"
                 actions={<CrewDescribeAction onNew={add} />}
                 primaryAction={{ testID: 'settings.crews.new', title: t('crews.newCrew'), onPress: add }} />}
         {failure || catalog.pending && catalog.items.length === 0 ? <SurfaceStateCard testID="settings.crews.state"
@@ -104,7 +107,8 @@ export function CrewSettingsHome() {
         {phone ? <CrewGroupRows groups={groups} markId={catalog.markId} roster={item => leadProblem(item) ?? roster(item)} testID="settings.crews.row" page onOpen={open} onCopy={copy} />
             : groups.map(group => <RegistryShelf key={group.key} testID={`settings.crews.group.${group.key}`} title={group.title}
             count={group.items.length} items={group.key === 'yours' && !allYours ? group.items.slice(0, YOURS_SHOWN) : group.items} projection={projection} glyph={glyph} loading={false}
-            where={item => describeCrewRow(item, group.key, roster(item)) || null} action={startControl} onOpen={open} columnTitle={t('crews.title')} showAll
+            where={item => <CrewCardRoster names={describeCrewRow(item, group.key, roster(item))}
+                marks={<CrewMark agentIds={crewMarkAgentIds(item, catalog.markId)} size={ICON_SIZE.xs} presentation="line" />} />} action={startControl} onOpen={open} columnTitle={t('crews.title')} showAll
             browseAll={group.key === 'yours' && !allYours && group.items.length > YOURS_SHOWN ? {
                 label: t('crews.showAllCrews', { count: group.items.length }), onPress: () => setAllYours(true),
             } : undefined} />)}
@@ -112,7 +116,7 @@ export function CrewSettingsHome() {
             id => router.push(crewSettingsHref(crewRoute(id), catalog.serverId))) : null}
         {catalog.cursor ? <ItemAddRow testID="settings.crews.more" title={t('crews.more')} onPress={() => { void catalog.more(); }} /> : null}
         {binding && phone ? <>
-            <CollectionListGroupLabel title={t('crews.fromHappier')} />
+            <CollectionListGroupLabel title={t('crews.fromHappier')} titleAccessory={<FromHappierSeal />} />
             <CollectionRows>
                 {starters.map(starter => <CollectionNavigationRow key={starter.id} surface="page" selected={false}
                     testID={`settings.crews.starter.${starter.id}`} title={starter.title}
@@ -128,12 +132,30 @@ export function CrewSettingsHome() {
             description={t('crews.startersDescription')} count={starters.length}
             items={starters} projection={starterProjection} loading={false}
             glyph={({ copy }) => <CrewCopyMark copy={copy} size={22} presentation="stack" />}
-            where={starter => starterRosters.get(starter.id) ?? null} onOpen={makeOwn} columnTitle={t('crews.title')} showAll
+            titleAccessory={<FromHappierSeal />}
+            where={starter => <CrewCardRoster names={starterRosters.get(starter.id)}
+                marks={<CrewCopyMark copy={starter.copy} size={ICON_SIZE.xs} presentation="line" />} />} onOpen={makeOwn} columnTitle={t('crews.title')} showAll
             action={starter => <RoundButton testID={`settings.crews.starter.${starter.id}.own`} size="small"
                 display="secondary" title={t('crews.makeMyOwn')} onPress={() => makeOwn(starter)} />}
             browseAll={browse ? { label: t('crews.browseStore'), onPress: browse } : undefined} /> : null}
     </ItemList>;
 }
+
+/** A card's last line: the Agents it runs on, then who is in it (lab crewsHome:few). */
+function CrewCardRoster({ marks, names }: Readonly<{ marks: React.ReactNode; names?: string }>) {
+    return names ? <View style={styles.roster}>{marks}<Text variant="meta" numberOfLines={1} style={styles.names}>{names}</Text></View> : null;
+}
+
+/** Happier made these. The heading beside it says so in words. */
+function FromHappierSeal() {
+    const { theme } = useUnistyles();
+    return <View aria-hidden><Icon name="seal-check" weight="fill" size={ICON_SIZE.xs} color={theme.colors.accent.blue} /></View>;
+}
+
+const styles = StyleSheet.create(theme => ({
+    roster: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s6, minWidth: 0, flexShrink: 1 },
+    names: { flexShrink: 1, minWidth: 0, color: theme.colors.text.secondary },
+}));
 
 function renderLockedCrewRows(catalog: NonNullable<ReturnType<typeof useCrewSettingsCollection>>, testID: string,
     selectedId: string | null, onOpen: (crewId: string) => void) {

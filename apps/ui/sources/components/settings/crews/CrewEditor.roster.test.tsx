@@ -216,7 +216,7 @@ it('edits an open row\u2019s name where it stands, once, and closes by its own c
     expect(heading().title).toBe('Builder');
 });
 
-it.each(['phone', 'tablet'] as const)('gives an open row\u2019s name the line on a %s before its Agent', async (type) => {
+it.each(['phone', 'tablet'] as const)('gives an open row\u2019s name the line on a %s and leaves its Agent to the Setup below', async (type) => {
     device.type = type;
     const view = await renderScreen(<CrewEditor api={{ create: vi.fn(), update: vi.fn(), remove: vi.fn(), get: vi.fn() }} roleEntries={ROLES} rolesStatus="ready" depthLimit={4}
         onCreated={() => {}} onClose={() => {}} engineLabelForRow={() => 'QA Scripted Stand-in'}
@@ -224,10 +224,9 @@ it.each(['phone', 'tablet'] as const)('gives an open row\u2019s name the line on
             crew: { ...valid, lead: { rowId: 'lead', as: 'session', roleId: 'orchestrator', job: 'Plan the change' }, members: [] } }} />);
     await view.pressByTestIdAsync('crew.row.lead');
     const heading = view.findAllByType(Item).find(item => item.props.testID === 'crew.row.lead')!.props;
-    // On a phone the Agent reads under the name; a wide row keeps it at the line's end.
-    expect([heading.subtitle, heading.detail]).toEqual(type === 'phone' ? ['QA Scripted Stand-in', undefined] : [undefined, 'QA Scripted Stand-in']);
-    // Without a name of its own the Role's stands there as one line of text, not as a field that can scroll.
-    expect(view.findHostByTestId('crew.row.lead.label-resting')?.props).toMatchObject({ numberOfLines: 1, children: 'Orchestrator' });
+    expect([heading.subtitle, heading.detail, heading.titleMeta]).toEqual([undefined, undefined, undefined]);
+    // Without a name of its own the Role's stands in the empty field.
+    expect(view.findHostByTestId('crew.row.lead.label')?.props).toMatchObject({ placeholder: 'Orchestrator', value: '' });
 });
 
 it('says a refused save in plain words and tries it again', async () => {
@@ -315,16 +314,23 @@ it('lets a reader who may only view read a row, with no fields to type in', asyn
     expect(view.findAll(node => typeof node.props.onChangeText === 'function')).toEqual([]);
 });
 
-it('offers Share beside Start session to the owner, and not in the ⋯ menu', async () => {
+it('offers the owner its copies, Duplicate and Share in the ⋯ menu, Delete last and apart', async () => {
     const onShare = vi.fn();
+    const onCopy = vi.fn();
     const api = { create: vi.fn(), update: vi.fn(), remove: vi.fn(), get: vi.fn() };
     const view = await renderScreen(<CrewEditor api={api} roleEntries={[]} rolesStatus="ready" depthLimit={4} onCreated={() => {}} onClose={() => {}}
-        onStart={() => {}} onShare={onShare}
+        onStart={() => {}} onShare={onShare} onCopy={onCopy}
         initial={{ crew, saved: { crewId: 'release', revision: { headerVersion: 1, bodyVersion: 1 }, access: 'owner' } }} />);
-    await view.pressByTestIdAsync('crew.share');
+    const menu = view.findByType(PageHeader).props.menu as React.ReactElement<{
+        actions: readonly { id: string; category?: string; onSelect: () => void }[] }>;
+    const { actions } = menu.props;
+    // The person's Teams aren't known here, so the copy asks where it goes.
+    expect(actions.map(action => action.id)).toEqual(['copyTo', 'duplicate', 'share', 'delete']);
+    expect(actions[3]!.category).not.toBe(actions[2]!.category);
+    actions[2]!.onSelect();
     expect(onShare).toHaveBeenCalledWith('release', crew);
-    const menu = view.findByType(PageHeader).props.menu as React.ReactElement<{ actions: readonly { id: string }[] }>;
-    expect(menu.props.actions.map(action => action.id)).toEqual(['delete']);
+    actions[1]!.onSelect();
+    expect(onCopy).toHaveBeenCalledWith(crew, { kind: 'owner', owner: undefined });
 });
 
 it('adds a row by who does it, and asks for a name only when that Role is already in the crew', async () => {

@@ -1120,6 +1120,8 @@ export function HappierCollectionListGroupLabel(props: Readonly<{
   level?: 'subgroup';
   /** An identity mark before the title (the brand the rows share). */
   mark?: ReactNode;
+  /** An inline mark after a plain label's title (whose the rows are). */
+  titleAccessory?: ReactNode;
   /** One short state at the label's end, spoken once for every row it concerns. */
   trailing?: ReactNode;
   /**
@@ -1306,6 +1308,7 @@ export function HappierCollectionListGroupLabel(props: Readonly<{
       <View style={groupLabelLeadStyle}>
         {props.mark !== undefined ? <View style={groupLabelMarkStyle}>{props.mark}</View> : null}
         <Text role={pageSection ? 'groupHeading' : titleRole} numberOfLines={1}>{props.title}</Text>
+        {props.titleAccessory}
         {detail}
         {/* One group-label anatomy (owner 2026-11-17): the count sits beside its title ("Your machines 4"), as a
             disclosure's does with its chevron ("Needs you 17 ⌄"); a page section's sheet and a menu keep it at rest. */}

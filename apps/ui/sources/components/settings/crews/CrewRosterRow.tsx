@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { Platform, View } from 'react-native';
-import { HAPPIER_DRAG_GRIP_METRICS, HAPPIER_PAGE_METRICS, HappierFieldRow, HappierRoleMark, happierPageTextMetrics, joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_DRAG_GRIP_METRICS, HAPPIER_PAGE_METRICS, HappierFieldRow, HappierRoleMark, joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { AiLaunchProfile } from '@happier-dev/protocol/profiles/read';
 import { readRoleInlineInstructionsV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
@@ -8,7 +8,9 @@ import type { RoleEngineV1 } from '@happier-dev/protocol/prompts/roles/roleArtif
 import type { CrewArtifactV1, CrewRowV1 } from '@happier-dev/protocol/sessions';
 
 import { AgentGlyphSlotMark } from '@/agents/registry/AgentIcon';
+import { STORE_KIND_GLYPHS } from '@/components/store/catalog/StoreItemMark';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
+import type { IconName } from '@/components/ui/icons/iconRegistry.generated';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { ValueFieldSelect } from '@/components/ui/forms/ValueFieldSelect';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
@@ -17,10 +19,9 @@ import { EntityDragGripTrigger, type EntityDragGripKeyEvent } from '@/components
 import { Item, ItemTitleQualifier } from '@/components/ui/lists/Item';
 import { RowActionRevealSlot } from '@/components/ui/lists/RowActionRevealSlot';
 import { ItemAddRow } from '@/components/ui/lists/ItemAddRow';
-import { InlineTextField } from '@/components/ui/text/InlineTextField';
 import { Text } from '@/components/ui/text/Text';
+import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { useCommitOnBlurDraft, type CommitOnBlurDraft, type RegisterCommitOnBlurDraft } from '@/components/ui/forms/useCommitOnBlurDraft';
-import { Typography } from '@/constants/Typography';
 import { crewRoleProblemText, crewRowOwnSetupLabel, crewRowSetupLabel, crewRowTitle } from './crewRowPresentation';
 import { listRolesByOrigin } from '@/components/roles/catalog/roleOrigins';
 import { roleDisplayName, type RoleCatalogEntry } from '@/sync/domains/roles/roleCatalog';
@@ -193,6 +194,7 @@ export function CrewRosterRow(props: Readonly<{
         : props.setupProblem ? { testID: `${id}.setupProblem`, fix: t('crews.chooseSetup'),
             text: notShared && props.setupProblem.kind === 'gone' ? t(lead ? 'crews.leadNotShared' : 'crews.memberNotShared')
                 : crewSetupProblemText(props.setupProblem, row, lead) } : null;
+    const menuGlyph = (name: IconName, color: string = theme.colors.text.secondary) => <Icon name={name} size={ICON_SIZE.sm} color={color} />;
     const roleField = open ? <View style={styles.field}>
         <Text variant="label">{t('crews.role')}</Text>
         {editable ? <ValueFieldSelect testID={`${id}.role`} label={t('crews.role')} fill
@@ -232,8 +234,8 @@ export function CrewRosterRow(props: Readonly<{
     return <View style={open ? styles.openCard : undefined}>
         <View ref={drag.setHostRef} onLayout={drag.onLayout} onPointerEnter={() => setHovered(true)} onPointerLeave={() => setHovered(false)}>
         <Item testID={id} subtitle={open ? undefined : row.job || undefined}
-            // On a phone the name being edited keeps the line; the Agent reads under it.
-            {...(showsTitleField ? { ...(phone ? { subtitle: facts } : { detail: facts }), title: <CrewRowTitleField testID={`${id}.label`} value={row.label ?? ''} qualifier={qualifier}
+            // Open, the name is a field and the Setup below says what the row runs on (lab crewPage:open).
+            {...(showsTitleField ? { title: <CrewRowTitleField testID={`${id}.label`} value={row.label ?? ''} qualifier={qualifier}
                 placeholder={props.roleProblem === 'gone' ? t('crews.rowName') : role ? roleDisplayName(role.role) : title}
                 offline={props.offline} registerDraft={registerDraft}
                 normalize={text => text.trim() || (row.roleId ? '' : row.label ?? '')}
@@ -255,21 +257,22 @@ export function CrewRosterRow(props: Readonly<{
                     controlRef={drag.webPointer ? drag.dragRef : undefined} revealed={phone || hovered || open || active} />
                     // The lead never moves; its line keeps the grip's room so every row's text ends on one edge.
                     : <View style={styles.gripRoom} />}
-                <DropdownMenu open={menu} onOpenChange={setMenu} matchTriggerWidth={false} items={[
-                    ...(drag.open ? [{ id: 'move', title: move }] : []),
+                {/* Groups with a line between them and one icon column (lab crewPage:menu). */}
+                <DropdownMenu open={menu} onOpenChange={setMenu} matchTriggerWidth={false} showCategoryTitles={false} separateCategories items={[
                     ...(canNest ? [
-                        { id: 'add-session', title: t('crews.addSessionUnder', { name: title }) },
-                        { id: 'add-subagent', title: t('crews.addSubagentUnder', { name: title }) },
+                        { id: 'add-session', category: 'add', icon: menuGlyph('plus'), title: t('crews.addSessionUnder', { name: title }) },
+                        { id: 'add-subagent', category: 'add', icon: menuGlyph('git-branch'), title: t('crews.addSubagentUnder', { name: title }) },
                     ] : []),
-                    ...(row.setup?.kind === 'custom' ? [{ id: 'save-preset', title: t('crews.saveAsPreset') }] : []),
+                    ...(drag.open ? [{ id: 'move', category: 'move', icon: menuGlyph('arrow-elbow-down-right'), title: move, subtitle: t('crews.moveHint') }] : []),
+                    ...(row.setup?.kind === 'custom' ? [{ id: 'save-preset', category: 'save', icon: menuGlyph('sliders-horizontal'), title: t('crews.saveAsPreset') }] : []),
                     ...(props.onSaveRole ? [{
-                        id: 'save-role',
+                        id: 'save-role', category: 'save', icon: menuGlyph(STORE_KIND_GLYPHS.role),
                         title: t('crews.saveRole'),
                         subtitle: menu && projectCrewRowRoleModel(row) === null ? t('crews.saveRoleModelOmitted') : undefined,
                     }] : []),
-                    ...(props.onCopyRole ? [{ id: 'copy-role', title: t('crews.copyRole') }] : []),
-                    ...(canNest && hasChildren && props.onSaveBranch ? [{ id: 'branch', title: t('crews.saveBranch') }] : []),
-                    { id: 'delete', title: t('common.delete'), destructive: true },
+                    ...(props.onCopyRole ? [{ id: 'copy-role', category: 'save', icon: menuGlyph('copy'), title: t('crews.copyRole') }] : []),
+                    ...(canNest && hasChildren && props.onSaveBranch ? [{ id: 'branch', category: 'save', icon: menuGlyph('users'), title: t('crews.saveBranch') }] : []),
+                    { id: 'delete', category: 'delete', icon: menuGlyph('trash', theme.colors.state.danger.foreground), title: t('crews.removeFromCrew'), destructive: true },
                 ]} onSelect={item => {
                     setMenu(false);
                     if (item === 'move') drag.open?.();
@@ -311,18 +314,16 @@ export function CrewRosterRow(props: Readonly<{
     </View>;
 }
 
-/** An open row's name, edited where it stands. Without one of its own it reads as its Role's. */
+/** An open row's name in its field. Without one of its own its Role's stands there. */
 function CrewRowTitleField(props: Readonly<{
     testID: string; value: string; placeholder: string; qualifier: string;
     offline: boolean; registerDraft: RegisterCommitOnBlurDraft;
     normalize: (text: string) => string; onCommit: (value: string, startedFrom: string) => Promise<boolean>;
 }>) {
-    const { theme } = useUnistyles();
     const { draft, onChangeText, onBlur } = useCommitOnBlurDraft(props);
     return <View style={styles.title}>
-        <InlineTextField placeholderTone="ink" restingLines={1}
-            style={{ ...Typography.default('medium'), ...happierPageTextMetrics('rowTitle'), color: theme.colors.text.primary }}
-            editor={{ testID: props.testID, value: draft, editable: !props.offline, placeholder: props.placeholder, accessibilityLabel: t('crews.rowName'), onChangeText, onCommit: onBlur }} />
+        <FieldTextInput testID={props.testID} value={draft} editable={!props.offline} placeholder={props.placeholder}
+            accessibilityLabel={t('crews.rowName')} onChangeText={onChangeText} onBlur={onBlur} style={styles.name} />
         {props.qualifier ? <ItemTitleQualifier whole>{props.qualifier}</ItemTitleQualifier> : null}
     </View>;
 }
@@ -345,7 +346,9 @@ const styles = StyleSheet.create(theme => ({
     after: { borderBottomWidth: 2, borderColor: theme.colors.border.default },
     inside: { borderWidth: 2, borderColor: theme.colors.border.default },
     openCard: { backgroundColor: theme.colors.surface.inset, borderRadius: theme.borderRadius.md },
-    title: { flexDirection: 'row', alignItems: 'baseline', gap: theme.space.s8, minWidth: 0 },
+    title: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8, minWidth: 0 },
+    // Room for a name, never the whole line (lab crewPage:open).
+    name: { flexGrow: 0, flexShrink: 1, width: 180 },
     gripRoom: { width: HAPPIER_DRAG_GRIP_METRICS.pointer.box },
     rowActions: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s4 },
     // The mark stays beside the first line; only the text and its action wrap.

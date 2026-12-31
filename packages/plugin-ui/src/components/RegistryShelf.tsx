@@ -20,8 +20,9 @@ import { HappierText } from '../presentation/text/Text.js';
 import { usePluginTheme, usePluginTranslation } from './PluginUiProvider.js';
 
 export type { RegistryShelfProjection, RegistryShelfUnavailable } from '../presentation/capabilities/RegistryShelf.js';
-/** A plugin's shelf: the section count is drawn only by the core host's section today, so it is not offered here. */
-export type RegistryShelfProps<Item> = Omit<HostedRegistryShelfProps<Item>, 'count'>;
+/** A plugin's shelf: the section count and title mark are drawn only by the core host's section today, so they are not offered here. */
+export type RegistryShelfProps<Item> = Omit<HostedRegistryShelfProps<Item>, 'count' | 'titleAccessory' | 'where'>
+  & Readonly<{ where: (card: Item) => string | null }>;
 export type { RegistryShelfAddControlProps, RegistryShelfAddState } from '../presentation/capabilities/RegistryShelfAddControl.js';
 export type { RegistrySourceFailure, RegistrySourcesUnavailableProps } from '../presentation/capabilities/RegistrySourcesUnavailable.js';
 
