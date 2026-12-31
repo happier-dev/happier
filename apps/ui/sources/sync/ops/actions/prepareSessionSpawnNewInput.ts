@@ -1,7 +1,7 @@
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { readSessionSpawnConfigurationSource } from '@happier-dev/protocol/actions/executor/sessionSpawn';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { loadManagedSessionDefaultsContextV1, type ManagedSessionDefaultsContextLoaderV1 } from '@happier-dev/protocol/projects/loadManagedSessionDefaultsContextV1';
+import { loadManagedSessionDefaultsContextV1, readWorkspaceProjectLocalCheckoutV1, type ManagedSessionDefaultsContextLoaderV1 } from '@happier-dev/protocol/projects/loadManagedSessionDefaultsContextV1';
 import { buildManagedSessionDefaultsContext, resolveManagedSessionDefaults } from '@happier-dev/protocol/teams/managedDefaults';
 import { projectDefaultSubagentsListV1 } from '@happier-dev/protocol/sessions/crews/openCrewStartDocumentsV1';
 import type { QualifiedProjectKeyV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
@@ -13,6 +13,7 @@ import { isManagedPresetAcquireInputV1, type ManagedAcquireInputV1 } from '@happ
 import type { ManagedControllerAccessV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { SessionSpawnNewMachineActionInputV2Schema, admitSessionSpawnNewActionInputV2, captureSessionSpawnMultiProviderPoolV1, projectSessionSpawnNewActionInputV2,
     type SessionSpawnNewInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import { readAccountLocalCheckoutChoiceV1, readProjectLocalCheckoutChoiceV1 } from '@happier-dev/protocol/sessions/creation/resolveSessionStartV1';
 import { prepareSessionSpawnStartV1, readSessionStartSetupConnectedAccountsV1 } from '@happier-dev/protocol/sessions/creation/projectSessionSpawnStartV1';
 import type { SessionStartConnectedAccountLayersV1, SessionStartConnectedServiceFactsV1, SessionStartConnectedServiceOverridesV1 } from '@happier-dev/protocol/sessions/creation/sessionStartConnectedServicesV1';
 import { readOrganizationPolicy } from '@/sync/domains/organizationPolicy/organizationPolicy';
@@ -54,13 +55,14 @@ export function createUiPrepareSessionSpawnNewInput(ports: PreparationPorts): No
         const [settings, rawSettings] = captured || retained ? [null, undefined] : await Promise.all([
             ports.readSettings(), ports.readRawSettings?.(),
         ]);
-        const loaded = captured ?? (retained ? { context: buildManagedSessionDefaultsContext({}), unavailableDefaults: undefined }
+        const loader = retained || (captured && !request.fixCheckout) ? undefined : ports.createLoader(context);
+        const loaded = captured ?? (!loader ? { context: buildManagedSessionDefaultsContext({}), unavailableDefaults: undefined }
             : await loadManagedSessionDefaultsContextV1({ ...request.projectContext, primaryTeamId: request.primaryTeamId,
                 sharedTeamIds: [...new Set(request.initialAccess?.grants.flatMap(({ subject }) =>
                     subject.kind === 'account' ? [] : [subject.teamId]))],
                 memberDefaults: settings ? projectAccountManagedSessionDefaults(settings, rawSettings) : undefined,
                 policyDefaults: getOrganizationPolicySessionDefaults(readOrganizationPolicy()),
-            }, ports.createLoader(context)));
+            }, loader));
         const projectStart = retained || (captured && context.externalActionExecutionAuthorization)
             ? undefined : await openProjectStart?.(loaded.context);
         const input = projectStart?.input ?? request;
@@ -142,7 +144,15 @@ export function createUiPrepareSessionSpawnNewInput(ports: PreparationPorts): No
         const setupConnectedServiceFacts = choices === undefined ? undefined
             : ports.readSetupConnectedServiceFacts ? await ports.readSetupConnectedServiceFacts(choices, agentTarget, executionTarget, context, input)
                 : unavailable('connected_services_unavailable');
+        const savedProjectCheckout = input.fixCheckout && input.directory?.kind === 'path'
+            ? await readWorkspaceProjectLocalCheckoutV1({ ...executionTarget, checkoutRootPath: input.directory.path }, loader)
+            : undefined;
+        context.signal?.throwIfAborted();
         const complete = (modelSelection?: SessionModelSelection) => selected.complete({
+            ...(input.fixCheckout ? {
+                projectCheckout: savedProjectCheckout === null ? null : readProjectLocalCheckoutChoiceV1(savedProjectCheckout),
+                accountCheckout: settings ? readAccountLocalCheckoutChoiceV1(settings.newSessionDefaultCheckoutModeV1) : null,
+            } : {}),
             ...(modelSelection ? { modelSelection } : {}),
             setupConnectedServiceFacts,
             selectedTarget: target, accountTarget: target,

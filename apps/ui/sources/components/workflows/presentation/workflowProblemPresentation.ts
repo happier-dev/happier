@@ -46,9 +46,9 @@ import { discussionFailureLabel } from '@/components/discussions/discussionFailu
 import { formatExactTurnAutomationError, readWorkflowAuthorizationProblemCopy } from '@/components/automations/automationErrorFormatting';
 import { ExternalActionHttpErrorSchema } from '@happier-dev/protocol/actions/externalActionHttpError';
 import { ExecutionRunStartFailureDetailsV1Schema } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { presentMissingPresetSecret, presentSavedCheckoutRefusal } from '@/sync/ops/actions/sessionSpawnFailurePresentation';
 import { ReviewReviewerOutcomeV1Schema } from '@happier-dev/protocol/reviews/reviewPublicationEvidence';
 import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
-import { presentMissingPresetSecret } from '@/sync/ops/actions/sessionSpawnFailurePresentation';
 import { presentSessionStartupFailureCause } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { isActionApprovalDeclinedErrorCode, isActionExecuteFailure, isActionTurnedOffErrorCode, SAVED_CONTENT_AUTHORSHIP_REQUIRED } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { formatApprovalDecisionFailureLabel } from '@/components/approvals/approvalStatusLabel';
@@ -908,6 +908,10 @@ export function describeKnownWorkflowRunFailure(
     if (otherPersonRefusal) return { ...present(null, GENERIC_RUN_FAILURE), message: otherPersonRefusal };
     const signInRefusal = describeWorkflowStepSignInRefusal(code, recordedMessage);
     if (signInRefusal) return { ...present(null, GENERIC_RUN_FAILURE), message: signInRefusal };
+    // A start by itself found no Agent to work with.
+    if (code === 'selectionRequired') return present(null, { ...GENERIC_RUN_FAILURE, messageKey: 'workflows.problem.preExecution.engineUnavailable' });
+    const checkoutRefusal = presentSavedCheckoutRefusal(code);
+    if (checkoutRefusal) return { ...present(null, GENERIC_RUN_FAILURE), message: checkoutRefusal };
     const workspaceProblem = describeWorkflowWorkspaceProblem(code);
     if (workspaceProblem) return workspaceProblem;
     if (code === 'machine_isolation_sandbox_unavailable') return {

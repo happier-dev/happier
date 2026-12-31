@@ -292,6 +292,8 @@ export const SessionSpawnNewActionInputV2BaseSchema = lazyZodSchema(() => z.stri
   ])),
   connectedServicesAuthIntent: z.optional(ConnectedServicesLaunchAuthIntentV1Schema),
   useOwnAccountForPurpose: z.optional(QualifiedConnectedAccountPurposeV1Schema),
+  // Only the two repository Fix entry points supply this intent. The start owner consumes it.
+  fixCheckout: z.optional(z.enum(['unattended', 'pressed'])),
   organizationPlacement: z.optional(SessionSectionPlacementV1Schema),
 }));
 export const SessionSpawnNewMachineActionInputV2Schema: typeof SessionSpawnNewActionInputV2BaseSchema = lazyZodSchema(() => SessionSpawnNewActionInputV2BaseSchema.check(
@@ -460,7 +462,7 @@ export function hasSessionSpawnFirstInputV1(input: FirstMessageTitleInput): bool
 function projectSessionSpawnNewActionSelectionV2(input: SessionSpawnNewActionAuthoringInputV2) {
   const { organizationPlacement, modelSelectionInput: _modelSelectionInput,
     connectedServicesAuthIntent: _connectedServicesAuthIntent, spokenModelName: _spokenModelName,
-    discussionPlacementFallback: _discussionPlacementFallback, ...selection } = applyFirstMessageTitle(input);
+    discussionPlacementFallback: _discussionPlacementFallback, fixCheckout: _fixCheckout, ...selection } = applyFirstMessageTitle(input);
   return { ...selection, ...(organizationPlacement ? { organizationPlacement: {
     folderId: organizationPlacement.sectionId, tagIds: organizationPlacement.tagIds,
   } } : {}) };
@@ -512,7 +514,7 @@ export function projectPresentSessionSpawnFirstInputCreationTagV1(input: unknown
   return creationKey ? deriveSessionCreationTagV1({ callerCreationNamespace: PRESENT_USER_SESSION_CREATION_NAMESPACE, creationKey }) : undefined;
 }
 
-export const SessionSpawnNewActionAgentAuthoringInputV2Schema = lazyZodSchema(() => z.partial(z.omit(SessionSpawnNewActionInputV2BaseSchema, { observeSessionCommit: true, isolationOverride: true, sideChatUiRouteV1: true, discussionPlacementFallback: true }), {
+export const SessionSpawnNewActionAgentAuthoringInputV2Schema = lazyZodSchema(() => z.partial(z.omit(SessionSpawnNewActionInputV2BaseSchema, { observeSessionCommit: true, isolationOverride: true, sideChatUiRouteV1: true, discussionPlacementFallback: true, fixCheckout: true }), {
   executionTarget: true,
   agentTarget: true,
 }).check(z.superRefine(refineSessionDirectoryIntentCheckoutV1), z.superRefine(refineDiscussionParticipantSpawn), z.superRefine(refineSessionPlacementSpawn), z.superRefine(refineCloudSessionSpawn)));

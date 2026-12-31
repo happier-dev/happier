@@ -328,7 +328,7 @@ describe('fresh native Session directory preflight', () => {
 });
 
 describe('repeated Session worktree starts', () => {
-  it.each(['named draft', 'saved Preset', 'named draft with a saved Preset'] as const)('keeps the checkout selected by %s across independent starts and replacement', async source => {
+  it.each(['named draft', 'saved Preset', 'named draft with a saved Preset', 'unattended Fix'] as const)('keeps the checkout selected by %s across independent starts and replacement', async source => {
     const root = await mkdtemp(join(tmpdir(), 'happier-repeat-worktree-'));
     const git = (...args: string[]) => runScmExecutable(root, 'git', args);
     const openMachine = () => {
@@ -348,9 +348,10 @@ describe('repeated Session worktree starts', () => {
     const admit = (creationKey: string) => {
       const admitted = projectSessionSpawnStartV1({
         agentTarget, directory, creationKey, executionTarget: { serverId: 'home', machineId: 'worktree-machine' },
-        ...(source !== 'saved Preset' ? { checkoutCreationDraft: draft } : {}),
+        ...(source === 'unattended Fix' ? { fixCheckout: 'unattended' } :
+          source === 'saved Preset' ? {} : { checkoutCreationDraft: draft }),
       }, {
-        ...(source !== 'named draft' ? { documents: { preset } } : {}),
+        ...(source === 'saved Preset' || source === 'named draft with a saved Preset' ? { documents: { preset } } : {}),
         managed: {}, routingFor: key => ({ key, target: agentTarget }),
       });
       if (!admitted.ok) throw new Error(JSON.stringify(admitted));
@@ -376,7 +377,7 @@ describe('repeated Session worktree starts', () => {
       git('commit', '-m', 'Initial revision');
       const firstRequest = admit('first-start');
       const first = await prepare(openMachine(), firstRequest);
-      const automatic = source === 'saved Preset';
+      const automatic = source === 'saved Preset' || source === 'unattended Fix';
       if (automatic) expect(first.branchName).toMatch(/-[a-f0-9]{8}$/);
       else expect(first).toMatchObject({
         branchName: 'fix-login', finalDirectory: join(root, '.dev', 'worktree', 'fix-login'), created: true,

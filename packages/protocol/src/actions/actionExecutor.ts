@@ -4070,6 +4070,10 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         ? undefined : deps.prepareSessionSpawnNewInput;
       try {
         const requested = readStartInput();
+        if ('fixCheckout' in requested && requested.fixCheckout && !prepare) {
+          return { ok: false as const, effectAttempted: false,
+            errorCode: 'session_checkout_choice_unavailable', error: 'session_checkout_choice_unavailable' };
+        }
         const input = startDocuments && workflowDefault
           ? resolveWorkflowAgentDefaultV1(requested, workflowDefault, startDocuments) : requested;
         if (!prepare && startDocuments) {

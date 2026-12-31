@@ -34,12 +34,12 @@ export const TriageNewSessionFailureV1Schema = defineProtocolObject({
 }, { policy: 'closed' });
 export type TriageNewSessionFailureV1 = ReturnType<typeof TriageNewSessionFailureV1Schema.parse>;
 
-/** Keep public diagnostic identifiers, never arbitrary error messages or details. */
+/** Keep public diagnostic identifiers and a validated source refusal. */
 export function projectTriageNewSessionFailureV1(error: unknown): TriageNewSessionFailureV1 | undefined {
     const generic = projectSessionInputLifecycleFailureV1(error);
     if (generic !== undefined) return generic;
     const source = TriageSourceFailureV1Schema.safeParse(error);
-    return source.success ? { codes: [source.data.code],
+    return source.success ? { codes: [source.data.code], source: source.data,
         ...(source.data.requestId === undefined ? {} : { requestId: source.data.requestId }) } : undefined;
 }
 

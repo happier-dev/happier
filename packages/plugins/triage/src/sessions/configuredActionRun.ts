@@ -30,7 +30,7 @@ import { projectTriageNewSessionDestinationV1 } from '../ui/header/newSessionDes
 import { mintTriageOpaqueIdV1 } from '../opaqueId.js';
 import { startEntrySession, resumeEntrySessionStart, type TriageEntrySessionStartResultV1, type TriageEntrySessionPendingPhaseV1 } from './entrySessionOrchestrator.js';
 import { materializationWorkspaceFacts, type TriageEntrySessionWorkspaceFactsV1, type TriagePrepareReviewWorkspaceOperationV1 } from './entrySessionWorkspace.js';
-import { readTriageRetainedEntrySessionFactsV1, type readTriageEntrySessionFactsV1 } from './readEntrySessionFacts.js';
+import { readTriageRetainedEntrySessionFactsV1, type TriageEntrySessionFactsV1 } from './readEntrySessionFacts.js';
 import type { TriageSessionActionInvokerV1, TriageSessionActionIdV1 } from './entrySessionOpen.js';
 import { TriageLinkEntryToSessionActionResultV1Schema, TRIAGE_LINK_ENTRY_TO_SESSION_ACTION_LOCAL_ID_V1 } from '../actions/sessionLinksProtocol.js';
 import { planTriageActionDeliveryV1, type TriageActionDeliveryPlanV1 } from './actionDelivery.js';
@@ -51,7 +51,8 @@ type HandoffHost = Omit<TriageConfiguredActionRunHostV1, 'context' | 'selectActi
         startEntrySessionWithAdmittedPrepare?(input: TriageStartEntrySessionInputV1,
             operation: TriagePrepareReviewWorkspaceOperationV1): Promise<TriageStartEntrySessionResultV1>;
     }>;
-type HandoffEntries = readonly NonNullable<Awaited<ReturnType<typeof readTriageEntrySessionFactsV1>>>[];
+type HandoffEntries = readonly TriageEntrySessionFactsV1[];
+type HandoffEntryRead = HandoffEntries | NonNullable<TriageHandoffRunConfiguredActionResultV1['failure']> | null;
 
 /** Convert evidence to data only. The attachment dispatch owner alone frames it. */
 function handoffForgeEvidence(input: TriageSessionHandoffInputV1,
@@ -86,7 +87,7 @@ function handoffForgeEvidence(input: TriageSessionHandoffInputV1,
 export async function runTriageConfiguredHandoffV1(
     host: HandoffHost,
     input: TriageSessionHandoffInputV1,
-    options: Readonly<{ entries: HandoffEntries | (() => Promise<HandoffEntries | null>); signal: AbortSignal; session?: ActionSessionAddressV1;
+    options: Readonly<{ entries: HandoffEntries | (() => Promise<HandoffEntryRead>); signal: AbortSignal; session?: ActionSessionAddressV1;
         resumeStart?: TriageConfiguredStartRecoveryV1; mintCreationKey?: () => string;
         taskTake?: TriageRunConfiguredActionInputV1['taskTake']; backgroundSend?: true }>,
 ): Promise<TriageHandoffRunConfiguredActionResultV1> {
@@ -212,7 +213,7 @@ export async function runTriageConfiguredHandoffV1(
         && retained?.state.configuredFixWatchBindingId === null
         && retained.state.uncertainPhase === 'send' && pending?.phase === 'openPending'
         ? { pending, facts: readTriageRetainedEntrySessionFactsV1(selected, [retained.state.input], null) } : undefined;
-    let entries: HandoffEntries | null;
+    let entries: HandoffEntryRead;
     try {
         entries = retainedDirectFix !== undefined
             ? retainedDirectFix.facts === null ? null : [{ ...retainedDirectFix.facts, workflowSubject: 'pullRequest' }]
@@ -223,6 +224,7 @@ export async function runTriageConfiguredHandoffV1(
     }
     if (options.signal.aborted) return finish({ kind: 'cancelled' }, options.resumeStart);
     if (entries === null) return unavailable('evidenceInvalid');
+    if ('codes' in entries) return finish({ kind: 'unavailable', reason: 'evidenceInvalid' }, options.resumeStart, entries);
 
     let configured: Awaited<ReturnType<typeof resolveTriageConfiguredActionForExecutionV1>>;
     try {
@@ -400,12 +402,14 @@ export async function runTriageConfiguredHandoffV1(
     // keeps its Agent unless the caller supplied an explicit Agent/profile.
     const preferredKey = input.sessionChoice.kind === 'existing' && input.agentChoice.kind === 'configured' ? undefined
         : input.agentChoice.kind === 'target' ? input.agentChoice.targetKey : references.profile?.preferredAgentTargetKey;
-    const investigationAgent = healthRead && (healthRead.kind === 'placement_choice_required'
+    // Nobody is there to choose, so a start by itself without a saved Agent takes the Account's own, or says that one is missing.
+    const unattended = options.backgroundSend === true && input.sessionChoice.kind !== 'existing';
+    const investigationAgent = unattended || healthRead && (healthRead.kind === 'placement_choice_required'
         || input.sessionChoice.kind !== 'existing' && (delivery === 'send' || preferredKey !== undefined))
         ? await readTriageInvestigationAgentV1(host, preferredKey, cancellation) : undefined;
     const agent = investigationAgent?.selection ?? (preferredKey === undefined ? undefined : await readTriageAgentExecutionTargetV1(host, preferredKey, cancellation));
     if (options.signal.aborted) return finish({ kind: 'cancelled' }, options.resumeStart);
-    if (!investigationAgent && preferredKey !== undefined && agent?.status !== 'resolved') return finish({ kind: 'selectionRequired', fields: ['agentChoice'] }, options.resumeStart);
+    if ((unattended && !healthRead || !investigationAgent && preferredKey !== undefined) && agent?.status !== 'resolved') return finish({ kind: 'selectionRequired', fields: ['agentChoice'] }, options.resumeStart);
     if (healthRead?.kind === 'placement_choice_required' && healthRead.explicitMachineChoice) {
         return finish({ kind: healthRead.kind, reason: healthRead.reason, candidates: healthRead.candidates,
             agents: investigationAgent?.candidates ?? [] }, options.resumeStart);

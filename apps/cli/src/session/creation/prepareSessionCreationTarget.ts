@@ -156,7 +156,7 @@ export async function prepareSessionCreationTarget(input: Readonly<{
   };
   const draft = request.checkoutCreationDraft;
   if (!draft) return await prepareFolderItself();
-  const folderItself = draft.automatic ? await prepareFolderItself() : undefined;
+  const folderItself = draft.automatic && !draft.required ? await prepareFolderItself() : undefined;
   if (folderItself && (!folderItself.ok || folderItself.directoryCreationRequired)) return folderItself;
 
   input.signal?.throwIfAborted();

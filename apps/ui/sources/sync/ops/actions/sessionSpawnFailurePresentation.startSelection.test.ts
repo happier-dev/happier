@@ -29,6 +29,8 @@ it.each([
   { gone: 'Role', errorCode: 'role_target_unavailable', details: undefined, key: 'newSession.startRoleUnavailable' },
   { gone: 'Role of the crew’s lead', errorCode: 'role_target_unavailable', details: { roleId: 'role', crewId: 'crew' }, key: 'crews.leadRoleGone' },
   { gone: 'crew', errorCode: 'crew_not_found', details: undefined, key: 'crews.sessionStartUnavailable' },
+  { gone: 'saved working copy', errorCode: 'session_checkout_choice_unavailable', details: undefined, key: 'profiles.launchCheckout.unreadable' },
+  { gone: 'working copy of a Preset that always asks', errorCode: 'session_checkout_choice_required', details: undefined, key: 'profiles.launchCheckout.askRefused' },
 ] as const)('names the $gone that is no longer available when a start is refused', ({ errorCode, details, key }) => {
   const failure = { ok: false, errorCode, error: errorCode, details, failureCause: { phase: 'session.creation.preparation',
     errorClass: 'Error', errorCode, httpStatus: null } } as const;

@@ -118,14 +118,15 @@ async function readAccountCheckout(host: TriageProjectRegistryHostV1, options?: 
 export function createTriageActionCheckoutReadsV1(host: TriageProjectRegistryHostV1, options?: PluginCancellationOptions) {
     const projects = new Map<string, Promise<CheckoutReadV1>>();
     let account: Promise<CheckoutReadV1> | undefined;
-    return (projectRef: QualifiedProjectKeyV1) => {
+    return (projectRef?: QualifiedProjectKeyV1) => {
+        account ??= readAccountCheckout(host, options);
+        if (!projectRef) return Promise.all([undefined, account] as const);
         const key = JSON.stringify([projectRef.serverId, projectRef.projectKey]);
         let project = projects.get(key);
         if (!project) {
             project = readProjectCheckout(host, projectRef, options);
             projects.set(key, project);
         }
-        account ??= readAccountCheckout(host, options);
         return Promise.all([project, account] as const);
     };
 }
@@ -302,12 +303,13 @@ export function readTriageActionExecutionPlacementV1(
 export function readTriageActionLaunchDirectoryV1(
     placement: TriageActionExecutionPlacementV1 | null,
     checkout: TriageActionCheckoutResolutionV1,
+    deferCheckoutToSessionStart = false,
 ): SessionDirectoryIntentV1 | undefined {
     if (placement === null) return undefined;
     const directory: SessionDirectoryIntentV1 | undefined = placement.directory === undefined
         ? placement.directoryIntent : { kind: 'path', path: placement.directory };
     if (directory === undefined) return undefined;
     if (checkout === 'none') return directory;
-    if ((checkout === 'reuseWorkspace' || checkout === 'preparedReviewWorkspace') && directory.kind === 'path') return directory;
+    if ((deferCheckoutToSessionStart || checkout === 'reuseWorkspace' || checkout === 'preparedReviewWorkspace') && directory.kind === 'path') return directory;
     return undefined;
 }

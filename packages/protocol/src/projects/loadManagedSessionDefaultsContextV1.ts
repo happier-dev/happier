@@ -109,6 +109,20 @@ async function resolveWorkspaceManagedSessionDefaultsSelection(input: WorkspaceD
   };
 }
 
+/** Open the selected folder's private Project row with the requester's existing defaults loader. */
+export async function readWorkspaceProjectLocalCheckoutV1(
+  input: WorkspaceDefaultsSelectionInput,
+  deps: ManagedSessionDefaultsContextLoaderV1 | undefined,
+): Promise<NonNullable<ProjectSessionDefaultsRowV1['defaults']>['preferredLocalCheckout'] | null> {
+  if (!deps?.readWorkspaceRefs || !deps.readPersonalDefaults) return null;
+  try {
+    const { projectRef } = await resolveWorkspaceManagedSessionDefaultsSelection(input, deps);
+    return projectRef ? (await deps.readPersonalDefaults(projectRef))?.defaults?.preferredLocalCheckout : undefined;
+  } catch {
+    return null;
+  }
+}
+
 /** A Save captures private choices and identifies the current Team Source, when there is one. */
 export async function readKeptWorkflowSavedSettingsV1(workspace: WorkspaceDefaultsSelectionInput | undefined,
   deps: ManagedSessionDefaultsContextLoaderV1, rawSettings: Parameters<typeof projectStoredAccountLeveledSettingsV1>[0],

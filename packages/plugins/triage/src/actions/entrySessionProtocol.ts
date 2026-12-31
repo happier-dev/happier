@@ -173,6 +173,7 @@ const settledSessionChoices = {
 };
 
 const newSessionSpawnMembers = {
+    fixCheckout: defineProtocolUnion([defineProtocolLiteral('unattended'), defineProtocolLiteral('pressed')]).optional(),
     executionTarget: TriageSessionExecutionTargetV1Schema,
     agentTarget: TriageAgentExecutionTargetV1Schema,
     ...settledSessionChoices,

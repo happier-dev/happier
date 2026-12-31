@@ -21297,6 +21297,8 @@ settingsSession: {
           reuseWorkspace: 'Même dossier',
           createWorktree: 'Nouveau worktree',
           ask: 'Toujours demander',
+          askRefused: 'Ce préréglage demande toujours la copie de travail. Ouvrez-le et choisissez-en une sous « Copie de travail ».',
+          unreadable: 'Le choix enregistré de la copie de travail n’a pas pu être lu. Rien n’a démarré. Réessayez.',
       },
     // Profile management feature
     title: "Préréglages de session",

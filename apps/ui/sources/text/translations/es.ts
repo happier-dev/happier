@@ -21426,6 +21426,8 @@ settingsSession: {
           reuseWorkspace: 'Misma carpeta',
           createWorktree: 'Worktree nuevo',
           ask: 'Preguntar siempre',
+          askRefused: 'Este preajuste siempre pregunta por la copia de trabajo. Abre el preajuste y elige una en «Copia de trabajo».',
+          unreadable: 'No se pudo leer la copia de trabajo guardada. No se inició nada. Inténtalo de nuevo.',
       },
     // Profile management feature
     title: "Preajustes de sesión",

@@ -29,6 +29,7 @@ vi.mock('@/text', async () => {
 });
 
 import {
+    describeKnownWorkflowRunFailure,
     describeWorkflowStepSignInRefusal,
     describeWorkflowReplyHandoffProblem,
     formatWorkflowRunMissedCause,
@@ -799,6 +800,15 @@ describe('workflowProblemPresentation', () => {
             .toMatchObject({ code: null, message: 'workflows.problem.generic' });
         expect(resolveWorkflowProblemPresentation(undefined))
             .toMatchObject({ code: null, message: 'workflows.problem.generic' });
+    });
+
+    it('tells a person to choose an Agent when a start by itself had none', () => {
+        expect(describeKnownWorkflowRunFailure('selectionRequired')).toMatchObject({ message: 'workflows.problem.preExecution.engineUnavailable' });
+    });
+
+    it('tells a person which working copy to choose when a start by itself was refused', () => {
+        expect(describeKnownWorkflowRunFailure('session_checkout_choice_required')).toMatchObject({ message: 'profiles.launchCheckout.askRefused' });
+        expect(describeKnownWorkflowRunFailure('session_checkout_choice_unavailable')).toMatchObject({ message: 'profiles.launchCheckout.unreadable' });
     });
 
     it('describes the unavailable feature as unavailable, not as a failed load', () => {

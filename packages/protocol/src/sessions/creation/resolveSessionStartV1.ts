@@ -172,10 +172,12 @@ export function readAccountLocalCheckoutChoiceV1(
   return saved === 'git_worktree' ? 'create_worktree' : undefined;
 }
 
+export const UNATTENDED_FIX_DEFAULT_CHECKOUT_V1 = 'create_worktree' as const;
+
 /** Whether a new Session works in the folder itself or in a new worktree of it. */
-export function readSessionStartCheckoutChoiceV1(layers: Readonly<Partial<Record<
-  'composer' | 'preset' | 'row' | 'project' | 'account', LaunchProfileCheckoutPreferenceV1>>>,
-): StartSelectionV1<LaunchProfileCheckoutPreferenceV1> | undefined {
+export function readSessionStartCheckoutChoiceV1<Value extends LaunchProfileCheckoutPreferenceV1 | null>(layers: Readonly<Partial<Record<
+  'composer' | 'preset' | 'row' | 'project' | 'account', Value>>>,
+): StartSelectionV1<Value> | undefined {
   return choice(['composer', layers.composer], ['preset', layers.preset], ['row', layers.row],
     ['project', layers.project], ['account', layers.account]);
 }
@@ -203,6 +205,7 @@ export type ResolveSessionStartV1Input = Readonly<{
   nearerSettings?: readonly LeveledSettingNearerLayerV1[];
   account: StartChoicesV1;
   projectContext?: ProjectSessionDefaultsContextSelectionV1;
+  fixCheckout?: 'unattended' | 'pressed';
   secretReferences?: SecretReferenceOverlayV1;
   /** Includes all declared targets; absent entries are unavailable to this requester. */
   routingFor(targetKey: string): SessionStartRoutingV1 | undefined;
@@ -284,10 +287,22 @@ export function prepareSessionStartV1(input: ResolveSessionStartV1Input) {
     installedAgentTargets?: readonly AgentExecutionTargetV1[];
     member?: Pick<ManagedSessionDefaultsContext, 'memberDefaults' | 'memberApprovalProfileSource'>;
     modelSelection?: SessionModelSelection | null;
+    projectCheckout?: ReturnType<typeof readProjectLocalCheckoutChoiceV1> | null;
+    accountCheckout?: ReturnType<typeof readAccountLocalCheckoutChoiceV1> | null;
     setupConnectedServiceFacts?: SessionStartConnectedServiceFactsV1;
     admittedQuietReport?: Parameters<typeof managed.complete>[0]['admittedQuietReport'];
     quietReportDefaults?: ManagedSessionDefaultsContext;
   }> = {}) => {
+    const checkout = readSessionStartCheckoutChoiceV1({
+      composer: composer.checkout, preset: preset?.checkout, row: row?.checkout,
+      project: facts.projectCheckout, account: facts.accountCheckout,
+    });
+    if (input.fixCheckout && (checkout?.value === null || checkout?.value === 'ask')) {
+      return { ok: false as const, refusal: {
+        code: checkout.value === 'ask' ? 'session_checkout_choice_required' as const : 'session_checkout_choice_unavailable' as const,
+        source: checkout.source,
+      } };
+    }
     const installed = facts.installedAgentTargets;
     const installedDefault = managed.agentTarget.value || !installed ? undefined
       : installed.find(({ identity }) => resolveBundledAgentRoutingIdForContributionIdentityV1(identity) === DEFAULT_AGENT_ID)
@@ -409,7 +424,7 @@ export function prepareSessionStartV1(input: ResolveSessionStartV1Input) {
       configuration: effectiveConfiguration, permissionMode: active.permissionMode.value ?? account.permissionMode,
       approvalProfileId: active.approvalProfileId.value === undefined ? account.approvalProfileId : active.approvalProfileId.value,
       directory: directory?.value, sessionPlacement: active.placement.value, transcriptStorage,
-      checkout: readSessionStartCheckoutChoiceV1({ composer: composer.checkout, preset: preset?.checkout, row: row?.checkout })?.value,
+      checkout: checkout?.value ?? (input.fixCheckout === 'unattended' ? UNATTENDED_FIX_DEFAULT_CHECKOUT_V1 : undefined),
       capabilitySelection: resolveCapabilities(sameParentTarget), projectContext: input.projectContext,
       initialToolCalls: preset?.toolCalls ?? row?.toolCalls,
       codingPromptBehaviorOverrides: preset?.codingPromptBehaviorOverrides ?? row?.codingPromptBehaviorOverrides,

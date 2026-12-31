@@ -212,6 +212,18 @@ function invalidInput(blockId?: string, issues?: readonly WorkflowValidationIssu
   return { ok: false, error: { code: 'invalid_input', ...(blockId === undefined ? {} : { blockId }), ...(issues === undefined ? {} : { issues }) } };
 }
 
+type FixCheckoutRefusal = Readonly<{ code: 'session_checkout_choice_required' | 'session_checkout_choice_unavailable' }>;
+function isFixCheckoutRefusal<Refusal extends Readonly<{ code: string }>>(refusal: Refusal): refusal is Extract<Refusal, FixCheckoutRefusal> {
+  return refusal.code === 'session_checkout_choice_required' || refusal.code === 'session_checkout_choice_unavailable';
+}
+
+/** Only Fix asks for a checkout this way, so a Workflow step carries that cause as an unavailable selection. */
+function sessionStartRefusal<Refusal extends Readonly<{ code: string }>>(refusal: Refusal, blockId: string) {
+  return isFixCheckoutRefusal(refusal)
+    ? { code: 'target_unavailable' as const, reason: 'selection_unavailable' as const, errorCode: refusal.code, blockId }
+    : { ...refusal as Exclude<Refusal, FixCheckoutRefusal>, blockId };
+}
+
 type RoleStepSelection = NonNullable<ResolveWorkflowStepSelectionV1Input['roleSelection']>;
 type HelperQuietDecision = LeveledSettingDecisionV1<LeveledSettingValueV1<typeof HELPER_QUIET_REPORT_SETTING_ID>>;
 
@@ -475,7 +487,7 @@ function projectActionStart(snapshot: Pick<WorkflowAcceptedSnapshotV1, 'machineI
           routingFor: () => undefined, deferredRouting: true,
         });
         const completed = prepared.ok ? prepared.complete({ selectedTarget: { target, key } }) : prepared;
-        if (!completed.ok) throw new WorkflowMaterializationFailureV1({ ...completed.refusal, blockId: leaf.blockId });
+        if (!completed.ok) throw new WorkflowMaterializationFailureV1(sessionStartRefusal(completed.refusal, leaf.blockId));
         admittedPermission = completed.input.permissionMode;
       }
     }
@@ -1253,7 +1265,7 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
     if (choices !== undefined && (!prepared.agentTarget || !input.effects.readSetupConnectedServiceFacts)) return unavailable(blockId);
     const completed = prepared.complete({ setupConnectedServiceFacts: choices === undefined || !prepared.agentTarget ? undefined
       : await input.effects.readSetupConnectedServiceFacts!(choices, prepared.agentTarget, start) });
-    if (!completed.ok) return { ok: false, error: { ...completed.refusal, blockId } };
+    if (!completed.ok) return { ok: false, error: sessionStartRefusal(completed.refusal, blockId) };
     return { ok: true, admittedPresetSecretBindingsV1: opened.admittedPresetSecretBindingsV1, modelSelection: completed.input.modelSelection,
       input: { ...completed.input, ...(start.modelSelection === null ? { modelSelection: null } : {}), ...deferred } };
   };
@@ -1320,7 +1332,7 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
       : await input.effects.readSetupConnectedServiceFacts!(choices, start.agentTarget, selection);
     const decision = start.complete({ setupConnectedServiceFacts: facts,
       quietReportDefaults: options?.nearerSettings ? input.keptQuietReportDefaults : undefined });
-    if (!decision.ok) return { ok: false, error: { ...decision.refusal, blockId } };
+    if (!decision.ok) return { ok: false, error: sessionStartRefusal(decision.refusal, blockId) };
     const quiet = options?.nearerSettings && projectHelperQuietReport(blockId, decision.quietReport, true);
     if (quiet && !quiet.ok) return quiet;
     const fields = decision.fields;
@@ -1890,7 +1902,7 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
       let selection = resolved.selection;
       if (sourceKey === '$root' && leaf.id === locatorRepairStep?.id && !selection.agentTarget && !selection.profileId) {
         const { completed } = await resolveDefaultSessionStart();
-        if (!completed.ok) return { ok: false, error: { ...completed.refusal, blockId: leaf.id } };
+        if (!completed.ok) return { ok: false, error: sessionStartRefusal(completed.refusal, leaf.id) };
         const { agentTarget, modelSelection } = completed.fields;
         selection = { ...selection, agentTarget, ...(modelSelection === undefined ? {} : { modelSelection }) };
       }

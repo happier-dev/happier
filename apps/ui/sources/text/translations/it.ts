@@ -4283,6 +4283,8 @@ export const it: TranslationStructure = {
           reuseWorkspace: 'Stessa cartella',
           createWorktree: 'Nuovo worktree',
           ask: 'Chiedi sempre',
+          askRefused: 'Questa preimpostazione chiede sempre la copia di lavoro. Aprila e scegline una in «Copia di lavoro».',
+          unreadable: 'Non è stato possibile leggere la copia di lavoro salvata. Non è stato avviato nulla. Riprova.',
       },
     title: "Preimpostazioni di sessione",
     subtitle: "Modi salvati per iniziare una sessione",

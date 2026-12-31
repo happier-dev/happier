@@ -50,6 +50,26 @@ describe('the worktree of a new Session', () => {
     expect(start({ ...folder, checkoutCreationDraft: chosen }, { preset: presetWith('create_worktree') }).checkoutCreationDraft).toEqual(chosen);
   });
 
+  it('uses the checkout admitted for Fix and keeps the ordinary Session start default', () => {
+    const automatic = { ...folder, fixCheckout: 'unattended' as const };
+    const manual = { ...folder, fixCheckout: 'pressed' as const };
+    expect(start(automatic).checkoutCreationDraft).toMatchObject({ kind: 'git_worktree', automatic: true });
+    expect(start(manual).checkoutCreationDraft).toBeUndefined();
+    expect(start(automatic, { projectCheckout: 'reuse_workspace', accountCheckout: 'create_worktree' }).checkoutCreationDraft).toBeUndefined();
+    expect(start(manual, { accountCheckout: 'create_worktree' }).checkoutCreationDraft).toMatchObject({ kind: 'git_worktree', automatic: true });
+    expect(start({ ...automatic, checkoutCreationDraft: null }).checkoutCreationDraft).toBeNull();
+    expect(start(automatic, { preset: presetWith('reuse_workspace'), projectCheckout: null }).checkoutCreationDraft).toBeUndefined();
+  });
+
+  it.each([
+    { documents: { preset: presetWith('ask') }, code: 'session_checkout_choice_required' },
+    { documents: { projectCheckout: null }, code: 'session_checkout_choice_unavailable' },
+  ])('refuses Fix before Session creation with $code', ({ documents, code }) => {
+    const decision = projectSessionSpawnStartV1({ ...folder, fixCheckout: 'unattended' },
+      { documents, managed: {}, routingFor: candidate => candidate === key ? { target, key } : undefined });
+    expect(decision).toMatchObject({ ok: false, refusal: { code } });
+  });
+
   it('is left out where a Session has no folder of its own to branch from', () => {
     const documents = { preset: presetWith('create_worktree') };
     expect(start({ ...folder, directory: { kind: 'managed' } }, documents).checkoutCreationDraft).toBeUndefined();

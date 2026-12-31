@@ -330,6 +330,8 @@ function withStartChoiceName(message: string, name: unknown): string {
 
 /** The start decision names which choice is gone, so the person knows which one to change. */
 function presentStartSelectionUnavailable(result: Readonly<{ errorCode: string; details?: unknown }>): string | null {
+    const checkout = presentSavedCheckoutRefusal(result.errorCode);
+    if (checkout) return checkout;
     const projectCrew = presentProjectCrewStartRefusal(result);
     if (projectCrew) return [projectCrew.title, projectCrew.reason].join(' · ');
     const details = isRecord(result.details) ? result.details : undefined;
@@ -370,8 +372,14 @@ function presentDirectSharedSignInActionRefusal(code: string, cause?: ActionFail
         ?? (cause && !('kind' in cause) ? presentDirectSharedSignInStartupRefusal(cause.errorCode) : null);
 }
 
+/** Fix starts without asking, so a saved working copy it can't use says what to choose and where. */
+export function presentSavedCheckoutRefusal(code: string): string | null {
+    return code === 'session_checkout_choice_required' ? t('profiles.launchCheckout.askRefused')
+        : code === 'session_checkout_choice_unavailable' ? t('profiles.launchCheckout.unreadable') : null;
+}
+
 function presentSessionCreationRefusal(code: string, cause?: ActionFailureCauseV1): string | null {
-    const known = describeCrewRowStartRefusal(code) ?? presentCancelledStart(code);
+    const known = describeCrewRowStartRefusal(code) ?? presentCancelledStart(code) ?? presentSavedCheckoutRefusal(code);
     if (known) return known;
     switch (code) {
         case 'organization_invalid':

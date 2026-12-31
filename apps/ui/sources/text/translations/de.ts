@@ -21591,6 +21591,8 @@ settingsSession: {
             reuseWorkspace: 'Gleicher Ordner',
             createWorktree: 'Neuer Worktree',
             ask: 'Immer fragen',
+            askRefused: 'Diese Voreinstellung fragt immer nach der Arbeitskopie. Öffne die Voreinstellung und wähle unter „Arbeitskopie“ eine aus.',
+            unreadable: 'Die gespeicherte Auswahl der Arbeitskopie konnte nicht gelesen werden. Es wurde nichts gestartet. Versuche es noch einmal.',
         },
         // Profile management feature
         title: 'Session-Voreinstellungen',

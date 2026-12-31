@@ -2,10 +2,11 @@ import { PluginError, type JsonValue } from '@happier-dev/plugin-sdk';
 import { readSpawnSessionRefusalCode, SessionMessageSendResultV1Schema } from '@happier-dev/plugin-sdk/sessions';
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import type { TriageSessionHandoffResultV1 } from '@happier-dev/triage-protocol/v1';
+import { sourceResourceReadError, TRIAGE_ENTRY_ABSENT_V1 } from '../sourceResourceFailure.js';
 import { triageEntryRowKey } from '../projection/listWindow.js';
 import { runTriageConfiguredActionV1, runTriageConfiguredHandoffV1, type TriageConfiguredActionRunRequestV1 } from '../sessions/configuredActionRun.js';
 import { readTriageEntrySessionFactsV1, readTriageRetainedEntrySessionFactsV1,
-    type TriageEntrySessionSourceFactsV1 } from '../sessions/readEntrySessionFacts.js';
+    type TriageEntrySessionFactsV1, type TriageEntrySessionSourceFactsV1 } from '../sessions/readEntrySessionFacts.js';
 import { createTriageConfiguredActionHost } from './configuredActionHost.js';
 import { indexTriageAdmittedSourcesV1 } from '../corpus/configuration/accountDataSources.js';
 import { TRIAGE_SOURCES_CONTRIBUTION_POINT_REF_V1 } from '../targetedContributions.js';
@@ -62,6 +63,10 @@ export function createTriageRunConfiguredActionHandler() {
                 } else {
                     switch (handoff.kind) {
                         case 'unavailable': {
+                            if (handoff.reason === 'evidenceInvalid' && result.failure !== undefined) {
+                                if (result.failure.source !== undefined) throw sourceResourceReadError(result.failure.source);
+                                if (result.failure.codes[0] === TRIAGE_ENTRY_ABSENT_V1.code) throw new PluginError(TRIAGE_ENTRY_ABSENT_V1);
+                            }
                             const failureCause = start?.type === 'creationFailed' ? start.failureCause : undefined;
                             throw new PluginError({ code: failureCause?.errorCode ?? handoff.detail?.cause ?? handoff.detail?.reason ?? handoff.reason,
                                 ...(failureCause === undefined ? {} : { failureCause }) });
@@ -101,7 +106,13 @@ export function createTriageRunConfiguredActionHandler() {
                 const entries = await Promise.all(
                     selected.map((entry) => readTriageEntrySessionFactsV1(host, entry, targetedContributions, context.signal)),
                 );
-                return entries.every((facts) => facts !== null) ? entries : null;
+                const resolved: TriageEntrySessionFactsV1[] = [];
+                for (const facts of entries) {
+                    if (facts === null) continue;
+                    if ('codes' in facts) return facts;
+                    resolved.push(facts);
+                }
+                return resolved.length === entries.length ? resolved : null;
             };
             // Only the canonical Action front door supplies these exact targets.
             const resolved = context.sessionTargetsV1;
@@ -167,7 +178,7 @@ export function createTriageRunConfiguredActionHandler() {
         if (context.signal.aborted) return finish({ v: 1, status: 'cancelled' });
         for (let index = 0; index < selectedEntries.length; index += 1) {
             const facts = resolvedFacts[index] ?? null;
-            if (facts === null) { unavailableKeys.push(triageEntryRowKey(selectedEntries[index]!.entryRef)); continue; }
+            if (facts === null || 'codes' in facts) { unavailableKeys.push(triageEntryRowKey(selectedEntries[index]!.entryRef)); continue; }
             entries.push(facts);
         }
         if (!continuing && entries.length === 0) return finish({ v: 1, status: 'unavailable', reason: 'noEntriesAvailable', unavailableKeys });

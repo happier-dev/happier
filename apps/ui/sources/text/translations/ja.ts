@@ -4444,6 +4444,8 @@ export const ja: TranslationStructure = {
           reuseWorkspace: '同じフォルダ',
           createWorktree: '新しい worktree',
           ask: '常に確認する',
+          askRefused: 'このプリセットは作業コピーを常に確認します。プリセットを開き、「作業コピー」で選んでください。',
+          unreadable: '保存された作業コピーの設定を読み取れませんでした。何も開始していません。もう一度お試しください。',
       },
     title: "セッションプリセット",
     subtitle: "保存したセッションの始め方",

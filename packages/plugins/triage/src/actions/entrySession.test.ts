@@ -176,7 +176,8 @@ it('retains workspace refusal diagnostics before a Session is created through th
         linkSession: async () => ({ status: 'linked' }), prepareReviewWorkspace: source.deps,
     });
     expect(TriageStartEntrySessionResultV1Schema.parse(result)).toEqual({ v: 1, type: 'workspacePreparationFailed',
-        reason: 'failed', retryable: true, failure: { codes: ['plugin_account_refused'], requestId: 'prepare-wire-17' },
+        reason: 'failed', retryable: true, failure: { codes: ['plugin_account_refused'], requestId: 'prepare-wire-17',
+            source: { class: 'authentication', code: 'plugin_account_refused', requestId: 'prepare-wire-17' } },
     });
     expect(invoker.calls).toEqual([]);
 });
@@ -207,6 +208,7 @@ async function createContext(
     executeOverride?: (actionId: unknown, input: unknown) => Promise<unknown>,
     configureSource = true,
     canReadOutsideIssue?: boolean,
+    repository?: Readonly<{ kind: 'github'; deployment: string; repository: string }>,
 ): Promise<PluginInvocationContext> {
     if (configureSource) {
         const { instance } = testkitConfiguredInstance();
@@ -238,7 +240,8 @@ async function createContext(
                     expect(input).not.toHaveProperty('summaryOnly');
                     return canReadOutsideIssue
                         ? { kind: 'present', localRef: input.localRef,
-                            locator: testkitLocator(), snapshot: testkitSnapshot(), viewer: testkitViewer() }
+                            locator: testkitLocator(), snapshot: testkitSnapshot(), viewer: testkitViewer(),
+                            ...(repository === undefined ? {} : { repository }) }
                         : { kind: 'unresolved', localRef: input.localRef, failure: { class: 'unknown', code: 'not_found' } };
                 },
                 execute: async (actionId: unknown, input: unknown) => {
@@ -604,7 +607,8 @@ describe('the Session-start Action a mounted header can actually press', () => {
             expect(result).toEqual(['verified', 'otherPlugin', 'sourceRetired'].includes(mode) ? { kind: 'verified', checkout }
                 : mode === 'managedCheckout' ? { kind: 'unavailable', failure: { codes: ['workspace_managed_target_required'] } }
                 : mode === 'typedStatusFailure' ? { kind: 'unavailable', failure: { codes: ['metadata_unavailable'], requestId: 'verify-status-17' } }
-                : mode === 'typedWorkspaceFailure' ? { kind: 'unavailable', failure: { codes: ['plugin_account_refused'], requestId: 'verify-source-17' } }
+                : mode === 'typedWorkspaceFailure' ? { kind: 'unavailable', failure: { codes: ['plugin_account_refused'], requestId: 'verify-source-17',
+            source: { class: 'authentication', code: 'plugin_account_refused', requestId: 'verify-source-17' } } }
                 : { kind: 'unavailable' });
             expect(requests[0]).toEqual({ id: 'session.status.get', input: { sessionId: 'session-a', includeAcceptedWorkspace: true } });
             expect(requests).toHaveLength(['wrongHome', 'wrongSession', 'missingCheckout', 'managedCheckout', 'statusFailure', 'typedStatusFailure'].includes(mode) ? 1 : 2);
@@ -1399,8 +1403,12 @@ describe('the Session-start Action a mounted header can actually press', () => {
         { name: 'Action refusal before dispatch', actionRefusal: true, release: true },
         { name: 'assignment delivered', assignment: 'accepted' },
         { name: 'assignment refused', assignment: 'rejected', release: true },
+        { name: 'assignment delivered with the shipped Fix', assignment: 'accepted', fixSetup: 'shipped' },
+        { name: 'assignment delivered with a worktree Preset', assignment: 'accepted', fixSetup: 'create_worktree' },
+        { name: 'assignment delivered with the Agent of the Account', assignment: 'accepted', fixSetup: 'shipped', savedAgent: 'account' },
+        { name: 'assignment without any saved Agent', assignment: 'accepted', fixSetup: 'shipped', savedAgent: 'none' },
     ])('settles an outside issue after $name', async ({
-        release, priorTake, oldWriter, unknown, failed, cancelled, failRelease, actionRefusal, archiveFailure, chosen, assignment,
+        release, priorTake, oldWriter, unknown, failed, cancelled, failRelease, actionRefusal, archiveFailure, chosen, assignment, fixSetup, savedAgent,
     }) => {
         const scope = { serverId: 'home', accountId: 'requester' };
         const rows = new Map<string, AccountJsonKvRow>();
@@ -1417,6 +1425,7 @@ describe('the Session-start Action a mounted header can actually press', () => {
             },
         };
         const entryRef = testkitEntryRef({ kindId: 'issue' });
+        const issueRepository = { kind: 'github' as const, deployment: 'https://github.com', repository: 'example/repository' };
         const attempt = { sessionId: 'session-a' };
         const writer = (actionId: 'tasks.internal.create' | 'tasks.internal.transition', input: unknown) =>
             executeInternalTaskAction({ actionId, input, scope, port, requireCurrent() {}, createId: () => 'issue-task' });
@@ -1450,14 +1459,20 @@ describe('the Session-start Action a mounted header can actually press', () => {
                     case TRIAGE_READ_ACTIONS_ACTION_LOCAL_ID_V1: {
                         const fix = TRIAGE_DEFAULT_ACTIONS_V1.find(action => action.actionId === TRIAGE_DEFAULT_FIX_ACTION_ID_V1);
                         if (!fix) throw new Error('The saved Fix defaults are missing');
-                        return { v: 1, revision: 'absent', availability: 'absent', actions: [{ ...fix, workspaceMode: 'reference_only', profileId: 'assignment-profile' }] };
+                        return { v: 1, revision: 'absent', availability: 'absent', actions: [fixSetup === 'shipped' ? fix
+                            : fixSetup ? { ...fix, profileId: 'assignment-profile' }
+                                : { ...fix, workspaceMode: 'reference_only', profileId: 'assignment-profile' }] };
                     }
                     case 'sessions.spawn.profiles.list':
                         return { items: [{ id: 'assignment-profile', name: 'Assignment',
-                            placement: { fixed: TESTKIT_SPAWN_REQUEST.executionTarget, directoryIntent: { kind: 'managed' } },
-                            checkout: 'reuse_workspace' }], coverage: 'complete' };
-                    case 'agents.backends.list': return { items: [{ targetKey, agentTarget, enabled: true }] };
-                    case 'projects.list': return { items: [], truncated: false };
+                            ...(fixSetup ? { checkout: fixSetup } : {
+                                placement: { fixed: TESTKIT_SPAWN_REQUEST.executionTarget, directoryIntent: { kind: 'managed' } },
+                                checkout: 'reuse_workspace',
+                            }) }], coverage: 'complete' };
+                    case 'agents.backends.list': return { items: [{ targetKey, agentTarget, enabled: true }],
+                        ...(savedAgent === 'account' ? { defaultTargetKey: targetKey } : {}) };
+                    case 'projects.list': return { items: fixSetup ? [{ projectKey: { id: 'project' }, ...TESTKIT_SPAWN_REQUEST.executionTarget,
+                        rootPath: '/workspaces/example', reachable: true, worktrees: [], forge: issueRepository }] : [], truncated: false };
                     case TRIAGE_REOBSERVE_ENTRY_ACTION_LOCAL_ID_V1:
                     case TRIAGE_READ_ENTRY_DETAIL_ACTION_LOCAL_ID_V1:
                     case TRIAGE_START_ENTRY_SESSION_ACTION_LOCAL_ID_V1:
@@ -1484,7 +1499,7 @@ describe('the Session-start Action a mounted header can actually press', () => {
                 return result;
             }
             return (invoker.execute as (id: unknown, value: unknown) => Promise<unknown>)(id, input);
-        }, true, true);
+        }, true, true, fixSetup ? issueRepository : undefined);
         if (assignment) {
             const example = WORKFLOW_STARTER_EXAMPLES_V1.find(starter => starter.key === ASSIGNMENT_FIX_STARTER_KEY_V1);
             const step = example?.definition.blocks[0];
@@ -1493,7 +1508,7 @@ describe('the Session-start Action a mounted header can actually press', () => {
                 sourceInstanceId: TESTKIT_SOURCE_INSTANCE_ID, payload: { reviewTarget: { assignment: true, entryRef } } });
             if (!address) throw new Error('Missing admitted issue address');
             const inputs = bindAutomationWorkflowInputs({ definition: example.definition, evidence: {
-                [ASSIGNED_ISSUE_INPUT_V1]: address, [ASSIGNMENT_RESPONDER_INPUT_V1]: { kind: 'target', targetKey },
+                [ASSIGNED_ISSUE_INPUT_V1]: address, [ASSIGNMENT_RESPONDER_INPUT_V1]: savedAgent ? { kind: 'configured' } : { kind: 'target', targetKey },
             } });
             const action = declaredAction(TRIAGE_SESSION_HANDOFF_ACTION_REF_V1.localId);
             const data = Object.fromEntries(await Promise.all(Object.entries(step.input).map(async ([name, binding]) => [
@@ -1507,6 +1522,12 @@ describe('the Session-start Action a mounted header can actually press', () => {
                 caller: { kind: 'automationRun', runId: 'run-assignment', automationId: 'assignment', cause: { kind: 'manual', invokedAt: 1 } },
             };
             const execute = registeredHandler(action.id)(data, invocation);
+            if (savedAgent === 'none') {
+                // It never falls back to a start in the person's own folder.
+                await expect(execute).rejects.toMatchObject({ code: 'selectionRequired', data: { details: { fields: ['agentChoice'] } } });
+                expect(invoker.callsFor('session.spawn_new')).toEqual([]);
+                return;
+            }
             if (assignment === 'accepted') {
                 await expect(execute).resolves.toMatchObject({ handoff: { kind: 'sendResult',
                     session: { sessionId: attempt.sessionId }, result: { status: 'accepted', localId: 'assignment-input' } },
@@ -1521,7 +1542,15 @@ describe('the Session-start Action a mounted header can actually press', () => {
                 expect(rows.get('todo.issue-task')?.value).toMatchObject({ state: 'unstarted' });
                 expect(archived).toEqual([{ sessionId: attempt.sessionId }]);
             }
-            expect(invoker.callsFor('session.spawn_new')[0]?.input).toMatchObject({ agentTarget });
+            const spawn = invoker.callsFor('session.spawn_new')[0]?.input;
+            expect(spawn).toMatchObject({ agentTarget });
+            if (fixSetup) {
+                // Nobody is there to choose: the Session start applies the Preset's or the Project's own checkout.
+                expect(spawn).toMatchObject({ directory: { kind: 'path', path: '/workspaces/example' },
+                    fixCheckout: 'unattended',
+                    ...(fixSetup === 'shipped' ? {} : { profileId: 'assignment-profile' }) });
+                expect(spawn).not.toHaveProperty('checkoutCreationDraft');
+            }
             expect(invoker.callsFor('session.open')).toHaveLength(0);
             return;
         }
@@ -3385,7 +3414,7 @@ describe('the registered formal Review transition', () => {
             verifyResult,
             events,
         })).then(raw => TriageStartPullRequestReviewResultV1Schema.parse(raw))).resolves.toEqual({ v: 1, status: 'refused', reason,
-            ...('failure' in verifyResult ? { failure: { codes: [verifyResult.failure.code], requestId: verifyResult.failure.requestId } } : {}),
+            ...('failure' in verifyResult ? { failure: { codes: [verifyResult.failure.code], requestId: verifyResult.failure.requestId, source: verifyResult.failure } } : {}),
         });
 
         expect(events).not.toContain('review.start');

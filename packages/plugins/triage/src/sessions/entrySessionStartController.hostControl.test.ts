@@ -110,6 +110,40 @@ describe('Session start host-control preparation', () => {
         } finally { owner.dispose(); }
     });
 
+    it.each([
+        { failureCode: 'session_checkout_choice_required', pageOwned: { title: 'Fix #7', placeOpen: true } },
+        { failureCode: 'session_checkout_choice_unavailable', pageOwned: { title: 'Fix #7', placeOpen: true } },
+        { failureCode: 'machine_target_not_current', pageOwned: { title: 'Fix #7' } },
+    ] as const)('opens the page\'s own field after $failureCode and asks for the place only when the place was refused', async ({ failureCode, pageOwned }) => {
+        const openNewSession = vi.fn<NonNullable<TriageStartHostV1['openNewSession']>>().mockResolvedValue(undefined);
+        const repository = { kind: 'github', deployment: 'https://github.com', repository: 'example/repository' } as const;
+        const executeAction: TriageStartHostV1['executeAction'] = async (action) => {
+            if (action === TRIAGE_PROJECTS_LIST_ACTION_ID_V1) return { items: [{
+                projectKey: { id: 'workspace_1' }, ...TESTKIT_SPAWN_REQUEST.executionTarget,
+                rootPath: '/test/workspace', label: 'example/repository', reachable: true, forge: repository,
+            }], truncated: false };
+            if (action === TRIAGE_SPAWN_PROFILES_LIST_ACTION_ID_V1) return {
+                items: [{ id: 'existing-checkout', name: 'Existing checkout', checkout: 'reuse_workspace' }], coverage: 'complete',
+            };
+            if (typeof action !== 'string' && action.localId === TRIAGE_START_ENTRY_SESSION_ACTION_LOCAL_ID_V1) {
+                return { v: 1, type: 'creationFailed', failureCode };
+            }
+            throw new Error('Unexpected host action');
+        };
+        const owner = createTriageEntrySessionStartController({
+            executeAction, openNewSession, version: () => ({ methods: ['openNewSession'] }),
+        } as unknown as TriageStartHostV1);
+        try {
+            owner.getSnapshot().start({
+                ...request, entryRef: testkitEntryRef({ kindId: 'issue' }), repository, pageOwned: { title: 'Fix #7' },
+                action: applyTriageActionLaunchModeV1({ ...request.action, profileId: 'existing-checkout' }, 'start')!,
+                fixButton: true, resolvedAgentTarget: TESTKIT_SPAWN_REQUEST.agentTarget,
+            });
+            await vi.waitFor(() => expect(openNewSession).toHaveBeenCalledOnce());
+            expect(openNewSession.mock.calls[0]?.[0].pageOwned).toEqual(pageOwned);
+        } finally { owner.dispose(); }
+    });
+
     const taskDefaultInstruction = 'Fais-le et montre-moi le résultat.';
 
     it.each([

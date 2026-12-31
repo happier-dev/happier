@@ -8,6 +8,19 @@ import { readReviewFindingChecksV1 } from '@happier-dev/protocol/reviews/comment
 import { createSessionMediaScreenshotWriter } from '@/daemon/browser/context/cdp/screenshotMedia';
 import { createTransferPathAllowanceRegistry } from '@/transfers/targets/createTransferPathAllowanceRegistry';
 import { createTestWorkflowCoordinator as createWorkflowCoordinator } from './workflowCoordinator.testkit';
+import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import { readPluginActionError } from '@happier-dev/protocol/plugins/actions/invocation';
+import { projectContributedActionFailure } from '@/plugins/runtime/invocation/actions/contributedActionFailure';
+import { AutomationRunCauseSchema } from '@happier-dev/protocol/automations/run-cause';
+import { deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
+import { AutomationRunPluginEventTriggerEvidenceV1Schema } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
+import { normalizeGithubAutomationEvent } from '../../../../../packages/plugins/scm-github/src/githubAutomationEvents';
+import { TRIAGE_SESSION_HANDOFF_ACTION_REF_V1 } from '@happier-dev/triage-protocol/v1';
+import { GITHUB_TRIAGE_SOURCE_DESCRIPTOR_V1 } from '../../../../../packages/plugins/scm-github/src/triage/contribution';
+import { CORPUS_SOURCE_INSTANCES_COLLECTION_ID, CORPUS_SESSION_LINKS_COLLECTION_ID, CORPUS_SOURCE_INSTANCE_LIFECYCLE } from '../../../../../packages/plugins/triage/src/corpus/collections/ids';
+import { toCorpusStoredValue } from '../../../../../packages/plugins/triage/src/corpus/collections/rowCodec';
+import { createTestkitCorpusCollections } from '../../../../../packages/plugins/triage/src/corpus/testkit/corpusCollections.test-support';
+import { registeredTriageActionHandler } from '../../../../../packages/plugins/triage/src/sessions/testkit/entrySessionTestkit.test-support';
 import axios from 'axios';
 import { readArtifactReturnedV1 } from '@happier-dev/protocol/artifacts/artifactReturnedV1';
 import { createAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
@@ -137,7 +150,7 @@ import {
   WorkflowTriggerRemoveRequestV1Schema, prepareWorkflowRunStartV1,
 } from '@happier-dev/protocol/workflows';
 import { WorkflowRuntimeInterruption, workflowInvocationKey, type WorkflowStepExecutor } from './coordinator';
-import { bindAutomationWorkflowInputs, WorkflowInputResolutionError, type WorkflowJsonValue } from './input';
+import { bindAutomationWorkflowInputs, resolveAutomationWorkflowOccurrenceSeed, WorkflowInputResolutionError, type WorkflowJsonValue } from './input';
 import { createWorkflowSessionStepExecutor, createProductionWorkflowConversationOwner } from './sessionStepExecutor';
 import { materializeWorkflowSessionReview } from './reviewSessionStep';
 import { enqueueWorkflowSessionInput, type observeWorkflowSessionInputResult } from './stepExecution';
@@ -1265,6 +1278,98 @@ function taskResultActionDefinitions() {
 }
 
 describe('built-ins through accepted materialization and native leaf adapters', () => {
+  it('records the assigned issue source refusal in the Fix Run step', async () => {
+    const starter = getWorkflowStarterExamplesV1().find(example => example.key === 'fix-assigned-issue');
+    const declaration = TRIAGE_MANIFEST.contributes.actions.find(action => action.id === TRIAGE_SESSION_HANDOFF_ACTION_REF_V1.localId);
+    if (!starter?.eventSeed || !declaration) throw new Error('Expected the assigned issue starter and its Action');
+    const action = projectDaemonContributedActionDefinition(TRIAGE_MANIFEST, declaration);
+    const source = { pluginId: GITHUB_MANIFEST.id, localId: 'github-forge' };
+    const sourceInstanceId = '00000000-0000-4000-8000-000000000033';
+    const repository = { repositoryId: '77', nameWithOwner: 'octo/private-repo' };
+    const assignment = normalizeGithubAutomationEvent({ kind: 'issueAssigned', repository,
+      issue: { id: '26', number: 26, title: 'Private issue' }, assigneeLogin: 'viewer' });
+    const triggerId = 'watch-assignments';
+    const firing = { v: 1, kind: 'pluginEvent', ...assignment, sourceSelectorId: '00000000-0000-4000-8000-000000000034',
+      occurrenceId: 'issue-26-assigned', occurredAt: 1 } as const;
+    const occurrence = AutomationRunPluginEventTriggerEvidenceV1Schema.parse({
+      ...firing, sourceInstanceId, sourceContractVersion: 1,
+      observationReceivedAt: 1, filter: { version: 1, result: 'matched' },
+    });
+    const cause = AutomationRunCauseSchema.parse({ kind: 'trigger', triggerKind: 'pluginEvent', triggerId, triggerRevision: 1,
+      occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence: firing }), occurredAt: occurrence.occurredAt,
+      evidence: { eventRef: occurrence.eventRef, sourceSelectorId: occurrence.sourceSelectorId },
+    });
+    const evidence = resolveAutomationWorkflowOccurrenceSeed({
+      automationId: 'fix-watched-issues', cause, openedEvidence: occurrence.payload, matchedPluginEvent: occurrence,
+    });
+    const localRef = { kindId: 'issue', collisionScope: 'github:77', entryId: '26' };
+    const instance = { v: 1, instance: { source, sourceInstanceId }, localInstanceKey: 'octo/private-repo',
+      configuration: { v: 1, token: 'repo-77' }, binding: { purpose: 'github-source', source: 'native',
+        service: { pluginId: GITHUB_MANIFEST.id, localId: 'github' } } };
+    const login = 'machine-cli-user';
+    const detail = `The GitHub sign-in on this computer (${login}) cannot read the issue.`;
+    const refusal = { class: 'authentication', code: 'github_unauthorized', detail,
+      signIn: { kind: 'machine', login } } as const;
+    const { collections, control } = createTestkitCorpusCollections();
+    control.sourceInstances.seed(toCorpusStoredValue({ instanceTag: `a${'0'.repeat(42)}`,
+      sourceQualifiedId: `${source.pluginId}/${source.localId}`, lifecycle: CORPUS_SOURCE_INSTANCE_LIFECYCLE.active,
+      configuredAtMs: 1, configured: instance }));
+    const executeGet = vi.fn(async (_operation: unknown, input: unknown) => {
+      expect(input).toMatchObject({ instance, localRef });
+      return { kind: 'unresolved', localRef, failure: refusal };
+    });
+    const runId = 'assigned-issue-run';
+    const context = {
+      signal: new AbortController().signal,
+      caller: { kind: 'automationRun', runId, automationId: 'watch-assignments' },
+      services: {
+        storage: { account: { collection: ({ id }: { id: string }) => id === CORPUS_SOURCE_INSTANCES_COLLECTION_ID
+          ? collections.sourceInstances : id === CORPUS_SESSION_LINKS_COLLECTION_ID ? collections.sessionLinks : collections.userMarks } },
+        targetedContributions: { observeForSelf: () => ({
+          readCurrent: async () => ({ contributions: [{
+            contributor: { pluginId: source.pluginId, contributionId: source.localId },
+            descriptor: GITHUB_TRIAGE_SOURCE_DESCRIPTOR_V1, operations: { get: {} },
+          }] }), dispose() {},
+        }) },
+        actions: {
+          executeAdmittedTargetedOperation: executeGet,
+          async execute(ref: { pluginId: string; localId: string }, input: JsonValue) {
+            if (ref.pluginId !== TRIAGE_MANIFEST.id) throw new Error('The refused issue must not launch a Session');
+            return registeredTriageActionHandler(ref.localId)(input, context);
+          },
+        },
+      },
+    } as unknown as PluginInvocationContext;
+
+    const h = harness({ contributedActions: [action],
+      invokeContributedAction: async ({ input }) => {
+        try {
+          return { ok: true, result: await registeredTriageActionHandler(declaration.id)(StrictJsonValueSchema.parse(input), context) };
+        } catch (error) {
+          const refusal = readPluginActionError(error);
+          if (!refusal) throw error;
+          return projectContributedActionFailure({ ...refusal, errorCode: refusal.code, error: refusal.message });
+        }
+      },
+    });
+    const snapshot = await accepted(starter.definition, evidence, false, false, {
+      contributedActions: [action], admission: { kind: 'trigger', workDepth: 0,
+        eventOccurrence: { event: occurrence.eventRef, payload: occurrence.payload },
+        admitLeaf: async () => { throw new Error('The starter has no Agent step'); },
+      } });
+    const run = await h.runAccepted(snapshot, false, runId);
+    const step = h.store.list().find(row => row.blockId === 'fix');
+    expect(executeGet, JSON.stringify({ run, step })).toHaveBeenCalledTimes(1);
+    if (!step) throw new Error('The Fix step did not record its failure');
+    expect(await h.store.readInvocationBindingRow(step.recordId)).toMatchObject({
+      index: { lifecycle: 'failed' },
+      progress: { reason: { code: refusal.code,
+        message: `Reconnect the source account in PRs & Issues, then try the pull request again. ${detail}` } },
+    });
+    expect(run.reason).toBe(refusal.code);
+    expect(h.launches).toEqual([]);
+  });
+
   it('reads Inbox decisions and exact Session helpers after pressing Run on a private morning brief', async () => {
     const starter = getWorkflowStarterExamplesV1().find(example => example.key === 'morning-digest')!;
     const leads = ['project-one-lead', 'project-two-lead'];

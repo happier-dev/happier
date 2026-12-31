@@ -291,7 +291,6 @@ function createHarness(options: Readonly<{
     formalReviewReady?: boolean;
     reviewRevisionOnlyOnGet?: boolean;
     includeSecondEntry?: boolean;
-    checkoutDefaults?: Parameters<typeof readTestCheckoutDefaults>[1];
     beforeCheckoutRead?: (action: string) => Promise<void>;
     issue?: boolean;
     involvement?: readonly ('author' | 'assignee' | 'reviewRequested')[];
@@ -432,8 +431,8 @@ function createHarness(options: Readonly<{
         if (action === 'projects.sessionDefaults.get' || action === 'settings.get') {
             await options.beforeCheckoutRead?.(action);
             return action === 'projects.sessionDefaults.get'
-                ? readTestCheckoutDefaults(request.input, options.checkoutDefaults)
-                : readTestCheckoutSetting(request.input, options.checkoutDefaults);
+                ? readTestCheckoutDefaults(request.input)
+                : readTestCheckoutSetting(request.input);
         }
         if (action === 'session.open') { comparisonOpens.push(request.input); return options.comparisonOpen?.() ?? null; }
         if (action === 'sessions.spawn.profiles.list') return { items: profiles };
@@ -1448,31 +1447,26 @@ describe('the entry action controls on the mounted detail header', () => {
             : null).toEqual({ kind: 'selectedProject', directory: '/workspaces/example' });
     }, 60_000);
 
+    // The Session start alone reads what the Project and the Account saved (sessionStartCheckoutV1.test.ts).
     it.each([
-        { name: 'nothing saved', saved: { account: 'current_path' }, starts: true, matches: 1 },
-        { name: 'Project worktree', saved: { project: 'own_worktree' }, starts: false, matches: 1, intent: 'createWorktree' },
-        { name: 'Account worktree', saved: { account: 'git_worktree' }, starts: false, matches: 1, intent: 'createWorktree' },
-        { name: 'Project reuse over Account worktree', saved: { project: 'same_folder', account: 'git_worktree' }, starts: true, matches: 1 },
-        { name: 'Preset reuse over Account worktree', saved: { account: 'git_worktree' }, preset: 'reuse_workspace', starts: true, matches: 1 },
-        { name: 'settings.get refused', saved: { project: 'same_folder', refused: true }, starts: false, matches: 1 },
-        { name: 'unreadable Project', saved: { unavailable: true }, starts: false, matches: 1 },
-        { name: 'two matching folders', saved: {}, starts: false, matches: 2 },
-        { name: 'no matching folders', saved: {}, starts: false, matches: 0 },
-    ] as const)('settles checkout on a plain Fix press ($name)', async ({ name, saved, starts, matches, ...test }) => {
+        { name: 'one matching folder', opens: 'start', matches: 1 },
+        { name: 'Preset reuses the folder', preset: 'reuse_workspace', opens: 'start', matches: 1 },
+        { name: 'Preset wants a worktree', preset: 'create_worktree', opens: 'start', matches: 1 },
+        { name: 'Preset asks', preset: 'ask', opens: 'field', matches: 1, intent: 'ask' },
+        { name: 'the start cannot read the saved choice', refusal: 'session_checkout_choice_unavailable', opens: 'both', matches: 1 },
+        { name: 'two matching folders', opens: 'field', matches: 2 },
+        { name: 'no matching folders', opens: 'field', matches: 0 },
+    ] as const)('settles checkout on a plain Fix press ($name)', async ({ name, opens, matches, ...test }) => {
         const reads: string[] = [];
-        const firstRead = Promise.withResolvers<void>();
-        const harness = createHarness({ issue: true, includeSecondEntry: true, checkoutDefaults: saved,
-            beforeCheckoutRead: action => {
-                reads.push(action);
-                return name === 'nothing saved' && reads.length === 1 ? firstRead.promise : Promise.resolve();
-            },
-        });
+        const harness = createHarness({ issue: true, includeSecondEntry: true,
+            beforeCheckoutRead: action => { reads.push(action); return Promise.resolve(); } });
         harness.setActions([{
             actionId: 'fix', label: 'Fix', enabled: true, appliesTo: ['issue'],
             profileId: 'profile-1', workspaceMode: 'repository',
             target: { kind: 'agent', promptInvocationId: null, seededFallbackInstruction: 'Fix this.', delivery: 'send' },
         }]);
         resolveDirectStart(harness);
+        if ('refusal' in test) harness.setStartResults([{ v: 1, type: 'creationFailed', failureCode: test.refusal }]);
         harness.setProfiles([{ id: 'profile-1', name: 'Repair', placement: 'automatic',
             preferredAgentTargetKey: 'backend:claude', ...('preset' in test ? { checkout: test.preset } : {}) }]);
         harness.setRegistry({ items: Array.from({ length: matches }, (_, index) => projectRow({
@@ -1482,35 +1476,12 @@ describe('the entry action controls on the mounted detail header', () => {
         })), truncated: false });
         const shell = await mountShell(harness);
         await openTheRow(shell);
-        const expectedReads = matches === 1 && !('preset' in test)
-            ? ['projects.sessionDefaults.get', 'settings.get'] : [];
-        if (name === 'nothing saved') {
-            const label = 'Fix with Claude Code';
-            await act(async () => {
-                const controls = mountedActionControls.get(shell);
-                const press = controls?.presentation(label) ? controls.press(label)
-                    : shell.press(await shell.getByRole('button', { name: label }));
-                try {
-                    // A completed press can also wake this test on the old code, which makes neither read.
-                    let finished = false;
-                    void press.then(() => { finished = true; }, () => { finished = true; });
-                    await vi.waitFor(() => expect(finished || reads.length === 2).toBe(true));
-                    expect([...reads].sort()).toEqual(expectedReads);
-                } finally {
-                    firstRead.resolve();
-                    await press;
-                }
-            });
-            await settle();
-        } else {
-            await pressAction(shell, 'Fix with Claude Code');
-        }
+        await pressAction(shell, 'Fix with Claude Code');
 
-        expect(harness.startRequests).toHaveLength(starts ? 1 : 0);
-        expect(newSessionSeeds).toHaveLength(starts ? 0 : 1);
-        expect([...reads].sort()).toEqual(expectedReads);
+        expect(harness.startRequests).toHaveLength(opens === 'field' ? 0 : 1);
+        expect(newSessionSeeds).toHaveLength(opens === 'start' ? 0 : 1);
         if ('intent' in test) expect(newSessionSeeds[0]).toHaveProperty('checkoutIntent', test.intent);
-        if (name === 'nothing saved') {
+        if (name === 'one matching folder') {
             await act(async () => {
                 await shell.updatePageLocation(buildTriageRouteSubPathV1({
                     ...TRIAGE_ROUTE_DEFAULT_LENS_V1, selection: SECOND_ENTRY_REF,
@@ -1519,15 +1490,16 @@ describe('the entry action controls on the mounted detail header', () => {
             await settle();
             await pressAction(shell, 'Fix with Claude Code');
             expect(harness.startRequests).toHaveLength(2);
-            expect([...reads].sort()).toEqual([...expectedReads, ...expectedReads].sort());
             expect(harness.startRequests[1]?.entryRef).toEqual(SECOND_ENTRY_REF);
             expect(newSessionSeeds).toEqual([]);
-            for (const request of harness.startRequests) {
-                expect(request.destination).toMatchObject({
-                    materialization: { kind: 'selectedProject', directory: '/checkouts/repository-0' },
-                });
-            }
         }
+        for (const request of harness.startRequests) {
+            expect(request.destination).toMatchObject({
+                spawn: { fixCheckout: 'pressed' },
+                materialization: { kind: 'selectedProject', directory: '/checkouts/repository-0' },
+            });
+        }
+        expect(reads).toEqual([]);
         expect(draftsOpened).toBe(0);
     }, 60_000);
 
@@ -1633,6 +1605,7 @@ describe('the entry action controls on the mounted detail header', () => {
             executionTarget: { serverId: 'server-a', machineId: 'machine-b' },
             agentTarget: { kind: 'agent', identity: { pluginId: 'happier.claude', localId: 'claude' } },
             profileId: 'profile-1',
+            fixCheckout: 'pressed',
         });
         expect(destination?.kind === 'new' ? destination.materialization : null)
             .toEqual({ kind: 'selectedProject', directory });
@@ -1942,72 +1915,6 @@ describe('the entry action controls on the mounted detail header', () => {
         }
         expect(harness.startRequests).toHaveLength(0);
         expect(harness.configuredRequests).toHaveLength(0);
-    }, 60_000);
-
-    /**
-     * A profile's CHECKOUT preference is answered, not resolved and dropped
-     * (`PLAN.md` §0a A5/A8).
-     *
-     * `resolveTriageActionCheckoutV1` and `actionResolution.ts#readCheckoutPreference`
-     * both existed and were unit-tested, and NOTHING on the press path read
-     * either: a profile whose author asked for a fresh worktree got a one-click
-     * launch straight into the reused checkout instead — silently doing
-     * something other than what they configured.
-     *
-     * The reachable start wire carries no worktree creation
-     * (`actions/entrySessionProtocol.ts` admits `referenceOnly` and
-     * `selectedProject` only, and `checkoutCreationDraft` is a prohibited spawn
-     * member), so the honest answer is the one A5 already names for every case
-     * a one-click launch cannot serve: degrade to the host's New Session
-     * surface with what IS known seeded, where the reader owns the checkout.
-     * Launching anyway would be the false success.
-     */
-    it('opens the prefilled composer when the profile asks for a worktree', async () => {
-        const harness = createHarness();
-        harness.setActions([{
-            actionId: 'fix',
-            label: 'Worktree fix',
-            enabled: true,
-            appliesTo: ['pullRequest', 'issue', 'errorIssue'],
-            profileId: 'profile-1',
-            workspaceMode: 'repository',
-            target: { kind: 'agent', promptInvocationId: null, seededFallbackInstruction: 'Fix this.', delivery: 'send' },
-        }]);
-        harness.setProfiles([{
-            id: 'profile-1',
-            name: 'Repair',
-            placement: 'automatic',
-            // The member this case exists for. Every other fact below is
-            // identical to the direct-launch case above, so this is the only
-            // thing that can change the outcome.
-            checkout: 'create_worktree',
-            preferredAgentTargetKey: 'backend:claude',
-        }]);
-        harness.setBackends([{
-            targetKey: 'backend:claude',
-            label: 'Claude Code',
-            enabled: true,
-            identity: { pluginId: 'happier.claude', localId: 'claude' },
-        }]);
-        harness.setRegistry({
-            items: [projectRow({ machineId: 'machine-b', rootPath: '/checkouts/repository' })],
-            truncated: false,
-        });
-        const shell = await mountShell(harness);
-        await openTheRow(shell);
-
-        await pressAction(shell, 'Worktree fix with Claude Code');
-
-        // The composer opens seeded with the resolved candidate — the reader
-        // still gets the answer their configuration produced, they are just the
-        // one who settles the checkout and sends. Nothing starts before that.
-        expect(draftsOpened).toBe(0);
-        expect(harness.startRequests).toEqual([]);
-        expect(newSessionSeeds).toEqual([expect.objectContaining({
-            profileId: 'profile-1',
-            checkoutIntent: 'createWorktree',
-            placement: { kind: 'exactTarget', serverId: 'server-a', machineId: 'machine-b', directory: '/checkouts/repository' },
-        })]);
     }, 60_000);
 
     /**

@@ -21390,6 +21390,8 @@ settingsSession: {
           reuseWorkspace: 'Mesma pasta',
           createWorktree: 'Novo worktree',
           ask: 'Perguntar sempre',
+          askRefused: 'Esta predefinição pergunta sempre pela cópia de trabalho. Abra-a e escolha uma em «Cópia de trabalho».',
+          unreadable: 'Não foi possível ler a cópia de trabalho guardada. Nada foi iniciado. Tente novamente.',
       },
     title: "Predefinições de sessão",
     subtitle: "Formas salvas de começar uma sessão",

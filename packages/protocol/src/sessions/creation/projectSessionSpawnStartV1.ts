@@ -17,6 +17,8 @@ import { readAgentSessionCloudLaunchV1, readRetainedProviderSessionIdV1 } from '
 
 export type SessionStartDocumentsV1 = Readonly<{
   preset?: AiLaunchProfile;
+  projectCheckout?: ReturnType<typeof import('./resolveSessionStartV1.js').readProjectLocalCheckoutChoiceV1> | null;
+  accountCheckout?: ReturnType<typeof import('./resolveSessionStartV1.js').readAccountLocalCheckoutChoiceV1> | null;
   presetSource?: 'project' | 'personal-project';
   row?: SessionStartRowV1;
   role?: ResolvedRoleV1;
@@ -115,6 +117,7 @@ export function prepareSessionSpawnStartV1(input: SessionSpawnNewActionAuthoring
       checkout: input.checkoutCreationDraft === undefined ? undefined : input.checkoutCreationDraft ? 'create_worktree' : 'reuse_workspace',
     },
     preset,
+    fixCheckout: input.fixCheckout,
     presetSource: facts.documents?.presetSource,
     composerSources: facts.composerSources,
     row,
@@ -143,13 +146,19 @@ export function prepareSessionSpawnStartV1(input: SessionSpawnNewActionAuthoring
       agentTargetKey: buildBackendTargetKeyV2(target), providerConnectionId: model.providerConnectionId ?? null, modelId: model.modelId,
     }) : undefined;
     const decision = prepared.complete({ setupConnectedServiceFacts: facts.setupConnectedServiceFacts,
+      projectCheckout: facts.documents?.projectCheckout, accountCheckout: facts.documents?.accountCheckout,
       ...completion, ...(model && modelSelectionRef !== undefined
       ? { modelSelection: modelSelectionRef ? { v: 1, ref: modelSelectionRef, updatedAt: model.updatedAt } : null }
       : {}) });
     if (!decision.ok) return decision;
     const { fields, connected } = decision;
     const { modelSelectionInput: _modelSelectionInput, useOwnAccountForPurpose: _ownAccount,
-      discussionPlacementFallback: _discussionPlacementFallback, ...authored } = input;
+      discussionPlacementFallback: _discussionPlacementFallback, fixCheckout, ...authored } = input;
+    const makeAutomaticWorktree = input.checkoutCreationDraft === undefined && fields.checkout === 'create_worktree'
+      && startsInAutomaticWorktree(input, fields.directory, input.sessionPlacement ?? fields.sessionPlacement);
+    if (fixCheckout && fields.checkout === 'create_worktree' && input.checkoutCreationDraft === undefined && !makeAutomaticWorktree) {
+      return { ok: false as const, refusal: { code: 'session_checkout_choice_unavailable' as const } };
+    }
     const automatic = model && modelSelectionRef === null && fields.modelSelection === null;
     const configuration = automatic ? {
       ...fields.configuration,
@@ -170,9 +179,8 @@ export function prepareSessionSpawnStartV1(input: SessionSpawnNewActionAuthoring
       capabilitySelection: fields.capabilitySelection ?? undefined,
       transcriptStorage: fields.transcriptStorage,
       directory: fields.directory,
-      ...(input.checkoutCreationDraft === undefined && fields.checkout === 'create_worktree'
-        && startsInAutomaticWorktree(input, fields.directory, input.sessionPlacement ?? fields.sessionPlacement)
-        ? { checkoutCreationDraft: { kind: 'git_worktree', displayName: 'session', baseRef: null, branchMode: 'new', automatic: true } as const } : {}),
+      ...(makeAutomaticWorktree
+        ? { checkoutCreationDraft: { kind: 'git_worktree', displayName: 'session', baseRef: null, branchMode: 'new', automatic: true, ...(fixCheckout ? { required: true } : {}) } as const } : {}),
       sessionPlacement: fields.sessionPlacement ?? input.sessionPlacement,
       ...(crewId ? { crewId } : {}),
       ...(input.keepRunningAsBot && (input.crewId || crewId) ? {

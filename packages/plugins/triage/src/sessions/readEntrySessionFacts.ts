@@ -12,7 +12,8 @@ import type { TriageBulkEntrySelectionV1 } from '../ui/list/bulkSessionPlan.js';
 import type { TriageStartEntrySessionInputV1 } from '../actions/entrySessionProtocol.js';
 import type { TriageReviewWorkspacePreparationV1 } from '../ui/header/newSessionDestination.js';
 import type { TriagePrepareReviewWorkspaceOperationV1 } from './entrySessionWorkspace.js';
-import { triageExactReadContentWithheldError } from '../sourceResourceFailure.js';
+import { TRIAGE_ENTRY_ABSENT_V1, triageExactReadContentWithheldError } from '../sourceResourceFailure.js';
+import { projectTriageNewSessionFailureV1, type TriageNewSessionFailureV1 } from '../ui/header/newSessionSeedCommand.js';
 import { projectTriageEntrySessionLinkDisplay } from './entrySessionLinks.js';
 import { observedReviewWorkspacePreparationFor } from './entrySessionWorkspace.js';
 
@@ -64,7 +65,7 @@ export function readTriageRetainedEntrySessionFactsV1(
     };
 }
 
-type TriageEntrySessionFactsV1 = TriageBulkSelectedEntryV1 & Pick<TriageBulkEntrySelectionV1, 'workflowSubject'> & Readonly<{
+export type TriageEntrySessionFactsV1 = TriageBulkSelectedEntryV1 & Pick<TriageBulkEntrySelectionV1, 'workflowSubject'> & Readonly<{
     admittedReviewWorkspace?: Readonly<{
         operation: TriagePrepareReviewWorkspaceOperationV1;
         preparation: TriageReviewWorkspacePreparationV1;
@@ -77,7 +78,7 @@ export async function readTriageEntrySessionFactsV1(
     selected: Readonly<{ entryRef: TriageEntryRefV1; sourceInstanceId: string; lastKnownLocator?: TriageEntryLocatorV1 }>,
     contributions: TriageEntrySessionSourceFactsV1,
     signal: AbortSignal,
-): Promise<TriageEntrySessionFactsV1 | null> {
+): Promise<TriageEntrySessionFactsV1 | TriageNewSessionFailureV1 | null> {
     const [rawObserved, rawDetail] = await Promise.all([
         host.executeAction(
             { pluginId: 'happier.triage', localId: TRIAGE_REOBSERVE_ENTRY_ACTION_LOCAL_ID_V1 }, { v: 1, ...selected }, { signal },
@@ -90,11 +91,15 @@ export async function readTriageEntrySessionFactsV1(
     if (signal.aborted) return null;
     const observed = TriageReobserveEntryResultV1Schema.parse(rawObserved);
     if (observed.kind === 'present_content_withheld') throw triageExactReadContentWithheldError(observed.reason);
-    if (observed.kind !== 'observed' || observed.observation.outcome.kind !== 'present') return null;
+    if (observed.kind === 'unavailable') return projectTriageNewSessionFailureV1(observed.failure) ?? null;
+    if (observed.kind !== 'observed') return null;
+    const present = observed.observation.outcome;
+    if (present.kind === 'unresolved') return projectTriageNewSessionFailureV1(present.failure) ?? null;
+    if (present.kind === 'absent') return { codes: [TRIAGE_ENTRY_ABSENT_V1.code] };
+    if (present.kind !== 'present') return null;
     const detail = TriageReadEntryDetailResultV1Schema.parse(rawDetail);
     if (detail.kind !== 'read') return null;
     const observation = observed.observation;
-    const present = observed.observation.outcome;
     const facts = sourceFacts(contributions, selected.entryRef);
     const operation = facts.operation;
     const preparation = observedReviewWorkspacePreparationFor(detail.instance, selected.entryRef, observation);

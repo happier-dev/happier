@@ -5,11 +5,13 @@ import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/
 import { isAgentCaller } from '@happier-dev/protocol/actions/executor/callerContext';
 import { readSessionSpawnConfigurationSource } from '@happier-dev/protocol/actions/executor/sessionSpawn';
 import { createActionExecuteFailureError, parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { loadManagedSessionDefaultsContextV1 } from '@happier-dev/protocol/projects/loadManagedSessionDefaultsContextV1';
+import { loadManagedSessionDefaultsContextV1, readWorkspaceProjectLocalCheckoutV1 } from '@happier-dev/protocol/projects/loadManagedSessionDefaultsContextV1';
 import { getOrganizationPolicySessionDefaults } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { buildManagedSessionDefaultsContext, projectLeveledSettingsContextV1, projectStoredAccountLeveledSettingsV1, retainSessionBirthSettingHoldV1 } from '@happier-dev/protocol/teams/managedDefaults';
 import { projectDefaultSubagentsListV1 } from '@happier-dev/protocol/sessions/crews/openCrewStartDocumentsV1';
+import { ACCOUNT_SETTING_DEFINITIONS } from '@happier-dev/protocol/account/settings/accountSettings';
+import { readAccountLocalCheckoutChoiceV1, readProjectLocalCheckoutChoiceV1 } from '@happier-dev/protocol/sessions/creation/resolveSessionStartV1';
 import { leavesSessionStartToOwnAccountsV1, prepareSessionSpawnStartV1, readSessionStartSetupConnectedAccountsV1, withSessionStartOwnAccountsV1 } from '@happier-dev/protocol/sessions/creation/projectSessionSpawnStartV1';
 import { readTeamCredentialProviderModelSelection } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 import type { SessionSpawnPresetPlacementV1 } from '@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1';
@@ -76,6 +78,8 @@ export function createPrepareSessionSpawnInput(params: CliActionDepsParams, home
     const request = SessionSpawnNewMachineActionInputV2Schema.parse(rawInput);
     const admittedQuietReport = params.sessionSpawnBirthContext?.quietReport;
     if (context.sessionCreationDefaults) {
+      if (request.fixCheckout) throw createActionExecuteFailureError({ ok: false, effectAttempted: false,
+        errorCode: 'session_checkout_choice_unavailable', error: 'session_checkout_choice_unavailable' });
       // The signed originating Action can supply prepared placement with
       // no authored Agent. The effect admits the actual mapped pool Agent.
       const agentTarget = request.agentTarget ?? readDefaultSessionAgentTarget();
@@ -292,10 +296,24 @@ export function createPrepareSessionSpawnInput(params: CliActionDepsParams, home
       }
     }
     // A Session that takes its lead's setup can still use the requester's own work settings.
-    const ownWorkSettings = (retained && !takesLeadSetup) || memberSnapshot ? undefined : projectStoredAccountLeveledSettingsV1(
-      snapshot?.rawSettings ?? (requesterMatchesTurn
-        ? await readRequesterAccountActionTransportContext(context.externalActionExecutionAuthorization)?.readAccountSettings?.(context.signal) ?? undefined
-        : undefined));
+    const readOwnSettings = () => readRequesterAccountActionTransportContext(context.externalActionExecutionAuthorization)?.readAccountSettings?.(context.signal);
+    const rawOwnSettings = (retained && !takesLeadSetup) || memberSnapshot ? undefined
+      : snapshot?.rawSettings ?? (requesterMatchesTurn ? await readOwnSettings() ?? undefined : undefined);
+    const ownWorkSettings = projectStoredAccountLeveledSettingsV1(rawOwnSettings);
+    const savedProjectCheckout = input.fixCheckout && input.directory?.kind === 'path'
+      ? await readWorkspaceProjectLocalCheckoutV1({ ...executionTarget, checkoutRootPath: input.directory.path }, defaultsLoader)
+      : undefined;
+    context.signal?.throwIfAborted();
+    const savedAccountSettings = snapshot?.rawSettings ?? rawOwnSettings;
+    const savedAccountCheckout = savedAccountSettings?.newSessionDefaultCheckoutModeV1;
+    const accountCheckout = input.fixCheckout && savedAccountCheckout !== undefined
+      ? ACCOUNT_SETTING_DEFINITIONS.newSessionDefaultCheckoutModeV1.mutationSchema.safeParse(savedAccountCheckout)
+      : undefined;
+    const checkoutFacts = input.fixCheckout ? {
+      projectCheckout: savedProjectCheckout === null ? null : readProjectLocalCheckoutChoiceV1(savedProjectCheckout),
+      accountCheckout: !savedAccountSettings || accountCheckout?.success === false
+        ? null : readAccountLocalCheckoutChoiceV1(accountCheckout?.data),
+    } : {};
     const completeContext = buildManagedSessionDefaultsContext({
       context: managed,
       creationMachineApprovalProfileId: memberSnapshot?.settings.actionsSettingsV1.machineApprovalProfiles?.[executionTarget.machineId],
@@ -312,7 +330,7 @@ export function createPrepareSessionSpawnInput(params: CliActionDepsParams, home
       externalActionMachineRequestPrivateKey: params.externalActionMachineRequestPrivateKey };
     const setupConnectedServiceFacts = connectedSetup === undefined || !resolvedAgent ? undefined
       : await readSessionStartConnectedServiceFacts({ ...accountRead, choices: connectedSetup });
-    const completion = { admittedQuietReport, member: {
+    const completion = { ...checkoutFacts, admittedQuietReport, member: {
       memberDefaults: completeContext.memberDefaults, memberApprovalProfileSource: completeContext.memberApprovalProfileSource,
     }, selectedTarget: { ...proposedTarget, ...(resolvedAgent ? { routingId: resolvedAgent.agentId } : {}) } };
     let decision = selected.complete({ ...completion, setupConnectedServiceFacts });

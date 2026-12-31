@@ -17,6 +17,7 @@ import type {
 import type { ComposerAttachmentAuthorPresentationV1 } from '@happier-dev/plugin-sdk/ui';
 import {
     isInternalTaskReferenceV1,
+    TRIAGE_DEFAULT_FIX_ACTION_ID_V1,
     projectTriagePrepareReviewWorkspaceInputV1,
     type TriageEntryLocatorV1,
     type TriageEntryRefV1,
@@ -1097,6 +1098,10 @@ export function createTriageEntrySessionStartController(
                 }
                 if (needsEntryFacts) {
                     if (selectionLifetime.signal.aborted) { setPhase(IDLE); return; }
+                    if (facts && 'codes' in facts) {
+                        setPhase(unavailable('preparedWorkspaceUnsupported', facts));
+                        return;
+                    }
                     if (facts?.reviewWorkspace === undefined) {
                         setPhase(unavailable('preparedWorkspaceUnsupported', { codes: ['preparedWorkspaceUnsupported'] }));
                         return;
@@ -1163,8 +1168,12 @@ export function createTriageEntrySessionStartController(
                 const executionPlacement = placement === null
                     ? null
                     : readTriageActionExecutionPlacementV1(placement);
+                const fixCheckout = action.actionId === TRIAGE_DEFAULT_FIX_ACTION_ID_V1 && action.workspaceMode === 'repository'
+                    && request.settlement === undefined && crew === undefined
+                    ? request.backgroundSend ? 'unattended' : request.fixButton === true ? 'pressed' : undefined
+                    : undefined;
                 const checkout = await readTriageActionCheckoutV1(host, action.workspaceMode, preferences,
-                    request.settlement === undefined && crew === undefined ? executionPlacement : null, { signal: placementSignal });
+                    !fixCheckout && request.settlement === undefined && crew === undefined ? executionPlacement : null, { signal: placementSignal });
                 if (retired.current) return;
                 if (placementSignal.aborted) { setPhase(IDLE); return; }
                 const explicitAgent = crew !== undefined ? null : request.resolvedAgentTarget === undefined
@@ -1193,7 +1202,9 @@ export function createTriageEntrySessionStartController(
                     setPhase(unavailable('dispatch'));
                     return;
                 }
-                const launchDirectory = readTriageActionLaunchDirectoryV1(executionPlacement, checkout);
+                const launchDirectory = readTriageActionLaunchDirectoryV1(executionPlacement, checkout,
+                    // A person whose Preset asks answers in New Session; a start by itself gets the refusal.
+                    fixCheckout === 'unattended' || (fixCheckout === 'pressed' && checkout !== 'ask'));
                 const preferredAgentTargetKey = references.profile?.preferredAgentTargetKey;
                 const agent = composes ? explicitAgent
                     : explicitAgent ?? (launchDirectory !== undefined
@@ -1218,6 +1229,7 @@ export function createTriageEntrySessionStartController(
                     || (request.fixButton !== true && !request.backgroundSend && !composes && (take !== undefined || chosenAgentNeedsSetup));
                 const compose = async (
                     placementForDraft = executionPlacement, agentForDraft = explicitAgent, takeForDraft = composerTake ?? take,
+                    placeOpen = launchDirectory === undefined,
                 ) => {
                     setPhase(CHOOSING);
                     const composerIntent = composes || useTaskDefault ? taskIntent : undefined;
@@ -1225,7 +1237,7 @@ export function createTriageEntrySessionStartController(
                     // The page's own field asks what should be done, so the shipped instruction doesn't answer it beforehand.
                     const asksInPlace = composes && typeof request.pageOwned === 'object';
                     // Several or no matching folders, or a saved choice that asks: the field shows the place it would use.
-                    const pageOwned = typeof request.pageOwned === 'object' && launchDirectory === undefined
+                    const pageOwned = typeof request.pageOwned === 'object' && placeOpen
                         ? { ...request.pageOwned, placeOpen: true as const } : request.pageOwned;
                     const omitShippedInstruction = useTaskDefault || (asksInPlace && usesStockFixInstruction);
                     const seeded = await requestTriageNewSessionAuthoringV1(host, {
@@ -1287,6 +1299,8 @@ export function createTriageEntrySessionStartController(
                     workspaceMode: action.workspaceMode,
                     creationKey: mintCreationKey(),
                     settlement,
+                    ...(fixCheckout && agent?.status === 'resolved' && executionPlacement !== null && launchDirectory !== undefined
+                        ? { fixCheckout } : {}),
                     ...(permissionMode === undefined ? {} : { permissionMode }),
                     ...(action.profileId === null ? {} : { profileId: action.profileId }),
                     ...(action.workspaceMode === 'pull_request'
@@ -1406,15 +1420,17 @@ export function createTriageEntrySessionStartController(
                 const result = await submitStart(input, startOptions);
                 if ('kind' in result) { waitForApproval(result.artifactId); return; }
                 const creationFailureCode = result.type === 'creationFailed' ? readTriageEntryCreationFailureCodeV1(result) : undefined;
+                const checkoutRefused = creationFailureCode === 'session_checkout_choice_required'
+                    || creationFailureCode === 'session_checkout_choice_unavailable';
                 if (request.fixButton === true && destination.destination.kind === 'new'
                     && result.type === 'creationFailed' && result.committedSessionId === undefined
-                    && (creationFailureCode === 'machine_target_not_current' || creationFailureCode === 'machine_manage_required')) {
+                    && (creationFailureCode === 'machine_target_not_current' || creationFailureCode === 'machine_manage_required' || checkoutRefused)) {
                     const { spawn: { executionTarget, agentTarget }, materialization } = destination.destination;
                     const directory = materialization.kind === 'reviewWorkspace' ? undefined : materialization.directory;
                     custody.current = null;
                     await compose({ ...executionPlacement, executionTarget,
                         ...(typeof directory === 'string' ? { directory } : {}) },
-                    { status: 'resolved', agentTarget }, take);
+                    { status: 'resolved', agentTarget }, take, checkoutRefused || launchDirectory === undefined);
                     return;
                 }
                 await settle(request, input, result, reviewInstructions);

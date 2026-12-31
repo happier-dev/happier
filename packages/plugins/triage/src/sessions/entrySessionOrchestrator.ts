@@ -734,10 +734,11 @@ function entrySpawnSelection(
     // The retained carrier is a New Session recipe, not an Action operand.
     // Materialization supplies the real path before canonical admission and
     // the Session owner's Section projection run for both create and rejoin.
-    const selection = projectSessionSpawnNewActionInputV2(SessionServerStartSpawnDraftV1Schema.parse({
-        ...withoutProhibitedSpawnMembers(spawn), directory: typeof directory === 'string' ? { kind: 'path', path: directory } : directory,
+    const { fixCheckout, ...draft } = withoutProhibitedSpawnMembers(spawn);
+    const selection = { ...projectSessionSpawnNewActionInputV2(SessionServerStartSpawnDraftV1Schema.parse({
+        ...draft, directory: typeof directory === 'string' ? { kind: 'path', path: directory } : directory,
         ...titleChoice,
-    }));
+    })), ...(fixCheckout ? { fixCheckout } : {}) };
     if (orchestrate !== true || !('executionTarget' in selection)) return selection;
     return {
         ...selection,

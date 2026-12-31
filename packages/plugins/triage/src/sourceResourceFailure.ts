@@ -7,6 +7,10 @@ export function triageExactReadContentWithheldError(reason: typeof TASK_EXACT_RE
   return new PluginError({ code: reason, message: TRIAGE_EXACT_READ_CONTENT_WITHHELD_MESSAGE_V1, retryable: false, effectAttempted: false });
 }
 
+export const TRIAGE_ENTRY_ABSENT_V1 = {
+  code: 'entryAbsent', message: 'This entry is no longer at the source.', effectAttempted: false,
+} as const;
+
 export function disconnectedSource() {
   return {
     kind: 'unavailable',

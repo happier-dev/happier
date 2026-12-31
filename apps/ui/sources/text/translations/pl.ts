@@ -21245,6 +21245,8 @@ settingsSession: {
           reuseWorkspace: 'Ten sam folder',
           createWorktree: 'Nowy worktree',
           ask: 'Zawsze pytaj',
+          askRefused: 'To ustawienie zawsze pyta o kopię roboczą. Otwórz je i wybierz kopię w polu „Kopia robocza”.',
+          unreadable: 'Nie udało się odczytać zapisanego wyboru kopii roboczej. Nic nie uruchomiono. Spróbuj ponownie.',
       },
     // Profile management feature
     title: "Ustawienia wstępne sesji",

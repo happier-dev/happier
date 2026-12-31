@@ -20933,6 +20933,8 @@ settingsSession: {
           reuseWorkspace: '同一文件夹',
           createWorktree: '新 worktree',
           ask: '总是询问',
+          askRefused: '此预设总是询问工作副本。请打开该预设，在“工作副本”中选择一项。',
+          unreadable: '无法读取已保存的工作副本选择。未启动任何内容。请重试。',
       },
     title: "会话预设",
     subtitle: "已保存的会话启动方式",

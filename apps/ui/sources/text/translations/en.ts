@@ -23825,6 +23825,8 @@ const enProfiles = {
     reuseWorkspace: 'Same folder',
     createWorktree: 'New worktree',
     ask: 'Always ask',
+    askRefused: 'This Preset always asks for the working copy. Open the Preset and choose one under “Working copy”.',
+    unreadable: 'The saved choice of working copy couldn’t be read. Nothing was started. Try again.',
   },
   // Profile management feature
   title: 'Session presets',

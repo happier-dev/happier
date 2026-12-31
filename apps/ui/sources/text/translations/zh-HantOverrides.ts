@@ -17131,6 +17131,8 @@ settingsSession: {
             reuseWorkspace: '同一資料夾',
             createWorktree: '新 worktree',
             ask: '總是詢問',
+            askRefused: '此預設總是詢問工作副本。請開啟該預設，在「工作副本」中選擇一項。',
+            unreadable: '無法讀取已儲存的工作副本選擇。未啟動任何內容。請重試。',
         },
         // Profile management feature
         title: '工作階段預設',

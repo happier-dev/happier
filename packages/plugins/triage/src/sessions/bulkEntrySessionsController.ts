@@ -815,7 +815,7 @@ export function createTriageBulkEntrySessionsController(
                                     entryRef: entry.entryRef, sourceInstanceId: entry.sourceInstance.sourceInstanceId,
                                     ...(entry.lastKnownLocator === undefined ? {} : { lastKnownLocator: entry.lastKnownLocator }),
                                 }, targetedContributions, controller.signal);
-                                return [entry.key, { ...entry, ...facts }] as const;
+                                return [entry.key, facts === null || 'codes' in facts ? entry : { ...entry, ...facts }] as const;
                             }));
                             for (const [key, value] of fetched) complete.set(key, value);
                         }
