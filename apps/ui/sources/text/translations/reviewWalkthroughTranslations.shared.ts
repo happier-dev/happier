@@ -1,6 +1,7 @@
 
 
 import type { FormatNumber } from '@/utils/datetime/cachedIntlFormatters';
+import { requiredReviewPeopleTranslations, type RequiredReviewPeopleTranslation } from './requiredReviewPeopleTranslations';
 
 export type Count = Readonly<{ count: number }>;
 
@@ -198,6 +199,7 @@ export type ReviewWalkthroughTranslations = {
         sourceWorkflow: string;
         pendingFacet: string;
     };
+    requiredPeople: RequiredReviewPeopleTranslation;
     detail: {
         doubleCheck: string;
         suggestionGuidance: string;
@@ -774,6 +776,7 @@ export const en: ReviewWalkthroughTranslations = {
         sourceWorkflow: 'From a workflow',
         pendingFacet: 'Pending',
     },
+    requiredPeople: requiredReviewPeopleTranslations.en,
     detail: {
         doubleCheck: 'Double-check',
         suggestionGuidance: 'Suggestions only. You decide.',

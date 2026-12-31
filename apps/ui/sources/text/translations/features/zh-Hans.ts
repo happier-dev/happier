@@ -1,4 +1,5 @@
 import { allResultsTranslations } from '../allResultsTranslations';
+import { requiredReviewPeopleTranslations } from '../requiredReviewPeopleTranslations';
 import { overviewTranslations } from '../overviewTranslations';
 import { cameBackTranslations } from '../cameBackTranslations';
 import { workflowRunHistoryRetention } from '../workflowRunHistoryRetention';
@@ -17160,6 +17161,7 @@ const zhHans: ReviewWalkthroughTranslations = {
         sourceWorkflow: '来自工作流',
         pendingFacet: '待处理',
     },
+    requiredPeople: requiredReviewPeopleTranslations['zh-Hans'],
     detail: {
         glancePartialNoFindings: "未完成 · 暂无发现",
         glanceChecksBlocked: ({ count }) => `有 ${count} 项检查无法完成`,

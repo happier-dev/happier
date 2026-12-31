@@ -87,6 +87,17 @@ describe('Review page people', () => {
     expect(earlier).toMatchObject({ status: 'waiting', detail: null, participants: [{ state: 'reviewWalkthrough.detail.didNotAnswer' }] });
   });
 
+  it('says that a rule asks for a person, beside whether they can open the Review', () => {
+    const asked = { id: 'mika-2', roundOrdinal: 2, principal: { kind: 'account' as const, accountId: 'mika' }, required: true, needsAccess: false, requiredByPolicy: true as const };
+    const qualifiers = projectPeople({ human: { ...human, requests: [asked, { ...asked, id: 'sam-2', principal: { kind: 'account', accountId: 'sam' }, needsAccess: true },
+      { ...asked, id: 'ari-2', principal: { kind: 'account', accountId: 'ari' }, requiredByPolicy: undefined }] }, round: 2, names: null, viewerAccountId: 'me' })
+      ?.participants.map(person => person.qualifier);
+    expect(qualifiers?.[0]).toBe('reviewWalkthrough.requiredPeople.byRule');
+    expect(qualifiers?.[1]).toContain('reviewWalkthrough.requiredPeople.byRule');
+    expect(qualifiers?.[1]).toContain('reviewWalkthrough.detail.needsAccess');
+    expect(qualifiers?.[2]).toBeNull();
+  });
+
   it('has no people row for a round nobody was asked to review', () => {
     expect(projectPeople({ human: { ...human, requests: [] }, round: 2, names: null, viewerAccountId: 'me' })).toBeNull();
   });

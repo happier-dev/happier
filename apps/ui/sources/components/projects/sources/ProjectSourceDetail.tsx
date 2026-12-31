@@ -76,6 +76,7 @@ import {
 import { useCollectionDraftTitle } from '@/components/ui/lists/collection/CollectionDraftTitle';
 import { SourceFinishSharingRow } from './SourceFinishSharingRow';
 import { SourceTeamSetupRow } from './SourceTeamSetupRow';
+import { ReviewRequiredPeopleSection } from '@/components/reviews/rules/ReviewRequiredPeopleSection';
 import { SourceSetupSection, readSourceSetupAttachment } from './SourceSetupSection';
 
 function lastSegment(nameWithOwner: string): string {
@@ -445,6 +446,13 @@ export const ProjectSourceDetail = React.memo(function ProjectSourceDetail(
     if (!current) return;
     void controller.updateSource({ attachment: { kind: 'detach', purpose: 'setup', ref: attachment.ref } }, current);
   }, [controller, current]);
+  const saveReviewPeople = React.useCallback(async (requiredReviewerAccountIds: readonly string[]) => {
+    const result = await controller.updateSource({ requiredReviewerAccountIds: [...requiredReviewerAccountIds] });
+    if (result?.ok) return { ok: true as const };
+    return { ok: false as const, message: result?.error === 'source_invalid' ? t('reviewWalkthrough.requiredPeople.notSaved')
+      : result?.error === 'source_conflict' ? t('projects.sources.changed')
+        : presentProjectSourceIssue(result?.error ?? 'source_save_failed', props.homeName)?.title ?? t('projects.sources.saveFailed') };
+  }, [controller, props.homeName]);
   const setupAttachment = readSourceSetupAttachment(current);
   const sourceId = current?.id;
   const { serverId } = controller.scope;
@@ -880,6 +888,18 @@ export const ProjectSourceDetail = React.memo(function ProjectSourceDetail(
           setupLink={state.setupLink}
           onOpenSourceSharing={() => showProjectSourceShareSheet({ controller, name: current.name })}
           onDetach={detachSetup}
+        />
+      ) : null}
+      {current && canEdit && state.reviewRule ? (
+        <ReviewRequiredPeopleSection
+          key={`review-people:${current.id}`}
+          testID="projects.sources.detail.reviewPeople"
+          description={t('reviewWalkthrough.requiredPeople.projectDescription')}
+          scope={controller.scope}
+          accountIds={state.reviewRule.accountIds}
+          editable={state.reviewRule.canEdit}
+          disabled={saving || state.conflict !== null}
+          onSave={saveReviewPeople}
         />
       ) : null}
       {current && dashboards.length > 0 ? (

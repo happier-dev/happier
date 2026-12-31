@@ -177,7 +177,7 @@ export function setTeamPolicy(params: Readonly<{
     previousAuthenticationPolicy?: TeamAuthenticationPolicyComparisonBasisV1;
     /** `null` restores Home inheritance; omitted leaves the current value unchanged. */
     authenticationPolicy?: TeamAuthenticationPolicyV1 | null;
-} & Pick<TeamPolicySetInputV1, 'reviewCreationPolicy' | 'managedDefaults' | 'managedTeamDefaults' | 'managedGroupDefaults' | 'managedSettings' | 'managedFixedSetting' | 'userBrowserExtension' | 'autoApproveSeats' | 'usageBudgets'>>): Promise<TeamMutationOutcome> {
+} & Pick<TeamPolicySetInputV1, 'reviewCreationPolicy' | 'requiredReviewerAccountIds' | 'managedDefaults' | 'managedTeamDefaults' | 'managedGroupDefaults' | 'managedSettings' | 'managedFixedSetting' | 'userBrowserExtension' | 'autoApproveSeats' | 'usageBudgets'>>): Promise<TeamMutationOutcome> {
     return mutateTeam({
         scope: params.scope,
         address: params.address,
@@ -186,6 +186,8 @@ export function setTeamPolicy(params: Readonly<{
             v: 1,
             teamId: params.address.teamId,
             ...(params.reviewCreationPolicy !== undefined ? { reviewCreationPolicy: params.reviewCreationPolicy } : {}),
+            ...(params.requiredReviewerAccountIds !== undefined
+                ? { requiredReviewerAccountIds: params.requiredReviewerAccountIds } : {}),
             ...(params.userBrowserExtension !== undefined ? { userBrowserExtension: params.userBrowserExtension } : {}),
             ...(params.autoApproveSeats !== undefined ? { autoApproveSeats: params.autoApproveSeats } : {}),
             ...(params.usageBudgets !== undefined ? { usageBudgets: params.usageBudgets } : {}),

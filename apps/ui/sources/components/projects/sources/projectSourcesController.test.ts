@@ -89,6 +89,39 @@ describe('Project Sources controller through Source Actions', () => {
             unsubscribe.forEach(stop => stop()); account.dispose(); team.dispose(); catalog.dispose();
         }
     });
+    it('carries who must review the Project, keeps it after a refusal and reads it again when somebody else changed the Source', async () => {
+        let current = source();
+        let people = ['mika'];
+        let refuse = true;
+        const reads: string[] = [];
+        const controller = harness(async (_path, init) => {
+            if (init?.method === 'PATCH') {
+                const update = ProjectSourcesUpdateInputV1Schema.parse(JSON.parse(String(init.body)));
+                expect(update.patch).toEqual({ requiredReviewerAccountIds: ['mika', 'sam'] });
+                if (refuse) return answer({ ok: false, error: 'source_invalid' }, 400);
+                people = [...update.patch.requiredReviewerAccountIds!];
+                current = source(update.expectedRevision + 1);
+            } else reads.push(_path);
+            return answer({ ok: true, source: current, canManageOwner: true, ...(people.length > 0 ? { requiredReviewerAccountIds: people } : {}) });
+        });
+        try {
+            await controller.select('source-a');
+            expect(controller.getSnapshot().reviewRule).toEqual({ accountIds: ['mika'], canEdit: true });
+            expect(await controller.updateSource({ requiredReviewerAccountIds: ['mika', 'sam'] })).toMatchObject({ ok: false, error: 'source_invalid' });
+            // The page's banner would blame the repository address; the picker says who was refused.
+            expect(controller.getSnapshot()).toMatchObject({ issue: null, reviewRule: { accountIds: ['mika'] }, mutation: 'idle' });
+            refuse = false;
+            await controller.updateSource({ requiredReviewerAccountIds: ['mika', 'sam'] });
+            expect(controller.getSnapshot().reviewRule).toEqual({ accountIds: ['mika', 'sam'], canEdit: true });
+            expect(reads).toHaveLength(1);
+
+            people = [];
+            current = source(3);
+            expect(controller.applySourceChanges([{ kind: 'catalog', source: current, canManage: true, teams: [] }], true)).toBe(true);
+            await vi.waitFor(() => expect(controller.getSnapshot().reviewRule).toEqual({ accountIds: [], canEdit: true }));
+            expect(reads).toHaveLength(2);
+        } finally { controller.dispose(); }
+    });
     it('saves an admitted Team Source audience with one request after the Source is opened', async () => {
         let current: ProjectSourceV1 = { ...source(), owner: { kind: 'team', teamId: 'team-a' } };
         const requests: string[] = [];

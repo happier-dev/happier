@@ -538,7 +538,8 @@ export function projectPeople(input: Readonly<{
     return {
       id: request.id,
       ...presentPerson(request.principal),
-      qualifier: joinHappierFacts(request.required ? null : t('reviewWalkthrough.detail.optional'),
+      qualifier: joinHappierFacts(request.requiredByPolicy ? t('reviewWalkthrough.requiredPeople.byRule')
+        : request.required ? null : t('reviewWalkthrough.detail.optional'),
         request.needsAccess ? t('reviewWalkthrough.detail.needsAccess') : null) || null,
       body: verdict?.body,
       state,
@@ -1466,7 +1467,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
     ? <React.Suspense fallback={<ReviewFindingsLoading />}><ReviewPeopleEditor key={selectionKey} scope={scope}
         names={names} initialReviewers={human.requests
           .filter(request => request.roundOrdinal === selectedRound)
-          .map(request => ({ principal: request.principal, required: request.required }))}
+          .map(({ principal, required, requiredByPolicy }) => ({ principal, required, requiredByPolicy }))}
         onCancel={() => setPeopleOpen(false)} onSubmit={savePeople} /></React.Suspense> : null;
   const peopleApprovalNotice = humanActions.approval.approvalPending && humanActions.approval.approvalId && scope
     ? <ActionApprovalPendingNotice testID="review-detail:people-approval" message={t('approvals.title')}

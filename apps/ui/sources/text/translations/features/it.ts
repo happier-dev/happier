@@ -1,4 +1,5 @@
 import { allResultsTranslations } from '../allResultsTranslations';
+import { requiredReviewPeopleTranslations } from '../requiredReviewPeopleTranslations';
 import { overviewTranslations } from '../overviewTranslations';
 import { cameBackTranslations } from '../cameBackTranslations';
 import { workflowRunHistoryRetention } from '../workflowRunHistoryRetention';
@@ -17275,6 +17276,7 @@ const it: ReviewWalkthroughTranslations = {
         sourceWorkflow: 'Da un workflow',
         pendingFacet: 'In attesa',
     },
+    requiredPeople: requiredReviewPeopleTranslations.it,
     detail: {
         glancePartialNoFindings: "Non completata · ancora nessun rilievo",
         glanceChecksBlocked: ({ count }) => count === 1 ? 'Non è stato possibile fare 1 verifica' : `Non è stato possibile fare ${count} verifiche`,

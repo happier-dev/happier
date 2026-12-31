@@ -1,4 +1,5 @@
 import { allResultsTranslations } from '../allResultsTranslations';
+import { requiredReviewPeopleTranslations } from '../requiredReviewPeopleTranslations';
 import { overviewTranslations } from '../overviewTranslations';
 import { cameBackTranslations } from '../cameBackTranslations';
 import { workflowRunHistoryRetention } from '../workflowRunHistoryRetention';
@@ -17220,6 +17221,7 @@ const ja: ReviewWalkthroughTranslations = {
         sourceWorkflow: 'ワークフローから',
         pendingFacet: '保留中',
     },
+    requiredPeople: requiredReviewPeopleTranslations.ja,
     detail: {
         glancePartialNoFindings: "未完了 · 指摘はまだありません",
         glanceChecksBlocked: ({ count }) => `${count} 件の確認ができませんでした`,

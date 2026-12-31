@@ -1,4 +1,5 @@
 import { allResultsTranslations } from '../allResultsTranslations';
+import { requiredReviewPeopleTranslations } from '../requiredReviewPeopleTranslations';
 import { overviewTranslations } from '../overviewTranslations';
 import { cameBackTranslations } from '../cameBackTranslations';
 import { workflowRunHistoryRetention } from '../workflowRunHistoryRetention';
@@ -17300,6 +17301,7 @@ const pl: ReviewWalkthroughTranslations = {
         sourceWorkflow: 'Z przepływu pracy',
         pendingFacet: 'Oczekujące',
     },
+    requiredPeople: requiredReviewPeopleTranslations.pl,
     detail: {
         glancePartialNoFindings: "Nie dokończono · na razie bez uwag",
         glanceChecksBlocked: ({ count }) => count === 1 ? 'Nie udało się wykonać 1 sprawdzenia' : `Nie udało się wykonać ${count} sprawdzeń`,

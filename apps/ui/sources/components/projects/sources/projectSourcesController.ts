@@ -36,6 +36,14 @@ function applySourceMetadata(
     return { ...source, ...metadata };
 }
 
+/** The people every new Review of the selected Source needs, for those who manage it, and whether this person may change them. */
+export type ProjectSourceReviewRule = Readonly<{ accountIds: readonly string[]; canEdit: boolean }>;
+/** The Home leaves the list out while nobody is named; one that doesn't say who owns the Source has no such rule to show. */
+function readReviewRule(result: Readonly<{ canManage: boolean; canManageOwner?: boolean; requiredReviewerAccountIds?: readonly string[] }>): ProjectSourceReviewRule | null {
+    return result.canManage && result.canManageOwner !== undefined
+        ? { accountIds: result.requiredReviewerAccountIds ?? [], canEdit: result.canManageOwner } : null;
+}
+
 type CreationFields = Pick<ProjectSourceCreationDraft, 'name' | 'address' | 'defaultRef' | 'subdir' | 'audience'>;
 export type ProjectSourcesState = Readonly<{
     rows: readonly ProjectSourceListItemV1[];
@@ -52,6 +60,7 @@ export type ProjectSourcesState = Readonly<{
     canManage: boolean;
     /** The selected Source's setup link as its Home renders it, from the last detail read. */
     setupLink: string | null;
+    reviewRule: ProjectSourceReviewRule | null;
     detailStatus: 'initial' | 'loading' | 'ready' | 'offline' | 'refused';
     draft: ProjectSourceDraft | null;
     creationDraft: ProjectSourceCreationDraft | null;
@@ -137,7 +146,7 @@ export function createProjectSourcesController(scope: ServerAccountScope, execut
     /** Whether this Account's own record of whom it shares with knows the Project. Without a reader nothing is offered. */
     readAudienceRecorded?: (sourceId: string) => Promise<boolean>) {
     let state: ProjectSourcesState = { rows: [], hasLoaded: false, query: '', audience: undefined, catalogQuery: '', catalogAudience: undefined, coverage: { complete: false, nextCursor: null }, status: 'initial',
-        selectedId: null, current: null, canManage: false, setupLink: null, detailStatus: 'initial', draft: null, creationDraft: null, conflict: null,
+        selectedId: null, current: null, canManage: false, setupLink: null, reviewRule: null, detailStatus: 'initial', draft: null, creationDraft: null, conflict: null,
         mutation: 'idle', issue: null, uncertainCreate: false, addressResolution: { kind: 'idle' }, addressSaveDisabledReason: null };
     let catalog = readCatalog?.('', undefined, sharedWithTeamId, limit);
     if (catalog) state = { ...state, ...catalogFields(catalog.getSnapshot()) };
@@ -219,14 +228,14 @@ export function createProjectSourcesController(scope: ServerAccountScope, execut
         uncertainSources.delete(sourceId);
         if (state.selectedId === sourceId) resetAddress();
         publish({ rows: state.rows.filter((row) => row.id !== sourceId), ...(state.selectedId === sourceId ? {
-            current: null, canManage: false, detailStatus: 'refused' as const, draft: null, conflict: null, issue, signInTeamId,
+            current: null, canManage: false, reviewRule: null, detailStatus: 'refused' as const, draft: null, conflict: null, issue, signInTeamId,
         } : {}) });
     }
     function forgetCatalog() {
         resetAddress();
         details.clear(); drafts.clear(); draftBases.clear(); conflicts.clear(); uncertainSources.clear();
         createIntent = null; uncertainDraft = null; createRetryConfirmed = false; inspectedCreate = null;
-        return { rows: [], hasLoaded: false, current: null, canManage: false, draft: null, creationDraft: null, conflict: null, uncertainCreate: false,
+        return { rows: [], hasLoaded: false, current: null, canManage: false, reviewRule: null, draft: null, creationDraft: null, conflict: null, uncertainCreate: false,
             detailStatus: 'refused' as const };
     }
     function resetAddress() {
@@ -243,7 +252,7 @@ export function createProjectSourcesController(scope: ServerAccountScope, execut
                     : detailRead ? { detailStatus: 'refused' as const } : {}) });
         }
     }
-    function acknowledge(source: ProjectSourceV1, canManage: boolean, created = false, updateCatalog = true) {
+    function acknowledge(source: ProjectSourceV1, canManage: boolean, created = false, updateCatalog = true, reviewRule?: ProjectSourceReviewRule | null) {
         if (updateCatalog) catalog?.acknowledgeCatalog(source, created);
         if (created && listRequest) {
             // The pending catalog predates our acknowledged row. Retire that
@@ -252,6 +261,9 @@ export function createProjectSourcesController(scope: ServerAccountScope, execut
             void controller.load(state.query, undefined, state.audience);
         }
         const previous = details.get(source.id)?.source;
+        // A newer revision from the change feed carries the Source, not who must review it.
+        const reviewRuleOutdated = reviewRule === undefined && state.selectedId === source.id && state.reviewRule !== null
+            && previous !== undefined && previous.revision < source.revision;
         if (previous?.revision === source.revision) source = previous;
         details.set(source.id, { source, canManage });
         conflicts.delete(source.id);
@@ -265,16 +277,22 @@ export function createProjectSourcesController(scope: ServerAccountScope, execut
                 : [...state.rows, source] });
         }
         if (state.selectedId === source.id) publish({ current: source, canManage, detailStatus: 'ready', conflict: null, issue: null });
+        if (state.selectedId === source.id) publishReviewRule(reviewRule);
+        if (reviewRuleOutdated) void controller.select(source.id);
     }
-    function applyRead(source: ProjectSourceV1, canManage: boolean, cached: ProjectSourceV1 | undefined, updateCatalog = true) {
+    function publishReviewRule(reviewRule: ProjectSourceReviewRule | null | undefined) {
+        if (reviewRule !== undefined && !sameStrictJsonValue(reviewRule, state.reviewRule)) publish({ reviewRule });
+    }
+    function applyRead(source: ProjectSourceV1, canManage: boolean, cached: ProjectSourceV1 | undefined, updateCatalog = true, reviewRule?: ProjectSourceReviewRule | null) {
         const basis = draftBases.get(source.id);
         const untouched = state.draft !== null && basis !== undefined && !Object.keys(editedFields(state.draft, basis)).length;
         if (untouched) startDraft(source);
         if (state.draft && !untouched && cached && cached.revision !== source.revision) {
             conflicts.set(source.id, source);
             publish({ detailStatus: 'ready', canManage, conflict: source, issue: 'source_conflict' });
+            publishReviewRule(reviewRule);
             uncertainSources.delete(source.id);
-        } else acknowledge(source, canManage, false, updateCatalog);
+        } else acknowledge(source, canManage, false, updateCatalog, reviewRule);
     }
     function startDraft(source: ProjectSourceV1) {
         const draft = draftOf(source);
@@ -342,7 +360,7 @@ export function createProjectSourcesController(scope: ServerAccountScope, execut
                 if (state.mutation !== 'idle' || (kind === 'metadata' && source.revision === current.revision)) continue;
                 // Any detail read now in flight predates the principal's admitted change.
                 detailRequest?.abort(); detailRequest = null;
-                if (kind === 'metadata') applyRead(applySourceMetadata(current, source), state.canManage, current, false);
+                if (kind === 'metadata') applyRead(applySourceMetadata(current, source), state.canManage, current, false, state.reviewRule);
                 else applyRead(source, change.canManage, current, false);
             }
             return true;
@@ -465,7 +483,8 @@ export function createProjectSourcesController(scope: ServerAccountScope, execut
             detailRequest = request;
             const cached = details.get(sourceId);
             publish({ selectedId: sourceId, current: cached?.source ?? null, canManage: cached?.canManage ?? false,
-                setupLink: state.selectedId === sourceId ? state.setupLink : null, detailStatus: 'loading', draft: drafts.get(sourceId) ?? null, conflict: conflicts.get(sourceId) ?? null, issue: null });
+                setupLink: state.selectedId === sourceId ? state.setupLink : null,
+                reviewRule: state.selectedId === sourceId ? state.reviewRule : null, detailStatus: 'loading', draft: drafts.get(sourceId) ?? null, conflict: conflicts.get(sourceId) ?? null, issue: null });
             try {
                 const result = ProjectSourcesReadOutputV1Schema.parse(await invoke('projects.sources.read', { serverId: scope.serverId, sourceId }, request.signal));
                 if (disposed || detailRequest !== request || request.signal.aborted) return;
@@ -475,7 +494,7 @@ export function createProjectSourcesController(scope: ServerAccountScope, execut
                         return;
                     }
                     publish({ setupLink: result.setupLink ?? null });
-                    applyRead(result.source, result.canManage, cached?.source);
+                    applyRead(result.source, result.canManage, cached?.source, true, readReviewRule(result));
                     void offerAudienceSave(result.source);
                 } else domainFailure(result, sourceId, true);
             } catch (error) {
@@ -585,7 +604,7 @@ export function createProjectSourcesController(scope: ServerAccountScope, execut
                         createIntent = null; uncertainDraft = null; inspectedCreate = null; createRetryConfirmed = false;
                         publish({ uncertainCreate: false, creationDraft: null });
                     }
-                    acknowledge(result.source, result.canManage, !current);
+                    acknowledge(result.source, result.canManage, !current, true, readReviewRule(result));
                     publish({ mutation: 'idle' });
                     return result.source;
                 } else {
@@ -619,8 +638,9 @@ export function createProjectSourcesController(scope: ServerAccountScope, execut
             try {
                 const result = ProjectSourcesUpdateOutputV1Schema.parse(await invoke('projects.sources.update', { serverId: scope.serverId, sourceId: current.id, expectedRevision: current.revision, patch }));
                 if (disposed) return null;
-                if (result.ok) acknowledge(result.source, result.canManage);
-                else domainFailure(result, current.id);
+                if (result.ok) acknowledge(result.source, result.canManage, false, true, readReviewRule(result));
+                // Here it names someone who can't be asked, not the Source's address; the picker that sent them says so.
+                else if (!(patch.requiredReviewerAccountIds && result.error === 'source_invalid')) domainFailure(result, current.id);
                 publish({ mutation: 'idle' });
                 return result;
             } catch (error) {
