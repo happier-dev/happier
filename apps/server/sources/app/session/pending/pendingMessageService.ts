@@ -184,7 +184,7 @@ import {
     readWaitingGuestStartsInTx,
     type ProvenMachineInstallation,
 } from "@/app/session/pending/pendingActivationAuthorization";
-import { hasFullGuestSignInAccessInTx } from '@/app/session/secretGrants/requesterSignInGrant';
+import { hasFullGuestSignInAccessInTx, readPlacementWaitingForRequesterSignInInTx } from '@/app/session/secretGrants/requesterSignInGrant';
 import { wasFullAccessRestoredForWaitingStartInTx } from '@/app/session/secretGrants/requesterSignInRenewal';
 import { emitPendingChanged, type PendingResetStartWakeTarget } from "@/app/session/pending/publishPendingMutation";
 import { readSessionMachineBindingStateInTx } from '@/app/accessKeys/sessionMachineAccessKeyMutations';
@@ -5170,6 +5170,17 @@ export async function markPendingActivationFailed(params: Readonly<{
             )
                 ? { v: 1, scope: 'primary_session', status: 'failed', source: 'agent_session_error', code: runtimeReason,
                     occurredAt: Date.now() } : undefined;
+            if (params.scopedReopen && runtimeConfigBlocked && !issue) {
+                const waiting = await tx.session.findUniqueOrThrow({ where: { id: params.sessionId }, select: {
+                    id: true, accountId: true, archivedAt: true, encryptionMode: true, createdAt: true, runtimeMachineTarget: true,
+                    pendingCount: true, pendingBlockedCount: true, pendingVersion: true,
+                } });
+                // Nothing starts there before this person's App brings their sign-in again, and that wakes the waiting message.
+                if (await readPlacementWaitingForRequesterSignInInTx(tx, waiting)) return {
+                    ok: true, didFail: false, pendingCount: waiting.pendingCount, pendingBlockedCount: waiting.pendingBlockedCount,
+                    pendingVersion: waiting.pendingVersion, recipientCursors: [],
+                } as const;
+            }
             const didFail = await markPendingActivationAuthorizationFailedInTx({
                 tx,
                 sessionId: params.sessionId,

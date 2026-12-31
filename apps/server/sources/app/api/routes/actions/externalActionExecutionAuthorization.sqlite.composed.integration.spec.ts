@@ -7229,7 +7229,17 @@ describe("external Action execution authorization", () => {
                     expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: fixture.account.id, machineId,
                         principal: { kind: 'account', accountId: requester.accountId }, level: 'view', accessClass: 'full' })))
                         .toMatchObject({ kind: 'saved' });
+                    // The computer can't start it without the sign-in. Its refusal leaves the message waiting for the App that brings one.
+                    const { pendingActivationRequestedAt } = await db.session.findUniqueOrThrow({ where: { id: sessionId }, select: { pendingActivationRequestedAt: true } });
+                    const reported = await signedByMachine('POST', `/v2/sessions/${sessionId}/pending/activation/fail?failureDetails=${
+                        encodeURIComponent(JSON.stringify({ reason: 'spawn-rejected', spawnErrorCode: 'SPAWN_VALIDATION_FAILED' }))}`,
+                    { requestId: localId, requestedAt: pendingActivationRequestedAt!.getTime(), failureCode: 'runtime_start_failed' },
+                    { method: 'GET', path: socketPath });
+                    expect(reported.statusCode, reported.body).toBe(200);
                     await bringSignIn(person);
+                    expect(await db.session.findUniqueOrThrow({ where: { id: sessionId }, select: {
+                        pendingActivationStatus: true, pendingActivationRequestId: true, pendingBlockedCount: true,
+                    } })).toEqual({ pendingActivationStatus: 'waiting', pendingActivationRequestId: localId, pendingBlockedCount: 0 });
 
                     // Only the guest's sign-ins change here. Home still checks the original installation.
                     await auth.signOutEverywhere(requester.accountId);
