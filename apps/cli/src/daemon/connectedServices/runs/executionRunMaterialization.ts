@@ -1052,7 +1052,7 @@ export function createExecutionRunConnectedServicesBridge(
             const nativeResumeId = input.recovery ? input.recovery.nativeResumeId
                 : (retainedRun?.state.resumeHandle?.kind === 'provider_session.v1'
                     ? retainedRun.state.resumeHandle.providerSessionId : null);
-            const recoveryEntry = input.recovery ? retainedCleanupByRunKey.get(runKey) : null;
+            const recoveryEntry = input.recovery ? retainedCleanupByRunKey.get(runKey) ?? null : null;
             if (input.recovery && (!recoveryEntry || recoveryEntry.activationId !== input.recovery.activationId
                 || recoveryEntry.runnerPid !== input.runnerPid || recoveryEntry.runnerIdentity !== runner.identity
                 || recoveryEntry.agentId !== agentId || !recoveryEntry.authorityActive || recoveryEntry.retiring || !recoveryEntry.isCurrent())) {
