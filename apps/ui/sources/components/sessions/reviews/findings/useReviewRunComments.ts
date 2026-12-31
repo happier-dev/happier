@@ -207,7 +207,7 @@ export function useReviewComments(params: Readonly<{
         const controller = new AbortController();
         fireAndForget(readAgainWhenHomeAnswers(target.scope, controller.signal, () => {
             repeatedFor.current = target;
-            // The window keeps its own failure; handed on, the connection owner would repeat the read without end.
+            // Leave any remaining failure and its cursor with the comments owner for Retry.
             return loadMoreReviewRunComments({ ...target, execute }).catch(() => undefined);
         }, () => false).catch(() => undefined), { tag: 'useReviewComments.readAgain' });
         return () => controller.abort();

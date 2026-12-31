@@ -70,7 +70,7 @@ describe('serverReachabilitySupervisorPool (background gating)', () => {
 
         setServerReachabilityNetworkAllowed(true);
         await vi.advanceTimersByTimeAsync(1);
-        await expect(waitPromise).resolves.toBeUndefined();
+        await expect(waitPromise).resolves.toBe('answered');
         expect(runtimeFetchSpy).toHaveBeenCalledWith('https://example.test/health', expect.anything());
     });
 });

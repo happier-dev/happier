@@ -20,6 +20,8 @@ import { ACCOUNT_SESSION_FOLLOW_CHANGE_ENTITY_ID } from '@happier-dev/protocol/s
 import { InboxExecutionRunSourceBoundary, useInboxExecutionRunSource } from '@/hooks/inbox/useInboxExecutionRunSource';
 import { classifyInboxExecutionRunEntry } from '@/components/inbox/inboxItems';
 import { notifyExecutionRunActivityFromUpdate } from '@/sync/runtime/executionRuns/executionRunActivityBus';
+import { peekServerReachabilityState } from '@/sync/runtime/connectivity/serverReachabilitySupervisorPool';
+import { pushRuntimeFetchOverlay } from '@/utils/system/runtimeFetch';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { primeServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
@@ -2663,12 +2665,27 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
             expect(asked).toBe(2);
         } finally { await footerScreen.unmount(); }
     });
-    it('recovers the Review sheet after two lost inventory and Describe reads', async () => {
+    it('recovers the Review sheet after two Home outages interrupt inventory and Describe', async () => {
         let describes = 0;
         let inventories = 0;
-        describeBoundary = async () => { if (++describes <= 2) throw new DOMException('Machine did not answer', 'TimeoutError'); };
+        let homeAway = false;
+        const { serverUrl } = home.homes.home!;
+        const credentials = await TokenStorage.getCredentialsForServerUrl(serverUrl);
+        if (!credentials) throw new Error('Fixture credentials unavailable');
+        const cuts = [createDeferred<void>(), createDeferred<void>()];
+        const loseDuringCut = async (attempt: number, error: Error) => {
+            const cut = cuts[attempt - 1];
+            if (!cut) return;
+            if (describes >= attempt && inventories >= attempt) {
+                homeAway = true;
+                cut.resolve();
+            }
+            await cut.promise;
+            throw error;
+        };
+        describeBoundary = () => loseDuringCut(++describes, new DOMException('Machine did not answer', 'TimeoutError'));
         reviewInventoryBoundary = async request => {
-            if (++inventories <= 2) throw new TypeError('Failed to fetch');
+            await loseDuringCut(++inventories, new TypeError('Failed to fetch'));
             return Response.json(ExternalActionResponseEnvelopeV1Schema.parse({
                 v: 1, actionId: 'review.engines.list', requestId: record(request.body).requestId,
                 execution: { ok: true, result: { sessionId: null, items: [ReviewEngineListItemSchema.parse({
@@ -2676,13 +2693,34 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
                 })] } },
             }));
         };
-        const { footerScreen, start } = await mountReviewSheet();
+        const restoreFetch = pushRuntimeFetchOverlay(next => async (url, init) => {
+            const request = new URL(String(url));
+            if (homeAway && request.origin === serverUrl
+                && (request.pathname === '/v1/auth/ping' || request.pathname === '/health')) {
+                throw new TypeError('Failed to fetch');
+            }
+            return next(url, init);
+        });
         try {
-            await vi.waitFor(async () => expect((await start())?.props.disabled).toBe(false));
-            expect({ describes, inventories }).toEqual({ describes: 3, inventories: 3 });
-            expect(relayedReviewStarts).toHaveLength(0);
-        } finally { await footerScreen.unmount(); }
-    });
+            const { footerScreen, start } = await mountReviewSheet();
+            try {
+                for (const attempt of [1, 2]) {
+                    await vi.waitFor(() => {
+                        expect(describes).toBe(attempt);
+                        expect(inventories).toBe(attempt);
+                        expect(peekServerReachabilityState(serverUrl, credentials.token)?.phase, `Home outage ${attempt}`).toBe('offline');
+                    }, { timeout: 5000 });
+                    homeAway = false;
+                }
+                await vi.waitFor(async () => expect((await start())?.props.disabled).toBe(false), { timeout: 5000 });
+                expect({ describes, inventories }).toEqual({ describes: 3, inventories: 3 });
+                expect(relayedReviewStarts).toHaveLength(0);
+            } finally { await footerScreen.unmount(); }
+        } finally {
+            cuts.forEach(cut => cut.resolve());
+            restoreFetch();
+        }
+    }, 20_000);
 
     it.each(['notice', 'footer'] as const)('reads everything again from the %s Retry when the reviewers and the computer both stayed unanswered', async place => {
         let away = true;

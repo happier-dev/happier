@@ -294,6 +294,7 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
             request: embed.request, requestEffectReceipt: unavailable, requestHomeAction: undefined, readTransport: undefined, prepareRequest: undefined,
             assertCurrent, assertAccountCurrent, assertResultCurrent, dispose: () => {},
             resolveAccountMode: unavailable, resolveAccountEncryption: unavailable, withAccountEncryptionReadRequest: unavailable,
+            withReadReconnect: unavailable,
             withReconnectableReadRequest: unavailable,
             prepareAutomationArmingGrant: async (_input: ScopedAutomationArmingGrantInput, _signal?: AbortSignal) => null,
             readSettings: unavailable, readRawSettings: unavailable,
@@ -770,18 +771,22 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
             readSignal: AbortSignal) => {
             throwIfAborted(readSignal);
             const token = currentCredentials.token;
-            await waitForServerReachable({ ...transport, serverUrl: transport.canonicalServerUrl, token,
+            return await waitForServerReachable({ ...transport, serverUrl: transport.canonicalServerUrl, token,
                 homeCarrier: transport.homeCarrier, ...(serverIdentityId ? { homeIdentityId: serverIdentityId } : {}),
                 signal: readSignal, acceptAuthFailed: true, recheckAfterFailure: true });
         };
+        const withReadReconnect = <T>(operationSignal: AbortSignal | undefined,
+            read: (request: ServerFetch, signal: AbortSignal, waitForReconnect: () => ReturnType<typeof waitForReadReconnect>) => Promise<T>) =>
+            withAccountScopedReadRequest(operationSignal, 'reconnect', (request, readSignal, transport) =>
+                read(request, readSignal, () => waitForReadReconnect(transport, readSignal)));
         const withReconnectableReadRequest = <T>(operationSignal: AbortSignal | undefined,
             read: (request: ServerFetch, signal: AbortSignal) => Promise<T>) =>
-            withAccountScopedReadRequest(operationSignal, 'reconnect', async (scopedRequest, readSignal, transport) => {
+            withReadReconnect(operationSignal, async (scopedRequest, readSignal, waitForReconnect) => {
                 for (;;) {
                     try { return await read(scopedRequest, readSignal); }
                     catch (error) {
                         if (!readServerUnreachableFetchCode(error)) throw error;
-                        await waitForReadReconnect(transport, readSignal);
+                        await waitForReconnect();
                     }
                 }
             });
@@ -1488,6 +1493,7 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
                 assertCurrent();
                 return id;
             },
+            withReadReconnect,
             withReconnectableReadRequest,
             prepareAutomationArmingGrant: (input: ScopedAutomationArmingGrantInput, operationSignal?: AbortSignal) =>
                 withActionAccountRequestSignal({ accountLifetime, invocationSignal: signal }, operationSignal, ownedSignal =>

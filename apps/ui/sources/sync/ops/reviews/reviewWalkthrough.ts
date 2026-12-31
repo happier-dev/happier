@@ -10,7 +10,7 @@ import { supportsReviewOriginRun } from '@/sync/api/reviews/originRun';
 import { createLazyDefaultActionExecutor } from '@/sync/ops/actions/lazyDefaultActionExecutor';
 import { readActionExecutionFailureRecord, resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { captureScmComparisonForSession } from '@/sync/ops/scmDiffSummary/generate';
-import { SERVER_UNREACHABLE_ERROR_CODE, ServerReachabilityOfflineError } from '@/sync/runtime/connectivity/transientConnectivityErrors';
+import { SERVER_UNREACHABLE_ERROR_CODE } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import { scmComparisonSourceOf, scmReviewComparisonOfCaptured, type ScmReviewComparisonSelector } from '@/sync/domains/scm/diffSummary/selection';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import {
@@ -93,24 +93,21 @@ export function isLostReviewEnginesRead(failure: ActionExecuteFailure | undefine
 }
 
 /**
- * The reachability owner waits for a fresh answer from this Home between lost reads. A settled reply, the caller
- * leaving, or the Account retiring ends the wait.
+ * Repeat a lost read after a fresh Home answer. Further repeats require an observed Home outage and recovery.
+ * If the Home answers while the read keeps failing, return the read failure for the person's Retry.
  */
 export async function readAgainWhenHomeAnswers<T>(
     scope: ServerAccountScope, signal: AbortSignal, read: (signal: AbortSignal) => Promise<T>, isLost: (result: T) => boolean,
 ): Promise<T> {
     const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
     const account = await captureLazyActionAccountContext(scope.serverId, signal, undefined, scope);
-    let interrupted = true;
     try {
-        return await account.withReconnectableReadRequest(signal, async (_request, readSignal) => {
-            // The read that brought us here already failed, so wait before reading again.
-            if (interrupted) {
-                interrupted = false;
-                throw new ServerReachabilityOfflineError(SERVER_UNREACHABLE_ERROR_CODE);
+        return await account.withReadReconnect(signal, async (_request, readSignal, waitForReconnect) => {
+            await waitForReconnect();
+            let result = await read(readSignal);
+            while (isLost(result) && (await waitForReconnect()) === 'recovered') {
+                result = await read(readSignal);
             }
-            const result = await read(readSignal);
-            if (isLost(result)) throw new ServerReachabilityOfflineError(SERVER_UNREACHABLE_ERROR_CODE);
             return result;
         });
     } finally { account.dispose(); }
