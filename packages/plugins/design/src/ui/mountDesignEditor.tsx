@@ -125,7 +125,7 @@ import { assertCheckoutDraftRemovals, CopyToRepoForm, mergeCheckoutDraft, readRe
 import { importDesignFigmaFile } from './designFigmaImport.js';
 import { designFeedbackDraftKey, designMarkupDraftKey } from './editor/designMarkupDrafts.js';
 import { createDesignWaitingEdits, designWaitingText, type DesignWaitingEdit } from './editor/designWaitingEdits.js';
-import { designCheckoutOfflineMessage, errorMessage, failureText, isDesignCheckoutOffline, isDesignCommentOutcomeUnknown, isDesignNetworkFailure, refusalText, presentDesignActionFailure, presentDesignHandoff, readDesignHandoff, type DesignHandoff } from './designMessages.js';
+import { designBuildRecord, designCheckoutOfflineMessage, errorMessage, failureText, isDesignCheckoutOffline, isDesignCommentOutcomeUnknown, isDesignNetworkFailure, refusalText, presentDesignActionFailure, presentDesignHandoff, readDesignHandoff, type DesignHandoff } from './designMessages.js';
 import { DESIGN_REFINEMENT_ATTACHMENT_ID } from '../actions/designAttachmentIds.js';
 import { observeDesignMarkupApproval, sendDesignMarkup, type WaitForDesignMarkupApproval } from './editor/designMarkupHandoff.js';
 import { designCanvasNodeRef, postDesignComment, prepareDesignComment, tellDesignAgent } from './designFeedback.js';
@@ -319,7 +319,7 @@ export type DesignEditorMountInput = Readonly<{
   initialProposalRef?: DiscussionOpenedMessageV1['messageRef'];
   onInitialProposalDisposition?(result: { kind: 'accepted'; revision: ArtifactRevisionV1 } | { kind: 'declined' }): void;
   /** Implement the saved frame, or return the revision chosen elsewhere so the editor can show it first. */
-  onImplement?(saved: Pick<DesignArtifactEditorOpened, 'artifactId' | 'revision' | 'work' | 'breakpointProjection'>, frameId: string): Promise<ArtifactRevisionV1 | void>;
+  onImplement?(saved: Pick<DesignArtifactEditorOpened, 'artifactId' | 'revision' | 'work' | 'breakpointProjection'>, frameId: string, onSent?: (sessionId: string) => void): Promise<ArtifactRevisionV1 | void>;
   onImplementRepo?(source: DesignRepoBuildEditorSource, frameId: string): Promise<void>;
   figmaImport?: Readonly<{
     projectKey?: string;
@@ -4078,10 +4078,18 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     if ('repoSaveBasis' in saved.exportTarget) {
       return input.onImplementRepo?.({ ...saved.exportTarget, breakpointProjection }, frameId);
     }
-    if (!saved.artifact) return;
-    const chosen = await input.onImplement?.({
-      artifactId: saved.artifact.ref.artifactId, revision: saved.artifact.revision, work: saved.work, breakpointProjection,
-    }, frameId);
+    const savedArtifact = saved.artifact;
+    if (!savedArtifact) return;
+    const implementation = {
+      artifactId: savedArtifact.ref.artifactId, revision: savedArtifact.revision, work: saved.work, breakpointProjection,
+    };
+    const chosen = input.sessionId
+      ? await input.onImplement?.(implementation, frameId, sessionId => {
+        if (!editable() || sessionId !== input.sessionId || stopped()) return;
+        const source = builtSource ?? startBuiltSource(savedArtifact.ref);
+        source.followFirstBuild(sessionId);
+      })
+      : await input.onImplement?.(implementation, frameId);
     if (chosen) {
       const failure = await enqueue(() => reopen(undefined, chosen), false, async () => {});
       if (failure) throw failure.cause;
@@ -5352,11 +5360,13 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
 
   render();
   const builtRef = artifact?.ref ?? builtHistory?.ref;
-  if (builtRef && !input.frozenPreview && input.chrome !== 'details') {
+  if (builtRef && !input.frozenPreview && input.chrome !== 'details') startBuiltSource(builtRef);
+  function startBuiltSource(builtRef: CanvasNodeRefV1['ref']) {
     const builtHost = input.hostApi;
     const buildHistory = { hostRead: 'artifact.get', input: { artifactId: builtRef.artifactId, includeDesignBuilds: true } } as const;
     const watchBuildHistory = builtHost?.watchResource && builtHost.readResource ? builtHost : undefined;
     const interactive = !input.readOnly || input.repoHistoryOnly;
+    const canFindFirstBuild = !input.sessionId && canEdit && interactive;
     const answered = canEdit && interactive ? artifact : undefined;
     // Whoever can open a Design may comment on it; the Home decides who may resolve a comment.
     const commentable = interactive && 'artifactId' in opened ? artifact : undefined;
@@ -5397,6 +5407,13 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       } : {}),
       accountId: input.selfAccountId ?? undefined, signal: observationSignal, onChange: () => render(),
       ...(builtHost?.readSession && builtHost.watchSession ? { session: {
+        ...(canFindFirstBuild ? { async findFirstBuild(signal: AbortSignal) {
+          if (!canEdit) return;
+          const result = SideChatListResultSchema.parse(await input.executeAction(SIDE_CHAT_ACTION_IDS.list, {
+            serverId: builtRef.serverId, record: designBuildRecord(builtRef.artifactId),
+          }, { signal }));
+          return result.status === 'ready' && 'sessions' in result ? result.sessions[0]?.sessionId : undefined;
+        } } : {}),
         async read(id, signal) {
           const session = await builtHost.readSession!(id, { includeActivity: false, signal });
           return session && { working: session.workStatus.bucket === 'working', ...(session.agent ? { agent: session.agent.displayName } : {}) };
@@ -5409,6 +5426,10 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         },
       } } : {}),
     });
+    // A docked Composer can leave the page active. Recheck when focus returns to this window.
+    if (canFindFirstBuild && builtHost?.readSession && builtHost.watchSession) {
+      listenOnEditorWindow('focus', () => { void source.findFirstBuild(); });
+    }
     const refreshBuilt = () => { void source.refresh().catch(() => {}); };
     if (watchBuildHistory) {
       // The admitted watch reads its baseline and keeps it available for our read.
@@ -5416,6 +5437,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         if (event.kind === 'invalidated') refreshBuilt();
       }, { signal: observationSignal }).then(refreshBuilt, () => {});
     } else refreshBuilt();
+    return source;
   }
   if (input.initialLayerLock) {
     const { frameId, layerId, lock } = input.initialLayerLock;
@@ -5556,8 +5578,11 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       if (!observationSignal.aborted) await presentActionFailure(error, say('plugins.design.ui.couldNotOpenSideChat', 'Could not open Side Chat.'));
     }
   })();
-  // The files stay as shown when this read fails; saving or Refresh then names the reason.
-  const stopReturn = repo ? input.watchReturn?.(() => { void followCheckout().catch(() => undefined); }) : undefined;
+  const stopReturn = input.watchReturn?.(() => {
+    // The files stay as shown when this read fails; saving or Refresh then names the reason.
+    if (repo) void followCheckout().catch(() => undefined);
+    void builtSource?.findFirstBuild();
+  });
   return () => {
     stopReturn?.();
     unsubscribeAppearance?.();

@@ -34,7 +34,7 @@ import type { DesignPanelCandidateSelection } from './mountDesignPanelWidget.js'
 import { designMixDraftSaveFailure, designPanelMixDraft } from './designPanelMixDraft.js';
 import { createDesignPanelStartControl } from './designPanelStartControl.js';
 import { createDesignExploreComposer } from './designExploreComposer.js';
-import { designActionFailureWords, designCheckoutOfflineMessage, designMarkupApprovalInbox, type DesignHandoff, errorMessage, isDesignCheckoutOffline, presentDesignActionFailure, presentDesignHandoff, readDesignHandoff, readDesignHandoffApproval, readableDesignMessage, refusalText, sayRefusedDesignActions } from './designMessages.js';
+import { designActionFailureWords, designBuildRecord, designCheckoutOfflineMessage, designMarkupApprovalInbox, type DesignHandoff, errorMessage, isDesignCheckoutOffline, presentDesignActionFailure, presentDesignHandoff, readDesignHandoff, readDesignHandoffApproval, readableDesignMessage, refusalText, sayRefusedDesignActions } from './designMessages.js';
 import { mountDesignStudioView, type DesignStudioView } from './systems/mountDesignStudioViews.js';
 import { fileDesignArtifact } from './designArtifactFolder.js';
 import { say } from './designText.js';
@@ -244,6 +244,10 @@ export async function mountDesignPage(context: RenderContext) {
         }
         return waitForHandoffApproval(receipt, signal);
     };
+    const watchReturn: NonNullable<DesignEditorMountInput['watchReturn']> = listener => {
+        onPanelActive = listener;
+        return () => { if (onPanelActive === listener) onPanelActive = undefined; };
+    };
     const baseEditor = {
         readSessionEngine,
         executeAction, watchDiscussion, watchDiscussions, watchRevision, watchLibrary, watchBackgroundRemoval, waitForMarkupApproval, appearanceSource: appearance, signal, serverId, chrome: editorChrome, sessionId, hostApi,
@@ -390,7 +394,7 @@ export async function mountDesignPage(context: RenderContext) {
             // Studio has no Session of its own: the person picks the project in New Session and sends it there.
             const { text, attachments } = designImplementMessage({ destination, variants: [], ...repo }, { ...opened, frame },
                 { selection: displayedSelection }, retained ? frame : undefined);
-            await hostApi.openNewSession({ prompt: text, attachments }, options);
+            await hostApi.openNewSession({ prompt: text, attachments, record: designBuildRecord(opened.artifactId) }, options);
             return;
         }
         const handoff = await deliverToAgent({
@@ -413,10 +417,11 @@ export async function mountDesignPage(context: RenderContext) {
     function implementPanelFrame(ref: Pick<DesignPanelCandidateSelection['ref'], 'serverId' | 'artifactId'>,
         scope: Pick<DesignPanelCandidateSelection, 'original' | 'round'>,
         redraw?: (revision: ArtifactRevisionV1) => Promise<unknown>): NonNullable<DesignEditorMountInput['onImplement']> {
-        return async (saved, frameId) => {
+        return async (saved, frameId, onSent) => {
             const chosen = await changedPanelChoice(ref, saved.revision, scope, redraw ? 'displayed' : 'stored');
             if (!chosen) {
-                await sendToAgent(saved, frameId, scope.original);
+                const handoff = await sendToAgent(saved, frameId, scope.original);
+                if (handoff?.delivered && handoff.session && handoff.session.sessionId === sessionId) onSent?.(handoff.session.sessionId);
                 return;
             }
             if (!redraw) return chosen;
@@ -629,10 +634,7 @@ export async function mountDesignPage(context: RenderContext) {
                 repoMachineName: project?.checkout?.machineName,
                 // Opened from its address there is no earlier page: Back leads to Design Home, as in a Home Design.
                 ...(studioProject ? {} : { editorOptions: { onBack: goHome } }),
-                watchReturn: listener => {
-                    onPanelActive = listener;
-                    return () => { if (onPanelActive === listener) onPanelActive = undefined; };
-                },
+                watchReturn,
                 openRepoFile: () => hostApi.openResource({
                     kind: 'workspace_file', workspaceId: ref.workspaceId, machineId: ref.machineId, path: ref.path, viewer: 'text',
                 }, options),
@@ -859,6 +861,7 @@ export async function mountDesignPage(context: RenderContext) {
                         openDesignStudio(hostApi, designStudioWorkPath(artifactId), { built: { number, viewId } }, signal),
                 } : {}),
                 initialDiscussions: basis.initialDiscussions,
+                ...(!sessionId && !frozen && !signedInLink ? { watchReturn } : {}),
                 retainSavedRevision: Boolean(originalRevision || input.refinement || input.visitorImprovement),
                 visitorImprovement: input.visitorImprovement,
                 opensPhotos: !frozen && !repoHistory && !revision && !frameId && !panelRunId && !input.refinement && !input.proposal && !input.visitorImprovement,

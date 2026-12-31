@@ -121,6 +121,34 @@ it.each<{ apiVersion: string; pageOwned?: true | typeof FIELD_HEAD; fields: obje
     expect(request?.kind === 'request' && request.payload).toEqual({ prompt: 'Check the cache', ...fields });
 });
 
+it.each([
+    { apiVersion: '1.17.0', apiRange: '1.17.0 || 1.13.0' },
+    { apiVersion: PLUGIN_UI_HOST_API_PAGE_OWNED_NEW_SESSION_VERSION_V1, apiRange: PLUGIN_UI_HOST_API_PAGE_OWNED_NEW_SESSION_RANGE_V1 },
+    { apiVersion: '1.13.0', apiRange: '1.17.0 || 1.13.0' },
+])('opens ordinary Composer with the Studio record only on a supporting host ($apiVersion)', async ({ apiVersion, apiRange }) => {
+    let receive: ((message: unknown) => void) | undefined;
+    const draft = { prompt: 'Build this Design', record: { kind: 'happier.design/design-build', id: 'work' } };
+    const opened: unknown[] = [];
+    const api = await createPluginUiHostApiClientFromTransport({
+        identity, apiRange,
+        transport: {
+            subscribe(listener) { receive = listener; return { dispose() {} }; },
+            send(message) {
+                if (message.kind === 'negotiate') receive?.({ wireVersion: 1, kind: 'negotiated', identity, apiVersion, methods: ['openNewSession'] });
+                else if (message.kind === 'request') {
+                    const { payload } = message;
+                    opened.push(payload);
+                    receive?.({ wireVersion: 1, kind: 'result', identity, requestId: message.requestId, method: message.method, result: null });
+                }
+            },
+        },
+    });
+    await expect(api.openNewSession(draft)).resolves.toBeUndefined();
+    const expected = apiVersion === '1.17.0' ? draft : { prompt: draft.prompt };
+    expect(opened).toEqual([expected]);
+    expect(Object.keys(opened[0] as object).sort()).toEqual(Object.keys(expected).sort());
+});
+
 describe('host Action refusal evidence', () => {
     it('restores the authored cause beside details and remediation from a host refusal', async () => {
         let receive: ((message: unknown) => void) | undefined;

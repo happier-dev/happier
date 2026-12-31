@@ -156,6 +156,7 @@ type SourceInput = Readonly<{
     accountId?: string;
     /** The Sessions that build and repair, as this person sees them. */
     session?: Readonly<{
+        findFirstBuild?(signal: AbortSignal): Promise<string | undefined>;
         read(id: string, signal: AbortSignal): Promise<Readonly<{ agent?: string; working: boolean }> | null>;
         watch(id: string, changed: () => void): void;
         open?(id: string): void;
@@ -176,6 +177,9 @@ export type DesignBuiltSource = Readonly<{
     controls(build?: (frameId: string) => Promise<void>, onlyLook?: boolean,
         picture?: Pick<DesignBuiltControls, 'onAddPicture' | 'canAddCurrentPicture'>): DesignBuiltControls | undefined;
     refresh(): Promise<void>;
+    /** Recheck a first build when the person returns from the Composer or Session. */
+    findFirstBuild(): Promise<void>;
+    followFirstBuild(sessionId: string): void;
     /** The discussions about pictures changed. */
     commented(): void;
     /** Record a delivered change request on the Built from which it was sent. */
@@ -211,8 +215,9 @@ export function createDesignBuiltSource(input: SourceInput): DesignBuiltSource {
     let builders: readonly string[] = [];
     /** The newest build's records, and the Sessions they name. */
     let latest: Readonly<{ number: number; build: SavedDesignBuild }> | undefined;
-    /** What this page just asked for, until that Session rests. */
-    let asking: Readonly<{ sessionId: string; request: DesignBuiltRequest }> | undefined;
+    /** The first builder, or what this page just asked of a Session on a numbered build. */
+    let asking: Readonly<{ sessionId: string; request?: DesignBuiltRequest }> | undefined;
+    let firstBuildLookup: Promise<void> | undefined;
     let own: Readonly<{ version: number; at: number }> | undefined;
     const sessions = new Map<string, Awaited<ReturnType<NonNullable<SourceInput['session']>['read']>>>();
     const works = (id: string | undefined) => id !== undefined && sessions.get(id)?.working === true;
@@ -225,13 +230,29 @@ export function createDesignBuiltSource(input: SourceInput): DesignBuiltSource {
             const before = sessions.get(id);
             const wasAsking = asking;
             sessions.set(id, next);
-            if (asking?.sessionId === id && !works(id)) asking = undefined;
+            if (asking?.request && asking.sessionId === id && !works(id)) asking = undefined;
             if (Boolean(before?.working) !== Boolean(next?.working) || wasAsking !== asking) again();
             else if (controls && before?.agent !== next?.agent) publish(controls.versions);
         };
         sessions.set(id, null);
         session.watch(id, () => { void look(); });
         await look();
+    };
+
+    const followFirstBuild = (sessionId: string) => {
+        if (highest || signal.aborted) return;
+        asking = { sessionId };
+        void follow(sessionId);
+        again();
+    };
+
+    const findFirstBuild = async () => {
+        const find = input.session?.findFirstBuild;
+        if (!find || !controls || highest || works(asking?.sessionId) || signal.aborted) return;
+        firstBuildLookup ??= find(signal).then(sessionId => {
+            if (sessionId && sessionId !== asking?.sessionId && !works(asking?.sessionId)) followFirstBuild(sessionId);
+        }, () => {}).finally(() => { firstBuildLookup = undefined; });
+        await firstBuildLookup;
     };
 
     const savedBy = (author: Author): Pick<DesignBuiltVersion, 'by'> => author.kind === 'agent'
@@ -315,14 +336,15 @@ export function createDesignBuiltSource(input: SourceInput): DesignBuiltSource {
     });
     function publish(versions: readonly DesignBuiltVersion[]) {
         const newest = latest?.number === versions[0]?.number ? latest?.build : undefined;
-        const asked = newest && [...(asking ? [asking.sessionId] : []), ...repairSessions(newest)].find(works);
+        highest = Math.max(highest, ...versions.map(({ number }) => number));
+        const asked = newest ? [...(asking ? [asking.sessionId] : []), ...repairSessions(newest)].find(works)
+            : !highest && works(asking?.sessionId) ? asking?.sessionId : undefined;
         const activeRequest = asking?.sessionId === asked ? asking?.request : undefined;
         const feedback = activeRequest?.intent === 'repair' ? activeRequest.feedback : undefined;
         const repair = feedback?.kind === 'observation' && activeRequest
             ? { number: activeRequest.number, observationId: feedback.observationId } : undefined;
         const { failedLook } = newest ?? {};
         const { open: onOpen } = input.session ?? {};
-        highest = Math.max(highest, ...versions.map(({ number }) => number));
         controls = {
             versions: versions.map((version) => {
                 const { author, ...said } = known.get(version.number) ?? {};
@@ -353,7 +375,7 @@ export function createDesignBuiltSource(input: SourceInput): DesignBuiltSource {
                 if (sessionId) input.session?.open?.(sessionId);
             });
             // Nothing was built and nothing can be: there is no other side to turn to.
-            if (!controls || !controls.versions.length && !controls.lastNumber && !build && !picture?.canAddCurrentPicture) return;
+            if (!controls || !controls.versions.length && !controls.lastNumber && !build && !picture?.canAddCurrentPicture && !controls.working) return;
             return {
                 ...controls, ...picture, ...(onlyLook ? { onlyLook } : {}), ...(build && frameId ? { onBuild: again ?? (() => build(frameId)) } : {}),
                 ...(own && own.version === input.designVersion?.() ? { designChanged: { at: own.at, by: { name: '', you: true }, takenOver: true as const } } : {}),
@@ -374,8 +396,12 @@ export function createDesignBuiltSource(input: SourceInput): DesignBuiltSource {
             builders = listed.flatMap(({ author }) => author?.sessionId ?? []);
             for (const { number, author, pictureBy } of listed) if (author) known.set(number, { ...known.get(number), author, ...(pictureBy ? { added: true } : {}) });
             if (asking && listed[0] && listed[0].number !== controls?.versions[0]?.number) asking = undefined;
+            const firstRead = !controls;
             publish(listed.map(({ number, createdAt, bytes }) => ({ number, createdAt, bytes })));
+            if (firstRead) await findFirstBuild();
         },
+        findFirstBuild,
+        followFirstBuild,
         commented() {
             // Retiring a build leaves its Discussion as evidence that the number was assigned.
             for (const { number } of input.threads?.() ?? []) highest = Math.max(highest, number);

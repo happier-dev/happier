@@ -4,6 +4,8 @@ import {
   PLUGIN_UI_HOST_API_ASSIGNMENT_START_RANGE_V1,
   PLUGIN_UI_HOST_API_ASSIGNMENT_START_VERSION_V1,
   PLUGIN_UI_HOST_API_FILE_HEAD_VERSION_V1,
+  PLUGIN_UI_HOST_API_NEW_SESSION_RECORD_RANGE_V1,
+  PLUGIN_UI_HOST_API_NEW_SESSION_RECORD_VERSION_V1,
   PLUGIN_UI_HOST_API_PAGE_OWNED_NEW_SESSION_RANGE_V1,
   PLUGIN_UI_HOST_API_PAGE_OWNED_NEW_SESSION_VERSION_V1,
   PLUGIN_UI_HOST_API_VERSIONS_V1,
@@ -43,6 +45,7 @@ export function isPluginUiHostApiVersionCompatibleV1(range: unknown): boolean {
  * declarations can opt into a newer method with a 1.13 fallback.
  */
 export function resolvePluginUiHostApiVersionV1(range: unknown): (typeof PLUGIN_UI_HOST_API_VERSIONS_V1)[number] | null {
+  if (range === PLUGIN_UI_HOST_API_NEW_SESSION_RECORD_RANGE_V1) return PLUGIN_UI_HOST_API_NEW_SESSION_RECORD_VERSION_V1;
   if (range === PLUGIN_UI_HOST_API_ASSIGNMENT_START_RANGE_V1) return PLUGIN_UI_HOST_API_ASSIGNMENT_START_VERSION_V1;
   if (range === PLUGIN_UI_HOST_API_PAGE_OWNED_NEW_SESSION_RANGE_V1) return PLUGIN_UI_HOST_API_PAGE_OWNED_NEW_SESSION_VERSION_V1;
   if (range === PLUGIN_UI_HOST_API_FILE_HEAD_RANGE_V1) return PLUGIN_UI_HOST_API_FILE_HEAD_VERSION_V1;
@@ -55,6 +58,7 @@ export function isPluginUiHostApiNegotiatedVersionV1(version: unknown, range: un
   return range === PLUGIN_UI_HOST_API_FILE_HEAD_RANGE_V1
     || range === PLUGIN_UI_HOST_API_PAGE_OWNED_NEW_SESSION_RANGE_V1
     || range === PLUGIN_UI_HOST_API_ASSIGNMENT_START_RANGE_V1
+    || range === PLUGIN_UI_HOST_API_NEW_SESSION_RECORD_RANGE_V1
     ? isPluginUiHostApiVersionCompatibleWithVersionV1(version, range)
     : version !== null && version === resolvePluginUiHostApiVersionV1(range);
 }

@@ -643,6 +643,7 @@ describe('multi-Home Session creation composition', () => {
         accountId?: string;
         targetServerId?: string;
         authoringOriginAtBirth?: boolean;
+        useEncryptedMachineRow?: boolean;
         additionalMachine?: Readonly<{ id: string; host: string; overrides?: Partial<import('@/sync/domains/state/storageTypes').Machine> }>;
         routeMachineId?: string;
         operationProtocolCapabilities?: import('@/sync/domains/state/storageTypes').Machine['operationProtocolCapabilities'];
@@ -699,6 +700,11 @@ describe('multi-Home Session creation composition', () => {
                 },
             });
             sessionCreationHttpBoundaries.set(new URL(targetProfile.serverUrl).origin, boundary);
+            if (accountMode === 'e2ee' && params.useEncryptedMachineRow) {
+                await sync!.refreshMachinesThrottled({ force: true });
+                await vi.waitFor(() => expect(storage.getState().machines[machine.id]?.storageMode).toBe('e2ee'));
+                return;
+            }
             const machines = [createHydratedPlainMachineFixture({ id: machine.id, accountId: parseToken(targetCredentials.token),
                 machine: boundary.machineProjection })];
             if (params.additionalMachine) {
@@ -1028,6 +1034,111 @@ describe('multi-Home Session creation composition', () => {
             expect(sessionSpawnCalls()[0]?.input).toMatchObject({
                 executionTarget: target, directory: { kind: 'path', path: directory }, initialInput: { text: prompt },
                 recordAssociationKey: deriveSessionRecordAssociationKeyV1({ accountId: scope.accountId, record }),
+            });
+        } finally { await hook.unmount(); }
+    });
+
+    it.each([
+        { mode: 'plain', refused: false },
+        { mode: 'plain', refused: true },
+        { mode: 'e2ee', refused: false },
+    ] as const)('associates the Studio build from Composer Send on a $mode Account, refused=$refused', async ({ mode, refused }) => {
+        const { createPluginOpenNewSessionHandler } = await import('@/components/plugins/surfaces/pluginOpenNewSessionHostApi');
+        const { deriveSessionRecordAssociationKeyV1, SessionRecordHistoryRequestV1Schema, SESSION_RECORD_HISTORY_PATH_V1 } =
+            await import('@happier-dev/protocol/sessions/listing/recordHistory');
+        const { loadRecordSessionHistory } = await import('@/sync/domains/session/listing/recordHistory');
+        const { createLegacyAccountEncryptionCurrentnessFixture } = await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
+        const { createConnectedPurposeCatalogHttpBoundary } = await import('@/dev/testkit/harness/connectedAccountCatalogBoundary');
+        const { deriveAccountMachineKeyFromRecoverySecret } = await import('@happier-dev/protocol/crypto/accountScopedCipher');
+        const { setNewSessionPickerReturnParams } = await import('../navigation/setNewSessionPickerReturnParams');
+        const secret = mode === 'e2ee' ? new Uint8Array(32).fill(17) : undefined;
+        const accountContentKey = secret ? deriveAccountMachineKeyFromRecoverySecret(secret) : undefined;
+        const recoverySecret = secret ? Buffer.from(secret).toString('base64url') : undefined;
+        if (secret) {
+            const { Encryption } = await import('@/sync/encryption/encryption');
+            const { MachineEncryption } = await import('@/sync/encryption/machineEncryption');
+            const { EncryptionCache } = await import('@/sync/encryption/encryptionCache');
+            const fixtureEncryption = await Encryption.create(secret);
+            socketBoundary.machineRpcCipher = new MachineEncryption('machine-b', await fixtureEncryption.openEncryption(null), new EncryptionCache());
+        }
+        const purposes = createConnectedPurposeCatalogHttpBoundary({ mode, material: secret ? { type: 'legacy', secret } : null });
+        const coreHttp = await createDraftSurfaceCoreHttpBoundary();
+        const record = { kind: 'happier.design/design-build', id: 'work' };
+        const refine = { kind: 'happier.design/design-work', id: record.id };
+        const refineSession = { sessionId: 'refinement-session', createdAt: 1 };
+        const buildSession = { sessionId: 'first-builder', createdAt: 2 };
+        const key = (record: { kind: string; id: string }) => deriveSessionRecordAssociationKeyV1({ accountId: 'account-a', record, accountContentKey });
+        sessionHttpBoundary = async (url, init) => {
+            const path = new URL(url).pathname;
+            if (path === purposes.path) return purposes.handle(url, init);
+            if (path === '/v1/account/encryption') return Response.json({ mode, updatedAt: 1 });
+            if (path === '/v1/account/encryption/currentness' && secret) return Response.json(createLegacyAccountEncryptionCurrentnessFixture({ secret }));
+            if (path === '/v1/account/project-rows/list' && secret) return Response.json({ status: 'listed', coverage: 'complete', rows: [] });
+            if (secret && path.startsWith('/v1/machines')) {
+                const response = await sessionCreationHttpBoundaries.get(new URL(url).origin)?.handle(new URL(url), init);
+                if (response) return response;
+            }
+            if (path === SESSION_RECORD_HISTORY_PATH_V1) {
+                const { associationKey } = SessionRecordHistoryRequestV1Schema.parse(JSON.parse(String(init?.body)));
+                const input = sessionSpawnCalls()[0]?.input;
+                const accepted = socketBoundary.result?.type === 'success'
+                    && typeof input === 'object' && input !== null
+                    && 'recordAssociationKey' in input && input.recordAssociationKey === associationKey;
+                return Response.json({ sessions: associationKey === key(refine) ? [refineSession] : accepted ? [buildSession] : [], nextCursor: null });
+            }
+            return coreHttp(path);
+        };
+        ({ homeA, homeAScopeId, homeAToken } = await arrangeFocusedHomeA('design-first-build', { applyConnectionManager: true, recoverySecret }));
+        const scope = { serverId: homeAScopeId, accountId: 'account-a' };
+        const prompt = 'Build the attached design';
+        const isCurrent = () => true;
+        const handle = createPluginOpenNewSessionHandler({
+            pluginId: 'happier.design', contributionLocalId: 'studio', isCurrent,
+            accountLifetime: { scope, isCurrent, onRetire: () => ({ dispose() {} }) },
+            executeSelectedOperation: async () => { throw new Error('No selected operation'); },
+        });
+        expect(await handle({ prompt, record })).toBeNull();
+        expect(await loadRecordSessionHistory({ scope, record })).toEqual({ sessions: [], nextCursor: null });
+        const route = routeBoundary.push.mock.calls.at(-1)?.[0] as { params: Record<string, string> };
+        routeBoundary.params = route.params;
+        const hook = await renderProductionCreateCaller({ activeServerId: homeAScopeId, targetServerId: homeAScopeId, draftId: route.params.draftId, useEncryptedMachineRow: mode === 'e2ee' });
+        try {
+            expect(sessionSpawnCalls()).toEqual([]);
+            const directory = '/reviewed/checkout';
+            const target = { serverId: homeAScopeId, machineId: 'machine-b' };
+            setNewSessionPickerReturnParams({
+                navigation: { getState: () => ({ index: 1, routes: [
+                    { key: 'composer', name: '(app)/new/index' }, { key: 'picker', name: '(app)/new/pick/machine' },
+                ] }), dispatch: event => { routeBoundary.params = { ...routeBoundary.params, ...event.payload.params }; } },
+                router: { replace: routeBoundary.replace }, currentParams: routeBoundary.params,
+                routeParams: { machineId: target.machineId, spawnServerId: target.serverId, directoryKind: 'path', directory },
+                authoringExecutionTarget: { kind: 'machine', target },
+            });
+            await hook.rerender();
+            await vi.waitFor(() => {
+                const model = hook.getCurrent();
+                expect(model.variant === 'wizard' ? model.wizardProps.machine : model.simpleProps)
+                    .toMatchObject({ selectedMachineId: target.machineId, selectedPath: directory });
+            });
+            socketBoundary.result = refused ? { type: 'error', code: 'spawn_failed', retryable: false } : {
+                type: 'success', disposition: 'created', sessionId: buildSession.sessionId,
+                executionTarget: target, organizationPlacement: { folderId: null, tagIds: [] },
+                initialInput: { status: 'accepted', localId: 'build-input' },
+            };
+            await act(async () => { await readProductionCreateAction(hook.getCurrent())(); });
+            expect(sessionSpawnCalls(),
+                JSON.stringify({ status: readStartFailure(hook.getCurrent())?.text, alerts: modalBoundary.alert.mock.calls }),
+            ).toHaveLength(1);
+            expect(sessionSpawnCalls()[0]?.input).toMatchObject({
+                executionTarget: target, directory: { kind: 'path', path: directory }, initialInput: { text: prompt },
+                recordAssociationKey: key(record),
+            });
+            if (refused) await vi.waitFor(() => expect(readStartFailure(hook.getCurrent())).not.toBeNull());
+            expect(await loadRecordSessionHistory({ scope, record })).toEqual({
+                sessions: refused ? [] : [{ ...buildSession, serverId: scope.serverId }], nextCursor: null,
+            });
+            expect(await loadRecordSessionHistory({ scope, record: refine })).toEqual({
+                sessions: [{ ...refineSession, serverId: scope.serverId }], nextCursor: null,
             });
         } finally { await hook.unmount(); }
     });

@@ -4,6 +4,7 @@ import {
     PLUGIN_UI_HOST_API_FILE_HEAD_RANGE_V1,
     PLUGIN_UI_HOST_API_HOSTED_BASELINE_RANGE_V1,
     PLUGIN_UI_HOST_API_PAGE_OWNED_NEW_SESSION_RANGE_V1,
+    PLUGIN_UI_HOST_API_NEW_SESSION_RECORD_RANGE_V1,
 } from '@happier-dev/protocol/plugins/ui/client';
 import { PLUGIN_UI_MOUNTED_RENDER_TRANSPORT_KEY } from '@happier-dev/protocol/plugins/ui/mountedRenderBridgeKindV1';
 import { createPluginUiHostApiClientFromTransport, PluginUiHostApiClientError } from './clientTransport.js';
@@ -22,6 +23,8 @@ type CreatePluginUiHostApiClientOptions = Readonly<{
     signal?: AbortSignal;
     /** Request the mounted file head when the host can supply it. */
     preferFileHead?: boolean;
+    /** Pass a New Session's record association when the host can supply it. */
+    preferNewSessionRecord?: boolean;
 }>;
 
 // Deliberately not exported through the public UI client entrypoint. The
@@ -40,9 +43,7 @@ export const createPluginUiHostApiClient = async (
         identity: bootstrap.identity,
         ...(bootstrap.authorPlugin === undefined ? {} : { authorPlugin: bootstrap.authorPlugin }),
         transport: bootstrap.transport,
-        apiRange: options.preferFileHead
-            ? PLUGIN_UI_HOST_API_FILE_HEAD_RANGE_V1
-            : hostedApiRange(bootstrap.apiRange),
+        apiRange: hostedApiRange(bootstrap.apiRange, options),
         ...(options.signal === undefined ? {} : { signal: options.signal }),
     });
 };
@@ -83,9 +84,7 @@ export const createPluginUiRenderContext = async (
         identity: bootstrap.identity,
         authorPlugin: bootstrap.authorPlugin,
         transport: bootstrap.transport,
-        apiRange: options.preferFileHead
-            ? PLUGIN_UI_HOST_API_FILE_HEAD_RANGE_V1
-            : hostedApiRange(bootstrap.apiRange),
+        apiRange: hostedApiRange(bootstrap.apiRange, options),
         ...(options.signal === undefined ? {} : { signal: options.signal }),
         onDisconnected: (reason) => { retirement.abort(reason); },
         onContextActivity: (next) => { active = next.active; },
@@ -137,7 +136,9 @@ export const createPluginUiRenderContext = async (
     return Object.freeze(context);
 };
 
-function hostedApiRange(range: string | undefined): string {
+function hostedApiRange(range: string | undefined, options: CreatePluginUiHostApiClientOptions): string {
+    if (options.preferNewSessionRecord) return PLUGIN_UI_HOST_API_NEW_SESSION_RECORD_RANGE_V1;
+    if (options.preferFileHead) return PLUGIN_UI_HOST_API_FILE_HEAD_RANGE_V1;
     return range === undefined || range === PLUGIN_UI_HOST_API_HOSTED_BASELINE_RANGE_V1
         ? PLUGIN_UI_HOST_API_PAGE_OWNED_NEW_SESSION_RANGE_V1
         : range;

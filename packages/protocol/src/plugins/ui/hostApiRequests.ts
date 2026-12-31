@@ -1102,13 +1102,17 @@ export const PluginUiPageFieldHeadV1Schema = lazyZodSchema(() => z.strictObject(
  * selection remains no-invoke and never creates, persists, or navigates to a
  * Session draft as a side effect.
  */
-export const PluginUiOpenNewSessionRequestV1Schema = lazyZodSchema(() => z.safeExtend(PluginUiNewSessionSeedV1Schema, {
+const PluginUiPresentedNewSessionSeedV1Schema = lazyZodSchema(() => z.safeExtend(PluginUiNewSessionSeedV1Schema, {
   /** Open a repository Review with Try it, using the exact checkout placement and prompt. */
   exploreApp: z.optional(z.strictObject({ workspaceId: WorkspaceAddressV1Schema.shape.workspaceId })),
   /** A Session within the mounted Account. It contributes only its qualified Team model and Agent. */
   teamModelFromSessionId: z.optional(asProtocolZod(SessionIdSchema)),
   /** The open field belongs to its originating page. With a head, the field says over the message what sending it does. */
   pageOwned: z.optional(z.union([z.literal(true), PluginUiPageFieldHeadV1Schema])),
+}));
+export const PluginUiOpenNewSessionRequestV1Schema = lazyZodSchema(() => z.safeExtend(PluginUiPresentedNewSessionSeedV1Schema, {
+  /** The Session joins this Account record when the person sends. */
+  record: z.optional(SideChatRecordRefV1Schema),
 }));
 export type PluginUiOpenNewSessionRequestV1 = z.infer<typeof PluginUiOpenNewSessionRequestV1Schema>;
 export type PluginUiPageFieldV1 = NonNullable<PluginUiOpenNewSessionRequestV1['pageOwned']>;
@@ -1201,7 +1205,7 @@ export type PluginUiResolveExpressionResultV1 = z.infer<typeof PluginUiResolveEx
 export const PluginUiOpenSideChatRequestV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('existing'), serverId: z.string().check(z.trim(), z.minLength(1)),
     sessionId: asProtocolZod(SessionIdSchema), record: z.optional(SideChatRecordRefV1Schema) }),
-  z.strictObject({ kind: z.literal('seed'), seed: PluginUiOpenNewSessionRequestV1Schema, record: z.optional(SideChatRecordRefV1Schema) }),
+  z.strictObject({ kind: z.literal('seed'), seed: PluginUiPresentedNewSessionSeedV1Schema, record: z.optional(SideChatRecordRefV1Schema) }),
 ]));
 export type PluginUiOpenSideChatRequestV1 = z.infer<typeof PluginUiOpenSideChatRequestV1Schema>;
 

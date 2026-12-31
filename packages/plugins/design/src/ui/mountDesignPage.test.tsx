@@ -14,6 +14,7 @@ import french from '../i18n/fr.json';
 import { DESIGN_STUDIO_ID, DESIGN_DETAILS_ID } from './designPage.js';
 import { designRepoBuildArtifactId } from '../artifacts/designRepoBuildSource.js';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
+import { SIDE_CHAT_ACTION_IDS } from '@happier-dev/plugin-sdk/actions';
 import { DESIGN_ACTION_IDS, DESIGN_BLOCK_ACTION_IDS, DESIGN_PLUGIN_ID } from '../actions/designActionIds.js';
 import { designActions } from '../actions/designActions.js';
 import { DESIGN_BUILD_INSTRUCTION } from '../actions/designBuildInstruction.js';
@@ -100,6 +101,134 @@ it.each([
         hostedContext.mockRestore();
         setDesignTranslations(createSurfaceContextFixture());
         document.documentElement.lang = previousLanguage;
+    }
+});
+
+it.each(['rest', 'stop', 'first save', 'activation', 'activation after lookup failure', 'focus', 'known Built'] as const)('tracks the Studio build across %s', async transition => {
+    const returns = transition === 'activation' || transition === 'activation after lookup failure' || transition === 'focus';
+    const activity = { active: true };
+    let contextChanged: ((surface: ReturnType<typeof createSurfaceContextFixture>) => void) | undefined;
+    const { root, context, lifetime, artifact, discussions, work } = studioFixture(1440);
+    const frameId = Object.keys(work.frames)[0]!;
+    const record = { kind: 'happier.design/design-build', id: artifact.artifactId };
+    let accepted = { sessionId: 'build-session', createdAt: 2, serverId: 'home' };
+    const openNewSession = vi.fn(async (_seed: Parameters<PluginUiHostApi['openNewSession']>[0]) => {});
+    const openSideChat = vi.fn(async () => {});
+    let working = true;
+    let stopped = false;
+    let numbers = transition === 'known Built' ? [1] : [];
+    let joined = false;
+    let sessionChanged: (() => void) | undefined;
+    let builtChanged: ((event: ResourceSubscriptionEvent) => void) | undefined;
+    const find = vi.fn(async (query: unknown) => {
+        if (!joined && transition === 'activation after lookup failure') throw new Error('Session list unavailable');
+        const requested = query as { serverId: string; record: typeof record };
+        const sent = openNewSession.mock.calls[0]?.[0].record;
+        return { status: 'ready', nextCursor: null, sessions:
+            joined && sent && requested.serverId === 'home' && requested.record.kind === sent.kind && requested.record.id === sent.id ? [accepted] : [] };
+    });
+    const mount = (signal: AbortSignal) => act(() => mountDesignPageFixture({
+        ...context, signal, activity,
+        hostApi: {
+            openNewSession, openSideChat,
+            async watchContext(listener: NonNullable<typeof contextChanged>) {
+                contextChanged = listener;
+                return { dispose() {} };
+            },
+            replacePageLocation: async (subPath: string) => ({ subPath }),
+            async readResource() { return { bytes: new TextEncoder().encode(JSON.stringify({
+                builds: numbers.map(number => ({ number, createdAt: 3, bytes: 42, author: { kind: 'person', accountId: 'owner' } })),
+            })) }; },
+            async watchResource(resource: { input: { includeDesignBuilds?: true } }, listener: (event: ResourceSubscriptionEvent) => void) {
+                if (resource.input.includeDesignBuilds) builtChanged = listener;
+                return { dispose() {} };
+            },
+            async executeAction(id: string, input: unknown) {
+                if (id === 'artifact.get') return { artifact };
+                if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
+                if (id === 'discussion.list') return discussions;
+                if (id === SIDE_CHAT_ACTION_IDS.list) return find(input);
+                if (id === DESIGN_ACTION_IDS.builtRead) return { number: 1, manifest: {
+                    v: 1, author: { kind: 'person', accountId: 'owner' }, design: { serverId: 'home', artifactId: 'work' },
+                    selection: { kind: 'revision', revision: artifact.revision }, source: { workFolder: '/work/shop' },
+                    views: [{ id: 'desktop', frameId, viewportId: 'desktop', modeId: 'light', missing: { built: 'No picture' } }],
+                } };
+                throw new Error(id);
+            },
+            async readSession(id: string) {
+                if (stopped) return null;
+                return { agent: { displayName: 'Claude' }, workStatus: { bucket: working && id === accepted.sessionId ? 'working' : 'idle' } };
+            },
+            async watchSession(_id: string, changed: () => void) { sessionChanged = changed; return { dispose() {} }; },
+        },
+    }));
+    const button = (label: string) => [...root.querySelectorAll<HTMLButtonElement>('button')].find(item => item.textContent?.trim() === label);
+    const press = async (label: string) => act(async () => { const found = button(label); expect(found, label).toBeDefined(); found!.click(); });
+    await mount(lifetime.signal);
+    await press(transition === 'known Built' ? 'Built 1' : 'Built');
+    const setActive = async (active: boolean) => act(async () => {
+        activity.active = active;
+        expect(contextChanged).toBeDefined();
+        contextChanged?.(context.surface);
+    });
+    if (transition === 'known Built') {
+        expect(root.querySelector('section[aria-label="Built 1"]')).not.toBeNull();
+        await setActive(false);
+        await setActive(true);
+        expect(find).not.toHaveBeenCalled();
+        return;
+    }
+    await press('Build this');
+    expect(openNewSession.mock.calls[0]?.[0]).toMatchObject({ record });
+    expect(find).toHaveBeenCalledExactlyOnceWith({ serverId: 'home', record });
+    if (returns) {
+        expect(root.textContent).toContain('Nothing built yet');
+        if (transition !== 'focus') await setActive(false);
+        joined = true; // Send joins the record of the seed the real Design page opened.
+        expect(root.textContent).toContain('Nothing built yet');
+        if (transition === 'focus') await act(async () => window.dispatchEvent(new Event('focus')));
+        else await setActive(true);
+    } else {
+        joined = true;
+        await act(async () => lifetime.abort());
+        root.querySelector('#work')!.replaceChildren();
+        const next = new AbortController();
+        onTestFinished(async () => act(async () => next.abort()));
+        find.mockClear();
+        await mount(next.signal);
+        await press('Built');
+    }
+    expect(root.textContent).toContain('Claude is building it');
+    expect(button('Build this')).toBeUndefined();
+    await press('See it work');
+    expect(openSideChat).toHaveBeenCalledWith({ kind: 'existing', serverId: 'home', sessionId: accepted.sessionId }, expect.anything());
+    if (returns) {
+        await setActive(false);
+        await setActive(true);
+        expect(find).toHaveBeenCalledTimes(2);
+        return;
+    }
+    if (transition === 'first save') {
+        numbers = [1];
+        await act(async () => builtChanged?.({ kind: 'invalidated' } as ResourceSubscriptionEvent));
+        expect(root.querySelector('section[aria-label="Built 1"]')).not.toBeNull();
+    } else {
+        working = false;
+        stopped = transition === 'stop';
+        await act(async () => sessionChanged?.());
+        expect(root.textContent).toContain('Nothing built yet');
+        expect(button('Build this')).toBeDefined();
+    }
+    expect(root.textContent).not.toContain('Claude is building it');
+    expect(find).toHaveBeenCalledExactlyOnceWith({ serverId: 'home', record });
+    if (transition === 'rest') {
+        // The person sends the first build to another Session after the first one came to rest without a Built.
+        accepted = { sessionId: 'second-session', createdAt: 3, serverId: 'home' };
+        working = true;
+        await act(async () => window.dispatchEvent(new Event('focus')));
+        expect(root.textContent).toContain('Claude is building it');
+        await press('See it work');
+        expect(openSideChat).toHaveBeenLastCalledWith({ kind: 'existing', serverId: 'home', sessionId: 'second-session' }, expect.anything());
     }
 });
 
@@ -209,13 +338,19 @@ it.each(['missing-design', 'deleted-build', 'deleted-newest', 'wrong-home'] as c
 
 it.each(['comment', 'view', 'edit'] as const)('shows the effective Studio controls for %s access', async access => {
     const { root, artifact, context, discussions } = studioFixture(1440);
+    const find = vi.fn(async () => ({ status: 'ready', sessions: [], nextCursor: null }));
     await act(() => mountDesignPageFixture({
         ...context,
         hostApi: {
+            async readResource() { return { bytes: new TextEncoder().encode(JSON.stringify({ builds: [] })) }; },
+            async watchResource() { return { dispose() {} }; },
+            async readSession() { return null; },
+            async watchSession() { return { dispose() {} }; },
             async executeAction(id: string) {
                 if (id === 'artifact.get') return { artifact: { ...artifact, access } };
                 if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
                 if (id === 'discussion.list') return discussions;
+                if (id === SIDE_CHAT_ACTION_IDS.list) return find();
                 throw new Error(id);
             },
         },
@@ -224,6 +359,12 @@ it.each(['comment', 'view', 'edit'] as const)('shows the effective Studio contro
     expect(canvas?.hasAttribute('data-readonly')).toBe(access !== 'edit');
     const copy = [...root.querySelectorAll('button')].find(button => button.textContent?.trim() === 'Copy to');
     expect(Boolean(copy)).toBe(access !== 'edit');
+    if (access === 'edit') expect(find).toHaveBeenCalledOnce();
+    else {
+        expect(find).not.toHaveBeenCalled();
+        expect([...root.querySelectorAll('button')].map(button => button.textContent?.trim())).not.toContain('Build this');
+        expect(root.querySelector('[role=alert]')).toBeNull();
+    }
 });
 
 it('enables canvas Undo when a directly shared Design reopens on a save attributed to the viewer’s Agent', async () => {
@@ -1160,6 +1301,8 @@ it.each([
     home.revisions.set(artifact.artifactId, artifact.revision);
     const openNewSession = vi.fn(async (_request: Parameters<PluginUiHostApi['openNewSession']>[0]) => ({ kind: 'opened' as const }));
     let failReopen = false;
+    let working = true;
+    let sessionChanged: (() => void) | undefined;
     const handoff = vi.fn((input: JsonValue) => home.invoke(DESIGN_ACTION_IDS.mixHandoff, input));
     const edit = vi.fn(async (input: JsonValue) => {
         const result = await home.invoke(DESIGN_ACTION_IDS.edit, input);
@@ -1179,7 +1322,12 @@ it.each([
         hostApi: {
             openNewSession, replacePageLocation: async (subPath: string) => ({ subPath }),
             async watchResource() { return { dispose() {} }; },
-            async readResource() { throw new PluginError({ code: 'plugin_resource_unavailable' }); },
+            async readResource() { return { bytes: new TextEncoder().encode(JSON.stringify({ builds: [] })) }; },
+            async readSession(id: string) {
+                if (id !== sessionId || !home.sends.length) return null;
+                return { agent: { displayName: 'Claude' }, workStatus: { bucket: working ? 'working' : 'idle' } };
+            },
+            async watchSession(_id: string, changed: () => void) { sessionChanged = changed; return { dispose() {} }; },
             async executeAction(id: string, input: JsonValue) {
                 if (id === 'artifact.get') {
                     if (failReopen) {
@@ -1240,9 +1388,17 @@ it.each([
     const sent = home.sends[0];
     if (target === 'new') {
         expect(openNewSession).toHaveBeenCalledOnce();
+        expect(authored).toMatchObject({ record: { id: 'work', kind: expect.stringContaining('design-build') } });
         expect(button('Build this')).toBeUndefined();
     } else {
         expect(sent?.session).toEqual({ serverId: 'home', sessionId });
+        expect(root.textContent).toContain('Claude is building it');
+        expect(button('See it work')).toBeDefined();
+        expect(button('Build this')).toBeUndefined();
+        working = false;
+        await act(async () => sessionChanged?.());
+        expect(root.textContent).not.toContain('Claude is building it');
+        expect(button('Build this')).toBeDefined();
     }
     expect(target === 'new' ? authored?.prompt : sent?.input.text)
         .toBe('Build the attached design in this project’s code. The design is the reference, so leave it as it is.');
@@ -1307,6 +1463,7 @@ it.each(['new', 'existing'] as const)('hands the exact repository revision and f
     expect(button('Build this')).toBeDefined();
     await act(async () => button('Build this')!.click());
     expect(prepare).toHaveBeenCalledWith({ ref, repoSaveBasis, breakpointProjection });
+    if (target === 'new') expect(openNewSession.mock.calls[0]?.[0].record).toEqual({ kind: 'happier.design/design-build', id: copy.ref.artifactId });
     const attachment = (target === 'new' ? openNewSession.mock.calls[0]?.[0].attachments : home.sends[0]?.input.attachments)?.[0];
     const delivered = await home.resolveAttachment(attachment!);
     expect(delivered.attachments.map(item => item.status === 'ready' && JSON.parse(item.context!))).toMatchObject([

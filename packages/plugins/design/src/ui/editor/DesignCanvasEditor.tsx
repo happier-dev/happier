@@ -1944,6 +1944,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
         .finally(() => setImplementing(false));
     }}><DesignIcon name="implement" />{say('plugins.design.built.buildThis', 'Build this')}{variantInView?.frameId === frameId ? ` #${variantInView.index}` : ''}</button>
   ) : null;
+  const firstBuilder = props.built?.lastNumber === 0 ? props.built.working : undefined;
   const detailsFoot = chrome === 'details' && (props.onImplement || keepImproving) && navFrameId ? (
     <div className="dce-dfoot">
       {/* The card's own order: Refine leads, Implement ends, and the rarer actions wait in "…" (Design Lab r8 · improve 1b). */}
@@ -1954,7 +1955,10 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
         keepImproving ? { icon: 'improve', text: say('plugins.design.ui.keepImproving', 'Keep improving…'), detail: say('plugins.design.ui.judgedRoundsOnAnyModel', 'Judged rounds on any model, in the background'), onPress: keepImproving } : null,
         props.onRegenerate ? { icon: 'regenerate', text: say('plugins.design.ui.regenerate', 'Regenerate'), onPress: props.onRegenerate } : null,
       ]} />
-      {implementButton(navFrameId, 'dce-btn primary')}
+      {firstBuilder ? <>
+        <span role="status">{say('plugins.design.built.isBuilding', '{agent} is building it', { agent: firstBuilder.agent })}</span>
+        {firstBuilder.onOpen ? <button type="button" className="dce-btn secondary" onClick={firstBuilder.onOpen}>{say('plugins.design.built.seeItWork', 'See it work')}</button> : null}
+      </> : implementButton(navFrameId, 'dce-btn primary')}
     </div>
   ) : null;
 

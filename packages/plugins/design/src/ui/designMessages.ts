@@ -1,9 +1,14 @@
-import { readPluginErrorRequestIdV1 } from '@happier-dev/plugin-sdk';
+import { buildQualifiedPluginContributionKey, readPluginErrorRequestIdV1 } from '@happier-dev/plugin-sdk';
 import { isPluginActionApprovalRequestCreated, type ActionApprovalRequestCreatedResult, type ActionExecuteResult } from '@happier-dev/plugin-sdk/actions';
 import { readSessionComposerMessageAdmission, SessionInputHandoffResultV1Schema, type SessionInputHandoffResultV1, type ActionSessionAddressV1 } from '@happier-dev/plugin-sdk/sessions';
 import { isActionOutcomeUnknownErrorCodeV1, isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
 import { presentActionFailure, type PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
+import { DESIGN_PLUGIN_ID } from '../actions/designActionIds.js';
 import { say } from './designText.js';
+
+const DESIGN_BUILD_RECORD_KIND = buildQualifiedPluginContributionKey({ pluginId: DESIGN_PLUGIN_ID, localId: 'design-build' });
+
+export const designBuildRecord = (artifactId: string) => ({ kind: DESIGN_BUILD_RECORD_KIND, id: artifactId });
 
 /** What a browser says when a request never reached the Home. It isn't words for a person. */
 const BROWSER_NETWORK_FAILURE = /^(?:TypeError: )?(?:Failed to fetch|Load failed|fetch failed|Network request failed|NetworkError when attempting to fetch resource)\.?$/u;
