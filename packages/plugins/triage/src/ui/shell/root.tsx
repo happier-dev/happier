@@ -3005,7 +3005,8 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
           : <TriageTaskJobReading entryRef={openEntry} sourceInstanceId={surface.selection.sourceInstanceId}
             read={readingTaskGraph} narrow={pushed} />}
         {readFailed ? <TriageDetailReadFailure failure={selectedReadFailure}
-          retry={completePostMutation} manageSources={manageSourcesFromDetail} /> : null}
+          retry={completePostMutation} manageSources={manageSourcesFromDetail} />
+          : <LoadingState title={readTriageDetailReadingLineV1(text, routedIdentity?.kind?.displayName ?? null, routedIdentity?.sourceLabel ?? null, surfaceContext.locale)} />}
       </Stack>
     ) : headerHosted && absentRoute === null && !readFailed && routedRosterFailure === undefined && routedIdentity?.kind !== undefined ? (
       // A deep link the list has not listed yet keeps the listed detail's geometry from its route (F10).
