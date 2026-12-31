@@ -1215,6 +1215,8 @@ Saving a repository Workflow schedule or GitHub pull request trigger requires a
 Full computer. An encrypted Account requires the requester’s own computer and
 keeps the repository file path in the sealed trigger target.
 
+The Home accepts a Restricted computer’s signature on a Workflow file consent save only for that computer’s custodian.
+
 A Project's Workflow trust value keeps previously approved file digests beside the current digest in the same Account-mode envelope. Only a pinned pull-request base can use them. Removing a path from the trust value removes its earlier digests as well. Withdrawing trust for a Project clears whichever approvals exist in one Home transaction: its setup approval, its Workflow trust row including earlier file digests, or both.
 
 A copy sealed to the Account's public key,

@@ -7673,7 +7673,8 @@ export async function verifyExternalActionDomainExecutionRequest(
     } else if (workflowTrust) {
         const { actionId, serverIdentityId } = verified.binding;
         if (actionId !== verified.effectActionId || !verified.boundMachineSigned || verified.target.kind !== 'machine'
-            || workflowTrust.projectHomeId !== serverIdentityId || workflowTrust.mutation?.content === null) return refuse('workflow_run_purpose');
+            || workflowTrust.projectHomeId !== serverIdentityId || workflowTrust.mutation?.content === null
+            || (workflowTrust.mutation && readsOnlyNamedContentV1(verified.binding))) return refuse('workflow_run_purpose');
         if (actionId === APPROVAL_REQUEST_DECIDE_ACTION_ID_V1) {
             if (!workflowTrust.mutation || !await isApprovedRepositoryWorkflowTrustMutation(verified, proof, workflowTrust.mutation)) {
                 return refuse('workflow_run_purpose');

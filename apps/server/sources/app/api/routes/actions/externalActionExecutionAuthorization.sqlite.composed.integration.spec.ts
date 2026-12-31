@@ -11925,6 +11925,147 @@ describe("external Action execution authorization", () => {
         } finally { registration.dispose(); restoreHttp(); await app.close(); }
     });
 
+    it.each([
+        ...(['plain', 'e2ee'] as const).flatMap(mode => (['direct', 'approved Ask'] as const).flatMap(start =>
+            ['in the start Project', 'in another Project'].map(scope => ({
+                mode, start, scope, machine: 'foreign Restricted', expected: 401,
+            })))),
+        { mode: 'plain', start: 'direct', scope: 'in the start Project', machine: 'own Restricted', expected: 200 },
+        { mode: 'plain', start: 'approved Ask', scope: 'in the start Project', machine: 'own Restricted', expected: 200 },
+        { mode: 'plain', start: 'direct', scope: 'in the start Project', machine: 'foreign Full', expected: 200 },
+        { mode: 'plain', start: 'approved Ask', scope: 'in the start Project', machine: 'foreign Full', expected: 200 },
+    ])('Workflow file consent on a $machine computer: $mode $start $scope', async ({ mode, start, scope, machine, expected }) => {
+        const { computeActionInputApprovalDigestV1 } = await import('@happier-dev/protocol/actions/decisionAuthority');
+        const { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/actionIds');
+        const { APPROVAL_ARTIFACT_KINDS_V1 } = await import('@happier-dev/protocol/approvals/approvalArtifactKindV1');
+        const { encodeArtifactKindV1 } = await import('@happier-dev/protocol/artifacts/artifactKindV1');
+        const {
+            PROJECT_TRUST_ACCOUNT_SCOPED_BLOB_KIND_V1, PROJECT_TRUST_ROUTE_V1, PROJECT_WORKFLOW_TRUST_PURPOSE_V1,
+            ProjectWorkflowTrustMutationRequestV1Schema, createRepositoryWorkflowTrustApprovalHttpProofV1,
+        } = await import('@happier-dev/protocol/workspaces/projectSetup/projectTrustRowV1');
+        const { sealSessionDataKeyBundleV0, sealEncryptedDataKeyEnvelopeV1 } = await import('@happier-dev/protocol');
+        const { createEnrolledE2eeFixtureAccount, createSignedAccountContentBinding, enrollE2eeFixtureAccount } = await import('@/testkit/accountEncryption');
+        const fixture = await createFixture({ qualifiedPat: false });
+        const enrolled = mode === 'e2ee' ? await createEnrolledE2eeFixtureAccount() : null;
+        const requester = machine === 'own Restricted' ? fixture.account : enrolled
+            ? await db.account.findUniqueOrThrow({ where: { id: enrolled.id } })
+            : await db.account.create({ data: { encryptionMode: 'plain' } });
+        const accessClass = machine.endsWith(' Restricted') ? 'restricted' : 'full';
+        const machineId = fixture.machine.id;
+        const homeId = await getOrCreateServerIdentityId();
+        await db.machine.update({ where: { id: machineId }, data: {
+            accessClass, active: true, operationProtocolCapabilitiesRevision: 1,
+            operationProtocolCapabilities: { requesterExecutionIsolation: { protocolVersions: [1] } },
+        } });
+        if (enrolled && start === 'direct') {
+            const { signMachineInstallationBindingV1 } = await import('@happier-dev/protocol/machines/identity/machineInstallationBindingV1');
+            const { deriveAccountMlDsa65PublicKey } = await import('@happier-dev/protocol/crypto/accountMlDsa65');
+            const { deriveAccountSigningSeedV2 } = await import('@happier-dev/protocol/crypto/keyDerivation');
+            const { createXWingDraft11Recipient } = await import('@happier-dev/protocol/crypto/xWingDraft11');
+            const recoverySecret = randomBytes(32);
+            const content = tweetnacl.box.keyPair();
+            await db.account.update({ where: { id: fixture.account.id }, data: { encryptionMode: 'e2ee',
+                ...createSignedAccountContentBinding(content.publicKey, tweetnacl.sign.keyPair.fromSeed(recoverySecret)) } });
+            await enrollE2eeFixtureAccount(fixture.account.id, recoverySecret);
+            const installation = await createXWingDraft11Recipient(randomBytes(32));
+            const installationBinding = await signMachineInstallationBindingV1({ recoverySecret, randomBytes,
+                accountMlDsa65Pk: encodeProtocolBase64(await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(recoverySecret)), 'base64url'),
+                payload: { v: 1, homeId, accountId: fixture.account.id, machineId, installationId: fixture.machine.installationId!,
+                    installationEd25519Pk: encodeProtocolBase64(fixture.keyPair.publicKey, 'base64url'),
+                    installationXWingPk: encodeProtocolBase64(installation.publicKey, 'base64url') },
+            });
+            if (!installationBinding) throw new Error('Expected the custodian-signed installation binding');
+            const key = createMachineDataEncryptionKeyV1({ material: { type: 'dataKey', machineKey: content.secretKey },
+                dataKeyPublicKey: content.publicKey, randomBytes });
+            await db.machine.update({ where: { id: machineId }, data: {
+                metadata: encodeBase64(await sealSessionDataKeyBundleV0(decodePlainMachineStoredContent(fixture.machine.metadata), key.encryptionKey)),
+                dataEncryptionKey: new Uint8Array(key.dataEncryptionKey),
+                installationBinding, installationXWingPublicKey: new Uint8Array(installation.publicKey),
+            } });
+        }
+        if (requester.id !== fixture.account.id) {
+            expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: fixture.account.id, machineId,
+                principal: { kind: 'account', accountId: requester.id }, level: 'view', accessClass,
+            }))).toMatchObject({ kind: 'saved' });
+        }
+        const token = await auth.createToken(requester.id, undefined, { signIn: 'new', kind: 'account', authority: 'present_user' });
+        const bearer = { authorization: `Bearer ${token}` };
+        const { app } = await createApp(fixture.team.id, false, undefined, undefined, false, artifactsRoutes);
+        const workflowPath = '.happier/workflows/check.yaml';
+        const project = { serverId: homeId, projectId: scope === 'in another Project' ? 'other-project' : 'start-project' };
+        const readBody = { purpose: PROJECT_WORKFLOW_TRUST_PURPOSE_V1, project };
+        const value = { project, digestsByPath: { [workflowPath]: 'a'.repeat(64) } };
+        const writePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: requester.accountScopedWriteV2At?.getTime() ?? null });
+        const mutation = ProjectWorkflowTrustMutationRequestV1Schema.parse({ ...readBody, expectedRevision: 'absent',
+            content: enrolled ? { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writePolicy,
+                kind: PROJECT_TRUST_ACCOUNT_SCOPED_BLOB_KIND_V1, payload: value, material: enrolled.cliEncryption,
+                randomBytes: tweetnacl.randomBytes,
+            }) } : { t: 'plain', v: value },
+        });
+        try {
+            const direct = start === 'direct';
+            const artifactId = crypto.randomUUID();
+            if (!direct) {
+                const artifactKey = tweetnacl.randomBytes(32);
+                const seal = async (value: unknown) => enrolled
+                    ? await sealSessionDataKeyBundleV0(value, artifactKey)
+                    : decodeBase64(encodePlainArtifactStoredContent(value), 'base64');
+                await db.artifact.create({ data: { id: artifactId, accountId: requester.id, approvalState: 'executing',
+                    kind: encodeArtifactKindV1({ kind: 'other', kindHint: APPROVAL_ARTIFACT_KINDS_V1.builtIn }),
+                    header: await seal({ kind: APPROVAL_ARTIFACT_KINDS_V1.builtIn }),
+                    body: await seal({}),
+                    dataEncryptionKey: enrolled ? sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy',
+                        recipientPublicKey: enrolled.content.publicKey, dataKey: artifactKey, randomBytes: tweetnacl.randomBytes,
+                    }) : decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER, 'base64'),
+                } });
+            }
+            const actionId = direct ? WORKFLOW_RUN_START_ACTION_ID_V1 : APPROVAL_REQUEST_DECIDE_ACTION_ID_V1;
+            const target = { kind: 'machine' as const, machineId, project: { machineId, directory: '/repo', workspaceRefId: 'start-project' } };
+            const requestId = crypto.randomUUID();
+            const runId = crypto.randomUUID();
+            const input = getActionSpec(actionId).inputSchema.parse(direct
+                ? { runId, source: { kind: 'repo', workflow: `repo:${workflowPath}` } }
+                : { artifactId, decision: 'approve' });
+            const envelope = enrolled ? sealExternalActionRequestV2({ writePolicy,
+                binding: { serverIdentityId: homeId, accountId: requester.id, authentication: { kind: 'account', tokenEpoch: requester.tokenEpoch },
+                    actionId, requestId, target },
+                input, material: enrolled.cliEncryption, randomBytes: tweetnacl.randomBytes,
+                projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+            }) : { v: 1, requestId, target, input };
+            const issued = await app.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId),
+                headers: bearer, payload: { v: 1, machineId, envelope, ...(direct ? { workflowRequesterConfirmation: {
+                    runId, inputDigest: computeActionInputApprovalDigestV1(actionId, input), stepActionIds: [],
+                    requesterDisclosure: { custodianAccountId: fixture.account.id, effectiveAccessClass: accessClass },
+                } } : {}) },
+            });
+            expect(issued.statusCode, issued.body).toBe(200);
+            const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(issued.json());
+            expect(authorization.binding).toMatchObject({ accountId: requester.id, custodianAccountId: fixture.account.id,
+                accountEncryptionMode: mode,
+                ...(accessClass === 'restricted' ? { restrictedTarget: true } : {}),
+            });
+            if (!direct) expect(authorization.binding).toMatchObject({ approvalDecisionAdmission: { artifactId, decision: 'approve' } });
+            const reviewedChild = direct ? undefined
+                : createRepositoryWorkflowTrustApprovalHttpProofV1({ accountId: requester.id, artifactId, mutation });
+            const url = `${PROJECT_TRUST_ROUTE_V1}/mutate`;
+            const saved = await app.inject({ method: 'POST', url, payload: mutation, headers: createExternalActionAuthorizedRequestHeaders({
+                authorization, target: authorization.binding.target, installationId: authorization.binding.installationId,
+                effectActionId: actionId, method: 'POST', path: url, body: mutation, privateKey: fixture.keyPair.secretKey,
+                ...(reviewedChild ? { reviewedChild } : {}),
+            }) });
+            expect(saved.statusCode, saved.body).toBe(expected);
+            const readUrl = `${PROJECT_TRUST_ROUTE_V1}/read`;
+            const read = await app.inject({ method: 'POST', url: readUrl, payload: readBody, headers: direct
+                ? createExternalActionAuthorizedRequestHeaders({ authorization, target: authorization.binding.target,
+                    installationId: authorization.binding.installationId, effectActionId: actionId,
+                    method: 'POST', path: readUrl, body: readBody, privateKey: fixture.keyPair.secretKey,
+                }) : bearer,
+            });
+            expect(read.statusCode, read.body).toBe(200);
+            expect(read.json()).toMatchObject(expected === 401 ? { status: 'absent' } : { status: 'present', content: mutation.content });
+        } finally { await app.close(); }
+    });
+
     it('reads checkout teardown Trust for the Account and Project signed by the requester’s installation', async () => {
         const { SCM_WORKTREE_REMOVE_ACTION_ID_V1: actionId } = await import('@happier-dev/protocol/actions/scmActionIdsV1');
         const { SCM_WORKTREE_REMOVE_AUTHORIZATION_TOKEN } = await import('@happier-dev/protocol/scm/worktrees');

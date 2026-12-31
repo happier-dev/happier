@@ -95,7 +95,7 @@ import type { SessionPullRequestBindingResultV1 } from '@happier-dev/channels-pr
 import type { WorkflowIngressContextV1 } from '@happier-dev/protocol';
 import { resolveSessionWorkspaceRootForMachine } from '@happier-dev/protocol/sessions/metadata/sessionWorkspaceLocationV1';
 import { readSessionLegacyMetadata } from './cliActionDeps/sessionStateReaders';
-import { isRestrictedWorkflowStartBindingV1, readAdmittedRequesterAccessClassV1, type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { isRestrictedWorkflowStartBindingV1, readAdmittedRequesterAccessClassV1, readsOnlyNamedContentV1, type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
 import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { readSessionWorkCapacityV1 } from '@happier-dev/protocol/sessions/work/workCapacityV1';
@@ -809,8 +809,9 @@ export function createCliWorkflowFamily(
             const reviewer = context.approvedActionReplay?.repositoryWorkflowDecisionAuthorization;
             if (reviewer ? !approval.artifactId || reviewer.binding.serverIdentityId !== review.trust.project.serverId
               : !isPresentUserHostInvocation(context) && !isHomeAdmittedPresentUserHostInvocation(context, WORKFLOW_RUN_START_ACTION_ID_V1)) return;
-            const { createProjectSetupTrustClient } = await import('@/workspaces/projectSetup/projectSetupTrust');
             const authorization = reviewer ?? context.externalActionExecutionAuthorization;
+            if (authorization && readsOnlyNamedContentV1(authorization.binding)) return;
+            const { createProjectSetupTrustClient } = await import('@/workspaces/projectSetup/projectSetupTrust');
             const trust = createProjectSetupTrustClient({ ...(authorization ? { authorization } : { credentials: params.credentials }),
               serverHttpBaseUrl: workflowRunServerHttpBaseUrl,
               effectActionId: authorization?.binding.actionId ?? WORKFLOW_RUN_START_ACTION_ID_V1, signal: context.signal });
