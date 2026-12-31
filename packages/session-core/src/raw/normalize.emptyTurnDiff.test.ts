@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
+import { createReducer, reducer } from '../reducer/reducer.js';
+
 import {
     createRawMessageNormalizationSequenceState,
     normalizeRawMessage,
@@ -121,7 +123,7 @@ describe('normalizeRawMessage empty canonical turn diff tools', () => {
         ]);
     });
 
-    it('drops standalone empty canonical v2 turn diff results without a preceding tool call', () => {
+    it('preserves standalone canonical turn diff results when their call was not suppressed', () => {
         const standaloneResult = {
             status: 'completed',
             files: [],
@@ -153,7 +155,14 @@ describe('normalizeRawMessage empty canonical turn diff tools', () => {
             },
         }]);
 
-        expect(normalized).toEqual([]);
+        expect(normalized).toHaveLength(1);
+        expect(normalized[0]?.content).toEqual([
+            expect.objectContaining({
+                type: 'tool-result',
+                tool_use_id: 'standalone-empty-diff',
+                content: standaloneResult,
+            }),
+        ]);
     });
 
     it('drops legacy Codex-shaped empty canonical turn diff call/result pairs', () => {
@@ -322,7 +331,7 @@ describe('normalizeRawMessage empty canonical turn diff tools', () => {
         expect(state.suppressedEmptyCanonicalTurnDiffCallIds.has('diff-state-bounded-299')).toBe(true);
     });
 
-    it('preserves canonical turn diff call/result pairs with file evidence', () => {
+    it.each(['history', 'push'] as const)('completes a canonical turn diff call with file evidence from %s', (delivery) => {
         const input = {
             ...createEmptyTurnDiffInput(),
             files: [{
@@ -362,7 +371,16 @@ describe('normalizeRawMessage empty canonical turn diff tools', () => {
                         data: {
                             type: 'tool-result',
                             callId: 'diff-evidence',
-                            output: { status: 'completed' },
+                            output: {
+                                status: 'completed',
+                                _happier: {
+                                    v: 2,
+                                    protocol: 'acp',
+                                    provider: 'codex',
+                                    rawToolName: 'RepositoryCheckpointDiff',
+                                    canonicalToolName: 'Diff',
+                                },
+                            },
                             id: 'tool-result-evidence',
                         },
                         agentId: 'codex',
@@ -371,21 +389,19 @@ describe('normalizeRawMessage empty canonical turn diff tools', () => {
             },
         ] satisfies readonly RawMessageNormalizationInput[];
 
-        const normalized = normalizeRawMessages(messages);
+        const transcript = createReducer();
+        if (delivery === 'history') {
+            reducer(transcript, normalizeRawMessages(messages));
+        } else {
+            const normalization = createRawMessageNormalizationSequenceState();
+            for (const row of messages) {
+                const message = normalizeRawMessageInSequence(row, normalization);
+                if (message) reducer(transcript, [message]);
+            }
+        }
 
-        expect(normalized).toHaveLength(2);
-        expect(normalized[0]?.content).toEqual([
-            expect.objectContaining({
-                type: 'tool-call',
-                id: 'diff-evidence',
-                name: 'Diff',
-            }),
-        ]);
-        expect(normalized[1]?.content).toEqual([
-            expect.objectContaining({
-                type: 'tool-result',
-                tool_use_id: 'diff-evidence',
-            }),
+        expect([...transcript.messages.values()].flatMap(message => message.tool ?? [])).toEqual([
+            expect.objectContaining({ name: 'Diff', state: 'completed' }),
         ]);
     });
 
