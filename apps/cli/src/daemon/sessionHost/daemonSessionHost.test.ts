@@ -105,8 +105,8 @@ vi.mock('@/processes/terminate/terminateProcessTree', async (original) => {
     const input: unknown = args[0];
     const target = input && typeof input === 'object' && 'targets' in input && Array.isArray(input.targets) ? input.targets[0] as { pid: number } : null;
     if (target?.pid !== process.pid) return await actual.terminateProcessTree(...args);
+    // A recorded signal to a host without an endpoint must leave other generations' sockets alone.
     endedHostProcesses.push(input);
-    for (const socket of hostSockets) socket.destroy();
     return { status: 'complete', outcomes: [{ pid: target.pid, outcome: 'ended' }] };
   }) as typeof actual.terminateProcessTree };
 });
@@ -3264,13 +3264,13 @@ describe.skipIf(process.platform === 'win32')('daemon session host placement', (
   ])('keeps a running answer on the old host and starts a fresh host after a $update and another daemon restart', { timeout: 120_000 }, async ({ launcher }) => {
     // The Agent has no holder that a newer host could adopt: ending the host would cut its answer.
     let answering = true;
-    let reads = 0;
+    const handoverRead = Promise.withResolvers<void>();
     let workChanged: () => void = () => {};
     const answered = Promise.withResolvers<void>();
     const first = await createHarness(undefined, undefined, async () => {
       bindHostedSessionStop(async () => { answered.resolve(); });
-      const work = bindHostedSessionLiveWork(async () => {
-        reads += 1;
+      const work = bindHostedSessionLiveWork(async options => {
+        if (options?.forHandover) handoverRead.resolve();
         return { session: answering ? 'active' : 'settled', input: 'settled',
           agents: 'settled', attention: 'settled', ...(answering ? {} : { settledAt: 1 }) };
       });
@@ -3279,6 +3279,7 @@ describe.skipIf(process.platform === 'win32')('daemon session host placement', (
     });
     const a = await first.spawnSession('session-a');
     const oldHost = first.hosts.at(-1)!;
+    const oldHostExited = once(census.hostChildren.at(-1)!, 'exit');
     const launchesBeforeUpdate = census.hostLaunches;
 
     for (const socket of hostSockets) socket.destroy();
@@ -3317,7 +3318,7 @@ describe.skipIf(process.platform === 'win32')('daemon session host placement', (
     expect(updated.sessionHost.isCurrentHostProcess?.(process.pid)).toBe(false);
 
     // Asked to hand over, the host reads its Sessions' work (this daemon asks for no live work itself).
-    await vi.waitFor(() => expect(reads).toBeGreaterThan(0), { timeout: 20_000 });
+    await handoverRead.promise;
     const admission = holdLocalSessionHost({ hostPid: process.pid });
     expect(await admission.held).toBe(true);
     admission.release();
@@ -3352,7 +3353,7 @@ describe.skipIf(process.platform === 'win32')('daemon session host placement', (
 
     answering = false;
     workChanged();
-    await vi.waitFor(() => expect(oldHost.exit).toHaveBeenCalledWith(SESSION_HOST_HANDOVER_EXIT_CODE), { timeout: 20_000 });
+    await expect(oldHostExited).resolves.toEqual([SESSION_HOST_HANDOVER_EXIT_CODE, null]);
     await observed.hostedSession!.observed;
     expect(restarted.exits.map(({ exit }) => [exit.trackingKey, exit.reason])).toContainEqual([trackingKey, 'process-exited']);
     expect((await newSession).result).toMatchObject({ type: 'success', sessionId: 'session-b' });
