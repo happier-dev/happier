@@ -970,6 +970,22 @@ describe('a Session watched by speaking', () => {
         });
     });
 
+    it('arms the wish on the ended Turn when a helper still owes an answer', async () => {
+        await setUpNotificationBoundary('enabled', async () =>
+            Response.json({ changed: true, follow, voiceInitialSnapshotPending: false }));
+        setStatus('completed');
+        environment.sessionHttp.replaceSession(sessionId, {
+            ...createPlainSessionCurrentProjectionRecordFixture({ id: sessionId, active: true, activeAt: Date.now(), metadata }),
+            latestTurnId: 'blue-turn', latestTurnStatus: 'completed', latestTurnHelpersOut: 'this_request',
+        });
+        await withCall(async call => {
+            const result = await call.askFor('Notify me when Blue notes finishes', 'startVoiceWatch', afterCall('finished'));
+            expect(result).toMatchObject({ ok: true, notification: 'armed' });
+            expect(followWrites()).toHaveLength(1);
+            expect(JSON.parse(String(followWrites()[0]?.[1]?.body))).toEqual({ once: { kind: 'turn_finished', sourceTurnId: 'blue-turn' } });
+        });
+    });
+
     it('says the Session already finished and leaves Follow untouched', async () => {
         setStatus('completed');
         await withCall(async call => {
@@ -1009,6 +1025,56 @@ describe('a Session watched by speaking', () => {
             await sessionHears(sessionId, { kind: 'user-text', id: 'next', localId: null, text: 'And the second list?', createdAt: Date.now() });
             await sessionAnswers(sessionId, 'The second list is ready.');
             expect(call.spokenTexts()).toHaveLength(2);
+        });
+    });
+
+    it.each(['helper failure', 'inactive Session'] as const)('keeps a watched Session open until %s', async settlement => {
+        await withCall(async call => {
+            const { socketApplyFrame } = await import('@/sync/engine/sessions/socketApplyFrame');
+            const { sync } = await import('@/sync/syncEngine');
+            const { handleUpdate } = sync as unknown as { handleUpdate(update: unknown): Promise<void> };
+            let seq = 1;
+            const startedAt = Date.now();
+            const push = async (latestTurnId: string, latestTurnStatus: PrimaryTurnStatusV1, active: boolean,
+                latestTurnHelpersOut?: 'this_request') => {
+                status = latestTurnStatus;
+                const latestTurnStatusObservedAt = startedAt + seq;
+                const fields = { latestTurnId, latestTurnStatus, latestTurnStatusObservedAt };
+                environment.sessionHttp.replaceSession(sessionId, {
+                    ...createPlainSessionCurrentProjectionRecordFixture({
+                        id: sessionId, active, activeAt: startedAt, metadata, updatedAt: latestTurnStatusObservedAt,
+                    }),
+                    ...fields, latestTurnHelpersOut,
+                });
+                seq += 1;
+                const update = {
+                    id: `watched-turn-${seq}`, seq, createdAt: Date.now(),
+                    body: { t: 'update-session', id: sessionId, ...fields, active, activeAt: latestTurnStatusObservedAt,
+                        pendingCount: 0, pendingPermissionRequestCount: 0, pendingUserActionRequestCount: 0 },
+                };
+                await handleUpdate(update);
+                for (const socket of homeSockets) for (const listener of socket.listeners('update')) listener(update);
+                socketApplyFrame.flushNow();
+                await vi.waitFor(() => expect(storage.getState().sessions[sessionId]).toMatchObject({ latestTurnId, latestTurnStatus, active }));
+                await settled();
+            };
+            await push('blue-turn', 'completed', true, 'this_request');
+            expect(await call.askFor('Tell me when Blue notes is done', 'startVoiceWatch', watch))
+                .toMatchObject({ ok: true, status: 'completed' });
+            call.beginReply('confirmed');
+            call.endReply('confirmed');
+            await settled();
+            expect(call.spokenTexts()).toEqual([]);
+
+            if (settlement === 'helper failure') {
+                await push('helper-answer', 'in_progress', true);
+                expect(call.spokenTexts()).toEqual([]);
+                await push('helper-answer', 'failed', true);
+            } else {
+                await push('blue-turn', 'completed', false, 'this_request');
+            }
+            const sentence = settlement === 'helper failure' ? 'voicePresence.sessionWatch.failed' : 'voicePresence.sessionWatch.finished';
+            await vi.waitFor(() => expect(call.spokenTexts()).toEqual([expect.stringContaining(t(sentence, { name: 'Blue notes' }))]));
         });
     });
 

@@ -88,7 +88,8 @@ export async function armVoiceAfterCallFollow(input: AfterCallFollow): Promise<{
             if (!read.success) return unavailable('session_status_result_invalid');
             if (!('session' in read.data)) return unavailable(read.data.code);
             const turn = read.data.session;
-            if (hasTerminalPrimaryTurnStatusV1(turn.latestTurnStatus)) return { notification: 'already_finished' };
+            if (hasTerminalPrimaryTurnStatusV1(turn.latestTurnStatus)
+                && (!turn.active || !turn.latestTurnHelpersOut)) return { notification: 'already_finished' };
             if (!turn.latestTurnId) return unavailable('turn_unavailable');
             sessionOnce = { kind: 'turn_finished', sourceTurnId: turn.latestTurnId };
         }

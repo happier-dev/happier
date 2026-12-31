@@ -4,6 +4,7 @@ import { createStoredReadSchema, defineStoredReadProjection } from '../../json/s
 
 import { SessionIdSchema, TurnIdSchema } from '../idsV1.js';
 import { isProjectedSessionStalledV1 } from '../awareness/runtime.js';
+import { SessionTurnHelpersOutV1Schema } from '../turns/sessionTurnMutationV1.js';
 
 /**
  * Canonical Session Follow frontier.
@@ -208,6 +209,7 @@ export function isSessionFollowConsumptionWithinCurrentV1(input: Readonly<{
 export const PersonalFollowOnceOccurrenceV1Schema = lazyZodSchema(() => z.strictObject({
   event: z.enum(['ready', 'failed', 'cancelled', 'permission_required', 'user_action_required', 'message']),
   turnId: z.optional(TurnIdSchema),
+  helpersOut: z.optional(SessionTurnHelpersOutV1Schema),
   requestId: z.optional(z.string().check(z.minLength(1))),
   agentStateVersion: z.number().check(z.int(), z.minimum(0)),
   wakeExit: z.optional(z.literal(true)),

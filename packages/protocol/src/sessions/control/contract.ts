@@ -26,6 +26,7 @@ import { SessionWorkDepthV1Schema } from '../creation/sessionCreateOriginV1.js';
 import { SessionViewerProjectionV1Schema } from '../personal/viewer.js';
 import { SessionReadinessV1Schema } from './sessionReadinessSchemaV1.js';
 import { SessionTurnProgressV1Schema } from '../state/valueSchemas/turnProgress.js';
+import { SessionTurnHelpersOutV1Schema } from '../turns/sessionTurnMutationV1.js';
 import { QualifiedProjectKeyV1Schema, SessionAcceptedWorkspaceV2Schema } from '../../workspaces/workspaceRefV1.js';
 import { ProjectContextSourceResolutionV1Schema } from '../../projects/projectListProjectionV1.js';
 import { AgentExecutionTargetV1Schema } from '../../agents/executionTargetV1.js';
@@ -105,6 +106,7 @@ export {
   ExactSessionTurnMutationPositiveReceiptV1Schema,
   SessionTurnLifecycleStatusV1Schema,
   SessionTurnInitiatorV1Schema,
+  SessionTurnHelpersOutV1Schema,
   SessionTurnWorkflowInvocationV1Schema,
   SessionTurnFactsV1Schema,
   SessionTurnMutationActionV1Schema,
@@ -117,6 +119,7 @@ export {
   type ExactSessionTurnEndMutationV1,
   type ExactSessionTurnMutationPositiveReceiptV1,
   type SessionTurnLifecycleStatusV1,
+  type SessionTurnHelpersOutV1,
   type SessionTurnFactsV1,
   type SessionTurnMutationActionV1,
   type SessionTurnMutationV1,
@@ -474,6 +477,7 @@ export const V2SessionRecordSchema = lazyZodSchema(() => z.looseObject({
     /** Home's Finished verdict on the exact current turn, requested by the runtime publisher. */
     finishedTurnId: z.optional(z.nullable(TurnIdSchema)),
     latestTurnStatus: z.optional(z.nullable(PrimaryTurnStatusV1Schema)),
+    latestTurnHelpersOut: z.optional(z.nullable(SessionTurnHelpersOutV1Schema)),
     latestTurnStatusObservedAt: z.optional(z.nullable(z.number().check(z.int(), z.nonnegative()))),
     lastRuntimeIssue: optionalAnswerSection(z.nullable(SessionRuntimeIssueV1Schema)),
     runtimeActivityState: z.optional(SessionRuntimeActivityStateSchema),

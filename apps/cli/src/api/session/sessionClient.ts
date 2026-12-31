@@ -1,3 +1,4 @@
+import type { SessionTurnHelpersOutV1 } from '@happier-dev/protocol';
 import type { WorkerUpdateV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 import { raceWithAbort } from '@happier-dev/cli-common/plugins/http';
 import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
@@ -886,7 +887,7 @@ export class ApiSessionClient extends EventEmitter {
     private executionRunWorkerUpdateSource: Pick<import('@/agent/runtime/bridges/executionRun/ExecutionRunHostBridge').ExecutionRunHostBridge,
         'takeWorkerUpdate' | 'waitForWorkerUpdateChange' | 'prepareWorkerUpdates' | 'setWorkerUpdatePublisher'>
         & Partial<Pick<import('@/agent/runtime/bridges/executionRun/ExecutionRunHostBridge').ExecutionRunHostBridge,
-            'restoreRetainedRunWaits' | 'deliverWorkflowRunReturn' | 'countWorkingDirectExecutionRuns'
+            'restoreRetainedRunWaits' | 'deliverWorkflowRunReturn' | 'countWorkingDirectExecutionRuns' | 'readHelpersOut'
             | 'captureExclusivelyWaitedRuns'>> | null = null;
     private readonly pendingRequestSettlementAdmissions = new Set<Promise<void>>();
     private readonly pendingSessionTurnMutationUpdates = new Set<Promise<void>>();
@@ -5777,6 +5778,10 @@ export class ApiSessionClient extends EventEmitter {
 
     readActiveExecutionRunCount(stoppingRunIds?: ReadonlySet<string>): number | undefined {
         return this.executionRunWorkerUpdateSource?.countWorkingDirectExecutionRuns?.(this.sessionId, stoppingRunIds);
+    }
+
+    readHelpersOut(requestLocalId?: string, sourceInputId?: string): SessionTurnHelpersOutV1 | undefined {
+        return this.executionRunWorkerUpdateSource?.readHelpersOut?.(this.sessionId, requestLocalId, sourceInputId);
     }
 
     async readWorkingManagedSessionCount(signal?: AbortSignal): Promise<number | null> {

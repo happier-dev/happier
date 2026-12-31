@@ -722,9 +722,21 @@ export async function consumeAccountSessionFollowOnceInTx(tx: Tx, input: Readonl
     if (!input.accepted) return false;
     const armed = parsePersistedPersonalFollowOnceV1(input.expectedOnce);
     if (armed?.state !== 'armed' || !matchesPersonalFollowOnceOccurrenceV1({ ...armed, occurrence: input.occurrence })) return false;
+    const { turnId } = input.occurrence;
+    if (armed.once.kind === 'turn_finished' && turnId && turnId !== armed.once.sourceTurnId) {
+        const sourceTurnId = armed.once.sourceTurnId;
+        const turns = await tx.sessionTurn.findMany({
+            where: { sessionId: input.sessionId, turnId: { in: [sourceTurnId, turnId] } },
+            select: { turnId: true, startedAt: true },
+        });
+        const source = turns.find(turn => turn.turnId === sourceTurnId);
+        const occurrence = turns.find(turn => turn.turnId === turnId);
+        if (!source || !occurrence || occurrence.startedAt < source.startedAt) return false;
+    }
+    const { helpersOut: _helpersOut, ...deliveredOccurrence } = input.occurrence;
     const changed = await tx.accountSessionFollow.updateMany({
         where: { accountId: input.accountId, sessionId: input.sessionId, notifyOnce: input.expectedOnce },
-        data: { notifyOnce: JSON.stringify({ ...armed, state: 'fulfilled', occurrence: input.occurrence } satisfies PersistedPersonalFollowOnceV1) },
+        data: { notifyOnce: JSON.stringify({ ...armed, state: 'fulfilled', occurrence: deliveredOccurrence } satisfies PersistedPersonalFollowOnceV1) },
     });
     if (changed.count !== 1) return false;
     await markSessionFollowsChangedInTx(tx, { accountId: input.accountId });

@@ -650,6 +650,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
         throw new RuntimeTranscriptRequiredAdmissionError('durable_enqueue_unavailable', mutation.action);
       }
       await params.session.enqueueSessionTurnMutation(mutation);
+      if (mutation.turnId !== undefined) turnSourceInputs.delete(mutation.turnId);
     })() : null;
     void cancellationAdmission?.catch(() => undefined);
     const terminalMutation = (async () => {
@@ -782,7 +783,10 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
                 },
               }
             : mutation;
-        if (mutation.action !== 'cancel') await enqueueTerminalMutation(settledMutation);
+        if (mutation.action !== 'cancel') {
+          await enqueueTerminalMutation(settledMutation);
+          if (mutation.action !== 'wait' && mutation.turnId !== undefined) turnSourceInputs.delete(mutation.turnId);
+        }
         if (mutation.action !== 'wait' && mutation.turnId !== undefined) {
           params.settleFollowAnswers?.(mutation.turnId, mutation.action === 'complete');
         }
@@ -877,6 +881,11 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
       return inputId ? { turnId, inputId } : null;
     },
     readCurrentTurnInput: () => runtimeForPromptLoop.readCurrentTurnAuthorityInput?.() ?? null,
+    readHelpersOut: ({ turnId }) => {
+      if (wasTurnStoppedByPerson(turnId)) return undefined;
+      const source = turnSourceInputs.get(turnId);
+      return params.session.readHelpersOut(source?.requestLocalId ?? source?.sourceInputId, source?.sourceInputId);
+    },
     onTurnProgressChanged: ({ progress, observedAt }) => {
       void params.session.enqueueRegisteredSessionStateFieldMutation(createRegisteredSessionStateFieldMutation({
         sessionId: params.session.sessionId,
@@ -1215,6 +1224,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
   let requestRuntimeEndedTermination = (): void => undefined;
   // Who asked for the end of a turn, a person or a restart, is known here.
   let requestedStop: Readonly<{ turnId: string; byPerson: boolean }> | undefined;
+  const turnSourceInputs = new Map<string, ReturnType<typeof readTurnSourceInput>>();
   const wasTurnStoppedByPerson = (turnId: string): boolean =>
     requestedStop?.byPerson === true && requestedStop.turnId === turnId;
   let retainedPermissionTurnId: string | undefined;
@@ -1304,6 +1314,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
       // A turn the Agent starts itself has no input; its admission says whom it goes on for.
       const admission = hookRuntimeForCallbacks.readActiveTurnAdmissionWitness?.();
       if (admission?.turnId === message.turnId) {
+        turnSourceInputs.set(message.turnId, readTurnSourceInput(admission));
         if (admission.actionRequestAttributionV1) state.actionRequestAttributionV1 = admission.actionRequestAttributionV1;
       } else if (!state.hasAcceptedInput && latestOtherPerson) {
         // Without an admission it may still finish what another person asked for earlier.

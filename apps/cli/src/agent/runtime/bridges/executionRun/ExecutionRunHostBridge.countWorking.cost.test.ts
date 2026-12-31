@@ -157,3 +157,31 @@ describe('ExecutionRunHostBridge.countWorkingDirectExecutionRuns cost contract',
     expect(large.projectionCalls - small.projectionCalls).toBe(0);
   });
 });
+
+
+describe('ExecutionRunHostBridge.readHelpersOut', () => {
+  it('keeps a usage-limit helper as outstanding work for its originating request', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'b1-28-read-helpers-'));
+    const originalHome = configuration.happyHomeDir;
+    const originalKey = configuration.deviceLocalSecretKeyFile;
+    (configuration as unknown as { happyHomeDir: string }).happyHomeDir = dir;
+    (configuration as unknown as { deviceLocalSecretKeyFile: string }).deviceLocalSecretKeyFile = join(dir, 'device-key.json');
+    const bridge = new ExecutionRunHostBridge({ parentProvider: 'claude', cwd: dir, sendAcp: async () => {} });
+    try {
+      const internals = bridge as unknown as { runs: Map<string, ExecutionRunState> };
+      internals.runs.set('run_usage_wait', makeDirectRun('run_usage_wait', {
+        status: 'running',
+        finishedAtMs: undefined,
+        usageLimitRecovery: { status: 'waiting', resetAtMs: null, nextCheckAtMs: 9_999_999, reason: 'usage_limit' },
+        inputTurns: { occurrenceId: 'occ-1', current: { turnId: 'turn-1', inputIds: ['input-1'], state: 'active' } },
+        launch: { launchOrigin: { kind: 'session', sessionId: 'sess_target', startedBy: { requestLocalId: 'request-1' } } },
+      }));
+      expect(bridge.readHelpersOut('sess_target', 'request-1')).toBe('this_request');
+    } finally {
+      await bridge.dispose();
+      (configuration as unknown as { happyHomeDir: string }).happyHomeDir = originalHome;
+      (configuration as unknown as { deviceLocalSecretKeyFile: string }).deviceLocalSecretKeyFile = originalKey;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

@@ -106,7 +106,36 @@ type ReportSessionRow = Prisma.SessionGetPayload<{ select: ReturnType<typeof cre
 type ReportOperationalRow = Prisma.SessionGetPayload<{ select: typeof REPORT_SESSION_SELECT }>;
 
 export const SESSION_FINISHED_TURN_SELECT = REPORT_SESSION_SELECT;
+
 type FinishedTurnRow = Prisma.SessionGetPayload<{ select: typeof SESSION_FINISHED_TURN_SELECT }>;
+export type SessionFinishedTurnHelpersOut = 'this_request' | 'other_requests' | null;
+
+export async function readSessionLatestTurnHelpersOutInTx(
+    tx: Tx,
+    sessions: readonly Readonly<{ id: string; latestTurnId?: string | null }>[],
+    queryChunks?: readonly (readonly string[])[],
+): Promise<ReadonlyMap<string, SessionFinishedTurnHelpersOut>> {
+    const result = new Map<string, SessionFinishedTurnHelpersOut>(sessions.map(session => [session.id, null]));
+    const candidates = sessions.filter(session => session.latestTurnId);
+    if (candidates.length === 0) return result;
+    const byId = new Map(candidates.map(session => [session.id, session]));
+    const chunks = queryChunks ?? [...portableQueryChunks({
+        values: candidates.map(session => session.id), bindingsPerValue: 2, fixedBindings: 2,
+    })];
+    for (const chunk of chunks) {
+        const rows = await tx.sessionTurn.findMany({
+            where: { OR: [...chunk].map(sessionId => ({
+                sessionId, turnId: byId.get(sessionId)!.latestTurnId!,
+            })) },
+            select: { sessionId: true, turnId: true, helpersOut: true },
+        });
+        for (const row of rows) {
+            if (row.turnId !== byId.get(row.sessionId)?.latestTurnId) continue;
+            result.set(row.sessionId, row.helpersOut === 'this_request' || row.helpersOut === 'other_requests' ? row.helpersOut : null);
+        }
+    }
+    return result;
+}
 const FINISHED_TURN_WORKER_SELECT = {
     destinationSessionId: true,
     sourceSession: { select: { ...REPORT_SESSION_SELECT, originKind: true } },
@@ -200,7 +229,7 @@ export async function readSessionFinishedTurnInTx(
     tx: Tx,
     session: FinishedTurnRow,
     nowMs: number,
-    options?: Readonly<{ recoverFromSnapshot: true }>,
+    options?: Readonly<{ recoverFromSnapshot?: true; helpersOutBySession?: ReadonlyMap<string, SessionFinishedTurnHelpersOut> }>,
 ) {
     return (await readSessionFinishedTurnsInTx(tx, [session], nowMs, options)).get(session.id) ?? null;
 }
@@ -209,7 +238,7 @@ export async function readSessionFinishedTurnsInTx(
     tx: Tx,
     sessions: readonly FinishedTurnRow[],
     nowMs: number,
-    options?: Readonly<{ recoverFromSnapshot: true }>,
+    options?: Readonly<{ recoverFromSnapshot?: true; helpersOutBySession?: ReadonlyMap<string, SessionFinishedTurnHelpersOut> }>,
 ) {
     const recovering = options?.recoverFromSnapshot === true;
     const finished = new Map<string, string | null>(sessions.map(session => [session.id, null]));
@@ -221,8 +250,9 @@ export async function readSessionFinishedTurnsInTx(
     });
     if (candidates.length === 0) return finished;
     const candidateIds = [...new Set(candidates.map(session => session.id))];
+    const queryChunks = [...portableQueryChunks({ values: candidateIds, bindingsPerValue: 2, fixedBindings: 2 })];
     const workers: FinishedTurnWorker[] = [];
-    for (const ids of portableQueryChunks({ values: candidateIds, bindingsPerValue: 1, fixedBindings: 2 })) {
+    for (const ids of queryChunks) {
         workers.push(...await tx.sessionFollowEdge.findMany({
             where: { relation: 'manager', destinationSessionId: { in: [...ids] } },
             select: FINISHED_TURN_WORKER_SELECT,
@@ -234,8 +264,10 @@ export async function readSessionFinishedTurnsInTx(
         reports.push(edge);
         workersByManager.set(edge.destinationSessionId, reports);
     }
+    const helpersOutBySession = options?.helpersOutBySession
+        ?? await readSessionLatestTurnHelpersOutInTx(tx, candidates, queryChunks);
     for (const session of candidates) {
-        finished.set(session.id, projectFinishedTurn(session, workersByManager.get(session.id) ?? [], nowMs, recovering));
+        finished.set(session.id, projectFinishedTurn(session, workersByManager.get(session.id) ?? [], nowMs, recovering, helpersOutBySession.get(session.id) ?? null));
     }
     return finished;
 }
@@ -262,6 +294,7 @@ function projectFinishedTurn(
     workers: readonly FinishedTurnWorker[],
     nowMs: number,
     recovering: boolean,
+    helpersOut: 'this_request' | 'other_requests' | null,
 ) {
     let awaitingReport = false;
     const managedWorkingCount = workers.filter(edge => {
@@ -284,6 +317,7 @@ function projectFinishedTurn(
     // A delegated report already selected to wake the lead belongs to its
     // outstanding work until the existing Follow frontier accepts that Turn.
     if (awaitingReport) return null;
+    if (session.active && helpersOut === 'this_request') return null;
     const { lifecycle, operational } = projectReportOperational(session, nowMs, managedWorkingCount);
     return isSessionAwarenessTurnFinishedV1(lifecycle.latestTurnStatus, operational) ? session.latestTurnId : null;
 }

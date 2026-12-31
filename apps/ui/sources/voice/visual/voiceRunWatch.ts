@@ -1,6 +1,6 @@
 import { EXECUTION_RUN_WAIT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { type ExecutionRunGetResponse, ExecutionRunWaitResultSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
-import type { SessionSummary } from '@happier-dev/protocol/sessions/control/contract';
+import { SessionStatusResultSchema } from '@happier-dev/protocol/sessions/control/contract';
 import { isExecutionRunTerminalStatus } from '@happier-dev/protocol/execution/runs/waitForTerminal';
 import type { VoiceVisualRunWatchResult } from '@happier-dev/protocol/voice/voiceVisualFeatureContract';
 
@@ -65,15 +65,49 @@ export async function startNamedSessionWatch(watch: RunWatch, scope: ServerAccou
     return null;
 }
 
-/** The idle wait decides when the Session has finished; its last turn says how. After an hour the wait ends as unavailable. */
+function waitForPushedSessionSettlement(sessionId: string, latestTurnId: string | null, signal: AbortSignal): Promise<boolean> {
+    return new Promise(resolve => {
+        let settled = false;
+        let unsubscribe = () => {};
+        const finish = (value: boolean) => {
+            if (settled) return;
+            settled = true;
+            unsubscribe();
+            signal.removeEventListener('abort', onAbort);
+            resolve(value);
+        };
+        const check = () => {
+            const session = storage.getState().sessions[sessionId];
+            if (session && (!session.active || (session.latestTurnId ?? null) !== latestTurnId)) finish(true);
+        };
+        const onAbort = () => finish(false);
+        unsubscribe = storage.subscribe(check, { sessions: [sessionId] });
+        signal.addEventListener('abort', onAbort, { once: true });
+        if (signal.aborted) onAbort();
+        else check();
+    });
+}
+
+/** The idle wait decides when the Session has finished. A pending helper answer settles from the pushed Session projection. */
 async function waitForWatchedSession(scope: ServerAccountScope, sessionId: string, signal: AbortSignal): Promise<VoiceVisualRunWatchResult> {
-    const waited = await execute('session.wait.idle', { sessionId, timeoutSeconds: 3600 }, presentUser(scope, signal));
-    if (!waited.ok) return { status: 'unavailable', code: waited.errorCode, cause: waited };
-    const ended = await execute('session.status.get', { sessionId }, presentUser(scope, signal));
-    if (!ended.ok) return { status: 'unavailable', code: ended.errorCode, cause: ended };
-    const { session } = ended.result as Readonly<{ session: SessionSummary }>;
-    const turn = session.latestTurnStatus;
-    return { status: 'finished', runStatus: turn === 'failed' || turn === 'cancelled' ? turn : 'succeeded' };
+    let sawThisRequest = false;
+    for (;;) {
+        const waited = await execute('session.wait.idle', { sessionId, timeoutSeconds: 3600 }, presentUser(scope, signal));
+        if (!waited.ok) return { status: 'unavailable', code: waited.errorCode, cause: waited };
+        const ended = await execute('session.status.get', { sessionId }, presentUser(scope, signal));
+        if (!ended.ok) return { status: 'unavailable', code: ended.errorCode, cause: ended };
+        const observed = SessionStatusResultSchema.safeParse(ended.result);
+        if (!observed.success) return { status: 'unavailable', code: 'session_status_result_invalid' };
+        const { session } = observed.data;
+        const helpersOut = session.latestTurnHelpersOut;
+        if (!session.active || (helpersOut !== 'this_request' && !(sawThisRequest && helpersOut === 'other_requests'))) {
+            const turn = session.latestTurnStatus;
+            return { status: 'finished', runStatus: turn === 'failed' || turn === 'cancelled' ? turn : 'succeeded' };
+        }
+        if (helpersOut === 'this_request') sawThisRequest = true;
+        const settled = await waitForPushedSessionSettlement(sessionId, session.latestTurnId ?? null, signal);
+        if (!settled) return { status: 'unavailable', code: 'cancelled' };
+    }
 }
 
 /** Voice names a Run by its id, so it is looked up first; a code says why there is nothing to watch. */

@@ -60,6 +60,7 @@ import { resolveExecutionRunPolicy } from '@/agent/executionRuns/policy/executio
 import { createInMemoryReviewRecordPortV1 } from '../../../../../../../packages/protocol/src/reviews/reviewArtifactV1.testkit';
 import { createTurnRequester } from '@/agent/runtime/session/turn/turnRequester';
 import { createNativeSessionBoundary } from './testkit/nativeSessionContext';
+import type { SessionTurnMutationV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 import { withAdmittedSessionRun } from './testkit/admittedSessionRun.composed';
 import { registerOwnPresets } from './testkit/presetHome';
 import { MCP_SERVER_CATALOG_ROWS_ROUTE_V1, McpServerCatalogV1Schema } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
@@ -893,6 +894,94 @@ it('pauses the attached Run’s quiet reports while its Happier question is open
     }
   } });
 }, 30_000);
+
+it.each(['question', 'permission'] as const)('publishes the lead Turn while a helper waits on a %s', async wait => {
+  const mutations: SessionTurnMutationV1[] = [];
+  await withAdmittedSessionRun({
+    parentRuntime: true, nativeParentTurn: true, resume: true, tools: accountTools,
+    parentPermissionMode: 'yolo', parentActive: true,
+    observeLeadTurnMutation: mutation => { mutations.push(mutation); },
+    async run(fixture) {
+      const { session, rpc } = fixture;
+      const control = { verifiedPeerAuthority: 'present_user' } as const;
+      const failures = serveRunAgents(fixture, async (_tools, _opened, context) => {
+        if (wait === 'question') {
+          await context.services.interactions.askQuestions({ kind: 'questions', title: 'Choose scope',
+            questions: [{ id: 'scope', type: 'text', prompt: 'What should I inspect?', required: true }] });
+        } else {
+          await context.services.interactions.requestApproval({ kind: 'approval', title: 'Run a command',
+            subject: { kind: 'tool', name: 'Bash', toolCallId: 'helper-command', input: { command: 'touch notes.md' } } });
+        }
+      });
+      const leadTurn = () => {
+        const input = fixture.readLeadInputs().at(-1);
+        if (!input) throw new Error('Missing lead input');
+        return input.delivery.turnId;
+      };
+      const complete = async () => {
+        const turnId = leadTurn();
+        fixture.completeLeadTurn();
+        await vi.waitFor(() => expect(mutations).toContainEqual(expect.objectContaining({ action: 'complete', turnId })));
+        return mutations.find(mutation => mutation.action === 'complete' && mutation.turnId === turnId)!;
+      };
+      await fixture.submitLeadPrompt('Start the helper.');
+      const { runId } = await fixture.startAttachedFromLead('default');
+      await vi.waitFor(async () => expect(await rpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_GET, { runId }, control))
+        .toMatchObject({ run: { attention: { kind: wait === 'question' ? 'user_action_required' : 'permission_required' } } }));
+      expect(session.readHelpersOut()).toBe('other_requests');
+      expect(await complete()).toMatchObject({ helpersOut: 'this_request' });
+      await fixture.submitLeadPrompt('Answer this unrelated message.');
+      expect(await complete()).toMatchObject({ helpersOut: 'other_requests' });
+
+      await fixture.submitLeadPrompt('Stop this unrelated Turn.');
+      const stopped = leadTurn();
+      await rpc.invokeLocal('abort', {}, control);
+      await vi.waitFor(() => expect(mutations).toContainEqual(expect.objectContaining({ action: 'cancel', turnId: stopped })));
+      expect(mutations.find(mutation => mutation.action === 'cancel' && mutation.turnId === stopped)).not.toHaveProperty('helpersOut');
+
+      await rpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_STOP, { runId }, control);
+      await vi.waitFor(async () => expect(await rpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_GET, { runId }, control))
+        .toMatchObject({ run: { status: 'cancelled' } }));
+      expect(failures).toEqual([]);
+    },
+  });
+}, 60_000);
+
+it('ends the answer Turn after its failed helper wakes the lead', async () => {
+  const mutations: SessionTurnMutationV1[] = [];
+  await withAdmittedSessionRun({
+    parentRuntime: true, nativeParentTurn: true, resume: true, tools: accountTools,
+    parentPermissionMode: 'yolo', parentActive: true,
+    observeLeadTurnMutation: mutation => { mutations.push(mutation); },
+    async run(fixture) {
+      const helper = createNativeSessionBoundary();
+      fixture.nativeOpen.mockImplementationOnce(helper.open);
+
+      await fixture.submitLeadPrompt('Start the helper.');
+      await fixture.startAttachedFromLead('default');
+      await helper.waitForInputs(1);
+      const initialTurn = fixture.readLeadInputs()[0]?.delivery.turnId;
+      expect(initialTurn).toBeDefined();
+      fixture.completeLeadTurn();
+      await vi.waitFor(() => expect(mutations).toContainEqual(
+        expect.objectContaining({ action: 'complete', turnId: initialTurn, helpersOut: 'this_request' }),
+      ));
+
+      helper.end({ cause: 'processExited', retryable: false, diagnostic: {
+        code: 'usage_limit', message: 'Test quota exhausted.', severity: 'error',
+      } });
+      await vi.waitFor(() => expect(fixture.readLeadInputs()).toHaveLength(2), { timeout: 10_000 });
+      const answer = fixture.readLeadInputs()[1];
+      expect(answer.delivery.turnId).not.toBe(initialTurn);
+      fixture.completeLeadTurn();
+      await vi.waitFor(() => {
+        const terminal = mutations.find(mutation => mutation.action === 'complete' && mutation.turnId === answer.delivery.turnId);
+        expect(terminal).toBeDefined();
+        expect(terminal).not.toHaveProperty('helpersOut');
+      });
+    },
+  });
+}, 60_000);
 
 it.each(['yielded', 'open', 'follow-up', 'queued-follow-up', 'dismiss', 'stop', 'refused', 'later'] as const)(
   'settles a Happier wait question in the asking helper (%s)',

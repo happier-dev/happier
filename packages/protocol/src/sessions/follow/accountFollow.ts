@@ -163,8 +163,9 @@ export function matchesPersonalFollowOnceOccurrenceV1(input: Readonly<{
 }>): boolean {
   const { once, occurrence, baseline } = input;
   if (once.kind === 'turn_finished') {
-    return occurrence.turnId === once.sourceTurnId
-      && ['ready', 'failed', 'cancelled'].includes(occurrence.event);
+    if (!['ready', 'failed', 'cancelled'].includes(occurrence.event)) return false;
+    if (occurrence.turnId === once.sourceTurnId) return true;
+    return occurrence.turnId !== undefined && occurrence.helpersOut === undefined;
   }
   return (occurrence.event === 'permission_required' || occurrence.event === 'user_action_required')
     && Boolean(occurrence.requestId)

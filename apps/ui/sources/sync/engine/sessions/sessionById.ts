@@ -452,6 +452,7 @@ type SessionByIdReadParams = Readonly<{
   prefetched?: SessionByIdPrefetchedRead;
   /** Exact access/list reconciliation and draft recovery can omit full Session hydration. */
   contentDemand?: SessionByIdContentDemand;
+  includeHelpersOut?: true;
   isHistoricalSessionDemandCurrent?: () => boolean;
   serverId?: string | null;
   credentials: AuthCredentials;
@@ -583,6 +584,7 @@ async function fetchAndApplySessionByIdWithHistory(
       fresh: params.fresh ?? params.includeMetadataTupleMutationSnapshot === true,
       timeoutMs: params.timeoutMs,
       accessProjectionVersion: params.accessProjectionVersion,
+      includeHelpersOut: params.includeHelpersOut,
       onBatch: params.contentDemand === 'encryption-context'
         || (params.contentDemand === 'list-projection' && !params.applySessionListRows) ? undefined : publication.bind,
     });

@@ -42,7 +42,7 @@ describe('personal Follow one-shot occurrence', () => {
     }
   });
   const baseline = { transcriptSeq: 10, readyEventSeq: 2, agentStateVersion: 4, turn: null };
-  it('selects only the captured turn terminal outcome, including failure and stop', () => {
+  it('selects the captured turn, or the first later terminal turn without helper work', () => {
     const once = { kind: 'turn_finished', sourceTurnId: 'turn-a' } as const;
     expect(PersonalFollowOnceV1Schema.parse(once)).toEqual(once);
     for (const status of ['completed', 'failed', 'cancelled'] as const) {
@@ -51,8 +51,11 @@ describe('personal Follow one-shot occurrence', () => {
       } })).toBe(true);
       expect(matchesPersonalFollowOnceOccurrenceV1({ once, baseline, occurrence: {
         event: status === 'completed' ? 'ready' : status, turnId: 'turn-b', agentStateVersion: 5,
-      } })).toBe(false);
+      } })).toBe(true);
     }
+    expect(matchesPersonalFollowOnceOccurrenceV1({ once, baseline, occurrence: {
+      event: 'ready', turnId: 'turn-b', helpersOut: 'other_requests', agentStateVersion: 5,
+    } })).toBe(false);
     expect(matchesPersonalFollowOnceOccurrenceV1({ once, baseline, occurrence: {
       event: 'message', turnId: 'turn-a', agentStateVersion: 5,
     } })).toBe(false);

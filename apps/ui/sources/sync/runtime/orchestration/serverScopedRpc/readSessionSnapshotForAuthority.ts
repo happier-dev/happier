@@ -73,6 +73,7 @@ export async function readSessionSnapshotForAuthority(params: Readonly<{
     /** Mode/key consumers need the Session, not its turn inventory. */
     includeTurns?: boolean;
     includeServedKeyRow?: boolean;
+    includeHelpersOut?: true;
     admittedE2ee?: true;
     signal?: AbortSignal;
     isCurrent?: () => boolean;
@@ -96,6 +97,7 @@ export async function readSessionSnapshotForAuthority(params: Readonly<{
             includeMetadataTupleMutationSnapshot: params.includeMetadataTupleMutationSnapshot,
             claimUnopenedStepSession: params.claimUnopenedStepSession,
             includeTurnsProjection: params.requireTurns ? 'required' : params.includeTurns,
+            includeHelpersOut: params.includeHelpersOut,
             activeCredentials: credentials,
             activeRequest: params.authority.request,
             sessionDataKeys: params.sessionDataKeys ?? new Map(),

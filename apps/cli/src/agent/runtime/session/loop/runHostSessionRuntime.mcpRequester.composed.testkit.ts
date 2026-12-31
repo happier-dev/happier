@@ -92,6 +92,13 @@ export async function startMcpRequesterParent(input: Readonly<{
         emit({ kind: 'turn-start', turnId: incarnationTurnId, startedBy: 'host' });
         return { status: 'admitted' };
       },
+      async cancel({ turnId }) {
+        if (incarnationTurnId === turnId) {
+          incarnationTurnId = null;
+          emit({ kind: 'turn-cancelled', turnId, cause: 'user' });
+        }
+        return { status: 'requested', turnId };
+      },
       watch(listener) { eventListener = listener; return { dispose() { if (eventListener === listener) eventListener = undefined; } }; },
       async updateConfiguration(request) { return { status: 'applied', changed: [
         ...(request.workspaceWrites ? ['workspaceWrites' as const] : []),
@@ -127,7 +134,7 @@ export async function startMcpRequesterParent(input: Readonly<{
     policyAgentId: input.agentConfig?.policyAgentId ?? 'pi',
     sessionInput: buildPluginSessionBindingInput({ credentials: input.credentials, directory: metadata.path }),
     lease: createLease('codex'),
-    sessionCapabilities: { open: ['create', 'resume'], delivery: ['newTurn'], cancel: false,
+    sessionCapabilities: { open: ['create', 'resume'], delivery: ['newTurn'], cancel: true,
       configuration: true, workspaceWrites: 'deny' },
     createSessionHostServiceOwners: () => createSessionHostServiceOwners(),
     // Only the external provider SDK is substituted. Production native admission,

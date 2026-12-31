@@ -2184,6 +2184,8 @@ model SessionTurn {
     agentId                 String?
     agentTurnId             String?
     status                  String
+    /// Host-only terminal fact. Null means no helpers were out.
+    helpersOut              String?
     startedAt               BigInt
     updatedAt               BigInt
     terminalAt              BigInt?

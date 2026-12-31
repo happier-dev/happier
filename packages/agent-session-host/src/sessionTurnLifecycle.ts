@@ -4,7 +4,7 @@ import { readActionRequestIdFromPendingLocalId } from '@happier-dev/protocol/ses
 import type { SessionTurnProgressV1 } from '@happier-dev/protocol/sessions/state/valueSchemas/turnProgress';
 import { projectAutomationSessionLifecycleLaunchProfileId } from '@happier-dev/protocol/automations/automationSessionLifecycle';
 import { isForegroundTurnRuntimeTranscriptEvent } from './runtimeTranscriptScope.js';
-import type { AgentSessionRuntimeEvent, SessionRuntimeIssueV1, SessionTurnFactsV1 } from '@happier-dev/protocol';
+import type { AgentSessionRuntimeEvent, SessionRuntimeIssueV1, SessionTurnFactsV1, SessionTurnHelpersOutV1 } from '@happier-dev/protocol';
 import { SessionTurnPublicationRejectedError, type RuntimeSessionTurnMutationV1 } from './sessionTurnPublication.js';
 import type { RuntimeRollbackBoundaryObservation } from './runtimeTurnOperations.js';
 import {
@@ -44,6 +44,7 @@ export type SessionTurnLifecycleParams = Readonly<{
     readStartingInput?: (turnId: string) => Readonly<{ inputId: string; turnId: string }> | null;
     /** The native owner's current admitted source, including accepted steers and continuations. */
     readCurrentTurnInput?: () => Readonly<{ inputId: string; turnId: string }> | null;
+    readHelpersOut?: (input: Readonly<{ turnId: string; event: 'complete' | 'fail' | 'cancel' }>) => SessionTurnHelpersOutV1 | undefined;
     onTurnFactsChanged?: (input: Readonly<{
         turnId: string;
         facts: SessionTurnFactsV1 | null;
@@ -129,6 +130,14 @@ function buildMutationBase(params: Readonly<{
 }
 
 export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): SessionTurnLifecycle {
+    const readHelpersOut = (turnId: string, event: 'complete' | 'fail' | 'cancel'): Readonly<{ helpersOut?: SessionTurnHelpersOutV1 }> => {
+        try {
+            const helpersOut = params.readHelpersOut?.({ turnId, event });
+            return helpersOut === undefined ? {} : { helpersOut };
+        } catch {
+            return {};
+        }
+    };
     /** Kept across turns: an Agent need not report its context again in a short turn. */
     let contextUsagePercent: number | undefined;
     const pullRequestObservations: PullRequestObservation[] = [];
@@ -586,6 +595,7 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
                         turnId: event.turnId,
                         ...(event.agentTurnId ? { agentTurnId: event.agentTurnId } : {}),
                         ...(toolsRan === undefined ? {} : { transcriptAnchors: { toolsRan } }),
+                        ...readHelpersOut(event.turnId, 'complete'),
                     } satisfies RuntimeSessionTurnMutationV1,
                     { event: 'assistant_message_end', turnId: event.turnId, terminalStatus: 'completed',
                         ...(providerAnswered ? { providerAnswered } : {}) },
@@ -608,6 +618,7 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
                         turnId: event.turnId,
                         ...(event.agentTurnId ? { agentTurnId: event.agentTurnId } : {}),
                         issue: params.classifyTurnFailure(event),
+                        ...readHelpersOut(event.turnId, 'fail'),
                     } satisfies RuntimeSessionTurnMutationV1,
                     { event: 'assistant_message_end', turnId: event.turnId, terminalStatus: 'failed' },
                     event,
@@ -630,6 +641,7 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
                         turnId: event.turnId,
                         ...(event.agentTurnId ? { agentTurnId: event.agentTurnId } : {}),
                         reason: event.cause,
+                        ...readHelpersOut(event.turnId, 'cancel'),
                     } satisfies RuntimeSessionTurnMutationV1,
                     { event: 'turn_cancelled', turnId: event.turnId },
                 );

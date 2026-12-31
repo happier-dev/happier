@@ -97,7 +97,7 @@ import { loadPendingActivationPublicationsInTx } from '@/app/session/pending/pub
 import { readPendingActivationTargetInTx } from '@/app/session/pending/pendingActivationAuthorization';
 import { resolveMachineAccessInTx } from '@/app/machines/machineAccess';
 import { PRESENT_USER_REQUIRED_ERROR, resolveRestrictedMachineSessionDetailAdmissionInTx } from "@/app/api/utils/apiTokenRouteAdmission";
-import { projectSessionManagerForRowsInTx, readSessionFinishedTurnsInTx, SESSION_FINISHED_TURN_SELECT } from "@/app/session/awareness/sessionManagerProjection";
+import { projectSessionManagerForRowsInTx, readSessionFinishedTurnsInTx, readSessionLatestTurnHelpersOutInTx, SESSION_FINISHED_TURN_SELECT } from "@/app/session/awareness/sessionManagerProjection";
 import { projectSessionTurnWaitingCompatibility } from '@/app/clientCompatibility/sessionTurnWaitingCompatibility';
 import { sendJsonWithHttpEntityTag } from '@/app/api/utils/httpEntityTag';
 import { readAcceptedSessionTeamCredentialProviderModelBindingInTx, readAcceptedSessionTeamCredentialProviderModelBindingsInTx } from '@/app/teams/credentials/sessionBinding';
@@ -1777,6 +1777,7 @@ export function registerSessionListingRoutes(app: Fastify) {
             querystring: z.optional(z.object({
                 accessProjectionVersion: z.optional(z.coerce.number().check(z.int(), z.positive())),
                 peerWake: z.optional(z.literal('1')),
+                includeHelpersOut: z.optional(z.literal('1')),
                 projection: z.optional(z.union([
                     z.literal(SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION),
                     z.literal(SESSION_DETAIL_FINISHED_TURN_PROJECTION),
@@ -1813,6 +1814,9 @@ export function registerSessionListingRoutes(app: Fastify) {
             storedContentCompatibility: readAccountStoredContentCompatibilityForHttpRequest(request),
         };
         const isStatusProjection = request.query?.projection === SESSION_DETAIL_STATUS_PROJECTION;
+        const includeHelpersOut = request.query?.includeHelpersOut === '1'
+            && !request.apiTokenPrincipal && !request.sessionRuntimePrincipal && !request.externalActionKeylessSessionStatusAdmitted
+            && request.headers[SESSION_DETAIL_EMBED_RECIPIENT_HEADER] !== '1';
         if (request.query?.projection === SESSION_BROWSER_POLICY_PROJECTION) {
             if (request.authTokenKind === "restricted_machine" || request.restrictedMachineSessionAdmission) {
                 return reply.code(403).send({ error: "credential_scope_denied" });
@@ -1930,11 +1934,23 @@ export function registerSessionListingRoutes(app: Fastify) {
             return sendJsonWithHttpEntityTag(request, reply,
                 projectSessionTurnWaitingCompatibility(result.body, input.storedContentCompatibility));
         }
-        const result = await readSessionDetail({ ...input, userId: request.userId,
+        const detailInput = { ...input, userId: request.userId,
             ...(request.query?.peerWake === '1' ? { peerWake: true as const } : {}),
             ...(request.query?.projection === SESSION_DETAIL_FINISHED_TURN_PROJECTION
-                ? { runtimeSnapshot: true, finishedTurn: true }
-                : request.query?.projection === SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION ? { runtimeSnapshot: true } : {}) });
+                ? { runtimeSnapshot: true as const, finishedTurn: true as const }
+                : request.query?.projection === SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION ? { runtimeSnapshot: true as const } : {}) };
+        const result = includeHelpersOut ? await captureReadSnapshot(async tx => {
+            const detail = await readSessionDetail(detailInput, tx);
+            if (detail.status !== 200 || !detail.body.session.latestTurnId) return detail;
+            const session = detail.body.session;
+            const helpersOut = await readSessionLatestTurnHelpersOutInTx(tx, [session]);
+            return {
+                status: 200 as const,
+                body: { ...detail.body, session: assembleProjectedSessionRecord({
+                    ...session, latestTurnHelpersOut: session.active ? helpersOut.get(session.id) ?? null : null,
+                }) },
+            };
+        }) : await readSessionDetail(detailInput);
         // readSessionDetails admitted this body with the same response schema.
         if (result.status === 200) {
             return sendJsonWithHttpEntityTag(

@@ -1,0 +1,1 @@
+ALTER TABLE `SessionTurn` ADD COLUMN `helpersOut` VARCHAR(191) NULL;

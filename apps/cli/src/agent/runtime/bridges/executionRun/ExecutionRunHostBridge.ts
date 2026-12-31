@@ -1,3 +1,4 @@
+import type { SessionTurnHelpersOutV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 import type { WorkerUpdateV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 import type { PrepareExecutionRunWorkspaceTarget } from './executionRunTypes';
 import { shouldReopenAfterPersonalProviderCredentialRefusal } from '@/providers/lifecycle/shouldReopenAfterPersonalProviderCredentialRefusal';
@@ -3463,6 +3464,37 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
   hasAttachedRun(runId: string): boolean {
     const run = this.runs.get(runId);
     return Boolean(run && run.sessionId !== null);
+  }
+
+  readHelpersOut(sessionId: string, requestLocalId?: string, sourceInputId?: string): SessionTurnHelpersOutV1 | undefined {
+    let hasOtherRequest = false;
+    const consider = (starter: ReturnType<typeof readRetainedExecutionRunStarter>): SessionTurnHelpersOutV1 | undefined => {
+      const candidate = starter?.requestLocalId;
+      if (!candidate) return undefined;
+      if (requestLocalId !== undefined && candidate === requestLocalId) return 'this_request';
+      hasOtherRequest = true;
+      return undefined;
+    };
+    for (const run of this.runs.values()) {
+      if (run.sessionId !== sessionId || run.originWorkflowRunId || run.parentRunId || run.personStarterAccountId) continue;
+      if (!isExecutionRunActive({ status: run.status, runClass: run.runClass })) continue;
+      const controller = this.controllers.get(run.runId);
+      const projected = { ...run, inputTurns: this.projectInputTurns(run, controller) };
+      const turnInFlight = readExecutionRunTurnInFlight(projected, controller ?? null,
+        controller?.kind === 'voice_agent' ? this.voiceAgentManager.isTurnInFlight(controller.voiceAgentId) : undefined);
+      if (!isExecutionRunActive({ status: run.status, runClass: run.runClass, turnInFlight })
+        && !readExecutionRunUsageLimitWait(run, controller)
+        && !this.readRunAttention(run, controller)
+        && !this.waitsForProjectSetupAnswer(run, controller ?? null)) continue;
+      if (consider(readRetainedExecutionRunStarter(run)) === 'this_request') return 'this_request';
+    }
+    for (const input of this.workerUpdates.values()) {
+      if (input.sessionId !== sessionId || input.parentRunId || !shouldWakeParentForExecutionRunUpdate(input) || input.update.meantFor) continue;
+      // The wake that opened this Turn has reached the lead even while its durable acknowledgement is pending.
+      if (input.localId === sourceInputId && this.takenWorkerUpdateWakes.has(input.localId)) continue;
+      if (consider(readRetainedExecutionRunStarter(this.runs.get(input.update.workerId))) === 'this_request') return 'this_request';
+    }
+    return hasOtherRequest ? 'other_requests' : undefined;
   }
 
   countWorkingDirectExecutionRuns(sessionId: string, stoppingRunIds?: ReadonlySet<string>): number {

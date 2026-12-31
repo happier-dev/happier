@@ -598,6 +598,7 @@ export async function fetchSessionByIdWithServerScope(params: Readonly<{
     sessionId: string;
     prefetched?: SessionByIdPrefetchedRead;
     contentDemand?: SessionByIdContentDemand;
+    includeHelpersOut?: true;
     isHistoricalSessionDemandCurrent?: () => boolean;
     serverId?: string | null;
     activeCredentials: AuthCredentials;
@@ -648,7 +649,7 @@ export async function fetchSessionByIdWithServerScope(params: Readonly<{
         return await fetchAndApplySessionById({
             sessionId: params.sessionId, serverId: params.serverId,
             prefetched: params.prefetched,
-            contentDemand: params.contentDemand,
+            contentDemand: params.contentDemand, includeHelpersOut: params.includeHelpersOut,
             credentials: params.activeCredentials, sessionKey: params.sessionKey, admittedE2ee: params.admittedE2ee,
             composerOptionsInput: params.composerOptionsInput ?? null,
             composerOptionsGrant: params.composerOptionsGrant ?? null,
@@ -714,7 +715,7 @@ export async function fetchSessionByIdWithServerScope(params: Readonly<{
         const readParams = {
             sessionId: params.sessionId,
             prefetched: params.prefetched,
-            contentDemand: params.contentDemand,
+            contentDemand: params.contentDemand, includeHelpersOut: params.includeHelpersOut,
             isHistoricalSessionDemandCurrent: params.isHistoricalSessionDemandCurrent,
             serverId: params.serverId ?? null,
             credentials: params.activeCredentials,
@@ -802,7 +803,7 @@ export async function fetchSessionByIdWithServerScope(params: Readonly<{
     const readParams = {
         sessionId: params.sessionId,
         prefetched: params.prefetched,
-        contentDemand: params.contentDemand,
+        contentDemand: params.contentDemand, includeHelpersOut: params.includeHelpersOut,
         isHistoricalSessionDemandCurrent: params.isHistoricalSessionDemandCurrent,
         serverId: context.targetServerId,
         credentials: context.credentials,

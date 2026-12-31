@@ -128,6 +128,72 @@ describe("session publisher presence on SQLite", () => {
         };
     }
 
+    it.each(['helper answer', 'publisher close', 'publisher close after a cancelled Turn'] as const)('settles a helper follow once on %s', async settlement => {
+        vi.stubEnv('HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY', 'optional');
+        try {
+            const { binding, fence } = await seed('plain');
+            const { accountId, sessionId } = binding;
+            const presence = createSessionPublisherPresence({ now: () => new Date(fence.getTime() + 1_000) });
+            const socket = {};
+            expect(await presence.registerPublisher({ socket, binding,
+                completeActivitySnapshot: { state: 'idle', activeCount: 0 },
+            })).toMatchObject({ status: 'registered' });
+            const publish = vi.spyOn(eventRouter, 'emitSessionBroadcast');
+            const mcp = vi.spyOn(eventRouter, 'announceMcpEventNotice');
+            const ready = () => publish.mock.calls.flatMap(([publication]) => {
+                const body = publication.payload.body;
+                return body.t === 'session-finished' && body.sessionId === sessionId ? [body.turnId] : [];
+            });
+            const ordinaryMcp = () => mcp.mock.calls.filter(([event]) => event.name === 'session.finished' && event.sessionId === sessionId);
+            let observedAt = fence.getTime() + 2_000;
+            async function write(turnId: string, mutation: { action: 'begin' } |
+                { action: 'complete' | 'cancel'; helpersOut?: 'this_request' | 'other_requests' }) {
+                expect(await applySessionTurnMutation({ actorUserId: accountId, authentication, mutation: {
+                    ...mutation, sessionId, turnId, v: 1, mutationId: randomUUID(), observedAt: observedAt++,
+                } })).toMatchObject({ ok: true, didApply: true });
+            }
+            const once = async () => parsePersistedPersonalFollowOnceV1((await db.accountSessionFollow.findUniqueOrThrow({
+                where: { accountId_sessionId: { accountId, sessionId } },
+            })).notifyOnce);
+
+            await write('earlier', { action: 'begin' });
+            await write('T1', { action: 'begin' });
+            await write('T1', { action: 'complete', helpersOut: 'this_request' });
+            expect(ready()).toEqual([]);
+            expect(await setAccountSessionFollow({ accountId, sessionId, authentication,
+                preferences: { once: { kind: 'turn_finished', sourceTurnId: 'T1' } },
+            })).toMatchObject({ ok: true });
+            await write('earlier', { action: 'cancel' });
+            expect(await once()).toMatchObject({ state: 'armed' });
+
+            const cancelled = settlement === 'publisher close after a cancelled Turn';
+            await write('T3', { action: 'begin' });
+            await write('T3', { action: cancelled ? 'cancel' : 'complete', helpersOut: 'other_requests' });
+            expect(ready()).toEqual(cancelled ? [] : ['T3']);
+            expect(await once()).toMatchObject({ state: 'armed' });
+
+            if (settlement === 'helper answer') {
+                await write('T2', { action: 'begin' });
+                await write('T2', { action: 'complete' });
+                expect(ready()).toEqual(['T3', 'T2']);
+                expect(await once()).toMatchObject({ state: 'fulfilled', occurrence: { event: 'ready', turnId: 'T2' } });
+            }
+            const ordinaryBeforeClose = ordinaryMcp().length;
+            expect(await presence.closePublisher({ socket })).toMatchObject({ status: 'closed' });
+            const fulfilled = await once();
+            expect(fulfilled).toMatchObject({ state: 'fulfilled',
+                occurrence: { event: cancelled ? 'cancelled' : 'ready', turnId: settlement === 'helper answer' ? 'T2' : 'T3' },
+            });
+            expect(await presence.closePublisher({ socket })).toMatchObject({ status: 'closed_replay' });
+            expect(await once()).toEqual(fulfilled);
+            expect(ready()).toEqual(cancelled ? [] : settlement === 'publisher close' ? ['T3'] : ['T3', 'T2']);
+            expect(ordinaryMcp()).toHaveLength(ordinaryBeforeClose);
+        } finally {
+            vi.restoreAllMocks();
+            vi.unstubAllEnvs();
+        }
+    });
+
     it.each([
         { mode: 'plain', open: 1, method: RPC_METHODS.SESSION_PERMISSION_RESPOND, online: false },
         { mode: 'e2ee', open: 1, method: RPC_METHODS.SESSION_USER_ACTION_ANSWER, online: false },

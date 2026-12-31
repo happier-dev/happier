@@ -64,14 +64,14 @@ import { admitConcurrentInteractiveRunInTx } from "@/app/plans/accountPlanEntitl
 import { readTransactionDatabaseTime } from "@/storage/transactionDatabaseTime";
 import { scheduleSessionPersonalEvent } from "@/app/session/personal/publishPersonalEvent";
 import { buildSessionUserActionRequiredLifecycleOccurrence } from '../automations/automationSessionLifecycleCause';
-import { readSessionFinishedTurnInTx, SESSION_FINISHED_TURN_SELECT } from './awareness/sessionManagerProjection';
+import { readSessionFinishedTurnInTx, readSessionLatestTurnHelpersOutInTx, SESSION_FINISHED_TURN_SELECT } from './awareness/sessionManagerProjection';
 import { readSessionManagerInTx } from './follow/sessionManagerService';
 import { acceptSessionPersonalEventOnceInTx, canSessionFollowEventSelectAnyCandidate } from '@/app/session/personal/eventEligibility';
 import { projectSessionFollowCandidatesFromRows, readSessionFollowCandidatesInTx, type SessionFollowCandidateRow, type SessionFollowCandidates } from '@/app/session/personal/followFacts';
 import { SESSION_MESSAGE_NO_USER_ATTENTION_IMPACT, agentEventLocalIdAttentionImpact, buildAgentEventLocalId, type SessionMessageAttentionImpact } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
 import { AccountEncryptionMigrateSessionsDirectiveSchema, isAccountEncryptionMigrateRetainedSessionItem, type AccountEncryptionMigrateSessionsDirective } from '@happier-dev/protocol/account/encryptionMigrate';
 import { VOICE_TRANSCRIPT_HISTORY_SYSTEM_SESSION_TAG } from '@happier-dev/protocol/sessions/control/contract';
-import { ExactSessionTurnEndMutationV1Schema, isSessionTurnEndNoticeIssueCode, SESSION_CLOUD_DISCONNECTED_TURN_ISSUE_CODE, SESSION_HOST_LOST_TURN_ISSUE_CODE, SessionTurnMutationActionV1Schema, SessionTurnMutationV1Schema, type SessionTurnMutationActionV1, type SessionTurnMutationDecisionV1, type SessionTurnMutationReceiptV1, type SessionTurnMutationV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
+import { ExactSessionTurnEndMutationV1Schema, isSessionTurnEndNoticeIssueCode, SESSION_CLOUD_DISCONNECTED_TURN_ISSUE_CODE, SESSION_HOST_LOST_TURN_ISSUE_CODE, SessionTurnMutationActionV1Schema, SessionTurnMutationV1Schema, type SessionTurnMutationActionV1, type SessionTurnMutationDecisionV1, type SessionTurnMutationReceiptV1, type SessionTurnMutationV1, type SessionTurnHelpersOutV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 import { readSessionStartupFailurePreview } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { sanitizeSessionRuntimeIssueV1, type PrimaryTurnStatusV1, type SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { parseSessionRuntimeActivityProjectionFields, sessionRuntimeScheduledWakesEqual, SessionRuntimeActivitySnapshotSchema, SessionRuntimeScheduledWakeSchema, type SessionRuntimeScheduledWakeOutcome, type SessionRuntimeActivityState, type SessionRuntimeScheduledWake } from '@happier-dev/protocol/sessions/runtime/activity/sessionRuntimeActivity';
@@ -3397,6 +3397,7 @@ type SessionTurnApplicationRow = Readonly<{
     agentId: string | null;
     agentTurnId: string | null;
     status: string;
+    helpersOut: string | null;
     initiator: string;
     workDepth: number;
     workflowInvocationJson: string | null;
@@ -3905,15 +3906,24 @@ export async function publishSettledSessionFinishedInTx(params: Readonly<{
     const sessions = await tx.session.findMany({
         where: {
             id: { in: manager ? [sessionId, manager.destinationSessionId] : [sessionId] },
-            latestTurnStatus: "completed",
+            OR: [
+                { latestTurnStatus: "completed" },
+                { id: sessionId, active: false, latestTurnStatus: { in: ["failed", "cancelled"] } },
+            ],
             archivedAt: null,
         },
         select: { ...SESSION_FINISHED_TURN_SELECT, agentStateVersion: true },
     });
     const nowMs = Date.now();
+    const helpersOutBySession = await readSessionLatestTurnHelpersOutInTx(tx, sessions);
     for (const session of sessions) {
-        if (!session.active && params.completedTurn?.sessionId !== session.id) continue;
-        const wakeOutcome = session.runtimeActivityScheduledWake === null ? undefined
+        const helpersOut = helpersOutBySession.get(session.id);
+        const inactiveHelperSettlement = !session.active && params.sessionId === session.id && helpersOut != null;
+        if (!session.active && params.completedTurn?.sessionId !== session.id && !inactiveHelperSettlement) continue;
+        const { latestTurnStatus } = session;
+        const interruption = latestTurnStatus === "failed" || latestTurnStatus === "cancelled" ? latestTurnStatus : undefined;
+        if (interruption && !inactiveHelperSettlement) continue;
+        const wakeOutcome = interruption || session.runtimeActivityScheduledWake === null ? undefined
             : SessionRuntimeScheduledWakeSchema.safeParse(session.runtimeActivityScheduledWake).data?.outcome;
         if (wakeOutcome) {
             // The activity report can arrive before the corresponding foreground completion.
@@ -3925,19 +3935,26 @@ export async function publishSettledSessionFinishedInTx(params: Readonly<{
             }
             continue;
         }
-        const turnId = await readSessionFinishedTurnInTx(tx, session, nowMs);
+        const turnId = interruption ? session.latestTurnId
+            : await readSessionFinishedTurnInTx(tx, session, nowMs, { helpersOutBySession });
         if (turnId === null) continue;
-        afterTx(tx, () => eventRouter.announceMcpEventNotice({ name: 'session.finished', accountId: session.accountId, sessionId: session.id, turnId,
-            outcome: 'completed', occurredAt: nowMs }));
+        if (!interruption && (session.active || params.completedTurn?.sessionId === session.id)) {
+            afterTx(tx, () => eventRouter.announceMcpEventNotice({ name: 'session.finished', accountId: session.accountId, sessionId: session.id, turnId,
+                outcome: 'completed', occurredAt: nowMs }));
+        }
         if (session.active) {
             const payload = { id: randomKeyNaked(12), createdAt: nowMs, body: {
                 t: 'session-finished' as const, sessionId: session.id, turnId,
             } };
             afterTx(tx, () => { void eventRouter.emitSessionBroadcast({ userId: session.accountId, sessionId: session.id, payload }); });
         }
-        const onceOccurrence = { event: "ready" as const, turnId, agentStateVersion: session.agentStateVersion, transcriptSeq: session.seq };
+        const event = interruption ?? "ready";
+        const onceOccurrence = {
+            event, turnId, agentStateVersion: session.agentStateVersion, transcriptSeq: session.seq,
+            ...(session.active && helpersOut ? { helpersOut } : {}),
+        };
         const acceptedOnceAccountIds = await acceptSessionPersonalEventOnceInTx(tx, {
-            sessionId: session.id, event: "ready", onceOccurrence,
+            sessionId: session.id, event, onceOccurrence,
         });
         if (acceptedOnceAccountIds.length === 0) continue;
         const turn = params.completedTurn?.sessionId === session.id && params.completedTurn.turnId === turnId
@@ -3961,9 +3978,11 @@ async function publishSessionTurnInterruptionInTx(tx: Tx, input: Readonly<{
     recipientAccountIds: readonly string[];
     wakeExit?: true;
     runtimeComposition?: SubmitSessionActivityRemoteAlertsParams["runtimeComposition"];
+    helpersOut?: SessionTurnHelpersOutV1;
 }>): Promise<void> {
     const { sessionId, event, turnId, eventId, agentStateVersion, transcriptSeq } = input;
     const onceOccurrence = { event, turnId, agentStateVersion, transcriptSeq,
+        ...(input.helpersOut ? { helpersOut: input.helpersOut } : {}),
         ...(input.wakeExit ? { wakeExit: true as const } : {}) };
     const acceptedOnceAccountIds = await acceptSessionPersonalEventOnceInTx(tx, {
         sessionId, event, onceOccurrence,
@@ -4252,6 +4271,8 @@ async function applySessionTurnMutationWithOwnerAccessInTx(params: {
             });
         }
         const usageWaits = 'usageWaits' in params.turnMutation ? params.turnMutation.usageWaits : undefined;
+        const helpersOut = terminalStatus && (params.turnMutation.action === 'complete' || params.turnMutation.action === 'fail' || params.turnMutation.action === 'cancel')
+            ? ('helpersOut' in params.turnMutation ? params.turnMutation.helpersOut ?? null : null) : null;
         const usageWaitWrite = terminalStatus && usageWaits !== undefined && currentTurn?.usageWaitsJson == null
             ? { usageWaitsJson: JSON.stringify(usageWaits) } : {};
         let appliedTurn: SessionTurnApplicationRow;
@@ -4281,6 +4302,7 @@ async function applySessionTurnMutationWithOwnerAccessInTx(params: {
                         agentId: params.turnMutation.agentId ?? null,
                         agentTurnId: "agentTurnId" in params.turnMutation ? params.turnMutation.agentTurnId ?? null : null,
                         status: terminalStatus ?? "in_progress",
+                        helpersOut,
                         // Only insertion establishes facts; re-begin updates
                         // the existing turn without changing its origin.
                         initiator: params.turnMutation.action === "begin" ? params.turnMutation.initiator ?? "user" : "user",
@@ -4325,6 +4347,7 @@ async function applySessionTurnMutationWithOwnerAccessInTx(params: {
                         ? { agentTurnId: params.turnMutation.agentTurnId }
                         : {}),
                     status: nextStatus,
+                    ...(terminalStatus ? { helpersOut } : {}),
                     updatedAt: observedAt,
                     ...(terminalStatus ? { terminalAt: observedAt } : {}),
                     ...usageWaitWrite,
@@ -4424,6 +4447,7 @@ async function applySessionTurnMutationWithOwnerAccessInTx(params: {
                     agentStateVersion: session.agentStateVersion,
                     transcriptSeq: session.seq,
                     recipientAccountIds: access.recipientAccountIds,
+                    ...(helpersOut ? { helpersOut } : {}),
                     runtimeComposition: params.runtimeComposition,
                 });
             }

@@ -186,6 +186,7 @@ type AdmittedSessionRunOptions = Readonly<{
   transcriptSaveFault?: (rows: readonly ReturnType<typeof SessionTranscriptObservationInputSchema.parse>[]) => 'reject' | 'lose_before_save' | 'lose_ack' | undefined;
   observePublicRunState?: ConstructorParameters<typeof ExecutionRunHostBridge>[0]['onPublicStateUpdated'];
   observeLiveTranscript?: (body: unknown) => void;
+  observeLeadTurnMutation?: (mutation: ReturnType<typeof SessionTurnMutationV1Schema.parse>) => void;
   busyParentTurn?: Readonly<{ id: string; observeMutation(mutation: unknown): void }>;
   replayTranscript?: Readonly<{
     guestToken: string;
@@ -599,7 +600,10 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
         callback({ ok: false, error: 'RPC method not available' });
         return;
       }
-      if (event === 'session-turn-mutation') options?.busyParentTurn?.observeMutation(args[0]);
+      if (event === 'session-turn-mutation') {
+        options?.busyParentTurn?.observeMutation(args[0]);
+        options?.observeLeadTurnMutation?.(SessionTurnMutationV1Schema.parse(args[0]));
+      }
       const observations = event === SESSION_TRANSCRIPT_OBSERVATION_BATCH_EVENT_V1
         ? SessionTranscriptObservationBatchInputV1Schema.parse(args[0]).observations
         : event === SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1 ? [SessionTranscriptObservationInputSchema.parse(args[0])] : [];
@@ -1630,9 +1634,11 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
         readLeadInputs: () => runningParent?.readProviderInputs() ?? [],
         async submitLeadPrompt(text) {
           if (!runningParent) throw new Error('Missing running lead Session');
+          const previousProviderInputs = runningParent.readProviderInputs().length;
           runningParent.submitUserPrompt(text);
           await vi.waitFor(() => {
             const witness = runningParent?.mcpSession.getActiveTurnAdmissionWitness?.();
+            expect(runningParent?.readProviderInputs().length).toBeGreaterThan(previousProviderInputs);
             expect(witness?.actionRequestAttributionV1?.requester?.accountId,
               JSON.stringify({ home: session.getServerIdentityId(), providerInputs: runningParent?.readProviderInputs().length,
                 witness: witness?.agentStartCaller })).toBe(accountId);

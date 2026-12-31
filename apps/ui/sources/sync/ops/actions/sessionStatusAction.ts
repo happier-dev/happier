@@ -70,7 +70,7 @@ export async function readUiSessionStatus(
     try {
       ({ session } = await runWithServerRequestAuthorityForServerAccountScope({ scope: account.accountLifetime.scope,
         activeRequest: account.request }, authority => readSessionSnapshotForAuthority({ authority, sessionId,
-          includeTurns: options?.includeTurns, isCurrent: account.accountLifetime.isCurrent, signal })));
+          includeTurns: options?.includeTurns, includeHelpersOut: options?.includeTurns === false ? undefined : true, isCurrent: account.accountLifetime.isCurrent, signal })));
     } catch (error) {
       // The Home answered that this Session does not exist: a definite answer, unlike an unreachable Home.
       if (error instanceof SessionSnapshotReadError && error.httpStatus === 404) return { ok: false, code: 'session_not_found' };

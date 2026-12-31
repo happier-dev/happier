@@ -48,6 +48,24 @@ describe('host-stamped begin turn facts', () => {
   });
 });
 
+describe('helpersOut terminal fact', () => {
+  const issue = { v: 1 as const, scope: 'primary_session' as const, status: 'failed' as const,
+    code: 'agent_session_error' as const, source: 'unknown' as const, occurredAt: 100 };
+  const terminalMutations = {
+    complete: { ...exactEnd, action: 'complete' as const, mutationId: 'complete-1' },
+    fail: { ...exactEnd, action: 'fail' as const, mutationId: 'fail-1', issue },
+    cancel: { ...exactEnd, action: 'cancel' as const, mutationId: 'cancel-1' },
+  } as const;
+  it('accepts only the two terminal values on complete, fail and cancel', () => {
+    for (const [action, mutation] of Object.entries(terminalMutations)) {
+      expect(SessionTurnMutationV1Schema.parse({ ...mutation, action, helpersOut: 'this_request' })).toMatchObject({ helpersOut: 'this_request' });
+      expect(SessionTurnMutationV1Schema.parse({ ...mutation, action, helpersOut: 'other_requests' })).toMatchObject({ helpersOut: 'other_requests' });
+      expect(SessionTurnMutationV1Schema.safeParse({ ...mutation, action, helpersOut: 'request-1' }).success).toBe(false);
+    }
+    expect(SessionTurnMutationV1Schema.safeParse({ ...exactEnd, helpersOut: 'this_request' }).success).toBe(false);
+  });
+});
+
 describe('exact session turn end mutation v1', () => {
   it('requires an exact turn and forbids agent-owned metadata', () => {
     expect(ExactSessionTurnEndMutationV1Schema.safeParse(exactEnd).success).toBe(true);

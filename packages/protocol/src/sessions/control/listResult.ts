@@ -5,6 +5,7 @@ import { SessionEffectiveAccessV1Schema } from '../access/sessionEffectiveAccess
 import { ACCOUNT_ENCRYPTION_MATERIAL_TYPES, AccountEncryptionModeSchema } from '../../features/payload/capabilities/encryptionCapabilities.js';
 import { SESSION_PERMISSION_MODES } from '../metadata/sessionPermissionModes.js';
 import { TurnIdSchema } from '../idsV1.js';
+import { SessionTurnHelpersOutV1Schema } from '../turns/sessionTurnMutationV1.js';
 import { PendingActivationAuthorizationV1Schema } from '../pending/pendingActivationAuthorizationV1.js';
 import { PrimaryTurnStatusV1Schema, SessionRuntimeIssueV1Schema } from './runtimeIssueV1.js';
 import { SessionRuntimeScheduledWakeSchema, SessionRuntimeActivityStateSchema, refineRuntimeActivityProjectionFields } from '../runtime/activity/sessionRuntimeActivity.js';
@@ -48,6 +49,7 @@ export const SessionSummarySchema = lazyZodSchema(() => z.looseObject({
   latestTurnId: z.optional(z.nullable(TurnIdSchema)),
   latestTurnStatus: z.optional(z.nullable(PrimaryTurnStatusV1Schema)),
   latestTurnStatusObservedAt: z.optional(z.nullable(z.number().check(z.int(), z.nonnegative()))),
+  latestTurnHelpersOut: z.optional(z.nullable(SessionTurnHelpersOutV1Schema)),
   lastRuntimeIssue: z.optional(z.nullable(SessionRuntimeIssueV1Schema)),
   runtimeActivityState: z.optional(SessionRuntimeActivityStateSchema),
   runtimeActivityScheduledWake: z.optional(SessionRuntimeScheduledWakeSchema),
@@ -69,7 +71,7 @@ export function projectSessionSummaryIdentityV1(
 }
 
 type SessionSummarySourceFieldsV1 = 'archivedAt' | 'pendingCount' | 'pendingBlockedCount' | 'effectiveAccess' | 'share'
-    | 'encryptionMode' | 'latestTurnId' | 'latestTurnStatus' | 'latestTurnStatusObservedAt' | 'lastRuntimeIssue'
+    | 'encryptionMode' | 'latestTurnId' | 'latestTurnStatus' | 'latestTurnStatusObservedAt' | 'latestTurnHelpersOut' | 'lastRuntimeIssue'
     | 'runtimeActivityState' | 'runtimeActivityActiveCount' | 'runtimeActivityScheduledWake' | 'runtimeActivityObservedAt' | 'runtimeActivityRevision'
     | 'pendingActivationAuthorization' | 'manager' | 'managedSessions';
 type SessionSummarySourceV1 = Pick<SessionSummary, 'id' | 'createdAt' | 'updatedAt' | 'active' | 'activeAt'> & Pick<V2SessionRecord, 'replacementContinuation'> & {
@@ -115,6 +117,7 @@ export function projectSessionSummaryV1(input: Readonly<{
     ...(typeof row.latestTurnId === 'string' || row.latestTurnId === null ? { latestTurnId: row.latestTurnId } : {}),
     ...(row.latestTurnStatus != null ? { latestTurnStatus: row.latestTurnStatus } : {}),
     ...(nullableTimestamp(row.latestTurnStatusObservedAt) ? { latestTurnStatusObservedAt: row.latestTurnStatusObservedAt } : {}),
+    ...(row.latestTurnHelpersOut !== undefined ? { latestTurnHelpersOut: row.latestTurnHelpersOut } : {}),
     ...(row.lastRuntimeIssue != null ? { lastRuntimeIssue: row.lastRuntimeIssue } : {}),
     ...(row.runtimeActivityState != null ? { runtimeActivityState: row.runtimeActivityState } : {}),
     ...(row.runtimeActivityScheduledWake != null ? { runtimeActivityScheduledWake: row.runtimeActivityScheduledWake } : {}),
