@@ -1323,7 +1323,8 @@ function buildNativeAgentSessionOpenInputs(
     const admittedBinding = providerBindingHandoff?.providerBinding;
     const admittedProviderModel = admittedBinding?.model ?? providerBindingHandoff?.sessionBindingMetadata?.model;
     const providerModelOptions = admittedProviderModel ? admittedProviderModel.modelOptions ?? null : undefined;
-    const workspaceWrites = requiresReadOnlyPlanWorkspace(agentId, metadata as Metadata)
+    const readOnlyPlan = requiresReadOnlyPlanWorkspace(agentId, metadata as Metadata);
+    const workspaceWrites = readOnlyPlan
         ? 'deny' : getWorkspaceWrites ? getWorkspaceWrites() : readSessionWorkspaceWritesV1(metadata);
     const controllerToolPolicy = readSessionTargetWorkspacePlacement(sessionProcessEnvironment())?.controllerWorkspace?.toolPolicy;
     const configuration = projectAgentSessionConfigurationFromMetadataSnapshot({
@@ -1345,7 +1346,9 @@ function buildNativeAgentSessionOpenInputs(
         ...(metadata.nativeSandbox === undefined ? {} : { nativeSandbox: metadata.nativeSandbox }),
         ...(workspaceWrites !== undefined ? { workspaceWrites } : {}),
         mode: {
-            value: (chosenMode ? chosenMode.modeId : startMode?.id) || null,
+            // The Agent can be in Plan by itself. It opens confined then, so it has to be told Plan as well.
+            value: readOnlyPlan ? getAgentSessionModeDescriptor(normalizeBundledAgentRoutingId(agentId))?.planModeId ?? null
+                : (chosenMode ? chosenMode.modeId : startMode?.id) || null,
             updatedAtMs: chosenMode?.updatedAt ?? startMode?.updatedAt ?? 0,
         },
         model: {
@@ -3620,7 +3623,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                     configOptionMetadata: hostRuntimeParams.session,
                     media: currentSessionHandle.media,
                     models: publications.services.models,
-                    modes: publications.services.modes,
+                    modes: { ...publications.services.modes, prepareObservation },
                     publishWorkStatus: publications.services.publishWorkStatus,
                     ...(transformAgentChildLaunchEnvironment
                         ? { transformAgentChildLaunchEnvironment }

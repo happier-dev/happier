@@ -132,6 +132,7 @@ import {
   normalizeSessionConfigOptions,
   readSessionConfigOptionsFromSessionResponse,
   observeDeclaredSessionModesWhenOmitted,
+  readSessionModeStateFromConfigOptions,
   readSessionModeStateFromSessionResponse,
   readSessionModelStateFromSessionResponse,
   readSessionModelStateFromConfigOptions,
@@ -234,6 +235,8 @@ class AcpStartupTimeoutError extends Error {
 
 const MAX_RECENT_STDERR_DIAGNOSTICS = 3;
 const MAX_STARTUP_DIAGNOSTIC_CHARS = 1_200;
+
+type NewSessionStart = Readonly<{ modelId: string | null; modeId: string | null }>;
 
 /** The established best-effort bound for one graceful ACP teardown call. */
 const GRACEFUL_TEARDOWN_BOUND_MS = 2_000;
@@ -561,6 +564,7 @@ export class AcpBackend implements CatalogAcpBackend {
   private acceptsImageInput = false;
   private negotiatedAgentVersion: string | undefined;
   private negotiatedSessionCapabilities = NO_NEGOTIATED_SESSION_CAPABILITIES;
+  private newSessionStart: NewSessionStart | null = null;
   private disposed = false;
   private replayCapture: Readonly<{ sessionId: SessionId; capture: AcpReplayCapture }> | null = null;
   private loadReplayTimeout: Readonly<{ sessionId: SessionId; timer: ReturnType<typeof setTimeout> }> | null = null;
@@ -591,6 +595,11 @@ export class AcpBackend implements CatalogAcpBackend {
 
   getSessionModeState(): SessionModeState | null {
     return this.sessionModeState;
+  }
+
+  /** The Agent's modes, whichever of the two ways it reports them. */
+  getReportedModeState(): SessionModeState | null {
+    return this.sessionModeState ?? readSessionModeStateFromConfigOptions(this.sessionConfigOptionsState);
   }
 
   getSessionWorkflowModeState(): SessionModeState | null {
@@ -1804,7 +1813,7 @@ export class AcpBackend implements CatalogAcpBackend {
     this.toolCalls.reset();
 
     try {
-      const { initTimeout } = await this.createConnectionAndInitialize({ operationId: randomUUID() });
+      await this.createConnectionAndInitialize({ operationId: randomUUID() });
 
       // `session/new` may have created provider state as soon as the request is emitted. A
       // timeout, disconnect, or transport failure is therefore ambiguous and must not trigger
@@ -1824,15 +1833,7 @@ export class AcpBackend implements CatalogAcpBackend {
         mcpServers: newSessionRequest.mcpServers,
         continued: notice => this.emit({ type: 'event', name: 'mcp_start_recovered', payload: notice }),
         start: mcpServers => this.withMcpStartupStatus(mcpServers, async serverNames => {
-          const timeout = Promise.withResolvers<never>();
-          const timer = setTimeout(() => {
-            timeout.reject(this.createStartupTimeoutError('New session', initTimeout, serverNames));
-          }, initTimeout);
-          try {
-            return await Promise.race([this.connection!.peer.newSession({ ...newSessionRequest, mcpServers }), timeout.promise]);
-          } finally {
-            clearTimeout(timer);
-          }
+          return await this.requestNewSession({ ...newSessionRequest, mcpServers }, serverNames);
         }),
       });
       const sessionId = readNonBlankOpaqueIdentifier(sessionResponse.sessionId);
@@ -2099,19 +2100,43 @@ export class AcpBackend implements CatalogAcpBackend {
     return { ...response, sessions: response.sessions.filter((_session, index) => kept[index]) };
   }
 
-  /** The model the Agent gives a new conversation, or null when it offers none. ACP tells it only by opening one. */
-  async readNewSessionModelId(): Promise<string | null> {
+  private async requestNewSession(request: NewSessionRequest, serverNames?: string[]) {
+    const initTimeout = this.transport.getInitTimeout();
+    const timeout = Promise.withResolvers<never>();
+    const timer = setTimeout(() => {
+      timeout.reject(this.createStartupTimeoutError('New session', initTimeout, serverNames));
+    }, initTimeout);
+    try {
+      return await Promise.race([this.connection!.peer.newSession(request), timeout.promise]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /**
+   * The model and mode the Agent gives a new conversation, or null where it offers none. ACP tells them only by opening one,
+   * which can stay in the Agent's own list, so one answer serves both as long as this Agent runs.
+   */
+  async readNewSessionStart(): Promise<NewSessionStart> {
+    return this.newSessionStart ??= await this.askNewSessionStart();
+  }
+
+  private async askNewSessionStart(): Promise<NewSessionStart> {
     const peer = this.connection?.peer;
     if (!peer) throw new Error('Session not started');
-    const response = await peer.newSession({ cwd: this.options.cwd, mcpServers: [] });
+    const response = await this.requestNewSession({ cwd: this.options.cwd, mcpServers: [] });
     if (this.negotiatedSessionCapabilities.closeSession) {
-      await peer.closeSession({ sessionId: response.sessionId }).catch((error: unknown) => {
-        logger.debug('[AcpBackend] Closing the conversation opened for its model failed', error);
-      });
+      await withGracefulTeardownBound(peer.closeSession({ sessionId: response.sessionId }).catch((error: unknown) => {
+        logger.debug('[AcpBackend] Closing the conversation opened to read its start failed', error);
+      }));
     }
     const state = readSessionModelStateFromConfigOptions(response, this.options.modelConfigOptionId)
       ?? readSessionModelStateFromSessionResponse(response);
-    return state?.availableModels.some(model => model.id === state.currentModelId) ? state.currentModelId : null;
+    return {
+      modelId: state?.availableModels.some(model => model.id === state.currentModelId) ? state.currentModelId : null,
+      modeId: (readSessionModeStateFromSessionResponse(response)
+        ?? readSessionModeStateFromConfigOptions(readSessionConfigOptionsFromSessionResponse(response)))?.currentModeId ?? null,
+    };
   }
 
   async closeSession(sessionId: SessionId): Promise<void> {

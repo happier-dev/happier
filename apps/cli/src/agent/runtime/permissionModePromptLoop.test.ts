@@ -3272,6 +3272,46 @@ describe('runPermissionModePromptLoop', () => {
     expect(refreshSessionSnapshotSpy).toHaveBeenCalledTimes(2);
   });
 
+  it('sends a message with another model confined when OpenCode stays in Plan after it was left', async () => {
+    const session = createPromptLoopSession();
+    const choose = (modeId: string, updatedAt: number) => createPromptLoopMetadata({
+      permissionMode: 'yolo', permissionModeUpdatedAt: 0, sessionModeOverrideV1: { v: 1, modeId, updatedAt },
+    });
+    session.__setMetadata(choose('', 1));
+    const queue = createModeQueue();
+    const runtime = createRuntime();
+    const openedFor: unknown[] = [];
+    const resetOrDisposeRuntime = vi.fn(async (_reason: unknown, open?: { admittedPermissionMode?: string }) => {
+      openedFor.push(open?.admittedPermissionMode);
+      // The Agent could not leave Plan, so the opening saved it again.
+      session.__setMetadata(choose('plan', 2));
+    });
+    const sent: unknown[] = [];
+    let handlerMode: unknown;
+    runtime.sendTurnPrompt.mockImplementation(async prompt => { sent.push({ prompt, openedFor: openedFor.at(-1), handlerMode }); });
+    const selection = { agentTargetKey: 'agent:happier.agent.opencode/opencode',
+      providerConnectionId: ProviderConnectionIdSchema.parse('pc_other'), modelId: 'other/model' } as const;
+    queue.push({ text: 'change it', localId: 'model-1' }, { permissionMode: 'yolo', modelSelection: selection });
+    let shouldExit = false;
+    await runPermissionModePromptLoop({
+      providerName: 'Test Provider', agentMessageType: 'opencode', explicitPermissionMode: undefined, session, messageQueue: queue,
+      permissionHandler: { setPermissionMode: mode => { handlerMode = mode; }, reset: () => undefined },
+      runtime: { ...runtime, resetOrDisposeRuntime } as unknown as Parameters<typeof runPermissionModePromptLoop>[0]['runtime'],
+      createOverrideSynchronizer: () => ({ syncFromMetadata: () => {}, flushPendingAfterStart: async () => {} }),
+      messageBuffer: new MessageBuffer(), shouldExit: () => shouldExit, getAbortSignal: () => new AbortController().signal,
+      keepAlive: () => {}, setThinking: () => {}, sendReady: () => { shouldExit = true; },
+      currentPermissionModeUpdatedAt: 0, setCurrentPermissionMode: () => {}, setCurrentPermissionModeUpdatedAt: () => {},
+      transitionModelSelectionBeforePrompt: async (requested, runWithActiveSelection, restart) => {
+        await restart!.run();
+        await runWithActiveSelection!(async ({ dispatch }) => { await dispatch(); return { status: 'dispatched', value: undefined }; });
+        return { ok: true, status: 'applied', activeSelection: projectSessionModelTransitionRequestedSelectionV1(requested) };
+      },
+      formatPromptErrorMessage: String, registerProviderAcceptedEffect: () => undefined,
+    });
+    expect(sent).toEqual([{ prompt: 'change it', openedFor: 'read-only', handlerMode: 'read-only' }]);
+    expect(openedFor).toEqual(['yolo', 'read-only']);
+  });
+
   it.each(['a choice the last read of the Session missed', 'a choice only the message carried'] as const)(
     'reopens Codex confined for Plan and with ordinary rights after it: %s', async source => {
       const session = createPromptLoopSession();

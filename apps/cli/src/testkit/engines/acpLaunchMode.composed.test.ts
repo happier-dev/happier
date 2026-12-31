@@ -1,13 +1,13 @@
 import { expect, it, vi } from 'vitest';
 
-import { getAgentSessionModeDescriptor } from '@happier-dev/agents';
-import { applyPermissionModeIntentSessionMetadata } from '@happier-dev/agents/session/state/metadataWriters';
+import { getAgentSessionModeDescriptor, resolveSessionModeKind } from '@happier-dev/agents';
+import { applyAcpSessionModeIntentSessionMetadata, applyPermissionModeIntentSessionMetadata } from '@happier-dev/agents/session/state/metadataWriters';
 import { createReducer, reducer } from '@happier-dev/session-core/reducer';
 import { normalizeToolCallForRendering } from '@happier-dev/session-core/tools';
 import {
   withAntigravityEngine, withCodeBuddyEngine, withCopilotEngine, withCursorEngine,
   withDevinEngine, withGeminiEngine, withGrokEngine, withKiloEngine, withKimiPlanEngine, withOhMyPiEngine,
-  withQwenEngine,
+  withOpenCodeAcpEngine, withQwenEngine, withQwenModeOptionEngine,
 } from './acp';
 import { withCodexEngine } from './codex';
 import { withOpenCodeEngine } from './opencode';
@@ -90,6 +90,354 @@ it.each([
       expect(await session.outcome()).toMatchObject({ status: 'completed' });
     } finally { await session.dispose(); }
   }));
+
+it('answers in OpenCode ACP Plan and confines edits with Full access until Build is selected', () =>
+  withOpenCodeAcpEngine(async engine => {
+    const { vendor } = engine;
+    const session = await openSession({ ...engine, acpSessionModeId: 'plan' }, 'Review draft',
+      undefined, undefined, undefined, 'yolo');
+    const originalConversation = () => vendor.prompts[0]?.conversation;
+
+    try {
+      for (const [index, mode] of ['plan', 'build', 'plan'].entries()) {
+        if (index > 0) {
+          await session.chooseMode(mode);
+          await session.send(`Input ${index}`);
+        }
+        await vi.waitFor(() => {
+          expect(session.readOutcomes().find(outcome => outcome.status === 'failed')).toBeUndefined();
+          expect(vendor.prompts[index]).toMatchObject({ mode, conversation: originalConversation() });
+        });
+        // With Full access the real program doesn't ask in Build. If an Agent still asks, the person decides.
+        await expectWorkspaceEdit(session, vendor.askForFileEdit({ path: 'draft.txt', oldText: 'draft', newText: 'revision' }),
+          mode === 'plan' ? 'refused' : 'asked');
+        await vendor.say(`Answer ${index}`);
+        await vendor.finishTurn();
+        expect(await session.outcome()).toMatchObject({ status: 'completed' });
+        expect(session.shown()).toContain(`Answer ${index}`);
+      }
+      expect(session.asked).toBe(1);
+    } finally { await session.dispose(); }
+  }, undefined, ['build', 'plan']));
+
+it.each([
+  { chosen: 'build', opens: 'build', modes: ['build', 'plan'] }, { chosen: '', opens: 'build', modes: ['build', 'plan'] },
+  { chosen: 'default', opens: 'build', modes: ['build', 'plan'] },
+  { chosen: '', opens: 'helper', modes: ['build', 'helper', 'plan'] },
+] as const)('works in $opens after "$chosen" was chosen while an OpenCode ACP Session in Plan was closed', ({ chosen, opens, modes }) =>
+  withOpenCodeAcpEngine(async engine => {
+    const { vendor } = engine;
+    const planning = await openSession({ ...engine, acpSessionModeId: 'plan' }, 'Review draft', undefined, undefined, undefined, 'default');
+    try {
+      await vi.waitFor(() => expect(vendor.prompts[0]).toMatchObject({ mode: 'plan' }));
+      await vendor.finishTurn();
+      expect(await planning.outcome()).toMatchObject({ status: 'completed' });
+    } finally { await planning.dispose(); }
+
+    const closed = planning.readMetadata()!;
+    const load = vendor.holdNextLoad();
+    const left = applyAcpSessionModeIntentSessionMetadata(closed, {
+      v: 1, modeId: chosen, updatedAt: Math.max(Date.now(), (closed.sessionModeOverrideV1?.updatedAt ?? 0) + 1),
+    });
+    const reopening = openSession(engine, 'Change the draft', left, undefined, undefined, 'default');
+    void reopening.catch(() => undefined);
+    (await load).finish('plan');
+    const session = await reopening;
+    try {
+      await vi.waitFor(() => expect(vendor.prompts[1]).toMatchObject({ mode: opens, resumed: vendor.prompts[0]!.conversation }));
+      // The mode the Agent starts in is not saved as the person's choice.
+      expect(session.readMetadata()!.sessionModeOverrideV1).toEqual(left.sessionModeOverrideV1);
+      await expectWorkspaceEdit(session, vendor.askForFileEdit({ path: 'draft.txt', oldText: 'draft', newText: 'revision' }), 'asked');
+      await vendor.finishTurn();
+      expect(await session.outcome()).toMatchObject({ status: 'completed' });
+    } finally { await session.dispose(); }
+  }, undefined, [...modes], opens));
+
+it.each([
+  { opening: 'open', leaves: '', permission: 'default', opens: 'auto' },
+  { opening: 'open', leaves: 'default', permission: 'default', opens: 'auto' },
+  { opening: 'reopened', leaves: '', permission: 'default', opens: 'auto' },
+  { opening: 'reopened', leaves: 'default', permission: 'default', opens: 'auto' },
+  { opening: 'reopened', leaves: 'auto', permission: 'safe-yolo', opens: 'auto' },
+] as const)('goes to $opens when "$leaves" is chosen after Plan in an $opening Qwen Session with $permission', ({ opening, leaves, permission, opens }) =>
+  withQwenModeOptionEngine(async engine => {
+    const { vendor } = engine;
+    let session = await openSession(engine, 'First input', undefined, undefined, undefined, permission);
+    const settle = async () => {
+      await vendor.finishTurn();
+      expect(await session.outcome()).toMatchObject({ status: 'completed' });
+    };
+    try {
+      await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+      await settle();
+      await session.chooseMode('plan');
+      await session.send('Only plan', permission);
+      await vi.waitFor(() => expect(vendor.prompts[1]).toMatchObject({ mode: 'plan' }));
+      await settle();
+      if (opening === 'reopened') {
+        const load = vendor.holdNextLoad();
+        const reopening = session.reopen(null);
+        void reopening.catch(() => undefined);
+        (await vi.waitFor(() => load)).finish('plan');
+        session = await reopening;
+      }
+      await session.chooseMode(leaves);
+      for (const [index, text] of ['Change the draft', 'Change it again'].entries()) {
+        await session.send(text, permission);
+        await vi.waitFor(() => expect(vendor.prompts[index + 2]).toMatchObject({ text: expect.stringContaining(text), mode: opens }));
+        await settle();
+      }
+    } finally { await session.dispose(); }
+  }));
+
+it.each([
+  { starts: 'plan', modes: ['build', 'plan'], fails: false, opens: 'build' },
+  { starts: 'plan', modes: ['build', 'helper', 'plan'], fails: false, opens: 'plan' },
+  { starts: 'helper', modes: ['build', 'helper', 'plan'], fails: false, opens: 'helper' },
+  { starts: 'helper', modes: ['build', 'helper', 'plan'], fails: true, opens: 'plan' },
+] as const)('goes to $opens when Plan is left in OpenCode ACP that starts in $starts with $modes (asking fails: $fails)', ({ starts, modes, fails, opens }) =>
+  withOpenCodeAcpEngine(async engine => {
+    const { vendor } = engine;
+    let session = await openSession({ ...engine, acpSessionModeId: 'plan' }, 'Review draft', undefined, undefined, undefined, 'default');
+    try {
+      await vi.waitFor(() => expect(vendor.prompts[0]).toMatchObject({ mode: 'plan' }));
+      await vendor.finishTurn();
+      expect(await session.outcome()).toMatchObject({ status: 'completed' });
+
+      if (fails) {
+        // An open Session still knows where it started. A reopened one has to ask.
+        const load = vendor.holdNextLoad();
+        const reopening = session.reopen(null);
+        void reopening.catch(() => undefined);
+        (await vi.waitFor(() => load)).finish('plan');
+        session = await reopening;
+        vendor.refuseStart('No new conversation now');
+      }
+      await session.chooseMode('');
+      for (const text of ['Change the draft', 'Change it again']) {
+        await session.send(text);
+        await vi.waitFor(() => expect(vendor.prompts.at(-1)).toMatchObject({
+          text: expect.stringContaining(text), mode: opens, conversation: vendor.prompts[0]!.conversation,
+        }));
+        // What the App shows as the Mode.
+        expect(resolveSessionModeKind(session.readMetadata())).toBe(opens === 'plan' ? 'plan' : null);
+        expect(readOpenCodeLaunch(engine)).toMatchObject(opens === 'plan' ? { agents: ['plan'], edit: 'deny' } : { agents: ['build'] });
+        await expectWorkspaceEdit(session, vendor.askForFileEdit({ path: 'draft.txt', oldText: 'draft', newText: 'revision' }),
+          opens === 'plan' ? 'refused' : 'asked');
+        await vendor.finishTurn();
+        expect(await session.outcome()).toMatchObject({ status: 'completed' });
+      }
+    } finally { await session.dispose(); }
+  }, undefined, [...modes], starts));
+
+it.each([
+  { closedIn: 'Read only', then: 'Default rights', opens: 'default' },
+  { closedIn: 'Plan', then: 'no Plan', opens: 'auto' },
+  { closedIn: 'Plan', then: 'no Plan, then Default rights again', opens: 'default' },
+] as const)('opens Qwen in $opens after it was closed in $closedIn and got $then', ({ closedIn, then, opens }) =>
+  withQwenModeOptionEngine(async engine => {
+    const { vendor } = engine;
+    const permission = closedIn === 'Read only' ? 'read-only' : 'default';
+    const initial = await openSession(engine, 'First input', undefined, undefined, undefined, permission);
+    try {
+      await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+      await vendor.finishTurn();
+      expect(await initial.outcome()).toMatchObject({ status: 'completed' });
+      if (closedIn === 'Plan') await initial.chooseMode('plan');
+    } finally { await initial.dispose(); }
+
+    let stored = initial.readMetadata()!;
+    let updatedAt = Math.max(Date.now(), stored.permissionModeUpdatedAt ?? 0, stored.sessionModeOverrideV1?.updatedAt ?? 0);
+    if (closedIn === 'Plan') stored = applyAcpSessionModeIntentSessionMetadata(stored, { v: 1, modeId: null, updatedAt: updatedAt += 1 });
+    if (then !== 'no Plan') {
+      stored = applyPermissionModeIntentSessionMetadata(stored, { v: 1, permissionMode: 'default', updatedAt: updatedAt += 1 });
+    }
+    const load = vendor.holdNextLoad();
+    const reopening = openSession(engine, 'Change the draft', stored, undefined, undefined, 'default');
+    void reopening.catch(() => undefined);
+    (await load).finish('plan');
+    const session = await reopening;
+    try {
+      for (const text of ['Change the draft', 'Change it again']) {
+        if (text !== 'Change the draft') await session.send(text, 'default');
+        await vi.waitFor(() => expect(vendor.prompts.at(-1)).toMatchObject({ text: expect.stringContaining(text), mode: opens }));
+        await vendor.finishTurn();
+        expect(await session.outcome()).toMatchObject({ status: 'completed' });
+      }
+    } finally { await session.dispose(); }
+  }));
+
+it.each([
+  { opening: 'open', leaves: '' }, { opening: 'reopened', leaves: '' }, { opening: 'reopened', leaves: 'default' },
+] as const)('goes to code when "$leaves" is chosen after Plan in an $opening Kilo Session', ({ opening, leaves }) =>
+  withKiloEngine(async engine => {
+    const { vendor } = engine;
+    let session = await openSession({ ...engine, acpSessionModeId: 'plan' }, 'Only plan', undefined, undefined, undefined, 'default');
+    const settle = async () => {
+      await vendor.finishTurn();
+      expect(await session.outcome()).toMatchObject({ status: 'completed' });
+    };
+    try {
+      await vi.waitFor(() => expect(vendor.prompts[0]).toMatchObject({ mode: 'plan' }));
+      await settle();
+      if (opening === 'reopened') {
+        const load = vendor.holdNextLoad();
+        const reopening = session.reopen(null);
+        void reopening.catch(() => undefined);
+        (await vi.waitFor(() => load)).finish('plan');
+        session = await reopening;
+      }
+      await session.chooseMode(leaves);
+      for (const [index, text] of ['Change the draft', 'Change it again'].entries()) {
+        await session.send(text);
+        await vi.waitFor(() => expect(vendor.prompts[index + 1]).toMatchObject({
+          text: expect.stringContaining(text), mode: 'code', conversation: vendor.prompts[0]!.conversation,
+        }));
+        await settle();
+      }
+      expect(vendor.modeOptionSelections.at(-1)).toBe('code');
+    } finally { await session.dispose(); }
+  }));
+
+/** The rules the OpenCode program was started with last: whose they are, and what they say about edits. */
+const readOpenCodeLaunch = (engine: Readonly<{ readLaunchEnvironment(): Readonly<Record<string, string>> }>) => {
+  const { agent, permission } = JSON.parse(engine.readLaunchEnvironment().OPENCODE_CONFIG_CONTENT!) as {
+    agent: Record<string, unknown>; permission: Record<string, unknown> };
+  return { agents: Object.keys(agent), edit: permission.edit ?? permission['*'] };
+};
+
+it('keeps the Mode chosen while OpenCode ACP is asked where it starts', () => withOpenCodeAcpEngine(async engine => {
+  const { vendor } = engine;
+  let session = await openSession({ ...engine, acpSessionModeId: 'plan' }, 'Review draft', undefined, undefined, undefined, 'default');
+  try {
+    await vi.waitFor(() => expect(vendor.prompts[0]).toMatchObject({ mode: 'plan' }));
+    await vendor.finishTurn();
+    expect(await session.outcome()).toMatchObject({ status: 'completed' });
+    const load = vendor.holdNextLoad();
+    const reopening = session.reopen(null);
+    void reopening.catch(() => undefined);
+    (await vi.waitFor(() => load)).finish('plan');
+    session = await reopening;
+    const question = vendor.holdNextStart();
+    await session.chooseMode('');
+    const sending = session.send('Change the draft');
+    void sending.catch(() => undefined);
+    const asked = await question;
+    await session.chooseMode('build');
+    asked.refuse('No new conversation now');
+    await sending;
+    await vi.waitFor(() => expect(vendor.prompts).toHaveLength(2));
+    expect(session.readMetadata()!.sessionModeOverrideV1?.modeId).toBe('build');
+    await vendor.finishTurn();
+    expect(await session.outcome()).toMatchObject({ status: 'completed' });
+    await session.send('Change it again');
+    await vi.waitFor(() => expect(vendor.prompts[2]).toMatchObject({ mode: 'build' }));
+    await vendor.finishTurn();
+    expect(await session.outcome()).toMatchObject({ status: 'completed' });
+  } finally { await session.dispose(); }
+}, undefined, ['build', 'helper', 'plan'], 'helper'));
+
+it('leaves OpenCode ACP Plan although closing the conversation it asked with is never answered', () => withOpenCodeAcpEngine(async engine => {
+  const { vendor } = engine;
+  vendor.leaveCloseUnanswered();
+  let session = await openSession({ ...engine, acpSessionModeId: 'plan' }, 'Review draft', undefined, undefined, undefined, 'default');
+  const settle = async (index: number, mode: string) => {
+    await vi.waitFor(() => expect(vendor.prompts[index]).toMatchObject({ mode, conversation: vendor.prompts[0]!.conversation }), { timeout: 10_000 });
+    await vendor.finishTurn();
+    expect(await session.outcome()).toMatchObject({ status: 'completed' });
+  };
+  try {
+    await settle(0, 'plan');
+    const load = vendor.holdNextLoad();
+    const reopening = session.reopen(null);
+    void reopening.catch(() => undefined);
+    // Closing the old Agent waits for an answer first.
+    (await vi.waitFor(() => load, { timeout: 10_000 })).finish('plan');
+    session = await reopening;
+    const started = vendor.readStartedConversations();
+    await session.chooseMode('');
+    await session.send('Change the draft');
+    await settle(1, 'helper');
+    await session.send('Change it again');
+    await settle(2, 'helper');
+    expect(vendor.readStartedConversations() - started).toBe(1);
+  } finally { await session.dispose(); }
+}, undefined, ['build', 'helper', 'plan'], 'helper'), 60_000);
+
+it.each([true, false])('stays in Kilo Plan and says so when Kilo does not tell where it starts (answers: %s)', answers =>
+  withKiloEngine(async engine => {
+    const { vendor } = engine;
+    let session = await openSession({ ...engine, acpSessionModeId: 'plan' }, 'Only plan', undefined, undefined, undefined, 'default');
+    try {
+      await vi.waitFor(() => expect(vendor.prompts[0]).toMatchObject({ mode: 'plan' }));
+      await vendor.finishTurn();
+      expect(await session.outcome()).toMatchObject({ status: 'completed' });
+      const load = vendor.holdNextLoad();
+      const reopening = session.reopen(null);
+      void reopening.catch(() => undefined);
+      (await vi.waitFor(() => load)).finish('plan');
+      session = await reopening;
+      if (!answers) vendor.refuseStart('No new conversation now');
+      await session.chooseMode('');
+      await session.send('Change the draft');
+      await vi.waitFor(() => expect(vendor.prompts[1]).toMatchObject({ mode: answers ? 'code' : 'plan' }));
+      expect(resolveSessionModeKind(session.readMetadata())).toBe(answers ? null : 'plan');
+      await vendor.finishTurn();
+      expect(await session.outcome()).toMatchObject({ status: 'completed' });
+      if (!answers) return;
+      const started = vendor.readStartedConversations();
+      for (const [index, mode] of ['plan', ''].entries()) {
+        await session.chooseMode(mode);
+        await session.send(`Input ${index}`);
+        await vi.waitFor(() => expect(vendor.prompts[index + 2]).toMatchObject({ mode: mode || 'code' }));
+        await vendor.finishTurn();
+        expect(await session.outcome()).toMatchObject({ status: 'completed' });
+      }
+      // It was asked the first time already.
+      expect(vendor.readStartedConversations()).toBe(started);
+    } finally { await session.dispose(); }
+  }));
+
+it('answers in OpenCode ACP when its own default mode is Plan', () => withOpenCodeAcpEngine(async engine => {
+  const { vendor } = engine;
+  const session = await openSession(engine, 'First input', undefined, undefined, undefined, 'yolo');
+  try {
+    for (const [index, text] of ['First input', 'Second input'].entries()) {
+      if (index > 0) await session.send(text);
+      await vi.waitFor(() => {
+        expect(session.readOutcomes().find(outcome => outcome.status === 'failed')).toBeUndefined();
+        expect(vendor.prompts[index]).toMatchObject({ text: expect.stringContaining(text), mode: 'plan' });
+      }, { timeout: 5_000 });
+      expect(readOpenCodeLaunch(engine)).toEqual({ agents: ['plan'], edit: 'deny' });
+      await expect(vendor.askForFileEdit({ path: 'draft.txt', oldText: 'draft', newText: 'revision' })).resolves.toBe('refused');
+      await vendor.say(`Answer ${index}`);
+      await vendor.finishTurn();
+      expect(await session.outcome()).toMatchObject({ status: 'completed' });
+    }
+  } finally { await session.dispose(); }
+}, undefined, ['plan', 'build']));
+
+it('answers in OpenCode ACP Plan under a Role that forbids writing and refuses Build', () => withOpenCodeAcpEngine(async engine => {
+  const { vendor } = engine;
+  const session = await openSession({ ...engine, acpSessionModeId: 'plan', workspaceWrites: 'deny' }, 'Review draft',
+    undefined, undefined, undefined, 'yolo');
+  const turn = async (index: number) => {
+    await vi.waitFor(() => expect(vendor.prompts[index]).toMatchObject({ mode: 'plan' }));
+    await expectWorkspaceEdit(session, vendor.askForFileEdit({ path: 'draft.txt', oldText: 'draft', newText: 'revision' }), 'refused');
+    await vendor.finishTurn();
+    expect(await session.outcome()).toMatchObject({ status: 'completed' });
+  };
+  try {
+    await turn(0);
+    await session.chooseMode('build');
+    await session.send('Build it');
+    expect(await session.outcome()).toMatchObject({ status: 'failed' });
+    expect(vendor.prompts).toHaveLength(1);
+    await session.chooseMode('plan');
+    await session.send('Review again');
+    await turn(1);
+  } finally { await session.dispose(); }
+}, undefined, ['build', 'plan']));
 
 it('applies a native mode change between two inputs in a Session', () => withGrokEngine(async engine => {
   const { vendor } = engine;
@@ -424,13 +772,14 @@ it.each([false, true])('opens in Read only while Qwen reports Plan (Plan on reco
   }, undefined, ['default', 'plan']));
 
 it.each([
-  { permission: 'default', recorded: false, reported: 'plan', requests: ['default'] },
-  { permission: 'yolo', recorded: false, reported: 'plan', requests: ['yolo'] },
-  { permission: 'default', recorded: false, reported: 'default', requests: [] },
-  { permission: 'default', recorded: true, reported: 'plan', requests: ['plan'] },
-  { permission: 'yolo', recorded: true, reported: 'plan', requests: ['yolo', 'plan'] },
-  { permission: 'yolo', recorded: true, reported: 'default', requests: ['yolo', 'plan'] },
-] as const)('reopens Qwen reporting $reported with saved $permission (recorded Plan: $recorded)', ({ permission, recorded, reported, requests }) =>
+  { permission: 'default', recorded: false, reported: 'plan', requests: ['default'], leaves: null },
+  { permission: 'yolo', recorded: false, reported: 'plan', requests: ['yolo'], leaves: null },
+  { permission: 'default', recorded: false, reported: 'default', requests: [], leaves: null },
+  { permission: 'default', recorded: true, reported: 'plan', requests: ['plan'], leaves: '' },
+  { permission: 'default', recorded: true, reported: 'plan', requests: ['plan'], leaves: 'default' },
+  { permission: 'yolo', recorded: true, reported: 'plan', requests: ['yolo', 'plan'], leaves: '' },
+  { permission: 'yolo', recorded: true, reported: 'default', requests: ['yolo', 'plan'], leaves: null },
+] as const)('reopens Qwen reporting $reported with saved $permission (recorded Plan: $recorded, left with: $leaves)', ({ permission, recorded, reported, requests, leaves }) =>
   withQwenEngine(async engine => {
     const { vendor } = engine;
     const initial = await openSession(engine, 'Inspect without editing', undefined, undefined, undefined, 'read-only');
@@ -466,6 +815,14 @@ it.each([
       await vendor.finishTurn();
       expect(await session.outcome()).toMatchObject({ status: 'completed' });
 
+      if (leaves !== null) {
+        await session.chooseMode(leaves);
+        await session.send('Edit after leaving Plan', permission);
+        await vi.waitFor(() => expect(vendor.prompts[2]?.mode).toBe(permission));
+        if (permission === 'default') await expectWorkspaceEdit(session, edit(), 'asked');
+        await vendor.finishTurn();
+        expect(await session.outcome()).toMatchObject({ status: 'completed' });
+      }
       if (!recorded && permission === 'yolo') {
         await session.choosePermission('default');
         await session.send('Edit with Default rights', 'default');

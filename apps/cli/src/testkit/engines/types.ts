@@ -1,5 +1,5 @@
 import type { SessionProviderBindingMetadataV1 } from '@happier-dev/protocol';
-import type { AgentCliSessionCommandDeclarationV1, AgentConnectedAccountLaunchContributionV1, AgentRuntime, AgentRuntimeFactory } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentCliSessionCommandDeclarationV1, AgentConnectedAccountLaunchContributionV1, AgentRuntime, AgentRuntimeFactory, AgentSessionOpenRequest } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { AgentExternalSessionsManagedEndpointRead } from '@happier-dev/plugin-sdk/sessions/external';
 import type { PluginServices } from '@happier-dev/plugin-sdk';
 import type { AcpCatalogDefinitionV1 } from '@happier-dev/protocol/acp/catalog/catalogSchemasV1';
@@ -80,6 +80,8 @@ export type SimulatedEngine = Readonly<{
   runtime: AgentRuntime;
   acpSessionModeId?: string;
   workspaceWrites?: 'deny';
+  /** What the daemon decided about the start, such as the backend. A reopened Session goes by it. */
+  runtimeDescriptorV1?: AgentSessionOpenRequest['runtimeDescriptorV1'];
   /** Only the process, transport and storage boundaries the plugin reaches; all else is unavailable. */
   services: { readonly [Service in keyof PluginServices]?: object };
   /** Outstanding relay clients when the fixture already owns a process transport. */

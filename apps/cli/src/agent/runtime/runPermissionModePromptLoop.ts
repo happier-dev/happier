@@ -700,7 +700,7 @@ export async function runPermissionModePromptLoop(opts: {
   );
   const readsOnlyInPlan = () => requiresReadOnlyPlanWorkspace(opts.agentMessageType,
     opts.readConfigurationMetadata ? opts.readConfigurationMetadata() : opts.session.getMetadataSnapshot());
-  const initialReadOnlyPlanWorkspace = readsOnlyInPlan();
+  let openedReadOnlyPlanWorkspace = readsOnlyInPlan();
   let currentRuntimeRestartModeHash: string | null = null;
   let pending: QueuedPermissionModeMessage | null = null;
   let turnInFlight = false;
@@ -1230,15 +1230,15 @@ export async function runPermissionModePromptLoop(opts: {
     }
     // Plan can be chosen just before the message is sent, so read it before deciding what this turn may write.
     if (!refusedPreparation) await ensureFreshSessionSnapshotBeforeTurnBestEffort();
-    const readOnlyPlanWorkspace = readsOnlyInPlan();
+    let readOnlyPlanWorkspace = readsOnlyInPlan();
     // Plan confines the provider without replacing the permission mode admitted for this input.
-    const runtimePermissionMode = readOnlyPlanWorkspace ? 'read-only' : message.mode.permissionMode;
+    let runtimePermissionMode: PermissionMode = readOnlyPlanWorkspace ? 'read-only' : message.mode.permissionMode;
     opts.permissionHandler.setPermissionMode(runtimePermissionMode);
 
-    const runtimeRestartModeHash = readRuntimeRestartModeHash(message.mode, readOnlyPlanWorkspace);
+    let runtimeRestartModeHash = readRuntimeRestartModeHash(message.mode, readOnlyPlanWorkspace);
     // The opening already bound a workspace policy, even before we record the first turn's settings.
     const restartSettingsChanged = currentRuntimeRestartModeHash === null
-      ? readOnlyPlanWorkspace !== initialReadOnlyPlanWorkspace
+      ? readOnlyPlanWorkspace !== openedReadOnlyPlanWorkspace
       : runtimeRestartModeHash !== currentRuntimeRestartModeHash;
     let permissionModeRequiresRestart = false;
     const sessionIsFresh = nextSessionIsFresh;
@@ -1263,7 +1263,8 @@ export async function runPermissionModePromptLoop(opts: {
       }
     }
     const runtimeRestartRequired = !runtimeNeedsBindingRecovery
-      && ((restartSettingsChanged && (wasStarted || currentRuntimeRestartModeHash === null)) || permissionModeRequiresRestart);
+      // An Agent that opened in Plan by itself still needs the confined opening, before its first turn too.
+      && ((restartSettingsChanged && (wasStarted || readOnlyPlanWorkspace !== openedReadOnlyPlanWorkspace)) || permissionModeRequiresRestart);
     // A selected model and permission/settings change share one admitted
     // replacement, after the model owner has admitted the requested target.
     if (runtimeRestartRequired && !refusedPreparation && !readRequestedModelSelection()) {
@@ -1280,6 +1281,7 @@ export async function runPermissionModePromptLoop(opts: {
       }
       if (!refusedPreparation) {
         currentRuntimeRestartModeHash = runtimeRestartModeHash;
+        openedReadOnlyPlanWorkspace = readOnlyPlanWorkspace;
         wasStarted = false;
         nextSessionIsFresh = nextSessionOpenIntent.kind === 'create';
         if (nextSessionIsFresh) lastDeliveredSessionSystemPrompt = null;
@@ -1532,11 +1534,19 @@ export async function runPermissionModePromptLoop(opts: {
             await opts.permissionHandler.reset({ scope: 'agent_restart' });
             try {
               await replaceRuntimeForPrompt({ ...intent, admittedPermissionMode: runtimePermissionMode });
+              if (!readOnlyPlanWorkspace && readsOnlyInPlan()) {
+                // The Agent stayed in Plan. This message still needs the confined opening.
+                readOnlyPlanWorkspace = true;
+                runtimePermissionMode = 'read-only';
+                runtimeRestartModeHash = readRuntimeRestartModeHash(message.mode, readOnlyPlanWorkspace);
+                await replaceRuntimeForPrompt({ ...intent, admittedPermissionMode: runtimePermissionMode });
+              }
             } catch (error) {
               refusedReopen = error;
               throw error;
             }
             currentRuntimeRestartModeHash = runtimeRestartModeHash;
+            openedReadOnlyPlanWorkspace = readOnlyPlanWorkspace;
             runtimePermissionModeApplied = null;
             pendingSessionSystemPromptDelivery = null;
             if (intent.kind === 'create') {

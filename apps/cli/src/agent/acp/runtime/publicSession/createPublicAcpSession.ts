@@ -1097,6 +1097,8 @@ async function createPublicAcpConversationFromAwaitableAdapter(
   let unavailableSavedModel: AgentSessionRuntime['unavailableSavedModel'];
   /** The mode the Agent itself reported on opening: its own default, before any choice made here. */
   let openedModeId: string | null = null;
+  // Taken before the Agent opens, so a choice made meanwhile is newer than what the opening finds.
+  const saveModeOnOpening = executionRunRequest ? undefined : dependencies.modes.prepareObservation?.();
   let backend: AcpBackend;
   const replayBackends = new Set<AcpBackend>();
   const sidechainImports = new Set<Promise<void>>();
@@ -1964,7 +1966,32 @@ async function createPublicAcpConversationFromAwaitableAdapter(
   const readAgentModeId = (configuration: AgentSessionConfigurationSnapshot | null): string | null => {
     if (isRunPermissionModeLocked(configuration)) return null;
     const modeId = resolveSessionAgentModeId(modeDescriptor, configuration?.mode.value, configuration?.permissionIntent.value);
+    // As the backend reads it: `default` names a mode only where the Agent offers one.
+    if (modeId === 'default' && !backend.getReportedModeState()?.availableModes.some(mode => mode.id === modeId)) return null;
     return modeId !== null && approvalLevelModeIds.includes(modeId) ? null : modeId;
+  };
+  /** Where leaving a mode goes. An Agent that opened in Plan goes to its only other mode, or to the one it starts in. */
+  const readReturnModeId = async (configuration: AgentSessionConfigurationSnapshot | null): Promise<string | null> => {
+    const planModeId = modeDescriptor?.planModeId;
+    if (openedModeId === null || openedModeId !== planModeId) return openedModeId;
+    // Only leaving Plan as the latest choice goes where the Agent starts. Changed rights keep to the declared mode.
+    if (planModeEntry && !(configuration && configuration.mode.updatedAtMs > configuration.permissionIntent.updatedAtMs)) {
+      return planModeEntry.restoreFallbackModeId;
+    }
+    const others = backend.getReportedModeState()?.availableModes.filter(mode => mode.id !== planModeId) ?? [];
+    if (others.length === 1) return others[0]!.id;
+    const startModeId = await backend.readNewSessionStart().then(start => start.modeId, error => {
+      logger.debug(`[${dependencies.agentId}] The Agent did not tell the mode it starts in`, error);
+      return null;
+    });
+    // A launch in Plan starts every conversation there.
+    return others.find(mode => mode.id === startModeId)?.id ?? planModeEntry?.restoreFallbackModeId ?? planModeId;
+  };
+  /** The person left Plan, but the Agent is still in it: Plan is the choice again unless a newer one was saved. */
+  const recordKeptPlan = (planModeId: string, saveMode: typeof saveModeOnOpening): void => {
+    if (!saveMode) return;
+    backendMessageProjectionTail = backendMessageProjectionTail.then(() => saveMode({ modeId: planModeId, observedAt: Date.now() }))
+      .catch(error => logger.warnLocalFile('[ACP] Failed to save that the Agent is still in Plan', error));
   };
   const workflowDefaultMode = options.resolveSessionModeIds
     ? options.initialSessionModeId
@@ -2813,6 +2840,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
       initial?: boolean;
       signal?: AbortSignal;
       admittedInputMode?: string;
+      saveMode?: typeof saveModeOnOpening;
     }>,
   ): Promise<AgentSessionConfigurationResult> => {
     const changed: string[] = [];
@@ -2869,7 +2897,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
       };
     }
     if (!applyOptions?.initial && (
-      (modeChanged && update.mode.value === null && !permissionMapping && !workflowDefaultMode)
+      (modeChanged && update.mode.value === null && !permissionMapping && !workflowDefaultMode && previousAgentModeId === null)
       || (modelChanged && update.model.value === null)
       || changedOptions.some(([, value]) => value.value === null)
     )) {
@@ -2953,10 +2981,12 @@ async function createPublicAcpConversationFromAwaitableAdapter(
         // At an opening that is needed only where the Agent can still be in an earlier permission's Plan.
         const restoresOpenedMode = !applyOptions?.initial
           || (planModeEntry !== undefined && (permissionOnlyPlan || backend.hasAdoptedAgent()));
-        const nextMode = (selection === null || leavesAgentMode) && restoresOpenedMode ? mappedMode ?? openedModeId : mappedMode;
+        const nextMode = (selection === null || leavesAgentMode) && restoresOpenedMode
+          ? mappedMode ?? await readReturnModeId(nextConfiguration) : mappedMode;
         if (typeof nextMode === 'string' && nextMode.trim().length > 0
           && !(defaultCandidates && nextMode === advertisedModes?.currentModeId)) {
           await applyMode(nextMode, nextMode === mappedMode && nextMode === modeDescriptor?.planModeId);
+          if (modeChanged && nextMode !== mappedMode && nextMode === modeDescriptor?.planModeId) recordKeptPlan(nextMode, applyOptions?.saveMode);
         }
       }
       if (modeChanged) changed.push('mode');
@@ -3662,6 +3692,8 @@ async function createPublicAcpConversationFromAwaitableAdapter(
       configurationRequest: AgentSessionConfigurationUpdate,
       updateOptions?: Readonly<{ signal?: AbortSignal }>,
     ): Promise<AgentSessionConfigurationResult> {
+      // Taken before waiting for earlier updates or the Agent, so a choice made meanwhile is newer.
+      const saveMode = executionRunRequest ? undefined : dependencies.modes.prepareObservation?.();
       const applyUpdate = async (): Promise<AgentSessionConfigurationResult> => {
         if (backend.isDrainingExitedHolder() || disposed || runtimeEnded || dependencies.signal.aborted || !dependencies.isCurrent()) {
           return {
@@ -3695,7 +3727,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
         const result = await applyConfigurationControls(
           update,
           currentConfiguration,
-          { signal: updateOptions?.signal },
+          { signal: updateOptions?.signal, saveMode },
         );
         if (result.status !== 'applied') return result;
         currentConfiguration = mergeConfigurationSnapshot(currentConfiguration, update);
@@ -3971,21 +4003,30 @@ async function createPublicAcpConversationFromAwaitableAdapter(
       }
     }
     // An exited Agent has no live controls to update before its held events drain.
-    const openedModes = backend.getSessionModeState();
-    openedModeId = openedModes?.currentModeId ?? null;
-    if (planModeEntry && openedModeId === planModeEntry.modeId && readAgentModeId(initialConfiguration) === null) {
-      // The native open response cannot distinguish an accepted permission mapping from a new workflow entry.
-      // A Plan that was never recorded counts as a permission's, also when that permission has changed since.
-      // Classify before the catalog opens, including when a held prompt already owns the native mode.
-      permissionOnlyPlan = true;
-      openedModeId = planModeEntry.restoreFallbackModeId;
+    openedModeId = backend.getReportedModeState()?.currentModeId ?? null;
+    // A reopened conversation reports the mode of its last message, also when the person has left Plan since.
+    if (openedModeId !== null && openedModeId === modeDescriptor?.planModeId) {
+      const chosenMode = initialConfiguration?.mode;
+      if (planModeEntry) {
+        // The native open response cannot distinguish an accepted permission mapping from a new workflow entry.
+        // A Plan that was never recorded counts as a permission's, also when that permission has changed since.
+        // Classify before the catalog opens, including when a held prompt already owns the native mode.
+        if (readAgentModeId(initialConfiguration) === null) permissionOnlyPlan = true;
+      } else if (chosenMode && chosenMode.updatedAtMs > 0 && readAgentModeId(initialConfiguration) === null && !backend.isDrainingExitedHolder()
+        && !resolvePermissionMode(permissionMapping?.[initialConfiguration?.permissionIntent.value ?? 'default'], backend.getSessionModeState())) {
+        // The person left Plan while the conversation was closed, and the permission names no mode of its own.
+        const planModeId = openedModeId;
+        const returnModeId = await readReturnModeId(initialConfiguration);
+        if (returnModeId === null || returnModeId === planModeId) recordKeptPlan(planModeId, saveModeOnOpening);
+        else await backend.setSessionMode(opened.sessionId, returnModeId);
+      }
     }
     const openedModelId = readOpenedModelOption()?.currentValue ?? backend.getSessionModelState()?.currentModelId;
     if (initialConfiguration) initialConfiguration = leaveDefaultModelToAgent(initialConfiguration);
     if (request.kind !== 'create' && !request.providerBinding && !initialConfiguration?.model.value
       && openedModelId && options.definition?.isProviderBindingModel?.(openedModelId) && !backend.isDrainingExitedHolder()) {
       const ownModelId = options.definition.readNewConversationModelId?.(backend.getAgentInitializationMetadata())
-        ?? await backend.readNewSessionModelId();
+        ?? (await backend.readNewSessionStart()).modelId;
       if (!ownModelId) {
         const code = 'agent_own_model_unavailable';
         throw new PluginError({ code, retryable: false, effectAttempted: false,
@@ -3998,7 +4039,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
       const result = await applyConfigurationControls(
         initialConfiguration,
         null,
-        { initial: true, signal: dependencies.signal },
+        { initial: true, signal: dependencies.signal, saveMode: saveModeOnOpening },
       );
       if (result.status !== 'applied') {
         const failure = 'diagnostic' in result

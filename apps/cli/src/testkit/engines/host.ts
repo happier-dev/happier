@@ -467,6 +467,12 @@ type EngineSessionConversation = EngineConversation & {
   readActiveTurnAdmissionWitness(): AgentInvocationTurnAdmissionWitness | null;
 };
 
+/** The start's own decision, such as the backend, which a reopened Session goes by. */
+function withRuntimeDescriptor<Binding extends ReturnType<typeof buildPluginSessionBindingInput>>(engine: SimulatedEngine, binding: Binding) {
+  return engine.runtimeDescriptorV1
+    ? { ...binding, bootstrap: { ...binding.bootstrap, runtimeDescriptorV1: engine.runtimeDescriptorV1 } } : binding;
+}
+
 /** The ordinary Session path: authored declaration, real plugin runtime, the host's Session owner, message queue and turn loop. Without a text it only opens, as for a turn that goes on. */
 export async function openSession(
   engine: SimulatedEngine & {
@@ -676,7 +682,7 @@ export async function openSession(
     runtime: engine.runtime, agent, backend, lease: { ...createLease(agent.id), pluginId },
     authorizeNewTurn,
     createInvocationServices: services(engine), createSessionHostServiceOwners: () => ({ ...createSessionHostServiceOwners(), ...engine.sessionOwners }),
-    sessionInput: buildPluginSessionBindingInput({
+    sessionInput: withRuntimeDescriptor(engine, buildPluginSessionBindingInput({
       credentials, directory: engine.cwd,
       backendTarget: configured?.agentTarget ?? { kind: 'backend', backendId: agent.id }, ...(configured ? { runtimeDescriptorV1: configured.runtimeDescriptorV1 } : {}), modelId: engine.model, permissionMode,
       ...(bound?.runtimeBindingBasis && bound.model ? { modelSelection: { v: 1, updatedAt: 1, ref: {
@@ -688,7 +694,7 @@ export async function openSession(
       ...(teamBinding ? { teamCredentialBindings: [teamBinding], allowAttachedTeamCredentialBinding: true } : {}),
       nativeArgs: engine.nativeArgs,
       environmentVariables: { ...nativeHome, ...engine.env, ...(engine.launchSecret ? { [engine.launchSecret.name]: engine.launchSecret.value } : {}) },
-    }),
+    })),
   });
   const previousGet = axios.get;
   const previousGetImplementation = vi.isMockFunction(previousGet) ? previousGet.getMockImplementation() : undefined;

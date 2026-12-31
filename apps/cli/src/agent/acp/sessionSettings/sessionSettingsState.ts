@@ -121,6 +121,15 @@ export function isSessionModeConfigOption(option: Readonly<{ id: string; name: s
   return [option.id, option.name, option.category].some(value => value?.trim().toLowerCase() === 'mode');
 }
 
+/** The modes of an Agent that reports them only as a configuration option. */
+export function readSessionModeStateFromConfigOptions(options: ReadonlyArray<SessionConfigOption> | null): SessionModeState | null {
+  const option = options?.find(isSessionModeConfigOption);
+  const choices = option?.options ?? option?.groups?.flatMap(group => group.options);
+  return option && choices?.length
+    ? { currentModeId: option.currentValue, availableModes: choices.map(choice => ({ id: choice.value, name: choice.name })) }
+    : null;
+}
+
 export function normalizeSessionConfigOptions(
   raw: ReadonlyArray<unknown>,
   disableModeControls = false,
