@@ -517,6 +517,12 @@ export function resolveWorkflowStepResultContractV1(
     : step.result;
 }
 
+/** A single workspace-root file declared before the Run is admitted. */
+export const WorkflowStepReportFileV1Schema = lazyZodSchema(() => z.strictObject({
+  name: z.string().check(z.regex(/^(?!\.{1,2}$)[^\x00-\x1f\x7f/\\:]+$/u)),
+  mimeType: z.string().check(z.regex(/^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+$/iu)),
+}));
+
 const workflowStepFields = lazyZodSchema(() => z.strictObject({
   kind: z.literal('step'),
   id: WorkflowBlockIdSchema,
@@ -535,6 +541,7 @@ const workflowStepFields = lazyZodSchema(() => z.strictObject({
   reviewVerification: z.optional(WorkflowAuthoredResultReferenceSchema),
   execution: z.optional(WorkflowStepSelectionV1Schema),
   input: z._default(z.array(WorkflowValueReferenceSchema), []),
+  reportFile: z.optional(WorkflowStepReportFileV1Schema),
   /** Previous results carrying Artifact images, separate from the prompt text. */
   imageInputs: z.optional(z.array(WorkflowAuthoredResultReferenceSchema)),
   /** Publish this leaf as a reply to the exact producer's committed Discussion result. */

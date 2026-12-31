@@ -17,12 +17,15 @@ import {
 } from './workflowStoredContentV1.js';
 
 type FilmMigration = NonNullable<AccountEncryptionMigrateWorkflowRunDirective['invocations'][number]['film']>;
+export type WorkflowRunFileConversionSourceV1 =
+  | Readonly<{ reference: BinaryBlobReferenceV1; fileId?: never }>
+  | Readonly<{ reference?: never; fileId: string }>;
+
 export type StageWorkflowRunFilmConversionV1 = (input: Readonly<{
   runId: string;
-  reference: BinaryBlobReferenceV1;
   source: WorkflowRunDataKeyV1;
   target: WorkflowRunDataKeyV1;
-}>) => Promise<Omit<NonNullable<FilmMigration['file']>, 'fileId'>>;
+}> & WorkflowRunFileConversionSourceV1) => Promise<Omit<NonNullable<FilmMigration['file']>, 'fileId'>>;
 
 /** Stages all current private Run rows under one replacement key in the active V4 directive. */
 export async function convertWorkflowRunAccountEncryptionV1(params: Readonly<{
@@ -147,12 +150,20 @@ export async function convertWorkflowRunAccountEncryptionV1(params: Readonly<{
         sealWorkflowInvocationFilmStoredEnvelopeV1({ ...sealMode, binding: filmBinding, film: content })),
         ...(file ? { file } : {}) };
     }
+    let reportFile: AccountEncryptionMigrateWorkflowRunDirective['invocations'][number]['reportFile'];
+    if (row.reportFile) {
+      if (!params.stageFilm) throw unavailable();
+      reportFile = { fileId: row.reportFile, ...await params.stageFilm({
+        runId: binding.runId, fileId: row.reportFile, source: openMode, target: prepared.runCrypto,
+      }) };
+    }
     invocations.push({ id: index.id, expectedContentRevision: index.contentRevision, sourceContentEnvelope: row.contentEnvelope,
       contentEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
         ...sealMode, binding: rowBinding, progress,
       })),
       ...(destinationEnvelopes?.length ? { destinationEnvelopes } : {}),
-      ...(film ? { film } : {}) });
+      ...(film ? { film } : {}),
+      ...(reportFile ? { reportFile } : {}) });
   }
   return { resultEnvelope, workflow: AccountEncryptionMigrateWorkflowRunDirectiveSchema.parse({
     sourceAcceptedSnapshotEnvelope: source.acceptedSnapshotEnvelope, acceptedSnapshotEnvelope,

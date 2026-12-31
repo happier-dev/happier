@@ -1722,8 +1722,12 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
     delete value.context.selectedSessionId;
     const reportOnly = onlySchedules && destinations !== undefined && isReportOnlyWorkflowV1(destinations);
     if (!sameStrictJsonValue(placement, scope.project, { omitUndefinedObjectMembers: true })) {
-      if (!placement || !reportOnly || placement.sessionPlacement?.kind === 'preset'
-        || placement.machineId === undefined || placement.machineId === scope.project.machineId) {
+      const presetReport = placement?.sessionPlacement?.kind === 'preset' && reportOnly
+        && value.target.kind === 'inline' && prepared.definition?.blocks.length === 1
+        && prepared.definition.blocks[0]?.kind === 'step' && prepared.definition.blocks[0].reportFile !== undefined
+        && await deps.readAccountMode?.() === 'plain';
+      if (!presetReport && (!placement || !reportOnly || placement.sessionPlacement?.kind === 'preset'
+        || placement.machineId === undefined || placement.machineId === scope.project.machineId)) {
         refuseInput('session_trigger_project_mismatch');
       }
     }

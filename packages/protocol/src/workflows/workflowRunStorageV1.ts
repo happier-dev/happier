@@ -13,6 +13,8 @@ import { AgentPermissionIntentV1Schema } from '../runtime/permissionIntentV1.js'
 import { SessionInputEnqueueResultV1Schema } from '../sessions/messages/sessionInputAdmission.js';
 import { RepositoryWorkflowLookupKeyV1Schema, WorkflowInvocationRecordIdSchema, WorkflowRunIdV1Schema } from './workflowIdsV1.js';
 import { BinaryBlobContentKindV1Schema } from '../storage/binaryBlobV1.js';
+import { deriveAccountPrivateArtifactCreateIdentityV1 } from '../artifacts/idScope.js';
+import type { WorkflowInvocationReportStoredBindingV1 } from './workflowStoredContentV1.js';
 import { deriveWorkflowReplacementId } from './workflowInvocationIdentityV1.js';
 
 export const WorkflowRunOnStopV1Schema = lazyZodSchema(() => z.strictObject({
@@ -55,9 +57,13 @@ export const WorkflowRunFileUploadSegmentV1Schema = lazyZodSchema(() => z.strict
   storedSizeBytes: z.number().check(z.int(), z.nonnegative()),
 }));
 
-export const WorkflowRunFilmUploadV1Schema = lazyZodSchema(() => z.strictObject({
+const invocationFileClaimV1 = () => ({
   publisherMachineId: z.string().check(z.minLength(1)),
   parentAttempt: z.number().check(z.int(), z.nonnegative()),
+});
+
+export const WorkflowRunFilmUploadV1Schema = lazyZodSchema(() => z.strictObject({
+  ...invocationFileClaimV1(),
   filmEnvelope: z.string().check(z.minLength(1)),
   previousEnvelope: z.optional(z.string()),
   file: z.optional(z.strictObject({
@@ -66,6 +72,39 @@ export const WorkflowRunFilmUploadV1Schema = lazyZodSchema(() => z.strictObject(
   })),
 }));
 export type WorkflowRunFilmUploadV1 = z.infer<typeof WorkflowRunFilmUploadV1Schema>;
+
+export const WorkflowRunReportUploadV1Schema = lazyZodSchema(() => z.strictObject({
+  purpose: z.literal('invocation_report'),
+  ...invocationFileClaimV1(),
+  storedSizeBytes: WorkflowRunFileUploadSegmentV1Schema.shape.storedSizeBytes,
+}));
+export type WorkflowRunReportUploadV1 = z.infer<typeof WorkflowRunReportUploadV1Schema>;
+
+export const WorkflowRunInvocationFileUploadV1Schema = lazyZodSchema(() => z.union([
+  WorkflowRunFilmUploadV1Schema, WorkflowRunReportUploadV1Schema,
+]));
+
+const WORKFLOW_RUN_REPORT_FILE_ID_PREFIX = 'report-';
+
+export function workflowRunReportFileIdV1(accountId: string, runId: string, invocationId: string): string {
+  const binding: WorkflowInvocationReportStoredBindingV1 = { v: 1, purpose: 'invocation_report', accountId, runId, recordId: invocationId };
+  return `${WORKFLOW_RUN_REPORT_FILE_ID_PREFIX}${deriveWorkflowReplacementId([binding.purpose, binding.accountId, binding.runId, binding.recordId])}`;
+}
+
+export function workflowRunReportArtifactIdentityV1(accountId: string, runId: string, invocationId: string) {
+  return deriveAccountPrivateArtifactCreateIdentityV1(accountId, JSON.stringify(['invocation_report', runId, invocationId]), null);
+}
+
+export const WorkflowRunReportFileIdV1Schema = z.string().check(z.regex(/^report-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/));
+
+export const WorkflowRunReportOutcomeV1Schema = lazyZodSchema(() => z.discriminatedUnion('status', [
+  z.strictObject({ status: z.literal('posted'), artifactId: z.uuid() }),
+  z.strictObject({ status: z.literal('kept'), fileId: WorkflowRunReportFileIdV1Schema, reason: z.enum([
+    'report_origin_unavailable', 'report_publication_unavailable',
+  ]) }),
+  z.strictObject({ status: z.literal('discarded'), reason: z.literal('report_account_encryption_changed') }),
+]));
+export type WorkflowRunReportOutcomeV1 = z.infer<typeof WorkflowRunReportOutcomeV1Schema>;
 
 export const WorkflowObservationDigestSchema = lazyZodSchema(() => z.string().check(z.regex(/^[A-Za-z0-9_-]{43}$/)));
 

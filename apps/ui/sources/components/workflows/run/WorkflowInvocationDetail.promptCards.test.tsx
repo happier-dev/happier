@@ -448,6 +448,20 @@ describe('WorkflowInvocationDetail canonical request cards', () => {
         expect(screen.getTextContent()).toContain('workflows.recovery.answerCameTooLate');
         expect(screen.getTextContent()).not.toContain(recorded);
     });
+    it.each([
+        { outcome: { status: 'kept', fileId: 'report-a0b1c2d3-1234-5123-9123-123456789012', reason: 'report_origin_unavailable' },
+            message: 'sessionWork.cameBack.notKept.notListed' },
+        { outcome: { status: 'discarded', reason: 'report_account_encryption_changed' },
+            message: 'sessionWork.cameBack.notKept.locked' },
+    ] as const)('shows the report disposition reopened from Run progress ($outcome.status)', async ({ outcome, message }) => {
+        const progress = { kind: 'happier.workflow-progress.v1', blockKind: 'step',
+            invocationPath: { blockId: 'report', scope: [] }, attempt: '0', logicalInvocationRecordId: 'report',
+            result: 'The report step finished.', reportOutcome: outcome } as const;
+        const screen = await renderDetail({ progress, lifecycle: 'completed' });
+        const content = screen.getTextContent();
+        expect(content).toContain('The report step finished.');
+        expect(content).toContain(message);
+    });
     it('shows what a Review step used', async () => {
         const progress: WorkflowProgressEnvelopeV1 = { kind: 'happier.workflow-progress.v1', blockKind: 'action',
             invocationPath: { blockId: 'review', scope: [] }, attempt: '0', logicalInvocationRecordId: 'review',

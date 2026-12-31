@@ -3,7 +3,8 @@ import { iterateBinaryUploadFrameV1 } from '@happier-dev/transfers';
 import axios from '@/api/client/credentialAxios';
 import { PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } from '@happier-dev/protocol/plugins/installations/manifests';
 import { bindWorkflowRunFilmHttpPathV1, supportsWorkflowRunFilmV1, supportsWorkflowRunOnStopV1, WORKFLOW_RUN_FILM_CAPABILITY_HTTP_PATH, WORKFLOW_RUN_FILM_CONTENT_TYPE_V1, WorkflowRunFilmUploadV1Schema,
-  type WorkflowRunFilmUploadV1, isWorkflowRunExecutorStorageOperationV1, PRESSED_WORKFLOW_RUN_HEADER_V1, WORKFLOW_RUN_ON_STOP_HTTP_PROJECTION_V1, WORKFLOW_RUN_STORAGE_HTTP_PATH } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
+  type WorkflowRunFilmUploadV1, WorkflowRunReportUploadV1Schema, WorkflowRunReportOutcomeV1Schema, type WorkflowRunReportOutcomeV1,
+  type WorkflowRunReportUploadV1, isWorkflowRunExecutorStorageOperationV1, PRESSED_WORKFLOW_RUN_HEADER_V1, WORKFLOW_RUN_ON_STOP_HTTP_PROJECTION_V1, WORKFLOW_RUN_STORAGE_HTTP_PATH } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { WorkflowRunHomeOriginResponseV1Schema, type WorkflowRunHomeOriginCancelV1, type WorkflowRunHomeOriginInputV1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import type { WorkflowRunStorageOperation } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 export type { WorkflowRunStorageOperation } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
@@ -239,6 +240,31 @@ export function createWorkflowRunStorageClient(params: Readonly<{
   };
   const supportsTestFilms = async (signal?: AbortSignal): Promise<boolean> =>
     supportsWorkflowRunFilmV1(await readStorageCapabilities(readBaseUrl(), signal));
+  type FileTarget = Readonly<{ runId: string; invocationId: string }>;
+  const publisherMachineId = params.machineId ?? restrictedMachineId;
+  const writeInvocationFile = async (target: FileTarget, body: WorkflowRunFilmUploadV1 | WorkflowRunReportUploadV1,
+    bytes?: Uint8Array, signal?: AbortSignal): Promise<unknown> => {
+    const path = bindWorkflowRunFilmHttpPathV1(target.runId, target.invocationId);
+    const [publisherHeader, authorizationHeaders] = await Promise.all([
+      createPublisherHeader({ method: 'POST', path, body }),
+      params.resolveAuthorizationHeaders
+        ? params.resolveAuthorizationHeaders({ method: 'POST', path, body })
+        : { Authorization: `Bearer ${params.token}` },
+    ]);
+    if (!publisherHeader || !authorizationHeaders) throw Object.assign(new Error('storage_unavailable'), { code: 'storage_unavailable' });
+    const frame = Readable.from(iterateBinaryUploadFrameV1(body, bytes ? [{ bytes, storedSizeBytes: bytes.byteLength }] : []));
+    const response = await axios.post<unknown>(`${readBaseUrl()}${path}`, frame, {
+      timeout: 0, ...(signal ? { signal } : {}),
+      headers: {
+        ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
+        ...authorizationHeaders,
+        'Content-Type': WORKFLOW_RUN_FILM_CONTENT_TYPE_V1,
+        ...(params.pressedRunId === target.runId ? { [PRESSED_WORKFLOW_RUN_HEADER_V1]: target.runId } : {}),
+        [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: publisherHeader,
+      },
+    });
+    return response.data;
+  };
   const client = {
     supportsTestFilms,
     async writeFilm(
@@ -247,38 +273,30 @@ export function createWorkflowRunStorageClient(params: Readonly<{
       bytes?: Uint8Array,
       signal?: AbortSignal,
     ): Promise<'saved' | 'unsupported' | 'quota_exceeded' | 'storage_unavailable'> {
-      const publisherMachineId = params.machineId ?? restrictedMachineId;
       if (!publisherMachineId) return 'storage_unavailable';
-      const path = bindWorkflowRunFilmHttpPathV1(target.runId, target.invocationId);
-      const url = `${readBaseUrl()}${path}`;
-      const options = { timeout: 0, ...(signal ? { signal } : {}) };
       try {
         if (!await supportsTestFilms(signal)) return 'unsupported';
         const body = WorkflowRunFilmUploadV1Schema.parse({ ...receipt, publisherMachineId });
-        const [publisherHeader, authorizationHeaders] = await Promise.all([
-          createPublisherHeader({ method: 'POST', path, body }),
-          params.resolveAuthorizationHeaders
-            ? params.resolveAuthorizationHeaders({ method: 'POST', path, body })
-            : { Authorization: `Bearer ${params.token}` },
-        ]);
-        if (!publisherHeader || !authorizationHeaders) return 'storage_unavailable';
-        const frame = Readable.from(iterateBinaryUploadFrameV1(body, bytes ? [{ bytes, storedSizeBytes: bytes.byteLength }] : []));
-        const response = await axios.post<{ saved?: unknown }>(url, frame, {
-          ...options,
-          headers: {
-            ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
-            ...authorizationHeaders,
-            'Content-Type': WORKFLOW_RUN_FILM_CONTENT_TYPE_V1,
-            ...(params.pressedRunId === target.runId ? { [PRESSED_WORKFLOW_RUN_HEADER_V1]: target.runId } : {}),
-            [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: publisherHeader,
-          },
-        });
-        return response.data?.saved === true ? 'saved' : 'storage_unavailable';
+        const response = await writeInvocationFile(target, body, bytes, signal);
+        return typeof response === 'object' && response !== null && 'saved' in response && response.saved === true ? 'saved' : 'storage_unavailable';
       } catch (error) {
         if (readAxiosResponseErrorCode(error) === 'quota_exceeded') return 'quota_exceeded';
         if (typeof error === 'object' && error !== null && 'response' in error
           && (error.response as { status?: number } | undefined)?.status === 404) return 'unsupported';
         return 'storage_unavailable';
+      }
+    },
+    async writeReport(target: FileTarget, parentAttempt: number, bytes: Uint8Array, signal?: AbortSignal):
+      Promise<WorkflowRunReportOutcomeV1> {
+      try {
+        const body = WorkflowRunReportUploadV1Schema.parse({
+          purpose: 'invocation_report', publisherMachineId, parentAttempt, storedSizeBytes: bytes.byteLength,
+        });
+        return WorkflowRunReportOutcomeV1Schema.parse(await writeInvocationFile(target, body, bytes, signal));
+      } catch (error) {
+        signal?.throwIfAborted();
+        const code = readAxiosResponseErrorCode(error) ?? readActionErrorCodeV1(error) ?? 'storage_unavailable';
+        throw Object.assign(new Error(code, { cause: error }), { code });
       }
     },
     observeChanges: (

@@ -87,6 +87,14 @@ const WorkflowResultRecipientStoredBindingV1Schema = lazyZodSchema(() => z.stric
 }));
 type WorkflowResultRecipientStoredBindingV1 = z.infer<typeof WorkflowResultRecipientStoredBindingV1Schema>;
 
+/** The private report bytes use a different custody address from invocation film envelopes. */
+export const WorkflowInvocationReportStoredBindingV1Schema = lazyZodSchema(() => z.strictObject({
+  ...WorkflowStoredBindingBaseV1Schema.shape,
+  purpose: z.literal('invocation_report'),
+  recordId: WorkflowInvocationRecordIdSchema,
+}));
+export type WorkflowInvocationReportStoredBindingV1 = z.infer<typeof WorkflowInvocationReportStoredBindingV1Schema>;
+
 export const WorkflowStoredContentBindingV1Schema = lazyZodSchema(() => z.discriminatedUnion('purpose', [
   WorkflowAcceptedSnapshotStoredBindingV1Schema,
   WorkflowDisplaySummaryStoredBindingV1Schema,

@@ -20,6 +20,8 @@ import { keepReportFiles, reportHasFilesToKeep } from '@/session/services/keepRe
 import { logger } from '@/ui/logger';
 import { resolveWorkflowAuthorizedSession } from './authorizedSession';
 import type { WorkflowAcceptedOriginV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
+import type { WorkflowRunReportOutcomeV1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
+import { readArtifactWorkspaceFile } from '@/session/actions/publishArtifactFromWorkspaceFile';
 import type { WorkflowStep } from '@happier-dev/protocol/workflows/workflowV1';
 import { isWorkflowJsonObject, type WorkflowJsonValue } from './workflowValues';
 import type { WorkflowFinalResultV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
@@ -38,6 +40,7 @@ type StepReportInput = ReportInput & Readonly<{
   sessionId?: string;
   directory?: string;
   origin?: WorkflowAcceptedOriginV1;
+  recordReportOutcome?: (outcome: WorkflowRunReportOutcomeV1) => void;
 }>;
 
 type Publication = Pick<Parameters<typeof keepReportFiles>[0], 'publish' | 'recordReturn' | 'projectKey'>;
@@ -54,7 +57,7 @@ const requesterAccountMismatch = 'workflow_report_requester_account_mismatch';
 
 /** Why files weren't kept, for one file and for several that share the reason. */
 const notKept = {
-  noSession: { one: 'Not kept.', several: 'Not kept' },
+  generic: { one: 'Not kept.', several: 'Not kept' },
   missing: { one: 'Not kept. The file wasn’t there.', several: 'Not kept. The files weren’t there' },
   outside: { one: 'Not kept. It isn’t in this step’s folder.', several: 'Not kept. They aren’t in this step’s folder' },
   otherRequester: { one: 'Not kept. Somebody else asked for this.', several: 'Not kept. Somebody else asked for these' },
@@ -68,7 +71,7 @@ type NotKept = typeof notKept[keyof typeof notKept];
 
 function notKeptReason(code?: string): NotKept {
   switch (code) {
-    case 'session_required': return notKept.noSession;
+    case 'session_required': return notKept.generic;
     case 'ENOENT': return notKept.missing;
     case 'artifact_source_forbidden': return notKept.outside;
     case requesterAccountMismatch: return notKept.otherRequester;
@@ -222,15 +225,48 @@ export function createWorkflowFinalActionReportSettlement(params: PublicationAcc
   };
 }
 
-export function createWorkflowStepReportPreparation(openPublication: OpenPublication): PrepareWorkflowStepReport {
-  return ({ step, result, runId, recordId, sessionId, directory, origin, signal }) => {
-    if (!sessionId || step.decisionMode !== undefined || step.result.kind !== 'text') return { result };
+type KeepDeclaredStepReport = (input: StepReportInput, summary: string) => Promise<string>;
+
+export function createDeclaredWorkflowStepReportPublication(input: Readonly<{
+  machineId: string;
+  publish: (target: Readonly<{ runId: string; invocationId: string }>, bytes: Uint8Array, signal?: AbortSignal) =>
+    Promise<WorkflowRunReportOutcomeV1>;
+}>): KeepDeclaredStepReport {
+  return async ({ step, runId, recordId, directory, signal, recordReportOutcome }, summary) => {
+    if (!step.reportFile || !directory) return summary;
+    const { name, mimeType } = step.reportFile;
+    let disposition: string;
+    try {
+      const file = await readArtifactWorkspaceFile({
+        caller: { machineId: input.machineId, directory, rootPath: directory },
+        path: name, mime: mimeType, signal,
+      });
+      const outcome = await input.publish({ runId, invocationId: recordId }, file.bytes, signal);
+      recordReportOutcome?.(outcome);
+      disposition = outcome.status === 'posted' ? name
+        : outcome.status === 'kept' ? `${name}: It couldn’t be added to the results.` : `${name}: ${notKept.generic.one}`;
+    } catch (error) {
+      signal?.throwIfAborted();
+      disposition = `${name} (${readActionErrorCodeV1(error) ?? 'storage_unavailable'})`;
+    }
+    return [summary, disposition].filter(Boolean).join('\n\n');
+  };
+}
+
+export function createWorkflowStepReportPreparation(openPublication: OpenPublication, keepDeclaredReport?: KeepDeclaredStepReport): PrepareWorkflowStepReport {
+  return ({ step, result, runId, recordId, sessionId, directory, origin, signal, recordReportOutcome }) => {
+    if (step.decisionMode !== undefined || step.result.kind !== 'text') return { result };
     const { value, consumedImageCount } = readWorkflowStepResult(step, result);
     if (typeof value !== 'string') return { result };
     const answer = readWorkerReportTextV1(value);
-    if (answer === null) return { result };
-
     const storeText = (text: string) => storeWorkflowStepResult(step, text, consumedImageCount);
+    if (step.reportFile) {
+      if (!keepDeclaredReport) return { result };
+      const summary = answer && 'report' in answer ? answer.report.summary : value;
+      return { storeText, wait: () => keepDeclaredReport({ step, result, runId, recordId, sessionId, directory, origin, signal,
+        recordReportOutcome }, summary) };
+    }
+    if (!sessionId || !answer) return { result };
     if ('rejected' in answer) {
       const text = renderIncompleteReport(answer.rejected);
       return { result: text === undefined ? result : storeText(text) };
@@ -247,8 +283,8 @@ export function createWorkflowStepReportPreparation(openPublication: OpenPublica
   };
 }
 
-export function createWorkflowStepReportSettlement(openPublication: OpenPublication) {
-  const prepare = createWorkflowStepReportPreparation(openPublication);
+export function createWorkflowStepReportSettlement(openPublication: OpenPublication, keepDeclaredReport?: KeepDeclaredStepReport) {
+  const prepare = createWorkflowStepReportPreparation(openPublication, keepDeclaredReport);
   return async (input: StepReportInput): Promise<WorkflowJsonValue> => {
     const report = prepare(input);
     return 'wait' in report ? report.storeText(await report.wait()) : report.result;

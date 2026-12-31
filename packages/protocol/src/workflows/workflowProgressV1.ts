@@ -21,7 +21,7 @@ import { WorkflowMetricPeriodV1Schema } from './workflowMetricSeriesV1.js';
 import { WorkflowMetricNoticeCopyV1Schema, WorkflowMetricNoticeCurveV1Schema } from './workflowMetricAnomalyV1.js';
 import { WorkflowAddressedListReadingV1Schema, WorkflowAddressedReadingV1Schema, WorkflowCheckReadingV1Schema } from './workflowReadingV1.js';
 import { WorkflowTargetUnavailableReasonV1Schema } from './workflowTargetUnavailableReasonV1.js';
-import { WorkflowPaidWorkObservationV1Schema } from './workflowRunStorageV1.js';
+import { WorkflowPaidWorkObservationV1Schema, WorkflowRunReportOutcomeV1Schema } from './workflowRunStorageV1.js';
 import { WorkflowDocumentParseFailureV1Schema } from './workflowDocumentSchemasV1.js';
 import { settlePublishedWorkflowStepImageReceipt } from './workflowResultFieldsV1.js';
 import { WorkflowSkippedReasonV1Schema } from './workflowSkippedReasonV1.js';
@@ -902,6 +902,7 @@ export const WorkflowProgressEnvelopeV1Schema = lazyZodSchema(() => z.strictObje
   reading: z.optional(WorkflowAddressedReadingV1Schema),
   /** Original admitted Session input outcome; selected/reviewed result text stays independent. */
   replyOutcome: z.optional(SessionMessageReplyOutcomeV1Schema),
+  reportOutcome: z.optional(WorkflowRunReportOutcomeV1Schema),
   review: z.optional(WorkflowReviewV1Schema),
   /** Private metadata captured from the accepted Workflow wait leaf. */
   wait: z.optional(WorkflowWaitMetadataV1Schema),
@@ -1216,6 +1217,7 @@ export const WorkflowInvocationFactV1Schema = lazyZodSchema(() => z.strictObject
   result: zMini.optional(StrictJsonValueSchema),
   observedStepImageCount: z.optional(z.number().check(z.int(), z.nonnegative())),
   replyOutcome: z.optional(SessionMessageReplyOutcomeV1Schema),
+  reportOutcome: z.optional(WorkflowRunReportOutcomeV1Schema),
   resultContract: zMini.optional(StrictJsonValueSchema),
   usage: z.optional(WorkflowUsageV1Schema),
   interaction: zMini.optional(StrictJsonValueSchema),

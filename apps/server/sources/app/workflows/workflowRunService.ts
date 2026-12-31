@@ -4353,7 +4353,7 @@ export async function listWorkflowRunInvocations(params: PageOptions & Readonly<
 }
 
 /** One greatest-attempt query shared by current detail and exact member lists. */
-async function readCurrentWorkflowRunInvocationRowInTx(tx: Tx, params: Readonly<{
+export async function readCurrentWorkflowRunInvocationRowInTx(tx: Tx, params: Readonly<{
     runId: string; parentRecordId: string | null; memberOrdinal: bigint;
 }>): Promise<InvocationRow | null> {
     return await tx.workflowRunInvocation.findFirst({

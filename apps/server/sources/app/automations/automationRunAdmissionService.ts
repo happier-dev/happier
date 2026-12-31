@@ -31,6 +31,8 @@ import { publishManagedPresetAcquisitionWakeInTx, publishManagedRunWakeInTx, typ
 import { readManagedWakeTargetBindingsInTx, type readManagedWakeTargetBindingInTx } from '@/app/machines/managed/managedWakeBinding';
 import { ManagedMachineError } from '@/app/machines/managed/managedRows';
 import { admitScheduledManagedPresetInTx, type ResolvedManagedAcquirePreset } from '@/app/machines/managed/managedAcquire';
+import { ManagedMachinePresetStoredContentV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
+import { canHomeCreateFromPresetContentV1 } from '@happier-dev/protocol/machines/managed/homeCreationV1';
 import { canManagedControllerAcquirePresetForRequesterV1 } from '@happier-dev/protocol/machines/managed/managedIntentV1';
 import { choosesComputerAtAdmission, PRESET_MANAGED_BY_OTHER_MEMBER, readAutomationMachinePoolSelection, readPresetsManagedByOtherMembersInTx, type AutomationMachinePoolRefusalCode, type AutomationPresetPoolSelection } from './automationPresetPoolSelection';
 import { projectAdmittedAutomationPresetPlacement, withAdmittedTriggerDefinition } from './automationRunPresetPlacement';
@@ -945,6 +947,7 @@ function prepareAutomationRunAdmission(params: Readonly<{
     const workflowDefinitionEnvelope = frozen.workflowDefinitionEnvelope;
     const selectedSessionId = selected && params.parsedTemplate?.kind === "workflow"
         ? params.parsedTemplate.recipe.selectedSessionId : undefined;
+    const hostedReport = usePresetTarget && admittedPreset !== undefined && 'hostedAccountId' in admittedPreset;
     return {
         kind: "prepared",
         admission: {
@@ -964,7 +967,8 @@ function prepareAutomationRunAdmission(params: Readonly<{
             ...(cause.kind === 'trigger' && workflowDefinitionEnvelope !== null && sourceTrigger?.chartArtifactId
                 ? { chartCheckArtifactId: sourceTrigger.chartArtifactId } : {}),
             workflowDefinitionEnvelope,
-            ...(frozen.reportOnly && automation.scopeSessionId !== null && cause.kind === "trigger" && cause.triggerKind === "schedule"
+            ...(frozen.reportOnly && automation.scopeSessionId !== null
+                && (cause.kind === "trigger" && cause.triggerKind === "schedule" || cause.kind === "manual" && hostedReport)
                 ? { reportOnly: true } : {}),
             ...(selectedSessionId === undefined ? {} : { selectedSessionId }),
             automation: { ...admissionAutomation, cloudScheduledPostId: socialPost,
@@ -1067,6 +1071,10 @@ async function insertPreparedAutomationRunTx(params: Readonly<{
             ?? await acquireAccountEncryptionTransitionFenceInTx(params.tx, params.accountId, "content");
         if (params.batchCache) params.batchCache.accountFence = fence;
         if (fence.status !== "ready") {
+            throw new WorkflowRunServiceError("content_unavailable");
+        }
+        if (params.admission.reportOnly && params.admission.presetTarget && 'hostedAccountId' in params.admission.presetTarget
+            && fence.account.currentness.encryptionMode !== 'plain') {
             throw new WorkflowRunServiceError("content_unavailable");
         }
         if (workflowDefinitionEnvelope !== null) {
@@ -1866,6 +1874,18 @@ export async function admitAutomationRunsTx(params: Readonly<{
                 continue;
             }
             const controller = result.preset.controller;
+            const reportRecipe = workflowRecipes.get(automationId);
+            if (reportRecipe?.reportOnly && automations.some(row => row.id === automationId && row.scopeSessionId !== null)) {
+                const content = ManagedMachinePresetStoredContentV1Schema.safeParse(result.presetContent.content);
+                const first = reportRecipe.workflow.t === 'plain' && reportRecipe.workflow.v.inlineDefinition?.blocks[0];
+                if (controller || result.preset.owner.kind !== 'account' || result.preset.owner.accountId !== params.accountId
+                    || !first || first.kind !== 'step' || !first.reportFile
+                    || content.data?.t !== 'plain' || content.data.v.funding?.kind !== 'home'
+                    || !canHomeCreateFromPresetContentV1(content.data.v)) {
+                    presetPlacements.set(automationId, { kind: 'unavailable', reason: 'permission_denied' });
+                    continue;
+                }
+            }
             const scheduledPreset = controller && !canManagedControllerAcquirePresetForRequesterV1(params.accountId, result.custodianAccountId)
                 ? result : undefined;
             if (scheduledPreset) {

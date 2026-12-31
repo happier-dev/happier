@@ -1,3 +1,4 @@
+import { WorkflowRunReportFileIdV1Schema } from '../workflows/workflowRunStorageV1.js';
 import { AccountPqCurrentBindingProofSchema } from '../crypto/accountPqCurrentBinding.js';
 import {
   AccountEncryptionMigrateRequestBindingDigestV1Schema,
@@ -386,6 +387,14 @@ const AutomationsMigrationItemSchema = lazyZodSchema(() => z.strictObject({
 const WorkflowDestinationMigrationEnvelopesSchema = lazyZodSchema(() =>
   z.array(WorkflowRunDestinationWriteV1Schema.shape.contentEnvelope));
 
+function workflowRunFileMigrationSchema(fileId: typeof WorkflowRunReportFileIdV1Schema | typeof BinaryBlobReferenceV1Schema.shape.blobId) {
+  return z.strictObject({
+    fileId,
+    expectedContentSha256: BinaryBlobReferenceV1Schema.shape.sha256,
+    content: BinaryBlobAccountEncryptionStageV1Schema,
+  });
+}
+
 /**
  * One immutable retained-Run private-content transition. Run
  * revision is the canonical monotonic Run-row currentness boundary;
@@ -408,14 +417,11 @@ export const AccountEncryptionMigrateWorkflowRunDirectiveSchema = lazyZodSchema(
     expectedContentRevision: WorkflowRunInvocationIndexV1Schema.shape.contentRevision,
     sourceContentEnvelope: WorkflowRunStoredEnvelopeStringSchema,
     contentEnvelope: WorkflowRunStoredEnvelopeStringSchema,
+    reportFile: z.optional(workflowRunFileMigrationSchema(WorkflowRunReportFileIdV1Schema)),
     film: z.optional(z.strictObject({
       sourceEnvelope: WorkflowRunStoredEnvelopeStringSchema,
       envelope: WorkflowRunStoredEnvelopeStringSchema,
-      file: z.optional(z.strictObject({
-        fileId: BinaryBlobReferenceV1Schema.shape.blobId,
-        expectedContentSha256: BinaryBlobReferenceV1Schema.shape.sha256,
-        content: BinaryBlobAccountEncryptionStageV1Schema,
-      })),
+      file: z.optional(workflowRunFileMigrationSchema(BinaryBlobReferenceV1Schema.shape.blobId)),
     })),
     destinationEnvelopes: z.optional(WorkflowDestinationMigrationEnvelopesSchema),
   })),
@@ -498,6 +504,7 @@ const AutomationRunMigrationInventoryItemSchema = lazyZodSchema(() =>
         index: WorkflowRunInvocationIndexV1Schema,
         contentEnvelope: WorkflowRunStoredEnvelopeStringSchema,
         filmEnvelope: z.optional(WorkflowRunStoredEnvelopeStringSchema),
+        reportFile: z.optional(WorkflowRunReportFileIdV1Schema),
         destinationEnvelopes: z.optional(WorkflowDestinationMigrationEnvelopesSchema),
       })),
     })),

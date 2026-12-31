@@ -1026,6 +1026,13 @@ export function WorkflowInvocationDetail(props: WorkflowInvocationDetailProps): 
                     </ItemGroup>
                 </ListPresentationProvider></View>
             )}
+            {props.progress?.reportOutcome?.status === 'kept' || props.progress?.reportOutcome?.status === 'discarded' ? (
+                <SectionContentRow>
+                    <Text style={styles.provenance}>{t(props.progress.reportOutcome.status === 'kept'
+                        ? 'sessionWork.cameBack.notKept.notListed'
+                        : 'sessionWork.cameBack.notKept.locked')}</Text>
+                </SectionContentRow>
+            ) : null}
             {showResult ? (
                 // The answer reads as the card it was typed in: the Wait's question heads it and the value
                 // sits in the review card's own rows (DESIGN-16 D4, D5). Any other step's own result heads

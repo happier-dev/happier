@@ -1,6 +1,6 @@
 import { MANAGED_RENTAL_OWNER_WAKE_REQUIRED } from '@happier-dev/protocol/machines/managed/managedRefusalCodeV1';
 import { readManagedWakeTargetBindingInTx } from '@/app/machines/managed/managedWakeBinding';
-import { activateWorkflowRunFileConversionsInTx, matchWorkflowRunFileConversionsInTx, type PreparedWorkflowRunFileConversions } from '@/app/workflows/workflowRunFileEncryptionConversion';
+import { activateWorkflowRunFileConversionsInTx, matchWorkflowRunFileConversionsInTx, readWorkflowRunReportFileIdsInTx, type PreparedWorkflowRunFileConversions } from '@/app/workflows/workflowRunFileEncryptionConversion';
 import { isWorkflowRunRevisionRecordV1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import type { PrivateProvisionBrokerPressV1 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
 import { readRetainedAccountSelectionIssue } from "@happier-dev/protocol/plugins/actions/v2";
@@ -10,6 +10,7 @@ import { HEALTH_CHECK_EVENT_SOURCE_SELECTION_V1 } from '@happier-dev/protocol/de
 import { HOME_MONITOR_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 import { DEPLOYMENT_RECEIPT_CHANGED_EVENT_REF_V1, isCloudDeploymentReceiptTriggerV1, isDeploymentReceiptChangedEventV1, isEnvironmentDeploymentSucceededTriggerV1, isSuccessfulDeploymentReceiptEventV1, readDeploymentPreviewReceiptTemplateV1 } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
 import { decodeStoredText, encodeStoredText } from '@/storage/storedContent';
+import { workflowRunReportFileIdV1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { hasPreSnapshotWorkflowTriggerAdmissionInTx } from '@/app/workflows/workflowTriggerAdmission';
 import type { AutomationSubjectV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
 import type { AutomationActionTrigger } from '@happier-dev/protocol/automations/automationActionTriggerV1';
@@ -2209,6 +2210,10 @@ export async function readAutomationAccountEncryptionMigrationInventoryInTx(para
     const keyCensusByRunId = await readKeyCensus(params.tx, runs.filter(
         (row) => row.workflowCustodyState !== null && row.workflowAcceptedSnapshotEnvelope !== null,
     ));
+    const reportFiles = await readWorkflowRunReportFileIdsInTx(tx, {
+        accountId: params.accountId, mode: sourceMode, addresses: [...invocationsByRunId].flatMap(([runId, invocations]) =>
+            invocations.map(invocation => ({ runId, invocationId: invocation.id }))),
+    });
     const inventoryRuns = new Map(runs.map((row) => {
         const invocations = row.workflowAcceptedSnapshotEnvelope === null
             ? []
@@ -2230,13 +2235,17 @@ export async function readAutomationAccountEncryptionMigrationInventoryInTx(para
                     checkpointEnvelope: row.workflowCheckpointEnvelope,
                     ...(row.resultRecipientEnvelope === null ? {} : { resultRecipientEnvelope: row.resultRecipientEnvelope }),
                     keyCensus: keyCensusByRunId.get(row.id)!,
-                    invocations: invocations.map((invocation) => ({
-                        index: projectInvocation(invocation), contentEnvelope: invocation.contentEnvelope,
-                        ...(invocation.filmEnvelope !== null ? { filmEnvelope: invocation.filmEnvelope } : {}),
-                        ...(invocation.destinations.length ? {
-                            destinationEnvelopes: invocation.destinations.map(({ contentEnvelope }) => contentEnvelope),
-                        } : {}),
-                    })),
+                    invocations: invocations.map((invocation) => {
+                        const reportFile = workflowRunReportFileIdV1(params.accountId, row.id, invocation.id);
+                        return {
+                            index: projectInvocation(invocation), contentEnvelope: invocation.contentEnvelope,
+                            ...(invocation.filmEnvelope !== null ? { filmEnvelope: invocation.filmEnvelope } : {}),
+                            ...(reportFiles.has(reportFile) ? { reportFile } : {}),
+                            ...(invocation.destinations.length ? {
+                                destinationEnvelopes: invocation.destinations.map(({ contentEnvelope }) => contentEnvelope),
+                            } : {}),
+                        };
+                    }),
                 },
             } : {}),
         }] as const;

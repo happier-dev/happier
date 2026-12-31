@@ -81,14 +81,14 @@ export async function openBinaryContent(input: Readonly<{
     return verifyBinaryContent(reference, bytes);
 }
 
-/** Raw transports use the persisted resource mode and the same plaintext integrity check. */
+/** Raw transports use the persisted mode and verify the plaintext reference when one exists. */
 export async function openBinaryBytes(input: Readonly<{
-    reference: BinaryBlobReferenceV1;
+    reference: BinaryBlobReferenceV1 | undefined;
     bytes: Uint8Array;
     mode: 'plain' | 'e2ee';
     encryption: BinaryContentEncryption | null;
 }>): Promise<Uint8Array> {
-    const reference = BinaryBlobReferenceV1Schema.parse(input.reference);
+    const reference = input.reference === undefined ? undefined : BinaryBlobReferenceV1Schema.parse(input.reference);
     let bytes = input.bytes;
     if (input.mode === 'e2ee') {
         try {
@@ -100,7 +100,7 @@ export async function openBinaryBytes(input: Readonly<{
             throw new HappyError('File content is unavailable', false, { code: 'binary_content_unavailable' });
         }
     }
-    return verifyBinaryContent(reference, bytes);
+    return reference ? verifyBinaryContent(reference, bytes) : bytes;
 }
 
 function verifyBinaryContent(reference: BinaryBlobReferenceV1, bytes: Uint8Array): Uint8Array {

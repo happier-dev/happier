@@ -219,7 +219,7 @@ import type { StoredCredentials } from '@/persistence';
 import type { AgentState } from '@/api/types';
 import { createProductionWorkflowSessionContextReader } from './workflowSessionContext';
 import { createWorkflowGoalCheckSettlement, readWorkflowGoalCheckBatchForTrigger } from './workflowGoalChecks';
-import { createWorkflowFinalActionReportSettlement, createWorkflowStepReportPublication, createWorkflowStepReportSettlement } from './workflowStepReports';
+import { createDeclaredWorkflowStepReportPublication, createWorkflowFinalActionReportSettlement, createWorkflowStepReportPublication, createWorkflowStepReportSettlement } from './workflowStepReports';
 import { readWorkflowOriginRequester } from './workflowOriginRequester';
 import { getAutomationDefinition } from '@/api/automations';
 import { publishWorkflowGoalCheck } from '@/session/goalControls/publishWorkflowGoalCheck';
@@ -257,8 +257,8 @@ import {
 } from './executionRunStepExecutor';
 
 type WorkflowRunStorageClient = ReturnType<typeof createWorkflowRunStorageClient>;
-type FilmStorageMethods = 'writeFilm' | 'supportsTestFilms';
-type StorageClient = Omit<WorkflowRunStorageClient, FilmStorageMethods> & Partial<Pick<WorkflowRunStorageClient, FilmStorageMethods>>;
+type OptionalFileStorageMethods = 'writeFilm' | 'supportsTestFilms' | 'writeReport';
+type StorageClient = Omit<WorkflowRunStorageClient, OptionalFileStorageMethods> & Partial<Pick<WorkflowRunStorageClient, OptionalFileStorageMethods>>;
 
 /** Durable correspondence failures keep their original generic-error routing. */
 function workflowConversationResolverUnavailable(...args: Parameters<typeof workflowConversationUnavailable>) {
@@ -2322,7 +2322,7 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
       const sequence = this.params.checkpoint.nextSequence;
       const attempt = (BigInt(index.attempt) + 1n).toString();
       const { review: _review, result: _result, reason: _reason, execution: _execution,
-        timing: _timing, loopProgress: _loopProgress, replyOutcome: _reply, validationIssues: _validationIssues,
+        timing: _timing, loopProgress: _loopProgress, replyOutcome: _reply, reportOutcome: _report, validationIssues: _validationIssues,
         observationDeadline: _deadline, usage: _usage, interaction: _interaction, sessionPermissionPending: _sessionPermissionPending, ...retained } = persisted.progress;
       const progress = WorkflowProgressEnvelopeV1Schema.parse({ ...retained, attempt, previousAttemptRecordId: index.id,
         ...(replacement.kind === 'review' ? { input: StrictJsonValueSchema.parse(replacement.input) } : {}),
@@ -5387,9 +5387,16 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       serverIdentityId: params.execution.serverIdentityId,
       serverHttpBaseUrl: resolveServerHttpBaseUrl(),
     };
+    const { writeReport } = storage;
+    const publishDeclaredReport = writeReport && placement?.kind === 'preset' && encryption.runCrypto.mode === 'plain'
+      ? createDeclaredWorkflowStepReportPublication({
+          machineId: params.machineId,
+          publish: (target, bytes, signal) => writeReport(target, claim.attempt, bytes, signal),
+        })
+      : undefined;
     const settleReport = createWorkflowStepReportSettlement(createWorkflowStepReportPublication({
       ...reportAccount, machineId: params.machineId, admitRequesterArtifactCheckout: params.execution.admitWorkflowCheckout,
-    }));
+    }), publishDeclaredReport);
     const acceptedCause = automationOrigin?.cause;
     const chartSource = claim.sharedChartCheckArtifactId
       ? selectWorkflowMetricCheckNow(accepted.definition)?.source.input.viewRef : undefined;
@@ -5522,7 +5529,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       settleStepResult: async input => await settleReport({
         step: input.step, result: await settleGoalCheck(input), runId: input.invocation.runId, recordId: input.invocation.recordId,
         sessionId: input.sessionId, directory: input.execution.workspace.directory,
-        origin: input.execution.origin, signal: input.execution.signal,
+        origin: input.execution.origin, signal: input.execution.signal, recordReportOutcome: input.recordReportOutcome,
       }),
       sessionContext: { ...createProductionWorkflowSessionContextReader({
         credentials: params.execution.credentials,

@@ -76,6 +76,7 @@ import {
     type ExactAutomationWorkerPublisher,
 } from "./automationWorkerPublisher";
 
+import { WorkflowRunReportFileIdV1Schema } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { registerWorkflowRunFilmUpload } from "./registerWorkflowRunFilmUpload";
 
 function workflowRunAccessStatus(error: WorkflowRunAccessError): 403 | 404 | 409 | 422 {
@@ -89,7 +90,7 @@ export function registerWorkflowRunStorageRoutes(
     registerWorkflowRunFilmUpload(app, dependencies);
     app.get(WORKFLOW_RUN_FILE_DOWNLOAD_HTTP_PATH, {
         preHandler: app.authenticate,
-        schema: { params: z.strictObject({ runId: z.string().check(z.minLength(1)), fileId: z.uuid() }) },
+        schema: { params: z.strictObject({ runId: z.string().check(z.minLength(1)), fileId: z.union([z.uuid(), WorkflowRunReportFileIdV1Schema]) }) },
     }, async (request, reply) => {
         if (isRestrictedAuthTokenKind(request.authTokenKind)) return reply.code(401).send(null);
         const authentication = readSessionAccessAuthenticationFromRequest(request);

@@ -11,7 +11,7 @@ const presetPlacement = z.object({
     poolId: z.string().optional(),
 });
 const storedPlacement = z.discriminatedUnion('kind', [
-    presetPlacement.extend({ kind: z.literal('hosted'), brokerRentalEndsAt: z.number().int().positive().optional() }),
+    presetPlacement.extend({ kind: z.literal('hosted'), reportOnly: z.boolean().optional(), brokerRentalEndsAt: z.number().int().positive().optional() }),
     presetPlacement.extend({ kind: z.literal('controller'), controllerMachineId: z.string(), controllerInstallationId: z.string() }),
     z.object({ kind: z.literal('none') }),
 ]);
@@ -97,6 +97,11 @@ export function allowsScheduledAutomationRunScopeMove(run: Readonly<{
 
 export function hasAdmittedReportOnlyPlacement(document: unknown): boolean {
     return typeof document === 'object' && document !== null && 'reportOnly' in document && document.reportOnly === true;
+}
+
+export function isHostedWorkflowReportPlacement(document: unknown): boolean {
+    const placement = storedPlacement.safeParse(document);
+    return placement.success && placement.data.kind === 'hosted' && placement.data.reportOnly === true;
 }
 
 export function hasExplicitAutomationRunTarget(admittedPresetPlacement: unknown): boolean {

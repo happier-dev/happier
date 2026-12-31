@@ -1171,6 +1171,8 @@ type CreateArtifactTxParams = {
     recipientKeyEnvelopes?: readonly ArtifactRecipientKeyEnvelopeInputV1[];
     idScope?: ArtifactIdScopeV1;
     mutationGuard?: ArtifactMutationTransactionGuard;
+    /** The Home Workflow report owner checks Session access only when creating a returned result. */
+    authorizeWorkflowReportPublicationInTx?: (tx: Tx) => Promise<boolean>;
     kind?: string;
     reviewMetadata?: ReviewMetadataWriteV1;
     header: Uint8Array;
@@ -1375,6 +1377,9 @@ export async function createArtifactTx(tx: Tx, params: CreateArtifactTxParams): 
     await acquireArtifactCreatePublicationLocksInTx(tx, params);
     const state = await readArtifactCreateStateInTx(tx, params, knownAbsent);
     if ("ok" in state) return state;
+    if (params.authorizeWorkflowReportPublicationInTx && !await params.authorizeWorkflowReportPublicationInTx(tx)) {
+        return { ok: false, error: 'artifact_access_forbidden' };
+    }
     const mode = params.hostedDeploymentContent ? "plain" : state.mode;
     const { owner, ownerDisplayName } = state;
     const teamOwned = owner.kind === 'team';
@@ -1486,7 +1491,7 @@ export async function createArtifactTx(tx: Tx, params: CreateArtifactTxParams): 
             headerVersion: 1,
             body: Buffer.from(storedBody),
             bodyVersion: 1,
-            bodyWrittenBy: params.actorUserId,
+            bodyWrittenBy: params.authorizeWorkflowReportPublicationInTx ? null : params.actorUserId,
             currentBlobId: params.blob?.blobId ?? null,
             provenance: storedProvenance ? Buffer.from(storedProvenance) : null,
             provenanceDataEncryptionKey: params.provenanceDataEncryptionKey ? Buffer.from(params.provenanceDataEncryptionKey) : null,
@@ -1497,6 +1502,7 @@ export async function createArtifactTx(tx: Tx, params: CreateArtifactTxParams): 
             id: true,
             headerVersion: true,
             bodyVersion: true,
+            bodyWrittenBy: true,
             seq: true,
             createdAt: true,
             updatedAt: true,
@@ -1574,7 +1580,7 @@ export async function createArtifactTx(tx: Tx, params: CreateArtifactTxParams): 
             dataEncryptionKey: params.dataEncryptionKey,
             provenance: params.provenance ?? null,
             provenanceDataEncryptionKey: params.provenanceDataEncryptionKey ?? null,
-            bodyWrittenBy: params.actorUserId,
+            bodyWrittenBy: created.bodyWrittenBy,
         },
     };
 }

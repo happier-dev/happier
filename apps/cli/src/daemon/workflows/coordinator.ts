@@ -1562,6 +1562,7 @@ export type WorkflowCoordinatorDependencies = Readonly<{
     execution: Parameters<WorkflowStepExecutor>[0];
     sessionId?: string;
     result: WorkflowJsonValue;
+    recordReportOutcome?: (outcome: NonNullable<WorkflowProgressEnvelopeV1['reportOutcome']>) => void;
   }>) => Promise<WorkflowJsonValue>;
   settleFinalActionReport?: (input: Readonly<{
     runId: string;
@@ -6946,17 +6947,20 @@ async function executeStepBlock(
         }
         throw error;
       }
+      let reportOutcome: WorkflowProgressEnvelopeV1['reportOutcome'];
       const settleStepResult = context.deps.settleStepResult;
       if (settleStepResult && !context.seed && !context.selectedTestScopes) {
         const sessionId = publishedResult === undefined && durableExecution?.kind === 'session'
           ? durableExecution.sessionId : undefined;
         result = await context.holds.track(() => settleStepResult({
           step, invocation: admitted, execution: stepExecution, sessionId, result,
+          ...(step.reportFile ? { recordReportOutcome: outcome => { reportOutcome = outcome; } } : {}),
         }));
       }
       if (classifyWorkflowReviewEntryV1({ mayEnterReview: true, pauseForReview: step.pauseForReview === true,
         isGeneration: isReviewGeneration, inputCompleted: true, observation: { kind: 'completed' } }) === 'waiting_for_review') {
         const row = await enterReview({ key, lifecycle: 'waiting_for_review', result,
+          ...(reportOutcome ? { reportOutcome } : {}),
           ...refusalFact,
           ...(observedStepImageCount !== undefined ? { observedStepImageCount } : {}),
           review: { resultSource: { kind: 'execution_input' } },
@@ -6975,6 +6979,7 @@ async function executeStepBlock(
         key,
         lifecycle: reviewerFailure ? 'failed' : 'completed',
         result,
+        ...(reportOutcome ? { reportOutcome } : {}),
         ...(reviewerFailure ? {
           reason: reviewerFailure.code,
           ...(reviewerFailure.message !== undefined ? { reasonMessage: reviewerFailure.message } : {}),
