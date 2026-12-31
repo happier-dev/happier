@@ -20,6 +20,7 @@ import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { computeSha256HexDigest } from '../crypto/canonicalDigest.js';
 import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
 import { AutomationTriggerReferenceV1Schema } from './automationTriggerIdentity.js';
+import { SharedChartCheckOccurrenceKindV1Schema } from './sharedChartCheckConsentV1.js';
 import { WorkflowRunMetricCheckSubjectV1Schema } from './automationSubjectV1.js';
 import { ManagedGithubRepositoryIdV1Schema, ManagedGithubRepositoryHookSaveResultV1Schema, ManagedSep3415WebhookSaveResultV1Schema } from './automationEventSetupResultV1.js';
 import { AutomationTriggerActionIdV1Schema, AutomationActionPhaseV1Schema } from './automationActionIdentityV1.js';
@@ -1392,6 +1393,18 @@ const AutomationV3WorkerMachineAttemptSchema = lazyZodSchema(() => z.strictObjec
   attempt: z.number().check(z.int(), z.positive(), z.int()),
 }));
 
+export const AUTOMATION_SHARED_CHART_CHECK_NOTICE_HTTP_PATH = '/v3/automations/runs/:runId/shared-chart-check-notice';
+export const AUTOMATION_SHARED_CHART_CHECK_NOTICE_FAILED = 'shared_chart_check_notice_not_delivered';
+
+export function automationSharedChartCheckNoticeHttpPath(runId: string): string {
+  return AUTOMATION_SHARED_CHART_CHECK_NOTICE_HTTP_PATH.replace(':runId', encodeURIComponent(runId));
+}
+
+export const AutomationV3WorkerSharedChartCheckNoticeRequestSchema = lazyZodSchema(() => z.strictObject({
+  ...AutomationV3WorkerMachineAttemptSchema.shape,
+  kind: SharedChartCheckOccurrenceKindV1Schema,
+}));
+
 const AutomationV3WorkerLeaseDurationMsSchema = lazyZodSchema(() => z.number().check(z.int(), z.positive()));
 
 /** A re-sealed grant for one armed Workflow Run and its admitted installation. */
@@ -1571,6 +1584,8 @@ const AutomationV3WorkerClaimedAutomationRunBaseSchema = lazyZodSchema(() => z.s
   automationEvidenceEnvelope: z.optional(z.nullable(AutomationRunExecutionInputEnvelopeSchema)),
   /** Automation-origin trigger definition envelope carrying per-source defaults (e.g. defaultApprovalProfileId). */
   triggerDefinitionEnvelope: z.optional(z.nullable(AutomationRunExecutionInputEnvelopeSchema)),
+  /** This occurrence was admitted for a saved Chart Check. */
+  sharedChartCheckArtifactId: z.optional(z.string().check(z.minLength(1))),
   /** Absent before daemon materialization; subsequent claims reuse the admitted Run snapshot. */
   workflowAcceptedSnapshotEnvelope: z.optional(WorkflowRunStoredEnvelopeStringSchema),
   /** Run-owned timing for the first accepted Workflow snapshot. */

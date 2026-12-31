@@ -140,6 +140,9 @@ function generateProviderSchemaFromPostgres(
             (model) => model
                 .replace(/^([ \t]*(?:followPolicy|notifyOnce)\s+String\?)(?![^\n]*@db\.)/gm, "$1 @db.LongText")
                 .replace(/^([ \t]*sourceKey\s+String\?)(?![^\n]*@db\.)/m, "$1 @db.VarChar(202)"));
+        // A Check's shared notice recipients are a serialized document.
+        body = body.replace(/^model\s+AutomationTrigger\s+\{[\s\S]*?^\}/gm,
+            (model) => model.replace(/^([ \t]*sharedChartNoticeRecipientsJson\s+String\?)(?![^\n]*@db\.)/m, "$1 @db.LongText"));
         // Preserve the full VARCHAR(191) resource id plus the longest domain prefix, discussion:.
         body = body.replace(/^model\s+SessionFollowEdge\s+\{[\s\S]*?^\}/gm,
             (model) => model.replace(/^([ \t]*sourceKey\s+String)(?![^\n]*@db\.)/gm, "$1 @db.VarChar(202)"));

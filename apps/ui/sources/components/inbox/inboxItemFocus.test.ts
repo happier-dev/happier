@@ -35,6 +35,14 @@ describe('Home-qualified Inbox focus', () => {
         expect(resolveInboxItemPageRoute(focus, { notice })).toBe(href);
     });
 
+    it.each(['noticed', 'recovered'] as const)('opens a shared Check %s notice on its Chart without a Run or value', event => {
+        const { header } = createAccountNoticeArtifactFixture({ header: { page: undefined, type: 'update' } });
+        const notice = { ...header, source: { kind: 'host', topic: 'shared_chart_check', event, occurredAtMs: 42,
+            chartRef: { artifactId: 'chart-17' } } } as const;
+        const route = resolveInboxItemPageRoute({ kind: 'notice', serverId: 'chart-home', id: 'notice' }, { notice });
+        expect(route).toBe('/plugins/happier.analytics-views/saved-view-detail/chart-17?serverId=chart-home');
+    });
+
     it('opens the saved round on the authorizing Home, Environment and version key', () => {
         const source = { kind: 'host', topic: 'deployment_version_result' } as const;
         const page = { kind: 'host', page: 'deployment_version_result', versionKey: 'offer%/new', round: 2,

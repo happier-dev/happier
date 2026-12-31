@@ -146,6 +146,8 @@ details; this list is the overview.
   a personal Project, and list readers nobody chose. It can't change the Project or Team named
   in a Review later. See [Encryption for sharing](encryption-sharing.md).
 - For encrypted Accounts, the Home can tell which Run a Review was started from.
+- The Home can read which shared Chart a Check belongs to, including for encrypted Accounts.
+- The Home can read which Accounts requested a Check’s shared notices and which were accepted, including for encrypted Accounts.
 - **The Home keeps metadata about time spent waiting for a person.** For a recorded Turn, the request
   identifier, whether it was an approval or a question, and the request and
   decision times are stored in clear metadata. Only the Session owner can

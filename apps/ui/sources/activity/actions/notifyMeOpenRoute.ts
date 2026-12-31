@@ -13,12 +13,15 @@ export function createNotifyMeOpenRoute(open: NotificationsNotifyMeOpenV1, serve
             return createActivitySurfaceSessionRoute(open.sessionId, serverId);
         case 'workflow_run':
             return createWorkflowRunRoute(open.runId, serverId);
-        case 'data_view': {
-            const href = buildPluginAppPageRoutePath({
-                ...ANALYTICS_VIEW_DETAIL_SURFACE_V1,
-                ...analyticsViewDetailLocationV1({ artifactId: open.artifactId }),
-            });
-            return serverId ? withInternalRouteQueryParams(href, { serverId }) : href;
-        }
+        case 'data_view':
+            return createChartNoticeRoute(open.artifactId, serverId);
     }
+}
+
+export function createChartNoticeRoute(artifactId: string, serverId?: string | null): string {
+    const href = buildPluginAppPageRoutePath({
+        ...ANALYTICS_VIEW_DETAIL_SURFACE_V1,
+        ...analyticsViewDetailLocationV1({ artifactId }),
+    });
+    return serverId ? withInternalRouteQueryParams(href, { serverId }) : href;
 }

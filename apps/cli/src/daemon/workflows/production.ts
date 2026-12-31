@@ -152,6 +152,7 @@ import { createWorkflowDefinitionActions } from '@/session/actions/workflowDefin
 import { PushNotificationClient } from '@/api/pushNotifications';
 import { redactDoctorDiagnosticText } from '@/ui/doctorRedaction';
 import { logger } from '@/ui/logger';
+import { createAutomationClaimClient } from '../automation/automationClaimClient';
 import { AUTOMATION_CHECK_NOW_SUBJECT_KIND } from '@happier-dev/protocol/automations/automationSubjectV1';
 import { isTerminalAutomationRunStateV3 } from '@happier-dev/protocol/automations/automationRunStateV3';
 import {
@@ -4926,11 +4927,21 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       ...reportAccount, machineId: params.machineId,
     }));
     const acceptedCause = automationOrigin?.cause;
+    const chartSource = claim.sharedChartCheckArtifactId
+      ? selectWorkflowMetricCheckNow(accepted.definition)?.source.input.viewRef : undefined;
+    const sharedChartCheckClient = chartSource?.kind === 'literal' && isWorkflowJsonObject(chartSource.value)
+      && chartSource.value.artifactId === claim.sharedChartCheckArtifactId ? createAutomationClaimClient({ token: params.token }) : undefined;
     const coordinator = createWorkflowCoordinator({
       ...('homeViewCheckCurrentValue' in accepted && accepted.homeViewCheckCurrentValue !== undefined
         && acceptedCause?.kind === 'trigger' ? { homeViewCheck: {
           reportedAt: acceptedCause.occurredAt, currentValue: accepted.homeViewCheckCurrentValue,
         } } : {}),
+      ...(sharedChartCheckClient ? {
+        tellSharedChartCheckRecipients: ({ runId, kind, signal }) =>
+          sharedChartCheckClient.tellSharedChartCheckRecipients({
+            runId, kind, signal, machineId: params.machineId, attempt: claim.attempt,
+          }),
+      } : {}),
       retainAnswerRecording(recording) { answerRecording = recording; },
       serverId: params.execution.serverId,
       browserAccountId: initial.keyCensus.ownerAccountId,

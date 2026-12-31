@@ -1,5 +1,12 @@
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import fastify from 'fastify';
+import tweetnacl from 'tweetnacl';
+import { AUTOMATION_SHARED_CHART_CHECK_NOTICE_HTTP_PATH } from '@happier-dev/protocol/automations/automationApiV3';
+import { deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
+import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
+import { AutomationStoredWorkflowDefinitionV2Schema } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
+import { sharedChartCheckConsentPathV1, SharedChartCheckConsentSuccessV1Schema,
+  type SharedChartCheckConsentMutationV1 } from '@happier-dev/protocol/automations/sharedChartCheckConsentV1';
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import type { JsonValue, PluginContributionRef } from '@happier-dev/plugin-sdk';
 import type { ActionsService } from '@happier-dev/plugin-sdk/actions';
@@ -22,7 +29,7 @@ import { NOTIFICATION_NOTIFY_ME_ACTION_ID } from '@happier-dev/protocol/actions/
 import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
 import type { WorkflowDefinitionV1, WorkflowStep } from '@happier-dev/protocol/workflows';
 import type { WorkflowProgressEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
-import { openWorkflowProgressStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
+import { openWorkflowProgressStoredEnvelopeV1, sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { decodeArtifactKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { ArtifactAccessRecipientCensusResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
@@ -49,8 +56,10 @@ import { formatInlineReferenceTokenV1 } from '@happier-dev/protocol/runtime/inpu
 import { MENTION_KIND_V1, buildMentionRefForKindV1 } from '@happier-dev/protocol/runtime/input/mentionRefV1';
 import type { WorkflowActionTextBindingV1 } from '@happier-dev/protocol/workflows/workflowActionTextV1';
 import { createWorkflowRunBirthKeysV1 } from '@happier-dev/protocol/workflows/workflowRunDataKeyV1';
+import { createAutomationClaimClient } from '../automation/automationClaimClient';
 import { WorkflowRuntimeInterruption, workflowInvocationKey } from './coordinator';
 import { readPriorWorkflowAlertHistory } from './production';
+import { toWorkflowClaimForCoordination } from './worker';
 import { buildWorkflowActionContext } from './workflowActionContext';
 import { createPlainWorkflowRunKeyCensusFixture, createWorkflowRunStorageTestkit } from './workflowRunStorage.testkit';
 import { createInMemoryWorkflowCoordinatorStore, createTestWorkflowCoordinator } from './workflowCoordinator.testkit';
@@ -200,6 +209,131 @@ const investigationScenario = {
   checks: [],
 } as const;
 
+const sharedInboxScenario = {
+  name: 'shared chart crossing and recovery',
+  kind: 'legacy',
+  observed: [[0, 40], [1, 10], [2, 45], [3, 10], [4, 50], [5, 10]],
+  checks: [[0], [1, 40], [2, 10], [3, 45], [4, 10], [5, 50], [6, 10]],
+} as const;
+
+async function startSharedCheckHome(mode: 'plain' | 'e2ee') {
+  const { createSharedChartCheckConsentFixture } = await import('../../../../server/sources/app/automations/sharedChartCheckConsent.testkit');
+  const { createAuthenticatedTestApp } = await import('../../../../server/sources/app/api/testkit/sqliteFastify');
+  const { registerAutomationV3Routes } = await import('../../../../server/sources/app/api/routes/automations/registerAutomationV3Routes');
+  const { db } = await import('../../../../server/sources/storage/db');
+  const { encodeAutomationRunCause } = await import('../../../../server/sources/app/automations/automationRunCauseCodec');
+  const { createAccountTokenForTests } = await import('../../../../server/sources/testkit/lightSqliteHarness');
+  const { createSignedPluginInstallationPublisherHeader, createTrustedMachineInstallation } = await import(
+    '../../../../server/sources/testkit/pluginInstallationPublisherTestkit');
+  const fixture = await createSharedChartCheckConsentFixture(mode);
+  const triggerId = AutomationTriggerIdSchema.parse(fixture.triggerId);
+  const trigger = await db.automationTrigger.findUniqueOrThrow({ where: { id: triggerId }, select: { revision: true } });
+  onTestFinished(() => fixture.close());
+  const machine = { machineId: randomUUID(), installationId: randomUUID(), keyPair: tweetnacl.sign.keyPair() };
+  await createTrustedMachineInstallation({ accountId: fixture.ownerId, ...machine });
+  const bearer = await createAccountTokenForTests(fixture.ownerId, { kind: 'terminal', authority: 'account_automation', signIn: 'new' });
+  const app = createAuthenticatedTestApp({ authentication: 'real' });
+  onTestFinished(() => app.close());
+  let relayCalls = 0;
+  app.addHook('onRequest', async request => {
+    if (request.routeOptions.url === AUTOMATION_SHARED_CHART_CHECK_NOTICE_HTTP_PATH) relayCalls++;
+  });
+  registerAutomationV3Routes(app);
+  const serverUrl = await app.listen({ port: 0, host: '127.0.0.1' });
+  const client = runWithServerHttpBaseUrl(serverUrl, () => createAutomationClaimClient({ token: bearer,
+    createPublisherHeader: async ({ path, body }) => createSignedPluginInstallationPublisherHeader({
+      ...machine, path, body, nonce: randomUUID(),
+    }),
+  }));
+  const consentUrl = sharedChartCheckConsentPathV1(fixture);
+  const triggerUrl = `/v3/automations/${fixture.automationId}/triggers`;
+  const headersFor = async (accountId: string) => ({ authorization: `Bearer ${await createAccountTokenForTests(accountId, {
+    kind: 'account', authority: 'present_user', signIn: 'new',
+  })}` });
+  const respond = async (accountId: string, operation: SharedChartCheckConsentMutationV1) => app.inject({
+    method: 'POST', url: consentUrl, headers: await headersFor(accountId), payload: operation,
+  });
+  async function consent(accountId: string, operation: SharedChartCheckConsentMutationV1) {
+    const response = await respond(accountId, operation);
+    expect(response.statusCode, response.body).toBe(200);
+    return SharedChartCheckConsentSuccessV1Schema.parse(response.json()).consent;
+  }
+  async function ask(accountId: string) {
+    await fixture.grant(accountId);
+    const question = await consent(accountId, { kind: 'ask' });
+    if (question.kind !== 'viewer' || question.myConsent?.state !== 'asked') throw new Error('Expected an outstanding Chart viewer request');
+    return { kind: 'answer', requestId: question.myConsent.requestId, decision: 'accept' } as const;
+  }
+  async function accept(accountId: string, strangerId?: string) {
+    const answer = await ask(accountId);
+    if (strangerId) {
+      for (const operation of [{ kind: 'ask' } as const, answer]) {
+        const refusal = await respond(strangerId, operation);
+        expect(refusal.statusCode, refusal.body).toBe(404);
+        expect(refusal.json()).toEqual({ ok: false, error: 'check_not_found' });
+      }
+    }
+    await consent(fixture.ownerId, answer);
+  }
+  const otherViewer = await fixture.createViewer();
+  if (mode === 'e2ee') {
+    await accept(fixture.viewerId, await fixture.createViewer());
+    await accept(otherViewer);
+  }
+  return {
+    ...fixture, accept, ask, consent, otherViewer, machineId: machine.machineId,
+    relayCalls: () => relayCalls,
+    async claim(runId: string) {
+      const claim = await client.claimRun({ machineId: machine.machineId, scope: 'workflow', leaseDurationMs: 30_000 });
+      if (!claim.automation || claim.run.id !== runId) throw new Error('Expected the Computer to claim this Check Run');
+      return claim;
+    },
+    async startExecution(runId: string, attempt: number) {
+      // The in-memory coordinator starts its root below. Mirror that lifecycle at the Home storage boundary.
+      await db.automationRun.update({ where: { id: runId, attempt, state: 'claimed' }, data: { state: 'running' } });
+    },
+    async repointAndDelete() {
+      const headers = await headersFor(fixture.ownerId);
+      const { artifactId, revision } = await fixture.createOtherChart();
+      const repoint = await app.inject({ method: 'PATCH', url: triggerUrl, headers, payload: {
+        triggerId, expectedRevision: trigger.revision, enabled: false, trigger: { kind: 'schedule',
+          chartRef: { artifactId, revision }, schedule: { kind: 'interval', everyMs: 60_000, scheduleExpr: null, timezone: null } },
+      } });
+      expect(repoint.statusCode, repoint.body).toBe(200);
+      const remaining = await app.inject({ url: consentUrl, headers });
+      expect(remaining.statusCode, remaining.body).toBe(200);
+      expect(SharedChartCheckConsentSuccessV1Schema.parse(remaining.json()).consent).toEqual({ kind: 'owner', recipients: [] });
+      const deleted = await app.inject({ method: 'DELETE', url: triggerUrl, headers,
+        payload: { triggerId, expectedRevision: trigger.revision + 1 } });
+      expect(deleted.statusCode, deleted.body).toBe(200);
+      expect((await app.inject({ url: consentUrl, headers })).statusCode).toBe(404);
+    },
+    async admitRun(runId: string, scheduledFor: number, frozen?: {
+      acceptedSnapshotEnvelope: string;
+      definitionEnvelope: string;
+    }) {
+      const due = new Date(scheduledFor);
+      await db.automationRun.create({ data: {
+        id: runId, accountId: fixture.ownerId, linkedAccountId: fixture.ownerId, automationId: fixture.automationId,
+        ...encodeAutomationRunCause({ kind: 'trigger', triggerId, triggerKind: 'schedule',
+          triggerRevision: trigger.revision, occurredAt: scheduledFor, evidence: { scheduledFor },
+          occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence: { v: 1, kind: 'schedule', scheduledFor } }),
+        }),
+        state: 'running', workflowCustodyState: 'pending', attempt: 1, claimedByMachineId: machine.machineId,
+        workflowAcceptedSnapshotEnvelope: frozen?.acceptedSnapshotEnvelope ?? 'private',
+        executionInputEnvelope: frozen?.definitionEnvelope,
+        leaseExpiresAt: frozen ? new Date(0) : new Date(Date.now() + 60_000),
+        scheduledAt: due, dueAt: new Date(Math.min(scheduledFor, Date.now())),
+        admittedPresetPlacement: { kind: 'none', chartCheckArtifactId: fixture.chartRef.artifactId },
+        assignments: { create: { machineId: machine.machineId, admittedMachineInstallationId: machine.installationId } },
+      } });
+    },
+    tell: (runId: string, kind: 'noticed' | 'recovered', signal?: AbortSignal, attempt = 1) => client.tellSharedChartCheckRecipients({
+      runId, kind, machineId: machine.machineId, attempt, ...(signal ? { signal } : {}),
+    }),
+  };
+}
+
 const deliveries = [
   { scenario: investigationScenario, mode: 'plain', destination: 'inbox' },
   { scenario: investigationScenario, mode: 'e2ee', destination: 'inbox' },
@@ -208,6 +342,8 @@ const deliveries = [
   { scenario: inboxScenario, mode: 'e2ee', destination: 'phone' },
   { scenario: inboxScenario, mode: 'plain', destination: 'inbox' },
   { scenario: inboxScenario, mode: 'e2ee', destination: 'inbox' },
+  { scenario: sharedInboxScenario, mode: 'plain', destination: 'inbox' },
+  { scenario: sharedInboxScenario, mode: 'e2ee', destination: 'inbox' },
 ] as const;
 
 it.each(deliveries)('matches a saved question to $destination for a $mode Account: $scenario.name', async ({ scenario, mode, destination }) => {
@@ -227,11 +363,12 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
       ? { kind: 'threshold' as const, direction: 'above' as const, threshold: 15, consecutiveReadings: 1, severeThreshold: 30 }
       : { kind: 'anomaly' as const, robustScoreThreshold: 3, minAbsoluteChange: 5, minPercentChange: 10 };
   const authoredMessage = 'Daily orders changed';
-  const accountId = 'metric-owner';
-  const machineId = 'machine-1';
+  const shared = scenario === sharedInboxScenario ? await startSharedCheckHome(mode) : null;
+  const accountId = shared?.ownerId ?? 'metric-owner';
+  const machineId = shared?.machineId ?? 'machine-1';
   const serverIdentityId = 'srv_metric_home';
   const checksInbox = scenario === inboxScenario || destination === 'inbox';
-  const hasPhone = scenario === inboxScenario;
+  const hasPhone = scenario === inboxScenario || shared !== null;
   const home = await startNoticeHome(accountId, serverIdentityId, mode, scenario.kind !== 'investigation');
   const { credentials, serverHttpBaseUrl } = home;
   let smtpUnavailable = false;
@@ -262,7 +399,7 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
   const runtime = await email.start();
   try {
     let saved: Record<string, unknown> | undefined;
-    const viewRef = { artifactId: 'orders-view', revision: { headerVersion: 1, bodyVersion: 1 } };
+    const viewRef = shared?.chartRef ?? { artifactId: 'orders-view', revision: { headerVersion: 1, bodyVersion: 1 } };
     const execute = async (action: string | PluginContributionRef, input: JsonValue) => {
       if (typeof action === 'object') return workbench.invoke(action, input, accountId);
       if (action === 'artifact.create') { saved = input as Record<string, unknown>; return viewRef; }
@@ -317,8 +454,8 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
       ? { kind: 'api' as const, accountId, principalId: 'saved-check-requester', credentialId: 'approval-credential' }
       : { kind: 'host' as const } };
     const executionTarget = { kind: 'session' as const };
-    const automationId = 'orders-check';
-    const triggerId = 'c0aecc53-6cca-4a2d-b103-f3d0947abedf';
+    const automationId = shared?.automationId ?? 'orders-check';
+    const triggerId = shared?.triggerId ?? 'c0aecc53-6cca-4a2d-b103-f3d0947abedf';
     const accept = async (definition: WorkflowDefinitionV1, runId: string) => {
       const accepted = await materializeWorkflowAcceptedSnapshotV1({ definition, context: {
         source: { kind: 'automation', automationId }, inputs: {}, machineId, executionTarget,
@@ -336,6 +473,11 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
       return accepted.snapshot;
     };
     const snapshot = await accept(definition, automationId);
+    const definitionEnvelope = shared && mode === 'plain' ? JSON.stringify({
+      t: 'plain', v: AutomationStoredWorkflowDefinitionV2Schema.parse({
+        inlineDefinition: definition, workspace: { directory: '/repo' }, executionTarget,
+      }),
+    }) : undefined;
 
     const notificationDeps = createCliNotificationActionDeps({
       credentials, serverHttpBaseUrl, resolvePluginNotifications: () => runtime.registry.pluginNotifications,
@@ -353,7 +495,20 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
     let noticeSettlement: { lifecycle: string; reason?: string } | undefined;
     const starts: { runId: string; input: unknown }[] = [];
     const sealedRoots = new Map<string, { recordId: string; contentEnvelope: string; key: Uint8Array }>();
-    const runAt = async (runId: string, scheduledFor: number, beforeResume?: () => void) => {
+    const sharedClaims = new Map<string, { sharedChartCheckArtifactId?: string }>();
+    const runAt = async (runId: string, scheduledFor: number, beforeResume?: () => void, afterClaim?: () => Promise<void>) => {
+      const frozen = definitionEnvelope ? {
+        definitionEnvelope,
+        acceptedSnapshotEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+          mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId }, acceptedSnapshot: snapshot,
+        })),
+      } : undefined;
+      await shared?.admitRun(runId, scheduledFor, frozen);
+      const claim = frozen && shared ? await shared.claim(runId) : undefined;
+      if (claim) sharedClaims.set(runId, claim.run);
+      const coordination = claim ? toWorkflowClaimForCoordination(claim) : undefined;
+      await afterClaim?.();
+      if (claim) await shared?.startExecution(runId, claim.run.attempt);
       const storage = createInMemoryWorkflowCoordinatorStore();
       let interrupted = false;
       const stopsAfterDelivery = runId === 'crossing-delivered-before-stop';
@@ -375,6 +530,9 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
       store.records.set(rootKey, { key: rootKey, recordId: rootKey, runId, blockId: '$root', path: { blockId: '$root', scope: [] },
         memberOrdinal: '0', attempt: 0, acceptedAtMs: scheduledFor, lifecycle: 'running', ...(alertConditionStates ? { alertConditionStates } : {}) });
       const coordinator = createTestWorkflowCoordinator({ store,
+        ...(shared && (!coordination || coordination.sharedChartCheckArtifactId === viewRef.artifactId)
+          ? { tellSharedChartCheckRecipients: ({ runId, kind, signal }) => shared.tell(runId, kind, signal, coordination?.attempt) }
+          : {}),
         resolveWorkspace: async () => ({ ok: true, workspace: { machineId, directory: '/repo', checkoutRootPath: '/repo' } }),
         executeStep: async ({ authorization: admitted, input, step }) => {
           expect(step.id).toBe('investigate');
@@ -654,7 +812,51 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
           workbench.recordPeriod(period(0), 99, 8);
         }
         : undefined;
-      const sentMessage = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => runAt(`check-${index}`, due, beforeResume));
+      if (shared) {
+        if (offset === 3) await shared.revoke();
+        if (offset === 5) await shared.grant();
+        if (offset === 6) {
+          await shared.consent(shared.viewerId, { kind: 'stop' });
+          await shared.consent(shared.ownerId, { kind: 'remove', accountId: shared.otherViewer });
+        }
+      }
+      const readsBefore = workbench.readSecretsFor.length;
+      const runId = shared ? randomUUID() : `check-${index}`;
+      const relayCallsBefore = shared?.relayCalls() ?? 0;
+      const asked = shared && mode === 'plain' && offset === 2 ? await shared.ask(shared.viewerId) : undefined;
+      const afterClaim = shared && asked ? async () => {
+        await shared.consent(shared.ownerId, asked);
+        await shared.accept(shared.otherViewer);
+      } : undefined;
+      const sentMessage = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => runAt(runId, due, beforeResume, afterClaim));
+      if (shared && mode === 'plain') {
+        const acceptedAtClaim = offset >= 3 && offset <= 5;
+        if (acceptedAtClaim) expect(sharedClaims.get(runId)).toHaveProperty('sharedChartCheckArtifactId', shared.chartRef.artifactId);
+        else expect.soft(sharedClaims.get(runId), `Chart id at look ${offset}`).not.toHaveProperty('sharedChartCheckArtifactId');
+        expect.soft(shared.relayCalls() - relayCallsBefore, `relay calls at look ${offset}`).toBe(acceptedAtClaim ? 1 : 0);
+      }
+      if (shared) {
+        expect(workbench.readSecretsFor.slice(readsBefore)).toEqual([accountId]);
+        const events = [
+          { when: 1, event: 'noticed' }, { when: 2, event: 'recovered' },
+          { when: 3, event: 'noticed' }, { when: 4, event: 'recovered' }, { when: 5, event: 'noticed' },
+        ];
+        for (const [recipient, held] of [[shared.viewerId, [3, 4]], [shared.otherViewer, []]] as const) {
+          const expected = events.filter(({ when }) => (mode !== 'plain' || when >= 3) && when <= offset && !held.some(day => day === when)).map(({ when, event }) => ({
+            kind: 'host', topic: 'shared_chart_check', event, occurredAtMs: jump + when * unit,
+            chartRef: { artifactId: shared.chartRef.artifactId },
+          }));
+          const notices = (await shared.readNotices(recipient)).filter(({ source }) =>
+            source.kind === 'host' && source.topic === 'shared_chart_check');
+          expect(notices.map(({ source }) => source)).toEqual(expect.arrayContaining(expected));
+          expect.soft(notices).toHaveLength(expected.length);
+          for (const notice of notices) {
+            expect(notice).toMatchObject({ type: 'update', resolved: false });
+            expect(notice).not.toHaveProperty('body');
+            expect(notice).not.toHaveProperty('metricCurve');
+          }
+        }
+      }
       if (inboxUnavailable) expect(home.noticeWrites()).toBe(writesAtResume);
       if (checksInbox) {
         inboxCount += expected.length && !inboxUnavailable ? 1 : 0;
@@ -766,6 +968,16 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
       expect(email.sent).toHaveLength(priorMail + 1);
       expect(push.mock.calls).toHaveLength(priorPush);
       expect((await home.readInbox()).items).toHaveLength(inboxCount);
+    }
+    if (shared) {
+      await shared.accept(shared.viewerId);
+      const staleRun = randomUUID();
+      await shared.admitRun(staleRun, jump + 7 * unit);
+      const count = (await shared.readNotices(shared.viewerId)).length;
+      await shared.repointAndDelete();
+      await shared.tell(staleRun, 'noticed');
+      expect(await shared.readNotices(shared.viewerId)).toHaveLength(count);
+      return;
     }
     if (destination !== 'inbox') return;
 

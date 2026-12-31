@@ -22,7 +22,7 @@ import { buildTriageEntryPageV1 } from '@happier-dev/triage-protocol/v1';
 import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
 import type { DiscussionAnchorV1 } from '@happier-dev/protocol/discussions/replyTargets';
 import { buildUsageSettingsRoutePath } from '@/components/settings/usage/usageRouteParams';
-import { createNotifyMeOpenRoute } from '@/activity/actions/notifyMeOpenRoute';
+import { createChartNoticeRoute, createNotifyMeOpenRoute } from '@/activity/actions/notifyMeOpenRoute';
 
 export function inboxViewHref(view: InboxItemView): `/inbox?view=${InboxItemView}` {
     return `/inbox?view=${view}`;
@@ -143,6 +143,9 @@ export function resolveInboxNoticeOwnPageRoute(notice?: InboxNoticePageSource | 
     }
     if (source?.kind === 'host' && source.topic === 'notify_me' && source.open) {
         return createNotifyMeOpenRoute(source.open, serverId);
+    }
+    if (source?.kind === 'host' && source.topic === 'shared_chart_check') {
+        return createChartNoticeRoute(source.chartRef.artifactId, serverId);
     }
     if (serverId && source?.kind === 'host' && source.topic === 'managed_computer') {
         if (source.cause === 'spending_limit' || source.cause === 'unmatched_provider_resource') {

@@ -53,6 +53,8 @@ import { auth } from "@/app/auth/auth";
 import { createSignedPluginInstallationPublisherHeader, createTrustedMachineInstallation } from "@/testkit/pluginInstallationPublisherTestkit";
 import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
 import { preparePlainAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
+import { deriveAutomationOccurrenceKeyV1 } from "@happier-dev/protocol/automations/automationOccurrenceV1";
+import { encodeAutomationRunCause } from "@/app/automations/automationRunCauseCodec";
 import { AutomationStoredWorkflowDefinitionRecipeV2Schema } from "@happier-dev/protocol/automations/automationWorkflowRecipeV2";
 import { AUTOMATION_CHECK_NOW_SUBJECT_KIND } from "@happier-dev/protocol/automations/automationSubjectV1";
 
@@ -1355,5 +1357,75 @@ describe("Automation current transport and retained 0.2 data", () => {
         });
         expect((await db.automation.findUniqueOrThrow({ where: { id: automation.id } })).templateCiphertext)
             .toBe(AUTOMATION_TEMPLATE_V02_PLAIN);
+    });
+    it("refuses shared Chart Check notices outside the signed active Run attempt", async () => {
+        const owner = await db.account.create({ data: { encryptionMode: "plain" } });
+        const outsider = await db.account.create({ data: { encryptionMode: "plain" } });
+        const install = async (accountId: string) => {
+            const machineId = randomUUID();
+            const installationId = randomUUID();
+            const keyPair = tweetnacl.sign.keyPair();
+            await createTrustedMachineInstallation({ accountId, machineId, installationId, keyPair });
+            return { machineId, installationId, keyPair };
+        };
+        const machine = await install(owner.id);
+        const otherMachine = await install(outsider.id);
+        const token = (accountId: string) => createAccountTokenForTests(accountId, {
+            kind: "terminal", authority: "account_automation", signIn: "new",
+        });
+        const ownerToken = await token(owner.id);
+        const otherToken = await token(outsider.id);
+        const automation = await db.automation.create({ data: {
+            accountId: owner.id, name: "Chart Check", enabled: true,
+            templateVersion: 1, templateCiphertext: workflowRecipe("detached_run"),
+            triggers: { create: { enabled: true, kind: "schedule", revision: 1, scheduleKind: "interval", everyMs: 60_000 } },
+        }, include: { triggers: true } });
+        const trigger = automation.triggers[0]!;
+        const now = new Date();
+        const scheduledFor = now.getTime();
+        const run = await db.automationRun.create({ data: {
+            accountId: owner.id, automationId: automation.id,
+            ...encodeAutomationRunCause({ kind: "trigger", triggerKind: "schedule", triggerId: trigger.id, triggerRevision: trigger.revision,
+                occurredAt: scheduledFor, evidence: { scheduledFor }, occurrenceKey: deriveAutomationOccurrenceKeyV1({
+                    triggerId: trigger.id, evidence: { v: 1, kind: "schedule", scheduledFor },
+                }) }),
+            // The notice route proves claim custody without opening the workflow input.
+            workflowAcceptedSnapshotEnvelope: "private",
+            state: "running", workflowCustodyState: "pending", attempt: 2, claimedByMachineId: machine.machineId,
+            leaseExpiresAt: new Date(now.getTime() + 60_000), scheduledAt: now, dueAt: now,
+            assignments: { create: { machineId: machine.machineId, admittedMachineInstallationId: machine.installationId } },
+        } });
+        await withAuthenticatedTestApp(automationRoutes, async app => {
+            const notice = (params: { bearer?: string; installation?: typeof machine; runId?: string;
+                attempt?: number; extra?: Record<string, unknown> } = {}) => {
+                const installation = params.installation ?? machine;
+                const path = `/v3/automations/runs/${params.runId ?? run.id}/shared-chart-check-notice`;
+                const payload = { machineId: installation.machineId, attempt: params.attempt ?? 2, kind: "noticed", ...params.extra };
+                return app.inject({ method: "POST", url: path, payload, headers: {
+                    authorization: `Bearer ${params.bearer ?? ownerToken}`,
+                    [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: createSignedPluginInstallationPublisherHeader({
+                        ...installation, path, body: payload, nonce: randomUUID(),
+                    }),
+                } });
+            };
+            const injectedTrigger = await notice({ extra: { triggerId: randomUUID() } });
+            expect(injectedTrigger.statusCode, injectedTrigger.body).toBe(400);
+            const outsiderClaim = await notice({ bearer: otherToken, installation: otherMachine });
+            expect(outsiderClaim.statusCode, outsiderClaim.body).toBe(401);
+            const differentRun = await notice({ runId: randomUUID() });
+            expect(differentRun.statusCode, differentRun.body).toBe(401);
+            const unrelatedTrigger = await notice();
+            expect(unrelatedTrigger.statusCode, unrelatedTrigger.body).toBe(404);
+            await db.automationRun.update({ where: { id: run.id }, data: {
+                admittedPresetPlacement: { kind: "none", chartCheckArtifactId: randomUUID() },
+            } });
+            const priorAttempt = await notice({ attempt: 1 });
+            expect(priorAttempt.json()).toEqual({ error: "automation_run_not_found_or_not_claimed" });
+            const currentClaim = await notice();
+            expect(currentClaim.statusCode, currentClaim.body).toBe(200);
+            await db.automationRun.update({ where: { id: run.id }, data: { leaseExpiresAt: now } });
+            const expired = await notice();
+            expect(expired.json()).toEqual({ error: "automation_run_not_found_or_not_claimed" });
+        }, { authentication: "real" });
     });
 });

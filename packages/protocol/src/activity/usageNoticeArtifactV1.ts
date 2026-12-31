@@ -19,6 +19,7 @@ import { ArtifactRevisionV1Schema } from '../artifacts/artifactRevisionV1.js';
 import type { InboxArtifactAdmissionDispositionV1 } from '../artifacts/artifactKindV1.js';
 import { TaskResourceAddressV1Schema } from '../todos/taskResourceAddressV1.js';
 import { AccountNoticeRecoveryChoicesV1Schema } from './accountNoticeRecoveryV1.js';
+import { SharedChartCheckConsentNoticeSourceV1Schema, SharedChartCheckNoticeSourceV1Schema } from '../automations/sharedChartCheckConsentV1.js';
 import { AttentionRemindAtV1Schema, resolveAttentionReminderV1, type AttentionReminderV1 } from './attentionReminderV1.js';
 export { AccountNoticeRecoveryChoiceV1Schema, AccountNoticeRecoveryChoicesV1Schema,
   AccountNoticeDismissInputV1Schema, AccountNoticeDismissResultV1Schema,
@@ -163,6 +164,8 @@ const WorkSuggestionNoticeV1Schema = lazyZodSchema(() => z.extend(WorkSuggestion
 }));
 export const AccountNoticeSourceV1Schema = lazyZodSchema(() => z.union([
   TaskAskNoticeSourceV1Schema,
+  SharedChartCheckConsentNoticeSourceV1Schema,
+  SharedChartCheckNoticeSourceV1Schema,
   z.strictObject({ kind: z.literal('plugin'), pluginId: z.string().check(z.minLength(1)), itemId: z.string().check(z.minLength(1)) }),
   z.strictObject({ kind: z.literal('host'), topic: z.enum(['connected_service_usage', 'resource_limit']) }),
   z.strictObject({ kind: z.literal('host'), topic: z.literal('notify_me'),
@@ -286,6 +289,12 @@ function validNoticeContent(value: z.infer<ReturnType<typeof noticeContentSchema
     && !value.healthPhase && !value.investigation && !value.recoveryChoices && !value.reviewAttention;
   if (value.source.topic === 'task_ask') return (value.source.event === 'asked' ? value.type === 'decision' : value.type === 'update')
     && !value.page && !value.body && !value.notice && !value.healthPhase && !value.investigation && !value.recoveryChoices && !value.reviewAttention;
+  if (value.source.topic === 'shared_chart_check' || value.source.topic === 'shared_chart_check_consent') {
+    const question = value.source.topic === 'shared_chart_check_consent' && value.source.event === 'asked';
+    return value.type === (question ? 'decision' : 'update')
+      && !value.page && value.body === undefined && !value.notice && !value.healthPhase && !value.investigation
+      && !value.recoveryChoices && !value.reviewAttention;
+  }
   if (value.source.topic === 'home_check') return !value.page && !value.notice && !value.investigation
     && !value.recoveryChoices && !value.reviewAttention
     && (value.healthPhase === 'open' && (value.type === 'blocked' || value.type === 'update') && !value.resolved
@@ -488,6 +497,8 @@ export function projectAccountNoticeInboxItemV1(input: Readonly<{
       itemTitle: header.suggestion.itemTitle, sessionTitle: header.suggestion.sessionTitle, reason: header.suggestion.reason,
     } } : {}),
     ...(header.source.kind === 'host' && header.source.topic === 'task_ask' ? { taskAsk: header.source } : {}),
+    ...(header.source.kind === 'host' && header.source.topic === 'shared_chart_check' ? { sharedChartCheck: header.source } : {}),
+    ...(header.source.kind === 'host' && header.source.topic === 'shared_chart_check_consent' ? { sharedChartCheckConsent: header.source } : {}),
     ...(header.investigation?.kind === 'alertEntry' && header.noticeActivity?.kind === 'triage'
       ? { sourceLabel: header.noticeActivity.sourceLabel } : {}),
     createdAt: header.phaseAtMs ?? input.createdAt, read: header.readAt !== undefined,

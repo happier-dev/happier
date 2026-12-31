@@ -22,6 +22,7 @@ import { acquireAccountChangePublicationLocksInTx, enqueueAccountChangePublicati
 import { withdrawPublicProfileInTx } from '@/app/account/profile/publicProfileWithdrawal';
 import { deleteErasedAccountRunsInTx, detachTeamOwnedWorkflowReceiptsInTx } from '@/app/workflows/workflowRunErasure';
 import { withdrawHostedEscrowArmsInTx } from '@/app/automations/automationArmingGrant';
+import { eraseSharedChartCheckRecipientInTx, readSharedChartCheckRecipientErasureTargetsInTx } from '@/app/automations/sharedChartCheckConsent';
 import { eraseCommunityIndexAccountInTx } from '@/app/communityIndex/erase';
 import { writeCommunityIndexCatalogRevisionInTx } from '@/app/communityIndex/catalogRevision';
 import { eraseAccountSupporterProfileInTx } from '@/app/supporter/supporterPerks';
@@ -1372,8 +1373,10 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
     if (rows.status === "unfinished") return pendingWithNotice({ status: "disabled_pending_completion" });
 
     const purged = await inTx(async (tx) => {
-        const admission = await admitDeletion(tx, []);
+        const sharedCheckTargets = await readSharedChartCheckRecipientErasureTargetsInTx(tx, input.accountId);
+        const admission = await admitDeletion(tx, [], undefined, undefined, sharedCheckTargets.map(target => target.accountId));
         if (admission.status === "stopped") return admission;
+        await eraseSharedChartCheckRecipientInTx(tx, input.accountId, sharedCheckTargets.map(target => target.id));
         const { erasureScope, currentLocators } = admission;
         const pending = pendingManagedIds.length > 0 || !coversAccountErasureBlobLocators(currentLocators, deletedLocators);
         await tx.publicShareAccessLog.deleteMany({ where: { userId: input.accountId } });

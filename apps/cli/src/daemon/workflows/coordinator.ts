@@ -24,6 +24,9 @@ import { addAbortListener } from 'node:events';
 import { WorkflowDataCreationResultSchema } from '@/deployments/targets/workflowDataCreationResult';
 import { DeploymentDataCreationReferenceV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { createPausableWorkflowDeadline } from './workflowDeadline';
+import { AUTOMATION_SHARED_CHART_CHECK_NOTICE_FAILED } from '@happier-dev/protocol/automations/automationApiV3';
+import type { SharedChartCheckOccurrenceKindV1 } from '@happier-dev/protocol/automations/sharedChartCheckConsentV1';
+import { readAxiosResponseErrorCode } from '@/api/client/readAxiosResponseErrorCode';
 import { REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import { workflowWaitDateSettlementReasonV1, classifyWorkflowHoldV1, classifyWorkflowReviewEntryV1, isWorkflowHoldAnsweredV1, isTerminalWorkflowInvocationLifecycleV1, projectWorkflowLoopItemDisplayLabelV1, readWorkflowWorkspaceReferenceDescriptorV1, WORKFLOW_STEP_PREPARATION_FAILED, WORKFLOW_TEST_EVENT_VALUE_MISSING, WorkflowSkippedReasonV1Schema, type WorkflowSkippedReasonV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { WorkflowAcceptedSnapshotV1, WorkflowRunExecutionSeedV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
@@ -1466,6 +1469,9 @@ type BrowserAnswersStatus = NonNullable<WorkflowProgressEnvelopeV1['answerRecord
 type RetainedBrowserAnswers = Parameters<NonNullable<WorkflowBrowserActionContext['answerRecording']>['retain']>[0];
 
 export type WorkflowCoordinatorDependencies = Readonly<{
+  tellSharedChartCheckRecipients?: (params: Readonly<{
+    runId: string; kind: SharedChartCheckOccurrenceKindV1; signal?: AbortSignal;
+  }>) => Promise<void>;
   /** Accept custody for publication after committing the passed verdict. */
   retainAnswerRecording?: (recording: RetainedBrowserAnswers) => void;
   publishTestFilm?: PublishTestFilm;
@@ -5746,6 +5752,20 @@ async function executeActionBlock(
     if (validated.ok || paidSourceUsage.length > 0) await settleRetainedActionObservation(context, row!);
   };
   const actionResult = validated.ok ? validated.value : null;
+  let sharedChartNoticeError: string | undefined;
+  if (context.deps.tellSharedChartCheckRecipients && alertNotice?.notice && !recovery?.partial && !context.signal?.aborted
+    && context.automationCause?.kind === 'trigger' && scope.length === 0
+    && selectWorkflowMetricCheckNow(context.definition)?.condition === leaf.onlyWhen
+    && readWorkflowAlertDelivery(actionResult, row.execution)) {
+    try {
+      await context.deps.tellSharedChartCheckRecipients({
+        runId: context.runId, kind: alertNotice.notice.kind === 'recovery' ? 'recovered' : 'noticed',
+        ...(context.signal ? { signal: context.signal } : {}),
+      });
+    } catch (error) {
+      sharedChartNoticeError = readAxiosResponseErrorCode(error) ?? AUTOMATION_SHARED_CHART_CHECK_NOTICE_FAILED;
+    }
+  }
   const reviewRequired = classifyWorkflowReviewEntryV1({ mayEnterReview: true, pauseForReview: !recovery && leaf.pauseForReview === true,
     isGeneration: false, inputCompleted: true, observation: { kind: validated.ok ? 'completed' : 'failed' } }) === 'waiting_for_review';
   if (!validated.ok && !reviewRequired) return await failOutputSchema();
@@ -5753,6 +5773,7 @@ async function executeActionBlock(
     row = await enterReview({ key: row.key, lifecycle: 'waiting_for_review',
       ...capturedExecution,
       ...(reading ? { reading } : {}),
+      ...(sharedChartNoticeError ? { reason: sharedChartNoticeError } : {}),
       ...(validated.ok ? { result: actionResult, review: { resultSource: { kind: 'execution_input' as const } } }
         : { reason: 'schema_mismatch', ...('issues' in validated && validated.issues ? { validationIssues: [...validated.issues] } : {}) }),
       resultContract: { kind: 'json', schema: outputSchema } }, context);
@@ -5782,6 +5803,7 @@ async function executeActionBlock(
     }
     // A recovery completes the send without publishing an alarm result to later blocks.
     row = await context.deps.store.commitFact({ key: row.key, lifecycle: 'completed', ...capturedExecution,
+      ...(sharedChartNoticeError ? { reason: sharedChartNoticeError } : {}),
       ...(recovery ? {} : { result: actionResult, ...(reading ? { reading } : {}) }),
       ...(advances ? { advanceFrontierTo: Number(memberOrdinal) + 1 } : {}) });
     await settleRetainedObservation();

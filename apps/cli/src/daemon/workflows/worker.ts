@@ -41,6 +41,7 @@ export function toWorkflowClaimForCoordination(claim: AutomationClaimedRunPayloa
     ...(claim.run.subject === undefined ? {} : { subject: claim.run.subject }),
     ...(claim.run.workflowAdmission === undefined ? {} : { workflowAdmission: claim.run.workflowAdmission }),
     automationCause: claim.run.cause,
+    ...(claim.run.sharedChartCheckArtifactId ? { sharedChartCheckArtifactId: claim.run.sharedChartCheckArtifactId } : {}),
     ...(claim.admittedScheduleTimezone === undefined ? {} : { admittedScheduleTimezone: claim.admittedScheduleTimezone }),
     ...(claim.run.invokedByOwner ? { invokedByOwner: true } : {}),
   };
@@ -124,6 +125,7 @@ export type WorkflowClaimForCoordination = Readonly<{
   triggerDefinitionEnvelope?: string | null;
   /** Automation origin only: immutable bounded cause captured at admission. */
   automationCause?: AutomationRunCause;
+  sharedChartCheckArtifactId?: string;
   /** Automation origin only: server-owned metric Check now semantics. */
   subject?: WorkflowRunMetricCheckSubjectV1;
   /** Omitted by older Homes. Present null means the admission had no recorded zone. */

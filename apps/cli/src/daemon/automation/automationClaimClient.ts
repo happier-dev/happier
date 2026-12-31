@@ -11,6 +11,11 @@ import type {
   AutomationV3WorkerExecutionDispatchOutcome,
 } from '@happier-dev/protocol';
 import { AUTOMATION_V3_CLAIM_SCHEDULE_ZONE_HEADER, AUTOMATION_V3_KEPT_WORK_SETTINGS_HEADER, AUTOMATION_V3_WORKFLOW_CLAIM_SNAPSHOT_HEADER, AutomationV3WorkerClaimResponseSchema, AutomationV3WorkerAssignmentsResponseSchema, AutomationV3WorkerExactAssignmentsResponseSchema, AutomationV3WorkerStartResponseSchema, AutomationV3WorkerHeartbeatResponseSchema } from '@happier-dev/protocol/automations/automationApiV3';
+import {
+  AutomationV3WorkerSharedChartCheckNoticeRequestSchema,
+  automationSharedChartCheckNoticeHttpPath,
+} from '@happier-dev/protocol/automations/automationApiV3';
+import type { SharedChartCheckOccurrenceKindV1 } from '@happier-dev/protocol/automations/sharedChartCheckConsentV1';
 import { PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } from '@happier-dev/protocol/plugins/installations/manifests';
 import { PRESSED_WORKFLOW_RUN_HEADER_V1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { AutomationExecutionRunLifecycleSourcesResponseSchema, AutomationExecutionRunLifecycleReportResponseSchema } from '@happier-dev/protocol/automations/automationRunLifecycle';
@@ -132,6 +137,7 @@ function toWorkerClaimResponse(response: AutomationV3WorkerClaimResponse): Autom
       ...(response.run.triggerDefinitionEnvelope !== undefined
         ? { triggerDefinitionEnvelope: response.run.triggerDefinitionEnvelope }
         : {}),
+      ...(response.run.sharedChartCheckArtifactId ? { sharedChartCheckArtifactId: response.run.sharedChartCheckArtifactId } : {}),
       triggerId: response.run.triggerId,
       ...(response.run.subject === undefined ? {} : { subject: response.run.subject }),
       cause: response.run.cause,
@@ -219,6 +225,17 @@ export function createAutomationClaimClient(params: {
       return AutomationV3WorkerExactAssignmentsResponseSchema.parse(response.data).assignments.find(
         row => row.automationId === automationId && row.machineId === machineId,
       );
+    },
+    async tellSharedChartCheckRecipients(input: Readonly<{
+      machineId: string; runId: string; attempt: number; kind: SharedChartCheckOccurrenceKindV1; signal?: AbortSignal;
+    }>): Promise<void> {
+      input.signal?.throwIfAborted();
+      const path = automationSharedChartCheckNoticeHttpPath(input.runId);
+      const body = AutomationV3WorkerSharedChartCheckNoticeRequestSchema.parse({
+        machineId: input.machineId, attempt: input.attempt, kind: input.kind,
+      });
+      const headers = await workerHeaders({ method: 'POST', path, body });
+      await axios.post(`${readBaseUrl()}${path}`, body, { headers, signal: input.signal, timeout: 0 });
     },
     async reportRequesterCustodyUnavailable(input: Readonly<{ machineId: string; runId: string }>): Promise<void> {
       const path = `/v3/automations/runs/${encodeURIComponent(input.runId)}/requester-custody-unavailable`;

@@ -5,6 +5,8 @@ import { createServer } from 'node:net';
 import { getCACertificates, setDefaultCACertificates, TLSSocket } from 'node:tls';
 import { createElement } from 'react';
 
+import { encodeAnalyticsViewArtifact } from '@happier-dev/database-protocol/v1';
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol';
 import { ACCOUNT_DIRECTORY_ASSERTION_CLOCK_SKEW_MS } from '@happier-dev/protocol/auth/accountDirectory';
 import { AGENT_MODELS_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { SHARED_SAVED_SECRET_ACTION_PATHS_V1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
@@ -28,12 +30,13 @@ import { signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65'
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1, AccountNoticeArtifactBodyV1Schema, AccountNoticeArtifactHeaderV1Schema } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { sharedChartCheckConsentPathV1, SharedChartCheckConsentSuccessV1Schema } from '@happier-dev/protocol/automations/sharedChartCheckConsentV1';
 import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/actionInputApprovalDigestV1';
 import { openSessionDataKeyBundle } from '@happier-dev/protocol/crypto/sessionDataKeyBundleWebCrypto';
 import { readPushTapRouteV1 } from '@happier-dev/protocol/push/pushTapRouteDataV1';
-import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { decodePlainArtifactStoredContent, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import {
     BROKER_DATA_VIEW_DELIVERY_SCHEDULED_READING_ANSWER_KIND_V1, BROKER_DATA_VIEW_READING_QUERY_PARAM_V1,
@@ -54,7 +57,7 @@ import { registerSavedSecretResourceRoutes } from '@/app/api/routes/account/regi
 import { registerAutomationV3Routes } from '@/app/api/routes/automations/registerAutomationV3Routes';
 import { registerWorkflowRunStorageRoutes } from '@/app/api/routes/automations/registerWorkflowRunStorageRoutes';
 import { registerHostedDataViewRoutes } from '@/app/api/routes/automations/registerHostedDataViewRoutes';
-import { readArtifactForCaller } from '@/app/artifacts/artifactAccessService';
+import { readArtifactForCaller, setArtifactAccessGrantInTx } from '@/app/artifacts/artifactAccessService';
 import { readArtifactStorageUsageInTx } from '@/app/artifacts/artifactStorageService';
 import { invalidateHostedDataView } from '@/app/dataViews/hostedDataViewInvalidationService';
 import { claimNextCloudAutomationRun, readHostedDataViewDeliveryForClaim, startCloudAutomationRun } from '@/app/automations/automationCloudClaimService';
@@ -74,6 +77,7 @@ import { logger } from '@/utils/logging/log';
 import { db } from '@/storage/db';
 import { createSignedAccountContentBinding, enrollE2eeFixtureAccount } from '@/testkit/accountEncryption';
 import { createAccountTokenForTests, createLightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { makeShareEligibleForTest } from '@/testkit/shareEligibility.testkit';
 import { createEphemeralTlsServerFixture } from '../../../../../../packages/tests/src/testkit/tls/ephemeralTlsServerFixture.mjs';
 import { prepareInstalledBrokerEntry, prepareInstalledBrokerWithdrawal, verifyInstalledBrokerWithdrawalReceipt, withInstalledBrokerJobSigningSeed } from '../../../../../ui/sources/sync/ops/actions/actionAccountAutomationArming';
 import { prepareInstalledBrokerPermission, signInstalledBrokerPermissionWithdrawal } from '../../../../../ui/sources/sync/ops/actions/actionBrokerSchedulePermission';
@@ -352,8 +356,8 @@ it.each([
             return () => db.artifact.delete({ where: { id: filler.id } });
         }
         const phoneAlerts = () => push.mock.calls.flatMap(([batch]) => batch).filter(message => message.body);
-        async function openNotice(notice: Awaited<ReturnType<typeof inbox>>[number], mode = encryptionMode) {
-            const read = await readArtifactForCaller({ actorAccountId: accountId, artifactId: notice.id });
+        async function openNotice(notice: Awaited<ReturnType<typeof inbox>>[number], mode = encryptionMode, recipientAccountId = accountId) {
+            const read = await readArtifactForCaller({ actorAccountId: recipientAccountId, artifactId: notice.id });
             if (!read.ok) throw new Error(read.error);
             const bytes = read.artifact;
             if (mode === 'plain') {
@@ -525,12 +529,24 @@ it.each([
                 everyMs: number,
                 brokerDelivery: object,
                 name = 'Report',
+                chart?: ReturnType<typeof encodeAnalyticsViewArtifact>,
             ) {
                 const schedule = { kind: 'interval', everyMs, scheduleExpr: null, timezone: null };
                 const viewArtifact = await db.artifact.create({ data: {
-                    id: randomUUID(), accountId, kind: 'fixture', bodyVersion: view.revision,
-                    header: new Uint8Array(), body: new Uint8Array(), dataEncryptionKey: new Uint8Array(),
+                    id: randomUUID(), accountId, bodyVersion: view.revision,
+                    ...(chart ? {
+                        kind: deriveArtifactStoredKindV1(chart.header), headerVersion: 1,
+                        header: decodeBase64(encodePlainArtifactStoredContent(chart.header)),
+                        body: decodeBase64(encodePlainArtifactStoredContent({ body: chart.body })),
+                        dataEncryptionKey: decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER),
+                    } : {
+                        kind: 'fixture', header: new Uint8Array(), body: new Uint8Array(), dataEncryptionKey: new Uint8Array(),
+                    }),
                 } });
+                const chartRef = chart ? {
+                    artifactId: viewArtifact.id,
+                    revision: { headerVersion: viewArtifact.headerVersion, bodyVersion: viewArtifact.bodyVersion },
+                } : undefined;
                 const published = await post(HOSTED_DATA_VIEW_PUBLISH_PATH_V1, {
                     id: view.id, viewArtifactId: viewArtifact.id, viewRevision: view.revision, source: { kind: 'broker_delivery' },
                 });
@@ -540,7 +556,9 @@ it.each([
                     cloudDataView: { dataViewId: view.id, revision: view.revision },
                     observationOnly: { kind: 'observationOnly', templateVersion: 1,
                         brokerDelivery },
-                    triggers: [{ triggerId, intervalStartsAt: startsAt, trigger: { kind: 'schedule', enabled: true, schedule } }],
+                    triggers: [{ triggerId, intervalStartsAt: startsAt, trigger: {
+                        kind: 'schedule', enabled: true, schedule, ...(chartRef ? { chartRef } : {}),
+                    } }],
                 });
                 expect(stored.statusCode, stored.body).toBe(200);
                 expect(stored.json()).toMatchObject({ triggers: [{ nextRunAt: startsAt }] });
@@ -776,6 +794,10 @@ it.each([
                 kind: 'schedule', automationId: analyticsAutomation, triggerId: analyticsTrigger, triggerRevision: 0,
                 schedule: { kind: 'interval', everyMs: analyticsCadence, scheduleExpr: null, timezone: null },
             } as const;
+            const analyticsQuery = { operation: 'trend', input: {
+                serverId: homeId, environmentId: analyticsEnvironment.id,
+                since: healthyBucket, until: analyticsStartsAt, bucketMs: hourMs, event: 'signup',
+            } } as const;
             const analyticsRule = {
                 kind: 'alert', condition: { kind: 'threshold', seasonality: 'none', direction: 'below', threshold: limit, severeThreshold: severeLimit,
                     cooldownMs: hourMs, series: { kind: 'result', producer: { blockId: 'readSeries', scope: { kind: 'current' } }, path: [] } },
@@ -801,8 +823,7 @@ it.each([
                     ...(details.answerKey ? { answerKey: encodeBase64(details.answerKey, 'base64url') } : {}),
                     source: details.source ?? {
                     kind: 'analytics_view', ...address,
-                    definition: { operation: 'trend', input: { serverId: homeId, environmentId: environment.id,
-                        since: healthyBucket, until: analyticsStartsAt, bucketMs: hourMs, event: 'signup' }, measure: 'events' },
+                    definition: { ...analyticsQuery, input: { ...analyticsQuery.input, environmentId: environment.id }, measure: 'events' },
                 } };
                 const sealedOperand = await sealBrokerEntrySecret(key, createBrokerDataViewDeliveryOperandContextV1(permissionId, keyId), operand);
                 const input = { sealedOperand };
@@ -846,9 +867,38 @@ it.each([
             }
             expect(registered.statusCode, registered.body).toBe(201);
             const viewTitle = 'Orders per day';
+            const sharedChart = encryptionMode === 'plain' && inboxOnly && fullInbox === undefined
+                ? encodeAnalyticsViewArtifact({
+                    title: viewTitle, hostedDataViewId: analyticsView.id,
+                    source: { kind: 'product-analytics', query: analyticsQuery },
+                    presentation: { kind: 'chart', measure: 'events' },
+                }) : undefined;
             const armedAnalytics = await armDelivery(analyticsView, analyticsAutomation, analyticsTrigger, analyticsStartsAt, analyticsCadence, {
                 brokerId, permission: approval.ref, input: analyticsInput,
-            }, encryptionMode === 'plain' ? viewTitle : 'Automation');
+            }, encryptionMode === 'plain' ? viewTitle : 'Automation', sharedChart);
+            if (sharedChart) {
+                await makeShareEligibleForTest(accountId, installedAccount.id);
+                const grant = await inTx(tx => setArtifactAccessGrantInTx(tx, {
+                    actorAccountId: accountId, artifactId: armedAnalytics.viewArtifactId,
+                    principal: { kind: 'account', accountId: installedAccount.id }, accessLevel: 'view',
+                }));
+                expect(grant).toMatchObject({ ok: true });
+                const viewerToken = await createAccountTokenForTests(installedAccount.id, {
+                    kind: 'account', authority: 'present_user', signIn: 'new',
+                });
+                const url = sharedChartCheckConsentPathV1({ automationId: analyticsAutomation, triggerId: analyticsTrigger });
+                const asked = await api.inject({
+                    method: 'POST', url, headers: { authorization: `Bearer ${viewerToken}` }, payload: { kind: 'ask' },
+                });
+                expect(asked.statusCode, asked.body).toBe(200);
+                const { consent } = SharedChartCheckConsentSuccessV1Schema.parse(asked.json());
+                if (consent.kind !== 'viewer' || consent.myConsent?.state !== 'asked') throw new Error('Expected the Chart viewer to ask');
+                const accepted = await post(url, { kind: 'answer', decision: 'accept', requestId: consent.myConsent.requestId });
+                expect(accepted.statusCode, accepted.body).toBe(200);
+                expect(SharedChartCheckConsentSuccessV1Schema.parse(accepted.json()).consent).toEqual({
+                    kind: 'owner', recipients: [{ accountId: installedAccount.id, state: 'accepted', requestId: consent.myConsent.requestId }],
+                });
+            }
             if (checkNowEnabled) {
                 const postRestorePressAt = restoreCutoff + 1_000;
                 vi.setSystemTime(postRestorePressAt);
@@ -1206,7 +1256,7 @@ it.each([
             expect((await readRunResult(analyticsRun.id)).statusCode).toBe(409);
             const notices = await inbox();
             expect(notices).toHaveLength(1);
-            expect(await inbox(installedAccount.id)).toHaveLength(0);
+            if (!sharedChart) expect(await inbox(installedAccount.id)).toHaveLength(0);
             const opened = await openNotice(notices[0]!);
             const dataView = { artifactId: armedAnalytics.viewArtifactId, revision: analyticsView.revision };
             const source = { kind: 'host', topic: 'notify_me', open: { kind: 'data_view', ...dataView },
@@ -1311,6 +1361,29 @@ it.each([
                 expect(await inbox()).toHaveLength(2);
                 expect(phoneAlerts()).toHaveLength(2);
                 expect(telegramCalls).toBe(0);
+                if (sharedChart) {
+                    const sharedNotices = [];
+                    for (const notice of await inbox(installedAccount.id)) {
+                        const opened = await openNotice(notice, 'plain', installedAccount.id);
+                        const body = readNoticeBody(opened.body);
+                        if (body.source.kind !== 'host' || (body.source.topic !== 'notify_me' && body.source.topic !== 'shared_chart_check')) continue;
+                        expect(body.source).toMatchObject({ kind: 'host', topic: 'shared_chart_check' });
+                        const header = AccountNoticeArtifactHeaderV1Schema.parse(opened.header);
+                        expect(header.source).toEqual(body.source);
+                        for (const privateFact of [viewTitle, observedValue, limit, severeLimit, limit + 1]) {
+                            expect(header.title).not.toContain(String(privateFact));
+                            expect(header.excerpt ?? '').not.toContain(String(privateFact));
+                        }
+                        sharedNotices.push(body);
+                    }
+                    const notice = (event: 'noticed' | 'recovered', occurredAtMs: number) => ({
+                        v: 1, type: 'update', resolved: false,
+                        source: { kind: 'host', topic: 'shared_chart_check', event,
+                            chartRef: { artifactId: armedAnalytics.viewArtifactId }, occurredAtMs },
+                    });
+                    expect(sharedNotices).toHaveLength(2);
+                    expect(sharedNotices).toEqual(expect.arrayContaining([notice('noticed', fellAt), notice('recovered', recoveredAt)]));
+                }
                 return;
             }
             const crossingAttempts = phoneAlerts().filter(message => message.to === pushToken);

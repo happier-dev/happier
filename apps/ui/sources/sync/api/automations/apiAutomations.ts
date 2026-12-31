@@ -9,6 +9,15 @@ import {
 } from '@happier-dev/protocol/usage/workSpendingLimitV1';
 import { serverFetch } from '@/sync/http/client';
 import { automationOccurrenceRequest, type AutomationOccurrenceActionId, type AutomationOccurrenceInput } from '@happier-dev/protocol/automations/occurrenceActions';
+import type { AutomationTriggerReferenceV1 } from '@happier-dev/protocol/automations/automationTriggerIdentity';
+import {
+    sharedChartCheckConsentPathV1,
+    SharedChartCheckConsentMutationV1Schema,
+    SharedChartCheckConsentRefusalV1Schema,
+    SharedChartCheckConsentSuccessV1Schema,
+    type SharedChartCheckConsentMutationV1,
+    type SharedChartCheckConsentResultV1,
+} from '@happier-dev/protocol/automations/sharedChartCheckConsentV1';
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { readHomeDomainConfirmedRollbackV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
 import {
@@ -372,6 +381,53 @@ export async function getAutomationDefinition(
         headers: getAutomationAuthHeaders(credentials),
     }, { includeAuth: false }, context, context?.request ?? serverFetch, credentials);
     return AutomationDefinitionDetailSchema.parse(raw);
+}
+
+export type SharedChartCheckConsentOutcome = SharedChartCheckConsentResultV1
+    | { ok: false; error: 'present_user_required' };
+
+function readSharedChartCheckConsentRefusal(error: unknown): SharedChartCheckConsentOutcome {
+    if (error instanceof AutomationApiError) {
+        if (error.code === 'present_user_required') return { ok: false, error: error.code };
+        const refusal = SharedChartCheckConsentRefusalV1Schema.safeParse({ ok: false, error: error.code });
+        if (refusal.success) return refusal.data;
+    }
+    throw error;
+}
+
+export async function readSharedChartCheckConsent(
+    credentials: AuthCredentials,
+    checkRef: AutomationTriggerReferenceV1,
+    context: AutomationRequestContext,
+    signal?: AbortSignal,
+): Promise<SharedChartCheckConsentOutcome> {
+    try {
+        const raw = await readAutomationApiJson(sharedChartCheckConsentPathV1(checkRef), {
+            headers: getAutomationAuthHeaders(credentials), signal,
+        }, { includeAuth: false }, context, context.request, credentials);
+        return SharedChartCheckConsentSuccessV1Schema.parse(raw);
+    } catch (error) {
+        return readSharedChartCheckConsentRefusal(error);
+    }
+}
+
+export async function updateSharedChartCheckConsent(
+    credentials: AuthCredentials,
+    checkRef: AutomationTriggerReferenceV1,
+    mutation: SharedChartCheckConsentMutationV1,
+    context: AutomationRequestContext,
+): Promise<SharedChartCheckConsentOutcome> {
+    const body = SharedChartCheckConsentMutationV1Schema.parse(mutation);
+    context.assertCurrent?.();
+    try {
+        return await readAutomationMutationReceipt(requestAutomation(credentials, context, sharedChartCheckConsentPathV1(checkRef), {
+            method: 'POST',
+            headers: getAutomationAuthHeaders(credentials, { includeJsonContentType: true }),
+            body: JSON.stringify(body),
+        }), raw => SharedChartCheckConsentSuccessV1Schema.parse(raw));
+    } catch (error) {
+        return readSharedChartCheckConsentRefusal(error);
+    }
 }
 
 export async function createAutomationDefinition(

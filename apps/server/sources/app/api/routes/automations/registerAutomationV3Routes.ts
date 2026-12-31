@@ -1,3 +1,4 @@
+import { registerSharedChartCheckConsentRoutes } from './registerSharedChartCheckConsentRoutes';
 import { HOSTED_TERMS_OPT_IN_CONTEXTS_HEADER } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import { GITHUB_MANAGED_PREVIEW_EVENT_LOCAL_ID_V1 } from '@happier-dev/protocol/automations/event-setup-result';
 import { removeUnusedManagedRepositoryWebhook, type DeletedManagedWebhookConsumer } from "@/app/plugins/webhooks/removeUnusedManagedRepositoryWebhook";
@@ -39,6 +40,15 @@ import { prepareWorkflowRunLifecyclePoolSelections } from '@/app/automations/aut
 import { loadAutomationScheduleOccurrences } from '@/app/automations/automationScheduleOccurrenceProjection';
 import { loadAutomationScheduleHolds } from '@/app/automations/automationRunQueueService';
 import { db } from "@/storage/db";
+import {
+    AUTOMATION_SHARED_CHART_CHECK_NOTICE_FAILED,
+    AUTOMATION_SHARED_CHART_CHECK_NOTICE_HTTP_PATH,
+    AutomationV3WorkerSharedChartCheckNoticeRequestSchema,
+    automationSharedChartCheckNoticeHttpPath,
+} from '@happier-dev/protocol/automations/automationApiV3';
+import { readAdmittedChartCheckArtifactId } from '@/app/automations/automationRunPresetPlacement';
+import { tellSharedChartCheckRecipients } from '@/app/automations/sharedChartCheckNotices';
+import { workflowRunHeldByMachineWhere } from '@/app/workflows/workflowRunHeldByMachine';
 import { jsonPathEquals } from '@/storage/jsonPathFilter';
 import { automationRunV3ListItemSelect } from '@/app/automations/automationPersistenceSelect';
 import { isAutomationCauseRow } from '@/app/automations/automationRunCauseCodec';
@@ -784,6 +794,8 @@ export function registerAutomationV3Routes(
         }
     });
 
+    registerSharedChartCheckConsentRoutes(app);
+
     app.post("/v3/automations/:id/triggers", {
         preHandler: [app.authenticate, requirePresentUser],
         schema: {
@@ -1333,6 +1345,49 @@ export function registerAutomationV3Routes(
             request.log.warn({ runId: claim.run.id }, 'Workflow claim snapshot unavailable');
         }
         return claim;
+    });
+
+    runApp.post(AUTOMATION_SHARED_CHART_CHECK_NOTICE_HTTP_PATH, {
+        preHandler: app.authenticate,
+        schema: {
+            params: z.strictObject({ runId: z.string().check(z.minLength(1)) }),
+            body: AutomationV3WorkerSharedChartCheckNoticeRequestSchema,
+        },
+    }, async (request, reply) => {
+        const { runId } = request.params;
+        const { attempt, machineId, kind } = request.body;
+        const publisher = await resolveWorkflowAutomationWorkerPublisher({
+            dependencies: workerPublisherDependencies,
+            accountId: request.userId, request, runId, machineId,
+            path: automationSharedChartCheckNoticeHttpPath(runId),
+            purpose: 'shared_chart_notice',
+        });
+        if (!publisher) return reply.code(401).send(null);
+
+        const run = await db.automationRun.findFirst({
+            where: {
+                ...workflowRunHeldByMachineWhere(publisher.machineId),
+                id: runId, accountId: request.userId, attempt, causeKind: 'trigger',
+                workflowCustodyState: 'pending', NOT: { state: 'claimed' },
+            },
+            select: { id: true, automationId: true, triggerId: true, causeScheduledFor: true,
+                causeOccurredAt: true, admittedPresetPlacement: true },
+        });
+        const expectedChartArtifactId = readAdmittedChartCheckArtifactId(run?.admittedPresetPlacement);
+        const occurredAt = run?.causeScheduledFor ?? run?.causeOccurredAt;
+        if (!run?.automationId || !run.triggerId || !expectedChartArtifactId || !occurredAt) {
+            return reply.code(404).send({ error: "automation_run_not_found_or_not_claimed" });
+        }
+        try {
+            await tellSharedChartCheckRecipients({
+                automationId: run.automationId, triggerId: run.triggerId, occurrenceId: run.id,
+                occurredAtMs: occurredAt.getTime(), expectedChartArtifactId, kind,
+            });
+            return { ok: true };
+        } catch {
+            request.log.warn({ runId, code: AUTOMATION_SHARED_CHART_CHECK_NOTICE_FAILED }, 'Shared Chart Check notice failed');
+            return reply.code(503).send({ error: AUTOMATION_SHARED_CHART_CHECK_NOTICE_FAILED });
+        }
     });
 
     runApp.post("/v3/automations/runs/:runId/heartbeat", {

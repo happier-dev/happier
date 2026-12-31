@@ -57,7 +57,8 @@ import {
 } from "./automationAccountCurrentness";
 import { isUnstartedRetainedAutomationRun, readRetainedAutomationRunHoldInTx, readRetainedAutomationRunInput } from './automationRetainedRunReadiness';
 import { prepareUnstartedPredecessorInputTx } from "./automationRunAdmissionService";
-import { readAdmittedSchedulePeriodMs, readAdmittedTriggerDefinition, readAutomationRunPresetPlacement } from './automationRunPresetPlacement';
+import { readAdmittedSchedulePeriodMs, readAdmittedChartCheckArtifactId, readAdmittedTriggerDefinition, readAutomationRunPresetPlacement } from './automationRunPresetPlacement';
+import { readSharedChartCheckRecipients } from './sharedChartCheckConsent';
 import {
     automationRunCauseSelect,
     automationRunItemSelect,
@@ -135,6 +136,7 @@ type AutomationClaimRun = Prisma.AutomationRunGetPayload<{
 }> & Readonly<{ triggerRetired?: boolean; triggerDefinitionEnvelope?: string | null; recipeKind?: "legacy" | "workflow-v2" | "action-v1"; causeWorkDepth?: number;
     lastSucceededRun?: Readonly<{ runId: string; checkpointEnvelope: string }>;
     machineAdmission?: AutomationV3WorkerClaimedRun['machineAdmission'];
+    sharedChartCheckArtifactId?: string;
     subjectKind: string | null;
     subjectKey: string | null }>;
 
@@ -275,6 +277,7 @@ function projectAutomationV3ClaimReceiptResult(
             ? { triggerDefinitionEnvelope: result.run.triggerDefinitionEnvelope }
             : {}),
         cause,
+        ...(result.run.sharedChartCheckArtifactId ? { sharedChartCheckArtifactId: result.run.sharedChartCheckArtifactId } : {}),
         ...(subject ? { subject } : {}),
         ...(result.run.causeInvokedByOwner && result.run.workflowCustodyState !== null ? { invokedByOwner: true } : {}),
         causeWorkDepth: result.run.causeWorkDepth,
@@ -884,6 +887,7 @@ async function projectClaimedRunWithTriggerCurrentness(
 ): Promise<AutomationClaimRun> {
     if (run.originKind === "direct") return { ...run, triggerRetired: false };
     assertAutomationClaimRun(run);
+    const sharedChartCheckArtifactId = readAdmittedChartCheckArtifactId(run.admittedPresetPlacement);
     const currentTrigger = run.triggerId === null
         ? null
         : await tx.automationTrigger.findFirst({
@@ -892,13 +896,21 @@ async function projectClaimedRunWithTriggerCurrentness(
                 automationId: run.automationId,
                 deletedAt: null,
             },
-            select: { id: true },
+            select: {
+                id: true,
+                ...(sharedChartCheckArtifactId ? { chartArtifactId: true, sharedChartNoticeRecipientsJson: true } : {}),
+            },
         });
+    const sharedChartRelay = sharedChartCheckArtifactId
+        && currentTrigger?.chartArtifactId === sharedChartCheckArtifactId
+        && readSharedChartCheckRecipients(currentTrigger.sharedChartNoticeRecipientsJson).some(recipient => recipient.state === 'accepted')
+        ? { sharedChartCheckArtifactId } : {};
     const lastSucceeded = await readLastSucceededTriggerRunTx(tx, run, accountCurrentness);
     return {
         ...run,
         triggerRetired: run.triggerId !== null && currentTrigger === null,
         triggerDefinitionEnvelope: readAdmittedTriggerDefinition(run.admittedPresetPlacement),
+        ...sharedChartRelay,
         ...lastSucceeded,
     };
 }

@@ -321,7 +321,10 @@ and an ordinary Notify me notice start. Use matching 0.3 development builds:
 older clients accept the retained update notices and skip newly blocked Notify me
 notices.
 For an encrypted Account, the Home's Inbox and phone messages are neutral and
-the Home's notice has no curve. Turning encryption on removes recorded values,
+the Home's notice has no curve. When a Check sends shared notices to an accepted
+viewer, the Home learns when it crossed its limit and when it recovered, without
+receiving the value, the limit, or the Check's name.
+Turning encryption on removes recorded values,
 limits and failure details from past hosted check readings. Monitoring and
 the View still show each look's outcome and time. On either mode switch, the
 Home ends the saved approval and keeps the review it can convert. Open the

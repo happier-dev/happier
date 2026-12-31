@@ -1,4 +1,4 @@
-import { DEPLOYMENT_VERSION_EFFECT_CLOUD_JOB_KIND } from '@happier-dev/protocol/automations/automationApiV3';
+import { AUTOMATION_SHARED_CHART_CHECK_NOTICE_FAILED, DEPLOYMENT_VERSION_EFFECT_CLOUD_JOB_KIND } from '@happier-dev/protocol/automations/automationApiV3';
 import { isPluginError, PluginError } from '@happier-dev/cli-common/plugins/errors';
 import { ACCOUNT_DIRECTORY_ASSERTION_CLOCK_SKEW_MS } from '@happier-dev/protocol/auth/accountDirectory';
 import { armDeadlineTimer } from '@happier-dev/protocol/common/deadlineTimer';
@@ -10,9 +10,9 @@ import { isHappierCloudCredentialDeployment } from '@/app/serverUrls/effectiveSe
 import type { HostedGscSyncBasis } from '@happier-dev/plugins-seo/hosted';
 
 import { CLOUD_AUTOMATION_LEASE_MS, claimNextCloudAutomationRun, heartbeatCloudAutomationRun,
-    readHostedDataViewDeliveryForClaim, readNextCloudAutomationRunDeadline, retainCloudSocialPublicationReceipt,
+    readActiveCloudDataViewLeaseInTx, readHostedDataViewDeliveryForClaim, readNextCloudAutomationRunDeadline, retainCloudSocialPublicationReceipt,
     settleCloudAutomationRun, startCloudAutomationRun,
-    type CloudAutomationClaim } from '@/app/automations/automationCloudClaimService';
+    type CloudAutomationClaim, type CloudAutomationRunOutcome } from '@/app/automations/automationCloudClaimService';
 import type { CloudGrowthAttempt } from '@/app/automations/automationCloudGrowthUsage';
 import type { GscSnapshot } from '@/app/growth/growthStore';
 import type { GrowthWorkerSecretPurpose } from '@/app/account/savedSecrets/admittedSecretUse';
@@ -24,6 +24,7 @@ import { warn } from '@/utils/logging/log';
 import { subscribeHomeWorkerWake } from './homeWorkerWake';
 import { resolveEqualJitterRetryDelayMs } from './retryBackoff';
 import { db } from '@/storage/db';
+import { tellSharedChartCheckRecipients } from '@/app/automations/sharedChartCheckNotices';
 
 type GscSyncClaim = Extract<CloudAutomationClaim, { jobKind: 'gsc_sync' }>;
 
@@ -329,6 +330,24 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
                         outcome: { kind: 'failed', errorCode: delivery.code } });
                     return;
                 }
+                const tellAfterOwnerNotice = async (outcome: CloudAutomationRunOutcome): Promise<CloudAutomationRunOutcome> => {
+                    if (outcome.kind !== 'succeeded' || outcome.deliveryOutcome !== 'delivered'
+                        || !outcome.alertObservation || signal.aborted) return outcome;
+                    try {
+                        if (await readActiveCloudDataViewLeaseInTx(db, { claim, workerId, now: new Date() })) {
+                            await tellSharedChartCheckRecipients({
+                                automationId: claim.automationId, triggerId: claim.triggerId, occurrenceId: claim.runId,
+                                occurredAtMs: claim.causeScheduledFor, expectedChartArtifactId: view.viewArtifactId,
+                                kind: outcome.alertObservation.signal === 'recovered' ? 'recovered' : 'noticed',
+                            });
+                        }
+                        return outcome;
+                    } catch {
+                        warn({ module: 'growth-worker', runId: claim.runId, code: AUTOMATION_SHARED_CHART_CHECK_NOTICE_FAILED },
+                            'Shared Chart Check notice failed');
+                        return { ...outcome, errorCode: outcome.errorCode ?? AUTOMATION_SHARED_CHART_CHECK_NOTICE_FAILED };
+                    }
+                };
                 if (delivery.kind === 'broker') {
                     const { runBrokerHostedDataViewDelivery } = await import('@/app/dataViews/runBrokerHostedDataViewDelivery');
                     const result = await runBrokerHostedDataViewDelivery(claim, delivery, env, signal);
@@ -400,6 +419,9 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
                                     ?? (phoneFailed ? 'hosted_data_view_alert_phone_not_delivered' : undefined) };
                         }
                     }
+                    if (noticeKind === 'deliver' || noticeKind === 'deliverRecovery') {
+                        outcome = await tellAfterOwnerNotice(outcome);
+                    }
                     if (!signal.aborted) await settleCloudAutomationRun({ runId: claim.runId, workerId, attempt: claim.attempt,
                         outcome, projection: result.projection,
                         reading: result.reading && { ...result.reading, told }, sealedReading: result.sealedReading,
@@ -427,7 +449,7 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
                             : { kind: 'failed' as const, errorCode: 'data_view_result_unavailable' };
                     }
                     if (!signal.aborted) await settleCloudAutomationRun({
-                        runId: claim.runId, workerId, attempt: claim.attempt, outcome,
+                        runId: claim.runId, workerId, attempt: claim.attempt, outcome: await tellAfterOwnerNotice(outcome),
                     });
                     return;
                 }
@@ -486,8 +508,10 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
                     outcome = { kind: 'succeeded' as const };
                 }
                 if (signal.aborted) return;
+                const delivered = await tellAfterOwnerNotice(outcome);
                 await settleCloudAutomationRun({ runId: claim.runId, workerId, attempt: claim.attempt,
-                    outcome: outcome.kind === 'succeeded' && cleanupCode ? { ...outcome, errorCode: cleanupCode } : outcome,
+                    outcome: delivered.kind === 'succeeded' && cleanupCode
+                        ? { ...delivered, errorCode: delivered.errorCode ?? cleanupCode } : delivered,
                     projection,
                 });
                 return;

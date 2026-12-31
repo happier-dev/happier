@@ -3937,6 +3937,7 @@ model AutomationTrigger {
     phase                        String?
     mode                         String?
     onFailure                    String?
+    sharedChartNoticeRecipientsJson String? @db.LongText
     consentForAutomationId       String?
     consentForTriggerId          String?
     consentedWorkflowRevision    Int?

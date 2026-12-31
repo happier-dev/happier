@@ -39,8 +39,8 @@ import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { WorkflowCheckReadingV1Schema, WorkflowPublicCheckReadingV1Schema } from '@happier-dev/protocol/workflows/workflowReadingV1';
 import { hostedAlertObservationEvent, hostedAlertReadingEvent } from "@/app/dataViews/hostedDataViewAlertRunEvents";
 import { readHostedDataViewIdsForArtifact } from "@/app/dataViews/hostedDataViewRemovalService";
-import { getDbProviderFromEnv, isPrismaErrorCode } from "@/storage/prisma";
-import { resolveDbSqlDialect } from "@/config/databaseProvider";
+import { isPrismaErrorCode } from "@/storage/prisma";
+import { lockAutomationForMutationInTx } from "./lockAutomationForMutation";
 import { markAccountChanged, type AccountChangePublication } from "@/app/changes/markAccountChanged";
 import { publishDeletedWorkflowRunsFollowWakesInTx, readWorkflowRunsFollowAudienceInTx } from "@/app/session/follow/changes";
 import { acquireAccountEncryptionTransitionFenceInTx, type AccountEncryptionTransitionFenceResult, type ReadyAccountEncryptionTransitionFence } from "@/app/encryption/accountEncryptionTransition";
@@ -1523,24 +1523,7 @@ export async function loadAutomationTx(
         lockForMutation?: boolean;
     },
 ): Promise<AutomationListItem | null> {
-    if (params.lockForMutation) {
-        // Publication and Account admission precede this resource lock. Read
-        // the revision only after earlier same-definition writers commit;
-        // child CAS still rejects stale edits to the same trigger.
-        const dialect = resolveDbSqlDialect(getDbProviderFromEnv(process.env, "postgres"));
-        if (dialect === "postgres") {
-            await tx.$queryRawUnsafe(
-                'SELECT "id" FROM "Automation" WHERE "id" = $1 AND "accountId" = $2 FOR NO KEY UPDATE',
-                params.automationId, params.accountId,
-            );
-        } else if (dialect === "mysql") {
-            await tx.$queryRawUnsafe(
-                'SELECT `id` FROM `Automation` WHERE `id` = ? AND `accountId` = ? FOR UPDATE',
-                params.automationId, params.accountId,
-            );
-        }
-        // SQLite's Account admission already reserves its single writer.
-    }
+    if (params.lockForMutation) await lockAutomationForMutationInTx(tx, params);
     const row = await tx.automation.findFirst({
         where: visibleAutomationWhere(params),
         select: automationListItemSelect,
@@ -4403,6 +4386,15 @@ const AUTOMATION_TRIGGER_KIND_FIELDS_CLEARED = {
     sourceContractVersion: null,
 } as const;
 
+function clearSharedChartConsentOnRepoint(
+    data: Prisma.AutomationTriggerUncheckedUpdateInput,
+    previousChartArtifactId: string | null,
+): void {
+    if (data.chartArtifactId !== undefined && data.chartArtifactId !== previousChartArtifactId) {
+        data.sharedChartNoticeRecipientsJson = null;
+    }
+}
+
 export function automationTriggerTombstoneUpdate(
     deletedAt: Date,
     kind: AutomationTriggerItem["kind"],
@@ -4410,6 +4402,7 @@ export function automationTriggerTombstoneUpdate(
     return {
         enabled: false,
         deletedAt,
+        sharedChartNoticeRecipientsJson: null,
         ...(kind === "pluginEvent"
             ? AUTOMATION_TRIGGER_PRIVATE_FIELDS_CLEARED
             : AUTOMATION_TRIGGER_KIND_FIELDS_CLEARED),
@@ -7014,6 +7007,7 @@ export async function reconcileAutomationDefinition(params: AutomationCrudPoolPr
                     );
                 }
             }
+            clearSharedChartConsentOnRepoint(data, trigger.chartArtifactId);
             const updated = await tx.automationTrigger.updateMany({
                 where: {
                     id: trigger.id,
@@ -7441,6 +7435,7 @@ export async function updateAutomationTrigger(params: AutomationTriggerUpdate & 
             }
         }
 
+        clearSharedChartConsentOnRepoint(data, existing.chartArtifactId);
         const updatedTrigger = await tx.automationTrigger.updateMany({
             where: {
                 id: existing.id,
@@ -7662,7 +7657,7 @@ export async function deleteAutomationTx(tx: Tx, params: {
         });
         await tx.automationTrigger.updateMany({
             where: { automationId: existing.id, deletedAt: null },
-            data: { enabled: false, nextRunAt: null, updatedAt: deletedAt },
+            data: { enabled: false, nextRunAt: null, sharedChartNoticeRecipientsJson: null, updatedAt: deletedAt },
         });
         await tx.automationEventSourceStatus.deleteMany({
             where: { trigger: { automationId: existing.id } },

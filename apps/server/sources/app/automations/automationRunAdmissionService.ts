@@ -411,6 +411,7 @@ const automationAdmissionTriggerSelect = {
     eventLocalId: true,
     definitionEnvelope: true,
     schedulePolicyEnvelope: true,
+    chartArtifactId: true,
 } satisfies Prisma.AutomationTriggerSelect;
 
 type AutomationAdmissionTrigger = Prisma.AutomationTriggerGetPayload<{
@@ -443,6 +444,7 @@ type PreparedAutomationRunAdmission = Readonly<{
     cause: AutomationRunAdmissionCause;
     executionInputEnvelope: string | null;
     triggerDefinitionEnvelope: string | null;
+    chartCheckArtifactId?: string;
     workflowDefinitionEnvelope: string | null;
     cloudLearning?: NonNullable<Awaited<ReturnType<typeof freezeCloudGrowthLearningOccurrence>>>;
     automation: Omit<AutomationAdmissionDefinition, 'assignments'> & Readonly<{
@@ -948,6 +950,8 @@ function prepareAutomationRunAdmission(params: Readonly<{
                     || (cause.kind === "conversation" && params.scopedConversationMatches))
                 ? sourceTrigger.definitionEnvelope
                 : null,
+            ...(cause.kind === 'trigger' && workflowDefinitionEnvelope !== null && sourceTrigger?.chartArtifactId
+                ? { chartCheckArtifactId: sourceTrigger.chartArtifactId } : {}),
             workflowDefinitionEnvelope,
             automation: { ...admissionAutomation, cloudScheduledPostId: socialPost,
                 cloudMediaHandoffs: cloudMedia, cloudGrowthTarget: socialTargets },
@@ -1178,10 +1182,13 @@ async function insertPreparedAutomationRunTx(params: Readonly<{
             executionInputEnvelope,
             admittedPresetPlacement: {
                 ...withAdmittedTriggerDefinition(
-                    presetTarget && (!scheduledPreset || managedCreationId)
-                        ? { ...projectAdmittedAutomationPresetPlacement(presetTarget, automation.templateVersion, params.admission.presetPoolId),
-                            ...(privateProvisionPress ? { privateProvisionPress } : {}) }
-                        : { kind: 'none', ...(socialBrokerPress ? { socialBrokerPress } : {}) },
+                    {
+                        ...(presetTarget && (!scheduledPreset || managedCreationId)
+                            ? { ...projectAdmittedAutomationRunPresetPlacement(presetTarget, automation.templateVersion, params.admission.presetPoolId),
+                                ...(privateProvisionPress ? { privateProvisionPress } : {}) }
+                            : { kind: 'none', ...(socialBrokerPress ? { socialBrokerPress } : {}) }),
+                        ...(params.admission.chartCheckArtifactId ? { chartCheckArtifactId: params.admission.chartCheckArtifactId } : {}),
+                    },
                     terminal === null ? params.admission.triggerDefinitionEnvelope : null,
                 ),
                 ...(schedulePeriodMs === undefined ? {} : { schedulePeriodMs }),
