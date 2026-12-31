@@ -2172,6 +2172,18 @@ describe('createActionExecutor (inventory/discovery)', () => {
     expect(deps.spawnProfilesList).toHaveBeenCalledWith({});
   });
 
+  it('offers only Presets that fit the chosen Agent before a start names its computer', async () => {
+    const deps = createDeps() as ActionExecutorDeps & { spawnProfilesList: ReturnType<typeof vi.fn> };
+    const executor = createActionExecutor({ ...deps, resolveSessionSpawnAgentInventorySelection: async () => null });
+
+    await expect(executor.execute('action.options.resolve', {
+      actionId: 'session.spawn_new',
+      fieldPath: 'profileId',
+      draftInput: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } },
+    })).resolves.toMatchObject({ ok: true });
+    expect(deps.spawnProfilesList).toHaveBeenCalledWith({ backendTargetKey: 'agent:happier.agent.codex/codex' });
+  });
+
   it('still refuses a spawn profiles read whose agent scope contradicts itself', async () => {
     const deps = createDeps() as ActionExecutorDeps & {
       spawnProfilesList: ReturnType<typeof vi.fn>;
