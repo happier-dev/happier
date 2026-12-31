@@ -499,7 +499,7 @@ describe('WorkflowInvocationDetail canonical request cards', () => {
         const id = '3031dd55-f18f-50de-a9ba-23c9adc4ffdf';
         const progress: WorkflowProgressEnvelopeV1 = { kind: 'happier.workflow-progress.v1', blockKind: 'action',
             invocationPath: { blockId: 'inspect', scope: [] }, attempt: '0', logicalInvocationRecordId: 'reported',
-            timing: {}, result: { [WORKFLOW_FINAL_REPORT_RESULT_V1]: { summary: 'The stock list is ready.' } } };
+            result: { [WORKFLOW_FINAL_REPORT_RESULT_V1]: { summary: 'The stock list is ready.' } } };
         const finalResult = { value: { [WORKFLOW_FINAL_REPORT_RESULT_V1]: `The stock list is ready.\nStock list, version 2 (Artifact ${id})`,
             continuationRevision: 'b'.repeat(40) } };
         const screen = await renderDetail({ progress, finalResult, lifecycle: 'completed' });

@@ -751,7 +751,7 @@ export function createVisitorVersionsTranslations(copy: VisitorVersionsCopy) {
         visitorVersions: {
             ...copy,
             share: fillTranslation<{ percent: string }>(copy.share),
-            ofHundred: fillTranslation<{ count: number }>(copy.ofHundred),
+            ofHundred: fillTranslation<{ count: number | string }>(copy.ofHundred),
             startedAt: fillTranslation<{ when: string }>(copy.startedAt),
             runningUntil: fillTranslation<{ last: string; result: string }>(copy.runningUntil),
             stoppedLine: fillTranslation<{ when: string }>(copy.stoppedLine),

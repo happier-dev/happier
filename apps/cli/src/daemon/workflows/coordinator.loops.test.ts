@@ -6,7 +6,7 @@ import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValu
 import { projectExperimentRun } from '../../../../ui/sources/sync/domains/workflows/experimentRun';
 import { createWorkflowRunSummaryFixture } from '../../../../ui/sources/dev/testkit/fixtures/workflowRunFixtures';
 import { buildWorkflowActionContext } from './workflowActionContext';
-import { createCoordinatorWorkspaceResolver } from './resolveWorkflowWorkspace';
+import { createCoordinatorWorkspaceResolver, type WorkflowWorkspaceCreationIntent } from './resolveWorkflowWorkspace';
 import { resolveBuiltinWorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/builtins/catalog';
 import { setWorkflowBlockOnlyWhen, setWorkflowInputs } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import {
@@ -114,7 +114,7 @@ async function runExperimentCorrection(options: {
   const samples = [...options.samples];
   const agentTurns: string[] = [];
   const builderInputs: string[] = [];
-  const workspaces: unknown[] = [];
+  const workspaces: WorkflowWorkspaceCreationIntent[] = [];
   const checked: Array<{ revision?: string; conversation?: unknown; permissionMode: unknown }> = [];
   const checks = [...options.checks ?? []];
   const resolveWorkspace = createCoordinatorWorkspaceResolver({
