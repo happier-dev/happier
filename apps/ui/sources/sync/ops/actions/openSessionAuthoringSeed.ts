@@ -24,6 +24,7 @@ export async function openSessionAuthoringSeed(params: SessionAuthoringSeedInput
         return { kind: 'stale', reason: 'host_retired' };
     }
     const execute = createFrontDoorActionExecute(undefined, { sessionAuthoringPresentation: {
+        instructionsDraft: params.instructionsDraft,
         navigateToNewSession: params.navigateToNewSession, createDraftId: params.createDraftId, isCurrent: params.isCurrent,
         continuation: params.continuation, botTemplate: params.botTemplate, workSuggestion: params.workSuggestion,
     } });

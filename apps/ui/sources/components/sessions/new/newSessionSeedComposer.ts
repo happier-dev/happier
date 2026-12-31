@@ -112,6 +112,8 @@ export function seedAndOpenNewSession(params: Readonly<{
     workSuggestion?: NewSessionDraft['workSuggestion'];
     /** Host-owned prepared media, never plugin-authored seed data or a window event payload. */
     media?: ComposerDraftAppendContent | AdmittedComposerDraftItems;
+    /** Host-authored Instructions before Send, separate from the first message. */
+    instructionsDraft?: NonNullable<NewSessionDraft['instructionsDraft']>;
     /** A Machine-initiated tab handoff. Keep the executable reference local to the draft. */
     browserTabAttachment?: Readonly<{ tab: BrowserBridgeTabReferenceV1; chip: PortableComposerAttachmentV1 }>;
     admitOrigin?: (origin: NonNullable<PluginUiNewSessionSeedV1['origin']>) => boolean;
@@ -231,6 +233,7 @@ export function seedAndOpenNewSession(params: Readonly<{
             ...(params.botTemplate ? { botTemplate: params.botTemplate } : {}),
             ...(params.workSuggestion ? { workSuggestion: params.workSuggestion } : {}),
             ...(seed.sessionName === undefined ? {} : { sessionName: seed.sessionName }),
+            ...(params.instructionsDraft ? { instructionsDraft: params.instructionsDraft } : {}),
             ...(seed.initialSessionFacts === undefined ? {} : { initialSessionFacts: seed.initialSessionFacts }),
             ...(seed.promptStack === undefined ? {} : { promptStack: seed.promptStack }),
             ...(prompt === undefined ? {} : { prompt: { text: prompt, mode: 'replace' as const } }),

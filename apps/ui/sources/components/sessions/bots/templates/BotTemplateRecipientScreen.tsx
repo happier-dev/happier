@@ -9,7 +9,7 @@ import { usePhoneDestinationBack } from '@/components/ui/layout/usePageBackContr
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { saveFileBytes } from '@/sync/runtime/files/saveFileBytes';
 import { openSessionAuthoringSeed } from '@/sync/ops/actions/openSessionAuthoringSeed';
-import { NEW_BOT_SEED } from '@/components/sessions/bots/newBotDraft';
+import { buildOwnWordsBotInstructions, NEW_BOT_SEED } from '@/components/sessions/bots/newBotDraft';
 import { readRoleInlineInstructionsV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useBotTemplateTry } from './useBotTemplateTry';
@@ -46,7 +46,7 @@ type BotTemplateRecipientProps = Readonly<{
     ownWords?: BotTemplateOwnWords;
 }>;
 
-/** The person's own words for the job this template does: they lead its page and are its Bot's first message. */
+/** The person's own words for the job this template does: they lead its page and start its Bot's first message and instructions. */
 export type BotTemplateOwnWords = Readonly<{ words: string; name: string }>;
 
 export function BotTemplateRecipientScreen(props: BotTemplateRecipientProps) {
@@ -171,7 +171,10 @@ export function BotTemplateRecipientBody({ reader, source, serverId, onDraftOpen
                 initialSessionFacts: { ...NEW_BOT_SEED.initialSessionFacts,
                     ...(content.identity.face ? { botFace: content.identity.face } : {}) } },
             botTemplate: { source: preview.source, version, ...(preview.revision ? { revision: preview.revision } : {}),
-                ...(selections ? { setup: selections } : {}) },
+                ...(selections ? { setup: selections } : {}),
+                ...(ownWords ? { instructions: buildOwnWordsBotInstructions(
+                    ownWords.words, readRoleInlineInstructionsV1(content.startsAs.role.instructions),
+                ) } : {}) },
             scope: binding.scope, signal: execution.getSignal(), isCurrent: execution.isCurrent,
             accountLifetime: binding,
             createDraftId: () => draftId,

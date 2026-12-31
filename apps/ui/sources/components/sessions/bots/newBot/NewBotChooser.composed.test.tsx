@@ -362,7 +362,7 @@ it('makes a Bot from the described job: like the matching template, with its own
   const screen = await renderChooserWithDrafts(1000, undefined, undefined, {
     onClose, matchOwnWords: createOwnWordsMatcher(listBundledBotTemplates(), 'en'),
   });
-  const { listNewSessionDraftProjections } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+  const { listNewSessionDraftProjections, resetSessionDraftRepositoryForTests } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
   const { readNewSessionDraftFromRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
   const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
   await act(async () => { screen.changeTextByTestId('new-bot.search', words); });
@@ -380,11 +380,16 @@ it('makes a Bot from the described job: like the matching template, with its own
   await vi.waitFor(() => expect(onClose).toHaveBeenCalledOnce());
   const created = listNewSessionDraftProjections(scope).filter(draft => !before.has(draft.draftId));
   expect(created).toHaveLength(1);
-  expect(readNewSessionDraftFromRepository({ scope, draftId: created[0]!.draftId })).toMatchObject({
+  resetSessionDraftRepositoryForTests();
+  const reopened = readNewSessionDraftFromRepository({ scope, draftId: created[0]!.draftId });
+  expect(reopened).toMatchObject({
     sessionName: template.identity.name, input: words.trim(),
     initialSessionFacts: { bot: { kind: 'bot' }, botFace: template.identity.face },
     botTemplate: { source: template.source },
   });
+  expect(reopened?.botTemplate?.instructions).toContain(words.trim());
+  expect(reopened?.botTemplate?.instructions).toContain('session.board.item.upsert');
+  expect(reopened?.botTemplate?.instructions).toContain('session.needs_you.raise');
 });
 
 it('creates the short-form Bot from the trimmed sentence when no template matches', async () => {
@@ -396,6 +401,7 @@ it('creates the short-form Bot from the trimmed sentence when no template matche
   const { readNewSessionDraftFromRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
   const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
   const { scope } = captureActiveServerAccountScopeLifetime()!;
+  const { resetSessionDraftRepositoryForTests } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
   const sentence = 'Find a cinema in the city.';
   await act(async () => { screen.changeTextByTestId('new-bot.search', `  ${sentence}  `); });
   await screen.pressByTestIdAsync('new-bot.own-words.make');
@@ -403,10 +409,15 @@ it('creates the short-form Bot from the trimmed sentence when no template matche
   const route = vi.mocked(router.push).mock.lastCall?.[0];
   const draftId = route && typeof route === 'object' ? route.params?.draftId : undefined;
   if (typeof draftId !== 'string') throw new Error('Expected navigation to the short-form Bot draft');
-  expect(readNewSessionDraftFromRepository({ scope, draftId })).toMatchObject({
+  resetSessionDraftRepositoryForTests();
+  const reopened = readNewSessionDraftFromRepository({ scope, draftId });
+  expect(reopened).toMatchObject({
     sessionName: 'Find a cinema', input: sentence,
     initialSessionFacts: { bot: { kind: 'bot' } },
   });
+  expect(reopened?.instructionsDraft?.markdown).toContain(sentence);
+  expect(reopened?.instructionsDraft?.markdown).toContain('session.board.item.upsert');
+  expect(reopened?.instructionsDraft?.markdown).toContain('session.needs_you.raise');
 });
 
 it('carries the search sentence into the Ask Happier draft', async () => {
