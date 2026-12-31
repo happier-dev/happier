@@ -23,6 +23,7 @@ import { readMachineAvailabilityStateInTx } from "@/app/machines/machineStateGua
 import { acquireAccountEncryptionTransitionFenceInTx } from "@/app/encryption/accountEncryptionTransition";
 import { resolveEffectiveAccountEncryptionModeFromAccountRow, type EffectiveAccountEncryptionMode } from "@/app/encryption/accountEncryptionMode";
 import { acquireWorkflowPublicationLocksInTx } from "@/app/workflows/acquireWorkflowPublicationLocksInTx";
+import { workflowResultRecipientSelect } from "@/app/workflows/workflowResultRecipient";
 import { projectWorkflowRunKeysFromOwnerInTx } from "@/app/workflows/workflowRunAccess";
 import { projectWorkflowRunSummary, publishOwnedAutomationWorkflowRunSummaryChangeTx } from "@/app/workflows/workflowRunService";
 import { readPressedWorkflowPickupRefusalInTx } from "@/app/workflows/workflowRunHeldByMachine";
@@ -773,6 +774,8 @@ function mutateScheduledAutomationRun(params: (MoveQueuedAutomationRun & { kind:
  */
 const automationClaimCandidateSelect = {
     ...automationRunWithAutomationSelect,
+    ...workflowResultRecipientSelect,
+    resultRecipientEnvelope: true,
     subjectKind: true,
     subjectKey: true,
     admittedPresetPlacement: true,

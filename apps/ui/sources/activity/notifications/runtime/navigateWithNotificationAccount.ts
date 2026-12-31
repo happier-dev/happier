@@ -40,7 +40,7 @@ export function claimNotificationNavigationIntent(): NotificationNavigationInten
 /** Admits the notification's original Home and Account again before navigation. */
 export async function navigateWithNotificationAccount({ target, navigate, refreshAuth, isDisposed, intent: requestedIntent, unavailableMessage }: Readonly<{
     target: NotificationAccountNavigationTarget;
-    navigate: (href?: Parameters<SessionNavigationRouter['navigate']>[0],
+    navigate: (href?: string,
         options?: Parameters<SessionNavigationRouter['navigate']>[1]) => void;
     refreshAuth: (() => Promise<void>) | null;
     isDisposed: () => boolean;

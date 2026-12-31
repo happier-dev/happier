@@ -56,7 +56,7 @@ function ResultMonthSheet(props: SheetProps & CustomModalInjectedProps) {
         // One that comes every day or week takes no month by itself; this one asks for one.
         return saved ? followRepeatResultSchedule(saved, { ...monthly.when, timezone: saved.when.timezone }) : monthly;
     });
-    const form = React.useMemo(() => held.then.prompt || !prompt ? held : { ...held, then: { ...held.then, prompt } }, [held, prompt]);
+    const form = React.useMemo(() => held.then.kind !== 'sendPrompt' || held.then.prompt || !prompt ? held : { ...held, then: { ...held.then, prompt } }, [held, prompt]);
     const { facts } = useRepeatResultFacts(row.serverId, sessionId, held.project);
     const made = useRepeatMadeMonths(readSession, runId);
     const timeZone = form.when.timezone ?? 'UTC';

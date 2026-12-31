@@ -470,6 +470,24 @@ describe('the ways into it', () => {
         expect(written()).toMatchObject([{ actionId: 'workflow.run.start', input: { inputs: { period: { startDate: '2026-01-01', endDate: '2026-01-31' } } } }]);
     });
 
+    it.each([
+        { kind: 'runWorkflow', ref: 'builtin:keep-going', inputs: {} },
+        { kind: 'doAction', actionId: 'session.list', input: {} },
+        { kind: 'notifyMe', message: 'Send the report', title: '', channels: [] },
+    ] satisfies Parameters<typeof buildTriggerTarget>[0][])('keeps the repeating schedule and offers no month for $kind', async then => {
+        const target = buildTriggerTarget(then);
+        if (!target) throw new Error('test needs a runnable target');
+        saved = [savedSet(true, target)];
+        const screen = await renderScreen(<AuthProvider initialCredentials={null}><ModalProvider><UseResultAgainButton size="small" iconOnly={false}
+            artifact={ARTIFACT} bodyVersion={1} serverId={serverId} /></ModalProvider></AuthProvider>);
+        await screen.pressByTestIdAsync('artifact:use-again');
+        await waitForHomeGovernance(() => {
+            const every = screen.findByTestId('use-again.every');
+            expect(every?.findAll(node => node.props.children === 'repeatResult.every.month').length).toBeGreaterThan(0);
+        });
+        expect(screen.findByTestId('use-again.month')).toBeNull();
+    });
+
     it('uses one Run read for the opened result and made-month choices', async () => {
         server.readRunsOverHttp = true;
         const runId = 'c0af8351-0f52-43bd-8777-1ddc0660b040';
