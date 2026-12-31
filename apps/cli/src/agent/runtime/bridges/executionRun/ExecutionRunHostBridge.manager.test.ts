@@ -51,9 +51,12 @@ import { VOICE_CONVERSATION_SYSTEM_SESSION_KEY } from '@happier-dev/protocol/voi
 import { resolveCliVoicePromptPreparation } from '@/agent/prompts/library/resolveCliVoicePromptStackBlocks';
 import { SavedSecretOperationAdmissionError } from "@/settings/secrets/savedSecretCatalogRead";
 import { registerExecutionRunRpcHandlers } from '@/rpc/handlers/executionRuns/registerExecutionRunRpcHandlers';
+import { registerExecutionRunActionRpcHandlers } from '@/rpc/handlers/executionRuns/actionRpcRegistration';
+import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { createExecutionRunRpcActionDeps, createExecutionRunRpcActionExecutor } from '@/rpc/handlers/executionRuns/dispatchExecutionRunRpcAction';
 import { resolveExecutionRunPolicy } from '@/agent/executionRuns/policy/executionRunPolicy';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import * as daemonControlHttp from '@/daemon/controlHttp';
 import { gcExecutionRunMarkers, readRetainedExecutionRunRecord, reconcileRetainedExecutionRunRecord, retainExecutionRunState } from '@/daemon/executionRunRegistry';
 import { configuration } from '@/configuration';
@@ -4138,7 +4141,7 @@ describe('ExecutionRunManager (long-lived runs)', () => {
     }
   });
 
-  it('returns the missing Crew folder through the attached Run RPC before dispatch', async () => {
+  it('returns the missing Crew folder through the registered attached Run RPC before dispatch', async () => {
     const sessionId = 'parent_session_1';
     const directory = mkdtempSync(join(defaultExecutionRunManagerTestCwd, 'attached-crew-folder-'));
     const createRuntime = vi.fn(() => createPromptRuntime(() => {}));
@@ -4162,14 +4165,25 @@ describe('ExecutionRunManager (long-lived runs)', () => {
       permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'request_response',
     } as const;
     const options = { startedCrewRow: { rowId: 'reader', title: 'Reader', job: 'Read one file' } };
+    const handlers = new Map<string, RpcHandler>();
+    registerExecutionRunActionRpcHandlers({ registerHandler: (method, handler) => { handlers.set(method, handler); } }, {
+      defaultSessionId: sessionId,
+      executor: {
+        async execute(_actionId, input) {
+          const result = await executionRunStart!(sessionId, input, options);
+          return parseActionExecuteFailure(result) ?? { ok: true, result };
+        },
+      },
+    });
+    const start = handlers.get(SESSION_RPC_METHODS.EXECUTION_RUN_START)!;
     try {
-      await expect(executionRunStart!(sessionId, request, options)).resolves.toMatchObject({
+      await expect(start(request)).resolves.toMatchObject({
         ok: false, errorCode: 'invalid_parameters', effectAttempted: false,
         details: { missing: 'directory', directory, executionRunStart: { runCreation: 'noRunCreated' } },
       });
       expect(createRuntime).not.toHaveBeenCalled();
       mkdirSync(directory);
-      await expect(executionRunStart!(sessionId, request, options)).resolves.toMatchObject({ runId: expect.any(String) });
+      await expect(start(request)).resolves.toMatchObject({ runId: expect.any(String) });
     } finally {
       await manager.dispose();
     }
