@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { View } from 'react-native';
+import { Platform, useWindowDimensions, View } from 'react-native';
 import { HappierBreadcrumb, HappierPressable, type HappierDetailPlaceItem } from '@happier-dev/plugin-ui/presentation';
 import { StyleSheet } from 'react-native-unistyles';
 
@@ -7,17 +7,23 @@ import { usePluginPageBackStep } from '@/components/plugins/shared/PluginPageBac
 import { DefaultBackButton } from '@/components/navigation/Header';
 import { useNavigationTitleChromePublisher, useNavigationTitleChromeShowsTitle } from '@/components/ui/layout/navigationTitleChrome';
 import { Text } from '@/components/ui/text/Text';
+import { useSideChatLauncherReservePx } from '@/components/sessions/sideChat/sideChatLauncherReserve';
 import { Typography } from '@/constants/Typography';
+
+/** A phone's own bar gives its left item the width it asks for: this stays for the item's buttons, 44 each for its pin and "…", and the edges. */
+const NATIVE_BAR_REST_PX = 2 * 44 + 2 * 16;
 
 /**
  * The way back and what the open item stands inside, on one line: "← Tasks / New checkout", deeper "← New checkout /
  * Build" (the two nearest). The nearest reads strongest, and only names give way to a narrow bar.
  */
 export function DetailPlaceBack(props: Readonly<{ press: () => void; label: string | undefined; place: readonly HappierDetailPlaceItem[] }>) {
+    const windowWidth = useWindowDimensions().width;
+    const launcherPx = useSideChatLauncherReservePx();
     if (props.place.length === 0) return <DefaultBackButton onPress={props.press} label={props.label} />;
     const separator = <Text style={[Typography.variant('reading'), styles.quiet]}>/</Text>;
     return (
-        <View style={styles.line}>
+        <View style={[styles.line, Platform.OS === 'web' ? null : { maxWidth: windowWidth - launcherPx - NATIVE_BAR_REST_PX }]}>
             {/* The arrow keeps its room: only names give way. */}
             <View style={styles.back}><DefaultBackButton onPress={props.press} accessibilityLabel={props.label} /></View>
             <HappierBreadcrumb
@@ -57,7 +63,11 @@ export function usePluginPageBar(): Readonly<{
     // A page opened over another one leads the bar with its own Back, which returns there: it says the place too.
     const { publishPlace: publishPagePlace } = usePluginPageBackStep();
     return React.useMemo(() => {
-        if (!showsTitle || setBack === undefined) return setTitle === undefined ? {} : { publishTitle: setTitle };
+        if (!showsTitle || setBack === undefined) return {
+            ...(setTitle === undefined ? {} : { publishTitle: setTitle }),
+            // A phone's own stack draws the bar and takes no Back from the page; its page's Back still says the place.
+            ...(setBack === undefined && publishPagePlace !== undefined ? { publishPlace: publishPagePlace } : {}),
+        };
         let title: string | undefined;
         let back: Readonly<{ press: () => void; label?: string }> | null = null;
         let place: readonly HappierDetailPlaceItem[] = [];

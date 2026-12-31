@@ -115,7 +115,7 @@ const nativeBack = vi.hoisted(() => {
     type HardwareBackHandler = () => boolean | null | undefined;
     let handlers: HardwareBackHandler[] = [];
     return {
-        platformOS: 'web' as 'web' | 'android',
+        platformOS: 'web' as 'web' | 'android' | 'ios',
         addEventListener: (eventName: string, handler: HardwareBackHandler) => {
             if (eventName !== 'hardwareBackPress') {
                 throw new Error(`Unexpected native BackHandler event: ${eventName}`);
@@ -1469,6 +1469,57 @@ describe('plugin app page host route (EU-5b)', () => {
             await readRenderContext().hostApi.replacePageLocation('entries/7', { backLocation: 'entries' });
         });
         expect(stackOptions.at(-1)?.headerBackVisible).not.toBe(false);
+    });
+
+    it.each(['ios', 'android'] as const)("names what an open Task stands inside after Back in the %s phone's own bar", async (platform) => {
+        const { Dimensions } = await import('react-native');
+        const viewport = vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 1, fontScale: 1 });
+        const { act } = await import('react-test-renderer');
+        const { NavigationTitleChromeProvider } = await import('@/components/ui/layout/navigationTitleChrome');
+        const { DestinationTitlePublication } = await import('../workspace/DestinationInstanceHost');
+        const { INTERNAL_TASK_SOURCE_V1, TRIAGE_TASKS_PAGE_DESTINATION_V1 } = await import('@happier-dev/triage-protocol/v1');
+        nativeBack.platformOS = platform;
+        await restorePageAccount();
+        const { pluginId, localId } = TRIAGE_TASKS_PAGE_DESTINATION_V1;
+        await primePageArtifact(pluginId);
+        const task = 'tasks,mine/' + buildTriageEntryRouteSegmentV1({
+            source: INTERNAL_TASK_SOURCE_V1, kindId: 'task', collisionScope: 'personal', entryId: 'ship',
+        });
+        const model = composeAppProjection(daemonProjection({ primaryPage: { pluginId, localId, label: 'Tasks' } }));
+        // The phone's own stack draws the bar: the page can only tell it its tab's name and its options.
+        const render = await createPageRenderer({ pluginId, localId, wrap: children => <NavigationTitleChromeProvider showsTitle>
+            <DestinationTitlePublication instance={null}>{children}</DestinationTitlePublication>
+        </NavigationTitleChromeProvider> });
+        const screen = await renderScreen(render(model, task));
+        type Place = readonly Readonly<{ key: string; label: string; onPress: () => void }>[];
+        const readChrome = () => (reactNativeSurfaceProps.at(-1) as Readonly<{ privateHostBindings?: Readonly<{ presentationHost?: Readonly<{
+            pageChrome?: Readonly<{ publishBack?: unknown; publishPlace?: (place: Place | null) => void }> }> }> }> | undefined)?.privateHostBindings?.presentationHost?.pageChrome;
+        const bar = async () => {
+            const left = stackOptions.at(-1)?.headerLeft as (() => React.ReactElement) | undefined;
+            if (left === undefined) return null;
+            const drawn = await renderScreen(left());
+            const words = ['Tasks', 'New checkout', 'Build'].filter(word => drawn.root.findAll(node => node.props.children === word).length > 0);
+            await drawn.unmount();
+            return words;
+        };
+        try {
+            await vi.waitFor(() => expect(readChrome()?.publishPlace).toBeTypeOf('function'));
+            expect(readChrome()?.publishBack).toBeUndefined();
+            expect(await bar()).toEqual(['Tasks']);
+
+            const publish = readChrome()!.publishPlace!;
+            await act(async () => { publish([{ key: 'job', label: 'New checkout', onPress: () => undefined }]); });
+            expect(await bar()).toEqual(['Tasks', 'New checkout']);
+
+            // The Task closes, and the next one opened stands in nothing: the old place is gone.
+            await act(async () => { publish(null); });
+            await screen.update(render(model, 'tasks,mine'));
+            expect(await bar()).toBeNull();
+            await screen.update(render(model, task));
+            expect(await bar()).toEqual(['Tasks']);
+        } finally {
+            viewport.mockRestore();
+        }
     });
 
     it('tells a mounted phone toolbar page that its navigation leaves the name to the page\'s large title', async () => {

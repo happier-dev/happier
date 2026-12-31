@@ -299,10 +299,10 @@ export function usePushedDetailPageInternal(
     setClaims((count) => count + 1);
     return () => { setClaims((count) => count - 1); };
   }, []);
-  // The band publishes its Back exactly here (`PushedDetailHeader`): only then is there one to stand after.
+  // The place stands after the Back this band publishes (`PushedDetailHeader`), or after the one a phone's own stack draws.
   const chrome = useHappierPageChromeInternal();
   const collectionBack = useContext(HappierCollectionNavigationBackClosesDetailContext);
-  const publishPlace = collectionBack || chrome?.publishBack === undefined ? undefined : chrome.publishPlace;
+  const publishPlace = collectionBack ? undefined : chrome?.publishPlace;
   return {
     band: renderHeader(titleHosted && claims > 0 ? 'backOnly' : 'band'),
     lead: titleHosted ? { header: renderHeader('story'), claim, ...(publishPlace === undefined ? {} : { publishPlace }) } : null,
@@ -395,7 +395,7 @@ export function PushedDetailHeader(props: Readonly<Pick<DetailsPaneProps, 'title
   const chromeBack = chrome?.navigationBackSpendsStep === true;
   const collectionBack = useContext(HappierCollectionNavigationBackClosesDetailContext);
   const hostBack = collectionBack || chromeBack;
-  const placeInBar = !collectionBack && chrome?.publishBack !== undefined && chrome.publishPlace !== undefined;
+  const placeInBar = !collectionBack && chrome?.publishPlace !== undefined;
   // One band above a pushed detail: where the navigation draws one, the way back joins it (lab alert-detail-pr 390).
   // Never read from `chromeBack`: the published Back itself makes the navigation show one, and would withdraw itself.
   // Only one placement publishes the way back: the story's title leaves it to the band (never two publishers).

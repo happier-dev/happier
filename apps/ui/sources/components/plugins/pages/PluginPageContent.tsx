@@ -715,7 +715,7 @@ export function PluginPageContent(props: Readonly<{
                 <FloatingChromeClearedFrame testID="plugin-app-page-host" style={canvasPage ? pluginCanvasPageFrameStyle : pluginPageContentFrameStyle}>
                     <PluginPageColumnEdges canvas={canvasPage}>
                     {renderAccountReleaseChoice()}
-                    <PluginPageBackStepProvider owner={locationOwner} readBackLocation={props.readBackLocation} publishPlace={publishEntryPlace}>
+                    <PluginPageBackStepProvider owner={locationOwner} readBackLocation={props.readBackLocation} publishPlace={phoneEntry ? publishEntryPlace : undefined}>
                     <NavigationLargeTitleProvider largeTitle={largeTitle}>
                     <PluginPageIdentityHeaderProvider pluginId={props.pluginId} title={headerTitle} icon={page.icon} description={page.description} headerStyle={page.headerStyle === 'toolbar' ? 'toolbar' : undefined}
                         largeTitle={largeTitle} entryDismissHref={props.entryDismissHref}
