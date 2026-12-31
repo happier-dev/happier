@@ -2,6 +2,12 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
+import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
+import { PassiveDocument, type PassiveDocumentProps } from '@happier-dev/plugin-ui';
+import { renderSurface as renderDocx } from '@happier-dev/plugins-document-previews/happier-plugin-ui/docx';
+
+import { BundledPluginSurfaceMount, createBundledPluginFixtureHostApi } from '@/components/dev/pluginUi/bundledPluginSurfaceFixture';
 
 import { Text } from '@/components/ui/text/Text';
 import { renderScreen } from '@/dev/testkit';
@@ -96,6 +102,81 @@ describe('a document in the person’s own editor', () => {
         }
         await show(ended({ kind: 'saved', edition }));
         expect(reach()).toEqual(free);
+        expect(mountedFile).toHaveBeenCalledOnce();
+    });
+
+
+    it('updates the quick first look and saved news without replacing the mounted file page', async () => {
+        // Minimal DOCX ZIP fixtures containing just word/document.xml.
+        const initial = { revision: 'before', base64: 'UEsDBBQAAAAAAMgEn11O9LGJagAAAGoAAAARAAAAd29yZC9kb2N1bWVudC54bWw8dzpkb2N1bWVudCB4bWxuczp3PSJ1cm46dyI+PHc6Ym9keT48dzpwPjx3OnI+PHc6dD5CZWZvcmUgdGhlIGVkaXQ8L3c6dD48L3c6cj48L3c6cD48L3c6Ym9keT48L3c6ZG9jdW1lbnQ+UEsBAhQDFAAAAAAAyASfXU70sYlqAAAAagAAABEAAAAAAAAAAAAAAIABAAAAAHdvcmQvZG9jdW1lbnQueG1sUEsFBgAAAAABAAEAPwAAAJkAAAAAAA==' };
+        const saved = { revision: 'after', base64: 'UEsDBBQAAAAAAMgEn10rNqw0aQAAAGkAAAARAAAAd29yZC9kb2N1bWVudC54bWw8dzpkb2N1bWVudCB4bWxuczp3PSJ1cm46dyI+PHc6Ym9keT48dzpwPjx3OnI+PHc6dD5BZnRlciB0aGUgZWRpdDwvdzp0PjwvdzpyPjwvdzpwPjwvdzpib2R5Pjwvdzpkb2N1bWVudD5QSwECFAMUAAAAAADIBJ9dKzasNGkAAABpAAAAEQAAAAAAAAAAAAAAgAEAAAAAd29yZC9kb2N1bWVudC54bWxQSwUGAAAAAAEAAQA/AAAAmAAAAAAA' };
+        let disk = initial;
+        let openedRevision: string | null = null;
+        const changes = new Set<() => void>();
+        const opened = new Set<() => void>();
+        const subscribe = (listener: () => void) => {
+            opened.add(listener);
+            return () => { opened.delete(listener); };
+        };
+        const surface = createSurfaceContextFixture();
+        const hostApi: PluginUiHostApi = {
+            ...createBundledPluginFixtureHostApi(surface, {}, 'document files'),
+            statOpenableContent: async () => ({
+                status: 'ready', revision: disk.revision, sizeBytes: Buffer.from(disk.base64, 'base64').length,
+                contentClass: 'binary', mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+            }),
+            readOpenableContent: async request => {
+                if (request.expectedRevision !== disk.revision) return { status: 'changed' };
+                openedRevision = disk.revision;
+                for (const listener of opened) listener();
+                return { status: 'ready', revision: disk.revision, content: { kind: 'base64', base64: disk.base64 } };
+            },
+            watchOpenableContent: async (_ref, listener) => {
+                changes.add(listener);
+                return { dispose: () => { changes.delete(listener); } };
+            },
+        };
+        const module = { renderSurface: renderDocx };
+        const ref = { kind: 'workspaceFile' as const, handle: 'quarterly-report' };
+        function Page({ state }: { state: ConnectedEditorState }) {
+            const seen = React.useSyncExternalStore(subscribe, () => openedRevision);
+            return <ConnectedEditorPresenter fileName="report.docx" state={state} selected={review}
+                readingSaved={state.kind === 'ended' && seen !== saved.revision}
+                onClose={onClose} onLeave={onClose} onFrameEvent={onFrameEvent} onTryAgain={onTryAgain} onDownload={onDownload}
+                viewer={notice => <>{notice}<FileOnPage /><BundledPluginSurfaceMount module={module}
+                    pluginId="happier.document-previews" displayName="Document previews" context={surface}
+                    hostApi={hostApi} launchInput={ref} /></>} twoVersions={() => null} />;
+        }
+        // PassiveDocument is the native HTML display boundary. Inspect the decoded bundle that it receives.
+        const firstLook = () => {
+            const props = screen!.root.findAllByType(PassiveDocument)[0]?.props as PassiveDocumentProps | undefined;
+            const entry = props?.bundle.files[props.bundle.entrypoint];
+            return entry ? Buffer.from(entry.contentBase64, 'base64').toString('utf8') : '';
+        };
+        const back = t('files.pane.page.connectedEditorSaved');
+        screen = await renderScreen(<Page state={{ kind: 'idle' }} />);
+        await vi.waitFor(() => expect(firstLook()).toContain('Before the edit'));
+        await screen.update(<Page state={{ kind: 'closing', review }} />);
+        disk = saved;
+        await screen.update(<Page state={ended({ kind: 'saved', edition: { revision: saved.revision, sha256: 'new-digest' } })} />);
+        expect(mountedFile).toHaveBeenCalledOnce();
+        expect(text()).not.toContain(back);
+
+        await act(async () => {
+            for (const listener of changes) listener();
+        });
+        await vi.waitFor(() => expect(firstLook()).toContain('After the edit'));
+        expect(firstLook()).not.toContain('Before the edit');
+        expect(text()).toContain(back);
+        expect(mountedFile).toHaveBeenCalledOnce();
+
+        // A write by another person needs the same push, even with no editor active.
+        await screen.update(<Page state={{ kind: 'idle' }} />);
+        await act(async () => {
+            disk = initial;
+            for (const listener of changes) listener();
+        });
+        await vi.waitFor(() => expect(firstLook()).toContain('Before the edit'));
         expect(mountedFile).toHaveBeenCalledOnce();
     });
 

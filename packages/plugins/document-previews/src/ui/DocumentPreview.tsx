@@ -9,6 +9,7 @@ import {
     readDocumentPreview, type DocumentFormat, type PreparePreview, type Preview,
     type PreviewPage, type PreviewPart, type PreviewResult,
 } from '../preview.js';
+import { watchWorkspaceDocument } from '../watchWorkspaceDocument.js';
 import { previewPartLabel, useDocumentPreviewCopy } from './copy.js';
 
 type OpenState = PreviewResult | { status: 'loading' };
@@ -104,10 +105,13 @@ function DocumentPreview({
     const copy = useDocumentPreviewCopy();
     const translate = usePluginTranslation();
     const { locale } = useSurfaceContext();
-    const ref = useMemo(() => {
+    const { ref, readOnlySnapshot } = useMemo(() => {
         const launch = context.launchInput;
-        const input = launch && typeof launch === 'object' && 'ref' in launch ? launch.ref : launch;
-        return OpenableContentRefV1Schema.safeParse(input).data;
+        const wrapped = launch && typeof launch === 'object' && 'ref' in launch ? launch : undefined;
+        return {
+            ref: OpenableContentRefV1Schema.safeParse(wrapped ? wrapped.ref : launch).data,
+            readOnlySnapshot: wrapped && 'readOnlySnapshot' in wrapped && wrapped.readOnlySnapshot === true,
+        };
     }, [context.launchInput]);
     const { hostApi, signal } = context;
     const [attempt, setAttempt] = useState(0);
@@ -115,24 +119,53 @@ function DocumentPreview({
     const running = useRef<AbortController | null>(null);
     useEffect(() => {
         if (ref === undefined || signal.aborted) return;
+        const file = ref;
         const controller = new AbortController();
         const cancel = () => controller.abort();
         running.current = controller;
         setState({ status: 'loading' });
         signal.addEventListener('abort', cancel, { once: true });
-        void readDocumentPreview(hostApi, ref, prepare, controller.signal).then(result => {
-            if (!controller.signal.aborted) setState(result);
-        });
+        let revision: string | undefined;
+        let dirty = false;
+        let opening = false;
+        async function refresh() {
+            dirty = true;
+            if (opening) return;
+            opening = true;
+            try {
+                while (dirty && !controller.signal.aborted) {
+                    dirty = false;
+                    const result = await readDocumentPreview(hostApi, file, prepare, controller.signal, observed => {
+                        if (controller.signal.aborted || observed === revision) return true;
+                        if (revision !== undefined) {
+                            // This edition is no longer current, even if the read is superseded.
+                            revision = undefined;
+                            setState({ status: 'loading' });
+                        }
+                        return false;
+                    });
+                    if (controller.signal.aborted || result.status === 'unchanged' || dirty) continue;
+                    revision = result.status === 'ready' ? result.revision : undefined;
+                    setState(result);
+                }
+            } finally {
+                opening = false;
+            }
+        }
+        if (file.kind === 'workspaceFile' && !readOnlySnapshot) {
+            watchWorkspaceDocument({ hostApi, signal: controller.signal }, file, () => { void refresh(); });
+        }
+        void refresh();
         return () => {
             running.current = null;
             signal.removeEventListener('abort', cancel);
             cancel();
         };
-    }, [attempt, ref, hostApi, prepare, signal]);
+    }, [attempt, ref, readOnlySnapshot, hostApi, prepare, signal]);
     if (ref === undefined) return <EmptyState title={copy('chooseFile')} />;
     if (state.status === 'ready') {
         return <ScrollArea testID="document-preview">
-            <DocumentPreviewContents preview={state.preview} format={format} ArchiveContents={ArchiveContents} signal={signal} />
+            <DocumentPreviewContents key={state.revision} preview={state.preview} format={format} ArchiveContents={ArchiveContents} signal={signal} />
         </ScrollArea>;
     }
     if (state.status === 'loading') {

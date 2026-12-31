@@ -1,5 +1,6 @@
 import { OpenableContentRefV1Schema, type RenderContext } from '@happier-dev/plugin-sdk/ui';
 
+import { watchWorkspaceDocument } from '../../watchWorkspaceDocument.js';
 import { OfficeSourceSchema } from '../address.js';
 import { OfficeChangeSchema } from '../contracts.js';
 import type { OfficeDocumentOptions } from './useOfficeDocument.js';
@@ -49,24 +50,5 @@ export function readOfficeFile({ launchInput }: Pick<RenderContext, 'launchInput
 
 export function watchOfficeFile(context: RenderContext, file: OfficeDocumentOptions['file']): OfficeDocumentOptions['watchFile'] {
     if (file.source.kind !== 'workspaceFile' || file.readOnlySnapshot) return undefined;
-    return listener => {
-        const controller = new AbortController();
-        let release: (() => void) | undefined;
-        const stop = () => {
-            context.signal.removeEventListener('abort', stop);
-            controller.abort();
-            const dispose = release;
-            release = undefined;
-            dispose?.();
-        };
-        if (context.signal.aborted) return stop;
-        context.signal.addEventListener('abort', stop, { once: true });
-        void context.hostApi.watchOpenableContent(file.ref, () => {
-            if (!controller.signal.aborted) listener();
-        }, { signal: controller.signal }).then(subscription => {
-            if (controller.signal.aborted) void subscription.dispose();
-            else release = () => { void subscription.dispose(); };
-        }, stop);
-        return stop;
-    };
+    return listener => watchWorkspaceDocument(context, file.ref, listener);
 }

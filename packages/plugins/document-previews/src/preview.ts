@@ -21,7 +21,7 @@ export type Preview = Readonly<{
 }>;
 export type PreparePreview = (archive: DocumentArchive, signal?: AbortSignal) => Preview | Promise<Preview>;
 export type PreviewResult =
-    | Readonly<{ status: 'ready'; preview: Preview }>
+    | Readonly<{ status: 'ready'; preview: Preview; revision: string }>
     | Readonly<{ status: 'tooLarge'; sizeBytes: number }>
     | Readonly<{ status: 'cancelled' | 'changed' | 'unavailable' | 'unsupported' }>;
 
@@ -73,15 +73,16 @@ export async function readDocumentPreview(
     ref: OpenableContentRef,
     prepare: PreparePreview,
     signal?: AbortSignal,
-): Promise<PreviewResult> {
-    const read = await readDocumentBytes(host, ref, signal);
+    currentRevision?: Parameters<typeof readDocumentBytes>[3],
+): Promise<PreviewResult | { status: 'unchanged' }> {
+    const read = await readDocumentBytes(host, ref, signal, currentRevision);
     if (read.status !== 'ready') {
-        if (read.status === 'tooLarge') return read;
-        return { status: read.status === 'unchanged' ? 'changed' : read.status };
+        if (read.status === 'tooLarge' || read.status === 'unchanged') return read;
+        return { status: read.status };
     }
     try {
         const preview = await previewDocumentBytes(read.bytes, prepare, signal);
-        return signal?.aborted ? { status: 'cancelled' } : { status: 'ready', preview };
+        return signal?.aborted ? { status: 'cancelled' } : { status: 'ready', preview, revision: read.revision };
     } catch {
         return { status: signal?.aborted ? 'cancelled' : 'unsupported' };
     }
