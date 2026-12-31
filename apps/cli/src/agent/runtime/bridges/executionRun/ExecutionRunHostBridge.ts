@@ -3816,22 +3816,26 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       if (stopped.kind === 'execution_run') return starter.kind === 'execution_run' && starter.runId === stopped.runId;
       return starter.kind === 'session' && starter.sessionId === stopped.sessionId;
     };
-    const stoodDown: ExecutionRunState[] = [];
+    const stoodDown: Array<Pick<ExecutionRunState, 'runId' | 'terminalOccurrenceId'>> = [];
     for (const [runId, waits] of this.activeRunWaits) {
       const run = this.runs.get(runId);
       if (run?.status === 'running' && matchesTurn(readRetainedExecutionRunStarter(run))
-        && [...waits].every(wait => matchesTurn(wait.starter))) stoodDown.push(run);
+        && [...waits].every(wait => matchesTurn(wait.starter))) {
+        // Startup can refresh the state and attach a controller before this Run has finished once.
+        stoodDown.push({ runId, terminalOccurrenceId: run.terminalOccurrenceId });
+      }
     }
     return () => {
       let stoppingRunIds: Set<string> | undefined;
-      for (const run of stoodDown) {
-        const waits = this.activeRunWaits.get(run.runId);
-        if (this.runs.get(run.runId) !== run || run.status !== 'running'
+      for (const { runId, terminalOccurrenceId } of stoodDown) {
+        const run = this.runs.get(runId);
+        const waits = this.activeRunWaits.get(runId);
+        if (run?.status !== 'running' || run.terminalOccurrenceId !== terminalOccurrenceId
           || (waits && [...waits].some(wait => !matchesTurn(wait.starter)))) continue;
-        (stoppingRunIds ??= new Set()).add(run.runId);
-        void this.stopWithIntent(run.runId, 'explicit_stop', run).then(result => {
-          if (!result.ok) logger.warn('[EXECUTION RUN] Could not stop the waited-for Run', { runId: run.runId });
-        }).catch(() => logger.warn('[EXECUTION RUN] Could not stop the waited-for Run', { runId: run.runId }));
+        (stoppingRunIds ??= new Set()).add(runId);
+        void this.stopWithIntent(runId, 'explicit_stop', run).then(result => {
+          if (!result.ok) logger.warn('[EXECUTION RUN] Could not stop the waited-for Run', { runId });
+        }).catch(() => logger.warn('[EXECUTION RUN] Could not stop the waited-for Run', { runId }));
       }
       return stoppingRunIds;
     };
