@@ -114,6 +114,20 @@ it('cuts a long name, never its amount, and keeps the names of the rest bands wh
   } finally { view.unmount(); }
 });
 
+it('keeps a Project name whole beside a long outcome sentence on a wide card', () => {
+  const live = { ...model, projects: [{ ...entry('app'), label: 'project-one' }, entry('docs'), entry('no project')],
+    outcomes: [entry('merged'), { ...entry('not linked'), label: "Pull requests and branches aren't available right now" }] };
+  const view = mountThroughReactNativeWeb(<UsageWorkFlow theme={theme} paint={{ accent: '#007aff', paper: '#fff', dark: false }} width={1050} label="Flow"
+    testID="flow" model={live} agentMarks={new Map()} labels={{ agentColumn: 'Agent', projectColumn: 'Project', outcomeColumn: 'Outcome', amountColumn: 'Tokens',
+      amount: (value, least) => `${least ? 'at least ' : ''}${value}.5K`, values: { show: 'Exact values', hide: 'Hide' } }} />);
+  try {
+    const drawn = [...view.container.querySelectorAll('svg text')].map(node => node.textContent);
+    expect(drawn).toContain('project-one  at least 70.5K');
+    // The sentence gives way instead, and still says what it is about.
+    expect(drawn.find(text => text?.startsWith('Pull requests and branches'))).toMatch(/…  at least 60\.5K$/u);
+  } finally { view.unmount(); }
+});
+
 it('lights every band of the selected Agent and no other', () => {
   const view = mountThroughReactNativeWeb(<UsageWorkFlow theme={theme} paint={{ accent: '#007aff', paper: '#fff', dark: false }} width={1000} label="Flow" testID="flow"
     model={model} labels={{ agentColumn: 'Agent', projectColumn: 'Project', outcomeColumn: 'Outcome', amountColumn: 'Tokens', amount: value => String(value),

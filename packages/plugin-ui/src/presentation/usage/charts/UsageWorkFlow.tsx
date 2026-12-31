@@ -58,11 +58,16 @@ export function UsageWorkFlow(props: UsageChartBaseProps & Readonly<{
   const amountRoom = (node: UsageWorkFlowNode) => showAmounts
     ? labels.amount(node.value, node.partial).length * fontSize * CHARACTER_WIDTH + LABEL_GAP : 0;
   // An edge column is as wide as its own longest line, so a name is cut only where the bands would lose their room. An
-  // outcome says a state in words and carries its amount behind it, so a wide card gives it more than a name.
+  // outcome says a state in words and carries its amount behind it, so a wide card gives it more than a name, as far as
+  // the Projects' names and amounts beside their nodes stay whole.
   const sums = useMemo(() => layoutUsageWorkFlow(model, { columns: [0, 0, 0], nodeWidth: 0, bandsHeight: 1, gap: 0 }).nodes, [model]);
-  const edgeRoom = (column: 0 | 2) => width === null ? 0 : Math.min(Math.round(width * (column === 2 && showAmounts ? 0.46 : 0.32)), Math.ceil(Math.max(0, ...sums.filter(node => node.column === column)
+  const edgeRoom = (column: 0 | 2, most: number) => width === null ? 0 : Math.min(Math.round(most), Math.ceil(Math.max(0, ...sums.filter(node => node.column === column)
     .map(node => (node.entry.label.length + 0.5) * fontSize * CHARACTER_WIDTH + amountRoom(node))) + LABEL_GAP + (column === 0 ? markRoom : 0)));
-  const left = edgeRoom(0), right = edgeRoom(2);
+  const projectRoom = Math.max(0, ...sums.filter(node => node.column === 1)
+    .map(node => (node.entry.label.length + 2.5 + labels.amount(node.value, node.partial).length) * fontSize * CHARACTER_WIDTH + 2 * LABEL_GAP));
+  const share = (width ?? 0) * 0.32;
+  const left = edgeRoom(0, share);
+  const right = edgeRoom(2, showAmounts ? Math.max(share, Math.min((width ?? 0) * 0.46, (width ?? 0) - left - 2 * projectRoom)) : share);
   const flow = useMemo(() => width === null ? null : layoutUsageWorkFlow(model, {
     columns: [left, Math.round((left + width - right - NODE_WIDTH) / 2), width - right - NODE_WIDTH],
     nodeWidth: NODE_WIDTH, bandsHeight: BANDS_HEIGHT, gap: lineHeight,
