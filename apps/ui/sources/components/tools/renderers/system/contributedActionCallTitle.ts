@@ -1,6 +1,6 @@
 import * as React from 'react';
 
-import { readHappierActionExecuteActionId } from '@happier-dev/protocol/actions/happierActionToolResult';
+import { readContributedActionCall } from '@happier-dev/protocol/actions/happierActionToolResult';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/public-types';
 import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contributionIdentity';
@@ -10,20 +10,9 @@ import {
     readCurrentAppShellPluginUiTranslationRuntime,
     subscribeCommittedAppShellPluginUiProjection,
 } from '@/components/appShell/plugins/committedPluginUiProjection';
-import { readHappierActionCallId, readHappierActionCallInput } from '@/components/sessions/transcript/references/happierActionToolResult';
 import { createPluginProjectedActionTitleResolver } from '@/sync/domains/plugins/ui/actionPresentation';
 import { createPluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
 import { getPreferredLanguage } from '@/text';
-
-/** The plugin Action a call runs: named to `action_execute` directly, or inside `action.invoke`. */
-function readContributedActionCall(toolName: string, input: unknown): PluginContributionIdentityV1 | null {
-    let actionId: unknown = readHappierActionExecuteActionId(toolName, input, (id): id is string => parseQualifiedPluginActionId(id) !== null);
-    if (!actionId && readHappierActionCallId(toolName, input) === 'action.invoke') {
-        const invoked = readHappierActionCallInput(toolName, input);
-        actionId = invoked && typeof invoked === 'object' && 'actionId' in invoked ? invoked.actionId : null;
-    }
-    return parseQualifiedPluginActionId(actionId);
-}
 
 /** `shown`: a title the Action's computer already wrote ("Crawl a site: landing"); only the Action's own words in it change. */
 function readTitle(identity: PluginContributionIdentityV1, shown?: string): string | null {
@@ -43,7 +32,7 @@ export function replaceActionTitle(shown: string, authored: string, localized: s
 
 /** The title its plugin declared for the Action, or null when this call runs none the App knows. */
 export function readContributedActionCallTitle(toolName: string, input: unknown): string | null {
-    const identity = readContributedActionCall(toolName, input);
+    const identity = readContributedActionCall(toolName, input)?.action;
     return identity ? readTitle(identity) : null;
 }
 
@@ -55,7 +44,7 @@ export function readContributedActionTitle(actionId: string): string | null {
 
 /** The same title for a mounted row: it changes when the plugin or its translated words arrive. */
 export function useContributedActionCallTitle(toolName: string, input: unknown): string | null {
-    const identity = React.useMemo(() => readContributedActionCall(toolName, input), [toolName, input]);
+    const identity = React.useMemo(() => readContributedActionCall(toolName, input)?.action ?? null, [toolName, input]);
     return useContributedActionTitle(identity);
 }
 

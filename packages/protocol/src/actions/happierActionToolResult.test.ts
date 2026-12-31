@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { readHappierActionToolFailure, readHappierActionToolName, readHappierActionToolPayload, readHappierActionToolResultCandidates } from './happierActionToolResult.js';
+import { readContributedActionCall, readHappierActionToolFailure, readHappierActionToolName, readHappierActionToolPayload, readHappierActionToolResultCandidates } from './happierActionToolResult.js';
+import { readHappierActionCallId, readHappierActionCallInput } from './happierActionCall.js';
 import { parseHappierToolsShellBridgeCommand } from '../tools/happierToolsShellBridge.js';
 
 /** The MCP text envelope an Agent's transcript stores for a first-party Action call. */
@@ -148,5 +149,32 @@ describe('readHappierActionToolName', () => {
         json: true, sessionId: null, directory: null, argsJson: null, args: {} },
     };
     expect(readHappierActionToolName('Bash', bridgeInput)).toBe('happier__action_execute');
+  });
+});
+
+describe('a tool call that runs a contributed Action', () => {
+  const name = 'mcp__happier__action_execute';
+  const action = { pluginId: 'happier.design', localId: 'built/save' };
+  const input = { designArtifactRef: { kind: 'artifact', serverId: 'home', artifactId: 'design' } };
+  const direct = { actionId: 'happier.design/actions/built/save', input };
+  const invoked = { actionId: 'action.invoke', input: { action, input } };
+
+  it.each([
+    direct,
+    invoked,
+    { ...direct, input: JSON.stringify(input) },
+    { ...invoked, input: JSON.stringify({ action, input: JSON.stringify(input) }) },
+  ])('reads the contribution and its operands (%j)', (call) => {
+    expect(readContributedActionCall(name, call)).toEqual({ action, input });
+    expect(readContributedActionCall('mcp__another__action_execute', call)).toBeNull();
+  });
+
+  it('keeps the built-in invocation identity and operands for existing readers', () => {
+    expect(readHappierActionCallId(name, invoked)).toBe('action.invoke');
+    expect(readHappierActionCallInput(name, invoked)).toEqual(invoked.input);
+  });
+
+  it.each([{ number: 1 }, { ok: true, result: { number: 1 } }])('reads the MCP result candidate for action.invoke (%j)', (result) => {
+    expect(readHappierActionToolResultCandidates(mcpTextResult(result), invoked)).toContainEqual(result);
   });
 });

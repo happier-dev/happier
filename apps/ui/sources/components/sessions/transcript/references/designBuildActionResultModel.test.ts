@@ -36,18 +36,26 @@ describe('Design Build transcript result', () => {
         expect(readDesignBuildActionResultReference({ ...tool, state: 'running' })).toBeNull();
     });
 
-    it.each(['Claude SDK', 'Claude JSONL', 'Codex'] as const)('keeps the %s save in the reply column through approval and completion', (carrier) => {
+    it.each([
+        ['Claude SDK', 'qualified'],
+        ['Claude SDK', 'action.invoke'],
+        ['Claude JSONL', 'qualified'],
+        ['Codex', 'qualified'],
+    ] as const)('keeps the %s %s save in the reply column through approval and completion', (carrier, form) => {
         const agentId = carrier === 'Codex' ? 'codex' : 'claude';
         const name = 'mcp__happier__action_execute';
         const callId = 'save-build';
         const designArtifactRef = { kind: 'artifact', serverId: 'home', artifactId: 'design' };
-        const input = {
-            actionId: formatQualifiedPluginActionId({ pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_ACTION_IDS.builtSave }),
-            input: {
-                designArtifactRef, requestId: '4bf71235-4550-4514-a798-36cb2ad66038', sessionId: 'build-session',
-                selection: { kind: 'revision', revision: { headerVersion: 1, bodyVersion: 1 } }, views: [],
-            },
+        const action = { pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_ACTION_IDS.builtSave };
+        const qualifiedActionId = formatQualifiedPluginActionId(action);
+        const saveInput = {
+            designArtifactRef, requestId: '4bf71235-4550-4514-a798-36cb2ad66038', sessionId: 'build-session',
+            selection: { kind: 'revision', revision: { headerVersion: 1, bodyVersion: 1 } }, views: [],
         };
+        // LIVE4.native-save.json: native Claude called action.invoke and returned one MCP text block with { number: 1 }.
+        const input = form === 'action.invoke'
+            ? { actionId: form, input: { action, input: saveInput } }
+            : { actionId: qualifiedActionId, input: saveInput };
         const source = { protocol: 'native', agent: { pluginId: `happier.${agentId}`, localId: agentId } } as const;
 
         const transcript = (result: object) => {
@@ -93,15 +101,28 @@ describe('Design Build transcript result', () => {
         };
 
         // The MCP request may pause at approval, then the native replay of the save can produce the build.
-        const receipt = { kind: 'approval_request_created', artifactId: 'approval', actionId: input.actionId };
+        const receipt = { kind: 'approval_request_created', artifactId: 'approval', actionId: qualifiedActionId };
         const approval = transcript(receipt);
         const saved = transcript({ number: 1 });
         expect.soft(isToolCallMessageGroupableInTranscript(approval.running)).toBe(false);
         expect.soft(isToolCallMessageGroupableInTranscript(approval.completed)).toBe(false);
         expect.soft(readHappierActionToolResultCandidates(approval.completed.tool.result)).toContainEqual(receipt);
         expect.soft(readDesignBuildActionResultReference(approval.completed.tool)).toBeNull();
+        expect.soft(readHappierActionToolResultCandidates(saved.completed.tool.result, saved.completed.tool.input)).toContainEqual({ number: 1 });
         expect.soft(isToolCallMessageGroupableInTranscript(saved.completed)).toBe(false);
         expect(readDesignBuildActionResultReference(saved.completed.tool)).toEqual({ designArtifactRef, number: 1 });
+    });
+
+    it('shows no Build card for a refused invocation or another plugin using built/save', () => {
+        const tool = saveCall({ ok: true, result: { number: 1 } });
+        const input = {
+            actionId: 'action.invoke',
+            input: { action: { pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_ACTION_IDS.builtSave }, input: { designArtifactRef: { serverId: 'home', artifactId: 'design' } } },
+        };
+        expect(readDesignBuildActionResultReference({ ...tool, input, result: { ok: false, errorCode: 'forbidden' } })).toBeNull();
+        expect(readDesignBuildActionResultReference({ ...tool, input: {
+            ...input, input: { ...input.input, action: { ...input.input.action, pluginId: 'acme.other' } },
+        } })).toBeNull();
     });
 
     it('keeps the original failed-look words from the saved row', () => {

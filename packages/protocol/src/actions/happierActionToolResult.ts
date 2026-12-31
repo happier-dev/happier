@@ -5,6 +5,9 @@ import { SubAgentRunResultV2Schema } from '../tools/v2/schemas.js';
 import { formatMcpToolWireNameV1 } from '../mcp/servers/tools/mcpToolIdentityV1.js';
 import { readActionFailureCauseV1 } from './actionExecutionResult.js';
 import { readActionFailurePresentationV1, type ActionFailurePresentationV1 } from './actionFailurePresentation.js';
+import { ACTION_INVOKE_ACTION_ID_V1 } from './invokeActionIdV1.js';
+import { PluginContributionIdentityV1Schema, type PluginContributionIdentityV1 } from '../plugins/contributionIdentity.js';
+import { parseQualifiedPluginActionId } from '../plugins/actions/qualifiedActionId.js';
 
 const PREFIXES = ['mcp__happier__', 'happier__', 'happier_'] as const;
 const ACTION_EXECUTE_WIRE_NAME = formatMcpToolWireNameV1('happier', 'action_execute');
@@ -82,14 +85,37 @@ export function readHappierActionId<T extends string>(toolName: string, index: R
     return index.get(name) ?? (bare ? index.get(bare) ?? null : null);
 }
 
+function readHappierActionExecutePayload(toolName: string, input: unknown) {
+    if (firstPartyName(readHappierActionToolName(toolName, input).trim()) !== 'action_execute') return null;
+    const payload = readHappierActionToolPayload(input);
+    return isRecord(payload) ? payload : null;
+}
+
 export function readHappierActionExecuteActionId<T extends string>(
     toolName: string, input: unknown, isFamilyActionId: (id: string) => id is T,
 ): T | null {
-    if (firstPartyName(readHappierActionToolName(toolName, input).trim()) !== 'action_execute') return null;
-    const value = readHappierActionToolPayload(input);
-    if (!isRecord(value) || typeof value.actionId !== 'string') return null;
-    const id = value.actionId.trim();
+    const payload = readHappierActionExecutePayload(toolName, input);
+    if (typeof payload?.actionId !== 'string') return null;
+    const id = payload.actionId.trim();
     return isFamilyActionId(id) ? id : null;
+}
+
+/** The contributed Action and its recorded operands, in either first-party action_execute form. */
+export function readContributedActionCall(toolName: string, input: unknown): Readonly<{
+    action: PluginContributionIdentityV1;
+    input: unknown;
+}> | null {
+    const payload = readHappierActionExecutePayload(toolName, input);
+    if (typeof payload?.actionId !== 'string') return null;
+    const actionId = payload.actionId.trim();
+    if (actionId === ACTION_INVOKE_ACTION_ID_V1) {
+        const invoked = readHappierActionToolPayload(payload.input);
+        if (!isRecord(invoked)) return null;
+        const action = PluginContributionIdentityV1Schema.safeParse(invoked.action);
+        return action.success ? { action: action.data, input: readHappierActionToolPayload(invoked.input) } : null;
+    }
+    const action = parseQualifiedPluginActionId(actionId);
+    return action ? { action, input: readHappierActionToolPayload(payload.input) } : null;
 }
 
 /** Only documented executor and MCP text/structured envelopes are candidates. */

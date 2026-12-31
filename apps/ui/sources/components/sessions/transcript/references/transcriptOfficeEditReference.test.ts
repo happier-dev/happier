@@ -18,9 +18,13 @@ const call = {
 };
 
 describe('Office edit transcript result', () => {
-    it('places a settled edit in the result row', () => {
-        expect(readTranscriptToolResultCardKind(call)).toBe('office-edit');
-        expect(readTranscriptOfficeEditReference(call)).toEqual({
+    it.each([
+        ['qualified', call.input],
+        ['action.invoke', { actionId: 'action.invoke', input: { action: OFFICE_ACTION_REFS.edit, input: {} } }],
+    ])('places a settled %s edit in the result row', (_form, input) => {
+        const tool = { ...call, input };
+        expect(readTranscriptToolResultCardKind(tool)).toBe('office-edit');
+        expect(readTranscriptOfficeEditReference(tool)).toEqual({
             name: 'prices.xlsx', format: 'xlsx', sha256: change.after.sha256,
             resource: {
                 kind: 'workspace_file', workspaceId: source.workspaceId, machineId: source.machineId, path: source.path,

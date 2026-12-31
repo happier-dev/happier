@@ -9,17 +9,21 @@ import { SessionCompanionRevealPortProvider } from '@/components/sessions/compan
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());
 const { TranscriptToolResultCard } = await import('./TranscriptToolResultCard');
 
-const START = formatQualifiedPluginActionId({ pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_ACTION_IDS.panelStart });
+const action = { pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_ACTION_IDS.panelStart };
+const START = formatQualifiedPluginActionId(action);
+const briefInput = { brief: 'A calmer checkout' };
+const directInput = { actionId: START, input: briefInput };
+const generalInput = { actionId: 'action.invoke', input: { action, input: briefInput } };
 const OPEN = 'sessionBoard.companion.actions.openOnBoard';
 
-async function renderStart(result: unknown, sessionId = 'session-1') {
+async function renderStart(result: unknown, sessionId = 'session-1', input: unknown = directInput) {
     const revealed: string[] = [];
     const screen = await renderScreen(
         <SessionCompanionRevealPortProvider address={{ serverId: 'home', sessionId: 'session-1' }}
             openFullSurface={() => {}} revealAfterMutation={() => {}} revealBoardItem={itemId => { revealed.push(itemId); }}>
             <TranscriptToolResultCard mediaPreviewEnabled serverId="home" sessionId={sessionId} tool={makeToolCall({
                 name: 'mcp__happier__action_execute', state: 'completed',
-                input: { actionId: START, input: { brief: 'A calmer checkout' } }, result: JSON.stringify(result),
+                input, result: JSON.stringify(result),
             })} />
         </SessionCompanionRevealPortProvider>,
     );
@@ -29,8 +33,9 @@ async function renderStart(result: unknown, sessionId = 'session-1') {
 afterEach(standardCleanup);
 
 describe('a Design panel in the chat that started it', () => {
-    it('says what was put on the Board and opens the Board at that card', async () => {
-        const { screen, revealed } = await renderStart({ ok: true, result: { run: { id: 'panel-run' }, admission: 'created' } });
+    it.each([['qualified', directInput], ['action.invoke', generalInput]] as const)(
+        'says what %s put on the Board and opens the Board at that card', async (_form, input) => {
+        const { screen, revealed } = await renderStart({ ok: true, result: { run: { id: 'panel-run' }, admission: 'created' } }, 'session-1', input);
         const text = screen.getTextContent();
         expect(text).toContain('sessionBoard.companion.actions.designExploration');
         expect(text).toContain('A calmer checkout');

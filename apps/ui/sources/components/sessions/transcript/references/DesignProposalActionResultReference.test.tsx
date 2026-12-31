@@ -203,6 +203,9 @@ describe('a Design proposal in the chat that made it', () => {
     it.each([
         ['its own thread', {}, (receipt: unknown) => directCall(receipt)],
         ['a reply', { reply: true as const }, (receipt: unknown) => directCall(receipt)],
+        ['action.invoke', {}, (receipt: unknown) => directCall(receipt, {
+            input: { actionId: 'action.invoke', input: { action: { pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_ACTION_IDS.proposalsCreate }, input: {} } },
+        })],
         ['the open design’s command', { round: { runId: 'improvement-run', round: 2 } }, (receipt: unknown) => makeToolCall({ name: 'mcp__happier__action_execute', state: 'completed',
             input: { actionId: INVOKE_COMMAND, input: { commandId: 'propose' } },
             result: JSON.stringify({ ok: true, result: { commandTitle: 'Propose a change', value: receipt } }) })],
