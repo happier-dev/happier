@@ -11385,6 +11385,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.actions.settled": "Akcje zaktualizowane",
   "plugins.triage.surface.actions.severalTasks": "Nic nie uruchomiono: dotyczy tego kilka twoich zadań. Otwórz to, które chcesz wykonać, i uruchom je tam.",
   "plugins.triage.surface.actions.start": "Rozpocznij",
+  "plugins.triage.surface.actions.startByItself": "Uruchamiaj samo…",
+  "plugins.triage.surface.actions.startByItselfWhen": "Gdy ktoś przypisze ci zgłoszenie",
   "plugins.triage.surface.actions.startNeedsTask": "Ta akcja nie określa zadania, więc otwiera edytor.",
   "plugins.triage.surface.actions.startUnavailable": "Happier nie może teraz połączyć się z Twoim kontem, więc ta akcja nie może się rozpocząć. Spróbuj ponownie za chwilę.",
   "plugins.triage.surface.actions.subject.deploymentEnvironment": "Środowiska",

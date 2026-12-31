@@ -11385,6 +11385,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.actions.settled": "操作已更新",
   "plugins.triage.surface.actions.severalTasks": "未啟動任何內容：你有多個任務與此有關。請開啟要完成的任務並在那裡啟動。",
   "plugins.triage.surface.actions.start": "開始",
+  "plugins.triage.surface.actions.startByItself": "自動開始…",
+  "plugins.triage.surface.actions.startByItselfWhen": "當有議題指派給你時",
   "plugins.triage.surface.actions.startNeedsTask": "此動作未指定任務，因此會開啟編輯器。",
   "plugins.triage.surface.actions.startUnavailable": "Happier 暫時無法存取你的帳戶，因此此動作無法開始。請稍後再試。",
   "plugins.triage.surface.actions.subject.deploymentEnvironment": "環境",

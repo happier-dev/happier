@@ -11385,6 +11385,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.actions.settled": "Действия обновлены",
   "plugins.triage.surface.actions.severalTasks": "Ничего не запущено: к этому относятся несколько ваших задач. Откройте нужную и запустите её там.",
   "plugins.triage.surface.actions.start": "Начать",
+  "plugins.triage.surface.actions.startByItself": "Запускать автоматически…",
+  "plugins.triage.surface.actions.startByItselfWhen": "Когда вам назначают задачу",
   "plugins.triage.surface.actions.startNeedsTask": "В этом действии не указана задача, поэтому оно открывает редактор.",
   "plugins.triage.surface.actions.startUnavailable": "Happier сейчас не может связаться с вашей учётной записью, поэтому действие не запускается. Повторите попытку через минуту.",
   "plugins.triage.surface.actions.subject.deploymentEnvironment": "Окружения",

@@ -11385,6 +11385,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.actions.settled": "Ações atualizadas",
   "plugins.triage.surface.actions.severalTasks": "Nada foi iniciado: várias tarefas suas são sobre isto. Abra a que quer fazer e inicie-a lá.",
   "plugins.triage.surface.actions.start": "Iniciar",
+  "plugins.triage.surface.actions.startByItself": "Começar sozinho…",
+  "plugins.triage.surface.actions.startByItselfWhen": "Quando te atribuem uma issue",
   "plugins.triage.surface.actions.startNeedsTask": "Esta ação não indica nenhuma tarefa, por isso abre o compositor.",
   "plugins.triage.surface.actions.startUnavailable": "O Happier não consegue aceder à sua conta neste momento, por isso esta ação não pode iniciar. Tente novamente daqui a pouco.",
   "plugins.triage.surface.actions.subject.deploymentEnvironment": "Ambientes",

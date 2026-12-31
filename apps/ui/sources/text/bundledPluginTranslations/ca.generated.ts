@@ -11385,6 +11385,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.actions.settled": "Accions actualitzades",
   "plugins.triage.surface.actions.severalTasks": "No s’ha iniciat res: diverses tasques teves tracten d’això. Obre la que vulguis fer i inicia-la allà.",
   "plugins.triage.surface.actions.start": "Inicia",
+  "plugins.triage.surface.actions.startByItself": "Començar tot sol…",
+  "plugins.triage.surface.actions.startByItselfWhen": "Quan t’assignen una incidència",
   "plugins.triage.surface.actions.startNeedsTask": "Aquesta acció no indica cap tasca, així que obre el compositor.",
   "plugins.triage.surface.actions.startUnavailable": "Happier no pot accedir al teu compte ara mateix, així que aquesta acció no pot començar. Torna-ho a provar d’aquí a un moment.",
   "plugins.triage.surface.actions.subject.deploymentEnvironment": "Entorns",

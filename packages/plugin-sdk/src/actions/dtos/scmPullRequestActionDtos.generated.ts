@@ -2,7 +2,7 @@
 // Type-only projection of Protocol-owned Action DTO declarations.
 
 import type { ActionFailureCauseV1 } from '../../errors/index.js';
-import type { ActionDtoShape_191c2f0f15b6a34c, ActionDtoShape_1bdf5932940101e7, ActionDtoShape_35743730220635d7, ActionDtoShape_39d847c282097a8d, ActionDtoShape_4d97fb0e08e97cd0, ActionDtoShape_4e78689ee1858106, ActionDtoShape_7930eda6d372ec93, ActionDtoShape_7ad9cc9631d7c177, ActionDtoShape_8d1c121da3206070, ActionDtoShape_956e37634772c321, ActionDtoShape_ad6acb768f10d308, ActionDtoShape_ada9ab3417586a3d, ActionDtoShape_af55101c431f3f28, ActionDtoShape_bb0dd605b5bf816a, ActionDtoShape_c6a76991aba03a2c, ActionDtoShape_cc15fc287481a101, ActionDtoShape_d3a9e5be87e2748b, ActionDtoShape_f48b204ec242a286 } from './pluginActionDtoShapes.generated.js';
+import type { ActionDtoShape_191c2f0f15b6a34c, ActionDtoShape_1bdf5932940101e7, ActionDtoShape_35743730220635d7, ActionDtoShape_39d847c282097a8d, ActionDtoShape_4d97fb0e08e97cd0, ActionDtoShape_4e78689ee1858106, ActionDtoShape_7930eda6d372ec93, ActionDtoShape_8d1c121da3206070, ActionDtoShape_956e37634772c321, ActionDtoShape_ad6acb768f10d308, ActionDtoShape_ada9ab3417586a3d, ActionDtoShape_af55101c431f3f28, ActionDtoShape_bb0dd605b5bf816a, ActionDtoShape_c6a76991aba03a2c, ActionDtoShape_cc15fc287481a101, ActionDtoShape_d3a9e5be87e2748b, ActionDtoShape_e1a64bfcfe1c5e36, ActionDtoShape_f48b204ec242a286 } from './pluginActionDtoShapes.generated.js';
 import type { SessionTargetV1 } from './pluginActionDtoSupport.generated.js';
 
 export type ScmPullRequestActionInputById = {
@@ -124,7 +124,7 @@ export type ScmPullRequestActionResultById = {
         [x: string]: unknown;
         success: true;
         pullRequests: ActionDtoShape_4d97fb0e08e97cd0[];
-        workEvidence?: ActionDtoShape_7ad9cc9631d7c177;
+        workEvidence?: ActionDtoShape_e1a64bfcfe1c5e36;
         workEvidenceStatus?: 'available' | 'partial' | 'unavailable' | undefined;
         freshness?: ActionDtoShape_ad6acb768f10d308;
         refreshPolicy?: 'cache-first' | 'force-refresh' | 'local-only' | 'stale-while-revalidate' | undefined;
@@ -133,7 +133,7 @@ export type ScmPullRequestActionResultById = {
         [x: string]: unknown;
         success: true;
         pullRequest: ActionDtoShape_c6a76991aba03a2c;
-        workEvidence?: ActionDtoShape_7ad9cc9631d7c177;
+        workEvidence?: ActionDtoShape_e1a64bfcfe1c5e36;
         workEvidenceStatus?: 'available' | 'partial' | 'unavailable' | undefined;
         freshness?: ActionDtoShape_ad6acb768f10d308;
         refreshPolicy?: 'cache-first' | 'force-refresh' | 'local-only' | 'stale-while-revalidate' | undefined;
