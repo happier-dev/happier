@@ -515,6 +515,10 @@ function withHostActionsSettings<Context extends ActionExecutorContext>(
 type ExecutionRunRpcInstalledActionDeps = ActionExecutorDeps & Required<Pick<ActionExecutorDeps,
   'executionRunStart' | 'executionRunList' | 'executionRunGet' | 'executionRunWait' | 'executionRunAction'>>;
 
+function isPersonRunStop(options: Parameters<NonNullable<ActionExecutorDeps['executionRunStop']>>[2]): boolean {
+  return (options?.runtimeAccountContext?.authority ?? options?.authority) === 'present_user';
+}
+
 export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDepsParams): ExecutionRunRpcInstalledActionDeps {
   const actionsSettingsProvider = params.actionsSettingsProvider ?? createActionSettingsProvider();
   const ensureEnabled = (): ExecutionRunRpcFailure | null => params.isExecutionRunsEnabled()
@@ -1651,7 +1655,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       if ((run.intent === 'side_question' || signedSideQuestion) && !canControlSideQuestion(run, sessionId, caller)) {
         return { ok: false, errorCode: 'execution_run_not_allowed', error: 'Only the person who asked can cancel this side question response' };
       }
-      return await params.manager.cancelCurrentTurn(parsed.runId, parsed);
+      return await params.manager.cancelCurrentTurn(parsed.runId, { ...parsed, stoppedByPerson: isPersonRunStop(actionOptions) });
     },
     executionRunStop: async (sessionId, request, actionOptions) => {
       const disabled = ensureEnabled();
@@ -1666,7 +1670,9 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
         && !canControlSideQuestion(run, sessionId, actionOptions?.runtimeAccountContext)) {
         return { ok: false, errorCode: 'execution_run_not_allowed', error: 'Only the person who asked can stop this side question' };
       }
-      const stopped = await params.manager.stop(parsed.runId, run);
+      const stopped = await params.manager.stop(parsed.runId, run, {
+        stoppedByPerson: isPersonRunStop(actionOptions),
+      });
       if (!stopped.ok) {
         return {
           ok: false,
@@ -1674,7 +1680,8 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
           errorCode: stopped.errorCode ?? 'execution_run_failed',
         };
       }
-      return { ok: true, status: stopped.status, ...(stopped.outcome ? { outcome: stopped.outcome } : {}) };
+      return { ok: true, status: stopped.status, ...(stopped.outcome ? { outcome: stopped.outcome } : {}),
+        ...(stopped.queuedPersonMessageCount === undefined ? {} : { queuedPersonMessageCount: stopped.queuedPersonMessageCount }) };
     },
     executionRunAction: async (sessionId, request, opts) => {
       const disabled = ensureEnabled();

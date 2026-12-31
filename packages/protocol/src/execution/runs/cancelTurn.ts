@@ -15,6 +15,7 @@ export const ExecutionRunCancelTurnResponseSchema = lazyZodSchema(() => z.union(
     runId: z.string().check(z.minLength(1)),
     occurrenceId: z.string().check(z.minLength(1)),
     turnId: z.string().check(z.minLength(1)),
+    queuedPersonMessageCount: z.optional(z.number().check(z.int(), z.positive())),
   }),
   z.strictObject({
     ok: z.literal(false),

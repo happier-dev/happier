@@ -3,7 +3,7 @@ import { deriveSessionInputActionRequestAttributionV1, isFromAnotherPersonV1, ty
 import { readParticipantRecipientRoutingIdentityV1 } from '@happier-dev/protocol/messages/structured/participantMessageV1';
 import { FILE_REVIEW_NOTE_KIND } from '@happier-dev/protocol/messages/structured/fileReviewNoteV1';
 import { readSessionInputAuthority, readSessionMessageProvenance, readSessionPermissionSourceAuthorityV1, SESSION_MESSAGE_PROVENANCE_META_KEY,
-  SessionInputAdmissionReceiptV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+  SessionInputAdmissionReceiptV1Schema, type SessionInputAdmissionReceiptV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { deriveSessionMessageAuthorAccountIdV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageAccountActorV1';
 import { SessionMessageV1Schema, type SessionMessageV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 
@@ -96,15 +96,15 @@ type StoredMessagesParams = StoredMessagesReadParams & Readonly<{
   readServerIdentityId: () => string | null | Promise<string | null>;
 }>;
 
-/** Committed main transcript rows, newest first. */
-async function* readStoredMainRows(params: StoredMessagesReadParams, includeEvents = false): AsyncGenerator<SessionMessageV1> {
+/** Committed rows of this exact transcript, newest first. */
+async function* readStoredTranscriptRows(params: StoredMessagesReadParams, includeEvents = false, sidechainId?: string): AsyncGenerator<SessionMessageV1> {
   const { token, sessionId, signal } = params;
   let beforeSeq: number | undefined;
   for (;;) {
-    const page = await fetchEncryptedTranscriptMessagesPage({ token, sessionId, scope: 'main', ...(includeEvents ? { roles: ['user', 'event'] as const } : { role: 'user' as const }), limit: STORED_PAGE_SIZE,
+    const page = await fetchEncryptedTranscriptMessagesPage({ token, sessionId, ...(sidechainId ? { scope: 'sidechain', sidechainId } : { scope: 'main' }), ...(includeEvents ? { roles: ['user', 'event'] as const } : { role: 'user' as const }), limit: STORED_PAGE_SIZE,
       ...(beforeSeq === undefined ? {} : { beforeSeq }), ...(signal ? { signal } : {}) });
     for (const row of page.messages.map(message => sessionMessageAnswer.parse(message)).sort((left, right) => right.seq - left.seq)) {
-      if (!row.sidechainId) yield row;
+      if ((row.sidechainId ?? undefined) === sidechainId) yield row;
     }
     if (!page.hasMore || page.nextBeforeSeq === null) return;
     beforeSeq = page.nextBeforeSeq;
@@ -125,7 +125,7 @@ function readStoredInput(
 /** Every message to the Session's Agent, newest first. */
 async function* readStoredInputs(params: StoredMessagesParams): AsyncGenerator<StoredInput> {
   const { sessionId, ownAccountId } = params;
-  for await (const row of readStoredMainRows(params)) {
+  for await (const row of readStoredTranscriptRows(params)) {
     // Home lists rows without a role beside the user's. Another person's receipt makes such a row their message.
     const sentByAnother = isSentByAnotherPerson(row.inputAdmissionReceipt, ownAccountId);
     if (row.messageRole !== 'user' && !sentByAnother) continue;
@@ -138,13 +138,22 @@ async function* readStoredInputs(params: StoredMessagesParams): AsyncGenerator<S
   }
 }
 
-/** Restore the Session's reporting posture from the most recent Stop or person's input. */
-export async function readWhetherPersonStoppedSinceInput(params: StoredMessagesReadParams): Promise<boolean> {
-  for await (const row of readStoredMainRows(params, true)) {
+/** The sender of a Run's own input, where the participant marker alone never proves a person. */
+export function isVerifiedRunPersonInput(receipt: SessionInputAdmissionReceiptV1 | null | undefined): boolean {
+  return receipt?.verifiedPresentUser === true;
+}
+
+/** Restore the reporting posture of this Session or its exact Run from its transcript. */
+export async function readWhetherPersonStoppedSinceInput(
+  params: StoredMessagesReadParams, scope?: Readonly<{ sidechainId: string; acceptingLocalId?: string }>,
+): Promise<boolean> {
+  for await (const row of readStoredTranscriptRows(params, true, scope?.sidechainId)) {
+    if (scope?.acceptingLocalId !== undefined && row.localId === scope.acceptingLocalId) continue;
     const ownAccountId = params.ownAccountId;
-    if (isSentByAnotherPerson(row.inputAdmissionReceipt, ownAccountId)) return false;
+    if (!scope && isSentByAnotherPerson(row.inputAdmissionReceipt, ownAccountId)) return false;
     const opened = openSessionMessageContent({ ...params, content: row.content });
-    if (row.messageRole === 'user' && readTypedSender(readStoredInput(row, readRecordProperty(opened, 'meta'), null), ownAccountId)) return false;
+    if (row.messageRole === 'user' && (scope ? isVerifiedRunPersonInput(row.inputAdmissionReceipt)
+      : readTypedSender(readStoredInput(row, readRecordProperty(opened, 'meta'), null), ownAccountId))) return false;
     if (row.messageRole !== 'event') continue;
     const content = readRecordProperty(opened, 'content');
     const type = readRecordProperty(content, 'type');

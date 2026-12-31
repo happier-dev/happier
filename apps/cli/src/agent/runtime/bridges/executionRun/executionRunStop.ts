@@ -11,7 +11,7 @@ import { endExecutionRunHomeDeliveryWait } from './executionRunTranscriptPublish
 import { readExecutionRunControllerHostBarrier } from '@/agent/executionRuns/controllers/failureSignal';
 import { createExecutionRunOccurrenceWitnessRegistry, projectExecutionRunInputTurn, projectExecutionRunInputTurns } from './runOccurrenceWitness';
 
-type ExecutionRunStopResult = Pick<ExecutionRunStopResponse, 'status' | 'outcome'> & {
+type ExecutionRunStopResult = Pick<ExecutionRunStopResponse, 'status' | 'outcome' | 'queuedPersonMessageCount'> & {
   ok: boolean;
   errorCode?: string;
   error?: string;

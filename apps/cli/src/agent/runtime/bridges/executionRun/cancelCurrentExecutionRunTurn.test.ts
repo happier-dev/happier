@@ -2,10 +2,14 @@ import { describe, expect, it, vi } from 'vitest';
 
 import type { ExecutionRunController } from '@/agent/executionRuns/controllers/types';
 
-import { cancelCurrentExecutionRunTurn } from './cancelCurrentExecutionRunTurn';
+import { cancelCurrentExecutionRunTurn, readRunCancellationCause } from './cancelCurrentExecutionRunTurn';
 import type { ExecutionRunState } from './executionRunTypes';
 import type { ExecutionRunOccurrenceWitnessReaderV1 } from './runOccurrenceWitness';
 import { createTestExecutionRunHostRuntime } from './testkit';
+
+it('preserves provider cancellation when the event has no turn ID and no person stopped the Run', () => {
+  expect(readRunCancellationCause({ cause: 'providerCancelled' }, undefined)).toBe('providerCancelled');
+});
 
 describe('cancelCurrentExecutionRunTurn', () => {
   it('cancels once only for the exact current occurrence and active turn without terminalizing the Run', async () => {

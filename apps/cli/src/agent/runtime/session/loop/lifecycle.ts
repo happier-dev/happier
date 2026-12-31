@@ -1189,10 +1189,10 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
   // Who asked for the end of a turn, a person or a restart, is known here.
   let requestedStop: Readonly<{ turnId: string; byPerson: boolean }> | undefined;
   const wasTurnStoppedByPerson = (turnId: string): boolean =>
-    requestedStop?.turnId === turnId && requestedStop.byPerson;
+    requestedStop?.byPerson === true && requestedStop.turnId === turnId;
   const observeRuntimeLifecycleMessage = (reported: AgentSessionRuntimeEvent): void => {
     const message = reported.kind === 'turn-cancelled' && reported.cause === 'user'
-      && reported.turnId === requestedStop?.turnId && !requestedStop.byPerson
+      && reported.turnId !== undefined && requestedStop?.byPerson === false && reported.turnId === requestedStop.turnId
       ? { ...reported, cause: 'providerCancelled' as const }
       : nameTurnStoppedByPerson(reported, 'turnId' in reported && reported.turnId !== undefined
         && wasTurnStoppedByPerson(reported.turnId));

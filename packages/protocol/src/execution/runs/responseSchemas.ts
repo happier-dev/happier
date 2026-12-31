@@ -762,6 +762,7 @@ export const ExecutionRunStopResponseSchema = lazyZodSchema(() => z.looseObject(
   ok: z.literal(true),
   status: z.optional(ExecutionRunTerminalStatusSchema),
   outcome: z.optional(z.literal('already_finished')),
+  queuedPersonMessageCount: z.optional(z.number().check(z.int(), z.positive())),
 }));
 export type ExecutionRunStopResponse = z.infer<typeof ExecutionRunStopResponseSchema>;
 

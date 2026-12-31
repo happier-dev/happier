@@ -114,6 +114,7 @@ export const EXECUTION_RUN_STOP_PRESENTATION: ActionCliPresentation = {
           runId: readInputString(context.input, 'runId'),
           stopped: status === undefined || status === 'cancelled',
           ...(status ? { status } : {}),
+          ...(result.queuedPersonMessageCount === undefined ? {} : { queuedPersonMessageCount: result.queuedPersonMessageCount }),
         },
       });
       return true;

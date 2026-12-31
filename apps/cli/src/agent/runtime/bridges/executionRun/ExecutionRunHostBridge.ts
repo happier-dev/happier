@@ -90,6 +90,7 @@ import {
 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { executionRunPermissionIntentV1, executionRunPermissionModeFromSessionModeV1 } from '@happier-dev/protocol/actions/executionRunActionPermissionMode';
 import { resolveEffectivePermissionMode } from '@happier-dev/protocol/actions/permissionPrivilege';
+import { isVerifiedRunPersonInput } from '@/session/services/transcript/typedSender';
 import { renderSessionInputContextBlockV1, renderSessionInputContextPromptV1, renderWorkerUpdatePromptBlockV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
 import { isSessionProviderInputOutcomeTerminal, type DurableProviderInputAcceptanceV1, type SessionProviderInputOutcome } from '@happier-dev/agent-session-host/providerInputOutcome';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
@@ -224,7 +225,7 @@ import type {
   PreparedWorkerContextItem,
 } from '@/agent/runtime/session/contextOnly/hostContextOnlyInput';
 import { deriveExecutionRunIdFromActionRequestId, omitExecutionRunRoleCompositionContext, projectExistingExecutionRunStartResult, resolveExecutionRunNotifyParent, startExecutionRun } from './startExecutionRun';
-import { cancelCurrentExecutionRunTurn } from './cancelCurrentExecutionRunTurn';
+import { cancelCurrentExecutionRunTurn, readRunCancellationCause } from './cancelCurrentExecutionRunTurn';
 import type { DetachedExecutionRunTranscriptChanged, ExecutionRunTranscriptPublisher } from './executionRunTranscriptPublisher';
 import { buildExecutionRunTranscriptCall, buildRetainedExecutionRunTranscriptResult, createDetachedExecutionRunTranscriptPublisher, detachedExecutionRunAnswerId, shouldPublishExecutionRunTranscriptMarker } from './executionRunTranscriptPublisher';
 import { readNativeRuntimeActivity } from '@/agent/runtime/session/activity/createHostRuntimeActivityProjection';
@@ -1655,12 +1656,51 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
           await controller.streamWriter?.flushAll({ reason: 'abort', interruptedReason: 'turn-cancelled' });
           const transcript = this.createSessionOwnedRunScope(runId, controller)?.projectRunTranscriptSession();
           if (!transcript) throw createExecutionRunTranscriptCustodyError();
-          await commitRuntimeTurnCancellationMarker({ session: transcript, provider: this.parentProvider, event });
+          const cause = readRunCancellationCause(event, controller.personStopTurnId);
+          await commitRuntimeTurnCancellationMarker({ session: transcript, provider: this.parentProvider, event: { ...event, cause } });
         },
       }),
-      beforeNativeInputDispatch: (localId, steer) => {
+      preparePersonInputReports: async (localId, receipt) => {
+        if (!isVerifiedRunPersonInput(receipt)) return undefined;
+        const run = this.runs.get(runId);
+        if (!run) return undefined;
+        try {
+          if (!await this.readRunWorkerReportHold(run, localId)) return undefined;
+          const stoppedTurn = controller.personStopTurnId;
+          await this.workerUpdateAcknowledgements;
+          let reportUnavailable = false;
+          const pending = await readPendingExecutionRunWorkerUpdates(
+            () => { reportUnavailable = true; }, this.workerUpdates.values(),
+          );
+          if (reportUnavailable) return undefined;
+          const reports = [];
+          for (const report of pending) {
+            if (report.parentRunId !== runId || report.sessionId !== run.sessionId || report.update.ownerState === 'running'
+              || this.takenWorkerUpdateWakes.has(report.localId)) continue;
+            const source = this.runs.get(report.update.workerId) ?? (await readRetainedExecutionRunRecord(report.update.workerId))?.state;
+            if (!this.sameWorkerReturnRequester(run, source, report)) continue;
+            const retained = this.workerUpdates.get(report.localId) ?? report;
+            this.workerUpdates.set(retained.localId, retained);
+            if (!await this.publishWorkerUpdateCard(retained)) return undefined;
+            reports.push(retained);
+          }
+          reports.sort((left, right) => (left.finishedAtMs ?? 0) - (right.finishedAtMs ?? 0));
+          return {
+            text: reports.map(report => renderWorkerUpdatePromptBlockV1(report.update)).join('\n\n'),
+            acknowledgeAccepted: () => {
+              if (controller.personStopTurnId === stoppedTurn) controller.personStopTurnId = null;
+              for (const report of reports) this.projectWorkerUpdate(report).acknowledgeAccepted();
+            },
+          };
+        } catch {
+          logger.warn('[EXECUTION RUN] Held completion context unavailable', { runId });
+          return undefined;
+        }
+      },
+      beforeNativeInputDispatch: (localId, steer, afterAcceptance) => {
         const incumbentAcceptance = controller.pendingInputAcceptance ?? 'accepted';
         const anchor = consumer.awaitAcceptedUserAnchor(localId);
+        if (afterAcceptance) void anchor.then(result => { if (result === 'accepted') afterAcceptance(); });
         // A refusal restores the preceding anchor. An unconfirmed steer belongs
         // to an already working turn, whose own anchor still governs its output.
         controller.pendingInputAcceptance = anchor.then(result =>
@@ -4258,8 +4298,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         const source = this.runs.get(workerId) ?? (await readRetainedExecutionRunRecord(workerId))?.state;
         const originalRequest = readRetainedExecutionRunStarter(source)?.requestLocalId;
         const starter = { ...originalStarter, ...(originalRequest ? { requestLocalId: originalRequest } : {}) };
-        const requesterAccountId = source ? this.readWorkerReturnRequester(source)
-          : input.actionRequestAttributionV1?.requester?.accountId;
+        let heldRecipient: string | undefined;
         const route = await resolveWorkerReturnRecipient({
           starter,
           readStarter: async candidate => {
@@ -4271,15 +4310,16 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
               return recovery === 'absent' ? { kind: 'ended', startedBy: sessionStarter } : { kind: 'unavailable' };
             }
             if (run.status === 'cancelled') return { kind: 'stopped' };
-            const sameRequester = requesterAccountId
-              ? this.readWorkerReturnRequester(run) === requesterAccountId
-              : isUnnamedOwnerExecutionRun(source) && isUnnamedOwnerExecutionRun(run);
-            if (!sameRequester) {
+            if (!this.sameWorkerReturnRequester(run, source, input)) {
               // This Run cannot receive the report or lend its own ancestry to the requester.
               return { kind: 'ended', startedBy: sessionStarter };
             }
             if (!isTerminal && run.status !== 'running') return { kind: 'ended' };
             const controller = this.controllers.get(runId);
+            if (isTerminal && await this.readRunWorkerReportHold(run)) {
+              heldRecipient = runId;
+              return { kind: 'accepts_return' };
+            }
             const delivery = resolveExecutionRunReturnAction(run, controller ?? null);
             if (delivery.kind === 'recovering') {
               if (controller && isTerminal) {
@@ -4309,7 +4349,11 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
           return;
         }
         if (route.recipient.kind === 'execution_run') {
-          if (!route.delivery || !session.enqueueSessionUserMessageWithDisposition) return;
+          if (heldRecipient === route.recipient.runId) {
+            await this.publishWorkerUpdateCard(input);
+            return;
+          }
+          if (!route.delivery || !session.enqueueSessionUserMessageWithDisposition || this.takenWorkerUpdateWakes.has(input.localId)) return;
           const returnedAnswer: SessionInputReturnedAnswerV1 | undefined = isTerminal ? {
             startedWork: { kind: 'execution_run', sessionId: input.sessionId, runId: workerId, localId: input.localId },
             ...(route.meantFor ? { meantFor: route.meantFor }
@@ -4318,7 +4362,12 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
               : input.update.ownerState === 'cancelled' ? 'cancelled' : 'failed',
             delivery: 'wake',
           } : undefined;
-          await this.enqueueExecutionRunReturn(session.enqueueSessionUserMessageWithDisposition.bind(session), route.recipient.runId, route.delivery, input, returnedAnswer);
+          this.takenWorkerUpdateWakes.add(input.localId);
+          try {
+            await this.enqueueExecutionRunReturn(session.enqueueSessionUserMessageWithDisposition.bind(session), route.recipient.runId, route.delivery, input, returnedAnswer);
+          } finally {
+            this.takenWorkerUpdateWakes.delete(input.localId);
+          }
           return;
         }
         if (!route.meantFor || this.workerUpdates.get(input.localId) !== input) return;
@@ -4331,14 +4380,41 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         return;
       }
     }
+    await this.publishWorkerUpdateCard(input);
+    if (wakeSession) for (const wake of this.workerUpdateWaiters) wake(input.sessionId);
+  }
+
+  private async publishWorkerUpdateCard(input: RetainedExecutionRunWorkerUpdate): Promise<boolean> {
     const binding = this.workerUpdatePublisher;
     try {
       if (binding?.sessionId === input.sessionId) await binding.publish(input);
+      return true;
     } catch {
       // Keep sealed custody. Ordinary intake retries the same transcript identity.
       logger.warn('[EXECUTION RUN] Parent completion card publication unavailable', { sessionId: input.sessionId });
+      return false;
     }
-    if (wakeSession) for (const wake of this.workerUpdateWaiters) wake(input.sessionId);
+  }
+
+  private async readRunWorkerReportHold(run: ExecutionRunState, acceptingLocalId?: string): Promise<boolean> {
+    const readCurrentHold = () => {
+      const controller = this.controllers.get(run.runId);
+      return controller?.kind === 'backend' && controller.personStopTurnId !== undefined
+        ? controller.personStopTurnId !== null : undefined;
+    };
+    const currentHold = readCurrentHold();
+    if (currentHold !== undefined || !run.terminalOccurrenceId) return currentHold ?? false;
+    const restored = await this.sessionInteractionHost?.session.readWhetherPersonStoppedSinceInput?.(
+      this.reportPublicationShutdown.signal, { sidechainId: run.sidechainId, acceptingLocalId },
+    ).catch(() => undefined);
+    return readCurrentHold() ?? restored ?? false;
+  }
+
+  private sameWorkerReturnRequester(run: ExecutionRunState, source: ExecutionRunState | undefined, input: RetainedExecutionRunWorkerUpdate): boolean {
+    const requesterAccountId = source ? this.readWorkerReturnRequester(source)
+      : input.actionRequestAttributionV1?.requester?.accountId;
+    return requesterAccountId ? this.readWorkerReturnRequester(run) === requesterAccountId
+      : isUnnamedOwnerExecutionRun(source) && isUnnamedOwnerExecutionRun(run);
   }
 
   private readWorkerReturnRequester(run: ExecutionRunState): string | undefined {
@@ -6375,10 +6451,27 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
 
   async cancelCurrentTurn(
     runId: string,
-    params: Readonly<{ occurrenceId: string; turnId: string }>,
+    params: Readonly<{ occurrenceId: string; turnId: string; stoppedByPerson?: boolean }>,
   ): Promise<import('@happier-dev/protocol').ExecutionRunCancelTurnResponse> {
+    const { result, queuedPersonMessageCount } = await this.cancelCurrentTurnWithWaitingCount(runId, params);
+    return result.ok && queuedPersonMessageCount > 0 ? { ...result, queuedPersonMessageCount } : result;
+  }
+
+  private async cancelCurrentTurnWithWaitingCount(
+    runId: string,
+    params: Readonly<{ occurrenceId: string; turnId: string; stoppedByPerson?: boolean }>,
+  ): Promise<Readonly<{
+    result: import('@happier-dev/protocol').ExecutionRunCancelTurnResponse;
+    queuedPersonMessageCount: number;
+  }>> {
     if (!this.runs.has(runId)) await this.recoverRetainedRun(runId);
     const run = this.runs.get(runId);
+    // Count before cancelling: the waiting inputs can advance as soon as the turn ends.
+    const waiting = run?.status === 'running' && run.terminalOccurrenceId
+      ? await this.sessionInteractionHost?.session.listExecutionRunPendingDeliveryStatuses?.(runId) ?? []
+      : [];
+    const queuedPersonMessageCount = waiting.filter(row =>
+      row.deliveryStatus.status === 'queued' && row.personMessageAt !== undefined).length;
     const controller = this.controllers.get(runId);
     const inputStore = controller?.kind === 'backend' ? controller.currentInputPermissionRequestStore?.store : undefined;
     const result = await cancelCurrentExecutionRunTurn({
@@ -6389,10 +6482,26 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       occurrenceReader: this.runOccurrenceWitnesses.reader,
     });
     if (result.ok && run && run.sessionId !== null) await this.settleRunRequests(run, inputStore, result);
-    return result;
+    return { result, queuedPersonMessageCount };
   }
 
-  async stop(runId: string, admittedRun?: ExecutionRunState): ReturnType<typeof stopExecutionRun> {
+  async stop(
+    runId: string,
+    admittedRun?: ExecutionRunState,
+    options?: Readonly<{ stoppedByPerson: boolean }>,
+  ): ReturnType<typeof stopExecutionRun> {
+    if (admittedRun?.status === 'running' && admittedRun.terminalOccurrenceId
+      && this.runs.get(runId) === admittedRun) {
+      const turns = this.projectInputTurns(admittedRun, this.controllers.get(runId));
+      if (turns?.current?.state !== 'active') return { ok: true };
+      const { result: stopped, queuedPersonMessageCount } = await this.cancelCurrentTurnWithWaitingCount(runId, {
+        occurrenceId: turns.occurrenceId, turnId: turns.current.turnId, stoppedByPerson: options?.stoppedByPerson,
+      });
+      if (stopped.ok || stopped.errorCode === 'execution_run_turn_not_active') {
+        return { ok: true, ...(queuedPersonMessageCount > 0 ? { queuedPersonMessageCount } : {}) };
+      }
+      if (stopped.errorCode !== 'execution_run_cancel_unsupported') return stopped;
+    }
     return await this.stopWithIntent(runId, 'explicit_stop', admittedRun);
   }
 

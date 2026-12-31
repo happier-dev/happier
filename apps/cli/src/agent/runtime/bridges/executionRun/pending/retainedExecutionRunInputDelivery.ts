@@ -117,7 +117,9 @@ export type RetainedExecutionRunInputDeliveryOptions = Readonly<{
     /** Let a bounded profile settle the incumbent answer and preserve the shape of the next answer. */
     prepareNextBoundedTurn?: PrepareBoundedExecutionRunInput;
     /** Install exact input custody only once this delivery can actually affect the native runtime. */
-    beforeNativeInputDispatch?: (localId: string, steer: boolean) => void;
+    beforeNativeInputDispatch?: (localId: string, steer: boolean, afterAcceptance?: () => void) => void;
+    preparePersonInputReports?: (localId: string, receipt: SessionInputAdmissionReceiptV1 | null | undefined) => Promise<
+      Readonly<{ text: string; acknowledgeAccepted: () => void }> | undefined>;
     structuredInputContext?: Omit<
         Parameters<typeof resolveStructuredInputProviderDispatchContext>[0],
         'structuredInput' | 'sessionMedia' | 'composerAttachments'
@@ -594,6 +596,7 @@ export function createRetainedExecutionRunInputDelivery(
         const sessionRunContext = !contextInitialized ? options.sessionRunContext : undefined;
         const profileContext = !contextInitialized ? options.readInitialProfileContext?.() : undefined;
         const firstInput = options.firstInput?.localId === localId ? options.firstInput : undefined;
+        const reports = await options.preparePersonInputReports?.(localId, input.inputAdmissionReceipt);
         const runtimeInput = {
             text: renderRetainedExecutionRunInputPrompt({
                 inputProvenance: provenance,
@@ -603,7 +606,7 @@ export function createRetainedExecutionRunInputDelivery(
                 forgeEvidence: readSessionInputForgeEvidenceV1(input.meta) ?? undefined,
                 ...(sessionRunContext ? { sessionRunContext } : {}),
                 ...(profileContext ? { profileContext } : {}),
-                transformedUserText: firstInput?.render(input.content.text) ?? input.content.text,
+                transformedUserText: [firstInput?.render(input.content.text) ?? input.content.text, reports?.text].filter(Boolean).join('\n\n'),
             }),
             ...(resolved.structuredInput
                 ? { structuredInput: normalizeStrictJsonValue(resolved.structuredInput) }
@@ -647,7 +650,7 @@ export function createRetainedExecutionRunInputDelivery(
                     message: 'The current turn cannot take this input.', severity: 'error' });
             }
             turnEpoch = controller.turnEpoch;
-            options.beforeNativeInputDispatch?.(localId, wantsSteer);
+            options.beforeNativeInputDispatch?.(localId, wantsSteer, reports?.acknowledgeAccepted);
         } catch {
             return inputPreparationUnavailable;
         }

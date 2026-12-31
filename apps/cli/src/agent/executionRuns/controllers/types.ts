@@ -139,6 +139,8 @@ export type ExecutionRunBackendController = {
   supportedSessionReadActions?: readonly SessionRunPromptReadActionIdV1[];
   turnCancelReason: 'steer' | 'cancel' | 'stop' | 'timeout' | 'outcome_unknown' | null;
   turnCancelEpoch: number | null;
+  /** This exact person's Stop holds terminal reports until the next accepted person input. */
+  personStopTurnId?: string | null;
   admittedLiveInterventions: ExecutionRunLiveIntervention[];
   /** One live intervention adopted by the bounded loop and awaiting provider admission. */
   activeLiveIntervention?: ExecutionRunLiveIntervention;

@@ -198,8 +198,8 @@ export interface ExecutionRunHostBridgeContract {
     runId: string,
     params: Readonly<{ text: string; displayText?: string; localId: string }>,
   ): Promise<{ ok: true } | { ok: false; errorCode: string; error: string }>;
-  stop(runId: string, admittedRun?: ExecutionRunState): ReturnType<typeof stopExecutionRun>;
-  cancelCurrentTurn(runId: string, params: Readonly<{ occurrenceId: string; turnId: string }>): Promise<import('@happier-dev/protocol').ExecutionRunCancelTurnResponse>;
+  stop(runId: string, admittedRun?: ExecutionRunState, options?: Readonly<{ stoppedByPerson: boolean }>): ReturnType<typeof stopExecutionRun>;
+  cancelCurrentTurn(runId: string, params: Readonly<{ occurrenceId: string; turnId: string; stoppedByPerson?: boolean }>): Promise<import('@happier-dev/protocol').ExecutionRunCancelTurnResponse>;
   dispose?(reason?: ExecutionRunHostDisposeReason, endOpenRuns?: true): Promise<void>;
   respondToPermissionRequest(
     runId: string,

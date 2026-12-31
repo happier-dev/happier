@@ -123,7 +123,7 @@ function composeRetainedRun(admissionFailure?: 'rejected' | 'outcomeUnknown', on
         listExecutionRunPendingDeliveryStatuses?: NonNullable<ConstructorParameters<typeof ExecutionRunHostBridge>[0]['sessionInteractionHost']>['session']['listExecutionRunPendingDeliveryStatuses'];
         blockExecutionRunPendingDelivery?: NonNullable<ConstructorParameters<typeof ExecutionRunHostBridge>[0]['sessionInteractionHost']>['session']['blockExecutionRunPendingDelivery'];
     }>, sessionMetadata?: Pick<NonNullable<ConstructorParameters<typeof ExecutionRunHostBridge>[0]['sessionInteractionHost']>['session'],
-        'getMetadataSnapshot' | 'updateMetadata' | 'publishRunHelperActivity'>) {
+        'getMetadataSnapshot' | 'updateMetadata' | 'publishRunHelperActivity'>, canCancel = true) {
     const admittedParts: { text: string; localId: string }[] = [];
     const replyMutations: unknown[] = [];
     let replyRefusal: 'conflict' | undefined;
@@ -141,7 +141,7 @@ function composeRetainedRun(admissionFailure?: 'rejected' | 'outcomeUnknown', on
         backend: nativeRuntime ?? {
             interaction: {
                 kind: 'retained_agent_session.v1',
-                capabilities: { open: ['create', 'resume'], delivery: ['newTurn'], cancel: true },
+                capabilities: { open: ['create', 'resume'], delivery: ['newTurn'], cancel: canCancel },
             },
             deliverInput: async () => ({ status: 'admitted' as const }),
             subscribeRuntimeEvents: (handler: (event: RuntimeEvent) => void) => {
@@ -3078,6 +3078,53 @@ describe('ExecutionRunHostBridge retained exact input observation', () => {
             });
             expect(readPendingStatuses).not.toHaveBeenCalled();
         } finally { await attachment.release(); }
+    });
+
+    it('stops a reopened Run whose runtime cannot cancel its active turn', async () => {
+        const { manager, internals, attachment, acceptInput } = composeRetainedRun(
+            undefined, undefined, false, 'sidechain-1', undefined, false, undefined, undefined, false);
+        try {
+            const reopened = { ...internals.runs.get('run-1')!, terminalOccurrenceId: 'earlier-occurrence' };
+            internals.runs.set('run-1', reopened);
+            await acceptInput('current-input', 'current-turn');
+            await expect(manager.stop('run-1', reopened, { stoppedByPerson: true })).resolves.toMatchObject({ ok: true });
+            expect(manager.getPublic('run-1')?.status).toBe('cancelled');
+        } finally {
+            await attachment.release();
+        }
+    });
+
+    it('reports the waiting count when a reopened Run turn completes during Stop', async () => {
+        const pending = createDeferred<Array<{ localId: string; status: 'queued'; deliveryStatus: { status: 'queued' }; personMessageAt: number }>>();
+        const reading = createDeferred<void>();
+        const { manager, internals, attachment, acceptInput, emitRuntimeEvent } = composeRetainedRun(
+            undefined, undefined, false, 'sidechain-1', undefined, false, {
+                listExecutionRunPendingDeliveryStatuses: async () => {
+                    reading.resolve();
+                    return pending.promise;
+                },
+            });
+        try {
+            const reopened = { ...internals.runs.get('run-1')!, terminalOccurrenceId: 'earlier-occurrence' };
+            internals.runs.set('run-1', reopened);
+            await acceptInput('current-input', 'current-turn');
+            expect(manager.getPublic('run-1')?.inputTurns?.current?.state).toBe('active');
+            const stopped = manager.stop('run-1', reopened, { stoppedByPerson: true });
+            await reading.promise;
+            emitRuntimeEvent({ kind: 'turn-complete', sessionId: 'session-1', sequence: 2, emittedAtMs: 2, turnId: 'current-turn' });
+            await internals.controllers.get('run-1')?.pendingHostBarrier;
+            pending.resolve([
+                { localId: 'waiting-1', status: 'queued', deliveryStatus: { status: 'queued' }, personMessageAt: 3 },
+                { localId: 'waiting-2', status: 'queued', deliveryStatus: { status: 'queued' }, personMessageAt: 4 },
+            ]);
+            await expect(stopped).resolves.toEqual({ ok: true, queuedPersonMessageCount: 2 });
+            expect(manager.getPublic('run-1')).toMatchObject({
+                status: 'running', inputTurns: { last: { turnId: 'current-turn', state: 'completed' } },
+            });
+        } finally {
+            pending.resolve([]);
+            await attachment.release();
+        }
     });
 
     it('retains the cancelled retained input under the canonical occurrence when the Run is stopped', async () => runWithScmAccountScope('retained-input-fixture-account', async () => {

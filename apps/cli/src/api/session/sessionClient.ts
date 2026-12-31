@@ -4360,9 +4360,9 @@ export class ApiSessionClient extends EventEmitter {
         return await this.runSessionRequest(async () => await readLastStoredTypedSender(this.storedSenderQuery(signal)));
     }
 
-    async readWhetherPersonStoppedSinceInput(signal: AbortSignal) {
-        if (this.createdHere) return false;
-        return await this.runSessionRequest(() => readWhetherPersonStoppedSinceInput(this.storedSenderQuery(signal)));
+    async readWhetherPersonStoppedSinceInput(signal: AbortSignal, scope?: Readonly<{ sidechainId: string; acceptingLocalId?: string }>) {
+        if (this.createdHere && !scope) return false;
+        return await this.runSessionRequest(() => readWhetherPersonStoppedSinceInput(this.storedSenderQuery(signal), scope));
     }
 
     /** Whether anybody but the Session's own Account ever wrote in this Session, from its stored messages. */

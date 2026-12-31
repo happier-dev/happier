@@ -2,13 +2,25 @@ import type { ExecutionRunCancelTurnResponse } from '@happier-dev/protocol';
 
 import type { ExecutionRunBackendController, ExecutionRunController } from '@/agent/executionRuns/controllers/types';
 
+import type { ExecutionRunHostRuntimeEvent } from './executionRunHostRuntime';
 import type { ExecutionRunState } from './executionRunTypes';
 import type { ExecutionRunOccurrenceWitnessReaderV1 } from './runOccurrenceWitness';
+
+type RunCancellationCause = Extract<ExecutionRunHostRuntimeEvent, { kind: 'turn-cancelled' }>['cause'];
+
+export function readRunCancellationCause(
+  event: Readonly<{ turnId?: string; cause: RunCancellationCause }>,
+  personStopTurnId: string | null | undefined,
+): RunCancellationCause {
+  return typeof event.turnId === 'string' && personStopTurnId === event.turnId ? 'user'
+    : event.cause === 'user' ? 'providerCancelled' : event.cause;
+}
 
 export async function cancelCurrentExecutionRunTurn(params: Readonly<{
   runId: string;
   occurrenceId: string;
   turnId: string;
+  stoppedByPerson?: boolean;
   runs: ReadonlyMap<string, ExecutionRunState>;
   controllers: ReadonlyMap<string, ExecutionRunController>;
   occurrenceReader: ExecutionRunOccurrenceWitnessReaderV1;
@@ -41,11 +53,13 @@ export async function cancelCurrentExecutionRunTurn(params: Readonly<{
     return { ok: false, errorCode: 'execution_run_cancel_unsupported', error: 'Execution run turn cancellation is unavailable' };
   }
   let alreadyRequested = false;
-  let previous: Pick<ExecutionRunBackendController, 'turnCancelReason' | 'turnCancelEpoch'> | undefined;
+  let previous: Pick<ExecutionRunBackendController, 'turnCancelReason' | 'turnCancelEpoch' | 'personStopTurnId'> | undefined;
   const markRequest = () => {
     alreadyRequested = controller.turnCancelReason === 'cancel' && controller.turnCancelEpoch === turnEpoch;
     if (alreadyRequested) return false;
-    previous = { turnCancelReason: controller.turnCancelReason, turnCancelEpoch: controller.turnCancelEpoch };
+    previous = { turnCancelReason: controller.turnCancelReason, turnCancelEpoch: controller.turnCancelEpoch,
+      personStopTurnId: controller.personStopTurnId };
+    if (params.stoppedByPerson) controller.personStopTurnId = params.turnId;
     controller.turnCancelReason = 'cancel';
     controller.turnCancelEpoch = turnEpoch;
     return true;
@@ -58,6 +72,7 @@ export async function cancelCurrentExecutionRunTurn(params: Readonly<{
     if (previous && controller.turnCancelReason === 'cancel' && controller.turnCancelEpoch === turnEpoch) {
       controller.turnCancelReason = previous.turnCancelReason;
       controller.turnCancelEpoch = previous.turnCancelEpoch;
+      controller.personStopTurnId = previous.personStopTurnId;
     }
     return {
       ok: false,
