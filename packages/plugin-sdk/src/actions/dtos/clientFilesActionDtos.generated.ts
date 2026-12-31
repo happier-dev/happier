@@ -22,8 +22,8 @@ export type ClientFilesActionInputById = {
                 deploymentId: string;
                 environmentId: string;
                 ref?: string | undefined;
-                installationId?: string | undefined;
                 machineId?: string | undefined;
+                installationId?: string | undefined;
                 targetLinkId?: string | undefined;
             };
         } | {
