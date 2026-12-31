@@ -593,8 +593,10 @@ const TeamReviewPeopleSection = React.memo(function TeamReviewPeopleSection(prop
         try {
             const outcome = await setTeamPolicy({ scope: context.scope, address: context.address, requiredReviewerAccountIds: [...accountIds] });
             if (outcome.kind === 'succeeded') return { ok: true as const };
-            return { ok: false as const, message: outcome.failure.code === 'invalid_team_input'
-                ? t('reviewWalkthrough.requiredPeople.notSaved') : teamMutationFailureLabel(outcome.failure, 'policy') };
+            const message = outcome.failure.code === 'invalid_team_input'
+                ? t('reviewWalkthrough.requiredPeople.notSaved') : teamMutationFailureLabel(outcome.failure, 'policy');
+            // Nothing to say after the person declined the change themselves: the people stay as they were.
+            return message === null ? { ok: true as const } : { ok: false as const, message };
         } catch (cause) {
             if (!isTeamActionApprovalPendingError(cause)) return { ok: false as const, message: t('teams.errors.generic') };
             // The page's own approval notice waits for the decision from here.

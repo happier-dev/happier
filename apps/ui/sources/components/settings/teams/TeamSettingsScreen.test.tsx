@@ -627,6 +627,13 @@ describe('TeamSettingsScreen', () => {
         await screen.pressByTestIdAsync('team-settings-review-people:change');
         await waitForTestId(screen, 'review-people:remove:account:account-gone');
         await screen.pressByTestIdAsync('review-people:remove:account:account-gone');
+        // Declined by the person: no refusal, the picker closes on the people as they were.
+        harness.answer(serverId, TEAM_POLICY_PATH, { status: 409, body: { error: 'approval_rejected' } });
+        await screen.pressByTestIdAsync('review-people:save');
+        await waitForTestId(screen, 'team-settings-review-people:change');
+        await screen.pressByTestIdAsync('team-settings-review-people:change');
+        await waitForTestId(screen, 'review-people:remove:account:account-gone');
+        await screen.pressByTestIdAsync('review-people:remove:account:account-gone');
         // The Home refuses: the words stand beside the picker and the draft stays as it was left.
         harness.answer(serverId, TEAM_POLICY_PATH, { status: 400, body: { error: 'invalid_team_input' } });
         await screen.pressByTestIdAsync('review-people:save');
