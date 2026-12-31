@@ -534,7 +534,6 @@ function projectReportSessions(
                 ...(source.machineId ? { machineId: source.machineId } : {}),
                 timelineStartedAtMs: source.createdAt,
                 atMs: source.atMs ?? null,
-                ...(status.failedOutcome ? { outcomeAtMs: source.statusFacts.latestWorkerUpdate?.createdAt } : {}),
                 ...(usageLimit ? { usageLimit } : {}),
                 ...(cause ? { cause } : {}),
                 ...(steps ? { steps } : {}),

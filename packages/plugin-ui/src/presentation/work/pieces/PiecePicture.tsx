@@ -241,8 +241,11 @@ export function PiecePicture(props: PiecePictureProps): ReactElement {
   [opened, props.groups, rows, single, width]);
   const blocks = (agents || props.narrowGroups === 'blocks') && rows && width !== null && width > 0;
   const blockWidth = width === null ? 0 : Math.floor((width - BLOCK_GAP * (BLOCKS_PER_LINE - 1)) / BLOCKS_PER_LINE);
+  // One or two groups leave room beside them: their names use it, the marks keep their size.
+  const perLine = Math.min(BLOCKS_PER_LINE, props.groups.length);
+  const nameWidth = width === null || perLine === 0 ? 0 : Math.floor((width - BLOCK_GAP * (perLine - 1)) / perLine);
   return <View style={{ alignSelf: 'stretch' }} onLayout={onLayout} testID={props.testID}>
-    {blocks && !agents ? <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'flex-start', columnGap: BLOCK_GAP, rowGap: 11 }}>{props.groups.map(group => <View key={group.key} style={{ width: blockWidth }}>
+    {blocks && !agents ? <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'flex-start', columnGap: BLOCK_GAP, rowGap: 11 }}>{props.groups.map(group => <View key={group.key} style={{ width: nameWidth }}>
       <View style={{ flexDirection: 'row', alignItems: 'baseline', gap: 5, marginBottom: 4 }}>
         <HappierText variant="body" emphasis="semiBold" tone={group.progress === 'later' ? 'secondary' : 'neutral'} numberOfLines={1} accessibilityRole="header" style={{ flexShrink: 1 }}>{group.title}</HappierText>
         <HappierText variant="body" tone="secondary" tabularNumbers style={{ flexShrink: 0 }}>{group.summary}</HappierText>

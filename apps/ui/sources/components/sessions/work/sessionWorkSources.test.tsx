@@ -795,7 +795,8 @@ describe('the Session Work operation source', () => {
                 return overview.rerender();
             };
             const delivered = await deliverUpdate(4, 'failed');
-            expect(delivered.didntWork).toMatchObject([{ key: 'session:fallback', outcomeAtMs: now + 4 }]);
+            // Its lead reading the notice later doesn't move when it failed.
+            expect(delivered.didntWork.map(item => [item.key, item.outcomeAtMs ?? item.atMs])).toEqual([['session:fallback', fallback.createdAt]]);
             expect(delivered.needsYou).toBe(initialGroups.needsYou);
             expect(delivered.ongoing).toBe(initialGroups.ongoing);
             expect(await overview.rerender()).toBe(delivered);
