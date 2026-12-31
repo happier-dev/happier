@@ -86,7 +86,7 @@ const SCENARIOS_2_1_170: Readonly<Record<string, ScenarioExpectation>> = {
     safeForModeCycle: true,
   },
   heavyResumeNonInteractive: {
-    expect: { inputBoxInteractive: false, generating: false, modeMarker: 'default' },
+    expect: { inputBoxInteractive: false, generating: false, modeMarker: null },
     safeForSlashControl: false,
     safeForModeCycle: false,
   },
@@ -164,3 +164,19 @@ for (const [claudeVersion, scenarios] of Object.entries(MANIFESTS)) {
     }
   });
 }
+
+// tmux may put the cursor on the bare glyph below this older menu.
+it('keeps the Claude 2.1.170 switch menu answerable when tmux reports the trailing glyph', () => {
+  const raw = readFileSync(join(FIXTURE_ROOT, 'claude-2.1.170', HOST_KIND, 'switchModelDialog.txt'), 'utf8');
+  const cursorRow = raw.split('\n').findIndex((line) => line === '>');
+  const state = parseClaudeScreenState(raw, { cursor: { x: 1, y: cursorRow } });
+  expect(state.switchModelDialogVisible).toBe(true);
+  expect(state.visibleDialogSelection).toEqual({
+    kind: 'indexed',
+    options: [
+      { label: 'Yes, switch', shortcut: '1', focused: false },
+      { label: 'No, go back', shortcut: '2', focused: false },
+    ],
+  });
+  expect(state.inputBoxInteractive).toBe(false);
+});

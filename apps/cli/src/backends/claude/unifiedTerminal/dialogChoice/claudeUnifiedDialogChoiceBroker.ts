@@ -37,8 +37,7 @@ import type {
   ClaudeUnifiedVisibleNativeToolDialog,
 } from '../tuiControls/dialogRegistry';
 import {
-  buildClaudeUnifiedDialogQuestionInput,
-  resolveClaudeUnifiedAppAnswerOptions,
+  buildClaudeUnifiedDialogQuestion,
   getClaudeUnifiedDialogIdentity,
   resolveClaudeUnifiedDialogSelectedOption,
   resolveClaudeUnifiedVisibleDialog,
@@ -98,15 +97,6 @@ type RequestOption = Readonly<{
   description: string;
   settingMutation?: ClaudeUnifiedDialogOption['settingMutation'];
 }>;
-
-function requestOptions(dialog: ClaudeUnifiedVisibleDialog): readonly RequestOption[] {
-  return resolveClaudeUnifiedAppAnswerOptions(dialog).map(({ choice, label, description, settingMutation }) => ({
-    choice,
-    label,
-    description,
-    ...(settingMutation ? { settingMutation } : {}),
-  }));
-}
 
 function readObject(value: unknown): Record<string, unknown> | null {
   return value && typeof value === 'object' && !Array.isArray(value)
@@ -468,8 +458,8 @@ export class ClaudeUnifiedDialogChoiceBroker {
     const requestId = params.dialog.kind === 'native' && params.dialog.dialogId === 'ask_user_question'
       ? params.dialog.occurrenceId
       : this.createRequestId();
-    const toolInput = buildClaudeUnifiedDialogQuestionInput(params.dialog);
-    this.pendingOptions = requestOptions(params.dialog);
+    const { input: toolInput, options } = buildClaudeUnifiedDialogQuestion(params.dialog);
+    this.pendingOptions = options;
     this.applyPendingDecision = params.applyDecision;
     const promise = this.permissionCoordinator.requestDecision({
       requestId,
