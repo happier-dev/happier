@@ -1,4 +1,5 @@
 import * as React from 'react';
+import type { WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import { projectWorkflowRepositoryDefinitionV1 } from '@happier-dev/protocol/workflows/workflowDefinitionResolverV1';
 import { workflowRepositoryFileNameV1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
@@ -73,12 +74,14 @@ async function readRepositoryWorkflowApproval({ project, workflow, held, machine
  * Whether a repository file and every file it calls may start by themselves, and the review that takes the yes for
  * those that may not. The Run a schedule could not start and the file's editor both read it here.
  */
-export function useRepositoryWorkflowApproval({ project, workflow, held, accountLifetime, onApproved }: Readonly<{
+export function useRepositoryWorkflowApproval({ project, workflow, held, triggers, accountLifetime, onApproved }: Readonly<{
     project: WorkflowProjectTargetV1 | null;
     /** Nothing is read until there is a file. */
     workflow: string | null;
     /** The file as the caller already holds it, instead of a second read of it. */
     held?: RepositoryWorkflowFile;
+    /** What starts the file by itself. One of them set to Ask still asks at its steps after the yes. */
+    triggers: WorkflowTriggerSetV1 | null | undefined;
     accountLifetime: ServerAccountScopeLifetime | null;
     onApproved?: (approved: readonly Pick<RepositoryWorkflowDefinition, 'workflow' | 'digest' | 'consent'>[]) => void;
 }>) {
@@ -115,7 +118,7 @@ export function useRepositoryWorkflowApproval({ project, workflow, held, account
         setRead({ address, attempt, approval });
         if (approval.state !== 'waiting') return;
         const { files } = approval;
-        showRepositoryWorkflowFileReview({ files, accountLifetime, onApprove: async () => {
+        showRepositoryWorkflowFileReview({ files, stepsAsk: (triggers?.context?.actionAsks?.length ?? 0) > 0, accountLifetime, onApprove: async () => {
             const approved: Awaited<ReturnType<typeof updateRepositoryWorkflow>>[] = [];
             try {
                 for (const file of files) {

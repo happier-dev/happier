@@ -47,6 +47,8 @@ export function RepositoryScheduleConsentNotice(props: Readonly<{
 
 type ReviewSheetProps = Readonly<{
     files: readonly Pick<RepositoryWorkflowDefinition, 'workflow' | 'path' | 'consent' | 'yaml'>[];
+    /** The steps of a Run that starts by itself still ask first. */
+    stepsAsk: boolean;
     accountLifetime: ServerAccountScopeLifetime;
     /** Records the yes for exactly the files shown; throws what refused it. */
     onApprove: () => Promise<void>;
@@ -62,7 +64,7 @@ export function showRepositoryWorkflowFileReview(props: ReviewSheetProps): void 
             scrollHost: 'bounded', bodyScroll: 'auto', dimensions: { size: 'lg' }, testID: 'repository-workflow-review' } });
 }
 
-function RepositoryWorkflowFileReviewSheet({ files, accountLifetime, onApprove, onClose, setChrome }: ReviewSheetProps & CustomModalInjectedProps) {
+function RepositoryWorkflowFileReviewSheet({ files, stepsAsk, accountLifetime, onApprove, onClose, setChrome }: ReviewSheetProps & CustomModalInjectedProps) {
     const mounted = useMountedRef();
     const [approving, setApproving] = React.useState(false);
     const [problem, setProblem] = React.useState<string | null>(null);
@@ -84,12 +86,14 @@ function RepositoryWorkflowFileReviewSheet({ files, accountLifetime, onApprove, 
         }
     }, [mounted, onApprove, onClose]);
     useModalCardChrome(setChrome, React.useMemo(() => ({ kind: 'card' as const, title: reviewTitle(files),
-        subtitle: t(files.length === 1 ? 'workflows.destination.repository.approveFileNote' : 'workflows.destination.repository.approveFilesNote'),
+        subtitle: stepsAsk
+            ? t(files.length === 1 ? 'workflows.destination.repository.approveFileNoteAsks' : 'workflows.destination.repository.approveFilesNoteAsks')
+            : t(files.length === 1 ? 'workflows.destination.repository.approveFileNote' : 'workflows.destination.repository.approveFilesNote'),
         footer: <ModalCardFooterActions status={problem} statusTestID="repository-workflow-review-problem"
             cancel={{ onPress: onClose, disabled: approving, testID: 'repository-workflow-review-cancel' }}>
             <RoundButton testID="repository-workflow-review-approve" title={t(files.length === 1 ? 'workflows.destination.repository.approveFile'
                 : 'workflows.destination.repository.approveFiles')}
                 loading={approving} disabled={approving} onPress={() => { void approve(); }} />
-        </ModalCardFooterActions> }), [approve, approving, files, onClose, problem]));
+        </ModalCardFooterActions> }), [approve, approving, files, onClose, problem, stepsAsk]));
     return <RepositoryWorkflowFileReview untitled files={files} />;
 }

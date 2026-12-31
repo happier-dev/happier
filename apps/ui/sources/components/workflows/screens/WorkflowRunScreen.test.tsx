@@ -4373,7 +4373,7 @@ describe('WorkflowRunScreen', () => {
         const child = 'repo:.happier/workflows/child.yaml';
         type Consent = 'trusted' | 'review_required' | 'changed_since_approved';
 
-        async function openRefusedRun(consent: Record<string, Consent>, options: Readonly<{ fails?: Readonly<{ workflow: string; code: string }> }> = {}) {
+        async function openRefusedRun(consent: Record<string, Consent>, options: Readonly<{ fails?: Readonly<{ workflow: string; code: string }>; asks?: true }> = {}) {
             const { createWorkflowAutomationHttpBoundary, createWorkflowAutomationDetailFixture } = await import('@/dev/testkit/harness/workflowAutomationHttpBoundary');
             const updates: unknown[] = [];
             const reads: string[] = [];
@@ -4401,6 +4401,7 @@ describe('WorkflowRunScreen', () => {
             const schedule = createWorkflowAutomationDetailFixture({ id: automationId, revision: 1, triggerId: '55555555-5555-4555-8555-555555555555' });
             automations.rows.set(automationId, AutomationDefinitionDetailSchema.parse({ ...schedule, workflowDefinitionId: parent, executionRecipe: { v: 2, templateVersion: 1,
                 workflow: { t: 'plain', v: { workspace: { directory: '/repo' }, executionTarget: { kind: 'session' },
+                    ...(options.asks ? { actionAsks: ['55555555-5555-4555-8555-555555555555'] } : {}),
                     workflowTarget: { workflowDefinitionId: parent, owner: null } } }, triggerEvidence: null } }));
             scheduledRepository = async (url, init) => {
                 for (const boundary of repository) {
@@ -4455,6 +4456,18 @@ describe('WorkflowRunScreen', () => {
             await page.screen.pressByTestIdAsync('repository-workflow-review-approve');
             await vi.waitFor(() => expect(page.updates).toMatchObject([{ workflow: parent }, { workflow: child }]));
             await vi.waitFor(() => expect(page.line()).toBe('workflows.destination.repository.notApproved\nworkflows.destination.repository.approvedNow'));
+        });
+
+        it.each([
+            ['one file', 'trusted', undefined, 'approveFileNote'], ['one file, schedule set to Ask', 'trusted', true, 'approveFileNoteAsks'],
+            ['several files', 'review_required', undefined, 'approveFilesNote'], ['several files, schedule set to Ask', 'review_required', true, 'approveFilesNoteAsks'],
+        ] as const)('says that the steps run without asking only where the schedule does not ask: %s', async (_name, parentConsent, asks, note) => {
+            const page = await openRefusedRun({ [parent]: parentConsent, [child]: 'changed_since_approved' }, { ...(asks ? { asks } : {}) });
+            await vi.waitFor(() => expect(page.button()).toMatch(/reviewFiles?$/));
+            await page.screen.pressByTestIdAsync('workflow-run-reload');
+            await vi.waitFor(() => expect(page.screen.findByTestId('repository-workflow-review-approve')).not.toBeNull());
+            const said = page.screen.getTextContent().match(/workflows\.destination\.repository\.approveFiles?Note(?:Asks)?/)?.[0];
+            expect(said).toBe(`workflows.destination.repository.${note}`);
         });
 
         it('says that nothing waits any more', async () => {

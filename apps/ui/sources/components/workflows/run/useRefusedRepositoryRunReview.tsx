@@ -28,7 +28,7 @@ export function useRefusedRepositoryRunReview(run: WorkflowRunSummaryV1 | null, 
     const set = useHeldWorkflowTriggerSets(ids, accountLifetime).get(automationId ?? '');
     const workflow = set ? readRepositoryTriggerFile(set)?.workflow ?? null : null;
     const project = set?.project && !isWorkflowPoolProject(set.project) && isWorkflowProjectTarget(set.project) ? set.project : null;
-    const { approval, offline, busy, review, retry } = useRepositoryWorkflowApproval({ project, workflow, accountLifetime });
+    const { approval, offline, busy, review, retry } = useRepositoryWorkflowApproval({ project, workflow, triggers: set, accountLifetime });
     const { start, startSheet } = useWorkflowPressedStart();
     const [starting, setStarting] = React.useState(false);
     const runNow = () => {

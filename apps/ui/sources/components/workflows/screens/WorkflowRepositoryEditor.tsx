@@ -338,7 +338,7 @@ function WorkflowRepositoryEditor({ seed: opened, lifetime, onOpenCollection }: 
     const [reviewing, setReviewing] = React.useState(false);
     const heldFile = React.useMemo(() => baseline?.document && baseline.consent !== undefined && baseline.digest !== null
         ? { ...baseline, document: baseline.document, consent: baseline.consent, digest: baseline.digest } : undefined, [baseline]);
-    const startApproval = useRepositoryWorkflowApproval({ project: seed.project, workflow: heldFile?.workflow ?? null, held: heldFile,
+    const startApproval = useRepositoryWorkflowApproval({ project: seed.project, workflow: heldFile?.workflow ?? null, held: heldFile, triggers: triggers.set,
         accountLifetime: lifetime, onApproved: approved => {
             const own = approved.find(file => file.workflow === seed.workflow);
             if (own === undefined) return;
