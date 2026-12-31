@@ -46,6 +46,8 @@ export function FilePagePluginViewerHeader(
     workspaceRefId?: string | null;
     targetKind?: 'session' | 'project';
     activityFact?: React.ReactNode;
+    /** One line under the header. */
+    notice?: React.ReactNode;
     viewerChoiceMenu?: PluginDetailsViewerChoiceModel;
     head?: PluginSurfaceHostedFileHead;
     /** Text files: leave the viewer for the built-in editor. */
@@ -195,6 +197,7 @@ function FilePagePluginHeaderChrome(props: Parameters<typeof FilePagePluginViewe
       breadcrumbRoot={props.breadcrumbRoot}
       onOpenFolder={props.onOpenFolder ?? props.onRevealInFilesTree}
       activityFact={props.activityFact}
+      notice={props.notice}
       summaryFacts={
         typeof props.sizeBytes === 'number'
           ? [formatFilePageBytes(props.sizeBytes)]

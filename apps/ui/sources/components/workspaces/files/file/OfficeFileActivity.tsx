@@ -24,18 +24,21 @@ import { createFrontDoorActionExecute, requireActionSuccess } from '@/sync/ops/a
 import { useSessionAcceptedWorkspaceRef, useSessionOpenApproval } from '@/sync/store/hooks';
 import { t } from '@/text';
 
+import { useOfficeFileAnswer, type OpenedOfficeEdition } from './OfficeFileAnswer';
 import { readActiveOfficeSelectionMessage, resolveActiveOfficeSelectionFile } from './resolveActiveOfficeSelectionFile';
 
 const execute = createFrontDoorActionExecute();
 
 /** Both Office status placements read the same active turn and the same exact checkout. */
-export function OfficeFileActivity({ scope, sessionId, path, active, children }: Readonly<{
+export function OfficeFileActivity({ scope, sessionId, path, active, edition, children }: Readonly<{
     scope: WorkspaceScopeBase;
     sessionId: string;
     path: string;
     /** The file the person looks at; a page kept behind it says nothing. */
     active: boolean;
-    children: (activity?: React.ReactNode) => React.ReactNode;
+    /** The bytes the page shows, to tell an answer from a change. */
+    edition?: OpenedOfficeEdition;
+    children: (activity?: React.ReactNode, notice?: React.ReactNode) => React.ReactNode;
 }>) {
     const phone = useSurfaceStateSize() === 'phone';
     const { binding } = useServerCredentialAccountScopeBinding(scope.serverId);
@@ -55,7 +58,7 @@ export function OfficeFileActivity({ scope, sessionId, path, active, children }:
         if (!message) return null;
         const asks = derivePendingRequestFlagsFromSession(session);
         return {
-            message, agent: readSessionAgentLabel(session), canStop: hasSessionAgentInputAccess(session),
+            message, turnId: session.latestTurnId ?? null, agent: readSessionAgentLabel(session), canStop: hasSessionAgentInputAccess(session),
             asks: asks.hasPendingPermissionRequests || asks.hasPendingUserActionRequests,
         };
     }), { sessions: [sessionId], sessionMessages: [sessionId] });
@@ -78,15 +81,17 @@ export function OfficeFileActivity({ scope, sessionId, path, active, children }:
     const status = place && !asks ? t('files.agentChangingOfficePlace', {
         agent: activity?.agent ?? t('session.collaboration.readiness.facts.agent'), place,
     }) : null;
-    // The question stands in the composer docked under the file; without that dock the capsule has to bring it.
     const docked = usePhoneComposerDock();
-    useReportPageTellsTurn(active && phone && place !== null && (status !== null || docked));
+    const answer = useOfficeFileAnswer({ sessionId, serverId: scope.serverId, accountServerId: binding?.scope.serverId, path,
+        activeTurnId: place ? activity?.turnId ?? null : null, docked, enabled: phone, edition });
+    // The question stands in the composer docked under the file, or the file's own line says that it waits; else the capsule has to.
+    useReportPageTellsTurn(active && phone && (answer.waiting || (place !== null && (status !== null || docked))));
     return <>
         {children(status ? <View style={styles.fact} testID="office-file-activity-header">
             {phone ? null : <Text variant="meta" accessible={false}>·</Text>}
             <ActivitySpinner size={12} />
             <Text variant="meta" numberOfLines={1}>{status}</Text>
-        </View> : undefined)}
+        </View> : undefined, answer.line ?? undefined)}
         {phone && status ? <View style={styles.bar} testID="office-file-activity-bar">
             <ActivitySpinner size={14} />
             <Text variant="label" numberOfLines={1} style={styles.barWords}>{status}</Text>

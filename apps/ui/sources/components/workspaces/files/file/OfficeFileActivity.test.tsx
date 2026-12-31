@@ -3,7 +3,7 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createReducer } from '@happier-dev/session-core/reducer';
-import type { UserTextMessage } from '@happier-dev/session-core/messages';
+import type { AgentTextMessage, UserTextMessage } from '@happier-dev/session-core/messages';
 import { OFFICE_ACTION_REFS } from '@happier-dev/plugins-document-previews/action-ids';
 
 import { createSessionFilesViewFixture, prepareSessionFilesViewTestkit } from '@/components/sessions/files/views/sessionFilesViewTestkit';
@@ -13,10 +13,19 @@ import { applyProjectAccountRowsFixture } from '@/dev/testkit/fixtures/projectAc
 
 const pluginId = OFFICE_ACTION_REFS.inspect.pluginId;
 const path = 'suppliers/prices.xlsx';
+/** The bytes the page shows, as the file's viewer publishes them. */
+let opened: Readonly<{ sha256: string }>;
+let tellOpened: (() => void) | null = null;
+const edition = {
+    readOpenedEdition: () => ({ sha256: opened.sha256, bytes: new Uint8Array(), mimeType: 'application/octet-stream' }),
+    watchOpenedEdition: (listener: () => void) => { tellOpened = listener; return () => { tellOpened = null; }; },
+};
 let fixture: Awaited<ReturnType<typeof createSessionFilesViewFixture>>;
 await prepareSessionFilesViewTestkit();
 const { OfficeFileActivity } = await import('./OfficeFileActivity');
+const { useRouter } = await import('expo-router');
 const { FilePageHeader } = await import('./FilePageHeader');
+const { t } = await import('@/text');
 const { SurfaceStateSizeProvider } = await import('@/components/ui/surfaces/surfaceStateSize');
 const { PageBottomBarSeatProvider } = await import('@/components/ui/layout/useFloatingChromeClearance');
 const { PhoneAskSheetProvider } = await import('@/components/sessions/composer/phoneAsk/phoneAskSheetState');
@@ -25,6 +34,7 @@ const { PhoneWorkingCapsule } = await import('@/components/sessions/composer/pho
 
 beforeEach(async () => {
     standardCleanup();
+    opened = { sha256: 'before' };
     fixture = await createSessionFilesViewFixture({});
     const checkout = { id: 'clay', projectKey: 'clay', serverId: fixture.scope.serverId, machineId: fixture.scope.machineId,
         rootPath: fixture.scope.rootPath, createdAtMs: 0 };
@@ -49,11 +59,11 @@ afterEach(async () => { standardCleanup(); await fixture?.dispose(); });
 const sheet = { phase: 'working', open: () => {}, close: () => {}, sent: () => {}, finish: () => {} } as const;
 
 /** A phone's File page with the message sent and the capsule floating over it. */
-function phone(file: string, active = true) {
-    return <PhoneAskSheetProvider value={sheet}><PhoneComposerDockContext.Provider value={true}>
+function phone(file: string, active = true, docked = true) {
+    return <PhoneAskSheetProvider value={sheet}><PhoneComposerDockContext.Provider value={docked}>
         <SurfaceStateSizeProvider size="phone"><PageBottomBarSeatProvider>
-            <OfficeFileActivity scope={fixture.scope} sessionId={fixture.session.id} path={file} active={active}>
-                {activity => <FilePageHeader fileName="prices.xlsx" filePath={file} summaryFacts={['8.16 KB']} activityFact={activity} />}
+            <OfficeFileActivity scope={fixture.scope} sessionId={fixture.session.id} path={file} active={active} edition={edition}>
+                {(activity, notice) => <FilePageHeader fileName="prices.xlsx" filePath={file} summaryFacts={['8.16 KB']} activityFact={activity} notice={notice} />}
             </OfficeFileActivity>
             <PhoneWorkingCapsule sessionId={fixture.session.id} serverId={fixture.scope.serverId} onView={() => {}} />
         </PageBottomBarSeatProvider></SurfaceStateSizeProvider>
@@ -100,5 +110,125 @@ it('keeps the capsule over a file the Agent was not asked about, and over one th
         expect(screen.findByTestId('office-file-activity-bar')).toBeNull();
         await screen.update(phone(path, false));
         expect(screen.findByTestId('phone-ask-working-capsule')).not.toBeNull();
+    } finally { await screen.unmount(); }
+});
+
+/** The turn ends; what the Agent wrote last is in the conversation. */
+async function endTurn(status: 'completed' | 'failed' | 'cancelled', words = '**This workbook** has macros, so I left it as it is.') {
+    await act(async () => {
+        const state = fixture.storage.getState();
+        const session = state.sessions[fixture.session.id]!;
+        const said: AgentTextMessage = { kind: 'agent-text', id: 'a1', localId: null, seq: 12, createdAt: 9, text: words };
+        const transcript = state.sessionMessages[session.id]!;
+        const messagesById = { ...transcript.messagesById, [said.id]: said };
+        fixture.storage.setState({ sessionMessages: { [session.id]: { ...transcript, messageIdsOldestFirst: ['m1', 'a1'],
+            messagesById, messagesMap: messagesById, messagesVersion: 2 } } });
+        state.applySessions([{ ...session, thinking: false, latestTurnStatus: status,
+            lastRuntimeIssue: status === 'failed' ? { v: 1, scope: 'primary_session', status: 'failed', code: 'agent_process_exit', source: 'agent_process_exit', occurredAt: 9 } : null,
+            sessionTurns: { v: 1, sessionId: session.id, latestTurnId: 'turn', updatedAt: 9, turns: [{ turnId: 'turn', agentId: 'claude',
+                status, startedAt: 4, updatedAt: 9, transcriptAnchors: { finalAssistantMessageSeq: 12 } }] } }]);
+    });
+}
+
+it('says at the file why nothing changed, opens the conversation at that answer and lets her put it away', async () => {
+    const screen = await fixture.render(phone(path));
+    try {
+        await vi.waitFor(() => expect(screen.findByTestId('office-file-activity-bar')).not.toBeNull());
+        expect(screen.findByTestId('office-file-answer')).toBeNull();
+        await endTurn('completed');
+        await vi.waitFor(() => expect(screen.findByTestId('office-file-answer')).not.toBeNull());
+        expect(screen.findByTestId('office-file-activity-bar')).toBeNull();
+        expect(screen.getTextContent()).toContain('This workbook has macros, so I left it as it is.');
+
+        await screen.pressByTestIdAsync('office-file-answer-open');
+        const href = String(vi.mocked(useRouter().push).mock.lastCall?.[0]);
+        expect(href).toContain(`/session/${fixture.session.id}?`);
+        expect(new URLSearchParams(href.split('?')[1]).get('jumpSeq')).toBe('12');
+
+        await screen.pressByTestIdAsync('office-file-answer-close');
+        expect(screen.findByTestId('office-file-answer')).toBeNull();
+    } finally { await screen.unmount(); }
+    // Opened again later, the old answer isn't news.
+    const later = await fixture.render(phone(path));
+    try { expect(later.findByTestId('office-file-answer')).toBeNull(); } finally { await later.unmount(); }
+});
+
+it('says what failed, and nothing after her own Stop', async () => {
+    const screen = await fixture.render(phone(path));
+    try {
+        await vi.waitFor(() => expect(screen.findByTestId('office-file-activity-bar')).not.toBeNull());
+        await endTurn('cancelled');
+        expect(screen.findByTestId('office-file-answer')).toBeNull();
+        await endTurn('failed');
+        await vi.waitFor(() => expect(screen.findByTestId('office-file-answer')).not.toBeNull());
+        expect(screen.getTextContent()).not.toContain('This workbook has macros');
+    } finally { await screen.unmount(); }
+});
+
+it('leaves the place to the change itself, also after she undid it', async () => {
+    const screen = await fixture.render(phone(path));
+    try {
+        await vi.waitFor(() => expect(screen.findByTestId('office-file-activity-bar')).not.toBeNull());
+        await act(async () => { opened = { sha256: 'after' }; tellOpened?.(); });
+        await endTurn('completed', 'The third price is €19 now.');
+        expect(screen.findByTestId('office-file-answer')).toBeNull();
+        await act(async () => { opened = { sha256: 'before' }; tellOpened?.(); });
+        expect(screen.findByTestId('office-file-answer')).toBeNull();
+    } finally { await screen.unmount(); }
+});
+
+type Ask = Readonly<{ kind: 'permission' | 'user_action'; tool: string }>;
+const command: Ask = { kind: 'permission', tool: 'Bash' };
+/** A plan the Agent wants approved: the composer has no card for it, only the conversation. */
+const plan: Ask = { kind: 'user_action', tool: 'ExitPlanMode' };
+
+async function asks(ask: Ask | null) {
+    await act(async () => {
+        const session = fixture.storage.getState().sessions[fixture.session.id]!;
+        fixture.storage.getState().applySessions([{ ...session, active: true,
+            pendingPermissionRequestCount: ask?.kind === 'permission' ? 1 : 0, pendingUserActionRequestCount: ask?.kind === 'user_action' ? 1 : 0,
+            pendingRequestObservedAt: Date.now(), agentState: {
+                requests: ask ? { ask: { tool: ask.tool, kind: ask.kind, arguments: {}, createdAt: Date.now() } } : {}, completedRequests: null } }]);
+    });
+}
+
+it.each([
+    ['a command, without the composer under the file', command, false],
+    ['a plan the composer has no card for', plan, true],
+] as const)('says at the file that the Agent waits for her: %s', async (_name, ask, docked) => {
+    const screen = await fixture.render(phone(path, true, docked));
+    try {
+        await vi.waitFor(() => expect(screen.findByTestId('office-file-activity-bar')).not.toBeNull());
+        await asks(ask);
+        await vi.waitFor(() => expect(screen.findByTestId('office-file-waiting')).not.toBeNull());
+        expect(screen.getTextContent()).toContain(t('session.transcriptNavigation.waitingForYou'));
+        expect(screen.findByTestId('office-file-activity-bar')).toBeNull();
+        expect(screen.findByTestId('phone-ask-working-capsule')).toBeNull();
+        await screen.pressByTestIdAsync('office-file-waiting-open');
+        expect(String(vi.mocked(useRouter().push).mock.lastCall?.[0])).toContain(`/session/${fixture.session.id}`);
+
+        // A turn that ended with an open question is no finished answer.
+        await endTurn('completed');
+        expect(screen.findByTestId('office-file-answer')).toBeNull();
+        expect(screen.findByTestId('office-file-waiting')).not.toBeNull();
+    } finally { await screen.unmount(); }
+});
+
+it('leaves a question to the composer under the file, then says the answer, and gives way to her next message', async () => {
+    const screen = await fixture.render(phone(path));
+    try {
+        await vi.waitFor(() => expect(screen.findByTestId('office-file-activity-bar')).not.toBeNull());
+        await asks(command);
+        await vi.waitFor(() => expect(screen.findByTestId('office-file-activity-bar')).toBeNull());
+        await endTurn('completed');
+        expect(screen.findByTestId('office-file-waiting')).toBeNull();
+        expect(screen.findByTestId('office-file-answer')).toBeNull();
+        await asks(null);
+        await vi.waitFor(() => expect(screen.findByTestId('office-file-answer')).not.toBeNull());
+        await act(async () => {
+            const session = fixture.storage.getState().sessions[fixture.session.id]!;
+            fixture.storage.getState().applySessions([{ ...session, thinking: true, thinkingAt: Date.now(), latestTurnStatus: 'in_progress', latestTurnId: 'next' }]);
+        });
+        expect(screen.findByTestId('office-file-answer')).toBeNull();
     } finally { await screen.unmount(); }
 });

@@ -538,11 +538,11 @@ function WorkspaceFileOpenableContentViewerControls(props: Readonly<{
         if (!scope) return render.frame(null, render.viewer());
         const office = selected.identity.pluginId === OFFICE_ACTION_REFS.inspect.pluginId;
         const connectedOffice = office && selected.match.selector !== 'relativePath';
-        const renderPage = (activityFact?: React.ReactNode) => (
+        const renderPage = (activityFact?: React.ReactNode, notice?: React.ReactNode) => (
             <FilePagePluginViewerHeader scope={scope} filePath={filePath} fileRootPath={fileRootPath}
             breadcrumbRoot={breadcrumbRoot} onOpenFolder={onOpenFolder}
             knownSize={binding?.knownSize} active={context.details.active}
-            activityFact={activityFact} head={render.head}
+            activityFact={activityFact} notice={notice} head={render.head}
             viewerChoiceMenu={render.viewerChoiceMenu}
             renderPage={chrome => connectedOffice && binding && host ? <WorkspaceConnectedEditor
                 key={context.details.tab.key}
@@ -565,7 +565,8 @@ function WorkspaceFileOpenableContentViewerControls(props: Readonly<{
             } : undefined} />
         );
         return office && host?.targetKind === 'session' && props.sessionId
-            ? <OfficeFileActivity scope={scope} sessionId={props.sessionId} path={filePath} active={context.details.active}>{renderPage}</OfficeFileActivity>
+            ? <OfficeFileActivity scope={scope} sessionId={props.sessionId} path={filePath} active={context.details.active}
+                edition={binding ?? undefined}>{renderPage}</OfficeFileActivity>
             : renderPage();
     }, [binding, scope, filePath, fileRootPath, breadcrumbRoot, onOpenFolder, textContent, requestEdit, onRevealInFilesTree,
         originalBuiltinTab, originalBuiltinTabState, props.sessionId, props.workspaceRefId, host]);
