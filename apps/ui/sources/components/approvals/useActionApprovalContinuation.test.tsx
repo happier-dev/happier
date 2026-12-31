@@ -359,7 +359,8 @@ describe('useActionApprovalContinuation', () => {
             act(() => screen.pressByTestId(confirm));
             await waitForHomeGovernance(() => expect(settled).toBe(true));
             await operation;
-            expect(isWriting).toBe(false);
+            // The write ends in the Account's store first; the page says so with its next drawing.
+            await waitForHomeGovernance(() => expect(isWriting).toBe(false));
             expect(layout!.status).toBe('ready');
             if (kind === 'visibility') expect(layout!.layout.hidden).toEqual(['setup']);
             else expect(layout!.layout.items).toEqual(expect.arrayContaining([{ kind: 'widget',
