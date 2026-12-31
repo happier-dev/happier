@@ -230,6 +230,7 @@ export type CreateSpawnedSessionParams = Readonly<import('@happier-dev/protocol'
     text?: string;
     attachments?: readonly PluginSessionInputAttachmentV1[];
     structuredInput?: RawIngressStructuredInputV1;
+    workStartPreferencesV1?: SessionSpawnNewInitialInputV1['workStartPreferencesV1'];
     reviewComments?: SessionSpawnNewInitialInputV1['reviewComments'];
   }>;
   buildInitialInputHandoff?: (localId: string) => Readonly<{
