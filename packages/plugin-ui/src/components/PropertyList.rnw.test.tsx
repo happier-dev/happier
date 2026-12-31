@@ -825,8 +825,8 @@ describe('public RelationList', () => {
   });
 
   // Round 2 decision 14: under a fine pointer a row's remove shows only while the row is hovered or holds focus, and it
-  // never leaves the Tab order; the row that stands for blockers this list cannot name has nothing to remove.
-  it('shows a chapter row\'s remove on hover or focus only, keeps it tabbable, and draws no remove on the unseen row', async () => {
+  // never leaves the Tab order; a row without a remove draws none.
+  it('shows a chapter row\'s remove on hover or focus only, keeps it tabbable, and draws none where nothing can be removed', async () => {
     const matchMedia = (globalThis as { matchMedia?: unknown }).matchMedia;
     (globalThis as { matchMedia?: unknown }).matchMedia = (query: string) => ({
       matches: query === '(pointer: fine)' || query === '(hover: hover)',

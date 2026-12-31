@@ -597,10 +597,11 @@ export function projectTriageTaskBlockersV1(
     const chosen = offered(id) ? input.candidates.get(id) : undefined;
     return chosen === undefined ? null : { blockedBy: [...input.blockedBy, chosen.ref] };
   });
-  const unseen = current.filter((candidate, index) => {
+  const isUnseen = (index: number) => {
     const read = reads[index];
-    return read === undefined ? !input.candidates.has(candidate.key) : read.kind === 'unavailable';
-  }).length;
+    return read === undefined ? !input.candidates.has(current[index]!.key) : read.kind === 'unavailable';
+  };
+  const unseen = current.filter((_, index) => isUnseen(index)).length;
   const unseenLabel = unseen === 0 ? null : input.pluralCount('tasks.relations.unseenBlockers', unseen,
     { one: '1 blocker you can\u2019t see here', other: '{count} blockers you can\u2019t see here' });
   const named = current.flatMap((candidate, index) => {
@@ -608,19 +609,20 @@ export function projectTriageTaskBlockersV1(
     return read?.kind === 'named' || (read === undefined && input.candidates.has(candidate.key))
       ? [{ candidate, index, read }] : [];
   });
+  const removal = (id: string, removes: (index: number) => boolean) => {
+    const remove = fieldCommit(input, (_id: string) => ({ blockedBy: input.blockedBy.filter((_, at) => !removes(at)) }));
+    return !mutable ? {} : remove.action === undefined
+      ? { onRemove: () => remove.onCommit(id) } : { removeAction: remove.action };
+  };
   return {
     entries: [
-      ...named.map(({ candidate, index, read }) => {
-        const remove = fieldCommit(input, (_id: string) => ({
-          blockedBy: input.blockedBy.filter((_, at) => at !== index),
-        }));
-        return {
-          ...projectTriageTaskRelationEntryV1(candidate.ref, input.candidates, input.text, read, input.openRelated),
-          ...(!mutable ? {} : remove.action === undefined
-            ? { onRemove: () => remove.onCommit(candidate.key) } : { removeAction: remove.action }),
-        };
-      }),
-      ...(unseenLabel === null ? [] : [{ id: '\u0000unseen', title: unseenLabel, unavailable: true }]),
+      ...named.map(({ candidate, index, read }) => ({
+        ...projectTriageTaskRelationEntryV1(candidate.ref, input.candidates, input.text, read, input.openRelated),
+        ...removal(candidate.key, at => at === index),
+      })),
+      // Taking these away only frees this Task; the Tasks themselves stay as they are.
+      ...(unseenLabel === null ? [] : [{ id: '\u0000unseen', title: unseenLabel, unavailable: true,
+        ...removal('\u0000unseen', isUnseen) }]),
     ],
     // Nobody read an unseen blocker's status, and it still holds the Task.
     open: unseen + named.filter(({ candidate }) => !closedRelation(candidate)).length,

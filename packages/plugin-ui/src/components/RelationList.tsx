@@ -35,7 +35,7 @@ export type RelationListEntry = Readonly<{
   onOpen?(): void;
   /**
    * Relations this list cannot name here, said as one quiet row ("1 blocker you can't see here"): secondary ink, a
-   * dashed mark for a status nobody read, and nothing to open or remove.
+   * dashed mark for a status nobody read, and nothing to open.
    */
   unavailable?: boolean;
   /** Removes this relation; one deliberate write. */
@@ -197,7 +197,7 @@ export function RelationList(props: RelationListProps): ReactElement {
               : entry.status === undefined ? {} : { mark: <TaskStatusGlyph category={entry.status} /> })}
             {...(entry.who == null ? {} : { who: entry.who })}
             {...(entry.onOpen === undefined || entry.unavailable === true ? {} : { onOpen: entry.onOpen })}
-            {...(entry.unavailable === true || (entry.onRemove === undefined && entry.removeAction === undefined) ? {} : {
+            {...(entry.onRemove === undefined && entry.removeAction === undefined ? {} : {
               remove: (
                 <IconButton
                   icon={<Icon name="close" size="small" />}

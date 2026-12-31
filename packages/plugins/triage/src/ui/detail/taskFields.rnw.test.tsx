@@ -2380,6 +2380,11 @@ it.each(['finished', 'unreadable', 'mixed', 'failed'] as const)(
       await act(async () => { await fixture.press(await fixture.getByRole('button', { name: `Remove, ${todo.title}` })); });
       expect(saved.map(edit => edit.fields)).toEqual([{ blockedBy: [hidden] }]);
     }
+    // A person can always free their own Task, also from a blocker nobody can name.
+    if (kind === 'mixed' || kind === 'unreadable') {
+      await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Remove, 1 blocker you can’t see here' })); });
+      expect(saved.at(-1)?.fields).toEqual({ blockedBy: [] });
+    }
   },
 );
 
