@@ -3481,9 +3481,9 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       const feature = await getRegisteredVoiceVisualFeature(getVoiceSessionAttemptId());
       const accountLifetime = captureActiveServerAccountScopeLifetime();
       if (!feature?.available || !accountLifetime || !binding) throw new Error('Expected the mounted visual attempt');
-      const socket = XaiVoiceWebSocket.instances.at(-1)!;
-      const emit = (event: Readonly<Record<string, unknown>>) => socket.emit('message', { data: JSON.stringify(event) });
-      const sent = () => socket.sent.map(frame => JSON.parse(frame));
+      const firstSocket = XaiVoiceWebSocket.instances.at(-1)!;
+      const emit = (event: Readonly<Record<string, unknown>>) => XaiVoiceWebSocket.instances.at(-1)!.emit('message', { data: JSON.stringify(event) });
+      const sent = () => XaiVoiceWebSocket.instances.flatMap(candidate => candidate.sent.map(frame => JSON.parse(frame)));
       const pictures = () => sent().flatMap(event => event.item?.role === 'user'
         ? event.item.content.filter((part: { type: string }) => part.type === 'input_image') : []);
       const row = { key: 'tab', browserSessionId: 'browser', viewId: 'tab', navigationGeneration: 3,
@@ -3544,17 +3544,22 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       };
 
       expect(await mark('first', 10)).toBe(true);
-      const send = socket.send.bind(socket);
+      const send = firstSocket.send.bind(firstSocket);
       let rejectPicture = true;
-      vi.spyOn(socket, 'send').mockImplementation(frame => {
+      vi.spyOn(firstSocket, 'send').mockImplementation(frame => {
         if (rejectPicture && JSON.parse(frame).item?.role === 'user') {
           rejectPicture = false;
+          firstSocket.close();
           throw new Error('test transport refused the input');
         }
         send(frame);
       });
       await expect(type('First attempt')).resolves.toMatchObject({ ok: true, disposition: 'ambiguous' });
       expect(pictures()).toHaveLength(0);
+      await waitForTestEvent(XaiVoiceWebSocket.subscribe, () => firstSocket.readyState,
+        state => state === XaiVoiceWebSocket.CLOSED);
+      await waitForTestEvent(XaiVoiceWebSocket.subscribe, () => XaiVoiceWebSocket.instances.length,
+        count => count > 1);
       await expect(type('What did I draw around?')).resolves.toMatchObject({ ok: true, disposition: 'settled' });
       expect(pictures()).toHaveLength(1);
       await endReply('first');

@@ -419,11 +419,11 @@ describe('Voice composer through Sync HTTP custody', () => {
         changeControlBeforeEnqueueAck = true;
         expect(await sendVoiceSessionComposerText({ conversationSessionId: 'carrier-s1', text: 'hello', localId: 'carrier-changed',
             getAdapter: getVoiceAdapterRegistry().get })).toMatchObject({ ok: false, reason: 'terminal_rejected', localId: 'carrier-changed',
-                errorCode: 'VOICE_TEXT_TURN_REJECTED_BEFORE_EFFECT', message: 'voice_transcript_carrier_changed' });
+                errorCode: 'VOICE_TEXT_TURN_REJECTED_BEFORE_EFFECT', message: 'voice_transcript_attempt_ownership_mismatch' });
         expect(providerMessages).toEqual([]);
-        expect(deliveryStatus).toEqual({ status: 'blocked', reason: 'provider_rejected_before_acceptance' });
+        expect(deliveryStatus).toEqual({ status: 'blocked', reason: 'runtime_disposed_before_delivery' });
         expect(pendingRows()).toEqual([expect.objectContaining({ localId: 'carrier-changed', pendingDeliveryStatus: 'blocked',
-            pendingDeliveryBlockedReason: 'provider_rejected_before_acceptance' })]);
+            pendingDeliveryBlockedReason: 'runtime_disposed_before_delivery' })]);
     });
 
     it('keeps the real typed before-effect failure visible when its HTTP block write fails', async () => {
@@ -432,7 +432,7 @@ describe('Voice composer through Sync HTTP custody', () => {
         const result = await sendVoiceSessionComposerText({ conversationSessionId: 'carrier-s1', text: 'hello', localId: 'carrier-changed-block-failed',
             getAdapter: getVoiceAdapterRegistry().get });
         expect(result).toMatchObject({ ok: false, reason: 'terminal_rejected', localId: 'carrier-changed-block-failed',
-            message: expect.stringContaining('voice_transcript_carrier_changed') });
+            message: expect.stringContaining('voice_transcript_attempt_ownership_mismatch') });
         expect(result).toMatchObject({ message: expect.stringContaining('Failed to block pending delivery') });
         expect(providerMessages).toEqual([]);
         expect(deliveryStatus).toEqual({ status: 'external_handoff' });
