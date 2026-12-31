@@ -64,6 +64,7 @@ export function DiscussionInlineCreateComposer(
     if (mutation?.status === 'failed') onRefused?.(failedCode);
   }, [failedCode, mutation?.status, onRefused]);
   // Sending and checking are on their way; anything else that is not done is the person's to settle.
+  const isSending = mutation?.status === 'sending' || mutation?.status === 'checking';
   const needsPerson =
     mutation !== null &&
     (mutation.status === 'failed' ||
@@ -78,23 +79,24 @@ export function DiscussionInlineCreateComposer(
           title={create.createUnavailableLabel}
         />
       ) : null}
-      {needsPerson && !props.presentation?.externalComment ? (
-        <View testID={`${props.testID}.needsPerson`} style={styles.needsPerson}>
-          <Text variant="meta" style={styles.needsPersonText}>
+      {/* The sent words have left the field: they stay readable here until the thread holds them. */}
+      {mutation && (needsPerson || isSending) && !props.presentation?.externalComment ? (
+        <View testID={needsPerson ? `${props.testID}.needsPerson` : `${props.testID}.sending`} style={styles.needsPerson}>
+          {needsPerson ? <Text variant="meta" style={styles.needsPersonText}>
             {mutation.status === 'failed'
               ? itemDiscussionSendRecoveryLabel(mutation) ?? discussionFailureLabel(mutation.errorCode)
               : mutation.status === 'approval_pending'
                 ? t('approvals.status.open')
                 : t('session.collaboration.discussion.deliveryUnknown')}
-          </Text>
-          {mutation.heldComposer ? (
+          </Text> : null}
+          {isSending || mutation.heldComposer ? (
             <DiscussionMessageContent
               message={{ id: mutation.messageLocalId ?? mutation.localId, content: mutation.content }}
               serverId={binding.scope.serverId}
               accountLifetime={binding}
             />
           ) : null}
-          <View style={styles.recoveryActions}>
+          {needsPerson ? <View style={styles.recoveryActions}>
             {props.onOpenDiscussion ? (
               <RoundButton
                 size="small"
@@ -123,7 +125,7 @@ export function DiscussionInlineCreateComposer(
                 onPress={create.dismissRefusal}
               />
             ) : null}
-          </View>
+          </View> : null}
         </View>
       ) : null}
       <DiscussionComposer
@@ -134,9 +136,7 @@ export function DiscussionInlineCreateComposer(
         disabled={create.composerDisabled}
         isSendDisabled={create.createDisabled}
         expressionMediaDelivery={create.expressionMediaDelivery}
-        isSending={
-          mutation?.status === 'sending' || mutation?.status === 'checking'
-        }
+        isSending={isSending}
         value={value}
         onChange={create.draft.setComposer}
         onSend={(content, attachments) =>

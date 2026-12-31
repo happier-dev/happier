@@ -293,6 +293,7 @@ it.each([
 
         await typeText(editor, nextText);
         expect(editor.textContent).toBe(nextText);
+        expect(host.textContent).toContain(firstText);
         await pressEnter(editor);
         expect(creates).toHaveLength(1);
 
