@@ -10190,6 +10190,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.social.posted.scheduledOne": "Scheduled 1 post.",
   "plugins.social.posted.view": "View posts",
   "plugins.social.posted.viewQueue": "View queue",
+  "plugins.social.publish.changedMeanwhile": "This post was changed in the meantime, so nothing was sent just now. Look at it, then press {action} again.",
   "plugins.social.publish.unconfirmed": "The network did not confirm the post. Check the profile before trying again.",
   "plugins.social.published": "Published",
   "plugins.social.published.empty": "Nothing published yet",
