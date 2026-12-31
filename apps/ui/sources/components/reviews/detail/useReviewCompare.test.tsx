@@ -35,7 +35,7 @@ async function open(answer: () => unknown, canEdit = true, machine: Partial<Mach
   await answerExternalActionAccountForHome(account.home, scope.serverId, { machineId: 'code-machine', actionId: REVIEW_TRY_IT_COMPARE_START_ACTION_ID_V1, tokenEpoch: 0,
     requesterInvocation: 'credentials', execute: (input: unknown) => { calls.push(input); return answer(); },
     failure: result => result === foreign ? foreign : result === unnamed ? unnamed : null });
-  const lifetime = captureActiveServerAccountScopeLifetime(scope)!;
+  const lifetime = captureActiveServerAccountScopeLifetime()!;
   const hook = await renderHook(() => useReviewCompare({ lifetime, reviewId: 'review', round, canEdit }));
   return { compare: hook.getCurrent().compare!, calls };
 }

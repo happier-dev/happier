@@ -15,7 +15,7 @@ it.each([['failed', 'failed'], ['needs_attention', 'interrupted']] as const)(
   }) => { filmOutcomes.push({ invocationId, keep, capture: await capture }); };
   const deps = {
     store: createInMemoryWorkflowCoordinatorStore(), executeStep,
-    resolveWorkspace: async () => ({ ok: true as const, workspace: { machineId: 'machine', directory: '/repo' } }),
+    resolveWorkspace: async () => ({ ok: true as const, workspace: { machineId: 'machine', directory: '/repo', checkoutRootPath: '/repo' } }),
     browserAccountId: 'requester', rootInvocationRecordId: 'root-test', publishTestFilm,
   };
   const coordinator = createTestWorkflowCoordinator(deps);
@@ -47,7 +47,7 @@ it.each(['before', 'after', 'neither', 'explicit keep'] as const)('settles each 
   };
   const coordinator = createTestWorkflowCoordinator({
     store, executeStep, publishTestFilm, keepPassedTestFilms: failure === 'explicit keep',
-    resolveWorkspace: async () => ({ ok: true as const, workspace: { machineId: 'machine', directory: '/repo' } }),
+    resolveWorkspace: async () => ({ ok: true as const, workspace: { machineId: 'machine', directory: '/repo', checkoutRootPath: '/repo' } }),
     browserAccountId: 'requester',
   });
   const agentTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.test', localId: 'test' } } as const;

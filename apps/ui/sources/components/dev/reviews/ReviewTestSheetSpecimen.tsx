@@ -187,7 +187,7 @@ function specimenClient(scene: Scene): ReviewTestClient {
     capture: async request => {
       if (scene.capture === 'loading') return never();
       if (scene.capture) return refuse(scene.capture);
-      const { drafts } = captureWorkflowReviewV1({ kind: 'review', ...request }, scene.testers[0]!.report, new Map(scene.testers[0]!.report.steps.flatMap(step =>
+      const { drafts } = captureWorkflowReviewV1(request, scene.testers[0]!.report, new Map(scene.testers[0]!.report.steps.flatMap(step =>
         step.actions.flatMap(action => action.withheldOperand && scene.found ? [[action, scene.keys ? foundAgain('press', { key: scene.found[Number(action.requestId)]! }) : foundAgain('type', { locator: 'label=Name', text: scene.found })] as const] : []))));
       return { drafts, prepareEditorEntry: () => null };
     },

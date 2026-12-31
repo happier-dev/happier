@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { BROWSER_AUTOMATION_CHECK_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
 import { BrowserAutomationActionRequestV1Schema } from '@happier-dev/protocol/browser/automation/v1';
-import { createBrowserAutomationDaemonService } from '@/daemon/browser/automation/service';
+import { createBrowserAutomationDaemonService, type BrowserAutomationReviewEvidence } from '@/daemon/browser/automation/service';
 import { readBrowserAutomationReviewInput } from '@/daemon/browser/automation/actions';
 import { materializeWorkflowLocatorRepair } from './workflowLocatorRepair';
 
@@ -26,7 +26,7 @@ const check = {
     onCurrentNavigation: true as const,
     input: reviewInput(locator, { kind: 'count', value: 1 }),
     check: { met: true, expected: '1', observed: '1' },
-};
+} satisfies BrowserAutomationReviewEvidence;
 
 describe('Workflow repair Session output', () => {
     it('uses the exact view in the fresh Session and retains the proved replacement', async () => {

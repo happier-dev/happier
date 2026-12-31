@@ -337,14 +337,14 @@ it('lets the person say what must hold when the tester didn’t, and checks noth
 });
 
 it('leaves a step open for the person when it can’t be replayed for a reason this App doesn’t know', () => {
-  const captured = captureWorkflowReviewV1({ kind: 'review', reviewId: 'review', roundOrdinal: 1, reviewerId: 'qa', scenarios: [{ scenarioId: 'sign-in', targetId: 'desktop', attempt: 1 }] }, REPORT).drafts[0]!;
+  const captured = captureWorkflowReviewV1({ scenarios: [{ scenarioId: 'sign-in', targetId: 'desktop', attempt: 1 }] }, REPORT).drafts[0]!;
   const unknown = { ...captured, unresolved: captured.unresolved.map(item => ({ ...item, reason: 'a_later_reason' })) } as unknown as typeof captured;
   expect(readReviewTestSteps(unknown, REPORT.steps.filter(item => item.scenarioId === 'sign-in')).map(item => item.open)).toEqual(['agent', null]);
 });
 
 it('says that the tester couldn’t do a step, not that it can’t be replayed', () => {
   const blocked = { ...REPORT, steps: REPORT.steps.map(item => item.scenarioId === 'sign-in' ? { ...item, verdict: 'could_not_do' as const, actions: [], moments: [] } : item) };
-  const captured = captureWorkflowReviewV1({ kind: 'review', reviewId: 'review', roundOrdinal: 1, reviewerId: 'qa', scenarios: [{ scenarioId: 'sign-in', targetId: 'desktop', attempt: 1 }] }, blocked).drafts[0]!;
+  const captured = captureWorkflowReviewV1({ scenarios: [{ scenarioId: 'sign-in', targetId: 'desktop', attempt: 1 }] }, blocked).drafts[0]!;
   const told = { ...blocked, steps: blocked.steps.map(item => ({ ...item, verdict: 'passed' as const })) };
   const why = (report: typeof blocked | typeof told) => readReviewTestSteps(captured, report.steps.filter(item => item.scenarioId === 'sign-in')).map(item => item.why);
   expect(new Set(why(blocked))).toEqual(new Set(['notDone']));
@@ -731,8 +731,7 @@ it('says that the test fails until it’s fixed only when a check covers the ste
   expect(await promised({ verification: 'checked', actions: [act_('check', { locator: 'main', expect: { kind: 'visible' } })] })).toBe(true);
 });
 
-const readDraft = (step: ReviewTryItStepResultV1, recovered?: Parameters<typeof captureWorkflowReviewV1>[2]) => captureWorkflowReviewV1({ kind: 'review', reviewId: 'review', roundOrdinal: 1, reviewerId: 'qa',
-  scenarios: [{ scenarioId: step.scenarioId, targetId: 'desktop', attempt: 1 }] }, { ...REPORT, steps: [step] }, recovered).drafts[0]!;
+const readDraft = (step: ReviewTryItStepResultV1, recovered?: Parameters<typeof captureWorkflowReviewV1>[2]) => captureWorkflowReviewV1({ scenarios: [{ scenarioId: step.scenarioId, targetId: 'desktop', attempt: 1 }] }, { ...REPORT, steps: [step] }, recovered).drafts[0]!;
 
 it('puts the Saved Secret where the secret was entered, and keeps what was done around it', () => {
   const entered = step('sign-in', 'enter', 'Sign in with the code', [act_('click', { locator: '#open' }), { requestId: 'secret', actionId: 'browser.automation.secret.fill', status: 'succeeded' },
@@ -759,8 +758,7 @@ it('can omit a step from a draft captured before current-page replay', () => {
     { ...reported, stepId: 'open', actions: reported.actions.slice(0, 1) },
     { ...reported, stepId: 'ready', actions: reported.actions.slice(1) },
   ];
-  const draft = captureWorkflowReviewV1({ kind: 'review', reviewId: 'review', roundOrdinal: 1, reviewerId: 'qa',
-    scenarios: [{ scenarioId: 'sign-in', targetId: 'desktop', attempt: 1 }] }, { ...REPORT, steps }).drafts[0]!;
+  const draft = captureWorkflowReviewV1({ scenarios: [{ scenarioId: 'sign-in', targetId: 'desktop', attempt: 1 }] }, { ...REPORT, steps }).drafts[0]!;
   const [setup, first, second] = draft.definition!.blocks;
   if (!setup || first?.kind !== 'action' || second?.kind !== 'action') throw new Error('Expected captured actions');
   const legacy: WorkflowDefinitionV1 = { ...draft.definition!, blocks: [setup, first, {
@@ -778,7 +776,7 @@ it('can omit a step from a draft captured before current-page replay', () => {
 it('asks for each Saved Secret on its own, by the name of its step', () => {
   const secretStep = (id: string, title: string) => step('sign-in', id, title, [{ requestId: id, actionId: 'browser.automation.secret.fill', status: 'succeeded' }]);
   const entered = [secretStep('password', 'Enter the password'), secretStep('code', 'Enter the code')];
-  const draft = captureWorkflowReviewV1({ kind: 'review', reviewId: 'review', roundOrdinal: 1, reviewerId: 'qa', scenarios: [{ scenarioId: 'sign-in', targetId: 'desktop', attempt: 1 }] }, { ...REPORT, steps: entered }).drafts[0]!;
+  const draft = captureWorkflowReviewV1({ scenarios: [{ scenarioId: 'sign-in', targetId: 'desktop', attempt: 1 }] }, { ...REPORT, steps: entered }).drafts[0]!;
   const { definition } = buildReviewTest({ definition: draft.definition!, steps: readReviewTestSteps(draft, entered), decisions: { password: 'secret', code: 'secret' }, address: '', agentId: null });
   const secrets = definition.inputs.filter(item => item.inputType && 'hostType' in item.inputType && item.inputType.hostType === 'savedSecretReference');
   expect(secrets.map(item => [item.name, workflowInputTitle(item)])).toEqual([['saved_secret', 'Enter the password'], ['saved_secret_2', 'Enter the code']]);
