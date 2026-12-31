@@ -287,7 +287,7 @@ export type ApprovalActionFieldRow =
     /** A schema version argument: present, but read only when asked for. */
     technical?: true;
     /** The Action's author lifts this operand above a folded question's Details line. */
-    lead?: true;
+    lead?: boolean;
     /** Several matches of a lifted operand, one reading each, so a folded question can show the first few. */
     values?: readonly string[];
   }>
