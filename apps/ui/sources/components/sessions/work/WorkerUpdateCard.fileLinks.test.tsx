@@ -21,11 +21,13 @@ afterEach(async () => { standardCleanup(); await fixture?.dispose(); });
 type Worker = NonNullable<typeof fixture>['session'];
 
 /** The lead's card about a worker that runs in its own folder; `change` is what this reader knows of that Session. */
-async function mountCard(text: string, change: (worker: Worker) => Worker | null = worker => worker) {
+async function mountCard(text: string, change: (worker: Worker) => Worker | null = worker => worker, leadLevel: 'owner' | 'view' = 'view') {
     fixture = await createSessionFilesViewFixture({ rootPath: '/helper/shop', serverIdentityId: 'srv_worker_card_links' });
     const { serverId } = fixture.scope;
     const worker = change(fixture.session);
-    if (worker) fixture.storage.getState().applySessions([worker]);
+    const { access } = fixture.session;
+    if (!access) throw new Error('The worker fixture has no access');
+    fixture.storage.getState().applySessions([{ ...fixture.session, id: 'lead', access: { ...access, level: leadLevel } }, ...(worker ? [worker] : [])]);
     fixture.setSnapshot(null);
     fixture.storage.setState({ isDataReady: true });
     const workerId = worker ? fixture.session.id : 'unknown-helper';
@@ -42,6 +44,7 @@ async function mountCard(text: string, change: (worker: Worker) => Worker | null
     }}</WorkspaceProvider>);
     return {
         workerId,
+        offersToOpen: () => screen.findAllHostsByTestId('worker-update-inspect').length > 0,
         written: () => screen.findAllByType('EnrichedMarkdownText'),
         opened: () => Object.values(navigation!.state.tabs).flatMap(tab => {
             const href = hrefForDestinationRef(catalog, tab.target);
@@ -57,6 +60,7 @@ describe('WorkerUpdateCard files the worker names', () => {
         { text: 'Wrote [the report](/helper/out/report.md).', url: '/helper/out/report.md', path: 'report.md', root: '/helper/out' },
     ])('opens $url in the worker’s own folder, not the lead’s', async ({ text, url, path, root }) => {
         const card = await mountCard(text);
+        expect(card.offersToOpen()).toBe(true);
         const written = card.written();
         expect(written).toHaveLength(2);
         for (const node of written) expect(node.props.markdown).toMatch(/\]\(/);
@@ -72,12 +76,18 @@ describe('WorkerUpdateCard files the worker names', () => {
     it.each([
         { reader: 'has no right to read that Session', change: (worker: Worker): Worker => ({ ...worker, access: undefined }) },
         { reader: 'does not know that Session', change: () => null },
-    ])('leaves the path as text for a person who $reader', async ({ change }) => {
+    ])('leaves the path as text and offers no way into it for a person who $reader', async ({ change }) => {
         const card = await mountCard(text, change);
+        expect(card.offersToOpen()).toBe(false);
         const written = card.written();
         expect(written).toHaveLength(2);
         for (const node of written) {
             expect(node.props.markdown).toBe('Built `orders.html` and the page, see [the guide](https://example.com/guide).');
         }
+    });
+
+    it('still opens a worker this device has not loaded for the owner of the lead', async () => {
+        const card = await mountCard(text, () => null, 'owner');
+        expect(card.offersToOpen()).toBe(true);
     });
 });

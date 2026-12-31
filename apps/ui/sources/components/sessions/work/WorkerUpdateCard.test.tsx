@@ -6,6 +6,7 @@ import { CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION } from '@happier-dev/pr
 import { WorkerDeliverableReferenceV1Schema, type WorkerUpdateV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
+import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { seedPersistedHomeProfilesForTests } from '@/dev/testkit/fixtures/persistedHomeProfiles';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { installLocalStorageMock, installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
@@ -183,6 +184,11 @@ describe('WorkerUpdateCard deliverable readers', () => {
 });
 
 describe('WorkerUpdateCard hosted navigation', () => {
+    // Each lead is the person's own chat, as the transcript that shows the card holds it.
+    beforeEach(() => act(() => storage.getState().applySessions([
+        ['parent', 'server'], ['lead', 'server'], ['parent-0', 'server-0'], ['parent-1', 'server-1'],
+    ].map(([id, serverId]) => createSessionFixture({ id, serverId })))));
+
     beforeEach(() => signInToSavedHomes('server', 'source-home', 'server-0', 'server-1'));
 
     it('opens a workspace reference through the source Home file route without a separate card read', async () => {

@@ -251,6 +251,7 @@ describe('TranscriptEventRow', () => {
             headline: 'Worker report', result: 'Ready for inspection', canInspect: true,
             transcriptPointer: pointer,
         } as const;
+        act(() => storage.getState().applySessions([createSessionFixture({ id: 'lead', serverId: 'home-b' })]));
         const screen = await renderScreen(<AppSessionTranscriptSourceProvider sessionId="lead" serverId="home-b">
             <TranscriptEventRow event={{ type: 'worker-update', update }} serverId="home-b" />
         </AppSessionTranscriptSourceProvider>);

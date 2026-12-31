@@ -171,6 +171,19 @@ async function openDeliverable(reference: WorkerDeliverableReferenceV1, serverId
     }
 }
 
+/**
+ * Whether this person may open the worker's Session: they can read it, or the lead is theirs and only this device hasn't
+ * loaded the worker yet. A reader of the lead alone, and a lead that is still loading, offer no way in.
+ */
+function useCanOpenWorkerSession(sessionId: string | null, leadSessionId: string, serverId: string | null | undefined): boolean {
+    // A Run in the Session being read needs no second right.
+    const elsewhere = sessionId !== null && sessionId !== leadSessionId;
+    const worker = useSessionDisplayNameSource(elsewhere ? sessionId : '', serverId);
+    const lead = useSessionDisplayNameSource(elsewhere ? leadSessionId : '', serverId);
+    return !elsewhere || lead?.access?.level === 'owner'
+        || deriveTranscriptInteraction({ kind: 'session', access: worker?.access }).canOpenFiles === true;
+}
+
 type WorkerFileLinks = Pick<React.ComponentProps<typeof MarkdownView>, 'workspaceFileLinks' | 'onLinkPress'>;
 
 /**
@@ -405,7 +418,8 @@ const WorkerUpdateCardBody = React.memo(function WorkerUpdateCardBody(props: Wor
         && areServerProfileIdentifiersEquivalent(activeScope.serverId, serverId ?? '');
     const run = useWorkflowRun(runInActiveHome ? update.workerId : null);
     const { canOpen } = useTranscriptWorkflowRunAnswer(pointer?.kind === 'workflow_run' ? pointer.runId : null, run !== null);
-    const canInspect = update.canInspect && props.navigationEnabled !== false && transcriptSource.navigate !== null && pointer !== undefined && canOpen;
+    const canOpenSession = useCanOpenWorkerSession(pointer && pointer.kind !== 'workflow_run' ? pointer.sessionId : null, transcriptSource.sessionId, serverId);
+    const canInspect = update.canInspect && props.navigationEnabled !== false && transcriptSource.navigate !== null && pointer !== undefined && canOpen && canOpenSession;
     const fileLinks = useWorkerFileLinks(canInspect && pointer?.kind !== 'workflow_run' ? pointer?.sessionId ?? null : null, serverId);
     const experiment = run?.summary?.starterOrigin === IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN ? run.summary : null;
     const progress = run?.summary && experiment === null ? describeWorkflowRunProgress(run.summary.stepProgress) : null;
