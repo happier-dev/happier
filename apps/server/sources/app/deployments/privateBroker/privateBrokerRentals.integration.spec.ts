@@ -876,6 +876,16 @@ it('lets a different encrypted Account rent on operator entries by press and by 
         provider.state.refusesCreate = { status: 402, code: 'billing_required' };
         const rejected = await start(replacement, operator, undefined, undefined, 409, nextEntry);
         expect(rejected.response.json()).toMatchObject({ ok: false, details: { canTryNextEntry: true } });
+        await storage.database.query(`UPDATE broker_rental SET native_result = $2, gone = false WHERE managed_id = $1`, [
+            rejected.managedId, { kind: 'rejected', code: 'billing_required' },
+        ]);
+        const storedRejection = await toBroker(BROKER_RENTAL_HOME_PATH_V1, { homeId, command: 'run-finished', managedIds: [rejected.managedId] });
+        const storedRejectionResult = await storedRejection.json();
+        expect(storedRejectionResult).toMatchObject({ ok: true });
+        const [storedGone] = (await storage.database.query<{ gone: boolean }>(
+            'SELECT gone FROM broker_rental WHERE managed_id = $1', [rejected.managedId],
+        )).rows;
+        expect(storedGone?.gone).toBe(true);
         provider.state.refusesCreate = undefined;
         const callsBeforeWrongManagedId = provider.calls.length;
         const wrongManagedId = await useNext(rejected.payload, randomUUID());

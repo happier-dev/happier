@@ -11,7 +11,6 @@ import { deploymentWriteIsolationLevel, loadDeploymentEnvironmentInTx } from './
 import { readHostedDeploymentReceipt, readHostedDeploymentRoleTargetInTx, readHostedProviderDeploymentId } from './deploymentHostedOperation';
 import { settleRecoveredHostedObservationInTx } from './deploymentService';
 import { projectHostedDeploymentLifecycleOperands } from './hostedDeploymentOperationContract';
-import { isPrivateDeploymentBrokerConfigured } from './privateBroker/submitPrivateBrokerOperation';
 
 /** Admit a read of the exact accepted deployment using the current matching Link credential. */
 export async function admitHostedDeploymentReceiptReadInTx(tx: Tx, accountId: string, authentication: DeploymentAuthentication,
@@ -54,7 +53,7 @@ export async function admitHostedDeploymentReceiptReadInTx(tx: Tx, accountId: st
 export async function recoverHostedDeploymentReceipt(accountId: string, authentication: DeploymentAuthentication, serverId: string,
     deployment: DeploymentReceiptHeaderV1, requestId: string, abortSignal: () => AbortSignal,
 ) {
-    if (deployment.state !== 'outcome_unknown' || deployment.acceptedExecution || isPrivateDeploymentBrokerConfigured()) return;
+    if (deployment.state !== 'outcome_unknown' || deployment.acceptedExecution) return;
     const { id, environmentId, revision, actionOperationId } = deployment;
     const admitted = await inTx(tx => admitHostedDeploymentReceiptReadInTx(tx, accountId, authentication, {
         serverId, environmentId, deploymentId: id, revision,

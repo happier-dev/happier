@@ -379,6 +379,8 @@ export function createBrokerRentalControl(store: Store, settings: BrokerRentalSe
             }
             return absent();
         };
+        // The start stored this refusal as its result. One only just read can belong to a create still on its way.
+        if (rental.native_result?.kind === 'rejected') return gone();
         if (native?.kind === 'rejected') return native.code === 'managed_not_found' && Date.now() >= Number(rental.ends_at)
             ? gone() : brokerFailure(native.code);
         if (native?.kind === 'unknown' && native.recovery.reason === MANAGED_NATIVE_NO_MATCH_V1 && Date.now() >= Number(rental.ends_at)) {

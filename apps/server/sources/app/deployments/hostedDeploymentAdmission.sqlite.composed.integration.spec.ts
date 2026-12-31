@@ -75,6 +75,7 @@ import { runWithServerHttpBaseUrl } from '../../../../cli/src/api/client/serverH
 import { createCliApprovalsArtifactStore } from '../../../../cli/src/session/actions/approvals/artifactStore';
 import { createCliDeploymentActionDeps } from '../../../../cli/src/deployments/createCliDeploymentActionDeps';
 import { createUnavailableActionTransportDeps } from '../../../../cli/src/testkit/actionTransportDeps';
+import { readDeploymentReceipt } from './deploymentReadService';
 import { registerDeploymentRoutes } from '@/app/api/routes/deployments/deploymentRoutes';
 import { registerHomeBrokerRoutes } from '@/app/api/routes/deployments/registerHomeBrokerRoutes';
 import { registerAccountErasureRoute } from '@/app/api/routes/auth/registerAccountErasureRoute';
@@ -2559,6 +2560,7 @@ describe('hosted deployment admission', () => {
                 await expect(readLogs()).resolves.toMatchObject({ ok: true, kind: 'build', targetLinkId,
                     logs: { kind: 'page', page: { sourceRevision: 'provider-op-1', text: 'Build output: [REDACTED]\n' } } });
                 const countBeforeReopen = observedIds.length;
+                vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN', 'https://private-broker.example.test');
                 const readTransport = createDeploymentReadTransport(appAccount.accountLifetime);
                 await expect(readTransport.readReceipt(
                     { serverId: connection.serverId, accountId: account.id, projectSourceId: source.source.id },
@@ -3860,7 +3862,7 @@ describe('hosted deployment admission', () => {
     ] as const)('preserves the recovery cause for a stale %s receipt', async (kind, error) => {
         vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN', undefined);
         vi.stubEnv('HAPPIER_DEPLOYMENT_CREDENTIAL_CUSTODY', undefined);
-        await withHostedDeploymentFixture(async ({ credential, linkTarget, post, provider, targetContent }) => {
+        await withHostedDeploymentFixture(async ({ account, credential, linkTarget, post, provider, targetContent }) => {
             vi.stubGlobal('fetch', provider);
             const { env, path, linked } = await linkTarget({ pluginId, sourceMethod: 'gitIntegration', prepared: {
                 ...targetContent, sourceMethod: 'gitIntegration', credentialPrincipal: {
@@ -3906,6 +3908,20 @@ describe('hosted deployment admission', () => {
                     state: 'outcome_unknown', acceptedHostedOperation: { outcome: { error } },
                 });
                 expect(provider.mock.calls.filter(([, options]) => options?.method === 'POST')).toHaveLength(0);
+                if (kind === 'signed broker') {
+                    const row = await db.deployment.findUniqueOrThrow({ where });
+                    const retained = readHostedDeploymentReceipt(row.acceptedHostedOperation);
+                    if (!retained?.brokerJob) throw new Error('Expected the retained private Broker receipt');
+                    await db.deployment.update({ where, data: {
+                        acceptedHostedOperation: { ...retained, outcome: { error, providerDeploymentId: 'dpl_exact' } },
+                    } });
+                    vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN', 'https://private-broker.example.test');
+                    provider.mockClear();
+                    const reopened = await readDeploymentReceipt(account.id, { serverId, deploymentId }, {}, undefined,
+                        { id: randomUUID(), abortSignal: () => new AbortController().signal });
+                    expect(reopened).toMatchObject({ ok: true, deployment: { state: 'outcome_unknown' } });
+                    expect(provider).not.toHaveBeenCalled();
+                }
             } finally {
                 await worker.stop();
             }
