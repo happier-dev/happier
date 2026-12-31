@@ -133,6 +133,7 @@ async function writeConnectedCodexCredential(params: Readonly<{
   serverBaseUrl: string;
   token: string;
   machineKey: Uint8Array;
+  expectedCredentialRevision: string | null;
 }>): Promise<string> {
   const now = Date.now();
   const record = buildConnectedServiceCredentialRecord({
@@ -175,6 +176,7 @@ async function writeConnectedCodexCredential(params: Readonly<{
       },
       body: JSON.stringify({
         sealed: { format: 'account_scoped_v1', ciphertext },
+        expectedCredentialRevision: params.expectedCredentialRevision,
         metadata: {
           kind: 'oauth',
           providerEmail: oauth.providerEmail,
@@ -911,6 +913,7 @@ describe('core e2e: External Sessions plugin reload and account rotation', () =>
       serverBaseUrl: server.baseUrl,
       token: accountA.auth.token,
       machineKey: accountA.machineKey,
+      expectedCredentialRevision: null,
     });
     const initialCredentialRevision = credentialRevision;
 
@@ -992,6 +995,7 @@ describe('core e2e: External Sessions plugin reload and account rotation', () =>
       serverBaseUrl: server.baseUrl,
       token: accountA.auth.token,
       machineKey: accountA.machineKey,
+      expectedCredentialRevision: credentialRevision,
     });
     expect(credentialRevision).not.toBe(initialCredentialRevision);
     const credentialRotationCompletedAtMs = Date.now();
@@ -1096,6 +1100,7 @@ describe('core e2e: External Sessions plugin reload and account rotation', () =>
       serverBaseUrl: server.baseUrl,
       token: accountA.auth.token,
       machineKey: accountA.machineKey,
+      expectedCredentialRevision: null,
     });
     expect(credentialRevision).toMatch(/^csr_/);
     expect(credentialRevision).not.toBe(initialCredentialRevision);
