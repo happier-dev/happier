@@ -100,6 +100,7 @@ async function createRole(role: RoleArtifactV1 = ownRole): Promise<string> {
     const result = await roleActions.create(role);
     expect(result).toMatchObject({ ok: true });
     if (!result.ok) throw new Error(result.error);
+    invalidateRoleCatalog();
     return RoleActionOutputSchemasV1['roles.create'].parse(result.result).roleId;
 }
 function storedRole(id = roleId): RoleArtifactV1 {

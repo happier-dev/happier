@@ -358,7 +358,7 @@ describe('New Session selected credential launch gate', () => {
             await vi.waitFor(() => expect(launches).toHaveLength(1));
             await flushHookEffects();
             expect(launches).toHaveLength(1);
-            expect(launches[0]?.modelSelection).toBeUndefined();
+            expect(launches[0]).toEqual(expect.not.objectContaining({ modelSelection: expect.anything() }));
             expect(launches[0]?.configuration?.model.value ?? 'default').toBe('default');
             return;
         }

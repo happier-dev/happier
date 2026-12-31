@@ -682,7 +682,7 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
     const params = buildCreateSessionHookParams({ targetServerId: 'server-a' });
     const hook = await renderHook(() => useCreateNewSession({
       ...params,
-      authoringDraft: { ...params.authoringDraft, initialTriggers },
+      authoringDraft: { ...(params.authoringDraft as object), initialTriggers },
       issueReviewers: { requiresProject: false, read: () => null, confirm: () => 'subjectChanged',
         missingIssue: () => readMissingReviewerIssue([], initialTriggers), addIssueAgain, remove },
     } as never));

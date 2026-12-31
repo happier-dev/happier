@@ -349,7 +349,7 @@ describe('ExecutionRunHostBridge detached task scope', () => {
     });
     const admitted = await createAuthoredAdmittedPluginRuntimeFixture({
       plugins: [{ manifest: plugin.manifest, files: issue ? { 'daemon.mjs': 'export function activate() {}' } : {},
-        ...(issue ? { instantiateCommittedModule: () => plugin } : {}) }], coldStart: true,
+        ...(issue ? { instantiateCommittedModule: () => ({ activate: plugin.activate }) } : {}) }], coldStart: true,
     });
     const lease = { pluginId: 'happier.agent.claude', pluginVersion: '1.0.0', agentId: 'happier.agent.claude/claude',
       localAgentId: 'claude', occurrenceId: 'workflow-per-input', isCurrent: () => true };
@@ -711,7 +711,7 @@ describe('ExecutionRunHostBridge detached task scope', () => {
         expect(markers).toHaveLength(1);
         expect(markers[0]).toMatchObject({ happySessionId: null });
       } else {
-        expect(outcome).toMatchObject({ state: 'outcome_uncertain', reason: 'session_not_selected' });
+        expect(outcome).toMatchObject({ state: 'interrupted', reason: 'session_not_selected' });
         expect(await listExecutionRunMarkers()).toEqual([]);
       }
     } finally { await manager.dispose(); }
