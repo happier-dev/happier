@@ -289,6 +289,14 @@ details; this list is the overview.
   has opened it again or listed the Team's items. At the first share, the Home could put another
   of your unshared items from the same Collection in its place. The fields a plugin declares
   readable for the Home aren't protected by the item's encryption.
+- **What was built beside a Design.** The pictures, their screens and labels, what the Agent
+  noticed and what you decided about it are encrypted with the Design. The Home can still see that a
+  Built exists: its number, when it was saved or deleted, how many pictures it has and their size.
+  For a Built saved from a Session it also keeps the Session's ID, the Account it was saved for,
+  and the IDs of the people, Teams and Groups that person allowed although they can't open the
+  Session (`ArtifactDesignBuild.audienceApproval`). These are IDs, not names or pictures, and it
+  keeps them for encrypted Accounts too, so it can tell when somebody new could open the Design and
+  ask again. Deleting the Built removes them. Deleting an Account or ending a Team takes it out.
 - **Turning encryption on takes over what is stored.** Everything the Home had
   stored for the Account until then is encrypted as the person's own content.
 - **Whether an item is yours, a Team's or another person's is the Home's answer.**
