@@ -19,14 +19,6 @@ export function resolveUiWebEntryProbeTimeoutMs(env: NodeJS.ProcessEnv): number 
   return readPositiveEnvInt(env.HAPPIER_E2E_UI_WEB_ENTRY_PROBE_TIMEOUT_MS, 30_000);
 }
 
-export function resolveUiWebExportFallbackToMetro(env: NodeJS.ProcessEnv): boolean {
-  const ci = env.CI?.trim().toLowerCase();
-  if (ci === 'true' || ci === '1') return false;
-
-  const raw = String(env.HAPPIER_E2E_UI_WEB_EXPORT_FALLBACK_TO_METRO ?? '1').trim().toLowerCase();
-  return !(raw === '0' || raw === 'false' || raw === 'no' || raw === 'off');
-}
-
 export function buildUiWebExpoProcessEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   // The suite needs the workspace loader. Expo owns its own config plugin loading.
   return applyExpoNodeHeapEnv(withoutWorkspaceSourceRuntime(env), {

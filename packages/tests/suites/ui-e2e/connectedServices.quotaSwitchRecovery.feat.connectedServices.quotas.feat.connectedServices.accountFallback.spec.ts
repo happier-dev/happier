@@ -37,7 +37,7 @@ import { decryptLegacyBase64Normalized } from '../../src/testkit/decryptLegacyBa
 import { fakeClaudeFixturePath } from '../../src/testkit/fakeClaude';
 import { fetchJson } from '../../src/testkit/http';
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
-import { startUiWeb, type StartedUiWeb } from '../../src/testkit/process/uiWeb';
+import { resolveUiWebBeforeAllTimeoutMs, startUiWeb, type StartedUiWeb } from '../../src/testkit/process/uiWeb';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { fetchMessagesPage, fetchSessionV2 } from '../../src/testkit/sessions';
 import { createMachineBoundSessionScopedSocketCollector } from '../../src/testkit/sessionSocketBinding';
@@ -583,7 +583,7 @@ test.describe('ui e2e: connected-service quota switch and recovery surfaces', ()
     let uiBaseUrl: string | null = null;
 
     test.beforeAll(async () => {
-        test.setTimeout(540_000);
+        test.setTimeout(resolveUiWebBeforeAllTimeoutMs(process.env));
         await mkdir(suiteDir, { recursive: true });
 
         server = await startServerLight({

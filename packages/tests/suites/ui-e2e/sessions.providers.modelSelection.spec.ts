@@ -18,7 +18,7 @@ import {
   waitForFakeClaudeInvocation,
   waitForFakeClaudeUserText,
 } from '../../src/testkit/fakeClaude';
-import { startUiWeb, type StartedUiWeb } from '../../src/testkit/process/uiWeb';
+import { resolveUiWebBeforeAllTimeoutMs, startUiWeb, type StartedUiWeb } from '../../src/testkit/process/uiWeb';
 import {
   PROVIDER_UI_E2E_MODEL_ID,
 } from '../../src/testkit/providers/uiE2eProviderSettings';
@@ -85,7 +85,7 @@ test.describe('ui e2e: Provider model selection', () => {
   let approverPage: Page | null = null;
 
   test.beforeAll(async () => {
-    test.setTimeout(900_000);
+    test.setTimeout(resolveUiWebBeforeAllTimeoutMs(process.env));
     providerEndpoint = await startProviderUiE2eEndpoint();
     secondProviderEndpoint = await startProviderUiE2eEndpoint();
     fixture = await startProjectDaemonFixture({

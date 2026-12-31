@@ -192,6 +192,9 @@ function resolveUiWebConfigRoots(uiDir: string): string[] {
 }
 
 export function resolveUiWebSourceFingerprint(): string {
+  // A build makes files beside the sources. The sources of a run are those it began with (globalSetup.ts).
+  const fromRunStart = process.env.HAPPIER_E2E_UI_WEB_SOURCE_FINGERPRINT;
+  if (fromRunStart) return fromRunStart;
   const hash = createHash('sha256');
   const uiDir = resolvePath(repoRootDir(), 'apps', 'ui');
   const roots = [

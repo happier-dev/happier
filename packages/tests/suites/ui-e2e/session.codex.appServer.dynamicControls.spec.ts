@@ -770,7 +770,6 @@ test.describe('ui e2e: Codex app-server dynamic controls', () => {
             testDir: suiteDir,
             env: {
                 ...uiWebEnv,
-                HAPPIER_E2E_UI_WEB_EXPORT_TIMEOUT_MS: uiWebEnv.HAPPIER_E2E_UI_WEB_EXPORT_TIMEOUT_MS ?? '900000',
                 EXPO_PUBLIC_DEBUG: '1',
                 EXPO_PUBLIC_HAPPIER_MACHINE_ONLINE_GRACE_MS: uiWebEnv.EXPO_PUBLIC_HAPPIER_MACHINE_ONLINE_GRACE_MS ?? '300000',
                 EXPO_PUBLIC_HAPPY_SERVER_URL: server.baseUrl,

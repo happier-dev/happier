@@ -1,4 +1,4 @@
-import { resolveUiWebExportFallbackToMetro, resolveUiWebMode } from './uiWebEnv';
+import { resolveUiWebMode } from './uiWebEnv';
 import {
   resolveUiWebBaseUrlTimeoutMs,
   resolveUiWebMetroBeforeAllTimeoutMs,
@@ -29,10 +29,7 @@ export function resolveUiWebBeforeAllTimeoutMs(env: NodeJS.ProcessEnv): number {
   if (resolveUiWebMode(env) === 'metro') {
     return resolveUiWebMetroBeforeAllTimeoutMs(env);
   }
-  if (!resolveUiWebExportFallbackToMetro(env)) {
-    return resolveUiWebExportBeforeAllTimeoutMs(env);
-  }
-  return resolveUiWebExportBeforeAllTimeoutMs(env) + resolveUiWebMetroBeforeAllTimeoutMs(env);
+  return resolveUiWebExportBeforeAllTimeoutMs(env);
 }
 
 export async function startUiWeb(params: {
@@ -44,13 +41,5 @@ export async function startUiWeb(params: {
   if (resolveUiWebMode(params.env) === 'metro') {
     return await startUiWebMetro(params);
   }
-  try {
-    return await startUiWebExport(params);
-  } catch (error) {
-    if (!resolveUiWebExportFallbackToMetro(params.env)) {
-      throw error;
-    }
-    console.warn('[ui-web] Expo export failed; falling back to Metro.', error);
-    return await startUiWebMetro(params);
-  }
+  return await startUiWebExport(params);
 }

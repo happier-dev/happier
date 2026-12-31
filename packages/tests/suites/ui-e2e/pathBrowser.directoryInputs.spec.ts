@@ -202,7 +202,7 @@ test.describe('ui e2e: directory path browser reuse', () => {
 
     // Keep the web bootstrap timeout generous so slower machines do not fail the lane before the app is ready.
     test.beforeAll(async () => {
-        test.setTimeout(900_000);
+        test.setTimeout(resolveUiWebBeforeAllTimeoutMs(process.env));
         await mkdir(cliHomeDir, { recursive: true });
 
         const uiWebEnv = {
@@ -210,15 +210,12 @@ test.describe('ui e2e: directory path browser reuse', () => {
         EXPO_PUBLIC_DEBUG: '1',
         EXPO_PUBLIC_HAPPY_SERVER_URL: server?.baseUrl ?? '',
         EXPO_PUBLIC_HAPPY_STORAGE_SCOPE: `e2e-${run.runId}`,
-        HAPPIER_E2E_UI_WEB_EXPORT_NAMESPACE: `path-browser-directory-inputs-${run.runId}`,
         HAPPIER_E2E_EXPO_CLEAR: '1',
-        HAPPIER_E2E_UI_WEB_EXPORT_TIMEOUT_MS: '900000',
         HAPPIER_E2E_UI_WEB_SCRIPT_FETCH_TIMEOUT_MS: process.env.HAPPIER_E2E_UI_WEB_SCRIPT_FETCH_TIMEOUT_MS ?? '480000',
         // This suite exercises the shared path-browser contract; the Metro dev server adds
         // unnecessary startup cost and flake here, while the exported web bundle still proves
             // the same user-facing behavior.
             HAPPIER_E2E_UI_WEB_MODE: 'export',
-            HAPPIER_E2E_UI_WEB_EXPORT_FALLBACK_TO_METRO: '0',
         };
         test.setTimeout(resolveUiWebBeforeAllTimeoutMs(uiWebEnv));
 

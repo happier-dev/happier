@@ -15,11 +15,6 @@ import { buildUiWebExportCacheKey, resolveUiWebExportMode } from './uiWebExportC
 import { redactHarnessLogText } from './harnessLogRedaction';
 import { type TestProcessLease, withTestProcessLease } from './testProcessLease';
 import {
-  createUiWebExportStartupStallGuard,
-  isUiWebExportMetroCacheCorruptionError,
-	  stderrHasUiWebExportMetroCacheCorruption,
-	} from './createUiWebExportStartupStallGuard';
-import {
   ensureUiWebWorkspacePrebuild,
   isUiWebWorkspacePrebuildSharedCliDistBuildLockActiveError,
 } from './uiWebWorkspacePrebuild';
@@ -151,6 +146,11 @@ async function removePathWithRetries(
       await sleep(intervalMs);
     }
   }
+}
+
+function hasMetroCacheCorruption(stderrText: string): boolean {
+  return stderrText.includes('Error while reading cache, falling back to a full crawl:')
+    && stderrText.includes('Unable to deserialize cloned data');
 }
 
 function isTransientUiWebExportMetroCleanupError(error: unknown): boolean {
@@ -316,17 +316,13 @@ async function withUiWebExportLock<T>(
 }
 
 export function resolveUiWebExportBuildTimeoutMs(env: NodeJS.ProcessEnv): number {
-  return readPositiveEnvInt(env.HAPPIER_E2E_UI_WEB_EXPORT_TIMEOUT_MS, 480_000);
+  return readPositiveEnvInt(env.HAPPIER_E2E_UI_WEB_EXPORT_TIMEOUT_MS, 1_080_000);
 }
 
 export function resolveUiWebExportHardTimeoutMs(env: NodeJS.ProcessEnv): number | null {
   const raw = String(env.HAPPIER_E2E_UI_WEB_EXPORT_HARD_TIMEOUT_MS ?? '').trim();
   if (!raw) return null;
   return readPositiveEnvInt(env.HAPPIER_E2E_UI_WEB_EXPORT_HARD_TIMEOUT_MS, 0);
-}
-
-export function resolveUiWebExportAbortSettleTimeoutMs(env: NodeJS.ProcessEnv): number {
-  return readPositiveEnvInt(env.HAPPIER_E2E_UI_WEB_EXPORT_ABORT_SETTLE_TIMEOUT_MS, 500);
 }
 
 export function resolveUiWebExportLockTimeoutMs(env: NodeJS.ProcessEnv): number {
@@ -406,40 +402,6 @@ function resolveUiWebExportSourceMapsMode(env: NodeJS.ProcessEnv): string | null
   if (!raw) return null;
   if (raw === 'true' || raw === 'false' || raw === 'inline' || raw === 'external') return raw;
   return null;
-}
-
-function shouldBoundUiWebExportAbortDrain(error: unknown): boolean {
-  const message = error instanceof Error ? error.message : String(error);
-  return message.includes('expo export startup stalled after');
-}
-
-async function waitForUiWebExportRunPromiseAfterAbort(params: {
-  runPromise: Promise<void>;
-  error: unknown;
-  env: NodeJS.ProcessEnv;
-  stagingDir: string;
-}): Promise<void> {
-  if (!shouldBoundUiWebExportAbortDrain(params.error)) {
-    await params.runPromise.catch(() => {});
-    return;
-  }
-
-  let settled = false;
-  await Promise.race([
-    params.runPromise.then(
-      () => {
-        settled = true;
-      },
-      () => {
-        settled = true;
-      },
-    ),
-    sleep(resolveUiWebExportAbortSettleTimeoutMs(params.env)),
-  ]);
-
-  if (!settled) {
-    await terminateOrphanedUiWebExportOwnerProcesses(params.stagingDir).catch(() => {});
-  }
 }
 
 function readPersistedUiWebExportCacheKey(cacheKeyPath: string): string | null {
@@ -552,12 +514,6 @@ async function classifyUiWebExportFailure(params: {
 
   if (message.includes('shared CLI dist build lock is active:')) {
     return 'shared_cli_dist_build_lock_active';
-  }
-
-  if (message.includes('expo export startup stalled after')) {
-    return metroStarted
-      ? 'startup_stalled_after_metro_startup_no_staging_progress'
-      : 'startup_stalled_before_metro_startup';
   }
 
   if (!message.includes('expo export timed out after')) {
@@ -772,18 +728,9 @@ async function prepareUiWebExport(
           const buildHardTimeoutMs = resolveUiWebExportHardTimeoutMs(params.env) ?? buildTimeoutMs;
           let buildTimeoutTimer: ReturnType<typeof setTimeout> | null = null;
           const abortController = new AbortController();
-          const startupStallGuard = createUiWebExportStartupStallGuard({
-            stdoutPath,
-            stderrPath,
-            stagingDir,
-            env: params.env,
-            abortController,
-          });
-          let timedOut = false;
           const buildTimeoutError = new Error(`expo export timed out after ${buildHardTimeoutMs}ms`);
           const buildTimeoutPromise = new Promise<never>((_, reject) => {
             buildTimeoutTimer = setTimeout(() => {
-              timedOut = true;
               if (!abortController.signal.aborted) {
                 abortController.abort(buildTimeoutError);
               }
@@ -829,19 +776,11 @@ async function prepareUiWebExport(
           });
 
         try {
-          await Promise.race([runPromise, startupStallGuard.promise, buildTimeoutPromise]);
+          await Promise.race([runPromise, buildTimeoutPromise]);
           await runPromise;
         } catch (error) {
           if (!abortController.signal.aborted) {
             abortController.abort(error);
-          }
-          if (!timedOut && !isUiWebExportMetroCacheCorruptionError(error)) {
-            await waitForUiWebExportRunPromiseAfterAbort({
-              runPromise,
-              error,
-              env: params.env,
-              stagingDir,
-            });
           }
           throw error;
         } finally {
@@ -849,7 +788,6 @@ async function prepareUiWebExport(
             clearTimeout(buildTimeoutTimer);
             buildTimeoutTimer = null;
           }
-          startupStallGuard.stop();
         }
         };
 
@@ -857,7 +795,7 @@ async function prepareUiWebExport(
           await runExportBuildAttempt(false);
         } catch (error) {
           const stderrTail = await readFile(stderrPath, 'utf8').catch(() => '');
-          if (!clearCache && stderrHasUiWebExportMetroCacheCorruption(stderrTail)) {
+          if (!clearCache && hasMetroCacheCorruption(stderrTail)) {
             clearCache = true;
             await removePathWithRetries(stagingDir).catch(() => {});
             await writeFile(stdoutPath, '', 'utf8').catch(() => {});

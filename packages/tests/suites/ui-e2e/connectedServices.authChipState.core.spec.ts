@@ -4,7 +4,7 @@ import { join, resolve } from 'node:path';
 
 import { startTestDaemon, type StartedDaemon } from '../../src/testkit/daemon/daemon';
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
-import { startUiWeb, type StartedUiWeb } from '../../src/testkit/process/uiWeb';
+import { resolveUiWebBeforeAllTimeoutMs, startUiWeb, type StartedUiWeb } from '../../src/testkit/process/uiWeb';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { acknowledgeTerminalConnectSuccessIfPresent } from '../../src/testkit/uiE2e/acknowledgeTerminalConnectSuccessIfPresent';
 import { approveTerminalConnect } from '../../src/testkit/uiE2e/approveTerminalConnect';
@@ -33,7 +33,7 @@ test.describe('ui e2e: connected-services auth chip state', () => {
   let daemon: StartedDaemon | null = null;
 
   test.beforeAll(async () => {
-    test.setTimeout(900_000);
+    test.setTimeout(resolveUiWebBeforeAllTimeoutMs(process.env));
     await mkdir(cliHomeDir, { recursive: true });
 
     server = await startServerLight({

@@ -11,7 +11,7 @@ import { seedCliAuthForTestAccount } from '../../src/testkit/cliAuth';
 import { fetchJson } from '../../src/testkit/http';
 import { repoRootDir } from '../../src/testkit/paths';
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
-import { startUiWeb, type StartedUiWeb } from '../../src/testkit/process/uiWeb';
+import { resolveUiWebBeforeAllTimeoutMs, startUiWeb, type StartedUiWeb } from '../../src/testkit/process/uiWeb';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { buildAuthBootstrapStorageSnapshot } from '../../src/testkit/uiE2e/buildAuthBootstrapStorageSnapshot';
 import { installAuthBootstrapStorageSnapshot } from '../../src/testkit/uiE2e/readLegacyAuthSecretFromLocalStorage';
@@ -34,7 +34,7 @@ test.describe('Project Open recovery and native Form authoring', () => {
   let baseUrl: string;
 
   test.beforeAll(async () => {
-    test.setTimeout(1_800_000);
+    test.setTimeout(resolveUiWebBeforeAllTimeoutMs(process.env));
     const sourceOptions = [process.env.NODE_OPTIONS, '--import',
       pathToFileURL(resolve(repoRootDir(), 'packages/cli-common/registerSourceRuntime.mjs')).href].filter(Boolean).join(' ');
     server = await startServerLight({ testDir: join(suiteDir, 'server'), dbProvider: 'postgres', extraEnv: {
