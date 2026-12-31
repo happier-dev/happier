@@ -12,9 +12,11 @@ import { EditorialFeaturePage } from './components/EditorialFeaturePage';
 
 import actionsData from './data/actions.js';
 import agentSwarmsData from './data/agent-swarms.js';
+import orchestrationData from './data/orchestration.js';
 import agentCommunicationData from './data/agent-communication.js';
 import agentsData from './data/agents.js';
 import appTestingData from './data/app-testing.js';
+import appMapData from './data/app-map.js';
 import artifactsData from './data/artifacts.js';
 import boardsData from './data/boards.js';
 import botsData from './data/bots.js';
@@ -108,6 +110,15 @@ const NEW_FEATURES: FeatureMeta[] = [
         ogDescription:
             'Start from one job, reuse nested crews, mix Claude Code, Codex and more in one tree, answer the big questions and stop one branch without the rest.',
         data: agentSwarmsData,
+    },
+    {
+        slug: 'orchestration',
+        title: 'Orchestration: one agent or hundreds, well led | Happier',
+        description:
+            'Happier decides how many agents a job needs, who does what and when to stop. See why, what studies say for and against it, and change every part.',
+        ogTitle: 'How many agents does it take?',
+        ogDescription: 'How Happier runs a big job when you change nothing, what speaks for and against it, and everything you can change.',
+        data: orchestrationData,
     },
     {
         slug: 'agent-communication',
@@ -397,6 +408,15 @@ const NEW_FEATURES: FeatureMeta[] = [
         ogDescription:
             'Live app checks with recordings, tests that replay without AI, suites on pull requests, in CI or on a schedule, and before and after comparisons.',
         data: appTestingData,
+    },
+    {
+        slug: 'app-map',
+        title: 'App map — see what your app can do, and test it | Happier',
+        description:
+            'An agent draws a map of your app: every feature with a picture, the way in and its tests. See what nobody tests, and what to try when something changes.',
+        ogTitle: 'See what your app can do. And what nobody tests.',
+        ogDescription: 'Every feature of your app as a picture of its real screen, with the way in, how you know that it works, and the tests that look after it.',
+        data: appMapData,
     },
     {
         slug: 'shared-access',

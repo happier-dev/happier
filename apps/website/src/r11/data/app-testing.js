@@ -1,6 +1,7 @@
 // App testing (/features/app-testing): an agent uses your app the way a person does while you watch or take over; what it did
 // becomes a test that runs again without AI, on a pull request, in CI or on a schedule. Every picture is a frame of the one
 // approved design (.happier/design-lab/qa-1216), with its example app Ledger and the change "Add saved filters".
+// #app-map leads to /features/app-map (PROPOSAL-APP-MAP.md) with a mosquito of its own.
 // #simulators: the devices.simulator.* Actions and the App's own device tools (simulatorDeviceToolsTranslations.ts); a push is iPhone only.
 // #scenarios, #carry-on and #nobody-there tell where a test comes from and what happens to it afterwards: Say what should work, From a QA run and Record it
 // yourself (qhome-menu), Record from here (qtest-record), Save all as tests (qsave-all), and the four starts of a suite (plan units U3 and U6).
@@ -10,6 +11,7 @@ import { facts } from '../scenes/markup.js';
 import * as chairs from '../scenes/app-testing/chairs.js';
 import * as crime from '../scenes/app-testing/crime.js';
 import * as door from '../scenes/app-testing/door.js';
+import * as hum from '../scenes/app-testing/hum.js';
 import * as record from '../scenes/app-testing/record.js';
 import * as rounds from '../scenes/app-testing/rounds.js';
 import * as slate from '../scenes/app-testing/slate.js';
@@ -140,6 +142,18 @@ export default {
         ['Only what the change touches', 'On a pull request it can run just the tests that cover the changed files.'],
         ['It stops where it is wrong', 'A test doesn’t guess its way around. It stops at that step and shows what it expected and what it found.'],
         ['An agent, only where you want one', 'A step such as “does this look right?” can stay with an agent. All the others run without one.'],
+      ]),
+    },
+
+    {
+      type: 'custom',
+      id: 'app-map',
+      title: 'What does nobody test?<br>Look at the&nbsp;map.',
+      lede: 'A list of tests tells you about everything somebody thought of. The app map shows what your app can do, feature by feature, and which of them nobody looks&nbsp;after.',
+      ...scene(hum, [
+        ['An agent draws it', 'It goes through your app and suggests a picture, a name and the way in for each feature. You put it right.'],
+        ['“No test linked yet”', 'It stands under the picture, first in its group. Press Make a test, and it’s gone.'],
+        ['It knows what to try', 'When something changes, an agent picks the features that could notice, and says why. <a href="/features/app-map">See the app map</a>'],
       ]),
     },
 

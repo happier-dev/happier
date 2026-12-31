@@ -19,6 +19,7 @@ const A = 'lanes/features-a-people-agents.md', B = 'lanes/features-b-machines-in
 const PAGES = {
   agents:              { palette: 'aurora', sky: 'warm', brief: 'r9 page-data.js chapter "together"', related: ['sessions', 'bots', 'workflows'] },
   'agent-swarms':      { palette: 'indigo', sky: 'dawn', brief: 'Swarms and crews (.project/plans/2026-12-20-goal-directed-work COORDINATION.md, 2026-12-11-presets-and-crews)', related: ['agents', 'software-factory', 'decisions'] },
+  'orchestration':     { palette: 'glacier', sky: 'dawn', brief: 'Orchestration (.project/plans/2026-12-27-agents-at-work CONTRACT section 3, 01, 07, 16)', related: ['agent-swarms', 'agent-communication', 'workflows'] },
   'agent-communication': { palette: 'daybreak', sky: 'blue', brief: 'Agents that ask (.project/plans/2026-12-27-agents-at-work/01, 02 U6h, 09)', related: ['agent-swarms', 'decisions', 'discussions'] },
   sessions:            { palette: 'glacier', sky: 'warm', brief: 'R11 Sessions', related: ['agents', 'actions', 'boards'] },
   decisions:           { palette: 'orchid', sky: 'dawn', brief: 'Decisions and Inbox (.project/plans/2026-12-24-decisions-inbox)', related: ['sessions', 'actions', 'mobile'] },
@@ -60,6 +61,7 @@ const PAGES = {
   profiles:            { palette: 'sand', sky: 'warm', brief: 'R11 Public Profiles', related: ['usage', 'boards', 'teams'] },
   deployments:         { palette: 'sand', sky: 'ember', brief: `${C} § 1 (+ § 3 App installation)`, related: ['servers', 'databases', 'monitoring'] },
   'app-testing':       { palette: 'aurora', sky: 'blue', brief: 'Application QA (.project/plans/2026-12-20-application-qa)', related: ['reviews', 'browser', 'workflows'] },
+  'app-map':           { palette: 'sand', sky: 'dawn', brief: 'What your app can do (.project/plans/2026-12-20-application-qa/PROPOSAL-APP-MAP.md)', related: ['app-testing', 'reviews', 'browser'] },
   servers:             { palette: 'moss', sky: 'blue', brief: `${C} § 2 + ${B} § 3`, related: ['machines', 'deployments', 'monitoring'] },
   databases:           { palette: 'lagoon', sky: 'calm', brief: `${C} § 4`, related: ['deployments', 'monitoring', 'secrets'] },
   monitoring:          { palette: 'daybreak', sky: 'ember', brief: `${C} § 5`, related: ['issues', 'telemetry', 'servers'] },

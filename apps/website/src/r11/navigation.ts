@@ -107,6 +107,7 @@ export const FEATURE_GROUPS: FeatureGroup[] = [
         items: [
             { slug: 'agents', href: '/features/agents', icon: 'agent', label: 'Agents and subagents', hint: '40+ coding agents, and their helpers' },
             { slug: 'agent-swarms', href: '/features/agent-swarms', icon: 'subagents', label: 'Agent swarms', hint: 'A lead, crews below it, one report back' },
+            { slug: 'orchestration', href: '/features/orchestration', icon: 'sliders', label: 'Orchestration', hint: 'How many, who does what, when to stop' },
             { slug: 'agent-communication', href: '/features/agent-communication', icon: 'chat', label: 'Agents that ask', hint: 'Each other first, then their lead, then you' },
             { slug: 'goals', href: '/features/goals', icon: 'target', label: 'Goals and experiments', hint: 'Twice as fast? Let agents hill climb' },
             { slug: 'tasks', href: '/features/tasks', icon: 'plan', label: 'Plans and tasks', hint: 'A hundred tasks on one page' },
@@ -186,6 +187,7 @@ export const FEATURE_GROUPS: FeatureGroup[] = [
             { slug: 'feature-flags', href: '/features/feature-flags', icon: 'sliders', label: 'Live changes & flags', hint: 'Change the page without a release' },
             { slug: 'built-as-designed', href: '/features/built-as-designed', icon: 'image', label: 'Built as designed', hint: 'It looks like what you drew' },
             { slug: 'app-testing', href: '/features/app-testing', icon: 'check', label: 'App testing', hint: 'An agent tries it, then it’s a test' },
+            { slug: 'app-map', href: '/features/app-map', icon: 'target', label: 'App map', hint: 'What your app can do, and what nobody tests' },
             { slug: 'ci-releases', href: '/features/ci-releases', icon: 'repeat', label: 'CI and releases', hint: 'GitHub Actions runs, logs & release notes' },
             { slug: 'ab-testing', href: '/features/ab-testing', icon: 'flask', label: 'A/B testing', hint: 'Let your visitors decide' },
             { slug: 'servers', href: '/features/servers', icon: 'server', label: 'Servers', hint: 'Provision & harden your own VPS' },
