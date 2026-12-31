@@ -99,7 +99,7 @@ it('returns existing Session ports while a one-off read refreshes a newly listen
         void firstGet.then(answer => { getAnswer = answer; });
         await vi.advanceTimersByTimeAsync(0);
         expect(getAnswer?.row?.ref).toBe(ref);
-        expect(getAnswer?.row?.ports).toBeUndefined();
+        expect(getAnswer?.row).not.toHaveProperty('ports');
         releaseProbe();
         await vi.advanceTimersByTimeAsync(0);
         const nextAnswer = await view.list(request, requester);
