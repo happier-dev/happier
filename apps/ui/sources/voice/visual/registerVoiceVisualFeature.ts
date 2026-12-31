@@ -731,7 +731,7 @@ export async function registerVoiceVisualFeature(
     let browserWatchSpoken = false;
     const browserWatch = registered.createVoiceWatch(state => {
         browserWatchState = state;
-        if (state.status === 'stopped' || state.status === 'watching') retireBrowserReports();
+        if (state.status === 'stopped') retireBrowserReports();
         const selection = watchedBrowser;
         if (state.status === 'watching' && selection) {
             browserReportSignal = mergeAbortSignals([browserReports.signal, selection.signal]).signal;
@@ -754,6 +754,9 @@ export async function registerVoiceVisualFeature(
             textWatch?.armed('tool_cancelled');
             return;
         }
+        retireBrowserReports();
+        browserWatchState = null;
+        browserWatchSpoken = false;
         watchedBrowser = selection;
         const dispatch = bindMountedBrowserTools(selection, execute, {
             observedNavigationGeneration: selection.target.navigationGeneration,
@@ -791,29 +794,11 @@ export async function registerVoiceVisualFeature(
             }
             return { status: 'unavailable', code: 'browser_condition_unavailable' };
         };
-        let armingStarted = false;
-        browserWatch.start(registered.createBrowserWatchSource(selection, async (_held, signal) => {
-            if (!textWatch || baseline) return wait(signal);
-            armingStarted = true;
-            const finishArming = (code: string | null) => {
-                signal.removeEventListener('abort', cancelArming);
-                textWatch.armed(code);
-            };
-            const cancelArming = () => finishArming(
-                selection.signal.aborted && typeof selection.signal.reason === 'string' ? selection.signal.reason : 'tool_cancelled',
-            );
-            signal.addEventListener('abort', cancelArming, { once: true });
-            try {
-                // Acknowledging before this read would absorb a subsequent edit into the baseline.
-                const result = await wait(signal, () => finishArming(null));
-                if (result.status === 'unavailable') finishArming(result.code);
-                return result;
-            } catch (error) {
-                finishArming('browser_condition_unavailable');
-                throw error;
-            }
-        }, textWatch?.continuing));
-        if (!armingStarted) textWatch?.armed('tool_cancelled');
+        browserWatch.start(registered.createBrowserWatchSource(selection,
+            (_held, signal, observing) => wait(signal, observing), textWatch?.continuing), textWatch?.armed);
+        if (browserWatchState === null) {
+            for (const listener of browserWatchListeners) listener();
+        }
     }
     const regionWatchListeners = new Set<() => void>();
     let watchedRegion: {
@@ -972,11 +957,11 @@ export async function registerVoiceVisualFeature(
                 const label = about?.runTitle ?? (about?.address ? voiceHooks.readSessionName(about.address, 'requested') : undefined);
                 watches.push({ id, kind: session ? 'session' : 'run', ...(label ? { label } : {}) });
             }
-            if (watchedBrowser && mounted.browserWatch.isActive(watchedBrowser)) {
+            if (browserWatchState && watchedBrowser && mounted.browserWatch.isActive(watchedBrowser)) {
                 const label = resolveSharedBrowserViewName(readSharedBrowserView(watchedBrowser));
                 watches.push({ id: 'browser', kind: 'browser', label });
             }
-            if (watchedRegion && regionWatch.isActive()) {
+            if (regionWatchState && watchedRegion && regionWatch.isActive()) {
                 watches.push({ id: 'marked_region', kind: watchedRegion.area });
             }
             return watches;

@@ -163,7 +163,7 @@ export function useVoiceBriefRequest(onClose?: () => void): {
             || (!retryAvailable && !(owner.delivery === 'refused' && owner.voice.canStop)))) {
             return { ok: false, errorCode: 'voice_brief_not_retryable' };
         }
-        if (operation === 'request' && pending.current) return voiceBriefOperationResult(deliverWhenConnected() ?? 'waiting');
+        if (pending.current) return voiceBriefOperationResult(deliverWhenConnected() ?? 'waiting');
         const request = { attemptId: getVoiceSessionAttemptId(), scope: operation === 'retry' ? owner.scope : requestedScope,
             accountLifetime: captureActiveServerAccountScopeCurrentness() };
         pending.current = request;

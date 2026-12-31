@@ -402,7 +402,7 @@ export type VoiceVisualFeatureModule = Readonly<{
     ): VoiceVisualComputerWatchSource | null;
     createBrowserWatchSource(
         selection: VoiceVisualSelection,
-        waitForCondition: (selection: VoiceVisualSelection, signal: AbortSignal) => Promise<VoiceVisualBrowserCondition>,
+        waitForCondition: (selection: VoiceVisualSelection, signal: AbortSignal, observing: () => void) => Promise<VoiceVisualBrowserCondition>,
         continueOnChange?: boolean,
     ): VoiceVisualWatchSource<'browser'>;
     showDesktopGuidance(invoke: DesktopOverlayInvoke, source: VoiceVisualGuidanceSource, presentation: VoiceVisualOverlayPresentation):

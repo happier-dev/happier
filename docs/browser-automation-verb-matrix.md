@@ -322,7 +322,8 @@ Use a locator-free `url` expectation to check the redacted page URL. Text and UR
 `contains` and `equals`. With a caller deadline, the check waits for a match and returns the
 last observation if the deadline expires. Without a timeout, it reads the page once.
 With a `text_changed` condition, the page compares the selected element's current text revision
-with `since` and returns the new text and revision. Omit `since` to read the baseline. The Action
+with `since` and returns the new text and revision. If the selected element is missing during this
+comparison, the Action returns `selector_not_found`. Omit `since` to read the baseline. The Action
 redacts the returned text and passes the revision through. Voice reports changes in the redacted text.
 
 Diagnostic scalar results and property expansion preserve full supported values. Object previews

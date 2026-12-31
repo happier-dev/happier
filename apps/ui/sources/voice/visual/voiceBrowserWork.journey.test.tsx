@@ -961,7 +961,20 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
         expect(draft.heard).toEqual([]);
     }, 20_000);
 
-    it('names a Browser tab Watch before its first text and stops only the named Watch', async () => {
+    it('reports the Browser Watch failure on the first read', async () => {
+        storage.setState({ settingsScope: storage.getState().profileScope });
+        expect(draft.shareAgain('see')).toBe(true);
+        document.body.insertAdjacentHTML('beforeend', '<output class="boxes">12</output><output class="boxes">23</output>');
+        const selection = draft.feature.readVoiceVisualSelection(getVoiceSessionAttemptId())!;
+        await draft.tool('startVoiceWatch', { target: { kind: 'browser', locator: '.boxes' } });
+        expect(draft.feature.browserWatch.read(selection)).toMatchObject({ status: 'unavailable', code: 'selector_ambiguous' });
+        await vi.waitFor(() => expect(draft.heard).toContainEqual({
+            text: expect.stringContaining(t('errors.browserSelectorAmbiguous')), continues: false,
+        }));
+        expect(draft.feature.readWatches()).toEqual([]);
+    });
+
+    it('lists a Browser tab Watch after its first text and stops only the named Watch', async () => {
         storage.setState({ settingsScope: storage.getState().profileScope });
         expect(draft.shareAgain('see')).toBe(true);
         const build = createDeferred<{ status: 'finished'; runStatus: 'succeeded' }>();
@@ -970,11 +983,12 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
         const selection = draft.feature.readVoiceVisualSelection(getVoiceSessionAttemptId())!;
         const starting = start();
         await vi.waitFor(() => expect(draft.feature.browserWatch.isActive(selection)).toBe(true));
-        const watchesBeforeText = draft.feature.readWatches();
+        expect(draft.feature.browserWatch.read(selection)).toBeNull();
+        expect(draft.feature.readWatches()).toEqual([{ id: 'build', kind: 'run' }]);
         document.body.insertAdjacentHTML('beforeend', '<output id="boxes">12</output>');
         const boxes = document.querySelector('#boxes')!;
         expect((await starting).output).toMatchObject({ status: 'completed' });
-        expect(watchesBeforeText).toEqual([{ id: 'build', kind: 'run' }, { id: 'browser', kind: 'browser', label: 'Mail' }]);
+        expect(draft.feature.readWatches()).toEqual([{ id: 'build', kind: 'run' }, { id: 'browser', kind: 'browser', label: 'Mail' }]);
         boxes.textContent = '23';
         await vi.waitFor(() => expect(draft.announcements).toContain(t('voicePresence.browser.textChanged', { text: '23' })));
 

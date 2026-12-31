@@ -39,7 +39,7 @@ import { storage } from '@/sync/domains/state/storage';
 import { t } from '@/text';
 import { createElement } from 'react';
 import { act } from 'react-test-renderer';
-import { getVoiceSessionSnapshot } from '@/voice/session/voiceSessionStore';
+import { getVoiceSessionAttemptId, getVoiceSessionSnapshot } from '@/voice/session/voiceSessionStore';
 import { openHostedVoiceCall, settleHostedVoiceEvents } from './hostedVoiceCall.testkit';
 import type { VoiceVisualFeatureRegistration } from './registerVoiceVisualFeature';
 
@@ -218,6 +218,7 @@ describe('shared Browser work in a Hosted call', () => {
                     })]);
                     await settleHostedVoiceEvents();
                     expect(outputs()).toBe(answered);
+                    expect(feature?.available && feature.readWatches()).toEqual([]);
                 } finally {
                     release.resolve();
                 }
@@ -229,6 +230,27 @@ describe('shared Browser work in a Hosted call', () => {
                     firstReport, replyFailure, t('voicePresence.browser.textChanged', { text: '8 crates' }),
                 ]));
                 await call.playForcedWords();
+
+                for (const [locator, disappear] of [
+                    ['#boxes', () => boxes.remove()],
+                    ['text=5 crates', () => { crates.textContent = '6 crates'; }],
+                ] as const) {
+                    crates.textContent = '5 crates';
+                    expect(await watch(locator, locator)).toMatchObject({ status: 'completed' });
+                    confirm('disappearance_' + locator);
+                    const endedReports = () => call.spokenTexts()
+                        .filter(words => words.includes(t('voicePresence.browser.watchUnavailable')));
+                    const before = endedReports().length;
+                    disappear();
+                    const selection = feature?.readVoiceVisualSelection(getVoiceSessionAttemptId());
+                    if (!selection || !feature?.available) throw new Error('Expected the shared Browser');
+                    await vi.waitFor(() => expect(feature.browserWatch.read(selection)).toMatchObject({
+                        status: 'unavailable', code: 'selector_not_found',
+                    }));
+                    await vi.waitFor(() => expect(endedReports()).toHaveLength(before + 1));
+                    confirm('disappearance_reported_' + locator);
+                    expect(feature.browserWatch.isActive(selection)).toBe(false);
+                }
             }, true);
         } finally {
             boxes.remove();

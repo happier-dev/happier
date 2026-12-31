@@ -136,7 +136,7 @@ export function createComputerRegionWatchSource(
 function createConditionWatchSource<K extends 'run' | 'browser'>(
     kind: K,
     signal: AbortSignal,
-    wait: (operation: AbortSignal) => Promise<VoiceWatchEvent<K>>,
+    wait: (operation: AbortSignal, observing: () => void) => Promise<VoiceWatchEvent<K>>,
     unavailableCode: string,
     continueOnChange = false,
 ): WatchSource<K> {
@@ -147,7 +147,7 @@ function createConditionWatchSource<K extends 'run' | 'browser'>(
         subscribe(receive, operation) {
             const observe = async () => {
                 while (!operation.aborted) {
-                    const event = await wait(operation);
+                    const event = await wait(operation, () => receive({ status: 'observing' }));
                     receive(event);
                     if (!continueOnChange || event.status !== 'changed') return;
                 }
@@ -171,10 +171,10 @@ export function createRunWatchSource(
 /** Start the reviewed condition on the selected document using the existing Browser wait. */
 export function createBrowserWatchSource(
     selection: VoiceVisualSelection,
-    waitForCondition: (selection: VoiceVisualSelection, signal: AbortSignal) => Promise<BrowserConditionResult>,
+    waitForCondition: (selection: VoiceVisualSelection, signal: AbortSignal, observing: () => void) => Promise<BrowserConditionResult>,
     continueOnChange = false,
 ): WatchSource<'browser'> {
-    return createConditionWatchSource('browser', selection.signal, operation => waitForCondition(selection, operation),
+    return createConditionWatchSource('browser', selection.signal, (operation, observing) => waitForCondition(selection, operation, observing),
         'browser_condition_unavailable', continueOnChange);
 }
 
@@ -244,13 +244,13 @@ export function createVoiceWatch(attempt: AbortSignal) {
             attempt.addEventListener('abort', retireAttempt, { once: true });
             source.signal.addEventListener('abort', retireSource, { once: true });
             surface?.addEventListener('abort', unmount, { once: true });
-            if (kind !== 'region') watching();
+            if (kind !== 'region' && !ready) watching();
             if (operation.signal.aborted) return;
             try {
                 release = source.subscribe(event => {
                     if (operation.signal.aborted) return;
                     if (event.status === 'observing') {
-                        if (kind === 'region') watching();
+                        if (kind === 'region' || ready) watching();
                         return;
                     }
                     if (event.status === 'changed' && source.continueOnChange) publish({ kind, ...event });

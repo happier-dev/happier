@@ -881,7 +881,9 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
             } else {
               if (query.deadlineMs !== undefined && Date.now() >= query.deadlineMs) return browserCdpOperationFailure(query);
               const match = value === true ? { present: true } : record(value);
-              if (match?.errorCode === 'selector_ambiguous') return { ok: false, errorCode: 'selector_ambiguous' };
+              if (match?.errorCode === 'selector_ambiguous' || match?.errorCode === 'selector_not_found') {
+                return { ok: false, errorCode: match.errorCode };
+              }
               if (match) return { ok: true, data: match };
             }
             // Direct seam callers have no containing action; they can only request a single probe.

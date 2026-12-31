@@ -11,10 +11,16 @@ function readWaitMatch(
     readVisibility: (element: Element) => string;
   },
   condition: BrowserWaitCondition | undefined,
-): { present: true } | { text: string; revision: number } | { errorCode: 'selector_ambiguous' } | null {
+): { present: true } | { text: string; revision: number } | { errorCode: 'selector_ambiguous' | 'selector_not_found' } | null {
   if (!condition) return page.elements.length > 0 ? { present: true } : null;
   const target = page.resolveTarget(page.elements, page.readVisibility, 'rendered', page.locator ?? undefined);
-  if ('errorCode' in target) return target.errorCode === 'selector_ambiguous' ? { errorCode: target.errorCode } : null;
+  if ('errorCode' in target) {
+    const { errorCode } = target;
+    if (errorCode === 'selector_ambiguous' || (errorCode === 'selector_not_found' && condition.since !== undefined)) {
+      return { errorCode };
+    }
+    return null;
+  }
   const { element } = target;
   const text = 'innerText' in element && typeof element.innerText === 'string'
     ? element.innerText
