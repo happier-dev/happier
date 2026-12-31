@@ -113,6 +113,7 @@ import {
 } from '@/sync/api/capabilities/serverFeaturesClient';
 import { AcpCatalogRecordV1Schema } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { PENDING_INPUT_PROTOCOL_VERSION_V5 } from '@happier-dev/protocol/clientCompatibility/primitives';
+import { DEFAULT_SESSION_CAPABILITIES } from '@happier-dev/protocol/features/payload/capabilities/sessionCapabilities';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { RpcError } from '@happier-dev/protocol/rpcErrors';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
@@ -988,7 +989,10 @@ describe('sync.sendMessage wake-after-send', () => {
             await storage.getState().activateSettingsScope(activeScope);
             storage.getState().activateSessionLocalStateScope(activeScope);
             const features = createRootLayoutFeaturesResponse({
-                capabilities: { session: { pendingInput: { protocolVersion: PENDING_INPUT_PROTOCOL_VERSION_V5 } } },
+                capabilities: { session: {
+                    ...DEFAULT_SESSION_CAPABILITIES,
+                    pendingInput: { protocolVersion: PENDING_INPUT_PROTOCOL_VERSION_V5 },
+                } },
             });
             primeServerFeaturesSnapshot({ serverId: applied.serverId, snapshot: { status: 'ready', features } });
             const enqueue = vi.fn((init?: RequestInit) => {
