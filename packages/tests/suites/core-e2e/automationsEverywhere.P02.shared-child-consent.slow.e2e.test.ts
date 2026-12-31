@@ -15,6 +15,7 @@ import { startTeamSetupFFixture, type TeamSetupFFixture } from '../../src/testki
 import { fetchSessionV2 } from '../../src/testkit/sessions';
 import { createIsolatedFakeClaudeControlShim, readFakeClaudeLogEvents } from '../../src/testkit/fakeClaude';
 import { waitFor } from '../../src/testkit/timing';
+import { startSessionMcpAgent } from '../../src/testkit/sessionMcpAgent';
 
 describe('AE.P02.F8 shared child consent (BUILT-H1)', () => {
   let fixture: TeamSetupFFixture | undefined;
@@ -47,7 +48,9 @@ describe('AE.P02.F8 shared child consent (BUILT-H1)', () => {
     const actorMachine = await active.enrollDaemon(actor, { env: {
       HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1', HAPPIER_CLAUDE_PATH: agent.executablePath,
     } });
-    const session = await active.assertKnownGoodSessionControl(actor, actorMachine);
+    const session = await startSessionMcpAgent({ testDir: join(testDir, 'session-mcp'),
+      directory: actorMachine.workspaceDir, daemonState: actorMachine.daemon.state,
+      executeAsPerson: (actionId, input) => actor.executeAsPerson(actionId, input) });
     const createdProfile = await author.executeAsPerson('actions.policy.set', { profileChange: { kind: 'create',
       profile: { name: 'Shared child review', actions: {} } } });
     expect(createdProfile.ok, JSON.stringify(createdProfile)).toBe(true);
@@ -104,11 +107,13 @@ describe('AE.P02.F8 shared child consent (BUILT-H1)', () => {
       if (!result.ok) throw new Error(result.errorCode);
       return WorkflowRunListResultV1Schema.parse(result.result).runs;
     };
-    const invoke = () => actor.execute('machines.command.run', {
+    const invoke = () => session.execute('machines.command.run', {
       command: process.platform === 'win32' ? 'echo shared-child-control' : 'printf shared-child-control',
-    }, { defaultSessionId: session.sessionId, presentUserConfirmation: { actionId: 'machines.command.run' },
-      externalActionTarget: { kind: 'machine', machineId: actorMachine.target.machineId,
-        project: { machineId: actorMachine.target.machineId, directory: actorMachine.workspaceDir } } });
+    });
+    const approveCommand = async (artifactId: string) => {
+      const result = await actor.executeAsPerson('approval.request.decide', { artifactId, decision: 'approve' });
+      if (!result.ok) throw new Error(`Command approval refused: ${result.errorCode}`);
+    };
     const first = await invoke();
     expect(first.ok, JSON.stringify(first)).toBe(true);
     if (!first.ok) throw new Error(first.errorCode);
@@ -117,6 +122,12 @@ describe('AE.P02.F8 shared child consent (BUILT-H1)', () => {
     expect(await actor.executeAsPerson('approval.request.decide', { artifactId: pending.artifactId, decision: 'approve',
       triggerConsent: { automationId: shared.set.automationId, triggerId: shared.triggerId, decision: 'allow' } }))
       .toMatchObject({ ok: true });
+    const afterAllow = await readApproval(pending.artifactId);
+    expect(afterAllow).toMatchObject({ status: 'open', automaticChecks: { phase: 'consent',
+      humanApprovalRequired: true, consents: [expect.objectContaining({ decision: 'allow' })], runs: [] } });
+    expect('automaticChecks' in afterAllow && afterAllow.automaticChecks?.humanDecision).toBeUndefined();
+    await approveCommand(pending.artifactId);
+    console.log('R36 shared-child command approved after Allow');
     await waitFor(async () => (await readApproval(pending.artifactId)).status === 'executed',
       { context: 'Allowed child check and original Action settle', failFast: true });
     const renamed = await author.executeAsPerson('workflow.definition.edit', { definitionId: child.definitionId,
@@ -133,7 +144,14 @@ describe('AE.P02.F8 shared child consent (BUILT-H1)', () => {
     if (!unchanged.ok) throw new Error(unchanged.errorCode);
     const checking = ActionApprovalRequestCreatedResultSchema.safeParse(unchanged.result);
     if (checking.success) {
-      expect(await readApproval(checking.data.artifactId)).not.toMatchObject({ automaticChecks: { phase: 'consent' } });
+      const afterRename = await readApproval(checking.data.artifactId);
+      if ('automaticChecks' in afterRename) {
+        expect(afterRename.automaticChecks?.consents.some(consent => consent.decision === 'pending')).not.toBe(true);
+      }
+      if (afterRename.status === 'open' && 'automaticChecks' in afterRename
+        && afterRename.automaticChecks?.humanApprovalRequired && !afterRename.automaticChecks.humanDecision) {
+        await approveCommand(checking.data.artifactId);
+      }
       await waitFor(async () => (await readApproval(checking.data.artifactId)).status === 'executed',
         { context: 'Renamed shared child reuses consent', failFast: true });
     } else expect(unchanged).toMatchObject({ result: { exitCode: 0 } });
