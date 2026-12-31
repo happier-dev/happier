@@ -548,7 +548,8 @@ async function startReview(request: ReviewRequest = {}) {
         const signature = config?.headers?.[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER];
         findingPrepares.push({ body, signature });
         if (!request.attachedEngine && !request.cancelReviewAt) return { status: 403, data: { error: 'review_comment_permission_denied' } };
-        expect(signature).toEqual(expect.any(String));
+        if (custodianAccountId === requesterId) expect(config?.headers?.Authorization).toBe(`Bearer ${token}`);
+        else expect(signature).toEqual(expect.any(String));
         const items = ReviewCommentMutationBatchRequestV1Schema.parse(body).items.map(item => {
           const prepare = ReviewCommentPrepareMutationRequestV1Schema.parse(item.input);
           const principal = ReviewCommentPrincipalHeaderV1Schema.parse(JSON.parse(
@@ -571,7 +572,8 @@ async function startReview(request: ReviewRequest = {}) {
         return { status: 200, data: { items } };
       }
       if (path === '/v1/reviews/comments/mutations/commitBatch' && (request.attachedEngine || request.cancelReviewAt)) {
-        expect(config?.headers?.[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]).toEqual(expect.any(String));
+        if (custodianAccountId === requesterId) expect(config?.headers?.Authorization).toBe(`Bearer ${token}`);
+        else expect(config?.headers?.[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]).toEqual(expect.any(String));
         const items = ReviewCommentMutationBatchRequestV1Schema.parse(body).items.map(item => {
           const commit = ReviewCommentCommitMutationRequestV1Schema.parse(item.input);
           const prepared = preparedFindings.get(commit.receipt);
@@ -875,7 +877,7 @@ async function startReview(request: ReviewRequest = {}) {
         readLiveWork: async () => ({ session: 'settled', input: 'settled' }),
       });
       onTestFinished(retire);
-      if (restrictedAttachedReview) relaySessionStart = packet => sessionRpc.handleRequest(packet, undefined, 'authenticated_home_socket');
+      relaySessionStart = packet => sessionRpc.handleRequest(packet, undefined, 'authenticated_home_socket');
     }
     const settleWorkflows: Array<() => Promise<void>> = [];
     let settledArtifactId: string | undefined;
@@ -924,8 +926,9 @@ async function startReview(request: ReviewRequest = {}) {
               const workflow = WorkflowRunStartRequestV1Schema.parse(invocation.input);
               const runId = workflow.runId!;
               reviewerWorkflow = workflow;
+              const existing = launched.includes(runId);
               launched.push(runId);
-              if (request.encrypted) settleWorkflows.push(async () => {
+              if (!existing && request.encrypted) settleWorkflows.push(async () => {
                 const reviewRound = ReviewRoundBindingV1Schema.parse(workflow.inputs?.reviewRound);
                 // Workflow persistence serializes the admitted authorization. Host-private Symbols
                 // cannot carry Review custody across the later consumer's reopen boundary.
@@ -954,7 +957,7 @@ async function startReview(request: ReviewRequest = {}) {
                 });
                 settledArtifactId = reviewRound.reviewId;
               });
-              return WorkflowRunStartResultV1Schema.parse({ admission: 'created', run: {
+              return WorkflowRunStartResultV1Schema.parse({ admission: existing ? 'existing' : 'created', run: {
                 id: runId, sourceArtifactId: null, ownerAccountId: requesterId, visibleTeamId: null,
                 origin: { kind: 'direct', originSessionId: sessionId }, state: 'running', revision: 1, machineId,
                 workflowCustodyState: 'pending', originDeliveryAckRevision: null, attentionSeenFailureAt: null,
@@ -1000,7 +1003,8 @@ async function startReview(request: ReviewRequest = {}) {
         kept.accountId === requesterId && keptSessionId === sessionId ? { stoppedByPerson: false,
           material: { mode: 'e2ee' as const, dataEncryptionKey: keptSessionKey.slice() },
           directory: cwd, readProjectWorkspace: async () => ({ rows: { workspaceRefs: [] }, resolution: { kind: 'none' as const } }) } : undefined } : {}),
-      executor: request.restricted || request.restrictedInstallation || request.encrypted ? createNativeExecutor() : createActionExecutor(createUnavailableActionTransportDeps()),
+      executor: request.restricted || request.restrictedInstallation || request.encrypted || nativeEngine && custodianAccountId === requesterId
+        ? createNativeExecutor() : createActionExecutor(createUnavailableActionTransportDeps()),
       prepareRequesterAccountContext: preparation => prepareInstalledRequesterAccountActionContext({ ...preparation,
         purpose: { kind: 'external_action' }, machineId, serverId: homeId, serverHttpBaseUrl: homeUrl,
         isRetainedCustodyCurrent: async () => !(request.hostStopped && beforeCut),
@@ -1019,32 +1023,38 @@ async function startReview(request: ReviewRequest = {}) {
       method: `${machineId}:${EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1}`,
       requestId, callerAuthority: 'present_user', authorization: ACTION_API_SERVER_ORIGIN, machineAdmission, params: dispatch,
     }, undefined, 'authenticated_home_socket');
-    const raw = request.cancelReviewAt && runRpc
-      ? await dispatchOnSocket(outerRequestId)
-      : await handlers.get(EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1)!(dispatch, { authorization: ACTION_API_SERVER_ORIGIN,
+    const dispatchReview = (requestId: string): Promise<unknown> => request.cancelReviewAt && runRpc
+      ? dispatchOnSocket(requestId)
+      : Promise.resolve(handlers.get(EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1)!(dispatch, { authorization: ACTION_API_SERVER_ORIGIN,
         ...(nativeEngine && (request.encrypted || request.restrictedInstallation)
           ? { signal: new AbortController().signal, machineAdmission } : {}),
-      });
+      }));
+    const openReply = (raw: unknown) => {
+      const result = parseExternalActionDaemonDispatchResult(raw);
+      const response = result?.kind === 'response' ? result.prepared.response : null;
+      return response?.v === 2 && material && envelope.v === 2 ? openExternalActionResponseV2({ envelope: response, request: envelope,
+        binding: { ...binding, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) },
+        material: invocationMaterial! })
+        : response?.v === 1 ? response.execution : raw;
+    };
+    const raw = await dispatchReview(outerRequestId);
     receiverStages.push('signed action returned');
     if (request.replayAfterLostReply) {
       // The first caller never saw its result. Resend the same Action envelope using a fresh transport ID.
       const [run] = executionRuns!.listPublic();
-      expect(run?.runId).toBeTypeOf('string');
       const [reviewId] = artifacts.keys();
-      const replay = parseExternalActionDaemonDispatchResult(await dispatchOnSocket(randomBytes(16).toString('hex')));
-      expect(replay).toMatchObject({ kind: 'response', prepared: { response: { v: 1, execution: { ok: true, result: {
-        reviewRound: { reviewId, roundOrdinal: 1 },
-        results: [{ ok: true, result: { runId: run!.runId } }],
-      } } } } });
+      const [workflowId] = launched;
+      expect(reviewId).toBeTypeOf('string');
+      expect(request.twoReviewers ? workflowId : run?.runId).toBeTypeOf('string');
+      const replay = openReply(await dispatchReview(randomBytes(16).toString('hex')));
       expect(artifacts.size).toBe(1);
-      expect(executionRuns!.listPublic().map(run => run.runId)).toEqual([run!.runId]);
+      if (request.twoReviewers) expect(new Set(launched)).toEqual(new Set([workflowId]));
+      else expect(executionRuns!.listPublic().map(run => run.runId)).toEqual([run!.runId]);
+      expect(replay).toMatchObject({ ok: true, result: { reviewRound: { reviewId, roundOrdinal: 1 },
+        ...(request.twoReviewers ? {} : { results: [{ ok: true, result: { runId: run!.runId } }] }),
+      } });
     }
-    const result = parseExternalActionDaemonDispatchResult(raw);
-    const response = result?.kind === 'response' ? result.prepared.response : null;
-    const execution = response?.v === 2 && material && envelope.v === 2 ? openExternalActionResponseV2({ envelope: response, request: envelope,
-      binding: { ...binding, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) },
-      material: invocationMaterial! })
-      : response?.v === 1 ? response.execution : raw;
+    const execution = openReply(raw);
     if (request.encrypted && artifacts.size && !request.cancelReviewAt) expect(execution, JSON.stringify(execution)).toMatchObject({ ok: true });
     for (const settle of settleWorkflows) await settle();
     if (request.encrypted && artifacts.size) {
@@ -1575,6 +1585,15 @@ describe('a Review with a model reviewer sent to the Machine that holds its Sess
   it('returns the same Review and Run when Start is replayed after its reply was lost', async () => {
     await startReview({ detachedEngine: true, installedAccountId: 'machine-custodian',
       cancelReviewAt: 'started', replayAfterLostReply: true });
+  });
+
+  it.each([undefined, 'machine-custodian'])('returns the same attached Review and Run after a lost reply (installed by %s)', async installedAccountId => {
+    await startReview({ attachedEngine: true, installedAccountId, replayAfterLostReply: true });
+  });
+
+  it('returns the same attached Review Workflow when Start is replayed after its reply was lost', async () => {
+    await startReview({ attachedEngine: true, installedAccountId: 'machine-custodian', encrypted: true,
+      restrictedInstallation: true, twoReviewers: true, replayAfterLostReply: true });
   });
 
   it('refuses to record a Review or start a Run if Home withdraws the right before start', async () => {

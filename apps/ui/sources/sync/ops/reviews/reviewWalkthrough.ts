@@ -93,20 +93,25 @@ export function isLostReviewEnginesRead(failure: ActionExecuteFailure | undefine
 }
 
 /**
- * Repeats a lost read once, when the reachability owner has a fresh answer from this Home. It rejects when the caller
- * or the Account leaves first; the reason and Retry on screen then stay.
+ * The reachability owner waits for a fresh answer from this Home between lost reads. A settled reply, the caller
+ * leaving, or the Account retiring ends the wait.
  */
-export async function readAgainWhenHomeAnswers<T>(scope: ServerAccountScope, signal: AbortSignal, read: () => Promise<T>): Promise<T> {
+export async function readAgainWhenHomeAnswers<T>(
+    scope: ServerAccountScope, signal: AbortSignal, read: (signal: AbortSignal) => Promise<T>, isLost: (result: T) => boolean,
+): Promise<T> {
     const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
     const account = await captureLazyActionAccountContext(scope.serverId, signal, undefined, scope);
-    let lost: Error | null = new ServerReachabilityOfflineError(SERVER_UNREACHABLE_ERROR_CODE);
+    let interrupted = true;
     try {
-        return await account.withReconnectableReadRequest(signal, async () => {
-            if (!lost) return await read();
-            // The read that brought us here is the interrupted one: the owner checks the Home before the next.
-            const interrupted = lost;
-            lost = null;
-            throw interrupted;
+        return await account.withReconnectableReadRequest(signal, async (_request, readSignal) => {
+            // The read that brought us here already failed, so wait before reading again.
+            if (interrupted) {
+                interrupted = false;
+                throw new ServerReachabilityOfflineError(SERVER_UNREACHABLE_ERROR_CODE);
+            }
+            const result = await read(readSignal);
+            if (isLost(result)) throw new ServerReachabilityOfflineError(SERVER_UNREACHABLE_ERROR_CODE);
+            return result;
         });
     } finally { account.dispose(); }
 }

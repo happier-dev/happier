@@ -1908,7 +1908,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
                             clearSessionDraftLaunchCurrentness({ scope: accountLifetime.scope,
                                 address: { kind: 'session', sessionId: props.sessionId }, userAttemptId: identity.correlationId });
                         }
-                        setIdentity(createDraftIdentity());
+                        if (props.sessionId !== null) setIdentity(createDraftIdentity());
                         setError(null);
                         setPhase('idle');
                     }}

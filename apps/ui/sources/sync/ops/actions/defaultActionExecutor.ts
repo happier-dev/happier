@@ -1852,6 +1852,7 @@ function deferActionPort<T>(create: () => T): () => T {
     const issued = await executeOriginalAccountMachineAction({ account: accountContext,
       actionId: args.actionId, input: relayInput, machineId,
       onLostRolloutResponse: resend => { resendRolloutRequest = resend; },
+      ...(reviewStart && args.context.executionRunSentRequest ? { sentRequest: args.context.executionRunSentRequest } : {}),
       ...(recovery ? { responseRecovery: recovery } : {}),
       requestId,
       actionCaller: context.actionCaller,

@@ -40,7 +40,7 @@ import { readExecutionRunStartRunCreation, withExecutionRunStartFailureDetails }
 import { REVIEW_IMPORT_ACTION_ID_V1, REVIEW_PUBLICATION_PREVIEW_ACTION_ID_V1, REVIEW_SETTLE_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, isReviewNarrationActionIdV1, isReviewTryItComparisonActionIdV1, type ActionId } from '../../actionIds.js';
 import { REVIEW_HUMAN_ACTION_IDS_V1 } from '../../actionIdsReviewHumanV1.js';
 import type { ActionExecuteResult, ActionExecutorContext, ActionExecutorDeps } from '../types.js';
-import { isOwnWorkflowStepV1, readInitiatingActionCallerV1 } from '../../invocationAuthority.js';
+import { isOwnWorkflowStepV1, isPresentUserHostInvocation, readInitiatingActionCallerV1 } from '../../invocationAuthority.js';
 import type { CoreInvocation, DispatchFacts, PreparedCoreAdmission } from '../coreInvocation.js';
 import { createActionExecuteFailureError, projectActionFailureCauseV1 } from '../../actionExecutionResult.js';
 import { dispatchReviewBeforeAfterV1 } from './beforeAfter.js';
@@ -61,7 +61,7 @@ import { readReviewEngineRunSelectionV1 } from './engineRunSelection.js';
 import { takeReviewSessionSetupV1 } from './sessionSetup.js';
 import { readReviewStartEngineInventoryV1, selectReviewEngineItemV1, type ReviewEngineAdmissionV1 } from './engineAdmission.js';
 
-import { isAdmittedReviewStartBindingV1 } from '../../../auth/restrictedMachineCredentialScope.js';
+import { deriveWorkflowReplacementId } from '../../../workflows/workflowInvocationIdentityV1.js';
 import { continueAfterSocketRpcCallerAbort } from '../../../rpc/errorIdentity.js';
 
 export { reviewScopeForInput } from '../../../reviews/reviewEngines.js';
@@ -557,10 +557,7 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
         const detached = importInput !== null || readRecord(data.target).kind === 'detached'
           || ctx.actionCaller?.kind === 'workflowRun';
         const signedStart = ctx.externalActionExecutionAuthorization?.binding;
-        // Use the Review ID Home admits for detached, API token, and shared computer starts.
         const signedReviewId = signedStart?.actionId === REVIEW_START_ACTION_ID_V1
-          && (detached || 'credentialId' in signedStart
-            || isAdmittedReviewStartBindingV1(signedStart))
           ? deriveAdmittedDetachedReviewIdV1(signedStart) : undefined;
         const sessionId = detached ? null : resolveSessionIdFromInput(parsed.data, ctx);
         if (!detached && !sessionId) return { ok: false, errorCode: 'session_not_selected', error: 'session_not_selected' };
@@ -874,11 +871,17 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
           // Resolve display content once from each selected Session's own Home.
           // Later rounds retain these identities with the admitted roster in the Artifact.
           const sealedStart = isSealedLimitedTokenReviewBindingV1(signedStart) ? signedReviewId : undefined;
+          // Starting on an owned Session has a signed request. The App can also compose
+          // a guest Review before submitting its child Workflow to Home.
+          const composedReviewId = signedReviewId ?? (ctx.surface === 'ui' && isPresentUserHostInvocation(ctx)
+            && ctx.serverIdentityId && ctx.runtimeAccountId && ctx.actionRequestId
+            ? deriveWorkflowReplacementId([REVIEW_START_ACTION_ID_V1, 'ui', ctx.serverIdentityId, ctx.runtimeAccountId, ctx.actionRequestId])
+            : globalThis.crypto.randomUUID());
           const composedRunId = readLimitedTokenReviewWorkflowV1(signedStart)?.runId
-            ?? (detached && signedReviewId ? deriveAdmittedReviewWorkflowRunIdV1(signedReviewId) : globalThis.crypto.randomUUID());
+            ?? deriveAdmittedReviewWorkflowRunIdV1(composedReviewId);
           const startedAt = Date.now();
           const executableReviewerIds = reviewReviewerIdsForStartV1(reviewInput);
-          const reviewStart: Omit<ReviewRoundStartV1, 'startedAt' | 'signal' | 'title'> & { title?: string } = { reviewId: signedReviewId ?? globalThis.crypto.randomUUID(),
+          const reviewStart: Omit<ReviewRoundStartV1, 'startedAt' | 'signal' | 'title'> & { title?: string } = { reviewId: composedReviewId,
               ...(requestedBy ? { requestedBy } : {}),
               ...project,
               subjectKind,
@@ -1128,7 +1131,7 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
           ? { ...ctx, signal: continueAfterSocketRpcCallerAbort(ctx.signal) } : ctx;
         const reviewExecutionOptions = reviewContext === ctx ? executionRunDispatchOpts : {
           ...executionRunDispatchOpts, signal: reviewContext.signal, runtimeAccountContext: reviewContext,
-          ...(detached && signedReviewId === reviewRound.reviewId && reviewRound.roundOrdinal === 1
+          ...(signedReviewId === reviewRound.reviewId && reviewRound.roundOrdinal === 1
             ? { actionRequestId: signedReviewId } : {}),
         };
         const reviewGroupId = reviewRound.reviewId;

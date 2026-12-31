@@ -29,7 +29,7 @@ import { sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { isHomeAdmittedPresentUserHostInvocation, isPresentUserHostInvocation, isTypedTerminalCommand } from '@happier-dev/protocol/actions/invocationAuthority';
 import { isAdmittedReviewStartBindingV1, refuseActionOnSessionWithoutRequesterSignInV1, SESSION_WITHOUT_REQUESTER_SIGN_IN_MESSAGE_V1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
-import { isOriginalAccountActionCustody, isProvenLimitedTokenReview, readProvenLimitedApiToken } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import { isOriginalAccountActionCustody, isOriginalOwnAccountActionCustody, isProvenLimitedTokenReview, readProvenLimitedApiToken } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { readRequesterAccountActionContext, readRequesterAccountActionTransportContext, readRequesterReviewKey, readScopedRunSignIns } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { readRetainedVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
 import { readWorkflowRunLaunchProfileV1, usesManagedControllerExternalActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
@@ -267,10 +267,15 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
     const authorization = readRetainedVerifiedExternalActionRequester(opts?.externalActionExecutionAuthorization)?.authorization;
     if (!authorization) return undefined;
     const { binding, requesterHttpProjection } = authorization;
-    if (requesterHttpProjection?.admittedSessionId === sessionId
-      && binding.machineId === params.machineActionDirectTargetTransport?.machineId
-      && binding.installationId === params.externalActionMachineInstallationId
-      && isAdmittedReviewStartBindingV1(binding)) return { authorization, requesterHttpProjection };
+    if (requesterHttpProjection?.admittedSessionId !== sessionId
+      || binding.machineId !== params.machineActionDirectTargetTransport?.machineId
+      || binding.installationId !== params.externalActionMachineInstallationId) return undefined;
+    if (isAdmittedReviewStartBindingV1(binding)) return { authorization, requesterHttpProjection };
+    const runtime = opts?.runtimeAccountContext;
+    if (runtime && isHomeAdmittedPresentUserHostInvocation(runtime, REVIEW_START_ACTION_ID_V1)
+      && isOriginalOwnAccountActionCustody(binding) && binding.accountId === readAccountIdFromToken(params.token)) {
+      return { authorization, own: true as const };
+    }
     return undefined;
   };
 
@@ -279,8 +284,16 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
     if (method !== SESSION_RPC_METHODS.EXECUTION_RUN_START || readRecord(request).intent !== 'review') return undefined;
     const admitted = readAdmittedAttachedReviewAuthorization(sessionId, opts);
     if (!admitted) return undefined;
-    const { authorization, requesterHttpProjection } = admitted;
+    const { authorization } = admitted;
     const { binding } = authorization;
+    if (admitted.own) {
+      // The signed initial round gives the Session's Run owner the same start key on replay.
+      const round = ReviewRoundBindingV1Schema.safeParse(readRecord(readRecord(request).intentInput).reviewRound);
+      if (!round.success || round.data.roundOrdinal !== 1 || round.data.reviewId !== opts?.actionRequestId) return undefined;
+      return { ...projectExecutionRunContext(opts), bypassApprovals: true,
+        admittedSessionRunStarter: { sessionId, accountId: binding.accountId } };
+    }
+    const { requesterHttpProjection } = admitted;
     const { v, token, requesterAccountContext } = authorization;
     const reviewerId = readRecord(readRecord(request).intentInput).reviewReviewerId;
     return {

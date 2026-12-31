@@ -75,19 +75,18 @@ export function useReviewEngineInventory(params: Readonly<{
             setState(previous => previous?.targetKey === targetKey && previous.authorityRevision === authorityRevision
                 ? retainDeep(previous, next) : next);
         };
-        const ask = (): Promise<InventoryState> => read(controller.signal).then(result => result.ok
+        const ask = (signal: AbortSignal): Promise<InventoryState> => read(signal).then(result => result.ok
             ? { status: 'ready', inventory: result.inventory }
             : { status: 'error', error: result.error, failure: readActionFailureEnvelope(result) ?? undefined }, cause => {
             const failure = { ok: false as const, ...normalizeActionExecutorThrownError(cause, 'review.engines.list') };
             return { status: 'error', error: failure.error, failure };
         });
         void (async () => {
-            const first = await ask();
+            const first = await ask(controller.signal);
             publish(first);
-            if (controller.signal.aborted || first.status !== 'error' || !isLostReviewEnginesRead(first.failure)) return;
-            // The reason and its Retry stay while the Home is away. One repeat: a Home that answers but keeps losing
-            // this read is the person's to retry.
-            const again = await readAgainWhenHomeAnswers(accountBinding.scope, controller.signal, ask).catch(() => null);
+            const isLost = (result: InventoryState) => result.status === 'error' && isLostReviewEnginesRead(result.failure);
+            if (controller.signal.aborted || !isLost(first)) return;
+            const again = await readAgainWhenHomeAnswers(accountBinding.scope, controller.signal, ask, isLost).catch(() => null);
             if (again) publish(again);
         })();
         return () => {

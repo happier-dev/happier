@@ -273,6 +273,7 @@ let listedRuns: Run[];
 let listResult: Promise<unknown> | null;
 const runPendingPath = '/v2/sessions/session_1/execution-runs/run_1/pending';
 let emittedStarts: Array<Record<string, unknown>>;
+let detachedStartRequestIds: Array<string | undefined>;
 let reviewTranscriptAvailable = false;
 let countedReviews: unknown[];
 let answerCountReview: (input: unknown) => unknown;
@@ -284,6 +285,7 @@ let reviewOriginRunSupported: boolean;
 let answerReviewStart: (input: ReviewStartInput, requestId: string | undefined) => unknown;
 /** The Home lost the daemon's acknowledgement after it dispatched the Review start. */
 let loseReviewStartAcknowledgement = false;
+let refuseReviewStartBeforeDispatch = false;
 let homeUnreachable = false;
 let reviewReply: Promise<void> | undefined;
 /** Every crew row start the app relayed to the Session's Machine, which alone reads the row's Setup. */
@@ -610,6 +612,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         listedRuns = [];
         listResult = null;
         emittedStarts = [];
+        detachedStartRequestIds = [];
         reviewTranscriptAvailable = false;
         reviewInventoryBoundary = undefined;
         describeBoundary = undefined;
@@ -619,6 +622,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         reviewOriginRunSupported = false;
         answerReviewStart = acceptedReviewStart;
         loseReviewStartAcknowledgement = false;
+        refuseReviewStartBeforeDispatch = false;
         homeUnreachable = false;
         reviewReply = undefined;
         relayedCrewStarts = [];
@@ -733,6 +737,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
                 expect(context.target).toEqual({ kind: 'machine', machineId: 'machine_1' });
                 expect(context.invocation).toMatchObject({ caller: { kind: 'host' }, surface: 'ui', authority: 'present_user' });
                 expect(context.invocation.defaultSessionId).toBeUndefined();
+                detachedStartRequestIds.push(context.requestId);
                 emittedStarts.push(record(input));
                 return await (startResults.shift() ?? started());
             },
@@ -832,6 +837,10 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
                     headers: request.headers, signal: request.signal,
                     ...(request.body !== undefined ? { body: JSON.stringify(request.body) } : {}) });
                 if (detachedSendResponse) return detachedSendResponse;
+                if (refuseReviewStartBeforeDispatch && request.path === '/v1/actions/review.start') {
+                    return Response.json(ExternalActionHttpErrorSchema.parse({ error: 'invalid_request', code: 'action_not_admitted',
+                        requestId: record(request.body).requestId }), { status: 502 });
+                }
                 const reviewResponse = await reviewStart.handle(request.url, { method: request.method,
                     headers: request.headers, signal: request.signal,
                     ...(request.body !== undefined ? { body: JSON.stringify(request.body) } : {}) });
@@ -2619,7 +2628,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         describeBoundary = async () => {
             if (++asked > 1) return;
             await away;
-            throw new Error('RPC timeout');
+            throw new DOMException('Machine did not answer', 'TimeoutError');
         };
         const { footerScreen, start } = await mountReviewSheet();
         const said: string[] = [];
@@ -2634,9 +2643,30 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
             expect(asked).toBe(2);
         } finally { await footerScreen.unmount(); }
     });
+    it('recovers the Review sheet after two lost inventory and Describe reads', async () => {
+        let describes = 0;
+        let inventories = 0;
+        describeBoundary = async () => { if (++describes <= 2) throw new DOMException('Machine did not answer', 'TimeoutError'); };
+        reviewInventoryBoundary = async request => {
+            if (++inventories <= 2) throw new TypeError('Failed to fetch');
+            return Response.json(ExternalActionResponseEnvelopeV1Schema.parse({
+                v: 1, actionId: 'review.engines.list', requestId: record(request.body).requestId,
+                execution: { ok: true, result: { sessionId: null, items: [ReviewEngineListItemSchema.parse({
+                    engineId: 'claude', label: 'Claude', enabled: true, available: true, capabilities: { structuredNarration: true },
+                })] } },
+            }));
+        };
+        const { footerScreen, start } = await mountReviewSheet();
+        try {
+            await vi.waitFor(async () => expect((await start())?.props.disabled).toBe(false));
+            expect({ describes, inventories }).toEqual({ describes: 3, inventories: 3 });
+            expect(relayedReviewStarts).toHaveLength(0);
+        } finally { await footerScreen.unmount(); }
+    });
+
     it.each(['notice', 'footer'] as const)('reads everything again from the %s Retry when the reviewers and the computer both stayed unanswered', async place => {
         let away = true;
-        describeBoundary = async () => { if (away) throw new Error('RPC timeout'); };
+        describeBoundary = async () => { if (away) throw new DOMException('Machine did not answer', 'TimeoutError'); };
         reviewInventoryBoundary = async request => {
             if (away) throw new TypeError('Failed to fetch');
             return Response.json(ExternalActionResponseEnvelopeV1Schema.parse({
@@ -4314,6 +4344,22 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         await waitFor(() => expect(opened).toHaveBeenCalledWith('run_1', undefined, { title: 'Explain this race' }));
         expect(emittedStarts[0]).toMatchObject({ display: { title: 'Explain this race' } });
     });
+    it('replays a detached Run after an unconfirmed unchanged Start', async () => {
+        startResults.push(uncertain(), started('run_already_admitted'));
+        const onRunStarted = vi.fn();
+        await mount({ sessionId: null, workspace: { machineId: 'machine_1', cwd: '/repo' }, onRunStarted,
+            launchOrigin: { kind: 'discussion', serverId: 'server-a', discussionId: 'discussion_1',
+                messageIds: ['message_1'], draftCorrelationId: 'selection_1' } });
+        await send();
+        expect(detachedStartRequestIds).toHaveLength(1);
+        await screen.pressByTestIdAsync('execution-run-conversation-start-another');
+        await settle();
+        await send();
+        const [first, second] = detachedStartRequestIds;
+        expect(first).toBeTypeOf('string');
+        expect(second).toBe(first);
+        expect(onRunStarted).toHaveBeenCalledWith('run_already_admitted', undefined, expect.anything());
+    });
     it('keeps Discussion provenance after explicit unresolved recovery', async () => {
         startResults.push(uncertain(), started());
         await mount({ initialText: 'Selection', launchOrigin: { kind: 'discussion', serverId: 'server-a', discussionId: 'discussion_1', messageIds: ['message_1'], draftCorrelationId: 'selection_1' } });
@@ -5823,6 +5869,73 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         await send();
         expect(relayedReviewStarts).toMatchObject([{ then: 'report' }]);
         expect(relayedReviewStarts[0]).not.toHaveProperty('automaticFixRounds');
+    });
+
+    it.each([
+        ['session', 'single', 'unchanged'], ['session', 'workflow', 'unchanged'],
+        ['workspace', 'single', 'unchanged'], ['workspace', 'workflow', 'unchanged'],
+        ['session', 'single', 'changed'], ['session', 'single', 'refused'],
+        ['session', 'single', 'preparation interrupted'], ['session', 'single', 'effect not attempted'],
+    ] as const)('replays a %s %s Review only after an unconfirmed, %s Start', async (owner, shape, next) => {
+        const admittedReviews = new Map<string, { receipt: unknown; reviewId: string }>();
+        const requestIds: string[] = [];
+        answerReviewStart = (request, requestId) => {
+            if (!requestId) throw new Error('Expected the Home-admitted request identity');
+            requestIds.push(requestId);
+            if (next === 'refused' && requestIds.length === 1) {
+                return { ok: false, errorCode: 'permission_denied', error: 'permission_denied', effectAttempted: false };
+            }
+            const existing = admittedReviews.get(requestId);
+            if (existing) return existing.receipt;
+            const receipt = acceptedReviewStart(request);
+            admittedReviews.set(requestId, { receipt, reviewId: acceptedReviewRound().reviewId });
+            return receipt;
+        };
+        loseReviewStartAcknowledgement = next !== 'refused';
+        await mount({ intent: 'review', ...(owner === 'workspace'
+            ? { sessionId: null, workspace: { machineId: 'machine_1', cwd: '/repo' } } : {}) });
+        await reviewers(shape === 'workflow' ? ['claude', 'codex'] : ['claude']);
+        await send('Inspect the change');
+        expect(requestIds).toHaveLength(1);
+        expect(reviewRouterPush).not.toHaveBeenCalled();
+        loseReviewStartAcknowledgement = false;
+        const reviewPosts = () => home.requests.filter(request => request.path === '/v1/actions/review.start');
+        if (next === 'preparation interrupted') {
+            const setSessionActive = async (active: boolean) => {
+                await act(async () => {
+                    getStorage().setState(state => ({
+                        sessions: { ...state.sessions, session_1: { ...state.sessions.session_1!, active,
+                            metadata: { ...state.sessions.session_1!.metadata!, claudeSessionId: 'native-session-1' } } },
+                    }));
+                });
+            };
+            const baseTransport = transport.call.getMockImplementation()!;
+            const failedResume = vi.fn(() => ({ type: 'error', errorMessage: 'The host did not answer the resume' }));
+            transport.call.mockImplementation(async request =>
+                request.method === RPC_METHODS.SPAWN_HAPPY_SESSION || request.method === RPC_METHODS.SPAWN_HAPPY_SESSION_PROVIDER_SAFE
+                    ? failedResume() : baseTransport(request));
+            await setSessionActive(false);
+            await send('Inspect the change');
+            expect(failedResume).toHaveBeenCalledOnce();
+            expect(reviewPosts()).toHaveLength(1);
+            expect(reviewRouterPush).not.toHaveBeenCalled();
+            await setSessionActive(true);
+        }
+        if (next === 'effect not attempted') {
+            refuseReviewStartBeforeDispatch = true;
+            await send('Inspect the change');
+            expect(reviewPosts()).toHaveLength(2);
+            expect(requestIds).toHaveLength(1);
+            expect(reviewRouterPush).not.toHaveBeenCalled();
+            refuseReviewStartBeforeDispatch = false;
+        }
+        await send(next === 'changed' ? 'Inspect the revised change' : 'Inspect the change');
+        expect(requestIds).toHaveLength(2);
+        if (next === 'changed' || next === 'refused') expect(requestIds[1]).not.toBe(requestIds[0]);
+        else expect(requestIds[1]).toBe(requestIds[0]);
+        expect(admittedReviews.size).toBe(next === 'changed' ? 2 : 1);
+        expect(reviewRouterPush).toHaveBeenCalledExactlyOnceWith(
+            reviewViewRoute(admittedReviews.get(requestIds[1]!)!.reviewId, { serverId }));
     });
 
     it('guides an unconfirmed comparison Start to Runs and Session resume without resending', async () => {

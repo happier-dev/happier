@@ -2459,7 +2459,10 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
     }
     let databaseFindingAlertsInactive = false;
     if (retainedRoot && !retainedSessionKey) sealed = retainedRoot.envelope;
-    else if (resent && !retainedSessionKey && (resent.envelope.v === 2 ? material : retainedRunStart && !material)) sealed = resent.envelope;
+    else if (resent && !retainedSessionKey
+        && (resent.envelope.v === 2 ? material : !material && (retainedRunStart || binding.actionId === REVIEW_START_ACTION_ID_V1))) {
+        sealed = resent.envelope;
+    }
     else if (retainedRunStart) return failure('admission_unavailable');
     else if (material) {
         try {
@@ -2523,7 +2526,8 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             ? { providers: plainDetachedProviderSignIns.providers } : plainDetachedProviderSignIns } : {}),
         ...(restrictedWorkflowSources?.length ? { workflowRunSources: restrictedWorkflowSources } : {}) });
     const keepStartPools = foreignRunStart || borrowedReviewModel || Boolean(roundStart);
-    if (params.sentRequest && !retainedRoot && !resent && (sealed.v === 2 || keepStartPools)) {
+    if (params.sentRequest && !retainedRoot && !resent
+        && (sealed.v === 2 || keepStartPools || binding.actionId === REVIEW_START_ACTION_ID_V1)) {
         const requestKey = codecMaterial ?? transportMaterial;
         params.sentRequest.sent = { binding, input, envelope: sealed, ...(requestKey ? { requestKey } : {}),
             ...(keepStartPools ? { runStartPools: { groups: startPools.groups, defaultsByAgentTargetKey: preparedRunDefaults } } : {}) };

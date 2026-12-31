@@ -2,10 +2,14 @@ import * as React from 'react';
 import { sessionExecutionRunStart, type SharedSessionRunDraftStart } from '@/sync/ops/sessionExecutionRuns';
 import { readReviewLauncherReviewers, readReviewLauncherEngineIds } from './reviewLauncherSelection';
 import { randomUUID } from '@/platform/randomUUID';
-import { EXECUTION_RUN_START_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { ExecutionRunStartFailureDetailsV1Schema } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import type { UiActionSentRequest } from '@/sync/api/externalActionAccountTransport';
+import { readActionExecutionFailureRecord } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { EXECUTION_RUN_START_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { MANAGED_POWER_SET_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { wakeUiManagedMachineForRunLaunch } from '@/sync/ops/actions/managedMachineWakePreparation';
-import { parseActionExecuteFailure, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isActionOutcomeUnknownErrorCodeV1, parseActionExecuteFailure, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { buildBackendTargetKeyV2, readBackendTargetRefV2, PersistedBackendTargetRefV2Schema, type PersistedBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import type { ExecutionRunLaunchOrigin } from '@happier-dev/protocol/execution/runs/startRequest';
 import { resolveReviewEngineTarget } from '@/sync/domains/reviews/reviewEngineCatalog';
@@ -203,12 +207,18 @@ export function useExecutionRunLaunchContext(sessionId: string | null, serverId:
         ...(sessionId === null && actionId === 'review.start' ? { target: { kind: 'detached' } } : {}),
         ...(sessionId === null && workspace ? { cwd: workspace.cwd } : {}),
     }), [sessionId, workspace?.cwd]);
+    const unconfirmedStart = React.useRef<Readonly<{
+        owner: ServerAccountScopeLifetime;
+        input: Readonly<{ actionId: ActionId; placedInput: Record<string, unknown>; machineId: string | null; launchOrigin?: ExecutionRunLaunchOrigin }>;
+        request: Readonly<{ actionRequestId: string; executionRunSentRequest: UiActionSentRequest }>;
+    }> | null>(null);
     const withAdmittedStart = React.useCallback(async <T>(actionId: ActionId, input: Record<string, unknown>, readinessOperationId: string,
         prepare: (start: (input: Record<string, unknown>, launchOrigin?: ExecutionRunLaunchOrigin) => Promise<ActionExecuteResult>, signal: AbortSignal) => Promise<T>,
         /** A pressed start goes on after its page is left, until this signal or the Account ends it. Waking a sleeping computer before it stays with the page. */
         continueUntil?: AbortSignal) => {
         // The page's own binding ends with the page.
-        const account = continueUntil && accountLifetime ? readServerAccountScopeOwnerLifetime(accountLifetime) : null;
+        const owner = accountLifetime ? readServerAccountScopeOwnerLifetime(accountLifetime) : null;
+        const account = continueUntil ? owner : null;
         const retirement = new AbortController();
         const subscription = account?.onRetire(() => retirement.abort());
         const continued = account ? mergeAbortSignals([retirement.signal, continueUntil]) : null;
@@ -236,13 +246,32 @@ export function useExecutionRunLaunchContext(sessionId: string | null, serverId:
             teamCredentialModel: input.teamCredentialModel !== undefined || reviewers.some(reviewer => reviewer.kind === 'engine' && reviewer.teamCredentialModel !== undefined),
             roleBinding: input.roleId !== undefined || reviewers.some(reviewer => reviewer.kind === 'engine' && reviewer.roleId !== undefined) }, readinessOperationId, runBackendTargets, actionId === 'execution.run.start' && input.intent === 'delegate', { actionId, input, signal }, account ?? undefined);
         signal.throwIfAborted();
-        const runRequest = actionId === EXECUTION_RUN_START_ACTION_ID_V1 && sessionId === null
-            ? { actionRequestId: randomUUID(), executionRunSentRequest: {} } : undefined;
-        return await prepare((preparedInput, launchOrigin) => execute(actionId, prepareStartInput(actionId, preparedInput),
-            { ...runRequest, ...(sessionId ? { defaultSessionId: sessionId } : {}),
+        return await prepare(async (preparedInput, launchOrigin) => {
+            const placedInput = prepareStartInput(actionId, preparedInput);
+            const identity = { actionId, placedInput, machineId, launchOrigin };
+            const canReplay = actionId === REVIEW_START_ACTION_ID_V1 || actionId === EXECUTION_RUN_START_ACTION_ID_V1 && sessionId === null;
+            const previous = unconfirmedStart.current;
+            const request = canReplay
+                ? previous && previous.owner === owner && sameStrictJsonValue(previous.input, identity, { omitUndefinedObjectMembers: true })
+                    ? previous.request : { actionRequestId: randomUUID(), executionRunSentRequest: {} }
+                : undefined;
+            const result = await execute(actionId, placedInput, {
+                ...request, ...(sessionId ? { defaultSessionId: sessionId } : {}),
                 ...(machineId ? { executionRunTargetMachineId: machineId } : {}),
                 ...(launchOrigin ? { executionRunLaunchOrigin: launchOrigin } : {}),
-                ...(!sessionId && workspace ? { externalActionTarget: { kind: 'machine' as const, machineId: workspace.machineId } } : {}) }), signal);
+                ...(!sessionId && workspace ? { externalActionTarget: { kind: 'machine' as const, machineId: workspace.machineId } } : {}),
+            });
+            if (request && owner?.isCurrent() && !signal.aborted) {
+                const failure = readActionExecutionFailureRecord(result);
+                if (failure?.effectAttempted === false) return result;
+                const details = ExecutionRunStartFailureDetailsV1Schema.safeParse(failure?.details);
+                const runCreation = details.success ? details.data.executionRunStart.runCreation : undefined;
+                const unconfirmed = runCreation !== 'noRunCreated'
+                    && (isActionOutcomeUnknownErrorCodeV1(failure?.errorCode) || runCreation === 'outcomeUnknown');
+                unconfirmedStart.current = unconfirmed ? { owner, input: identity, request } : null;
+            }
+            return result;
+        }, signal);
         } finally {
             subscription?.dispose();
             continued?.dispose();

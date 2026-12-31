@@ -693,6 +693,31 @@ describe('createActionExecutor (review.start)', () => {
       expect.objectContaining({ state: 'cancelled', finishedAt: expect.any(Number), runs: [] }),
     ]);
   });
+  it('reuses the Review and Workflow when the App repeats the same composed Start', async () => {
+    const records = createInMemoryReviewRecordPortV1();
+    const starts: { reviewId: string; workflowRunId: string | undefined }[] = [];
+    const executor = createActionExecutor({
+      reviewRecords: () => records,
+      workflowAction: async invocation => {
+        const input = WorkflowRunStartRequestV1Schema.parse(invocation.input);
+        starts.push({ reviewId: ReviewRoundBindingV1Schema.parse(input.inputs?.reviewRound).reviewId, workflowRunId: input.runId });
+        throw Object.assign(new Error('Workflow start answer was lost'), { code: 'action_outcome_unknown' });
+      },
+    });
+    const input = { sessionId: 's1', scope: 'repository', instructions: 'Review.',
+      reviewers: [{ kind: 'engine', engineId: 'codex' }, { kind: 'engine', engineId: 'claude' }] };
+    const context = { surface: 'ui', authority: 'present_user', runtimeAccountId: 'guest', serverIdentityId: 'home',
+      actionRequestId: 'same-button-press' } as const;
+    for (const actionRequestId of [context.actionRequestId, context.actionRequestId, 'different-button-press']) {
+      expect(await executor.execute('review.start', input, { ...context, actionRequestId })).toMatchObject({ ok: false });
+    }
+    expect(starts).toHaveLength(3);
+    const [first, repeated, changed] = starts;
+    expect(first?.workflowRunId).toBeTypeOf('string');
+    expect(repeated).toEqual(first);
+    expect(changed?.reviewId).not.toBe(first?.reviewId);
+    expect(changed?.workflowRunId).not.toBe(first?.workflowRunId);
+  });
   it('takes the result of a Workflow whose start answer was lost', async () => {
     const controller = new AbortController();
     const records = createInMemoryReviewRecordPortV1();
@@ -1197,9 +1222,10 @@ describe('createActionExecutor (review.start)', () => {
     };
     expect(await reviewIdFor(token)).toBe(deriveAdmittedDetachedReviewIdV1(binding));
     expect(await reviewIdFor({ ...token, requestId: 'next' })).toBe(deriveAdmittedDetachedReviewIdV1({ ...binding, requestId: 'next' }));
-    // A person's own Session start isn't pinned: their Review access doesn't depend on the id.
     const person = { authentication: { kind: 'account', tokenEpoch: 1 } };
-    expect(await reviewIdFor(person)).not.toBe(await reviewIdFor(person));
+    const ownReviewId = await reviewIdFor(person);
+    expect(await reviewIdFor(person)).toBe(ownReviewId);
+    expect(await reviewIdFor({ ...person, requestId: 'next' })).not.toBe(ownReviewId);
   });
   it.each(['plain', 'e2ee'] as const)('starts an attached shared-computer Review under the signed id (%s)', async mode => {
     const records = createInMemoryReviewRecordPortV1();

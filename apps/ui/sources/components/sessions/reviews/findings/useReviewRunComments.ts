@@ -209,7 +209,7 @@ export function useReviewComments(params: Readonly<{
             repeatedFor.current = target;
             // The window keeps its own failure; handed on, the connection owner would repeat the read without end.
             return loadMoreReviewRunComments({ ...target, execute }).catch(() => undefined);
-        }).catch(() => undefined), { tag: 'useReviewComments.readAgain' });
+        }, () => false).catch(() => undefined), { tag: 'useReviewComments.readAgain' });
         return () => controller.abort();
     }, [execute, readLost, target]);
     return model;

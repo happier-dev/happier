@@ -2,7 +2,6 @@ import * as React from 'react';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import { isDetachedExecutionRunRefusal } from '@/sync/ops/actions/executionRunDetachedSupport';
 import { readAgainWhenHomeAnswers } from '@/sync/ops/reviews/reviewWalkthrough';
 import { machineCapabilitiesDescribe, type MachineCapabilitiesDescribeResult } from '@/sync/ops/capabilities';
 import { readExecutionRunProtocolV2Support } from '@happier-dev/protocol/execution/runs/protocolSupport';
@@ -16,8 +15,7 @@ export type DetachedExecutionRunProtocolObservation = Readonly<{
 
 /**
  * Read the same Describe-based support result as launch admission, only for a mounted detached draft. `lost`: nothing
- * answered, so what the Machine offers isn't known. A lost read is repeated once, when its Home answers again;
- * after that `refresh` is the person's Retry.
+ * answered, so what the Machine offers isn't known. Its Home's reachability owner drives each repeated read.
  */
 export function useDetachedExecutionRunProtocolSupport(machineId: string | null, scope: ServerAccountScope | null) {
     const [observation, setObservation] = React.useState<(DetachedExecutionRunProtocolObservation & Readonly<{
@@ -30,21 +28,23 @@ export function useDetachedExecutionRunProtocolSupport(machineId: string | null,
         if (!machineId || !scope) return;
         const controller = new AbortController();
         setObservation(previous => previous?.lost ? null : previous);
-        const ask = async () => {
+        const ask = async (signal: AbortSignal) => {
             const capability = await machineCapabilitiesDescribe(machineId, {
-                serverId: scope.serverId, accountId: scope.accountId, signal: controller.signal,
+                serverId: scope.serverId, accountId: scope.accountId, signal,
             });
             const result = readExecutionRunProtocolV2Support(capability, {
                 detachedScope: true, startAndWait: false, exactInputResults: true,
                 runScopedAgentBindings: false, secretReferenceOverlay: false,
-            }, controller.signal);
-            const lost = !result.ok && !isDetachedExecutionRunRefusal(result);
-            if (!controller.signal.aborted) setObservation({ machineId, scope, capability, result, lost });
-            return lost;
+            }, signal);
+            return { machineId, scope, capability, result, lost: !capability.supported && capability.lost === true };
         };
         void (async () => {
-            if (!await ask() || controller.signal.aborted) return;
-            await readAgainWhenHomeAnswers(scope, controller.signal, ask).catch(() => undefined);
+            const first = await ask(controller.signal);
+            if (controller.signal.aborted) return;
+            setObservation(first);
+            if (!first.lost) return;
+            const settled = await readAgainWhenHomeAnswers(scope, controller.signal, ask, reply => reply.lost).catch(() => null);
+            if (settled && !controller.signal.aborted) setObservation(settled);
         })();
         return () => controller.abort();
     }, [machineId, revision, scope]);
