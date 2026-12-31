@@ -2079,6 +2079,29 @@ describe('ApprovalPromptCard', () => {
         } finally { setPreferredLanguageFromSettings(previous); }
     });
 
+    it('names an Action that declares neither a question nor a description', async () => {
+        const { AppShellPluginUiProjectionValueProvider } = await import('@/components/appShell/plugins/AppShellPluginUiProjection');
+        const { EMPTY_PLUGIN_UI_PROJECTION } = await import('@/sync/domains/plugins/ui/projection');
+        const approval = TargetActionApprovalRequestV1Schema.parse({
+            v: 1, kind: 'plugin_target_action', status: 'open', createdAtMs: 1, updatedAtMs: 1,
+            createdBy: { surface: 'agent' }, requestedSurface: 'agent', secretInputPaths: [],
+            qualifiedActionId: 'acme.reports/actions/publish', input: {},
+            sourceCustody: { kind: 'managed', immutableGenerationId: 'fixture-generation', installSource: 'npm' },
+            policyFingerprint: 'a'.repeat(64), subjectFingerprint: 'b'.repeat(64), summary: 'Run this Action?',
+        });
+        const pluginUiProjection = { ...EMPTY_PLUGIN_UI_PROJECTION, installedPackagesById: { 'acme.reports': { actionPresentationsById: {
+            publish: { title: 'Publish the monthly report', description: null, dangerLevel: 'safe' as const },
+        } } } } as unknown as typeof EMPTY_PLUGIN_UI_PROJECTION;
+        const screen = await renderWithSessionTranscriptSource(<AppShellPluginUiProjectionValueProvider value={{
+            pluginUiProjection, pluginBrowserProjection: null,
+            phase: 'current', interactionEnabled: true, machineId: null, serverId: null, platform: 'web', accountLifetime: null,
+            reloadConnectedAccountProjection() {}, clientExecutableActivation: { status: 'ready' }, reloadClientExecutables() {},
+        }}><ApprovalPromptCard artifact={{ id: 'report-approval', header: { title: approval.summary, kind: 'target_action_approval.v1',
+            approvalStatus: 'open', sessionId: 'session-1', serverId: homeId } }} approval={approval} sessionId="session-1" canApprove chrome="inline" />
+        </AppShellPluginUiProjectionValueProvider>, createApprovalTestSource());
+        expect(screen.getTextContent()).toContain('Publish the monthly report');
+    });
+
     it('says which database, table and kind of change an Agent asks for before Details is opened', async () => {
         const { databaseActionMetadata } = await import('@happier-dev/protocol/actions/databaseActionMetadata');
         const { DATABASE_EDITS_APPLY_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/actionIdsDatabaseV1');

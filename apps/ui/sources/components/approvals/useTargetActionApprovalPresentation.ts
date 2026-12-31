@@ -94,7 +94,7 @@ export function useTargetActionApprovalPresentation(
         const actionTitle = approvalText(action.title);
         const undeclared = confirmation || request.detail ? null : {
             title: actionTitle,
-            detail: presentPluginActionApprovalDescription(action.description === undefined ? null : approvalText(action.description)),
+            detail: presentPluginActionApprovalDescription(action.description ? approvalText(action.description) : null),
         };
         return { wording: declared ?? undeclared, actionTitle, decision: decision.destructive ? decision : null, irreversible: action.irreversible === true, fields,
             draftInput: isRecord(draft) ? draft : undefined, localizeField };
