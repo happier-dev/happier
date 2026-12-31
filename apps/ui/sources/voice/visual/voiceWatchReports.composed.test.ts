@@ -1,4 +1,6 @@
 import { VOICE_WATCH_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/voiceConversationActionIdsV1';
+import { VOICE_CONVERSATION_SYSTEM_SESSION_KEY } from '@happier-dev/protocol/voice/sessionBinding';
+import { buildSystemSessionMetadataV1 } from '@happier-dev/protocol/sessions/control/contract';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -138,9 +140,14 @@ async function shareBrowserTabForWatch(signal: AbortSignal) {
 }
 
 
-it('keeps the mounted call live when Home pushes a Clear History deletion from another client', async () => {
+it.each(['its own history', 'a continued Local conversation'])('keeps the mounted call live when another client clears %s', async carrier => {
     await withCall(async call => {
-        expect(storage.getState().sessions[SESSION_ID]).toBeDefined();
+        const session = storage.getState().sessions[SESSION_ID]!;
+        expect(session).toBeDefined();
+        if (carrier !== 'its own history') await act(async () => {
+            storage.getState().applySessions([{ ...session, metadataLayoutVersion: 1, seq: session.seq + 1, ownerMetadataView: {
+                path: '', host: '', ...buildSystemSessionMetadataV1({ key: VOICE_CONVERSATION_SYSTEM_SESSION_KEY, hidden: true }) } }]);
+        });
         const newCarrier = 'voice-history-after-clear';
         const recreate = vi.fn((init: RequestInit) => Promise.resolve(environment.sessionHttp.createSessionFromPost(newCarrier, init)));
         environment.historySessionPost = recreate;

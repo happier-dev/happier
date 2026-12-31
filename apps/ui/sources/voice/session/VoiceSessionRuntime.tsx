@@ -30,7 +30,6 @@ import { selectAgentConnectedAccountPurposesForSessionSource } from '@happier-de
 import { resolveAgentConnectedServicesDefaultBindings } from '@/sync/domains/connectedServices/resolveAgentConnectedServicesDefaultBindings';
 import { resolveAgentCatalogProjection } from '@/agents/backendCatalog/agentCatalogProjection';
 import { resolveBundledAgentIdFromContributionIdentity } from '@/agents/catalog/resolveBundledAgentIdFromContributionIdentity';
-import { isVoiceTranscriptHistorySessionMetadata } from '@happier-dev/protocol/voice/sessionBinding';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { useDaemonMergedProjectionSummary } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
 import { stableJsonStringify } from '@/utils/json/stableJsonStringify';
@@ -385,9 +384,10 @@ export const VoiceSessionRuntime = React.memo(function VoiceSessionRuntime(): Re
           const metadata = session ? readSessionOwnerMetadataView(session) : null;
           const previousMetadata = previousSession ? readSessionOwnerMetadataView(previousSession) : null;
           // Clear History retires transcript storage. An active direct call can
-          // publish its next final to a fresh carrier without reopening media.
+          // publish its next final to a fresh carrier without reopening media,
+          // also when it continued a conversation that another provider began.
           const transcriptOnlyCarrier = nextCarrier.targetSessionAddress === null
-            && isVoiceTranscriptHistorySessionMetadata(previousMetadata);
+            && nextCarrier.lifetime === 'runtime_attempt' && nextCarrier.transcriptMode === 'synthetic';
           const retired = isSessionRetiredForServer(state.deletedSessionIds, nextCarrierSessionId, serverId);
           if (retired && !isSessionRetiredForServer(previous.deletedSessionIds, nextCarrierSessionId, serverId)
             && !transcriptOnlyCarrier && carrierLifetime?.isCurrent()) {
