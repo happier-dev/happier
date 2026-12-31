@@ -318,8 +318,8 @@ describe('Doc passage thread demand', () => {
         expect(network.messages[1]!.discussionId).toBe('committed-thread');
         await waitForHomeGovernance(() => expect(composer().props.value.text).toBe(''));
         expect(composer().props.disabled).toBe(false);
-        expect(homes.requests.filter(request => request.serverId === scope.serverId && request.method === 'POST'
-            && request.path === '/v1/discussions/committed-thread/messages')).toHaveLength(1);
+        expect(homes.requestsFor('/v1/discussions/committed-thread/messages').filter(request =>
+            request.serverId === scope.serverId && request.method === 'POST')).toHaveLength(1);
     });
 
     it('shows a public link guest\'s comment beside the words they marked, counts it, and answers it through the link', async () => {
