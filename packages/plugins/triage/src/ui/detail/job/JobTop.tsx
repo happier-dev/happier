@@ -2,6 +2,7 @@ import * as React from 'react';
 import type { ReturnedTaskMergeFailure } from '../useReturnedTaskMerge.js';
 import { Button, ProgressRing, Row, Stack, Text } from '@happier-dev/plugin-ui';
 import { SessionQuestion } from '@happier-dev/plugin-ui/components';
+import { taskMergedSentence } from '../taskMergeFailure.js';
 import { TriageReturnedCard } from '../taskReturned.js';
 import { TriageReturnedStep } from '../returnedStep.js';
 import type { TriageJobEditing } from './JobEditing.js';
@@ -59,11 +60,13 @@ function Returned(props: TriageJobTopProps & Readonly<{ piece: TriageJobPiece; l
   const { text } = words;
   // Where the merge alone finishes it, or the yes is given and the merge is still to come, nobody is asked again.
   const { acceptance } = piece;
+  const mergeFailure = acceptance?.pullRequest === 'open' ? props.mergeFailure : null;
+  const merged = taskMergedSentence(text, mergeFailure);
   const step = (button: React.ReactElement | null) => button === null ? null : <TriageReturnedStep narrow={props.narrow}>{button}</TriageReturnedStep>;
   return (
-    <TriageReturnedCard title={piece.title} waits={words.pieceReason(piece)} said={[text('plugins.triage.tasks.returned.back', 'It came back.'),
+    <TriageReturnedCard title={piece.title} waits={words.pieceReason(piece)} mergeFailure={mergeFailure} said={[text('plugins.triage.tasks.returned.back', 'It came back.'),
       ...(props.last ? [text('plugins.triage.tasks.returned.last', 'It’s the last one of {phase}.', { phase: model.root.title })] : []),
-      ...(acceptance?.pullRequest === 'open' && acceptance.asked !== true ? [text('plugins.triage.tasks.returned.waitsForMerge', 'It’s done once the pull request is merged.')] : [])].join(' ')}
+      ...(merged !== undefined ? [merged] : acceptance?.pullRequest === 'open' && acceptance.asked !== true ? [text('plugins.triage.tasks.returned.waitsForMerge', 'It’s done once the pull request is merged.')] : [])].join(' ')}
       actions={<>
         {step(accept == null || piece.access === 'view' || (acceptance !== undefined && acceptance.asked !== true) ? null : <Button variant="primary" title={text('plugins.triage.tasks.returned.accept', 'Accept')}
           disabled={accept.busy} onPress={() => accept.press(piece)} />)}

@@ -140,6 +140,8 @@ export function useDetailTaskLinks({ entry = null, sessionPullRequest, hasLinked
   return {
     ...displayLinks,
     mergeFailure,
+    /** The returned Task whose merge was asked about. */
+    mergeTask,
     returns: read?.readFailed === true ? UNREAD_DETAIL_TASKS.returns : links.returns,
     fixBlock: read?.readFailed === true ? null : links.fixBlock,
     /** The person's Tasks have answered at least once, so an empty list means there are none. */

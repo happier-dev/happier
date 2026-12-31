@@ -5,7 +5,7 @@ import { useTriagePullRequestPrimaryWriteV1, type TriageDetailPrimaryWriteV1 } f
 
 import { readPullRequestLinkState } from './glanceModel.js';
 import { useDetailTaskLinks } from '../../ui/detail/useDetailTaskLinks.js';
-import type { ReturnedTaskMergeFailure } from '../../ui/detail/useReturnedTaskMerge.js';
+import type { MergedTaskLeftOpen } from '../../ui/detail/taskReturned.js';
 import { executeTriageSessionPullRequestOperationV1 } from '../sessionPullRequestControls.js';
 import { useTriageSessionPullRequestStatusV1, type TriageSessionPullRequestProjectionSnapshotV1 } from '../sessionPullRequestStatus.js';
 
@@ -26,7 +26,7 @@ function currentBinding(snapshot: TriageSessionPullRequestProjectionSnapshotV1, 
 export function usePullRequestOperationsV1(sessionId: string | null, bindingId: string | null, signal: AbortSignal): Readonly<{
     operations: TriagePullRequestOperationsV1 | undefined;
     primaryWrite: TriageDetailPrimaryWriteV1 | null;
-    mergeFailure: ReturnedTaskMergeFailure | null;
+    mergedTask: MergedTaskLeftOpen | null;
     execute(operationId: string, variantId?: string): Promise<unknown>;
 }> {
     const host = usePluginHostApi();
@@ -65,7 +65,9 @@ export function usePullRequestOperationsV1(sessionId: string | null, bindingId: 
     const [confirmed, setConfirmed] = React.useState<{ request: AbortController; url: string }>();
     const pullRequestMerged = binding?.link.state === 'merged'
         || confirmed?.request === request && confirmed.url === sessionPullRequest?.url;
-    const { mergeFailure } = useDetailTaskLinks({ sessionPullRequest, pullRequestMerged });
+    const { mergeFailure, mergeTask } = useDetailTaskLinks({ sessionPullRequest, pullRequestMerged });
+    const mergedTask = React.useMemo(() => mergeFailure === null || mergeTask === null ? null
+        : { address: mergeTask.address, title: mergeTask.title, failure: mergeFailure }, [mergeFailure, mergeTask]);
     // Retained admitted facts keep uncertain feedback and explicit re-read reachable after a read failure.
     // They never authorize execution: both the adapter and execute check the current Resource envelope.
     const displayedOperations = scopedNative && scopedNative.kind !== 'unavailable' && scope?.entry
@@ -81,5 +83,5 @@ export function usePullRequestOperationsV1(sessionId: string | null, bindingId: 
             void refresh();
         },
     });
-    return React.useMemo(() => ({ operations, primaryWrite, execute, mergeFailure }), [operations, primaryWrite, execute, mergeFailure]);
+    return React.useMemo(() => ({ operations, primaryWrite, execute, mergedTask }), [operations, primaryWrite, execute, mergedTask]);
 }

@@ -4,11 +4,12 @@ import { Button, Form, Row, Stack, Status, usePluginHostApi, usePluginTranslatio
 import { ActionFailureDetails } from '../ActionFailureDetails.js';
 import { TriageReturnedStep } from './returnedStep.js';
 import type { TriageTaskChangeRequestControlV1, TriageTaskChangeRequestResultV1 } from './taskChangeRequest.js';
+import type { ReturnedTaskMergeFailure } from './useReturnedTaskMerge.js';
 
 type AskChange = Extract<TriageTaskChangeRequestControlV1, Readonly<{ offered: true }>>;
 
 /** The returned card as it stood when the person sent. */
-type ReturnedCardShown = Readonly<{ waits: string | undefined; said: string; result: React.ReactNode }>;
+type ReturnedCardShown = Readonly<{ waits: string | undefined; said: string; mergeFailure: ReturnedTaskMergeFailure | null | undefined; result: React.ReactNode }>;
 
 /** What the person writes about a returned result, and what became of it. */
 export type TriageAskForChangeV1 = ReturnType<typeof useAskForChange>;

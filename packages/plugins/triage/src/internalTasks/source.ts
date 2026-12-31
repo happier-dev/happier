@@ -97,6 +97,7 @@ export type DetailTaskReturn = Readonly<{
 
 export type DetailTaskMerge = Readonly<{
   address: TriageEntryRefV1;
+  title: string;
   returnVersion: number;
   pullRequestUrl: string;
   input: Pick<PluginActionInputById['tasks.internal.transition'], 'taskId' | 'ownerAccountId' | 'scope' | 'expectedVersion'>;
@@ -139,6 +140,7 @@ function projectTaskMerge(pass: TaskList, task: Task, owner: string): DetailTask
     || handoff.mergeCommitSha !== undefined) return null;
   return {
     address: taskRef(task.id, owner, pass.scope.accountId),
+    title: task.title,
     returnVersion: lastReturned.version,
     pullRequestUrl: handoff.prRef.url,
     input: { taskId: task.id, expectedVersion: version, scope: pass.scope,

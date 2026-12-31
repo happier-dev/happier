@@ -19,11 +19,14 @@ import {
   WorkerUpdateCard,
 } from '@happier-dev/plugin-ui';
 import { PieceMark } from '@happier-dev/plugin-ui/components';
+import type { TriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
 import type { InternalTaskDetailDataV1 } from '../../internalTasks/detailData.js';
 import type { TriageJobStoryParts } from './job/useJobStory.js';
 import { TriageReturnedStep } from './returnedStep.js';
 import { TriageAskForChange, type TriageAskForChangeV1 } from './taskAskChange.js';
 import type { TriageEditTaskPlacementV1 } from './taskFields.js';
+import { openTriageLinkedEntry } from '../navigation/openLinkedEntry.js';
+import { isTaskMergeSaid, TaskMergeUnread, taskMergedSentence } from './taskMergeFailure.js';
 import type { ReturnedTaskMergeFailure } from './useReturnedTaskMerge.js';
 
 export const TRIAGE_TASK_REVIEW_TEST_ID_V1 = 'triage-task-review';
@@ -51,6 +54,8 @@ export function TriageReturnedCard(props: Readonly<{
   title?: string;
   waits?: string | undefined;
   said: string;
+  /** What the pull request said when the page asked about its merge. */
+  mergeFailure?: ReturnedTaskMergeFailure | null | undefined;
   children?: React.ReactNode;
   actions: React.ReactNode;
   /** What the person writes about the work, in place of the steps. */
@@ -68,6 +73,7 @@ export function TriageReturnedCard(props: Readonly<{
           </Row>
           {props.title === undefined ? null : <Text variant="heading" value={props.title} />}
           {props.said === '' ? null : <Text variant="meta" tone="secondary" value={props.said} />}
+          <TaskMergeUnread failure={props.mergeFailure} />
         </Stack>
         {props.children}
         {props.form ?? <Row gap="small" align="center" wrap>{props.actions}</Row>}
@@ -75,6 +81,30 @@ export function TriageReturnedCard(props: Readonly<{
     </Surface>
   );
 }
+
+export type MergedTaskLeftOpen = Readonly<{ address: TriageEntryRefV1; title: string; failure: ReturnedTaskMergeFailure }>;
+
+/**
+ * Beside a merged pull request in its Session: the Task that merge left open and why, on the Task's own card. The
+ * changes and the step that ends it stand on the Task's page, one press away.
+ */
+export function TriageMergedTaskLeftOpen({ task, signal, onOpened }: Readonly<{
+  task: MergedTaskLeftOpen | null;
+  signal: AbortSignal;
+  onOpened?: (() => void) | undefined;
+}>): React.ReactElement | null {
+  const text = usePluginTranslation();
+  const host = usePluginHostApi();
+  if (task === null || !isTaskMergeSaid(task.failure)) return null;
+  return (
+    <TriageReturnedCard title={task.title} said={taskMergedSentence(text, task.failure) ?? ''} mergeFailure={task.failure}
+      actions={<Button variant="secondary" size="small" title={text('plugins.triage.surface.actions.openTask', 'Open the Task')}
+        onPress={async () => {
+          if ((await openTriageLinkedEntry(host, task.address, signal)).kind === 'opened') onOpened?.();
+        }} />} />
+  );
+}
+
 /**
  * The one step that ends a returned Task. A job goes on from here and a pull request may wait for the yes, so it leads; a
  * Task on its own only gets ticked off (lab stories 13, 10 and 11). Where the merge alone completes the Task, nobody is
@@ -102,10 +132,11 @@ export function TriageTaskCompletion({ complete, acceptance, inJob, narrow }: Re
 const REPORT_LINES = 8;
 
 /** What came back to a Task on its own, as the card its page opens with (lab 11-5): the agent's words, then the step. */
-function TaskCameBackCard({ agentName, agentMark, said, children, actions, form }: Readonly<{
+function TaskCameBackCard({ agentName, agentMark, said, mergeFailure, children, actions, form }: Readonly<{
   agentName: string | undefined;
   agentMark: React.ReactNode;
   said: string;
+  mergeFailure?: ReturnedTaskMergeFailure | null;
   children: React.ReactNode;
   actions: React.ReactNode;
   form: React.ReactNode;
@@ -121,6 +152,7 @@ function TaskCameBackCard({ agentName, agentMark, said, children, actions, form 
         </Row>
         {children}
         {said === '' ? null : <Text variant="meta" tone="secondary" value={said} />}
+        <TaskMergeUnread failure={mergeFailure} />
         {form ?? (actions === null ? null : <Row gap="small" align="center" wrap>{actions}</Row>)}
       </Stack>
     </Card>
@@ -213,29 +245,34 @@ export function TriageTaskReturned(props: Readonly<{
     );
   }
   const pullRequest = acceptance?.pullRequest;
+  const mergeFailure = pullRequest === 'open' ? props.mergeFailure : null;
+  const merged = taskMergedSentence(text, mergeFailure);
   const said = [
     returnedBy,
     props.place?.lastOf === undefined ? undefined
       : text('plugins.triage.tasks.returned.last', 'It’s the last one of {phase}.', { phase: props.place.lastOf }),
-    accepted !== null && pullRequest === 'open'
-      ? text('plugins.triage.tasks.returned.waitsForMerge', 'It’s done once the pull request is merged.') : undefined,
+    merged ?? (accepted !== null && pullRequest === 'open'
+      ? text('plugins.triage.tasks.returned.waitsForMerge', 'It’s done once the pull request is merged.') : undefined),
     acceptance?.asked === true && pullRequest === 'merged'
       ? text('plugins.triage.tasks.returned.merged', 'It’s merged, and still waits for your Accept.') : undefined,
     acceptance?.asked === true && acceptance.earlier === true
       ? text('plugins.triage.tasks.returned.newer', 'An earlier version was accepted. This one is new.') : undefined,
   ].filter(part => part !== undefined).join(' ');
   const asking = ask !== undefined && (sending !== null || (ask.offered && accepted === null)) ? ask : null;
-  const shown = sending ?? { waits: props.place?.waits, said, result };
+  const shown = sending ?? { waits: props.place?.waits, said, mergeFailure, result };
   const form = asking?.open !== true ? undefined
     : <TriageAskForChange ask={asking} agentName={props.agentName} narrow={props.narrow} onSend={() => { void asking.send(shown); }} />;
-  const actions = accepted ?? (complete === null ? null : <>
-        <TriageTaskCompletion complete={complete} acceptance={acceptance} inJob={props.place != null} narrow={asking !== null && props.narrow === true} />
+  const completion = complete === null ? null : <TriageTaskCompletion complete={complete} acceptance={acceptance} inJob={props.place != null}
+    narrow={asking !== null && props.narrow === true} />;
+  // An accepted Task ends with its merge. Where that merge doesn't count, the person ends it.
+  const actions = accepted !== null ? <>{accepted}{merged === undefined ? null : completion}</> : complete === null ? null : <>
+        {completion}
         {asking === null ? null : <TriageReturnedStep narrow={props.narrow}>
           <Button variant="secondary" title={text('plugins.triage.tasks.returned.askChange', 'Ask for a change')} disabled={complete.disabled}
             onPress={asking.start} />
         </TriageReturnedStep>}
         {own === undefined || pullRequestStep === null ? null : <TriageReturnedStep narrow={props.narrow}>{pullRequestStep}</TriageReturnedStep>}
-      </>);
-  if (own !== undefined) return <TaskCameBackCard agentName={props.agentName} agentMark={own.agentMark} said={shown.said} form={form} actions={actions}>{shown.result}</TaskCameBackCard>;
-  return <TriageReturnedCard waits={shown.waits} said={shown.said} form={form} actions={actions}>{shown.result}</TriageReturnedCard>;
+      </>;
+  if (own !== undefined) return <TaskCameBackCard agentName={props.agentName} agentMark={own.agentMark} said={shown.said} mergeFailure={shown.mergeFailure} form={form} actions={actions}>{shown.result}</TaskCameBackCard>;
+  return <TriageReturnedCard waits={shown.waits} said={shown.said} mergeFailure={shown.mergeFailure} form={form} actions={actions}>{shown.result}</TriageReturnedCard>;
 }

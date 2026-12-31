@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import * as React from 'react';
 import { act } from 'react';
+import { PluginError } from '@happier-dev/plugin-sdk';
 import { createSurfaceContextFixture, type PluginUiTestkit } from '@happier-dev/plugin-sdk/testing';
 import { defineUiSurface, Text } from '@happier-dev/plugin-ui';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
@@ -55,7 +56,7 @@ afterEach(async () => {
 /** The page around the story: beside a list its head draws the top's card, on a phone the story does. */
 function TaskPage({ own = false, unstarted = false, ...props }: Omit<React.ComponentProps<typeof TriageTaskStory>, 'top'> & Readonly<{ own?: boolean; unstarted?: boolean }>) {
   return <TriageTaskTopScope task={props.task} review={props.review ?? null} own={own} unstarted={unstarted} readyForReview={false}
-    agentName={props.returnedBy} agentMark={<Text value="Agent mark" />} acceptedBy={props.acceptedBy} mergeFailure={null} narrow={props.narrow === true}>
+    agentName={props.returnedBy} agentMark={<Text value="Agent mark" />} acceptedBy={props.acceptedBy} mergeFailure={props.mergeFailure ?? null} narrow={props.narrow === true}>
     {top => <>{props.narrow === true ? null : top.card}<Text value="Properties" /><TriageTaskStory {...props} top={top} /></>}
   </TriageTaskTopScope>;
 }
@@ -216,14 +217,15 @@ it('leads with Accept in a job, where other work waits for the yes', async () =>
 
 type Offered = Extract<TriageTaskChangeRequestControlV1, { offered: true }>;
 /** The page of a Task whose Session takes it back with the words: from then on the Task waits for no answer, until the Session gave its own. */
-function AskedTask({ outcome, sent, comesBack = true, newer, answered }: Readonly<{ outcome: Awaited<ReturnType<Offered['send']>>; sent: string[]; comesBack?: boolean;
+function AskedTask({ outcome, sent, comesBack = true, newer, answered, mergeFailure }: Readonly<{ outcome: Awaited<ReturnType<Offered['send']>>; sent: string[]; comesBack?: boolean;
   /** Brings another result while the person writes. */ newer?: { bring?: () => void };
-  /** The Session's answer comes with this. */ answered?: Promise<void> }>) {
+  /** The Session's answer comes with this. */ answered?: Promise<void>;
+  /** What its merged pull request said; the page asks no more once the Task is taken. */ mergeFailure?: React.ComponentProps<typeof TriageTaskReturned>['mergeFailure'] }>) {
   const [edition, setEdition] = React.useState('first');
   if (newer) newer.bring = () => setEdition('second');
   const [taken, setTaken] = React.useState(false);
-  return <TaskPage own entryRef={HAPPIER_TASK} notes={null} renderAgentStep={() => null} returnedBy="Claude"
-    review={{ state: taken ? 'in_progress' : 'ready_for_review', earlierResult: { by: { sessionId: 'lead' }, version: 3, report: 'Both emails are written.' } }}
+  return <TaskPage own entryRef={HAPPIER_TASK} notes={null} renderAgentStep={() => null} returnedBy="Claude" mergeFailure={taken ? null : mergeFailure}
+    review={{ state: taken ? 'in_progress' : 'ready_for_review', ...(mergeFailure === undefined || taken ? {} : { acceptance: { returnVersion: 3, pullRequest: 'open' as const } }), earlierResult: { by: { sessionId: 'lead' }, version: 3, report: 'Both emails are written.' } }}
     task={{ ...placement(true), complete: taken ? null : COMPLETE, askForChange: taken ? { offered: false } : { offered: true, edition, async send(words) {
       sent.push(words);
       setTaken(true);
@@ -258,6 +260,24 @@ it('sends what should change to the agent, and shows the result once while its S
   await act(async () => { answer(); });
   await vi.waitFor(async () => { await act(async () => {}); expect(document.querySelector('[data-testid="triage-task-review"]')).toBeNull(); });
   expect(document.body.textContent!.split('Both emails are written.')).toHaveLength(2);
+});
+
+it.each([
+  ['task_pr_head_rewritten', 'It’s merged, but the commits were changed after this came back.'],
+  ['task_pr_unavailable', 'Couldn’t check whether this work was merged.'],
+] as const)('says once why the merge left the Task open, beside one closing step and the ask: %s', async (reason, said) => {
+  const once = () => expect(document.body.textContent!.split(said)).toHaveLength(2);
+  let answer = () => {};
+  const answered = new Promise<void>(resolve => { answer = resolve; });
+  const fixture = await mountNode(<AskedTask sent={[]} answered={answered} outcome={{ kind: 'sent' }} mergeFailure={{ status: 'refused', reason }} />, `asked-${reason}`);
+  once();
+  expect(document.body.textContent!.split('Mark as done')).toHaveLength(2);
+  expect(await fixture.queryByRole('button', { name: 'Accept' })).toBeUndefined();
+  // The Session takes the Task before it reads the words; the card stays as the person left it.
+  await askForChange(fixture, 'Keep the commits.');
+  once();
+  await act(async () => { answer(); });
+  await vi.waitFor(async () => { await act(async () => {}); expect(document.body.textContent).not.toContain(said); });
 });
 
 it('keeps the words of a refused request with the Task that waits again', async () => {
@@ -319,6 +339,31 @@ it('says who accepted it and links the changes in that sentence', async () => {
     earlierResult: { by: { sessionId: 'lead' }, version: 3, pullRequestUrl: 'https://example.test/pull/61' } };
   const fixture = await mountNode(<TriageTaskReturned review={review} complete={null} acceptedBy={{ you: true }} />, 'returned-accepted');
   expect(document.body.textContent).toContain('You accepted it.');
+  expect(await fixture.getByRole('link', { name: 'See the changes' })).toBeTruthy();
+});
+
+it.each([
+  ['the merged commits are others', { status: 'refused', reason: 'task_pr_head_rewritten' }, 'It’s merged, but the commits were changed after this came back.'],
+  ['nothing to compare came back', { status: 'refused', reason: 'task_pr_returned_head_missing' }, 'It’s merged, but this came back without a commit to compare.'],
+  ['the comparison gave no answer', { status: 'refused', reason: 'task_pr_comparison_unavailable' }, 'It’s merged, but whether it holds this work couldn’t be checked.'],
+  ['the merged commit is not known', { status: 'refused', reason: 'task_pr_unavailable' }, 'Couldn’t check whether this work was merged.'],
+  ['the computer was offline', { status: 'failed', reason: 'machine_offline' }, 'Couldn’t check whether this work was merged.'],
+  ['the send failed', { status: 'failed', error: new Error('socket closed') }, 'Couldn’t check whether this work was merged.'],
+  ['the merge is still to come', { status: 'refused', reason: 'task_pr_not_merged' }, null],
+  ['the reader may only look', { status: 'refused', reason: 'task_not_found' }, null],
+  ['somebody was quicker', { status: 'refused', reason: 'task_version_conflict' }, null],
+  ['the host hands that over as an error', { status: 'failed', error: new PluginError({ code: 'task_version_conflict' }) }, null],
+] satisfies [string, React.ComponentProps<typeof TriageTaskReturned>['mergeFailure'], string | null][])('says why an accepted Task stays open after its merge: %s', async (nonce, mergeFailure, said) => {
+  const review = { state: 'ready_for_review', acceptance: { returnVersion: 3, by: { kind: 'person' as const, accountId: 'me' }, pullRequest: 'open' as const },
+    earlierResult: { by: { sessionId: 'lead' }, version: 3, pullRequestUrl: 'https://example.test/pull/61' } };
+  const fixture = await mountNode(<TriageTaskReturned review={review} complete={COMPLETE} acceptedBy={{ you: true }} mergeFailure={mergeFailure} own={{ agentMark: null }} />, nonce);
+  const merged = said?.startsWith('It’s merged') === true;
+  const shown = document.body.textContent ?? '';
+  if (said === null) expect(shown).not.toMatch(/It’s merged|Couldn’t check/u);
+  else expect(shown.split(said)).toHaveLength(2);
+  expect(shown.includes('It’s done once the pull request is merged.')).toBe(!merged);
+  // The person ends what its merge didn't. What couldn't be checked may still be open, so the merge ends it.
+  expect(await fixture.queryByRole('button', { name: 'Mark as done' }) !== undefined).toBe(merged);
   expect(await fixture.getByRole('link', { name: 'See the changes' })).toBeTruthy();
 });
 

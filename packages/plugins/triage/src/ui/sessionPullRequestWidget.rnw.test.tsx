@@ -13,6 +13,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { renderSurface } from './sessionPullRequestWidget.js';
 import { renderSurface as renderScmCard } from './scmPullRequestCard.js';
+import { TRIAGE_TASK_DETAIL_DESTINATION_V1 } from '../composer/openEntryDetails.js';
 import { graphFixture } from '../internalTasks/taskGraph.test-support.js';
 import { TRIAGE_SESSION_PULL_REQUEST_STATUS_RESOURCE_LOCAL_ID_V1 } from '../sessions/sessionPullRequestResourceId.js';
 import { PLUGIN_MANIFEST } from '../manifest.js';
@@ -488,6 +489,42 @@ describe('Companion PR glance controls', () => {
       await vi.waitFor(() => expect(graph.readStored('old')).toMatchObject({ state: 'completed', handoff: { mergeCommitSha } }));
       await act(async () => { fixture.invalidateResource(TRIAGE_SESSION_PULL_REQUEST_STATUS_RESOURCE_LOCAL_ID_V1, digest()); });
       expect(claim).toHaveBeenCalledTimes(1);
+    } finally { await graph.kit.dispose(); }
+  });
+
+  it.each([
+    { surface: 'widget', answer: 'other commits', found: { headSha: 'c'.repeat(40), mergeCommitSha: 'b'.repeat(40), containsReturnedHead: false },
+      says: 'It’s merged, but the commits were changed after this came back. Look at the changes before you finish it.' },
+    { surface: 'card', answer: 'no merge commit', found: { headSha: 'a'.repeat(40) },
+      says: 'It’s merged, but whether it holds this work couldn’t be checked. Look at the changes before you finish it.' },
+    { surface: 'widget', answer: 'nothing', found: undefined, says: 'Couldn’t check whether this work was merged.' },
+  ] as const)('says in the $surface why a merge with $answer left the Task open, and opens that Task', async ({ surface, found, says }) => {
+    const binding = createSessionPullRequestOperationGlanceBinding('merge');
+    const graph = await graphFixture({ childOnly: true, linkedEvidence: {
+      readPullRequest: async () => found === undefined ? undefined
+        : { url: binding.link.url, state: 'merged', headBranch: 'topic', ...found },
+      compareCommit: async () => undefined,
+      readDeployment: async () => undefined,
+    } });
+    try {
+      const attempt = { sessionId: SESSION_ID };
+      graph.rows.set('todo.old', { version: 3, value: { ...graph.readStored('old'), state: 'ready_for_review',
+        settledClaim: { attempt, expectedVersion: 2 },
+        handoff: { kind: 'mark_completed_on_merge', taskId: 'old', returnVersion: 3, attempt,
+          prRef: { url: binding.link.url, headSha: 'a'.repeat(40) } },
+      } });
+      const opened: unknown[] = [];
+      const fixture = await mountGlance(({ action, input }) => graph.invoke(action as 'tasks.internal.list', input), {
+        accountScope: graph.viewer,
+        resource: { kind: 'ready', sessionId: SESSION_ID, pullRequests: [{ ...binding, link: { ...binding.link, state: 'merged' } }] },
+        ...(surface === 'card' ? { render: renderScmCard, launchInput: { homeServerId: graph.viewer.serverId } } : {}),
+        handlers: { openSurface: (request: unknown) => { opened.push(request); } },
+      });
+      await vi.waitFor(() => expect(document.body.textContent).toContain(says));
+      expect(document.body.textContent).toContain('Existing task');
+      expect(document.body.textContent).not.toContain('Mark as done');
+      await act(async () => { await fixture.press(await fixture.findByRole('button', { name: 'Open the Task' })); });
+      expect(opened).toEqual([expect.objectContaining({ view: TRIAGE_TASK_DETAIL_DESTINATION_V1, subPath: expect.stringContaining('old') })]);
     } finally { await graph.kit.dispose(); }
   });
 

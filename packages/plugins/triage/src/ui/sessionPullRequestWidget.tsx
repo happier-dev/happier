@@ -22,6 +22,7 @@ import { usePullRequestWatchConfigureV1 } from '../sessions/pullRequestGlance/us
 import { PendingApprovalLine } from '../sessions/pullRequestGlance/PendingApprovalLine.js';
 import { usePullRequestGlanceNavigationV1 } from '../sessions/pullRequestGlance/useGlanceNavigation.js';
 import { usePullRequestOperationsV1 } from '../sessions/pullRequestGlance/usePullRequestOperations.js';
+import { TriageMergedTaskLeftOpen } from './detail/taskReturned.js';
 import { TriageSourceWriteCluster } from './header/sourceWriteCluster.js';
 import { TriageSessionPullRequestComposer } from './sessionPullRequestComposer.js';
 
@@ -61,7 +62,7 @@ export function TriageSessionPullRequestWidget(props: Readonly<{
   const { selectedId, choose } = useLinkedPullRequestSelection(bindings, props.initialBindingId);
   const selected =
     bindings?.find((binding) => binding.bindingId === selectedId) ?? null;
-  const { primaryWrite } = usePullRequestOperationsV1(sessionId, selected?.bindingId ?? null, props.signal);
+  const { primaryWrite, mergedTask } = usePullRequestOperationsV1(sessionId, selected?.bindingId ?? null, props.signal);
 
   if (sessionId === null) {
     return (
@@ -145,6 +146,7 @@ export function TriageSessionPullRequestWidget(props: Readonly<{
         onRunLocally={() => navigation.runLocally(selected)}
         runLocallyUnavailable={navigation.localOpen === 'unavailable'}
       />
+      <TriageMergedTaskLeftOpen task={mergedTask} signal={props.signal} onOpened={props.onResourceOpened} />
       {primaryWrite === null ? null : <TriageSourceWriteCluster write={primaryWrite} />}
       {primaryWrite?.feedback}
     </Stack>

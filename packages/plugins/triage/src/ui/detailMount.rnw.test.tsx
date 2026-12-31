@@ -7512,6 +7512,17 @@ it.each([
                 handoff: { returnVersion: superseded ? 4 : 3 } });
             expect(graph.readStored('old').handoff?.mergeCommitSha).toBeUndefined();
             if (taskPage || phasePage) {
+                const said = noReturnedHead ? 'It’s merged, but this came back without a commit to compare.' : phasePage
+                    ? 'Couldn’t check whether this work was merged.' : 'It’s merged, but whether it holds this work couldn’t be checked.';
+                await vi.waitFor(() => expect(document.body.textContent).toContain(said));
+                if (taskPage) {
+                    // The card holds the step that ends it, so the menu doesn't offer it again.
+                    expect((await shell.queryAllByRole('button')).filter(button => button.name === 'Mark as done' || button.name === 'Accept')).toHaveLength(1);
+                    await pressGraphButton(shell, 'More actions');
+                    await expect(shell.findByRole('menuitem', { name: 'Delete' })).resolves.toBeDefined();
+                    expect(await shell.queryByRole('menuitem', { name: 'Mark as done' })).toBeUndefined();
+                    await pressGraphButton(shell, 'More actions');
+                }
                 const listReads = () => graph.requests.filter(request => request === 'GET /v1/tasks' || request.startsWith('GET /v1/tasks?')).length;
                 const before = listReads();
                 await act(async () => { notifyTaskChanges?.(); });
