@@ -957,7 +957,7 @@
   "plansCopy.PLANS_COPY.crawlPages": "クロールページ数",
   "plansCopy.PLANS_COPY.dictationAnyPlan": "どのプランでも音声入力または独自の音声設定を利用可能",
   "plansCopy.PLANS_COPY.dictationOwn": "音声入力または独自設定",
-  "plansCopy.PLANS_COPY.duringTheBetaAPaid": "ベータ期間中、有料プランの新規受付を一時停止する場合があります。満員の場合は決済前にチェックアウト画面でお知らせします。",
+  "plansCopy.PLANS_COPY.duringTheBetaAPaid": "有料プランの新規受付を一時停止する場合があります。満員の場合は決済前にチェックアウト画面でお知らせします。",
   "plansCopy.PLANS_COPY.eachIsSomethingHappierRuns": "いずれもHappierが代わりに運用するもので、ご自身のサーバーで無料で動かす道も残しています。",
   "plansCopy.PLANS_COPY.endToEndEncryptedBy": "デフォルトでエンドツーエンド暗号化。Happier VoiceとAlways-Onは送信されたデータを転送時に処理します。",
   "plansCopy.PLANS_COPY.everyAgent": "あらゆるエージェント",

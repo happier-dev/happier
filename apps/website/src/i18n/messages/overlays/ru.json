@@ -957,7 +957,7 @@
   "plansCopy.PLANS_COPY.crawlPages": "Сканируемые страницы",
   "plansCopy.PLANS_COPY.dictationAnyPlan": "Диктовка или собственная настройка голоса на любом тарифе",
   "plansCopy.PLANS_COPY.dictationOwn": "Диктовка или своя настройка",
-  "plansCopy.PLANS_COPY.duringTheBetaAPaid": "Во время беты платный тариф может временно приостанавливать новые подключения. Если мест нет, экран оплаты предупредит вас до списания.",
+  "plansCopy.PLANS_COPY.duringTheBetaAPaid": "Платный тариф может временно приостанавливать новые подключения. Если мест нет, экран оплаты предупредит вас до списания.",
   "plansCopy.PLANS_COPY.eachIsSomethingHappierRuns": "Каждое из них Happier запускает для вас — с бесплатной альтернативой на вашем сервере.",
   "plansCopy.PLANS_COPY.endToEndEncryptedBy": "Сквозное шифрование по умолчанию. Happier Voice и Always-On обрабатывают отправленные им данные при передаче.",
   "plansCopy.PLANS_COPY.everyAgent": "Любой агент",

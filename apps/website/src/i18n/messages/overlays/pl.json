@@ -957,7 +957,7 @@
   "plansCopy.PLANS_COPY.crawlPages": "Przeskanowane strony",
   "plansCopy.PLANS_COPY.dictationAnyPlan": "Dyktowanie lub własna konfiguracja głosowa w każdym planie",
   "plansCopy.PLANS_COPY.dictationOwn": "Dyktowanie lub własna konfiguracja",
-  "plansCopy.PLANS_COPY.duringTheBetaAPaid": "Podczas bety płatny plan może wstrzymać nowe zapisy. Jeśli jest pełny, formularz płatności poinformuje Cię o tym przed zapłatą.",
+  "plansCopy.PLANS_COPY.duringTheBetaAPaid": "Płatny plan może wstrzymać nowe zapisy. Jeśli jest pełny, formularz płatności poinformuje Cię o tym przed zapłatą.",
   "plansCopy.PLANS_COPY.eachIsSomethingHappierRuns": "Każdy z nich Happier utrzymuje dla Ciebie, z darmową ścieżką na Twoim własnym serwerze.",
   "plansCopy.PLANS_COPY.endToEndEncryptedBy": "Domyślnie szyfrowane end-to-end. Happier Voice i Always-On przetwarzają przesyłane dane w trakcie transmisji.",
   "plansCopy.PLANS_COPY.everyAgent": "Każdy agent",

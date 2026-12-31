@@ -118,7 +118,7 @@ export default {
           points: [
             '<strong>Edit it yourself</strong>: your drafts are kept on the phone and survive a reload. If an agent edits the same file, you compare both and apply yours safely.',
             '<strong>Send a file across</strong>: to another online device, or snap a photo straight into the project.',
-            '<strong>A wrong tap never loses a commit</strong>: nothing in the app rewrites history.',
+            '<strong>A wrong tap never loses a commit</strong>: undoing one keeps its changes, and a force push asks first.',
           ],
           fact: `${go('/features/reviews', 'More on reviews')} · ${go('/features/files#conflict-safe', 'Local drafts &amp; transfers')}`,
           pic: { phone: 'review.detail-phone', alt: 'Happier review on a phone: one changed file with two draft line comments' },

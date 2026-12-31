@@ -91,7 +91,7 @@ export const PLANS_COPY = {
     "weRunTheServerEvery": "We run the server. Every plan runs the same software.",
     "compareEveryLimit": "Compare every limit",
     "meteredFeaturesStopAtYour": "Metered features stop at your limit; you are never billed past your plan.",
-    "duringTheBetaAPaid": "During the beta a paid plan can pause new sign-ups. If one is full, checkout tells you before you pay.",
+    "duringTheBetaAPaid": "A paid plan can pause new sign-ups. If one is full, checkout tells you before you pay.",
     "endToEndEncryptedBy": "End-to-end encrypted by default. Happier Voice and Always-On process what you send them in transit.",
     "pricesAreInMonthlySubscriptions": "Prices are in {currency}. Monthly subscriptions renew until you cancel. On the web, the Supporter Pack is also available as a one-time purchase. In the App Store and Google Play, it comes in fixed amounts.",
     "whatKeepingMoreHistoryLooks": "What keeping more history looks like.",

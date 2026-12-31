@@ -962,7 +962,7 @@
   "plansCopy.PLANS_COPY.crawlPages": "Gecrawlte Seiten",
   "plansCopy.PLANS_COPY.dictationAnyPlan": "Diktat oder eigenes Voice-Setup in jedem Plan",
   "plansCopy.PLANS_COPY.dictationOwn": "Diktat oder eigenes Setup",
-  "plansCopy.PLANS_COPY.duringTheBetaAPaid": "Während der Beta kann ein kostenpflichtiger Plan neue Anmeldungen pausieren. Ist ein Plan voll, zeigt der Checkout dies vor der Zahlung an.",
+  "plansCopy.PLANS_COPY.duringTheBetaAPaid": "Ein kostenpflichtiger Plan kann neue Anmeldungen pausieren. Ist ein Plan voll, zeigt der Checkout dies vor der Zahlung an.",
   "plansCopy.PLANS_COPY.eachIsSomethingHappierRuns": "Jedes Add-on betreibt Happier für dich – mit einem kostenlosen Weg auf deinem eigenen Server.",
   "plansCopy.PLANS_COPY.endToEndEncryptedBy": "Standardmäßig Ende-zu-Ende-verschlüsselt. Happier Voice und Always-On verarbeiten deine gesendeten Daten während der Übertragung.",
   "plansCopy.PLANS_COPY.everyAgent": "Jeder Agent",

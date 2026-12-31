@@ -1,3 +1,4 @@
+@import url("/r11/styles/home/swiss.css");
 /* /security. Live scenes (src/r11/scenes/security): sto (storks), wir (your words, their row), see (the crystal ball), lol (the ice lolly), bon (the
    bone), pap (the newspaper), coc (the coconut), bro (the little brother), byt (the wrapped key in bytes), cov (what is covered), cou (the pharmacy counter), nos (noses on the window). Then the exact part. */
 .ed--security .se { --k: 1; position: relative; }

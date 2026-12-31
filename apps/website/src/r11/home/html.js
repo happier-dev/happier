@@ -67,6 +67,7 @@ import { html as guest } from './scenes/guest.js';
 import { html as firstDay } from './scenes/first-day.js';
 import { html as people } from './scenes/people.js';
 import { html as stamps } from './scenes/stamps.js';
+import { html as swiss } from './scenes/swiss.js';
 import { html as oldComputers } from './scenes/old-computers.js';
 
 const PAGES = FEATURE_GROUPS.flatMap((g) => g.items), ARROW = '<span aria-hidden="true">→</span>';
@@ -147,6 +148,7 @@ const SCENES = [
   { name: 'old-computers', id: 'old-computers', html: oldComputers, more: feature('machines') },
   { name: 'quantum', id: 'quantum', css: true, html: quantum, more: link('/security#post-quantum', 'What is covered, and what isn’t') },
   { name: 'privacy', id: 'yours', was: ['seat', 'how'], html: privacy, more: link('/security', 'Read what our server can see') },
+  { name: 'swiss', id: 'swiss', css: true, html: swiss, more: link('/security', 'How it is built') },
   { name: 'own', id: 'own', html: own, more: feature('self-hosting') },
   // Nobody can install 0.3 before the alpha is out: until then the closing dusk, with Join 0.3 Alpha, answers these addresses.
   ...(ALPHA_MODE ? [] : [{ name: 'start', id: 'get-started', html: start }]),

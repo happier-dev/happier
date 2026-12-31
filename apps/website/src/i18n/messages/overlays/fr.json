@@ -957,7 +957,7 @@
   "plansCopy.PLANS_COPY.crawlPages": "Pages explorées",
   "plansCopy.PLANS_COPY.dictationAnyPlan": "Dictée ou ton propre système vocal sur toute offre",
   "plansCopy.PLANS_COPY.dictationOwn": "Dictée ou configuration personnelle",
-  "plansCopy.PLANS_COPY.duringTheBetaAPaid": "Pendant la bêta, une offre payante peut mettre en pause les nouvelles inscriptions. Si elle est complète, le paiement t’en informe avant que tu ne payes.",
+  "plansCopy.PLANS_COPY.duringTheBetaAPaid": "Une offre payante peut mettre en pause les nouvelles inscriptions. Si elle est complète, le paiement t’en informe avant que tu ne payes.",
   "plansCopy.PLANS_COPY.eachIsSomethingHappierRuns": "Chacune est gérée par Happier pour toi, avec une alternative gratuite sur ton propre serveur.",
   "plansCopy.PLANS_COPY.endToEndEncryptedBy": "Chiffré de bout en bout par défaut. Happier Voice et Always-On traitent ce que tu leur envoies en transit.",
   "plansCopy.PLANS_COPY.everyAgent": "Chaque agent",

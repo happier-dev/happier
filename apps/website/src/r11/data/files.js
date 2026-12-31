@@ -245,7 +245,7 @@ export default {
       lede: 'See changes, status and history right away, split messy work into a few clean commits, and open the pull request without a terminal.',
       html: `<article id="media-and-git">${socks.html}</article>${facts([
         ['Your switch', 'Turn on Source control operations to stage whole files or single lines, and write commit messages with AI.'],
-        ['Safe on a phone', 'Nothing in the app rewrites history (no reset, rebase or cherry-pick), so a wrong tap never loses a commit.'],
+        ['Safe on a phone', 'Merge, rebase, or undo the last commit and keep its changes staged. A force push asks first, and stops if somebody else has pushed meanwhile. Nothing resets hard or drops a commit.'],
         ['Parallel worktrees', 'Run one per task, each with its own dev server ports, switch branches without losing what you were doing, and clear a stuck Git lock in one tap. <a href="/features/projects#ports">How each copy gets its own port</a>'],
         ['GitHub, GitLab, Bitbucket, Azure DevOps', 'Open pull requests on all four. Sapling repositories have status, diffs, history, commit, back out and discard.'],
       ])}`,
@@ -505,7 +505,7 @@ export default {
         ],
         [
           'Why are Git writes off by default, and why is there no rebase or reset?',
-          'Git writes (staging, committing, branching, pushing, PRs) sit behind Settings → Features → Source control operations, and destructive history commands like reset, rebase, cherry-pick, and drop are intentionally omitted so a mistaken phone tap can never wipe history.',
+          'Git writes (staging, committing, branching, pushing, PRs) sit behind Settings → Features → Source control operations, and you can merge, rebase and undo the last commit there, too. A force push asks first and only goes through if nobody else has pushed. A hard reset, cherry-picking and dropping commits are left out on purpose, so a wrong tap on a phone can’t wipe your history.',
         ],
         [
           'Can I browse and edit files on a server without installing Happier permanently?',

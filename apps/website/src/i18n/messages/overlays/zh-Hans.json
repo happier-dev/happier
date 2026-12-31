@@ -957,7 +957,7 @@
   "plansCopy.PLANS_COPY.crawlPages": "抓取页面",
   "plansCopy.PLANS_COPY.dictationAnyPlan": "任意方案均支持听写或自配语音方案",
   "plansCopy.PLANS_COPY.dictationOwn": "听写或自配方案",
-  "plansCopy.PLANS_COPY.duringTheBetaAPaid": "测试期间，付费方案可能暂停新注册。若名额已满，结账页会在付款前明确提示。",
+  "plansCopy.PLANS_COPY.duringTheBetaAPaid": "付费方案可能暂停新注册。若名额已满，结账页会在付款前明确提示。",
   "plansCopy.PLANS_COPY.eachIsSomethingHappierRuns": "每一项都由 Happier 为你代管运行，同时在你自己的服务器上提供免费路径。",
   "plansCopy.PLANS_COPY.endToEndEncryptedBy": "默认端到端加密。Happier Voice 与 Always-On 会在传输中处理你发送的内容。",
   "plansCopy.PLANS_COPY.everyAgent": "所有智能体",

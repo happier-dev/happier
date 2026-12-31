@@ -957,7 +957,7 @@
   "plansCopy.PLANS_COPY.crawlPages": "Pàgines rastrejades",
   "plansCopy.PLANS_COPY.dictationAnyPlan": "Dictat o el teu propi sistema de veu en qualsevol pla",
   "plansCopy.PLANS_COPY.dictationOwn": "Dictat o configuració pròpia",
-  "plansCopy.PLANS_COPY.duringTheBetaAPaid": "Durant la beta un pla de pagament pot pausar noves altes. Si està ple, el procés de pagament t’avisa abans de cobrar.",
+  "plansCopy.PLANS_COPY.duringTheBetaAPaid": "Un pla de pagament pot pausar noves altes. Si està ple, el procés de pagament t’avisa abans de cobrar.",
   "plansCopy.PLANS_COPY.eachIsSomethingHappierRuns": "Cadascun l’opera Happier per a tu, amb una via gratuïta al teu propi servidor.",
   "plansCopy.PLANS_COPY.endToEndEncryptedBy": "Xifrat d’extrem a extrem per defecte. Happier Voice i Always-On processen el que hi envies en trànsit.",
   "plansCopy.PLANS_COPY.everyAgent": "Cada agent",

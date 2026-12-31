@@ -6,10 +6,11 @@ description: Stage, commit, branch, stash, push and pull from inside a session, 
 Happier can drive Git in the session's workspace, so reviewing a change and
 committing it are the same sitting rather than a context switch to a terminal.
 
-What it deliberately does not do is expose history-editing. There is no reset,
-rebase, cherry-pick or drop in the app. Those are the operations where a
-mistaken tap on a phone destroys work, and they stay where you have a shell and
-your full attention.
+What it deliberately leaves out are the operations where a mistaken tap on a
+phone destroys work. There is no hard reset, cherry-pick or drop in the app;
+they stay where you have a shell and your full attention. In 0.3 development you
+can merge, rebase and undo the last commit, which keeps its changes staged. A
+force push asks first and uses a lease, so it stops if somebody else has pushed.
 
 <Callout type="warn">
   Git **write** actions are gated behind
