@@ -14,6 +14,7 @@ import {
     PluginAccountAvailabilityIntentReadResponseV1Schema,
     PluginMachineMaterializationV1Schema} from '@happier-dev/protocol/plugins/availability/v1';
 import { getPluginMachineExecutionOriginRef } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
+import { FOLDER_FILE_ARRIVED_EVENT_REF_V1 } from '@happier-dev/protocol/plugins/events/machineServiceObservationV1';
 import { PluginAvailabilityActionHttpPathsV1 } from '@happier-dev/protocol/plugins/availability';
 import {
     PluginWebhookEndpointIdV1Schema} from '@happier-dev/protocol/plugins/webhooks/endpointV1';
@@ -32,7 +33,8 @@ import { renderHook } from '@/dev/testkit/hooks/renderHook';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
-import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createMachineFixture, createPlainMachineRowFixture, createPlainSharedMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { t } from '@/text';
 import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
@@ -1327,6 +1329,59 @@ describe('usePluginEventAutomationComposer webhook refresh', () => {
                 }),
                 expect.anything(),
             ));
+        } finally { dispose(); }
+    });
+
+    it('shows shared and offline computers in Folder Watch even when only the online owned computer publishes the plugin', async () => {
+        const { sync } = await import('@/sync/sync');
+        const { PluginEventAutomationComposerContent } = await import('./PluginEventAutomationComposerContent');
+        const own = createPlainMachineRowFixture({ id: WATCHER_MACHINE_ID, accountId: 'account-a' });
+        const offline = createMachineFixture({ id: 'offline-computer', active: false, activeAt: 0 });
+        const shared = createPlainSharedMachineRowFixture({ id: 'shared-computer', custodianAccountId: 'account-b' });
+        harness.answer(serverId, '/v1/machines', { body: [own,
+            createPlainMachineRowFixture({ id: offline.id, accountId: 'account-a', machine: offline }), shared] });
+        await sync.refreshMachines({ serverId });
+
+        const eventRef = FOLDER_FILE_ARRIVED_EVENT_REF_V1;
+        const { pluginId } = eventRef;
+        const sourceCustody = { kind: 'development' as const, registeredRootId: 'machine-services-root' };
+        const executionOrigin = { serverIdentityId: SERVER_IDENTITY_ID, sourceRef: { machineId: own.id, pluginId, sourceCustody } };
+        const { webhookEndpointSetup: _webhook, ...base } = eligibleEvent();
+        const setupActionRef = { pluginId, localId: 'folder-watch/setup' };
+        const event = DaemonContributionRegistryProjectionAutomationEligibleEventV1Schema.parse({ ...base,
+            event: { ...base.event, id: `${pluginId}/${eventRef.localId}`, identity: eventRef, sourceCustody,
+                automation: { ...base.event.automation, source: { sourceContractVersion: 1,
+                    supportedObservationTransports: ['checkpointedPull'], setupActionRef, sourceConfigSchema: { type: 'object' } } } },
+            setupAction: { ...base.setupAction, identity: setupActionRef, id: `${pluginId}/${setupActionRef.localId}` },
+            observationBinding: { executionOrigin, materializationRef: { machineId: own.id, pluginId, materializationId: 'folder-observer' } },
+        });
+        const inputs = publishDaemonMergedProjectionInputs({ projection: PluginProjectionV2Schema.parse({ v: 2, generation: 1,
+            installedPackagesById: { [pluginId]: { id: pluginId, displayName: 'Machine services', version: '1.0.0', enabled: true,
+                source: { kind: 'path', locator: '/sources/machine-services' }, occurrenceId: event.event.occurrenceId, sourceCustody, executionOrigin } },
+        }), automationEligibleEvents: [event] });
+        const projection = inputs.pluginUiProjection;
+        const facts = readPluginUiExecutionOriginCandidates({ pluginId, projection,
+            members: [{ machineId: own.id, serverId, serverIdentityId: SERVER_IDENTITY_ID, projection, phase: 'current', interactionEnabled: true }] });
+        const dispose = publishCommittedAppShellPluginUiProjection(() => projection, id => id === pluginId ? facts : null);
+        function Editor() {
+            const model = usePluginEventAutomationComposer({ machineId: own.id, serverId,
+                projectionPhase: 'ready', projectionInputs: inputs, initialEventRef: eventRef });
+            return <PluginEventAutomationComposerContent model={model} folderSetup />;
+        }
+        try {
+            const screen = await renderScreen(<Editor />);
+            await waitForHomeGovernance(() => expect(screen.findByTestId('automation-event-watcher-picker')).not.toBeNull());
+            await screen.pressByTestIdAsync('automation-event-watcher-picker');
+            const options = screen.findAll(node => typeof node.props.testID === 'string'
+                && node.props.testID.startsWith('automation-event-watcher-option-') && node.props.accessibilityState);
+            expect(options.find(node => node.props.testID.includes(own.id))?.props.accessibilityState)
+                .toMatchObject({ selected: false });
+            expect(screen.getTextContent()).toContain(t('automations.form.trigger.watcherNotOwned'));
+            expect(screen.getTextContent()).toContain(t('settingsProviders.detail.machineOffline'));
+            for (const id of [shared.id, offline.id]) {
+                expect(options.find(node => node.props.testID.includes(id))?.props.accessibilityState)
+                    .toMatchObject({ disabled: true });
+            }
         } finally { dispose(); }
     });
 

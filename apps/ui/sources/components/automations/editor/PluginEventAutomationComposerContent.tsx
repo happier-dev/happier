@@ -13,6 +13,7 @@ import { MachineWatchOffNotice } from '@/components/machines/security/MachineWat
 import { HappierBrandMark } from '@/components/ui/media/HappierBrandMark';
 import { useInstalledPluginBrandPresentation } from '@/components/plugins/shared/installedPluginBrandPresentation';
 import { getPluginExecutionOriginCandidateOrigin, getPluginExecutionOriginCandidateVersion } from '@/sync/domains/machines/administration/pluginExecutionOrigin';
+import { machineAdministrationTargetKey } from '@/sync/domains/machines/administration/targetSelection';
 import { PluginPresentedExecutionOriginProjectionDemand, readPluginPresentedExecutionOriginProjectionTargets } from '@/sync/domains/machines/administration/usePluginExecutionOriginProjectionDemand';
 import { EventSourceApprovalProfile } from './EventSourceApprovalProfile';
 import type { GithubHomeAppApproval } from './githubHomeAppDelivery';
@@ -44,6 +45,7 @@ import { t } from '@/text';
 import type {
     PluginEventAutomationComposerModel,
     PluginEventAutomationPluginPresentation,
+    PluginEventAutomationWatcherRow,
 } from './usePluginEventAutomationComposer';
 import { eventAutomationComposerStyles as styles } from './eventAutomationComposerStyles';
 import { useManagedMachineInventory } from '@/components/settings/machines/managed/useManagedMachineInventory';
@@ -204,15 +206,22 @@ export function PluginEventAutomationComposerContent(props: Props) {
     const selectedEvent = props.model.selectedEvent;
     const catalogMachineLabel = useServerScopedMachineLabel(props.model.catalogServerId, props.model.catalogMachineId);
     const selectedWatcher = props.model.selectedWatcherOrigin;
+    const watcherRows = React.useMemo<readonly PluginEventAutomationWatcherRow[]>(() =>
+        props.model.folderWatcherRows ?? props.model.watcherCandidates.map(candidate => ({ candidate })),
+    [props.model.folderWatcherRows, props.model.watcherCandidates]);
     // A watcher is a Machine to the person: named as the Machine list names it (name · short suffix).
     const watcherMachineIds = React.useMemo(() => [
-        ...props.model.watcherCandidates.map((candidate) => getPluginMachineExecutionOriginRef(getPluginExecutionOriginCandidateOrigin(candidate)).machineId),
+        ...watcherRows.map(row => 'candidate' in row
+            ? getPluginMachineExecutionOriginRef(getPluginExecutionOriginCandidateOrigin(row.candidate)).machineId
+            : row.target.machineId),
         ...(selectedWatcher ? [getPluginMachineExecutionOriginRef(selectedWatcher).machineId] : []),
-    ], [props.model.watcherCandidates, selectedWatcher]);
+    ], [watcherRows, selectedWatcher]);
     const watcherMachineNames = useMachineDisplayNamesById(watcherMachineIds,
         props.model.catalogServerId ? { serverId: props.model.catalogServerId } : {});
+    const watcherMachineLabel = React.useCallback((machineId: string): string =>
+        watcherMachineNames[machineId] ?? t('machine.unnamedMachine'), [watcherMachineNames]);
     const watcherDisplayLabel = React.useCallback((origin: PluginMachineExecutionOriginV1): string =>
-        watcherMachineNames[getPluginMachineExecutionOriginRef(origin).machineId] ?? t('machine.unnamedMachine'), [watcherMachineNames]);
+        watcherMachineLabel(getPluginMachineExecutionOriginRef(origin).machineId), [watcherMachineLabel]);
     const showsReceiveOn = !props.movesSavedWebhook && props.model.observationTransport === 'durablePush';
     const observationPlacementTitle = props.watcherOnly ? t('projects.deployments.services.checkFrom')
         : props.folderSetup ? t('newSession.wizardSection.machine')
@@ -291,7 +300,19 @@ export function PluginEventAutomationComposerContent(props: Props) {
         [props.model.watcherCandidates]);
     const watcherSelectionOptions = React.useMemo<ReadonlyArray<SelectionListOption>>(
         // Machines that can watch lead; the ones that can't follow with their reason (PAGE-ACCEPT-176 R10-D3).
-        () => props.model.watcherCandidates.map((candidate) => {
+        () => watcherRows.map((row): SelectionListOption => {
+            if ('target' in row) {
+                const key = `machine:${machineAdministrationTargetKey(row.target)}`;
+                return {
+                    id: key,
+                    testID: `automation-event-watcher-option-${key}`,
+                    label: watcherMachineLabel(row.target.machineId),
+                    subtitle: watcherFailureDetail(row.failure),
+                    subtitleLines: 2,
+                    disabled: true,
+                };
+            }
+            const { candidate } = row;
             const origin = getPluginExecutionOriginCandidateOrigin(candidate);
             const key = watcherKey(origin);
             const version = getPluginExecutionOriginCandidateVersion(candidate);
@@ -308,7 +329,7 @@ export function PluginEventAutomationComposerContent(props: Props) {
                 disabled: failure !== null,
             };
         }).sort((left, right) => Number(left.disabled) - Number(right.disabled)),
-        [props.model.watcherCandidates, props.watcherOnly, watcherFailureByOrigin, watcherDisplayLabel],
+        [watcherRows, props.watcherOnly, watcherFailureByOrigin, watcherDisplayLabel, watcherMachineLabel],
     );
     // An unavailable row cannot carry its own control (a disabled row disables its secondary
     // actions), so the settings pages that fix them follow the list, once per page. A transient
@@ -421,7 +442,7 @@ export function PluginEventAutomationComposerContent(props: Props) {
 
     const watcherPicker = props.watcherOnly || (props.model.eventCatalogStatus === 'ready' && selectedEvent)
         || watcherPickerOpen
-        || (props.model.pendingEventRef && props.model.watcherCandidates.length > 0) ? (
+        || (props.model.pendingEventRef && watcherRows.length > 0) ? (
         <>
             {props.watcherOnly ? null : <Text style={styles.fieldLabel}>{observationPlacementTitle}</Text>}
             <HappierPressable
