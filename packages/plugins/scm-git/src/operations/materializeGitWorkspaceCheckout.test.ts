@@ -49,6 +49,51 @@ async function writeTrackedFile(cwd: string, relativePath: string, contents: str
 }
 
 describe('materializeGitWorkspaceCheckout', { timeout: 20_000 }, () => {
+    it('prepares a GitLab fork branch without repurposing the checkout’s main', async () => {
+        const root = await makeTempDir('git-review-fork-main-');
+        try {
+            await runGit(root, ['init', '-b', 'main', 'base']);
+            const base = join(root, 'base');
+            const checkout = join(root, 'checkout');
+            const fork = join(root, 'fork');
+            await configureGitRepo(base);
+            await runGit(base, ['commit', '--allow-empty', '-m', 'base']);
+            await runGit(root, ['clone', base, checkout]);
+            await runGit(root, ['clone', '--bare', base, fork]);
+            const personal = await runGit(checkout, ['rev-parse', 'main']);
+            const baseUrl = 'https://gitlab.example/target/project.git';
+            await runGit(checkout, ['remote', 'rename', 'origin', 'upstream']);
+            await runGit(checkout, ['remote', 'set-url', 'upstream', baseUrl]);
+            await runGit(checkout, ['config', `url.${base}.insteadOf`, baseUrl]);
+            await runGit(checkout, ['branch', '--unset-upstream', 'main']);
+            await runGit(checkout, ['switch', '-c', 'personal']);
+            const personalFolder = join(root, 'personal');
+            await runGit(checkout, ['worktree', 'add', personalFolder, 'main']);
+            await runGit(base, ['commit', '--allow-empty', '-m', 'fork work']);
+            await runGit(base, ['push', fork, 'HEAD:refs/heads/main']);
+            const sourceHeadSha = await runGit(base, ['rev-parse', 'HEAD']);
+            const cloneUrl = 'https://gitlab.example/people/team/project.git';
+            await runGit(checkout, ['config', `url.${fork}.insteadOf`, cloneUrl]);
+            await runGit(checkout, ['remote', 'add', 'fork', cloneUrl]);
+            const reopen = () => runWithRealGitScmRuntime(() => prepareGitReviewWorkspace({
+                repoRoot: checkout,
+                targetRepository: { kind: 'gitlab', deployment: 'https://gitlab.example', repository: 'target/project' },
+                sourceTip: {
+                    repository: { kind: 'gitlab', deployment: 'https://gitlab.example', repository: 'people/team/project' },
+                    cloneUrl, branch: 'main', sourceHeadSha, fetchRef: 'refs/heads/main',
+                },
+            }));
+            const prepared = await reopen();
+            expect(prepared.branchName).toBe('people/team/main');
+            expect((await reopen()).targetPath).toBe(prepared.targetPath);
+            expect(await runGit(personalFolder, ['rev-parse', 'HEAD'])).toBe(personal);
+            expect(await runGit(prepared.targetPath, ['rev-parse', 'HEAD'])).toBe(sourceHeadSha);
+            expect(await runGit(prepared.targetPath, ['rev-parse', '--symbolic-full-name', '@{upstream}'])).toBe('refs/remotes/fork/main');
+        } finally {
+            await rm(root, { force: true, recursive: true });
+        }
+    });
+
     it('prepares the private source through the selected connected account without a Machine Git login', async () => {
         const root = await makeTempDir('git-review-connected-fetch-');
         const repoRoot = join(root, 'checkout');

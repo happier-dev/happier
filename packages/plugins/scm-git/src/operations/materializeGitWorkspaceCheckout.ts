@@ -7,16 +7,15 @@ import type {
     ScmReviewWorkspaceSourceTip,
 } from '@happier-dev/plugin-sdk/scm';
 import {
-    parseScmRemoteUrl,
     hasForbiddenGitRefName,
     normalizeScmBranchSourceRef,
     normalizeWorktreeDisplayName,
     reviewBranchNameFor,
     SCM_OPERATION_ERROR_CODES,
     type ScmOperationErrorCode,
-    type ScmTransportIdentityV1,
 } from '@happier-dev/plugin-sdk/scm';
 
+import { sameGitRemoteTarget } from '../remote.js';
 import { getScmCommandIndeterminateErrorCode, normalizeCommitRef, runScmCommand } from '../runtime.js';
 import {
     inspectGitCheckoutIdentity,
@@ -27,6 +26,7 @@ import {
 import { buildScmNonInteractiveEnv } from '../providers/shared/nonInteractiveEnv.js';
 import { readRepositoryFileSystem } from '../repositoryFileSystem.js';
 import { parseGitWorktreeListPorcelain } from '../worktreeListParser.js';
+import { prepareForkCheckoutBranch, readPullRequestCloneUrl } from './pullRequestForkBranch.js';
 import { repairGitWorktreeAdminReference } from './repairGitWorktreeAdminReference.js';
 import { runGitRemoteCommand, runVerifiedGitFetch } from './connectedAccountPush.js';
 import { trackFetchedRemoteBranch, validateRemoteCheckoutRef } from './fetchRemoteCheckoutRef.js';
@@ -55,6 +55,7 @@ type GitWorkspaceCheckoutCreationInput = Readonly<{
 type GitPreparedReviewWorkspaceInput = Readonly<{
     repoRoot: string;
     sourceTip: ScmReviewWorkspaceSourceTip;
+    targetRepository?: ScmReviewWorkspaceSourceTip['repository'];
     useConnectedAccount?: boolean;
     signal?: AbortSignal;
     assertFilesystemPathAuthorized?: (targetPath: string) => void;
@@ -267,33 +268,7 @@ export async function readGitRevision(input: Readonly<{
     }
 }
 
-/** The port each transport implies when a remote names none. */
-const IMPLIED_TRANSPORT_PORTS: Readonly<Record<'https:' | 'ssh:', number>> = Object.freeze({
-    'https:': 443,
-    'ssh:': 22,
-});
-
-/**
- * The endpoint a remote actually reaches, with the transport's own default folded away so
- * `ssh://git@forge.example:22/team/repo` and `git@forge.example:team/repo` stay one target.
- * Any other port is a different deployment and must not compare equal.
- */
-function readRemoteEndpointPort(identity: ScmTransportIdentityV1): number | null {
-    if (identity.syntax === 'scp') return null;
-    return identity.port === IMPLIED_TRANSPORT_PORTS[identity.protocol] ? null : identity.port;
-}
-
-export function sameGitRemoteTarget(left: string, right: string): boolean {
-    if (left === right) return true;
-    const leftParsed = parseScmRemoteUrl(left);
-    const rightParsed = parseScmRemoteUrl(right);
-    return leftParsed !== null
-        && rightParsed !== null
-        && leftParsed.host === rightParsed.host
-        && readRemoteEndpointPort(leftParsed) === readRemoteEndpointPort(rightParsed)
-        && leftParsed.path === rightParsed.path;
-}
-
+/** Resolve the configured remote for a provider-identified repository. */
 async function resolveSourceTipRemote(input: Readonly<{
     repoRoot: string;
     cloneUrl: string;
@@ -966,31 +941,56 @@ export async function prepareGitReviewWorkspace(
     input: GitPreparedReviewWorkspaceInput,
 ): Promise<GitPreparedReviewWorkspaceResult> {
     const sourceBranch = resolveWorktreeBranchName(input.sourceTip.branch, 'existing');
-    const branchName = await isBranchHeldByUnusableFolder({
+    const target = input.sourceTip.fetchRef === `refs/heads/${sourceBranch}` ? input.targetRepository : undefined;
+    let branchName = !target && await isBranchHeldByUnusableFolder({
         repoRoot: input.repoRoot,
         branchName: sourceBranch,
         assertFilesystemPathAuthorized: input.assertFilesystemPathAuthorized,
     }) ? resolveWorktreeBranchName(reviewBranchNameFor(sourceBranch), 'existing') : sourceBranch;
     const observedHeadSha = input.sourceTip.sourceHeadSha.toLowerCase();
 
-    // Review preparation fetches and creates the branch before materialization.
-    // Check the same mutation targets before those earlier Git side effects.
-    await assertGitWorkspaceCheckoutMutationPathsAuthorized({
-        repoRoot: input.repoRoot,
-        targetPath: await resolveGitExistingBranchWorktreePath({
-            worktreesRoot: input.repoRoot,
+    async function authorizeBranch(branchName: string) {
+        await assertGitWorkspaceCheckoutMutationPathsAuthorized({
+            repoRoot: input.repoRoot,
+            targetPath: await resolveGitExistingBranchWorktreePath({
+                worktreesRoot: input.repoRoot,
+                branchName,
+                assertFilesystemPathAuthorized: input.assertFilesystemPathAuthorized,
+            }),
             branchName,
+            branchMode: 'existing',
             assertFilesystemPathAuthorized: input.assertFilesystemPathAuthorized,
-        }),
-        branchName,
-        branchMode: 'existing',
-        assertFilesystemPathAuthorized: input.assertFilesystemPathAuthorized,
-    });
+        });
+    }
 
-    const remoteName = await fetchVerifiedGitCommitRef({ repoRoot: input.repoRoot, cloneUrl: input.sourceTip.cloneUrl,
+    const fetchSource = () => fetchVerifiedGitCommitRef({ repoRoot: input.repoRoot, cloneUrl: input.sourceTip.cloneUrl,
         ref: input.sourceTip.fetchRef, expectedCommitSha: input.sourceTip.sourceHeadSha,
         useConnectedAccount: input.useConnectedAccount, signal: input.signal });
-    if (!await branchExists({
+    let remoteName: string | undefined;
+    if (target) {
+        const cloneUrl = readPullRequestCloneUrl(target.deployment, target.repository);
+        if (!cloneUrl) throw gitWorkspaceOperationError('The selected review repository is invalid', SCM_OPERATION_ERROR_CODES.INVALID_REQUEST);
+        const baseRemote = await resolveSourceTipRemote({ repoRoot: input.repoRoot, cloneUrl, signal: input.signal });
+        const prepared = await prepareForkCheckoutBranch({
+            cwd: input.repoRoot,
+            branch: sourceBranch,
+            repository: input.sourceTip.repository.repository,
+            source: { cloneUrl: input.sourceTip.cloneUrl, verify: fetchSource },
+            headSha: observedHeadSha,
+            baseRemote,
+            review: true,
+            authorizeBranch,
+        });
+        if (typeof prepared !== 'string') {
+            throw gitWorkspaceOperationError(prepared.error ?? 'Could not prepare the fork branch',
+                prepared.errorCode ?? SCM_OPERATION_ERROR_CODES.COMMAND_FAILED);
+        }
+        branchName = prepared;
+    } else {
+        await authorizeBranch(branchName);
+        remoteName = await fetchSource();
+    }
+    if (remoteName && !await branchExists({
         repoRoot: input.repoRoot,
         branchName,
         signal: input.signal,

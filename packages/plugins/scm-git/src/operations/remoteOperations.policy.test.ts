@@ -5,10 +5,11 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { describe, expect, it } from 'vitest';
 
-import { runWithRealGitScmRuntime, runWithGitScmCommandRunner, createRealGitScmBackendRuntimeServices, createScmHostingProviderRuntimeServicesForTest, type GitScmCommandRunner } from '../testkit/scmRuntime.test-support.js';
+import { runWithRealGitScmRuntime, runWithGitScmCommandRunner, createRealGitScmBackendRuntimeServices, createScmHostingProviderRuntimeServicesForTest, createEmptyScmHostingProviderRegistry, type GitScmCommandRunner } from '../testkit/scmRuntime.test-support.js';
 import type { ScmBackendContext } from '../types.js';
 import { gitRemoteFetch, gitRemotePull, gitRemotePush } from './remoteOperations.js';
 import { gitRemotePublish } from './publishOperations.js';
+import { defaultPrStatusCache } from '../hostingProviders/prStatusCache.js';
 import { getGitSnapshot } from '../repository.js';
 import { runWithBackendRuntimeServices } from '@happier-dev/plugin-sdk/scm/backend';
 import { getActionSpec } from '@happier-dev/protocol/actions';
@@ -58,6 +59,94 @@ function runWithPolicyCommandRunner<T>(runner: GitScmCommandRunner, callback: ()
 }
 
 describe('Git remote policy at the real repository boundary', { timeout: 30_000 }, () => {
+    it.each(['push', 'status', 'publish', 'pull'] as const)('preserves ordinary branch routing for %s', async operation => {
+        await withRepository(async ({ cwd, context }) => {
+            const team = join(cwd, '..', 'team.git');
+            await git(cwd, 'init', '--bare', '--initial-branch=main', team);
+            await git(cwd, 'remote', 'add', 'team', team);
+            await git(cwd, 'push', 'team', 'main:refs/heads/main', 'main:refs/heads/topic');
+            await git(cwd, 'remote', 'set-head', 'team', 'main');
+            await git(cwd, 'remote', 'set-head', 'origin', 'main');
+            if (operation === 'push' || operation === 'status') await git(cwd, 'branch', 'team/topic');
+            const local = operation === 'push' || operation === 'status' ? 'feature' : 'review/topic';
+            await git(cwd, 'switch', '-c', 'topic');
+            await git(cwd, 'commit', '--allow-empty', '-m', 'local topic');
+            const localTopic = await git(cwd, 'rev-parse', 'HEAD');
+            await git(cwd, 'switch', '-c', local, 'main');
+            await git(cwd, 'branch', '--set-upstream-to=refs/remotes/team/topic');
+            if (operation === 'push' || operation === 'status') {
+                expect(await git(cwd, 'rev-parse', '--abbrev-ref', '@{upstream}')).toBe('remotes/team/topic');
+            }
+            await git(cwd, 'commit', '--allow-empty', '-m', 'checked-out work');
+            const head = await git(cwd, 'rev-parse', 'HEAD');
+            const provider = {
+                id: 'github', kind: 'github' as const, displayName: 'GitHub',
+                baseUrl: 'https://github.com', nameWithOwner: 'test/repo',
+            };
+            const runtime = createScmHostingProviderRuntimeServicesForTest({
+                ...createEmptyScmHostingProviderRegistry(),
+                detectRemote: ({ remoteName }) => ({
+                    kind: 'resolved', providerId: provider.id, provider: { ...provider, remoteName },
+                }),
+            });
+            await runWithRealGitScmRuntime(async () => {
+                if (operation === 'status') {
+                    expect((await getGitSnapshot({ context })).snapshot?.hostingProvider?.remoteName).toBe('origin');
+                } else if (operation === 'push') {
+                    expect(await gitRemotePush({ context, request: { remote: 'team', branch: 'topic' } })).toMatchObject({ success: true });
+                    expect(await git(cwd, 'ls-remote', 'team', 'refs/heads/topic')).toBe(`${localTopic}\trefs/heads/topic`);
+                } else if (operation === 'publish') {
+                    expect(await gitRemotePublish({ context, request: {} })).toMatchObject({
+                        success: true, outcome: { effect: { remote: 'origin', branch: local } },
+                    });
+                    expect(await git(cwd, 'ls-remote', 'origin', `refs/heads/${local}`)).toBe(`${head}\trefs/heads/${local}`);
+                } else {
+                    const key = { repoRootPath: cwd, workspaceKey: context.projectKey, provider, state: 'open' as const, headBranch: local };
+                    const upstreamKey = { ...key, headBranch: 'topic' };
+                    defaultPrStatusCache.setSuccess({ key, pullRequests: [] });
+                    defaultPrStatusCache.setSuccess({ key: upstreamKey, pullRequests: [] });
+                    expect(await gitRemotePull({ context, request: {} })).toMatchObject({ success: true });
+                    expect(defaultPrStatusCache.getFresh(key)).toBeNull();
+                    expect(defaultPrStatusCache.getFresh(upstreamKey)).not.toBeNull();
+                }
+            }, { hostingProviderRuntimeServices: runtime });
+        });
+    });
+
+    it('routes an explicitly named marked source branch while an ordinary branch is checked out', async () => {
+        await withRepository(async ({ cwd, context }) => {
+            const fork = join(cwd, '..', 'fork.git');
+            const localBranch = 'contributor/main';
+            await git(cwd, 'init', '--bare', '--initial-branch=main', fork);
+            await git(cwd, 'remote', 'add', 'fork', fork);
+            await git(cwd, 'push', 'fork', 'main');
+            await git(cwd, 'switch', '-c', localBranch);
+            await git(cwd, 'branch', '--set-upstream-to=refs/remotes/fork/main');
+            await git(cwd, 'config', `branch.${localBranch}.happierPullRequestBaseRemote`, 'origin');
+            await git(cwd, 'commit', '--allow-empty', '-m', 'fork work');
+            const forkTip = await git(cwd, 'rev-parse', 'HEAD');
+            await git(cwd, 'switch', 'main');
+
+            const targetRefs = await git(cwd, 'ls-remote', '--heads', 'origin');
+            await runWithRealGitScmRuntime(async () => {
+                const pushToTarget = () => gitRemotePush({ context, request: { remote: 'origin', branch: localBranch } });
+                const refused = await pushToTarget();
+                expect(await git(cwd, 'ls-remote', '--heads', 'origin')).toBe(targetRefs);
+                expect(refused).toMatchObject({ success: false, errorCode: 'REMOTE_UPSTREAM_REQUIRED' });
+                expect(await gitRemotePush({ context, request: { remote: 'origin', branch: `heads/${localBranch}` } }))
+                    .toMatchObject({ success: false, errorCode: 'REMOTE_UPSTREAM_REQUIRED' });
+
+                expect(await gitRemotePush({ context, request: { remote: 'fork', branch: `refs/heads/${localBranch}` } }))
+                    .toMatchObject({ success: true, outcome: { effect: { remote: 'fork', branch: 'main' } } });
+                expect(await git(cwd, 'ls-remote', '--heads', 'fork')).toBe(`${forkTip}\trefs/heads/main`);
+
+                await git(cwd, 'remote', 'remove', 'fork');
+                expect(await pushToTarget()).toMatchObject({ success: false, errorCode: 'REMOTE_UPSTREAM_REQUIRED' });
+                expect(await git(cwd, 'ls-remote', '--heads', 'origin')).toBe(targetRefs);
+            });
+        });
+    });
+
     it.each(['push', 'publish'] as const)('forwards admitted cancellation to the %s command', async kind => {
         await withRepository(async ({ context }) => {
             const signal = new AbortController().signal;

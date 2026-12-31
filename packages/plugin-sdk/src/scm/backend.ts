@@ -131,6 +131,7 @@ export type ScmReviewWorkspaceMaterializePreparedRequest = Readonly<{
     cwd: string;
     displayName: string;
     sourceTip: ScmReviewWorkspaceSourceTip;
+    targetRepository?: ScmReviewWorkspaceSourceTip['repository'];
     connectedAccount?: Readonly<{ providerId: string; account: ConnectedAccountRef }>;
     verification?: Readonly<{ targetPath: string }>;
 }>;

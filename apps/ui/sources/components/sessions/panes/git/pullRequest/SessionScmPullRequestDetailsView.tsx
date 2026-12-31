@@ -59,7 +59,7 @@ export function SessionScmPullRequestDetailsView(props: Readonly<{
     }, [props.serverId, props.sessionId]);
 
     const [createdHint, setCreated] = React.useState<GitPullRequestCreated | null>(null);
-    const created = createdHint?.headBranch === snapshot?.branch.head ? createdHint : null;
+    const created = createdHint?.headBranch === (snapshot?.pullRequestStatus?.headBranch ?? snapshot?.branch.head) ? createdHint : null;
     const onCreated = React.useCallback((next: GitPullRequestCreated) => {
         setCreated(next);
         closeGitPullRequestForm(props.sessionId, props.serverId);

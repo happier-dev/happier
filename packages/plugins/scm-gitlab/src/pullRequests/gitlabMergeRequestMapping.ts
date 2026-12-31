@@ -14,6 +14,10 @@ function readProjectId(raw: Record<string, unknown>, snakeKey: string, camelKey:
   return readPositiveInt(raw[snakeKey]) ?? readPositiveInt(raw[camelKey]);
 }
 
+export function readGitlabMergeRequestSourceProjectId(raw: unknown): number | null {
+  return isRecord(raw) ? readProjectId(raw, 'source_project_id', 'sourceProjectId') : null;
+}
+
 export function readGitlabMergeRequestDraft(raw: Readonly<Record<string, unknown>>): boolean {
   return typeof raw.draft === 'boolean' ? raw.draft : raw.work_in_progress === true;
 }
@@ -44,7 +48,7 @@ export function mapGitlabMergeRequest(
     ? String(raw.id)
     : undefined;
   const description = options?.includeDescription ? readString(raw.description) : null;
-  const sourceProjectId = readProjectId(raw, 'source_project_id', 'sourceProjectId');
+  const sourceProjectId = readGitlabMergeRequestSourceProjectId(raw);
   const targetProjectId = readProjectId(raw, 'target_project_id', 'targetProjectId');
   const isCrossRepository = sourceProjectId === null || targetProjectId === null
     ? undefined

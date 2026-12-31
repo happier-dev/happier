@@ -15,7 +15,8 @@ import { readGitWorktreeBranchConfigForOperation } from '../checkoutIdentity.js'
 import { buildScmNonInteractiveEnv } from '../providers/shared/nonInteractiveEnv.js';
 import { parseGitRemoteVerbose } from '../remoteListParser.js';
 import { runScmCommand } from '../runtime.js';
-import { resolvePullRequestHeadBranch } from '../reviewBranch.js';
+import { readUpstreamRepository, resolveCheckoutPullRequestHeadBranch } from '../reviewBranch.js';
+import { readForkCheckoutTarget } from './pullRequestForkBranch.js';
 import { DEFAULT_WORKTREE_STATUS_CONCURRENCY } from '../worktreeStatusEnricher.js';
 import { defaultPrStatusCache, readPrStatusProjectionScope, type PrStatusCache } from '../hostingProviders/prStatusCache.js';
 import type { ResolvedScmHostingProviderRegistry } from '../hostingProviders/types.js';
@@ -60,10 +61,11 @@ function extractUpstreamRemoteName(upstreamRef: string | null | undefined): stri
 function selectHostingProvider(
     snapshot: ScmWorkingSnapshot,
     registry: PullRequestStatusProjectionRegistry,
+    baseRemote?: string,
 ): ScmHostingProviderRef | null {
     const remotes = snapshot.repo.remotes;
     const upstreamRemoteName = snapshot.branch.upstreamTarget?.remote ?? extractUpstreamRemoteName(snapshot.branch.upstream);
-    const orderedRemotes = [
+    const orderedRemotes = baseRemote ? remotes.filter(({ name }) => name === baseRemote) : [
         ...remotes.filter((remote) => remote.name === upstreamRemoteName),
         ...remotes.filter((remote) => remote.name === 'origin' && remote.name !== upstreamRemoteName),
         ...remotes.filter((remote) => remote.name !== upstreamRemoteName && remote.name !== 'origin'),
@@ -97,11 +99,12 @@ export function projectPullRequestStatus(input: Readonly<{
     snapshot: ScmWorkingSnapshot;
     registry?: PullRequestStatusProjectionRegistry;
     cache?: PrStatusCache;
+    forkCheckout?: Awaited<ReturnType<typeof readForkCheckoutTarget>>;
     now?: () => number;
 }>): ScmWorkingSnapshot {
     const registry = input.registry;
     const cache = input.cache ?? defaultPrStatusCache;
-    const provider = registry ? selectHostingProvider(input.snapshot, registry) : null;
+    const provider = registry ? selectHostingProvider(input.snapshot, registry, input.forkCheckout?.baseRemote) : null;
     const scope = provider ? readPrStatusProjectionScope() : undefined;
     const defaultBranch = input.snapshot.repo.defaultBranch ?? (provider ? cache.getRepositoryDefaultBranch({
         workspaceKey: input.snapshot.projectKey,
@@ -118,8 +121,9 @@ export function projectPullRequestStatus(input: Readonly<{
     }
     const repositoryIdentificationFailures = provider === null && snapshot.repo.remotes.some(readRemoteUrl)
         ? registry?.diagnostics?.flatMap((diagnostic) => diagnostic.repositoryIdentificationFailure ?? []) : undefined;
-    const headBranch = snapshot.branch.head;
-    const pullRequestHead = resolvePullRequestHeadBranch(snapshot);
+    const forkSource = input.forkCheckout?.source;
+    const headBranch = forkSource?.branch ?? snapshot.branch.head;
+    const pullRequestHead = resolveCheckoutPullRequestHeadBranch(snapshot, input.forkCheckout ?? null);
     const baseBranch = resolvePullRequestBaseBranch(snapshot);
 
     if (!provider || !headBranch || !pullRequestHead) {
@@ -143,9 +147,10 @@ export function projectPullRequestStatus(input: Readonly<{
         repoRootPath: snapshot.repo.rootPath ?? snapshot.projectKey,
         provider,
         headBranch: pullRequestHead,
+        ...(forkSource ? { headRepositoryNameWithOwner: readUpstreamRepository(snapshot, forkSource.remote, provider, registry) } : {}),
         state: 'open',
     }, scope);
-    const compareUrl = baseBranch && registry
+    const compareUrl = baseBranch && registry && !(input.forkCheckout && provider.kind === 'gitlab')
         ? registry.buildCompareUrl({ provider, base: baseBranch, head: pullRequestHead })
         : { kind: 'unsupported' as const };
     const openPullRequest = cached?.kind === 'success'
@@ -189,19 +194,22 @@ export const readGitWorktreePullRequestStatuses: ReadWorktreePullRequestStatuses
     const remotesByIndex = await mapWithConcurrency(worktrees, DEFAULT_WORKTREE_STATUS_CONCURRENCY,
         async ({ path }, index) => (ownConfig[index] ? await readCheckoutRemotes(path) : shared));
     const registry = await resolveStatusHostingProviderRegistry([...new Set(remotesByIndex)].flatMap(remotes => remotes ?? []));
-    return worktrees.flatMap((worktree, index) => {
+    const result = await mapWithConcurrency(worktrees, DEFAULT_WORKTREE_STATUS_CONCURRENCY, async (worktree, index) => {
         const remotes = remotesByIndex[index];
-        if (!remotes) return [];
+        if (!remotes) return null;
+        const checkout: ScmWorkingSnapshot = {
+            ...snapshot,
+            projectKey: worktree.projectKey,
+            repo: { ...snapshot.repo, rootPath: worktree.path, remotes },
+            branch: { ...snapshot.branch, head: worktree.branch, upstream: worktree.upstream },
+        };
         const status = projectPullRequestStatus({
             ...(registry ? { registry } : {}),
-            snapshot: {
-                ...snapshot,
-                projectKey: worktree.projectKey,
-                repo: { ...snapshot.repo, rootPath: worktree.path, remotes },
-                branch: { ...snapshot.branch, head: worktree.branch, upstream: worktree.upstream },
-            },
+            snapshot: checkout,
+            forkCheckout: registry ? await readForkCheckoutTarget(worktree.path, worktree.branch) : null,
         }).pullRequestStatus;
-        return status ? [{ path: worktree.path,
-            pullRequestStatus: { openPullRequest: status.openPullRequest, authState: status.authState } }] : [];
+        return status ? { path: worktree.path,
+            pullRequestStatus: { openPullRequest: status.openPullRequest, authState: status.authState } } : null;
     });
+    return result.filter(entry => entry !== null);
 };

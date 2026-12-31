@@ -184,6 +184,7 @@ export async function prepareGitReviewWorkspaceAtSelectedRoot(input: Readonly<{
         const prepared = await prepareGitReviewWorkspace({
             repoRoot: await resolveGitWorktreesRoot(resolveGitRepoRoot(input.context)),
             sourceTip: input.request.sourceTip,
+            targetRepository: input.request.targetRepository,
             useConnectedAccount: input.request.connectedAccount !== undefined,
             signal: input.signal,
             assertFilesystemPathAuthorized: input.context.assertFilesystemPathAuthorized,

@@ -14,9 +14,10 @@ import { runGitPushWithConnectedAccount } from './connectedAccountPush.js';
 import { buildScmNonInteractiveEnv } from '../providers/shared/nonInteractiveEnv.js';
 import { buildGitPublishArgs, normalizeScmRemoteRequest } from '../remote.js';
 import { evaluateRemoteMutationPreconditions } from '../remoteGuards.js';
-import { evaluateGitPushConfiguration, finalizeGitRemoteMutation, gitRemotePush } from './remoteOperations.js';
+import { evaluateGitPushConfiguration, finalizeGitRemoteMutation, gitRemotePush, pushGitBranch } from './remoteOperations.js';
 
 import { invalidatePrStatusCacheAfterSuccessfulScmMutation } from '../hostingProviders/prStatusCacheInvalidation.js';
+import { resolveForkCheckoutMutation } from './pullRequestForkBranch.js';
 import { readGitSnapshotForChecks } from './snapshotChecks.js';
 
 function resolveConfiguredPublishRemote(input: {
@@ -74,6 +75,10 @@ export async function gitRemotePublish(input: {
             outcome: normalizeScmOperationOutcome({ success: false, errorCode: SCM_OPERATION_ERROR_CODES.INVALID_REQUEST }),
         };
     }
+
+    const request = normalizedRemoteRequest.request;
+    const fork = await resolveForkCheckoutMutation({ cwd: input.context.cwd, localBranch: head, request, direction: 'push' });
+    if (fork) return pushGitBranch({ ...input, request, snapshot, fork });
 
     const guard = evaluateRemoteMutationPreconditions({
         kind: 'push',

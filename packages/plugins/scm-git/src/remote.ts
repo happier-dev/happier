@@ -1,3 +1,5 @@
+import { parseScmRemoteUrl, type ScmTransportIdentityV1 } from '@happier-dev/plugin-sdk/scm';
+
 import type {
   ScmOperationErrorCode,
   ScmRemoteRequest,
@@ -45,4 +47,30 @@ export { normalizeScmRemoteRequest };
 
 export function mapGitErrorCode(stderr: string): ScmOperationErrorCode {
     return mapGitScmErrorCode(stderr);
+}
+
+const IMPLIED_TRANSPORT_PORTS: Readonly<Record<'https:' | 'ssh:', number>> = Object.freeze({
+    'https:': 443,
+    'ssh:': 22,
+});
+
+/**
+ * The endpoint a remote actually reaches, with the transport's own default folded away so
+ * `ssh://git@forge.example:22/team/repo` and `git@forge.example:team/repo` stay one target.
+ * Any other port is a different deployment and must not compare equal.
+ */
+function readRemoteEndpointPort(identity: ScmTransportIdentityV1): number | null {
+    if (identity.syntax === 'scp') return null;
+    return identity.port === IMPLIED_TRANSPORT_PORTS[identity.protocol] ? null : identity.port;
+}
+
+export function sameGitRemoteTarget(left: string, right: string): boolean {
+    if (left === right) return true;
+    const leftParsed = parseScmRemoteUrl(left);
+    const rightParsed = parseScmRemoteUrl(right);
+    return leftParsed !== null
+        && rightParsed !== null
+        && leftParsed.host === rightParsed.host
+        && readRemoteEndpointPort(leftParsed) === readRemoteEndpointPort(rightParsed)
+        && leftParsed.path === rightParsed.path;
 }

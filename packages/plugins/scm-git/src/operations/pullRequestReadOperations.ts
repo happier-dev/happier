@@ -1,3 +1,4 @@
+import { isGitLabForkCheckout, readForkCheckoutTarget } from './pullRequestForkBranch.js';
 import {
   SCM_OPERATION_ERROR_CODES,
   type ScmOperationErrorCode,
@@ -20,7 +21,7 @@ import { projectScmBackendFailure, type BackendRuntimeHandlers } from '@happier-
 
 import type { ScmBackendContext } from '../types.js';
 import { getGitSnapshot } from '../repository.js';
-import { resolvePullRequestHeadBranch } from '../reviewBranch.js';
+import { readPullRequestHeadRepository, resolveCheckoutPullRequestHeadBranch } from '../reviewBranch.js';
 import { defaultPrStatusCache, readPrStatusProjectionScope, type PrStatusCache, type PrStatusCacheKey } from '../hostingProviders/prStatusCache.js';
 import { classifyHostingProviderError } from '../hostingProviders/providerFailure.js';
 import type { ResolvedScmHostingProviderRegistry } from '../hostingProviders/types.js';
@@ -88,10 +89,6 @@ function resolveProvider(snapshot: ScmWorkingSnapshot, providerId?: string): Scm
     };
 }
 
-function resolveHeadBranch(snapshot: ScmWorkingSnapshot, requestHead?: string): string | null {
-    return resolvePullRequestHeadBranch(snapshot, requestHead);
-}
-
 function buildCacheKey(input: Readonly<{
     context: ScmBackendContext;
     snapshot: ScmWorkingSnapshot;
@@ -100,6 +97,7 @@ function buildCacheKey(input: Readonly<{
     headBranch: string;
     state?: ScmPullRequestState;
     authProfileKey?: string;
+    headRepositoryNameWithOwner?: string;
 }>): PrStatusCacheKey {
     return {
         workspaceKey: input.context.projectKey,
@@ -107,6 +105,7 @@ function buildCacheKey(input: Readonly<{
         provider: input.provider,
         baseBranch: input.baseBranch,
         headBranch: input.headBranch,
+        ...(input.headRepositoryNameWithOwner ? { headRepositoryNameWithOwner: input.headRepositoryNameWithOwner } : {}),
         ...(input.state ? { state: input.state } : {}),
         ...(input.authProfileKey ? { authProfileKey: input.authProfileKey } : {}),
     };
@@ -137,6 +136,7 @@ export function createGitPullRequestReadOperations(
         providerId?: string;
     }>): Promise<Readonly<{
         snapshot: ScmWorkingSnapshot;
+        fork: Awaited<ReturnType<typeof readForkCheckoutTarget>>;
         provider: ScmHostingProviderRef;
         registry: PullRequestReadRegistry;
         adapter: HostingProviderPullRequestsCapability | null;
@@ -163,6 +163,7 @@ export function createGitPullRequestReadOperations(
         registry ??= await readRegistry();
         return {
             snapshot,
+            fork: await readForkCheckoutTarget(input.context.cwd, snapshot.branch.head),
             provider,
             registry,
             adapter: registry.getPullRequests(provider.id) ?? null,
@@ -186,12 +187,13 @@ export function createGitPullRequestReadOperations(
         const { context, request, resolved } = input;
         if ('error' in resolved) return resolved.error;
 
-        const headBranch = resolveHeadBranch(resolved.snapshot, request.head);
+        const headBranch = resolveCheckoutPullRequestHeadBranch(resolved.snapshot, resolved.fork, request.head);
         if (!headBranch) {
             return errorResponse('Cannot list pull requests without a head branch', SCM_OPERATION_ERROR_CODES.INVALID_REQUEST);
         }
         // A branch hint can target any base; filter only when the caller chose one.
         const baseBranch = request.base ?? null;
+        const headRepositoryNameWithOwner = readPullRequestHeadRepository(resolved.snapshot, resolved.provider, resolved.registry, resolved.fork, request.head);
         const authProfileKey = resolved.adapter ? readAuthProfileKey(resolved.adapter, resolved.provider) : undefined;
         const key = buildCacheKey({
             context,
@@ -199,6 +201,7 @@ export function createGitPullRequestReadOperations(
             provider: resolved.provider,
             baseBranch,
             headBranch,
+            headRepositoryNameWithOwner,
             state: request.state,
             authProfileKey,
         });
@@ -215,6 +218,7 @@ export function createGitPullRequestReadOperations(
                 provider: resolved.provider,
                 ...(baseBranch ? { base: baseBranch } : {}),
                 head: headBranch,
+                ...(headRepositoryNameWithOwner ? { headRepositoryNameWithOwner } : {}),
                 ...(request.state ? { state: request.state } : {}),
                 runtimeServices: readRuntimeServices(),
             });
@@ -241,6 +245,7 @@ export function createGitPullRequestReadOperations(
                     provider: resolved.provider,
                     baseBranch,
                     headBranch,
+                    headRepositoryNameWithOwner,
                     state: request.state,
                     authProfileKey: currentAuthProfileKey,
                 });
@@ -263,6 +268,7 @@ export function createGitPullRequestReadOperations(
                     provider: resolved.provider,
                     baseBranch,
                     headBranch,
+                    headRepositoryNameWithOwner,
                     state: request.state,
                     authProfileKey: currentAuthProfileKey,
                 });
@@ -299,12 +305,22 @@ export function createGitPullRequestReadOperations(
             if (!resolved.adapter) {
                 return errorResponse('SCM hosting provider does not support pull request lookup', SCM_OPERATION_ERROR_CODES.FEATURE_UNSUPPORTED);
             }
+            let reference = request.prReference;
             try {
+                if ('headBranch' in reference && typeof reference.headBranch === 'string'
+                    && !('number' in reference) && !('url' in reference)
+                    && readPullRequestHeadRepository(resolved.snapshot, resolved.provider, resolved.registry, resolved.fork, reference.headBranch)) {
+                    const listed = await listWithProviderContext({ context, request: { head: reference.headBranch, state: 'open' }, resolved });
+                    if (!listed.success) return listed;
+                    const number = listed.pullRequests[0]?.number;
+                    if (!number) return { success: true, pullRequest: null };
+                    reference = { number };
+                }
                 const pullRequest = await resolved.adapter.getPullRequest({
                     provider: resolved.provider,
                     reference: request.returnedHeadSha === undefined
-                        ? request.prReference
-                        : { ...request.prReference, returnedHeadSha: request.returnedHeadSha },
+                        ? reference
+                        : { ...reference, returnedHeadSha: request.returnedHeadSha },
                     runtimeServices: readRuntimeServices(),
                 });
                 return { success: true, pullRequest };
@@ -320,10 +336,13 @@ export function createGitPullRequestReadOperations(
             });
             if ('error' in resolved) return resolved.error;
 
+            if (await isGitLabForkCheckout(context.cwd, resolved.snapshot, resolved.provider.kind, request.head)) {
+                return errorResponse('GitLab pull request compose requires a source project', SCM_OPERATION_ERROR_CODES.FEATURE_UNSUPPORTED);
+            }
             const compareUrl = resolved.registry.buildCompareUrl({
                 provider: resolved.provider,
                 base: request.base,
-                head: resolveHeadBranch(resolved.snapshot, request.head) ?? request.head,
+                head: resolveCheckoutPullRequestHeadBranch(resolved.snapshot, resolved.fork, request.head) ?? request.head,
             });
             if (compareUrl.kind !== 'resolved') {
                 return errorResponse('SCM hosting provider does not support pull request compose URLs', SCM_OPERATION_ERROR_CODES.FEATURE_UNSUPPORTED);

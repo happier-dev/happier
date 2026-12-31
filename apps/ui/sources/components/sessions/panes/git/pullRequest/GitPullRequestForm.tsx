@@ -1,4 +1,6 @@
 import * as React from 'react';
+import { parseScmRemoteUrl } from '@happier-dev/plugin-sdk/scm';
+import { readScmUpstreamTarget } from '@happier-dev/protocol/scm';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { ScmBranchListEntry } from '@happier-dev/protocol/scm/branches';
@@ -90,15 +92,24 @@ function GitPullRequestCheckoutForm(props: GitPullRequestFormProps & Readonly<{ 
         scmDraft.setPullRequest(current => ({ ...EMPTY_DRAFT, ...current, ...patch }));
     }, [scmDraft]);
 
-    const branches = useLocalBranchNames(props.sessionId, props.serverId);
+    const baseRemote = resolveBaseBranchRemote(props.snapshot);
+    const sourceRemote = readScmUpstreamTarget(props.snapshot.branch)?.remote;
+    const sameRepository = props.snapshot.pullRequestStatus?.openPullRequest?.isCrossRepository !== true
+        && (!sourceRemote || !baseRemote || sourceRemote === baseRemote
+            || sameRemoteRepository(
+                props.snapshot.repo.remotes.find(({ name }) => name === baseRemote)?.fetchUrl,
+                props.snapshot.repo.remotes.find(({ name }) => name === sourceRemote)?.fetchUrl,
+            ));
+    const branches = useBaseBranchNames(props.sessionId, props.serverId, baseRemote);
     const baseItems = React.useMemo(() => {
         const names = new Set<string>();
         if (base) names.add(base);
         if (model.baseBranch) names.add(model.baseBranch);
         if (props.snapshot.repo.defaultBranch) names.add(props.snapshot.repo.defaultBranch);
-        for (const name of branches) if (name !== head) names.add(name);
+        for (const name of branches) names.add(name);
+        if (sameRepository && head) names.delete(head);
         return Array.from(names, (name) => ({ id: name, title: name }));
-    }, [base, branches, head, model.baseBranch, props.snapshot.repo.defaultBranch]);
+    }, [base, branches, head, model.baseBranch, props.snapshot.repo.defaultBranch, sameRepository]);
 
     const bodyDraft = useGitPullRequestBodyDraft({
         sessionId: props.sessionId, serverId: props.serverId, scmDraft, head, base, body: draft.body,
@@ -155,7 +166,7 @@ function GitPullRequestCheckoutForm(props: GitPullRequestFormProps & Readonly<{ 
         })();
     }, [base, busy, draftSupported, head, inAppCreate, props, provider.displayName, scmDraft]);
 
-    const existingUrl = result?.reused?.headBranch === props.snapshot.branch.head ? result?.reused?.url
+    const existingUrl = result?.reused?.headBranch === head ? result?.reused?.url
         : model.primaryAction?.kind === 'open-url' && !model.primaryAction.disabled ? model.primaryAction.followup.url : undefined;
     const failureText = result?.failure ? describeFailure(result.failure, provider.displayName) : null;
     const canCreate = Boolean(head && base) && !busy && (inAppCreate ? true : model.primaryAction?.kind === 'open-compose');
@@ -352,16 +363,29 @@ function describeFailure(failure: NonNullable<GitPullRequestFormAfterCreate['fai
     }
 }
 
-/** Local branch names for the base picker, read once while the form is open (opening it is the intent). */
-function useLocalBranchNames(sessionId: string, serverId: string | undefined): readonly string[] {
-    const [names, setNames] = React.useState<readonly string[]>([]);
+function resolveBaseBranchRemote(snapshot: ScmWorkingSnapshot): string | undefined {
+    const provider = snapshot.pullRequestStatus?.provider ?? snapshot.hostingProvider;
+    const configured = snapshot.repo.remotes.find(({ name }) => name === provider?.remoteName);
+    if (!configured?.fetchUrl || !configured.pushUrl || configured.fetchUrl === configured.pushUrl) return provider?.remoteName;
+    return snapshot.repo.remotes.find(({ fetchUrl }) => sameRemoteRepository(configured.pushUrl, fetchUrl))?.name;
+}
+
+function sameRemoteRepository(left: string | null | undefined, right: string | null | undefined): boolean {
+    if (!left || !right) return false;
+    if (left === right) return true;
+    const a = parseScmRemoteUrl(left);
+    const b = parseScmRemoteUrl(right);
+    return a !== null && b !== null && a.host === b.host && a.port === b.port && a.path === b.path;
+}
+
+/** Local and target-repository tracking branches from the same branch-list request. */
+function useBaseBranchNames(sessionId: string, serverId: string | undefined, targetRemote: string | undefined): readonly string[] {
+    const [branches, setBranches] = React.useState<readonly ScmBranchListEntry[]>([]);
     React.useEffect(() => {
         let cancelled = false;
-        void sessionScmBranchList(sessionId, {}, serverId).then((response) => {
+        void sessionScmBranchList(sessionId, { includeRemotes: true }, serverId).then((response) => {
             if (cancelled || !response.success) return;
-            setNames((response.branches ?? [])
-                .filter((entry: ScmBranchListEntry) => entry.type === 'local')
-                .map((entry: ScmBranchListEntry) => entry.name));
+            setBranches(response.branches ?? []);
         }).catch(() => {
             // The picker keeps the provider's default base; the form still works.
         });
@@ -369,7 +393,13 @@ function useLocalBranchNames(sessionId: string, serverId: string | undefined): r
             cancelled = true;
         };
     }, [serverId, sessionId]);
-    return names;
+    return React.useMemo(() => {
+        const prefix = targetRemote ? `${targetRemote}/` : null;
+        return branches.flatMap(({ name, type }) => {
+            if (type === 'local') return [name];
+            return prefix && name.startsWith(prefix) ? [name.slice(prefix.length)] : [];
+        });
+    }, [branches, targetRemote]);
 }
 
 const styles = StyleSheet.create((theme) => ({

@@ -1380,6 +1380,20 @@ describe('GitHub Triage source operations', () => {
     } finally { clock.mockRestore(); }
   });
 
+  it('omits the target repository on an ordinary GitHub Review', async () => {
+    const body = { ...GITHUB_FORK_PULL_REQUEST_RESPONSE, head: {
+      ...GITHUB_FORK_PULL_REQUEST_RESPONSE.head,
+      repo: GITHUB_FORK_PULL_REQUEST_RESPONSE.base.repo,
+    } };
+    const stub = createStubGithubTransport({
+      respond: request => request.url.endsWith('/pulls/1284') ? { status: 200, body } : undefined,
+    });
+    const materializer = withReviewWorkspaceMaterializer(stub.context);
+    await expect(prepareGithubTriageReviewWorkspace(prepareWorkspaceInput({}), materializer.context,
+      { now: fixedClock(1_700_000_000_000) })).resolves.toMatchObject({ kind: 'prepared' });
+    expect(materializer.execute.mock.calls[0]?.[1]).not.toHaveProperty('targetRepository');
+  });
+
   it('reauthorizes a GitHub fork source tip before materializing only at the selected workspace root', async () => {
     const stub = createStubGithubTransport({
       respond: (request): StubHttpResponse | undefined => {
@@ -1429,6 +1443,7 @@ describe('GitHub Triage source operations', () => {
       {
         cwd: '/selected/repository',
         displayName: 'review-from-fork',
+        targetRepository: { kind: 'github', deployment: 'https://github.com', repository: REPOSITORY_KEY },
         connectedAccount: { providerId: GITHUB_SCM_HOSTING_PROVIDER_ID, account: CONFIGURED_ACCOUNT },
         sourceTip: {
           repository: {
