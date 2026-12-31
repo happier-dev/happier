@@ -6220,6 +6220,17 @@ lives in that node's memory for at most 30 minutes between renewals. A timely
 renewal keeps pending retries. Expiration stops retries, and subscribing again
 starts a fresh subscription. A restart loses webhook subscriptions until the
 client renews. A renewal that reaches another node moves the subscription there.
+`events/poll` validates the event name and arguments and returns the unsupported
+delivery mode error (`-32026`) for well-formed requests for these events.
+
+The holder also consumes credential withdrawal notices for the subscription's
+credential or its parent. After physical Session deletion commits,
+`deleteOwnedSession.ts` publishes `session.deleted` on the same cluster path.
+The holder ends subscriptions addressed to that Session and keeps all-Session
+subscriptions open. The holder removes the record before sending a terminal
+notification (`-32024`) on the stream or making one signed terminal webhook
+attempt. Deploy the deletion writer and the holders together to close targeted
+subscriptions across the Home.
 
 ### Widget instance placement (development)
 

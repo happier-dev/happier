@@ -26,6 +26,7 @@ import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lig
 import { preparePlainAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
 
 import { registerAccountApiTokenManagementRoutes } from "../auth/registerAccountApiTokenManagementRoutes";
+import { registerSessionDeleteRoute } from "../session/registerSessionDeleteRoute";
 import { registerRemoteMcpRoutes } from "./registerRemoteMcpRoutes";
 import { readRemoteMcpTestResponse, remoteMcpTestRequest } from "./remoteMcpTestWire";
 
@@ -93,6 +94,7 @@ function createApp() {
     enableAuthentication(app as never);
     Object.assign(app, { disconnectApiTokenSockets: (ids: readonly string[]) => eventRouter.disconnectApiTokenSockets(ids) });
     registerAccountApiTokenManagementRoutes(app as never);
+    registerSessionDeleteRoute(app as never);
     registerRemoteMcpRoutes(app as never, { dispatch, events: { fetch: receiver } });
     return app;
 }
@@ -124,18 +126,31 @@ afterEach(async () => {
     await app.close();
 });
 
-async function connect(input?: Readonly<{ accountId: string; grant: ApiTokenGrantV1 }>) {
+async function connect(input?: Readonly<{ accountId: string; grant: ApiTokenGrantV1; parentTokenId?: string }>) {
     const accountId = input?.accountId ?? (await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } })).id;
     const pat = await auth.createApiToken({ accountId, tokenId: randomUUID(),
-        label: await preparePlainAccountApiTokenLabel(accountId, "Assistant"), grant: input?.grant });
-    const call = async (method: string, params: Record<string, unknown> = {}) => {
-        const response = await app.inject(remoteMcpTestRequest({ method: "POST", url: "/mcp",
+        label: await preparePlainAccountApiTokenLabel(accountId, "Assistant"), grant: input?.grant,
+        ...(input?.parentTokenId ? { parentTokenId: input.parentTokenId, expiresAt: new Date(Date.now() + 60_000) } : {}),
+    });
+    const call = async (method: string, params: Record<string, unknown> = {}, home = app) => {
+        const response = await home.inject(remoteMcpTestRequest({ method: "POST", url: "/mcp",
             headers: { authorization: `Bearer ${pat.token}` }, payload: { jsonrpc: "2.0", id: 1, method, params } }));
         return readRemoteMcpTestResponse(response) as { result?: any; error?: any };
     };
     return { accountId, ...pat, call,
         subscribe: (name: string, args?: Record<string, unknown>, delivery: object = { mode: "webhook", url: WEBHOOK_URL, secret }) =>
             call("events/subscribe", { name, ...(args ? { arguments: args } : {}), delivery }) };
+}
+
+async function revoke(target: typeof owner) {
+    const signIn = await auth.createToken(target.accountId, undefined, { signIn: "new", kind: "account", authority: "present_user" });
+    const response = await app.inject({
+        method: "POST", url: ACCOUNT_API_TOKENS_REVOKE_HTTP_PATH_V1,
+        headers: { authorization: `Bearer ${signIn}` },
+        payload: { tokenId: target.tokenId },
+    });
+    expect(response.statusCode, response.body).toBe(200);
+    expect(response.json()).toMatchObject({ revoked: true });
 }
 
 async function createSession(accountId: string) {
@@ -701,6 +716,106 @@ describe("events a connected assistant subscribes to", () => {
         }
     });
 
+    it("distinguishes an unsupported poll from an unknown event and malformed event arguments", async () => {
+        expect((await owner.call("events/poll", { name: "session.finished" })).error).toMatchObject({
+            code: -32026, data: { feature: "deliveryMode", value: "poll" },
+        });
+        expect((await owner.call("events/poll", { name: "session.renamed" })).error).toMatchObject({
+            code: -32023, data: { kind: "event" },
+        });
+        expect((await owner.call("events/poll", { name: "session.finished", arguments: { sessionId: 7 } })).error.code).toBe(-32602);
+    });
+
+    it.each(["credential", "parent"] as const)("ends a quiet webhook at its current holder on %s withdrawal", async (withdrawal) => {
+        const secondHolder = createApp();
+        const connection = withdrawal === "parent"
+            ? await connect({ accountId: owner.accountId, grant: API_TOKEN_FULL_GRANT_V1, parentTokenId: owner.tokenId })
+            : owner;
+        try {
+            const { result } = await connection.subscribe("session.finished");
+            expect(result?.id).toEqual(expect.any(String));
+            const refreshed = await connection.call("events/subscribe", {
+                name: "session.finished", delivery: { mode: "webhook", url: WEBHOOK_URL, secret },
+            }, secondHolder);
+            expect(refreshed.result?.id).toBe(result.id);
+            answers.push(503);
+            if (withdrawal === "parent") {
+                // A peer may report the root alone, as it does when only the root's grant changes.
+                eventRouter.receiveMcpEventNotice({ name: "connections.removed", tokenIds: [owner.tokenId] });
+            } else {
+                await revoke(owner);
+            }
+            await vi.waitFor(() => expect(deliveries.map(({ json }) => json)).toEqual([
+                { type: "terminated", error: { code: -32024, message: expect.any(String) } },
+            ]));
+            const { body, headers } = deliveries[0]!;
+            expect(headers["x-mcp-subscription-id"]).toBe(result.id);
+            const verifier = createStandardWebhooksHmacVerifierV1({ secret, request: { headers, now: new Date() },
+                idHeader: "webhook-id", timestampHeader: "webhook-timestamp" });
+            verifier.update(Buffer.from(body));
+            expect(verifier.verify(headers["webhook-signature"])).toBe(true);
+
+            eventRouter.receiveMcpEventNotice({ name: "connections.removed", tokenIds: [owner.tokenId] });
+            await settle();
+            expect(deliveries).toHaveLength(1);
+        } finally {
+            await secondHolder.close();
+        }
+    });
+
+    it("ends subscriptions for a deleted Session and keeps all-Session subscriptions open", async () => {
+        const deleted = await createSession(owner.accountId);
+        const other = await createSession(owner.accountId);
+        const signIn = await auth.createToken(owner.accountId, undefined, { signIn: "new", kind: "account", authority: "present_user" });
+        const remove = () => app.inject({ method: "DELETE", url: `/v1/sessions/${deleted.id}`,
+            headers: { authorization: `Bearer ${signIn}` } });
+        const targeted = await owner.subscribe("session.finished", { sessionId: deleted.id });
+        const broad = await owner.subscribe("session.finished");
+        expect(targeted.result?.id).toEqual(expect.any(String));
+        expect(broad.result?.id).toEqual(expect.any(String));
+
+        const address = await app.listen({ port: 0, host: "127.0.0.1" });
+        const stream = await openStream(address, deleted.id);
+        const all = await openStream(address);
+        try {
+            for (const opened of [stream, all]) {
+                await vi.waitFor(() => expect(opened.messages[0]?.method).toBe("notifications/events/active"));
+            }
+            expect((await remove()).statusCode).toBe(409);
+            expect(stream.ended).toBe(false);
+            expect(deliveries).toEqual([]);
+
+            await db.session.update({ where: { id: deleted.id }, data: { active: false } });
+            const removed = await remove();
+            expect(removed.statusCode, removed.body).toBe(200);
+            await vi.waitFor(() => expect({ ended: stream.ended, callbacks: deliveries.map(({ json }) => json) }).toMatchObject({
+                ended: true, callbacks: [{ type: "terminated", error: { code: -32024 } }],
+            }));
+            expect(stream.messages.slice(1)).toMatchObject([
+                { method: "notifications/events/terminated", params: {
+                    error: { code: -32024 }, _meta: { [MCP_SUBSCRIPTION_ID_META_KEY]: 7 },
+                } },
+                { id: 7, result: { resultType: "complete" } },
+            ]);
+            expect(deliveries[0]!.headers["x-mcp-subscription-id"]).toBe(targeted.result.id);
+
+            await other.turn("begin", "t1");
+            await other.turn("complete", "t1");
+            await vi.waitFor(() => {
+                expect(all.messages[1]).toMatchObject({
+                    method: "notifications/events/event", params: { data: { sessionId: other.id } },
+                });
+                expect(deliveries[1]).toMatchObject({
+                    headers: { "x-mcp-subscription-id": broad.result.id }, json: { data: { sessionId: other.id } },
+                });
+            });
+            expect(all.ended).toBe(false);
+            expect(deliveries).toHaveLength(2);
+        } finally {
+            await Promise.all([stream.close(), all.close()]);
+        }
+    });
+
     it("pushes events while open and ends an idle stream when its connection is removed", async () => {
         const other = await connect();
         const session = await createSession(owner.accountId);
@@ -709,16 +824,6 @@ describe("events a connected assistant subscribes to", () => {
         const { messages } = stream;
         try {
             await vi.waitFor(() => expect(messages).toHaveLength(1));
-            const revoke = async (target: typeof owner) => {
-                const signIn = await auth.createToken(target.accountId, undefined, { signIn: "new", kind: "account", authority: "present_user" });
-                const response = await app.inject({
-                    method: "POST", url: ACCOUNT_API_TOKENS_REVOKE_HTTP_PATH_V1,
-                    headers: { authorization: `Bearer ${signIn}` },
-                    payload: { tokenId: target.tokenId },
-                });
-                expect(response.statusCode, response.body).toBe(200);
-                expect(response.json()).toMatchObject({ revoked: true });
-            };
             await revoke(other);
             await session.turn("begin", "t1");
             await session.answer(1, "All tests pass.");

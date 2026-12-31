@@ -15,6 +15,7 @@ import {
 } from "@happier-dev/protocol/auth/apiTokenGrant";
 import { createCanonicalJsonSigningInput } from "@happier-dev/protocol/crypto/canonicalJson";
 import {
+    McpEventsPollRequestSchema,
     McpEventsStreamRequestSchema,
     McpEventsSubscribeRequestSchema,
     McpEventsUnsubscribeRequestSchema,
@@ -153,9 +154,9 @@ type Subscription = {
     readonly ended: AbortController;
     lastStreamDelivery?: Promise<void>;
     webhook?: { url: string; secret: string; expiresAt: number };
-    readonly parentTokenId?: string | null;
+    readonly parentTokenId: string | null;
     send: (event: ContentEvent, facts: Record<string, unknown>) => Promise<void>;
-    terminate: () => Promise<void>;
+    terminate: (error: Readonly<{ code: number; message: string }>) => Promise<void>;
 };
 
 export type RemoteMcpEventsDependencies = Readonly<{
@@ -233,11 +234,11 @@ export function createRemoteMcpEvents({ dispatch, fetch = fetchPublicWebhook }: 
         return subscription;
     }
 
-    async function terminate(subscription: Subscription): Promise<void> {
+    async function terminate(subscription: Subscription, message = "This connection was removed"): Promise<void> {
         if (readLiveSubscription(subscription.id) !== subscription) return;
         subscriptions.delete(subscription.id);
         try {
-            await subscription.terminate();
+            await subscription.terminate({ code: EVENT_FORBIDDEN, message });
         } finally {
             release(subscription);
         }
@@ -352,13 +353,16 @@ export function createRemoteMcpEvents({ dispatch, fetch = fetchPublicWebhook }: 
     }
 
     const receive = (notice: McpEventNotice) => {
-        if (notice.name === "connections.removed") {
+        if (notice.name === "connections.removed" || notice.name === "session.deleted") {
+            const message = notice.name === "session.deleted" ? "This Session was deleted" : undefined;
             for (const subscription of subscriptions.values()) {
-                if (subscription.webhook || subscription.ended.signal.aborted) continue;
-                if (!notice.tokenIds.includes(subscription.credentialId)
-                    && (!subscription.parentTokenId || !notice.tokenIds.includes(subscription.parentTokenId))) continue;
-                void terminate(subscription).catch((error: unknown) => {
-                    warn({ module: "mcp-events", error }, "Ending a disconnected event stream failed");
+                const { subject, credentialId, parentTokenId } = subscription;
+                const affected = notice.name === "session.deleted"
+                    ? subject !== undefined && "sessionId" in subject && subject.sessionId === notice.sessionId
+                    : notice.tokenIds.includes(credentialId) || (parentTokenId !== null && notice.tokenIds.includes(parentTokenId));
+                if (!affected) continue;
+                void terminate(subscription, message).catch((error: unknown) => {
+                    warn({ module: "mcp-events", error }, "Ending an event subscription failed");
                 });
             }
             return;
@@ -448,19 +452,24 @@ export function createRemoteMcpEvents({ dispatch, fetch = fetchPublicWebhook }: 
         if (expected.length !== actual.length || !timingSafeEqual(expected, actual)) throw fail("challenge_failed");
     }
 
-    async function admit(request: FastifyRequest | undefined, name: string | undefined, args: unknown) {
+    function parseEventRequest(name: string | undefined, args: unknown) {
         if (name === undefined || !Object.hasOwn(EVENTS, name)) {
             throw new ProtocolError(EVENT_NOT_FOUND, `Event "${name ?? ""}" not found`, { kind: "event" });
         }
         const eventName = name as EventName;
         const parsed = EVENTS[eventName].argumentsSchema.safeParse(args ?? {});
         if (!parsed.success) throw new ProtocolError(ProtocolErrorCode.InvalidParams, z.prettifyError(parsed.error));
+        return { name: eventName, args: parsed.data };
+    }
+
+    async function admit(request: FastifyRequest | undefined, name: string | undefined, args: unknown) {
+        const event = parseEventRequest(name, args);
         const principal = request?.apiTokenPrincipal;
         if (!request || !principal) throw forbidden("Events need a connection or an API token");
-        const { sessionId, runId } = parsed.data as { sessionId?: string; runId?: string };
+        const { sessionId, runId } = event.args as { sessionId?: string; runId?: string };
         const subject: Subject | undefined = sessionId !== undefined ? { sessionId } : runId !== undefined ? { runId } : undefined;
         if (subject && !await canReceive(principal, subject)) throw forbidden("This connection can't read what it asked for");
-        return { name: eventName, args: parsed.data, principal, subject,
+        return { ...event, principal, subject,
             appUrl: resolveEffectiveWebappBaseUrl(await readRequestHomeEnv(request)) };
     }
 
@@ -470,6 +479,11 @@ export function createRemoteMcpEvents({ dispatch, fetch = fetchPublicWebhook }: 
     function attach(mcpServer: McpServer, request: FastifyRequest | undefined): void {
         const { server } = mcpServer;
         server.setRequestHandler("events/list", { params: z.looseObject({}) }, () => ({ events: listEvents() }));
+
+        server.setRequestHandler("events/poll", { params: McpEventsPollRequestSchema.shape.params }, (params) => {
+            parseEventRequest(params.name, params.arguments);
+            throw new ProtocolError(EVENT_UNSUPPORTED, "Poll delivery is unavailable", { feature: "deliveryMode", value: "poll" });
+        });
 
         server.setRequestHandler("events/stream", { params: McpEventsStreamRequestSchema.shape.params }, async (params, { mcpReq }) => {
             const { principal, subject, name, appUrl } = await admit(request, params.name, params.arguments);
@@ -481,7 +495,7 @@ export function createRemoteMcpEvents({ dispatch, fetch = fetchPublicWebhook }: 
                 sent: new Set(), ended: new AbortController(),
                 parentTokenId: principal.parentTokenId,
                 send: event => notify("event", event),
-                terminate: () => notify("terminated", { error: { code: EVENT_FORBIDDEN, message: "This connection was removed" } }),
+                terminate: error => notify("terminated", { error }),
             };
             const active = notify("active", { cursor: null, truncated: false, heartbeatMs: HEARTBEAT_MS });
             subscriptions.set(subscription.id, subscription);
@@ -523,9 +537,10 @@ export function createRemoteMcpEvents({ dispatch, fetch = fetchPublicWebhook }: 
                     id, name, subject, appUrl, accountId: principal.accountId, credentialId: principal.credentialId,
                     sent: new Set(), ended: new AbortController(), webhook: { url, secret, expiresAt },
                     send: (event, facts) => postEvent(subscription, event, facts),
-                    terminate: async () => {
+                    parentTokenId: principal.parentTokenId,
+                    terminate: async (error) => {
                         if (subscription.webhook) await post(id, subscription.webhook, `msg_terminated_${randomBytes(18).toString("base64url")}`,
-                            JSON.stringify({ type: "terminated", error: { code: EVENT_FORBIDDEN, message: "This connection was removed" } })).catch(() => undefined);
+                            JSON.stringify({ type: "terminated", error })).catch(() => undefined);
                     },
                 };
                 subscriptions.set(id, subscription);

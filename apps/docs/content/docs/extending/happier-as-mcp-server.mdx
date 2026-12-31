@@ -200,17 +200,22 @@ request that triggered it, if that request is still open when Home reads it.
 Separate requests in the same turn have distinct event IDs even if the Agent
 reuses a request ID.
 
-There is nothing to switch on in Happier: the assistant subscribes, and
-disconnecting it ends its events. Whether an assistant uses events depends on the
-app. Home follows the MCP Events proposal (SEP-3415) and offers both its ways, an
-open stream (`events/stream`) and signed calls to an `https` address
-(`events/subscribe`). Each open stream delivers events in order. Signed calls
+The assistant subscribes if its app supports events. Home offers two ways to
+subscribe, an open stream (`events/stream`) and signed calls to an `https` address
+(`events/subscribe`). Polling a listed event returns the MCP Events unsupported
+delivery error (`-32026`). Each open stream delivers events in order. Signed calls
 can arrive out of order. When content exceeds the 256 KiB signed delivery
 limit, the event carries `contentTruncated: true` and a link to open the full
 content. A signed-call subscription lasts up to 30 minutes.
 Renewing before it expires keeps pending retries active. Expiration stops
 retries, and subscribing again starts a fresh subscription. When a Home
 restarts, events until the next renewal are lost.
+
+Revoking a connection or its parent credential ends its subscriptions. Deleting
+a Session ends subscriptions addressed to that Session. All-Session subscriptions
+continue. Home sends a terminal notice on an open stream or makes one signed
+terminal call to the webhook address. The subscription ends even if the webhook
+receiver fails.
 
 ### Choose what an assistant can do
 
