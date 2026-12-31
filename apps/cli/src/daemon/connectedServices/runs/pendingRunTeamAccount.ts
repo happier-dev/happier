@@ -59,7 +59,7 @@ export function readPendingRunReviewSignIns(input: RunHost & Readonly<{ runId: s
   if (own) return matchesRunHost(own, input) ? own : undefined;
   // Another round is a Run of its own. It opens what the first start of its Review lent.
   for (const { reviewSignIns } of input.reviewId === undefined ? [] : pendingByRunId.values()) {
-    if (reviewSignIns?.reviewId === input.reviewId && matchesRunHost(reviewSignIns, input)) return reviewSignIns;
+    if (reviewSignIns && reviewSignIns.reviewId === input.reviewId && matchesRunHost(reviewSignIns, input)) return reviewSignIns;
   }
   return undefined;
 }
