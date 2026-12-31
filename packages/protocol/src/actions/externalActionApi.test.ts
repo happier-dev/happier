@@ -1,6 +1,7 @@
 import { installationRecipientAnswerFixture } from '../machines/identity/installationRecipientV1.testkit.js';
 import { describe, expect, it } from 'vitest';
 import * as externalActionApi from './externalActionApi.js';
+import * as externalActionLimits from './externalActionLimits.js';
 import { API_TOKEN_FULL_GRANT_V1, ApiTokenGrantV1Schema } from '../auth/apiTokenGrant.js';
 import { SessionActionRpcOriginV1Schema } from '../rpc/socket.js';
 import tweetnacl from 'tweetnacl';
@@ -14,6 +15,15 @@ import { parseQualifiedPluginActionId } from '../plugins/actions/qualifiedAction
 import { DeploymentTeardownInputV1Schema } from '../deployments/deploymentActionsV1.js';
 import { DEPLOYMENT_BACKUP_ACTION_IDS_V1, DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1,
   DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1 } from '../deployments/deploymentActionIdsV1.js';
+
+it('keeps external Action response limits under one browser-safe owner', () => {
+  expect(externalActionApi.EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES)
+    .toBe(externalActionLimits.EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES);
+  expect(externalActionApi.measureExternalActionResultResponseEnvelopeUtf8BytesV1)
+    .toBe(externalActionLimits.measureExternalActionResultResponseEnvelopeUtf8BytesV1);
+  expect(externalActionApi.isExternalActionResultWithinResponseEnvelopeLimitV1)
+    .toBe(externalActionLimits.isExternalActionResultWithinResponseEnvelopeLimitV1);
+});
 
 it('presents an unadmitted Action without claiming a creation and preserves unknown outcomes', () => {
   const refused = projectUnexpectedActionFailureV1(false, 'managed-delete');
