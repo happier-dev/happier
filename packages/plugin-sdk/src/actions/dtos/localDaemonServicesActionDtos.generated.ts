@@ -101,8 +101,8 @@ export type LocalDaemonServicesActionInputById = {
             name: string;
             projectSourceId?: string | undefined;
             buildMachineId?: string | undefined;
-            newProject?: ActionDtoShape_2eb1dfeec4cd6964;
             deployerPrincipals?: ActionDtoShape_117dda1690097b36;
+            newProject?: ActionDtoShape_2eb1dfeec4cd6964;
             managedRetention?: 'keep' | 'until-delete' | undefined;
             controllerMachineId?: string | undefined;
             retainPreviousDeployments?: number | undefined;
