@@ -1,6 +1,7 @@
 import { mkdir, readFile, rmdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect } from 'vitest';
+import { ProjectDefinitionInspectOutputSchema } from '@happier-dev/protocol/actions/projectDefinitionActionFamily';
 import { OpenProjectResultV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
 import { ProjectCommandActionOutputV1Schema } from '@happier-dev/protocol/actions/actionCompletion';
 import { ActionOperationCancelV1ResponseSchema, ActionOperationGetV1ResponseSchema } from '@happier-dev/protocol/actions/operations/v1';
@@ -48,9 +49,13 @@ export async function assertSetupSettlement(fixture: TeamSetupFFixture, actor: A
     return parsed.operation;
   };
   const prepare = async () => {
-    // The terminal's Inbox approval admits the operation. Its separate native
-    // Setup review remains open for the person to decide.
-    const response = await actor.executeReviewed('projects.prepare', { workspace: opened.workspace, phase: 'setup' });
+    const inspection = await actor.execute('projects.inspect', { workspace: opened.workspace, read: { kind: 'setup' } });
+    if (!inspection.ok) throw new Error(`Setup inspection refused (${inspection.errorCode})`);
+    const { setupReview } = ProjectDefinitionInspectOutputSchema.parse(inspection.result);
+    if (!setupReview) throw new Error('Project inspection omitted the setup review');
+    // Request approval to hold this exact effect for a separate Setup decision.
+    const response = await actor.executeReviewed('projects.prepare', { workspace: opened.workspace, phase: 'setup',
+      expectedEffectDigest: setupReview.reviewedEffectDigest });
     if (!response.ok) throw new Error(`Setup prepare refused (${response.errorCode})`);
     return ProjectCommandActionOutputV1Schema.parse(response.result).operation.operationId;
   };
@@ -80,6 +85,7 @@ export async function assertSetupSettlement(fixture: TeamSetupFFixture, actor: A
   };
   const cancelledId = await prepare();
   await waitForReview(cancelledId);
+  await expect(readFile(join(directory, 'setup-result'), 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
   expect(await finished.readRuns()).toEqual([]);
   expect(await failed.readRuns()).toEqual([]);
   expect(await cancel(cancelledId)).toEqual({ kind: 'requested' });
@@ -127,8 +133,8 @@ export async function assertSetupSettlement(fixture: TeamSetupFFixture, actor: A
     expect(JSON.stringify(payload)).not.toMatch(/stdout|stderr/);
   }
 
-  // A real filesystem checkpoint fault after a confirmed native effect is an
-  // uncertain setup, rather than a failed process or a fabricated host fact.
+  // The command finishes, but the checkpoint fault prevents confirming Setup.
+  // The operation settles with the typed failure and publishes no Setup event.
   const checkpoint = createProjectSetupSuccessStore({ homeDir: machine.homeDir }).pathFor({
     serverId: opened.workspace.serverId, machineId: machine.target.machineId,
     workspaceRefId: opened.workspace.workspaceId,
@@ -140,17 +146,20 @@ export async function assertSetupSettlement(fixture: TeamSetupFFixture, actor: A
   try {
     await waitFor(async () => {
       const operation = await observe(uncertainId);
-      // The owner adds the error once the command has ended.
-      return operation.observation?.code === 'project_setup_success_unavailable'
-        && operation.error?.errorCode === 'project_setup_success_unavailable';
+      if (operation.state === 'running' || operation.state === 'accepted') return false;
+      expect(operation).toMatchObject({
+        state: 'failed',
+        error: { errorCode: 'project_setup_success_unavailable' },
+        domainRef: { kind: 'projectCommand', steps: [expect.objectContaining({ state: 'succeeded' })] },
+      });
+      return true;
     },
-      { context: 'Confirmed setup effect exposes its unavailable checkpoint as uncertainty' });
+      { failFast: true, context: 'Setup settles with its unavailable checkpoint after the command finishes' });
     expect(await readFile(join(directory, 'uncertain-effect'), 'utf8')).toBe('confirmed');
     expect(await finished.readRuns()).toHaveLength(1);
     expect(await failed.readRuns()).toHaveLength(1);
-    // The command has ended, so nothing is left to stop and its outcome stays uncertain.
-    expect(await cancel(uncertainId)).toEqual({ kind: 'unsupported' });
-    expect((await observe(uncertainId)).observation?.code).toBe('project_setup_success_unavailable');
+    expect(await cancel(uncertainId)).toEqual({ kind: 'already_settled' });
+    expect((await observe(uncertainId)).error?.errorCode).toBe('project_setup_success_unavailable');
   } finally {
     await rmdir(checkpoint);
   }
