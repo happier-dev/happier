@@ -1,7 +1,7 @@
 import type { NotifyExecutionRunPublicStateUpdate } from './publicState';
 import type { ExecutionBudgetRegistry } from '@/daemon/executionBudget/ExecutionBudgetRegistry';
 import { randomUUID } from 'node:crypto';
-import { readAgentStartupFailureDetails } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { readAgentStartupFailureDetails, type SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { convertBackendTargetRefV2ToV1, readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import type { BackendTargetRefV1, ExecutionRunConnectedServicesLaunchV1, SessionInputCausalPermissionAuthorityV1 } from '@happier-dev/protocol';
 
@@ -198,21 +198,28 @@ export async function resumeBackendControllerForResumableRun(args: Readonly<{
     const missing = isMissingProviderState(projected);
     const errorCode = missing ? 'execution_run_provider_state_missing' : projected.code;
     const { message } = projected;
+    const published = projected.runtimeIssueV1 || !errorCode.startsWith('connected_service_') ? projected : {
+      ...projected,
+      runtimeIssueV1: {
+        v: 1, scope: 'primary_session', status: 'failed', source: 'dependency_failure',
+        code: errorCode, occurredAt: args.getNowMs(), sanitizedPreview: message,
+      } satisfies SessionRuntimeIssueV1,
+    };
     const details = readAgentStartupFailureDetails(error) ?? projected.details;
     // Only the exact retained occurrence may publish this definitive result.
     // Keep its provider identity for inspection; an unavailable handle never
     // authorizes substitution of a new provider thread.
     if (missing && args.runs.get(args.runId) === retainedRun && !args.controllers.has(args.runId)) {
-      args.runs.set(args.runId, { ...retainedRun, error: { ...projected, code: errorCode } });
+      args.runs.set(args.runId, { ...retainedRun, error: { ...published, code: errorCode } });
       args.onPublicStateUpdated?.(args.runId);
     }
     if (!missing && publishFailure && args.finishRun) {
       const current = args.runs.get(args.runId)!;
       const finishedAtMs = args.getNowMs();
-      await args.finishRun(args.runId, { status: 'failed', summary: message, finishedAtMs, error: projected }, {
+      await args.finishRun(args.runId, { status: 'failed', summary: message, finishedAtMs, error: published }, {
         output: { status: 'failed', summary: message, runId: args.runId, callId: current.callId,
           sidechainId: current.sidechainId, backendTarget: current.backendTarget, intent: current.intent,
-          startedAtMs: current.startedAtMs, finishedAtMs, error: projected },
+          startedAtMs: current.startedAtMs, finishedAtMs, error: published },
         isError: true,
       });
     }

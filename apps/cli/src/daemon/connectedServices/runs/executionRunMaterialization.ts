@@ -457,6 +457,7 @@ export function createExecutionRunConnectedServicesBridge(
             skipFilesystem?: boolean;
             clearTerminalReceipt?: boolean;
             preserveRecovery?: boolean;
+            preserveRegisteredTargets?: boolean;
         }> = {},
     ): Promise<boolean> => {
         entry.cleanupPromise ??= (async () => {
@@ -465,7 +466,7 @@ export function createExecutionRunConnectedServicesBridge(
             entry.stopObservingMaterializationCancellation?.();
             entry.stopObservingMaterializationCancellation = undefined;
             entry.purposeBindingLease?.dispose();
-            if (entry.targetsMayBeRegistered) {
+            if (entry.targetsMayBeRegistered && !options.preserveRegisteredTargets) {
                 entry.targetsMayBeRegistered = false;
                 await deps.unregisterRunTargets(entry.runKey);
             }
@@ -547,6 +548,12 @@ export function createExecutionRunConnectedServicesBridge(
     const cleanupPriorRunKey = async (runKey: string): Promise<boolean> => {
         const previousEntry = retainedCleanupByRunKey.get(runKey);
         return previousEntry ? await cleanupEntry(previousEntry) : true;
+    };
+
+    const unregisterPreservedRecoveryTarget = async (entry: RunReleaseEntry | null): Promise<void> => {
+        if (!entry?.targetsMayBeRegistered) return;
+        entry.targetsMayBeRegistered = false;
+        await deps.unregisterRunTargets(entry.runKey);
     };
 
     const cleanupUnadmittedMaterialization = async (input: Readonly<{
@@ -1053,7 +1060,12 @@ export function createExecutionRunConnectedServicesBridge(
             }
             // The existing materializer copies this Run's private state from its retained root
             // before promotion. Retire credentials/capabilities while keeping that checkpoint.
-            if (!(recoveryEntry ? await cleanupEntry(recoveryEntry, { skipFilesystem: true, preserveRecovery: true }) : await cleanupPriorRunKey(runKey))) {
+            if (!(recoveryEntry ? await cleanupEntry(recoveryEntry, {
+                skipFilesystem: true,
+                preserveRecovery: true,
+                preserveRegisteredTargets: true,
+            }) : await cleanupPriorRunKey(runKey))) {
+                await unregisterPreservedRecoveryTarget(recoveryEntry);
                 return blocked(
                     'Previous run materialization cleanup failed',
                 );
@@ -1404,6 +1416,7 @@ export function createExecutionRunConnectedServicesBridge(
                         sessionDirectory: input.cwd,
                         ...(memberMaterial ? { agentLaunchMaterials: memberMaterial } : {}),
                     }, ...(signal ? [signal] as const : []));
+                    if (recoveryEntry) recoveryEntry.targetsMayBeRegistered = false;
                     signal?.throwIfAborted();
                     if (!entry.isCurrent()) throw new Error('execution_run_runner_retired');
 
@@ -1446,6 +1459,7 @@ export function createExecutionRunConnectedServicesBridge(
                             contributionLease,
                         });
                     }
+                    await unregisterPreservedRecoveryTarget(recoveryEntry);
                     return blocked(sanitizeConnectedServiceDiagnosticError(
                         error instanceof Error
                             ? error
@@ -1453,6 +1467,7 @@ export function createExecutionRunConnectedServicesBridge(
                     ));
                 }
             } finally {
+                await unregisterPreservedRecoveryTarget(recoveryEntry);
                 if (
                     pendingMaterializationByRunKey.get(runKey)
                     === pendingMaterialization

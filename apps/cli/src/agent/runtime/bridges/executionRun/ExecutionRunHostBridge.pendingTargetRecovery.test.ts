@@ -4123,6 +4123,30 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
     expect(requestRunMaterialization).toHaveBeenCalledOnce();
     expect(requestRunMaterialization.mock.calls[0]![0]).toMatchObject({ runId: 'run-1', controllerOccurrenceId: expect.any(String) });
   });
+  it('blocks pending input when connected-service materialization is terminal', async () => {
+    requestRunMaterialization.mockResolvedValue({
+      ok: false,
+      errorCode: 'connected_service_run_materialization_blocked',
+      errorMessage: 'Connected Account purpose is unavailable',
+    });
+    const harness = createHarness();
+    harness.runs.set('run-1', runState({
+      backendId: 'claude',
+      backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+      resumeHandle: { kind: 'provider_session.v1', backendTarget: { kind: 'backend', backendId: 'claude', sourceKind: 'built_in' },
+        providerSessionId: 'provider-session-1' },
+      launch: { connectedServicesSelection: { v: 2, bindingsByServiceId: {
+        'happier.agent.claude/claude-subscription': { source: 'connected', selection: 'profile', profileId: 'profile-1' },
+      } } },
+    }));
+
+    await harness.manager.reconcilePendingExecutionRunTarget('run-1');
+
+    expect(requestRunMaterialization).toHaveBeenCalledOnce();
+    expect(harness.blockExecutionRunPendingDelivery).toHaveBeenCalledWith(
+      'run-1', 'queued-1', expect.objectContaining({ code: 'connected_service_run_materialization_blocked' }),
+    );
+  });
   it.each(['missing', 'in another Session', 'alive in another Session\'s host'] as const)('refuses Pending input for a Run %s', async (location) => {
     const harness = createHarness();
     if (location === 'in another Session') harness.runs.set('run-1', runState({ sessionId: 'session-2' }));

@@ -1404,6 +1404,55 @@ describe('createExecutionRunConnectedServicesBridge', () => {
         expect(resolveAuthForSpawn).toHaveBeenCalledTimes(2);
     });
 
+    it('keeps the previous run target visible while a queued recovery replacement resolves', async () => {
+        let releaseRecovery!: () => void;
+        const recoveryGate = new Promise<void>(resolve => { releaseRecovery = resolve; });
+        const registry = new ConnectedServiceRuntimeRegistry();
+        const bindingsFor = (profileId: string) => ({
+            v: 2 as const,
+            bindingsByServiceId: {
+                'openai-codex': { source: 'connected' as const, selection: 'profile' as const, profileId },
+            },
+        });
+        let resolveCount = 0;
+        const resolveAuthForSpawn = vi.fn(async () => {
+            resolveCount += 1;
+            if (resolveCount === 2) await recoveryGate;
+            const connectedServicesBindings = bindingsFor(`profile_${resolveCount}`);
+            return {
+                env: { CODEX_HOME: `/materialized/run_abc/${resolveCount}` },
+                cleanupOnFailure: null,
+                cleanupOnExit: vi.fn(),
+                connectedServicesBindings,
+                targetMaterializedRoot: '/materialized/run_abc/codex',
+            };
+        });
+        const { bridge } = createBridge({
+            resolveAuthForSpawn: resolveAuthForSpawn as never,
+            registerRunTargets: input => { registry.registerRunTarget({ ...input, pid: input.runnerPid }); },
+            unregisterRunTargets: runKey => { registry.unregisterRunKey(runKey); },
+        });
+
+        const first = await bridge.materialize({ ...MATERIALIZE_INPUT, activationId: randomUUID() });
+        if (!first.ok) throw new Error(first.errorMessage);
+        expect(registry.getRunTargetByRunKey(MATERIALIZE_INPUT.runId)?.connectedServicesBindingsRaw)
+            .toMatchObject({ bindingsByServiceId: { 'openai-codex': { profileId: 'profile_1' } } });
+
+        const recovery = bridge.materialize({ ...MATERIALIZE_INPUT, activationId: randomUUID(), recovery: {
+            activationId: first.activationId, nativeResumeId: 'native-checkpoint',
+        } });
+        await vi.waitFor(() => expect(resolveAuthForSpawn).toHaveBeenCalledTimes(2));
+        expect(registry.getRunTargetByRunKey(MATERIALIZE_INPUT.runId)?.connectedServicesBindingsRaw)
+            .toMatchObject({ bindingsByServiceId: { 'openai-codex': { profileId: 'profile_1' } } });
+
+        const queuedReplacement = bridge.materialize({ ...MATERIALIZE_INPUT, activationId: randomUUID() });
+        releaseRecovery();
+        await expect(recovery).resolves.toMatchObject({ ok: true });
+        await expect(queuedReplacement).resolves.toMatchObject({ ok: true });
+        expect(registry.getRunTargetByRunKey(MATERIALIZE_INPUT.runId)?.connectedServicesBindingsRaw)
+            .toMatchObject({ bindingsByServiceId: { 'openai-codex': { profileId: 'profile_3' } } });
+    });
+
     it('does not let stale same-PID cleanup retire a replacement activation', async () => {
         const { bridge, unregisterRunTargets } = createBridge();
         const first = await bridge.materialize({ ...MATERIALIZE_INPUT, activationId: randomUUID() });
