@@ -4,6 +4,7 @@ import { z } from 'zod/mini';
 
 import { WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { SEP3415_MCP_EVENTS_PLUGIN_ID_V1, SEP3415_WEBHOOK_CONTRIBUTION_LOCAL_ID_V1 } from '@happier-dev/protocol/mcp/protocol2026V1';
+import { BrokerHomeComputeTermsV1Schema } from '@happier-dev/protocol/machines/managed/homeComputeV1';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { derivePrivateBrokerOccurrenceIdV1 } from '@happier-dev/protocol/deployments/privateBrokerOccurrenceIdV1';
@@ -16,6 +17,7 @@ import {
 } from '@happier-dev/protocol/broker/brokerJobV1';
 import {
     BROKER_PERMISSIONS_PATH_V1, BROKER_WITHDRAW_PERMISSION_PATH_V1,
+    BrokerPersonPermissionBatchV1Schema, BrokerPersonPermissionEnrollmentV1Schema,
     BrokerPermissionAdmissionV1Schema, SignedBrokerPermissionWithdrawalV1Schema, type BrokerScopedPermissionV1,
     BrokerPermissionEndRequestV1Schema,
     BrokerPersonJobInputV1Schema, createBrokerPersonInputContextV1, createBrokerPersonPressSigningInputV1,
@@ -36,7 +38,8 @@ import { openBrokerEntrySecret, readBrokerEntryWrappingKey, type BrokerEntryKeyr
 import { readPinnedBrokerReceiptSeed, signBrokerReceipt } from './privateBrokerReceiptSigning';
 import { readPrivateWebhookVerifierEntry } from './privateWebhookBroker';
 import { isPrivateBrokerDueOccurrence } from './privateBrokerSchedule';
-import type { connectPrivateBrokerStore } from './privateBrokerStore';
+import { BROKER_TEAM_COMPUTE_PERMISSIONS_PATH, BrokerTeamComputePermissionRequestV1Schema } from './privateBrokerTeamStartPermissionWire';
+import type { BrokerPinnedEntryRow, connectPrivateBrokerStore } from './privateBrokerStore';
 import { brokerFailure, brokerUnavailable } from './runPrivateBrokerOperation';
 
 type ScheduleOccurrenceIdentity = Readonly<{ permissionId: string; triggerRevision: number }>;
@@ -175,6 +178,169 @@ async function openEventTarget(permission: BrokerEventPermissionV1, envelope: Br
     return opened;
 }
 
+type PersonEnrollment = z.output<typeof BrokerPersonPermissionEnrollmentV1Schema>;
+type PersonPermission = PersonEnrollment['permission'];
+type PersonRow = Omit<PermissionRow, 'target'> & Readonly<{
+    revision: string;
+    target: { permission: PersonPermission; digest: string };
+}>;
+type PersonEnrollmentFailure = ReturnType<typeof signerUnavailable | typeof brokerUnavailable | typeof withdrawn>
+    & { details?: { previousPermission: BrokerPermissionRefV1 } };
+type PersonEnrollmentResult =
+    | { status: 200 | 201; body: { ok: true; permissionId: string; permissionDigest: string } }
+    | { status: 403; body: PersonEnrollmentFailure };
+type PermissionScope = PermissionRow['scope'];
+
+function samePersonScope(permission: PersonPermission, scope: PermissionScope, teamId: string) {
+    return permission.homeId === scope.homeId && permission.brokerId === scope.brokerId
+        && permission.ownerAccountId === scope.accountId && permission.subject.teamId === teamId;
+}
+
+async function readPersonRows(client: Pick<PoolClient, 'query'>, scope: PermissionScope, teamId: string,
+    accountIds: string[], permissionIds: string[] = []) {
+    const { rows } = await client.query<PersonRow>(`
+        SELECT revision, scope, target, signing_public_key, envelope, withdrawn
+        FROM broker_credential_binding WHERE target->>'kind' = 'permission'
+            AND target #>> '{permission,subject,kind}' = 'person' AND scope = $1::jsonb
+            AND target #>> '{permission,subject,teamId}' = $2
+            AND (target #>> '{permission,subject,accountId}' = ANY($3::text[]) OR resource_id = ANY($4::text[]))
+        ORDER BY revision DESC, (target #>> '{permission,issuedAt}')::bigint DESC, resource_id DESC
+    `, [scope, teamId, accountIds, permissionIds]);
+    return rows;
+}
+
+function readPersonRef(row: PersonRow): BrokerPermissionRefV1 {
+    return { permissionId: row.target.permission.permissionId, permissionDigest: row.target.digest };
+}
+
+function groupPersonRows(rows: PersonRow[]) {
+    const byAccount = new Map<string, PersonRow[]>();
+    for (const row of rows) {
+        const accountId = row.target.permission.subject.accountId;
+        const list = byAccount.get(accountId);
+        if (list) list.push(row);
+        else byAccount.set(accountId, [row]);
+    }
+    return byAccount;
+}
+
+/** One owner lock, one entry read, one grant read and one set write per batch. */
+export async function enrollPrivateBrokerPersonPermissions(store: Store, settings: BrokerPressTimeSettings & BrokerEntryKeyring,
+    items: readonly PersonEnrollment[], scope: PermissionScope, teamId: string,
+    teamOffer?: Readonly<{ client: PoolClient; entry: BrokerPinnedEntryRow }>,
+): Promise<PersonEnrollmentResult[] | null> {
+    if (!items.length) return [];
+    const accountIds = items.map(({ permission }) => permission.subject.accountId);
+    const ids = items.map(({ permission }) => permissionResourceId(permission.permissionId));
+    if (new Set(accountIds).size !== items.length || new Set(ids).size !== items.length
+        || !items.every(({ permission }) => samePersonScope(permission, scope, teamId))) return null;
+
+    const digests = [...new Set(items.flatMap(({ permission }) => permission.entries.map(pin => pin.entryDigest)))];
+    const pins = teamOffer ? [teamOffer.entry] : await store.readEntries(digests);
+    const byDigest = new Map(pins.map(pin => [pin.pinned_digest, pin]));
+    const now = Date.now();
+    const admit = async (client: PoolClient): Promise<PersonEnrollmentResult[]> => {
+        const rows = await readPersonRows(client, scope, teamId, accountIds, ids);
+        const byAccount = groupPersonRows(rows);
+        const existingById = new Map(rows.map(row => [row.target.permission.permissionId, row]));
+        const decisions = await Promise.all(items.map(async (item) => {
+            const { permission, signature, sealedDelegate } = item;
+            const subject = permission.subject;
+            const permissionDigest = computeBrokerPermissionDigestV1(permission);
+            const ref = { permissionId: permission.permissionId, permissionDigest };
+            const signing = createBrokerPermissionSigningInputV1(permission);
+            const reject = (body: PersonEnrollmentFailure = signerUnavailable()) => ({ status: 403, body } as const);
+            const existing = existingById.get(permission.permissionId);
+            if (existing) {
+                if (!matchesPermission(existing, ref, permission)
+                    || computeBrokerPermissionDelegateDigestV1(sealedDelegate) !== permission.sealedDelegateDigest
+                    || !await verifyBrokerOwnerSignatureV1(existing.signing_public_key, signature, signing)) return reject();
+                return { status: 200, body: { ok: true, ...ref } } as const;
+            }
+            if (!hasValidBrokerPressTime({ issuedAt: permission.issuedAt, expiresAt: permission.issuedAt + settings.proofLifetimeMs },
+                now, settings)) return reject(brokerUnavailable());
+            const entries = permission.entries.map(pin => byDigest.get(pin.entryDigest));
+            if (permission.computerStart === true && (entries.length !== 1 || !entries[0]
+                || !teamComputePermissionsMatch([item], entries[0], teamId, subject.resourceId))) return reject();
+            const ownerKey = entries[0]?.scope.ownerSigningPublicKey;
+            if (!ownerKey || !entries.every(entry => entry && entry.scope.homeId === scope.homeId && entry.scope.brokerId === scope.brokerId
+                && sameBrokerOwnerV1(readBrokerOwnerV1(entry.scope), { kind: 'account', accountId: scope.accountId })
+                && entry.scope.ownerSigningPublicKey === ownerKey)
+                || !await verifyBrokerOwnerSignatureV1(ownerKey, signature, signing)) return reject();
+            if (entries.some(entry => entry?.withdrawn)) return reject(withdrawn());
+            const seed = await openReceiptSeed(permission, sealedDelegate, settings);
+            if (!seed) return reject(brokerUnavailable());
+            seed.fill(0);
+
+            const history = (byAccount.get(subject.accountId) ?? []).filter(row => row.signing_public_key === ownerKey);
+            const latest = history[0];
+            const predecessor = permission.replaces && history.find(row =>
+                row.target.permission.permissionId === permission.replaces?.permissionId && row.target.digest === permission.replaces.permissionDigest);
+            if (latest && latest.target.permission.subject.signingPublicKey !== subject.signingPublicKey && latest !== predecessor) {
+                return reject({ ...signerUnavailable(), details: { previousPermission: readPersonRef(latest) } });
+            }
+            if (latest && permission.replaces && !predecessor) return reject(brokerUnavailable());
+            return {
+                status: 201, body: { ok: true, ...ref },
+                write: {
+                    resource_id: permissionResourceId(permission.permissionId), revision: String(BigInt(latest?.revision ?? 0) + 1n),
+                    target: { kind: 'permission', permission, digest: permissionDigest },
+                    signing_public_key: ownerKey, envelope: sealedDelegate,
+                    supersedes: history.filter(row => {
+                        if (row === predecessor) return true;
+                        const prior = row.target.permission;
+                        if (prior.subject.resourceId !== subject.resourceId) return false;
+                        return permission.computerStart !== true || prior.computerStart !== true
+                            || prior.subject.signingPublicKey !== subject.signingPublicKey
+                            || prior.entries.some(entry => permission.entries.some(pin => pin.entryDigest === entry.entryDigest));
+                    })
+                        .map(row => permissionResourceId(row.target.permission.permissionId)),
+                },
+            } as const;
+        }));
+        // A provider offer changes the exact entry and its permissions as one operation.
+        if (teamOffer && decisions.some(decision => decision.status === 403)) return decisions.map(decision =>
+            decision.status === 201 ? { status: decision.status, body: decision.body } : decision);
+        const writes = decisions.flatMap(decision => decision.status === 201 ? [decision.write] : []);
+        if (!writes.length) return decisions;
+        const { rows: added } = await client.query<{ resource_id: string }>(`
+            WITH submitted AS (
+                SELECT * FROM jsonb_to_recordset($2::jsonb) AS person_grant(
+                    resource_id text, revision bigint, target jsonb, signing_public_key text, envelope jsonb, supersedes text[])
+            ), enrolled AS (
+                INSERT INTO broker_credential_binding (resource_id, revision, scope, target, signing_public_key, envelope)
+                SELECT resource_id, revision, $1::jsonb, target, signing_public_key, envelope FROM submitted
+                ON CONFLICT (resource_id) DO NOTHING RETURNING resource_id
+            ), replaced AS (
+                UPDATE broker_credential_binding AS old SET withdrawn = true
+                FROM enrolled JOIN submitted USING (resource_id)
+                WHERE NOT old.withdrawn AND old.resource_id = ANY(submitted.supersedes)
+            ) SELECT resource_id FROM enrolled
+        `, [scope, JSON.stringify(writes)]);
+        const accepted = new Set(added.map(row => row.resource_id));
+        return decisions.map<PersonEnrollmentResult>(decision => {
+            if (decision.status !== 201) return decision;
+            return accepted.has(decision.write.resource_id)
+                ? { status: decision.status, body: decision.body } : { status: 403, body: signerUnavailable() };
+        });
+    };
+    return teamOffer ? admit(teamOffer.client) : admitBrokerAccount(store.pool, scope, admit);
+}
+
+export class TeamComputeOfferRefusal extends Error {
+    constructor(readonly refusal: PersonEnrollmentFailure) { super(refusal.errorCode); }
+}
+
+export function teamComputePermissionsMatch(items: readonly PersonEnrollment[], entry: BrokerPinnedEntryRow, teamId: string, providerId: string): boolean {
+    const terms = BrokerHomeComputeTermsV1Schema.safeParse(entry.scope.settings.rental);
+    return entry.entry_digest === entry.pinned_digest && entry.scope.entryId === providerId
+        && entry.scope.settings.rentalTeamId === teamId && terms.success && terms.data.authority === 'team'
+        && terms.data.provider.id === providerId && items.every(({ permission }) => permission.computerStart === true
+            && permission.ownerAccountId === entry.scope.accountId && permission.subject.teamId === teamId
+            && permission.subject.resourceId === providerId && permission.entries.length === 1
+            && permission.entries[0]?.entryDigest === entry.entry_digest);
+}
+
 export function registerPrivateBrokerPermissionRoutes(app: FastifyInstance, store: Store, settings: BrokerPressTimeSettings & Readonly<{
     brokerId: string;
     authenticatedHome: (request: FastifyRequest) => string | undefined;
@@ -186,9 +352,75 @@ export function registerPrivateBrokerPermissionRoutes(app: FastifyInstance, stor
     const matchesHome = (input: Pick<BrokerPressV1, 'homeId' | 'brokerId'>, request: FastifyRequest) =>
         input.brokerId === settings.brokerId && input.homeId === settings.authenticatedHome(request);
 
+    app.post(BROKER_TEAM_COMPUTE_PERMISSIONS_PATH, async (request, reply) => {
+        const homeId = settings.authenticatedHome(request);
+        const parsed = BrokerTeamComputePermissionRequestV1Schema.safeParse(request.body);
+        if (!homeId || !parsed.success) return reply.code(403).send(brokerUnavailable());
+        const input = parsed.data;
+        if (input.kind === 'withdraw') {
+            await store.pool.query(`
+                UPDATE broker_credential_binding SET withdrawn = true
+                WHERE NOT withdrawn AND scope->>'homeId' = $1 AND scope->>'brokerId' = $2
+                    AND target->>'kind' = 'permission' AND target #>> '{permission,subject,kind}' = 'person'
+                    AND target #>> '{permission,computerStart}' = 'true' AND target #>> '{permission,subject,teamId}' = $3
+                    AND ($4::text[] IS NULL OR EXISTS (SELECT 1 FROM jsonb_array_elements(target #> '{permission,entries}') AS pin
+                        JOIN broker_credential_binding AS entry ON entry.entry_digest = pin->>'entryDigest'
+                        WHERE entry.entry_digest = ANY($4::text[]) OR entry.replaced_by_digest = ANY($4::text[])))
+                    AND ($5::text[] IS NULL OR target #>> '{permission,subject,accountId}' = ANY($5::text[]))
+            `, [homeId, settings.brokerId, input.teamId, input.entryDigests ?? null, input.accountIds ?? null]);
+            return { ok: true };
+        }
+        const scope = { homeId, brokerId: settings.brokerId, accountId: input.ownerAccountId };
+        if (input.kind === 'prepare') {
+            let ownerKey = input.ownerSigningPublicKey;
+            if (input.entryDigest) {
+                const entry = await store.readAccountEntryScope(input.entryDigest);
+                if (!entry || entry.homeId !== homeId || entry.brokerId !== settings.brokerId || entry.accountId !== scope.accountId
+                    || entry.entryId !== input.providerId || entry.settings.rentalTeamId !== input.teamId) {
+                    return reply.code(403).send(signerUnavailable());
+                }
+                ownerKey = entry.ownerSigningPublicKey;
+            }
+            if (!ownerKey) return reply.code(403).send(signerUnavailable());
+            const rows = await readPersonRows(store.pool, scope, input.teamId, input.accountIds);
+            const pins = [...groupPersonRows(rows.filter(row => row.signing_public_key === ownerKey))].map(([accountId, [latest, ...history]]) => {
+                const current = input.entryDigest && [latest!, ...history].find(row => !row.withdrawn
+                    && row.target.permission.computerStart === true && row.target.permission.subject.resourceId === input.providerId
+                    && row.target.permission.entries.some(pin => pin.entryDigest === input.entryDigest));
+                return { accountId, previousSigningPublicKey: latest!.target.permission.subject.signingPublicKey,
+                    previousPermission: readPersonRef(latest!), ...(current ? { current: readPersonRef(current) } : {}) };
+            });
+            return { ok: true, pins };
+        }
+        try {
+            const result = await admitBrokerAccount(store.pool, scope, async client => {
+                const [entry] = await store.readEntries([input.entryDigest], { client });
+                if (!entry || entry.withdrawn || !teamComputePermissionsMatch(input.permissions, entry, input.teamId, input.providerId)) {
+                    return signerUnavailable();
+                }
+                const results = await enrollPrivateBrokerPersonPermissions(store, settings, input.permissions, scope, input.teamId, { client, entry });
+                const refusal = results?.find(result => result.status === 403);
+                if (refusal) throw new TeamComputeOfferRefusal(refusal.body);
+                return results ? { ok: true as const } : signerUnavailable();
+            });
+            return result?.ok ? result : reply.code(403).send(result ?? signerUnavailable());
+        } catch (error) {
+            if (!(error instanceof TeamComputeOfferRefusal)) throw error;
+            return reply.code(403).send(error.refusal);
+        }
+    });
+
     app.post(BROKER_PERMISSIONS_PATH_V1, async (request, reply) => {
-        const parsed = BrokerPermissionAdmissionV1Schema.safeParse(request.body);
+        const parsed = z.union([BrokerPermissionAdmissionV1Schema, BrokerPersonPermissionBatchV1Schema]).safeParse(request.body);
         if (!parsed.success) return reply.code(403).send(brokerUnavailable());
+        if ('permissions' in parsed.data) {
+            const [first] = parsed.data.permissions;
+            if (!first || !matchesHome(first.permission, request) || parsed.data.permissions.some(({ permission }) => permission.computerStart)) return reply.code(403).send(brokerUnavailable());
+            const { homeId, brokerId, ownerAccountId: accountId, subject } = first.permission;
+            const results = await enrollPrivateBrokerPersonPermissions(store, settings, parsed.data.permissions,
+                { homeId, brokerId, accountId }, subject.teamId);
+            return results ? reply.code(200).send({ ok: true, results }) : reply.code(403).send(signerUnavailable());
+        }
         if ('scopedPermission' in parsed.data) {
             const { scopedPermission: permission, signature } = parsed.data;
             if (!matchesHome(permission, request)
@@ -205,6 +437,14 @@ export function registerPrivateBrokerPermissionRoutes(app: FastifyInstance, stor
             return reply.code(201).send({ ok: true, permissionId: permission.permissionId, permissionDigest });
         }
         if (!matchesHome(parsed.data.permission, request)) return reply.code(403).send(brokerUnavailable());
+        const person = BrokerPersonPermissionEnrollmentV1Schema.safeParse(parsed.data);
+        if (person.success) {
+            if (person.data.permission.computerStart) return reply.code(403).send(brokerUnavailable());
+            const { homeId, brokerId, ownerAccountId: accountId, subject } = person.data.permission;
+            const results = await enrollPrivateBrokerPersonPermissions(store, settings, [person.data], { homeId, brokerId, accountId }, subject.teamId);
+            const result = results?.[0];
+            return result ? reply.code(result.status).send(result.body) : reply.code(403).send(signerUnavailable());
+        }
         const { permission, signature, sealedDelegate, privateAnalyticsInput } = parsed.data;
         const { permissionId, homeId, brokerId, ownerAccountId: accountId, entries, subject, replaces, issuedAt } = permission;
         const permissionDigest = computeBrokerPermissionDigestV1(permission);
@@ -285,7 +525,9 @@ export function registerPrivateBrokerPermissionRoutes(app: FastifyInstance, stor
             const { actionId } = stagedReplacement.actions[0]!;
             const schedule = stagedReplacement.subject;
             const predecessor = await readPermission(store, replaces.permissionId);
-            if (!matchesPermission(predecessor, replaces, permission)) return reply.code(403).send(brokerUnavailable());
+            if (!matchesPermission(predecessor, replaces, permission) || predecessor.signing_public_key !== ownerKey) {
+                return reply.code(403).send(brokerUnavailable());
+            }
             const prior = predecessor.target.permission;
             if (isBrokerEventPermissionV1(prior) || !('endsAt' in prior)) return reply.code(403).send(brokerUnavailable());
             const previous = prior.subject;
@@ -298,29 +540,13 @@ export function registerPrivateBrokerPermissionRoutes(app: FastifyInstance, stor
                     ? scheduledOperationId(prior, previous.schedule.scheduledAt, actionId)
                     : { permissionId: prior.permissionId, triggerRevision: previous.triggerRevision });
         }
-        // Person revisions record enrollment order under the existing owner Account lock.
-        // Signed time orders only the legacy rows which all started at revision 1.
         type EnrollmentResult = { resource_id: string | null; previous_permission: BrokerPermissionRefV1 | null };
         const write = await admitBrokerAccount(store.pool, scope, client => client.query<EnrollmentResult>(`
-            WITH person_permissions AS (
-                SELECT resource_id, revision, target,
-                    target #>> '{permission,subject,signingPublicKey}' AS member_key,
-                    target #>> '{permission,subject,resourceId}' AS share_id
-                FROM broker_credential_binding
-                WHERE $8 = 'person' AND scope = $2::jsonb AND target->>'kind' = 'permission'
-                  AND target #>> '{permission,subject,kind}' = 'person'
-                  AND target #>> '{permission,subject,accountId}' = $9
-                  AND target #>> '{permission,subject,teamId}' = $10
-            ), latest_person AS (
-                SELECT * FROM person_permissions
-                ORDER BY revision DESC, (target #>> '{permission,issuedAt}')::bigint DESC, resource_id DESC
-                LIMIT 1
-            ), predecessor AS (
+            WITH predecessor AS (
                 SELECT resource_id, target FROM broker_credential_binding
                 WHERE resource_id = $6 AND scope = $2::jsonb AND target->>'kind' = 'permission'
                   AND target->>'digest' = $7 AND target #>> '{permission,subject,kind}' = $8
-                  AND ($8 <> 'person' OR resource_id IN (SELECT resource_id FROM person_permissions))
-                  AND ($8 <> 'event' OR signing_public_key = $4)
+                  AND signing_public_key = $4
             ), event_successor AS (
                 SELECT successor.target FROM broker_credential_binding AS successor
                 JOIN predecessor ON successor.target #>> '{permission,replaces,permissionId}' = predecessor.target #>> '{permission,permissionId}'
@@ -328,35 +554,30 @@ export function registerPrivateBrokerPermissionRoutes(app: FastifyInstance, stor
                   AND successor.target->>'kind' = 'permission' AND successor.target #>> '{permission,subject,kind}' = 'event'
                   AND successor.target #>> '{permission,replaces,permissionDigest}' = $7
                 LIMIT 1
-            ), key_change AS (
-                SELECT * FROM latest_person WHERE member_key <> $11
             ), enrolled AS (
                 INSERT INTO broker_credential_binding (resource_id, revision, scope, target, signing_public_key, envelope)
-                SELECT $1, COALESCE((SELECT revision + 1 FROM latest_person), 1), $2::jsonb, $3::jsonb, $4, $5::jsonb
+                SELECT $1, 1, $2::jsonb, $3::jsonb, $4, $5::jsonb
                 WHERE ($6::text IS NULL OR EXISTS (SELECT 1 FROM predecessor))
-                  AND NOT EXISTS (SELECT 1 FROM key_change WHERE resource_id NOT IN (SELECT resource_id FROM predecessor))
                   AND NOT EXISTS (SELECT 1 FROM event_successor)
                 ON CONFLICT (resource_id) DO NOTHING RETURNING resource_id
             ), replaced AS (
                 UPDATE broker_credential_binding SET withdrawn = true
                 WHERE NOT withdrawn AND EXISTS (SELECT 1 FROM enrolled)
-                  AND ((NOT $13::boolean AND resource_id IN (SELECT resource_id FROM predecessor))
-                    OR resource_id IN (SELECT resource_id FROM person_permissions WHERE share_id = $12))
+                  AND NOT $9::boolean AND resource_id IN (SELECT resource_id FROM predecessor)
             )
             SELECT resource_id, NULL::jsonb AS previous_permission FROM enrolled
             UNION ALL
             SELECT NULL::text, jsonb_build_object(
                 'permissionId', target #>> '{permission,permissionId}', 'permissionDigest', target->>'digest'
-            ) FROM (SELECT target FROM key_change UNION ALL SELECT target FROM event_successor) AS refusal
-            WHERE NOT EXISTS (SELECT 1 FROM enrolled)
+            ) FROM event_successor WHERE NOT EXISTS (SELECT 1 FROM enrolled)
         `, [permissionResourceId(permissionId), scope, { kind: 'permission', permission, digest: permissionDigest,
             ...(occurrenceOperationId ? { occurrenceOperationId } : {}) },
             ownerKey, sealedDelegate, replaces ? permissionResourceId(replaces.permissionId) : null, replaces?.permissionDigest ?? null,
-            subject.kind, subject.kind === 'person' ? subject.accountId : null, subject.kind === 'person' ? subject.teamId : null,
-            subject.kind === 'person' ? subject.signingPublicKey : null, subject.kind === 'person' ? subject.resourceId : null, Boolean(stagedReplacement)]));
+            subject.kind, Boolean(stagedReplacement)]));
         const result = write?.rows[0];
         if (result?.resource_id) return reply.code(201).send({ ok: true, ...ref });
-        if (write && matchesPermission(await readPermission(store, permissionId), ref, permission)) {
+        const concurrent = write ? await readPermission(store, permissionId) : undefined;
+        if (matchesPermission(concurrent, ref, permission) && concurrent.signing_public_key === ownerKey) {
             return reply.code(200).send({ ok: true, ...ref });
         }
         if (result?.previous_permission) {
@@ -441,7 +662,7 @@ export async function admitPrivateBrokerRentalPerson(
         entries: [{ entryDigest }],
     }, Date.now()]);
     const grant = rows[0];
-    if (!grant) return signerUnavailable();
+    if (!grant) return brokerFailure('share_again_required');
     if (grant.withdrawn) return withdrawn();
     if (!isAfterBrokerRestore(Number(grant.issued_at), settings.restoredAt)) return brokerUnavailable();
     return { ok: true as const, permissionResourceId: grant.resource_id };
@@ -480,7 +701,7 @@ export async function admitPrivateBrokerPersonPermission(
     };
 }
 
-async function readScheduledManualOperationIds(store: Store, { scope, target }: PermissionRow): Promise<string[]> {
+async function readScheduledManualOperationIds(store: Store, { scope, target, signing_public_key: signingPublicKey }: PermissionRow): Promise<string[]> {
     const { permission, manualOperations } = target;
     const ownOperationIds = Object.values(manualOperations ?? {});
     if (isBrokerEventPermissionV1(permission) || !('endsAt' in permission) || !permission.withdrawsPredecessor || !permission.replaces) return [...new Set(ownOperationIds)];
@@ -490,7 +711,7 @@ async function readScheduledManualOperationIds(store: Store, { scope, target }: 
         WITH RECURSIVE staged_predecessors AS (
             SELECT target, 1 AS depth FROM broker_credential_binding
             WHERE resource_id = $1 AND target->>'digest' = $2 AND scope = $3::jsonb
-                AND target->>'kind' = 'permission'
+                AND target->>'kind' = 'permission' AND signing_public_key = $4
             UNION ALL
             SELECT predecessor.target, successor.depth + 1
             FROM staged_predecessors successor
@@ -498,12 +719,13 @@ async function readScheduledManualOperationIds(store: Store, { scope, target }: 
                 ON predecessor.resource_id = 'permission:' || (successor.target #>> '{permission,replaces,permissionId}')
                 AND predecessor.target->>'digest' = successor.target #>> '{permission,replaces,permissionDigest}'
                 AND predecessor.scope = $3::jsonb AND predecessor.target->>'kind' = 'permission'
+                AND predecessor.signing_public_key = $4
             WHERE successor.target #> '{permission,withdrawsPredecessor}' = 'true'::jsonb
         )
         SELECT operation_id FROM staged_predecessors
         CROSS JOIN LATERAL jsonb_each_text(COALESCE(target->'manualOperations', '{}'::jsonb)) AS manual(entry_digest, operation_id)
         ORDER BY depth DESC
-    `, [permissionResourceId(permission.replaces.permissionId), permission.replaces.permissionDigest, scope]);
+    `, [permissionResourceId(permission.replaces.permissionId), permission.replaces.permissionDigest, scope, signingPublicKey]);
     // The action sees the latest checkpoint last when an entry was pressed on multiple revisions.
     return [...new Set([...rows.map(row => row.operation_id), ...ownOperationIds])];
 }

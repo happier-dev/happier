@@ -540,6 +540,8 @@ it('stores public enrollment and uses Broker recovery only for an explicit recip
     let puts = 0;
     let offered = false;
     let failedShare = false;
+    let permissionRequests = 0;
+    let preparationReads = 0;
     let awaiting: readonly (typeof expectedRecipient)[] = [];
     connection = await restoreServerAccountForTest({ serverUrl, serverIdentityId: homeId, accountId, credentials,
         configureSocket: configureConnectedServerSocketBoundary, request: async (input, init) => {
@@ -554,13 +556,20 @@ it('stores public enrollment and uses Broker recovery only for an explicit recip
             }
             if (url.pathname.startsWith('/v1/kv')) return kv.handleFetch(input, init);
             if (url.pathname === HOME_BROKER_PERMISSIONS_PATH_V1 && init?.method === 'POST') {
-                enrollment = BrokerPermissionEnrollmentV1Schema.parse(await new Response(init.body).json());
-                if (previousPermission && !enrollment.permission.replaces) {
-                    const errorCode = 'broker_signer_unavailable';
-                    return Response.json({ ok: false, error: errorCode, errorCode, details: { previousPermission } }, { status: 403 });
-                }
-                return Response.json({ ok: true, permissionId: enrollment.permission.permissionId,
-                    permissionDigest: computeBrokerPermissionDigestV1(enrollment.permission) }, { status: 201 });
+                const request = await new Response(init.body).json();
+                const batch = Array.isArray(request.permissions) ? request.permissions : [request];
+                permissionRequests += 1;
+                const results = batch.map((submitted: unknown) => {
+                    enrollment = BrokerPermissionEnrollmentV1Schema.parse(submitted);
+                    if (previousPermission && !enrollment.permission.replaces) {
+                        const errorCode = 'broker_signer_unavailable';
+                        return { status: 403, body: { ok: false, error: errorCode, errorCode, details: { previousPermission } } };
+                    }
+                    return { status: 201, body: { ok: true, permissionId: enrollment.permission.permissionId,
+                        permissionDigest: computeBrokerPermissionDigestV1(enrollment.permission) } };
+                });
+                return Array.isArray(request.permissions) ? Response.json({ ok: true, results })
+                    : Response.json(results[0]!.body, { status: results[0]!.status });
             }
             if (init?.method === 'POST' && url.pathname === (await import('@happier-dev/protocol/actions/homeDomainActionFamily')).homeDomainActionTransportV1('teams.credentials.list').path) {
                 expect(await new Response(init.body).json()).toMatchObject({ scope: 'custodian', projection: 'broker-permissions' });
@@ -574,6 +583,7 @@ it('stores public enrollment and uses Broker recovery only for an explicit recip
                 return Response.json({ error: 'broker_unavailable' }, { status: 503 });
             }
             if (url.pathname === materialPath && url.searchParams.get('view') === 'broker-permission-preparation') {
+                preparationReads += 1;
                 return Response.json({ resourceRevision: 17, sourceVersion, sourceMemberKey, recipients: awaiting, nextCursor: null });
             }
             if (url.pathname === materialPath && init?.method === 'PUT') {
@@ -669,6 +679,17 @@ it('stores public enrollment and uses Broker recovery only for an explicit recip
         previousPermission = undefined;
         await broker.reconcilePermissions();
         expect(puts).toBe(2);
+
+        expect(await record(false)).toEqual({ id: resourceId });
+        for (const members of [2, 20]) {
+            awaiting = Array.from({ length: members }, (_, index) => ({ ...expectedRecipient, accountId: `new-member-${index}` }));
+            const before = { preparationReads, permissionRequests, puts };
+            await broker.share({ source, teamId, resourceId, selectedAccountIds: awaiting.map(member => member.accountId) });
+            expect.soft({ preparationReads: preparationReads - before.preparationReads,
+                permissionRequests: permissionRequests - before.permissionRequests, puts: puts - before.puts })
+                .toEqual({ preparationReads: 1, permissionRequests: 1, puts: 1 });
+            expect(stored).toHaveLength(members);
+        }
     } finally { account.dispose(); recipient.secretKey.fill(0); }
 });
 
@@ -688,6 +709,8 @@ it.each(['e2ee', 'plain'] as const)('uses the exact Team credential through the 
     const { decodeBase64 } = await import('@happier-dev/protocol/crypto/base64');
     const { formatQualifiedPluginActionId } = await import('@happier-dev/protocol/plugins/actions/qualifiedActionId');
     const { sealBrokerAnswerV1 } = await import('@happier-dev/protocol/broker/brokerOAuthV1');
+    const { ACCOUNT_PLAIN_BROKER_SIGNING_KEY_PATH_V1, SignedPlainBrokerSigningNominationV1Schema, verifyPlainBrokerSigningNominationV1 } =
+        await import('@happier-dev/protocol/broker/plainBrokerSigningDirectoryV1');
     const { HOME_BROKER_JOBS_PATH_V1 } = await import('@happier-dev/protocol/broker/brokerJobV1');
     const { BROKER_PERSON_JOB_ANSWER_KIND_V1, BrokerPersonJobInputV1Schema, BrokerPersonJobV1Schema, createBrokerPersonInputContextV1 } =
         await import('@happier-dev/protocol/broker/brokerPermissionV1');
@@ -746,6 +769,9 @@ it.each(['e2ee', 'plain'] as const)('uses the exact Team credential through the 
     let active = true;
     let privateReads = 0;
     let presses = 0;
+    let candidate = encodeBase64(await deriveAccountMlDsa65PublicKey(new Uint8Array(32).fill(77)), 'base64url');
+    const directoryRequests: string[] = [];
+    let candidateChanged = mode === 'plain';
     const operationId = 'c3bc4e9d-8282-4830-aabf-fdc92e4cfcdd';
     const sessionId = '91d318d8-cfd6-4016-a036-b9e13d5bba0d';
     connection = await restoreServerAccountForTest({ serverUrl, serverIdentityId: homeId, accountId: memberId, credentials,
@@ -755,6 +781,21 @@ it.each(['e2ee', 'plain'] as const)('uses the exact Team credential through the 
                 expect(new Headers(init?.headers).get('authorization')).toBe(`Bearer ${credentials.token}`);
                 return active ? Response.json({ account: ref, ownerSigningPublicKey, stored })
                     : Response.json({ error: 'resource_not_found' }, { status: 404 });
+            }
+            if (url.pathname === ACCOUNT_PLAIN_BROKER_SIGNING_KEY_PATH_V1) {
+                expect(new Headers(init?.headers).get('authorization')).toBe(`Bearer ${credentials.token}`);
+                directoryRequests.push(init?.method ?? 'GET');
+                if (init?.method !== 'PUT') return Response.json({ signingPublicKey: candidate });
+                const nomination = SignedPlainBrokerSigningNominationV1Schema.parse(await new Response(init.body).json());
+                expect(nomination.statement).toMatchObject({ homeId, accountId: memberId, expectedPriorSigningPublicKey: candidate });
+                expect(await verifyPlainBrokerSigningNominationV1(nomination)).toBe(true);
+                if (candidateChanged) {
+                    candidateChanged = false;
+                    candidate = encodeBase64(await deriveAccountMlDsa65PublicKey(new Uint8Array(32).fill(78)), 'base64url');
+                    return Response.json({ error: 'plain_broker_signer_changed' }, { status: 409 });
+                }
+                candidate = nomination.statement.signingPublicKey;
+                return new Response(null, { status: 204 });
             }
             if (url.pathname === HOME_BROKER_JOBS_PATH_V1) {
                 presses += 1;
@@ -808,7 +849,18 @@ it.each(['e2ee', 'plain'] as const)('uses the exact Team credential through the 
         await expect(service.runBrokerOperation(request)).resolves.toEqual({ kind: 'broker', result: { posted: ref.accountId } });
         if (plainKey) {
             await removeDeviceLocalStorageString(plainKey);
-            await expect(service.runBrokerOperation(request)).rejects.toMatchObject({ code: 'broker_signer_unavailable' });
+            const refusal = { code: 'plain_broker_signer_on_another_device', details: { recoveryAction: 'use_this_device' } };
+            await expect(service.runBrokerOperation(request)).rejects.toMatchObject(refusal);
+            expect(directoryRequests).toEqual([]);
+            const { useThisDeviceForPlainBrokerSigning } = await import('./connectedAccountBroker');
+            await expect(useThisDeviceForPlainBrokerSigning(accountLifetime.scope))
+                .rejects.toMatchObject({ errorCode: 'plain_broker_signer_changed' });
+            expect(directoryRequests).toEqual(['GET', 'PUT']);
+            await expect(useThisDeviceForPlainBrokerSigning(accountLifetime.scope)).resolves.toBeUndefined();
+            expect(directoryRequests).toEqual(['GET', 'PUT', 'GET', 'PUT']);
+            await expect(service.runBrokerOperation(request)).rejects.toMatchObject(refusal);
+            await expect(useThisDeviceForPlainBrokerSigning(accountLifetime.scope)).resolves.toBeUndefined();
+            expect(directoryRequests).toEqual(['GET', 'PUT', 'GET', 'PUT', 'GET']);
         }
         active = false;
         await expect(service.getBinding(SOCIAL_PURPOSE)).resolves.toBeNull();

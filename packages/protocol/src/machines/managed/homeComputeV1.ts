@@ -1,5 +1,8 @@
 import { lazyDefinition } from '../../lazyZodSchema.js';
 import * as z from '../../zodRuntimePolicy.js';
+import { BrokerPersonPermissionEnrollmentV1Schema } from '../../broker/brokerPermissionV1.js';
+import { BrokerPermissionPublicKeyV1Schema, BrokerPermissionRefV1Schema } from '../../broker/brokerPermissionReferenceV1.js';
+import { TeamIdSchema } from '../../teams/membership.js';
 import { HOSTED_COMPUTE_SIZES } from '../../plans/hostedComputeSizes.js';
 import { SignedBrokerEntryV1Schema, BrokerEntrySuccessV1Schema, BrokerSealedSecretV1Schema } from '../../broker/brokerJobV1.js';
 
@@ -22,8 +25,9 @@ const amount = () => z.number().check(z.nonnegative());
  */
 export const HomeComputeProviderStateV1Schema = z.enum(['active', 'draining', 'paused']);
 
+const providerId = () => z.string().check(z.regex(/^[a-z0-9][a-z0-9-]{0,63}$/));
 const providerEntry = () => z.strictObject({
-  id: z.string().check(z.regex(/^[a-z0-9][a-z0-9-]{0,63}$/)),
+  id: providerId(),
   provider: z.strictObject({ pluginId: z.string().check(z.minLength(1)), localId: z.string().check(z.minLength(1)) }),
   state: HomeComputeProviderStateV1Schema,
   /** Most computers that are on at the same time. */
@@ -71,10 +75,38 @@ export function allowsBrokerRentalPresetLaunchV1(
         && (input.digest === undefined || launch.digest === input.digest)) === true);
 }
 
+const teamStartPermissions = () => z.array(BrokerPersonPermissionEnrollmentV1Schema).check(z.refine(
+  permissions => permissions.every(({ permission }) => permission.computerStart === true)));
+
+export const TEAM_COMPUTE_START_PERMISSIONS_PATH_V1 = '/v1/teams/compute/providers/start-permissions';
+export const TEAM_COMPUTE_START_PERMISSIONS_PREPARE_PATH_V1 = `${TEAM_COMPUTE_START_PERMISSIONS_PATH_V1}/prepare`;
+const teamComputeStartPermissionsTarget = () => z.strictObject({
+  teamId: TeamIdSchema,
+  providerId: providerId(),
+});
+export const TeamComputeStartPermissionPrepareInputV1Schema = lazyDefinition(() => z.extend(teamComputeStartPermissionsTarget(), {
+  ownerSigningPublicKey: z.optional(BrokerPermissionPublicKeyV1Schema),
+}));
+export const TeamComputeStartPermissionPreparationV1Schema = lazyDefinition(() => z.strictObject({
+  recipients: z.array(z.strictObject({
+    accountId: z.string().check(z.minLength(1)),
+    signingPublicKey: BrokerPermissionPublicKeyV1Schema,
+    previousPermission: z.optional(BrokerPermissionRefV1Schema),
+    previousSigningPublicKey: z.optional(BrokerPermissionPublicKeyV1Schema),
+    current: z.optional(BrokerPermissionRefV1Schema),
+  })),
+}));
+export const TeamComputeStartPermissionsInputV1Schema = lazyDefinition(() => z.extend(teamComputeStartPermissionsTarget(), {
+  entryDigest: BrokerEntrySuccessV1Schema.shape.entryDigest,
+  permissions: teamStartPermissions(),
+}));
+export const TeamComputeStartPermissionsResultV1Schema = lazyDefinition(() => z.strictObject({ ok: z.literal(true) }));
+
 export const BrokerHomeComputeSaveV1Schema = lazyDefinition(() => z.strictObject({
   kind: z.literal('rental-entry-save'),
   enrollment: z.extend(SignedBrokerEntryV1Schema, { sealedSecret: BrokerSealedSecretV1Schema }),
   previousEntryDigest: z.optional(BrokerEntrySuccessV1Schema.shape.entryDigest),
+  teamStartPermissions: z.optional(teamStartPermissions()),
 }));
 
 /** One provider account this Home makes computers with. Its key is never part of it. */
@@ -82,12 +114,21 @@ export const HomeComputeProviderV1Schema = lazyDefinition(() => z.extend(provide
   broker: z.optional(BrokerHomeComputeCredentialV1Schema),
 }).check(spendNeedsRate()));
 
+export const TeamComputePermissionSourceV1Schema = lazyDefinition(() => z.strictObject({
+  teamId: TeamIdSchema,
+  entry: HomeComputeProviderV1Schema,
+}));
+
 /** Admin writes validate size IDs against the connected provider and return a typed refusal. */
 export const HomeComputeProviderUpdateV1Schema = lazyDefinition(() => z.extend(providerEntry(), {
   allowedSizes: z.optional(z.array(z.string().check(z.minLength(1)))),
 }).check(spendNeedsRate()));
 
 export type HomeComputeProviderV1 = Readonly<z.infer<typeof HomeComputeProviderV1Schema>>;
+
+export function isComputeProviderPaused(entry: Pick<HomeComputeProviderV1, 'state'> | null | undefined): boolean {
+  return entry?.state === 'paused';
+}
 
 /** In start order. */
 export const HomeComputeProvidersV1Schema = lazyDefinition(() => z.array(HomeComputeProviderV1Schema).check(

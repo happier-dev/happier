@@ -12,6 +12,10 @@ export function decodePlainBrokerSigningPublicKeyV1(key: string) {
 
 const plainBrokerSigningPublicKeySchema = () => z.string().check(z.refine(key => decodePlainBrokerSigningPublicKeyV1(key) !== null));
 
+export const PlainBrokerSigningCurrentV1Schema = lazyZodSchema(() => z.strictObject({
+    signingPublicKey: z.nullable(plainBrokerSigningPublicKeySchema()),
+}));
+
 const PlainBrokerSigningNominationV1Schema = lazyZodSchema(() => z.strictObject({
     v: z.literal(1),
     homeId: brokerIdentifierSchemaV1,

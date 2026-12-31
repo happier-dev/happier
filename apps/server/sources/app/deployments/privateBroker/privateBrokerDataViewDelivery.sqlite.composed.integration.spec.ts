@@ -1,4 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
+import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { getCACertificates, setDefaultCACertificates, TLSSocket } from 'node:tls';
@@ -679,7 +680,7 @@ it.each([
             analyticsPartition = `hosted:source:${analyticsEnvironment.projectSourceId}:${analyticsEnvironment.id}`;
             const analyticsView = { id: randomUUID(), revision: 1 };
             const analyticsAutomation = randomUUID();
-            const analyticsTrigger = randomUUID();
+            const analyticsTrigger = AutomationTriggerIdSchema.parse(randomUUID());
             const analyticsSubject = {
                 kind: 'schedule', automationId: analyticsAutomation, triggerId: analyticsTrigger, triggerRevision: 0,
                 schedule: { kind: 'interval', everyMs: analyticsCadence, scheduleExpr: null, timezone: null },
@@ -726,7 +727,7 @@ it.each([
             const { input: analyticsInput, approval } = await analyticsApproval(analyticsEnvironment, { answerKey: readingAnswerKey });
             if (!approval) throw new Error('Expected the App to sign an Analytics alert without entries');
             const enrollment = approval.enrollment;
-            if (!('endsAt' in enrollment.permission) || !enrollment.permission.privateAnalytics) throw new Error('Missing Analytics approval');
+            if (!('privateAnalytics' in enrollment.permission) || !enrollment.permission.privateAnalytics) throw new Error('Missing Analytics approval');
             const otherKey = randomBytes(32);
             const signPermission = async (permission: typeof enrollment.permission) => ({
                 permission, signature: encodeBase64(await signAccountMlDsa65(createBrokerPermissionSigningInputV1(permission), otherKey, randomBytes), 'base64url'),
@@ -1252,17 +1253,34 @@ it.each([
             expect(telegramCalls).toBe(0);
             const rotatedAuthority = { ...authority, credentials: { token, secret: encodeBase64(randomBytes(32), 'base64url') } };
             const nextAnalyticsRevision = armedAnalytics.triggers[0]!.revision + 1;
-            const nextStartsAt = stillBelowAt + analyticsCadence;
             const replacementAnswerKey = readingAnswerKey && randomBytes(32);
-            const { input: replacementInput, approval: replacement } = await analyticsApproval(analyticsEnvironment, {
+            const originalDueAt = stillBelowAt + analyticsCadence;
+            const { approval: rotatedApproval } = await analyticsApproval(analyticsEnvironment, {
                 answerKey: replacementAnswerKey,
-                replaces: approval.ref, signer: rotatedAuthority, triggerRevision: nextAnalyticsRevision, startsAt: nextStartsAt,
+                replaces: approval.ref, signer: rotatedAuthority, triggerRevision: nextAnalyticsRevision, startsAt: originalDueAt,
             });
-            if (!replacement || !('endsAt' in replacement.enrollment.permission) || !replacement.enrollment.permission.privateAnalytics) {
+            if (!rotatedApproval || !('privateAnalytics' in rotatedApproval.enrollment.permission) || !rotatedApproval.enrollment.permission.privateAnalytics) {
                 throw new Error('Expected the rotated Account key to sign the Analytics replacement');
             }
-            expect(replacement.enrollment.permission.privateAnalytics.signingPublicKey)
+            expect(rotatedApproval.enrollment.permission.privateAnalytics.signingPublicKey)
                 .not.toBe(enrollment.permission.privateAnalytics.signingPublicKey);
+            const refusedReplacement = await post(HOME_BROKER_PERMISSIONS_PATH_V1, rotatedApproval.enrollment);
+            expect(refusedReplacement.statusCode, refusedReplacement.body).toBe(403);
+            expect(refusedReplacement.json()).toMatchObject({ ok: false, errorCode: 'broker_operation_unavailable' });
+            retainedJobs.delete(approval.ref.permissionId);
+            await runDue(analyticsAutomation, originalDueAt, 'succeeded');
+            expect(retainedJobs.get(approval.ref.permissionId)).toMatchObject({ ok: true });
+
+            const nextStartsAt = originalDueAt + analyticsCadence;
+            const { input: replacementInput, approval: replacement } = await analyticsApproval(analyticsEnvironment, {
+                answerKey: replacementAnswerKey,
+                replaces: approval.ref, triggerRevision: nextAnalyticsRevision, startsAt: nextStartsAt,
+            });
+            if (!replacement || !('privateAnalytics' in replacement.enrollment.permission) || !replacement.enrollment.permission.privateAnalytics) {
+                throw new Error('Expected the original Account key to sign the Analytics replacement');
+            }
+            expect(replacement.enrollment.permission.privateAnalytics.signingPublicKey)
+                .toBe(enrollment.permission.privateAnalytics.signingPublicKey);
             const staged = await post(HOME_BROKER_PERMISSIONS_PATH_V1, replacement.enrollment);
             expect(staged.statusCode, staged.body).toBe(201);
             const editedAnalytics = await api.inject({
@@ -1314,6 +1332,7 @@ it.each([
                 const signedEnd = await signInstalledBrokerPermissionWithdrawal({
                     v: 1, homeId, brokerId, ownerAccountId: accountId, ...reviewed.ref,
                 }, reviewed.withdrawalSeed);
+                if (!signedEnd) throw new Error('Expected to sign the Analytics withdrawal');
                 const stopped = await post(HOME_BROKER_WITHDRAW_PERMISSION_PATH_V1, signedEnd);
                 expect(stopped.statusCode, stopped.body).toBe(200);
             }

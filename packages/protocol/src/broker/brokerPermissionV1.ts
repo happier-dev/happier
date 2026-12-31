@@ -1,3 +1,4 @@
+import { ActionExecuteFailureSchema } from '../actions/actionExecutionResult.js';
 import { AutomationScheduleSchema } from '../automations/automationSchedule.js';
 import { AutomationTriggerIdSchema, AutomationTriggerRevisionSchema } from '../automations/automationTriggerIdentity.js';
 import { ACCOUNT_ML_DSA_65_SIGNATURE_BYTES } from '../crypto/accountMlDsa65WireSizes.js';
@@ -100,22 +101,25 @@ const scheduledPermission = () => z.strictObject({
     withdrawsPredecessor: z.optional(z.literal(true)),
 });
 
-export const BrokerPermissionV1Schema = lazyZodSchema(() => z.union([
-    scheduledPermission(),
-    z.strictObject({
-        ...permissionFields(),
-        subject: personSubject(),
-        /** The entry owner explicitly grants this member paid Computer Start. */
-        computerStart: z.optional(z.literal(true)),
-    }),
-]).check(z.refine(permission => permission.issuedAt <= permission.startsAt
+const personPermission = () => z.strictObject({
+    ...permissionFields(),
+    subject: personSubject(),
+    /** The entry owner explicitly grants this member paid Computer Start. */
+    computerStart: z.optional(z.literal(true)),
+});
+
+const validPermission = (permission: z.output<ReturnType<typeof scheduledPermission> | ReturnType<typeof personPermission>>) =>
+    permission.issuedAt <= permission.startsAt
     && (!('endsAt' in permission) || (permission.startsAt < permission.endsAt
         && (!permission.withdrawsPredecessor || permission.replaces !== undefined)
         && (permission.entries.length === 0) === (permission.privateAnalytics !== undefined)
         && (!permission.privateAnalytics || (!permission.computer
             && permission.actions.length === 1 && permission.actions[0]?.actionId === HOSTED_DATA_VIEW_DELIVER_ACTION_ID_V1))))
     && permission.permissionId !== permission.replaces?.permissionId
-    && permission.withdrawalPublicKey !== permission.receiptPublicKey)));
+    && permission.withdrawalPublicKey !== permission.receiptPublicKey;
+
+export const BrokerPermissionV1Schema = lazyZodSchema(() =>
+    z.union([scheduledPermission(), personPermission()]).check(z.refine(validPermission)));
 export type BrokerPermissionV1 = z.output<typeof BrokerPermissionV1Schema>;
 
 export const BrokerEventPermissionV1Schema = lazyZodSchema(() => z.strictObject({
@@ -161,6 +165,16 @@ export const BrokerPermissionEnrollmentV1Schema = lazyZodSchema(() =>
         (!isBrokerEventPermissionV1(permission) && 'endsAt' in permission && permission.privateAnalytics !== undefined) === (privateAnalyticsInput !== undefined))));
 export type BrokerPermissionEnrollmentV1 = z.output<typeof BrokerPermissionEnrollmentV1Schema>;
 
+export const BrokerPersonPermissionEnrollmentV1Schema = lazyZodSchema(() => z.strictObject({
+    permission: personPermission().check(z.refine(validPermission)),
+    signature: signature(),
+    sealedDelegate: BrokerSealedSecretV1Schema,
+}));
+export type BrokerPersonPermissionEnrollmentV1 = z.output<typeof BrokerPersonPermissionEnrollmentV1Schema>;
+export const BrokerPersonPermissionBatchV1Schema = lazyZodSchema(() => z.strictObject({
+    permissions: z.array(BrokerPersonPermissionEnrollmentV1Schema),
+}));
+
 export const BrokerScopedPermissionV1Schema = lazyZodSchema(() => z.extend(BrokerScopedAddressV1Schema, {
     permissionId: z.uuid(),
     entryDigest: BrokerPressV1Schema.shape.inputDigest,
@@ -177,6 +191,14 @@ export const BrokerPermissionAdmissionV1Schema = lazyZodSchema(() => z.union([
 
 export const BrokerPermissionEnrollmentSuccessV1Schema = lazyZodSchema(() =>
     z.extend(BrokerPermissionRefV1Schema, { ok: z.literal(true) }));
+
+export const BrokerPersonPermissionBatchResultV1Schema = lazyZodSchema(() => z.strictObject({
+    ok: z.literal(true),
+    results: z.array(z.union([
+        z.strictObject({ status: z.union([z.literal(200), z.literal(201)]), body: BrokerPermissionEnrollmentSuccessV1Schema }),
+        z.strictObject({ status: z.literal(403), body: ActionExecuteFailureSchema }),
+    ])),
+}));
 
 export const BrokerPermissionWithdrawalV1Schema = lazyZodSchema(() => z.extend(scope(), {
     ...BrokerPermissionRefV1Schema.shape,

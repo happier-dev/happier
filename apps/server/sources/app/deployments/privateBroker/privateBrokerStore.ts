@@ -437,8 +437,9 @@ export async function connectPrivateBrokerStore(databaseUrl: string) {
                 [scope.homeId, scope.brokerId, scope.owner, { homeId: scope.homeId, brokerId: scope.brokerId }]);
             });
         },
-        async saveRentalEntry(header: BrokerEntryHeaderV1, envelope: BrokerSealedSecretV1, digest: string, previousDigest?: string): Promise<boolean> {
-            return (await admitBrokerAccount(pool, header, async client => {
+        async saveRentalEntry(header: BrokerEntryHeaderV1, envelope: BrokerSealedSecretV1, digest: string,
+            previousDigest?: string, admittedClient?: PoolClient): Promise<boolean> {
+            const save = async (client: PoolClient) => {
                 const current = await client.query(`SELECT 1 FROM broker_credential_binding WHERE entry_digest = $1 AND NOT withdrawn`, [digest]);
                 if (current.rowCount === 1) return true;
                 if (previousDigest) {
@@ -459,7 +460,8 @@ export async function connectPrivateBrokerStore(databaseUrl: string) {
                         withdrawn = true, replaced_by_digest = $2
                     WHERE entry_digest = $1 OR replaced_by_digest = $1`, [previousDigest, digest]);
                 return true;
-            })) === true;
+            };
+            return (admittedClient ? await save(admittedClient) : await admitBrokerAccount(pool, header, save)) === true;
         },
         async beginEntryOAuth(header: BrokerEntryHeaderV1 | BrokerScopedEntryHeaderV1, entryDigest: string, attempt: Readonly<{
             stateDigest: string; sealed: string; expiresAt: number;
@@ -654,11 +656,12 @@ export async function connectPrivateBrokerStore(databaseUrl: string) {
                 'reauthRequired' in replacement]);
             return rows[0]?.storage_version ?? null;
         },
-        async readEntries(digests: readonly string[], { standingRental = false }: { standingRental?: boolean } = {}) {
+        async readEntries(digests: readonly string[], { standingRental = false, client = pool }:
+            { standingRental?: boolean; client?: Pick<PoolClient, 'query'> } = {}) {
             // A running rental keeps the signed provider terms and envelope it was admitted with.
             // Only withdrawal follows the signed successor.
             const entry = standingRental ? 'pin' : 'live';
-            const { rows } = await pool.query<BrokerPinnedEntryRow & { resource_id: string }>(`SELECT
+            const { rows } = await client.query<BrokerPinnedEntryRow & { resource_id: string }>(`SELECT
                 ${entry}.resource_id, ${entry}.scope, ${entry}.entry_digest, pin.entry_digest AS pinned_digest, ${entry}.envelope,
                 live.withdrawn OR live.target->>'oauth' IS NOT DISTINCT FROM 'replaced' AS withdrawn,
                 live.target ? 'accountCloseWithdrawal' AS account_close_withdrawal,

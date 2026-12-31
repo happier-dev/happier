@@ -44,6 +44,7 @@ import { createPrivateBrokerRentalPress } from './privateBrokerRentals';
 import { createPrivateDeploymentGrant, digestDeploymentBrokerGrantEffect, projectPrivateVercelGrantEffect } from './privateDeploymentGrant';
 import { closeBrokerAccount } from './privateBrokerAccountStore';
 import { connectPrivateBrokerStore, type BrokerTargetPin } from './privateBrokerStore';
+import { SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 } from '@happier-dev/protocol/server/http/requestBodyBoundsV1';
 import { PrivateWebhookBrokerPinSchema } from '@happier-dev/protocol/plugins/webhooks/privateWebhookBrokerV1';
 import { registerPrivateWebhookBroker } from './privateWebhookBroker';
 import { registerPrivateBrokerJobRoutes, type HostedBrokerContribution } from './privateBrokerJobs';
@@ -155,7 +156,7 @@ export async function createPrivateDeploymentBroker(settings: WorkerBrokerSettin
     const analyticsHomeId = homes.size === 1 ? tokens[0]?.homeId : undefined;
     const authenticatedHomes = new WeakMap<FastifyRequest, string>();
     const store = await connectPrivateBrokerStore(settings.databaseUrl);
-    const app = fastify({ logger: false });
+    const app = fastify({ logger: false, bodyLimit: SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 });
     app.addHook('onClose', async () => store.close());
     app.addHook('onRequest', (request, reply, done) => {
         if (settings.oauthCallbackUrl && request.method === 'GET' && request.routeOptions.url === BROKER_OAUTH_CALLBACK_ROUTE_V1) {

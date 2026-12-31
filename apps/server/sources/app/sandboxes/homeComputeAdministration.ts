@@ -1,5 +1,6 @@
 import { INVALID_COMPUTE_PROVIDER_ENTRY } from '@happier-dev/protocol/home/governance';
 import { randomUUID } from 'node:crypto';
+import type { z } from 'zod/mini';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { BROKER_JOBS_PATH_V1, BrokerWithdrawalReceiptV1Schema, BrokerJobSuccessV1Schema,
     computeBrokerEntryDigestV1, type BrokerJobV1 } from '@happier-dev/protocol/broker/brokerJobV1';
@@ -12,8 +13,9 @@ import { HOME_COMPUTE_PROVIDER_CONNECT_ACTION_ID_V1, HOME_COMPUTE_PROVIDER_REPLA
 import { MANAGED_POWER_SET_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { HOME_ACCOUNT_PAGE_LIMIT_DEFAULT_V1 } from '@happier-dev/protocol/home/governance';
 import { isJsonObject, StrictJsonValueSchema, type JsonObject } from '@happier-dev/protocol/json/strictJsonValue';
-import { BrokerHomeComputeSaveV1Schema, BrokerHomeComputeTermsV1Schema, HomeComputeSizeV1Schema,
-    type HomeComputeAccessV1, type HomeComputeProviderV1, type HomeComputeSizeV1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
+import { BrokerHomeComputeSaveV1Schema, BrokerHomeComputeTermsV1Schema, HomeComputeSizeV1Schema, isComputeProviderPaused,
+    TeamComputeStartPermissionsResultV1Schema, type TeamComputeStartPermissionPrepareInputV1Schema,
+    type TeamComputeStartPermissionsInputV1Schema, type HomeComputeAccessV1, type HomeComputeProviderV1, type HomeComputeSizeV1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
 import type { ProviderObservationV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import { ManagedRecoveryHintV1Schema } from '@happier-dev/protocol/machines/managed/managedResourceDependencyV1';
 import { MachineProvisionerObservationV1Schema } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
@@ -26,6 +28,8 @@ import { emitHostedPresetWake } from '@/app/automations/automationScheduleWake';
 import { isServerFeatureEnabledForHome } from '@/app/features/catalog/serverFeatureGate';
 import { isHappierCloudCredentialDeployment } from '@/app/serverUrls/effectiveServerUrls';
 import { BROKER_RENTAL_PROVIDER_WITHDRAW_PATH_V1, BrokerRentalAbandonmentV1Schema } from '@/app/deployments/privateBroker/privateBrokerRentalWire';
+import { BROKER_TEAM_COMPUTE_PERMISSIONS_PATH, BrokerTeamComputePermissionPreparationResultV1Schema }
+    from '@/app/deployments/privateBroker/privateBrokerTeamStartPermissionWire';
 import { brokerUnavailable } from '@/app/deployments/privateBroker/runPrivateBrokerOperation';
 import { readDeploymentCredentialCustody, submitPrivateBrokerRequestWithStatus } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
 import { authorizeHomeGovernanceMutationInTx } from '@/app/home/governance/homeCapabilities';
@@ -52,6 +56,9 @@ import { hostedComputeSizeForTier, readHomeProviderUsageInTx, readTeamProviderMa
 
 import { readComputeProviderSlotsInTx, sealTeamComputeProviderKey, teamOwnsStandingComputeProviderInTx, teamProviderExistsSql,
     matchesSignedBrokerRentalTerms, STANDING_COMPUTE_LEASE_STATUSES } from './homeComputeProviderStorage';
+
+import { canEnrollTeamComputeStartPermissionsInTx, readTeamComputeStartRecipientsInTx,
+    withdrawTeamComputeStartPermissionsAfterCommit } from './teamComputeStartPermissions';
 
 const [PROVIDERS, KEYS, ACCESS, DAILY_SPEND, MONTHLY_SPEND] = HOME_COMPUTE_SETTINGS;
 const MACHINES_QUERY = 'home-compute-machines:v1';
@@ -211,6 +218,7 @@ type SettingsChange = Readonly<{
     memberLimit?: TeamComputeProvidersSetInputV1['memberLimit'];
     remove?: string; access?: HomeComputeAccessV1; dailySpendUsd?: number | null; monthlySpendUsd?: number | null;
     clearKey?: string;
+    withdrawTeamStart?: string[];
 }>;
 type SaveComputeInput<Scope extends ComputeScope = ComputeScope> = ComputeAdministrationInput<Scope> & Readonly<{
     expectedRevision: number;
@@ -278,6 +286,10 @@ async function saveTeamComputeInTx(tx: Tx, input: SaveComputeInput, teamId: stri
             encryptedSecrets: sealTeamComputeProviderKey(teamId, change.key.id, change.key.secret), revision: revision + 1,
         } });
     }
+    const removedBroker = change.remove ? slots.find(slot => slot.id === change.remove)?.entry?.broker : undefined;
+    const entryDigests = [...(change.withdrawTeamStart ?? []),
+        ...(removedBroker && !removedBroker.withdrawn ? [removedBroker.entryDigest] : [])];
+    if (entryDigests.length) withdrawTeamComputeStartPermissionsAfterCommit(tx, { teamId, entryDigests });
     // A remove may leave only malformed rows. Keep revision monotonic while anything remains.
     if (change.remove) await tx.teamComputeProvider.updateMany({ where: { teamId }, data: { revision: revision + 1 } });
     await input.settleInTx?.(tx);
@@ -354,6 +366,7 @@ export async function setHomeComputeProviders<Scope extends ComputeScope = undef
             && providers.every(({ id, provider }) => current.get(id)?.provider.pluginId === provider.pluginId && current.get(id)?.provider.localId === provider.localId);
         if (!isSameSet) return 'invalid_home_input';
         const updated: HomeComputeProviderV1[] = [];
+        const withdrawTeamStart: string[] = [];
         for (const { allowedSizes, ...entry } of providers) {
             const previous = current.get(entry.id)!;
             const sizeChoices = supportedSizes(entry.provider);
@@ -366,9 +379,12 @@ export async function setHomeComputeProviders<Scope extends ComputeScope = undef
             if (previous.broker && !previous.broker.withdrawn && !matchesSignedBrokerRentalTerms(next, previous.broker.entryDigest)) {
                 return 'invalid_home_input';
             }
+            if (input.teamId && !isComputeProviderPaused(previous) && isComputeProviderPaused(next) && previous.broker && !previous.broker.withdrawn) {
+                withdrawTeamStart.push(previous.broker.entryDigest);
+            }
             updated.push(next);
         }
-        return { providers: updated, dailySpendUsd, monthlySpendUsd, memberLimit };
+        return { providers: updated, dailySpendUsd, monthlySpendUsd, memberLimit, withdrawTeamStart };
     } });
 }
 
@@ -505,6 +521,9 @@ async function saveBrokerComputeProvider<Scope extends ComputeScope>(input: Brok
         return refuse('invalid_home_input');
     }
     const id = entry.entryId;
+    const { teamStartPermissions } = parsed.data;
+    const teamId = input.teamId;
+    if (!teamId && teamStartPermissions !== undefined) return refuse('invalid_home_input');
     if (terms.data.provider.allowedSizes?.some(size => !supportedSizes(provider).includes(size)
         && !terms.data.presetLaunches?.some(launch => launch.size === size) && !previous?.allowedSizes?.includes(size))) {
         return refuse('home_compute_provider_options_invalid');
@@ -516,6 +535,9 @@ async function saveBrokerComputeProvider<Scope extends ComputeScope>(input: Brok
         if (!previous?.broker && await tx.hostedSandboxLease.count({ where: { provider: id,
             ...(previous ? { status: { in: [...STANDING_COMPUTE_LEASE_STATUSES] } } : {}) } })) {
             return previous ? 'home_compute_provider_has_machines' : 'invalid_home_input';
+        }
+        if (teamId && teamStartPermissions && !await canEnrollTeamComputeStartPermissionsInTx(tx, { ...input, teamId }, teamStartPermissions)) {
+            return 'invalid_home_input';
         }
     });
     if (before) return refuse(before);
@@ -535,18 +557,62 @@ async function saveBrokerComputeProvider<Scope extends ComputeScope>(input: Brok
     } : undefined }, id, previous, Boolean(input.teamId));
 }
 
+type TeamStartPermissionActor = ComputeAdministrationInput<string> & Readonly<{ teamId: string; signal: AbortSignal }>;
+
+export async function prepareTeamComputeStartPermissions(input: TeamStartPermissionActor
+    & z.output<typeof TeamComputeStartPermissionPrepareInputV1Schema>) {
+    if (readDeploymentCredentialCustody() !== 'broker') return refuseBroker(brokerUnavailable(), 503);
+    const prepared = await inReadSnapshot(async tx => {
+        const denied = await authorizeComputeAdministrationInTx(tx, input);
+        if (denied) return refuse(denied);
+        const slot = (await readSlotsInTx(tx, input)).find(slot => slot.id === input.providerId);
+        const broker = slot?.entry?.broker;
+        if (slot && (!slot.entry || (broker && (broker.withdrawn || broker.signedEntry.entry.accountId !== input.actorAccountId
+            || !matchesSignedBrokerRentalTerms(slot.entry, broker.entryDigest))))) return refuse('team_forbidden');
+        const recipients = await readTeamComputeStartRecipientsInTx(tx, input);
+        return { ok: true as const, recipients, entryDigest: broker?.entryDigest };
+    });
+    if (!prepared.ok) return prepared;
+    if (!prepared.recipients.size) return { ok: true as const, result: { recipients: [] } };
+    const response = await submitPrivateBrokerRequestWithStatus(BROKER_TEAM_COMPUTE_PERMISSIONS_PATH, {
+        kind: 'prepare', teamId: input.teamId, providerId: input.providerId, ownerAccountId: input.actorAccountId,
+        accountIds: [...prepared.recipients.keys()],
+        ...(prepared.entryDigest ? { entryDigest: prepared.entryDigest }
+            : input.ownerSigningPublicKey ? { ownerSigningPublicKey: input.ownerSigningPublicKey } : {}),
+    }, BrokerTeamComputePermissionPreparationResultV1Schema, input.signal);
+    if (!response.body.ok) return refuseBroker(response.body, response.status);
+    const pins = new Map(response.body.pins.map(({ accountId, ...prior }) => [accountId, prior]));
+    const recipients = [...prepared.recipients].map(([accountId, signingPublicKey]) => ({
+        accountId, signingPublicKey, ...pins.get(accountId),
+    }));
+    return { ok: true as const, result: { recipients } };
+}
+
+export async function enrollTeamComputeStartPermissions(input: TeamStartPermissionActor
+    & z.output<typeof TeamComputeStartPermissionsInputV1Schema>) {
+    if (readDeploymentCredentialCustody() !== 'broker') return refuseBroker(brokerUnavailable(), 503);
+    const denied = await inReadSnapshot(async tx => {
+        const refused = await authorizeComputeAdministrationInTx(tx, input);
+        if (refused) return refused;
+        const entry = (await readSlotsInTx(tx, input)).find(slot => slot.id === input.providerId)?.entry;
+        if (!entry || entry.broker?.signedEntry.entry.accountId !== input.actorAccountId
+            || !matchesSignedBrokerRentalTerms(entry, input.entryDigest)) return 'team_forbidden';
+        return await canEnrollTeamComputeStartPermissionsInTx(tx, input, input.permissions) ? null : 'invalid_home_input';
+    });
+    if (denied) return refuse(denied);
+    const response = await submitPrivateBrokerRequestWithStatus(BROKER_TEAM_COMPUTE_PERMISSIONS_PATH, {
+        kind: 'enroll', teamId: input.teamId, providerId: input.providerId, ownerAccountId: input.actorAccountId,
+        entryDigest: input.entryDigest, permissions: input.permissions,
+    }, TeamComputeStartPermissionsResultV1Schema, input.signal);
+    return response.body.ok ? { ok: true as const, result: response.body } : refuseBroker(response.body, response.status);
+}
+
 async function removeBrokerComputeProvider<Scope extends ComputeScope>(input: BrokerWrite<Scope> & HomeComputeProviderRemoveInputV1,
     previous: HomeComputeProviderV1 & Readonly<{ broker: NonNullable<HomeComputeProviderV1['broker']> }>) {
     if (input.revision !== input.expectedRevision) return refuse('home_settings_revision_conflict');
     if (isHomeComputeDeploymentLocked(process.env)) return refuse('home_compute_deployment_locked');
     const { withdrawal, abandonment, actorAccountId, providerId } = input;
     const { broker } = previous;
-    if (input.removeWithoutBrokerWithdrawal) {
-        if (withdrawal || abandonment) return refuse('invalid_home_input');
-        return saveCompute({ ...input, prepareInTx: async (_tx, slots) => ({
-            providers: slots.flatMap(({ id, entry }) => entry && id !== providerId ? [entry] : []),
-        }) });
-    }
     if (broker.withdrawn ? !!withdrawal || !abandonment : !withdrawal || !!abandonment) return refuse('invalid_home_input');
     if (withdrawal) {
         if (withdrawal.request.accountId !== actorAccountId || withdrawal.request.entryDigest !== broker.entryDigest) return refuse('invalid_home_input');
@@ -572,20 +638,27 @@ async function removeBrokerComputeProvider<Scope extends ComputeScope>(input: Br
 }
 
 export async function removeHomeComputeProvider<Scope extends ComputeScope = undefined>(input: Write<HomeComputeProviderRemoveInputV1 & Readonly<{ signal?: AbortSignal }>, Scope>) {
+    const localOnly = input.removeWithoutBrokerWithdrawal === true;
     if (!input.teamId) {
         const denied = await authorizeComputeAdministration(input);
         if (denied) return refuse(denied);
-        const entry = await inReadSnapshot(async tx => (await readSlotsInTx(tx, input)).find(slot => slot.id === input.providerId)?.entry);
-        if (entry?.broker && input.signal) return await removeBrokerComputeProvider({ ...input, signal: input.signal }, { ...entry, broker: entry.broker });
-        if (entry?.broker) return refuse('invalid_home_input');
+        if (!localOnly) {
+            const entry = await inReadSnapshot(async tx => (await readSlotsInTx(tx, input)).find(slot => slot.id === input.providerId)?.entry);
+            if (entry?.broker && input.signal) return await removeBrokerComputeProvider({ ...input, signal: input.signal }, { ...entry, broker: entry.broker });
+            if (entry?.broker) return refuse('invalid_home_input');
+        }
     }
-    if (input.withdrawal || input.abandonment || input.removeWithoutBrokerWithdrawal) return refuse('invalid_home_input');
+    if (input.withdrawal || input.abandonment) return refuse('invalid_home_input');
     return await saveCompute({ ...input, prepareInTx: async (tx, slots) => {
         const slot = slots.find(slot => slot.id === input.providerId);
-        if (!slot) return 'home_compute_provider_not_found';
-        if (slot.entry?.broker) return 'invalid_home_input';
-        if (await tx.hostedSandboxLease.count({ where: { provider: input.providerId, status: { in: [...STANDING_COMPUTE_LEASE_STATUSES] } } }) > 0) return 'home_compute_provider_has_machines';
-        return { providers: slots.flatMap(slot => slot.entry && slot.id !== input.providerId ? [slot.entry] : []), remove: input.providerId };
+        if (!slot) return localOnly ? 'invalid_home_input' : 'home_compute_provider_not_found';
+        if (Boolean(slot.entry?.broker) !== localOnly) return 'invalid_home_input';
+        // Team ownership of a standing lease is resolved through its provider row.
+        const remove = Boolean(input.teamId) || !localOnly;
+        if (remove && await tx.hostedSandboxLease.count({ where: { provider: input.providerId,
+            status: { in: [...STANDING_COMPUTE_LEASE_STATUSES] } } }) > 0) return 'home_compute_provider_has_machines';
+        return { providers: slots.flatMap(slot => slot.entry && slot.id !== input.providerId ? [slot.entry] : []),
+            ...(remove ? { remove: input.providerId } : {}) };
     } });
 }
 

@@ -988,6 +988,11 @@ describe('signed Broker jobs', () => {
                 if (!signature) throw new Error('Expected the App to sign the member permission');
                 const enrollment = { permission, signature, sealedDelegate };
                 const enrolled = await send(BROKER_PERMISSIONS_PATH_V1, enrollment);
+                if (computerStart) {
+                    expect(enrolled.statusCode, enrolled.body).toBe(403);
+                    expect(enrolled.json()).toMatchObject({ ok: false, errorCode: 'broker_operation_unavailable' });
+                    continue;
+                }
                 expect(enrolled.statusCode, enrolled.body).toBe(201);
 
                 const input = { text: 'Read through member permission' };
@@ -998,13 +1003,8 @@ describe('signed Broker jobs', () => {
                 if (!prepared) throw new Error('Expected the same member to sign a hosted read press');
                 try {
                     const response = await send(BROKER_JOBS_PATH_V1, prepared.job);
-                    if (computerStart) {
-                        expect(response.statusCode).toBe(403);
-                        expect(response.json()).toMatchObject({ ok: false, errorCode: 'broker_signer_unavailable' });
-                    } else {
-                        expect(response.statusCode, response.body).toBe(200);
-                        expect(prepared.openResult(response.json().result)).toEqual({ result: { ...input, labels: ['fixture-grant'] } });
-                    }
+                    expect(response.statusCode, response.body).toBe(200);
+                    expect(prepared.openResult(response.json().result)).toEqual({ result: { ...input, labels: ['fixture-grant'] } });
                 } finally {
                     prepared.close();
                 }

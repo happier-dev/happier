@@ -1,3 +1,4 @@
+import { TeamComputePermissionSourceV1Schema } from '../../machines/managed/homeComputeV1.js';
 import { ConnectedAccountDirectExportProjectionV1Schema } from '../../connect/pluginConnectedAccountAuthenticationV2.js';
 import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
@@ -705,6 +706,7 @@ export const TeamCredentialResourcePageV1Schema = lazyZodSchema(() => z.strictOb
     teamId: z.string(),
     source: TeamCredentialConnectedAccountSourceBindingV1Schema,
   }))),
+  teamComputePermissionSources: z.optional(z.array(TeamComputePermissionSourceV1Schema)),
   viewer: TeamCredentialViewerCapabilitiesV1Schema,
   nextCursor: z._default(z.nullable(TeamCredentialResourcesCursorSchema), null),
 }));

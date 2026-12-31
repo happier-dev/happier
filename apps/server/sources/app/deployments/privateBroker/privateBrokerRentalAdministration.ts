@@ -15,6 +15,8 @@ import { createRequestAbortSignal } from '@/app/api/utils/createRequestAbortSign
 import { openManagedMachineProviderEffectHost } from '@/app/workers/hostedMachineProviderEffectHost';
 
 import { readBrokerEntryWrappingKey } from './privateBrokerEntrySecret';
+import { admitBrokerAccount } from './privateBrokerAccountStore';
+import { enrollPrivateBrokerPersonPermissions, TeamComputeOfferRefusal, teamComputePermissionsMatch } from './privateBrokerPermissions';
 import { admitBrokerPress } from './privateBrokerJobs';
 import { openRentalProvider, type BrokerRentalSettings } from './privateBrokerRentals';
 import { isRentalEntrySuccessor, type BrokerPinnedEntryRow, type connectPrivateBrokerStore } from './privateBrokerStore';
@@ -43,7 +45,7 @@ export function createBrokerRentalAdministration(store: Store, settings: BrokerR
         actionId: typeof HOME_COMPUTE_PROVIDER_CONNECT_ACTION_ID_V1 | typeof HOME_COMPUTE_PROVIDER_REPLACE_ACTION_ID_V1) {
         const parsed = BrokerHomeComputeSaveV1Schema.safeParse(job.input);
         if (!parsed.success) return reply.code(400).send(brokerUnavailable());
-        const { enrollment: { entry, signature, sealedSecret }, previousEntryDigest } = parsed.data;
+        const { enrollment: { entry, signature, sealedSecret }, previousEntryDigest, teamStartPermissions } = parsed.data;
         const terms = BrokerHomeComputeTermsV1Schema.safeParse(entry.settings.rental);
         const digest = computeBrokerEntryDigestV1(entry);
         const { request } = job.press;
@@ -80,12 +82,29 @@ export function createBrokerRentalAdministration(store: Store, settings: BrokerR
         }
         const opened = await openRentalProvider(settings, candidate, terms.data.provider.provider);
         if (!opened) return reply.code(403).send(brokerUnavailable());
+        if (teamStartPermissions && (typeof teamId !== 'string'
+            || !teamComputePermissionsMatch(teamStartPermissions, candidate, teamId, entry.entryId))) {
+            return reply.code(403).send(brokerUnavailable());
+        }
         const { context } = openManagedMachineProviderEffectHost({ ...opened, fetch, signal });
         const health = await opened.readHealth(context);
         if (health.status === 'reconnectRequired') return reply.code(403).send(brokerFailure('home_compute_key_refused'));
         if (health.status !== 'connected') return reply.code(503).send(brokerFailure('home_compute_provider_unavailable'));
-        if (!await store.saveRentalEntry(header, sealedSecret, digest, previousEntryDigest)) {
-            return reply.code(409).send(brokerFailure('broker_credential_withdrawn'));
+        try {
+            const stored = teamStartPermissions?.length && typeof teamId === 'string'
+                ? await admitBrokerAccount(store.pool, header, async client => {
+                    if (!await store.saveRentalEntry(header, sealedSecret, digest, previousEntryDigest, client)) return false;
+                    const scope = { homeId: entry.homeId, brokerId: entry.brokerId, accountId: entry.accountId };
+                    const results = await enrollPrivateBrokerPersonPermissions(store, settings, teamStartPermissions, scope, teamId, { client, entry: candidate });
+                    const refusal = results?.find(result => result.status === 403);
+                    if (!results || refusal) throw new TeamComputeOfferRefusal(refusal?.body ?? brokerUnavailable());
+                    return true;
+                })
+                : await store.saveRentalEntry(header, sealedSecret, digest, previousEntryDigest);
+            if (!stored) return reply.code(409).send(brokerFailure('broker_credential_withdrawn'));
+        } catch (error) {
+            if (!(error instanceof TeamComputeOfferRefusal)) throw error;
+            return reply.code(403).send(error.refusal);
         }
         return { ok: true, result: { entryDigest: digest } };
     }

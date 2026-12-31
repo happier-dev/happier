@@ -57,6 +57,7 @@ export type ComputeOwner<Read extends ComputeRead = ComputeRead> = Readonly<{
   /** Computers can be stopped and deleted while providers can't be changed (a deployment that sets them). */
   canChangeMachines: boolean;
   setProviders: (change: (entries: readonly HomeComputeProviderV1[]) => readonly HomeComputeProviderV1[]) => Promise<ComputeWriteResult>;
+  setProviderState?: (providerId: string, state: HomeComputeProviderV1['state']) => Promise<ComputeWriteResult>;
   connect: (input: Omit<Extract<HomeComputeProviderConnectInputV1, { key: string }>, 'expectedRevision'>) => Promise<ComputeWriteResult>;
   replaceKey: (input: Omit<Extract<HomeComputeProviderKeyReplaceInputV1, { key: string }>, 'expectedRevision'>
     & Readonly<{ review?: ComputeProviderTermsReview }>) => Promise<ComputeWriteResult>;

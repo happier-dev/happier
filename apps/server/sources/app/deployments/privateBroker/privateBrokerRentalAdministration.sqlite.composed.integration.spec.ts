@@ -12,6 +12,8 @@ import { CLOUD_COMPUTER_OFFER_PATH_V1 } from '@happier-dev/protocol/machines/man
 import { MachineProvisionerOptionsResultV1Schema } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { expect, it, vi } from 'vitest';
 
+import { BROKER_TEAM_COMPUTE_PERMISSIONS_PATH } from './privateBrokerTeamStartPermissionWire';
+
 import { registerHomeBrokerRoutes } from '@/app/api/routes/deployments/registerHomeBrokerRoutes';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { readHomeConfigEnv } from '@/app/home/settings/homeSettings';
@@ -186,6 +188,46 @@ it.each(['Home', 'Team'])('saves and replaces a signed provider through %s admin
                     broker: expect.objectContaining({ entryDigest: newEntry.entryDigest }) }) }),
             ]));
             expect(keysUsed).toEqual(['Bearer key-of-boat', 'Bearer key-of-next-boat', 'Bearer key-of-other-admin']);
+            const remove = { expectedRevision: TeamComputeReadV1Schema.parse(added.json()).revision, providerId };
+            const confirmed = { ...remove, removeWithoutBrokerWithdrawal: true };
+            const beforeRemove = relay.mock.calls.length;
+            expect((await post('providers/remove', remove, admin.token)).statusCode).toBe(400);
+            for (const actor of otherAccounts.slice(1)) {
+                const refused = await post('providers/remove', confirmed, actor.token);
+                expect.soft(refused.statusCode, refused.body).toBe(403);
+                expect.soft(refused.json()).toEqual({ error: 'team_forbidden' });
+            }
+            const backgroundToken = await createAccountTokenForTests(admin.id, { kind: 'terminal', authority: 'account_automation' });
+            const background = await post('providers/remove', confirmed, backgroundToken);
+            expect.soft(background.statusCode, background.body).toBe(403);
+            expect.soft(background.json()).toEqual({ error: 'present_user_required' });
+
+            const managedId = randomUUID();
+            await db.managedMachine.create({ data: {
+                id: managedId, homeId, custodianAccountId: otherAccounts[1]!.id,
+                admittedActionRequestId: randomUUID(), presetId: 'test-preset', presetRevision: 1,
+                admittedInput: {}, launch: {}, allocation: 'bound', retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
+            } });
+            const lease = await db.hostedSandboxLease.create({ data: {
+                accountId: otherAccounts[1]!.id, managedMachineId: managedId, provider: providerId, teamId: team.id,
+                resourceTier: 'standard', reservedCredits: 0, includedReservedCredits: 0, expiresAt: new Date(), fenceToken: randomUUID(), status: 'running',
+            } });
+            const hasStandingMachine = await post('providers/remove', confirmed, admin.token);
+            expect.soft(hasStandingMachine.statusCode, hasStandingMachine.body).toBe(409);
+            expect.soft(hasStandingMachine.json()).toEqual({ error: 'home_compute_provider_has_machines' });
+            await db.hostedSandboxLease.update({ where: { id: lease.id }, data: { status: 'settled', endedAt: new Date() } });
+
+            const removed = await post('providers/remove', confirmed, admin.token);
+            expect(removed.statusCode, removed.body).toBe(200);
+            expect(TeamComputeReadV1Schema.parse(removed.json()).providers.map(({ entry }) => entry.id)).toEqual([newId]);
+            expect(await db.teamComputeProvider.findUnique({ where: { id: providerId } })).toBeNull();
+            await vi.waitFor(() => expect(relay.mock.calls.slice(beforeRemove).map(([target]) => new URL(String(target)).pathname))
+                .toEqual([BROKER_TEAM_COMPUTE_PERMISSIONS_PATH]));
+            const withdrawalResponse = await relay.mock.results[beforeRemove]!.value;
+            expect(withdrawalResponse.status).toBe(200);
+            const retainedAtBroker = await storage.database.query<{ withdrawn: boolean }>(
+                'SELECT withdrawn FROM broker_credential_binding WHERE entry_digest = $1', [second.entryDigest]);
+            expect(retainedAtBroker.rows).toEqual([{ withdrawn: false }]);
             expect(JSON.stringify(posted)).not.toMatch(/key-of-(?:boat|next-boat|other-admin|refused-actor)/);
             return;
         }

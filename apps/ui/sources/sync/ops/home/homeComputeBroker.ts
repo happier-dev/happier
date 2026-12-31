@@ -15,10 +15,13 @@ import { randomUUID } from '@/platform/randomUUID';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
-import { prepareInstalledBrokerEntry, prepareInstalledBrokerPress, prepareInstalledBrokerWithdrawal, verifySelectedBrokerEntry,
+import { prepareInstalledBrokerEntry, prepareInstalledBrokerPress, prepareInstalledBrokerWithdrawal, publishInstalledPlainBrokerSigner, verifySelectedBrokerEntry,
     withInstalledBrokerJobSigningSeed, type InstalledBrokerJobAuthority } from '@/sync/ops/actions/actionAccountAutomationArming';
 import { bindUiBrokerAccount } from '@/sync/ops/connectedAccounts/connectedAccountBroker';
+import { offerTeamComputeStartPermissions, prepareTeamComputeStartPermissions } from '@/sync/ops/teams/teamComputeBrokerPermissions';
 import { classifyHomeGovernanceRefusal, homeDomainFailureFromActionFailure } from '@/sync/api/home/homeDomainActions';
+
+import type { HomeActionFailure } from './homeActionOutcome';
 
 type Provider = HomeComputeProviderV1['provider'];
 type BrokerEntry = NonNullable<HomeComputeProviderV1['broker']>;
@@ -65,11 +68,34 @@ async function prepareHomeComputeBrokerSave(input: Readonly<{
         secret: { credentialValues: { token: input.key }, configurationValues: input.configuration ?? {} },
     });
     if (!prepared) return null;
+    if (input.teamId && !previous && authority.encryptionMode === 'plain') {
+        await publishInstalledPlainBrokerSigner(bound.account, authority);
+    }
+    const teamStartPermissions = input.teamId
+        ? await prepareTeamComputeStartPermissions(bound, authority, { teamId: input.teamId, entry: prepared, newEntry: true })
+        : undefined;
+    if (teamStartPermissions === null) return null;
     return prepareInstalledBrokerPress(authority, {
         brokerId, proofLifetimeMs, entries: [prepared],
         actionId: input.previous ? HOME_COMPUTE_PROVIDER_REPLACE_ACTION_ID_V1 : HOME_COMPUTE_PROVIDER_CONNECT_ACTION_ID_V1,
-        input: { kind: 'rental-entry-save', enrollment: prepared.enrollment, ...(previous ? { previousEntryDigest: previous.entryDigest } : {}) },
+        input: { kind: 'rental-entry-save', enrollment: prepared.enrollment,
+            ...(previous ? { previousEntryDigest: previous.entryDigest } : {}),
+            ...(teamStartPermissions ? { teamStartPermissions } : {}) },
     });
+}
+
+export async function offerInstalledTeamComputeStart(scope: ServerAccountScope, teamId: string, entry: HomeComputeProviderV1,
+    { replaceChangedMemberKeys }: Readonly<{ replaceChangedMemberKeys: boolean }>,
+) {
+    try {
+        const bound = await bindAccount(scope);
+        if (!bound) return brokerComputeUnavailable;
+        const offered = await offerTeamComputeStartPermissions(bound, await bound.authority(), { teamId, entry, replaceChangedMemberKeys });
+        if (offered) return null;
+    } catch (error) {
+        return computePreparationFailure(error);
+    }
+    return brokerComputeUnavailable;
 }
 
 type ComputeWriteTarget = Readonly<{
@@ -77,19 +103,26 @@ type ComputeWriteTarget = Readonly<{
     read: Pick<HomeComputeReadV1, 'revision' | 'choices' | 'providers' | 'brokerRequired'>;
     teamId?: string;
 }>;
-type ComputePreparationFailure =
-    | typeof brokerComputeUnavailable
-    | Readonly<{ kind: 'failed'; failure: ReturnType<typeof classifyHomeGovernanceRefusal<'home_settings_revision_conflict'>> }>;
+type ComputePreparationFailure = Readonly<{ kind: 'failed'; failure: HomeActionFailure }>;
+
+function computePreparationFailure(error: unknown): ComputePreparationFailure {
+    const refusal = parseActionExecuteFailure(error);
+    return refusal ? { kind: 'failed', failure: homeDomainFailureFromActionFailure(refusal) } : brokerComputeUnavailable;
+}
 type DirectConnect = Omit<Extract<HomeComputeProviderConnectInputV1, { key: string }>, 'expectedRevision'>;
 type DirectReplace = Omit<Extract<HomeComputeProviderKeyReplaceInputV1, { key: string }>, 'expectedRevision'>;
 
-export async function prepareComputeProviderConnect({ scope, read, teamId }: ComputeWriteTarget, input: DirectConnect): Promise<HomeComputeProviderConnectInputV1 | typeof brokerComputeUnavailable> {
+export async function prepareComputeProviderConnect({ scope, read, teamId }: ComputeWriteTarget, input: DirectConnect): Promise<HomeComputeProviderConnectInputV1 | ComputePreparationFailure> {
     const request = { expectedRevision: read.revision, provider: input.provider };
     if (!homeComputeRequiresBroker(scope, read)) return { ...input, ...request };
     const { pluginId, localId } = input.provider;
     const service = read.choices.find(choice => choice.provider.pluginId === pluginId && choice.provider.localId === localId)?.service;
-    const brokerJob = service ? await prepareHomeComputeBrokerSave({ ...input, scope, service, teamId }).catch(() => null) : null;
-    return brokerJob ? { ...request, includeProviderPolicy: true as const, brokerJob } : brokerComputeUnavailable;
+    try {
+        const brokerJob = service ? await prepareHomeComputeBrokerSave({ ...input, scope, service, teamId }) : null;
+        return brokerJob ? { ...request, includeProviderPolicy: true as const, brokerJob } : brokerComputeUnavailable;
+    } catch (error) {
+        return computePreparationFailure(error);
+    }
 }
 
 export async function prepareComputeProviderReplace({ scope, read, teamId }: ComputeWriteTarget, input: DirectReplace & Readonly<{
@@ -102,9 +135,13 @@ export async function prepareComputeProviderReplace({ scope, read, teamId }: Com
         return { kind: 'failed' as const, failure: classifyHomeGovernanceRefusal('home_settings_revision_conflict') };
     }
     if (!row?.entry.broker && !homeComputeRequiresBroker(scope, read)) return { ...key, ...request };
-    const brokerJob = row?.service ? await prepareHomeComputeBrokerSave({ ...key, scope, teamId,
-        provider: row.entry.provider, service: row.service, previous: { ...row.entry, ...review?.terms } }).catch(() => null) : null;
-    return brokerJob ? { ...request, includeProviderPolicy: true as const, brokerJob } : brokerComputeUnavailable;
+    try {
+        const brokerJob = row?.service ? await prepareHomeComputeBrokerSave({ ...key, scope, teamId,
+            provider: row.entry.provider, service: row.service, previous: { ...row.entry, ...review?.terms } }) : null;
+        return brokerJob ? { ...request, includeProviderPolicy: true as const, brokerJob } : brokerComputeUnavailable;
+    } catch (error) {
+        return computePreparationFailure(error);
+    }
 }
 
 export async function prepareHomeComputeBrokerWithdrawal(scope: ServerAccountScope, entry: BrokerEntry) {
@@ -128,7 +165,8 @@ const brokerOperationUnavailable = {
     kind: 'failed', failure: { kind: 'unreachable', retryable: true, code: 'broker_operation_unavailable' },
 } as const;
 
-export async function previewHomeComputeBrokerRemoval(scope: ServerAccountScope, entry: BrokerEntry) {
+export async function previewHomeComputeBrokerRemoval(scope: ServerAccountScope, entry: BrokerEntry,
+    options?: Readonly<{ localOnly: true }>) {
     const bound = await bindAccount(scope);
     if (!bound) return brokerOperationUnavailable;
     const succeed = (value: HomeComputeBrokerRemoval) => ({ kind: 'succeeded' as const, value });
@@ -144,6 +182,7 @@ export async function previewHomeComputeBrokerRemoval(scope: ServerAccountScope,
             encodeBase64(await deriveAccountMlDsa65PublicKey(seed), 'base64url'));
         if (!authority.isCurrent()) return brokerOperationUnavailable;
         if (accountId !== authority.accountId || signingKey !== ownerKey) return succeed({ kind: 'homeOnly' });
+        if (options?.localOnly) return brokerOperationUnavailable;
         if (!entry.withdrawn) return succeed({ kind: 'withdrawal' });
         const job = await prepareAbandonment(bound, authority, entry);
         if (!job) return brokerComputeUnavailable;

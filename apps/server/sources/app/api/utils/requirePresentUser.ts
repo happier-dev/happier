@@ -111,6 +111,16 @@ export async function requireNonMachinePresentUserSignIn(
     return reply.code(403).send({ error: PRESENT_USER_REQUIRED_ERROR });
 }
 
+export async function requireFullAppPresentUserSignIn(
+    request: Parameters<typeof isNonMachinePresentUserSignIn>[0] & Readonly<{
+        authSignInId?: string; authOtherComputer?: unknown;
+    }>,
+    reply: AuthenticatedRouteReply,
+): Promise<unknown> {
+    if (request.authSignInId && !request.authOtherComputer) return requireNonMachinePresentUserSignIn(request, reply);
+    return reply.code(403).send({ error: PRESENT_USER_REQUIRED_ERROR });
+}
+
 /**
  * This computer's own CLI sign-in: a terminal, or the Account sign-in a recovery key or
  * password login stores once Home has tied it to its Machine (`Machine.signInId`). Both keep

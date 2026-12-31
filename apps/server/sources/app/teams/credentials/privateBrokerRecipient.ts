@@ -216,10 +216,9 @@ export async function readTeamCredentialBrokerPermissionInTx(tx: Tx, input: Read
     if (!stored) {
         if (row) return null;
         const requester = await tx.account.findUnique({
-            where: { id: input.accountId }, select: plainBrokerSigningDirectoryAccountSelect,
+            where: { id: input.accountId, status: 'active', encryptionMode: 'plain' }, select: { id: true },
         });
-        if (requester?.status !== 'active' || requester.encryptionMode !== 'plain'
-            || projectCurrentPlainBrokerSigningKeyFromAccount(requester)) return null;
+        if (!requester) return null;
         const entitlement = await resolveTeamCredentialEntitlementInTx(tx, {
             resourceId: input.resourceId, accountId: input.accountId,
         });

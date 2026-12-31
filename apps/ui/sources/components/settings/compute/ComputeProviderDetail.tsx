@@ -107,7 +107,8 @@ function ProviderSections(props: Readonly<{ owner: ComputeOwner; read: ComputeRe
   };
   const changeState = async (state: HomeComputeProviderV1['state']) => {
     setChoosing(state);
-    const result = await save((item) => ({ ...item, state }));
+    const result = owner.setProviderState ? await owner.setProviderState(entry.id, state)
+      : await save((item) => ({ ...item, state }));
     setChoosing(null);
     await alertComputeFailure(result);
   };
@@ -162,7 +163,9 @@ function ProviderSections(props: Readonly<{ owner: ComputeOwner; read: ComputeRe
           options={COMPUTE_STATES.map((id) => ({ id, label: computeStateLabel(id), description: computeStateDescription(id) }))}
           value={choosing ?? entry.state}
           disabled={disabled || choosing !== null || withdrawn}
-          onChange={(state) => { if (state !== entry.state) void changeState(state); }}
+          onChange={(state) => {
+            if (state !== entry.state || (state === 'active' && owner.setProviderState && entry.broker && isKeyOwner)) void changeState(state);
+          }}
         />
         <Item testID={`${testID}-last-start`} mode="info" title={t('homeGovernance.compute.lastStart')} showChevron={false}
           subtitle={computeStartRefusal(row) ?? undefined}

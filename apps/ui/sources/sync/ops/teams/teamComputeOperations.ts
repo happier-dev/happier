@@ -5,7 +5,7 @@ import {
   type HomeComputeMachinesListInputV1,
   type HomeComputeProviderConnectInputV1,
   type HomeComputeProviderKeyReplaceInputV1,
-  type HomeComputeProviderRemoveInputV1,
+  type TeamComputeProviderRemoveInputV1,
   type TeamComputeMachinesListResultV1,
   type TeamComputeProvidersSetInputV1,
   type TeamComputeReadV1,
@@ -60,7 +60,7 @@ export const connectTeamComputeProvider = (target: Target, input: HomeComputePro
 export const replaceTeamComputeProviderKey = (target: Target, input: HomeComputeProviderKeyReplaceInputV1 & TeamComputeReadFlags) =>
   change(target, TEAM_COMPUTE_ACTION_IDS_V1.replaceKey, input, parseRead);
 
-export const removeTeamComputeProvider = (target: Target, input: HomeComputeProviderRemoveInputV1 & TeamComputeReadFlags) =>
+export const removeTeamComputeProvider = (target: Target, input: Omit<TeamComputeProviderRemoveInputV1, 'teamId'>) =>
   change(target, TEAM_COMPUTE_ACTION_IDS_V1.remove, input, parseRead);
 
 /** The computers on the Team's providers, running and stopped, one page at a time. */

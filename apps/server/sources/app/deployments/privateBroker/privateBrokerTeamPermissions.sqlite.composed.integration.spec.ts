@@ -1007,6 +1007,19 @@ it('refuses another key for an enrolled Team member without the predecessor, and
                     const memberKey = plainEntry.signedEntry.entry.ownerSigningPublicKey;
                     expect(first.recipient).toMatchObject({ recipientMode: 'plain', signingPublicKey: memberKey, previous: null });
 
+                    const deviceKey = await plainInstalledBrokerSignerKey(homeId, plain.id);
+                    const firstDevice = deviceValues.get(deviceKey);
+                    if (!firstDevice) throw new Error('Expected local signer custody on the first device');
+                    deviceValues.delete(deviceKey);
+                    expect(await plainApp.readPermission(mixedTarget)).toBeNull();
+                    expect(appRequests.filter(path => path === '/v1/account/broker-signing-key')).toHaveLength(1);
+                    await expect(plainApp.readPermission(mixedTarget, { publishOnInitialUse: true })).rejects.toMatchObject({
+                        errorCode: 'plain_broker_signer_on_another_device', details: { recoveryAction: 'use_this_device' },
+                    });
+                    expect(appRequests.filter(path => path === '/v1/account/broker-signing-key')).toHaveLength(2);
+                    expect((await readPlainRecipient()).recipient).toMatchObject({ signingPublicKey: memberKey, previous: null });
+                    deviceValues.set(deviceKey, firstDevice);
+
                     const signMixed = async (signingPublicKey: string, replaces?: PermissionInput['replaces']) => {
                         const signed = await prepareInstalledBrokerPermission(administratorAuthority, {
                             brokerId, wrappingKey, entries: [takeover], replaces,
@@ -1055,12 +1068,10 @@ it('refuses another key for an enrolled Team member without the predecessor, and
                     };
                     await useMixed('Use an encrypted shared credential');
 
-                    const deviceKey = await plainInstalledBrokerSignerKey(homeId, plain.id);
-                    const firstDevice = deviceValues.get(deviceKey);
-                    if (!firstDevice) throw new Error('Expected local signer custody on the first device');
                     deviceValues.delete(deviceKey);
                     expect(await publish()).toBe('plain_broker_signer_changed');
-                    expect(await publish(memberKey)).toBe('published');
+                    expect(await publishInstalledPlainBrokerSigner(plainAppTransport, plainAuthority, { kind: 'read_current_on_confirmation' }))
+                        .toBe('published');
                     const replacementDevice = deviceValues.get(deviceKey);
                     if (!replacementDevice) throw new Error('Expected local signer custody on the replacement device');
                     const changed = await readPlainRecipient();
@@ -1069,7 +1080,9 @@ it('refuses another key for an enrolled Team member without the predecessor, and
                     expect(changedKey).not.toBe(memberKey);
                     const stillPinned = await readMixed();
                     expect(stillPinned.stored.permission.subject).toMatchObject({ signingPublicKey: memberKey });
-                    expect(await prepareMixed(stillPinned, 'Use from the replacement device before Share again')).toBeNull();
+                    await expect(prepareMixed(stillPinned, 'Use from the replacement device before Share again')).rejects.toMatchObject({
+                        errorCode: 'plain_broker_signer_on_another_device', details: { recoveryAction: 'use_this_device' },
+                    });
                     const withoutPredecessor = await enrollMixed(await signMixed(changedKey));
                     expect(withoutPredecessor.statusCode, withoutPredecessor.body).toBe(403);
                     expect(withoutPredecessor.json()).toMatchObject({

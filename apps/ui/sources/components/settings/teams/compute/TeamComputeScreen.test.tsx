@@ -2,12 +2,22 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { HomeComputeConnectionInventoryV1, TeamComputeMachinesListResultV1, TeamComputeReadV1 } from '@happier-dev/protocol/home/governance';
-import type { HomeComputeSizeV1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
+import {
+  BrokerHomeComputeSaveV1Schema, TEAM_COMPUTE_START_PERMISSIONS_PATH_V1, TEAM_COMPUTE_START_PERMISSIONS_PREPARE_PATH_V1,
+  TeamComputeStartPermissionsInputV1Schema, type HomeComputeSizeV1,
+} from '@happier-dev/protocol/machines/managed/homeComputeV1';
 import { managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { BrokerJobV1Schema, computeBrokerEntryDigestV1, HOME_BROKER_JOBS_PATH_V1, verifyBrokerOwnerSignatureV1 } from '@happier-dev/protocol/broker/brokerJobV1';
+import { createBrokerPermissionSigningInputV1 } from '@happier-dev/protocol/broker/brokerPermissionV1';
+import { deriveAccountMlDsa65PublicKey } from '@happier-dev/protocol/crypto/accountMlDsa65';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 
 import { DestinationInstanceContext } from '@/components/appShell/workspace/destinationInstanceContext';
 import { accountDisplayProfileFixture, collectRenderedTestIds, renderScreen, standardCleanup, teamCapabilitiesFixture, teamMembershipFixture, teamSummaryFixture } from '@/dev/testkit';
 import { createBrokerRentalEntryFixture } from '@/dev/testkit/fixtures/brokerRentalOfferFixture';
+import { createAccountEncryptionCurrentnessFixtureForCredentials } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { createModalModuleMock } from '@/dev/testkit/mocks/modal';
@@ -65,9 +75,14 @@ function savedMemberLimit(read: TeamComputeReadV1, change: any): Partial<TeamCom
 
 /** A Team that keeps what is written to it, and refuses a change made against an older state. */
 async function openTeam(options: Readonly<{ manages?: boolean; read?: Partial<TeamComputeReadV1>; machines?: readonly Machine[]; beforeMachineChange?: () => Promise<void>;
-  inventory?: readonly HomeComputeConnectionInventoryV1[]; identity?: string; isOlder?: boolean }> = {}) {
+  inventory?: readonly HomeComputeConnectionInventoryV1[]; identity?: string; isOlder?: boolean;
+  encryptedCredentials?: { token: string; secret: string } }> = {}) {
   const serverId = await harness.addHome({ name: 'Acme', serverUrl: 'https://acme.example', accountId: 'account-nora', teamsEnabled: true,
-    ...(options.identity ? { serverIdentityId: options.identity } : {}) });
+    ...(options.identity ? { serverIdentityId: options.identity } : {}),
+    ...(options.encryptedCredentials ? { credentials: options.encryptedCredentials, currentAccount: true, accountEncryptionMode: 'e2ee' } : {}) });
+  if (options.encryptedCredentials) harness.answer(serverId, '/v1/account/encryption/currentness', {
+    body: createAccountEncryptionCurrentnessFixtureForCredentials(options.encryptedCredentials),
+  });
   await harness.selectHomes([serverId]);
   harness.answer(serverId, '/v1/teams/get', { body: teamSummaryFixture({
     capabilities: teamCapabilitiesFixture({ viewRoster: true, manageMembers: options.manages ?? true }) }) });
@@ -90,7 +105,11 @@ async function openTeam(options: Readonly<{ manages?: boolean; read?: Partial<Te
   harness.answer(serverId, `${PATH}/get`, { select: (input) => options.isOlder && (input as { includeProviderPolicy?: true }).includeProviderPolicy
     ? { status: 400, body: { error: 'invalid_team_input' } } : { body: answered(input) } });
   onWrite('providers/set', ({ providers, memberLimit }) => ({
-    ...(providers ? { revision: read.revision + 1, providers: providers.map((entry: Provider['entry']) => ({ ...read.providers.find((row) => row.entry.id === entry.id)!, entry })) } : {}),
+    ...(providers ? { revision: read.revision + 1, providers: providers.map((entry: Provider['entry']) => {
+      // The Home keeps the signed entry itself; a write never carries it.
+      const stored = read.providers.find((row) => row.entry.id === entry.id)!;
+      return { ...stored, entry: { ...entry, ...(stored.entry.broker ? { broker: stored.entry.broker } : {}) } };
+    }) } : {}),
     ...(memberLimit ? savedMemberLimit(read, memberLimit) : {}),
   }));
   onWrite('providers/connect', ({ provider: chosen }) => ({ revision: read.revision + 1, providers: [...read.providers, provider('added', chosen.localId === 'boat' ? boat : e2b)] }));
@@ -212,6 +231,144 @@ describe('Team › Cloud computers', () => {
       expect(page.getTextContent(page.findByTestId(`team-compute-${row}`)!)).toContain(value);
     }
     expect(page.findAllByTestId('team-compute-sizes').every(node => !node.props.onPress)).toBe(true);
+  });
+
+  it('offers Start when resuming a provider and replaces changed keys only on Active again', async () => {
+    const homeId = 'srv_team_compute_sharing';
+    const accountId = 'account-nora';
+    const brokerId = 'team-compute-broker';
+    const row = provider('9b6b16cc-3eaa-4ac7-a3fd-877a2c865498', boat);
+    const credentials = { token: createAccountTokenForTests(accountId, { currentAccount: true }),
+      secret: encodeBase64(new Uint8Array(32).fill(39), 'base64url') };
+    const wrappingKey = { keyId: 'test-key',
+      publicKey: encodeBase64((await createXWingDraft11Recipient(new Uint8Array(32).fill(13))).publicKey, 'base64url') };
+    const { prepareInstalledBrokerEntry } = await import('@/sync/ops/actions/actionAccountAutomationArming');
+    const original = await prepareInstalledBrokerEntry({
+      homeId, accountId, encryptionMode: 'e2ee', isCurrent: () => true, credentials,
+    }, { brokerId, wrappingKey, secret: 'old-provider-key',
+      entry: { entryId: row.entry.id, entryVersion: 1, authenticationModeId: 'token', destination: null,
+        ref: { service: boat.service, accountId: row.entry.id },
+        settings: { rentalTeamId: 'team-1', rental: { authority: 'team', provider: row.entry } } } });
+    if (!original) throw new Error('Expected the original Broker entry');
+    const [oldKey, changedKey, unchangedKey] = await Promise.all([21, 22, 23].map(async seed =>
+      encodeBase64(await deriveAccountMlDsa65PublicKey(new Uint8Array(32).fill(seed)), 'base64url')));
+    const previousPermission = { permissionId: '8ee3cf43-88e0-4953-8db9-4adcb2f9acc4',
+      permissionDigest: encodeBase64(new Uint8Array(32).fill(9), 'base64url') };
+    const currentPermission = { permissionId: '4ac8ff0b-9284-437c-ab90-147a67bf24ff',
+      permissionDigest: encodeBase64(new Uint8Array(32).fill(8), 'base64url') };
+
+    const { Platform } = await import('react-native');
+    const { installLocalStorageMock } = await import('@/auth/storage/tokenStorage.web.testHelpers');
+    const previousPlatform = Platform.OS;
+    const browserStorage = installLocalStorageMock();
+    Object.defineProperty(Platform, 'OS', { configurable: true, value: 'web' });
+    const config = await import('@/sync/runtime/appConfig');
+    const pin = vi.spyOn(config, 'loadAppConfig').mockReturnValue({ ...config.loadAppConfig(), happierCloudBrokerPin: {
+      v: 1, homeId, homeOrigin: 'https://acme.example', brokerId, wrappingKey, proofLifetimeMs: 55_000,
+      callbackUrl: 'https://broker.example.test/oauth/callback', appCallbackUrl: 'happier://broker/callback',
+    } });
+    try {
+      const read = { revision: 3, isDeploymentLocked: false, brokerRequired: true as const, choices: [boat, e2b],
+        memberLimit: { revision: 5, standardHoursPerMemberPerMonth: null },
+        providers: [{ ...row, entry: { ...row.entry, broker: { signedEntry: original.signedEntry, entryDigest: original.entryDigest } } }],
+      };
+      const team = await openTeam({ identity: homeId, encryptedCredentials: credentials, read });
+      harness.answer(team.serverId, `POST ${TEAM_COMPUTE_START_PERMISSIONS_PREPARE_PATH_V1}`, { body: { recipients: [
+        { accountId: 'member-changed', signingPublicKey: changedKey, previousSigningPublicKey: oldKey, previousPermission },
+        { accountId: 'member-unchanged', signingPublicKey: unchangedKey, previousSigningPublicKey: unchangedKey, current: currentPermission },
+      ] } });
+      harness.answer(team.serverId, `POST ${TEAM_COMPUTE_START_PERMISSIONS_PATH_V1}`, { body: { ok: true } });
+      const { prepareComputeProviderReplace } = await import('@/sync/ops/home/homeComputeBroker');
+      const prepared = await prepareComputeProviderReplace({ scope: { serverId: team.serverId, accountId }, read, teamId: 'team-1' },
+        { providerId: row.entry.id, key: 'new-provider-key' });
+      expect(prepared).toHaveProperty('brokerJob');
+      const replacement = BrokerHomeComputeSaveV1Schema.parse(
+        BrokerJobV1Schema.parse((prepared as { brokerJob: unknown }).brokerJob).input);
+      expect(replacement.teamStartPermissions?.map(({ permission }) => permission.subject.accountId)).toEqual(['member-unchanged']);
+      const { enrollment: { entry, signature } } = replacement;
+      team.meanwhile({ revision: 4, providers: [{ ...row, entry: {
+        ...row.entry, broker: { signedEntry: { entry, signature }, entryDigest: computeBrokerEntryDigestV1(entry) },
+      } }] });
+      const page = await renderScreen(<TeamComputeProviderScreen serverId={team.serverId} teamId="team-1" providerId={row.entry.id} />);
+      await appears(page, 'team-compute-state:active');
+      await page.pressByTestIdAsync('team-compute-state:active');
+      await waitForHomeGovernance(() => expect(harness.requestsFor(TEAM_COMPUTE_START_PERMISSIONS_PATH_V1)).toHaveLength(1));
+      const renewed = TeamComputeStartPermissionsInputV1Schema.parse(
+        harness.requestsFor(TEAM_COMPUTE_START_PERMISSIONS_PATH_V1)[0].input);
+      expect(renewed.entryDigest).toBe(computeBrokerEntryDigestV1(replacement.enrollment.entry));
+      expect(renewed.permissions.map(({ permission }) => ({ subject: permission.subject, replaces: permission.replaces }))).toEqual([
+        { subject: { kind: 'person', rule: 'entry_hosted_operations', teamId: 'team-1', resourceId: row.entry.id,
+          accountId: 'member-changed', signingPublicKey: changedKey }, replaces: previousPermission },
+      ]);
+      const [grant] = renewed.permissions;
+      expect(await verifyBrokerOwnerSignatureV1(replacement.enrollment.entry.ownerSigningPublicKey, grant.signature,
+        createBrokerPermissionSigningInputV1(grant.permission))).toBe(true);
+
+      await page.pressByTestIdAsync('team-compute-state:paused');
+      await waitForHomeGovernance(() => expect(sent('providers/set').at(-1)).toMatchObject({
+        expectedRevision: 4, providers: [{ id: row.entry.id, state: 'paused' }],
+      }));
+      harness.answer(team.serverId, `POST ${TEAM_COMPUTE_START_PERMISSIONS_PREPARE_PATH_V1}`, { body: { recipients: [
+        { accountId: 'member-changed', signingPublicKey: changedKey, previousSigningPublicKey: oldKey, previousPermission },
+        { accountId: 'member-unchanged', signingPublicKey: unchangedKey, previousSigningPublicKey: unchangedKey },
+      ] } });
+      await page.pressByTestIdAsync('team-compute-state:draining');
+      await waitForHomeGovernance(() => expect(sent('providers/set').at(-1)).toMatchObject({
+        expectedRevision: 5, providers: [{ id: row.entry.id, state: 'draining' }],
+      }));
+      expect(harness.requestsFor(TEAM_COMPUTE_START_PERMISSIONS_PATH_V1)).toHaveLength(2);
+      const resumed = TeamComputeStartPermissionsInputV1Schema.parse(
+        harness.requestsFor(TEAM_COMPUTE_START_PERMISSIONS_PATH_V1)[1].input);
+      expect(resumed.permissions.map(({ permission }) => permission.subject.accountId)).toEqual(['member-unchanged']);
+    } finally {
+      pin.mockRestore();
+      Object.defineProperty(Platform, 'OS', { configurable: true, value: previousPlatform });
+      browserStorage.restore();
+    }
+  });
+
+  it('requires the external-revocation confirmation to remove a Team provider whose signer is unavailable', async () => {
+    const homeId = 'srv_team_compute_removal';
+    const accountId = 'account-lee';
+    const brokerId = 'test-compute-broker';
+    const row = provider('9b6b16cc-3eaa-4ac7-a3fd-877a2c865498', boat);
+    const wrappingKey = { keyId: 'test-key',
+      publicKey: encodeBase64((await createXWingDraft11Recipient(new Uint8Array(32).fill(13))).publicKey, 'base64url') };
+    const { prepareInstalledBrokerEntry } = await import('@/sync/ops/actions/actionAccountAutomationArming');
+    const old = await prepareInstalledBrokerEntry({
+      homeId, accountId, encryptionMode: 'e2ee', isCurrent: () => true,
+      credentials: { token: createAccountTokenForTests(accountId, { currentAccount: true }),
+        secret: encodeBase64(new Uint8Array(32).fill(39), 'base64url') },
+    }, { brokerId, wrappingKey, secret: 'boat-key',
+      entry: { entryId: row.entry.id, entryVersion: 1, authenticationModeId: 'token', destination: null,
+        ref: { service: boat.service, accountId: row.entry.id },
+        settings: { rentalTeamId: 'team-1', rental: { authority: 'team', provider: row.entry } } } });
+    if (!old) throw new Error('Expected the old App to enroll a Broker entry');
+    const config = await import('@/sync/runtime/appConfig');
+    const pin = vi.spyOn(config, 'loadAppConfig').mockReturnValue({ ...config.loadAppConfig(), happierCloudBrokerPin: {
+      v: 1, homeId, homeOrigin: 'https://acme.example', brokerId, wrappingKey, proofLifetimeMs: 55_000,
+      callbackUrl: 'https://broker.example.test/oauth/callback', appCallbackUrl: 'happier://broker/callback',
+    } });
+    try {
+      const team = await openTeam({ identity: homeId, read: { brokerRequired: true, providers: [{
+        ...row, entry: { ...row.entry, broker: { signedEntry: old.signedEntry, entryDigest: old.entryDigest } },
+      }] } });
+      const screen = await renderScreen(<TeamComputeProviderScreen serverId={team.serverId} teamId="team-1" providerId={row.entry.id} />);
+      await appears(screen, 'team-compute-remove');
+      modal.spies.confirm.mockResolvedValueOnce(false);
+      await screen.pressByTestIdAsync('team-compute-remove');
+      await waitForHomeGovernance(() => expect(modal.spies.confirm).toHaveBeenCalledWith(
+        expect.any(String), t('homeGovernance.compute.removeWithoutBrokerWithdrawalBody'),
+        { confirmText: t('common.remove'), destructive: true }));
+      expect(sent('providers/remove')).toEqual([]);
+      await screen.pressByTestIdAsync('team-compute-remove');
+      await waitForHomeGovernance(() => expect(sent('providers/remove')).toEqual([{
+        teamId: 'team-1', expectedRevision: 3, includeProviderPolicy: true, providerId: row.entry.id, removeWithoutBrokerWithdrawal: true,
+      }]));
+      expect(harness.requestsFor(HOME_BROKER_JOBS_PATH_V1)).toEqual([]);
+    } finally {
+      pin.mockRestore();
+    }
   });
 
   it('saves a member limit, keeps 0 apart from none, and clears it again', async () => {

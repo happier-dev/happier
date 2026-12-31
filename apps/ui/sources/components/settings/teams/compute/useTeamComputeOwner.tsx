@@ -1,12 +1,14 @@
 import * as React from 'react';
 import type { TeamComputeProvidersSetInputV1, TeamComputeReadV1 } from '@happier-dev/protocol/home/governance';
+import { isComputeProviderPaused } from '@happier-dev/protocol/machines/managed/homeComputeV1';
 
 import { computeProviderUpdates, isComputeOutdated, useComputeWrite, type ComputeFailure, type ComputeOutcome, type ComputeOwner, type ComputeState, type ComputeWriteResult } from '@/components/settings/compute/computeOwner';
 import { asksComputePolicy } from '@/components/settings/compute/computePresentation';
 import { homeGovernanceFailureNotice } from '@/components/settings/home/governance/homeGovernanceLabels';
 import { cloudComputerSizeText } from '@/components/settings/machines/managed/managedSizePresentation';
 import type { HomeActionFailure } from '@/sync/ops/home/homeActionOutcome';
-import { prepareComputeProviderConnect, prepareComputeProviderReplace } from '@/sync/ops/home/homeComputeBroker';
+import { brokerComputeUnavailable, offerInstalledTeamComputeStart, prepareComputeProviderConnect, prepareComputeProviderReplace,
+  previewHomeComputeBrokerRemoval } from '@/sync/ops/home/homeComputeBroker';
 import {
   connectTeamComputeProvider,
   deleteTeamComputeMachine,
@@ -77,6 +79,19 @@ export function useTeamComputeOwner(context: TeamSectionContext): TeamComputeOwn
       canChangeMachines: canMutate,
       setProviders: (change) => write((read) => settle(setTeamCompute(target, { expectedRevision: read.revision,
         ...asksTeamComputePolicy(read), providers: computeProviderUpdates(read.providers, change) }))),
+      setProviderState: (providerId, nextState) => write(async read => {
+        const entry = read.providers.find(row => row.entry.id === providerId)?.entry;
+        const leavingPause = isComputeProviderPaused(entry) && !isComputeProviderPaused({ state: nextState });
+        if ((nextState === 'active' || leavingPause) && entry?.broker?.signedEntry.entry.accountId === scope.accountId) {
+          const activeAgain = entry.state === 'active' && nextState === 'active';
+          const refusal = await offerInstalledTeamComputeStart(scope, teamId, entry, { replaceChangedMemberKeys: activeAgain });
+          if (refusal) return settle(Promise.resolve(refusal));
+          if (activeAgain) return { kind: 'succeeded', value: read };
+        }
+        return settle(setTeamCompute(target, { expectedRevision: read.revision, ...asksTeamComputePolicy(read),
+          providers: computeProviderUpdates(read.providers, entries => entries.map(provider =>
+            provider.id === providerId ? { ...provider, state: nextState } : provider)) }));
+      }),
       setMemberLimit: (hours) => write((read) => settle(setTeamCompute(target, { expectedRevision: read.revision, ...asksTeamComputePolicy(read),
         memberLimit: { expectedRevision: read.memberLimit.revision, standardHoursPerMemberPerMonth: hours } }))),
       ...(state.read?.payerSpendLimits === undefined ? {} : {
@@ -101,7 +116,21 @@ export function useTeamComputeOwner(context: TeamSectionContext): TeamComputeOwn
         return settle('kind' in prepared ? Promise.resolve(prepared)
           : replaceTeamComputeProviderKey(target, { ...asksTeamComputePolicy(read), ...prepared }));
       }),
-      remove: (providerId) => write((read) => settle(removeTeamComputeProvider(target, { expectedRevision: read.revision, ...asksTeamComputePolicy(read), providerId }))),
+      previewRemoval: async (entry) => {
+        const result = entry.broker ? await previewHomeComputeBrokerRemoval(scope, entry.broker, { localOnly: true }) : brokerComputeUnavailable;
+        return result.kind === 'succeeded' ? result : {
+          kind: 'failed', failure: describeFailure(result.failure), isOutdated: isComputeOutdated(result.failure),
+        };
+      },
+      remove: (providerId, confirmation) => write((read) => {
+        const request = { expectedRevision: confirmation?.revision ?? read.revision, ...asksTeamComputePolicy(read), providerId };
+        const entry = read.providers.find(({ entry }) => entry.id === providerId)?.entry;
+        if (!confirmation && !entry?.broker) return settle(removeTeamComputeProvider(target, request));
+        if (entry?.broker && confirmation?.removal.kind === 'homeOnly') {
+          return settle(removeTeamComputeProvider(target, { ...request, includeProviderPolicy: true, removeWithoutBrokerWithdrawal: true }));
+        }
+        return settle(Promise.resolve(brokerComputeUnavailable));
+      }),
       listMachines: (cursor) => listTeamComputeMachines(target, { cursor }),
       stopMachine: (managedId) => settle(stopTeamComputeMachine(target, managedId)),
       deleteMachine: (managedId) => settle(deleteTeamComputeMachine(target, managedId)),

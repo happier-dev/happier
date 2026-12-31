@@ -8,6 +8,12 @@ import { registerAccountErasureRoute } from '@/app/api/routes/auth/registerAccou
 import { finishPendingAccountErasures } from '@/app/plugins/data/accountDataErase';
 import { db } from '@/storage/db';
 import { randomBytes, randomUUID } from 'node:crypto';
+import { HOME_COMPUTE_PROVIDER_CONNECT_ACTION_ID_V1, TeamComputeReadV1Schema } from '@happier-dev/protocol/home/governance';
+import { TEAM_COMPUTE_START_PERMISSIONS_PATH_V1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
+import { SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 } from '@happier-dev/protocol/server/http/requestBodyBoundsV1';
+import { TEAM_COMPUTE_ACTION_IDS_V1 } from '@happier-dev/protocol/teams/actionIdsV1';
+import { registerTeamComputeRoutes } from '@/app/sandboxes/registerHomeComputeRoutes';
+import { BROKER_TEAM_COMPUTE_PERMISSIONS_PATH } from './privateBrokerTeamStartPermissionWire';
 import { once } from 'node:events';
 import { readFile } from 'node:fs/promises';
 import {
@@ -39,7 +45,7 @@ import {
 } from '@happier-dev/protocol/broker/brokerJobV1';
 import { openBrokerAnswerV1, sealBrokerAnswerV1 } from '@happier-dev/protocol/broker/brokerOAuthV1';
 import {
-    BROKER_WITHDRAW_PERMISSION_PATH_V1, HOME_BROKER_PERMISSIONS_PATH_V1, computeBrokerPermissionDelegateDigestV1, computeBrokerPermissionDigestV1,
+    BROKER_PERMISSIONS_PATH_V1, HOME_BROKER_PERMISSIONS_PATH_V1, computeBrokerPermissionDelegateDigestV1, computeBrokerPermissionDigestV1,
     createBrokerPermissionDelegateContextV1, createBrokerPermissionSigningInputV1, type BrokerPermissionV1, type BrokerScheduledPermissionSubjectV1,
 } from '@happier-dev/protocol/broker/brokerPermissionV1';
 import { createBrokerRentalReceiptSigningInputV1, openVerifiedBrokerRentalReceiptV1, SignedBrokerRentalReceiptV1Schema, verifyBrokerRentalReceiptV1, type BrokerRentalReceiptV1 } from '@happier-dev/protocol/broker/brokerRentalReceiptV1';
@@ -60,6 +66,7 @@ import {
 import { MACHINE_REPAIR_ACTION_IDS_V1 } from '@happier-dev/protocol/machines/managed/repairActionIdsV1';
 import { openPrivateProvisionBrokerArmV1 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { WorkflowDefinitionV1Schema } from '@happier-dev/protocol/workflows/workflowV1';
 import { it, expect, vi } from 'vitest';
 
 import { registerHomeBrokerRoutes } from '@/app/api/routes/deployments/registerHomeBrokerRoutes';
@@ -194,9 +201,10 @@ it('lets a different encrypted Account rent on operator entries by press and by 
             submissionTokens: [{ homeId, token }], fetchProvider, resolveProviderAddresses: async () => ['1.1.1.1'] });
         let broker = await open(operator.publicKey);
         closing.push(() => broker.close());
-        const api = createAuthenticatedTestApp({ authentication: 'real' });
+        const api = createAuthenticatedTestApp({ authentication: 'real', bodyLimit: SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 });
         closing.push(() => api.close());
         registerHomeBrokerRoutes(api);
+        registerTeamComputeRoutes(api);
         registerAccountErasureRoute(api);
         let brokerOrigin = await broker.app.listen({ host: '127.0.0.1', port: 0 });
         const tls = await createEphemeralTlsServerFixture();
@@ -420,6 +428,8 @@ it('lets a different encrypted Account rent on operator entries by press and by 
             if (existingProviders === undefined) delete process.env.HAPPIER_COMPUTE_PROVIDERS;
             else process.env.HAPPIER_COMPUTE_PROVIDERS = existingProviders;
         }
+        // This fixture reserves a Home hold before it submits the signed Team press.
+        const homeHoldEnv = { ...process.env };
         const start = async (digest: string = entryDigest, renterAccount = renter, storageMs?: number, withdrawalPublicKey?: string,
             status = 200, nextDigest?: string, explicit?: { digest: string; launch: BrokerRentalPresetLaunchV1 },
             options: { providerId?: string; teamId?: string; plain?: boolean } = {}) => {
@@ -428,7 +438,7 @@ it('lets a different encrypted Account rent on operator entries by press and by 
             const answerKey = randomBytes(32);
             const managedId = deriveHomeBrokerRentalManagedIdV1(homeId, renterAccount.accountId, operationId, 0);
             const lease = await reserveHostedSandboxLease({ accountId: renterAccount.accountId, managedMachineId: managedId,
-                provider: providerId, resourceTier: resolveSandboxResourceTier('small'), now: new Date(), maxSeconds: 300 });
+                provider: providerId, resourceTier: resolveSandboxResourceTier('small'), now: new Date(), maxSeconds: 300, env: homeHoldEnv });
             await db.hostedSandboxLease.update({ where: { id: lease.id }, data: {
                 resource: { kind: BROKER_RENTAL_LEASE_KIND, homeId, entryDigest: digest },
             } });
@@ -912,8 +922,16 @@ it('lets a different encrypted Account rent on operator entries by press and by 
             const endsAt = startsAt + periodMs * 3;
             const scope = { v: 1 as const, homeId, brokerId };
             const funding = { kind: 'home', size: 'small' } as const;
+            const workflowCopy = schedule.kind === 'interval' ? {
+                target: { ref: randomUUID(), metadata: { title: 'Scheduled Workflow' },
+                    revision: { headerVersion: 1, bodyVersion: 1 },
+                    savedBy: { kind: 'person' as const, accountId: scheduledRenter.accountId },
+                    definition: WorkflowDefinitionV1Schema.parse({ version: 1, blocks: [{ kind: 'wait', id: 'wait',
+                        document: { text: 'x'.repeat(2 * 1024 * 1024), references: [], attachments: [] } }] }) },
+                children: {},
+            } : undefined;
             const { arm } = await createSignedArm({ ...key, homeId, brokerId, accountId: scheduledRenter.accountId,
-                recoverySecret, scheduledAt: startsAt, schedule, funding, maxLeaseSeconds: leaseSeconds });
+                recoverySecret, scheduledAt: startsAt, schedule, funding, maxLeaseSeconds: leaseSeconds, workflowCopy });
             const opened = await openPrivateProvisionBrokerArmV1(key, arm);
             if (!opened) throw new Error('Expected the signed Workflow operand to open');
             const permissionId = arm.armId;
@@ -927,6 +945,7 @@ it('lets a different encrypted Account rent on operator entries by press and by 
                 sealedOperand: await sealBrokerEntrySecret(key, brokerRentalOperandContext(permissionId, key.keyId),
                     { ...opened, armingDelegation: arm.armingDelegation }),
             } satisfies BrokerRentalStartV1;
+            if (workflowCopy) expect(Buffer.byteLength(JSON.stringify(input))).toBeGreaterThan(1024 * 1024);
             const receiptSeed = randomBytes(32);
             const header: Omit<Extract<BrokerPermissionV1, { endsAt: number }>, 'sealedDelegateDigest'> = {
                 ...scope, permissionId, ownerAccountId: scheduledRenter.accountId, entries: [{ entryDigest: nextEntry }],
@@ -1018,6 +1037,25 @@ it('lets a different encrypted Account rent on operator entries by press and by 
                 await expectRefusal(await due(thirdSlot, thirdRoute), 'broker_operation_unavailable');
                 expect(provider.calls).toHaveLength(callsAtEnd);
             } finally { scheduleClock.mockRestore(); }
+
+            if (schedule.kind === 'interval') {
+                // Both immediate and staged predecessors belong to the signer that enrolled the arm.
+                for (const staged of [true, false]) {
+                    const foreignHeader = { ...header, permissionId: randomUUID(), replaces: ref, issuedAt: Date.now(),
+                        subject: { ...header.subject, triggerRevision: 1 }, computer: { renterSigningPublicKey: stranger.publicKey },
+                        ...(staged ? { withdrawsPredecessor: true as const } : {}),
+                    };
+                    const foreignReceiptSeed = randomBytes(32);
+                    foreignHeader.receiptPublicKey = encodeBase64(await deriveAccountMlDsa65PublicKey(foreignReceiptSeed), 'base64url');
+                    const sealedDelegate = await sealBrokerEntrySecret(key, createBrokerPermissionDelegateContextV1(foreignHeader, key.keyId),
+                        { receiptSeed: encodeBase64(foreignReceiptSeed, 'base64url') });
+                    foreignReceiptSeed.fill(0);
+                    const permission = { ...foreignHeader, sealedDelegateDigest: computeBrokerPermissionDelegateDigestV1(sealedDelegate) };
+                    const response = await toBroker(BROKER_PERMISSIONS_PATH_V1, { permission, sealedDelegate,
+                        signature: await stranger.sign(createBrokerPermissionSigningInputV1(permission)) });
+                    expect.soft(response.status, staged ? 'foreign staged arm' : 'foreign automatic arm').toBe(403);
+                }
+            }
         }
 
         {
@@ -1265,20 +1303,28 @@ it('lets a different encrypted Account rent on operator entries by press and by 
             const teamId = randomUUID();
             const teamOwner = await account(plain ? 183 : 182);
             const teamMember = await account(plain ? 184 : 88);
-            const teamEntry = await enroll(1, 'key-of-team-owner', teamOwner, {
-                ...header,
-                settings: { ...header.settings, rentalTeamId: teamId, rental: { ...header.settings.rental, authority: 'team' } },
-            });
             const resourceId = randomUUID();
-            const enrollPerson = async (computerStart: boolean) => {
+            const scope = { ...header, entryId: resourceId, accountId: teamOwner.accountId, ownerSigningPublicKey: teamOwner.publicKey,
+                ref: { ...header.ref, accountId: resourceId }, settings: { rentalTeamId: teamId,
+                    rental: { ...header.settings.rental, authority: 'team', provider: { ...header.settings.rental.provider, id: resourceId } } } };
+            const sealedSecret = await sealBrokerEntrySecret(key, createBrokerEntrySealContextV1(scope, key.keyId),
+                { credentialValues: { token: 'key-of-team-owner' }, configurationValues: {} });
+            const entry = { ...scope, sealedSecretDigest: computeBrokerSealedSecretDigestV1(sealedSecret) };
+            const enrollment = { entry, sealedSecret, signature: await teamOwner.sign(createBrokerEntrySigningInputV1(entry)) };
+            const teamEntry = computeBrokerEntryDigestV1(entry);
+            const preparePerson = async (computerStart: boolean, {
+                signer = teamOwner, recipientKey = teamMember.publicKey, recipientAccountId = teamMember.accountId, entryDigest = teamEntry, providerId = resourceId,
+                replaces,
+            }: { signer?: typeof teamOwner; recipientKey?: string; recipientAccountId?: string; entryDigest?: string; providerId?: string;
+                replaces?: { permissionId: string; permissionDigest: string } } = {}) => {
                 const permissionId = randomUUID();
                 const receiptSeed = randomBytes(32);
                 const now = Date.now();
                 const header = {
                     v: 1 as const, homeId, brokerId, permissionId, ownerAccountId: teamOwner.accountId,
-                    subject: { kind: 'person' as const, rule: 'entry_hosted_operations' as const, teamId, resourceId,
-                        accountId: teamMember.accountId, signingPublicKey: teamMember.publicKey },
-                    entries: [{ entryDigest: teamEntry }], issuedAt: now, startsAt: now,
+                    subject: { kind: 'person' as const, rule: 'entry_hosted_operations' as const, teamId, resourceId: providerId,
+                        accountId: recipientAccountId, signingPublicKey: recipientKey },
+                    entries: [{ entryDigest }], issuedAt: now, startsAt: now, ...(replaces ? { replaces } : {}),
                     withdrawalPublicKey: operator.publicKey,
                     receiptPublicKey: encodeBase64(await deriveAccountMlDsa65PublicKey(receiptSeed), 'base64url'),
                     ...(computerStart ? { computerStart: true as const } : {}),
@@ -1287,23 +1333,111 @@ it('lets a different encrypted Account rent on operator entries by press and by 
                     { receiptSeed: encodeBase64(receiptSeed, 'base64url') });
                 receiptSeed.fill(0);
                 const permission = { ...header, sealedDelegateDigest: computeBrokerPermissionDelegateDigestV1(sealedDelegate) };
-                const ref = { permissionId, permissionDigest: computeBrokerPermissionDigestV1(permission) };
-                const enrolled = await send(HOME_BROKER_PERMISSIONS_PATH_V1,
-                    { permission, signature: await teamOwner.sign(createBrokerPermissionSigningInputV1(permission)), sealedDelegate }, teamOwner.bearer);
-                expect(enrolled.statusCode, enrolled.body).toBe(201);
-                expect(enrolled.json()).toMatchObject({ ok: true, ...ref });
-                return ref;
+                return { permission, signature: await signer.sign(createBrokerPermissionSigningInputV1(permission)), sealedDelegate };
             };
+            const connect = (teamStartPermissions?: unknown[]) => signed(HOME_COMPUTE_PROVIDER_CONNECT_ACTION_ID_V1,
+                { kind: 'rental-entry-save', enrollment, ...(teamStartPermissions ? { teamStartPermissions } : {}) }, [teamEntry], teamOwner);
+            const grant = await preparePerson(true);
             const beforeTeam = provider.state.created;
-            const callsBeforeTeam = provider.calls.length;
             const tryTeam = (status: number, id = teamId) =>
                 start(teamEntry, teamMember, plain ? DEFAULT_MANAGED_MACHINE_DELETION_REMINDER_LEAD_TIME_MS + 24 * 60 * 60_000 : 300_000,
-                    undefined, status, undefined, undefined, { teamId: id, plain });
-            expect((await tryTeam(403)).response.json()).toMatchObject({ ok: false, errorCode: 'broker_signer_unavailable' });
-            await enrollPerson(false);
-            expect((await tryTeam(403)).response.json()).toMatchObject({ ok: false, errorCode: 'broker_signer_unavailable' });
-            expect(provider.calls).toHaveLength(callsBeforeTeam);
-            const permission = await enrollPerson(true);
+                    undefined, status, undefined, undefined, { teamId: id, plain, providerId: resourceId });
+            let teamProvider: ReturnType<typeof TeamComputeReadV1Schema.parse> | undefined;
+            const teamWrite = (action: typeof TEAM_COMPUTE_ACTION_IDS_V1.connect | typeof TEAM_COMPUTE_ACTION_IDS_V1.set, input: object) =>
+                send(homeDomainActionPathForMethod(action, 'POST'), { teamId, ...input }, teamOwner.bearer);
+            if (plain) {
+                vi.stubEnv('HAPPIER_DEPLOYMENT_CREDENTIAL_CUSTODY', 'broker');
+                vi.stubEnv('HAPPIER_PLANS__CONFIG', 'cloud');
+                const recipients = await Promise.all(Array.from({ length: 70 }, async () => {
+                    const bytes = await deriveAccountMlDsa65PublicKey(randomBytes(32));
+                    return { id: randomUUID(), encryptionMode: 'e2ee' as const, pqSigningPublicKey: Buffer.from(bytes) };
+                }));
+                await db.account.createMany({ data: recipients });
+                await db.team.create({ data: { id: teamId, name: 'Compute Team', paidSeats: 72, memberships: { create: [
+                    { accountId: teamOwner.accountId, role: 'owner' }, { accountId: teamMember.accountId, role: 'member' },
+                    ...recipients.map(({ id }) => ({ accountId: id, role: 'member' as const })),
+                ] } } });
+                const grants = [grant, ...await Promise.all([
+                    { id: teamOwner.accountId, pqSigningPublicKey: decodeBase64(teamOwner.publicKey, 'base64url') }, ...recipients,
+                ].map(({ id, pqSigningPublicKey }) => preparePerson(true, {
+                    recipientAccountId: id, recipientKey: encodeBase64(pqSigningPublicKey, 'base64url'),
+                })))];
+                const brokerJob = await connect(grants);
+                expect(grants).toHaveLength(72);
+                expect(Buffer.byteLength(JSON.stringify(brokerJob))).toBeGreaterThan(1024 * 1024);
+                const connected = await teamWrite(TEAM_COMPUTE_ACTION_IDS_V1.connect, { expectedRevision: 0, provider: service, brokerJob });
+                expect(connected.statusCode, connected.body).toBe(200);
+                teamProvider = TeamComputeReadV1Schema.parse(connected.json());
+            } else {
+                const connected = await toBroker(BROKER_JOBS_PATH_V1, await connect());
+                expect(connected.status, await connected.clone().text()).toBe(200);
+                expect((await tryTeam(403)).response.json()).toMatchObject({ ok: false, errorCode: 'share_again_required' });
+                const credentialGrant = await preparePerson(false);
+                const submitted = await send(HOME_BROKER_PERMISSIONS_PATH_V1, { permissions: [credentialGrant] }, teamOwner.bearer);
+                expect(submitted.statusCode, submitted.body).toBe(200);
+                expect(submitted.json()).toEqual({ ok: true, results: [{ status: 201, body: { ok: true,
+                    permissionId: credentialGrant.permission.permissionId,
+                    permissionDigest: computeBrokerPermissionDigestV1(credentialGrant.permission) } }] });
+                expect((await tryTeam(403)).response.json()).toMatchObject({ ok: false, errorCode: 'share_again_required' });
+                const offered = await toBroker(BROKER_TEAM_COMPUTE_PERMISSIONS_PATH, { kind: 'enroll', teamId,
+                    ownerAccountId: teamOwner.accountId, providerId: resourceId, entryDigest: teamEntry, permissions: [grant] });
+                expect(offered.status, await offered.clone().text()).toBe(200);
+                expect(await offered.json()).toEqual({ ok: true });
+
+                const foreignId = randomUUID();
+                const foreignScope = { ...scope, entryId: foreignId, ownerSigningPublicKey: stranger.publicKey,
+                    ref: { ...scope.ref, accountId: foreignId }, settings: { ...scope.settings, rental: {
+                        ...scope.settings.rental, provider: { ...scope.settings.rental.provider, id: foreignId },
+                    } } };
+                const foreignSecret = await sealBrokerEntrySecret(key, createBrokerEntrySealContextV1(foreignScope, key.keyId),
+                    { credentialValues: { token: 'key-of-team-owner' }, configurationValues: {} });
+                const foreignEntry = { ...foreignScope, sealedSecretDigest: computeBrokerSealedSecretDigestV1(foreignSecret) };
+                const foreignDigest = computeBrokerEntryDigestV1(foreignEntry);
+                const foreignSigner = { ...teamOwner, sign: stranger.sign, publicKey: stranger.publicKey };
+                const foreignConnected = await toBroker(BROKER_JOBS_PATH_V1, await signed(HOME_COMPUTE_PROVIDER_CONNECT_ACTION_ID_V1,
+                    { kind: 'rental-entry-save', enrollment: { entry: foreignEntry, sealedSecret: foreignSecret,
+                        signature: await foreignSigner.sign(createBrokerEntrySigningInputV1(foreignEntry)) } }, [foreignDigest], foreignSigner));
+                expect(foreignConnected.status, await foreignConnected.clone().text()).toBe(200);
+                const refFor = (item: typeof grant) => ({ permissionId: item.permission.permissionId,
+                    permissionDigest: computeBrokerPermissionDigestV1(item.permission) });
+                const originalRef = refFor(grant);
+                const foreignReplacement = await preparePerson(false, { signer: foreignSigner, recipientKey: stranger.publicKey,
+                    entryDigest: foreignDigest, providerId: foreignId, replaces: originalRef });
+                const sharedAgain = await toBroker(BROKER_PERMISSIONS_PATH_V1, foreignReplacement);
+                expect.soft(sharedAgain.status, 'Share again with both keys changed').toBe(201);
+                expect.soft(await sharedAgain.json()).toMatchObject({ ok: true, ...refFor(foreignReplacement) });
+                const bindings = await connectPrivateBrokerStore(storage.url);
+                try {
+                    const ownerRows = await bindings.pool.query<{ withdrawn: boolean }>(
+                        'SELECT withdrawn FROM broker_credential_binding WHERE resource_id = $1', [`permission:${originalRef.permissionId}`]);
+                    expect.soft(ownerRows.rows).toEqual([{ withdrawn: false }]);
+                } finally {
+                    await bindings.close();
+                }
+                const swapped = await toBroker(BROKER_PERMISSIONS_PATH_V1, await preparePerson(false, { recipientKey: stranger.publicKey }));
+                expect.soft(swapped.status, 'owner sharing to an unconfirmed key').toBe(403);
+                expect.soft(await swapped.json()).toMatchObject({ ok: false, errorCode: 'broker_signer_unavailable',
+                    details: { previousPermission: originalRef } });
+
+                // Give the separate signer more revisions so an unscoped prepare would pick it.
+                for (let revision = 0; revision < 3; revision++) {
+                    const independent = await preparePerson(true, { signer: foreignSigner, recipientKey: stranger.publicKey,
+                        entryDigest: foreignDigest, providerId: foreignId });
+                    expect.soft((await toBroker(BROKER_TEAM_COMPUTE_PERMISSIONS_PATH, { kind: 'enroll', teamId,
+                        ownerAccountId: teamOwner.accountId, providerId: foreignId, entryDigest: foreignDigest,
+                        permissions: [independent] })).status).toBe(200);
+                }
+                const prepare = { kind: 'prepare', teamId, providerId: resourceId,
+                    ownerAccountId: teamOwner.accountId, accountIds: [teamMember.accountId] };
+                const pins = { ok: true, pins: [{ accountId: teamMember.accountId,
+                    previousPermission: originalRef, previousSigningPublicKey: teamMember.publicKey }] };
+                const existing = await toBroker(BROKER_TEAM_COMPUTE_PERMISSIONS_PATH, { ...prepare, entryDigest: teamEntry });
+                expect.soft(await existing.json()).toEqual({ ok: true, pins: [{ ...pins.pins[0], current: originalRef }] });
+                const connecting = await toBroker(BROKER_TEAM_COMPUTE_PERMISSIONS_PATH, {
+                    ...prepare, providerId: randomUUID(), ownerSigningPublicKey: teamOwner.publicKey,
+                });
+                expect.soft(await connecting.json()).toEqual(pins);
+            }
             expect((await tryTeam(403, randomUUID())).response.json()).toMatchObject({ ok: false, errorCode: 'broker_signer_unavailable' });
             const allocated = await tryTeam(200);
             expect(provider.state.created - beforeTeam).toBe(1);
@@ -1360,12 +1494,44 @@ it('lets a different encrypted Account rent on operator entries by press and by 
                 } finally {
                     clock.mockRestore();
                 }
+
+                const setState = async (state: 'draining' | 'paused') => {
+                    if (!teamProvider) throw new Error('Expected the Team provider');
+                    const next = await teamWrite(TEAM_COMPUTE_ACTION_IDS_V1.set, {
+                        expectedRevision: teamProvider.revision, providers: [{ id: resourceId, provider: service, state }],
+                    });
+                    expect(next.statusCode, next.body).toBe(200);
+                    teamProvider = TeamComputeReadV1Schema.parse(next.json());
+                    expect(teamProvider.providers[0]?.entry.state).toBe(state);
+                };
+                const wake = async () => toBroker(BROKER_JOBS_PATH_V1, await signed(MANAGED_POWER_SET_ACTION_ID_V1,
+                    { kind: 'rental-control', command: 'wake', managedIds: [managedId], lease: allocated.input.lease }, [teamEntry], teamMember));
+                await setState('draining');
+                expect(await (await wake()).json()).toMatchObject({ ok: true, result: { rentals: [{ power: 'running' }] } });
+                const stopped = await toBroker(BROKER_RENTAL_HOME_PATH_V1, { homeId, command: 'pause', managedIds: [managedId] });
+                expect(stopped.status, await stopped.clone().text()).toBe(200);
+                await setState('paused');
+                // Changing the provider schedules grant withdrawal after the Home transaction.
+                await vi.waitFor(async () => {
+                    const response = await toBroker(BROKER_TEAM_COMPUTE_PERMISSIONS_PATH, { kind: 'prepare', teamId,
+                        ownerAccountId: teamOwner.accountId, providerId: resourceId, entryDigest: teamEntry, accountIds: [teamMember.accountId] });
+                    expect(await response.json()).toEqual({ ok: true, pins: [{ accountId: teamMember.accountId,
+                        previousSigningPublicKey: teamMember.publicKey, previousPermission: {
+                            permissionId: grant.permission.permissionId, permissionDigest: computeBrokerPermissionDigestV1(grant.permission),
+                        } }] });
+                });
+                expect(await (await wake()).json()).toMatchObject({ ok: false, errorCode: 'broker_credential_withdrawn' });
+                const renewed = await send(TEAM_COMPUTE_START_PERMISSIONS_PATH_V1, {
+                    teamId, providerId: resourceId, entryDigest: teamEntry, permissions: [await preparePerson(true)],
+                }, teamOwner.bearer);
+                expect(renewed.statusCode, renewed.body).toBe(200);
+                await setState('draining');
+                expect(await (await wake()).json()).toMatchObject({ ok: true, result: { rentals: [{ power: 'running' }] } });
             }
 
-            const withdrawal = await toBroker(BROKER_WITHDRAW_PERMISSION_PATH_V1, { kind: 'team', request: {
-                v: 1, homeId, brokerId, ...permission, ownerAccountId: teamOwner.accountId, teamId,
-                memberAccountId: teamMember.accountId, actorAccountId: teamMember.accountId,
-            } });
+            const withdrawal = await toBroker(BROKER_TEAM_COMPUTE_PERMISSIONS_PATH, plain
+                ? { kind: 'withdraw', teamId, accountIds: [teamMember.accountId] }
+                : { kind: 'withdraw', teamId, entryDigests: [teamEntry] });
             expect(withdrawal.status, await withdrawal.clone().text()).toBe(200);
             const callsAfterWithdrawal = provider.calls.length;
             expect((await sendRoutedJob(allocated.payload)).json()).toEqual(allocated.response.json());
@@ -1380,7 +1546,11 @@ it('lets a different encrypted Account rent on operator entries by press and by 
             expect(await (await toBroker(BROKER_JOBS_PATH_V1, deletion)).json()).toMatchObject({ ok: true });
         };
         await verifyTeamStart(false);
-        await verifyTeamStart(true);
+        try {
+            await verifyTeamStart(true);
+        } finally {
+            vi.unstubAllEnvs();
+        }
     } finally {
         for (const close of closing.reverse()) await close();
     }

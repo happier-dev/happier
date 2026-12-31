@@ -722,11 +722,15 @@ export async function readHostedAccountLimitsInTx(
 
 export type CloudComputerSource = Readonly<{ team: Readonly<{ id: string; name: string }> | null; allowance: ResolvedAllowance }>;
 
+export function seatedComputeTeamMembershipWhere(now: Date, plansDecide: boolean) {
+    return { ...EFFECTIVE_TEAM_MEMBERSHIP_WHERE, ...SEATED_TEAM_ROLE_WHERE,
+        team: plansDecide ? { ...paidTeamWhere(now), planVoiceBillingBlocked: false } : { archivedAt: null } };
+}
+
 /** Teams in which this Account has a compute seat under this Home's plan policy. */
 export async function readSeatedComputeTeamsInTx(tx: Tx, accountId: string, now: Date, plansDecide: boolean) {
     return await tx.teamMembership.findMany({
-        where: { accountId, ...EFFECTIVE_TEAM_MEMBERSHIP_WHERE, ...SEATED_TEAM_ROLE_WHERE,
-            team: plansDecide ? { ...paidTeamWhere(now), planVoiceBillingBlocked: false } : { archivedAt: null } },
+        where: { accountId, ...seatedComputeTeamMembershipWhere(now, plansDecide) },
         select: { team: { select: { id: true, name: true, planEndsAt: true, managedDefaults: true } } }, orderBy: { teamId: 'asc' },
     });
 }

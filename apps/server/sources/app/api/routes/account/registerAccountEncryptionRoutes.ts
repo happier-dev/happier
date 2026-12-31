@@ -8,9 +8,12 @@ import {
 } from '@happier-dev/protocol/account/encryptionMode';
 import {
     ACCOUNT_PLAIN_BROKER_SIGNING_KEY_PATH_V1,
+    PlainBrokerSigningCurrentV1Schema,
     PlainBrokerSigningNominationConflictV1Schema,
     SignedPlainBrokerSigningNominationV1Schema,
 } from '@happier-dev/protocol/broker/plainBrokerSigningDirectoryV1';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { plainBrokerSigningDirectoryAccountSelect, projectCurrentPlainBrokerSigningKeyFromAccount } from '@/app/encryption/plainBrokerSigningDirectory';
 import { completeAccountScopedResealInTx } from '@/app/encryption/completeAccountScopedReseal';
 import {
     ACCOUNT_RECOVERY_HISTORY_PATH_V1,
@@ -47,6 +50,7 @@ import {
     isPresentUserAuthTokenKind,
     PRESENT_USER_REQUIRED_ERROR,
     PresentUserRequiredResponseSchema,
+    requireFullAppPresentUserSignIn,
     requireNonMachinePresentUserSignIn,
     requireOwnSignIn,
     requirePresentUser,
@@ -206,10 +210,36 @@ export function registerAccountEncryptionRoutes(app: Fastify): void {
         },
     );
 
+    app.get(
+        ACCOUNT_PLAIN_BROKER_SIGNING_KEY_PATH_V1,
+        {
+            preHandler: [app.authenticate, requireFullAppPresentUserSignIn],
+            schema: {
+                response: {
+                    200: PlainBrokerSigningCurrentV1Schema,
+                    403: PresentUserRequiredResponseSchema,
+                    409: z.strictObject({ error: z.literal('account_not_plain') }),
+                },
+            },
+        },
+        async (request, reply) => {
+            const account = await inTx(tx => tx.account.findUnique({
+                where: { id: request.userId }, select: plainBrokerSigningDirectoryAccountSelect,
+            }), { readOnly: true, singleStatementRead: true });
+            if (account?.status !== 'active' || account.encryptionMode !== 'plain') {
+                return reply.code(409).send({ error: 'account_not_plain' });
+            }
+            const current = projectCurrentPlainBrokerSigningKeyFromAccount(account);
+            return reply.header('Cache-Control', 'no-store').code(200).send({
+                signingPublicKey: current ? encodeBase64(current, 'base64url') : null,
+            });
+        },
+    );
+
     app.put(
         ACCOUNT_PLAIN_BROKER_SIGNING_KEY_PATH_V1,
         {
-            preHandler: [app.authenticate, requireNonMachinePresentUserSignIn],
+            preHandler: [app.authenticate, requireFullAppPresentUserSignIn],
             schema: {
                 body: SignedPlainBrokerSigningNominationV1Schema,
                 response: {
@@ -220,9 +250,6 @@ export function registerAccountEncryptionRoutes(app: Fastify): void {
             },
         },
         async (request, reply) => {
-            if (!request.authSignInId || request.authOtherComputer) {
-                return reply.code(403).send({ error: PRESENT_USER_REQUIRED_ERROR });
-            }
             const result = await inTx(tx => admitPlainBrokerSigningNominationInTx(tx, request.userId, request.body));
             if (result === 'published') return reply.code(204).send();
             if (result === 'invalid_proof') return reply.code(403).send({ error: result });

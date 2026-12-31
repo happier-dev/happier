@@ -29,7 +29,8 @@ import {
 import {
     BROKER_PERMISSIONS_PATH_V1, BROKER_WITHDRAW_PERMISSION_PATH_V1, HOME_BROKER_PERMISSIONS_PATH_V1,
     HOME_BROKER_WITHDRAW_PERMISSION_PATH_V1, BrokerJobSubmissionV1Schema,
-    BrokerPermissionAdmissionV1Schema, BrokerPermissionEnrollmentSuccessV1Schema, isBrokerEventPermissionV1,
+    BrokerPersonPermissionBatchV1Schema, BrokerPersonPermissionBatchResultV1Schema,
+    BrokerPermissionAdmissionV1Schema, BrokerPermissionEnrollmentSuccessV1Schema,
     BrokerPermissionWithdrawalReceiptV1Schema, SignedBrokerPermissionWithdrawalV1Schema,
 } from '@happier-dev/protocol/broker/brokerPermissionV1';
 import { BrokerOAuthPendingAnswerV1Schema, BrokerOAuthSealedStartAnswerV1Schema, BrokerOAuthSealedCompletionAnswerV1Schema } from '@happier-dev/protocol/broker/brokerOAuthV1';
@@ -281,14 +282,20 @@ export function registerHomeBrokerRoutes(app: Fastify): void {
     registerHomeBrokerRoute(app, {
         homePath: HOME_BROKER_PERMISSIONS_PATH_V1,
         privatePath: BROKER_PERMISSIONS_PATH_V1,
-        body: BrokerPermissionAdmissionV1Schema,
-        answer: BrokerPermissionEnrollmentSuccessV1Schema,
+        body: z.union([BrokerPermissionAdmissionV1Schema, BrokerPersonPermissionBatchV1Schema]),
+        answer: z.union([BrokerPermissionEnrollmentSuccessV1Schema, BrokerPersonPermissionBatchResultV1Schema]),
         accountId: body => 'permission' in body ? body.permission.ownerAccountId : undefined,
         async admit(body, request) {
+            if ('permissions' in body) {
+                if (body.permissions.some(({ permission }) => permission.ownerAccountId !== request.userId)) {
+                    return { status: 403, body: brokerFailure('broker_signer_unavailable') };
+                }
+                return;
+            }
             if ('scopedPermission' in body) {
                 const failure = await admitScopedBrokerOwner(body.scopedPermission, request);
                 if (failure) return { status: 403, body: failure };
-            } else if (!isBrokerEventPermissionV1(body.permission) && 'endsAt' in body.permission && body.permission.privateAnalytics) {
+            } else if ('privateAnalytics' in body.permission && body.permission.privateAnalytics) {
                 const { homeId, privateAnalytics: { projectId, environmentId } } = body.permission;
                 const authentication = readTeamOperationAuthenticationFromRequest(request);
                 const loaded = await inReadSnapshot(tx => admitHostedAnalyticsReadInTx(
