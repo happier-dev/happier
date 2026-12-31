@@ -1245,8 +1245,8 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
     // page keeps the recovery owner's one wait line at every width (FIN-DESIGN-ACCEPT-5 K).
     const besideLifecycle = failureStepBeside ? props.invocations.find(row => row.id === props.selectedInvocationId)?.lifecycle : undefined;
     const failureCardSaysRecovery = besideLifecycle === 'failed' || besideLifecycle === 'outcome_uncertain';
-    // An interrupted Run keeps the recorded cause under its status, including when the failed step is open.
-    // While its history is loading, the aggregate code cannot explain which attempt stopped it.
+    // The failed attempt's cause belongs under the Run status unless the same cause is in the open card beside it.
+    // While interruption history is loading, the aggregate code cannot explain which attempt stopped the Run.
     const interruptedFailurePending = props.run.state === 'interrupted' && props.firstFailedInvocationResolution === 'loading';
     const runProblem = failurePresentation == null && !interruptedFailurePending
         ? resolveWorkflowRunProblemPresentation(props.run, props.failureCause, props.machineName) : null;
@@ -1262,8 +1262,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
         : suiteCounts.failed + suiteCounts.not_set_up > 0 ? null
         : testStop !== null ? failureOpen && !phone ? null : testStop.cause
         : runProblem?.message ?? (stoppedOrigin ? t('errors.sessionHeldByPerson')
-        : ((props.run.state !== 'failed' && props.run.state !== 'interrupted') || failurePresentation == null
-            || (props.run.state === 'failed' && failureStepBeside)
+        : ((props.run.state !== 'failed' && props.run.state !== 'interrupted') || failurePresentation == null || failureStepBeside
             // A cause this device can't open was still recorded.
             || props.mapUnavailable === 'locked'
             ? null : formatWorkflowRunFailureCauseLine(failurePresentation)));

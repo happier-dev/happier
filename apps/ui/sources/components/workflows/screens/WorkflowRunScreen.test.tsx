@@ -7826,9 +7826,14 @@ describe('WorkflowRunScreen', () => {
 
         await act(async () => recoveryRead.resolve(recoveryDetail));
         await vi.waitFor(() => expect(readContentProps()?.firstFailedInvocationResolution).toBe('resolved'));
-        expect(header()).toBe(t('session.inactiveNotResumableNoticeTitle'));
         expect(readContentProps()?.failurePresentation?.recovery.failureCause)
             .toMatchObject({ kind: 'reported_failure', code: 'execution_run_target_unavailable' });
+        if (width === 1440) {
+            await vi.waitFor(() => expect(readContentProps()?.selectedInvocationId).toBe(failed.id));
+            expect(header()).toBeUndefined();
+            await act(async () => readContentProps()?.onDeselectInvocation?.());
+        }
+        expect(header()).toBe(t('session.inactiveNotResumableNoticeTitle'));
         await screen.unmount();
     });
 
