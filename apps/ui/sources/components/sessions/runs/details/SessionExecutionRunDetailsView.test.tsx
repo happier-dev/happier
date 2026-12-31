@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { EXECUTION_RUN_MACHINE_TRANSCRIPT_UPDATED_TYPE_V1 } from '@happier-dev/protocol/execution/runs/activityV1';
 import { SESSION_CONSUMPTION_REPLACE_EVENT, SessionConsumptionReplaceV1Schema, SessionConsumptionReplaceAckV1Schema } from '@happier-dev/protocol/sessions/sessionConsumptionV1';
+import { refuseActionOnSessionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { t } from '@/text';
 import { Dimensions, Platform } from 'react-native';
 import { act } from 'react-test-renderer';
@@ -3966,6 +3967,14 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         await mount({ serverId });
         await vi.waitFor(() => expect(screen.findByTestId(testId)).not.toBeNull());
         expect(calls(RPC_METHODS.DAEMON_EXECUTION_RUNS_LIST)).toHaveLength(0);
+    });
+    it('says why the Run of a guest whose access was lowered can not be opened', async () => {
+        getStorage().getState().applyMessagesLoaded('s1');
+        getReply = async () => refuseActionOnSessionWithoutRequesterSignInV1();
+
+        await mount({ serverId });
+        await vi.waitFor(() => expect(screen.findByTestId('session-run-details-load-error')).not.toBeNull());
+        expect(screen.getTextContent()).toContain(t('errors.sessionOnOthersMachineUnavailable'));
     });
     it('uses the known computer on the Run Home when an absent host has matching retained evidence', async () => {
         runState = liveRun();

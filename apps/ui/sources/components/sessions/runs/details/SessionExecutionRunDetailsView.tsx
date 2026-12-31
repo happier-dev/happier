@@ -162,7 +162,7 @@ import { SessionUsageLimitRecoveryCard } from '@/components/sessions/usageLimitR
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { confirmSessionDelete } from '@/components/sessions/actions/confirmSessionDelete';
 import { Modal } from '@/modal';
-import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { resolveActionExecutionErrorMessage, resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { findLast } from '@/utils/findLast';
 import { normalizeRawMessages } from '@happier-dev/session-core/raw';
 import { createReducer, reducer } from '@happier-dev/session-core/reducer';
@@ -210,7 +210,7 @@ function DetachedRunTranscriptSource(props: Readonly<{
 
 type LoadState =
     | { status: 'loading' }
-    | { status: 'error'; error: string; retainedTranscript?: { sidechainId: string; hostAbsent: boolean; addressKey: string; lifetime: ServerAccountScopeLifetime } }
+    | { status: 'error'; error: string; reason?: string; retainedTranscript?: { sidechainId: string; hostAbsent: boolean; addressKey: string; lifetime: ServerAccountScopeLifetime } }
     /** Neither the Run's host nor the loaded transcript has it (agents lab ST "gone", audit B16). */
     | { status: 'gone' }
     | {
@@ -220,6 +220,9 @@ type LoadState =
         structuredMeta?: unknown;
         source: 'session_rpc' | 'transcript_fallback' | 'daemon_fallback';
     } & Pick<ExecutionRunGetResponse, 'permissionOffers' | 'questionOffers' | 'usageLimitRecoveryTarget' | 'transcript'>;
+
+/** Why the Run can't be read, when the refusal says so. */
+const readRunLoadFailureReason = (failure: unknown) => resolveActionExecutionFailureMessage(failure, '', { closedCodesOnly: true }) || undefined;
 
 const NO_PENDING_RUN_RESPONSES: ReadonlySet<string> = new Set();
 const NO_DISCUSSION_IDS: readonly string[] = Object.freeze([]);
@@ -503,7 +506,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                 )) return;
                 loadedRunAddressRef.current = null;
                 setState(result.errorCode === 'execution_run_not_found' ? { status: 'gone' }
-                    : { status: 'error', error: String(result.error ?? t('runs.runDetails.failedToLoad')) });
+                    : { status: 'error', error: String(result.error ?? t('runs.runDetails.failedToLoad')), reason: readRunLoadFailureReason(result) });
                 return;
             }
             const transcript = readTranscript();
@@ -535,6 +538,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
             }
             loadedRunAddressRef.current = null;
             const error = String(result.error ?? t('runs.runDetails.failedToLoad'));
+            const failureReason = readRunLoadFailureReason(result);
             const hostAbsent = isSessionRunHostAbsentFailure(result.errorCode);
             if (hostAbsent || result.errorCode === 'execution_run_not_found') {
                 const lifetime = await transcriptScope;
@@ -544,7 +548,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                         isCurrent: () => lifetime.isCurrent() && isCurrentRequest(),
                     });
                     if (sidechainId && lifetime.isCurrent() && isCurrentRequest()) {
-                        setState({ status: 'error', error, retainedTranscript: { sidechainId, hostAbsent, addressKey: runAddressKey, lifetime } });
+                        setState({ status: 'error', error, reason: failureReason, retainedTranscript: { sidechainId, hostAbsent, addressKey: runAddressKey, lifetime } });
                         return;
                     }
                 }
@@ -557,7 +561,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                 setState({ status: 'gone' });
                 return;
             }
-            setState({ status: 'error', error });
+            setState({ status: 'error', error, reason: failureReason });
             return;
         }
         if (!('run' in result)) {
@@ -1502,6 +1506,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
             testID="session-run-details-load-error"
             kind="error"
             title={t('runs.runDetails.failedToLoad')}
+            reason={state.reason}
             diagnosticCode={state.error === t('runs.runDetails.failedToLoad') ? null : state.error}
             action={{ label: t('surfaceState.tryAgain'), onPress: () => load() }}
         />
