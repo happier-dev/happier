@@ -716,6 +716,7 @@ it("lists who reacted by the names people signed with, and lets only the guest's
     id, replyTo: null, mine: false, createdAt: 1, opened: { name, text: name, pins: [] }, reactions: [], ...extra,
   });
   const react = vi.fn<PublicShareReviewClient["react"]>(async () => ({ ok: true, value: [] }));
+  let signedName = "Ben Li";
   const client: PublicShareReviewClient = {
     readable: true, canAddReaction: true, react, discardPostDraft() {},
     list: async () => ({ ok: true, value: { review, nextBeforeSeq: null, comments: [
@@ -725,7 +726,7 @@ it("lists who reacted by the names people signed with, and lets only the guest's
         // Two signed-in people share one anonymous identity and still read as two.
         pill("👀", [{ actorId: "account", author: "account", mine: false }, { actorId: "account", author: "account", mine: false }]),
       ] }),
-      comment("ben-note", "Ben Li", { author: "guest", guestActorId: "ben" }),
+      comment("ben-note", signedName, { author: "guest", guestActorId: "ben" }),
       comment("owner-reply", "Mika", { author: "owner", replyTo: "root" }),
     ] } }),
     post: async () => ({ ok: false, failure: "invalid" }), edit: async () => ({ ok: false, failure: "invalid" }), remove: async () => ({ ok: false, failure: "invalid" }),
@@ -745,6 +746,14 @@ it("lists who reacted by the names people signed with, and lets only the guest's
     people()!.click();
     const names = () => [...panel.querySelectorAll<HTMLElement>("[data-reactor]:not([hidden]) b")].map(node => node.textContent);
     expect(names()).toEqual(["You", "Mika", "Ben Li", "Guest", "Signed-in person", "Signed-in person"]);
+    signedName = "Ben Chen";
+    document.dispatchEvent(new Event("visibilitychange"));
+    await vi.waitFor(() => {
+      expect(panel.querySelector<HTMLElement>('[data-reaction-pill="u:❤️"]')?.title).toContain("Ben Chen");
+    });
+    expect(panel.querySelector("dialog")).toBeNull();
+    people()!.click();
+    expect(names()).toContain("Ben Chen");
     panel.querySelectorAll<HTMLElement>("[role=tab]")[2]!.click();
     expect(names()).toEqual(["You", "Guest"]);
     const removable = panel.querySelectorAll<HTMLElement>("[data-reactor-glyphs] button");

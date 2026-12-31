@@ -331,10 +331,10 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
         });
     }
     /** The names signed on admitted comments, indexed once for the pills and dialog in this render. */
-    function indexReactorNames() {
+    function indexReactorNames(source = comments) {
         let ownerName: string | undefined;
         const guestNames = new Map<string, string>();
-        for (const comment of comments) {
+        for (const comment of source) {
             if (!comment.opened) continue;
             if (comment.author === 'owner') ownerName ??= comment.opened.name;
             if (comment.guestActorId && !guestNames.has(comment.guestActorId)) {
@@ -750,7 +750,15 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
             const before = previouslyVisible.find(comment => comment.id === rosterTarget)?.reactions;
             const after = comments.find(comment => comment.id === rosterTarget)?.reactions;
             if (visibilityChanged || previous?.commentMode !== newest.review.commentMode
-                || JSON.stringify(before) !== JSON.stringify(after)) closeReactorList();
+                || JSON.stringify(before) !== JSON.stringify(after)) {
+                closeReactorList();
+            } else if (after) {
+                const previousName = indexReactorNames(previouslyVisible);
+                const currentName = indexReactorNames();
+                if (after.some(reaction => reaction.people.some(person => previousName(person) !== currentName(person)))) {
+                    closeReactorList();
+                }
+            }
         }
         nextBeforeSeq = newest.nextBeforeSeq;
         if (nextBeforeSeq === null) {
