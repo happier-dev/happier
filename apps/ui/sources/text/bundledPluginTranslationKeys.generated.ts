@@ -639,6 +639,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.analytics-views.failure.database_connection_wrong_installation'
     | 'plugins.analytics-views.failure.database_connection_wrong_machine'
     | 'plugins.analytics-views.widget.description'
+    | 'plugins.analyticsViews.category.direct'
     | 'plugins.analyticsViews.page.asOf'
     | 'plugins.analyticsViews.page.askAgent'
     | 'plugins.analyticsViews.page.askPrompt'
@@ -13406,6 +13407,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.analytics-views.failure.database_connection_wrong_installation",
   "plugins.analytics-views.failure.database_connection_wrong_machine",
   "plugins.analytics-views.widget.description",
+  "plugins.analyticsViews.category.direct",
   "plugins.analyticsViews.page.asOf",
   "plugins.analyticsViews.page.askAgent",
   "plugins.analyticsViews.page.askPrompt",

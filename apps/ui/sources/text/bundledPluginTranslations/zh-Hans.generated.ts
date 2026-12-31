@@ -641,6 +641,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.analytics-views.failure.database_connection_wrong_installation": "此连接保存在这台电脑上的另一个 Happier CLI 安装中。请使用原来的安装，或重新保存此连接。",
   "plugins.analytics-views.failure.database_connection_wrong_machine": "此连接保存在另一台电脑上。请选择保存此连接时使用的电脑。",
   "plugins.analytics-views.widget.description": "已保存查询在所选时间段内的结果。",
+  "plugins.analyticsViews.category.direct": "直接访问",
   "plugins.analyticsViews.page.asOf": "截至 {time}",
   "plugins.analyticsViews.page.askAgent": "询问智能体",
   "plugins.analyticsViews.page.askPrompt": "帮我看懂这个数据视图。",

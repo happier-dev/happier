@@ -5200,6 +5200,7 @@
 | `./ui` | `pluginUiTargetedContributionOperationKey` | value | any |
 | `./ui` | `presentActionFailure` | value | any |
 | `./ui` | `readHostedWebArtifactBinaryClient` | value | any |
+| `./ui` | `readPluginDeclarativeChartCategoryLabelV1` | value | any |
 | `./ui` | `readPluginDeclarativeDataFieldV1` | value | any |
 | `./ui` | `readPluginDeclarativeDataRowsV1` | value | any |
 | `./ui` | `readSessionRecipeModelId` | value | any |

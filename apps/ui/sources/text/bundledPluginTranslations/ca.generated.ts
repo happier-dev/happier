@@ -641,6 +641,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.analytics-views.failure.database_connection_wrong_installation": "Aquesta connexió està desada en una altra instal·lació de la CLI de Happier en aquest ordinador. Fes servir la instal·lació original o torna a desar la connexió.",
   "plugins.analytics-views.failure.database_connection_wrong_machine": "Aquesta connexió està desada en un altre ordinador. Tria l’ordinador on la vas desar.",
   "plugins.analytics-views.widget.description": "Els resultats d’una consulta desada, per al període que triïs.",
+  "plugins.analyticsViews.category.direct": "Directe",
   "plugins.analyticsViews.page.asOf": "dades de {time}",
   "plugins.analyticsViews.page.askAgent": "Pregunta a l’agent",
   "plugins.analyticsViews.page.askPrompt": "Ajuda’m a entendre aquesta vista de dades.",

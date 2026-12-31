@@ -641,6 +641,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.analytics-views.failure.database_connection_wrong_installation": "Это подключение сохранено в другой установке Happier CLI на этом компьютере. Используйте исходную установку или сохраните подключение заново.",
   "plugins.analytics-views.failure.database_connection_wrong_machine": "Это подключение сохранено на другом компьютере. Выберите компьютер, на котором вы его сохранили.",
   "plugins.analytics-views.widget.description": "Результаты сохранённого запроса за выбранный период.",
+  "plugins.analyticsViews.category.direct": "Прямые заходы",
   "plugins.analyticsViews.page.asOf": "данные на {time}",
   "plugins.analyticsViews.page.askAgent": "Спросить агента",
   "plugins.analyticsViews.page.askPrompt": "Помоги мне разобраться в этом представлении данных.",

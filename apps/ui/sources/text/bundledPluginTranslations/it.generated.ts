@@ -641,6 +641,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.analytics-views.failure.database_connection_wrong_installation": "Questa connessione è salvata in un’altra installazione della CLI di Happier su questo computer. Usa l’installazione originale o salva di nuovo la connessione.",
   "plugins.analytics-views.failure.database_connection_wrong_machine": "Questa connessione è salvata su un altro computer. Scegli il computer su cui l’hai salvata.",
   "plugins.analytics-views.widget.description": "I risultati di una query salvata, per il periodo che scegli.",
+  "plugins.analyticsViews.category.direct": "Diretto",
   "plugins.analyticsViews.page.asOf": "dati delle {time}",
   "plugins.analyticsViews.page.askAgent": "Chiedi all’agente",
   "plugins.analyticsViews.page.askPrompt": "Aiutami a capire questa vista dati.",
