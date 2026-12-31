@@ -7536,7 +7536,7 @@ describe('native Agent session host adapter', () => {
 
     it('publishes the exact host-correlated start input only when native work actually begins', async () => {
         let publish!: (event: AgentSessionRuntimeEvent) => void;
-        const send = vi.fn(async () => ({ status: 'admitted' as const }));
+        const send = vi.fn<AgentSessionRuntime['send']>(async () => ({ status: 'admitted' }));
         const session = {
             inFlightSteerSupported: true,
             send,
@@ -7590,7 +7590,7 @@ describe('native Agent session host adapter', () => {
         publish(AgentSessionRuntimeEventSchema.parse({ sequence: 2, sessionId: 'session-start-input',
             emittedAtMs: 2, kind: 'turn-start', turnId: 'turn-1', startedBy: 'host' }));
         await runtime.steerInFlightTurn('same turn', { localId: 'steer-input', turnId: 'turn-1' });
-        expect(send.mock.calls.at(-1)?.[0]).toMatchObject({
+        expect(send.mock.calls.at(-1)?.[0]).toEqual({
             inputIds: ['steer-input'], input: { text: 'same turn' }, delivery: { kind: 'steer', turnId: 'turn-1' },
         });
         expect(starts).toHaveLength(1);
