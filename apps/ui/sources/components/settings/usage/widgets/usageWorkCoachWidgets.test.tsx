@@ -45,7 +45,7 @@ import {
   evaluateUsageCoach,
 } from '@happier-dev/protocol/usage/coach/evaluateUsageCoach';
 import type { UsageCoachDetailFacts } from '@happier-dev/protocol/usage/coach/coachFinding';
-import type { UsageQueryBatchResult, UsageQueryResultSlice } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
+import type { UsageQueryBatchResult, UsageQueryResultSlice, UsageWorkSourceSnapshot } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import { collectUsageWorkSources } from '@happier-dev/protocol/usage/usageWorkSources';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
 import { resolveUsagePageAggregation } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
@@ -3705,13 +3705,13 @@ describe('Work view when Work links are only partly read (USAGE-UI-WORK-R5)', ()
     const linked = (id: string, name: string, number: number, state: 'merged' | 'closed', firstOwnCommitAtMs?: number): UsageWorkEvidence => {
       const base = evidence(id, `t-${id}`, number);
       return { ...base, branchRepositoryKey: 'repo', branches: [branch(name)], ...(firstOwnCommitAtMs === undefined ? {} : { firstOwnCommitAtMs }),
-        pullRequest: { ...base.pullRequest!, state, headBranch: name, createdAtMs: 3 * DAY, ...(state === 'merged' ? { mergedAtMs: 4 * DAY } : {}) } };
+        pullRequest: { ...base.pullRequest, state, headBranch: name, createdAtMs: 3 * DAY, ...(state === 'merged' ? { mergedAtMs: 4 * DAY } : {}) } };
     };
     const onBranch = (id: string, name: string) => ({ sessionId: id, turnId: `t-${id}`, repositoryKey: 'repo', checkpointRef: `checkpoint/${id}`,
       checkpointCommitSha: 'a'.repeat(40), commitSha: 'b'.repeat(40), attributionScope: 'no_happier_checkpoint_overlap_observed' as const, branch: branch(name) });
-    type Read = NonNullable<Parameters<typeof resolveUsagePageAggregation>[0]['work']>[number];
+    type WorkFacts = Pick<UsageWorkSourceSnapshot, 'evidence' | 'branchEvidence' | 'checkoutFacts' | 'sessionStarts'>;
     /** The page's own aggregation: only it carries the checkout facts and the Session starts to a widget. */
-    const read = (facts: Partial<Extract<Read, { status: 'available' }>>) => resolveUsagePageAggregation({ queries: [monthQuery], nowMs: 30 * DAY,
+    const read = (facts: WorkFacts) => resolveUsagePageAggregation({ queries: [monthQuery], nowMs: 30 * DAY,
       accounting: [{ query: monthQuery, status: 'available', value: { ...slice.accounting!, contributions: rows } }],
       work: [{ query: monthQuery, status: 'available', asOfMs: 30 * DAY, evidence: [], branchEvidence: [], pullRequestReadSessions: ['s1', 's2', 's3'], ...facts }],
     }, bundledUsageModelPriceCatalog).results[0]!;

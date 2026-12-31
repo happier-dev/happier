@@ -298,7 +298,7 @@ describe('checkpoint/commit correspondence', () => {
       const badPr = { ...validPr, number: 2, headSha: 'not-an-oid' };
       const prJoinEmpty = await joinRepositoryCheckpointPullRequestEvidence({
         cwd, sessionId: 'session-b', pullRequests: [validPr, badPr],
-      });
+      }, true);
       expect(prJoinEmpty).toEqual({ evidence: [], allEvaluated: false });
 
       // 4. Pruned turns (Session A's retained refs deleted while turns/*.json remains on disk):

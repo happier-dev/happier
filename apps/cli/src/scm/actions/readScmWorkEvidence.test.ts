@@ -254,10 +254,11 @@ describe('SCM batched work evidence', () => {
             for (const [index, headSha] of [heads.main, heads.feature].entries()) {
                 // Closed and merged hosting lists can both contain the same merged PR.
                 const session = batched.sessions[index];
-                expect(new Set(session?.evidence.map(witness => witness.pullRequest.number))).toEqual(new Set([1]));
-                expect(session?.evidence.every(witness => witness.commitSha === headSha && witness.pullRequest.headSha === headSha)).toBe(true);
-                expect(session?.branchEvidence).toMatchObject([{ commitSha: headSha, branch: { headSha } }]);
-                expect(batched.sessions[index]).not.toHaveProperty('pullRequestsRead');
+                if (!session?.evidence) throw new Error(`Missing pull request evidence for ${selectors[index]?.sessionId}`);
+                expect(new Set(session.evidence.map(witness => witness.pullRequest.number))).toEqual(new Set([1]));
+                expect(session.evidence.every(witness => witness.commitSha === headSha && witness.pullRequest.headSha === headSha)).toBe(true);
+                expect(session.branchEvidence).toMatchObject([{ commitSha: headSha, branch: { headSha } }]);
+                expect(session).not.toHaveProperty('pullRequestsRead');
             }
             const period = { startMs: mergedAtMs - 1000, endMs: mergedAtMs + 1000 };
             const feature = allocateUsageOutcomes({ evidence: batched.sessions[1]?.evidence ?? [],
