@@ -700,10 +700,11 @@ export async function createDiscussion(input: Parameters<typeof createDiscussion
     });
 }
 
-/** Ordinary runtime provenance requires membership; a validated Workflow original authorizes its exact execution Session. */
+/** Ordinary runtime provenance requires membership, except in a comment thread on a document or design; a validated Workflow original authorizes its exact execution Session. */
 async function admitProducerInTx(tx: Tx, input: ExactDiscussion & Readonly<{
     ownerAccountId: string;
     producer?: DiscussionProducerV1; draftReview?: DiscussionDraftReviewV1;
+    anchorArtifactId: string | null;
     workflowReply?: SessionMessageReplyProgressV1;
     workflowReturn?: Readonly<{ machineId: string; origin: WorkflowDiscussionOriginV1; expectedParentRevision?: number }>;
 }>): Promise<DiscussionResult<DiscussionProducerV1 | undefined>> {
@@ -744,6 +745,13 @@ async function admitProducerInTx(tx: Tx, input: ExactDiscussion & Readonly<{
     const participant = await tx.discussionParticipant.findUnique({ where: { discussionId_sessionId: { discussionId: input.discussionId, sessionId: parsed.data.sessionId } }, select: { answerPolicy: true, removedAt: true, session: { select: { accountId: true } } } });
     if (!participant && input.workflowReply?.workflow
         && input.workflowReply.discussion?.participantSessionId === parsed.data.sessionId) return discussionSuccess(parsed.data);
+    // An Agent opens threads on a document or design without joining them, and may answer there the same way.
+    // A Session limited to its own Discussions never gets this far without taking part.
+    if (!participant && input.anchorArtifactId && !input.workflowReply) {
+        const session = await tx.session.findUnique({ where: { id: parsed.data.sessionId }, select: { accountId: true, archivedAt: true } });
+        return session && session.accountId === input.actorAccountId && !session.archivedAt
+            ? discussionSuccess(parsed.data) : discussionFailure('discussion_post_denied');
+    }
     if (!participant || participant.removedAt || participant.session?.accountId !== input.actorAccountId) return discussionFailure('discussion_post_denied');
     if (participant.answerPolicy === 'drafts_for_approval' && !input.draftReview?.artifactId) return discussionFailure('discussion_post_denied');
     if (!discussionParticipantCanAnswerV1(participant.answerPolicy)) return discussionFailure('discussion_post_denied');
@@ -958,7 +966,7 @@ export async function postPreparedDiscussionMessageInTx(tx: Tx, input: ExactDisc
     const discussion = context.discussionRow ?? await readDiscussionRowInTx(tx, input);
     if (!discussion) return discussionFailure('discussion_not_found');
     const admitted = await admitProducerInTx(tx, { ...input, authentication, ownerAccountId: context.ownerAccountId,
-        ...(returnProgress?.workflow ? { workflowReply: returnProgress } : {}) });
+        anchorArtifactId: discussion.anchorArtifactId, ...(returnProgress?.workflow ? { workflowReply: returnProgress } : {}) });
     if (!admitted.ok) return admitted;
     let producer = admitted.value;
     const intent = messageIntent(context.storageMode, parsed.data);
