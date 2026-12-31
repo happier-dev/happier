@@ -109,9 +109,10 @@ import { projectReviewRoundFindingChecks, type RoundFindingCheckWindow } from '.
 import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { useSessionRunControlAccess } from '@/components/sessions/shell/sessionViewStableSession';
 import { useMachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
+import { useReviewCompare } from './useReviewCompare';
 import { useReviewNewRound } from './useReviewNewRound';
 import type { ReviewRoundChoice } from './ReviewRoundPicker';
-import { projectTryItExpectations, testersOf } from '../tryIt/tryItReport';
+import { projectTryItExpectations, testersOf, type TryItSelection } from '../tryIt/tryItReport';
 import { tryItFact } from '../tryIt/tryItWords';
 import { presentRequiredPeopleWaiting } from './reviewRequiredPeople';
 import { presentReviewFindingCheck, reviewFindingChecksFact, type ReviewFindingCheckView } from './reviewFindingCheckWords';
@@ -157,7 +158,8 @@ import { NavigationChromeTitle } from '@/components/ui/layout/navigationTitleChr
 import { formatMoment } from '@/utils/datetime/formatMoment';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { ReviewTryItFindingLink } from '../tryIt/ReviewTryItFindingLink';
-import { readTryItStepRouteParam } from '../tryIt/tryItStepRoute';
+import { readTryItStepRouteParam, writeTryItStepRouteParam } from '../tryIt/tryItStepRoute';
+import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
 import { readReviewNextCode } from './useReviewCheckout';
 import { ReviewTryItShortcuts } from '../tryIt/ReviewTryItShortcuts';
 import { readFindingTryItSteps, useReviewTryIt } from '../tryIt/useReviewTryIt';
@@ -1236,6 +1238,11 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
     commit: round.reviewedHead ? formatCodeCommitShortOid(round.reviewedHead) : null } : null, [artifact?.title, capture, review, round]);
   const tryItRounds = React.useMemo(() => record && round ? { current: round.ordinal, earlier: record.rounds.filter(item => item.ordinal < round.ordinal).map(item => ({
     ordinal: item.ordinal, finishedAt: item.finishedAt ?? null, commit: item.reviewedHead ? formatCodeCommitShortOid(item.reviewedHead) : null, outcomes: item.reviewerOutcomes ?? [] })) } : undefined, [record, round]);
+  const { compare: tryItCompare, approval: compareApprovalId } = useReviewCompare({ lifetime: binding, reviewId: record?.reviewId ?? null, round: round ?? null, canEdit });
+  const linkToTryItStep = React.useMemo(() => scope && round ? ({ address, reviewerId }: TryItSelection) => reviewViewRoute(artifact.id, { roundOrdinal: round.ordinal,
+    // This device's own id for a Home means nothing on another one.
+    serverId: resolvePortableServerIdentityForRoutingId(scope.serverId) ?? undefined,
+    step: writeTryItStepRouteParam({ reviewId: artifact.id, roundOrdinal: round.ordinal, reviewerId, ...address }) }) : undefined, [artifact.id, round, scope]);
   const submitVerdict = humanActions.submitVerdict;
   const submit = React.useCallback(async (input: Readonly<{ verdict: ReviewVerdictKindV1; body: string | undefined }>) => {
     if (!submitDraft || !canSendDraft || !submitVerdict) return { ok: false as const, message: t('common.unavailable') };
@@ -1874,9 +1881,12 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
       onSelectTab={tab => { void viewCommands.invoke('review.detail.tab', { tab }); }}
     >
       {activeTab === 'findings' ? findingsBody : null}
+      {activeTab === 'qa' && scope && compareApprovalId ? <ActionApprovalPendingNotice
+        testID="review-detail:compare-approval" message={t('approvals.title')}
+        onOpenApproval={() => router.push(`/inbox/approvals/${encodeURIComponent(compareApprovalId)}?serverId=${encodeURIComponent(scope.serverId)}`)} /> : null}
       {activeTab === 'qa' && round ? <React.Suspense fallback={<ReviewFindingsLoading />}>
         <ReviewTryItReport key={round.ordinal} title={record.title || t('detailsSurface.review.title')} testers={tryIt.testers} findings={tryIt.findings}
-          focus={focusedStep?.roundOrdinal === round.ordinal ? focusedStep : null} isActive={presented} lifetime={binding} code={tryItCode} rounds={tryItRounds} again={tryItAgain}
+          focus={focusedStep?.roundOrdinal === round.ordinal ? focusedStep : null} isActive={presented} lifetime={binding} code={tryItCode} rounds={tryItRounds} again={tryItAgain} compare={tryItCompare} linkTo={linkToTryItStep}
           onDecide={findings.onDecide} onOpenFinding={openTryItFinding} onClose={closeTryIt}
           onKeepTest={binding ? keepTest : undefined} onKeepAll={binding ? keepAllTests : undefined} />
       </React.Suspense> : null}

@@ -273,6 +273,27 @@ export type ReviewWalkthroughTranslations = {
           beforeInRound: (params: Readonly<{ result: string; round: number }>) => string;
           signedInAs: string;
           savedSignIn: string;
+          /** The app before the change beside the app that was tried. */
+          compare: Readonly<{
+            open: string;
+            comparedWith: string;
+            title: string;
+            line: string;
+            another: string;
+            report: string;
+            repeating: string;
+            waiting: string;
+            saving: string;
+            noAccess: string;
+            notSetUp: string;
+            notFound: string;
+            notRepeated: string;
+            notReached: string;
+            notAllowed: string;
+            isPrivate: string;
+            needsTester: string;
+            noPicture: string;
+          }>;
         }>;
         historyEarlierRuns: (params: Count) => string;
         seenBefore: string;
@@ -826,6 +847,26 @@ export const en: ReviewWalkthroughTranslations = {
           beforeInRound: ({ result, round }) => `${result} in round ${round}`,
           signedInAs: 'Signed in as',
           savedSignIn: 'saved sign-in',
+          compare: {
+            open: 'Compare',
+            comparedWith: 'Compared with before',
+            title: 'The app before the change',
+            line: 'The same steps are repeated there, so you see each one before and after.',
+            another: 'Use another address',
+            report: 'Report',
+            repeating: 'Repeating the steps on the app before the change…',
+            waiting: 'The comparison is paused and hasn’t reached this step.',
+            saving: 'Saving the recording…',
+            noAccess: 'You can’t open this comparison. Its run was deleted or isn’t shared with you.',
+            notSetUp: 'The app couldn’t be prepared for the comparison, so this step wasn’t repeated.',
+            notFound: 'What this step uses wasn’t found in the app before the change.',
+            notRepeated: 'This step couldn’t be repeated on the app before the change.',
+            notReached: 'The comparison ended before this step.',
+            notAllowed: 'The browser wasn’t allowed to repeat this step.',
+            isPrivate: 'This step enters something private, so it wasn’t repeated.',
+            needsTester: 'This step can’t be repeated without the tester.',
+            noPicture: 'There’s no picture of this step.',
+          },
         },
         historyEarlierRuns: ({ count }) => count === 1 ? 'Also in 1 earlier run' : `Also in ${count} earlier runs`,
         seenBefore: 'Seen before',

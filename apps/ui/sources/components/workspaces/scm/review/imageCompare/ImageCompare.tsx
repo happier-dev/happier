@@ -28,6 +28,12 @@ import { formatBytesDelta, type ImageCompareSide } from './imageCompareModel';
 
 type Mode = 'sideBySide' | 'swipe' | 'onion';
 
+/** What a caller adds to one side: a mark before its name, a fact after it, an action at the line's end, and its own line under the picture. */
+export type ImageCompareSideFacts = Readonly<{ mark?: React.ReactNode; detail?: React.ReactNode; action?: React.ReactNode; note?: React.ReactNode }>;
+
+/** A picture at the size its frame gives it, or the words that stand in its place. */
+export type ImageCompareContent = React.ReactElement | ((box: MediaPictureSize) => React.ReactNode);
+
 export type ImageCompareProps = Readonly<{
   filePath: string;
   kind: 'image' | 'svg';
@@ -43,6 +49,16 @@ export type ImageCompareProps = Readonly<{
   onRetry?: (side: 'before' | 'after') => void;
   /** Opens the Media stage gallery `[before, after]` at the pressed side. */
   onOpenStage?: (side: 'before' | 'after') => void;
+  /** What is compared, on the line of the modes. */
+  title?: string;
+  /** How it opens; side by side unless the caller knows better. */
+  opensOn?: Mode;
+  /**
+   * Draws the place of each side, and the one place (`null`) both share in Swipe and Onion: two recordings of one window
+   * keep its shape while a picture is on its way, and their sizes say nothing.
+   */
+  frame?: (side: 'before' | 'after' | null, content: ImageCompareContent) => React.ReactElement;
+  sides?: Readonly<{ before?: ImageCompareSideFacts; after?: ImageCompareSideFacts }>;
   testID?: string;
 }>;
 
@@ -59,7 +75,7 @@ function sideReason(side: ImageCompareSide): string | null {
 export function ImageCompare(props: ImageCompareProps) {
   const { theme } = useUnistyles();
   const phone = useDeviceType() === 'phone';
-  const [mode, setMode] = React.useState<Mode>('sideBySide');
+  const [mode, setMode] = React.useState<Mode>(props.opensOn ?? 'sideBySide');
   const [beforeSize, setBeforeSize] = React.useState<MediaPictureSize | null>(
     null,
   );
@@ -88,7 +104,8 @@ export function ImageCompare(props: ImageCompareProps) {
     props.before.kind === 'present' ? props.before.sizeBytes : null,
     props.after.kind === 'present' ? props.after.sizeBytes : null,
   );
-  const meta = [
+  const { frame } = props;
+  const meta = frame ? '' : [
     beforeSize && afterSize
       ? `${dims(beforeSize)} → ${dims(afterSize)}`
       : dims(afterSize ?? beforeSize),
@@ -114,6 +131,17 @@ export function ImageCompare(props: ImageCompareProps) {
           {...(card.retryable && props.onRetry
             ? { action: { label: t('common.retry'), onPress: () => props.onRetry?.(side), testID: `image-compare-${side}-retry` } }
             : {})}
+        />
+      );
+    }
+    if (state.kind === 'without') {
+      return (
+        <SurfaceStateCard
+          testID={`image-compare-${side}-state`}
+          kind={state.state}
+          size="line"
+          title={state.words}
+          {...(state.onRetry ? { action: { label: t('common.retry'), onPress: state.onRetry, testID: `image-compare-${side}-retry` } } : {})}
         />
       );
     }
@@ -145,7 +173,13 @@ export function ImageCompare(props: ImageCompareProps) {
       />
     );
   };
-  const label = (side: 'before' | 'after') => (
+  const framed = (side: 'before' | 'after'): ImageCompareContent => {
+    const state = side === 'before' ? props.before : props.after;
+    if (state.kind !== 'present') return state.kind === 'noPreview' && state.reason === 'loading' ? () => well(side) : well(side);
+    return box => <MediaPicture testID={`image-compare-${side}`} kind={props.kind} uri={state.uri} size={box}
+      accessibilityLabel={`${side === 'before' ? t('hunkReview.imageBefore') : t('hunkReview.imageAfter')} · ${props.filePath}`} />;
+  };
+  const name = (side: 'before' | 'after') => (
     <Text
       variant="meta"
       numberOfLines={1}
@@ -165,6 +199,16 @@ export function ImageCompare(props: ImageCompareProps) {
         : ''}
     </Text>
   );
+  const label = (side: 'before' | 'after') => props.sides ? (
+    <View style={styles.caption}>
+      {props.sides[side]?.mark}
+      <Text variant="body" emphasis="semiBold" style={{ color: theme.colors.text.primary }}>
+        {side === 'before' ? t('hunkReview.imageBefore') : t('hunkReview.imageAfter')}
+      </Text>
+      {props.sides[side]?.detail}
+      {props.sides[side]?.action ? <View style={styles.captionAction}>{props.sides[side]?.action}</View> : null}
+    </View>
+  ) : name(side);
 
   if (single) {
     return (
@@ -203,6 +247,11 @@ export function ImageCompare(props: ImageCompareProps) {
   return (
     <View testID={props.testID} style={styles.root}>
       <View style={styles.modes}>
+        {props.title ? (
+          <Text variant="label" emphasis="semiBold" numberOfLines={2} testID="image-compare-title" style={[styles.title, { color: theme.colors.text.primary }]}>
+            {props.title}
+          </Text>
+        ) : null}
         <SegmentedTabBar<Mode>
           tabs={[
             { id: 'sideBySide', label: t('hunkReview.imageSideBySide') },
@@ -212,12 +261,12 @@ export function ImageCompare(props: ImageCompareProps) {
           activeTabId={both ? mode : 'sideBySide'}
           onSelectTab={setMode}
           compact
-          segmentSizing="content"
+          segmentSizing={frame && phone ? 'equal' : 'content'}
           role="radiogroup"
           accessibilityLabel={t('hunkReview.imageModeA11y')}
           testIDPrefix="image-compare-mode"
         />
-        <View style={styles.grow} />
+        {props.title ? null : <View style={styles.grow} />}
         {meta && !phone ? (
           <Text
             variant="meta"
@@ -237,22 +286,21 @@ export function ImageCompare(props: ImageCompareProps) {
         </Text>
       ) : null}
       {mode === 'sideBySide' || !both ? (
-        <View style={[styles.sides, phone ? styles.sidesStacked : null]}>
+        <View style={[styles.sides, frame ? styles.sidesApart : null, phone ? styles.sidesStacked : null]}>
           {(['before', 'after'] as const).map((side) => (
             <View key={side} style={[styles.side, phone ? null : styles.sideInRow]}>
               {label(side)}
-              <View
-                style={[
-                  styles.wellFrame,
-                  { backgroundColor: theme.colors.surface.inset },
-                ]}
-              >
-                {well(side)}
-              </View>
+              {frame ? frame(side, framed(side)) : (
+                <View style={[styles.wellFrame, { backgroundColor: theme.colors.surface.inset }]}>
+                  {well(side)}
+                </View>
+              )}
+              {props.sides?.[side]?.note ? <View style={styles.note}>{props.sides[side]?.note}</View> : null}
             </View>
           ))}
         </View>
       ) : (
+        <>
         <LayeredCompare
           mode={mode}
           kind={props.kind}
@@ -260,9 +308,21 @@ export function ImageCompare(props: ImageCompareProps) {
           beforeUri={props.before.kind === 'present' ? props.before.uri : ''}
           afterUri={props.after.kind === 'present' ? props.after.uri : ''}
           size={beforeSize ?? afterSize}
+          frame={frame}
           onBeforeSize={onBeforeSize}
           onAfterSize={onAfterSize}
         />
+        {props.sides ? (
+          <View style={[styles.sides, styles.sidesApart]}>
+            {(['before', 'after'] as const).map((side) => (
+              <View key={side} style={[styles.side, styles.sideInRow]}>
+                {label(side)}
+                {props.sides?.[side]?.note ? <View style={styles.note}>{props.sides[side]?.note}</View> : null}
+              </View>
+            ))}
+          </View>
+        ) : null}
+        </>
       )}
     </View>
   );
@@ -276,69 +336,20 @@ function LayeredCompare(
     beforeUri: string;
     afterUri: string;
     size: MediaPictureSize | null;
+    frame: ImageCompareProps['frame'];
     onBeforeSize: (size: MediaPictureSize) => void;
     onAfterSize: (size: MediaPictureSize) => void;
   }>,
 ) {
   const { theme } = useUnistyles();
+  const { frame, size, ...rest } = props;
   const [width, setWidth] = React.useState(0);
   const [opacity, setOpacity] = React.useState(50);
-  const aspect = props.size
-    ? props.size.height / Math.max(1, props.size.width)
-    : 1;
-  const box = width > 0 ? { width, height: Math.round(width * aspect) } : null;
-  const [x] = React.useState(() => new Animated.Value(0));
-  const negX = React.useMemo(() => Animated.multiply(x, -1), [x]);
-  const clipAnimatedStyle = React.useMemo(
-    () => (box ? [styles.clip, { width: box.width, transform: [{ translateX: x }] }] : null),
-    [box?.width, x],
-  );
-  const innerAnimatedStyle = React.useMemo(
-    () => (box ? { width: box.width, height: box.height, transform: [{ translateX: negX }] } : null),
-    [box?.height, box?.width, negX],
-  );
-  const dividerAnimatedStyle = React.useMemo(
-    () => [styles.divider, { transform: [{ translateX: x }] }],
-    [x],
-  );
-  const position = React.useRef(0.5);
-  const start = React.useRef(0);
-  React.useEffect(() => {
-    if (box) x.setValue(box.width * position.current);
-  }, [box?.width]);
-  const moveDivider = React.useCallback((next: number) => {
-    if (width <= 0) return;
-    position.current = Math.min(1, Math.max(0, next));
-    x.setValue(position.current * width);
-  }, [width, x]);
-  const webValue = React.useMemo(() => Platform.OS === 'web' && width > 0
-    ? x.interpolate({ inputRange: [0, width], outputRange: [0, 100] })
-    : undefined, [width, x]);
-  const pan = React.useMemo(
-    () =>
-      PanResponder.create({
-        onStartShouldSetPanResponder: () => true,
-        onMoveShouldSetPanResponder: () => true,
-        onPanResponderGrant: () => {
-          start.current = position.current;
-        },
-        onPanResponderMove: (_event, gesture) => {
-          if (width > 0) moveDivider(start.current + gesture.dx / width);
-        },
-      }),
-    [moveDivider, width],
-  );
-  const picture = (uri: string, onSize: (size: MediaPictureSize) => void) => (
-    <MediaPicture
-      kind={props.kind}
-      uri={uri}
-      size={box}
-      onIntrinsicSize={onSize}
-    />
-  );
+  const aspect = size ? size.height / Math.max(1, size.width) : 1;
+  const pictures = (box: MediaPictureSize) => <LayeredPictures {...rest} box={box} opacity={opacity} />;
   return (
     <View style={styles.layered}>
-      <View
+      {frame ? frame(null, pictures) : <View
         onLayout={(event: LayoutChangeEvent) =>
           setWidth(Math.round(event.nativeEvent.layout.width))
         }
@@ -347,62 +358,10 @@ function LayeredCompare(
           { backgroundColor: theme.colors.surface.inset },
         ]}
       >
-        {box ? (
-          <View style={[box, styles.stack]}>
-            {props.alphaCapable ? (
-              <HappierImageCheckerboard color={theme.colors.text.primary} />
-            ) : null}
-            <View style={StyleSheet.absoluteFill}>
-              {picture(props.beforeUri, props.onBeforeSize)}
-            </View>
-            {props.mode === 'onion' ? (
-              <View
-                style={[StyleSheet.absoluteFill, { opacity: opacity / 100 }]}
-              >
-                {picture(props.afterUri, props.onAfterSize)}
-              </View>
-            ) : (
-              <>
-                {/* After is revealed by a translated clip, never by resizing: compositor-only, 1:1 with the finger. */}
-                <Animated.View style={clipAnimatedStyle}>
-                  <Animated.View style={innerAnimatedStyle}>
-                    {picture(props.afterUri, props.onAfterSize)}
-                  </Animated.View>
-                </Animated.View>
-                <Animated.View
-                  {...pan.panHandlers}
-                  {...webSliderInput({ min: 0, max: 100, step: 5, getValue: () => position.current * 100, onChange: (value) => moveDivider(value / 100) })}
-                  aria-valuenow={webValue}
-                  accessible
-                  accessibilityRole="adjustable"
-                  accessibilityLabel={t('hunkReview.imageSwipe')}
-                  accessibilityActions={[
-                    { name: 'increment' },
-                    { name: 'decrement' },
-                  ]}
-                  onAccessibilityAction={(event) =>
-                    moveDivider(
-                      position.current + (event.nativeEvent.actionName === 'increment'
-                        ? 0.05
-                        : -0.05),
-                    )
-                  }
-                  style={dividerAnimatedStyle}
-                >
-                  <View
-                    style={[
-                      styles.dividerLine,
-                      { backgroundColor: theme.colors.text.primary },
-                    ]}
-                  />
-                </Animated.View>
-              </>
-            )}
-          </View>
-        ) : (
+        {width > 0 ? pictures({ width, height: Math.round(width * aspect) }) : (
           <View style={styles.placeholder} />
         )}
-      </View>
+      </View>}
       {props.mode === 'onion' ? (
         <Slider
           value={opacity}
@@ -429,6 +388,126 @@ function LayeredCompare(
   );
 }
 
+/** Both pictures over each other at one size, revealed by the divider or by fading. */
+function LayeredPictures(
+  props: Readonly<{
+    mode: 'swipe' | 'onion';
+    kind: 'image' | 'svg';
+    alphaCapable: boolean;
+    beforeUri: string;
+    afterUri: string;
+    box: MediaPictureSize;
+    opacity: number;
+    onBeforeSize: (size: MediaPictureSize) => void;
+    onAfterSize: (size: MediaPictureSize) => void;
+  }>,
+) {
+  const { theme } = useUnistyles();
+  const { height, width } = props.box;
+  const [x] = React.useState(() => new Animated.Value(0));
+  const negX = React.useMemo(() => Animated.multiply(x, -1), [x]);
+  const clipAnimatedStyle = React.useMemo(
+    () => ([styles.clip, { width, transform: [{ translateX: x }] }]),
+    [width, x],
+  );
+  const innerAnimatedStyle = React.useMemo(
+    () => ({ width, height, transform: [{ translateX: negX }] }),
+    [height, width, negX],
+  );
+  const dividerAnimatedStyle = React.useMemo(
+    () => [styles.divider, { transform: [{ translateX: x }] }],
+    [x],
+  );
+  const position = React.useRef(0.5);
+  const start = React.useRef(0);
+  React.useEffect(() => {
+    x.setValue(width * position.current);
+  }, [width, x]);
+  const moveDivider = React.useCallback((next: number) => {
+    if (width <= 0) return;
+    position.current = Math.min(1, Math.max(0, next));
+    x.setValue(position.current * width);
+  }, [width, x]);
+  const webValue = React.useMemo(() => Platform.OS === 'web' && width > 0
+    ? x.interpolate({ inputRange: [0, width], outputRange: [0, 100] })
+    : undefined, [width, x]);
+  const pan = React.useMemo(
+    () =>
+      PanResponder.create({
+        onStartShouldSetPanResponder: () => true,
+        onMoveShouldSetPanResponder: () => true,
+        onPanResponderGrant: () => {
+          start.current = position.current;
+        },
+        onPanResponderMove: (_event, gesture) => {
+          if (width > 0) moveDivider(start.current + gesture.dx / width);
+        },
+      }),
+    [moveDivider, width],
+  );
+  const picture = (uri: string, onSize: (size: MediaPictureSize) => void) => (
+    <MediaPicture
+      kind={props.kind}
+      uri={uri}
+      size={props.box}
+      onIntrinsicSize={onSize}
+    />
+  );
+  return (
+    <View style={[props.box, styles.stack]}>
+      {props.alphaCapable ? (
+        <HappierImageCheckerboard color={theme.colors.text.primary} />
+      ) : null}
+      <View style={StyleSheet.absoluteFill}>
+        {picture(props.beforeUri, props.onBeforeSize)}
+      </View>
+      {props.mode === 'onion' ? (
+        <View
+          style={[StyleSheet.absoluteFill, { opacity: props.opacity / 100 }]}
+        >
+          {picture(props.afterUri, props.onAfterSize)}
+        </View>
+      ) : (
+        <>
+          {/* After is revealed by a translated clip, never by resizing: compositor-only, 1:1 with the finger. */}
+          <Animated.View style={clipAnimatedStyle}>
+            <Animated.View style={innerAnimatedStyle}>
+              {picture(props.afterUri, props.onAfterSize)}
+            </Animated.View>
+          </Animated.View>
+          <Animated.View
+            {...pan.panHandlers}
+            {...webSliderInput({ min: 0, max: 100, step: 5, getValue: () => position.current * 100, onChange: (value) => moveDivider(value / 100) })}
+            aria-valuenow={webValue}
+            accessible
+            accessibilityRole="adjustable"
+            accessibilityLabel={t('hunkReview.imageSwipe')}
+            accessibilityActions={[
+              { name: 'increment' },
+              { name: 'decrement' },
+            ]}
+            onAccessibilityAction={(event) =>
+              moveDivider(
+                position.current + (event.nativeEvent.actionName === 'increment'
+                  ? 0.05
+                  : -0.05),
+              )
+            }
+            style={dividerAnimatedStyle}
+          >
+            <View
+              style={[
+                styles.dividerLine,
+                { backgroundColor: theme.colors.text.primary },
+              ]}
+            />
+          </Animated.View>
+        </>
+      )}
+    </View>
+  );
+}
+
 const styles = StyleSheet.create((theme) => ({
   root: {
     gap: theme.space.s12,
@@ -443,12 +522,29 @@ const styles = StyleSheet.create((theme) => ({
   grow: {
     flex: 1,
   },
+  title: {
+    flex: 1,
+    minWidth: 0,
+  },
+  caption: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: theme.space.s8,
+    minHeight: 28,
+  },
+  captionAction: {
+    marginLeft: 'auto',
+  },
   tabular: {
     fontVariant: ['tabular-nums'],
   },
   sides: {
     flexDirection: 'row',
     gap: theme.space.s12,
+  },
+  sidesApart: {
+    gap: theme.space.s16,
   },
   sidesStacked: {
     flexDirection: 'column',
@@ -471,8 +567,13 @@ const styles = StyleSheet.create((theme) => ({
   layered: {
     gap: theme.space.s12,
   },
+  // A drag moves the divider; it never selects the pictures.
   stack: {
     overflow: 'hidden',
+    userSelect: 'none',
+  },
+  note: {
+    marginTop: theme.space.s4,
   },
   clip: {
     position: 'absolute',
@@ -489,10 +590,14 @@ const styles = StyleSheet.create((theme) => ({
     width: 44,
     alignItems: 'center',
   },
+  // An edge of the page's own color keeps it visible on a picture as light, or as dark, as itself.
   dividerLine: {
-    width: 2,
+    width: 4,
+    borderLeftWidth: 1,
+    borderRightWidth: 1,
+    borderColor: theme.colors.surface.base,
     flex: 1,
-    opacity: 0.6,
+    opacity: 0.8,
   },
   placeholder: {
     height: 240,

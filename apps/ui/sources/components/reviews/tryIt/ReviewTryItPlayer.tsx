@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Platform, View, type AccessibilityActionEvent, type GestureResponderEvent, type LayoutChangeEvent } from 'react-native';
+import { Platform, View, type AccessibilityActionEvent, type GestureResponderEvent, type LayoutChangeEvent, type StyleProp, type ViewStyle } from 'react-native';
 import Svg, { Path } from 'react-native-svg';
 import { ScopedTheme, StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierPressable, joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
@@ -101,40 +101,26 @@ export const ReviewTryItPlayer = React.memo(function ReviewTryItPlayer(props: Re
   onMeasured?: (measured: TryItMeasured) => void;
 }>) {
   const { endedAtMs, media, onMeasured, playback, recording, target } = props;
-  const [stageWidth, setStageWidth] = React.useState(0);
+  const [compact, setCompact] = React.useState(true);
   // What the player says holds for the clip it said it of, not for the next tester's.
   const [undecodable, setUndecodable] = React.useState<string | null>(null);
   const [measured, setMeasured] = React.useState<TryItMeasured | null>(null);
   const onDuration = React.useCallback((next: TryItMeasured) => { setMeasured(next); onMeasured?.(next); }, [onMeasured]);
-  const measure = React.useCallback((event: LayoutChangeEvent) => setStageWidth(Math.round(event.nativeEvent.layout.width)), []);
   const lifecycle = useMediaPlaybackLifecycle({ isActive: props.isActive, isFullscreen: false, pause: playback.pause });
   const failed = media.failed || media.uri !== null && undecodable === media.uri;
-  const viewport = target?.viewport ?? DEFAULT_VIEWPORT;
-  const compact = stageWidth < COMPACT_STAGE_MAX_WIDTH;
-  const padding = compact ? COMPACT_STAGE_PADDING : STAGE_PADDING;
-  const barHeight = target?.kind === 'simulator' ? 0 : compact ? COMPACT_FRAME_BAR_HEIGHT : FRAME_BAR_HEIGHT;
-  const stageHeight = Math.min(props.maxStageHeight ?? Infinity, Math.round(stageWidth * (viewport.width < viewport.height ? PORTRAIT_STAGE_RATIO : STAGE_RATIO)));
-  const width = Math.max(0, Math.floor(Math.min(stageWidth - padding * 2,
-    (stageHeight - padding * 2 - barHeight) * (viewport.width / viewport.height))));
-  const height = Math.floor(width * (viewport.height / viewport.width));
   const durationMs = recording.durationMs ?? (measured?.uri === media.uri ? measured?.durationMs : undefined) ?? Math.max(0, ...recording.chapters.map(chapter => chapter.endOffsetMs));
   // Asked to be watched, the part that was recorded gets the controls; the next step past its end takes them again.
   const [watched, setWatched] = React.useState<number | null>(null);
   if (watched !== null && endedAtMs === null) setWatched(null);
   const disabled = failed || !media.uri;
   return <>
-    <View style={[styles.stage, { height: stageHeight }]} onLayout={measure} testID="review-try-it:stage">
-      {width > 0 ? <View style={[styles.frame, target?.kind === 'simulator' ? styles.phone : null, { width, height: height + barHeight }]}>
-        {barHeight > 0 ? <FrameBar height={barHeight} compact={compact} target={target} address={props.address} upright={viewport.width < viewport.height} showAddress={width >= FRAME_ADDRESS_MIN_WIDTH} /> : null}
-        <View ref={props.screenRef} collapsable={false} style={styles.screen}>
+    <TryItWindow target={target} address={props.address} maxStageHeight={props.maxStageHeight} style={styles.stageLine} screenRef={props.screenRef} onCompact={setCompact} testID="review-try-it:stage">
           {failed ? <SurfaceStateCard kind="error" size="line" testID="review-try-it:recording-failed" title={t('reviewWalkthrough.detail.tryIt.recordingFailed')}
             action={{ label: t('common.retry'), onPress: () => { setUndecodable(null); media.retry(); } }} />
             : media.uri ? <TryItVideo key={media.uri} uri={media.uri} title={props.title} playback={playback} isActive={lifecycle.enabled} leads={props.leads}
               onError={setUndecodable} onDuration={onDuration} />
               : <SurfaceStateCard kind="loading" size="line" title={t('common.loading')} />}
-        </View>
-      </View> : null}
-    </View>
+    </TryItWindow>
     {endedAtMs !== null && watched !== endedAtMs ? <View style={[styles.ended, props.narrow ? styles.endedNarrow : null]}>
       <View style={props.narrow ? styles.endedWordsNarrow : styles.endedWords}><SurfaceStateCard kind="warning" size="line" testID="review-try-it:partial-recording"
         title={t('reviewWalkthrough.detail.tryIt.partialRecording', { time: formatPlaybackTime(endedAtMs / 1000) })} /></View>
@@ -159,6 +145,40 @@ function TryItVideo(props: Readonly<{ uri: string; title: string; playback: TryI
     onVideoControls={setControls} onError={React.useCallback(() => onError(uri), [onError, uri])}
     onMediaInfo={React.useCallback((info: FilePageMediaInfo) => onDuration({ uri, durationMs: info.durationSeconds * 1000,
       ...(info.width && info.height ? { size: { width: info.width, height: info.height } } : {}) }), [onDuration, uri])} />;
+}
+
+/** Lab `q-stage`: the window the tester saw, as large as its place allows. What it shows is drawn into the picture's box. */
+export function TryItWindow(props: Readonly<{
+  target: ReviewTryItTargetV1 | undefined; address: string | null; maxStageHeight?: number; style?: StyleProp<ViewStyle>; screenRef?: React.Ref<View>;
+  /** Whether its place is a narrow one, for what stands under it. */
+  onCompact?: (compact: boolean) => void; testID?: string;
+  /** Only its place, for the words that stand where it has nothing to show. */
+  empty?: boolean;
+  children: React.ReactNode | ((box: Readonly<{ width: number; height: number }>) => React.ReactNode);
+}>) {
+  const { children, onCompact, target } = props;
+  const [stageWidth, setStageWidth] = React.useState(0);
+  const measure = React.useCallback((event: LayoutChangeEvent) => {
+    const next = Math.round(event.nativeEvent.layout.width);
+    setStageWidth(next);
+    onCompact?.(next < COMPACT_STAGE_MAX_WIDTH);
+  }, [onCompact]);
+  const viewport = target?.viewport ?? DEFAULT_VIEWPORT;
+  const compact = stageWidth < COMPACT_STAGE_MAX_WIDTH;
+  const padding = compact ? COMPACT_STAGE_PADDING : STAGE_PADDING;
+  const barHeight = target?.kind === 'simulator' ? 0 : compact ? COMPACT_FRAME_BAR_HEIGHT : FRAME_BAR_HEIGHT;
+  const stageHeight = Math.min(props.maxStageHeight ?? Infinity, Math.round(stageWidth * (viewport.width < viewport.height ? PORTRAIT_STAGE_RATIO : STAGE_RATIO)));
+  const width = Math.max(0, Math.floor(Math.min(stageWidth - padding * 2,
+    (stageHeight - padding * 2 - barHeight) * (viewport.width / viewport.height))));
+  const height = Math.floor(width * (viewport.height / viewport.width));
+  return <View style={[styles.stage, props.style, { height: stageHeight }]} onLayout={measure} testID={props.testID}>
+    {props.empty && typeof children !== 'function' ? children : width > 0 ? <View style={[styles.frame, target?.kind === 'simulator' ? styles.phone : null, { width, height: height + barHeight }]}>
+      {barHeight > 0 ? <FrameBar height={barHeight} compact={compact} target={target} address={props.address} upright={viewport.width < viewport.height} showAddress={width >= FRAME_ADDRESS_MIN_WIDTH} /> : null}
+      <View ref={props.screenRef} collapsable={false} style={styles.screen}>
+        {typeof children === 'function' ? children({ width, height }) : children}
+      </View>
+    </View> : null}
+  </View>;
 }
 
 /** The window the tester saw: a browser with the app's address, or a computer's window. */
@@ -302,8 +322,8 @@ export function nudgeTryIt(playback: TryItPlayback, durationMs: number, directio
 const TRACK_ACTIONS = [{ name: 'increment' }, { name: 'decrement' }] as const;
 
 const styles = StyleSheet.create(theme => ({
-  stage: { width: '100%', alignItems: 'center', justifyContent: 'center', backgroundColor: theme.colors.surface.inset,
-    borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: theme.colors.border.default },
+  stage: { width: '100%', alignItems: 'center', justifyContent: 'center', backgroundColor: theme.colors.surface.inset },
+  stageLine: { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: theme.colors.border.default },
   frame: { borderRadius: theme.borderRadius.lg, overflow: 'hidden', backgroundColor: theme.colors.surface.base,
     borderWidth: StyleSheet.hairlineWidth, borderColor: theme.colors.border.default },
   phone: { borderRadius: theme.borderRadius.xxl, borderWidth: theme.space.s2, borderColor: theme.colors.border.strong },

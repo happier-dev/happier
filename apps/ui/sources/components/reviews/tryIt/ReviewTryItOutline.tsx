@@ -129,10 +129,18 @@ export const ReviewTryItOutline = React.memo(function ReviewTryItOutline(props: 
   stacked: boolean;
   /** The outline scrolls on its own, so the current step is brought into view. */
   reveals: boolean;
+  /** Only the steps of the open expectation, where its title stands above them already. */
+  stepsOnly?: boolean;
 }>) {
   const { expectations, openKey, pictureOf, reviewerId, rounds } = props;
   const groups = React.useMemo(() => groupTryItExpectations(expectations), [expectations]);
   const keepsEarlier = groups.some(group => group.carriedRound !== null);
+  const steps = (expectation: TryItExpectation) => <Steps expectation={expectation} reviewerId={reviewerId} step={props.step} onSelectStep={props.onSelectStep}
+    onSelectAttempt={props.onSelectAttempt} recordingId={props.recordingId} idle={props.idle} playback={props.playback} stacked={props.stacked} reveals={props.reveals} />;
+  if (props.stepsOnly) {
+    const opened = expectations.find(item => item.key === openKey);
+    return <View style={styles.outline} testID="review-try-it:outline">{opened ? steps(opened) : null}</View>;
+  }
   return <View style={styles.outline} testID="review-try-it:outline">
     {groups.map(({ carriedRound, expectations: group, key, verdict }) => {
       const carried = carriedRound === null ? null : { round: carriedRound, from: rounds?.earlier.find(round => round.ordinal === carriedRound) ?? null };
@@ -145,8 +153,7 @@ export const ReviewTryItOutline = React.memo(function ReviewTryItOutline(props: 
           return <React.Fragment key={expectation.key}>
             <ExpectationRow expectation={expectation} open={open} timeMs={picture?.timeMs} picture={picture?.uri} pictured={picture?.pictured ?? false}
               carried={carried} before={before} round={rounds?.current} stacked={props.stacked} onPress={props.onSelectExpectation} />
-            {open ? <Steps expectation={expectation} reviewerId={reviewerId} step={props.step} onSelectStep={props.onSelectStep}
-              onSelectAttempt={props.onSelectAttempt} recordingId={props.recordingId} idle={props.idle} playback={props.playback} stacked={props.stacked} reveals={props.reveals} /> : null}
+            {open ? steps(expectation) : null}
           </React.Fragment>;
         })}
       </View>;

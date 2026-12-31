@@ -47,6 +47,9 @@ import {
 } from './tryItReport';
 import { TryItVerdictGlyph, tryItVerdictInk } from './tryItVerdict';
 import { createTryItPlayback } from './tryItPlayback';
+import { TryItCompareButton, TryItCompareCard, TryItCompareForm } from './ReviewTryItCompare';
+import { TryItCopyLink } from './TryItCopyLink';
+import { useTryItBeforeAfter, useTryItComparison, type TryItCompare } from './useReviewTryItComparison';
 
 /** Under this the outline stands below the recording (lab `q-nar`). */
 const SIDE_BY_SIDE_MIN_WIDTH = 720;
@@ -87,6 +90,10 @@ export type ReviewTryItReportProps = Readonly<{
   rounds?: Readonly<{ current: number; earlier: readonly TryItEarlierRound[] }>;
   /** Null for a reader, and while another round can't start. */
   again?: TryItAgain | null;
+  /** The same steps on the app before the change. Null while there is nobody signed in to read it. */
+  compare?: TryItCompare | null;
+  /** The Review's address at a step of this round. */
+  linkTo?: (selection: TryItSelection) => string;
   /** Keeps everything the round tried, once nothing of it needs a decision. */
   onKeepAll?: () => void;
 }>;
@@ -146,6 +153,15 @@ function OpenedTryItReport(props: ReviewTryItReportProps & Readonly<{
   React.useEffect(() => playback.setIdle(idle), [idle, playback]);
   const big = useTryItBigView({ title: props.title, playback });
   const phone = useDeviceType() === 'phone';
+  const { compare = null } = props;
+  const [compareChosen, setCompareChosen] = React.useState(false);
+  const comparing = compareChosen && big.state !== 'closed';
+  const comparison = useTryItComparison({ compare, tester, lifetime: props.lifetime, active: props.isActive && comparing });
+  const beforeAfter = useTryItBeforeAfter({ comparison, compare, lifetime: props.lifetime, active: props.isActive && comparing, step, moment, media });
+  const openCompare = useEventCallback(() => { setCompareChosen(true); void big.open({ flies: false }); });
+  const expand = useEventCallback(() => { setCompareChosen(false); void big.open(); });
+  // Without a recording there is no player to go back to.
+  const closeCompare = useEventCallback(() => { if (recording && !phone) setCompareChosen(false); else big.close(); });
   const targetExpectations = React.useMemo(() => expectations.filter(item => item.targetId === step.targetId), [expectations, step.targetId]);
 
   /** Move to a step because the person asked for it: the recording goes there too. */
@@ -160,10 +176,10 @@ function OpenedTryItReport(props: ReviewTryItReportProps & Readonly<{
     }
     if (stacked && play) (player.current as unknown as { scrollIntoView?: (options: object) => void } | null)?.scrollIntoView?.({ block: 'nearest', behavior: reducedMotion ? 'auto' : 'smooth' });
   });
-  const goToStep = useEventCallback((next: ReviewTryItStepResultV1) => go({ reviewerId: tester.rowId, address: tryItAddress(next) }, true));
+  const goToStep = useEventCallback((next: ReviewTryItStepResultV1) => go({ reviewerId: tester.rowId, address: tryItAddress(next) }, !comparing));
   const goToExpectation = useEventCallback((key: string) => {
     const next = expectations.find(item => item.key === key);
-    if (next) go(selectTryItExpectation(next, tester.rowId), true);
+    if (next) go(selectTryItExpectation(next, tester.rowId), !comparing);
   });
   const goToTester = useEventCallback((reviewerId: string) => {
     const same = expectation.results.some(result => result.tester.rowId === reviewerId) ? expectation
@@ -200,7 +216,7 @@ function OpenedTryItReport(props: ReviewTryItReportProps & Readonly<{
     'review.change.previous': () => move(-1),
     ...(big.state === 'closed' ? { 'inbox.item.close': onClose } : {}),
     ...(finding ? { 'inbox.item.open': () => onOpenFinding(finding.rowId) } : {}),
-    ...(recording ? {
+    ...(recording && !comparing ? {
       'media.playPause': playback.toggle,
       'media.previous': () => nudgeTryIt(playback, durationMs, -1),
       'media.next': () => nudgeTryIt(playback, durationMs, 1),
@@ -258,26 +274,30 @@ function OpenedTryItReport(props: ReviewTryItReportProps & Readonly<{
   const [againOpen, setAgainOpen] = React.useState(false);
   const closeAgain = React.useCallback(() => setAgainOpen(false), []);
   const openAgain = React.useCallback(() => setAgainOpen(true), []);
+  const [asksCompare, setAsksCompare] = React.useState(false);
+  const comparable = comparison.link !== null || comparison.start !== null;
+  const phoneCompare = React.useCallback(() => { if (comparison.link) openCompare(); else setAsksCompare(true); }, [comparison.link, openCompare]);
   const failures = React.useMemo(() => hasTryItFailures(testers, expectations), [expectations, testers]);
   // A step that comes after the end of what was recorded.
   const endedAtMs = moment ? null : readTryItRecordingEnd(report, step, recording);
+  const outline = <ReviewTryItOutline expectations={targetExpectations} reviewerId={tester.rowId} openKey={expectation.key} step={step}
+    pictureOf={pictures.pictureOf} rounds={rounds} recordingId={recordingId} idle={idle} playback={playback} onSelectExpectation={goToExpectation} onSelectStep={goToStep} onSelectAttempt={goToAttempt}
+    stacked={stacked} reveals={!stacked && recording !== null} stepsOnly={comparing && phone} />;
+  const compareButton = (testID: string) => <TryItCompareButton testID={testID} comparison={comparison} comparing={comparing} onOpen={openCompare} onClose={closeCompare} />;
   const card = (view: 'page' | 'big') => {
     const inPage = view === 'page';
-    const outline = <ReviewTryItOutline expectations={targetExpectations} reviewerId={tester.rowId} openKey={expectation.key} step={step}
-      pictureOf={pictures.pictureOf} rounds={rounds} recordingId={recordingId} idle={idle} playback={playback} onSelectExpectation={goToExpectation} onSelectStep={goToStep} onSelectAttempt={goToAttempt}
-      stacked={stacked} reveals={!stacked && recording !== null} />;
     return <SurfaceCard padding="none" tone={stacked ? 'flat' : 'surface'} style={stacked ? styles.frameless : inPage ? styles.frame : styles.frameBig}>
       <View style={stacked ? null : styles.card}>
         <View ref={inPage ? player : undefined} style={[styles.main, stacked ? null : inPage ? styles.mainBeside : styles.mainBig]}>
           <TryItSwitches testers={testers} expectations={expectations} testerId={tester.rowId} targetId={step.targetId} onTester={goToTester} onTarget={goToTarget} />
           {recording ? <ReviewTryItPlayer recording={recording} target={target} address={address} title={step.title} media={media}
             playback={playback} parts={parts} idle={idle} isActive={props.isActive} leads={inPage ? big.state !== 'open' : big.state === 'open'} endedAtMs={endedAtMs} narrow={stacked}
-            screenRef={inPage ? big.from : big.to} {...(inPage ? { onExpand: big.open } : { maxStageHeight: big.maxStageHeight })} />
+            screenRef={inPage ? big.from : big.to} {...(inPage ? { onExpand: expand } : { maxStageHeight: big.maxStageHeight })} />
             : <View style={[styles.note, styles.noteAlone]}><SurfaceStateCard kind="empty" size="line" iconName="image" testID="review-try-it:no-recording" title={t('reviewWalkthrough.detail.tryIt.noRecording')} /></View>}
           {recording?.coverage === 'partial' && endedAtMs === null ? <View style={styles.note}><SurfaceStateCard kind="warning" size="line" testID="review-try-it:partial-recording"
             title={t('reviewWalkthrough.detail.tryIt.partialRecording', { time: formatPlaybackTime(durationMs / 1000) })} /></View> : null}
           <TryItStepPanel tester={tester} expectation={expectation} step={step} finding={finding} stacked={stacked} onKeepTest={props.onKeepTest}
-            onTryAgain={phone && again && !again.starting && failures ? openAgain : undefined}
+            onCompare={phone && comparable ? phoneCompare : undefined} onTryAgain={phone && again && !again.starting && failures ? openAgain : undefined}
             minHeight={stacked ? 0 : canDecide ? PANEL_HEIGHT_WITH_FAILURE : (hasToldStep ? PANEL_HEIGHT_WITH_TOLD_LINE : PANEL_HEIGHT) + (props.onKeepTest ? PANEL_KEEP_HEIGHT : 0)}
             onDecide={props.onDecide} onOpenFinding={onOpenFinding} />
         </View>
@@ -291,14 +311,23 @@ function OpenedTryItReport(props: ReviewTryItReportProps & Readonly<{
   return <View onLayout={measure} style={styles.report} testID="review-try-it">
     <View style={[styles.lead, styles.leadRow]}>
       <Text variant="heading" accessibilityRole="header" testID="review-try-it:lead" style={[styles.primary, styles.fill]}>{tryItLead(testers, expectations, findings, before)}</Text>
+      {phone || !comparable ? null : compareButton('review-try-it:compare')}
       <View ref={againAnchor} collapsable={false}>{phone || !again ? null : <RoundButton size="small" display="ghost" testID="review-try-it:again"
         title={t('reviewWalkthrough.detail.tryIt.tryAgain')} leading={<Icon name="arrow-clockwise" size={14} />} loading={again.starting} disabled={again.starting}
         style={againOpen ? styles.againOpen : undefined} expanded={againOpen} onPress={() => setAgainOpen(open => !open)} />}</View>
     </View>
     {againOpen && again && !again.starting ? <ReviewTryItAgainPanel again={again} testers={testers} expectations={expectations} anchor={againAnchor} onClose={closeAgain} /> : null}
+    {asksCompare && phone ? <TryItCompareForm comparison={comparison} anchor={againAnchor} onClose={() => setAsksCompare(false)} onStarted={openCompare} /> : null}
     {pictures.readers}
     {card('page')}
-    {big.state === 'closed' || !recording ? null : <FillTryItBigView slot={big.slot}>
+    {big.state === 'closed' || phone ? null : <FillTryItBigView slot={big.actions}>
+      {comparable ? compareButton('review-try-it:big:compare') : null}
+      {props.linkTo && props.lifetime ? <TryItCopyLink path={props.linkTo({ reviewerId: tester.rowId, address: tryItAddress(step) })} scope={props.lifetime.scope} /> : null}
+    </FillTryItBigView>}
+    {big.state === 'closed' ? null : comparing ? <FillTryItBigView slot={big.slot}>
+      <TryItCompareCard comparison={comparison} pictures={beforeAfter} step={step} expectationTitle={tryItExpectationTitle(expectation)} target={target} address={address} commit={code?.commit ?? null}
+        maxPictureHeight={big.maxStageHeight} outline={outline} onClose={closeCompare} />
+    </FillTryItBigView> : !recording ? null : <FillTryItBigView slot={big.slot}>
       {phone ? <ReviewTryItTurnedPlayer recording={recording} viewport={target?.viewport} media={media} playback={playback} parts={parts} isActive={props.isActive}
         leads={big.state === 'open'} title={step.title} caption={place < 0 ? step.title : `${place + 1}. ${step.title}`} screenRef={big.to} onClose={big.close} /> : card('big')}
     </FillTryItBigView>}
@@ -393,8 +422,9 @@ const TryItStepPanel = React.memo(function TryItStepPanel(props: Readonly<{
   onKeepTest?: KeepTest; onDecide: (findingId: string, decision: ReviewFindingDecision) => void; onOpenFinding: (findingId: string) => void;
   /** Only a phone holds it here, at its bottom. */
   onTryAgain?: () => void;
+  onCompare?: () => void;
 }>) {
-  const { expectation, finding, onDecide, onKeepTest, onTryAgain, step, tester } = props;
+  const { expectation, finding, onCompare, onDecide, onKeepTest, onTryAgain, step, tester } = props;
   const { theme } = useUnistyles();
   const findingId = finding?.rowId;
   const decide = React.useCallback((decision: ReviewFindingDecision) => { if (findingId) onDecide(findingId, decision); }, [findingId, onDecide]);
@@ -414,13 +444,16 @@ const TryItStepPanel = React.memo(function TryItStepPanel(props: Readonly<{
     label={t('reviewWalkthrough.detail.tryIt.openFinding')} onPress={() => props.onOpenFinding(finding.rowId)} /> : null;
   const decidable = finding && finding.decision !== null;
   // Lab `rv-pdec`: a phone holds the decision at its bottom, and the rest behind its "…". With nothing to decide, trying again leads.
-  const pinned = React.useContext(PagePinnedBarSlotContext) !== null && (decidable || onTryAgain !== undefined);
+  const pinned = React.useContext(PagePinnedBarSlotContext) !== null && (decidable || onTryAgain !== undefined || onCompare !== undefined);
+  const lead = onTryAgain ? { id: 'review-try-it:again', title: t('reviewWalkthrough.detail.tryIt.tryAgain'), onPress: onTryAgain }
+    : { id: 'review-try-it:compare', title: t('reviewWalkthrough.detail.tryIt.compare.open'), onPress: onCompare };
   // Lab `qsave/from`: under the picture. Where a decision leads, it stays a quiet link beside it.
   const keepLabel = t('reviewTests.open', { count: 1 });
   const keepName = `${keepLabel} ${tryItExpectationTitle(expectation)}`;
   const keep = () => onKeepTest?.(expectation.key, tester.rowId, step.attempt);
   const more = [
     ...(decidable && onTryAgain ? [{ id: 'review-try-it:again', group: STEP_ACTIONS, title: t('reviewWalkthrough.detail.tryIt.tryAgain'), icon: 'arrow-clockwise' as const, onPress: onTryAgain }] : []),
+    ...((decidable || onTryAgain) && onCompare ? [{ id: 'review-try-it:compare', group: STEP_ACTIONS, title: t('reviewWalkthrough.detail.tryIt.compare.open'), icon: 'square-split-horizontal' as const, onPress: onCompare }] : []),
     ...(onKeepTest ? [{ id: 'review-try-it:keep-test', group: STEP_ACTIONS, title: keepLabel, accessibilityLabel: keepName, icon: 'file-code' as const, onPress: keep }] : []),
   ];
   return <View style={[styles.panel, props.stacked ? styles.panelStacked : null, { minHeight: props.minHeight }]} testID="review-try-it:step-panel">
@@ -441,7 +474,7 @@ const TryItStepPanel = React.memo(function TryItStepPanel(props: Readonly<{
       {toldBy.length > 0 ? <Text variant="meta" testID="review-try-it:only-told" style={styles.told}>{t('reviewWalkthrough.detail.tryIt.seenUnchecked', { names: joinList(toldBy) })}</Text> : null}
       {pinned ? <PagePinned><View style={styles.pinned}>
         <View style={styles.fill}>{decidable ? <ReviewFindingDecisionControl testIDPrefix="review-try-it:decision" fill decision={finding.decision ?? 'undecided'} disabled={!finding.decidable} onDecide={decide} />
-          : <RoundButton size="normal" display="secondary" testID="review-try-it:again" title={t('reviewWalkthrough.detail.tryIt.tryAgain')} onPress={onTryAgain} />}</View>
+          : <RoundButton size="normal" display="secondary" testID={lead.id} title={lead.title} onPress={lead.onPress} />}</View>
         {more.length > 0 ? <ItemRowActions title={step.title} overflowOnly overflowPhoneSheet={PHONE_SHEET}
           actions={more}
           renderOverflowTrigger={trigger => <IconButton size={PINNED_MORE_SIZE} surfaceRadius={theme.borderRadius.lg} iconName="dots-three" testID="review-try-it:more"

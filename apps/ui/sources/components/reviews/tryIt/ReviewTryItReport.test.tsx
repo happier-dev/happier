@@ -5,7 +5,7 @@ import type { BulkTransferFileDestination } from '@/sync/domains/transfers/runti
 import type { ReviewTryItReportV1 } from '@happier-dev/protocol/reviews/reviewTryItV1';
 
 import { act, renderScreen, standardCleanup } from '@/dev/testkit';
-import { buildReviewTryItReportFixture, buildReviewTryItRetriedFixture } from '@/dev/testkit/fixtures/reviewTryIt';
+import { buildReviewBeforeAfterFixture, buildReviewTryItReportFixture, buildReviewTryItRetriedFixture, REVIEW_COMPARISON_FIXTURE } from '@/dev/testkit/fixtures/reviewTryIt';
 import { setReducedMotionPreferenceOverride } from '@/hooks/ui/useReducedMotionPreference';
 import { Modal } from '@/modal';
 import { KeyboardShortcutProvider } from '@/keyboard/KeyboardShortcutProvider';
@@ -41,6 +41,12 @@ vi.mock('expo-video', async () => {
     }, [uri]),
   };
 });
+// Reading one frame is the decoder's too: its address names the clip and the moment.
+vi.mock('@/components/workspaces/files/file/videoFrameAccess', async importOriginal => ({
+  ...await importOriginal<typeof import('@/components/workspaces/files/file/videoFrameAccess')>(),
+  withVideoFrameSource: async (uri: string, read: (controls: unknown) => Promise<unknown>) => read({
+    readFrame: async ({ timeSeconds, width = 1440 }: { timeSeconds: number; width?: number }) => ({ uri: `frame:${uri}@${timeSeconds}`, width, height: width * 0.625, timeSeconds }) }),
+}));
 // Home serves the tester's transcript; the Machine supplies the bytes for its referenced file.
 vi.mock('@/sync/runtime/orchestration/serverScopedRpc/readSessionSnapshotForAuthority', () => ({
   readSessionSnapshotForAuthority: async () => ({ session: { encryptionMode: 'plain', metadata: { machineId: 'tester-machine', path: '/test' } } }),
@@ -87,6 +93,34 @@ const props = (testers: Props['testers'], overrides: Partial<Props> = {}): Props
 const layout = async (screen: Awaited<ReturnType<typeof renderScreen>>) => {
   await act(async () => { screen.findHostByTestId('review-try-it:stage')?.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 590, height: 369 } } }); });
 };
+type Compare = NonNullable<Props['compare']>;
+type BeforeAfter = ReturnType<typeof buildReviewBeforeAfterFixture>;
+const beforeAfter = (missing: NonNullable<Parameters<typeof buildReviewBeforeAfterFixture>[1]>['missing'] = {}, state: NonNullable<Parameters<typeof buildReviewBeforeAfterFixture>[1]>['state'] = 'succeeded') =>
+  buildReviewBeforeAfterFixture(buildReviewTryItReportFixture(), { missing, state });
+const compareWith = (read: () => BeforeAfter, start: Compare['start'] = null): Compare => ({
+  read: vi.fn(async () => ({ ok: true as const, value: read() })), start, readFilm: vi.fn(async () => new Uint8Array(16)) });
+const compared = (report = buildReviewTryItReportFixture()): ReviewTryItReportV1 => ({ ...report, comparison: REVIEW_COMPARISON_FIXTURE });
+/** The report with whatever it opens over itself. */
+async function renderWithBigView(report: Props, wrap = (page: React.ReactElement) => page) {
+  const shown = new Map<string, { component: React.ComponentType<Record<string, unknown>>; props: Record<string, unknown> }>();
+  let redraw = () => {};
+  const show = vi.spyOn(Modal, 'show').mockImplementation(config => { shown.set('big', config as never); redraw(); return 'big'; });
+  const hide = vi.spyOn(Modal, 'hide').mockImplementation(() => { shown.delete('big'); redraw(); });
+  function Page() {
+    const [, draw] = React.useReducer((count: number) => count + 1, 0);
+    redraw = draw;
+    const big = shown.get('big');
+    return <><ReviewTryItReport {...report} />{big ? <big.component {...big.props} onClose={() => {}} /> : null}</>;
+  }
+  const screen = await renderScreen(wrap(<Page />));
+  return { screen, dispose: () => { show.mockRestore(); hide.mockRestore(); } };
+}
+const pictureOf = (screen: Awaited<ReturnType<typeof renderScreen>>, side: 'before' | 'after') =>
+  screen.findAll(node => node.props.testID === `image-compare-${side}` && typeof node.props.uri === 'string').at(-1)?.props.uri as string | undefined;
+/** The places of both pictures get their width. */
+const layoutCompared = (screen: Awaited<ReturnType<typeof renderScreen>>) => act(async () => {
+  for (const node of screen.findAll(item => typeof item.type === 'string' && item.props.testID === 'review-try-it:compare-stage')) node.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 506, height: 316 } } });
+});
 const isSelected = (screen: Awaited<ReturnType<typeof renderScreen>>, step: string) => {
   const host = screen.findHostByTestId(`review-try-it:step:${step}`);
   return host?.props['aria-current'] === true || host?.props['aria-current'] === 'true';
@@ -566,4 +600,130 @@ it('keeps Try again on a phone: behind the decision’s menu, and as the bar its
     await screen.pressByTestIdAsync('review-try-it:again');
     expect(screen.findHostByTestId('review-try-it:again-panel')).not.toBeNull();
   } finally { device.mockRestore(); }
+});
+
+it('shows the step on screen before and after the change, and keeps "after" where a step couldn’t be repeated', async () => {
+  const compare = compareWith(() => beforeAfter({ 'rename-3': 'selector_not_found' }));
+  const { screen, dispose } = await renderWithBigView(props([tester('qa', 'QA', compared())], { compare, code: { label: 'This session’s changes', commit: '9c1e4b2' } }));
+  try {
+    await screen.pressByTestIdAsync('review-try-it:compare');
+    await layoutCompared(screen);
+    // "Press Enter" is the eighth step tried: 7.5 s into the film, 2:04 into the recording.
+    await vi.waitFor(() => { expect(pictureOf(screen, 'before')).toMatch(/@7\.5$/); expect(pictureOf(screen, 'after')).toMatch(/@124$/); });
+    expect(compare.readFilm).toHaveBeenCalledExactlyOnceWith('run-1', expect.objectContaining({ blobId: 'film-blob' }), expect.anything());
+    expect(screen.getTextContent()).toContain('localhost:5174');
+    expect(screen.getTextContent()).toContain('9c1e4b2');
+    expect(screen.getTextContent()).toContain('All 1,284 transactions. Both filter chips are gone.');
+    await screen.pressByTestIdAsync('review-try-it:step:rename-3');
+    await vi.waitFor(() => expect(pictureOf(screen, 'after')).toMatch(/@70$/));
+    expect(screen.getTextContent()).toContain(t('reviewWalkthrough.detail.tryIt.compare.notFound'));
+    expect(screen.getTextContent().split(t('reviewWalkthrough.detail.tryIt.compare.notFound'))).toHaveLength(2);
+    // One film holds every step.
+    expect(compare.readFilm).toHaveBeenCalledOnce();
+    // Whoever only reads the Review looks at it and starts nothing.
+    expect(screen.findHostByTestId('review-try-it:compare-another')).toBeNull();
+  } finally { dispose(); }
+});
+
+it('offers a reader no comparison while there is none', async () => {
+  const screen = await renderScreen(<ReviewTryItReport {...props([tester('qa', 'QA', buildReviewTryItReportFixture())], { compare: compareWith(() => beforeAfter()) })} />);
+  expect(screen.findHostByTestId('review-try-it')).not.toBeNull();
+  expect(screen.findHostByTestId('review-try-it:compare')).toBeNull();
+});
+
+it('asks where the app before the change runs, keeps the question open on a refusal, and never says the private part back', async () => {
+  const start = vi.fn<NonNullable<Compare['start']>>(async () => ({ ok: false, message: 'You can only view this Review.' }));
+  const { screen, dispose } = await renderWithBigView(props([tester('qa', 'QA', buildReviewTryItReportFixture())], { compare: compareWith(() => beforeAfter({ all: 'not_run' }, 'running'), start) }));
+  const type = (value: string) => act(async () => { screen.findAll(node => node.props.testID === 'review-try-it:compare-address' && typeof node.props.onChangeText === 'function').at(-1)!.props.onChangeText(value); });
+  try {
+    await screen.pressByTestIdAsync('review-try-it:compare');
+    await type('not an address');
+    await screen.pressByTestIdAsync('review-try-it:compare-start');
+    expect(screen.getTextContent()).toContain(t('reviewWalkthrough.start.tryIt.addressInvalid'));
+    expect(start).not.toHaveBeenCalled();
+    await type('localhost:5174/transactions?key=secret');
+    await screen.pressByTestIdAsync('review-try-it:compare-start');
+    expect(start).toHaveBeenLastCalledWith('qa', 'http://localhost:5174/transactions?key=secret');
+    expect(screen.getTextContent()).toContain('You can only view this Review.');
+    start.mockResolvedValueOnce({ ok: true, link: { runId: 'run-1', baseUrl: 'http://localhost:5174/transactions' } });
+    await screen.pressByTestIdAsync('review-try-it:compare-start');
+    // It opens at once and says what goes on.
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('reviewWalkthrough.detail.tryIt.compare.repeating')));
+    expect(screen.findHostByTestId('review-try-it:compare-panel')).toBeNull();
+    expect(screen.findAll(node => Object.values(node.props ?? {}).some(value => typeof value === 'string' && value.includes('secret')))).toHaveLength(0);
+    expect(screen.findHostByTestId('review-try-it:compare-another')).toBeNull();
+  } finally { dispose(); }
+});
+
+it('follows its Run while it goes on, and offers another address once it ended', async () => {
+  const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+  let answer = beforeAfter({ all: 'not_run' }, 'running');
+  const compare = compareWith(() => answer, vi.fn());
+  const { screen, dispose } = await renderWithBigView(props([tester('qa', 'QA', compared())], { compare }));
+  const change = (runId: string) => act(async () => { publishHomeAccountChange('home', [`workflow-run:${runId}`], { changeKinds: ['automation'] }); });
+  try {
+    await screen.pressByTestIdAsync('review-try-it:compare');
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('reviewWalkthrough.detail.tryIt.compare.repeating')));
+    await change('another-run');
+    expect(compare.read).toHaveBeenCalledOnce();
+    answer = beforeAfter({ all: 'saving' });
+    await change('run-1');
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('reviewWalkthrough.detail.tryIt.compare.saving')));
+    answer = beforeAfter({ all: 'not_run' }, 'failed');
+    await change('run-1');
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('reviewWalkthrough.detail.tryIt.compare.notReached')));
+    expect(screen.findHostByTestId('review-try-it:compare-another')).not.toBeNull();
+    // Nothing more comes of it, so nothing is read again.
+    await change('run-1');
+    expect(compare.read).toHaveBeenCalledTimes(3);
+  } finally { dispose(); }
+});
+
+it('opens on Swipe on a phone, from behind the decision’s menu, with the way back to the report', async () => {
+  const phone = await import('@/utils/platform/responsive');
+  const device = vi.spyOn(phone, 'useDeviceType').mockReturnValue('phone');
+  const slot = createPagePinnedBarSlot();
+  const step = { reviewId: 'review', roundOrdinal: 1, reviewerId: 'qa', scenarioId: 'rename', stepId: 'rename-4', targetId: 'desktop', occurrence: 1, attempt: 1 };
+  const { screen, dispose } = await renderWithBigView(props([tester('qa', 'QA', compared())], { compare: compareWith(() => beforeAfter()),
+    findings: [{ rowId: 'finding', title: 'Renaming shows everything', decision: 'undecided', decidable: true, steps: [step] }] }),
+    page => <PagePinnedBarSlotContext.Provider value={slot}>{page}<PagePinnedBarHost slot={slot} testID="bar" /></PagePinnedBarSlotContext.Provider>);
+  try {
+    expect(screen.findHostByTestId('review-try-it:compare')).toBeNull();
+    await screen.pressByTestIdAsync('review-try-it:more');
+    await screen.pressByTestIdAsync('review-try-it:compare');
+    // Both pictures are there before there is something to swipe.
+    await vi.waitFor(async () => { await layoutCompared(screen); expect(screen.findAll(node => node.props?.accessibilityLabel === t('hunkReview.imageSwipe') && node.props.accessibilityRole === 'adjustable').length).toBeGreaterThan(0); });
+    await screen.pressByTestIdAsync('review-try-it:compare-back');
+    await vi.waitFor(() => expect(screen.findHostByTestId('review-try-it:before-after')).toBeNull());
+  } finally { device.mockRestore(); dispose(); }
+});
+
+it('compares where there is no recording to play, and closes back to the report', async () => {
+  const { screen, dispose } = await renderWithBigView(props([tester('qa', 'QA', compared(buildReviewTryItReportFixture({ recording: 'unavailable' })))], { compare: compareWith(() => beforeAfter()) }));
+  try {
+    await screen.pressByTestIdAsync('review-try-it:compare');
+    await layoutCompared(screen);
+    await vi.waitFor(() => expect(pictureOf(screen, 'before')).toMatch(/@7\.5$/));
+    expect(screen.getTextContent()).toContain(t('reviewWalkthrough.detail.tryIt.compare.noPicture'));
+    await screen.pressByTestIdAsync('review-try-it:big:compare');
+    await vi.waitFor(() => expect(screen.findHostByTestId('review-try-it:before-after')).toBeNull());
+  } finally { dispose(); }
+});
+
+it.each([['of a typed address', null], ['of a known commit', '4f2a91c07be1d2f3']] as const)('names the app before the change %s, and says nothing under it that nobody saw', async (_what, revision) => {
+  const read = beforeAfter();
+  const compare = compareWith(() => 'run' in read.base ? { ...read, base: { ...read.base, revision } } : read, vi.fn());
+  const { screen, dispose } = await renderWithBigView(props([tester('qa', 'QA', compared())], { compare }));
+  try {
+    await screen.pressByTestIdAsync('review-try-it:compare');
+    await layoutCompared(screen);
+    await vi.waitFor(() => expect(screen.findHostByTestId('review-try-it:compare-another')).not.toBeNull());
+    const card = screen.findByTestId('review-try-it:before-after')!.findAll(node => typeof node.type === 'string').flatMap(node => node.children).filter((child): child is string => typeof child === 'string');
+    const before = card.slice(card.indexOf(t('hunkReview.imageBefore')), card.indexOf(t('hunkReview.imageAfter')));
+    // Its title line, then its window; nothing after that.
+    expect(before.slice(0, revision ? 3 : 2)).toEqual([t('hunkReview.imageBefore'), ...(revision ? ['4f2a91c'] : []), t('reviewWalkthrough.detail.tryIt.compare.another')]);
+    expect(before).toContain('localhost:5174');
+    expect(before.join(' ')).not.toContain('All 1,284 transactions');
+    expect(screen.getTextContent()).toContain(t('reviewWalkthrough.detail.tryIt.compare.comparedWith'));
+  } finally { dispose(); }
 });

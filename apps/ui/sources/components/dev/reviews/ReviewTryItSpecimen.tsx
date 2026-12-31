@@ -7,9 +7,11 @@ import { ReviewTryItReport, type ReviewTryItReportProps } from '@/components/rev
 import { ReviewTryItShortcuts } from '@/components/reviews/tryIt/ReviewTryItShortcuts';
 import { reviewHeadFacts } from '@/components/reviews/detail/reviewGlance';
 import { countTryIt, projectTryItExpectations, testersOf, type TryItTester } from '@/components/reviews/tryIt/tryItReport';
+import { writeTryItStepRouteParam } from '@/components/reviews/tryIt/tryItStepRoute';
+import { reviewViewRoute } from '@/components/artifacts/artifactViewRoute';
 import { tryItFact } from '@/components/reviews/tryIt/tryItWords';
 import { createPagePinnedBarSlot, PagePinnedBarHost, PagePinnedBarSlotContext } from '@/components/ui/layout/PagePinnedBarSlot';
-import { buildReviewTryItReportFixture, buildReviewTryItRetriedFixture } from '@/dev/testkit/fixtures/reviewTryIt';
+import { buildReviewBeforeAfterFixture, buildReviewTryItReportFixture, buildReviewTryItRetriedFixture, REVIEW_COMPARISON_FIXTURE } from '@/dev/testkit/fixtures/reviewTryIt';
 import { NavigationTitleChromeProvider } from '@/components/ui/layout/navigationTitleChrome';
 import { Stack } from '@/components/appShell/workspace/destinationRoute';
 import { t } from '@/text';
@@ -34,6 +36,25 @@ const SCENES: Readonly<Record<string, readonly TryItTester[]>> = {
   'qa-testers': [tester('qa', 'QA', {}, 'claude'), tester('codex', 'Codex', { story: 'passed', recordingId: 'recording-2' }, 'codex')],
   'qa-testers2': [tester('qa', 'QA', {}, 'claude'), tester('codex', 'Codex', { recordingId: 'recording-2' }, 'codex')],
 };
+type Compare = NonNullable<ReviewTryItReportProps['compare']>;
+/** What the app before the change shows, in the lab's story: saved filters aren't there yet. */
+const BEFORE: Parameters<typeof buildReviewBeforeAfterFixture>[1] = { missing: { 'save-2': 'needs_saved_secret', 'save-3': 'selector_not_found', 'rename-1': 'selector_not_found', 'rename-2': 'selector_not_found',
+  'rename-3': 'timed_out', 'delete-1': 'policy_denied', 'delete-2': 'retention_limit' } };
+const compareWith = (options: Parameters<typeof buildReviewBeforeAfterFixture>[1]): Compare => ({
+  read: async () => ({ ok: true, value: buildReviewBeforeAfterFixture(SCENES['qa-failed']![0]!.report, options) }),
+  start: () => new Promise(resolve => { setTimeout(() => resolve({ ok: false, message: t('errors.pqAccountForeignMachine') }), 1200); }),
+  readFilm: async () => { throw new Error('The film is on no computer.'); } });
+const comparedReport = (scene = 'qa-failed') => SCENES[scene]!.map(item => ({ ...item, report: { ...item.report, comparison: REVIEW_COMPARISON_FIXTURE } }));
+const COMPARISONS: Readonly<Record<string, Readonly<{ compare: Compare; testers?: readonly TryItTester[] }>>> = {
+  'qa-compare': { compare: { ...compareWith({ missing: { all: 'not_run' }, state: 'running' }), start: async () => ({ ok: true, link: REVIEW_COMPARISON_FIXTURE }) } },
+  'qa-compare-refused': { compare: compareWith({}) },
+  'qa-compared': { compare: compareWith(BEFORE), testers: comparedReport() },
+  'qa-compared-commit': { compare: compareWith({ ...BEFORE, revision: '4f2a91c07be1d2f3a4b5c6d7e8f901234567890a' }), testers: comparedReport() },
+  'qa-compared-reader': { compare: { ...compareWith(BEFORE), start: null }, testers: comparedReport() },
+  'qa-compare-failed': { compare: compareWith({ missing: { all: 'not_run' }, state: 'failed' }), testers: comparedReport() },
+  // Round 2's comparison is still running; round 1 has its own.
+  'qa-compare-rounds': { compare: compareWith({ missing: { all: 'not_run' }, state: 'running' }), testers: comparedReport('qa-round2') },
+};
 const ref = (scenarioId: string, stepId: string) => ({ reviewId: 'specimen-review', roundOrdinal: 1, reviewerId: 'qa', scenarioId, stepId, targetId: 'desktop', occurrence: 1, attempt: 1 });
 /** A start here is refused after a moment, so both states can be seen. */
 const AGAIN: NonNullable<ReviewTryItReportProps['again']> = { round: 2, code: { commit: 'a5c09e2' }, starting: false,
@@ -45,13 +66,18 @@ const ROUND_CHOICES = [
   { ordinal: 1, at: ROUND_1.finishedAt, line: joinHappierFacts('9c1e4b2', tryItFact(projectTryItExpectations(testersOf(ROUND_1.outcomes))), t('reviewWalkthrough.detail.findingsCount', { count: 5 })) },
   { ordinal: 2, at: new Date(NOW).setHours(15, 2, 0, 0), line: joinHappierFacts('a5c09e2', tryItFact(projectTryItExpectations(SCENES['qa-round2']!))) },
 ];
+const LINK: NonNullable<ReviewTryItReportProps['linkTo']> = ({ address, reviewerId }) => reviewViewRoute('specimen-review', { step: writeTryItStepRouteParam({ reviewId: 'specimen-review', roundOrdinal: 1, reviewerId, ...address }) });
 const CODE = { label: 'This session’s changes', commit: '9c1e4b2' } as const;
 
 /** Dev-only: the Review page's QA tab (QA lab `report`) on the lab's Ledger story. Its recordings are on no computer. */
 export function ReviewTryItSpecimen(props: Readonly<{ scene: string }>) {
-  const testers = SCENES[props.scene] ?? SCENES['qa-failed']!;
+  const several = props.scene === 'qa-round2' || props.scene === 'qa-compare-rounds';
+  const [ordinal, setOrdinal] = React.useState(several ? 2 : 1);
+  const second = ordinal === 2;
+  const scene = several && !second ? props.scene === 'qa-round2' ? 'qa-failed' : 'qa-compared' : props.scene;
+  const comparison = COMPARISONS[scene];
+  const testers = comparison?.testers ?? SCENES[scene] ?? SCENES['qa-failed']!;
   const phone = useDeviceType() === 'phone';
-  const second = props.scene === 'qa-round2';
   const [pinnedBar] = React.useState(createPagePinnedBarSlot);
   const [tab, setTab] = React.useState<ReviewDetailTabId>('qa');
   const [decision, setDecision] = React.useState<ReviewTryItReportProps['findings'][number]['decision']>(props.scene === 'qa-failed-accepted' ? 'accept' : 'undecided');
@@ -65,11 +91,11 @@ export function ReviewTryItSpecimen(props: Readonly<{ scene: string }>) {
   const primary = decision === 'accept' ? { title: t('runPage.review.implementFixes', { count: 1 }), onPress: noop } : null;
   return <PagePinnedBarSlotContext.Provider value={phone ? pinnedBar : null}><View style={{ flex: 1 }}><NavigationTitleChromeProvider showsTitle={phone}><Stack.Screen options={{ headerShown: phone }} />
     <ReviewDetailView title="Add saved filters" primaryAction={primary} subjectIcon="chat-circle" meta={second ? META_2 : META} menu={MENU} glance={glance}
-    quality={null} rounds={NO_ROUNDS} roundChoices={second ? ROUND_CHOICES : undefined} selectedRound={second ? 2 : 1} onSelectRound={noop} submit={null} qualityReviewerCount={0}
+    quality={null} rounds={NO_ROUNDS} roundChoices={several ? ROUND_CHOICES : undefined} selectedRound={ordinal} onSelectRound={setOrdinal} submit={null} qualityReviewerCount={0}
     tabs={[{ id: 'findings' }, { id: 'qa', count: counts.failed + counts.could_not_do || null }, { id: 'changes' }, { id: 'walkthrough' }, { id: 'runs', count: 3 }, { id: 'activity' }]}
     activeTab={tab} onSelectTab={setTab} tabsTrailing={tab === 'qa' && !phone ? <ReviewTryItShortcuts testID="review-try-it:shortcuts" /> : null}>
-    {tab === 'qa' ? <ReviewTryItReport title="Add saved filters" testers={testers} findings={findings} focus={null} isActive lifetime={LIFETIME}
-      code={second ? { ...CODE, commit: 'a5c09e2' } : CODE} rounds={second ? ROUNDS : undefined} again={second ? AGAIN_3 : AGAIN} onDecide={(_id, next) => setDecision(next)} onOpenFinding={() => setTab('findings')} onClose={() => setTab('findings')} onKeepTest={noop} onKeepAll={noop} /> : null}
+    {tab === 'qa' ? <ReviewTryItReport key={ordinal} title="Add saved filters" testers={testers} findings={findings} focus={null} isActive lifetime={LIFETIME}
+      code={second ? { ...CODE, commit: 'a5c09e2' } : CODE} rounds={second ? ROUNDS : undefined} again={several ? AGAIN_3 : AGAIN} compare={comparison?.compare} linkTo={LINK} onDecide={(_id, next) => setDecision(next)} onOpenFinding={() => setTab('findings')} onClose={() => setTab('findings')} onKeepTest={noop} onKeepAll={noop} /> : null}
   </ReviewDetailView></NavigationTitleChromeProvider>
     {phone ? <PagePinnedBarHost slot={pinnedBar} testID="review-detail:pinned-bar" /> : null}
   </View></PagePinnedBarSlotContext.Provider>;

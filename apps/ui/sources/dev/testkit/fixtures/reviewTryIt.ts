@@ -1,3 +1,4 @@
+import type { ReviewBeforeAfterReadV1 } from '@happier-dev/protocol/reviews/reviewBeforeAfterV1';
 import type { ReviewTryItReportV1, ReviewTryItStepResultV1, ReviewTryItVerdictV1 } from '@happier-dev/protocol/reviews/reviewTryItV1';
 
 /** `from`: when the step began, where it isn't right before its result. */
@@ -89,4 +90,25 @@ export function buildReviewTryItRetriedFixture(options: Readonly<{ reviewId?: st
   const kept = first.steps.filter(step => step.scenarioId !== 'rename').map(step => ({ ...step, carriedFrom: { reviewId, roundOrdinal: 1, reviewerId,
     scenarioId: step.scenarioId, stepId: step.stepId, targetId: step.targetId, occurrence: step.occurrence, attempt: step.attempt } }));
   return { ...again, steps: [...kept, ...again.steps.filter(step => step.scenarioId === 'rename')], recordings: [...again.recordings, ...first.recordings] };
+}
+
+type Missing = Extract<ReviewBeforeAfterReadV1['steps'][number]['before'], { kind: 'unavailable' }>['reason'];
+export const REVIEW_COMPARISON_FIXTURE = { runId: 'run-1', baseUrl: 'http://localhost:5174/transactions' } as const;
+
+/** The same steps repeated on the app before the change: each step's moment in the one film, or why it has none. */
+export function buildReviewBeforeAfterFixture(report: ReviewTryItReportV1, options: Readonly<{
+  /** Reasons by step; `all` stands for every other one. */
+  missing?: Readonly<Record<string, Missing>>;
+  state?: Extract<ReviewBeforeAfterReadV1['base'], { run: unknown }>['run']['state'];
+  /** What ran there, where it is known. */
+  revision?: string;
+}> = {}): ReviewBeforeAfterReadV1 {
+  const { missing = {}, revision = null, state = 'succeeded' } = options;
+  return { base: { url: REVIEW_COMPARISON_FIXTURE.baseUrl, revision, run: { id: REVIEW_COMPARISON_FIXTURE.runId, state } },
+    steps: report.steps.map(({ scenarioId, stepId, targetId, occurrence, attempt }, index) => {
+      const reason = missing[stepId] ?? missing.all;
+      return { address: { scenarioId, stepId, targetId, occurrence, attempt }, after: { kind: 'unavailable', reason: 'capture_unavailable' },
+        before: reason ? { kind: 'unavailable', reason } : { kind: 'workflow_film', invocationId: 'invocation-1',
+          download: { blobId: 'film-blob', mime: 'video/webm', sizeBytes: 16, sha256: 'a'.repeat(64) } as never, startMs: index * 1000, atMs: index * 1000 + 500 } };
+    }) };
 }

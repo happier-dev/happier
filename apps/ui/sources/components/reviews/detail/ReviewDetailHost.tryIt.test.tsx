@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { act } from 'react-test-renderer';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { ReviewTryItStepRefV1 } from '@happier-dev/protocol/reviews/reviewTryItV1';
 
@@ -8,6 +9,7 @@ import { createSessionFilesViewFixture, installSessionFilesViewBoundaries, prepa
 import { buildReviewCommentFixture, storePlainReviewCommentFixture } from '@/dev/testkit/fixtures/reviewComments';
 import { buildReviewTryItReportFixture } from '@/dev/testkit/fixtures/reviewTryIt';
 import { createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { installBrowserClipboardBoundary } from '@/dev/testkit/harness/browserClipboardBoundary';
 
 let width = 1440;
 installSessionFilesViewBoundaries({ platformOS: 'web', reactNativeOverrides: {
@@ -18,6 +20,7 @@ await import('../tryIt/ReviewTryItReport');
 await import('@/components/reviews/finding/ReviewFindingBody');
 const { router } = await import('expo-router');
 const { Modal } = await import('@/modal');
+const { readTryItStepRouteParam } = await import('../tryIt/tryItStepRoute');
 
 let fixture: Awaited<ReturnType<typeof createSessionFilesViewFixture>> | undefined;
 afterEach(async () => { await standardCleanup(); await fixture?.dispose(); fixture = undefined; width = 1440; vi.mocked(router.push).mockClear(); vi.mocked(router.setParams).mockClear(); });
@@ -117,4 +120,65 @@ it.each([['the owner', undefined, true], ['a reader', 'view', false]] as const)(
     if (offered) await vi.waitFor(() => expect(screen.findHostByTestId('review-try-it:again')).not.toBeNull());
     else expect(screen.findHostByTestId('review-try-it:again')).toBeNull();
   } finally { await screen.unmount(); }
+});
+
+/** The comparison's window stands over the page. */
+function showBigView(page: React.ReactElement) {
+  type Big = { component: React.ComponentType<Record<string, unknown>>; props: Record<string, unknown> };
+  let big: Big | null = null;
+  let redraw = () => {};
+  const show = vi.spyOn(Modal, 'show').mockImplementation(config => { big = config as unknown as Big; redraw(); return 'big'; });
+  const hide = vi.spyOn(Modal, 'hide').mockImplementation(() => { big = null; redraw(); });
+  function Page() {
+    const [, draw] = React.useReducer((count: number) => count + 1, 0);
+    redraw = draw;
+    return <>{page}{big ? <big.component {...big.props} onClose={() => {}} /> : null}</>;
+  }
+  return { page: <Page />, isOpen: () => big !== null, dispose: () => { show.mockRestore(); hide.mockRestore(); } };
+}
+
+it('compares the opened round, and shows each round its own comparison', async () => {
+  const reviewId = 'qa-compare-rounds';
+  const link = (round: number) => ({ runId: `22222222-2222-4222-8222-22222222222${round}`, baseUrl: `http://localhost:517${round}/` });
+  fixture = await createSessionFilesViewFixture({ serverUrl: `https://${reviewId}.test`, request: async url =>
+    new URL(String(url)).pathname === '/v1/reviews/comments' ? Response.json({ items: [], cursor: null }) : Response.json({}, { status: 404 }) });
+  const artifact: DecryptedArtifact = { id: reviewId, sourceServerId: fixture.scope.serverId, title: 'Add saved filters', isDecrypted: true,
+    header: { kind: 'review.v1', v: 1, reviewId, title: 'Add saved filters' },
+    // Round 3 has none yet.
+    body: JSON.stringify({ v: 1, rounds: [1, 2, 3].map(ordinal => ({ ordinal, state: 'completed', startedAt: ordinal, finishedAt: ordinal + 1, reviewerIds: ['qa'], reviewerDisplayNames: { qa: 'QA' }, runs: [],
+      reviewerOutcomes: [{ reviewerId: 'qa', outcome: 'completed', tryIt: { ...buildReviewTryItReportFixture({ recording: 'unavailable' }), ...(ordinal < 3 ? { comparison: link(ordinal) } : {}) } }] })) }),
+    ownerAccountId: 'alice', access: 'owner', storageMode: 'plain', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
+  fixture.artifacts.replaceStoredRow(createPlainArtifactHttpFixture(artifact, 'alice'));
+  const big = showBigView(<ReviewDetailHost artifact={artifact} bodyState="ready" onRetry={() => {}} />);
+  const screen = await fixture.render(big.page);
+  const { ReviewDetailView } = await import('./ReviewDetailView');
+  const openRound = (ordinal: number) => act(async () => screen.findByType(ReviewDetailView).props.onSelectRound(ordinal));
+  try {
+    await vi.waitFor(() => expect(screen.findHostByTestId('review-detail:tab:qa')).not.toBeNull());
+    await screen.pressByTestIdAsync('review-detail:tab:qa');
+    // The newest round's code stands on no known computer and nothing was compared, so there is nothing to offer.
+    await vi.waitFor(() => expect(screen.findHostByTestId('review-try-it:lead')).not.toBeNull());
+    expect(screen.findHostByTestId('review-try-it:compare')).toBeNull();
+    for (const [round, other] of [[2, 1], [1, 2]] as const) {
+      await openRound(round);
+      await vi.waitFor(() => expect(screen.findHostByTestId('review-try-it:compare')).not.toBeNull());
+      await screen.pressByTestIdAsync('review-try-it:compare');
+      await vi.waitFor(() => expect(screen.getTextContent()).toContain(`localhost:517${round}`));
+      expect(screen.getTextContent()).not.toContain(`localhost:517${other}`);
+    }
+    // The link names the step on screen in the opened round.
+    const copied: string[] = [];
+    installBrowserClipboardBoundary(async text => { copied.push(text); });
+    await screen.pressByTestIdAsync('review-try-it:big:copy-link');
+    await vi.waitFor(() => expect(copied).toHaveLength(1));
+    const url = new URL(copied[0]!, 'https://app.test');
+    expect(url.pathname).toBe(`/reviews/${reviewId}`);
+    expect(url.searchParams.get('roundOrdinal')).toBe('1');
+    const step = readTryItStepRouteParam(url.searchParams.get('step') ?? undefined, reviewId)!;
+    expect(step).toMatchObject({ roundOrdinal: 1, reviewerId: 'qa', scenarioId: 'rename' });
+    expect(screen.findHostByTestId(`review-try-it:step:${step.stepId}`)).not.toBeNull();
+    await openRound(3);
+    expect(big.isOpen()).toBe(false);
+    expect(screen.findHostByTestId('review-try-it:compare')).toBeNull();
+  } finally { await screen.unmount(); big.dispose(); }
 });
