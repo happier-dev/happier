@@ -87,7 +87,7 @@ export const CheckLooksChart = React.memo(function CheckLooksChart(props: CurveP
     const ahead = Math.max(1, Math.round(points.length * AHEAD_SHARE));
     const axisTicks = React.useMemo(() => {
         const kind = daily || points.at(-1)!.periodStart - points[0]!.periodStart >= DAY_MS ? 'since' : 'hourTick';
-        return readCurveMarks(points.map(({ periodStart }) => periodStart), daily, Math.ceil((points.length + ahead) * (phone ? 0.26 : 0.13)))
+        return readCurveMarks(points.map(({ periodStart }) => periodStart), daily, Math.ceil((points.length + ahead) * (phone ? 0.34 : 0.13)))
             .map(bucket => ({ bucket, label: formatCheckPeriod(points[bucket]!.periodStart, daily, kind) }));
     }, [ahead, daily, phone, points]);
     const renderOverlay = React.useCallback((plot: Plot) => <LooksOverlay testID={testID} plot={plot} curve={curve} told={told} />, [curve, testID, told]);

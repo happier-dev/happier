@@ -33,7 +33,7 @@ const history = new Map([['orders', [reading('good', 1, 60), reading('told', 2, 
 function keep(lifecycle: 'running' | 'completed' | 'skipped', contentRevision: string) {
     const index = createWorkflowInvocationIndexFixture({ id: 'look', runId: 'told', lifecycle, contentRevision });
     act(() => getStorage().getState().applyWorkflowRunInvocationPage({ scope, runId: 'told', invocations: [index], parentRevision: Number(contentRevision), nextCursor: null, mode: 'delta',
-        invocationDetails: [{ index, parentRevision: Number(contentRevision), progress: { kind: 'happier.workflow-progress.v1', blockKind: 'step', attempt: '0',
+        invocationDetails: [{ index, parentRevision: Number(contentRevision), progress: { kind: 'happier.workflow-progress.v1', blockKind: 'step', attempt: '0', logicalInvocationRecordId: 'look',
             invocationPath: { blockId: 'investigate', scope: [] } } }] }));
 }
 

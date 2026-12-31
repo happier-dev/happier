@@ -1,10 +1,13 @@
 import * as React from 'react';
 import { View } from 'react-native';
 
+import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
+import { WorkflowTriggerSetV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
+
 import { CheckDiscussionGroup } from '@/components/workflows/checks/CheckDiscussionRows';
 import { ASKED_FIELDS } from '@/components/workflows/checks/discussionCheck';
 import { DiscussionCheckForm, type AskedQuestionsRead, type DiscussionCheckSheetProps } from '@/components/workflows/checks/DiscussionCheckSheet';
-import { defaultCheckSchedule } from '@/components/workflows/checks/viewCheck';
+import { buildDiscussionListCheckWrite, defaultCheckSchedule, type CheckDraftValue, type DiscussionListCheckSource } from '@/components/workflows/checks/viewCheck';
 import { VIEW_CHECK_SHEET } from '@/components/workflows/checks/ViewCheckSheet';
 import { Modal } from '@/modal';
 import { useFlowSheetGutterPx } from '@/modal/components/card/ModalCardFrame';

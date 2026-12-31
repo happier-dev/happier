@@ -5,7 +5,7 @@ import { findWorkflowBlock, setWorkflowStepTimeout } from '@happier-dev/protocol
 import { WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 
 import { WorkflowBlockListEditor } from '@/components/workflows/editor/WorkflowBlockListEditor';
-import { createWorkflowEditorReadable, useWorkflowEditorSelector } from '@/components/workflows/editor/workflowEditorDraftStore';
+import { createWorkflowEditorReadable, useWorkflowEditorSelector, type WorkflowEditorDraftStore } from '@/components/workflows/editor/workflowEditorDraftStore';
 import { WorkflowDocumentGridContext } from '@/components/workflows/editor/workflowEditorStyles';
 import { useWorkflowEditorComposerCustody } from '@/components/workflows/editor/useWorkflowEditorComposerCustody';
 import { useWorkflowCardModal } from '@/components/workflows/run/useWorkflowCardModal';
@@ -48,7 +48,7 @@ export function CheckLookAgent(props: Readonly<{
         // A limit that isn't typed yet changes nothing about what the Agent is told.
         const check = props.home ? null : buildViewCheckWrite(props.source, { ...props.value, limit: props.value.limit ?? 0, care: AT_ONCE }, machineId);
         return createWorkflowEditorReadable(buildWorkflowEditorDraftFromDefinition({ draftId: randomUUID(), name: '',
-            definition: check?.ready ? check.write.target.definition : { version: 1, blocks: props.value.investigation ? [props.value.investigation.step] : [] } }));
+            definition: check?.ready ? check.write.target.definition : { version: 1, inputs: [], defaults: {}, blocks: props.value.investigation ? [props.value.investigation.step] : [] } }));
     });
     const change = React.useCallback((next: WorkflowEditorDraft) => {
         store.set(next);
@@ -92,7 +92,7 @@ export function CheckLookAgent(props: Readonly<{
 }
 
 /** What else can be said about a step nothing follows: how often it tries again, and how long it may take. */
-function CheckLookOptions(props: CustomModalInjectedProps & Readonly<{ store: ReturnType<typeof createWorkflowEditorReadable>; stepId: string; onChange: (next: WorkflowEditorDraft) => void }>) {
+function CheckLookOptions(props: CustomModalInjectedProps & Readonly<{ store: WorkflowEditorDraftStore; stepId: string; onChange: (next: WorkflowEditorDraft) => void }>) {
     const { store, stepId, onChange } = props;
     const draft = useWorkflowEditorSelector(store, wholeDraft);
     const step = findWorkflowBlock(draft, stepId);

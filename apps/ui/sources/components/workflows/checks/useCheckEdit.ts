@@ -36,7 +36,7 @@ export function createCheckLookStep(name: string, home = false): CheckLookStep {
     const { document, input } = home ? { document: { text: t('viewChecks.lookPromptHome', { name }), references: [] }, input: [] }
         : buildCheckMessage(value => t('viewChecks.lookPrompt', { name, value }), t('viewChecks.value'));
     return { kind: 'step', id: CHECK_LOOK_STEP_ID, execution: { permissionMode: 'read-only' },
-        document: { ...document, references: [...document.references], attachments: [] }, input: [...input], result: { kind: 'text' } };
+        document: { ...document, references: [...document.references], attachments: [] }, input: input.filter(value => value.kind !== 'origin_session_id'), result: { kind: 'text' } };
 }
 
 /** A check's message as it arrives, with the number it was about; its usual words unless somebody wrote others. */

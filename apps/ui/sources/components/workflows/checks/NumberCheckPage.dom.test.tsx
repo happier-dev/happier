@@ -212,7 +212,7 @@ it('shows retained outcomes and times without revealing an authored limit in its
     const page = await renderPage(<NumberCheckDetail row={row!}
         looks={{ loaded: true, complete: true, reading: false, failed: false, read: async () => {} }}
         record={null} change={null} sealed={false} viewTitle={null} looker={null}
-        channelOptions={null} onOpenView={null} onOpenWorkflow={() => {}} nowMs={nowMs} />);
+        channelOptions={null} onOpenView={null} onOpenLook={() => {}} onOpenWorkflow={() => {}} nowMs={nowMs} />);
 
     const latest = page.text(`number-check.result.${latestAt}`);
     expect(latest).toContain('Past the limit');

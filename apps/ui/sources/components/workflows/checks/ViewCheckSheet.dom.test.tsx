@@ -322,6 +322,11 @@ it('shows the notice as it arrives, and names where it goes as chosen under Send
     await act(async () => states.render(<ViewCheckSpecimen scene="home-sealed" name="Orders" />));
     await app.until(() => app.find('view-check.message')?.textContent?.includes('Your alert was reached'));
     expect(app.find('view-check.message.curve')).toBeNull();
+    // An Agent that looks into a check of the Home has its own card there, too, encrypted or not.
+    for (const scene of ['home-look', 'home-look-sealed']) {
+        await act(async () => states.render(<ViewCheckSpecimen scene={scene} name="Orders" />));
+        await app.until(() => app.find('view-check-look') && app.text().includes('in the same entry') === !scene.endsWith('sealed'));
+    }
     // The Home tells the phone and the Inbox itself, and a saved check of its has no other place.
     await act(async () => states.render(<ViewCheckSpecimen scene="home-saved" name="Orders" />));
     // The window before this one also offers other places; it has to be closed first.
