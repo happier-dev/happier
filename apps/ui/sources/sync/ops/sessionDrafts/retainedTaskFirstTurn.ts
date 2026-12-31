@@ -1,5 +1,5 @@
 import { isDeferredApprovalResult } from '@happier-dev/protocol/actions/executor/resultProjection';
-import { HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1 } from '@happier-dev/protocol/runtime/input/structuredInputV1';
+import { HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1, type HappierStructuredInputV1 } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 
 import { buildLocalOutboundPendingUserMessage } from '@/sync/domains/messages/outgoingUserMessage';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -29,7 +29,8 @@ export function projectRetainedTaskFirstTurn(snapshot: SessionComposerDraftSnaps
             localId, text, authorScope: scope, createdAt: snapshot.createdAt, sendState: 'failed', pendingLaunch,
             rawRecord: {
                 role: 'user', content: { type: 'text', text },
-                ...(structuredInput ? { meta: { [HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1]: structuredInput } } : {}),
+                // Shown only on this device until it is sent: its files are still the composer's own drafts.
+                ...(structuredInput ? { meta: { [HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1]: structuredInput as HappierStructuredInputV1 } } : {}),
             },
         }),
         localId, pendingLaunch,
