@@ -5611,7 +5611,7 @@ function deferActionPort<T>(create: () => T): () => T {
       context.signal?.throwIfAborted();
       return { ...defaults.context,
         ...(member && 'settings' in member ? { memberDefaults: { ...defaults.context.memberDefaults, settings: member.settings } } : {}),
-        ...(member && 'failure' in member ? { readFailures: { ...defaults.context.readFailures, member: member.failure } } : {}) };
+        ...(member && 'failure' in member ? { readFailures: { ...defaults.context.readFailures, member: ActionExecuteFailureSchema.parse(member.failure) } } : {}) };
     },
     get projectSourcesMoveToTeam() { return readProjectSourceTeamMove()?.projectSourcesMoveToTeam; },
     get deploymentAction() { return readDeploymentActionDeps?.()?.deploymentAction; },
