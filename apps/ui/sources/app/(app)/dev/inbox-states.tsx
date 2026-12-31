@@ -8,6 +8,6 @@ import { SeparateUsersProblemSpecimen, isSeparateUsersProblem } from '@/componen
 export default function InboxStatesDevScreen() {
     const params = useLocalSearchParams<{ scene?: string; detail?: string }>();
     if (isSeparateUsersProblem(params.scene)) return <SeparateUsersProblemSpecimen state={params.scene} />;
-    const scene = (['failed', 'signIn', 'signInBusy', 'signInFailed', 'managedComputer', 'number', 'numberBack', 'way', 'questions', 'questionsOldest', 'helperQuestions', 'helperQuestionsOverview', 'machineCause', 'machineCauseRepaired', 'accountCause', 'accountCauseSignedIn'] as const).find(name => name === params.scene) ?? 'mentions';
+    const scene = (['failed', 'signIn', 'signInBusy', 'signInFailed', 'managedComputer', 'number', 'numberBack', 'numberSealed', 'way', 'questions', 'questionsOldest', 'helperQuestions', 'helperQuestionsOverview', 'machineCause', 'machineCauseRepaired', 'accountCause', 'accountCauseSignedIn'] as const).find(name => name === params.scene) ?? 'mentions';
     return <InboxStatesSpecimen scene={scene} detail={params.detail === '1'} />;
 }

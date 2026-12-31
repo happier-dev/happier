@@ -35,7 +35,7 @@ import { createMachineCauseFixture, useMachineCauseNames } from './machineCauseF
  * the same rows while a followed Run could not be read (`?scene=failed`: the stale line with its one Retry).
  * Fixture facts only; nothing is read, opened or retried.
  */
-export type InboxStatesSpecimenScene = 'mentions' | 'failed' | 'signIn' | 'signInBusy' | 'signInFailed' | 'managedComputer' | 'number' | 'numberBack' | 'way' | 'failedStep' | 'questions' | 'questionsOldest' | 'helperQuestions' | 'helperQuestionsOverview' | 'machineCause' | 'machineCauseRepaired' | 'accountCause' | 'accountCauseSignedIn';
+export type InboxStatesSpecimenScene = 'mentions' | 'failed' | 'signIn' | 'signInBusy' | 'signInFailed' | 'managedComputer' | 'number' | 'numberBack' | 'numberSealed' | 'way' | 'failedStep' | 'questions' | 'questionsOldest' | 'helperQuestions' | 'helperQuestionsOverview' | 'machineCause' | 'machineCauseRepaired' | 'accountCause' | 'accountCauseSignedIn';
 const SIGN_IN_SCENES: readonly InboxStatesSpecimenScene[] = ['signIn', 'signInBusy', 'signInFailed'];
 
 const SERVER = 'specimen-home';
@@ -135,6 +135,15 @@ export const INBOX_SPECIMEN_BASKETS_CHECK = AutomationTriggerReferenceV1Schema.p
 const FELL = [62, 61, 63, 60, 62, 61, 58, 60, 62, 62, 63, 41];
 const DAY = 86_400_000;
 
+/** What the Home tells an encrypted Account: it can't read the number, its limit or what the View is called. */
+function sealedNumberNotice(now: number, scope: ServerAccountScope | null) {
+  const source = { kind: 'host', topic: 'notify_me', actionRequestId: 'specimen-sealed', open: { kind: 'data_view', artifactId: 'view-specimen-sealed', revision: 1 } } as const;
+  const artifact = createAccountNoticeArtifactFixture({ id: 'specimen-sealed', createdAt: now - 16 * MINUTE, sourceServerId: scope?.serverId ?? SERVER,
+    ...(scope ? { ownerAccountId: scope.accountId } : {}), header: { title: 'Your alert was reached', source, page: undefined, type: 'blocked' },
+    body: JSON.stringify(AccountNoticeArtifactBodyV1Schema.parse({ v: 1, source, type: 'blocked', resolved: false })) });
+  return { artifact, header: artifact.header };
+}
+
 /** Notices of numbers as the Home stores them: two that crossed need the person, one that is back is an update. */
 function numberNotices(now: number, scope: ServerAccountScope | null) {
   const today = Math.floor(now / DAY) * DAY;
@@ -212,7 +221,7 @@ function buildModel(scene: InboxStatesSpecimenScene, scope: ServerAccountScope |
       accountServerId: SERVER, notices: [], sessionsById: source.sessionsById,
     }));
   }
-  const numbers = scene === 'number' || scene === 'numberBack' ? numberNotices(now, scope) : scene === 'way' ? [createWayNoticeFixture(now, scope)] : [];
+  const numbers = scene === 'number' || scene === 'numberBack' ? numberNotices(now, scope) : scene === 'numberSealed' ? [sealedNumberNotice(now, scope)] : scene === 'way' ? [createWayNoticeFixture(now, scope)] : [];
   if (numbers.length > 0) {
     items.splice(0, items.length, ...buildInboxItems({ sessionPresentation, workGroups: [], workflowServerId: null,
       accountServerId: scope?.serverId ?? SERVER, notices: numbers }));
@@ -330,7 +339,7 @@ export function InboxStatesSpecimen(
   useMachineCauseNames(machineCause);
   const helpers = props.scene === 'helperQuestions' || props.scene === 'helperQuestionsOverview';
   const helpersNamed = useHelperQuestionRuns(helpers);
-  const needsYou = props.scene === 'number' || props.scene === 'way' || props.scene === 'questions' || props.scene === 'questionsOldest' || SIGN_IN_SCENES.includes(props.scene);
+  const needsYou = props.scene === 'number' || props.scene === 'numberSealed' || props.scene === 'way' || props.scene === 'questions' || props.scene === 'questionsOldest' || SIGN_IN_SCENES.includes(props.scene);
   if (props.detail && model.sharedCauses[0]) return <InboxCauseDetail cause={model.sharedCauses[0]} />;
   if (helpers && !helpersNamed) return null;
   // The same rows as a Project's Overview draws them, each on its own card.

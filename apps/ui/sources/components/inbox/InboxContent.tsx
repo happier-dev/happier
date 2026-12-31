@@ -35,6 +35,7 @@ import { AccountNoticeRecoveryChoices } from '@/components/inbox/cards/AccountNo
 import { readAccountNoticeMetricCurve, type AccountNoticeArtifact } from '@/sync/domains/artifacts/usageNoticeArtifacts';
 import { MachineVitalsNoticeInboxRow, readMachineVitalsNotice } from '@/components/inbox/cards/MachineVitalsNoticeInboxRow';
 import { InboxReadySessionRow } from '@/components/inbox/InboxReadySessionRow';
+import { useArtifactTitleProjections } from '@/components/artifacts/useArtifactTitleProjections';
 import { InboxNumberCard, InboxNumberMark, InboxNumberNotice, readNumberNoticeSource } from '@/components/inbox/cards/InboxNumberNotice';
 import { WayToHelpNotice } from '@/components/sessions/ways/WayToHelpNotice';
 import { readWayToHelp, wayQuestion } from '@/components/sessions/ways/wayToHelp';
@@ -161,6 +162,7 @@ const InboxFaceMark = React.memo(function InboxFaceMark({ avatar }: Readonly<{ a
  * anatomy as every other Inbox row (lab P4: one row for everything), opening the item's own page.
  */
 const NO_SESSION_ADDRESSES: readonly SessionAddress[] = Object.freeze([]);
+const NO_VIEWS: readonly string[] = Object.freeze([]);
 
 const InboxItemRow = React.memo(function InboxItemRow(props: Readonly<{
     item: InboxItem; selected: boolean; narrow: boolean; showDivider?: boolean;
@@ -194,7 +196,7 @@ const InboxItemRow = React.memo(function InboxItemRow(props: Readonly<{
     const way = React.useMemo(() => noticeEntry ? readWayToHelp(noticeEntry.header) : null, [noticeEntry]);
     // On the page the card below says why; the row only asks.
     const asWayCard = props.page && way !== null;
-    const fact = asWayCard ? null : (asked ? asked.line || asked.questions[0]?.question : way ? formatWorkSuggestionCopy(way).whyNow : item.excerpt)
+    const said = asWayCard ? null : (asked ? asked.line || asked.questions[0]?.question : way ? formatWorkSuggestionCopy(way).whyNow : item.excerpt)
         ?? (item.source.kind === 'discussion'
             ? t(item.type === 'mention' ? 'inbox.work.rows.mentionedYou' : 'inbox.work.rows.newMessage')
             : item.context);
@@ -214,8 +216,13 @@ const InboxItemRow = React.memo(function InboxItemRow(props: Readonly<{
     }, [dismissNotice, item]);
     // Where it comes from leads the line, unless the title already says it.
     const source = item.sourceLabel ?? (item.source.displayName && item.source.displayName !== item.title ? item.source.displayName : null);
-    const numberNotice = props.page ? readNumberNoticeSource(noticeEntry?.header) : null;
-    const numberScope = useActiveServerAccountScope(item.source.serverId, numberNotice !== null);
+    const viewNotice = readNumberNoticeSource(noticeEntry?.header);
+    const numberNotice = props.page ? viewNotice : null;
+    const numberScope = useActiveServerAccountScope(item.source.serverId, viewNotice !== null);
+    // The Home can't name an encrypted Account's View in what it writes; this device can, so two alerts can be told apart.
+    const unnamedView = !said && viewNotice?.open?.kind === 'data_view' ? viewNotice.open.artifactId : undefined;
+    const [viewTitle] = useArtifactTitleProjections(numberScope, unnamedView === undefined ? NO_VIEWS : [unnamedView]);
+    const fact = said ?? viewTitle;
     const curve = React.useMemo(() => numberNotice !== null && noticeEntry
         ? readAccountNoticeMetricCurve(noticeEntry.artifact, numberScope?.accountId) : undefined, [noticeEntry, numberScope?.accountId, numberNotice]);
     // On the page these two stand on their own card, with their answers under the row.

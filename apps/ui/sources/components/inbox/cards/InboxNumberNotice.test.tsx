@@ -155,6 +155,16 @@ it('draws a number that is back within its limit under Updates', async () => {
   expect(has('open')).toBe(true);
 }, 60_000);
 
+it('names the View of a notice its Home could not name', async () => {
+  await home();
+  getStorage().getState().applyArtifacts([{ id: 'view-specimen-sealed', header: { title: 'Paid orders' }, title: 'Paid orders',
+    headerVersion: 1, seq: 1, createdAt: 1, updatedAt: 1, isDecrypted: true }]);
+  const screen = await renderScreen(<ListPresentationProvider value="page"><InboxStatesSpecimen scene="numberSealed" /></ListPresentationProvider>);
+  disposals.push(() => screen.unmount());
+  await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Your alert was reached'));
+  expect(screen.getTextContent()).toContain('Paid orders');
+}, 60_000);
+
 it('asks an Agent why with what the notice says, once', async () => {
   await home();
   const screen = await renderScreen(<ListPresentationProvider value="page"><InboxStatesSpecimen scene="number" /></ListPresentationProvider>);
