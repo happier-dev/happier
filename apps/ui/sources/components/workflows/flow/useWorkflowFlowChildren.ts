@@ -132,7 +132,7 @@ export function useWorkflowFlowChildren(
             }
         }, (error: unknown) => {
             if (isCurrent()) setRead({ referenceKey, scopeKey, children: previousChildren ?? EMPTY_CHILDREN,
-                problem: { ...resolveWorkflowProblemPresentation(error), ...(repositoryFailure?.error === error
+                problem: { ...resolveWorkflowProblemPresentation(error), ...(repositoryFailure !== null && repositoryFailure.error === error
                     ? { message: describeRepositoryWorkflowReadFailure(error, repositoryFailure.workflow, null) } : {}) },
                 ...(error instanceof WorkflowFlowChildUnreadableError ? { unreadable: error } : {}), isCurrent: isScopeCurrent });
         });
