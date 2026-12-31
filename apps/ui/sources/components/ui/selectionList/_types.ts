@@ -451,6 +451,8 @@ export type SelectionListProps = Readonly<{
      * command-bar list groups its sections by type and rhythm alone.
      */
     roster?: boolean;
+    /** The untitled section parted from the choices before it by one hairline: the list's own operation. */
+    partedSectionId?: string;
     /**
      * Filters that narrow what the list shows (machine, Agent, source, Home). Each renders as one
      * compact chip beside the search field — or on its own row beneath it when the list is too

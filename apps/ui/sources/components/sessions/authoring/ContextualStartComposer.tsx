@@ -687,6 +687,7 @@ export function ContextualStartComposerBody({ model, whoLabel, whoHint, question
                     selection={listSelection}
                     onSelect={() => undefined}
                     listAccessibilityLabel={whoLabel ?? t('agentStart.chips.engineTitle')}
+                    partedSectionId={overview ? 'who:commands' : undefined}
                     optionsHostInlineControls selectionMark={single ? 'none' : 'trailingCheckbox'} surface="none" disableTransitions
                     optionPresentation={grid ? 'tile' : 'row'} columns={grid ? SELECTION_LIST_TILE_COLUMNS : undefined} inputPlacement="field"
                 />

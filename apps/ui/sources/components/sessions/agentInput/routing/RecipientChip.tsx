@@ -7,6 +7,7 @@ import type { AgentInputExtraActionChipRenderContext } from '@/components/sessio
 import type { SessionParticipantTarget } from '@/sync/domains/session/participants/participantTargets';
 import { AgentInputSelectionListPopover } from '@/components/sessions/agentInput/components/AgentInputSelectionListPopover';
 import type { SelectionListStep } from '@/components/ui/selectionList';
+import { useSurfaceStateSize } from '@/components/ui/surfaces/surfaceStateSize';
 import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -89,6 +90,8 @@ const MultiRecipientChip = React.memo(function MultiRecipientChip(props: MultiRe
     const label = resolveRecipientMultiSelectLabel(multi);
     const facts = [multi.summaryAudience, multi.summaryDetail].filter(fact => fact !== undefined && fact !== '');
     const accessibilityLabel = [label, ...facts].join(' · ');
+    // A phone's one line keeps the last fact, who answers (lab story 11); the label still says both.
+    const shownFacts = useSurfaceStateSize() === 'phone' ? facts.slice(-1) : facts;
     const selection = React.useMemo(() => ({ kind: 'multiple' as const, selectedIds: new Set(multi.checkedIds ?? multi.selectedIds) }), [multi.checkedIds, multi.selectedIds]);
     const rootStep = React.useMemo(() => buildRecipientMultiSelectRootStep(multi), [multi]);
     return (
@@ -110,8 +113,8 @@ const MultiRecipientChip = React.memo(function MultiRecipientChip(props: MultiRe
                         {props.ctx.showLabel ? (
                             <Text numberOfLines={multi.summaryWraps ? undefined : 1} style={[props.ctx.textStyle, stylesheet.label, { color: theme.colors.text.primary }]}>
                                 {label}
-                                {facts.length > 0 ? (
-                                    <Text style={{ color: theme.colors.text.tertiary }}>{` · ${facts.join(' · ')}`}</Text>
+                                {shownFacts.length > 0 ? (
+                                    <Text style={{ color: theme.colors.text.tertiary }}>{` · ${shownFacts.join(' · ')}`}</Text>
                                 ) : null}
                             </Text>
                         ) : null}

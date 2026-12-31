@@ -230,7 +230,7 @@ export function useDiscussionRecipientSelection(input: Readonly<{
             if (saved.length > 0) return { checkedIds: saved.map(discussionRecipientKey).filter(id => id !== viewerId), ...nameRecipients(saved.map(labelRecipient)) };
             if (choice?.unresolved) return pending(choice.unresolved);
             if (inherited && inheritedId) return { ...everyone, checkedIds: [inheritedId],
-                summaryDetail: t('session.collaboration.discussion.controls.asks', { name: labelRecipient(inherited) }) };
+                summaryDetail: t('session.collaboration.discussion.controls.answers', { name: labelRecipient(inherited) }) };
             // The default waits for whoever invited it, so this message asks nobody; it says so before it is sent.
             if (waitingDefault?.kind === 'awaitingInviter') return { checkedIds: [RECIPIENT_NOBODY_ID], summaryDetail: describeWaitingDefault(waitingDefault), summaryWraps: true as const };
             return answers.answers ? { ...everyone, checkedIds: [RECIPIENT_NOBODY_ID] } : everyone;

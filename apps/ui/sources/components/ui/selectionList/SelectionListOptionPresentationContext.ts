@@ -64,5 +64,10 @@ export const SelectionListMenuTitleOneLineContext = React.createContext(false);
  * edge. Off by default: a command-bar list groups by type and rhythm (R13) and its trailing facts end at the edge.
  */
 export const SelectionListRosterContext = React.createContext(false);
+/**
+ * The one untitled section that opens with the menu's group separator in a list of any presentation: a picker's own
+ * operation after its choices (lab story 11, Add an agent). A menu parts every such section by itself.
+ */
+export const SelectionListPartedSectionContext = React.createContext<string | null>(null);
 /** The selected check's slot: its glyph and the gap before it (`SelectionListOptionRow`'s accessory with mark). */
 export const SELECTION_LIST_SELECTED_MARK_GAP_PX = 8;

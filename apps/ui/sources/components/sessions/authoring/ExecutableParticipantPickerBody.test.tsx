@@ -655,6 +655,28 @@ describe('inline executable participant selection', () => {
     await screen.unmount();
   });
 
+  it('reads the people of an invitation again from the Retry under their heading', async () => {
+    const accountLifetime = await captureHome();
+    const home = accountLifetime.scope.serverId;
+    boundary.setRows(home, []);
+    boundary.http.answer(home, '/v1/user/search', { status: 503, body: {} });
+    function Host() {
+      return <DiscussionInviteButton scope={accountLifetime.scope} accountLifetime={accountLifetime}
+        draft={{ participants: [], onChange: () => undefined, accounts: new Map(), agents: useDraftDiscussionAgents(accountLifetime.scope, 'people') }} />;
+    }
+    const screen = await renderScreen(<Host />);
+    await screen.pressByTestIdAsync('session-discussion-invite');
+    const error = 'contextual-start-who:section:people:error';
+    await vi.waitFor(() => expect(screen.findByTestId(error)).not.toBeNull());
+    boundary.http.answer(home, '/v1/user/search', { body: { users: [{ id: 'jonas', firstName: 'Jonas', lastName: null, avatar: null,
+      username: 'jonas', bio: null, status: 'none', publicKey: null }], nextCursor: null } });
+    await screen.pressByTestIdAsync(`${error}:retry`);
+    await vi.waitFor(() => expect(screen.findAllByType(ListOptionPressable)
+      .some(node => node.props.testID === 'discussion-invite-person-jonas')).toBe(true));
+    expect(screen.findByTestId(error)).toBeNull();
+    await screen.unmount();
+  });
+
   it('chooses who a new Discussion starts with from the shared agent tiles', async () => {
     const accountLifetime = await captureHome();
     boundary.setRows(accountLifetime.scope.serverId, ['draft-peer']);
@@ -680,6 +702,8 @@ describe('inline executable participant selection', () => {
     await vi.waitFor(() => expect(peer()!.props.accessibilityState?.checked).toBe(true));
     // A saved Preset is chosen here too: remembered for after the create, and taken back by choosing it again.
     await vi.waitFor(() => expect(screen.findByTestId('contextual-start-add-agent')).not.toBeNull());
+    // Adding an agent stands apart from the people and agents there are.
+    expect(screen.findByTestId('contextual-start-who:section:who:commands:header:group-separator')).not.toBeNull();
     await screen.pressByTestIdAsync('contextual-start-who-filter:preset');
     await screen.pressByTestIdAsync('start-as-row:preset:builtin:work');
     // Chosen, it stands in the whole list too.

@@ -28,7 +28,7 @@ import { SelectionListFooter } from './SelectionListFooter';
 import { SelectionListInputAttentionContext } from './SelectionListInputAttentionContext';
 import { SelectionListPointerFocusContext } from './SelectionListPointerFocusContext';
 import { SelectionListExplicitRowFocusContext, SelectionListHostsRowControlsContext, SelectionListLabelHighlightQueryContext } from './SelectionListOptionStateContext';
-import { SelectionListRosterContext } from './SelectionListOptionPresentationContext';
+import { SelectionListPartedSectionContext, SelectionListRosterContext } from './SelectionListOptionPresentationContext';
 import { SelectionListOptionTabBehaviorContext } from './SelectionListOptionTabBehaviorContext';
 import { createSelectionListKeyPressHandler } from './SelectionListKeyboardInput';
 import { SelectionListMeasureHost } from './SelectionListMeasureHost';
@@ -1831,6 +1831,7 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
             foregroundOverlay={props.currentUiContextForegroundOverlay} invokeRef={commandInvokeRef} /> : null}
         <ListPresentationProvider value="grouped">
         <SelectionListRosterContext.Provider value={props.roster === true}>
+        <SelectionListPartedSectionContext.Provider value={props.partedSectionId ?? null}>
         <SelectionListPageTextEdgeContext.Provider value={seatInputInBody}>
         <SelectionListInputAttentionContext.Provider value={requestInputAttention}>
         <SelectionListPointerFocusContext.Provider value={focusOptionFromPointer}>
@@ -1888,6 +1889,7 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
         </SelectionListPointerFocusContext.Provider>
         </SelectionListInputAttentionContext.Provider>
         </SelectionListPageTextEdgeContext.Provider>
+        </SelectionListPartedSectionContext.Provider>
         </SelectionListRosterContext.Provider>
         </ListPresentationProvider>
         </SelectionListActivationCommandContext.Provider>

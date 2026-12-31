@@ -326,6 +326,20 @@ describe('RecipientChip', () => {
         act(() => capturedSelectionListPopoverProps.onSelect('session:ui'));
         expect(capturedSelectionListPopoverProps?.open).toBe(true);
     });
+    it('gives a phone\'s one line to who answers, and says who else reads it to a screen reader', async () => {
+        const { RecipientChip } = await import('./RecipientChip');
+        const { SurfaceStateSizeProvider } = await import('@/components/ui/surfaces/surfaceStateSize');
+        const ctx = { chipStyle: () => ({}), iconColor: '#000', showLabel: true, textStyle: {}, popoverAnchorRef: null } as any;
+        const multi = { targets: [], selectedIds: [], selectedRecipients: [], removedRecipients: [], toggle: vi.fn(), clear: vi.fn(),
+            summaryAudience: 'now or added later', summaryDetail: 'Lead answers' };
+        for (const size of ['page', 'phone'] as const) {
+            const screen = await renderScreen(<SurfaceStateSizeProvider size={size}><RecipientChip ctx={ctx} multi={multi} /></SurfaceStateSizeProvider>);
+            expect(screen.getTextContent()).toContain('Lead answers');
+            expect(screen.getTextContent().includes('now or added later')).toBe(size === 'page');
+            expect(screen.findByTestId('agent-input-recipient-chip')?.props.accessibilityLabel).toContain('now or added later · Lead answers');
+        }
+    });
+
     it('opens the To list with the reasons when every chosen Session was skipped', async () => {
         const { createRecipientMultiSelectActionChip } = await import('../definitions/createRecipientActionChip');
         const ctx = { chipStyle: () => ({ padding: 4 }), iconColor: '#000', showLabel: true, textStyle: {}, popoverAnchorRef: null } as any;

@@ -411,7 +411,7 @@ export function useExecutableParticipantSectionsFromDiscovery(input: ExecutableP
       resolverKey: JSON.stringify(['people', candidates.people.resolverKey ?? 'account', people.fixed === true, people.rightAccessoryKey]),
       // A choice reads the list again behind the rows in sight, so no row leaves and comes back under the pointer.
       refreshKey: JSON.stringify([busy, candidates.people.rosterKey, chosenPeople]),
-      resultFiltering: 'provider', resultTransition: 'none', loadingSkeletonRows: 1,
+      resultFiltering: 'provider', resultTransition: 'none', loadingSkeletonRows: 1, retryLabel: t('common.retry'),
       resolve: async (query, signal) => {
         const found = (await resolvePeople(query, signal)).map(candidate => candidate.principal);
         if (query.trim()) return { options: found.flatMap(toOption) };

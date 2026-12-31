@@ -610,6 +610,7 @@ function renderVirtualizedListRow(
             >
                 <SelectionListSectionHeader
                     testID={measureMode ? undefined : headerTestId}
+                    sectionId={item.sectionId}
                     title={item.title}
                     description={item.description}
                     note={item.note}

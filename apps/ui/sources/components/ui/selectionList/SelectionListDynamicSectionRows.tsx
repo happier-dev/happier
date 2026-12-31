@@ -328,6 +328,7 @@ function renderSelectionListSectionElement(
     const header = (
         <SelectionListSectionHeader
             testID={measureMode ? undefined : headerTestId}
+            sectionId={sectionPlan.id}
             title={sectionPlan.title}
             description={sectionPlan.description}
             note={sectionPlan.note}

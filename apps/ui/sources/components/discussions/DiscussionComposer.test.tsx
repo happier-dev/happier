@@ -485,7 +485,7 @@ describe('DiscussionComposer (the one composer with the discussion adapter)', ()
         for (const [resolved, hint, named] of [
             [{}, true, false], [{ checkedIds: ['nobody'] }, true, false],
             [{ checkedIds: ['nobody'], summaryDetail: 'asks no agent' }, false, false],
-            [{ checkedIds: ['session:a'], summaryDetail: 'asks Checkout analyst' }, false, false],
+            [{ checkedIds: ['session:a'], summaryDetail: 'Checkout analyst answers' }, false, false],
             [{ checkedIds: ['session:a'], summaryNames: 'Checkout analyst' }, false, true],
             [{ checkedIds: ['account:b'], summaryNames: 'Pasqual' }, true, true],
         ] as const) {
