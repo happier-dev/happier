@@ -21,7 +21,15 @@ export type FakeClaudeInvocation = {
   [key: string]: unknown;
 };
 
-export type FakeClaudeLogEvent = Record<string, unknown>;
+export type FakeClaudeEnvironmentAttestation = Record<string, Readonly<{
+  present?: boolean;
+  byteLength?: number;
+  sha256?: string;
+}>>;
+
+export type FakeClaudeLogEvent = Record<string, unknown> & Readonly<{
+  environmentAttestation?: FakeClaudeEnvironmentAttestation;
+}>;
 
 export const FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS = 60_000;
 

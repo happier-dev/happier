@@ -131,6 +131,16 @@ export function mountUiManagedMachineDetail(params: Readonly<{ serverId: string;
     readControls(): Readonly<{ delete: boolean; stop: boolean; remove: boolean }>;
     close(): Promise<void>;
 }>>;
+export function pressUiWorkflowStart(params: Omit<
+    import('../../components/workflows/run/useWorkflowRunNowController.js').WorkflowRunNowRequest,
+    'source' | 'reviewedDefinition'
+> & Readonly<{
+    definition: import('@happier-dev/protocol/workflows/workflowV1').WorkflowDefinitionV1;
+    definitionId: string;
+}>): Promise<Readonly<{
+    run: import('@happier-dev/protocol/workflows/actionsV1').WorkflowRunStartResultV1 | null;
+    refusal: import('../../components/workflows/presentation/workflowProblemPresentation.js').WorkflowProblemPresentation | null;
+}>>;
 export function mountUiRetainedProjectTerminal(workspace: import('@happier-dev/protocol/workspaces/workspaceRefV1').WorkspaceAddressV1): Promise<Readonly<{
     scopeId: string;
     accountId: string;
@@ -321,6 +331,7 @@ export function connectUiActionClient(params: Readonly<{
         import('@happier-dev/deployments').DeploymentReadResultV1<import('@happier-dev/deployments/contracts/v1').DeploymentReceiptDetailV1>>;
     executeVoiceSpawn(input: unknown, effectId: string): Promise<string>;
     openDaemonVoiceAgent(): Promise<UiDaemonVoiceAgent>;
+    openSessionPresetCatalog(presetId: string): Promise<string | null>;
     isAccountReady(): boolean;
     waitForConnectedAccountProfile(ref: import('@happier-dev/protocol/connect/qualified-connected-account-persistence').QualifiedConnectedAccountRef): Promise<void>;
     waitForPluginAccountAvailability(): Promise<void>;

@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { workspaceAddressFromRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
+import { workspaceAddressFromRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 
 import { readProjectManifestInEffect } from '@/components/projects/projectSetup/projectEffectiveDefinition';
 import { useProjectDefinitionInspection } from '@/components/projects/projectSetup/useProjectDefinitionInspection';
@@ -28,7 +28,7 @@ export function useNewSessionProjectSetup(input: Readonly<{
         return result.kind === 'resolved' ? result.ref : null;
     }, [machineId, rootPath, serverId]);
     const checkout = useProjectCheckoutCensus(binding?.scope ?? null, binding, selectCheckout);
-    const workspace = React.useMemo(() => checkout ? workspaceAddressFromRefV2(checkout) : null, [checkout]);
+    const workspace = React.useMemo(() => checkout ? workspaceAddressFromRefV1(checkout) : null, [checkout]);
     const { read, retry } = useProjectDefinitionInspection(workspace, binding, { kind: 'setup' });
     return React.useMemo(() => {
         if (!workspace || !binding) return null;

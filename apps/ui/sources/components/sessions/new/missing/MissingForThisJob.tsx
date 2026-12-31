@@ -103,7 +103,7 @@ export const MissingForThisJob = React.memo(function MissingForThisJob({ missing
         return (
             <View testID="new-session-missing" style={styles.strip} onLayout={measure}>
                 <View style={styles.line}>
-                    <HappierPressable testID="new-session-missing.line" accessibilityRole="button" accessibilityState={{ expanded: false }}
+                    <HappierPressable testID="new-session-missing.line" accessibilityRole="button" expanded={false}
                         onPress={() => setOpen(true)}
                         style={(state) => [styles.lineWords, focusRingStyle({ focused: state.focused, color: theme.colors.border.focus })]}>
                         <View style={styles.marks}>
