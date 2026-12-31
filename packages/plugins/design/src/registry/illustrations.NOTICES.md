@@ -9,7 +9,7 @@ Pablo Stanley. The creator distributes this artwork under [CC0-1.0](https://crea
 - Standing with plants · https://cdn.prod.website-files.com/5bff8886c3964a992e90d465/5c0080fe9e397d3325abcf93_hero-1.svg
 - Standing with a bag · https://cdn.prod.website-files.com/5bff8886c3964a992e90d465/5c00fa0eb8b0816e1a10dfe6_hero-2.svg
 - Walking with a bag · https://cdn.prod.website-files.com/5bff8886c3964a992e90d465/5c00fa3ad82b40e853c9952f_hero-3.svg
-- Seated with a laptop · https://cdn.prod.website-files.com/5bff8886c3964a992e90d465/5c001deda8e61a2c3ad905e5_hero-4.svg
+- Tumbling upside down · https://cdn.prod.website-files.com/5bff8886c3964a992e90d465/5c001deda8e61a2c3ad905e5_hero-4.svg
 
 ## Open Peeps
 
