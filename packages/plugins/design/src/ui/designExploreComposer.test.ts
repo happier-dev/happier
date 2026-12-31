@@ -103,4 +103,14 @@ it('keeps one badge as more parts are added, retains the edited mode and preserv
     const editedMode = snapshot;
     await expect(composer.write(recovery, options)).rejects.toMatchObject({ code: 'conflict' });
     expect(snapshot).toEqual(editedMode);
+
+    const editBrief = { ...recovery, parts: [], previous: { ...recovery.previous, editBrief: true } };
+    snapshot = { ...snapshot, revision: snapshot.revision + 1, text: '', attachments: [] };
+    await composer.write(editBrief, options);
+    attachment = snapshot.attachments[0]!;
+    snapshot = { ...snapshot, revision: snapshot.revision + 1, text: 'Shorter brief',
+        attachments: [{ ...attachment, value: { ...editBrief, mode: 'styles' } }] };
+    const editedBrief = snapshot;
+    await expect(composer.write(editBrief, options)).rejects.toMatchObject({ code: 'conflict' });
+    expect(snapshot).toEqual(editedBrief);
 });
