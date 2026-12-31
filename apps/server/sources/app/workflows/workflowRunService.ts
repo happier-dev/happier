@@ -229,7 +229,8 @@ type WorkflowRunProjectionRow = NarrowedWorkflowRunRow<typeof workflowRunProject
 type WorkflowRunRow = WorkflowRunProjectionRow & { failedStepAt?: Date; invocationAttentionRequired: boolean; frontierContinuationAvailable?: boolean; hasFailedSteps?: boolean };
 type WorkflowRunListRow = NarrowedWorkflowRunRow<typeof workflowRunListSelect>;
 type WorkflowRunListCapturedRow = Omit<WorkflowRunListRow, "workflowAcceptedSnapshotEnvelope">
-    & { workflowAcceptedSnapshotEnvelope?: string | null; workflowDisplaySummaryEnvelope?: string | null; failedStepAt?: Date; invocationAttentionRequired: boolean; frontierContinuationAvailable?: boolean };
+    & { workflowAcceptedSnapshotEnvelope?: string | null; workflowDisplaySummaryEnvelope?: string | null; repositoryWorkflowLookupKey?: string | null;
+        failedStepAt?: Date; invocationAttentionRequired: boolean; frontierContinuationAvailable?: boolean };
 type WorkflowRunTransitionRow = NarrowedWorkflowRunRow<typeof workflowRunTransitionRowSelect>;
 type WorkflowRunFullRow = NarrowedWorkflowRunRow<typeof workflowRunSelect>;
 
@@ -2266,6 +2267,7 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
     includeTriggerDispositions?: WorkflowRunListRequestV1['includeTriggerDispositions'];
     originSessionId?: string; originDiscussionId?: string; targetSessionId?: string; underSessionId?: string; automationId?: string; triggerId?: string; machineId?: string; sourceArtifactId?: string;
     sourceArtifactIds?: readonly string[];
+    repositoryWorkflowLookupKeys?: readonly string[];
     projection?: "membership" | "activity";
     activeOrPendingCustody?: true;
     retainedHistory?: true;
@@ -2282,7 +2284,7 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
     // to pages that name authored steps, or for Runs admitted before summaries.
     const programRequired = addressed || !publicSelection && workflowRunListRequiresAcceptedProgramV1(params);
     const { subjectIndex: subject } = params;
-    if (publicSelection) {
+    if (publicSelection || params.repositoryWorkflowLookupKeys !== undefined) {
         const { accountId: _accountId, pageByteLimit: _pageByteLimit, subjectIndex: _subjectIndex,
             activeOrPendingCustody: _activeOrPendingCustody, authentication: _authentication, retainedHistory: _retainedHistory, ...request } = params;
         if (!WorkflowRunListRequestV1Schema.safeParse(request).success) throw new WorkflowRunServiceError("invalid_input");
@@ -2297,8 +2299,13 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
     const sourceArtifactIds = params.sourceArtifactIds === undefined ? undefined
         : params.sourceArtifactId === undefined ? [...new Set(params.sourceArtifactIds)].sort()
             : params.sourceArtifactIds.includes(params.sourceArtifactId) ? [params.sourceArtifactId] : [];
+    const repositoryWorkflowLookupKeys = params.repositoryWorkflowLookupKeys?.slice().sort();
+    const repositoryRequiresSettledCustody = params.states?.every(state =>
+        AUTOMATION_RUN_TERMINAL_STATES.some(terminal => terminal === state)) ?? true;
     const queryKey = JSON.stringify({ accountId: params.accountId, sourceArtifactId: params.sourceArtifactId ?? null,
         ...(sourceArtifactIds === undefined ? {} : { sourceArtifactIds: computeCanonicalDomainSeparatedDigest("workflow-run-list-sources-v1", sourceArtifactIds) }),
+        ...(repositoryWorkflowLookupKeys === undefined ? {} : { repositoryWorkflowLookupKeys:
+            computeCanonicalDomainSeparatedDigest("workflow-run-list-repository-sources-v1", repositoryWorkflowLookupKeys) }),
         runId: params.runId ?? null,
         runIds: params.runIds ? [...params.runIds].sort() : null, invocationProvenance: params.invocationProvenance ?? null,
         ...(addressed ? { addressedSummaries: true } : {}),
@@ -2318,7 +2325,8 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
     const afterId = decoded?.status === "ok" ? readKeysetCursorIdV1(decoded.parts[1]) : null;
     if (params.cursor && (!afterDate || !afterId)) throw new WorkflowRunServiceError("invalid_input");
     const accountId = params.accountId;
-    const ownerOnly = params.starter === "current_account";
+    // A repository source has no Artifact or frozen Team audience.
+    const ownerOnly = params.starter === "current_account" || repositoryWorkflowLookupKeys !== undefined;
     const sourceWhere = sourceArtifactIds === undefined
         ? (params.sourceArtifactId ? { sourceArtifactId: params.sourceArtifactId } : {})
         : { sourceArtifactId: { in: sourceArtifactIds } };
@@ -2329,6 +2337,10 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
     ] }] : [];
     const filters = (pageAfterDate: string | null, pageAfterId: string | null) => ({
         ...sourceWhere,
+        ...(repositoryWorkflowLookupKeys === undefined ? {} : {
+            repositoryWorkflowLookupKey: { in: repositoryWorkflowLookupKeys },
+            ...(repositoryRequiresSettledCustody ? { workflowCustodyState: "settled" } : {}),
+        }),
         ...subject,
         ...(params.starterOrigin === undefined ? {} : { starterOrigin: params.starterOrigin }),
         ...(params.runId ? { id: params.runId } : {}),
@@ -2375,7 +2387,8 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
         const rows = await tx.automationRun.findMany({
             where: { ...where, AND: [...pageConditions, callerScope] },
             orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: scanSize + 1,
-            select: { ...workflowRunListSelect, workflowAcceptedSnapshotEnvelope: programRequired, workflowDisplaySummaryEnvelope: !membershipOnly },
+            select: { ...workflowRunListSelect, workflowAcceptedSnapshotEnvelope: programRequired, workflowDisplaySummaryEnvelope: !membershipOnly,
+                repositoryWorkflowLookupKey: repositoryWorkflowLookupKeys !== undefined },
         }) as WorkflowRunListCapturedRow[];
         const scanned = rows.slice(0, scanSize);
         const index = await readWorkflowRunAttentionIndexInTx(tx, scanned.filter(row => row.workflowCustodyState !== null), accountId);
@@ -2523,7 +2536,10 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
                             : undefined,
                         // Each Run occupies the `runs` array and the private accepted
                         // sidecar object, so it contributes both exact members.
-                        serializeMembers: (row) => !row.keyCensus ? [JSON.stringify(projectRun(row as WorkflowRunRow, params.accountId))] : [
+                        serializeMembers: (row) => !row.keyCensus ? [
+                            JSON.stringify(projectRun(row as WorkflowRunRow, params.accountId)),
+                            ...(row.repositoryWorkflowLookupKey == null ? [] : [`${JSON.stringify(row.id)}:${JSON.stringify(row.repositoryWorkflowLookupKey)}`]),
+                        ] : [
                             JSON.stringify(projectRun(row as WorkflowRunRow, params.accountId)),
                             ...(shipsAcceptedEnvelope(row) ? [`${JSON.stringify(row.id)}:${JSON.stringify(row.workflowAcceptedSnapshotEnvelope)}`] : []),
                             ...(row.workflowDisplaySummaryEnvelope !== null ? [`${JSON.stringify(row.id)}:${JSON.stringify(row.workflowDisplaySummaryEnvelope)}`] : []),
@@ -2534,6 +2550,7 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
                         ],
                         emptyPage: (nextCursor) => ({ ...(publicSelection ? { projection: params.projection } : {}),
                             runs: [], acceptedEnvelopesByRunId: {}, keyCensusByRunId: {}, rootProgressByRunId: {},
+                            ...(repositoryWorkflowLookupKeys === undefined ? {} : { repositoryWorkflowLookupKeyByRunId: {} }),
                             ...(includeHeld ? { heldProgressByRunId: {} } : {}),
                             ...(includeInvocationProgress ? { invocationProgressByRunId: {} } : {}), ...(nextCursor ? { nextCursor } : {}) }),
                         nextCursorFor: (row) => encodeKeysetCursorV1({ queryKey, parts: [row.createdAt.toISOString(), row.id] }),
@@ -2559,6 +2576,9 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
     return {
         ...(publicSelection ? { projection: params.projection } : {}),
         runs: page.rows.map(row => projectRun(row as WorkflowRunRow, params.accountId)),
+        ...(repositoryWorkflowLookupKeys === undefined ? {} : { repositoryWorkflowLookupKeyByRunId: Object.fromEntries(
+            page.rows.flatMap(row => row.repositoryWorkflowLookupKey == null ? [] : [[row.id, row.repositoryWorkflowLookupKey] as const]),
+        ) }),
         ...(page.triggerDispositions === undefined ? {} : { triggerDispositions: page.triggerDispositions }),
         acceptedEnvelopesByRunId: Object.fromEntries(page.rows.flatMap((row) => row.keyCensus && shipsAcceptedEnvelope(row) ? [[row.id, row.workflowAcceptedSnapshotEnvelope] as const] : [])),
         ...(displayEnvelopes.length > 0 ? { displayEnvelopesByRunId: Object.fromEntries(displayEnvelopes) } : {}),

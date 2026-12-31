@@ -53,7 +53,7 @@ describe('QA tests', () => {
         const [suite, cart] = ['every-night', 'add-to-cart'].map(name => fileRow(name, name === 'every-night' ? 'suite' : 'test'));
         const tests = listQaTests(await overviewOf({
             projects: [projectRow('storefront', '/work/storefront')], branches: { '/work/storefront': 'main' }, files: { '/work/storefront': [suite!, cart!] },
-            fileRuns: { [suite!.workflow]: 'nightly' },
+            fileRuns: { '/work/storefront': { [suite!.workflow]: run('nightly', 'failed', 1) } },
             results: { nightly: { purpose: 'suite', outcome: 'failed', at, memberResults: [
                 { ...member(cart!.workflow, 'failed', 2), failedStepTitle: 'Put it in the cart', failedStepInvocationId: 'step-1' }] } },
         }));
@@ -144,9 +144,8 @@ describe('QA tests', () => {
             const nightly = run('nightly', 'failed', 60);
             expect((await rows({ ...fixture, runs: { nightly } })).rows)
                 .toEqual([{ tests: ['Pay'], runIds: ['nightly'], outcome: 'failed', missingControl: checkout }]);
-            // The suite itself is still red until it passes.
             expect((await rows({ ...fixture, runs: { nightly, pay: run('passed', 'succeeded', 5) } })).rows)
-                .toEqual([{ tests: ['Nightly'], runIds: ['nightly'], outcome: 'failed' }]);
+                .toEqual([]);
         });
 
         it('joins tests of one Project that miss the same control, and only those', async () => {
@@ -154,7 +153,10 @@ describe('QA tests', () => {
             const ambiguous = { ...checkout, ambiguous: true };
             const fixture = { projects: LEDGER_AND_STORE.projects, branches: { '/work/ledger': 'main', '/work/storefront': 'main' },
                 files: { '/work/storefront': names.map(name => fileRow(name, 'test')), '/work/ledger': [fileRow('ledger', 'test')] },
-                fileRuns: Object.fromEntries([...names, 'ledger'].map(name => [`repo:.happier/workflows/${name}.yaml`, name])),
+                fileRuns: {
+                    '/work/storefront': Object.fromEntries(names.map((name, i) => [fileRow(name).workflow, run(name, 'failed', 9 - i)])),
+                    '/work/ledger': { [fileRow('ledger').workflow]: run('ledger', 'failed', 4) },
+                },
                 results: { cart: red(9, { missingControl: checkout }), coupon: red(8, { missingControl: checkout }), guest: red(7, { missingControl: ambiguous }),
                     refund: red(6), search: red(5), ledger: red(4, { missingControl: checkout }) } };
             const { complete, rows: listed } = await rows(fixture);

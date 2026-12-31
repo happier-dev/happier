@@ -6,7 +6,7 @@ import { createWorkflowAccountRunActionOwner } from "@happier-dev/protocol/actio
 import type { ActionExecuteResult, ActionExecutorContext } from "@happier-dev/protocol/actions";
 import { parseActionExecuteFailure } from "@happier-dev/protocol/actions/actionExecutionResult";
 import { SessionListActionInputV1Schema } from "@happier-dev/protocol/actions/specs/session/reads";
-import { ACTION_SPEC_GET_ACTION_ID_V1, ACTION_SPEC_SEARCH_ACTION_ID_V1, WORKFLOW_RUN_SUMMARY_ACTION_ID_V1, type ActionId } from "@happier-dev/protocol/actions/actionIds";
+import { ACTION_SPEC_GET_ACTION_ID_V1, ACTION_SPEC_SEARCH_ACTION_ID_V1, WORKFLOW_RUN_LIST_ACTION_ID_V1, WORKFLOW_RUN_SUMMARY_ACTION_ID_V1, type ActionId } from "@happier-dev/protocol/actions/actionIds";
 import { SPAWN_CAPABILITIES_PREVIEW_ACTION_ID_V1 } from "@happier-dev/protocol/actions/sessionCapabilitiesActionIdsV1";
 import { TEAM_CREDENTIAL_ENTITLED_LIST_ACTION_ID_V1 } from "@happier-dev/protocol/teams/credentials/actionIdsV1";
 import { TEAM_CREDENTIAL_ACTION_INPUT_SCHEMAS_V1 } from "@happier-dev/protocol/teams/credentials/actionsV1";
@@ -111,6 +111,9 @@ async function executeHomeWorkflowRunRead(
     request: FastifyRequest,
     context: ActionExecutorContext,
 ): Promise<ActionExecuteResult> {
+    if (action.actionId === WORKFLOW_RUN_LIST_ACTION_ID_V1 && action.input.repositoryWorkflows !== undefined) {
+        return { ok: false, errorCode: "client_required", error: "Use a signed-in Happier app or CLI to list repository Workflow history." };
+    }
     const owner = createWorkflowAccountRunActionOwner({
         resolveAccountId: async () => request.userId,
         resolveSubjectServerId: async () => await readCurrentServerIdentityId(),

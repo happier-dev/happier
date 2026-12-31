@@ -13348,6 +13348,14 @@ the names. `workflow.definition.list` reports the listed files' branch and
 checkout in an optional `repoSource`; it is absent for a detached checkout, for
 a folder without Git and from an earlier computer.
 
+In development 0.3, `workflow.run.list` also accepts `repositoryWorkflows`
+with the membership projection. The caller uses the same lookup keys and
+predecessors as repository summaries. Home returns matching Runs owned by the
+Account, with settled custody for terminal-only queries. The caller associates
+each Run with its requested file by index. The cursor is scoped to the selection. Earlier Homes may refuse the
+repository filter. In that case QA shows the results it can read from the
+latest settled summaries and marks the verdicts incomplete.
+
 In development 0.3, a Machine owner can pass `projection: 'machine_control'`
 and the exact `machineId` to `workflow.run.list`. Each foreign Run that can
 still be stopped contributes only `id`, `ownerAccountId`, `createdAt`, and

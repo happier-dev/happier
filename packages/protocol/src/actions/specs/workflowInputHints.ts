@@ -54,6 +54,7 @@ const administrativeFields: Readonly<Partial<Record<WorkflowActionIdV1, readonly
   'workflow.run.list': [
     { path: 'sourceArtifactId', title: 'Saved definition source', widget: 'text', description: 'Filter by the accepted saved definition identity; use workflow.definition.list to discover it.' },
     { path: 'targetSessionId', title: 'Destination Session', widget: 'text', description: 'Filter Runs that write into this Session; this does not change their execution placement.' },
+    { path: 'repositoryWorkflows', title: 'Repository Workflow sources', widget: 'json', description: 'Filter membership history by repository project, branch and Workflow file.' },
     ...RUN_FILTER_FIELDS,
   ],
   'workflow.run.summaries': [

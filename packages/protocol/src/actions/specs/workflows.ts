@@ -297,7 +297,8 @@ export const WORKFLOW_ACTION_SPECS_V1: readonly PreNormalizedActionSpec[] = lazy
     } : actionId === WORKFLOW_DEFINITION_CREATE_ACTION_ID_V1 || actionId === WORKFLOW_TRIGGER_UPDATE_ACTION_ID ? {
       requesterAccountContentDemandForInput: () => true,
     } : actionId === 'workflow.run.list' ? {
-      requesterAccountContentDemandForInput: (input: unknown) => readRecord(input).projection === undefined,
+      requesterAccountContentDemandForInput: (input: unknown) => readRecord(input).projection === undefined
+        || readRecord(input).repositoryWorkflows !== undefined,
     } : actionId === WORKFLOW_RUN_SUMMARY_ACTION_ID_V1 ? {
       requesterAccountContentDemandForInput: workflowRunSummariesRequireAccountContentV1,
     } : actionId === 'workflow.run.resume' ? {

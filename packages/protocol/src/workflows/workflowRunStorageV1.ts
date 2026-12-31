@@ -11,7 +11,7 @@ import { computeCanonicalDomainSeparatedDigest } from '../crypto/canonicalDigest
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
 import { AgentPermissionIntentV1Schema } from '../runtime/permissionIntentV1.js';
 import { SessionInputEnqueueResultV1Schema } from '../sessions/messages/sessionInputAdmission.js';
-import { WorkflowInvocationRecordIdSchema } from './workflowIdsV1.js';
+import { RepositoryWorkflowLookupKeyV1Schema, WorkflowInvocationRecordIdSchema, WorkflowRunIdV1Schema } from './workflowIdsV1.js';
 import { BinaryBlobContentKindV1Schema } from '../storage/binaryBlobV1.js';
 import { deriveWorkflowReplacementId } from './workflowInvocationIdentityV1.js';
 
@@ -73,6 +73,10 @@ export const WorkflowPaidWorkMonthV1Schema = lazyZodSchema(() => z.strictObject(
 }));
 
 export const WORKFLOW_RUN_STORAGE_HTTP_PATH = '/v3/automations/runs/workflow-storage';
+
+/** Exact requested lookup key for each Run in a repository membership page. */
+export const WorkflowRunListRepositoryLookupKeyByRunIdV1Schema = lazyZodSchema(() =>
+  z.record(WorkflowRunIdV1Schema, RepositoryWorkflowLookupKeyV1Schema));
 /** A worker carrying a pressed Run names it before Home considers the held assignment. This is a routing hint. */
 export const PRESSED_WORKFLOW_RUN_HEADER_V1 = 'x-happier-pressed-workflow-run';
 

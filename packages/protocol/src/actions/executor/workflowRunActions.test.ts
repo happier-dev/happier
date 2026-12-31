@@ -38,7 +38,7 @@ import { deriveBrokerScheduledJobOperationIdV1 } from '../../broker/brokerSchedu
 import { HOSTED_DATA_VIEW_DELIVER_ACTION_ID_V1 } from '../../dataViews/hostedDataViewActionIdsV1.js';
 import { x25519 } from '@noble/curves/ed25519';
 import { createFirstAccountPqEnrollmentFromRecoverySecretV1 } from '../../crypto/accountPqEnrollment.js';
-import { deriveAccountContentRootV2 } from '../../crypto/keyDerivation.js';
+import { deriveAccountContentRootV2, deriveRepositoryWorkflowLookupKeyV1 } from '../../crypto/keyDerivation.js';
 import { projectVerifiedOtherResourceRecipientV1, sealAccountRecipientDataKey } from '../../teams/resourceRecipientKeyPreparationV1.js';
 import * as base64 from '../../crypto/base64.js';
 import { createAccountScopedCryptoMaterialSnapshotV1, resolveAccountContentSecretKey, type AccountScopedCryptoMaterial } from '../../crypto/accountScopedCipher.js';
@@ -9481,6 +9481,73 @@ definition:
     expect(await read({})).toMatchObject({ repositoryWorkflowSummaries: [{ lastRun: null }, { lastRun: null }, { lastRun: null }] });
     expect(requests).toEqual([]);
     expect(WorkflowRunSummariesRequestV1Schema.safeParse({ repositoryWorkflows: [cart] }).success).toBe(false);
+  });
+
+  it.each(['plain', 'e2ee'] as const)('lists repository Workflow history using opaque current and predecessor keys (%s)', async mode => {
+    const { encryption } = mode === 'e2ee' ? await currentE2eeRunAccountFixture() : await currentRunAccountFixture('plain');
+    const cart = { projectIdentity: 'acme/shop', branch: 'feature-cart', normalizedRef: 'repo:.happier/workflows/cart.yaml' };
+    const coupon = { ...cart, normalizedRef: 'repo:.happier/workflows/coupon.yaml' };
+    const detached = { ...cart, branch: null };
+    const previousRoot = new Uint8Array(32).fill(153);
+    const scope = { homeId: runFixtureHomeId, accountId: 'account-1' };
+    const previousAccount = { mode, contentRoot: previousRoot };
+    const cartKey = deriveRepositoryWorkflowLookupKeyV1({ ...scope, ...cart }, previousAccount);
+    const couponKey = deriveRepositoryWorkflowLookupKeyV1({ ...scope, ...coupon }, previousAccount);
+    if (!cartKey || !couponKey) throw new Error('Invalid repository Workflow key fixture');
+    const row = projectWorkflowRunMembershipV1(runSnapshot().run);
+    const rows = [{ ...row, id: 'run-cart', state: 'failed' }, { ...row, id: 'run-coupon', state: 'succeeded' }];
+    const requests: string[] = [];
+    const owner = createWorkflowAccountRunActionOwner({
+      ...ownerDeps({ execute: async operation => {
+        requests.push(JSON.stringify(operation));
+        if (operation.operation !== 'list' || !('repositoryWorkflowLookupKeys' in operation.request)
+          || !Array.isArray(operation.request.repositoryWorkflowLookupKeys)) throw new Error('expected_opaque_repository_list');
+        const requestedKeys: readonly unknown[] = operation.request.repositoryWorkflowLookupKeys;
+        const selected = rows.filter((_, index) => requestedKeys.includes(index === 0 ? cartKey : couponKey));
+        return { projection: 'membership', runs: selected, nextCursor: 'next-page',
+          repositoryWorkflowLookupKeyByRunId: { 'run-cart': cartKey, 'run-coupon': couponKey } };
+      } }),
+      resolveReadEncryption: async () => ({ ...encryption, readPredecessorHistory: async () => ({
+        legacyContentKey: new Uint8Array(32), predecessorContentRoots: [previousRoot.slice()],
+      }) }),
+    });
+    const input = WorkflowActionInputSchemasV1['workflow.run.list'].parse({
+      projection: 'membership', repositoryWorkflows: [coupon, detached, cart], states: ['succeeded', 'failed'], cursor: 'before', limit: 8,
+    });
+    const result = await owner.execute({ actionId: 'workflow.run.list', input, context: { serverIdentityId: runFixtureHomeId } });
+    expect(result).toEqual({ projection: 'membership', runs: rows, metadataByRunId: {}, nextCursor: 'next-page',
+      repositoryWorkflowIndexByRunId: { 'run-cart': 2, 'run-coupon': 0 } });
+    expect(requests).toHaveLength(1);
+    const request = JSON.parse(requests[0]).request;
+    expect(request).toMatchObject({
+      states: ['succeeded', 'failed'], cursor: 'before', limit: 8,
+      repositoryWorkflowLookupKeys: expect.arrayContaining([cartKey, couponKey]),
+    });
+    expect(request.repositoryWorkflowLookupKeys).toHaveLength(mode === 'e2ee' ? 4 : 2);
+    expect(requests[0]).not.toMatch(/acme|coupon|cart/);
+    const detachedInput = WorkflowActionInputSchemasV1['workflow.run.list'].parse({ projection: 'membership', repositoryWorkflows: [detached] });
+    expect(await owner.execute({ actionId: 'workflow.run.list', input: detachedInput, context: { serverIdentityId: runFixtureHomeId } }))
+      .toEqual({ projection: 'membership', runs: [], metadataByRunId: {}, repositoryWorkflowIndexByRunId: {} });
+    expect(requests).toHaveLength(1);
+    expect(WorkflowRunListRequestV1Schema.safeParse(input).success).toBe(false);
+    expect(WorkflowActionInputSchemasV1['workflow.run.list'].safeParse({ projection: 'membership', repositoryWorkflowLookupKeys: [cartKey] }).success).toBe(false);
+  });
+
+  it.each([
+    { response: { status: 400, data: { error: 'invalid-params' } } },
+    { status: 400, code: 'invalid-params' },
+  ])('preserves the older Home rejection of opaque repository history', async nativeRefusal => {
+    const owner = createWorkflowAccountRunActionOwner(ownerDeps({ execute: async () => {
+      throw Object.assign(new Error('Home refused the list request'), nativeRefusal);
+    } }));
+    const input = WorkflowActionInputSchemasV1['workflow.run.list'].parse({
+      projection: 'membership', repositoryWorkflows: [{ projectIdentity: 'acme/shop', branch: 'main', normalizedRef: 'repo:.happier/workflows/cart.yaml' }],
+    });
+    await expect(owner.execute({ actionId: 'workflow.run.list', input, context: { serverIdentityId: runFixtureHomeId } }))
+      .rejects.toMatchObject({ errorCode: 'invalid_input',
+        failureCause: { phase: 'workflow.run.list', errorCode: 'invalid-params', httpStatus: 400 } });
+    await expect(owner.execute({ actionId: 'workflow.run.list', input: { projection: 'membership' }, context: { serverIdentityId: runFixtureHomeId } }))
+      .rejects.toMatchObject({ code: 'storage_unavailable' });
   });
 
   it('allows host-owned Workflow Runs to read automation summaries while keeping API-restricted targets refused', async () => {

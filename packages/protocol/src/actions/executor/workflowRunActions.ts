@@ -24,6 +24,7 @@ import {
   WorkflowActionApprovalFactsV1Schema,
   workflowAdmissionReviewIdV1,
   WorkflowPrAdmissionReviewFactsV1Schema,
+  WorkflowRunListRepositoryLookupKeyByRunIdV1Schema,
 } from '../../workflows/workflowRunStorageV1.js';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '../actionIds.js';
 import { projectTriageEntryAutomationSubjectV1 } from '../../automations/automationSubjectV1.js';
@@ -74,7 +75,7 @@ import { WorkflowRunAddressedSummariesResultV1Schema, WorkflowRunRepositorySumma
 import { AutomationRunPreExecutionFailureV1Schema, isAutomationRunPreExecutionFailureDetailCodeV1, openAutomationRunFailureDetailStoredEnvelopeV1,
   parseAutomationRunFailureDetailStoredEnvelopeV1 } from '../../automations/automationRunFailureDetailStoredContent.js';
 import { createWorkflowRunUsageAccumulatorV1, WORKFLOW_CODE_RUNTIME_PROBE_PHASE_V1, WORKFLOW_INVOCATION_LIFECYCLES_V1, WorkflowAuthoredInputV1Schema, WorkflowCheckpointEnvelopeV1Schema, WorkflowProgressEnvelopeV1Schema, WorkflowRunInvocationIndexV1Schema, WorkflowRunSummaryV1Schema, type WorkflowAuthoredInputV1, type WorkflowInvocationLifecycleV1, type WorkflowProgressEnvelopeV1, type WorkflowTargetUnavailableDetailsV1, type WorkflowUsageV1, type WorkflowInvocationRecoveryAvailabilityV1, type WorkflowRunInvocationIndexV1, type WorkflowRunSummaryV1, classifyWorkflowHoldV1, readWorkflowOperationProblemCopyV1, isWorkflowDraftPublicationLifecycleV1, applyWorkflowInvocationFactV1 } from '../../workflows/workflowProgressV1.js';
-import { WorkflowActionInputSchemasV1, WorkflowActionOutputSchemasV1, WorkflowRunWaitSnapshotV1Schema, WorkflowRunListRequestV1Schema, WorkflowRunListResultV1Schema,
+import { WorkflowActionInputSchemasV1, WorkflowActionOutputSchemasV1, WorkflowRunWaitSnapshotV1Schema, WorkflowRunListResultV1Schema,
   WorkflowRunAcceptedContextV1Schema, WorkflowRepositoryRunReviewCustodyV1Schema, WorkflowRunStartRequestV1Schema,
   type WorkflowRepositoryRunReviewCustodyV1, type WorkflowRepositoryTrustSnapshotV1,
   isWorkflowLocatorRepairSourceEligible, readWorkflowSourceDefinitionId, readWorkflowFullReplayRequestV1, readWorkflowRunMaterializationSourceV1, type WorkflowRepositoryDefinitionGetResultV1, type WorkflowRunPrivateMetadataV1, type WorkflowRunAcceptedContextV1, type WorkflowRunStartRequestV1 } from '../../workflows/actionsV1.js';
@@ -113,9 +114,8 @@ import { WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1, WORKFLOW_CONTINUATION_REVISION
 import type { MachineSetupApplyInputV1, MachineSetupUpdatesRolloutInputV1 } from '../../machines/managed/actionsV1.js';
 import { BACKUP_RECEIVER_SETUP_CHILDREN_V1, MACHINE_SETUP_APPLY_ACTION_ID_V1 } from '../../machines/managed/actionIdsV1.js';
 import { formatWorkflowDefinitionRefV1, parseWorkflowDefinitionRefV1, projectWorkflowListedRepositorySourceV1 } from '../../workflows/workflowDefinitionRefV1.js';
-import { deriveAdmittedRepositoryWorkflowLookupKeyV1, prepareRepositoryWorkflowRunSummariesV1, projectRepositoryWorkflowLookupSourceV1,
+import { deriveAdmittedRepositoryWorkflowLookupKeyV1, prepareRepositoryWorkflowRunLookupV1, projectRepositoryWorkflowLookupSourceV1,
   type RepositoryWorkflowLookupSourceV1 } from '../../workflows/repositoryWorkflowLookupV1.js';
-import { deriveRepositoryWorkflowLookupKeyV1 } from '../../crypto/keyDerivation.js';
 import { AccountRecipientKeyUnavailableError } from '../../teams/resourceRecipientKeyPreparationV1.js';
 import { deriveAccountXWingDraft11PublicKey } from '../../crypto/xWingDraft11.js';
 import { projectWorkflowRepositoryDefinitionV1, resolveWorkflowDefinitionRefV1,
@@ -827,7 +827,10 @@ async function assertAcceptedAuthorizationCurrent(
  * write may have committed after the caller stopped waiting, so reporting it as
  * a storage failure would claim a refusal the owner never confirmed.
  */
-function translateStorageError(error: unknown, options: Readonly<{ unconfirmedWrite?: WorkflowOperationErrorCodeV1 }> = {}): never {
+function translateStorageError(error: unknown, options: Readonly<{
+  unconfirmedWrite?: WorkflowOperationErrorCodeV1;
+  repositoryWorkflowList?: true;
+}> = {}): never {
   if (error instanceof AccountRecipientKeyUnavailableError) throw error;
   // Admission validation belongs to the Start failure owner; a malformed stored
   // projection retains the existing storage-read classification.
@@ -851,6 +854,10 @@ function translateStorageError(error: unknown, options: Readonly<{ unconfirmedWr
       { cause: error }, response === undefined ? {} : { response }, typeof status === 'number' ? { status } : {});
   }
   const httpStatus = response?.status ?? status;
+  if (options.repositoryWorkflowList && httpStatus === 400 && (responseError ?? code) === 'invalid-params') {
+    throw createActionExecuteFailureError({ ok: false, errorCode: 'invalid_input', error: 'invalid_input',
+      failureCause: { phase: 'workflow.run.list', errorClass: 'Error', errorCode: 'invalid-params', httpStatus } });
+  }
   // Authentication middleware can refuse a signed storage phase with no JSON
   // error body. That is a permanent access refusal, not a storage outage.
   const accessDenied = httpStatus === 401 || httpStatus === 403;
@@ -1389,7 +1396,10 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           // Exact Run reads own their not-found projection; all other transport
           // failures are classified here before any private content is opened.
           if (isNotFound(error)) throw error;
-          translateStorageError(error, operation.operation === 'admit' ? { unconfirmedWrite: 'workflow_outcome_unresolved' } : {});
+          const repositoryWorkflowList = operation.operation === 'list'
+            && record(operation.request).repositoryWorkflowLookupKeys !== undefined;
+          translateStorageError(error, operation.operation === 'admit' ? { unconfirmedWrite: 'workflow_outcome_unresolved' }
+            : repositoryWorkflowList ? { repositoryWorkflowList: true } : {});
         }
         deps.assertCurrent?.();
         return result;
@@ -3233,13 +3243,10 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     return reason ? { ...opened.content, reason: { code: reason } } : opened.content;
   };
 
-  /**
-   * The keys are made here, where the Account's key material is, so an encrypted Account's file and branch names never
-   * travel. Without that material no key exists and every file has the ordinary "no result yet".
-   */
-  const summarizeRepositoryWorkflows = async (
+  /** The caller's device is the owner of the file-to-key mapping. */
+  const prepareRepositoryWorkflowLookup = async (
     sources: readonly RepositoryWorkflowLookupSourceV1[], context: ActionExecutorContext,
-  ): Promise<RepositoryWorkflowRunSummariesResultV1> => {
+  ) => {
     const { signal } = context;
     const homeId = context.serverIdentityId ?? context.externalActionExecutionAuthorization?.binding.serverIdentityId
       ?? await deps.resolveSubjectServerId?.(signal);
@@ -3247,10 +3254,18 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     const account = current.witness.mode === 'plain' ? { mode: 'plain' as const } : { mode: 'e2ee' as const,
       ...('material' in current && current.material ? { contentRoot: current.material.material.contentRoot } : {}),
       ...('readPredecessorHistory' in current && current.readPredecessorHistory ? { readPredecessorHistory: current.readPredecessorHistory } : {}) };
-    const scope = homeId ? { homeId, accountId: await deps.resolveAccountId(signal) } : undefined;
+    if (!homeId) return undefined;
+    return await prepareRepositoryWorkflowRunLookupV1({ homeId, accountId: await deps.resolveAccountId(signal) }, sources, account);
+  };
+
+  const summarizeRepositoryWorkflows = async (
+    sources: readonly RepositoryWorkflowLookupSourceV1[], context: ActionExecutorContext,
+  ): Promise<RepositoryWorkflowRunSummariesResultV1> => {
+    const { signal } = context;
+    const lookup = await prepareRepositoryWorkflowLookup(sources, context);
     const lastRuns = new Map<string, RepositoryWorkflowRunSummariesResultV1['repositoryWorkflowSummaries'][number]['lastRun']>();
-    if (scope) {
-      const request = await prepareRepositoryWorkflowRunSummariesV1(scope, sources, account);
+    if (lookup) {
+      const { request } = lookup;
       let keys = request.repositoryWorkflowLookupKeys;
       while (keys.length > 0) {
         const page = WorkflowRunRepositorySummariesResultV1Schema.parse(await deps.storage.execute({
@@ -3262,8 +3277,8 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         keys = page.remainingRepositoryWorkflowLookupKeys;
       }
     }
-    return { repositoryWorkflowSummaries: sources.map(source => {
-      const key = scope && deriveRepositoryWorkflowLookupKeyV1({ ...scope, ...source }, account);
+    return { repositoryWorkflowSummaries: sources.map((source, index) => {
+      const key = lookup?.currentKeyBySourceIndex.get(index);
       return { ...source, lastRun: key && lastRuns.get(key) || null };
     }) };
   };
@@ -5490,11 +5505,20 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         throw workflowError('target_unavailable');
       }
       if (args.input.projection !== undefined) {
-        WorkflowRunListRequestV1Schema.parse(args.input);
+        WorkflowActionInputSchemasV1[args.actionId].parse(args.input);
         if (target?.kind === 'machine' && target.project) throw workflowError('target_unavailable');
       }
       try {
         if (args.input.includeTriggerDispositions && target?.kind === 'machine' && target.project) throw workflowError('target_unavailable');
+        const { subject, includeActiveWaits, repositoryWorkflows, ...selection } = args.input;
+        let sourceIndexByLookupKey: ReadonlyMap<string, number> | undefined;
+        if (repositoryWorkflows !== undefined) {
+          if (repositoryWorkflows.every(source => source.branch === null)) {
+            return { projection: 'membership', runs: [], metadataByRunId: {}, repositoryWorkflowIndexByRunId: {} };
+          }
+          sourceIndexByLookupKey = (await prepareRepositoryWorkflowLookup(repositoryWorkflows, args.context))?.sourceIndexByLookupKey;
+          if (!sourceIndexByLookupKey?.size) throw workflowError('content_unavailable');
+        }
         const underSessionIds = args.input.underSessionId === undefined ? null
           : deps.sessionList ? await readActionCallerLedSubtreeSessionIds({ sessionList: deps.sessionList }, args.context, args.input.underSessionId) : null;
         if (args.input.underSessionId !== undefined && underSessionIds === null) throw workflowError('target_unavailable');
@@ -5509,9 +5533,18 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
             runs: WorkflowRunListResultV1Schema.shape.runs.parse(storagePage.runs),
             nextCursor: WorkflowRunListResultV1Schema.shape.nextCursor.parse(storagePage.nextCursor),
           };
-          if (args.input.projection === 'membership') return WorkflowActionOutputSchemasV1[args.actionId].parse({
-            ...page, projection: 'membership', metadataByRunId: {},
-          });
+          if (args.input.projection === 'membership') {
+            const membership = { ...page, projection: 'membership' as const, metadataByRunId: {} };
+            const indices = sourceIndexByLookupKey;
+            if (indices === undefined) return WorkflowActionOutputSchemasV1[args.actionId].parse(membership);
+            const keys = WorkflowRunListRepositoryLookupKeyByRunIdV1Schema.parse(storagePage.repositoryWorkflowLookupKeyByRunId);
+            const repositoryWorkflowIndexByRunId = Object.fromEntries(page.runs.map(run => {
+              const index = indices.get(keys[run.id]);
+              if (index === undefined) throw workflowError('content_unavailable');
+              return [run.id, index] as const;
+            }));
+            return WorkflowActionOutputSchemasV1[args.actionId].parse({ ...membership, repositoryWorkflowIndexByRunId });
+          }
           const acceptedEnvelopesByRunId = record(storagePage.acceptedEnvelopesByRunId);
           // Rows with a sealed display summary arrive without their frozen
           // program unless this request names authored steps.
@@ -5829,7 +5862,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
             ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
           });
         };
-        const { subject, includeActiveWaits, ...selection } = args.input;
+        const repositoryWorkflowLookupKeys = sourceIndexByLookupKey === undefined ? undefined : [...sourceIndexByLookupKey.keys()];
         const indexedSubject = subject?.collisionScope === 'personal' && isInternalTaskReferenceV1(subject)
           ? qualifyRunSubject(subject, readActionPrincipalAccountIdV1(args.context) ?? await deps.resolveAccountId(args.context.signal))
           : subject;
@@ -5839,7 +5872,8 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           args.context.signal?.throwIfAborted();
           const request = { ...selection, ...(target?.kind === 'machine' ? { machineId: target.machineId } : {}),
             ...(includeActiveWaits && !subjectIndex ? { includeActiveWaits } : {}),
-            ...(cursor === undefined ? {} : { cursor }) };
+            ...(cursor === undefined ? {} : { cursor }),
+            ...(repositoryWorkflowLookupKeys === undefined ? {} : { repositoryWorkflowLookupKeys }) };
           const page = await projectPage(await deps.storage.execute({ operation: 'list', request,
             ...(display ? { retainedHistory: true } : {}),
             ...(subjectIndex === undefined ? {} : { subjectIndex, ...(includeActiveWaits ? { includeSubjectActiveWaits: true } : {}) }),

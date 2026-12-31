@@ -6,6 +6,7 @@ import { WorkflowDecimalV1Schema } from './workflowDecimalV1.js';
 
 /** Shared database-identity boundary; semantic schemas import these leaves without pulling progress/runtime graphs. */
 export const WorkflowRunIdV1Schema = preservedBoundedNfcString(191, 'Workflow Run ids');
+export const RepositoryWorkflowLookupKeyV1Schema = lazyZodSchema(() => z.string().check(z.regex(/^[0-9a-f]{64}$(?![\s\S])/u)));
 /** New direct admissions use a caller-allocated UUID; stored/read ids also accept incumbent Automation CUIDs. */
 export const WorkflowDirectRunAdmissionIdV1Schema = lazyZodSchema(() => z.string().check(z.uuid()));
 export const WorkflowInvocationRecordIdSchema = preservedBoundedNfcString(191, 'Workflow invocation record ids');

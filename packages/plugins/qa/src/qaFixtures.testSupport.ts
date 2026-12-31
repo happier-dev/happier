@@ -1,3 +1,5 @@
+import type { PluginActionResultById } from '@happier-dev/plugin-sdk/actions';
+
 /** Answers of the host's own Actions, in the shapes they return, for two Projects and the person's Workflows. */
 export const NOW = Date.parse('2026-12-29T10:00:00.000Z');
 
@@ -19,10 +21,13 @@ export function fileRow(name: string, purpose?: 'test' | 'suite', overrides: obj
     return { workflow: `repo:${path}`, path, status: 'available', consent: 'trusted', ...(purpose ? { purpose } : {}), ...overrides };
 }
 
-export function run(runId: string, state: string, minutesAgo: number, overrides: object = {}) {
+type MembershipRow = PluginActionResultById['workflow.run.list']['runs'][number];
+type AddressedSummary = Extract<PluginActionResultById['workflow.run.summaries'], { runSummaries: unknown }>['runSummaries'][number];
+
+export function run(runId: string, state: MembershipRow['state'], minutesAgo: number, overrides: { attentionRequired?: boolean; failureUnseen?: boolean; finishedAt?: string | null; workflowCustodyState?: MembershipRow['workflowCustodyState'] } = {}) {
     const at = new Date(NOW - minutesAgo * 60_000).toISOString();
     return { runId, state, attentionRequired: false, failureUnseen: false, invocationAttentionRequired: false,
-        createdAt: at, startedAt: at, finishedAt: at, ...overrides };
+        createdAt: at, startedAt: at, finishedAt: state === 'running' ? null : at, workflowCustodyState: state === 'running' ? 'pending' as const : 'settled' as const, ...overrides };
 }
 
 export function member(workflowRef: string, outcome: string, minutesAgo: number, index?: number) {
@@ -30,7 +35,25 @@ export function member(workflowRef: string, outcome: string, minutesAgo: number,
         ...(index === undefined ? {} : { row: [{ blockId: 'table', index }] }) };
 }
 
-type Runs = Readonly<Record<string, object | readonly object[] | undefined>>;
+type Run = ReturnType<typeof run>;
+type Runs = Readonly<Record<string, Run | readonly Run[] | undefined>>;
+type RepositoryWorkflow = Readonly<{ projectIdentity: string; branch: string | null; normalizedRef: string }>;
+
+function runsOf(value: Runs[string]): Run[] {
+    return [value ?? []].flat();
+}
+
+function membershipRow(row: Run, sourceArtifactId: string | null): MembershipRow {
+    const { runId, state, attentionRequired, failureUnseen, invocationAttentionRequired, createdAt, finishedAt, workflowCustodyState } = row;
+    return {
+        id: runId, sourceArtifactId, ownerAccountId: 'alice', visibleTeamId: null, origin: { kind: 'direct' }, state,
+        attentionRequired, failureUnseen, invocationAttentionRequired, attentionSeenFailureAt: null,
+        revision: 1, machineId: 'machine', workflowCustodyState, originDeliveryAckRevision: null,
+        availability: { pause: false, resumeBoundary: false, restoreWorkspace: false, cancel: false, inspectExecution: false, disabledReasons: [] },
+        createdAt, updatedAt: finishedAt ?? createdAt, finishedAt,
+    };
+}
+
 export type QaHostFixture = Readonly<{
     projects?: readonly object[];
     saved?: readonly object[];
@@ -42,18 +65,22 @@ export type QaHostFixture = Readonly<{
     projectKeys?: Readonly<Record<string, string>>;
     /** The newest Runs of saved definitions, newest first. */
     runs?: Runs;
-    /** The newest settled Run of a repository test, by its file. */
-    fileRuns?: Readonly<Record<string, string>>;
+    /** Repository Run histories by checkout Project identity and file, newest first. */
+    fileRuns?: Readonly<Record<string, Runs>>;
     /** The Runs that need the person, by definition. */
     needsYou?: Readonly<Record<string, Readonly<{ runId: string; count: number }>>>;
     /** The verdicts of Runs, by Run. */
-    results?: Readonly<Record<string, Readonly<{ purpose?: string; outcome?: string; at?: string; memberResults?: readonly object[] }>>>;
+    results?: Readonly<Record<string, Readonly<{ purpose?: string; outcome?: string; at?: string; memberResults?: readonly object[] }>
+        & Pick<AddressedSummary, 'failedStepInvocationId' | 'origin' | 'ownerAccountId'>>>;
 }>;
 
 /** Answers the reads of the page. Any other Action is the test's own. */
 export function answerQaRead(fixture: QaHostFixture, action: unknown, input: unknown, directory?: string): unknown {
-    const { repositoryOnly, sourceArtifactIds, runIds, repositoryWorkflows } = (input ?? {}) as Readonly<{ repositoryOnly?: boolean; sourceArtifactIds?: readonly string[];
-        runIds?: readonly string[]; repositoryWorkflows?: readonly Readonly<{ projectIdentity: string; branch: string | null; normalizedRef: string }>[] }>;
+    const { repositoryOnly, sourceArtifactIds, runIds, repositoryWorkflows, recent: recentCount, states, cursor, limit } = (input ?? {}) as Readonly<{
+        repositoryOnly?: boolean; sourceArtifactIds?: readonly string[]; recent?: number; runIds?: readonly string[];
+        repositoryWorkflows?: readonly RepositoryWorkflow[]; states?: readonly MembershipRow['state'][]; cursor?: string; limit?: number;
+    }>;
+    const runsForFile = ({ projectIdentity, normalizedRef }: RepositoryWorkflow) => runsOf(fixture.fileRuns?.[projectIdentity]?.[normalizedRef]);
     if (action === 'projects.list') return { items: fixture.projects ?? [], truncated: false, coverage: 'complete' };
     if (action === 'workflow.definition.list' && repositoryOnly) {
         const files = fixture.files?.[directory ?? ''] ?? [];
@@ -62,17 +89,43 @@ export function answerQaRead(fixture: QaHostFixture, action: unknown, input: unk
         return { definitions: [], repoWorkflows: files, ...(branch ? { repoSource: { branch, checkout: { projectKey: fixture.projectKeys?.[directory!] ?? directory } } } : {}) };
     }
     if (action === 'workflow.definition.list') return { definitions: fixture.saved ?? [] };
-    if (action === 'workflow.run.summaries' && runIds) return { runSummaries: runIds.map(runId => ({ runId, ...fixture.results?.[runId] })) };
+    if (action === 'workflow.run.list') {
+        const addressed = repositoryWorkflows
+            ? repositoryWorkflows.flatMap((source, index) => runsForFile(source).map(run => ({ run, id: null, index })))
+            : (sourceArtifactIds ?? []).flatMap(id => runsOf(fixture.runs?.[id]).map(run => ({ run, id, index: null })));
+        const sorted = addressed.filter(({ run }) => (states === undefined || states.includes(run.state))
+            && (!repositoryWorkflows || !states?.includes('failed') || run.workflowCustodyState === 'settled'))
+            .sort((left, right) => right.run.createdAt.localeCompare(left.run.createdAt) || right.run.runId.localeCompare(left.run.runId));
+        const from = cursor === undefined ? 0 : Number(cursor);
+        const to = from + (limit ?? 128); // Home's ordinary storage page when the Action omits a limit.
+        const visible = sorted.slice(from, to);
+        return {
+            projection: 'membership', metadataByRunId: {}, runs: visible.map(({ run, id }) => membershipRow(run, id)),
+            ...(repositoryWorkflows ? { repositoryWorkflowIndexByRunId: Object.fromEntries(visible.map(({ run, index }) => [run.runId, index])) } : {}),
+            ...(to < sorted.length ? { nextCursor: String(to) } : {}),
+        };
+    }
+    if (action === 'workflow.run.summaries' && runIds) {
+        const histories = [fixture.runs, ...Object.values(fixture.fileRuns ?? {})];
+        const byId = new Map(histories.flatMap(runs => Object.values(runs ?? {}).flatMap(runsOf)).map(row => [row.runId, row]));
+        return { runSummaries: runIds.map(runId => {
+            const result = fixture.results?.[runId];
+            const at = result?.outcome === undefined ? undefined : result.at ?? byId.get(runId)?.finishedAt ?? undefined;
+            return { runId, ...result, ...(at ? { at } : {}) };
+        }) };
+    }
     if (action === 'workflow.run.summaries' && repositoryWorkflows) return { repositoryWorkflowSummaries: repositoryWorkflows.map(source => {
-        const runId = fixture.fileRuns?.[source.normalizedRef];
-        return { ...source, lastRun: runId ? { runId, state: 'failed', errorCode: null } : null };
+        const lastRun = runsForFile(source).find(({ state }) => state === 'succeeded' || state === 'failed' || state === 'cancelled');
+        if (!lastRun) return { ...source, lastRun: null };
+        const { workflowCustodyState: _workflowCustodyState, ...summary } = lastRun;
+        return { ...source, lastRun: { ...summary, errorCode: null } };
     }) };
     if (action === 'workflow.run.summaries') return {
         summaries: (sourceArtifactIds ?? []).map(sourceArtifactId => {
-            const recent = [fixture.runs?.[sourceArtifactId] ?? []].flat();
+            const recent = runsOf(fixture.runs?.[sourceArtifactId]);
             const lastRun = recent[0] ?? null;
             const needs = fixture.needsYou?.[sourceArtifactId];
-            return { sourceArtifactId, lastRun, recent, needsYouCount: needs?.count ?? 0, needsYouRunId: needs?.runId ?? null };
+            return { sourceArtifactId, lastRun, recent: recentCount === undefined ? recent : recent.slice(0, recentCount), needsYouCount: needs?.count ?? 0, needsYouRunId: needs?.runId ?? null };
         }),
         remainingSourceArtifactIds: [],
     };

@@ -5325,9 +5325,17 @@ describe('Account Action placement through the executable dispatcher', () => {
         await ask('projects.compute.exec', {});
         await ask('workflow.run.summaries', { automationIds: ['daily-sync'] });
         await ask('workflow.run.summaries', { automationIds: ['daily-sync'] }, 'page-machine');
+        const repositoryHistory = { projection: 'membership', repositoryWorkflows: [
+            { projectIdentity: 'acme/shop', branch: 'main', normalizedRef: 'repo:.happier/workflows/cart.yaml' },
+        ] };
+        await ask('workflow.run.list', repositoryHistory);
+        await ask('workflow.run.list', repositoryHistory, 'page-machine');
+        await ask('workflow.run.list', { projection: 'membership' });
         expect(places).toEqual([
             [serverId, expected, expected], [serverId, 'page-machine', 'page-machine'], [serverId, 'page-machine', 'page-machine'],
             [serverId, undefined, undefined], [serverId, 'page-machine', 'page-machine'],
+            [serverId, undefined, undefined], [serverId, 'page-machine', 'page-machine'],
+            [serverId, expected, expected],
         ]);
     });
 

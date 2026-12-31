@@ -606,6 +606,7 @@ export const WORKFLOW_RUN_EDIT_ACTION_ID_V1 = 'workflow.run.edit' as const;
 export const WORKFLOW_RUN_START_ACTION_ID_V1 = 'workflow.run.start';
 export const WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1 = 'workflow.run.locator_repair.search';
 export const WORKFLOW_LOCATOR_REPAIR_ACCEPT_ACTION_ID_V1 = 'workflow.run.locator_repair.accept';
+export const WORKFLOW_RUN_LIST_ACTION_ID_V1 = 'workflow.run.list';
 export const WORKFLOW_RUN_GET_ACTION_ID_V1 = 'workflow.run.get';
 export const WORKFLOW_RUN_RESUME_ACTION_ID_V1 = 'workflow.run.resume';
 export const WORKFLOW_RUN_INVOCATIONS_RETRY_ACTION_ID_V1 = 'workflow.run.invocations.retry';
@@ -702,7 +703,7 @@ export function isWorkflowRunActionIdV1(actionId: string): boolean {
   return actionId.startsWith('workflow.run.');
 }
 export function isWorkflowRunContentReadActionIdV1(actionId: string): boolean {
-  return actionId === WORKFLOW_RUN_GET_ACTION_ID_V1 || actionId === 'workflow.run.list'
+  return actionId === WORKFLOW_RUN_GET_ACTION_ID_V1 || actionId === WORKFLOW_RUN_LIST_ACTION_ID_V1
     || actionId === 'workflow.run.wait' || actionId === 'workflow.run.invocations.list';
 }
 

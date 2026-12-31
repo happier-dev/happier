@@ -34,35 +34,55 @@ type RepositoryWorkflowLookupAccountV1 = Readonly<{ mode: 'plain' }> | Readonly<
   readPredecessorHistory?: ReadAccountScopedPredecessorHistory;
 }>;
 
-/** Prepare an opaque summary request on the authorized Account key holder. */
+/** Prepare opaque lookup keys on the authorized Account key holder for summaries and history. */
+export async function prepareRepositoryWorkflowRunLookupV1(
+  scope: Readonly<{ homeId: string; accountId: string }>,
+  sources: readonly RepositoryWorkflowLookupSourceV1[],
+  account: RepositoryWorkflowLookupAccountV1,
+): Promise<Readonly<{
+  request: WorkflowRunRepositorySummariesRequestV1;
+  currentKeyBySourceIndex: ReadonlyMap<number, string>;
+  sourceIndexByLookupKey: ReadonlyMap<string, number>;
+}>> {
+  const sourceIndexByCurrentKey = new Map<string, number>();
+  const currentKeyBySourceIndex = new Map<number, string>();
+  for (const [index, source] of sources.entries()) {
+    const key = deriveRepositoryWorkflowLookupKeyV1({ ...scope, ...source }, account);
+    if (!key) continue;
+    if (!sourceIndexByCurrentKey.has(key)) sourceIndexByCurrentKey.set(key, index);
+    currentKeyBySourceIndex.set(index, key);
+  }
+  const repositoryWorkflowLookupKeys = [...sourceIndexByCurrentKey.keys()];
+  const sourceIndexByLookupKey = new Map(sourceIndexByCurrentKey);
+  const result = { request: { repositoryWorkflowLookupKeys }, currentKeyBySourceIndex, sourceIndexByLookupKey };
+  if (sourceIndexByLookupKey.size === 0 || account.mode === 'plain' || !account.readPredecessorHistory) return result;
+
+  const history = createRecoverySelectedResealHistoryReader(account.readPredecessorHistory);
+  try {
+    const selected = await history.read();
+    if (!selected?.predecessorContentRoots.length) return result;
+    const repositoryPredecessorKeys: NonNullable<WorkflowRunRepositorySummariesRequestV1['repositoryPredecessorKeys']> = {};
+    for (const [current, index] of sourceIndexByCurrentKey) {
+      const source = sources[index];
+      const earlier = new Set<string>();
+      for (const contentRoot of selected.predecessorContentRoots) {
+        const key = deriveRepositoryWorkflowLookupKeyV1({ ...scope, ...source }, { mode: 'e2ee', contentRoot });
+        if (!key || key === current) continue;
+        earlier.add(key);
+        if (!sourceIndexByLookupKey.has(key)) sourceIndexByLookupKey.set(key, index);
+      }
+      if (earlier.size > 0) repositoryPredecessorKeys[current] = [...earlier];
+    }
+    return { ...result, request: { ...result.request, repositoryPredecessorKeys } };
+  } finally {
+    history.dispose();
+  }
+}
+
 export async function prepareRepositoryWorkflowRunSummariesV1(
   scope: Readonly<{ homeId: string; accountId: string }>,
   sources: readonly RepositoryWorkflowLookupSourceV1[],
   account: RepositoryWorkflowLookupAccountV1,
 ): Promise<WorkflowRunRepositorySummariesRequestV1> {
-  const byCurrentKey = new Map<string, RepositoryWorkflowLookupSourceV1>();
-  for (const source of sources) {
-    const key = deriveRepositoryWorkflowLookupKeyV1({ ...scope, ...source }, account);
-    if (key) byCurrentKey.set(key, source);
-  }
-  const repositoryWorkflowLookupKeys = [...byCurrentKey.keys()];
-  if (byCurrentKey.size === 0 || account.mode === 'plain' || !account.readPredecessorHistory) return { repositoryWorkflowLookupKeys };
-
-  const history = createRecoverySelectedResealHistoryReader(account.readPredecessorHistory);
-  try {
-    const selected = await history.read();
-    if (!selected?.predecessorContentRoots.length) return { repositoryWorkflowLookupKeys };
-    const repositoryPredecessorKeys: NonNullable<WorkflowRunRepositorySummariesRequestV1['repositoryPredecessorKeys']> = {};
-    for (const [current, source] of byCurrentKey) {
-      const earlier = new Set<string>();
-      for (const contentRoot of selected.predecessorContentRoots) {
-        const key = deriveRepositoryWorkflowLookupKeyV1({ ...scope, ...source }, { mode: 'e2ee', contentRoot });
-        if (key && key !== current) earlier.add(key);
-      }
-      if (earlier.size > 0) repositoryPredecessorKeys[current] = [...earlier];
-    }
-    return { repositoryWorkflowLookupKeys, repositoryPredecessorKeys };
-  } finally {
-    history.dispose();
-  }
+  return (await prepareRepositoryWorkflowRunLookupV1(scope, sources, account)).request;
 }

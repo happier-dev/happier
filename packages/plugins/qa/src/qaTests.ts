@@ -57,11 +57,13 @@ function statusOf(run: LastRun, outcome: QaOutcome | undefined): QaStatus {
 /** The newest thing known about a saved test: its own last Run, or the last Run of a suite that has it. */
 function newestResult({ lastRun, outcome, failedStepTitle, inSuites }: QaSavedDefinition): Pick<QaTest, 'status' | 'lastRun' | 'failedStepTitle'> {
     const own = lastRun ? { status: statusOf(lastRun, outcome), failedStepTitle,
-        lastRun: { runId: lastRun.runId, at: lastRun.finishedAt ?? lastRun.startedAt } } : undefined;
+        lastRun: { runId: lastRun.runId, at: lastRun.finishedAt ?? lastRun.startedAt,
+            ...(lastRun.origin && lastRun.ownerAccountId ? { origin: lastRun.origin, ownerAccountId: lastRun.ownerAccountId } : {}),
+            ...(lastRun.failedStepInvocationId ? { failedStepInvocationId: lastRun.failedStepInvocationId } : {}) } } : undefined;
     // A suite that ended before it reached the test says nothing about it.
     const newest = inSuites.filter(result => result.outcome !== 'not_run')
-        .reduce<Required<Pick<QaTest, 'status' | 'lastRun'>> & Pick<QaTest, 'failedStepTitle'> | undefined>((latest, { runId, outcome: status, at, failedStepTitle }) =>
-            latest && Date.parse(latest.lastRun.at) >= Date.parse(at) ? latest : { status, failedStepTitle, lastRun: { runId, at } }, own);
+        .reduce<Required<Pick<QaTest, 'status' | 'lastRun'>> & Pick<QaTest, 'failedStepTitle'> | undefined>((latest, { suiteId: _suiteId, outcome: status, at, failedStepTitle, ...run }) =>
+            latest && Date.parse(latest.lastRun.at) >= Date.parse(at) ? latest : { status, failedStepTitle, lastRun: { ...run, at } }, own);
     return newest ?? (lastRun === undefined ? {} : { status: 'not_run' });
 }
 
@@ -98,14 +100,12 @@ export function listQaTests(overview: QaOverview): readonly QaTest[] {
         const failedTests = failedTestsBySuiteId.get(definitionId) ?? [];
         const needs = needsYou.get(definitionId);
         const result = newestResult(definition);
-        const verdictRun = library?.verdicts.byKey.get(savedTestKey(definitionId))?.run;
         return {
             key: savedTestKey(definitionId), purpose: definition.purpose, project: null,
             title: definition.metadata?.title ?? '',
             open: { kind: 'saved', definitionId },
             runBy: definition.inSuites.map(({ suiteId }) => titles.get(suiteId) ?? '').filter(Boolean),
             ...result,
-            ...(result.lastRun && verdictRun?.runId === result.lastRun.runId ? { lastRun: { ...result.lastRun, ...verdictRun } } : {}),
             ...(needs ? { needsYou: { runId: needs.runId, count: needs.count } } : {}),
             ...(failedTests.length === 0 ? {} : { failedTests }),
         };
@@ -119,7 +119,7 @@ export function listQaTests(overview: QaOverview): readonly QaTest[] {
         }
         return definitions.map(({ workflow, purpose, title, path, consent }): QaTest => {
             const key = repositoryTestKey(project.key, workflow);
-            const verdict = overview.repositoryVerdicts?.value?.byKey.get(key);
+            const verdict = overview.repositoryVerdicts?.value?.latestByKey.get(key);
             return {
                 key, purpose,
                 title: title ?? fileTitle(path), path,

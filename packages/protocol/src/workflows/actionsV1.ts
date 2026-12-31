@@ -118,10 +118,12 @@ import {
   WorkflowOperationErrorCodeV1Schema,
 } from './workflowProgressV1.js';
 import {
+  RepositoryWorkflowLookupKeyV1Schema,
   WorkflowDefinitionIdV1Schema,
   WorkflowDirectRunAdmissionIdV1Schema,
   WorkflowRunSeedAddressV1Schema,
 } from './workflowIdsV1.js';
+export { RepositoryWorkflowLookupKeyV1Schema } from './workflowIdsV1.js';
 import { WorkflowBlockIdSchema, WorkflowInputNameSchema } from './workflowReferenceV1.js';
 import { WorkflowDefinitionEditRequestV1Schema, WorkflowDefinitionEditResultV1Schema } from './workflowDefinitionEditV1.js';
 import { WorkflowCaptureActionRequestV1Schema, WorkflowCaptureActionResultV1Schema } from './workflowDiscussionCaptureV1.js';
@@ -394,7 +396,7 @@ export function parseWorkflowRunStartActionResultReferenceV1(
 }
 
 export const WorkflowRunAttentionFilterV1Schema = lazyZodSchema(() => z.literal('required'));
-export const WorkflowRunListRequestV1Schema = lazyZodSchema(() => z.strictObject({
+const WorkflowRunListSelectionV1Schema = lazyZodSchema(() => z.strictObject({
   subject: z.optional(asProtocolZod(TriageEntryRefV1Schema)),
   cursor: zMini.optional(CursorSchema), limit: z.optional(PositivePagePreferenceSchema),
   /** Membership or the content-free control list for an owned Machine. */
@@ -436,7 +438,12 @@ export const WorkflowRunListRequestV1Schema = lazyZodSchema(() => z.strictObject
   /** Opt in to the bounded disposition trail on the first private page of an exact trigger. */
   includeTriggerDispositions: z.optional(z.literal(true)),
   machineId: zMini.optional(WorkflowMachineIdV1Schema),
-}).check(z.superRefine((value, context) => {
+}));
+
+function checkWorkflowRunListSelectionV1(
+  value: z.infer<typeof WorkflowRunListSelectionV1Schema>,
+  context: Pick<z.core.$RefinementCtx<unknown>, 'addIssue'>,
+): void {
   if (value.projection === 'machine_control') {
     if (!value.machineId || Object.keys(value).some(key => key !== 'machineId' && key !== 'projection' && key !== 'cursor' && key !== 'limit')) {
       context.addIssue({ code: 'custom', message: 'Machine control requires an exact Machine and accepts only paging options' });
@@ -456,6 +463,16 @@ export const WorkflowRunListRequestV1Schema = lazyZodSchema(() => z.strictObject
   if (value.projection !== 'membership' && value.projection !== 'activity') return;
   for (const key of ['originDiscussionId', 'targetSessionId', 'underSessionId', 'invocationProvenance', 'includeActiveWaits', 'includeAnsweredReviews', 'subject'] as const) {
     if (value[key] !== undefined) context.addIssue({ code: 'custom', path: [key], message: 'Membership cannot select private facts' });
+  }
+}
+
+export const WorkflowRunListRequestV1Schema = lazyZodSchema(() => z.extend(WorkflowRunListSelectionV1Schema, {
+  /** Select exact repository sources from the authenticated Account's membership history. */
+  repositoryWorkflowLookupKeys: z.optional(RepositoryWorkflowLookupKeysV1Schema),
+}).check(z.superRefine((request, context) => {
+  checkWorkflowRunListSelectionV1(request, context);
+  if (request.repositoryWorkflowLookupKeys !== undefined && request.projection !== 'membership') {
+    context.addIssue({ code: 'custom', path: ['repositoryWorkflowLookupKeys'], message: 'Repository Workflow history requires membership' });
   }
 })));
 /**
@@ -627,6 +644,7 @@ export function workflowActivityDisplayRunIdsV1(runs: readonly WorkflowRunSummar
 
 export const WorkflowActivityListRequestV1Schema = lazyZodSchema(() => z.extend(z.omit(z.strictObject(WorkflowRunListRequestV1Schema.shape), {
   projection: true, originDiscussionId: true, targetSessionId: true, underSessionId: true, invocationProvenance: true, includeActiveWaits: true, includeAnsweredReviews: true, subject: true,
+  repositoryWorkflowLookupKeys: true,
 }), { includeRunDisplay: z.optional(z.boolean()) }));
 export const WorkflowActivityListResultV1Schema: z.ZodMiniObject<{
     retained: typeof WorkflowRunListResultV1Schema;
@@ -661,11 +679,11 @@ export const WorkflowRunReadStateSetResultV1Schema = lazyZodSchema(() => z.stric
   runId: WorkflowRunIdV1Schema,
   attentionSeenFailureAt: z.nullable(z.string().check(z.iso.datetime())),
 }));
-export const RepositoryWorkflowLookupKeyV1Schema = lazyZodSchema(() => z.string().check(z.regex(/^[0-9a-f]{64}$(?![\s\S])/u)));
+const RepositoryWorkflowLookupKeysV1Schema = lazyZodSchema(() => z.array(RepositoryWorkflowLookupKeyV1Schema).check(z.superRefine((keys, context) => {
+  if (new Set(keys).size !== keys.length) context.addIssue({ code: 'custom', message: 'Duplicate repository Workflow lookup keys' });
+})));
 const WorkflowRunRepositorySummariesRequestV1Schema = lazyZodSchema(() => z.strictObject({
-  repositoryWorkflowLookupKeys: z.array(RepositoryWorkflowLookupKeyV1Schema).check(z.superRefine((keys, context) => {
-    if (new Set(keys).size !== keys.length) context.addIssue({ code: 'custom', message: 'Duplicate repository Workflow lookup keys' });
-  })),
+  repositoryWorkflowLookupKeys: RepositoryWorkflowLookupKeysV1Schema,
   repositoryPredecessorKeys: z.optional(z.partialRecord(RepositoryWorkflowLookupKeyV1Schema, z.array(RepositoryWorkflowLookupKeyV1Schema))),
 }));
 export type WorkflowRunRepositorySummariesRequestV1 = z.infer<typeof WorkflowRunRepositorySummariesRequestV1Schema>;
@@ -708,6 +726,32 @@ const RepositoryWorkflowRunSourceV1Schema = lazyZodSchema(() => z.strictObject({
   branch: z.nullable(z.string().check(z.minLength(1))),
   normalizedRef: WorkflowRepositoryRefV1Schema,
 }));
+const WorkflowRunListActionRequestV1Schema = lazyZodSchema(() => z.extend(WorkflowRunListSelectionV1Schema, {
+  repositoryWorkflows: z.optional(z.array(RepositoryWorkflowRunSourceV1Schema)),
+}).check(z.superRefine((request, context) => {
+  checkWorkflowRunListSelectionV1(request, context);
+  if (request.repositoryWorkflows !== undefined && request.projection !== 'membership') {
+    context.addIssue({ code: 'custom', path: ['repositoryWorkflows'], message: 'Repository Workflow history requires membership' });
+  }
+})));
+
+type WorkflowRunListActionResultShapeV1 = typeof WorkflowRunListResultV1Schema.shape & {
+  repositoryWorkflowIndexByRunId: z.ZodMiniOptional<z.ZodMiniRecord<typeof WorkflowRunIdV1Schema, z.ZodMiniNumber<number>>>;
+};
+
+const WorkflowRunListActionResultV1Schema: z.ZodMiniObject<WorkflowRunListActionResultShapeV1, z.core.$strict> = lazyZodSchema(() =>
+  z.safeExtend(WorkflowRunListResultV1Schema, {
+    /** Input ordinal of the file that an opaque repository key selected for each Run. */
+    repositoryWorkflowIndexByRunId: z.optional(z.record(WorkflowRunIdV1Schema, z.number().check(z.int(), z.nonnegative()))),
+  }).check(z.superRefine((page, context) => {
+    const indices = page.repositoryWorkflowIndexByRunId;
+    if (indices !== undefined && (page.projection !== 'membership'
+      || Object.keys(indices).length !== page.runs.length || page.runs.some(run => !Object.hasOwn(indices, run.id)))) {
+      context.addIssue({ code: 'custom', path: ['repositoryWorkflowIndexByRunId'], message: 'Repository files must match the Runs in a membership page' });
+    }
+  })),
+);
+
 const WorkflowRunSummariesActionRequestV1Schema = lazyZodSchema(() => z.union([
   WorkflowRunSummariesRequestV1Schema,
   /** Repository files as a person names them. The Account's own device makes the lookup keys before Home is asked. */
@@ -1306,7 +1350,7 @@ export const WorkflowActionInputSchemasV1: {
   readonly [WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1]: typeof WorkflowLocatorRepairSearchV1Schema;
   readonly [WORKFLOW_LOCATOR_REPAIR_ACCEPT_ACTION_ID_V1]: typeof WorkflowLocatorRepairAcceptV1Schema;
   readonly 'workflow.activity.list': typeof WorkflowActivityListRequestV1Schema;
-  readonly 'workflow.run.list': typeof WorkflowRunListRequestV1Schema;
+  readonly 'workflow.run.list': typeof WorkflowRunListActionRequestV1Schema;
   readonly 'workflow.run.summaries': typeof WorkflowRunSummariesActionRequestV1Schema;
   readonly 'workflow.run.get': typeof WorkflowRunGetRequestV1Schema;
   readonly 'workflow.run.read_state.set': typeof WorkflowRunReadStateSetRequestV1Schema;
@@ -1345,7 +1389,7 @@ export const WorkflowActionInputSchemasV1: {
   [WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1]: WorkflowLocatorRepairSearchV1Schema,
   [WORKFLOW_LOCATOR_REPAIR_ACCEPT_ACTION_ID_V1]: WorkflowLocatorRepairAcceptV1Schema,
   'workflow.activity.list': WorkflowActivityListRequestV1Schema,
-  'workflow.run.list': WorkflowRunListRequestV1Schema,
+  'workflow.run.list': WorkflowRunListActionRequestV1Schema,
   'workflow.run.summaries': WorkflowRunSummariesActionRequestV1Schema,
   'workflow.run.get': WorkflowRunGetRequestV1Schema,
   'workflow.run.read_state.set': WorkflowRunReadStateSetRequestV1Schema,
@@ -1388,7 +1432,7 @@ export const WorkflowActionOutputSchemasV1: {
   readonly [WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1]: typeof WorkflowLocatorRepairSearchResultV1Schema;
   readonly [WORKFLOW_LOCATOR_REPAIR_ACCEPT_ACTION_ID_V1]: typeof WorkflowLocatorRepairAcceptResultV1Schema;
   readonly 'workflow.activity.list': typeof WorkflowActivityListResultV1Schema;
-  readonly 'workflow.run.list': typeof WorkflowRunListResultV1Schema;
+  readonly 'workflow.run.list': typeof WorkflowRunListActionResultV1Schema;
   readonly 'workflow.run.summaries': typeof WorkflowRunSummariesActionResultV1Schema;
   readonly 'workflow.run.get': typeof WorkflowRunGetResultV1Schema;
   readonly 'workflow.run.read_state.set': typeof WorkflowRunReadStateSetResultV1Schema;
@@ -1427,7 +1471,7 @@ export const WorkflowActionOutputSchemasV1: {
   [WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1]: WorkflowLocatorRepairSearchResultV1Schema,
   [WORKFLOW_LOCATOR_REPAIR_ACCEPT_ACTION_ID_V1]: WorkflowLocatorRepairAcceptResultV1Schema,
   'workflow.activity.list': WorkflowActivityListResultV1Schema,
-  'workflow.run.list': WorkflowRunListResultV1Schema,
+  'workflow.run.list': WorkflowRunListActionResultV1Schema,
   'workflow.run.summaries': WorkflowRunSummariesActionResultV1Schema,
   'workflow.run.get': WorkflowRunGetResultV1Schema,
   'workflow.run.read_state.set': WorkflowRunReadStateSetResultV1Schema,

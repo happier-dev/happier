@@ -1,7 +1,9 @@
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { describe, expect, it, vi } from 'vitest';
 
 import { EMPTY_QA_OVERVIEW, readQaOverview, type QaHostApi, type QaOverview } from './overview.js';
-import { projectRow } from './qaFixtures.testSupport.js';
+import { listQaNeedsYou, listQaTests } from './qaTests.js';
+import { answerQaRead, fileRow, member, projectRow, run, savedRow, type QaHostFixture } from './qaFixtures.testSupport.js';
 
 const timestamp = '2026-12-29T10:00:00.000Z';
 const latest = {
@@ -34,14 +36,17 @@ function fixture(overrides: {
             if (input.repositoryOnly) return overrides.checkout?.(options?.externalActionTarget?.project?.directory ?? '') ?? { definitions: [] };
             return overrides.definitionPages?.(input.cursor) ?? { definitions: [] };
         }
-        if (id === 'workflow.run.summaries' && input.runIds) return { runSummaries: input.runIds.map(runId => ({ runId, outcome: 'failed' })) };
+        if (id === 'workflow.run.list') return answerQaRead({ runs: Object.fromEntries((input.sourceArtifactIds ?? [])
+            .map(source => [source, run(`run-${source}`, 'failed', 0)])) }, id, input);
+        if (id === 'workflow.run.summaries' && input.runIds) return { runSummaries: input.runIds.map(runId => ({ runId, outcome: 'failed', at: timestamp })) };
         if (id !== 'workflow.run.summaries' || !input.sourceArtifactIds) throw new Error(id);
         const [first, ...rest] = input.sourceArtifactIds;
         const remainingSourceArtifactIds = overrides.remaining && rest.length > 0 ? rest : [];
         const ids = remainingSourceArtifactIds.length > 0 ? [first] : input.sourceArtifactIds;
         return {
             summaries: ids.map(sourceArtifactId => ({
-                sourceArtifactId, lastRun: latest, recent: [latest], needsYouCount: 2, needsYouRunId: 'run-needs-you',
+                sourceArtifactId, lastRun: { ...latest, runId: `run-${sourceArtifactId}` }, recent: [{ ...latest, runId: `run-${sourceArtifactId}` }],
+                needsYouCount: 2, needsYouRunId: 'run-needs-you',
             })),
             remainingSourceArtifactIds,
         };
@@ -56,7 +61,360 @@ function fixture(overrides: {
     return { executeAction, read };
 }
 
+const checkout = '/work/ledger';
+const testFile = fileRow('payment', 'test');
+const suiteFile = fileRow('release', 'suite');
+const goingStates = ['queued', 'claimed', 'running', 'pause_requested', 'paused', 'interrupted', 'waiting_for_review'];
+
+function fromHistory(source: 'saved' | 'repository', histories: Readonly<Record<string, readonly ReturnType<typeof run>[]>>,
+    results: QaHostFixture['results'], includeSuite = false, extraTest?: 'never-run' | 'replacement'): QaHostFixture {
+    if (source === 'saved') return {
+        saved: [savedRow('payment', 'payment', 'test'), ...(includeSuite ? [savedRow('release', 'release', 'suite')] : []),
+            ...(extraTest ? [savedRow(extraTest, extraTest, 'test')] : [])],
+        runs: histories,
+        results,
+    };
+    return {
+        projects: [projectRow('ledger', checkout)], branches: { [checkout]: 'main' },
+        files: { [checkout]: [testFile, ...(includeSuite ? [suiteFile] : []), ...(extraTest ? [fileRow(extraTest, 'test')] : [])] },
+        fileRuns: { [checkout]: { [testFile.workflow]: histories.payment, [suiteFile.workflow]: histories.release,
+            ...(extraTest ? { [fileRow(extraTest).workflow]: histories[extraTest] } : {}) } },
+        results,
+    };
+}
+
+function historyReader(boundary: QaHostFixture, beforeAnswer?: (id: string, input: Record<string, unknown>) => void | Promise<void>) {
+    const executeAction = vi.fn(async (id: string, input: Record<string, unknown>, options?: { externalActionTarget?: { project?: { directory?: string } } }) => {
+        await beforeAnswer?.(id, input);
+        return answerQaRead(boundary, id, input, options?.externalActionTarget?.project?.directory);
+    });
+    const read = async (onChange?: (overview: QaOverview) => void, previous = EMPTY_QA_OVERVIEW) => {
+        let last = previous;
+        await readQaOverview({ hostApi: { executeAction } as unknown as QaHostApi, serverId: 'home', active: true, previous,
+            signal: new AbortController().signal, onChange: state => { last = state; onChange?.(state); } });
+        return last;
+    };
+    const pages = () => executeAction.mock.calls.flatMap(([id, input]) => id === 'workflow.run.list' ? [input] : []);
+    const opened = () => executeAction.mock.calls.flatMap(([id, input]) => id === 'workflow.run.summaries' && Array.isArray(input.runIds) ? input.runIds : []);
+    return { executeAction, read, pages, opened };
+}
+
+const needsYou = (overview: QaOverview) => listQaNeedsYou(overview).rows.map(row => ({
+    tests: row.tests.map(test => test.title), runs: row.runs.map(({ runId }) => runId),
+}));
+
+describe.each(['saved', 'repository'] as const)('%s Needs you history', source => {
+    const paymentRef = source === 'saved' ? 'payment' : testFile.workflow;
+    const failed = run('failure', 'failed', 20);
+    const failedSuite = run('suite-failure', 'failed', 20);
+    const passed = run('pass', 'succeeded', 1);
+    const retry = run('suite-retry', 'succeeded', 1);
+    const redTest = [{ tests: ['payment'], runs: ['failure'] }];
+    const redMember = [{ tests: ['payment'], runs: ['suite-failure'] }];
+    const results = {
+        failure: { purpose: 'test', outcome: 'failed', at: failed.startedAt },
+        'suite-failure': { purpose: 'suite', outcome: 'failed', at: failedSuite.startedAt, failedStepInvocationId: 'failed-step',
+            origin: { kind: 'automation' as const, automationId: 'nightly' }, ownerAccountId: 'alice', memberResults: [member(paymentRef, 'failed', 20)] },
+        pass: { purpose: 'test', outcome: 'passed', at: passed.startedAt },
+    } satisfies QaHostFixture['results'];
+
+    it.each([
+        ['a stopped rerun', [run('stopped', 'cancelled', 1)]],
+        ['nine stopped or running reruns', Array.from({ length: 9 }, (_, i) => run(`neutral-${i}`, i % 2 ? 'cancelled' : 'running', 1 + i))],
+    ])('keeps a failed test after %s, including on reload', async (_scenario, neutral) => {
+        expect(needsYou(await historyReader(fromHistory(source, { payment: [failed] }, results)).read())).toEqual(redTest);
+        const reopened = historyReader(fromHistory(source, { payment: [...neutral, failed] }, results));
+        expect(needsYou(await reopened.read())).toEqual(redTest);
+        expect(needsYou(await reopened.read())).toEqual(redTest);
+    });
+
+    it.each(['omitted', 'not_run', 'skipped', 'passed', 'flaky'] as const)('handles a suite rerun with its previously failed test %s', async outcome => {
+        expect(needsYou(await historyReader(fromHistory(source, { release: [failedSuite] }, results, true)).read())).toEqual(redMember);
+        const rerun = historyReader(fromHistory(source, { release: [retry, failedSuite] }, {
+            ...results,
+            'suite-retry': { purpose: 'suite', outcome: 'passed', at: retry.startedAt,
+                memberResults: outcome === 'omitted' ? [] : [member(paymentRef, outcome, 1)] },
+        }, true));
+        const current = await rerun.read();
+        const cleared = outcome === 'passed' || outcome === 'flaky';
+        expect(needsYou(current)).toEqual(cleared ? [] : redMember);
+        expect(listQaTests(current).find(test => test.title === 'release')?.lastRun?.runId).toBe('suite-retry');
+        expect(needsYou(await rerun.read())).toEqual(cleared ? [] : redMember);
+    });
+
+    it('clears a failed test when it passes alone', async () => {
+        expect(needsYou(await historyReader(fromHistory(source, { payment: [failed] }, results)).read())).toEqual(redTest);
+        const reopened = historyReader(fromHistory(source, { payment: [passed, failed] }, results));
+        expect(needsYou(await reopened.read())).toEqual([]);
+        expect(needsYou(await reopened.read())).toEqual([]);
+    });
+
+    it('clears the failed suite when its failed member passes alone', async () => {
+        expect(needsYou(await historyReader(fromHistory(source, { release: [failedSuite] }, results, true)).read())).toEqual(redMember);
+        const earlier = run('suite-earlier', 'failed', 30);
+        const reopened = historyReader(fromHistory(source, { payment: [passed], release: [failedSuite, earlier] }, {
+            ...results, 'suite-earlier': { purpose: 'suite', outcome: 'failed', at: earlier.startedAt },
+        }, true));
+        const current = await reopened.read();
+        expect(needsYou(current)).toEqual([]);
+        expect(listQaTests(current).find(test => test.title === 'release')).toMatchObject({ status: 'failed', lastRun: {
+            runId: 'suite-failure', failedStepInvocationId: 'failed-step', origin: { kind: 'automation', automationId: 'nightly' }, ownerAccountId: 'alice',
+        } });
+        expect(needsYou(await reopened.read())).toEqual([]);
+    });
+
+    it('keeps an unnamed suite failure until the suite itself passes', async () => {
+        const history = { ...results, 'suite-failure': { ...results['suite-failure'], memberResults: [] },
+            'suite-retry': { purpose: 'suite', outcome: 'passed', at: retry.startedAt } };
+        expect(needsYou(await historyReader(fromHistory(source, { payment: [passed], release: [failedSuite] }, history, true)).read()))
+            .toEqual([{ tests: ['release'], runs: ['suite-failure'] }]);
+        expect(needsYou(await historyReader(fromHistory(source, { payment: [passed], release: [retry, failedSuite] }, history, true)).read()))
+            .toEqual([]);
+    });
+
+    it('publishes the first page before older verdicts are ready', async () => {
+        const recent = run('suite-recent', 'failed', 1);
+        const noVerdict = Array.from({ length: 7 }, (_, i) => run(`skipped-${i}`, 'succeeded', 2 + i));
+        const history = fromHistory(source, { payment: [...noVerdict, failed], release: [recent] }, {
+            ...results, ...Object.fromEntries(noVerdict.map(({ runId, startedAt }) => [runId, { outcome: 'skipped', at: startedAt }])),
+            'suite-recent': { purpose: 'suite', outcome: 'failed', at: recent.startedAt },
+        }, true);
+        const olderPage = Promise.withResolvers<void>();
+        const reachedOlderPage = Promise.withResolvers<void>();
+        const reader = historyReader(history, (id, input) => {
+            if (id === 'workflow.run.list' && input.cursor !== undefined) {
+                reachedOlderPage.resolve();
+                return olderPage.promise;
+            }
+        });
+        const snapshots: QaOverview[] = [];
+        const reading = reader.read(state => snapshots.push(state));
+        try {
+            await vi.waitFor(() => {
+                expect(reader.executeAction.mock.calls.filter(([id]) => id === 'workflow.run.list')).toHaveLength(3);
+            });
+            await reachedOlderPage.promise;
+            const first = snapshots.at(-1)!;
+            expect(listQaNeedsYou(first).complete).toBe(false);
+            expect(needsYou(first)).toEqual([{ tests: ['release'], runs: ['suite-recent'] }]);
+        } finally {
+            olderPage.resolve();
+        }
+        const final = listQaNeedsYou(await reading);
+        expect(final.complete).toBe(true);
+        expect(final.rows.flatMap(row => row.tests.map(test => test.title)).sort()).toEqual(['payment', 'release']);
+        expect(reader.executeAction.mock.calls.filter(([id, input]) => id === 'workflow.run.summaries' && input.runIds)).toHaveLength(2);
+    });
+
+    it.each([2, 20])('uses one history page and one addressed batch for %i test verdicts from a suite', async size => {
+        const tests = Array.from({ length: size }, (_, i) => `check-${i}`);
+        const older = Array.from({ length: 8 }, (_, i) => run(`old-${i}`, 'succeeded', 2 + i));
+        const suite = run('last-suite', 'failed', 1);
+        const suiteHistory = [suite, ...older];
+        const results = { 'last-suite': { purpose: 'suite', outcome: 'failed', at: suite.startedAt,
+            memberResults: tests.map(name => member(source === 'saved' ? name : fileRow(name).workflow, 'failed', 1)) } };
+        const reader = historyReader(source === 'saved'
+            ? { saved: [savedRow('release', 'release', 'suite'), ...tests.map(name => savedRow(name, name, 'test'))], runs: { release: suiteHistory }, results }
+            : { projects: [projectRow('ledger', checkout)], branches: { [checkout]: 'main' },
+                files: { [checkout]: [suiteFile, ...tests.map(name => fileRow(name, 'test'))] },
+                fileRuns: { [checkout]: { [suiteFile.workflow]: suiteHistory } }, results });
+        const verdicts = listQaNeedsYou(await reader.read());
+        expect(verdicts.complete).toBe(true);
+        expect(verdicts.rows.flatMap(row => row.tests.map(test => test.title)).sort()).toEqual([...tests].sort());
+        const operations = reader.executeAction.mock.calls.map(([id, input]) => ({ id, input }));
+        expect(operations.filter(({ id }) => id === 'workflow.run.list')).toMatchObject([
+            { input: { projection: 'membership', states: goingStates } },
+            { input: { projection: 'membership', limit: 8, states: ['succeeded', 'failed'] } },
+        ]);
+        expect(operations.filter(({ id, input }) => id === 'workflow.run.summaries' && input.runIds)).toHaveLength(1);
+    });
+
+    it('uses one going and one settled page and opens no addressed results on refresh after 500 settled Runs', async () => {
+        const older = Array.from({ length: 499 }, (_, index) => run(`older-${index}`, 'succeeded', 21 + index));
+        const history = fromHistory(source, { payment: [failed, ...older] }, {
+            ...results, ...Object.fromEntries(older.map(row => [row.runId, { outcome: 'passed', at: row.startedAt }])),
+        }, false, 'never-run');
+        const cold = historyReader(history);
+        const coldStart = performance.now();
+        const first = await cold.read();
+        const coldMs = performance.now() - coldStart;
+        const warm = historyReader(history);
+        const warmStart = performance.now();
+        const refreshed = await warm.read(undefined, first);
+        const warmMs = performance.now() - warmStart;
+        console.info(`QA Action fixture ${source} history, cold ${cold.pages().length} pages / ${cold.opened().length} addressed Runs / ${coldMs.toFixed(1)} ms, warm ${warm.pages().length} page(s) / ${warm.opened().length} addressed Runs / ${warmMs.toFixed(1)} ms`);
+
+        expect(listQaNeedsYou(first).complete).toBe(true);
+        expect(needsYou(first)).toEqual(redTest);
+        expect(listQaNeedsYou(refreshed)).toEqual(listQaNeedsYou(first));
+        expect(listQaTests(refreshed)).toEqual(listQaTests(first));
+        expect(cold.pages()).toHaveLength(6);
+        expect(cold.pages()[0]).toEqual(expect.objectContaining({ states: goingStates }));
+        expect(cold.pages()[1]).toMatchObject({ limit: 8, states: ['succeeded', 'failed'] });
+        for (const page of cold.pages().slice(2)) expect(page.cursor).toBeDefined();
+        expect(new Set(cold.opened()).size).toBe(500);
+        expect(cold.executeAction.mock.calls.filter(([id, input]) => id === 'workflow.run.summaries' && input.runIds)).toHaveLength(5);
+        expect(warm.pages()).toHaveLength(2);
+        expect(warm.pages()[0]).toMatchObject({ states: goingStates });
+        expect(warm.pages()[1]).toMatchObject({ limit: 8, states: ['succeeded', 'failed'] });
+        expect(warm.opened()).toEqual([]);
+    });
+
+    it('updates verdicts from Runs before the previous head on history refresh', async () => {
+        const original = fromHistory(source, { payment: [failed] }, results, false, 'never-run');
+        const previous = await historyReader(original).read();
+        expect(needsYou(previous)).toEqual(redTest);
+        const newPass = run('new-pass', 'succeeded', 10);
+        const skipped = Array.from({ length: 8 }, (_, index) => run(`new-${index}`, 'succeeded', 1 + index));
+        const current = historyReader({
+            ...fromHistory(source, { payment: [...skipped, newPass, failed] }, {
+                ...results, 'new-pass': { outcome: 'passed', at: newPass.startedAt },
+                ...Object.fromEntries(skipped.map(row => [row.runId, { outcome: 'skipped', at: row.startedAt }])),
+            }, false, 'never-run'),
+        });
+        const refreshed = await current.read(undefined, previous);
+
+        expect(listQaNeedsYou(refreshed)).toEqual({ complete: true, rows: [] });
+        expect(current.pages()).toHaveLength(3);
+        expect(current.pages()[0]).toMatchObject({ states: goingStates });
+        expect(current.pages()[2]?.cursor).toBeDefined();
+        expect(current.opened()).toContain(newPass.runId);
+        expect(current.opened()).not.toContain(failed.runId);
+    });
+
+    it('clears a suite on history refresh using its new and previously known member passes', async () => {
+        const replacementRef = source === 'saved' ? 'replacement' : fileRow('replacement').workflow;
+        const olderSuite = run('older-suite', 'failed', 30);
+        const suiteResults = { ...results,
+            'suite-failure': { ...results['suite-failure'], memberResults: [
+                member(paymentRef, 'failed', 20), member(replacementRef, 'failed', 20),
+            ] },
+            'older-suite': { purpose: 'suite', outcome: 'failed', at: olderSuite.startedAt },
+        };
+        const original = { payment: [passed], release: [failedSuite, olderSuite] };
+        const previous = await historyReader(fromHistory(source, original, suiteResults, true, 'replacement')).read();
+        expect(listQaNeedsYou(previous).complete).toBe(true);
+        expect(needsYou(previous)).toEqual([{ tests: ['replacement'], runs: ['suite-failure'] }]);
+
+        const otherPass = run('other-pass', 'succeeded', 0);
+        const history = {
+            ...fromHistory(source, { ...original, replacement: [otherPass] }, {
+                ...suiteResults, 'other-pass': { outcome: 'passed', at: otherPass.startedAt },
+            }, true, 'replacement'),
+        };
+        const current = historyReader(history);
+        const cleared = await current.read(undefined, previous);
+        expect(listQaNeedsYou(cleared)).toEqual({ complete: true, rows: [] });
+        expect(current.opened()).toEqual([otherPass.runId]);
+        expect(listQaTests(cleared).find(test => test.title === 'release')).toMatchObject({
+            status: 'failed', lastRun: { runId: failedSuite.runId, failedStepInvocationId: 'failed-step' },
+        });
+
+        const unchanged = historyReader(history);
+        expect(listQaNeedsYou(await unchanged.read(undefined, cleared))).toEqual({ complete: true, rows: [] });
+        expect(unchanged.opened()).toEqual([]);
+    });
+
+    it('finds an older Run that stopped going and settled red behind the head', async () => {
+        const head = run('suite-head', 'succeeded', 1);
+        const running = run('late-failure', 'running', 30);
+        const suiteResults = { ...results, 'suite-head': { purpose: 'suite', outcome: 'passed', at: head.startedAt } };
+        const previous = await historyReader(fromHistory(source, { payment: [running], release: [head] }, suiteResults, true)).read();
+        expect(listQaNeedsYou(previous)).toEqual({ complete: true, rows: [] });
+
+        const lateFailure = { ...running, state: 'failed' as const, finishedAt: timestamp, workflowCustodyState: 'settled' as const };
+        const current = historyReader({
+            ...fromHistory(source, { payment: [lateFailure], release: [head] }, {
+                ...suiteResults, 'late-failure': { outcome: 'failed', at: timestamp },
+            }, true),
+        });
+        const refreshed = await current.read(undefined, previous);
+        expect(listQaNeedsYou(refreshed).complete).toBe(true);
+        expect(needsYou(refreshed)).toEqual([{ tests: ['payment'], runs: ['late-failure'] }]);
+        expect(current.pages()[0]).toMatchObject({ states: goingStates });
+        expect(current.opened()).toContain(lateFailure.runId);
+    });
+
+    it('starts history refresh over when the catalog swaps a source with the same count', async () => {
+        const previous = await historyReader(fromHistory(source, { payment: [passed] }, results, false, 'never-run')).read();
+        expect(listQaNeedsYou(previous)).toEqual({ complete: true, rows: [] });
+        const replacement = run('replacement-failure', 'failed', 30);
+        const current = historyReader(fromHistory(source, { payment: [passed], replacement: [replacement] }, {
+            ...results, 'replacement-failure': { outcome: 'failed', at: replacement.startedAt },
+        }, false, 'replacement'));
+        const refreshed = await current.read(undefined, previous);
+        expect(listQaNeedsYou(refreshed).complete).toBe(true);
+        expect(needsYou(refreshed)).toEqual([{ tests: ['replacement'], runs: ['replacement-failure'] }]);
+        expect(current.opened()).not.toHaveLength(0);
+    });
+
+    it('starts history refresh over when the previous scan stopped at an unavailable page', async () => {
+        const skipped = Array.from({ length: 8 }, (_, index) => run(`skipped-${index}`, 'succeeded', 1 + index));
+        const history = fromHistory(source, { payment: [...skipped, failed] }, {
+            ...results, ...Object.fromEntries(skipped.map(row => [row.runId, { outcome: 'skipped', at: row.startedAt }])),
+        }, false, 'never-run');
+        const incomplete = historyReader(history, (id, input) => {
+            if (id === 'workflow.run.list' && input.cursor !== undefined) throw new Error('Membership page unavailable');
+        });
+        const previous = await incomplete.read();
+        expect(listQaNeedsYou(previous)).toEqual({ complete: false, rows: [] });
+
+        const current = historyReader(history);
+        const refreshed = await current.read(undefined, previous);
+        expect(listQaNeedsYou(refreshed).complete).toBe(true);
+        expect(needsYou(refreshed)).toEqual(redTest);
+        expect(current.opened()).not.toHaveLength(0);
+    });
+
+    it('walks the whole settled history when the unfinished Runs need another page', async () => {
+        const history = fromHistory(source, { payment: [failed] }, results, false, 'never-run');
+        const previous = await historyReader(history).read();
+        const running = Array.from({ length: 129 }, (_, index) => run(`running-${index}`, 'running', index + 1));
+        const current = historyReader(fromHistory(source, { payment: [...running, failed] }, results, false, 'never-run'));
+        expect(needsYou(await current.read(undefined, previous))).toEqual(redTest);
+        expect(current.pages()).toHaveLength(2);
+        expect(current.opened()).toContain(failed.runId);
+    });
+
+});
+
 describe('QA overview', () => {
+    it('recovers a repository failure on reopen when terminal custody settled behind the retained head', async () => {
+        const head = run('newer-skip', 'succeeded', 1);
+        const pending = { ...run('older-failure', 'failed', 30), workflowCustodyState: 'pending' as const };
+        const verdicts = {
+            'newer-skip': { outcome: 'skipped', at: head.startedAt },
+            'older-failure': { outcome: 'failed', at: pending.startedAt },
+        };
+        const before = fromHistory('repository', { payment: [head, pending] }, verdicts, false, 'never-run');
+        const previous = await historyReader(before).read();
+        expect(needsYou(previous)).toEqual([]);
+
+        const settled = { ...pending, workflowCustodyState: 'settled' as const };
+        const after = fromHistory('repository', { payment: [head, settled] }, verdicts, false, 'never-run');
+        expect(needsYou(await historyReader(after).read(undefined, previous))).toEqual([]);
+        expect(needsYou(await historyReader(after).read())).toEqual([{ tests: ['payment'], runs: ['older-failure'] }]);
+    });
+
+    it('keeps the existing repository verdict when an older Home refuses history, and marks it incomplete', async () => {
+        const failed = run('latest-failure', 'failed', 1);
+        const history = fromHistory('repository', { payment: [failed] }, { 'latest-failure': { outcome: 'failed' } });
+        const current = listQaNeedsYou(await historyReader(history).read());
+        expect(current).toMatchObject({ complete: true, rows: [{ tests: [{ title: 'payment' }], runs: [{ runId: 'latest-failure' }] }] });
+
+        const older = historyReader(history, (id, input) => {
+            if (id === 'workflow.run.list' && input.repositoryWorkflows) {
+                throw new PluginError({ code: 'invalid_input', failureCause: {
+                    phase: 'workflow.run.list', errorClass: 'Error', errorCode: 'invalid-params', httpStatus: 400,
+                } });
+            }
+        });
+        const read = await older.read();
+        expect(listQaNeedsYou(read)).toEqual({ complete: false, rows: current.rows });
+        expect(older.pages()).toHaveLength(1);
+        expect(older.pages()[0]).toMatchObject({ states: goingStates });
+    });
+
     it('does not read from an inactive or cancelled mount', async () => {
         const { read, executeAction } = fixture();
         await read({ active: false });
@@ -64,17 +422,19 @@ describe('QA overview', () => {
         expect(executeAction).not.toHaveBeenCalled();
     });
 
-    it.each([2, 20])('lists %i definitions with one library call and two Run batches', async (size) => {
-        const definitions = Array.from({ length: size }, (_, i) => saved(`qa-${i}`, i === 0 ? 'suite' : 'test'));
+    it('only reads Run facts for QA definitions and retains the card attention summary', async () => {
+        const definitions = [saved('qa-0', 'suite'), saved('qa-1', 'test')];
         const { read, executeAction } = fixture({ definitionPages: () => ({ definitions: [...definitions, saved('ordinary')] }) });
         expect((await read()).last.library?.value).toMatchObject({
-            definitions: definitions.map(({ definitionId, purpose }) => ({ definitionId, purpose, lastRun: latest })),
+            definitions: definitions.map(({ definitionId, purpose }) => ({ definitionId, purpose, lastRun: { ...latest, runId: `run-${definitionId}` } })),
             needsYou: definitions.map(({ definitionId }) => ({ definitionId, runId: 'run-needs-you', count: 2 })),
         });
         expect(executeAction.mock.calls.map(([id, input]) => [id, input]).filter(([id]) => id !== 'projects.list')).toEqual([
             ['workflow.definition.list', {}],
-            ['workflow.run.summaries', { sourceArtifactIds: definitions.map(v => v.definitionId), recent: 8 }],
-            ['workflow.run.summaries', { runIds: ['run-latest'] }],
+            ['workflow.run.summaries', { sourceArtifactIds: ['qa-0', 'qa-1'], recent: 1 }],
+            ['workflow.run.list', { sourceArtifactIds: ['qa-0', 'qa-1'], states: goingStates, projection: 'membership' }],
+            ['workflow.run.list', { sourceArtifactIds: ['qa-0', 'qa-1'], states: ['succeeded', 'failed'], projection: 'membership', limit: 8 }],
+            ['workflow.run.summaries', { runIds: ['run-qa-0', 'run-qa-1'] }],
         ]);
     });
 
@@ -86,12 +446,14 @@ describe('QA overview', () => {
             remaining: true,
         });
         expect((await read()).last.library?.value?.definitions).toMatchObject([
-            { definitionId: 'first', lastRun: latest }, { definitionId: 'second', lastRun: latest },
+            { definitionId: 'first', lastRun: { runId: 'run-first' } }, { definitionId: 'second', lastRun: { runId: 'run-second' } },
         ]);
         expect(executeAction.mock.calls.filter(([id]) => id !== 'projects.list').map(([, input]) => input)).toEqual([
             {}, { cursor: 'next' },
-            { sourceArtifactIds: ['first', 'second'], recent: 8 }, { sourceArtifactIds: ['second'], recent: 8 },
-            { runIds: ['run-latest'] },
+            { sourceArtifactIds: ['first', 'second'], recent: 1 }, { sourceArtifactIds: ['second'], recent: 1 },
+            { sourceArtifactIds: ['first', 'second'], states: goingStates, projection: 'membership' },
+            { sourceArtifactIds: ['first', 'second'], states: ['succeeded', 'failed'], projection: 'membership', limit: 8 },
+            { runIds: ['run-first', 'run-second'] },
         ]);
     });
 
@@ -148,6 +510,10 @@ describe('QA overview', () => {
             }));
             const ledgerFiles = filesFor('shared');
             const storeFiles = filesFor('shared');
+            const fileRuns = {
+                '/work/ledger': { [ledgerFiles[0]!.workflow]: run('run-ledger', 'failed', 0) },
+                '/work/storefront': { [storeFiles[0]!.workflow]: run('run-store', 'failed', 0) },
+            };
             const executeAction = vi.fn(async (
                 id: string,
                 input: { repositoryOnly?: boolean; repositoryWorkflows?: { projectIdentity: string; branch: string | null; normalizedRef: string }[]; runIds?: string[] },
@@ -164,15 +530,8 @@ describe('QA overview', () => {
                     };
                 }
                 if (id === 'workflow.definition.list') return { definitions: [] };
-                if (id === 'workflow.run.summaries' && input.repositoryWorkflows) {
-                    return {
-                        repositoryWorkflowSummaries: input.repositoryWorkflows.map(source => ({
-                            ...source,
-                            lastRun: source.normalizedRef === 'repo:.happier/workflows/shared-0.yaml'
-                                ? { runId: source.projectIdentity === '/work/ledger' ? 'run-ledger' : 'run-store', state: 'failed', errorCode: null }
-                                : null,
-                        })),
-                    };
+                if (id === 'workflow.run.list' || id === 'workflow.run.summaries' && input.repositoryWorkflows) {
+                    return answerQaRead({ fileRuns }, id, input);
                 }
                 if (id === 'workflow.run.summaries' && input.runIds) {
                     return {
@@ -214,18 +573,21 @@ describe('QA overview', () => {
                 globalThis.Set = OriginalSet;
             }
             const summaryCalls = executeAction.mock.calls.filter(([id]) => id === 'workflow.run.summaries');
-            return { workflowSetCount, summaryCalls, last };
+            const historyCalls = executeAction.mock.calls.filter(([id]) => id === 'workflow.run.list');
+            return { workflowSetCount, summaryCalls, historyCalls, last };
         };
 
         const small = await measure(2);
         const large = await measure(20);
         expect(small.summaryCalls).toHaveLength(2);
         expect(large.summaryCalls).toHaveLength(2);
+        expect(small.historyCalls).toHaveLength(2);
+        expect(large.historyCalls).toHaveLength(2);
         expect(large.workflowSetCount).toBe(small.workflowSetCount);
         expect(large.workflowSetCount).toBe(2);
         expect(large.last.repositoryVerdicts?.value?.complete).toBe(true);
-        expect(large.last.repositoryVerdicts?.value?.byKey.has('project:ledger:repo:.happier/workflows/shared-1.yaml')).toBe(true);
-        expect(large.last.repositoryVerdicts?.value?.byKey.has('project:storefront:repo:.happier/workflows/shared-1.yaml')).toBe(true);
+        expect(large.last.repositoryVerdicts?.value?.byKey.get('project:ledger:repo:.happier/workflows/shared-1.yaml')?.run.runId).toBe('run-ledger');
+        expect(large.last.repositoryVerdicts?.value?.byKey.get('project:storefront:repo:.happier/workflows/shared-1.yaml')?.run.runId).toBe('run-store');
         expect(large.last.repositoryVerdicts?.value?.byKey.has('project:ledger:repo:.happier/workflows/missing.yaml')).toBe(false);
 
         // Missing source on a Project with files marks complete: false; empty definitions without source keeps complete: true.
