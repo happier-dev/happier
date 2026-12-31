@@ -69,6 +69,7 @@ import { html as people } from './scenes/people.js';
 import { html as stamps } from './scenes/stamps.js';
 import { html as swiss } from './scenes/swiss.js';
 import { html as movein } from './scenes/movein.js';
+import { html as again } from './scenes/again.js';
 import { html as yours } from './scenes/yours.js';
 import { html as oldComputers } from './scenes/old-computers.js';
 
@@ -111,6 +112,7 @@ const SCENES = [
   { name: 'database', id: 'database', html: database, more: feature('databases') },
   // You may be suspicious.
   { name: 'testing', id: 'testing', html: testing, more: feature('app-testing') },
+  { name: 'again', id: 'again', css: true, html: again, more: feature('app-testing') },
   { name: 'issues', id: 'issues', css: true, html: issues, more: feature('issues') },
   { name: 'reviews', id: 'reviews', html: reviews, more: feature('reviews') },
   { name: 'secrets', id: 'secrets', css: true, html: secrets, more: feature('secrets') },

@@ -2,15 +2,20 @@
 // becomes a test that runs again without AI, on a pull request, in CI or on a schedule. Every picture is a frame of the one
 // approved design (.happier/design-lab/qa-1216), with its example app Ledger and the change "Add saved filters".
 // #simulators: the devices.simulator.* Actions and the App's own device tools (simulatorDeviceToolsTranslations.ts); a push is iPhone only.
-// Six live scenes (../scenes/app-testing) open its chapters: the royal food taster, a crime scene with DO NOT MERGE tape, the chair testing
+// #scenarios, #carry-on and #nobody-there tell where a test comes from and what happens to it afterwards: Say what should work, From a QA run and Record it
+// yourself (qhome-menu), Record from here (qtest-record), Save all as tests (qsave-all), and the four starts of a suite (plan units U3 and U6).
+// Six more live scenes (../scenes/app-testing) open its chapters: the royal food taster, a crime scene with DO NOT MERGE tape, the chair testing
 // machine, a drawing slate you shake clean, one door with a new sign, and a photo studio with painted backdrops. What they say comes from the same example.
 import { facts } from '../scenes/markup.js';
 import * as chairs from '../scenes/app-testing/chairs.js';
 import * as crime from '../scenes/app-testing/crime.js';
 import * as door from '../scenes/app-testing/door.js';
+import * as record from '../scenes/app-testing/record.js';
+import * as rounds from '../scenes/app-testing/rounds.js';
 import * as slate from '../scenes/app-testing/slate.js';
 import * as studio from '../scenes/app-testing/studio.js';
 import * as taster from '../scenes/app-testing/taster.js';
+import * as zebra from '../scenes/app-testing/zebra.js';
 
 const S = [2880, 1880];
 const scene = (one, list) => ({ html: `${one.html}${facts(list)}`, mount: one.mount, bleed: true });
@@ -31,6 +36,19 @@ export default {
   },
 
   sections: [
+    {
+      type: 'custom',
+      id: 'scenarios',
+      title: 'Say once what<br>should always work.',
+      lede: 'Say it in a sentence, let your agent write the list, or click through it yourself. The steps are kept, and they are your test.',
+      ...scene(record, [
+        ['Every step gets a check', 'Such as “still 6 transactions”. Happier suggests checks from what is on the page, and you add the ones you want.'],
+        ['Save one, or all of them', 'Save all as tests keeps the whole list at once and adds it to a suite, such as the one for every pull request.'],
+        ['Your password stays out of it', 'A password you type becomes a reference to a saved secret. The test never holds the password itself.'],
+        ['If two things look the same, you point', '“Dinners out” stands in the sidebar and on top of the page? You say which one is meant before the test is saved.'],
+      ]),
+    },
+
     {
       type: 'custom',
       id: 'what-broke',
@@ -97,6 +115,31 @@ export default {
         ['Yours to keep', 'As a file in your repository, reviewed like the rest of your code, or only in Happier.'],
         ['Some things need an eye', 'A step such as “does this layout look right?” can stay with an agent.'],
         ['Bring your Playwright tests', 'They run in the same suite, and their own report opens from the result. <a href="/use-cases/test-every-release">Test every release</a>'],
+      ]),
+    },
+
+    {
+      type: 'custom',
+      id: 'carry-on',
+      title: 'Half a test is<br>like half a zebra.',
+      lede: 'Your app has grown, and the test ends too early? Record from here: the steps you have run by themselves, and you carry on where they end.',
+      ...scene(zebra, [
+        ['From any step', 'Choose the step in the test. Everything before it runs first, so your app is in the right place when you take over.'],
+        ['You, or your agent', 'Use the app and each click is a step, or say what comes next and let an agent try it.'],
+        ['Change one step', 'Edit what it does, add a check or take it out. The test is a file, so you see the change before you commit it.'],
+      ]),
+    },
+
+    {
+      type: 'custom',
+      id: 'nobody-there',
+      title: 'Two in the morning.<br>Every test runs, and nobody is up.',
+      lede: 'A saved test needs no agent and no tokens. The same rounds, with the same checks, whenever you say.',
+      ...scene(rounds, [
+        ['Four ways to start it', 'Every night at the time you choose, on every pull request, from your CI, or when you press Run.'],
+        ['Only what the change touches', 'On a pull request it can run just the tests that cover the changed files.'],
+        ['It stops where it is wrong', 'A test doesn’t guess its way around. It stops at that step and shows what it expected and what it found.'],
+        ['An agent, only where you want one', 'A step such as “does this look right?” can stay with an agent. All the others run without one.'],
       ]),
     },
 
