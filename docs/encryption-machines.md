@@ -999,26 +999,14 @@ the existing content envelope. The relationship selects a candidate; the opened
 recipe remains the authority for the Action and its effect.
 
 An omitted field means unknown, while explicit `null` means known unrelated.
-An authorised client's one-shot Account startup pass selects only unknown rows
-and reseals readable current recipes through the same definition CAS. UI startup
-first consumes its existing feature-admitted Automation page: disabled, missing
-or unavailable Automation support makes no migration request, and a complete
-all-known page proves no work remains. An incomplete or unknown page permits
-the existing exact unknown selector, not an inventory traversal. The daemon's
-existing feature-admitted worker startup remains a separate host adapter to the
-same codec and CAS owner. Committed
-rows are excluded on the next pass, including after a lost acknowledgement or
-crash. Conflicts and locked content remain unknown without a hot retry. Renders,
-subscriptions and polling do not start this backfill. Older recipe writers that
-omit the field preserve the stored relationship ids and mark the index unknown;
-a current seal restores its meaning.
+Older recipe writers that omit the field preserve the stored relationship ids
+and mark the index unknown. An authorised edit with the current seal restores
+its meaning. The App and daemon perform no startup repair.
 
-Machine rule reads select the exact target and temporarily include unknown rows
-for the existing private recognizer. Known unrelated definitions are never
-opened. This fallback is removable once no supported writer can omit the field
-and retained readable definitions have been indexed; locked or conflicting rows
-remain unresolved until an authorised startup can backfill them. This does not
-change the independent Session/Run birth relationship or its no-scan contract.
+Machine rule reads select the exact target and include unknown rows for the
+private recognizer. They open only candidates in that selection. An unreadable
+candidate yields `source_unavailable`. The independent Session/Run birth
+relationship keeps its no-scan contract.
 
 ## Machine-local Agent native-resume records
 

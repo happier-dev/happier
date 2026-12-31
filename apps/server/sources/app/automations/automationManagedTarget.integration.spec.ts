@@ -1,10 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import type { FastifyInstance } from 'fastify';
-import { AUTOMATION_V3_DEFINITION_LIST_MAX_ITEMS, AutomationDefinitionDetailSchema,
-    AutomationDefinitionListResponseSchema, AutomationDefinitionDetailsRequestSchema,
-    AutomationDefinitionDetailsResponseSchema } from '@happier-dev/protocol/automations/automationApiV3';
-import { backfillAutomationManagedTargetsV1 } from '@happier-dev/protocol/actions/executor/workflowTriggerAccountHost';
+import { AutomationDefinitionListResponseSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { db } from '@/storage/db';
 import { logger } from '@/utils/logging/log';
@@ -15,127 +11,10 @@ import { registerAutomationV3Routes } from '@/app/api/routes/automations/registe
 import { createAutomation, updateAutomation, reconcileAutomationDefinition, listAutomationDefinitionsPage } from './automationCrudService';
 import { toAutomationDefinitionListItemApiDto } from './automationApiProjection';
 
-/** Real route/SQLite boundary beneath the shared migration, codec and recipe CAS. */
-async function createManagedTargetBackfillBoundary(app: FastifyInstance) {
-    const accountId = (await db.account.create({ data: { encryptionMode: 'plain' } })).id;
-    // Two full canonical pages and a two-row tail make omissions and repeated
-    // final writes visible; every row starts unknown, not already indexed.
-    const ids = Array.from({ length: AUTOMATION_V3_DEFINITION_LIST_MAX_ITEMS * 2 + 2 }, () => randomUUID()).sort();
-    const recipe = createAutomationWorkflowRecipeFixture({ templateVersion: 1, directory: '/private/backfill', prompt: 'Retained content' });
-    await db.automation.createMany({ data: ids.map(id => ({ id, accountId, name: 'Retained definition', enabled: false,
-        templateVersion: 1, templateCiphertext: JSON.stringify(recipe), managedTargetIndexed: false,
-        createdAt: new Date(1), updatedAt: new Date(1) })) });
-    const lists: Array<{ cursor?: string; nextCursor: string | null; ids: string[] }> = [];
-    const attempts: string[] = [];
-    const writes: string[] = [];
-    let conflictId: string | undefined;
-    const lostAcknowledgements = new Set<string>();
-    const headers = { 'x-test-user-id': accountId };
-    const automations: Parameters<typeof backfillAutomationManagedTargetsV1>[0]['automations'] = {
-        listDetails: async input => {
-            const query = AutomationDefinitionDetailsRequestSchema.parse({ ...input, details: true });
-            // This is a request-cost contract: each pass consumes the previous
-            // server-issued continuation once, including after a row conflict.
-            const response = await app.inject({ method: 'POST', url: '/v3/automations/query', headers, payload: query });
-            expect(response.statusCode, response.body).toBe(200);
-            const page = AutomationDefinitionDetailsResponseSchema.parse(response.json());
-            if (query.managedTargetUnindexed) {
-                const previous = lists.at(-1);
-                if (previous && previous.nextCursor !== null) expect(query.cursor).toBe(previous.nextCursor);
-                lists.push({ ...(query.cursor ? { cursor: query.cursor } : {}), nextCursor: page.nextCursor,
-                    ids: page.automations.map(row => row.id) });
-            }
-            return page;
-        },
-        patch: async (id, input, beforeWrite) => {
-            await beforeWrite?.();
-            attempts.push(id);
-            if (id === conflictId) {
-                // A real intervening recipe write advances CAS and updatedAt.
-                // The stale migration must leave it unknown until a new pass.
-                await updateAutomation({ accountId, automationId: id, expectedTemplateVersion: 1,
-                    input: { executionRecipe: createAutomationWorkflowRecipeFixture({ templateVersion: 2,
-                        directory: '/private/backfill', prompt: 'Concurrent retained content' }) } });
-            }
-            const response = await app.inject({ method: 'PATCH', url: `/v3/automations/${id}`, headers, payload: input });
-            if (response.statusCode === 409) throw Object.assign(new Error('Recipe CAS conflict'), { code: 'currentness_conflict' });
-            expect(response.statusCode, response.body).toBe(200);
-            const row = AutomationDefinitionDetailSchema.parse(response.json());
-            writes.push(id);
-            if (lostAcknowledgements.has(id)) throw Object.assign(new Error('Write acknowledgement lost'), { code: 'workflow_outcome_unresolved' });
-            return row;
-        },
-    };
-    return { accountId, ids, lists, attempts, writes,
-        params: { automations, resolveEncryption: async () => ({ kind: 'available' as const,
-            witness: { mode: 'plain' as const, version: 1, contentKeyFingerprint: null } }),
-            randomBytes: (length: number) => new Uint8Array(length).fill(3) },
-        conflictOn(id: string | undefined) { conflictId = id; },
-        loseAcknowledgementsFor(ids: readonly string[]) { lostAcknowledgements.clear(); ids.forEach(id => lostAcknowledgements.add(id)); },
-    };
-}
-
 describe('managed Automation target custody (SQLite)', () => {
     let harness: LightSqliteHarness;
     beforeAll(async () => { harness = await createLightSqliteHarness({ tempDirPrefix: 'automgt1-', env: { HAPPIER_WEB_LATENCY_TRACE: '1' } }); });
     afterAll(async () => { await harness?.close(); });
-
-    it('pages all unknown definitions through real cursors once and writes zero on the second startup', async () => {
-        await withAuthenticatedTestApp(app => registerAutomationV3Routes(app), async app => {
-            const f = await createManagedTargetBackfillBoundary(app);
-            expect(await backfillAutomationManagedTargetsV1(f.params)).toEqual({ updated: f.ids.length, unresolved: 0 });
-            expect(f.lists.map(page => page.ids.length)).toEqual([100, 100, 2]);
-            expect(f.lists.flatMap(page => page.ids)).toEqual(f.ids);
-            expect(f.attempts).toEqual(f.ids);
-            expect(f.writes).toEqual(f.ids);
-            expect(new Set(f.writes).size).toBe(f.ids.length);
-            const persisted = await db.automation.findMany({ where: { accountId: f.accountId }, orderBy: { id: 'asc' },
-                select: { id: true, templateVersion: true, managedTargetIndexed: true } });
-            expect(persisted).toEqual(f.ids.map(id => ({ id, templateVersion: 2, managedTargetIndexed: true })));
-            expect(await backfillAutomationManagedTargetsV1(f.params)).toEqual({ updated: 0, unresolved: 0 });
-            expect(f.lists.at(-1)?.ids).toEqual([]);
-            expect(f.lists).toHaveLength(4);
-            expect(f.attempts).toEqual(f.ids);
-            expect(f.writes).toEqual(f.ids);
-        });
-    });
-
-    it('continues past a real CAS conflict without revisiting a page and resumes lost final acknowledgements without repeat writes', async () => {
-        await withAuthenticatedTestApp(app => registerAutomationV3Routes(app), async app => {
-            const f = await createManagedTargetBackfillBoundary(app);
-            // The conflict is the first page's cursor anchor. Both final rows
-            // commit, but the client receives neither acknowledgement.
-            const conflicted = f.ids[AUTOMATION_V3_DEFINITION_LIST_MAX_ITEMS - 1]!;
-            const tail = f.ids.slice(-2);
-            f.conflictOn(conflicted);
-            f.loseAcknowledgementsFor(tail);
-            expect(await backfillAutomationManagedTargetsV1(f.params)).toEqual({ updated: f.ids.length - 3, unresolved: 3 });
-            expect(f.lists.map(page => page.ids.length)).toEqual([100, 100, 2]);
-            expect(f.lists.flatMap(page => page.ids)).toEqual(f.ids);
-            expect(f.attempts).toEqual(f.ids);
-            expect(f.writes).toEqual(f.ids.filter(id => id !== conflicted));
-            expect(await db.automation.count({ where: { accountId: f.accountId, managedTargetIndexed: false } })).toBe(1);
-            expect(await db.automation.findUnique({ where: { id: conflicted }, select: { templateVersion: true,
-                managedTargetIndexed: true } })).toEqual({ templateVersion: 2, managedTargetIndexed: false });
-            expect(await db.automation.findMany({ where: { accountId: f.accountId, id: { in: tail } }, orderBy: { id: 'asc' },
-                select: { id: true, templateVersion: true, managedTargetIndexed: true } }))
-                .toEqual(tail.map(id => ({ id, templateVersion: 2, managedTargetIndexed: true })));
-            f.conflictOn(undefined);
-            f.loseAcknowledgementsFor([]);
-            expect(await backfillAutomationManagedTargetsV1(f.params)).toEqual({ updated: 1, unresolved: 0 });
-            expect(f.attempts).toEqual([...f.ids, conflicted]);
-            expect(f.writes).toEqual([...f.ids.filter(id => id !== conflicted), conflicted]);
-            expect(new Set(f.writes).size).toBe(f.ids.length);
-            expect(tail.map(id => f.writes.filter(written => written === id).length)).toEqual([1, 1]);
-            expect(await backfillAutomationManagedTargetsV1(f.params)).toEqual({ updated: 0, unresolved: 0 });
-            expect(f.lists.slice(3).map(page => page.ids)).toEqual([[conflicted], []]);
-            expect(f.attempts).toHaveLength(f.ids.length + 1);
-            expect(f.writes).toHaveLength(f.ids.length);
-            expect(await db.automation.findMany({ where: { accountId: f.accountId }, orderBy: { id: 'asc' },
-                select: { id: true, templateVersion: true, managedTargetIndexed: true } }))
-                .toEqual(f.ids.map(id => ({ id, templateVersion: id === conflicted ? 3 : 2, managedTargetIndexed: true })));
-        });
-    });
 
     it('selects one target plus unknown fallback among 1,000 indexed unrelated rows through the real route', async () => {
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
@@ -209,7 +88,7 @@ describe('managed Automation target custody (SQLite)', () => {
         expect(toAutomationDefinitionListItemApiDto(replaced!, null)).toMatchObject({ managedTarget: replacement });
     });
 
-    it('recipe-only backfill preserves a newer metadata edit and every assignment and trigger', async () => {
+    it('recipe-only update preserves a newer metadata edit and every assignment and trigger', async () => {
         const accountId = (await db.account.create({ data: { encryptionMode: 'plain' } })).id;
         const machineId = randomUUID();
         await db.machine.create({ data: { id: machineId, accountId, metadata: '{}' } });
@@ -224,7 +103,7 @@ describe('managed Automation target custody (SQLite)', () => {
         const renamed = await updateAutomation({ accountId, automationId: created.id, expectedTemplateVersion: 1,
             input: { name: 'Renamed', enabled: true } });
         expect(renamed?.templateVersion).toBe(1);
-        const managedTarget = { homeId: 'backfill-home', managedId: 'backfill-managed' };
+        const managedTarget = { homeId: 'updated-home', managedId: 'updated-managed' };
         const patched = await updateAutomation({ accountId, automationId: created.id, expectedTemplateVersion: 1,
             input: { executionRecipe: { ...recipe(2), managedTarget } } });
         expect(patched).toMatchObject({ name: 'Renamed', enabled: true, templateVersion: 2,

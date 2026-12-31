@@ -78,7 +78,7 @@ const { mockGet, mockPost, mockIsAxiosError, mockCreate, mockLifecycleGet, mockM
   mockDebug: vi.fn(),
 }));
 const migrationBoundary = vi.hoisted(() => ({ credentials: null as StoredCredentials | null,
-  list: vi.fn(), get: vi.fn(), reconcile: vi.fn(), readCredentials: vi.fn() }));
+  get: vi.fn(), reconcile: vi.fn(), readCredentials: vi.fn() }));
 const freshSpawnBoundary = vi.hoisted(() => vi.fn());
 const socketIoBoundary = vi.hoisted(() => vi.fn());
 const heartbeatBoundary = vi.hoisted(() => ({ stalled: false, leaseExpiresAt: 0 }));
@@ -113,7 +113,7 @@ vi.mock('@/daemon/machineIdentity/machineRegistrationStore', async importOrigina
   readActiveMachineId: async () => null,
 }));
 vi.mock('@/api/automations', async importOriginal => ({ ...await importOriginal<typeof import('@/api/automations')>(),
-  listAutomationDefinitions: migrationBoundary.list, listAutomationDefinitionDetails: migrationBoundary.list, getAutomationDefinition: migrationBoundary.get,
+  getAutomationDefinition: migrationBoundary.get,
   reconcileAutomationDefinition: migrationBoundary.reconcile }));
 
 // Only Home's Socket.IO transport is replaced; exact-Machine admission,
@@ -328,7 +328,6 @@ describe('automationWorker', () => {
         return { ok: true, result: await socketRpcCodec.encodeResponse({ mode: 'plain' }, result, decoded.callId) };
       },
     }));
-    migrationBoundary.list.mockReset().mockResolvedValue({ automations: [], nextCursor: null });
     migrationBoundary.get.mockReset();
     migrationBoundary.reconcile.mockReset();
     // The canonical Action reads the Home's authenticated feature descriptor
@@ -1251,8 +1250,6 @@ describe('automationWorker', () => {
       createdAt: now, updatedAt: now, workflowDefinitionId: null, scopeSessionId: null,
       templateCiphertext: kind === 'ordinary' ? AUTOMATION_TEMPLATE_V02_PLAIN : AUTOMATION_TEMPLATE_V02_EXISTING_ENCRYPTED,
       assignments: [{ machineId: 'machine-1', enabled: true, priority: 0, updatedAt: now }], triggers: [] };
-    migrationBoundary.list.mockImplementation(async ({ legacySessionLifecycleSelections }: { legacySessionLifecycleSelections?: true }) =>
-      ({ automations: legacySessionLifecycleSelections ? [] : [row], nextCursor: null }));
     migrationBoundary.get.mockImplementation(async () => row);
     migrationBoundary.reconcile.mockImplementation(async ({ input }: { input: AutomationDefinitionReconcileRequest }) => {
       if (input.expectedTemplateVersion !== row.templateVersion) throw Object.assign(new Error('currentness_conflict'), { code: 'currentness_conflict' });
@@ -1291,8 +1288,6 @@ describe('automationWorker', () => {
       expect(recipeAtClaim).toBeUndefined();
       expect(row.executionRecipe).toBeUndefined();
       expect(row.templateCiphertext).toBe(kind === 'ordinary' ? AUTOMATION_TEMPLATE_V02_PLAIN : AUTOMATION_TEMPLATE_V02_EXISTING_ENCRYPTED);
-      expect(migrationBoundary.list.mock.calls.filter(([request]) => !request.managedTargetUnindexed && !request.legacySessionLifecycleSelections
-        && !request.retainedPreviewEnrollments)).toHaveLength(0);
       expect(migrationBoundary.reconcile).not.toHaveBeenCalled();
       expect(row.id).toBe('automation-unread');
       expect(row.assignments[0]?.machineId).toBe('machine-1');
@@ -1300,31 +1295,6 @@ describe('automationWorker', () => {
     } finally {
       await worker.stop();
     }
-  });
-
-  it('only selects migration inventories at startup while the current assignments are Workflow recipes', async () => {
-    const now = Date.now();
-    process.env.HAPPIER_SERVER_URL = 'https://api.example.test';
-    process.env.HAPPIER_WEBAPP_URL = 'https://app.example.test';
-    process.env.HAPPIER_HOME_DIR = join(os.tmpdir(), `happier-current-workflow-inventory-${now}-${Math.random()}`);
-    reloadCapacityConfiguration();
-    mockGet.mockImplementation(async (url: string) => url.endsWith('/v1/account/encryption/currentness')
-      ? { status: 200, data: createAccountCurrentnessResponse(V3_CLAIM_CURRENTNESS, now) }
-      : { data: { assignments: [{ machineId: 'machine-1', automationId: 'automation-current', nextClaimAt: now,
-        executionRecipeVersion: 2 }], settings: DEFAULT_WORKER_SETTINGS } });
-    mockPost.mockClear().mockResolvedValue({ data: { run: null, automation: null, accountCurrentness: null } });
-    const worker = startCapacityAutomationWorker({ token: 'token-1', credentials: { token: 'token-1', encryption: null }, machineId: 'machine-1' });
-    try {
-      await worker.refreshAssignments();
-      await waitForCondition(() => mockPost.mock.calls.length > 0 && migrationBoundary.list.mock.calls.length >= 3);
-      expect(migrationBoundary.list.mock.calls).toEqual([
-        [{ token: 'token-1', legacySessionLifecycleSelections: true, signal: expect.any(AbortSignal) }],
-        [{ token: 'token-1', retainedPreviewEnrollments: true, signal: expect.any(AbortSignal) }],
-        [{ token: 'token-1', managedTargetUnindexed: true, signal: expect.any(AbortSignal) }],
-      ]);
-      expect(migrationBoundary.get.mock.calls.filter(([input]) => input.token === 'token-1')).toEqual([]);
-      expect(migrationBoundary.reconcile.mock.calls.filter(([input]) => input.token === 'token-1')).toEqual([]);
-    } finally { await worker.stop(); }
   });
 
   afterEach(() => {
@@ -1690,7 +1660,7 @@ describe('automationWorker', () => {
         url.endsWith('/v2/account/settings') || url.endsWith('/v1/account/settings')).length;
       mockGet.mockClear().mockImplementation(async (url: string) => {
         if (url.endsWith('/v2/account/settings')) return { status: 200, data: { content: { t: 'plain', v: {} }, version: 1 } };
-        if (url.endsWith('/worker/assignments')) return { data: { assignments, settings: DEFAULT_WORKER_SETTINGS, legacyBackfillPending: false, runLifecycleSources: [] } };
+        if (url.endsWith('/worker/assignments')) return { data: { assignments, settings: DEFAULT_WORKER_SETTINGS, runLifecycleSources: [] } };
         if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: createAccountCurrentnessResponse(V3_CLAIM_CURRENTNESS, now) };
         throw createAxios404(url);
       });

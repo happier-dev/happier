@@ -8279,13 +8279,11 @@ instead of erasing the relationship or trusting an old target. Unchanged recipe
 and trigger-only writes retain the current index.
 
 The closed structured definition query accepts exact managed-target demand and
-an explicit temporary unknown-row inclusion. A current reader opens only those
-candidates and verifies the private inline Action. An authorised client startup
-pass backfills readable unknown current recipes through the same recipe CAS;
-conflicts and locked rows retain the unknown fallback, without hot retries.
-The fallback can contract when supported writers always emit the field and
-retained current recipes are indexed. Unsupported structured queries remain
-unavailable; they never become an unrestricted request.
+explicit unknown-row inclusion. A current reader opens only those candidates
+and verifies the private inline Action. The App and daemon perform no startup
+repair. An authorised edit reseals the recipe and restores the index.
+Unsupported structured queries remain unavailable and never become an
+unrestricted request.
 
 This requires a matching 0.3 development Home. The inspected immutable Server
 tags `server-v0.2.17` / `server-v0.2.17-preview.1` (both
@@ -12614,7 +12612,7 @@ remove the canonical Automation feature gate or Account authorization.
 V3 worker assignment requests accept `includeLegacyBackfillPending=true` to
 probe retained definitions and `false` to skip the probe and omit the response
 flag. Requests without the option still receive the flag. The daemon requests
-the probe until its startup backfill decision is made.
+assignments with `includeLegacyBackfillPending=false`.
 
 For an exact Automation change, the daemon adds `automationId` to the signed
 Machine assignment request. Home returns only that Automation's current

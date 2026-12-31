@@ -1221,14 +1221,6 @@ export const AutomationDefinitionListRequestSchema = lazyZodSchema(() => z.stric
 })));
 export type AutomationDefinitionListRequest = z.infer<typeof AutomationDefinitionListRequestSchema>;
 
-/** A list-safe signal to open retained Event definitions at Account startup. The attachment owner verifies each repair. */
-export function mayHaveRetainedPreviewEnrollmentV1(row: Pick<AutomationDefinitionListItem,
-  'deploymentEnvironment' | 'workflowDefinitionId' | 'scopeSessionId' | 'targetType' | 'triggers'>): boolean {
-  return row.deploymentEnvironment === undefined && row.workflowDefinitionId == null && row.scopeSessionId == null
-    && row.targetType === null && row.triggers.some(trigger => trigger.kind === 'pluginEvent'
-      && (trigger.observation.kind === 'checkpointedPull' || trigger.observation.kind === 'durablePush'));
-}
-
 /** Environment discovery exposes only the operands required for the saved watcher read. */
 export const AutomationSavedHealthWatchersRequestV1Schema = lazyZodSchema(() => z.strictObject({
   savedHealthWatchers: z.strictObject({

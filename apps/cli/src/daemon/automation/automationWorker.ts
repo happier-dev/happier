@@ -1,8 +1,5 @@
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createBackupFreshnessObserver } from '@/deployments/backups/freshnessObserver';
-import { randomBytes } from 'node:crypto';
-import { backfillAutomationManagedTargetsV1 } from '@happier-dev/protocol/actions/executor/workflowTriggerAccountHost';
-import { listAutomationDefinitionDetails, updateAutomationDefinition } from '@/api/automations';
 import { resolveAutomationWorkerAccountEncryption } from '@/plugins/runtime/automations/automationAccountCurrentness';
 import { createAutomationAssignmentCache } from './automationAssignmentCache';
 import { createAutomationRunLifecycleObservers } from './automationRunLifecycleObservers';
@@ -161,7 +158,6 @@ export function startAutomationWorker(params: {
     // An interrupted read supplies no evidence that the requester custody is missing.
     if (!workerCancellation.signal.aborted) await claimClient.reportRequesterCustodyUnavailable({ machineId: params.machineId, runId });
   };
-  const managedTargetBackfillCancellation = new AbortController();
   // Until the first Machine connection resumes it. That one read covers every change from before.
   let paused = true;
   // These values govern only the one claim request loop. A per-Run executor
@@ -574,7 +570,6 @@ export function startAutomationWorker(params: {
       stopped = true;
       cancelAssignmentRead();
       workerCancellation.abort();
-      managedTargetBackfillCancellation.abort();
       unsubscribeAdmission?.();
       sourceObservers.clear();
       requesterCustodyObservation?.dispose();
@@ -654,49 +649,6 @@ export function startAutomationWorker(params: {
     })().catch(error => logCustodyRecoveryFailure(error, runId));
   };
 
-  let managedTargetBackfillDecided = false;
-  // This retained-row migration belongs to this admitted startup, never to
-  // subsequent assignment refreshes, socket catch-up or the worker's claim/retry loop.
-  const assertBackfillAccountCurrent = async () => {
-    managedTargetBackfillCancellation.signal.throwIfAborted();
-    const current = await readStoredCredentials();
-    managedTargetBackfillCancellation.signal.throwIfAborted();
-    if (!sameStoredCredentials(params.credentials, current)) {
-      managedTargetBackfillCancellation.abort();
-      managedTargetBackfillCancellation.signal.throwIfAborted();
-    }
-  };
-  const startManagedTargetBackfillOnce = () => {
-    if (managedTargetBackfillDecided || stopped || managedTargetBackfillCancellation.signal.aborted) return;
-    managedTargetBackfillDecided = true;
-    void backfillAutomationManagedTargetsV1({
-      signal: managedTargetBackfillCancellation.signal,
-      isCurrent: () => !stopped,
-      randomBytes,
-      resolveEncryption: async () => {
-        await assertBackfillAccountCurrent();
-        const current = await resolveAutomationWorkerAccountEncryption({ token: params.token,
-          credentials: params.credentials, signal: managedTargetBackfillCancellation.signal });
-        await assertBackfillAccountCurrent();
-        if (current.kind !== 'available') throw Object.assign(new Error('content_unavailable'), { code: 'content_unavailable' });
-        return current;
-      },
-      automations: {
-        listDetails: async input => { await assertBackfillAccountCurrent(); return await listAutomationDefinitionDetails({ ...input, token: params.token,
-          signal: managedTargetBackfillCancellation.signal }); },
-        patch: async (automationId, input, beforeWrite) => {
-          await beforeWrite?.();
-          await assertBackfillAccountCurrent();
-          return await updateAutomationDefinition({ token: params.token, automationId, input,
-            signal: managedTargetBackfillCancellation.signal });
-        },
-      },
-    }).catch(error => {
-      if (!managedTargetBackfillCancellation.signal.aborted) logAutomationWarn('Automation managed target startup backfill unavailable', error,
-        { machineId: params.machineId });
-    });
-  };
-
   function cancelAssignmentRead() {
     assignmentReadCancellation?.abort();
     assignmentReadCancellation = null;
@@ -760,18 +712,8 @@ export function startAutomationWorker(params: {
               fullRead = assignmentRefreshPending;
               continue;
             }
-            const response = await claimClient.fetchAssignments(params.machineId, {
-              signal: cancellation.signal,
-              includeLegacyBackfillPending: !managedTargetBackfillDecided,
-            });
+            const response = await claimClient.fetchAssignments(params.machineId, { signal: cancellation.signal });
             if (cancellation.signal.aborted || stopped || paused) return;
-            if (!managedTargetBackfillDecided) {
-              if (response.legacyBackfillPending === false) {
-                managedTargetBackfillDecided = true;
-              } else {
-                startManagedTargetBackfillOnce();
-              }
-            }
             maxActiveRunsPerMachine = response.settings.maxActiveRunsPerMachine;
             wakeCapacityWaiters();
             assignments.replace(response.assignments, response.hasAdditionalAssignmentResidency);

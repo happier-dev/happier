@@ -7,7 +7,6 @@ import type {
   AutomationDefinitionCreateRequest,
   AutomationDefinitionDetail,
   AutomationDefinitionListItem,
-  AutomationDefinitionPatchRequest,
   AutomationDefinitionReconcileRequest,
   AutomationTriggerReconcileExistingItem,
 } from '../../automations/automationApiV3.js';
@@ -41,7 +40,6 @@ import {
   type AutomationTriggerDefinition,
   type AutomationTriggerDefinitionInput,
 } from '../../automations/automationTriggerDefinition.js';
-import { isDeploymentReceiptChangedEventV1, readDeploymentPreviewReceiptTemplateV1 } from '../../deployments/deploymentReceiptEventsV1.js';
 import type { AutomationPluginEventTrigger } from '../../automations/automationTriggerProjectionV1.js';
 import { automationScheduleFields } from '../../automations/automationSchedule.js';
 import { projectAutomationPullRequestTriggerDefinitionV1 } from '../../automations/pullRequestTrigger.js';
@@ -277,7 +275,7 @@ function openWorkflowEnvelope(raw: unknown, current: AvailableAutomationAccountE
   return opened.definition;
 }
 
-/** Every authoring host and the one-shot migration use this same seal and relationship derivation. */
+/** The Account authoring hosts share this seal and relationship derivation. */
 async function sealWorkflowContextWithMeta(params: WorkflowCodecParams, input: Readonly<{
   templateVersion: number; context: AutomationStoredWorkflowDefinitionV2;
   caller?: ActionExecutorContext;
@@ -291,7 +289,6 @@ async function sealWorkflowContextWithMeta(params: WorkflowCodecParams, input: R
   let openedPreview: { reference: FixedEnvironment; owner: EnvironmentOwner } | undefined;
   const attached = preview !== undefined && deploymentEnvironment?.serverId === preview.serverId
     && deploymentEnvironment.environmentId === preview.environmentId && deploymentEnvironment.previewRole === 'preview_admission';
-  // A maintenance pass has no caller and leaves a missing owner to the next save by a person.
   if (preview && (!attached || (!payload.deploymentPreview?.owner && input.caller && params.deploymentAction))) {
     if (!input.caller || !params.deploymentAction) unavailable('target_unavailable');
     const loaded = await params.deploymentAction('deployments.environments.get', preview, input.caller);
@@ -337,151 +334,6 @@ async function sealWorkflowContext(params: WorkflowCodecParams, input: Readonly<
   placement?: AutomationStoredWorkflowDefinitionRecipeV2['placement'];
 }>) {
   return (await sealWorkflowContextWithMeta(params, input)).recipe;
-}
-
-/**
- * One admitted client-startup pass, never a read/render subscription or polling effect.
- * Persisted recipe metadata is the completion marker. A lost response or restart cannot repeat
- * a committed write; a conflicting, locked or unavailable row remains unknown without a hot retry.
- */
-export async function backfillAutomationManagedTargetsV1(params: WorkflowCodecParams & Readonly<{
-  automations: Pick<WorkflowTriggerAutomationOperations, 'listDetails'> & Readonly<{
-    patch: (automationId: string, input: AutomationDefinitionPatchRequest, beforeWrite?: () => Promise<void>) => Promise<AutomationDefinitionDetail>;
-  }>;
-  signal?: AbortSignal;
-  isCurrent?: () => boolean;
-}>): Promise<Readonly<{ updated: number; unresolved: number }>> {
-  const assertCurrent = () => {
-    params.signal?.throwIfAborted();
-    if (params.isCurrent?.() === false) unavailable();
-  };
-  let updated = 0;
-  let unresolved = 0;
-  let legacyCursor: string | undefined;
-  do {
-    assertCurrent();
-    const page = await params.automations.listDetails({ legacySessionLifecycleSelections: true,
-      ...(legacyCursor ? { cursor: legacyCursor } : {}) });
-    assertCurrent();
-    for (const row of page.legacySessionLifecycleSelections ?? []) {
-      assertCurrent();
-      try {
-        const openedEncryption = await params.resolveEncryption();
-        assertCurrent();
-        const sameAuthority = (current: AdmittedAutomationAccountEncryptionV1) => {
-          assertCurrent();
-          assertSameAccountEncryption(openedEncryption, current);
-        };
-        const sessionLifecycleMigrations = row.selections.map(selection => ({
-          triggerId: selection.triggerId, expectedRevision: selection.triggerRevision,
-          triggerDefinitionEnvelope: sealAutomationTriggerDefinitionStoredEnvelopeV1({
-            ...(isAvailableE2eeAutomationAccountEncryptionV1(openedEncryption)
-              ? { mode: 'e2ee' as const, material: openedEncryption.material.material, writePolicy: openedEncryption.writePolicy, randomBytes: params.randomBytes }
-              : { mode: 'plain' as const }),
-            binding: AutomationTriggerDefinitionBindingV1Schema.parse({ v: 1, automationId: row.automationId,
-              triggerId: selection.triggerId, triggerRevision: selection.triggerRevision, triggerKind: 'sessionLifecycle' }),
-            definition: AutomationSessionLifecycleTriggerSchema.parse({ kind: 'sessionLifecycle',
-              subject: selection.subject, events: selection.events, policy: selection.policy }),
-          }),
-        }));
-        const beforeWrite = async () => { sameAuthority(await params.resolveEncryption()); };
-        await beforeWrite();
-        await params.automations.patch(row.automationId, {
-          expectedTemplateVersion: row.expectedTemplateVersion, sessionLifecycleMigrations,
-        }, beforeWrite);
-        updated++;
-      } catch {
-        assertCurrent();
-        unresolved++;
-      }
-    }
-    legacyCursor = page.nextCursor ?? undefined;
-  } while (legacyCursor);
-  let previewCursor: string | undefined;
-  do {
-    assertCurrent();
-    const page = await params.automations.listDetails({ retainedPreviewEnrollments: true, ...(previewCursor ? { cursor: previewCursor } : {}) });
-    for (const row of page.automations) {
-      assertCurrent();
-      const recipe = row.executionRecipe;
-      if (row.deploymentEnvironment || recipe?.v !== 2 || row.triggers.length !== 1) continue;
-      const [trigger] = row.triggers;
-      if (!trigger || trigger.kind !== 'pluginEvent') continue;
-      try {
-        const encryption = await params.resolveEncryption();
-        const reference = await withRetainedAccountHistory(async readHistory => {
-          const context = await openRetainedAccountDefinition(readHistory, encryption,
-            history => AutomationStoredWorkflowDefinitionV2ReadSchema.parse(openWorkflowEnvelope(recipe.workflow, encryption, history)));
-          if (context.deploymentPreview) return { serverId: context.deploymentPreview.serverId,
-            environmentId: context.deploymentPreview.environmentId, kind: 'admission' as const };
-          if (!isDeploymentReceiptChangedEventV1(trigger) || context.inlineDefinition?.blocks.length !== 1) return null;
-          const block = context.inlineDefinition.blocks[0];
-          if (block?.kind !== 'action' || block.id !== 'preview-status') return null;
-          const definition = await openRetainedAccountDefinition(readHistory, encryption,
-            history => readAccountStoredPluginEventTriggerV1(row, trigger.id, encryption, history));
-          const address = readDeploymentPreviewReceiptTemplateV1(definition.definition.sourceConfig);
-          const server = block.input.serverId;
-          const template = block.input.templateEnvironmentId;
-          return address && server?.kind === 'literal' && server.value === address.serverId
-            && template?.kind === 'literal' && template.value === address.environmentId ? { ...address, kind: 'receipt' as const } : null;
-        });
-        if (!reference) continue;
-        const beforeWrite = async () => {
-          assertCurrent();
-          assertSameAccountEncryption(encryption, await params.resolveEncryption());
-          assertCurrent();
-        };
-        await params.automations.patch(row.id, { expectedTemplateVersion: row.templateVersion,
-          retainedPreviewEnrollment: { ...reference, triggerId: trigger.id, expectedRevision: trigger.revision },
-        }, beforeWrite);
-        updated++;
-      } catch {
-        assertCurrent();
-        unresolved++;
-      }
-    }
-    previewCursor = page.nextCursor ?? undefined;
-  } while (previewCursor);
-  let cursor: string | undefined;
-  do {
-    assertCurrent();
-    const page = await params.automations.listDetails({ managedTargetUnindexed: true, ...(cursor ? { cursor } : {}) });
-    assertCurrent();
-    for (const row of page.automations) {
-      assertCurrent();
-      try {
-        if (row.managedTarget !== undefined) continue;
-        if (row.executionRecipe?.v !== 2) { unresolved++; continue; }
-        const openedEncryption = await params.resolveEncryption();
-        assertCurrent();
-        const workflow = row.executionRecipe.workflow;
-        const context = await withRetainedAccountHistory(readHistory => openRetainedAccountDefinition(readHistory, openedEncryption,
-          history => AutomationStoredWorkflowDefinitionV2ReadSchema.parse(openWorkflowEnvelope(workflow, openedEncryption, history))));
-        if (readTriggerTargetV1(row, context, { forEditing: true }).kind !== 'available') unavailable('source_unavailable');
-        const sameAuthority = (current: AdmittedAutomationAccountEncryptionV1) => {
-          assertCurrent();
-          assertSameAccountEncryption(openedEncryption, current);
-          return current;
-        };
-        const executionRecipe = await sealWorkflowContext({ ...params,
-          resolveEncryption: async () => sameAuthority(await params.resolveEncryption()) }, {
-          templateVersion: row.templateVersion + 1, context, placement: row.executionRecipe.placement,
-          deploymentEnvironment: row.executionRecipe.deploymentEnvironment,
-        });
-        const beforeWrite = async () => { sameAuthority(await params.resolveEncryption()); };
-        await beforeWrite();
-        // A metadata-only edit need not advance the recipe revision. Patch only the recipe so
-        // this migration cannot overwrite a concurrent rename, enablement or placement change.
-        await params.automations.patch(row.id, { expectedTemplateVersion: row.templateVersion, executionRecipe }, beforeWrite);
-        updated++;
-      } catch (error) {
-        assertCurrent();
-        unresolved++;
-      }
-    }
-    cursor = page.nextCursor ?? undefined;
-  } while (cursor);
-  return { updated, unresolved };
 }
 
 const eventBinding = (automationId: string, triggerId: string, triggerRevision: number,

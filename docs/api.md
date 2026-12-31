@@ -1870,8 +1870,8 @@ explicit private-page demand through `POST /v3/automations/query` with
 and keyset ordering, with full strict definition details instead of summaries.
 It retains authenticated present-user admission, Account ownership and
 Account-mode content validation. Ordinary GET and POST lists omit private
-recipes and trigger envelopes. Trigger census and startup backfill readers
-consume private pages directly instead of fetching each listed row separately.
+recipes and trigger envelopes. Trigger census readers consume private pages
+directly instead of fetching each listed row separately.
 Structured selections use the same query owner through authenticated,
 present-user `POST /v3/automations/query`. A `{ proposedSchedule }` request previews a
 schedule without saving it. The ready result includes `nextRunAt`; with
@@ -1880,26 +1880,22 @@ instants, including the first. A one-time schedule has one instant. Clients usin
 the query option accept a response with only `nextRunAt` from older servers.
 A managed-target request carries
 `{ managedTarget: { homeId, managedId } }`. It selects only Account-owned,
-non-deleted definitions for that exact relationship. The temporary
+non-deleted definitions for that exact relationship. The
 `includeUnindexedManagedTargets: true` option also admits rows whose relationship
-is unknown, so the current client can apply the existing private recognizer
-during backfill. `managedTargetUnindexed: true` selects only unknown rows for
-the one-shot authenticated client startup migration. These selectors cannot be
-combined with Workflow, Session or Account-inline scope selectors.
-The structured POST is read-only and shares the GET list handler; migration
-writes use the separate recipe-only PATCH CAS. UI startup reuses its existing
-feature-admitted list response, skips a complete all-known page, and issues the
-unknown selector only when that page is incomplete or contains an unknown row.
+is unknown, so the current client can verify the relationship from the private
+recipe. `managedTargetUnindexed: true` selects only unknown rows. These selectors
+cannot be combined with Workflow, Session or Account-inline scope selectors.
+The structured POST is read-only and shares the GET list handler. The App reads
+the catalog on demand and performs no additional startup repair queries.
 
 List/detail `managedTarget` is optional and nullable: omitted means unknown,
 `null` means indexed and unrelated, and an id pair identifies a candidate.
 Current writers derive the outer recipe field while sealing the private
 Workflow; create/update/reconcile persist it through the existing definition CAS.
 Older writers that omit it retain the relationship ids but leave its index
-unknown. A current authorised client backfills readable recipes automatically,
-without an operator step or read-driven write. The strict structured query
-requires a matching development Home; unsupported requests remain unavailable
-and never fall back to an unrestricted list. See
+unknown. A current seal restores the index during an authorised edit. The strict
+structured query requires a matching development Home. Unsupported requests
+remain unavailable and never fall back to an unrestricted list. See
 [the encryption boundary](encryption-machines.md#automation-managed-target-relationship-03-development).
 
 ### Sessions

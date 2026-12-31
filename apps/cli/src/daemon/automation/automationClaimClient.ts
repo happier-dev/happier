@@ -67,7 +67,6 @@ function toWorkerAssignmentResponseFromV3(
     ...(response.hasAdditionalAssignmentResidency === undefined ? {} : { hasAdditionalAssignmentResidency: response.hasAdditionalAssignmentResidency }),
     ...(response.directRunClaimDeadlines === undefined ? {} : { directRunClaimDeadlines: response.directRunClaimDeadlines }),
     settings: response.settings,
-    ...(response.legacyBackfillPending === undefined ? {} : { legacyBackfillPending: response.legacyBackfillPending }),
   };
 }
 
@@ -182,7 +181,7 @@ export function createAutomationClaimClient(params: {
   async function readAssignments(baseUrl: string, query: Readonly<{
     machineId: string;
     automationId?: string;
-    includeLegacyBackfillPending?: boolean;
+    includeLegacyBackfillPending?: false;
     includeRunLifecycleSources?: true;
     includeAdditionalAssignmentResidency?: true;
   }>, signal?: AbortSignal) {
@@ -227,16 +226,17 @@ export function createAutomationClaimClient(params: {
     },
     async fetchAssignments(
       machineId: string,
-      options?: Readonly<{ signal?: AbortSignal; includeLegacyBackfillPending?: boolean }>,
+      options?: Readonly<{ signal?: AbortSignal }>,
     ): Promise<AutomationWorkerAssignmentsResponse> {
-      const { signal, includeLegacyBackfillPending } = options ?? {};
+      const { signal } = options ?? {};
       signal?.throwIfAborted();
       const baseUrl = readBaseUrl();
       const response = await readAssignments(baseUrl, {
         machineId,
         includeRunLifecycleSources: true,
         includeAdditionalAssignmentResidency: true,
-        ...(includeLegacyBackfillPending === undefined ? {} : { includeLegacyBackfillPending }),
+        // Home still runs the legacy probe when this option is omitted.
+        includeLegacyBackfillPending: false,
       }, signal);
       const projection = AutomationV3WorkerAssignmentsResponseSchema.parse(response.data);
       const runLifecycleSources = projection.runLifecycleSources ?? await readRunLifecycleSources(baseUrl, machineId, signal);

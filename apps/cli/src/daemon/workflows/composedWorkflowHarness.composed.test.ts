@@ -5161,7 +5161,7 @@ describe('composed Automation workflow claim and optional receipt', () => {
       run: { id: runId, automationId: row.id, attempt: 2, leaseExpiresAt: Date.now() + 120_000, revision: 0,
         recipeKind: 'legacy', triggerId: causeKind === 'manual' ? null : triggerId, triggerRetired: false, cause,
         causeWorkDepth: 0, executionInputEnvelope: frozen } });
-    const definitionReads: unknown[] = [];
+    let definitionReads = 0;
     let profileRequests = 0;
     let claimed = false;
     const settingsCiphertext = retainedProfileId && credentials.encryption ? sealAccountScopedBlobCiphertext({
@@ -5186,7 +5186,7 @@ describe('composed Automation workflow claim and optional receipt', () => {
     });
     const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body: unknown) => {
       if (url.endsWith('/v3/automations/query')) {
-        definitionReads.push(body);
+        definitionReads += 1;
         return { status: 200, data: { automations: [], nextCursor: null } };
       }
       if (!url.endsWith('/v3/automations/runs/claim')) return await writeSessionReadiness(url, body);
@@ -5240,8 +5240,7 @@ describe('composed Automation workflow claim and optional receipt', () => {
         conversation: { kind: 'existing_session', sessionId: retainedSessionId, machineId } } }] } : {}),
     } });
     expect(row).toEqual(originalRow);
-    expect(definitionReads.every(input => input && typeof input === 'object' && 'managedTargetUnindexed' in input
-      && input.managedTargetUnindexed === true)).toBe(true);
+    expect(definitionReads).toBe(0);
     expect(kit.run().origin).toMatchObject({ kind: 'automation', automationId: 'automation-old' });
     expect(post.mock.calls.some(([url]) => /\/(?:start|fail|reconcile)$/.test(url))).toBe(false);
     expect(kit.calls).toContainEqual(expect.objectContaining({ operation: 'accepted-snapshot.resolve',

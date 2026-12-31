@@ -783,7 +783,7 @@ import type { ExternalSessionTranscriptRawMessageV1 } from '@happier-dev/protoco
 import type { ExternalSessionsRpcErrorCode } from '@happier-dev/protocol/sessions/external/rpcErrorCodes';
 import type { SessionSentSecretsUpdateV1 } from '@happier-dev/cli-common/sessionMetadata';
 import type { SessionMetadataInactiveModelIntentExpectationV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
-import { mayHaveRetainedPreviewEnrollmentV1, type AutomationDefinitionDetail, type AutomationV3ClearRunHistoryResponse, type AutomationV3RunListResponse, type AutomationV3Settings } from '@happier-dev/protocol/automations/automationApiV3';
+import type { AutomationDefinitionDetail, AutomationV3ClearRunHistoryResponse, AutomationV3RunListResponse, AutomationV3Settings } from '@happier-dev/protocol/automations/automationApiV3';
 import type { AccountSettingMutationV1 } from '@happier-dev/protocol/account/settings/accountSettingMutationV1';
 import type { ProviderBoundModelRef } from '@happier-dev/protocol/providers/model-selection';
 import { abortServerFetches, createServerFetchAtEndpoint, createServerFetchForActiveServer, StaleServerGenerationError, type ServerFetch, type ServerFetchOptions, type ServerResponseRequest } from './http/client';
@@ -1666,7 +1666,6 @@ class Sync {
     private readonly accountInventoryDemands = new Map<AccountInventory, { demanded: Promise<void>; admit: () => void }>();
     private readonly initialChangesCursor = new InitialChangesCursor();
     private pendingInitialChangesCursorPrefetch: AbortController | null = null;
-    private managedTargetBackfillLifetime: ServerAccountScopeLifetime | null = null;
       private sessionByIdHydrationInFlight = new Map<string, SessionReadInFlightEntry>();
       private readonly hostedSystemSessionEnsurer = createHostedSystemSessionEnsurer({
           fetchAccountEncryptionCurrentness: (credentials, request) =>
@@ -12410,8 +12409,6 @@ class Sync {
             return;
         }
 
-        const backfillLifetime = historyLifetime && this.managedTargetBackfillLifetime !== historyLifetime ? historyLifetime : null;
-        if (backfillLifetime) this.managedTargetBackfillLifetime = backfillLifetime;
         let catalogApplied = false;
         try {
             const result = await fetchAndApplyAutomations({
@@ -12419,17 +12416,6 @@ class Sync {
                 includePrivateDefinitions: readAutomationDefinitionDetailsDemand(historyLifetime),
                 requestContext: this.createAppliedAutomationRequestContext(target),
                 shouldContinue,
-                onDefinitionsRead: backfillLifetime ? page => {
-                    if (!backfillLifetime.isCurrent()) return;
-                    // Both kinds of retained Account definitions can require repair on a complete page.
-                    if (page.nextCursor === null && page.automations.every(row => row.managedTarget !== undefined
-                        && !mayHaveRetainedPreviewEnrollmentV1(row))) return;
-                    fireAndForget(import('@/sync/engine/automations/backfillAutomationManagedTargets')
-                        .then(({ backfillAutomationManagedTargetsForAccount }) => backfillAutomationManagedTargetsForAccount(backfillLifetime)), {
-                        tag: 'Sync.automationManagedTargetBackfill',
-                        logError: false,
-                    });
-                } : undefined,
                 applyAutomations: (automations, nextCursor, options) => {
                     const deferIntermediatePublish = this.getActiveFocusedAutomationWalk() !== null;
                     const traversalToken = storage.getState().applyAutomations(
