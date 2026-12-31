@@ -1,7 +1,5 @@
 import { createTestWorkflowCoordinator as createWorkflowCoordinator } from './workflowCoordinator.testkit';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
-import { spawn } from 'node:child_process';
-import { once } from 'node:events';
 import { mkdtemp, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -519,34 +517,24 @@ describe('workflow Action leaves', () => {
       expect(store.list().find((row) => row.blockId === leaf.id)?.result).toBeUndefined();
     }
   });
-  it('continues Group and Run Always after stopping a command waiting for a duration', async () => {
+  it('finishes Group and Run Always after Stop during a cleanup command', async () => {
     const controller = new AbortController();
-    const started = Promise.withResolvers<string>();
+    const started = Promise.withResolvers<AbortSignal>();
+    const commandResult = { exitCode: 0, stdout: 'finished', stderr: '' };
+    const commandFinished = Promise.withResolvers<typeof commandResult>();
     const store = createInMemoryWorkflowCoordinatorStore();
     const held: WorkflowActionLeafV1 = { kind: 'action', id: 'held', actionId: 'machines.command.run',
-      input: { command: { kind: 'literal', value: 'sleep 30' } } };
+      input: { command: { kind: 'literal', value: 'wait-for-release' } } };
     const inner: WorkflowActionLeafV1 = { kind: 'action', id: 'inner', actionId: 'machines.list', input: {} };
     const outer = { ...inner, id: 'outer' };
+    let commandCalls = 0;
     let cleanupCalls = 0;
     const executor = createTestActionExecutor({
-      // The process transport supplies a real duration wait using the current test runtime on every platform.
       machineCommandRun: async (_input, { signal }) => {
         if (!signal) throw new Error('Expected the active Workflow signal');
-        const child = spawn(process.execPath, ['-e', 'process.stdout.write("ready"); setTimeout(() => {}, 30_000)']);
-        const closed = once(child, 'close');
-        const stopProcess = () => { child.kill(); };
-        onTestFinished(stopProcess);
-        signal.addEventListener('abort', stopProcess, { once: true });
-        try {
-          await once(child.stdout, 'data');
-          started.resolve('waiting');
-          await closed;
-          if (!signal.aborted) return { exitCode: 0, stdout: 'ready', stderr: '' };
-          return { ok: false, errorCode: 'command_cancelled', error: 'Command cancelled',
-            details: { exitCode: -1, stdout: 'ready', stderr: '' } };
-        } finally {
-          signal.removeEventListener('abort', stopProcess);
-        }
+        commandCalls += 1;
+        started.resolve(signal);
+        return await commandFinished.promise;
       },
       machinesList: async () => { cleanupCalls += 1; return { items: [] }; },
     });
@@ -557,17 +545,25 @@ describe('workflow Action leaves', () => {
         externalActionTarget: { kind: 'machine', machineId: workspace.machineId,
           project: { machineId: workspace.machineId, directory: workspace.directory } } }),
         observeRun: async () => { throw new Error('Immediate Action has no awaited Runs'); } } });
-    const request = { runId: 'stopped-duration', definition: {
+    const request = { runId: 'stopped-cleanup-command', definition: {
       ...definition([{ kind: 'group', id: 'group', body: [], always: [held, inner] }]), alwaysAtEnd: [outer],
     }, inputs: {}, executionTarget, authorization, materializedLeaves: [held, inner, outer].map(frozen) };
     const running = coordinator.run({ ...request, signal: controller.signal });
-    expect(await Promise.race([started.promise, running])).toBe('waiting');
+    const commandSignal = await Promise.race([
+      started.promise,
+      running.then(result => { throw new Error(`Run settled before the cleanup command started: ${JSON.stringify(result)}`); }),
+    ]);
 
     controller.abort(WORKFLOW_CANCEL_REQUESTED_ABORT_REASON);
+    const commandAbortedOnStop = commandSignal.aborted;
+    commandFinished.resolve(commandResult);
+
     await expect(running).resolves.toMatchObject({ state: 'cancelled' });
-    expect(store.list().find(row => row.blockId === 'held')).toMatchObject({ lifecycle: 'cancelled', reason: 'command_cancelled' });
+    expect(commandAbortedOnStop).toBe(false);
+    expect(store.list().find(row => row.blockId === held.id)).toMatchObject({ lifecycle: 'completed', result: commandResult });
     await expect(coordinator.run({ ...request, cancelCleanup: true })).resolves.toMatchObject({ state: 'cancelled' });
-    expect(store.list().filter(row => row.lifecycle === 'completed').map(row => row.blockId)).toEqual(['inner', 'outer']);
+    expect(store.list().filter(row => row.lifecycle === 'completed').map(row => row.blockId)).toEqual(['held', 'inner', 'outer']);
+    expect(commandCalls).toBe(1);
     expect(cleanupCalls).toBe(2);
   });
 
