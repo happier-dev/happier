@@ -36,6 +36,8 @@ const { resetVoiceSessionStoreForTests, recordVoiceSessionEndReason, setVoiceSes
   await import('@/voice/session/voiceSessionStore');
 const { SessionCockpitChromeRegistryProvider } =
   await import('@/components/workspaceCockpit/session/SessionCockpitChromeRegistry');
+const { PluginSurfaceFocusEligibilityProvider } =
+  await import('@/components/ui/presentation/PluginSurfaceFocusEligibility');
 const { setVoiceGlanceOpen, reportVoiceCompanionSectionOnScreen } = await import('./voiceCompanionSectionReveal');
 const { VoicePresenceAppShellMount } =
   await import('./VoicePresenceAppShellMount');
@@ -322,4 +324,54 @@ describe('the open glance and its container', () => {
       expect(yielded()).toBe(false);
     },
   );
+
+  it.each(['island', 'orb'] as const)('pauses layout presentation eligibility on the occluded %s capsule while VoiceGlancePopover is open', async (container) => {
+    getStorage().setState(state => ({
+      settings: {
+        ...state.settings,
+        experiments: true,
+        voice: voiceSettingsParse({
+          ...state.settings.voice,
+          providerId: 'local_conversation',
+          ui: {
+            ...state.settings.voice.ui,
+            surfaceLocation: 'auto',
+          },
+        }),
+      },
+      localSettings: {
+        ...state.localSettings,
+        voicePresenceContainer: container,
+      },
+    }));
+    screen = await renderScreen(
+      <SessionCockpitChromeRegistryProvider>
+        <VoicePresenceAppShellMount />
+      </SessionCockpitChromeRegistryProvider>,
+    );
+    await act(async () => {
+      screen!.findByTestId('voice-presence-float-host')!.props.onLayout({ nativeEvent: { layout: { width: 1024, height: 768 } } });
+    });
+    const frame = screen.findByTestId('voice-presence-float-body')!.props.style[0];
+    await act(async () => {
+      screen!.findByTestId('voice-presence-float-body')!.props.onLayout({ nativeEvent: { layout: { width: frame.width, height: frame.height } } });
+    });
+    const capsule = screen.findHostByTestId('voice-presence-capsule')!;
+    const eligibilityNodes = () => capsule.findAll((node) => node.type === PluginSurfaceFocusEligibilityProvider);
+    expect(eligibilityNodes().length).toBeGreaterThan(0);
+    expect(eligibilityNodes()[0]!.props.presentationActive).toBe(true);
+
+    await act(async () => {
+      setVoiceGlanceOpen(true);
+      await import('./VoiceGlance');
+    });
+    await waitForTestEvent(screen.subscribe,
+      () => expect(screen!.findHostByTestId('voice-glance-popover')).not.toBeNull());
+    expect(eligibilityNodes()[0]!.props.presentationActive).toBe(false);
+
+    await act(async () => {
+      setVoiceGlanceOpen(false);
+    });
+    expect(eligibilityNodes()[0]!.props.presentationActive).toBe(true);
+  });
 });

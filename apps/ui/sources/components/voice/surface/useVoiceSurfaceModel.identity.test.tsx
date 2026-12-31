@@ -1,8 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { createSessionFixture, renderHook, standardCleanup } from '@/dev/testkit';
+import { createSessionFixture, createSessionMessagesFixture, renderHook, standardCleanup } from '@/dev/testkit';
 import { getStorage } from '@/sync/domains/state/storage';
 import { voiceSettingsParse } from '@/sync/domains/settings/voiceSettings';
+import { voiceSessionBindingStore } from '@/voice/binding/voiceConversationBindingStore';
+import { setVoiceActivityFeedExpanded } from './voiceActivityFeedExpansionStore';
 
 vi.mock('expo-router', async () => {
     const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
@@ -117,5 +119,65 @@ describe('useVoiceSurfaceModel identity', () => {
             expect(hook.getCurrent()?.providerLabel).toBe(admittedTitle);
         }
         await hook.unmount();
+    });
+
+    it('suspends transcript projection when isPresented is false (hidden tab) and resumes when presented', async () => {
+        seedVoiceSession();
+        const carrierId = 'voice-carrier-hidden';
+        getStorage().setState((state) => ({
+            ...state,
+            settings: {
+                ...state.settings,
+                voice: voiceSettingsParse({
+                    ...state.settings.voice,
+                    providerId: 'local_conversation',
+                    ui: {
+                        activityFeedEnabled: true,
+                        activityFeedAutoExpandOnStart: true,
+                        scopeDefault: 'session',
+                        surfaceLocation: 'session',
+                    },
+                }),
+            },
+            sessions: {
+                ...state.sessions,
+                [carrierId]: createSessionFixture({ id: carrierId, serverId: 'server-active' }),
+            },
+            sessionMessages: {
+                ...state.sessionMessages,
+                [carrierId]: createSessionMessagesFixture({
+                    messageIdsOldestFirst: ['m1', 'm2'],
+                    messagesById: {
+                        m1: { kind: 'user-text', id: 'm1', localId: null, createdAt: 1, text: 'hello' },
+                        m2: { kind: 'agent-text', id: 'm2', localId: null, createdAt: 2, text: 'world' },
+                    },
+                }),
+            },
+        }));
+        voiceSessionBindingStore.getState().bind({
+            adapterId: 'local_conversation',
+            controlSessionId: TARGET_SESSION_ID,
+            conversationSessionId: carrierId,
+            conversationSessionAddress: { serverId: 'server-active', sessionId: carrierId },
+            transcriptMode: 'synthetic',
+            targetSessionAddress: { serverId: 'server-active', sessionId: TARGET_SESSION_ID },
+            updatedAt: 1,
+        });
+        setVoiceActivityFeedExpanded(true);
+        const { useVoiceSurfaceModel } = await import('./useVoiceSurfaceModel');
+        let presented = false;
+        const hook = await renderHook(
+            () => useVoiceSurfaceModel({ variant: 'sidebar', sessionId: TARGET_SESSION_ID, isPresented: presented }),
+        );
+        try {
+            expect(hook.getCurrent()?.visibleTranscriptEntries).toHaveLength(0);
+
+            presented = true;
+            await hook.rerender();
+            expect(hook.getCurrent()?.visibleTranscriptEntries.length).toBeGreaterThan(0);
+        } finally {
+            voiceSessionBindingStore.getState().unbind(carrierId);
+            await hook.unmount();
+        }
     });
 });

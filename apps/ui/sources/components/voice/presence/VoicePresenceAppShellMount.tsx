@@ -4,6 +4,7 @@ import { Platform, StyleSheet, View, useWindowDimensions, type ViewStyle } from 
 import Animated, { FadeOut } from 'react-native-reanimated';
 
 import { useChromeSafeAreaInsets } from '@/components/ui/layout/useChromeSafeAreaInsets';
+import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { resolvePetCompanionOverlayMetrics } from '@/components/pets/render/petCompanionDisplayMetrics';
 import { useSelectedPetPackage } from '@/components/pets/source/useSelectedPetPackage';
 import {
@@ -238,6 +239,7 @@ function VoiceFloatingPresenceLayout(props: VoiceVisibleFloatingPresenceProps & 
                         {...(Platform.OS === 'web' && glanceShown ? { inert: true } : {})}
                         style={glanceShown ? styles.yielded : undefined}
                     >
+                    <PluginSurfaceFocusEligibilityProvider active={!glanceShown} presentationActive={!glanceShown}>
                     {orb ? (
                     <VoiceOrb
                         voice={voice}
@@ -261,6 +263,7 @@ function VoiceFloatingPresenceLayout(props: VoiceVisibleFloatingPresenceProps & 
                         shouldSuppressPress={render.shouldSuppressPress}
                     />
                     )}
+                    </PluginSurfaceFocusEligibilityProvider>
                     </View>
                 )}
             </VoicePresenceFloat>

@@ -22,7 +22,8 @@ import { useVoiceReadAloud } from './VoiceReadAloud';
 import { useVoiceTargetOnScreen } from './VoiceTargetIdentity';
 import { registerVoiceCompanionSection, reportVoiceCompanionSectionOnScreen } from './voiceCompanionSectionReveal';
 
-const SURFACE_PROPS = Object.freeze({ variant: 'sidebar' as const });
+const SURFACE_PROPS_PRESENTED = Object.freeze({ variant: 'sidebar' as const, isPresented: true as const });
+const SURFACE_PROPS_HIDDEN = Object.freeze({ variant: 'sidebar' as const, isPresented: false as const });
 
 /**
  * The Companion's Voice section (§4.3): while a conversation runs it leads the Companion beside
@@ -62,16 +63,17 @@ function VoiceCompanionSectionPresentation(props: Readonly<{ tracker: NearViewpo
     }, []);
     React.useEffect(() => presented ? reportVoiceCompanionSectionOnScreen() : undefined, [presented]);
     // Keep the model, turns and semantic pose mounted; only presentation demand changes on scroll.
+    // Hidden tabs suspend transcript subscription/merge work via `tabPresented={active}`.
     return <View onLayout={onLayout} testID={`${props.testID}-presentation`}>
         <PluginSurfaceFocusEligibilityProvider active={presented} presentationActive={presented}>
-            <VoiceCompanionSectionRuntime testID={props.testID} onReveal={active ? props.onReveal : undefined} />
+            <VoiceCompanionSectionRuntime testID={props.testID} tabPresented={active} onReveal={active ? props.onReveal : undefined} />
         </PluginSurfaceFocusEligibilityProvider>
     </View>;
 }
 
-function VoiceCompanionSectionRuntime(props: Readonly<{ testID: string; onReveal?: () => boolean }>): React.ReactElement | null {
+function VoiceCompanionSectionRuntime(props: Readonly<{ testID: string; tabPresented: boolean; onReveal?: () => boolean }>): React.ReactElement | null {
     const router = useRouter();
-    const model = useVoiceSurfaceModel(SURFACE_PROPS);
+    const model = useVoiceSurfaceModel(props.tabPresented ? SURFACE_PROPS_PRESENTED : SURFACE_PROPS_HIDDEN);
     const readAloud = useVoiceReadAloud();
     const voice = model?.attemptControl ?? null;
     const conversationOnScreen = useVoiceTargetOnScreen(voice?.openConversationSessionAddress);
