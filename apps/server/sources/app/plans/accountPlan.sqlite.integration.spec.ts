@@ -890,4 +890,43 @@ describe("Account plan state on a real database", () => {
             }
         } finally { await client.$disconnect(); }
     });
+    it("keeps a yearly Plus interval and its pending switch visible after an unverified provider read", async () => {
+        process.env.HAPPIER_PLANS__CONFIG = JSON.stringify({ ...HAPPIER_CLOUD_PLANS_CONFIG_V1 });
+        const endsAt = new Date("2027-01-31T12:00:00.000Z");
+        const account = await db.account.create({ data: {
+            publicKey: `pk-${randomUUID()}`, plan: 'plus', planSource: 'polar', planEndsAt: endsAt, planRenews: true,
+        }, select: { id: true } });
+        await db.simpleCache.create({ data: { key: `billing.provider-plan-candidates.v1:${account.id}`, value: JSON.stringify({
+            v: 1, verified: false, candidates: [{
+                planId: 'plus', source: 'polar', endsAtMs: endsAt.getTime(), renews: true,
+                voiceBillingBlocked: false, interval: 'year', nextInterval: 'month', subscriptionId: 'sub-yearly-plus',
+            }],
+        }) } });
+        const body = AccountPlanResponseV1Schema.parse((await getPlan(account.id)).json());
+        expect(body.plan).toMatchObject({ id: 'plus', interval: 'year', nextInterval: 'month', subscriptionId: 'sub-yearly-plus' });
+    });
+
+    it("keeps a personal yearly-to-monthly switch visible behind a Team seat", async () => {
+        process.env.HAPPIER_PLANS__CONFIG = JSON.stringify({ ...HAPPIER_CLOUD_PLANS_CONFIG_V1 });
+        const endsAt = new Date("2027-01-31T12:00:00.000Z");
+        const account = await db.account.create({ data: {
+            publicKey: `pk-${randomUUID()}`, plan: 'plus', planSource: 'polar', planEndsAt: endsAt, planRenews: true,
+        }, select: { id: true } });
+        const team = await db.team.create({ data: {
+            name: 'Covered Team', paidSeats: 1, planEndsAt: new Date("2027-02-01T12:00:00.000Z"), planSubscriptionId: 'team-sub',
+        }, select: { id: true } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: account.id, role: 'member' } });
+        await db.simpleCache.create({ data: { key: `billing.provider-plan-candidates.v1:${account.id}`, value: JSON.stringify({
+            v: 1, verified: true, candidates: [{
+                planId: 'plus', source: 'polar', endsAtMs: endsAt.getTime(), renews: true,
+                voiceBillingBlocked: false, interval: 'year', nextInterval: 'month', subscriptionId: 'sub-yearly-plus',
+            }],
+        }) } });
+        const body = AccountPlanResponseV1Schema.parse((await getPlan(account.id)).json());
+        expect(body.plan).toMatchObject({ via: 'team' });
+        expect(body.personalSubscriptions).toContainEqual(expect.objectContaining({
+            id: 'plus', interval: 'year', nextInterval: 'month', subscriptionId: 'sub-yearly-plus',
+        }));
+    });
+
 });

@@ -3212,6 +3212,7 @@ describe('PlanSupporterScreen', () => {
         ];
         if (ownBilling === 'additional-web') member.personalSubscriptions?.push(
             { id: 'pro', name: 'Happier Pro', source: 'polar', endsAt, renews: true, overdue: false },
+            { id: 'plus', name: 'Yearly Plus', source: 'polar', endsAt, renews: true, overdue: false, interval: 'year', nextInterval: 'month' },
         );
         homes.answer(serverId, '/v1/account/plan', { body: member });
         const signedIn = 'https://billing.example.test/personal-portal';
@@ -3232,6 +3233,7 @@ describe('PlanSupporterScreen', () => {
                 if (ownBilling === 'additional-web') {
                     expect(shown).toContain('Happier Pro');
                     expect(shown).toContain(t('planSurface.planRenewsOn', { date: formatPlanDate(endsAt) }));
+                    expect(shown).toContain(t('planInterval.monthlyFromLine', { date: formatPlanDate(endsAt), price: '$6.99' }));
                 }
                 openBrowser.mockClear();
                 await screen.pressByTestIdAsync('plan-manage-personal-web-entry');

@@ -652,6 +652,7 @@ export const AccountPlanResponseV1Schema = lazyZodSchema(() => z.object({
     name: z.string(),
     source: z.enum(['app_store', 'play', 'polar']),
     interval: z.optional(PlanIntervalV1Schema),
+    nextInterval: z.optional(PlanIntervalV1Schema),
     nextPlan: z.optional(AccountPlanRenewalTargetV1Schema),
     endsAt: z.nullable(z.int()),
     renews: z.boolean(),

@@ -852,7 +852,8 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
                                 subscription.overdue && subscription.renews
                                     ? null
                                     : formatPlanPeriod({ ...subscription, via: 'account', graceEndsAt: null },
-                                        subscription.nextPlan ? renewalOffer(subscription.nextPlan.planId) : undefined),
+                                        subscription.nextPlan || subscription.nextInterval
+                                            ? renewalOffer(subscription.nextPlan?.planId ?? subscription.id) : undefined),
                             ].filter(Boolean).join(' · ')}
                             onPress={() => void manage(subscription.source, subscription)}
                             testID={`plan-manage-personal-${subscription.source === 'polar' ? 'web' : subscription.source}-${subscription.id}`}
