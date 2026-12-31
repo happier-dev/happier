@@ -216,10 +216,10 @@ export function useDiscussionRecipientSelection(input: Readonly<{
         const model = { ...selection, ...answers, targets: [...selection.targets.filter(target => target.id !== viewerId), ...readerTargets],
             selectedIds: selection.selectedIds.filter(id => id !== viewerId) };
         // Nobody is named: whoever is here reads it, and whoever is added later.
-        const everyone = { summaryAudience: t('session.collaboration.discussion.controls.andLater') };
+        const everyone: Readonly<{ summaryAudience: string; checkedIds?: readonly string[] }> = { summaryAudience: t('session.collaboration.discussion.controls.andLater') };
         const nobody = { ...everyone, checkedIds: [RECIPIENT_NOBODY_ID], summaryLabel: resolveRecipientNamesLabel([]),
             summaryDetail: t('session.collaboration.discussion.controls.asksNobody') };
-        const pending = (state: 'loading' | 'unavailable') => ({ checkedIds: [], summaryLabel: t('session.participants.to'),
+        const pending = (state: 'loading' | 'unavailable') => ({ checkedIds: [] as readonly string[], summaryLabel: t('session.participants.to'),
             summaryDetail: state === 'loading' ? t('common.loading') : t('session.collaboration.discussion.controls.answererUnknown') });
         const ordinary = (() => {
             if (reply) return { checkedIds: [discussionRecipientKey(reply)], ...nameRecipients([input.label(reply)]) };
