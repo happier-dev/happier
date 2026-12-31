@@ -209,6 +209,11 @@ const investigationScenario = {
   checks: [],
 } as const;
 
+const owedInvestigationScenario = {
+  ...investigationScenario,
+  name: 'owed notice above unreadable history keeps paid work off',
+} as const;
+
 const sharedInboxScenario = {
   name: 'shared chart crossing and recovery',
   kind: 'legacy',
@@ -337,6 +342,7 @@ async function startSharedCheckHome(mode: 'plain' | 'e2ee') {
 const deliveries = [
   { scenario: investigationScenario, mode: 'plain', destination: 'inbox' },
   { scenario: investigationScenario, mode: 'e2ee', destination: 'inbox' },
+  { scenario: owedInvestigationScenario, mode: 'e2ee', destination: 'inbox' },
   ...alertScenarios.map(scenario => ({ scenario, mode: 'plain', destination: 'email' } as const)),
   { scenario: inboxScenario, mode: 'plain', destination: 'email' },
   { scenario: inboxScenario, mode: 'e2ee', destination: 'phone' },
@@ -705,6 +711,31 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
         expect((await home.readInbox()).items).toHaveLength(0);
         expect(starts).toHaveLength(1);
         await history.retainRoot('crossing-refused', 'available');
+        if (scenario === owedInvestigationScenario) {
+          // A newer Run has no prior comparison. Retain its sealed root without a readable key.
+          const alertReaction = () => alertConditionStates?.notice?.reaction;
+          alertConditionStates = undefined;
+          await look('unreadable-look-before-retry', 2);
+          await history.retainRoot('unreadable-look-before-retry', 'lost');
+
+          // This catch-up includes a normal reading and another breach after the gap.
+          await history.lookThroughHistory('pay-owed-notice-after-key-loss', 5);
+          expect(history.historyReads.slice(-2)).toEqual(['unreadable-look-before-retry', 'crossing-refused']);
+          expect((await home.readInbox()).items.map(item => item.artifactId)).toEqual([refusedNoticeId]);
+          expect(home.noticeWrites()).toBe(writesBeforeCrossing + 2);
+          expect(starts.map(start => start.runId)).toEqual(['crossing-refused']);
+          expect(alertReaction()).toMatchObject({ comparable: false });
+          expect(alertReaction()?.untold).toBeUndefined();
+
+          // The Inbox accepted the request. Losing the settlement Run must still avoid another write.
+          await history.retainRoot('pay-owed-notice-after-key-loss', 'lost');
+          await history.lookThroughHistory('after-owed-notice-was-accepted', 5);
+          expect(history.historyReads.at(-1)).toBe('crossing-refused');
+          expect((await home.readInbox()).items.map(item => item.artifactId)).toEqual([refusedNoticeId]);
+          expect(home.noticeWrites()).toBe(writesBeforeCrossing + 2);
+          expect(starts.map(start => start.runId)).toEqual(['crossing-refused']);
+          return;
+        }
         await history.lookThroughHistory('retry-on-continued-breach', 3);
       } else {
         await look('retry-on-continued-breach', 2);
@@ -744,14 +775,14 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
         const beforeFreshStart = starts.length;
         workbench.recordPeriod(period(11), 24, 8);
         await lookThroughHistory('first-look-after-key-loss', 12);
-        expect(historyReads).toEqual(['crossing-delivered-before-stop']);
+        expect(historyReads).toEqual(['crossing-delivered-before-stop', 'healthy-before-another-crossing']);
         expect(home.noticeWrites()).toBe(beforeFreshLook);
         expect(starts).toHaveLength(beforeFreshStart);
         await retainRoot('first-look-after-key-loss', 'available');
 
         workbench.recordPeriod(period(12), 64, 8);
         await lookThroughHistory('crossing-after-fresh-look', 13);
-        expect(historyReads).toEqual(['crossing-delivered-before-stop', 'first-look-after-key-loss']);
+        expect(historyReads).toEqual(['crossing-delivered-before-stop', 'healthy-before-another-crossing', 'first-look-after-key-loss']);
         expect(home.noticeWrites()).toBe(beforeFreshLook + 1);
         const noticeId = home.lastNoticeWrite()!;
         expect((await home.readInbox()).items.find(item => item.artifactId === noticeId)?.header.type).toBe('blocked');

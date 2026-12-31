@@ -3618,9 +3618,12 @@ async function executeBlockBody(
             const binding = block.kind === 'action' ? block.input.open : undefined;
             const link = NotificationsDataViewOpenV1Schema.parse(binding?.kind === 'literal' ? binding.value : undefined);
             const saved = prior?.reaction?.runId === context.runId ? prior.reaction : undefined;
-            const crossing = folded?.investigation.crossing;
+            // Settling a notice across a gap does not establish a comparable crossing.
+            const investigationComparison = prior?.reaction?.comparable === false && prior.reaction.untold
+              ? undefined : folded?.investigation;
+            const crossing = investigationComparison?.crossing;
             const comparison = saved ?? {
-              comparable: folded?.investigation.comparable ?? false,
+              comparable: investigationComparison?.comparable ?? false,
               ...(crossing ? { evidence: {
                 period: crossing.period, value: crossing.value, limit: crossing.limit, name: investigation.name, link,
                 readings: series.periods.filter(point => point.period.to >= crossing.from).map(({ period, value }) => ({ period, value })),

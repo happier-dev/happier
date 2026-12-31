@@ -2756,7 +2756,7 @@ function createPriorWorkflowHistoryReader({ automationId, triggerId, actionExecu
           if (opened.errorCode === 'run_not_found') continue;
           if (opened.errorCode !== 'history_not_readable') {
             yield { kind: 'open_failed' as const, failure: opened };
-            return;
+            continue;
           }
         }
         const root = opened.ok ? WorkflowInvocationListResultV1Schema.parse(opened.result).invocationDetails?.find(detail =>
@@ -2789,15 +2789,26 @@ export async function readPriorWorkflowAlertHistory(
   | { kind: 'empty' }
   | { kind: 'unavailable'; reason: string }
 > {
+  let comparisonUnknown = false;
   for await (const prior of history.readRoots()) {
-    if (prior.kind === 'unreadable') return { kind: 'empty' };
-    if (prior.kind === 'open_failed') {
-      const reason = prior.failure.errorCode;
-      if (reason === 'content_unavailable') return { kind: 'empty' };
-      return { kind: 'unavailable', reason };
+    // Unavailable content means the Run's stored progress could not be opened.
+    if (prior.kind === 'unreadable' || (prior.kind === 'open_failed' && prior.failure.errorCode === 'content_unavailable')) {
+      comparisonUnknown = true;
+      continue;
     }
+    if (prior.kind === 'open_failed') return { kind: 'unavailable', reason: prior.failure.errorCode };
     const states = prior.alertConditionStates;
     if (!states || Object.keys(states).length === 0) continue;
+    if (comparisonUnknown) {
+      // The newest readable observation settles older debt. Carry only the notice it still owes.
+      const owed = Object.fromEntries(Object.entries(states).flatMap(([key, state]) => {
+        const reaction = state.reaction;
+        return reaction?.untold ? [[key, { ...state, reaction: {
+          runId: reaction.runId, comparable: false, untold: reaction.untold,
+        } }]] as const : [];
+      }));
+      return Object.keys(owed).length > 0 ? { kind: 'found', states: owed } : { kind: 'empty' };
+    }
     if (prior.checkReading?.outcome !== 'failed') return { kind: 'found', states };
     // A failed observation breaks the comparison, while an owed notice stays owed.
     return { kind: 'found', states: Object.fromEntries(Object.entries(states).map(([key, state]) => [
