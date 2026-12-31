@@ -21,7 +21,7 @@ import { t } from '@/text';
 import { ManagedMachineStateRow, type ManagedLifecycleHandlers } from './ManagedMachineStateRow';
 import { readManagedMachineIncludedHours } from '@/sync/ops/machines/managedMachineReadBasis';
 import { nativeIdentityLines } from './managedMachineDisplay';
-import { currentManagedCreationOperation, resolveManagedInstallationRecovery, describeManagedInstallationFailure, isManagedCreationStateRowVisible, managedCreationSetup, resolveManagedSetupMainStep, managedCreationState, readManagedInstallationPrompt, type ManagedCreationContext } from './managedCreationPresentation';
+import { currentManagedCreationOperation, resolveManagedInstallationRecovery, isManagedSetupRemoved, describeManagedInstallationFailure, isManagedCreationStateRowVisible, managedCreationSetup, resolveManagedSetupMainStep, managedCreationState, readManagedInstallationPrompt, type ManagedCreationContext } from './managedCreationPresentation';
 import { describeManagedLifecycleState, managedLifecycleActionLabel, type ManagedLifecycleState } from './managedLifecyclePresentation';
 import type { ActionOperationProjection } from '@/sync/domains/actionOperations/actionOperationSelectors';
 import { isManagedInstallNotedOnConnectedGuest, isManagedMachineBootstrapIncomplete } from '@/sync/domains/actionOperations/managedMachineOperation';
@@ -124,7 +124,8 @@ export function ManagedCreationProgress(props: Readonly<{ machine: ManagedMachin
     const setup = managedCreationSetup(machine, operation);
     const mainStep = resolveManagedSetupMainStep(setup, { canRetry: canRetryInstallation && Boolean(props.handlers?.reinstall),
         guestOnline: props.enrolledMachine?.online });
-    const retrySetup = mainStep === 'setup' ? props.setupRecovery?.retry : undefined;
+    const setupRemoved = isManagedSetupRemoved(setup?.errorCode);
+    const retrySetup = mainStep === 'setup' && setup?.recoveryActions.includes('retrySetup') ? props.setupRecovery?.retry : undefined;
     const skipSetup = mainStep === 'setup' && setup?.recoveryActions.includes('continueWithoutSetup') ? props.setupRecovery?.skip : undefined;
     const { pending: setupActionPending, disabled: setupActionsDisabled } = props.setupRecovery ?? {};
     // A local machine runs on its controller and never bills; "may bill" would contradict its receipt. The Home pays for its own.
@@ -298,9 +299,11 @@ export function ManagedCreationProgress(props: Readonly<{ machine: ManagedMachin
     return <>
         {showSetup ? <ItemGroup>
             <Item title={setupActionPending === 'retry' ? t('managedMachines.creation.setupRunning', { name: machine.launch.name })
+                : setupRemoved ? t('managedMachines.creation.setupFailedTitle', { name: machine.launch.name })
                 : setup?.state === 'failed' && !setup.interrupted ? t('managedMachines.creation.setupFailed', { name: machine.launch.name })
                 : t('managedMachines.creation.interruptedTitle')} titleLines={0}
-                subtitle={setup?.interrupted && setupActionPending !== 'retry' ? t('managedMachines.creation.setupUnopenedCause') : undefined} subtitleLines={0}
+                subtitle={setupRemoved ? t('managedMachines.creation.setupRemovedCause')
+                    : setup?.interrupted && setupActionPending !== 'retry' ? t('managedMachines.creation.setupUnopenedCause') : undefined} subtitleLines={0}
                 mode="info" showChevron={false}
                 testID="managed-machine.setup" accessoryLayout="adaptive"
                 rightElement={retrySetup || skipSetup ? <View style={setupActions}>

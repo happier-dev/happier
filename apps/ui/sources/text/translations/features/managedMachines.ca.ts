@@ -409,6 +409,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             ready: ({ name }: { name: string }) => `${name} és a punt`,
             setupFailedCause: "La màquina s’ha unit, però un pas de configuració no ha acabat. Tornar-ho a provar torna a executar la configuració a la mateixa màquina.",
             setupUnopenedCause: "La màquina no ha pogut obrir els passos de configuració.",
+            setupRemovedCause: "Has activat el xifratge i, per això, s’han suprimit els passos de configuració desats. Els passos ja començats encara poden acabar a la màquina.",
             startingStep: ({ name, current, total }: { name: string; current: number; total: number }) => `Iniciant ${name} · ${current} de ${total}`,
             join: ({ home }: { home: string }) => `Uneix-te a ${home}`,
             creating: ({ name }: { name: string }) => `Creant ${name}`,

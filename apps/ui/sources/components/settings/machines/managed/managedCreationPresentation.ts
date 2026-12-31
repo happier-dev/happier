@@ -128,9 +128,15 @@ export function managedCreationSetup(machine: ManagedMachineReadSnapshotV1, oper
     const retryPending = operation !== undefined && setup.state === 'pending' && !setup.operation && !activeCreation;
     const recoveryActions: readonly ('retrySetup' | 'continueWithoutSetup' | 'delete')[] = !canRecover ? []
         : setup.state === 'failed'
-            ? setup.operation?.operationId === HOSTED_BOOTSTRAP_LOGIN_RETIREMENT ? ['delete'] : ['retrySetup', 'continueWithoutSetup', 'delete']
+            ? setup.operation?.operationId === HOSTED_BOOTSTRAP_LOGIN_RETIREMENT ? ['delete']
+                : isManagedSetupRemoved(setup.errorCode) ? ['continueWithoutSetup', 'delete'] : ['retrySetup', 'continueWithoutSetup', 'delete']
             : retryPending ? ['retrySetup'] : [];
     return { ...setup, recoveryActions, interrupted: isManagedSetupUnopened(setup.errorCode) };
+}
+
+/** Turning on encryption removed the saved steps, so nothing is left to retry. */
+export function isManagedSetupRemoved(errorCode: string | undefined): boolean {
+    return errorCode === 'account_encryption_changed';
 }
 
 /** The machine could not open its setup, so none of its steps failed. The person's App can open it and go on. */
@@ -144,7 +150,7 @@ export function isManagedSetupUnopened(errorCode: string | undefined): boolean {
  */
 export function resolveManagedSetupMainStep(setup: ReturnType<typeof managedCreationSetup>,
     installation: Readonly<{ canRetry: boolean; guestOnline: boolean | undefined }>): 'setup' | 'installation' | null {
-    if (!setup?.recoveryActions.includes('retrySetup')) return null;
+    if (!setup?.recoveryActions.includes('retrySetup')) return setup?.recoveryActions.includes('continueWithoutSetup') ? 'setup' : null;
     return installation.canRetry && installation.guestOnline !== true ? 'installation' : 'setup';
 }
 

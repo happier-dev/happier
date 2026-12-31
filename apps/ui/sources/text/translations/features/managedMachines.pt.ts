@@ -409,6 +409,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             ready: ({ name }: { name: string }) => `${name} está pronta`,
             setupFailedCause: "A máquina juntou-se, mas um passo de configuração não terminou. Uma nova tentativa volta a executar a configuração na mesma máquina.",
             setupUnopenedCause: "A máquina não conseguiu abrir os seus passos de configuração.",
+            setupRemovedCause: "Ativou a encriptação, por isso os passos de configuração guardados foram removidos. Os passos já iniciados ainda podem terminar na máquina.",
             startingStep: ({ name, current, total }: { name: string; current: number; total: number }) => `Iniciando ${name} · ${current} de ${total}`,
             join: ({ home }: { home: string }) => `Entrar em ${home}`,
             creating: ({ name }: { name: string }) => `Criando ${name}`,

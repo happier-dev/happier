@@ -7120,6 +7120,23 @@ describe('managed Machine detail', () => {
         expect(screen.getTextContent()).toContain(t('managedMachines.creation.setupUnopenedCause'));
         expect(screen.tree.findAllByType(RoundButton).map(node => node.props.title)).toContain(t('managedMachines.creation.continueSetup'));
     });
+    it('leads with going on without a setup that encryption removed, and offers no Retry', async () => {
+        const machine = { id: 'removed-setup', homeId: 'home', custodianAccountId: 'owner',
+            launch: { provider: { pluginId: 'custom.provisioner', localId: 'native' }, schemaVersion: 1, name: 'Removed', choices: {} },
+            enrolledMachineId: 'guest', resource: { contributionRef: { pluginId: 'custom.provisioner', localId: 'native' }, schemaVersion: 1, value: { id: 'native' } },
+            allocation: 'bound', creationState: 'active', desired: 'start', desiredWhen: 'now', intentRevision: 1,
+            machineSetup: { setup: {}, state: 'failed', errorCode: 'account_encryption_changed' },
+            observation: { observedAt: 9, availability: 'present', power: 'running', storage: 'retained' },
+            retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false } as unknown as ManagedMachineFullV1;
+        const skip = vi.fn();
+        const screen = await renderScreen(<ManagedCreationProgress machine={machine} operation={null}
+            setupRecovery={{ retry: vi.fn(), skip }} />);
+        expect(screen.getTextContent()).toContain(t('managedMachines.creation.setupRemovedCause'));
+        const buttons = screen.tree.findAllByType(RoundButton);
+        expect(buttons.map(node => node.props.title)).toEqual([t('managedMachines.creation.skipSetup')]);
+        buttons[0]!.props.onPress();
+        expect(skip).toHaveBeenCalledOnce();
+    });
     it('keeps a stopped Setup with an unfinished installation to one action and one fold for everything else', async () => {
         const code = 'bootstrap.native_status_unreadable';
         const machine: ManagedMachineFullV1 = { id: 'stopped-setup', homeId: 'home', custodianAccountId: 'owner',

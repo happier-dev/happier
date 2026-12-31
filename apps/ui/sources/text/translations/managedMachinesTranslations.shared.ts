@@ -417,6 +417,7 @@ export const managedMachinesEn = {
             ready: ({ name }: { name: string }) => `${name} is ready`,
             setupFailedCause: "The machine joined, but a setup step didn’t finish. Retrying runs setup again on this same machine.",
             setupUnopenedCause: "The machine couldn’t open its setup steps.",
+            setupRemovedCause: "You turned on encryption, so the saved setup steps were removed. Steps that had already started may still finish on the machine.",
             startingStep: ({ name, current, total }: { name: string; current: number; total: number }) => `Starting ${name} · ${current} of ${total}`,
             join: ({ home }: { home: string }) => `Join ${home}`,
             setup: "Set up",

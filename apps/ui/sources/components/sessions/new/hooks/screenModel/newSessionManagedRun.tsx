@@ -217,7 +217,7 @@ export function presentNewSessionManagedRun(
       busy: false,
       // What failed is the Delete, so that is what Retry repeats.
       ...(removalFailed ? { onRetry: draft.cancel, onChooseAnother: draft.changeMachine } : {
-        ...(needsAnotherMachine ? {} : retryOf(retry)),
+        ...(needsAnotherMachine || skipSetup && retryAction !== 'setup' ? {} : retryOf(retry)),
         ...(run.retryLabel ? { retryLabel: run.retryLabel } : {}),
         ...(skipSetup ? { onContinueWithoutSetup: skipSetup } : {}),
         ...forward,

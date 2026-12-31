@@ -486,6 +486,24 @@ describe('a one-off creation above the composer (owner ruling 2026-12-05)', () =
     expect(run.retryLabel).toBe(t('managedMachines.creation.continueSetup'));
   });
 
+  it('offers no Retry for a setup whose steps were removed with encryption, only going on without it', () => {
+    const code = 'account_encryption_changed';
+    const progress = {
+      kind: 'failed' as const,
+      code,
+      managedId: row.id,
+      machineSetup: { setup: {}, state: 'failed' as const, errorCode: code },
+      retrySetupAvailable: false,
+      continueWithoutSetupAvailable: true,
+    };
+    const run = presentNewSessionManagedRun(draft({ progress, retrySetup: () => {}, continueWithoutSetup: () => {} }));
+    if (run?.kind !== 'run' || !run.failure) throw new Error('Expected a failed run');
+    expect(run.failure.cause).toBe(t('managedMachines.creation.setupRemovedCause'));
+    expect(run.onRetry).toBeUndefined();
+    expect(run.retrySends).toBeUndefined();
+    expect(run.onContinueWithoutSetup).toBeDefined();
+  });
+
   it('collapses to the one-line ready line once every stage is done, before the Session opens', () => {
     const run = presentNewSessionManagedRun(
       draft({

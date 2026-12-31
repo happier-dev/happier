@@ -6,7 +6,7 @@ import {
 import { resolveAgentCatalogProjection } from '@/agents/backendCatalog/agentCatalogProjection';
 import { describeInlineMachineAgentStartRefusal, isMachineAgentStartRefusalCode, readMachineAgentInstallFailureCode } from '@/components/machines/agents/presentMachineAgentStartRefusal';
 import { describeManagedLifecycleState } from '@/components/settings/machines/managed/managedLifecyclePresentation';
-import { describeManagedCreationFailureCode, describeManagedInstallationFailure, isManagedSetupUnopened } from './managedCreationPresentation';
+import { describeManagedCreationFailureCode, describeManagedInstallationFailure, isManagedSetupRemoved, isManagedSetupUnopened } from './managedCreationPresentation';
 import { describeManagedActionFailureDiagnostic } from './managedNativeFailurePresentation';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
@@ -245,7 +245,8 @@ export function presentManagedCreationRun(
   const detailsSayMore = code !== undefined && describeManagedActionFailureDiagnostic(code, described.operation?.error?.details, undefined,
     progress.kind === 'failed' && progress.diagnosticDetail ? progress.failureCause : undefined) !== code;
   const unworded = !failedStep || detailsSayMore ? t('approvals.failureUnworded') : '';
-  const cause = settled ? settled.cause : setupInterrupted ? t('managedMachines.creation.setupUnopenedCause') : setupFailed ? t('managedMachines.creation.setupFailedCause')
+  const cause = settled ? settled.cause : setupInterrupted ? t('managedMachines.creation.setupUnopenedCause')
+    : setupFailed && isManagedSetupRemoved(described.setup?.errorCode) ? t('managedMachines.creation.setupRemovedCause') : setupFailed ? t('managedMachines.creation.setupFailedCause')
     : described.failureMessage ?? (described.failed ? code ? unworded : t('newSession.failedToStart') : null);
   const stoppedAtStep = failedStep && described.failed && code && cause === unworded
     ? t('managedMachines.creation.stoppedAtStep', { step: CREATION_STAGE_TITLE[failedStep.id]() }) : undefined;

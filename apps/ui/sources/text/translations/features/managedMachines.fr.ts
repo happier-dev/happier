@@ -409,6 +409,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             ready: ({ name }: { name: string }) => `${name} est prête`,
             setupFailedCause: "La machine a rejoint, mais une étape de configuration ne s’est pas terminée. Une nouvelle tentative relance la configuration sur la même machine.",
             setupUnopenedCause: "La machine n’a pas pu ouvrir ses étapes de configuration.",
+            setupRemovedCause: "Vous avez activé le chiffrement ; les étapes de configuration enregistrées ont donc été supprimées. Les étapes déjà commencées peuvent encore se terminer sur la machine.",
             startingStep: ({ name, current, total }: { name: string; current: number; total: number }) => `Démarrage de ${name} · ${current} sur ${total}`,
             join: ({ home }: { home: string }) => `Rejoindre ${home}`,
             creating: ({ name }: { name: string }) => `Création de ${name}`,
