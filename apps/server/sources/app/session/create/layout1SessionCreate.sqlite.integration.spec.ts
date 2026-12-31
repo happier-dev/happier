@@ -904,7 +904,7 @@ describe("Layout-1 Session constructor (SQLite integration)", () => {
                 expect(delivery({ kind: "stalled" })).toBe("wake");
                 expect(delivery(question)).toBe("wake");
                 expect(delivery({ ...question, mode: "continue" })).toBe(choice === "important" ? "next_turn" : "wake");
-                expect(delivery(approval)).toBe("wake");
+                expect(delivery(approval)).toBe(choice === "important" ? "next_turn" : "wake");
             } else {
                 expect(delivery(failure)).toBe("next_turn");
                 expect(delivery(question)).toBeNull();

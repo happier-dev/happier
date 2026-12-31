@@ -157,9 +157,11 @@ function resolveRoute(policy: FollowPolicyV1, event: FollowEventV1) {
 export function resolveFollowDeliveryV1(params: ResolveFollowDeliveryV1Params): FollowDeliveryDecisionV1 {
   let selected = false;
   let interrupt = false;
-  let wakeForOwnWorker = false;
+  let wake = false;
   let pushForSettledSession = false;
   let voice = false;
+  // A person answers an approval, so Important leaves the Session asleep; a request a manager holds still wakes it.
+  const awaitsPerson = params.event.kind === 'needs_you' && params.event.type === 'approval' && params.event.handling !== 'manager';
   const quietWorkerReport = params.muted && params.ownWorker && params.event.kind === 'update_posted';
   if ((!params.muted || params.ownWorker) && !params.causalEcho) {
     for (const policy of params.policies) {
@@ -168,8 +170,10 @@ export function resolveFollowDeliveryV1(params: ResolveFollowDeliveryV1Params): 
       voice ||= route.voice === true;
       if (route.delivery === 'off') continue;
       selected = true;
-      interrupt ||= !quietWorkerReport && route.delivery === 'interrupt';
-      wakeForOwnWorker ||= params.ownWorker === true && policy.preset === 'important'
+      const interrupts = !quietWorkerReport && route.delivery === 'interrupt';
+      interrupt ||= interrupts;
+      wake ||= interrupts && !(awaitsPerson && policy.preset === 'important');
+      wake ||= params.ownWorker === true && policy.preset === 'important'
         && (params.event.kind === 'finished' || params.event.kind === 'update_posted' && !quietWorkerReport);
       pushForSettledSession ||= params.event.kind === 'finished'
         && (params.settledSessionPerson === 'top_level_owner' || params.settledSessionPerson === 'offline_manager_pass_up')
@@ -180,6 +184,7 @@ export function resolveFollowDeliveryV1(params: ResolveFollowDeliveryV1Params): 
     if (hasDirectDiscussionAnswerObligation(params.discussionInput)) {
       selected = true;
       interrupt = true;
+      wake = true;
     }
   }
   const managerHandling = params.event.kind === 'needs_you' && params.event.handling === 'manager';
@@ -188,7 +193,7 @@ export function resolveFollowDeliveryV1(params: ResolveFollowDeliveryV1Params): 
     selected, interrupt, voice,
     person: { inbox: selected, push: (interrupt || pushForSettledSession) && !managerHandling && !workerFinished,
       voice: voice && !managerHandling },
-    session: { nextTurn: selected && !interrupt && !wakeForOwnWorker, wake: interrupt || wakeForOwnWorker },
+    session: { nextTurn: selected && !wake, wake },
   };
 }
 

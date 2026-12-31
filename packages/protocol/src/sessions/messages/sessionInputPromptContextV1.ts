@@ -484,6 +484,7 @@ function renderSessionFollowUpdate(input: SessionFollowUpdateEnvelopeV1): string
       update.awareness.lifecycle,
       update.awareness.currentWork?.title,
     ].filter((value): value is string => Boolean(value)).map(escapePromptData).join(' · '));
+    if (update.awareness.operational.primary === 'permission_required') lines.push("Waiting for a person's permission.");
     for (const message of update.recentMessages) {
       const label = message.authorLabel?.trim() || 'Source';
       lines.push(`${escapePromptData(label)}: ${escapePromptData(message.text)}`);

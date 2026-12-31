@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { renderSessionInputContextPromptV1 } from '@happier-dev/protocol';
 import { SessionFollowInputV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
+import { resolveSessionFollowSelectedDeliveryV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
+import { projectSessionFollowFrontierFromSourceV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowFrontierV1';
 import { SessionFollowSourceProjectionResponseV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceProjectionV1';
 import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
@@ -95,6 +97,57 @@ describe('Session Follow prompt composition through the canonical owner', () => 
       const settled = await prepare();
       expect(settled).toMatchObject({ updates: [], withdrawnFollowLocalInputIds: ['question-input'] });
       expect(settled?.representedFollowLocalInputIds).toBeUndefined();
+    } finally { material.dispose(); }
+  });
+
+  it('leaves the lead asleep while a person decides, and names the open permission only until it is answered', async () => {
+    const now = Date.now();
+    const zero = { transcriptSeq: 0, readyEventSeq: 0, agentStateVersion: 0, turn: null };
+    let answered = false;
+    const readSource = () => ({ id: 'source', encryptionMode: 'plain' as const, metadata: '{}', archivedAt: null, createdAt: now, updatedAt: now,
+      active: true, activeAt: now, thinking: true, thinkingAt: now, latestTurnStatus: 'in_progress' as const,
+      latestTurnId: 'worker-turn', latestTurnStatusObservedAt: now, latestReadyEventSeq: null, latestReadyEventAt: null,
+      meaningfulActivityAt: now, pendingPermissionRequestCount: answered ? 0 : 1, pendingUserActionRequestCount: 0,
+      agentStateVersion: answered ? 2 : 1,
+      agentState: JSON.stringify(answered
+        ? { requests: {}, completedRequests: { write: { tool: 'Write', arguments: {}, createdAt: 3, completedAt: 4, status: 'approved' } } }
+        : { requests: { write: { tool: 'Write', kind: 'permission', arguments: { file_path: 'PRIVATE_FILE' }, createdAt: 3, turnId: 'worker-turn' } } }) });
+    const event = { kind: 'needs_you', type: 'approval' } as const;
+    const delivery = SessionFollowInputV1Schema.parse({ v: 1,
+      delivery: resolveSessionFollowSelectedDeliveryV1({ policies: [{ preset: 'important' }], event, ownWorker: true }),
+      original: { sourceSessionId: 'source', sourceRequests: { agentStateVersion: 1, requests: [{ requestId: 'write', createdAt: 3, turnId: 'worker-turn' }] } },
+      requestEvents: [{ requestId: 'write', event }] });
+    const session = createMutableApiSessionClientFixture({ sessionId: 'destination', overrides: {
+      runSessionFollowSourceRequest: ({ request }) => request(),
+      observePendingSessionFollow: async () => ({ ok: true, v: 1, sessionId: 'destination', publisherGeneration: '1',
+        currentSourceSessionIds: ['source'], observations: [
+          { sourceSessionId: 'source', destinationSessionId: 'destination', relation: 'manager', attachedAt: 1, policy: { preset: 'important' },
+            delivered: zero, observed: projectSessionFollowFrontierFromSourceV1({ ...readSource(), seq: 0 }) },
+          { kind: 'admitted_input', localInputId: 'permission-input', sourceSessionId: 'source', destinationSessionId: 'destination',
+            delivered: zero, observed: { ...zero, agentStateVersion: 1 }, delivery, effectiveDelivery: delivery.delivery },
+        ] }),
+    } });
+    const material = createSessionFollowSourceMaterialResolver();
+    const reconcile = createSessionFollowContextReconciler({ session, maxFollowContextUtf8Bytes: 8192,
+      hydrateObservation: createSessionFollowSourceHydrator({ session, credentials: { token: 'token', encryption: null },
+        sourceMaterialResolver: material, deps: { fetchRunnerSourceProjection: async () =>
+          SessionFollowSourceProjectionResponseV1Schema.parse({ v: 1, source: readSource(), messages: [], hasMore: false }) } }) });
+    const signal = new AbortController().signal;
+    const nextTurn = async () => {
+      const prepared = await reconcile({ signal, followDeliveries: [{ delivery, localInputId: 'permission-input', userMessageSeq: 2 }] });
+      return { prepared, prompt: renderSessionInputContextPromptV1({ sessionFollowUpdates: prepared?.updates,
+        workerUpdates: prepared?.workerUpdates, transformedUserText: 'NEXT_INPUT' }) };
+    };
+    try {
+      expect(await reconcile({ signal, deliveryIntent: 'wake' })).toBeNull();
+      expect(delivery.delivery).toBe('next_turn');
+      const open = await nextTurn();
+      expect(open.prompt).toContain("Waiting for a person's permission.");
+      expect(open.prompt).not.toContain('PRIVATE_FILE');
+      answered = true;
+      const later = await nextTurn();
+      expect(later.prepared?.withdrawnFollowLocalInputIds).toEqual(['permission-input']);
+      expect(later.prompt).not.toMatch(/permission|needs you/iu);
     } finally { material.dispose(); }
   });
 

@@ -255,6 +255,22 @@ describe('session input prompt context V1', () => {
     expect(rendered.endsWith('</session_follow>\n\nACTUAL_INPUT')).toBe(true);
   });
 
+  it('says that a followed Session waits for a person only while it does', () => {
+    const render = (primary: 'permission_required' | 'working') => renderSessionInputContextPromptV1({
+      sessionFollowUpdates: [{
+        v: 1, kind: 'session_follow_update', edge: { sourceSessionId: 'source', destinationSessionId: 'lead' },
+        reason: 'source_changed', deliveryIntent: 'context_only',
+        observed: { transcriptSeq: 0, readyEventSeq: 0, agentStateVersion: 1, turn: null },
+        awareness: { v: 1, sessionId: 'source', title: 'Build the page', lifecycle: 'active', runtime: 'working', freshness: 'live',
+          operational: { primary, reasons: [primary] }, encryption: 'ready', availability: 'complete' },
+        recentMessages: [], truncated: false,
+      }],
+      transformedUserText: '',
+    });
+    expect(render('permission_required')).toContain("Build the page · active\nWaiting for a person's permission.");
+    expect(render('working')).not.toContain('permission');
+  });
+
   it('omits the block only for ordinary owner app and cli input', () => {
     expect(renderSessionInputContextBlockV1({
       provenance: { v: 1, kind: 'happierApp', actor: { kind: 'owner' } },

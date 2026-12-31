@@ -2606,7 +2606,8 @@ invalidation. A routing mute does not Unfollow, delete source work or remove Wor
 All four attention adapters consume `resolveAttentionDeliveryPolicyDecision`. Its Follow input
 uses the same preset/Custom event policy for people and Session receivers: Important completion
 is quiet, a continue-mode question is quiet under Important, and manager-handled questions stay
-visible but quiet for the person. Generic Inbox `update` and `mention` items are quiet by default;
+visible but quiet for the person. An approval that a person answers notifies the person under Important
+and reaches a Session receiver at its next turn; Everything or a Custom `interrupt` wakes the Session. Generic Inbox `update` and `mention` items are quiet by default;
 source-owned host usage/resource alerts retain their existing configured alert policy. These
 development contracts do not establish availability of the later Follow-sheet or Inbox visual
 composition.

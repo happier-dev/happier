@@ -564,7 +564,7 @@ it.each([
     const localId = deriveSessionFollowInputLocalIdV1({ destinationSessionId, original });
     expect(pending.get(localId)?.suppressed).toBe(false);
     expect(JSON.stringify(pending.get(localId)?.body)).toContain(JSON.stringify(SessionFollowInputV1Schema.parse({ v: 1, original,
-      event: occurrence.event, delivery: permissionOccurrence ? 'wake' : 'next_turn' })));
+      event: occurrence.event, delivery: 'next_turn' })));
     await deliver();
     expect(pending.size).toBe(2);
     if (kind === 'execution_run' && entry === 'notification' && eventKind === 'finished') {
