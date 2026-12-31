@@ -1111,13 +1111,14 @@ function buildTrackedSessionEnvironmentVariables(input: Readonly<{
     if (binding.source !== 'connected') continue;
     const serviceIdParsed = ConnectedAccountServiceKeySchema.safeParse(serviceIdRaw);
     if (!serviceIdParsed.success) continue;
-    const nextSelection = buildConnectedServiceChildSelection({
-      serviceId: serviceIdParsed.data,
-      binding,
-      runtimeAuthSelection: input.runtimeAuthSelectionsByServiceId?.get(serviceIdParsed.data),
-      previousSelection: previousSelectionsByServiceId.get(serviceIdParsed.data),
-      groupMetadata: input.groupMetadataByServiceId?.get(serviceIdParsed.data),
-    });
+    const serviceId = serviceIdParsed.data;
+    const runtimeAuthSelection = input.runtimeAuthSelectionsByServiceId?.get(serviceId);
+    const previousSelection = previousSelectionsByServiceId.get(serviceId);
+    const groupMetadata = input.groupMetadataByServiceId?.get(serviceId);
+    const nextSelection = !runtimeAuthSelection && !groupMetadata && binding.selection === 'group'
+      && previousSelection?.kind === 'group' && previousSelection.groupId === binding.groupId
+      ? previousSelection
+      : buildConnectedServiceChildSelection({ serviceId, binding, runtimeAuthSelection, previousSelection, groupMetadata });
     if (nextSelection) {
       nextSelections.push(nextSelection);
     }
@@ -1348,6 +1349,7 @@ async function normalizeRequestedBindings(input: Readonly<{
   agentId: CatalogAgentId;
   request: SessionConnectedServiceAuthSwitchRequest;
   previousByServiceId: ReadonlyMap<ConnectedServiceId, EffectiveBinding>;
+  retainedBindings?: ConnectedServiceBindingsV2;
   ownMachine: boolean;
   dryRun?: boolean;
 }>): Promise<
@@ -1493,6 +1495,15 @@ async function normalizeRequestedBindings(input: Readonly<{
           groupId: binding.groupId,
         });
         if (!group) {
+          // A scoped recovery carries the other saved choices through unchanged.
+          // Their own pool reconciliation remains responsible for input holds.
+          const retained = input.retainedBindings?.bindingsByServiceId[serviceId];
+          if (previous?.selection === 'group' && previous.groupId === binding.groupId
+            && retained && isDeepStrictEqual(retained, binding)
+            && input.request.rematerializeServiceId !== serviceId
+            && readExpectedGeneration(input.request.expectedGroupGenerationByServiceId, serviceId) === null) {
+            return { kind: 'ok', serviceId, normalized: retained, effective: previous };
+          }
           return { kind: 'error', failure: { ok: false, errorCode: 'group_missing', serviceId } };
         }
         const listedAccounts = await listedAccountsPromise;
@@ -2106,6 +2117,9 @@ export async function applyConnectedServiceAuthGenerationToTrackedSession(
     qualifiedConnectedAccountApi: input.qualifiedConnectedAccountApi,
     agentId: trackedAgentId,
     previousByServiceId, ownMachine: input.ownMachine ?? true,
+    ...(switchReason === 'automatic_runtime_failure'
+      && (input.request.rematerializeServiceId || Object.keys(input.request.expectedGroupGenerationByServiceId ?? {}).length)
+      ? { retainedBindings: previousBindings } : {}),
     request: input.request,
     dryRun: input.dryRun === true,
   });

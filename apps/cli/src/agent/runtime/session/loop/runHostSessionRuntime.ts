@@ -30,6 +30,7 @@ import { agentReceivesUserMcpServersV1 } from '@happier-dev/protocol/plugins/con
 import { createInvocationSavedSecretOperationContextV1, type SavedSecretOperationContextV1 } from "@/settings/secrets/savedSecretOperationContext";
 import { refreshSavedSecretCatalogForOperation } from "@/settings/secrets/hydrateSavedSecretCatalog";
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { readQualifiedConnectedAccountGroupV4 } from '@/api/client/qualifiedConnectedAccountApi';
 import { configuration } from '@/configuration';
 import { formatProcessOwnerTag, PROCESS_OWNER_ENV_KEY } from '@/processes/ownerTag';
 import { joinCurrentWindowsSessionProcessCustody } from '@/subprocess/supervision/processCustody';
@@ -248,6 +249,7 @@ import {
   createSessionProviderInputConsumer,
   holdProviderInputForRecovery,
   ProviderInputGroupUnavailableError,
+  assertNewNativeModelPoolAvailable,
 } from '@/agent/runtime/session/input/sessionProviderInputConsumer';
 import {
   connectedAccountPoolAppliesToModel,
@@ -4484,6 +4486,16 @@ async function runHostedSessionRuntime(
       const pool = readModelPool(target);
       const unavailable = pool && inputConsumer?.findUnavailableGroup(scope => matchesConnectedAccountModelPool(scope, pool));
       if (unavailable) throw new ProviderInputGroupUnavailableError(unavailable.reason);
+      const credentials = sessionOpenContext.credentials;
+      if (pool && pool.groupId === undefined && credentials) {
+        await assertNewNativeModelPoolAvailable({
+          serviceId: pool.serviceId,
+          previousServiceId: readModelPool(modelTransitionCoordinator?.readActiveTarget())?.serviceId,
+          bindings: configuredConnectedServices,
+          readGroup: group => runWithServerHttpBaseUrl(sessionOpenContext.home.serverUrl, () =>
+            readQualifiedConnectedAccountGroupV4({ token: credentials.token, group, signal: startupRegistrationLifetime.signal })),
+        });
+      }
       return target;
     },
     publishIntent: async (selection, expected, requiredBefore) => {

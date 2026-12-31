@@ -1,3 +1,6 @@
+import type { ConnectedServiceBindingsV2, QualifiedConnectedAccountGroupRef, QualifiedConnectedAccountGroupV4 } from '@happier-dev/protocol';
+import { parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionIdentity';
+
 import { REQUESTER_ADMITTED_FACTS_UNAVAILABLE } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { readNativeRuntimeActivity } from '../activity/createHostRuntimeActivityProjection';
@@ -56,6 +59,22 @@ export class ProviderInputGroupUnavailableError extends Error {
     this.name = 'ProviderInputGroupUnavailableError';
     this.code = code;
     this.failureCause = { code, phase: 'turn_start', failureReason: 'unknown' };
+  }
+}
+
+/** A native model can select a configured pool that was skipped while it was unused. */
+export async function assertNewNativeModelPoolAvailable(input: Readonly<{
+  serviceId: string;
+  previousServiceId?: string;
+  bindings: ConnectedServiceBindingsV2 | null;
+  readGroup: (group: QualifiedConnectedAccountGroupRef) => Promise<QualifiedConnectedAccountGroupV4 | null>;
+}>): Promise<void> {
+  if (input.serviceId === input.previousServiceId) return;
+  const binding = input.bindings?.bindingsByServiceId[input.serviceId];
+  if (binding?.source !== 'connected' || binding.selection !== 'group') return;
+  const service = parseQualifiedPluginContributionKey(input.serviceId);
+  if (service && !await input.readGroup({ service, groupId: binding.groupId })) {
+    throw new ProviderInputGroupUnavailableError('group_missing');
   }
 }
 

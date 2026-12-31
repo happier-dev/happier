@@ -201,19 +201,21 @@ export async function startPiPoolMoveVendor(input: Readonly<{
   });
 }
 
+type VendorProviderId = ProviderId | 'openai';
 type LookupRequestAuth = ConnectedAccountRequestAuthService['lookupRequestAuth'];
 
 export async function startPiPoolVendor(input: Readonly<{
-  initialProvider: ProviderId;
-  providerIds: readonly ProviderId[];
-  lookup(request: Omit<Parameters<LookupRequestAuth>[0], 'subject'>): ReturnType<LookupRequestAuth>;
+  initialProvider: VendorProviderId;
+  providerIds: readonly VendorProviderId[];
+  lookup?(request: Omit<Parameters<LookupRequestAuth>[0], 'subject'>): ReturnType<LookupRequestAuth>;
   prepare?(root: string, agentDir: string): Promise<void>;
 }>) {
   const [pi, providers] = await loadPiPoolMoveVendorModules();
   const root = await createPiRequestAuthTestWorkspace('composed-');
   const agentDir = join(root, 'agent');
   const models = new Map(input.providerIds.map(providerId => {
-    const model = providers.builtinProviders().find(candidate => candidate.id === providerId)?.getModels()[0];
+    const providerModels = providers.builtinProviders().find(candidate => candidate.id === providerId)?.getModels();
+    const model = providerId === 'openai' ? providerModels?.find(model => model.id === 'gpt-5.4') : providerModels?.[0];
     if (!model) throw new Error(`Missing native Pi model for ${providerId}`);
     return [providerId, model] as const;
   }));
@@ -229,23 +231,25 @@ export async function startPiPoolVendor(input: Readonly<{
     await mkdir(agentDir);
     await input.prepare?.(root, agentDir);
     const extensionPath = resolvePiRequestAuthExtensionPath(agentDir);
-    await mkdir(join(agentDir, 'extensions'), { recursive: true });
-    // Replace the daemon IPC transport at the process boundary, keeping the native Pi extension and owner.
     const bridge = '__happierPiPoolMoveLookup';
-    Object.defineProperty(globalThis, bridge, { configurable: true, value: input.lookup });
-    await writeFile(extensionPath, buildPiRequestAuthExtensionSource({
-      purposes: Object.fromEntries(input.providerIds.map(providerId => [
-        providerId, PI_REQUEST_AUTH_DECLARED_PURPOSES[providerId],
-      ])),
-      requestAuthClientSource: `
-        const lookupConnectedAccountRequestAuth = globalThis.${bridge};
-        function reportConnectedAccountAuthFailure() { throw new Error('Unexpected auth refusal'); }
-        function reportConnectedAccountQuotaFailure() { throw new Error('Unexpected quota refusal'); }
-      `,
-    }));
+    if (input.lookup) {
+      await mkdir(join(agentDir, 'extensions'), { recursive: true });
+      // Replace the daemon IPC transport at the process boundary, keeping the native Pi extension and owner.
+      Object.defineProperty(globalThis, bridge, { configurable: true, value: input.lookup });
+      await writeFile(extensionPath, buildPiRequestAuthExtensionSource({
+        purposes: Object.fromEntries(input.providerIds.filter((id): id is ProviderId => id !== 'openai').map(providerId => [
+          providerId, PI_REQUEST_AUTH_DECLARED_PURPOSES[providerId],
+        ])),
+        requestAuthClientSource: `
+          const lookupConnectedAccountRequestAuth = globalThis.${bridge};
+          function reportConnectedAccountAuthFailure() { throw new Error('Unexpected auth refusal'); }
+          function reportConnectedAccountQuotaFailure() { throw new Error('Unexpected quota refusal'); }
+        `,
+      }));
+    }
     const settings = pi.SettingsManager.inMemory({ retry: { enabled: false, provider: { maxRetries: 0 } } }, { projectTrusted: true });
     const resourceLoader = new pi.DefaultResourceLoader({
-      cwd: root, agentDir, settingsManager: settings, additionalExtensionPaths: [extensionPath],
+      cwd: root, agentDir, settingsManager: settings, additionalExtensionPaths: input.lookup ? [extensionPath] : [],
       noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true,
     });
     try {
@@ -257,7 +261,7 @@ export async function startPiPoolVendor(input: Readonly<{
     fetchBoundary = vi.spyOn(globalThis, 'fetch').mockImplementation(async (arg, init) => {
       const request = new Request(arg, init);
       const providerId = input.providerIds.find(id =>
-        new URL(request.url).origin === PI_REQUEST_AUTH_PROVIDER_MATERIALIZATIONS[id].origin);
+        new URL(request.url).origin === (id === 'openai' ? 'https://api.openai.com' : PI_REQUEST_AUTH_PROVIDER_MATERIALIZATIONS[id].origin));
       if (!providerId) return originalFetch(arg, init);
       const bytes = Buffer.from(await request.arrayBuffer());
       const decoded = request.headers.get('content-encoding') === 'zstd' ? zstdDecompressSync(bytes) : bytes;
@@ -270,7 +274,11 @@ export async function startPiPoolVendor(input: Readonly<{
       requests.push({ prompt, authorization: request.headers.get('authorization'), accountId: request.headers.get('chatgpt-account-id') });
       return providerId === 'anthropic' ? anthropicSuccess(models.get('anthropic')!.id) : codexSuccess();
     });
+    const modelRuntime = input.lookup ? undefined : await pi.ModelRuntime.create({
+      authPath: join(agentDir, 'auth.json'), modelsPath: null, allowModelNetwork: false,
+    });
     const result = await pi.createAgentSession({
+      ...(modelRuntime ? { modelRuntime } : {}),
       cwd: root, agentDir, model: models.get(input.initialProvider)!, tools: [], thinkingLevel: 'off', resourceLoader,
       sessionManager: pi.SessionManager.inMemory(root), settingsManager: settings,
     });
@@ -278,7 +286,7 @@ export async function startPiPoolVendor(input: Readonly<{
     session = runningSession;
     expect(result.extensionsResult.errors).toEqual([]);
     return {
-      modelId(providerId: ProviderId) {
+      modelId(providerId: VendorProviderId) {
         return `${providerId}/${models.get(providerId)!.id}`;
       },
       readModelId() {
