@@ -104,7 +104,7 @@ export function classifyTailscaleServeRootSlot(
     }
 
     const maybeSectionUrl = line.match(/^(https?:\/\/\S+)/iu)?.[1];
-    if (maybeSectionUrl && !line.toLowerCase().includes('proxy')) {
+    if (maybeSectionUrl) {
       currentHttpsUrl = normalizeHttpsUrl(maybeSectionUrl);
       currentIsDefaultHttpsPort = isDefaultHttpsPort(maybeSectionUrl);
       if (/\bfunnel\b/iu.test(line)) {

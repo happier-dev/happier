@@ -79,6 +79,33 @@ describe('classifyTailscaleServeRootSlot', () => {
       '|-- / proxy http://127.0.0.1:9090',
     ].join('\n'), 'http://127.0.0.1:3005')).toEqual({ kind: 'free' });
   });
+
+  it('recognizes section headers whose hostname contains proxy', () => {
+    expect(classifyTailscaleServeRootSlot([
+      'https://my-proxy.tailnet.ts.net (tailnet only)',
+      '|-- / proxy http://127.0.0.1:8080',
+    ].join('\n'), 'http://127.0.0.1:3005')).toEqual({
+      kind: 'conflict',
+      exposure: 'serve',
+      httpsUrl: 'https://my-proxy.tailnet.ts.net',
+    });
+
+    expect(classifyTailscaleServeRootSlot([
+      'https://my-proxy.tailnet.ts.net (tailnet only)',
+      '|-- / proxy http://127.0.0.1:3005',
+    ].join('\n'), 'http://127.0.0.1:3005')).toEqual({
+      kind: 'exact',
+      httpsUrl: 'https://my-proxy.tailnet.ts.net',
+    });
+
+    expect(classifyTailscaleServeRootSlot([
+      'https://machine.tailnet.ts.net (tailnet only)',
+      '|-- /api proxy http://127.0.0.1:8080',
+      '',
+      'http://my-proxy.tailnet.ts.net (tailnet only)',
+      '|-- / proxy http://127.0.0.1:9090',
+    ].join('\n'), 'http://127.0.0.1:3005')).toEqual({ kind: 'free' });
+  });
 });
 
 describe('parseTailscaleServeHttpsBaseUrlForPort', () => {
