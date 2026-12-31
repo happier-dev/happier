@@ -1,9 +1,8 @@
-import type { RoleWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/roleWorkspaceWritesV1';
 import type { PluginManifest } from '@happier-dev/plugin-sdk/manifest';
 
 type PortableCrewV1 = NonNullable<NonNullable<PluginManifest['contributes']>['crews']>[number]['copy'];
 
-function sessionRole(name: string, text: string, workspaceWrites: RoleWorkspaceWritesV1): PortableCrewV1['roles'][number] {
+function sessionRole(name: string, text: string, workspaceWrites: PortableCrewV1['roles'][number]['workspaceWrites']): PortableCrewV1['roles'][number] {
     return {
         name, instructions: [{ kind: 'inline', id: 'guidance', scope: 'session', text }],
         runsAs: { kind: 'session' }, workspaceWrites, secondOpinion: 'off', enabled: true,
