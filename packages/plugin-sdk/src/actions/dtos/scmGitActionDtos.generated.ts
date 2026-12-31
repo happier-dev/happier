@@ -216,6 +216,7 @@ export type ScmGitActionInputById = {
             baseOid: string;
             headRef: string;
         };
+        sessionId?: SessionTargetV1<true> | undefined;
     };
     readonly "scm.branch.list": {
         cwd?: string | undefined;

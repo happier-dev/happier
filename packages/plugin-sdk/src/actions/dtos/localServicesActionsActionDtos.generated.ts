@@ -2,7 +2,7 @@
 // Type-only projection of Protocol-owned Action DTO declarations.
 
 import type { JsonValue } from '../../identity.js';
-import type { ActionDtoShape_02c22ed091a14cb2, ActionDtoShape_146351fc53950be2, ActionDtoShape_1bb0a216e5f43350, ActionDtoShape_65cc9df99ed60aed, ActionDtoShape_79e85118380710dd, ActionDtoShape_bb9618b7651e03c1, ActionDtoShape_d31d73bff6a0cf24, ActionDtoShape_f256974addb39973, ActionDtoShape_f391c94e082ccd0f, ActionDtoShape_fba563d7bcad809b } from './pluginActionDtoShapes.generated.js';
+import type { ActionDtoShape_02c22ed091a14cb2, ActionDtoShape_1bb0a216e5f43350, ActionDtoShape_65cc9df99ed60aed, ActionDtoShape_79e85118380710dd, ActionDtoShape_bb9618b7651e03c1, ActionDtoShape_c3956d0ab74b39a7, ActionDtoShape_d31d73bff6a0cf24, ActionDtoShape_f256974addb39973, ActionDtoShape_f391c94e082ccd0f, ActionDtoShape_fba563d7bcad809b } from './pluginActionDtoShapes.generated.js';
 
 export type LocalServicesActionsActionInputById = {
     readonly "projects.service.relocate": {
@@ -33,7 +33,7 @@ export type LocalServicesActionsActionInputById = {
 export type LocalServicesActionsActionResultById = {
     readonly "projects.service.relocate": {
         status: 'accepted';
-        operation: ActionDtoShape_146351fc53950be2;
+        operation: ActionDtoShape_c3956d0ab74b39a7;
     } | {
         status: 'moved' | 'unchanged';
         currentTarget: ActionDtoShape_f391c94e082ccd0f;
