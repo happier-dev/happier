@@ -51,9 +51,13 @@ describe.each([['Session', openSession], ['Run', startRun]] as const)('attached 
         await sending;
         expect(await conversation.outcome()).toEqual(completed);
         if ('readOutcomes' in conversation) expect(conversation.readOutcomes()).toEqual(Array(4).fill(completed));
-        const { rows } = conversation.readAppTranscriptSources();
-        const recoveryRows = rows.filter(row => row.role === 'agent' && row.content.some(part => part.type === 'text' && part.text === recovery));
-        expect(recoveryRows).toHaveLength(1);
+        // A detached Run publishes its retained transcript independently of its terminal outcome.
+        const rows = await vi.waitFor(() => {
+          const { rows } = conversation.readAppTranscriptSources();
+          const recoveryRows = rows.filter(row => row.role === 'agent' && row.content.some(part => part.type === 'text' && part.text === recovery));
+          expect(recoveryRows).toHaveLength(1);
+          return rows;
+        });
         expect(JSON.stringify(rows)).not.toContain('SESSION INTERNAL COMPACTION');
       } finally {
         history.release();
