@@ -414,7 +414,7 @@ describe('replay seed framing is truthful', () => {
     // The Session's own id rides the container attribute, which is the one slot
     // no untrusted value is ever written into.
     expect(prompt).toContain('<session_context session_id="sess_same">');
-    expect(prompt).toContain('- Handoff: same Happier session');
+    expect(prompt).toContain('- Handoff: continue this Happier session');
   });
 
   it('still frames a replay-seeded new Session as continuing from its source', () => {

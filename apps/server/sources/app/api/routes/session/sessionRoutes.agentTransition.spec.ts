@@ -133,7 +133,7 @@ describe("sessionRoutes Agent-transition cutover publication", () => {
         expect(await db.session.findUniqueOrThrow({ where: { id: f.session.id } })).toEqual(committed);
     });
 
-    it("appends one durable route/model divider for the active publisher and refuses stale and foreign publishers", async () => {
+    it.each(["route_model", "native_state_missing"] as const)("appends one %s divider only for the active publisher", async (reason) => {
         const f = await fixture(0, true);
         const machine = await db.machine.create({ data: {
             id: randomUUID(), accountId: f.owner.id, installationId: randomUUID(),
@@ -147,16 +147,25 @@ describe("sessionRoutes Agent-transition cutover publication", () => {
             publisherGeneration: 7n, publisherGenerationLastActiveAt: f.session.lastActiveAt,
         } });
         const localId = buildSessionAgentTransitionDividerLocalId("first-new-route-turn");
-        const change = {
-            v: 2, kind: "route_model", agentId: "claude",
-            from: { agentTargetKey: "claude", providerConnectionId: "pc_first", modelId: "model-a" },
-            to: { agentTargetKey: "claude", providerConnectionId: "pc_second", modelId: "model-b" },
-        };
+        const announcement = reason === "native_state_missing"
+            ? {
+                message: "Claude no longer has this conversation on this computer, so it continues from a summary.",
+                sessionAgentTransitionV1: {
+                    v: 1, fromAgentId: "claude", toAgentId: "claude", sourceCutoffSeqInclusive: 12, reason,
+                },
+            } : {
+                message: "Continued with a different model route.",
+                sessionAgentTransitionV1: {
+                    v: 2, kind: "route_model", agentId: "claude",
+                    from: { agentTargetKey: "claude", providerConnectionId: "pc_first", modelId: "model-a" },
+                    to: { agentTargetKey: "claude", providerConnectionId: "pc_second", modelId: "model-b" },
+                },
+            };
         const body = {
             v: 2,
             publisher: { machineId: machine.id, committedFenceMs: f.session.lastActiveAt.getTime(), publisherGeneration: "7" },
             divider: { localId, content: { t: "plain", v: { role: "agent", content: { type: "event", id: localId, data: {
-                type: "message", message: "Continued with a different model route.", sessionAgentTransitionV1: change,
+                type: "message", ...announcement,
             } } } } },
         };
         const route = createRouteTestBuilder({

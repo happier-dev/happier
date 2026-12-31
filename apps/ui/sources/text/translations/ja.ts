@@ -10984,6 +10984,7 @@ localTailscale: {
       detailDescriptionEmpty: '引き継ぐ会話はまだありません。次のメッセージを送るまで何も送信されません。',
       announcement: ({ agent }: { agent: string }) => `次のメッセージ用に ${agent} を選択しました。まだ何も送信されていません。`,
       dividerTitle: ({ from: from_, to }: { from: string; to: string }) => `${from_} から ${to} に切り替え`,
+      nativeStateMissing: "このコンピューターには Claude のこの会話が残っていないため、要約から続けます。",
       handedOver: {
           open: "ここで引き継がれたコンテキストを表示",
           title: "引き継がれたコンテキスト",

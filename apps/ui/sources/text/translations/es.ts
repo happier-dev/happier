@@ -10673,6 +10673,7 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
       detailDescriptionEmpty: 'Todavía no hay ninguna conversación que mantener. No se envía nada hasta tu próximo mensaje.',
       announcement: ({ agent }: { agent: string }) => `${agent} seleccionado para el próximo mensaje. No se ha enviado nada.`,
       dividerTitle: ({ from: from_, to }: { from: string; to: string }) => `Cambio de ${from_} a ${to}`,
+      nativeStateMissing: "Claude ya no tiene esta conversación en este ordenador, así que continúa a partir de un resumen.",
       handedOver: {
           open: "Mostrar el contexto transferido aquí",
           title: "Contexto transferido",

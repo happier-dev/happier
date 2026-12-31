@@ -10905,6 +10905,7 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
       detailDescriptionEmpty: 'Non c’è ancora una conversazione da conservare. Non viene inviato nulla fino al prossimo messaggio.',
       announcement: ({ agent }: { agent: string }) => `${agent} selezionato per il prossimo messaggio. Non è stato inviato nulla.`,
       dividerTitle: ({ from: from_, to }: { from: string; to: string }) => `Passaggio da ${from_} a ${to}`,
+      nativeStateMissing: "Claude non ha più questa conversazione su questo computer, quindi continua da un riassunto.",
       handedOver: {
           open: "Mostra il contesto trasferito qui",
           title: "Contesto trasferito",

@@ -81,7 +81,7 @@ type SuccessfulCreateSessionMessageResult = Extract<
     { ok: true }
 >;
 
-/** Both cutovers append through this owner. The route/model arm keeps its active publisher. */
+/** An active publisher appends its continuation divider through the same message owner. */
 export async function appendSessionTransitionDivider(params: Readonly<{
     actorUserId: string;
     sessionId: string;
@@ -97,8 +97,14 @@ export async function appendSessionTransitionDivider(params: Readonly<{
         if (envelope.data.t === "plain") {
             const record = TranscriptRawRecordV1Schema.safeParse(envelope.data.v);
             if (!record.success || record.data.role !== "agent" || record.data.content.type !== "event"
-                || record.data.content.id !== params.divider.localId
-                || readSessionTransitionDivider({ localId: params.divider.localId, event: record.data.content.data })?.v !== 2) {
+                || record.data.content.id !== params.divider.localId) {
+                return { ok: false, error: "invalid-params" };
+            }
+            const divider = readSessionTransitionDivider({
+                localId: params.divider.localId,
+                event: record.data.content.data,
+            });
+            if (!divider || (divider.v === 1 && divider.reason !== "native_state_missing")) {
                 return { ok: false, error: "invalid-params" };
             }
         }

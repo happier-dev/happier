@@ -24,7 +24,12 @@ import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture }
 import { createPlainAgentTextRow, createPlainUserRow } from '@/testkit/transcript/replayTranscriptCorpora';
 import { respondTranscriptMessagesQueryRejection } from '@/testkit/transcript/transcriptMessagesRouteContract';
 import { createReplayMessagesPage } from '@/session/replay/replayMessagesFixture.testkit';
-import { buildBoundedActivationBrief } from './buildSessionAgentTransitionActivationBrief';
+import {
+  createReplaySeedV1ConsumeUpdater,
+  createReplaySeedV1DispatchAssociationUpdater,
+} from '@/agent/runtime/replaySeed/replaySeedV1';
+import { buildBoundedActivationBrief, buildNativeStateMissingActivationBrief } from './buildSessionAgentTransitionActivationBrief';
+import { buildSessionAgentTransitionDividerPayload } from './sessionAgentTransitionCutoverPayload';
 
 const SESSION_ID = actionSessionId;
 const CREDENTIALS = { token: 'retrieval-account-token', encryption: null } as const;
@@ -39,6 +44,7 @@ const TRANSCRIPT_ROWS = [
   { ...createPlainUserRow({ seq: 43, text: AFTER_HEAD_TEXT }), messageRole: 'user' },
 ];
 let transcriptRows = TRANSCRIPT_ROWS;
+let recoveryDivider: ReturnType<typeof buildSessionAgentTransitionDividerPayload> | undefined;
 const session = createSessionRecordFixture({ id: SESSION_ID, seq: 43, encryptionMode: 'plain',
   metadata: JSON.stringify({ path: '/home/u/project' }), share: null });
 let server: Server;
@@ -98,6 +104,16 @@ beforeAll(async () => {
         && (!roles || roles.includes(row.messageRole))).sort((left, right) => right.seq - left.seq);
       const messages = eligible.slice(0, limit);
       response.end(JSON.stringify(createReplayMessagesPage({ messages, hasMore: eligible.length > messages.length })));
+      return;
+    }
+    if (url.pathname.startsWith(`/v2/sessions/${SESSION_ID}/messages/by-local-id/`)) {
+      if (recoveryDivider && url.pathname === `/v2/sessions/${SESSION_ID}/messages/by-local-id/${encodeURIComponent(recoveryDivider.localId)}`) {
+        response.end(JSON.stringify({ message: {
+          ...recoveryDivider, id: 'recovery-divider', seq: 42, createdAt: 42, updatedAt: 42,
+        } }));
+      } else {
+        response.writeHead(404).end(JSON.stringify({ error: 'Message not found' }));
+      }
       return;
     }
     response.writeHead(404).end(JSON.stringify({ error: 'unsupported' }));
@@ -162,6 +178,54 @@ async function buildWith(input: Readonly<{
   expect(result.seed.seedText).not.toContain(AFTER_HEAD_TEXT);
   return result.seed.seedText;
 }
+
+it('rebuilds the missing native state brief through the current transcript head after provider acceptance', async () => {
+  const submittedLocalId = 'retired-claude-conversation';
+  const input = {
+    session: {
+      sessionId: SESSION_ID,
+      getServerBinding: () => ({ serverId: 'retrieval-home', serverUrl }),
+      getServerFeaturesSnapshot: () => undefined,
+      getStoredContentEncryptionContext: () => ({ mode: 'plain' as const, ctx: null }),
+    },
+    credentials: CREDENTIALS,
+    accountSettings: null,
+    agentId: 'claude',
+    retiredProviderSessionId: submittedLocalId,
+    signal: new AbortController().signal,
+  };
+  const sourceMetadata = { path: '/home/u/project' };
+  try {
+    transcriptRows = TRANSCRIPT_ROWS.slice(0, -1);
+    const first = await buildNativeStateMissingActivationBrief({ ...input, sourceMetadata });
+    expect(first?.seed.seedText).toContain(DELTA_TEXT);
+    if (!first) throw new Error('Expected the original recovery brief');
+    recoveryDivider = buildSessionAgentTransitionDividerPayload({
+      sessionId: SESSION_ID, submittedLocalId, fromAgentId: input.agentId, toAgentId: input.agentId,
+      reason: 'native_state_missing', sourceCutoffSeqInclusive: first.seed.sourceCutoffSeqInclusive,
+      returningAgentLastSeenSeqInclusive: null, mode: 'plain', ctx: null,
+    });
+    const acceptedMetadata = createReplaySeedV1ConsumeUpdater({ localId: 'accepted-input', nowMs: 43 })({
+      ...sourceMetadata, replaySeedV1: first.seed,
+    });
+    transcriptRows = TRANSCRIPT_ROWS;
+
+    const reopened = await buildNativeStateMissingActivationBrief({ ...input, sourceMetadata: acceptedMetadata });
+
+    expect(reopened).toMatchObject({
+      dividerAlreadyPublished: true,
+      seed: { sourceCutoffSeqInclusive: 43, seedText: expect.stringContaining(AFTER_HEAD_TEXT) },
+    });
+    const pendingMetadata = createReplaySeedV1DispatchAssociationUpdater({ localId: 'retry-input' })({
+      ...sourceMetadata, replaySeedV1: reopened?.seed,
+    });
+    const retry = await buildNativeStateMissingActivationBrief({ ...input, sourceMetadata: pendingMetadata });
+    expect(retry).toMatchObject({ dividerAlreadyPublished: true, seed: { dispatchedToLocalId: 'retry-input' } });
+  } finally {
+    transcriptRows = TRANSCRIPT_ROWS;
+    recoveryDivider = undefined;
+  }
+});
 
 /**
  * Section 9's retrieval pointer, at the one owner that composes it. Both halves

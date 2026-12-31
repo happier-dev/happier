@@ -823,6 +823,9 @@ export type AgentSessionOpenRequest =
          * The provider must not publish an alternate resumed identity.
          */
         strictNativeResumeIdentity?: boolean;
+        /** The exact machine-local transcript source retained by the host for this native identity.
+         * An Agent may use it to qualify an eager missing-state refusal. */
+        retainedNativeTranscriptSource?: AgentExternalSessionSource;
         startupInstructions?: AgentSessionStartupInstructions;
       }>
     | Readonly<{
@@ -935,6 +938,8 @@ export interface AgentSessionRuntime extends Disposable {
   readonly unavailableSavedModel?: Readonly<{ requestedModelId: string; activeModelId: string }>;
   /** Settles a launch already started by open. The host awaits it before admitting a replacement. */
   awaitEagerStartup?(): Promise<void>;
+  /** Confirms that this resume failed because the Agent's persisted conversation is missing. */
+  confirmsMissingNativeState?(): Promise<boolean>;
   /**
    * Bounded Agent-owned runtime identity resolved while this Session opened.
    * The host publishes it through its canonical Session identity owner before

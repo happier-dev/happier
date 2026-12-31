@@ -391,6 +391,10 @@ type _SessionRuntimeAuthMustNotExposeTransportMethodNames = AssertNever<
   >
 >;
 
+type _SessionRuntimeMissingNativeStateConfirmationIsOptional = AssertTrue<
+  Equal<AgentSessionRuntime['confirmsMissingNativeState'], (() => Promise<boolean>) | undefined>
+>;
+
 type _RuntimeMustNotExposeShadowLifecycle = AssertNever<
   Extract<
     keyof AgentSessionRuntime,

@@ -10364,6 +10364,7 @@ export const zhHans: TranslationStructure = {
       detailDescriptionEmpty: '目前还没有可保留的对话。在你发送下一条消息前不会发送任何内容。',
       announcement: ({ agent }: { agent: string }) => `已选择 ${agent} 用于下一条消息，尚未发送任何内容。`,
       dividerTitle: ({ from: from_, to }: { from: string; to: string }) => `已从 ${from_} 切换到 ${to}`,
+      nativeStateMissing: "Claude 在这台电脑上已没有这段对话，因此从摘要继续。",
       handedOver: {
           open: "查看在此处移交的上下文",
           title: "移交的上下文",

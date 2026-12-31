@@ -1,3 +1,10 @@
+import axios from 'axios';
+import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/spawnSession';
+import { readLeadingInputContextSuffix } from '@happier-dev/protocol/sessions/messages/sessionInputPromptFramesV1';
+import { readRuntimeDescriptorV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor-compat';
+import { createClaudeForegroundConnectedAccountFixture } from '@/daemon/agentRuntime/prepareForegroundAdmission.codexConnectedServices.testkit';
+import { prepareDaemonConnectedServices } from '@/daemon/spawn/prepareDaemonConnectedServices';
+import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { randomUUID } from 'node:crypto';
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -1389,6 +1396,78 @@ it.each([false, true])('keeps the Bash output tail after Steer now (oversized: %
   }
 }));
 
+it('continues a Claude Session from its Happier history after native retention deletes the file', () =>
+  withClaudeEngine(async engine => {
+    const { vendor } = engine;
+    const nativeEngine = { ...engine, retainedSessionHistory: true, env: { ...engine.env, CLAUDE_CONFIG_DIR: engine.cwd } };
+    const source = await openSession(nativeEngine, 'MSGA remember WALNUT');
+    try {
+      await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+      await vendor.say('SAYOK.', { input: 20, output: 4 });
+      await vendor.finishTurn();
+      expect(await source.outcome()).toMatchObject({ status: 'completed' });
+      const originalId = vendor.prompts[0]!.conversation;
+      expect(source.readMetadata()?.runtimeDescriptorV1).toMatchObject({
+        nativeExternalTranscriptSource: { remoteSessionId: originalId, source: { configDir: engine.cwd, projectId: 'engine-project' } },
+      });
+      await rm(join(engine.cwd, 'projects', 'engine-project', `${originalId}.jsonl`));
+      const waiting = 'MSGC what did I say?';
+      const recovered = await source.reopen(waiting);
+      try {
+        await vi.waitFor(() => {
+          expect(recovered.shown()).not.toContain('The native agent state needed to resume is missing');
+          expect(vendor.prompts).toHaveLength(2);
+        });
+        expect(vendor.prompts[1]).toMatchObject({ resumed: null });
+        const newId = vendor.prompts[1]!.conversation;
+        expect(newId).not.toBe(originalId);
+        expect(vendor.prompts[1]!.text.split('MSGA remember WALNUT')).toHaveLength(2);
+        expect(recovered.shown().split('Claude no longer has this conversation on this computer, so it continues from a summary.')).toHaveLength(2);
+        expect(vendor.prompts[1]!.text.split(waiting)).toHaveLength(2);
+        await vendor.say('WALNUT.', { input: 30, output: 4 });
+        await vendor.finishTurn();
+        expect(await recovered.outcome()).toMatchObject({ status: 'completed' });
+        const next = await recovered.reopen('Tell me again.');
+        try {
+          await vi.waitFor(() => expect(vendor.prompts).toHaveLength(3));
+          const resumed = vendor.prompts[2]!;
+          expect(resumed).toMatchObject({ conversation: newId, resumed: newId });
+          expect((readLeadingInputContextSuffix(resumed.text) ?? resumed.text).trim()).toBe('Tell me again.');
+          await vendor.say('WALNUT.');
+          await vendor.finishTurn();
+          expect(await next.outcome()).toMatchObject({ status: 'completed' });
+        } finally { await next.dispose(); }
+      } finally { await recovered.dispose(); }
+    } finally { await source.dispose(); }
+  }, false, { requireNativeResumeFile: true }));
+
+it('reuses the recovery divider when the Claude runner closes before the next message', () =>
+  withClaudeEngine(async engine => {
+    const { vendor } = engine;
+    const nativeEngine = { ...engine, retainedSessionHistory: true, env: { ...engine.env, CLAUDE_CONFIG_DIR: engine.cwd } };
+    let conversation = await openSession(nativeEngine, 'Remember WALNUT');
+    try {
+      await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+      await vendor.say('SAYOK.', { input: 20, output: 4 });
+      await vendor.finishTurn();
+      expect(await conversation.outcome()).toMatchObject({ status: 'completed' });
+      await rm(join(engine.cwd, 'projects', 'engine-project', `${vendor.prompts[0]!.conversation}.jsonl`));
+      conversation = await conversation.reopen(null);
+      const divider = 'Claude no longer has this conversation on this computer, so it continues from a summary.';
+      expect(conversation.shown()).toContain(divider);
+      expect(vendor.prompts).toHaveLength(1);
+      const waiting = 'Do you remember?';
+      conversation = await conversation.reopen(waiting);
+      await vi.waitFor(() => expect(vendor.prompts).toHaveLength(2));
+      expect(vendor.prompts[1]!.text.split('Remember WALNUT')).toHaveLength(2);
+      expect(vendor.prompts[1]!.text.split(waiting)).toHaveLength(2);
+      expect(JSON.stringify(conversation.readTranscriptSources().rows).split(divider)).toHaveLength(2);
+      await vendor.say('WALNUT.');
+      await vendor.finishTurn();
+      expect(await conversation.outcome()).toMatchObject({ status: 'completed' });
+    } finally { await conversation.dispose(); }
+  }, false, { requireNativeResumeFile: true }));
+
 it.each([
   { model: 'claude-opus-5-5', reset: false, launched: 'claude-opus-5-5' },
   { model: 'default', reset: false, launched: null },
@@ -1457,3 +1536,85 @@ it('reopens the recorded Claude helper at its call with the command in the helpe
     await conversation.dispose();
   }
 }));
+
+it('preserves the unavailable Connected Account refusal when the Claude conversation is missing', () => withClaudeEngine(async engine => {
+  const { vendor } = engine;
+  const fixtureSessionId = 'claude-removed-account';
+  const original = await createClaudeForegroundConnectedAccountFixture(['work']);
+  const http = vi.mocked(axios.get);
+  const runtime = await createAdmittedPluginRuntimeFixture({ runtimeOptions: original.runtimeOptions });
+  let releaseOriginal: (() => Promise<void>) | undefined;
+  try {
+    await original.dependenciesFor(runtime.registry, engine.cwd);
+    const admission = {
+      catalogAgentId: 'claude' as const,
+      credentials: original.credentials,
+      api: original.api,
+      connectedAccountsOwner: original.owner,
+      activatePurposeBindings: original.owner.activatePurposeBindings,
+      connectedServiceRefreshCoordinator: null,
+      accountSettingsSnapshot: null,
+      activeServerDir: join(engine.cwd, 'server'),
+      connectedServicesMaterializationBaseDir: join(engine.cwd, 'materialized'),
+      processEnv: { HOME: engine.cwd, USERPROFILE: engine.cwd, CLAUDE_CONFIG_DIR: engine.cwd },
+      pluginRuntimeRegistry: runtime.registry,
+    };
+    const initial = await prepareDaemonConnectedServices({
+      ...admission,
+      options: { directory: engine.cwd, connectedServices: original.connectedServices },
+      normalizedExistingSessionId: '', requestedSessionId: fixtureSessionId, effectiveResume: '',
+    });
+    expect(initial).toMatchObject({ ok: true, auth: { env: { ANTHROPIC_OAUTH_TOKEN: 'work-access' } } });
+    if (!initial.ok || !initial.auth) throw new Error('The original Claude account was not materialized');
+    const { auth } = initial;
+    releaseOriginal = async () => {
+      try { await auth.cleanupOnExit?.(); }
+      finally { await auth.materializationPurposeLease?.dispose(); }
+    };
+    const source = await openSession({ ...engine, fixtureSessionId, retainedSessionHistory: true,
+      env: { ...engine.env, CLAUDE_CONFIG_DIR: engine.cwd, ...auth.env } }, 'Keep the work draft.');
+    let transcript: string;
+    let runtimeDescriptorV1: NonNullable<ReturnType<typeof readRuntimeDescriptorV1FromMetadata>>;
+    let providerSessionId: string;
+    try {
+      await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+      await vendor.say('The work draft is ready.', { input: 20, output: 4 });
+      await vendor.finishTurn();
+      expect(await source.outcome()).toMatchObject({ status: 'completed' });
+      const retained = await vi.waitFor(() => {
+        const descriptor = readRuntimeDescriptorV1FromMetadata(source.readMetadata());
+        const address = descriptor?.nativeExternalTranscriptSource;
+        if (!descriptor || address?.source.kind !== 'claudeConfig' || !address.source.projectId) {
+          throw new Error('The original Claude transcript source was not retained');
+        }
+        return { descriptor, remoteSessionId: address.remoteSessionId, configDir: address.source.configDir,
+          projectId: address.source.projectId };
+      });
+      runtimeDescriptorV1 = retained.descriptor;
+      providerSessionId = retained.remoteSessionId;
+      transcript = join(retained.configDir, 'projects', retained.projectId, `${providerSessionId}.jsonl`);
+    } finally { await source.dispose(); }
+
+    await rm(transcript);
+    const replacement = await createClaudeForegroundConnectedAccountFixture(['replacement']);
+    const priorProcessCount = vendor.processes.length;
+    const refused = await prepareDaemonConnectedServices({
+      ...admission,
+      options: { ...initial.options, existingSessionId: fixtureSessionId, runtimeDescriptorV1 },
+      normalizedExistingSessionId: fixtureSessionId, requestedSessionId: fixtureSessionId,
+      effectiveResume: providerSessionId, candidatePersistedSessionFile: transcript,
+    });
+    expect(refused).toMatchObject({ ok: false, result: {
+      type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,
+      errorDetail: { kind: 'launch_error', code: 'connected_service_profile_missing' },
+    } });
+    expect(replacement.requestPaths).toContain('/v4/connect/qualified/accounts');
+    expect(replacement.requestPaths).not.toContain('/v4/connect/qualified/credential');
+    expect(vendor.processes).toHaveLength(priorProcessCount);
+    expect(vendor.prompts).toHaveLength(1);
+  } finally {
+    http.mockRestore();
+    try { await releaseOriginal?.(); }
+    finally { await runtime.dispose(); }
+  }
+}, false, { requireNativeResumeFile: true }));

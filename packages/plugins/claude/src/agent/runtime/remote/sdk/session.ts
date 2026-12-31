@@ -991,6 +991,8 @@ export type ClaudeAgentSdkTurnOperationsParams = Readonly<{
     initialUltracode?: boolean;
     providerModel?: AgentSessionProviderBinding['model'];
     initialProviderSessionId?: string | null;
+    /** A missing retained file warrants asking Claude before sending any prompt. */
+    verifyMissingTranscriptOnOpen?: true;
     materializedForkChildProviderSessionId?: string;
     mcpServers?: Readonly<Record<string, unknown>> | null;
     mcpToolPolicy?: Readonly<Record<string, AgentSessionMcpToolPolicy>>;
@@ -1022,6 +1024,7 @@ export type ClaudeAgentSdkTurnOperationsParams = Readonly<{
 
 export type ClaudeAgentSdkNativeOperations = ClaudeRuntimeTurnOperations & Readonly<{
     awaitEagerStartup?: AgentSessionRuntime['awaitEagerStartup'];
+    confirmsMissingNativeState?: AgentSessionRuntime['confirmsMissingNativeState'];
     setGoal?: ReturnType<typeof createClaudeUnifiedGoalRuntime>['setGoal'];
     clearGoal?: ReturnType<typeof createClaudeUnifiedGoalRuntime>['clearGoal'];
     compact: NonNullable<AgentSessionRuntime['compact']>;
@@ -4354,6 +4357,16 @@ export function createClaudeAgentSdkTurnOperations(
             await runtimeDisposePromise;
         },
     };
+
+    if (params.verifyMissingTranscriptOnOpen) {
+        const initialized = withControlQuery(query => query.awaitInitialization()).then(() => undefined);
+        void initialized.catch(() => undefined);
+        return {
+            ...operations,
+            awaitEagerStartup: () => initialized,
+            confirmsMissingNativeState: () => initialized.then(() => false, isClaudeResumeStateMissing),
+        };
+    }
 
     // Opened now, not when watched: the host watches only after its own remaining startup.
     if (sessionContext?.agentRuntime.startsRemote === true && sessionContext.agentRuntime.adoptsHeldAgent !== true) {

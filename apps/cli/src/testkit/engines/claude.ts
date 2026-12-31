@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { appendFile, mkdir } from 'node:fs/promises';
-import { join } from 'node:path';
+import { appendFile, mkdir, stat } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
 import { expect, vi } from 'vitest';
 import { isRecord } from '@happier-dev/protocol/common/records';
 import type {
@@ -78,10 +78,11 @@ export const withClaudeEngine = (
     mcp_servers?: readonly object[];
     apiKeySource?: string;
     initializeAccount?: Readonly<{ apiKeySource?: string; tokenSource?: string }>;
+    requireNativeResumeFile?: boolean;
   }> = {},
   acknowledgePrompts = true,
 ) => withTempDir('happier-engine-claude-', async cwd => {
-  const { initializeAccount, beforePromptWrite, beforePromptRead, afterPromptRead, ...sessionInit } = init;
+  const { initializeAccount, beforePromptWrite, beforePromptRead, afterPromptRead, requireNativeResumeFile, ...sessionInit } = init;
   const sdk = createSdkExecFixture({ providerExitOwnership: 'direct', acknowledgePrompts, initializeAccount });
   let args: readonly string[] = [];
   let sessionId = '';
@@ -107,10 +108,13 @@ export const withClaudeEngine = (
   let followed: Parameters<NativeAgentSessionHostServiceOwners['transcripts']['fileFollow']['follow']>[0] | undefined;
   let rows = 0;
   let withholdPromptIdentity = false;
+  let nativeConfigDir = cwd;
+  const nativeTranscriptPath = (id: string) => join(nativeConfigDir, 'projects', 'engine-project', `${id}.jsonl`);
   // Claude Code runs its start hook, writes the prompt to its own transcript and only then calls the model.
   const acceptPrompt = async (text: string) => {
     if (!startHook) return;
-    const event = { session_id: sessionId, cwd, transcript_path: join(cwd, `${sessionId}.jsonl`) };
+    const event = { session_id: sessionId, cwd,
+      transcript_path: requireNativeResumeFile ? nativeTranscriptPath(sessionId) : join(cwd, `${sessionId}.jsonl`) };
     if (!started) await startHook(sessionId, { ...event, hook_event_name: 'SessionStart', source: flag(args, '--resume') ? 'resume' : 'startup' });
     started = true;
     await sdk.emitSessionHook(sessionId, { ...event, hook_event_name: 'UserPromptSubmit', prompt: text });
@@ -217,6 +221,7 @@ export const withClaudeEngine = (
   ): Promise<PluginProtocolClientHandle<K>>;
   async function spawn(request: PluginProtocolClientSpec, options?: Parameters<typeof base.clients.spawn>[1]) {
     if (request.kind !== 'jsonStream') throw new Error('Expected Claude to launch with stream JSON');
+    nativeConfigDir = requireNativeResumeFile ? request.launch.env?.CLAUDE_CONFIG_DIR ?? cwd : cwd;
     args = request.launch.args ?? [];
     firstProcessWrite = sdk.written.length;
     sessionId = flag(args, '--resume') ?? flag(args, '--session-id') ?? randomUUID();
@@ -225,6 +230,17 @@ export const withClaudeEngine = (
     running += 1;
     void client.wait().then(() => { running -= 1; });
     return { ...client, client: { ...client.client, async write(value: Parameters<typeof client.client.write>[0]) {
+      const resumeId = flag(args, '--resume');
+      if (requireNativeResumeFile && resumeId && isRecord(value) && value.type === 'control_request'
+        && isRecord(value.request) && value.request.subtype === 'initialize') {
+        try {
+          await stat(nativeTranscriptPath(resumeId));
+        } catch (error) {
+          if (!isRecord(error) || error.code !== 'ENOENT') throw error;
+          await sdk.exitWith({ exitCode: 1, signal: null, stderr: `No conversation found with session ID: ${resumeId}` });
+          return;
+        }
+      }
       if (initializationRefusal !== null && isRecord(value) && value.type === 'control_request'
         && isRecord(value.request) && value.request.subtype === 'initialize') {
         await sdk.exitWith({ exitCode: 47, signal: null, stderr: initializationRefusal });
@@ -303,9 +319,9 @@ export const withClaudeEngine = (
           ...(use ? { usage: { input_tokens: use.input, output_tokens: use.output,
             cache_creation_input_tokens: 0, cache_read_input_tokens: 0 } } : {}) } };
       if (use) {
-        const project = join(cwd, 'projects', 'engine-project');
-        await mkdir(project, { recursive: true });
-        await appendFile(join(project, `${sessionId}.jsonl`), JSON.stringify({ ...row, cwd, timestamp: new Date().toISOString() }) + '\n');
+        const transcript = nativeTranscriptPath(sessionId);
+        await mkdir(dirname(transcript), { recursive: true });
+        await appendFile(transcript, JSON.stringify({ ...row, cwd, timestamp: new Date().toISOString() }) + '\n');
       }
       await sdk.emit(row);
     },

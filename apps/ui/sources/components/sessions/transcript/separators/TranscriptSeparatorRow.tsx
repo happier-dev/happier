@@ -28,6 +28,7 @@ export function TranscriptSeparatorRow(props: Readonly<{
    */
   titleContent?: React.ReactNode;
   titleTestID?: string;
+  wrapTitle?: boolean;
   subtitle?: string | null;
   rightAccessory?: React.ReactNode;
   onPress?: () => void;
@@ -55,7 +56,11 @@ export function TranscriptSeparatorRow(props: Readonly<{
       {props.iconName ? <Icon name={props.iconName} size={14} color={theme.colors.text.secondary} /> : null}
       <View style={styles.textStack}>
         {props.titleContent ?? (
-          <Text testID={props.titleTestID} style={[styles.title, { color: theme.colors.text.primary }]} numberOfLines={1}>
+          <Text
+            testID={props.titleTestID}
+            style={[styles.title, { color: theme.colors.text.primary }]}
+            numberOfLines={props.wrapTitle ? undefined : 1}
+          >
             {props.title}
           </Text>
         )}

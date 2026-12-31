@@ -1,3 +1,4 @@
+import axios from 'axios';
 import type { McpServerConfig } from '@/agent/core/AgentTypes';
 import { createReplayedAcpToolIdentity } from '@happier-dev/agent-session-host/acpToolIdentity';
 import {
@@ -82,7 +83,8 @@ import { snapshotActivatedPluginRuntimeAuthority } from '@/plugins/runtime/lifec
 import { resolveExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import { installEmptyProjectAccountRowsHttpBoundary } from '@/testkit/http/projectAccountRows';
 import { runPermissionModePromptLoop } from '@/agent/runtime/runPermissionModePromptLoop';
-import { createMutableApiSessionClientFixture, type MutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
+import { createSessionRecordFixture, createMutableApiSessionClientFixture, type MutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
+import { buildSessionAgentTransitionDividerPayload } from '@/session/agentTransition/sessionAgentTransitionCutoverPayload';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { createPluginInteractionsService } from '@/plugins/runtime/invocation/services/interactions';
 import { projectAgentCliSessionCommandCatalogEntry, projectAgentConnectedAccountLaunchCatalogEntry } from '@/plugins/projection/registry/agentCatalogEntryHooks';
@@ -307,8 +309,14 @@ class EngineAppInputRow {
   constructor(readonly text: string, readonly localId: string) {}
 }
 
+class EngineTransitionDividerRow {
+  constructor(readonly payload: ReturnType<typeof buildSessionAgentTransitionDividerPayload>) {}
+
+  get localId() { return this.payload.localId; }
+}
+
 const readEngineRowLocalId = (row: unknown): string | null =>
-  row instanceof EngineAppInputRow ? row.localId
+  row instanceof EngineAppInputRow || row instanceof EngineTransitionDividerRow ? row.localId
     : Array.isArray(row) && typeof row[0] === 'string' && typeof (row[2] ?? row[1])?.localId === 'string'
       ? (row[2] ?? row[1]).localId : null;
 
@@ -325,23 +333,31 @@ function readEngineTranscriptRows(written: readonly unknown[], drafts: ReadonlyM
   return [...rows.values()].flatMap(({ row, seq }, index) => normalizeEngineTranscriptRow(row, index, seq));
 }
 
-function normalizeEngineTranscriptRow(row: unknown, index: number, seq?: number): NormalizedMessage[] {
+function serializeEngineTranscriptRow(row: unknown, index: number, seq = index + 1) {
   const localId = readEngineRowLocalId(row);
   const id = localId ?? `row-${index}`;
-  // Home already stored the App input, and native input arrives through the user's commit port.
+  if (row instanceof EngineTransitionDividerRow && row.payload.content.t === 'plain') {
+    return { id, localId, seq, createdAt: seq, content: row.payload.content.v };
+  }
   if (row instanceof EngineAppInputRow || (Array.isArray(row) && typeof row[0] === 'string' && row.length === 2)) {
     const text = row instanceof EngineAppInputRow ? row.text : row[0];
     const meta = Array.isArray(row) ? row[1]?.meta : undefined;
-    const normalized = normalizeRawMessage(id, localId, seq ?? index + 1, { role: 'user', content: { type: 'text', text }, meta }, { seq });
-    return normalized ? [normalized] : [];
+    return { id, localId, seq, createdAt: seq,
+      content: { role: 'user' as const, content: { type: 'text' as const, text }, meta } };
   }
-  if (!Array.isArray(row) || typeof row[0] !== 'string' || !row[1] || typeof row[1] !== 'object') return [];
+  if (!Array.isArray(row) || typeof row[0] !== 'string' || !row[1] || typeof row[1] !== 'object') return null;
   const body: Record<string, unknown> = row[1];
   const sidechainId = typeof body.sidechainId === 'string' ? body.sidechainId : undefined;
   const createdAt = typeof row[2]?.createdAt === 'number' ? row[2].createdAt : index + 1;
-  const normalized = normalizeRawMessage(id, localId, createdAt,
-    { role: 'agent', content: { type: 'acp', agentId: row[0], data: body }, meta: row[2]?.meta },
-    { seq, sidechainId });
+  return { id, localId, seq, createdAt, sidechainId,
+    content: { role: 'agent' as const, content: { type: 'acp' as const, agentId: row[0], data: body }, meta: row[2]?.meta } };
+}
+
+function normalizeEngineTranscriptRow(row: unknown, index: number, seq?: number): NormalizedMessage[] {
+  const record = serializeEngineTranscriptRow(row, index, seq);
+  if (!record) return [];
+  const normalized = normalizeRawMessage(record.id, record.localId, record.createdAt, record.content,
+    { seq, sidechainId: record.sidechainId });
   return normalized ? [normalized] : [];
 }
 
@@ -448,6 +464,7 @@ export async function openSession(
     nativePendingPresentOwner?: true;
     hasSessionManager?(): boolean;
     fixtureSessionId?: string;
+    retainedSessionHistory?: boolean;
     mcpServers?: Readonly<Record<string, McpServerConfig>>;
     notifyDaemonTurnLifecycle?: NonNullable<SessionLoopLifecycleParams['deps']['notifyDaemonConnectedServiceTurnLifecycleFn']>;
   },
@@ -513,7 +530,8 @@ export async function openSession(
     flavor: agent.id, machineId: ENGINE_MACHINE_ID, directory: engine.cwd, startedBy: 'daemon',
     permissionMode, permissionModeUpdatedAt: 0, sessionModeId: engine.acpSessionModeId, sessionModeUpdatedAt: 1,
     launchControlMetadata: captureSessionLaunchControlMetadata({ processEnvironment: {} }),
-  }).metadata : createTestMetadata({ flavor: agent.id, permissionMode, permissionModeUpdatedAt: 0 });
+  }).metadata : createTestMetadata({ flavor: agent.id, permissionMode, permissionModeUpdatedAt: 0,
+    ...(engine.retainedSessionHistory ? { path: engine.cwd, machineId: ENGINE_MACHINE_ID } : {}) });
   const session = homeSession?.client ?? createMutableApiSessionClientFixture({ sessionId: fixtureSessionId,
     agentState: storedAgentState,
     metadata: stored ?? applySessionConfigOptionOverridesToMetadata({ ...launchMetadata,
@@ -523,6 +541,25 @@ export async function openSession(
         return { accepted: true, epoch: 0 };
       },
       settleExplicitStopTurn: ApiSessionClient.prototype.settleExplicitStopTurn,
+      ...(engine.retainedSessionHistory ? {
+        getStoredContentEncryptionContext: () => ({ mode: 'plain' as const, ctx: null }),
+        retainNativeRecoveryReplaySeed: ApiSessionClient.prototype.retainNativeRecoveryReplaySeed,
+        commitRouteModelTransitionDivider: async (submittedLocalId, divider) => {
+          const payload = buildSessionAgentTransitionDividerPayload({
+            mode: 'plain', ctx: null, sessionId: fixtureSessionId, submittedLocalId,
+            ...(divider.v === 1 ? { ...divider, returningAgentLastSeenSeqInclusive: null } : { routeModel: divider }),
+          });
+          const previous = [...closedTranscript, ...written].find(row =>
+            row instanceof EngineTransitionDividerRow && row.localId === payload.localId);
+          if (previous instanceof EngineTransitionDividerRow) {
+            if (JSON.stringify(previous.payload) !== JSON.stringify(payload)) {
+              throw Object.assign(new Error('Transition divider local-id conflict'), { status: 409 });
+            }
+            return;
+          }
+          written.push(new EngineTransitionDividerRow(payload));
+        },
+      } : {}),
       ...(engine.beforeInputMetadataRefresh ? { refreshScopedModelBindingBeforeInput: async () => {
         await engine.beforeInputMetadataRefresh!();
         return false;
@@ -624,13 +661,51 @@ export async function openSession(
       environmentVariables: { ...nativeHome, ...engine.env, ...(engine.launchSecret ? { [engine.launchSecret.name]: engine.launchSecret.value } : {}) },
     }),
   });
+  const previousGet = axios.get;
+  const previousGetImplementation = vi.isMockFunction(previousGet) ? previousGet.getMockImplementation() : undefined;
+  const restoreHistoryHome = engine.retainedSessionHistory && !homeSession
+    ? vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
+      const path = new URL(url).pathname;
+      if (path === `/v2/sessions/${fixtureSessionId}`) {
+        return { status: 200, data: { session: createSessionRecordFixture({
+          id: fixtureSessionId, encryptionMode: 'plain', seq: closedTranscript.length, metadata: JSON.stringify(stored),
+        }) } };
+      }
+      const byLocalId = `/v2/sessions/${fixtureSessionId}/messages/by-local-id/`;
+      if (path.startsWith(byLocalId)) {
+        const localId = decodeURIComponent(path.slice(byLocalId.length));
+        const index = closedTranscript.findIndex(row => readEngineRowLocalId(row) === localId);
+        const row = closedTranscript[index];
+        const record = serializeEngineTranscriptRow(row, index);
+        if (!record) {
+          throw { isAxiosError: true, response: { status: 404, data: { error: 'Message not found' } } };
+        }
+        return { status: 200, data: { message: {
+          ...record, updatedAt: record.createdAt, content: { t: 'plain', v: record.content },
+        } } };
+      }
+      if (path === `/v1/sessions/${fixtureSessionId}/messages`) {
+        const messages = closedTranscript.flatMap((row, index) => {
+          const record = serializeEngineTranscriptRow(row, index);
+          return record ? [{ ...record, content: { t: 'plain', v: record.content } }] : [];
+        });
+        return { status: 200, data: { messages, hasMore: false, nextBeforeSeq: null } };
+      }
+      return (previousGetImplementation ?? previousGet)(url, config);
+    })
+    : null;
   const opened = await plan.config.createSessionRuntime({
-    directory: engine.cwd, metadata: stored ?? {}, machineId: homeSession?.machineId ?? 'machine', session, transcriptSession: createCurrentSessionTranscriptPort(() => session as never), messageBuffer: {}, mcpServers: engine.mcpServers ?? {},
+    directory: engine.cwd, metadata: stored ?? {},
+    machineId: homeSession?.machineId ?? (engine.retainedSessionHistory ? ENGINE_MACHINE_ID : 'machine'),
+    session, transcriptSession: createCurrentSessionTranscriptPort(() => session as never), messageBuffer: {}, mcpServers: engine.mcpServers ?? {},
     ...(providerHandoff ? { providerBindingLaunchHandoff: providerHandoff } : {}),
     permissionHandler, getPermissionMode: () => permissionMode,
     ...(engine.workspaceWrites ? { getWorkspaceWrites: () => engine.workspaceWrites } : {}),
     setThinking: () => undefined, readCredentials: async () => credentials, memoryRecallGuidanceEnabled: false, resolveFreshSessionSystemPrompt,
-  } as never);
+  } as never).finally(() => {
+    if (previousGetImplementation) restoreHistoryHome?.mockImplementation(previousGetImplementation);
+    else restoreHistoryHome?.mockRestore();
+  });
   const operations = opened.operations as typeof opened.operations & HostSessionRuntimeHookRuntime;
   const isTurnInFlight = () => operations.isTurnInFlight?.() === true;
   const modes = operations.modes ? createSessionRuntimeModesPublisher({ agentId: agent.id, session, source: operations.modes }) : null;

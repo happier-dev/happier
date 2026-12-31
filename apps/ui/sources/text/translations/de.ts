@@ -10720,6 +10720,7 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
             detailDescriptionEmpty: 'Es gibt noch kein Gespräch zum Übernehmen. Bis zu deiner nächsten Nachricht wird nichts gesendet.',
             announcement: ({ agent }: { agent: string }) => `${agent} für die nächste Nachricht ausgewählt. Es wurde nichts gesendet.`,
             dividerTitle: ({ from: from_, to }: { from: string; to: string }) => `Gewechselt von ${from_} zu ${to}`,
+            nativeStateMissing: "Claude hat diese Unterhaltung auf diesem Computer nicht mehr und macht deshalb mit einer Zusammenfassung weiter.",
             /** The transcript divider opens a card explaining what crossed the boundary. */
             handedOver: {
                 open: 'Den hier übergebenen Kontext zeigen',

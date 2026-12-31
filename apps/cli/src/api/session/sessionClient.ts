@@ -82,7 +82,7 @@ import { Socket } from 'socket.io-client'
 import { AgentState, ClientToServerEvents, Metadata, ServerToClientEvents, Session, Update, UserMessage } from '../types'
 import { keepSessionStartLimits } from './keepSessionStartLimits';
 import type { OwnConversationAddress } from './readOutsideConversation';
-import { readReplaySeedV1FromMetadata } from '@/agent/runtime/replaySeed/replaySeedV1';
+import { readReplaySeedV1FromMetadata, type ReplaySeedV1 } from '@/agent/runtime/replaySeed/replaySeedV1';
 import { AsyncLock } from '@happier-dev/agent-session-host/asyncLock';
 import { RpcHandlerManager } from '../rpc/RpcHandlerManager';
 import { PENDING_INPUT_PROTOCOL_VERSION_V6 } from '@happier-dev/protocol/clientCompatibility/primitives';
@@ -337,7 +337,10 @@ import {
     readSessionManagerPolicy,
 } from '@/session/transport/http/sessionsHttp';
 import { buildSessionAgentTransitionDividerPayload } from '@/session/agentTransition/sessionAgentTransitionCutoverPayload';
-import type { SessionRouteModelTransitionDividerV2 } from '@happier-dev/protocol/sessions/agentTransitionDivider';
+import type {
+    SessionAgentTransitionDividerV1,
+    SessionRouteModelTransitionDividerV2,
+} from '@happier-dev/protocol/sessions/agentTransitionDivider';
 import { buildTrustedHostSessionInputAdmissionV1, readSessionInputAuthority } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { deriveSessionInputActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { SESSION_MESSAGE_REPLY_MUTATE_EVENT_V1, SessionMessageReplyMutationV1Schema,
@@ -4690,6 +4693,21 @@ export class ApiSessionClient extends EventEmitter {
         }));
     }
 
+    /** A protected owner keeps its recovery recap with the runner, like a moved Session's recap. */
+    async retainNativeRecoveryReplaySeed(seed: ReplaySeedV1): Promise<void> {
+        if (!this.hasOwnerMetadataAuthority()) {
+            throw new SessionOwnerAuthorityUnavailableError('Session replay seed authority');
+        }
+        if (this.canWriteOwnerMetadata()) {
+            await this.updateMetadataAsCurrentPublisher(metadata => ({ ...metadata, replaySeedV1: seed }));
+            return;
+        }
+        await this.metadataLock.inLock(async () => {
+            if (!this.metadata) throw new SessionOwnerAuthorityUnavailableError('Session replay seed metadata');
+            this.metadata = { ...this.metadata, replaySeedV1: seed };
+        });
+    }
+
     updateMetadataAsCurrentPublisher(
         handler: (metadata: Metadata) => Metadata,
         signal?: AbortSignal,
@@ -4835,8 +4853,9 @@ export class ApiSessionClient extends EventEmitter {
         expectedMetadataRevision?: number,
         publisherSnapshot?: Awaited<ReturnType<ApiSessionClient['acquireMetadataTupleWriterSnapshot']>>,
     ): Promise<void> {
-        if (this.transport.sessionDetailProof !== undefined && this.metadata) {
-            // Only this runner holds the recap a moved Session started with, so what became of it stays here too.
+        if (this.metadata && (this.transport.sessionDetailProof !== undefined
+            || (this.hasOwnerMetadataAuthority() && !this.canWriteOwnerMetadata()))) {
+            // The Session-key runner holds the recap locally and settles it in the same snapshot.
             const recap = readReplaySeedV1FromMetadata(this.metadata);
             const settled = recap && readReplaySeedV1FromMetadata(handler(this.metadata));
             if (settled && settled !== recap) {
@@ -6499,7 +6518,7 @@ export class ApiSessionClient extends EventEmitter {
 
     async commitRouteModelTransitionDivider(
         submittedLocalId: string,
-        routeModel: SessionRouteModelTransitionDividerV2,
+        change: SessionRouteModelTransitionDividerV2 | (SessionAgentTransitionDividerV1 & { reason: 'native_state_missing' }),
         signal: AbortSignal,
     ): Promise<void> {
         // The divider is a Home transcript row. Native-only turns keep their transcript with the Agent.
@@ -6522,7 +6541,7 @@ export class ApiSessionClient extends EventEmitter {
             ...this.storedContentCrypto,
             sessionId: this.sessionId,
             submittedLocalId,
-            routeModel,
+            ...(change.v === 2 ? { routeModel: change } : { ...change, returningAgentLastSeenSeqInclusive: null }),
         });
         await this.runSessionRequest(() => publishSessionRouteModelTransitionDivider({
             serverUrl: this.transport.serverUrl,

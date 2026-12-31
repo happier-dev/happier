@@ -96,7 +96,9 @@ import {
     resolvePermissionIntentFromSessionMetadata,
     type TerminalHostHandle,
 } from '@happier-dev/agents';
-import { readRuntimeDescriptorV1ForAgent } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor';
+import { NativeExternalTranscriptSourceSchema, readRuntimeDescriptorV1ForAgent } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor';
+import { readRuntimeDescriptorV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor-compat';
+import { canonicalAbsolutePathsEqual } from '@/utils/path/expandHomeDirPath';
 import { projectRuntimeDescriptorForAgentSurface, readAgentSurfaceRuntimeDescriptorV1ForAgentFromSessionMetadata } from '@happier-dev/agents/runtime/identity/readAgentSurfaceRuntimeDescriptorV1';
 import { readProviderSessionIdSessionState } from '@happier-dev/agents/session/state/bindings/providerSessionId';
 import { readAcpConfigOptionIntentFromMetadata, readAcpSessionModeIntentFromMetadata } from '@happier-dev/agents/session/state/metadataReaders';
@@ -3664,6 +3666,23 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
             const mcpToolPolicy = hostRuntimeParams.mcpToolPolicy;
             const restoreSavedModel = (hostRuntimeParams.restoreSavedModel && !replacementReason)
                 || replacementReason === 'runtime_recovery';
+            const retainedMetadata = hostRuntimeParams.metadata;
+            const canRecoverMissingNativeState = resumeId !== null && !strictNativeResumeIdentity
+                && sessionCapabilities.open.includes('create')
+                && !readSessionTargetWorkspacePlacement(sessionProcessEnvironment())
+                && retainedMetadata.machineId === hostRuntimeParams.machineId
+                && typeof retainedMetadata.path === 'string'
+                && canonicalAbsolutePathsEqual(retainedMetadata.path, cwd)
+                && hostRuntimeParams.session.hasOwnerMetadataAuthority?.();
+            const retainedNativeAddress = canRecoverMissingNativeState
+                ? NativeExternalTranscriptSourceSchema.safeParse(
+                    readRuntimeDescriptorV1FromMetadata(retainedMetadata)?.nativeExternalTranscriptSource,
+                ).data
+                : undefined;
+            const retainedNativeTranscriptSource = retainedNativeAddress
+                && retainedNativeAddress.machineId === hostRuntimeParams.machineId
+                && retainedNativeAddress.remoteSessionId === resumeId
+                ? retainedNativeAddress.source : undefined;
             const nativeArgs = params.sessionInput.bootstrap.nativeArgs;
             const nativeArgInput = nativeArgs?.length ? { nativeArgs } : {};
             const buildOpenRequest = (): AgentSessionOpenRequest =>
@@ -3685,6 +3704,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                         sessionId,
                         cwd: agentCwd,
                         providerSessionId: resumeId,
+                        ...(retainedNativeTranscriptSource ? { retainedNativeTranscriptSource } : {}),
                         ...nativeArgInput,
                         ...(restoreSavedModel ? { restoreSavedModel: true as const } : {}),
                         ...(strictNativeResumeIdentity
@@ -3944,6 +3964,52 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                     assertGenerationCurrent();
                     await attestOpenOutcome('prepare');
                     session = await openWithStartupFallback();
+                }
+                if (retainedNativeTranscriptSource && openRequest?.kind === 'resume'
+                    && session.confirmsMissingNativeState && await session.confirmsMissingNativeState()) {
+                    const { buildNativeStateMissingActivationBrief } = await import(
+                        '@/session/agentTransition/buildSessionAgentTransitionActivationBrief'
+                    );
+                    const recovery = await buildNativeStateMissingActivationBrief({
+                        session: hostRuntimeParams.session,
+                        credentials: params.sessionInput.credentials,
+                        sourceMetadata: retainedMetadata,
+                        accountSettings: hostRuntimeParams.accountSettings ?? null,
+                        agentId: identity.agentId,
+                        retiredProviderSessionId: openRequest.providerSessionId,
+                        signal,
+                    }).catch(() => null);
+                    assertGenerationCurrent();
+                    signal.throwIfAborted();
+                    if (recovery) {
+                        const missingConversation = session;
+                        await cleanUpAfterOpen('session', () => missingConversation.dispose('runtime_recovery'));
+                        replacesProviderSessionId = openRequest.providerSessionId;
+                        resumeId = null;
+                        openRequest = buildOpenRequest();
+                        await attestOpenOutcome('prepare');
+                        assertGenerationCurrent();
+                        const replacement = await openWithStartupFallback();
+                        try {
+                            await replacement.awaitEagerStartup?.();
+                            assertGenerationCurrent();
+                            signal.throwIfAborted();
+                            await hostRuntimeParams.session.retainNativeRecoveryReplaySeed(recovery.seed);
+                            if (!recovery.dividerAlreadyPublished) {
+                                await hostRuntimeParams.session.commitRouteModelTransitionDivider(replacesProviderSessionId, {
+                                    v: 1,
+                                    fromAgentId: identity.agentId,
+                                    toAgentId: identity.agentId,
+                                    reason: 'native_state_missing',
+                                    sourceCutoffSeqInclusive: recovery.seed.sourceCutoffSeqInclusive,
+                                }, signal);
+                            }
+                            session = replacement;
+                        } catch (error) {
+                            await cleanUpAfterOpen('session', () => replacement.dispose('runtime_recovery'));
+                            throw error;
+                        }
+                    }
                 }
             } catch (error) {
                 const boundaryError = await sanitizeOpenFailure(error);

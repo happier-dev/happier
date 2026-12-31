@@ -34,6 +34,27 @@ describe('sealSessionAgentTransitionCurrentView', () => {
 });
 
 describe('buildSessionAgentTransitionDividerPayload', () => {
+  it('seals a fresh Claude continuation as a reserved transcript divider with fallback prose', () => {
+    const transition = {
+      v: 1, fromAgentId: 'claude', toAgentId: 'claude', sourceCutoffSeqInclusive: 12, reason: 'native_state_missing',
+    } as const;
+    const params = {
+      ...transition, sessionId: 'session', mode: 'plain', ctx: null,
+      submittedLocalId: 'buffered-turn', returningAgentLastSeenSeqInclusive: null,
+    } as const;
+    const divider = buildSessionAgentTransitionDividerPayload(params);
+    expect(divider.localId).toBe(buildSessionAgentTransitionDividerLocalId(params.submittedLocalId));
+    const record = TranscriptRawRecordV1Schema.parse(divider.content.t === 'plain' ? divider.content.v : null);
+    if (record.role !== 'agent' || record.content.type !== 'event') throw new Error('Expected a transcript event');
+    expect(readSessionAgentTransitionDividerV1({ localId: divider.localId, event: record.content.data }))
+      .toEqual(transition);
+    expect(record.content.data).toMatchObject({
+      type: 'message',
+      message: 'Claude no longer has this conversation on this computer, so it continues from a summary.',
+    });
+    expect(agentEventAttentionImpact(record.content.data, divider.localId)).toEqual(SESSION_MESSAGE_NO_USER_ATTENTION_IMPACT);
+  });
+
   it('seals a same-Agent route change under the existing reserved divider identity', () => {
     const transition = {
       v: 2,

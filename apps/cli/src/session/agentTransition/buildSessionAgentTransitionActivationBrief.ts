@@ -1,12 +1,26 @@
 import { HappierReplayWritableMaxSeedCharsSchema } from '@happier-dev/protocol/sessions/replay-seed-budget';
+import {
+  buildSessionAgentTransitionDividerLocalId,
+  readSessionAgentTransitionDividerFromStoredRecordV1,
+} from '@happier-dev/protocol/sessions/agentTransitionDivider';
+import { readSessionInheritedTranscriptEdge } from '@happier-dev/protocol/sessions/metadata/sessionForkV1';
 import { readSessionWorkStateV1FromMetadata } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateV1';
 
 import { buildSessionTranscriptRetrievalInvocation } from '@/agent/tools/happierTools/runtime/buildSessionTranscriptRetrievalInvocation';
 import { resolveAgentDisplayTitle } from '@/agent/catalog/agentDisplayTitle';
 import { readAgentCatalogSnapshot } from '@/agent/catalog/snapshot';
 import type { ResolvedCatalogEntry } from '@/plugins/projection/registry/types';
-import type { ReplaySeedV1 } from '@/agent/runtime/replaySeed/replaySeedV1';
+import {
+  isReplaySeedV1PendingProviderAcceptance,
+  readReplaySeedV1FromMetadata,
+  type ReplaySeedV1,
+} from '@/agent/runtime/replaySeed/replaySeedV1';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { findTranscriptEncryptedMessageByLocalIdV2 } from '@/api/session/transcriptMessageLookup';
+import type { ApiSessionClient } from '@/api/session/sessionClient';
 import { configuration } from '@/configuration';
+import { openSessionMessageContent } from '@/session/transport/encryption/sessionEncryptionContext';
+import { fetchSessionByIdCompat } from '@/session/transport/http/sessionsHttp';
 import type { StoredCredentials } from '@/persistence';
 import { getActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import {
@@ -264,3 +278,69 @@ export const buildBoundedActivationBrief: BuildSessionAgentTransitionActivationB
     },
   };
 };
+
+/** Native state is gone. Carry the history available to this already admitted Session publisher. */
+export async function buildNativeStateMissingActivationBrief(input: Readonly<{
+  session: Pick<ApiSessionClient, 'sessionId' | 'getServerBinding' | 'getServerFeaturesSnapshot' | 'getStoredContentEncryptionContext'>;
+  credentials: StoredCredentials;
+  sourceMetadata: Record<string, unknown>;
+  accountSettings: Readonly<Record<string, unknown>> | null;
+  agentId: string;
+  retiredProviderSessionId: string;
+  signal: AbortSignal;
+}>): Promise<Readonly<{ seed: ReplaySeedV1; dividerAlreadyPublished: boolean }> | null> {
+  const { session, credentials, sourceMetadata, signal } = input;
+  const { serverUrl } = session.getServerBinding();
+  return await runWithServerHttpBaseUrl(serverUrl, async () => {
+    const localId = buildSessionAgentTransitionDividerLocalId(input.retiredProviderSessionId);
+    const [rawSession, lookup] = await Promise.all([
+      fetchSessionByIdCompat({
+        reason: 'session-replay',
+        token: credentials.token,
+        sessionId: session.sessionId,
+        serverFeaturesSnapshot: session.getServerFeaturesSnapshot(),
+        signal,
+      }),
+      findTranscriptEncryptedMessageByLocalIdV2({
+        token: credentials.token, serverUrl, sessionId: session.sessionId, localId, signal,
+      }),
+    ]);
+    if (!rawSession || (lookup.type !== 'found' && lookup.type !== 'not_found')) return null;
+    const crypto = session.getStoredContentEncryptionContext();
+    if (lookup.type === 'found') {
+      const divider = readSessionAgentTransitionDividerFromStoredRecordV1({
+        localId,
+        record: openSessionMessageContent({ ...crypto, content: lookup.message.content }),
+      });
+      if (divider?.reason !== 'native_state_missing') return null;
+      const existing = readReplaySeedV1FromMetadata(sourceMetadata);
+      // A retry can already have a newer pending brief after the first was accepted.
+      // Keep its dispatch association while the replacement native id is still unsaved.
+      if (existing?.sourceSessionId === session.sessionId
+        && existing.sourceCutoffSeqInclusive >= divider.sourceCutoffSeqInclusive
+        && isReplaySeedV1PendingProviderAcceptance(existing)) {
+        return { seed: existing, dividerAlreadyPublished: true };
+      }
+    }
+    const brief = await buildBoundedActivationBrief({
+      credentials,
+      sessionId: session.sessionId,
+      accountSettings: input.accountSettings,
+      opened: {
+        rawSession,
+        metadata: sourceMetadata,
+        crypto,
+        beganAsFork: readSessionInheritedTranscriptEdge(sourceMetadata.forkV1) !== null,
+      },
+      transcriptHeadSeqInclusive: rawSession.seq,
+      sourceMetadata,
+      departingAgentCurrentView: sourceMetadata,
+      sourceAgentId: input.agentId,
+      targetAgentId: input.agentId,
+    });
+    signal.throwIfAborted();
+    return brief.status === 'available' && brief.seed
+      ? { seed: brief.seed, dividerAlreadyPublished: lookup.type === 'found' }
+      : null;
+  });
+}

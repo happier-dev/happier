@@ -82,7 +82,20 @@ const dividerChrome = {
 } as const;
 
 export function AgentTransitionDividerRow(props: TransitionDividerRowProps): React.ReactElement {
-    if (props.divider.v === 1) return <AgentHandoffDividerRow {...props} divider={props.divider} />;
+    if (props.divider.v === 1) {
+        if (props.divider.reason === 'native_state_missing') {
+            const title = t('session.agentContinuation.nativeStateMissing');
+            return (
+                <TranscriptSeparatorRow
+                    {...dividerChrome}
+                    title={title}
+                    titleTestID="transcript-agent-transition-divider-title"
+                    wrapTitle
+                />
+            );
+        }
+        return <AgentHandoffDividerRow {...props} divider={props.divider} />;
+    }
     const { from, to } = props.divider;
     const title = from.modelId === to.modelId
         ? SESSION_ROUTE_MODEL_TRANSITION_DIVIDER_MESSAGE

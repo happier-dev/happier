@@ -111,6 +111,24 @@ describe('Agent transition divider', () => {
         return t('session.agentContinuation.dividerTitle', { from, to });
     }
 
+    it('reopens a fresh Claude continuation as one inert separator', async () => {
+        const notice = 'Claude no longer has this conversation on this computer, so it continues from a summary.';
+        const event = {
+            ...dividerEvent({ v: 1, fromAgentId: 'claude', toAgentId: 'claude', sourceCutoffSeqInclusive: 12, reason: 'native_state_missing' }),
+            message: notice,
+        };
+        const storedEvent: AgentEvent = JSON.parse(JSON.stringify(event));
+        const screen = await renderScreen(
+            <TranscriptEventRow localId={DIVIDER_LOCAL_ID} sessionId="sess-1" event={storedEvent} />,
+        );
+
+        expect(screen.findByTestId('transcript-agent-transition-divider')).not.toBeNull();
+        const chip = screen.findByTestId('transcript-agent-transition-divider-chip');
+        expect(chip?.props.accessibilityLabel).toBe(notice);
+        expect(chip?.props.onPress).toBeUndefined();
+        expect(titleRun(screen.findByTestId('transcript-agent-transition-divider-title'))).toEqual([notice]);
+    });
+
     it('reopens a stored same-Agent model route boundary as one inert separator', async () => {
         const event = dividerEvent({
             v: 2, kind: 'route_model', agentId: 'claude',

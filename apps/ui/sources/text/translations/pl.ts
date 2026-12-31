@@ -10511,6 +10511,7 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
       detailDescriptionEmpty: 'Nie ma jeszcze rozmowy do zachowania. Nic nie zostanie wysłane do następnej wiadomości.',
       announcement: ({ agent }: { agent: string }) => `Wybrano ${agent} do następnej wiadomości. Nic nie zostało wysłane.`,
       dividerTitle: ({ from: from_, to }: { from: string; to: string }) => `Zmiana z ${from_} na ${to}`,
+      nativeStateMissing: "Claude nie ma już tej rozmowy na tym komputerze, więc kontynuuje od podsumowania.",
       handedOver: {
           open: "Pokaż kontekst przekazany w tym miejscu",
           title: "Przekazany kontekst",

@@ -4,6 +4,7 @@ import { EXTERNAL_ACTION_ADMISSION_UNAVAILABLE_MESSAGE } from '@happier-dev/prot
 import { HEALTH_CHECK_FAILURE_COPY } from '@happier-dev/protocol/deployments/healthCheckFailureCopy';
 import type { FormatNumber } from '@/utils/datetime/cachedIntlFormatters';
 import { SESSION_INPUT_STEER_ACCESS_REQUIRED_MESSAGE } from '@happier-dev/protocol/sessions/messages/sessionInputAdmissionRejectionV1';
+import { SESSION_NATIVE_STATE_MISSING_TRANSITION_DIVIDER_MESSAGE } from '@happier-dev/protocol/sessions/agentTransitionDivider';
 import { AGENT_STOPPED_WITH_ERROR_MESSAGE } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { REGISTRY_KIND_WORDS_EN } from '@happier-dev/protocol/registries/registryKindCopy';
 import { enCrews } from './feature_crewsTranslations';
@@ -11340,6 +11341,7 @@ const enSession = {
       `${agent} selected for the next message. Nothing has been sent.`,
     dividerTitle: ({ from: from_, to }: { from: string; to: string }) =>
       `Continued this Session from ${from_} to ${to}`,
+    nativeStateMissing: SESSION_NATIVE_STATE_MISSING_TRANSITION_DIVIDER_MESSAGE,
     /** The transcript divider opens a card explaining what crossed the boundary. */
     handedOver: {
       open: 'Show the context handed over here',

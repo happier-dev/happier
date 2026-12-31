@@ -10516,6 +10516,7 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
       detailDescriptionEmpty: 'Il n’y a pas encore de conversation à conserver. Rien n’est envoyé avant ton prochain message.',
       announcement: ({ agent }: { agent: string }) => `${agent} sélectionné pour le prochain message. Rien n’a été envoyé.`,
       dividerTitle: ({ from: from_, to }: { from: string; to: string }) => `Passage de ${from_} à ${to}`,
+      nativeStateMissing: "Claude n'a plus cette conversation sur cet ordinateur, il continue donc à partir d'un résumé.",
       handedOver: {
           open: "Afficher le contexte transmis ici",
           title: "Contexte transmis",

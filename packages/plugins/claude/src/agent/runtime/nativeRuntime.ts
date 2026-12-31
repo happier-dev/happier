@@ -24,8 +24,10 @@ import type {
 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { AgentInputImageUnavailableError, assertAgentModelAcceptsImageInput, compareVersions, readAgentInputImageReferences, resolveVerifiedAgentInputImages } from '@happier-dev/plugin-sdk/agents/runtime';
 import { claudeHandoffSurface } from '../surfaces/sessions/handoff/providerOps.js';
-import { describeOpenedClaudeTranscriptSource, lookupClaudeJsonlSessionFile } from '../surfaces/sessions/external/files.js';
+import { describeOpenedClaudeTranscriptSource, isSafeClaudeJsonlPathSegment, lookupClaudeJsonlSessionFile } from '../surfaces/sessions/external/files.js';
+import { canonicalizeClaudeConfigDir } from '../surfaces/sessions/external/source.js';
 import { resolveClaudeProjectId } from '../surfaces/sessions/handoff/path.js';
+import { isAbsolute } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { createHash, randomUUID } from 'node:crypto';
 import { AgentRuntimeJsonValueSchema } from '@happier-dev/plugin-sdk/agents/runtime';
@@ -174,6 +176,7 @@ type ClaudeNativePromptCustodyOperations =
 
 export type ClaudeNativeSessionOperations = ClaudeRuntimeTurnOperations & Readonly<{
   awaitEagerStartup?: AgentSessionRuntime['awaitEagerStartup'];
+  confirmsMissingNativeState?: AgentSessionRuntime['confirmsMissingNativeState'];
   codeModeActive?: boolean;
   conversationRollback?: AgentSessionRuntime['conversationRollback'];
   compact?: AgentSessionRuntime['compact'];
@@ -1116,6 +1119,7 @@ export function createClaudeNativeSessionRuntimeFromOperations(
       ? describeOpenedClaudeTranscriptSource(configDir, providerSessionId, nativeSessionLogPath)
       : undefined,
     ...(operations.awaitEagerStartup ? { awaitEagerStartup: operations.awaitEagerStartup } : {}),
+    ...(operations.confirmsMissingNativeState ? { confirmsMissingNativeState: operations.confirmsMissingNativeState } : {}),
     nativeGoalControlsSupported: typeof operations.setGoal === 'function' && typeof operations.clearGoal === 'function',
     ...(operations.conversationRollback ? { conversationRollback: operations.conversationRollback } : {}),
     ...(operations.compact ? { compact: operations.compact } : {}),
@@ -1698,6 +1702,29 @@ function terminalSurface(): NonNullable<AgentRuntime['surfaces']>['terminal'] {
   };
 }
 
+async function confirmsMissingClaudeNativeTranscript(
+  request: Extract<AgentSessionOpenRequest, { kind: 'resume' }>,
+  configDir: unknown,
+  signal: AbortSignal,
+): Promise<boolean> {
+  const source = request.retainedNativeTranscriptSource;
+  if (source?.kind !== 'claudeConfig' || typeof source.configDir !== 'string' || !isAbsolute(source.configDir)
+    || typeof configDir !== 'string' || !isAbsolute(configDir)
+    || typeof source.projectId !== 'string' || source.projectId !== source.projectId.trim()
+    || !isSafeClaudeJsonlPathSegment(source.projectId)) return false;
+
+  // Both roots were projected from native launches. Compare their physical paths before lookup.
+  const currentConfigDir = canonicalizeClaudeConfigDir(configDir, {});
+  if (canonicalizeClaudeConfigDir(source.configDir, {}) !== currentConfigDir) return false;
+  const transcript = await lookupClaudeJsonlSessionFile({
+    source: { kind: 'claudeConfig', configDir: currentConfigDir, projectId: source.projectId },
+    env: {},
+    remoteSessionId: request.providerSessionId,
+    signal,
+  });
+  return 'code' in transcript && transcript.code === 'transcript_missing' && transcript.pathKind === 'transcript_file';
+}
+
 export function createClaudeNativeRuntime(
   options: CreateClaudeNativeRuntimeOptions,
 ) {
@@ -1896,8 +1923,13 @@ async function openClaudeNativeAgentSdkConversation(input: ClaudeNativeSdkOpenIn
     selectedModelId: initialModelId, resetToDefault: initialResetToDefault, directory: request.cwd,
     settingSources: launchSettings.settingSources, launchEnv: launchSettings.launchEnv, signal: context.signal,
   });
+  const verifyMissingTranscriptOnOpen = input.scope === 'session'
+    && input.context.session.services.adoptsHeldAgent !== true && input.request.kind === 'resume'
+    && await confirmsMissingClaudeNativeTranscript(input.request, resolveClaudeConfigDir(launchSettings.launchEnv), context.signal)
+      .catch(() => false);
   return createClaudeAgentSdkTurnOperations({
     ...scopeOptions,
+    ...(verifyMissingTranscriptOnOpen ? { verifyMissingTranscriptOnOpen: true } : {}),
     ctx: sdkContext,
     queryContext: sdkContext.agentRuntime.exec,
     permissionEngine: createClaudeNativePermissionEngine(context,

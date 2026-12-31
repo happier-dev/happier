@@ -10075,6 +10075,7 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
             detailDescriptionEmpty: 'Encara no hi ha cap conversa per mantenir. No s’envia res fins al pròxim missatge.',
             announcement: ({ agent }: { agent: string }) => `${agent} seleccionat per al missatge següent. No s’ha enviat res.`,
             dividerTitle: ({ from: from_, to }: { from: string; to: string }) => `Canvi de ${from_} a ${to}`,
+            nativeStateMissing: "Claude ja no té aquesta conversa en aquest ordinador, així que continua a partir d'un resum.",
             handedOver: {
                 open: "Mostra el context transferit aquí",
                 title: "Context transferit",
