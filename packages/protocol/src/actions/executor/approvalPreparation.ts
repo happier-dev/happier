@@ -844,6 +844,8 @@ export async function prepareApprovalRequest(params: Readonly<{
   const runResponse = params.actionId === EXECUTION_RUN_PERMISSION_RESPOND_ACTION_ID_V1
     ? ExecutionRunPermissionRespondInputSchema.safeParse(params.input) : undefined;
   const runAnswer = runResponse?.success && 'answers' in runResponse.data ? runResponse.data : undefined;
+  const nativeRequestCreatedAt = nativePermissionAnswer
+    ? readTriggeredSessionAttentionCreatedAt(params.input, params.context, 'permission') : undefined;
   const pendingRequest: SessionStatusPendingRequestLookup | undefined = isQuestionAnswer && typeof answerInput.requestId === 'string'
     ? { requestId: answerInput.requestId,
         ...(inputRequestCreatedAt !== undefined
@@ -862,11 +864,14 @@ export async function prepareApprovalRequest(params: Readonly<{
           ...(pendingRequest ? { pendingRequest } : {}),
           context: params.context, ...(serverId ? { serverId } : {}), ...(params.context.signal ? { signal: params.context.signal } : {}) }));
         if (status.success && status.data.ok !== false && status.data.session.id === sessionId) {
-          const candidates = pendingRequest?.requestCreatedAt !== undefined
+          const candidates = (pendingRequest?.requestCreatedAt ?? nativeRequestCreatedAt) !== undefined
             ? [status.data.triggeringPendingRequest] : status.data.pendingRequests;
           const request = candidates?.find(request => request?.kind === (isQuestionAnswer ? 'user_action' : 'permission')
             && request.requestId === answerInput.requestId
             && (!isQuestionAnswer || answerInput.turnId === undefined || request.turnId === undefined || request.turnId === answerInput.turnId));
+          if (nativeRequestCreatedAt !== undefined && !request && Array.isArray(status.data.pendingRequests)) {
+            return { ok: false, errorCode: 'permission_request_not_found', error: 'permission_request_not_found', effectAttempted: false };
+          }
           if (request && isQuestionAnswer) {
             const createdAt = SessionQuestionRequestCreatedAtSchema.safeParse(status.data.selectedPendingQuestionCreatedAt);
             if (createdAt.success) observedQuestionCreatedAt = createdAt.data;

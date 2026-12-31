@@ -5430,6 +5430,9 @@ async function executeActionBlock(
         : action.executor.prepare('action.invoke', { action: contributedAction, input,
           ...(requiresReadOnly ? { requiredReadOnly: true } : {}) }, actionContext));
     if (prepared.kind === 'settled' && !prepared.result.ok) {
+      await trySettleStaleSessionAttentionFailure({
+        actionId, context, row, input, ensurePersisted, errorCode: prepared.result.errorCode,
+      });
       const offline = prepared.result.errorCode === 'machine_unavailable'
         || prepared.result.failureCause?.errorCode === 'machine_unavailable';
       return await fail(offline ? 'machine_unavailable' : prepared.result.errorCode, 'failed', true,
@@ -6012,10 +6015,13 @@ async function trySettleStaleSessionAttentionFailure(params: Readonly<{
   actionId: string;
   context: ExecutionContext;
   row: Pick<WorkflowCoordinatorInvocation, 'key' | 'execution'>;
+  input?: WorkflowJsonValue;
+  ensurePersisted?: () => Promise<WorkflowCoordinatorInvocation>;
   errorCode?: string;
   resultValue?: WorkflowJsonValue;
 }>): Promise<void> {
   const cause = params.context.automationCause;
+  const input = params.input ?? (params.row.execution?.kind === 'action' ? params.row.execution.input : undefined);
   if (
     params.errorCode !== 'permission_request_not_found'
     || !isSessionAttentionResponseActionId(params.actionId)
@@ -6023,12 +6029,13 @@ async function trySettleStaleSessionAttentionFailure(params: Readonly<{
     || cause.triggerKind !== 'sessionLifecycle'
     || cause.evidence.event !== 'userActionRequired'
     || cause.evidence.requestId === undefined
-    || params.row.execution?.kind !== 'action'
-    || !answersTriggeringAttentionRequest(cause.evidence, params.row.execution.input, {})
+    || input === undefined
+    || !answersTriggeringAttentionRequest(cause.evidence, input, {})
   ) {
     return;
   }
   const summary = 'Session attention request already resolved before automation ran';
+  await params.ensurePersisted?.();
   await params.context.deps.store.commitFact({
     key: params.row.key,
     lifecycle: 'skipped',

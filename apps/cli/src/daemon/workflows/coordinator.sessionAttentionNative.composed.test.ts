@@ -588,6 +588,32 @@ describe('D3 native request producer → Workflow → registered permission owne
     } finally { await native.close(); }
   });
 
+  it('skips an exact native permission settled before the first approval preview', async () => {
+    const native = await createPendingNativeRequest('permission');
+    try {
+      const executeStep = createClassifierTransport('error').executeStep;
+      const workflow = createCoordinator(native, executeStep, false, true);
+      const definition: WorkflowDefinitionV1 = { version: 1, defaults: { agentTarget }, blocks: [{
+        kind: 'action', id: 'respond', actionId: 'session.permission.respond', input: {
+          sessionId: { kind: 'literal', value: sessionId },
+          requestId: { kind: 'literal', value: 'native-request' },
+          turnId: { kind: 'literal', value: turnId },
+          nativeChoice: { kind: 'literal', value: { requirementId: 'provider-approval-a', choiceId: 'reject' } },
+        },
+      }] };
+      await expect(native.cli.sessionPermissionRespond!({
+        sessionId, requestId: 'native-request', turnId, decision: 'allow',
+      })).resolves.toMatchObject({ ok: true });
+      await expect(native.nativeResult).resolves.toMatchObject({ decision: 'approved' });
+
+      const outcome = { state: 'skipped', skippedReason: 'stale' };
+      await expect(workflow.run(definition)).resolves.toMatchObject(outcome);
+      expect(workflow.readApproval()).toBeNull();
+      const reopened = createCoordinator(native, executeStep, false, true, workflow.persistence);
+      await expect(reopened.run(definition)).resolves.toMatchObject(outcome);
+    } finally { await native.close(); }
+  });
+
   it('carries the triggering permission occurrence through deferred approval and settlement', async () => {
     const native = await createPendingNativeRequest('permission');
     try {
