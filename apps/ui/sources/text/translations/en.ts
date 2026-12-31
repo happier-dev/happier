@@ -97,6 +97,7 @@ import { investigation } from './features/investigation.en';
 import { taskDeletion } from './features/taskDeletion.en';
 import { workflowSuites } from './features/workflowSuites.en';
 import { workflowLocatorRepair } from './features/workflowLocatorRepair.en';
+import { recordFromHere } from './features/recordFromHere.en';
 import { reviewTests } from './features/reviewTests.en';
 import { viewChecks } from './features/viewChecks.en';
 import { repeatResult } from './features/repeatResult.en';
@@ -28248,6 +28249,7 @@ export const en: TranslationStructure = {
   ...taskDeletion,
   ...workflowSuites,
   ...workflowLocatorRepair,
+  ...recordFromHere,
   ...reviewTests,
   ...viewChecks,
   ...repeatResult,
@@ -29390,7 +29392,7 @@ type EnglishNamespaces31 = TranslationOverlay<EnglishNamespaces30, typeof themeS
 
 type EnglishNamespaces32 = TranslationOverlay<
   EnglishNamespaces31,
-  typeof sideQuestion & typeof askSomebody & typeof answerTogether & typeof investigation & typeof workflowSuites & typeof workflowLocatorRepair & typeof reviewTests & typeof viewChecks & typeof repeatResult & ReturnType<typeof waysToHelpTranslations> & ReturnType<typeof morningBriefTranslations> & ReturnType<typeof sharedCheckTranslations> & { sideChat: typeof enSideChat; sessionHooks: typeof sessionHooks }
+  typeof sideQuestion & typeof askSomebody & typeof answerTogether & typeof investigation & typeof workflowSuites & typeof workflowLocatorRepair & typeof recordFromHere & typeof reviewTests & typeof viewChecks & typeof repeatResult & ReturnType<typeof waysToHelpTranslations> & ReturnType<typeof morningBriefTranslations> & ReturnType<typeof sharedCheckTranslations> & { sideChat: typeof enSideChat; sessionHooks: typeof sessionHooks }
 >;
 
 type EnglishNamespaces33 = TranslationOverlay<EnglishNamespaces32, typeof mcpOAuthConsent & typeof bundledContentEn & typeof reviewImprove>;

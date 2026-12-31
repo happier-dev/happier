@@ -49,6 +49,7 @@ import { investigation } from './features/investigation.ca';
 import { taskDeletion } from './features/taskDeletion.ca';
 import { workflowSuites } from './features/workflowSuites.ca';
 import { workflowLocatorRepair } from './features/workflowLocatorRepair.ca';
+import { recordFromHere } from './features/recordFromHere.ca';
 import { reviewTests } from './features/reviewTests.ca';
 import { viewChecks } from './features/viewChecks.ca';
 import { repeatResult } from './features/repeatResult.ca';
@@ -22767,6 +22768,7 @@ La meva pregunta: `,
    ...taskDeletion,
    ...workflowSuites,
    ...workflowLocatorRepair,
+   ...recordFromHere,
    ...reviewTests,
   ...viewChecks,
   ...repeatResult,

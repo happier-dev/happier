@@ -49,6 +49,7 @@ import { investigation } from './features/investigation.fr';
 import { taskDeletion } from './features/taskDeletion.fr';
 import { workflowSuites } from './features/workflowSuites.fr';
 import { workflowLocatorRepair } from './features/workflowLocatorRepair.fr';
+import { recordFromHere } from './features/recordFromHere.fr';
 import { reviewTests } from './features/reviewTests.fr';
 import { viewChecks } from './features/viewChecks.fr';
 import { repeatResult } from './features/repeatResult.fr';
@@ -23773,6 +23774,7 @@ settingsSession: {
    ...taskDeletion,
    ...workflowSuites,
    ...workflowLocatorRepair,
+   ...recordFromHere,
    ...reviewTests,
   ...viewChecks,
   ...repeatResult,

@@ -44,6 +44,7 @@ import { investigation } from './features/investigation.zh-Hant';
 import { taskDeletion } from './features/taskDeletion.zh-Hant';
 import { workflowSuites } from './features/workflowSuites.zh-Hant';
 import { workflowLocatorRepair } from './features/workflowLocatorRepair.zh-Hant';
+import { recordFromHere } from './features/recordFromHere.zh-Hant';
 import { reviewTests } from './features/reviewTests.zh-Hant';
 import { viewChecks } from './features/viewChecks.zh-Hant';
 import { repeatResult } from './features/repeatResult.zh-Hant';
@@ -18311,6 +18312,7 @@ settingsSession: {
   ...taskDeletion,
   ...workflowSuites,
   ...workflowLocatorRepair,
+  ...recordFromHere,
   ...reviewTests,
   ...viewChecks,
   ...repeatResult,

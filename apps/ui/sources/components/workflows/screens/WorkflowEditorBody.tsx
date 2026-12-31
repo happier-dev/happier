@@ -130,6 +130,7 @@ import { useWorkflowWorkSettings } from '../editor/useWorkflowWorkSettings';
 import { useWorkflowPlace, WorkflowStepPlaceContext, type WorkflowStepPlace } from '../editor/WorkflowProjectTargetControl';
 import { workflowEditorBlockIdForRunOccurrence } from '../editor/stepIo/workflowStepOccurrence';
 import { workflowBlockHasStepTab, workflowStepIoEditorTab } from '../editor/stepIo/WorkflowStepIoBlockTab';
+import { WorkflowRecordFromHere } from '../editor/recordFromHere/WorkflowRecordFromHere';
 import { WorkflowStepIoOverlay, type WorkflowStepIoTab, type WorkflowTestStepRequest, type WorkflowTestStepSource } from '../editor/stepIo/WorkflowStepIoOverlay';
 import { useWorkflowRunWindow } from '../library/workflowLibraryReads';
 import type { WorkflowRunListRow } from '@/sync/store/domains/workflowRuns';
@@ -1533,7 +1534,11 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
         ...(detailsPaneAvailable && flowOpen ? ['flow'] : [])], [shownCompanion, detailsPaneAvailable, flowOpen]);
     const settingsBlockKind = useWorkflowEditorSelector(draftStore, (draft) => settingsPopover === null ? null
         : findWorkflowBlock(draft, settingsPopover.blockId)?.kind ?? null);
-    const settingsPopoverShown = settingsPopover !== null && settingsBlockKind !== null;
+    // Recording stands in the open step's place, and stays when that step is deleted meanwhile: what was recorded isn't lost.
+    const [recordingFrom, setRecordingFrom] = React.useState<string | null>(null);
+    const leaveRecordingRef = React.useRef<(() => void) | null>(null);
+    const recordingShown = settingsPopover !== null && settingsPopover.blockId === recordingFrom;
+    const settingsPopoverShown = settingsPopover !== null && (recordingShown || settingsBlockKind !== null);
     const phoneStepOpen = phoneNavigation && settingsPopoverShown;
     const navigation = useWorkflowNavigation({ pageKind: 'workflowEditor', identity: draftId, scope: navigationScope,
         activeId: props.view,
@@ -1784,7 +1789,27 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
     const stepIoPinScope = React.useMemo(() => pinWorkflowId && navigationScope
         ? { scope: navigationScope, workflowId: pinWorkflowId } : null, [navigationScope, pinWorkflowId]);
     const stepIoValueContext = React.useMemo(() => props.triggerEvents === undefined ? undefined : { triggerEvents: props.triggerEvents }, [props.triggerEvents]);
-    const settingsPopoverNode = settingsPopover === null || !settingsPopoverShown ? null : (<>
+    const recordingProject = props.projectTarget && isWorkflowProjectTarget(props.projectTarget) && !projectUnresolved ? props.projectTarget : null;
+    const stepLayerTopInsetPx = !phoneNavigation && hasPageCommands && !suitePage ? bandBottomPx : 0;
+    const cancelRecording = React.useCallback(() => setRecordingFrom(null), []);
+    const settingsPopoverNode = settingsPopover === null || !settingsPopoverShown ? null
+        : recordingShown && recordingProject !== null && props.accountLifetime ? (<>
+        {/* The browser's and the device's Back leave it as Cancel does. */}
+        <RouteRemovalStepConsumer active keepsPage consume={() => { leaveRecordingRef.current?.(); return true; }} />
+        <WorkflowRecordFromHere
+            draftStore={draftStore}
+            blockId={settingsPopover.blockId}
+            project={recordingProject}
+            lifetime={props.accountLifetime}
+            compact={!detailsPaneAvailable}
+            topInsetPx={stepLayerTopInsetPx}
+            onChange={onChange}
+            onCancel={cancelRecording}
+            onKept={() => { setRecordingFrom(null); closeSettingsPopover(); }}
+            leaveRef={leaveRecordingRef}
+            testID={`${testIDPrefix}-recording`}
+        />
+    </>) : settingsBlockKind === null ? null : (<>
         {/* A phone's step is a page of its own: the browser's and the device's Back close it as its Back line does. */}
         <RouteRemovalStepConsumer active={!detailsPaneAvailable} keepsPage
             consume={() => { closeSettingsPopover(); return true; }} />
@@ -1846,12 +1871,13 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
             pinScope={stepIoPinScope}
             {...(props.onTestStep === undefined ? {} : { onTestStep: props.onTestStep })}
             testStepPending={props.testStepPending === true}
+            {...(documentEditable && props.accountLifetime ? { recordFromHere: { hasProject: recordingProject !== null, onRecord: setRecordingFrom } } : {})}
             onClose={closeSettingsPopover}
             onOpenBlock={openStepIoBlock}
             blockEdits={{ readDraft, onChange, onSelect: props.onSelectBlock,
                 ...(props.onBlockRemoved === undefined ? {} : { onBlockRemoved: props.onBlockRemoved }) }}
             onCopyBlockYaml={copyBlockYaml}
-            topInsetPx={!phoneNavigation && hasPageCommands && !suitePage ? bandBottomPx : 0}
+            topInsetPx={stepLayerTopInsetPx}
             testIDPrefix={testIDPrefix}
         />
     </>);

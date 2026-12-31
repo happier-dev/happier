@@ -22,6 +22,7 @@ import { ModalProvider, useModal } from '@/modal/ModalProvider';
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 import type { WorkflowInputDefinition, WorkflowStep } from '@happier-dev/protocol/workflows/workflowV1';
 import { useWorkflowEditorHistory } from '../editor/useWorkflowEditorHistory';
+import { DEFINITION as RECORDING_DEFINITION } from '../editor/recordFromHere/recordFromHere.testHelpers';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { AppPaneProvider, useAppPaneContext } from '@/components/appShell/panes/AppPaneProvider';
 import { AppPaneScopeHost } from '@/components/appShell/panes/AppPaneScopeHost';
@@ -592,6 +593,27 @@ it.each([1440, 390])('opens the debugged step automatically at %s px and lets th
     expect(backText.includes('Review')).toBe(width === 390);
     await screen.pressByTestIdAsync('workflow-editor-step-io-close');
     expect(screen.findHostByTestId('workflow-editor-step-io-close')).toBeNull();
+    await screen.unmount();
+});
+
+it.each([1440, 390])('records from an open step of a test at %s px, and Cancel leads back to that step with the draft unchanged', async width => {
+    viewport.window = { width, height: 900 };
+    paneState.detailsAvailable = width > 390;
+    const harness = await loadHarness();
+    const onChange = vi.fn();
+    const draft = { ...buildDraft(harness), ...RECORDING_DEFINITION, name: 'Renaming' };
+    const accountLifetime = { scope: { serverId: 'home', accountId: 'alice' }, isCurrent: () => true, onRetire: () => ({ dispose: () => {} }) };
+    const screen = await renderBody(harness, { draft, onChange, accountLifetime, projectTarget: { machineId: 'machine-1', directory: '/work/ledger' },
+        debugRun: { runId: 'failed-run', fromOccurrencePath: { blockId: 'second', scope: [] }, sourceAttemptId: 'failed-attempt' } });
+    await screen.pressByTestIdAsync('workflow-editor-step-io-record');
+    expect(screen.findHostByTestId('workflow-editor-recording')).not.toBeNull();
+    expect(screen.findHostByTestId('workflow-editor-step-io-close')).toBeNull();
+    // The first press stops the steps before it; a computer that doesn't answer holds nobody here.
+    await screen.pressByTestIdAsync('workflow-editor-recording-cancel');
+    if (screen.findHostByTestId('workflow-editor-recording') !== null) await screen.pressByTestIdAsync('workflow-editor-recording-cancel');
+    await vi.waitFor(() => expect(screen.findHostByTestId('workflow-editor-step-io-close')).not.toBeNull());
+    expect(screen.findHostByTestId('workflow-editor-recording')).toBeNull();
+    expect(onChange).not.toHaveBeenCalled();
     await screen.unmount();
 });
 

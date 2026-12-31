@@ -37,6 +37,7 @@ import { FloatingScrim } from '@/components/ui/overlays/FloatingScrim';
 import { SidePaneInspectorSections } from '@/components/ui/lists/SidePaneInspectorSections';
 import { ResizableDockedPane } from '@/components/ui/panels/ResizableDockedPane';
 import { useChromeSafeAreaInsets } from '@/components/ui/layout/useChromeSafeAreaInsets';
+import { PagePinnedBar } from '@/components/ui/layout/PagePinnedBar';
 import { useFloatingChromeClearance } from '@/components/ui/layout/useFloatingChromeClearance';
 import type { SessionAuthoringControlFacts } from '@/components/sessions/authoring/controls/sessionAuthoringFieldControls';
 import { InlineTextField } from '@/components/ui/text/InlineTextField';
@@ -64,6 +65,7 @@ import {
   type WorkflowEditorDraftStore,
   useWorkflowEditorSelector,
 } from '../workflowEditorDraftStore';
+import { useRecordFromHereOffer, WorkflowRecordFromHereButton, type WorkflowRecordFromHereStart } from '../recordFromHere/WorkflowRecordFromHere';
 import { WorkflowBlockActionsMenu, type WorkflowBlockAction } from '../WorkflowBlockActionsMenu';
 import { resolveWorkflowStepAgentId, useWorkflowStepEngineSummary, WorkflowRetryPill } from '../WorkflowBlockSummary';
 import {
@@ -215,6 +217,8 @@ export function WorkflowStepIoOverlay(
     }> | null;
     onTestStep?: (request: WorkflowTestStepRequest) => void;
     testStepPending?: boolean;
+    /** "Record from here" on a step of a test. */
+    recordFromHere?: WorkflowRecordFromHereStart;
     onClose: () => void;
     /** Opens another step in the overlay (its previous and next arrows). */
     onOpenBlock?: (blockId: string) => void;
@@ -230,6 +234,7 @@ export function WorkflowStepIoOverlay(
 ): React.ReactElement | null {
   const { draftStore, blockId, testIDPrefix } = props;
   const id = `${testIDPrefix}-step-io`;
+  const recordOffer = useRecordFromHereOffer(draftStore, blockId, props.recordFromHere);
   const position = useWorkflowEditorSelector(draftStore, (draft) => readStepPosition(draft, blockId));
   const facts = useWorkflowEditorSelector(draftStore, (draft) =>
     readBlockFacts(draft, blockId, props.authoringFacts),
@@ -570,6 +575,14 @@ export function WorkflowStepIoOverlay(
       ...(sourceProject === undefined ? {} : { sourceProject }),
     });
   };
+  const recordButton = recordOffer === null ? null : (
+    <WorkflowRecordFromHereButton
+      offer={recordOffer}
+      size={props.compact ? 'normal' : 'small'}
+      onPress={() => props.recordFromHere?.onRecord(blockId)}
+      testID={`${id}-record`}
+    />
+  );
   const headerActions = (
     <>
       {stepPosition === null || phoneRerun ? null : (
@@ -613,6 +626,7 @@ export function WorkflowStepIoOverlay(
         />
       )}
       {cut === null || props.debugRerun == null ? null : <WorkflowDebugRerunButton rerun={props.debugRerun} testID={`${id}-debug-rerun`} />}
+      {props.compact ? null : recordButton}
       <WorkflowBlockActionsMenu blockLabel={label} actions={blockActions} testID={`${id}-actions`} />
     </>
   );
@@ -629,6 +643,7 @@ export function WorkflowStepIoOverlay(
       backLabel={workflowName.length > 0 ? workflowName : t('workflows.page.untitled')}
       header={header}
       headerActions={headerActions}
+      footer={props.compact && recordButton !== null ? <PagePinnedBar testID={`${id}-bar`}>{recordButton}</PagePinnedBar> : null}
       compactNonOutputNotice={canTestStep && sourceUnresolved && props.runHistory.failure !== null
         ? <WorkflowStepIoReadFailure failure={props.runHistory.failure} retry={props.runHistory.retry} />
         : null}
@@ -693,6 +708,8 @@ export function WorkflowStepIoFrame(props: Readonly<{
   header?: React.ReactNode;
   /** The subject's own actions: after its heading, or on a pushed page's Back line so a long name keeps its row. */
   headerActions?: React.ReactNode;
+  /** A phone's pinned bar under the open tab; it clears the bottom of the screen itself. */
+  footer?: React.ReactNode;
   /** Recovery for a shared action when the compact frame hides its usual Output notice. */
   compactNonOutputNotice?: React.ReactNode;
   /** A fixed heading's mark and the kind under its name, where the subject brings no `header` of its own. */
@@ -852,7 +869,7 @@ export function WorkflowStepIoFrame(props: Readonly<{
   const showsCentre = !tabs || compactTab === 'step' || compactTab === 'settings';
   // Keep the active editor mounted as the frame crosses the column breakpoint.
   const body = (
-    <View style={tabs ? [styles.fill, chromeClearance > 0 ? { paddingBottom: chromeClearance } : null] : styles.columns}>
+    <View style={tabs ? [styles.fill, chromeClearance > 0 && props.footer == null ? { paddingBottom: chromeClearance } : null] : styles.columns}>
       {tabs ? (
         <View style={[styles.centreTabs, props.compact ? styles.pageTabs : null]}>
           <SegmentedTabBar<WorkflowStepIoTab>
@@ -966,6 +983,7 @@ export function WorkflowStepIoFrame(props: Readonly<{
                 {body}
               </WorkflowKindCardLabelTrack.Provider>
             </SidePaneInspectorSections>
+            {props.footer}
           </View>
         </FloatingOverlay>
       </View>
