@@ -8121,6 +8121,7 @@ const fr: FolderlessSessionTranslations = {
         chooseMachineFirst: 'Choisis d’abord une machine',
         addFolder: 'Ajouter un dossier',
         noFolder: 'Aucun dossier',
+        containerProjectFolder: 'Dossier de projet du conteneur',
         noFolderDescription: 'Happier garde un dossier privé pour cette discussion',
         removeFolder: 'Retirer le dossier',
         a11y: {

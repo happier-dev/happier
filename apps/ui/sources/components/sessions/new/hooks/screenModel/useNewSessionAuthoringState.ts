@@ -1,3 +1,4 @@
+import type { SessionDirectoryIntentV1 } from '@happier-dev/protocol/sessions/creation/sessionDirectoryIntentV1';
 import type { Settings } from '@/sync/domains/settings/settings';
 import * as React from 'react';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
@@ -54,9 +55,9 @@ export function useNewSessionAuthoringState(params: Readonly<{
     /** The authored folder; kept while there is no folder, so choosing it again restores it. */
     selectedPath: string;
     /** `managed`: no folder (the machine keeps a private one). What the person chose; the saved draft keeps it. */
-    directoryKind: 'path' | 'managed';
+    directoryKind: SessionDirectoryIntentV1['kind'];
     /** What the work composed here starts in, with a Preset's own "no folder" and the cloud applied. */
-    launchDirectoryKind: 'path' | 'managed';
+    launchDirectoryKind: SessionDirectoryIntentV1['kind'];
     executionTarget: SessionAuthoringDraft['executionTarget'];
     managedMachineSelection?: ManagedMachineSelectionDraft | null;
     /** Read as the draft is written: a start captured earlier writes it too, and must not forget the computer made since. */

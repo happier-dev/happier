@@ -2924,7 +2924,7 @@ describe('useCreateNewSession (projection currentness admission)', () => {
             if (thrown instanceof TypeError) expect(progress).toMatchObject({ failureCause: { errorClass: 'TypeError' } });
         } finally { await hook.unmount(); }
     });
-    it.each(['sent here', 'reloaded while it installs', 'reloaded after a start straight from the preset',
+    it.each(['sent here', 'sent with the container project folder', 'reloaded while it installs', 'reloaded after a start straight from the preset',
         'reloaded when only the computer is known', 'reloaded with nothing installing', 'reloaded out of reach',
         'reloaded and its sign-in is refused'] as const)(
         'continues the Composer requester enrollment question through the real managed Action (%s)', async journey => {
@@ -3112,9 +3112,10 @@ describe('useCreateNewSession (projection currentness admission)', () => {
             else answer = response.answer.approved;
             return { ok: true, result: { ok: true, result: { ok: true } } };
         };
+        const requestsContainerFolder = journey === 'sent with the container project folder';
         const enrolled = vi.fn();
         let hook: Awaited<ReturnType<typeof mount>>;
-        if (journey !== 'sent here') {
+        if (journey !== 'sent here' && !requestsContainerFolder) {
             const { presentNewSessionManagedRun } = await import('./screenModel/newSessionManagedRun');
             const { t } = await import('@/text');
             const acquisition = { requestId: 'sent-before-reload', selection: selection.selection, managedId: row.id,
@@ -3169,8 +3170,12 @@ describe('useCreateNewSession (projection currentness admission)', () => {
         }
         hook = await mount(await readCurrentProjection(), {
             managedMachineSelection: selection, managedMachineAcquisition: null, selectedMachineId: null, selectedMachine: null,
-            authoringDraft: buildNewSessionAuthoringDraftFromResolvedInputs({ directory: '/tmp', prompt: 'Do the submitted work',
-                agentTarget, connectedServices: null }),
+            ...(requestsContainerFolder ? { selectedPath: '', directoryKind: 'devcontainerWorkspace' as const } : {}),
+            authoringDraft: buildNewSessionAuthoringDraftFromResolvedInputs({
+                directory: requestsContainerFolder ? '' : '/tmp',
+                ...(requestsContainerFolder ? { directoryKind: 'devcontainerWorkspace' as const } : {}),
+                prompt: 'Do the submitted work', agentTarget, connectedServices: null,
+            }),
             onManagedMachineAcquisitionChange: () => {}, onManagedMachineEnrolled: async machineId => {
                 enrolled(machineId);
                 await hook.rerender({ ...hook.params, selectedMachineId: machineId, selectedMachine: createMachineFixture({ id: machineId }) });
@@ -3190,6 +3195,9 @@ describe('useCreateNewSession (projection currentness admission)', () => {
             })).toHaveLength(1));
             expect(enrolled).toHaveBeenCalledWith('m1');
             expect(spawnRequests[0]?.executionTarget).toEqual({ serverId: runtime.serverId, machineId: 'm1' });
+            if (requestsContainerFolder) {
+                expect(spawnRequests[0]?.directory).toEqual({ kind: 'devcontainerWorkspace' });
+            }
             expect(pairingApprovals).toEqual([expect.objectContaining({ responseKind: 'tokenOnly' })]);
             expect(operationReads).toEqual(Array.from({ length: 2 }, () => expect.objectContaining({
                 managed: { homeId: row.homeId, managedId: row.id }, operationId: operation.operationId,

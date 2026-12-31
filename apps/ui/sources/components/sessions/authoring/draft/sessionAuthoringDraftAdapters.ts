@@ -31,6 +31,7 @@ import type { SessionSpawnSourceContextV1 } from '@happier-dev/protocol/sessions
 import type { SessionExecutionTargetV1 } from '@happier-dev/protocol/sessions/creation/sessionExecutionTargetV1';
 import type { MachinePoolSelectionOriginV1 } from '@happier-dev/protocol/machines/pools/v1';
 import type { SessionDirectoryIntentV1 } from '@happier-dev/protocol/sessions/creation/sessionDirectoryIntentV1';
+import { readSessionPlacementProjectFilesV1 } from '@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1';
 import { readSessionSpawnConfigurationSource } from '@happier-dev/protocol/actions/executor/sessionSpawn';
 import { readWorkspacePathSpellingV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import {
@@ -404,7 +405,7 @@ export function buildNewSessionAuthoringDraft(params: NewSessionAuthoringDraftPa
             ? { temporaryComputerActivationRef: params.temporaryComputerActivationRef }
             : {}),
         directory: readWorkspacePathSpellingV1(params.directory) ?? '',
-        ...(params.directoryKind === 'managed' ? { directoryKind: 'managed' as const } : {}),
+        ...(params.directoryKind && params.directoryKind !== 'path' ? { directoryKind: params.directoryKind } : {}),
         checkoutCreationDraft: params.checkoutCreationDraft,
         organizationPlacement: normalizeOrganizationPlacement(params.organizationPlacement),
         ...(params.access !== undefined ? { access: params.access } : {}),
@@ -614,7 +615,7 @@ function buildNewSessionAuthoringDraftFromSource(source: NewSessionAuthoringDraf
         ),
         temporaryComputerActivationRef: source.source.temporaryComputerActivationRef,
         directory,
-        ...(source.source.directoryKind === 'managed' ? { directoryKind: 'managed' as const } : {}),
+        ...(source.source.directoryKind && source.source.directoryKind !== 'path' ? { directoryKind: source.source.directoryKind } : {}),
         checkoutCreationDraft: source.source.checkoutCreationDraft,
         organizationPlacement: source.source.organizationPlacement ?? { folderId: null, tagIds: [] },
         ...(source.source.access !== undefined ? { access: source.source.access } : {}),
@@ -829,23 +830,30 @@ export function buildAutomationTemplateFromSessionAuthoringDraft(draft: SessionA
 
 /**
  * The one mapping from authored directory fields to the spawn contract's directory intent.
- * `directory` is the remembered folder; `directoryKind: 'managed'` means no folder (the target
- * daemon keeps a private one). A draft without the kind predates folder-less sessions: a folder.
+ * `directory` can remember a folder even when the target resolves the starting folder.
+ * A draft without a kind uses its path.
  */
 export function resolveSessionAuthoringDirectoryIntent(
-    draft: Readonly<Pick<SessionAuthoringDraft, 'directory' | 'directoryKind'>>,
+    draft: Readonly<Pick<SessionAuthoringDraft, 'directory' | 'directoryKind' | 'sessionPlacement'>>,
 ): SessionDirectoryIntentV1 {
-    return draft.directoryKind === 'managed'
-        ? { kind: 'managed' }
-        : { kind: 'path', path: readWorkspacePathSpellingV1(draft.directory) ?? '' };
+    if (!draft.directoryKind || draft.directoryKind === 'path') {
+        return { kind: 'path', path: readWorkspacePathSpellingV1(draft.directory) ?? '' };
+    }
+    if (draft.directoryKind === 'devcontainerWorkspace') {
+        const { projectFiles, projectFilesSource } = readSessionPlacementProjectFilesV1(draft.sessionPlacement);
+        if (projectFilesSource || (projectFiles?.kind === 'git_clone' && projectFiles.source && projectFiles.branch)) {
+            return { kind: 'managed' };
+        }
+    }
+    return { kind: draft.directoryKind };
 }
 
-function authoringDirectoryFieldsFromIntent(
+export function authoringDirectoryFieldsFromIntent(
     intent: SessionDirectoryIntentV1,
-): Readonly<{ directory: string; directoryKind?: 'managed' }> {
-    return intent.kind === 'managed'
-        ? { directory: '', directoryKind: 'managed' }
-        : { directory: intent.path };
+): Readonly<{ directory: string; directoryKind?: Exclude<SessionDirectoryIntentV1['kind'], 'path'> }> {
+    return intent.kind === 'path'
+        ? { directory: intent.path }
+        : { directory: '', directoryKind: intent.kind };
 }
 
 /**
@@ -1279,7 +1287,7 @@ function resolveSessionAuthoringSpawnInput(params: SessionServerStartSpawnDraftF
         ...(terminal ? { terminal } : {}),
         // A checkout needs a folder. The draft keeps it while there is none, so choosing a folder
         // again restores it; only the spawn leaves it out.
-        checkoutCreationDraft: fields.directory.kind === 'managed' ? null : params.draft.checkoutCreationDraft,
+        checkoutCreationDraft: fields.directory.kind === 'path' ? params.draft.checkoutCreationDraft : null,
     };
 }
 
@@ -1635,7 +1643,7 @@ export function buildNewSessionTempDataFromAuthoringDraft(params: Readonly<{
             ? { temporaryComputerActivationRef: params.draft.temporaryComputerActivationRef }
             : {}),
         directory: params.draft.directory,
-        ...(params.draft.directoryKind === 'managed' ? { directoryKind: 'managed' as const } : {}),
+        ...(params.draft.directoryKind && params.draft.directoryKind !== 'path' ? { directoryKind: params.draft.directoryKind } : {}),
         organizationPlacement: params.draft.organizationPlacement,
         ...(params.draft.access !== undefined ? { access: params.draft.access } : {}),
         ...(params.draft.primaryTeamId !== undefined ? { primaryTeamId: params.draft.primaryTeamId } : {}),
@@ -1741,7 +1749,7 @@ export function buildPersistedNewSessionDraftFromAuthoringDraft(params: Readonly
             ? { temporaryComputerActivationRef: params.draft.temporaryComputerActivationRef }
             : {}),
         selectedPath: params.draft.directory,
-        ...(params.draft.directoryKind === 'managed' ? { directoryKind: 'managed' as const } : {}),
+        ...(params.draft.directoryKind && params.draft.directoryKind !== 'path' ? { directoryKind: params.draft.directoryKind } : {}),
         organizationPlacement: params.draft.organizationPlacement,
         ...(params.draft.access !== undefined ? { access: params.draft.access } : {}),
         ...(params.draft.primaryTeamId !== undefined ? { primaryTeamId: params.draft.primaryTeamId } : {}),

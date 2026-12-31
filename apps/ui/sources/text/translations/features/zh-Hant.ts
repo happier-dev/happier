@@ -8006,6 +8006,7 @@ const zhHant: FolderlessSessionTranslations = {
         chooseMachineFirst: '請先選擇機器',
         addFolder: '新增資料夾',
         noFolder: '不使用資料夾',
+        containerProjectFolder: '容器的專案資料夾',
         noFolderDescription: 'Happier 會為此對話保留一個私人資料夾',
         removeFolder: '移除資料夾',
         a11y: {

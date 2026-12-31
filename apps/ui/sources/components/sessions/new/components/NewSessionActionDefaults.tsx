@@ -58,7 +58,7 @@ export function NewSessionActionDefaults(props: Readonly<{
             const draft = getCurrentDraft();
             const preferences = projectLaunchProfileAuthoringPreferencesV1({
                 executionTarget: draft.executionTarget,
-                directoryIntent: draft.directoryKind === 'managed' ? { kind: 'managed' }
+                directoryIntent: draft.directoryKind ? { kind: draft.directoryKind }
                     : draft.selectedPath ? { kind: 'path', path: draft.selectedPath } : undefined,
                 checkoutCreationDraft,
                 managedCreationSelection: draft.managedMachineSelection?.selection ?? draft.managedMachineAcquisition?.selection,

@@ -705,6 +705,7 @@ export function registerSessionSpawnNewRpcHandlers(params: Readonly<{
                     ...directTransport,
                     ...(request.ingress ? { prepare: createMachineSessionTargetPreparation({
                         requesterContext: request.ingress, readRequesterWorkspaceScope: params.readRequesterWorkspaceScope,
+                        readMachineMetadataSnapshot: directTransport.readMachineMetadataSnapshot,
                     }) } : {}),
                     spawnedSession: { ...directTransport.spawnedSession, spawn: async (input, context) => {
                         if (requester && (!input || typeof input !== 'object'

@@ -2258,6 +2258,43 @@ describe('useNewSessionMachinePathState', () => {
     });
 
     describe('directory intent', () => {
+        it('offers the container project folder without changing explicit folder choices', async () => {
+            const draft = createManagedMachineSelectionDraft({
+                selection: { kind: 'preset', homeId: 'home-a', id: 'preset-a', revision: 1 },
+                receipt: { launch: { provider: { pluginId: 'happier.devcontainer', localId: 'devcontainer' }, schemaVersion: 1,
+                    name: 'Container', choices: {} }, optionStatus: 'current', prerequisites: [],
+                    billing: { location: 'local', stoppedBilling: 'not-billed' }, retentionCapabilities: { supportedIntents: ['delete'] },
+                    retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false },
+            });
+            const params = { machines: toMachines({ id: 'host' }), recentMachinePaths: [],
+                machineIdParam: undefined, pathParam: undefined, requestedManagedMachineSelection: draft };
+            const hook = await renderMachinePathState(params);
+            try {
+                expect(hook.getCurrent().directoryIntent).toEqual({ kind: 'devcontainerWorkspace' });
+                expect(hook.getCurrent().getRequestedPath()).toBe('');
+                await act(async () => hook.getCurrent().setDirectoryIntent({ kind: 'managed' }));
+                expect(hook.getCurrent().directoryIntent).toEqual({ kind: 'managed' });
+                await act(async () => hook.getCurrent().setSelectedPath('/chosen'));
+                expect(hook.getCurrent().directoryIntent).toEqual({ kind: 'path', path: '/chosen' });
+            } finally { await hook.unmount(); }
+
+            const reopened = await renderMachinePathState({ ...params, initialDirectoryKind: 'managed' });
+            try {
+                expect(reopened.getCurrent().directoryIntent).toEqual({ kind: 'managed' });
+            } finally { await reopened.unmount(); }
+
+            const reopenedProject = await renderMachinePathState({ ...params, initialDirectoryKind: 'devcontainerWorkspace' });
+            try {
+                const other = createManagedMachineSelectionDraft({
+                    selection: { kind: 'preset', homeId: 'home-a', id: 'other-preset', revision: 1 },
+                    receipt: { ...draft.receipt, launch: { ...draft.receipt.launch,
+                        provider: { pluginId: 'custom.compute', localId: 'vm' } } },
+                });
+                await act(async () => reopenedProject.getCurrent().setManagedMachineTarget(other));
+                expect(reopenedProject.getCurrent().directoryIntent).toEqual({ kind: 'managed' });
+            } finally { await reopenedProject.unmount(); }
+        });
+
         it('applies pushed picker intent changes even when choosing the same remembered folder', async () => {
             const initial = {
                 machines: toMachines({ id: 'machine-a', metadata: { homeDir: '/a' } }),

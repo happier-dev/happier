@@ -112,6 +112,42 @@ describe('newSessionDraftRepositoryAdapter', () => {
         });
     });
 
+    it('reopens the container project folder and uses it in the launch recipe', async () => {
+        const draftId = '00000000-0000-4000-8000-000000001084';
+        const address = { kind: 'newSession', draftId } as const;
+        writeNewSessionDraftToRepository({ scope, draftId, draft: authoringDraft({
+            executionTarget: { kind: 'machine', target: { serverId: scope.serverId, machineId: 'machine-b' } },
+            directoryKind: 'devcontainerWorkspace',
+            selectedPath: '',
+        }) });
+        await flushSessionDraft({ scope, address });
+        resetSessionDraftRepositoryForTests();
+
+        const reopened = readNewSessionDraftFromRepository({ scope, draftId });
+        expect(reopened?.directoryKind).toBe('devcontainerWorkspace');
+        if (!reopened) throw new Error('Missing reopened draft');
+        expect(buildSessionSpawnNewInputV2FromAuthoringDraft({
+            draft: buildNewSessionAuthoringDraftFromPersistedDraft(reopened),
+            creationKey: 'manual:container-project', permissionMode: 'default', configurationUpdatedAtMs: 10,
+        }).directory).toEqual({ kind: 'devcontainerWorkspace' });
+    });
+
+    it('uses the existing placement for brought Project files instead of requesting the container project folder', () => {
+        const target = { serverId: scope.serverId, machineId: 'machine-b' };
+        const draft = buildNewSessionAuthoringDraftFromPersistedDraft(authoringDraft({
+            executionTarget: { kind: 'machine', target },
+            directoryKind: 'devcontainerWorkspace',
+            selectedPath: '',
+            sessionPlacement: { kind: 'machine', target, projectFiles: { kind: 'copy_once' },
+                projectFilesSource: { target: { serverId: scope.serverId, machineId: 'source' }, directory: '/chosen' } },
+        }));
+        const launch = buildSessionSpawnNewInputV2FromAuthoringDraft({
+            draft, creationKey: 'manual:container-project-files', permissionMode: 'default', configurationUpdatedAtMs: 10,
+        });
+        expect(launch.directory).toEqual({ kind: 'managed' });
+        expect(launch.sessionPlacement).toMatchObject({ projectFilesSource: { directory: '/chosen' } });
+    });
+
     it('reopens the selected workspace after switching from a managed directory', async () => {
         const draftId = '00000000-0000-4000-8000-000000001083';
         const address = { kind: 'newSession', draftId } as const;

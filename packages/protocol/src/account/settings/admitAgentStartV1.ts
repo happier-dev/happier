@@ -68,8 +68,8 @@ type AgentStartClearFieldV1 = 'modelSelection' | 'agentModeId' | 'configOptions'
 export type AgentStartFactsV1 = Readonly<{
   /** New compute is a known cross-Machine placement before enrollment assigns an id. */
   machineId?: string | Unresolved | Readonly<{ kind: 'new_machine' }>;
-  /** Managed is a complete target-owned allocation intent, not an unknown path. */
-  directory?: string | Unresolved | Extract<SessionSpawnNewInputV2['directory'], Readonly<{ kind: 'managed' }>>;
+  /** The target resolves a complete directory choice after admission. */
+  directory?: string | Unresolved | Exclude<SessionSpawnNewInputV2['directory'], Readonly<{ kind: 'path' }>>;
   /** Presence of explicit launch overrides; no environment values enter admission facts. */
   hasEnvironmentVariables?: boolean | Unresolved;
   /** A named default chooses a sign-in. Only the launch host needs its concrete binding. */

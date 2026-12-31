@@ -1,6 +1,9 @@
-import { readWorkspacePathSpellingV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
+import { normalizeWorkspaceRootPathV1, readWorkspacePathSpellingV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
+
+import type { SessionDirectoryIntentV1 } from '@happier-dev/protocol/sessions/creation/sessionDirectoryIntentV1';
 
 import type { AgentInputFolderChipState } from '@/components/sessions/agentInput/definitions/AgentInputFolderChip';
+import { resolveAbsolutePath } from '@/utils/path/pathUtils';
 import { formatSessionPath } from '@/utils/sessions/formatPathRelativeToHome';
 
 /**
@@ -9,7 +12,8 @@ import { formatSessionPath } from '@/utils/sessions/formatPathRelativeToHome';
  * folder to resolve. An unavailable machine keeps showing the current value and its reason.
  */
 export function resolveNewSessionFolderChipState(params: Readonly<{
-    directoryKind: 'path' | 'managed';
+    directoryKind: SessionDirectoryIntentV1['kind'];
+    devcontainerWorkspaceFolder?: string | null;
     /** The effective folder (`''` while none is resolved, or with no folder). */
     selectedPath: string;
     /** Presentation only while the current folder resolves; never launch intent. */
@@ -26,21 +30,32 @@ export function resolveNewSessionFolderChipState(params: Readonly<{
     /** What a computer that is created for this session brings along: a repository, a folder, or nothing yet. */
     broughtCode?: Readonly<{ repository?: string; folder?: string }>;
 }>): AgentInputFolderChipState {
-    if (params.broughtCode) {
-        const { repository, folder } = params.broughtCode;
-        return repository ? { kind: 'code', repository } : folder ? { kind: 'folder', path: folder } : { kind: 'none' };
-    }
-    const path = formatSessionPath(readWorkspacePathSpellingV1(params.selectedPath) ?? '', params.machineHomeDir ?? undefined);
+    const { repository, folder } = params.broughtCode ?? {};
+    if (repository) return { kind: 'code', repository };
+    if (folder) return { kind: 'folder', path: folder };
+    const selectedPath = readWorkspacePathSpellingV1(params.selectedPath) ?? '';
+    const homeDir = params.machineHomeDir ?? undefined;
+    const path = formatSessionPath(selectedPath, homeDir);
+    const reported = normalizeWorkspaceRootPathV1(params.devcontainerWorkspaceFolder);
+    const matchesReportedFolder = params.directoryKind === 'path' && Boolean(selectedPath) && reported !== null
+        && normalizeWorkspaceRootPathV1(resolveAbsolutePath(selectedPath, homeDir)) === reported;
+    const projectFolderPath = matchesReportedFolder ? path
+        : params.directoryKind === 'devcontainerWorkspace' && reported ? formatSessionPath(reported, homeDir) : '';
+    const projectFolder = params.directoryKind === 'devcontainerWorkspace' || matchesReportedFolder
+        ? { kind: 'project_folder' as const, ...(projectFolderPath ? { path: projectFolderPath } : {}) }
+        : null;
+    if (params.broughtCode && !projectFolder && !path) return { kind: 'none' };
     const lastKnownPath = formatSessionPath(readWorkspacePathSpellingV1(params.lastKnownPath) ?? '', params.machineHomeDir ?? undefined);
     if (params.machineUnavailableReason !== null) {
         const displayedPath = path || lastKnownPath;
         return {
             kind: 'machine_unavailable',
-            label: params.directoryKind === 'managed' || !displayedPath ? { kind: 'none' } : { kind: 'folder', path: displayedPath },
+            label: projectFolder ?? (params.directoryKind === 'managed' || !displayedPath ? { kind: 'none' } : { kind: 'folder', path: displayedPath }),
             reason: params.machineUnavailableReason,
         };
     }
     if (params.directoryKind === 'managed') return { kind: 'none' };
+    if (projectFolder) return projectFolder;
     if (params.launchPreparable) return { kind: 'launch_preparable' };
     if (!path && params.directoryReadFailure) return { kind: 'failed', reason: params.directoryReadFailure };
     if (!path && params.machineRequired) return { kind: 'machine_required' };

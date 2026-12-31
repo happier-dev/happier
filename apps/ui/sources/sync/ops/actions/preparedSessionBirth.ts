@@ -616,7 +616,7 @@ export async function createUiPreparedSessionBirthV1<TStarted = never>(
             return submitted.result;
         },
     }).finally(() => accountOwnerContent.release?.());
-    if (ordinary && input.directory.kind === 'managed' && input.initialTriggers?.length
+    if (ordinary && input.directory.kind !== 'path' && input.initialTriggers?.length
         && hasOwnSessionContentRoot(result.birth.value.dataEncryptionKey)
         && (result.initialInput.status === 'accepted' || result.initialInput.status === 'alreadyAccepted')) {
         await waitForPreparedSessionFolder(account, result.birth.sessionId, machine.id, result.initialInput.localId, args.signal);

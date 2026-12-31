@@ -419,7 +419,7 @@ export function createWorkflowMaterializationHostV1(deps: WorkflowMaterializatio
               throwIfAborted(target.signal);
               if (!authorized || authorized.machineId !== participant.machineId) return unavailable('session_unavailable');
             } else if (participant.launch.executionTarget.machineId !== target.machineId
-              || participant.launch.directory.kind === 'managed'
+              || participant.launch.directory.kind !== 'path'
               || participant.launch.checkoutCreationDraft != null) {
               return unavailable('selection_unavailable');
             }

@@ -30,8 +30,8 @@ function resolveSpawnAttemptDirectoryIntentIdentity(
     creationKey: string | undefined,
     machineHomeDir: string | null | undefined,
 ): unknown {
-    return directory.kind === 'managed'
-        ? { kind: 'managed', creationKey: creationKey ?? null }
+    return directory.kind !== 'path'
+        ? { kind: directory.kind, creationKey: creationKey ?? null }
         : resolveSpawnAttemptDirectoryIdentity(directory.path, machineHomeDir);
 }
 

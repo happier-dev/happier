@@ -7983,6 +7983,7 @@ const es: FolderlessSessionTranslations = {
         chooseMachineFirst: 'Elige primero una máquina',
         addFolder: 'Añadir carpeta',
         noFolder: 'Sin carpeta',
+        containerProjectFolder: 'Carpeta de proyecto del contenedor',
         noFolderDescription: 'Happier guarda una carpeta privada para este chat',
         removeFolder: 'Quitar carpeta',
         a11y: {

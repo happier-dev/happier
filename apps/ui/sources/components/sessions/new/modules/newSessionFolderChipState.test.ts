@@ -3,6 +3,22 @@ import { describe, expect, it } from 'vitest';
 import { resolveNewSessionFolderChipState } from './newSessionFolderChipState';
 
 describe('resolveNewSessionFolderChipState', () => {
+    it('recognizes the reported container folder by its path, with a path-free label before enrollment', () => {
+        const input = { directoryKind: 'path' as const, selectedPath: '/workspaces/project',
+            devcontainerWorkspaceFolder: '/workspaces/project', machineUnavailableReason: null };
+        expect(resolveNewSessionFolderChipState(input)).toEqual({ kind: 'project_folder', path: '/workspaces/project' });
+        expect(resolveNewSessionFolderChipState({ ...input, selectedPath: '/workspaces/other' }))
+            .toEqual({ kind: 'folder', path: '/workspaces/other' });
+        expect(resolveNewSessionFolderChipState({ ...input, directoryKind: 'devcontainerWorkspace', selectedPath: '' }))
+            .toEqual({ kind: 'project_folder', path: '/workspaces/project' });
+        expect(resolveNewSessionFolderChipState({ ...input, directoryKind: 'devcontainerWorkspace',
+            selectedPath: '', devcontainerWorkspaceFolder: undefined, broughtCode: {}, launchPreparable: true }))
+            .toEqual({ kind: 'project_folder' });
+        expect(resolveNewSessionFolderChipState({ ...input, directoryKind: 'managed' })).toEqual({ kind: 'none' });
+        expect(resolveNewSessionFolderChipState({ ...input, selectedPath: '~\\project', machineHomeDir: '/workspaces/' }))
+            .toEqual({ kind: 'project_folder', path: '~/project' });
+    });
+
     it('stops loading after a failed directory read without overriding an explicit folder or No folder', () => {
         const input = { directoryKind: 'path' as const, selectedPath: '', machineUnavailableReason: null,
             directoryReadFailure: 'Could not check your folders' };

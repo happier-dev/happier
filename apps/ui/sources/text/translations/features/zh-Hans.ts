@@ -7985,6 +7985,7 @@ const zhHans: FolderlessSessionTranslations = {
         chooseMachineFirst: '请先选择机器',
         addFolder: '添加文件夹',
         noFolder: '不使用文件夹',
+        containerProjectFolder: '容器的项目文件夹',
         noFolderDescription: 'Happier 会为此对话保留一个私有文件夹',
         removeFolder: '移除文件夹',
         a11y: {

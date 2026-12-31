@@ -4,23 +4,32 @@ import { WorkspacePathSpellingV1Schema } from '../../workspaces/workspacePathSpe
 
 export const SessionDirectoryPathIntentV1Schema = WorkspacePathSpellingV1Schema;
 
-export const ManagedSessionDirectoryIntentV1Schema = lazyZodSchema(() => z.strictObject({ kind: z.literal('managed') }));
+const directoryIntentKinds = {
+  path: 'path',
+  managed: 'managed',
+  devcontainerWorkspace: 'devcontainerWorkspace',
+} as const;
+
+export const SessionDirectoryIntentKindV1Schema = lazyZodSchema(() => z.enum(directoryIntentKinds));
+
+export const ManagedSessionDirectoryIntentV1Schema = lazyZodSchema(() => z.strictObject({ kind: z.literal(directoryIntentKinds.managed) }));
 export type ManagedSessionDirectoryIntentV1 = z.infer<typeof ManagedSessionDirectoryIntentV1Schema>;
 
-/** Execution placement intent; the admitted host resolves managed paths. */
+/** Execution placement intent; the receiving machine resolves non-path choices. */
 export const SessionDirectoryIntentV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
-  z.strictObject({ kind: z.literal('path'), path: SessionDirectoryPathIntentV1Schema }),
+  z.strictObject({ kind: z.literal(directoryIntentKinds.path), path: SessionDirectoryPathIntentV1Schema }),
   ManagedSessionDirectoryIntentV1Schema,
+  z.strictObject({ kind: z.literal(directoryIntentKinds.devcontainerWorkspace) }),
 ]));
 export type SessionDirectoryIntentV1 = z.infer<typeof SessionDirectoryIntentV1Schema>;
 
-/** Shared by every creation projection, so none can admit managed checkouts. */
+/** A checkout requires a concrete source folder. */
 export function refineSessionDirectoryIntentCheckoutV1(
   value: Readonly<{ directory?: SessionDirectoryIntentV1; checkoutCreationDraft?: unknown }>,
   context: z.core.$RefinementCtx,
   checkoutPath: PropertyKey[] = ['checkoutCreationDraft'],
 ): void {
-  if (value.directory?.kind === 'managed' && value.checkoutCreationDraft != null) {
+  if (value.directory && value.directory.kind !== 'path' && value.checkoutCreationDraft != null) {
     context.addIssue({ code: 'custom', path: checkoutPath, message: 'Managed sessions cannot create a checkout.' });
   }
 }

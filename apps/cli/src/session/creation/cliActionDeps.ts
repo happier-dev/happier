@@ -1494,7 +1494,7 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
         recipe: {
           execution: {
             machineId: executionTarget.machineId,
-            directory: targetDirectoryIntent.kind === 'managed' ? targetDirectoryIntent : { kind: 'path', path: normalizedDirectory },
+            directory: preparedTarget.directoryKind === 'managed' ? { kind: 'managed' } : { kind: 'path', path: normalizedDirectory },
           },
           organization: normalizedPlacement,
           agentTarget,
@@ -1916,6 +1916,24 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
           ...(resumeActionRequest === true || birthContext?.resumeOnly === true ? { resumeOnly: true } : {}),
           ...(signal ? { signal } : {}),
         });
+        if (preparedTarget.devcontainerWorkspaceUnavailable) {
+          try {
+            const { addSessionNotice } = await import('@/session/services/addSessionNotice');
+            const notice = await runWithServerHttpBaseUrl(machineReferenceServerUrl, () => addSessionNotice({
+              credentials: startCredentials,
+              sessionId: created.sessionId,
+              exact: true,
+              localId: 'devcontainer-workspace-unavailable',
+              message: 'The Dev Container did not say where its project folder is. This Session works in a private folder inside the container instead.',
+            }));
+            if (readRecord(notice).status !== 'accepted') {
+              logger.warn('[SESSION SPAWN] Could not publish the Dev Container project folder notice');
+            }
+          } catch (error) {
+            logger.warn('[SESSION SPAWN] Could not publish the Dev Container project folder notice',
+              projectActionFailureCauseV1(error, 'session.devcontainer_workspace_notice'));
+          }
+        }
         if (limitedToken) {
           const { deliverStartedSessionKeyToApiToken } = await import('@/api/session/limitedApiTokenSessionKey');
           // The Session runs either way. Without its key the token can't send to it or read it.

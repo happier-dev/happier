@@ -198,7 +198,7 @@ export function useSessionServerStartDraftRecipe(props: Readonly<{
         // This surface only authors a recipe. Keeping an unchanged placement does
         // not invoke the feature-gated Session creation path.
         && (organization.valid || !organizationScopeEdited)
-        && (directory.length > 0 || directoryIntent?.kind === 'managed');
+        && (directory.length > 0 || directoryIntent && directoryIntent.kind !== 'path');
     const resolveDraft = React.useCallback((): SessionServerStartSpawnDraftV1 | null => {
         const agentTarget = selection.agentTarget;
         if (!agentTarget || !directoryIntent || !canSubmit) return null;

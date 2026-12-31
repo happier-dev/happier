@@ -26,5 +26,5 @@ export function buildNewSessionLaunchIntentSignature(input: Readonly<{
     // may withdraw its derived binding after Send has already admitted it.
     const { prompt: _prompt, displayText: _displayText, teamCredentialBindings: _bindings, ...draft } = input.draft;
     // Without a folder the draft only remembers one, and a computer that just joined fills in its own home folder.
-    return stableJsonStringify({ ...input, draft: draft.directoryKind === 'managed' ? { ...draft, directory: '' } : draft });
+    return stableJsonStringify({ ...input, draft: draft.directoryKind && draft.directoryKind !== 'path' ? { ...draft, directory: '' } : draft });
 }

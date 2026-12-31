@@ -48,7 +48,10 @@ import { AgentInputChipViewportWidth } from '../layout/AgentInputScrollableChipR
  * a folder; no folder (the machine keeps a private one); a resolving or failed folder read; and the
  * machine unavailable, which keeps showing the current value but cannot be changed.
  */
+type ProjectFolderChipLabel = Readonly<{ kind: 'project_folder'; path?: string }>;
+
 export type AgentInputFolderChipState =
+    | ProjectFolderChipLabel
     | Readonly<{ kind: 'code'; repository: string }>
     | Readonly<{ kind: 'environment'; id: string | null }>
     | Readonly<{ kind: 'folder'; path: string }>
@@ -60,7 +63,7 @@ export type AgentInputFolderChipState =
     | Readonly<{ kind: 'machine_required' }>
     | Readonly<{
         kind: 'machine_unavailable';
-        label: Readonly<{ kind: 'folder'; path: string }> | Readonly<{ kind: 'none' }>;
+        label: ProjectFolderChipLabel | Readonly<{ kind: 'folder'; path: string }> | Readonly<{ kind: 'none' }>;
         /** The machine's own unavailable reason, read to assistive tech as the hint. */
         reason: string;
     }>;
@@ -106,6 +109,11 @@ const REMOVE_KEYS = new Set(['Delete', 'Backspace']);
 /** The chip's pressable host, handed out by the shared pressable for focus and popover anchoring. */
 type ChipControl = Parameters<NonNullable<HappierPressableProps['controlRef']>>[0];
 
+function projectFolderLabel(state: ProjectFolderChipLabel): string {
+    const label = t('newSession.folder.containerProjectFolder');
+    return state.path ? `${label} · ${state.path}` : label;
+}
+
 function resolveChipAccessibilityLabel(state: AgentInputFolderChipState): string {
     switch (state.kind) {
         case 'code':
@@ -126,7 +134,10 @@ function resolveChipAccessibilityLabel(state: AgentInputFolderChipState): string
             return t('newSession.folder.workspaceOnStart');
         case 'machine_required':
             return t('newSession.folder.chooseMachineFirst');
+        case 'project_folder':
+            return t('newSession.folder.a11y.folder', { path: projectFolderLabel(state) });
         case 'machine_unavailable':
+            if (state.label.kind === 'project_folder') return resolveChipAccessibilityLabel(state.label);
             return state.label.kind === 'folder'
                 ? t('newSession.folder.a11y.folder', { path: formatPathRelativeToHome(state.label.path, undefined, {
                     homeLabel: t('workspacePresentation.homeFolder'),
@@ -148,7 +159,7 @@ export const AgentInputFolderChip = React.memo(function AgentInputFolderChip(pro
     const maxWidth = React.useContext(AgentInputChipViewportWidth) ?? '100%';
     const reducedMotion = useReducedMotionPreference();
     const { state, onRemove } = props;
-    const removable = state.kind === 'folder' && typeof onRemove === 'function';
+    const removable = (state.kind === 'folder' || state.kind === 'project_folder') && typeof onRemove === 'function';
     const disabled = state.kind === 'machine_unavailable' || state.kind === 'machine_required';
     // One hover region spans the chip and ×, so moving onto × never hides it.
     const hoverRegion = useRowActionHoverHost();
@@ -228,7 +239,7 @@ export const AgentInputFolderChip = React.memo(function AgentInputFolderChip(pro
     const webStartEllipsis = Platform.OS === 'web' && isPathLabel;
     const foreground = disabled ? theme.colors.text.tertiary : props.tint;
     const glyph = labelState.kind === 'environment' ? 'cloud' : labelState.kind === 'code' ? 'git-branch' : labelState.kind === 'none' || labelState.kind === 'failed' ? 'folder-plus' : 'folder';
-    const labelText = labelState.kind === 'environment' ? resolveChipAccessibilityLabel(labelState) : labelState.kind === 'code' ? labelState.repository : labelState.kind === 'folder'
+    const labelText = labelState.kind === 'environment' ? resolveChipAccessibilityLabel(labelState) : labelState.kind === 'project_folder' ? projectFolderLabel(labelState) : labelState.kind === 'code' ? labelState.repository : labelState.kind === 'folder'
         ? formatPathRelativeToHome(labelState.path, undefined, { homeLabel: t('workspacePresentation.homeFolder') })
         : labelState.kind === 'none' || labelState.kind === 'failed'
             ? t('newSession.folder.addFolder')
@@ -274,7 +285,7 @@ export const AgentInputFolderChip = React.memo(function AgentInputFolderChip(pro
                     {labelText !== null ? (
                         <Text
                             numberOfLines={1}
-                            ellipsizeMode={isPathLabel ? 'head' : 'middle'}
+                            ellipsizeMode={isPathLabel ? 'head' : labelState.kind === 'project_folder' ? 'tail' : 'middle'}
                             style={[
                                 props.textStyle,
                                 SHRINK_STYLE,

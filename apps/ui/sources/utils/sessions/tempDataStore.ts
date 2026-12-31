@@ -1,3 +1,4 @@
+import type { SessionDirectoryIntentV1 } from '@happier-dev/protocol/sessions/creation/sessionDirectoryIntentV1';
 import { randomUUID } from '@/platform/randomUUID';
 import type { AgentId } from '@/agents/catalog/catalog';
 import type { NewSessionCheckoutCreationDraft } from '@/sync/domains/state/newSessionCheckoutDraft';
@@ -55,7 +56,7 @@ export interface NewSessionData {
     directory?: string;
     path?: string;
     /** `managed`: start without a folder (the machine keeps a private one for the session). */
-    directoryKind?: 'managed';
+    directoryKind?: Exclude<SessionDirectoryIntentV1['kind'], 'path'>;
     executionTarget?: SessionAuthoringExecutionTargetV2 | null;
     /** Reviewed local intent returned by the ordinary Machine picker; never an allocation. */
     managedMachineSelection?: ManagedMachineSelectionDraft | null;

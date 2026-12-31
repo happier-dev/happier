@@ -1,4 +1,4 @@
-import { SessionDirectoryPathIntentV1Schema } from '../creation/sessionDirectoryIntentV1.js';
+import { SessionDirectoryIntentKindV1Schema, SessionDirectoryPathIntentV1Schema } from '../creation/sessionDirectoryIntentV1.js';
 import { SessionInitialAccessDraftV1Schema } from '../access/sessionInitialAccessDraftV1.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
@@ -260,10 +260,9 @@ export const SESSION_AUTHORING_FIELD_CATALOG = defineSessionAuthoringFields({
     },
   },
   directoryKind: {
-    // Which `SessionDirectoryIntentV1` kind the new session is authored with. `managed` means no
-    // folder: the target daemon keeps a private one. `directory` above stays the remembered folder,
-    // so choosing a folder again restores it. Absent (every older draft) means `path`.
-    schema: z.optional(z.nullable(z.enum(['path', 'managed']))),
+    // Keep the remembered path independently of the current directory choice.
+    // Older drafts without a kind use the remembered path.
+    schema: z.optional(z.nullable(SessionDirectoryIntentKindV1Schema)),
     description: 'Whether the new session uses the directory above or no folder (a private folder kept by the machine).',
     storageClass: 'template',
     draftStorage: 'sync',

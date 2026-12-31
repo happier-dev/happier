@@ -36,4 +36,13 @@ describe('cloud Code choices', () => {
         expect(onPasteAddress).toHaveBeenCalledOnce();
         expect(onSelectNoFolder).toHaveBeenCalledOnce();
     });
+
+    it('leads a new Dev Container with its project folder, then No folder', () => {
+        const projectFolder = { label: "The container's project folder", onSelect: vi.fn() };
+        const sections = cloudCodePickerSections({ projects: [], githubAccounts: [],
+            labels: { projects: 'Projects', github: 'GitHub', address: 'Paste address', noFolder: 'No folder' },
+            onSelectRepository: vi.fn(), onPasteAddress: vi.fn(), projectFolder, onSelectNoFolder: vi.fn() });
+        expect(sections.map(section => section.kind === 'static' ? section.options.map(option => option.id) : []))
+            .toEqual([['container-project-folder', 'no-folder'], [], ['paste-address']]);
+    });
 });

@@ -9,7 +9,7 @@ import fs from 'fs/promises';
 import axios from 'axios';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 
@@ -23,10 +23,66 @@ import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { ConnectedPurposeCatalogV1Schema } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
-import { accountSettingsParse, createActionExecutor } from '@happier-dev/protocol';
-import { createMachineSessionDirectTargetTransport } from '@/rpc/handlers/sessionServerStartLifecycleAdapter';
+import { accountSettingsParse, createActionExecutor, FeaturesResponseSchema } from '@happier-dev/protocol';
+import { createMachineSessionDirectTargetTransport, createMachineSessionTargetPreparation } from '@/rpc/handlers/sessionServerStartLifecycleAdapter';
+import { deriveManagedDevcontainerChildProjectionV1 } from '@happier-dev/protocol/machines/managed/devcontainerV1';
 import { SessionSpawnNewInputV2Schema, projectSessionSpawnNewActionInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { logger } from '@/ui/logger';
+import { buildCommittedLaunchMetadata } from '@/agent/runtime/createSessionMetadata';
+import { pickDefinedSpawnSessionOptions, SpawnDaemonSessionRequestSchema } from '@/rpc/handlers/spawnSessionOptionsContract';
+import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+
+function readEnrolledDevcontainerMetadata(workspaceFolder: string, reportWorkspace = true) {
+  return () => ({
+    status: 'ready' as const,
+    metadataVersion: 1,
+    metadata: {
+      devcontainerChild: deriveManagedDevcontainerChildProjectionV1({
+        managedMachineId: 'managed-child', controllerMachineId: 'controller', enrolledMachineId: 'fresh-guest',
+        ...(reportWorkspace ? { resource: { devcontainerObservation: {
+          nativeResourceId: 'native-child', user: 'coder', workspaceFolder,
+          storage: { kind: 'child', childPath: workspaceFolder },
+        } } } : {}),
+      }),
+    },
+  });
+}
+
+describe('Dev Container receiving Session directory preparation', () => {
+  it.skipIf(process.platform === 'win32')('uses the enrolled observation for the project folder and preserves private and requester-owned folders', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'happier-devcontainer-directory-'));
+    const workspaceFolder = join(home, 'workspaces', 'acme');
+    const requesterWorkspace = join(home, 'team-member');
+    const readMachineMetadataSnapshot = readEnrolledDevcontainerMetadata(workspaceFolder);
+    const requesterContext = { signal: new AbortController().signal, actingAccountId: 'team-member' };
+    const prepare = createMachineSessionTargetPreparation({ readMachineMetadataSnapshot });
+    const prepareForTeamMember = createMachineSessionTargetPreparation({
+      readMachineMetadataSnapshot,
+      requesterContext,
+      readRequesterWorkspaceScope: async context => context === requesterContext
+        ? { kind: 'available', homeDir: home, workspaceRoot: requesterWorkspace }
+        : { kind: 'unavailable', reason: 'requester_authority_unavailable' },
+    });
+    try {
+      await fs.mkdir(workspaceFolder, { recursive: true });
+      const sessionCreationTag = deriveSessionCreationTagV1({ callerCreationNamespace: 'present-user', creationKey: 'container-target' });
+      const privateTarget = await prepare({ directory: { kind: 'managed' }, sessionCreationTag });
+      expect(privateTarget).toMatchObject({ ok: true, directoryKind: 'managed' });
+      expect(await prepare({ directory: { kind: 'devcontainerWorkspace' }, sessionCreationTag }))
+        .toMatchObject({ ok: true, directoryKind: 'path', directory: workspaceFolder, directoryCreationRequired: false });
+      const fallback = await createMachineSessionTargetPreparation({})({
+        directory: { kind: 'devcontainerWorkspace' }, sessionCreationTag,
+      });
+      expect(fallback).toMatchObject({ ...privateTarget, devcontainerWorkspaceUnavailable: true });
+      const member = await prepareForTeamMember({ directory: { kind: 'devcontainerWorkspace' }, sessionCreationTag });
+      expect(member).toMatchObject({ ok: true, directoryKind: 'managed' });
+      expect(member.ok && dirname(member.directory) === requesterWorkspace).toBe(true);
+      expect(member).not.toHaveProperty('devcontainerWorkspaceUnavailable');
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+});
 
 describe('fresh native Session directory preflight', () => {
   it('resolves the UI default in the selected native home while refusing an explicit inaccessible daemon home', async () => {
@@ -74,6 +130,8 @@ describe('fresh native Session directory preflight', () => {
     const root = await mkdtemp(join(tmpdir(), 'happier-native-spawn-target-'));
     const daemonHome = join(root, 'daemon-home');
     await fs.mkdir(daemonHome);
+    const workspaceFolder = join(root, 'workspaces', 'acme');
+    await fs.mkdir(workspaceFolder, { recursive: true });
     const access = fs.access.bind(fs);
     const checkedPaths: string[] = [];
     const nativeAccess = vi.spyOn(fs, 'access').mockImplementation(async (path, mode) => {
@@ -85,13 +143,34 @@ describe('fresh native Session directory preflight', () => {
     const native = new RpcHandlerManager({ scopePrefix: 'fresh-guest', encryptionMode: 'plain', logger() {} });
     registerSessionCreationTargetPreparationRpc({ rpcHandlerManager: native });
     const launched: string[] = [];
+    let nativeSessionId: string | undefined;
+    let lastDirectoryKind: unknown;
+    let committedMetadata = '';
+    const notices: unknown[] = [];
     const token = `e30.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
     const homeGet = vi.spyOn(axios, 'get').mockImplementation(async url => {
+      const path = new URL(String(url)).pathname;
+      if (nativeSessionId && path === '/v1/account/encryption/currentness') {
+        return { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode: 'plain' }) };
+      }
+      if (nativeSessionId && path === '/v1/account/profile') return { status: 200, data: { id: 'owner' } };
+      if (nativeSessionId && path === `/v2/sessions/${nativeSessionId}`) {
+        const session = createSessionRecordFixture({ id: nativeSessionId, active: true,
+          encryptionMode: 'plain', machineId: 'fresh-guest', dataEncryptionKey: null,
+          metadata: committedMetadata });
+        return { status: 200, data: { session } };
+      }
       throw new Error(`Unexpected Home read: ${new URL(String(url)).pathname}`);
     });
-    const homePost = vi.spyOn(axios, 'post').mockImplementation(async url => {
-      if (new URL(String(url)).pathname === '/v2/sessions/lookup-by-tags')
-        return { status: 200, data: { sessions: [] } };
+    const homePost = vi.spyOn(axios, 'post').mockImplementation(async (url, body: unknown) => {
+      const path = new URL(String(url)).pathname;
+      if (path === '/v2/sessions/lookup-by-tags') return { status: 200, data: { sessions: [] } };
+      if (nativeSessionId && path === `/v2/sessions/${nativeSessionId}/messages`) {
+        notices.push(body);
+        return { status: 200, data: {
+          didWrite: true, message: { id: 'notice', localId: 'notice', seq: 1, createdAt: 1 },
+        } };
+      }
       throw new Error(`Unexpected Home write: ${new URL(String(url)).pathname}`);
     });
     let directoryPreflights = 0;
@@ -136,10 +215,20 @@ describe('fresh native Session directory preflight', () => {
         connectedPurposeCatalog: { status: 'ready', revision: 1, record: { key: 'purposes',
           value: ConnectedPurposeCatalogV1Schema.parse({ v: 1, bindings: [] }) } } } }),
       sessionSpawnDirectTargetTransport: createMachineSessionDirectTargetTransport({ machineId: 'fresh-guest',
-        readMachineMetadataSnapshot: () => ({ status: 'ready', metadataVersion: 1, metadata: {} }),
+        readMachineMetadataSnapshot: () => readEnrolledDevcontainerMetadata(workspaceFolder, process.platform !== 'win32' && !nativeSessionId)(),
         spawnLifecycleHandler: async request => {
-          if (request && typeof request === 'object' && 'directory' in request && typeof request.directory === 'string')
+          if (request && typeof request === 'object' && 'directory' in request && typeof request.directory === 'string') {
             launched.push(request.directory);
+            lastDirectoryKind = 'directoryKind' in request ? request.directoryKind : undefined;
+          }
+          if (nativeSessionId) {
+            const parsed = SpawnDaemonSessionRequestSchema.parse(request);
+            committedMetadata = JSON.stringify(buildCommittedLaunchMetadata({
+              options: pickDefinedSpawnSessionOptions(parsed), directory: parsed.directory,
+            }));
+            return { type: 'success', sessionId: nativeSessionId,
+              sessionCreationOutcome: { disposition: 'created', organizationPlacement: { folderId: null, tagIds: [] } } };
+          }
           return { type: 'error', errorCode: 'spawn_failed', errorMessage: 'OS launch refused' };
         } }),
       machineActionDirectTargetTransport: { machineId: 'fresh-guest', invoke: invokeNative },
@@ -199,6 +288,38 @@ describe('fresh native Session directory preflight', () => {
         { surface: 'cli', authority: 'present_user' });
       expect(directoryPreflights - beforeReplay).toBe(1);
       expect(launched).toEqual([root, root, join(root, 'approved-child')]);
+
+      // The observed path belongs to the container's POSIX filesystem.
+      if (process.platform === 'win32') return;
+      const beforeContainerExecution = directoryPreflights;
+      const containerStart = await executor.execute('session.spawn_new', projectSessionSpawnNewActionInputV2({
+        ...request, creationKey: 'devcontainer-project-start', directory: { kind: 'devcontainerWorkspace' },
+      }), { surface: 'cli', authority: 'present_user' });
+      expect(directoryPreflights).toBe(beforeContainerExecution);
+      expect(launched.at(-1), JSON.stringify(containerStart)).toBe(workspaceFolder);
+
+      const accountFetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async url => {
+        if (String(url).endsWith('/v1/account/profile')) return Response.json({ id: 'owner' });
+        if (String(url).endsWith('/v1/features')) return Response.json(FeaturesResponseSchema.parse({
+          features: {}, capabilities: { serverIdentity: { serverIdentityId: 'fresh-home' },
+            encryption: { storagePolicy: 'optional', allowAccountOptOut: true, defaultAccountMode: 'plain' } },
+        }));
+        throw new Error(`Unexpected Home fetch: ${String(url)}`);
+      });
+      try {
+        nativeSessionId = 'cdevcontainerprivatefolder01';
+        const fallback = await executor.execute('session.spawn_new', projectSessionSpawnNewActionInputV2({
+          ...request, creationKey: 'container-private-start', directory: { kind: 'devcontainerWorkspace' },
+        }), { surface: 'cli', authority: 'present_user' });
+        expect(fallback).toMatchObject({ ok: true, result: { type: 'success', sessionId: nativeSessionId } });
+        expect(lastDirectoryKind).toBe('managed');
+        expect(launched.at(-1)).not.toBe(workspaceFolder);
+        expect(notices).toMatchObject([{ messageRole: 'event', content: { t: 'plain', v: {
+          content: { type: 'event', data: { type: 'message', message: expect.stringContaining('private folder') } },
+        } } }]);
+      } finally {
+        accountFetch.mockRestore();
+      }
     } finally {
       homeGet.mockRestore(); homePost.mockRestore(); homeRequest.mockRestore(); homeRpc.mockRestore(); ordinaryHomeRpc.mockRestore();
       nativeAccess.mockRestore(); vi.unstubAllEnvs(); await rm(root, { recursive: true, force: true });

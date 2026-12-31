@@ -8097,6 +8097,7 @@ const de: FolderlessSessionTranslations = {
         chooseMachineFirst: 'Wähle zuerst einen Rechner',
         addFolder: 'Ordner hinzufügen',
         noFolder: 'Kein Ordner',
+        containerProjectFolder: 'Projektordner des Containers',
         noFolderDescription: 'Happier legt für diesen Chat einen privaten Ordner an',
         removeFolder: 'Ordner entfernen',
         a11y: {

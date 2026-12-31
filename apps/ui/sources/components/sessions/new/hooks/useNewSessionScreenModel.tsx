@@ -57,6 +57,7 @@ import type { Machine } from '@/sync/domains/state/storageTypes';
 import { readPresentedMachineIsolationPolicy } from '@/sync/domains/machines/machineIsolationPolicy';
 import { useMachineIsolationProposedOutcome } from '@/hooks/machine/useMachineIsolationPolicy';
 import { canManageMachine } from '@/sync/domains/machines/canManageMachine';
+import { readDevcontainerWorkspaceFolderV1 } from '@happier-dev/protocol/machines/managed/devcontainerV1';
 import React from 'react';
 import { readLastNewSessionAgentPickerView, rememberLastNewSessionAgentPickerView } from '@/sync/domains/state/newSessionTargetUiState';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
@@ -1443,10 +1444,12 @@ export function useNewSessionScreenModel(input?: Readonly<{
         || areServerProfileIdentifiersEquivalent(persistedDraft.targetServerId, targetServerId);
     const normalizedDirectoryKindParam = normalizeOptionalParam(directoryKindParam);
     const requestedDirectoryKind = normalizedDirectoryKindParam === 'managed' || normalizedDirectoryKindParam === 'path'
+        || normalizedDirectoryKindParam === 'devcontainerWorkspace'
         ? normalizedDirectoryKindParam : null;
     const effectivePathParam = React.useMemo(() => {
         // A no-folder seed (new session here / fork from a no-folder session) carries no folder.
-        if (requestedDirectoryKind === 'managed' || (requestedDirectoryKind !== 'path' && hydratedTempAuthoringDraft?.directoryKind === 'managed')) return null;
+        const seedKind = requestedDirectoryKind ?? hydratedTempAuthoringDraft?.directoryKind;
+        if (seedKind && seedKind !== 'path') return null;
         const normalizedDirectoryParam = normalizeOptionalParam(directoryParam);
         const directory = readWorkspacePathSpellingV1(normalizedDirectoryParam);
         if (directory) return directory;
@@ -1499,6 +1502,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         rememberedPath,
         directoryKind: chosenDirectoryKind,
         authoredDirectoryIntent,
+        offersDevcontainerWorkspace,
         directoryIntentFixed,
         directoryStartSource,
         setDirectoryIntent,
@@ -2059,12 +2063,13 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const agentPolicyType = staticAgentId ?? selectedUiAgentType;
     const agentLabel = selectedBackendEntry?.title ?? formatAgentLikeIdForDisplay(selectedUiAgentType);
 
-    const inheritsPresetDirectory = !cloudSelected && !authoredDirectoryIntent && previewStart?.ok === true
-        && previewStart.fields.directory?.kind === 'managed';
+    const presetDirectoryKind = previewStart?.ok ? previewStart.fields.directory?.kind : undefined;
+    const inheritsPresetDirectory = !cloudSelected && !authoredDirectoryIntent
+        && Boolean(presetDirectoryKind && presetDirectoryKind !== 'path');
     // The folder this composer starts in. Everything below reads these two; only the saved draft keeps what was chosen
     // before the Preset took the folder away.
-    const directoryKind = inheritsPresetDirectory ? 'managed' : chosenDirectoryKind;
-    const selectedPath = directoryKind === 'managed' ? '' : chosenPath;
+    const directoryKind = inheritsPresetDirectory ? presetDirectoryKind ?? chosenDirectoryKind : chosenDirectoryKind;
+    const selectedPath = directoryKind === 'path' ? chosenPath : '';
     const launchDirectoryKind = cloudSelected ? cloudUsesCheckout ? 'path' : 'managed' : directoryKind;
     const setSelectedProfileId = React.useCallback<React.Dispatch<React.SetStateAction<string | null>>>((next) => {
         setStartAsEdit({ key: approvalProfileDraftKey, choice: undefined });
@@ -3951,8 +3956,9 @@ export function useNewSessionScreenModel(input?: Readonly<{
             if (applied) announceAccessibilityMessage(t('newSession.folder.a11y.removed'));
         });
     }, [draftActions.setDirectory]);
-    // No folder is a machine target's choice; a Temporary computer's endpoint chooses its folder.
-    const offersNoFolder = executionTarget?.kind === 'machine' && !directoryIntentFixed;
+    // A Temporary computer's endpoint chooses its folder.
+    const offersNoFolder = (executionTarget?.kind === 'machine' || offersDevcontainerWorkspace) && !directoryIntentFixed;
+    const devcontainerWorkspaceFolder = readDevcontainerWorkspaceFolderV1(selectedMachine?.metadata?.devcontainerChild);
     // The work this draft starts, for the isolation owner: the picker rows and the outcome line read the same kind.
     const isBotDraft = Boolean(effectiveCurrentAuthoringDraft.initialSessionFacts?.bot);
     const isolationWorkKind = resolveSessionSpawnIsolationWorkKind({ bot: isBotDraft });
@@ -4050,7 +4056,16 @@ export function useNewSessionScreenModel(input?: Readonly<{
                     ...(projectFilesPlacement.projectFilesOverride.gitHubApp ? { gitHubApp: projectFilesPlacement.projectFilesOverride.gitHubApp } : {}) } : null,
             selectedFolder: projectFilesPlacement.sessionPlacement?.kind !== 'in_place'
                 ? projectFilesPlacement.sessionPlacement?.projectFilesSource ?? null : null,
-            noFolderSelected: projectFilesPlacement.projectFilesOverride?.kind === 'none',
+            noFolderSelected: offersDevcontainerWorkspace
+                ? launchDirectoryKind === 'managed' : projectFilesPlacement.projectFilesOverride?.kind === 'none',
+            projectFolderOption: offersDevcontainerWorkspace && !directoryIntentFixed ? {
+                selected: launchDirectoryKind === 'devcontainerWorkspace',
+                onSelect: () => {
+                    // The project's container folder uses the container's own files.
+                    projectFilesPlacement.selectCloudNoFolder();
+                    void draftActions.setDirectory({ kind: 'devcontainerWorkspace' });
+                },
+            } : undefined,
             onSelectRepository: choice => {
                 if (choice.branch) projectFilesPlacement.selectCloudRepository({ source: choice.source, branch: choice.branch,
                     ...(choice.gitAccount ? { gitAccount: choice.gitAccount } : {}),
@@ -5572,7 +5587,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
                 || botCanPrepareFirstTurn && (launchDirectoryKind === 'managed' || Boolean(selectedPath.trim())),
             hasTarget: Boolean(selectedMachineId || managedMachineSelection),
             hasMachine,
-            needsFolder: launchDirectoryKind !== 'managed' && !selectedPath.trim(),
+            needsFolder: launchDirectoryKind === 'path' && !selectedPath.trim(),
             newComputer: managedMachineSelection !== null,
             machineMissing: selectedMachineMissing,
             placedPresetReason: managedPlacementPreset && !managedMachineSelection
@@ -5805,6 +5820,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
                 ? cloudCode.selectedFolder.directory : cloudCode.selectedFolder.workspace.rootPath : undefined,
         } : undefined,
         directoryKind: launchDirectoryKind,
+        devcontainerWorkspaceFolder,
         selectedPath,
         lastKnownPath: rememberedPath || displayedMachineHomeDir,
         machineHomeDir: displayedMachineHomeDir,
@@ -5812,7 +5828,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         machineUnavailableReason,
         directoryReadFailure: !managedWake && ownIsolation.failed ? t('newSession.requesterFoldersFailed') : null,
         launchPreparable: ownIsolation.launchPreparable,
-    }), [cloudCode, cloudUsesCheckout, cloudUsesManagedDirectory, launchDirectoryKind, displayedMachineHomeDir, machineUnavailableReason, managedWake, ownIsolation.failed, ownIsolation.launchPreparable, rememberedPath, resolvedCloudEnvironmentId, selectedMachineId, selectedPath]);
+    }), [cloudCode, cloudUsesCheckout, cloudUsesManagedDirectory, devcontainerWorkspaceFolder, launchDirectoryKind, displayedMachineHomeDir, machineUnavailableReason, managedWake, ownIsolation.failed, ownIsolation.launchPreparable, rememberedPath, resolvedCloudEnvironmentId, selectedMachineId, selectedPath]);
     const removeFolder = offersNoFolder && !cloudSelected ? selectNoFolder : undefined;
 
     // Auto-persist watches the composer text out of render: a keystroke re-arms the debounce
@@ -6117,7 +6133,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
             approvalProfileId,
             capabilitySelection: capabilitySelection ?? undefined,
             executionTarget: placementForPersistence.executionTarget,
-            directoryKind: authoredDirectoryIntent?.kind === 'managed' ? 'managed' as const : undefined,
+            directoryKind: authoredDirectoryIntent?.kind !== 'path' ? authoredDirectoryIntent?.kind : undefined,
             selectedPath: authoredDirectoryIntent?.kind === 'path' ? authoredDirectoryIntent.path : null,
             // Where each session runs is no edit, unless the Preset names its Machine and the place was changed here,
             // not brought along by the Project it opened from.

@@ -3,6 +3,8 @@ import { buildBackendTargetKeyV2 } from '../../backends/targets/backendTargetRef
 import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '../../profiles/v2/schema.js';
 import { projectSessionSpawnStartV1 } from './projectSessionSpawnStartV1.js';
 import { readSessionStartCheckoutChoiceV1 } from './resolveSessionStartV1.js';
+import { ManagedAcquireAgentStartV1Schema, projectManagedAgentStartActionInputV1 } from '../../machines/managed/agentStartV1.js';
+import { SessionCreationTargetPreparationRequestV1Schema, needsSessionCreationDirectoryApprovalPreflightV1 } from './sessionCreationTargetPreparationV1.js';
 import { admitSessionSpawnNewActionInputV2 } from './sessionSpawnNewInputV2.js';
 
 const target = { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } as const;
@@ -53,5 +55,23 @@ describe('the worktree of a new Session', () => {
     expect(start({ ...folder, directory: { kind: 'managed' } }, documents).checkoutCreationDraft).toBeUndefined();
     expect(start({ ...folder, sourceContext: { v: 1, kind: 'session_replay', sourceSessionId: 'other', forkPoint: { type: 'latest' } } }, documents)
       .checkoutCreationDraft).toBeUndefined();
+  });
+});
+
+describe('a Start that uses the Dev Container project folder', () => {
+  it('carries the choice from the controller to the receiving preparation without a concrete path or checkout', () => {
+    const acquired = ManagedAcquireAgentStartV1Schema.parse({
+      agentTarget: target, directory: { kind: 'devcontainerWorkspace' },
+    });
+    const input = admitSessionSpawnNewActionInputV2(projectManagedAgentStartActionInputV1(acquired, {
+      executionTarget: folder.executionTarget,
+      managedCreation: { homeId: 'home', managedId: 'container', controller: { machineId: 'controller', installationId: 'controller-installation' } },
+    }));
+    expect(input.directory).toEqual({ kind: 'devcontainerWorkspace' });
+    expect(needsSessionCreationDirectoryApprovalPreflightV1(input)).toBe(false);
+    expect(SessionCreationTargetPreparationRequestV1Schema.safeParse({ directory: input.directory }).success).toBe(true);
+    expect(SessionCreationTargetPreparationRequestV1Schema.safeParse({
+      directory: input.directory, checkoutCreationDraft: { kind: 'git_worktree', displayName: 'mine', baseRef: 'main', branchMode: 'new' },
+    }).success).toBe(false);
   });
 });

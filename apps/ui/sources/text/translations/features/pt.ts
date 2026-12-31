@@ -8082,6 +8082,7 @@ const pt: FolderlessSessionTranslations = {
         chooseMachineFirst: 'Escolha uma máquina primeiro',
         addFolder: 'Adicionar pasta',
         noFolder: 'Sem pasta',
+        containerProjectFolder: 'Pasta de projeto do contentor',
         noFolderDescription: 'O Happier mantém uma pasta privada para este chat',
         removeFolder: 'Remover pasta',
         a11y: {

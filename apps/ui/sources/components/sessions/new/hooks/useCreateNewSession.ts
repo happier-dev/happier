@@ -1,3 +1,4 @@
+import type { SessionDirectoryIntentV1 } from '@happier-dev/protocol/sessions/creation/sessionDirectoryIntentV1';
 import type { PrepareManagedMachinePresetForFirstStart } from './newSessionScreenModelTypes';
 import { readWorkspacePathSpellingV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { SCM_OPERATION_ERROR_CODES } from '@happier-dev/protocol/scm/operationError';
@@ -601,7 +602,7 @@ export function useCreateNewSession(params: Readonly<{
     /** The authored folder; with `directoryKind: 'managed'` it is only remembered, never launched in. */
     selectedPath: string;
     /** `managed`: no folder; the target machine keeps a private one for the session. */
-    directoryKind?: 'path' | 'managed';
+    directoryKind?: SessionDirectoryIntentV1['kind'];
     inheritsPresetDirectory?: boolean;
     permissionModeExplicit?: boolean;
     modelSelectionForPersistence?: SessionAuthoringDraft['modelSelection'];
@@ -2030,7 +2031,7 @@ export function useCreateNewSession(params: Readonly<{
             Modal.alert(t('common.error'), t('files.transfers.uploadUnavailable'));
             return;
         }
-        const launchesWithoutFolder = Boolean(homeCloudDraft) || current.directoryKind === 'managed';
+        const launchesWithoutFolder = Boolean(homeCloudDraft) || (current.directoryKind ?? 'path') !== 'path';
         const requestedPath = typeof current.getRequestedPath === 'function' && !launchesWithoutFolder
             ? current.getRequestedPath()
             : current.selectedPath;

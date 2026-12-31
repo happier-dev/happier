@@ -216,7 +216,7 @@ export function readNewSessionDraftProjectionFromRepository(input: Readonly<{
             : {}),
         selectedMachineId: executionTarget?.kind === 'machine' ? executionTarget.target.machineId : null,
         selectedPath: authoring.directory ?? null,
-        ...(authoring.directoryKind === 'managed' ? { directoryKind: 'managed' as const } : {}),
+        ...(authoring.directoryKind && authoring.directoryKind !== 'path' ? { directoryKind: authoring.directoryKind } : {}),
         targetServerId: executionTarget?.kind === 'machine' ? executionTarget.target.serverId : executionTarget?.serverId ?? managedTargetServerId,
         executionTarget,
         ...(localState?.placementExplicit === true ? { placementExplicit: true } : {}),

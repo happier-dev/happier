@@ -1,3 +1,4 @@
+import type { SessionDirectoryIntentV1 } from '@happier-dev/protocol/sessions/creation/sessionDirectoryIntentV1';
 import { AuthoredAgentChoiceV1Schema, type AuthoredAgentChoiceV1 } from '@happier-dev/protocol/sessions/authoring/authoredAgentChoiceV1';
 import type { SessionInitialAccessDraftV1} from '@happier-dev/protocol/sessions/access/sessionInitialAccessDraftV1';
 import type { SessionSpaceMembershipTargetV1 } from '@happier-dev/protocol/actions';
@@ -213,7 +214,7 @@ export interface NewSessionDraft {
     selectedMachineId: string | null;
     selectedPath: string | null;
     /** `managed`: the draft has no folder (the machine keeps a private one); `selectedPath` is the remembered folder. */
-    directoryKind?: 'managed';
+    directoryKind?: Exclude<SessionDirectoryIntentV1['kind'], 'path'>;
     targetServerId?: string | null;
     /** Unresolved placement choices seeded by a host, owned by this draft. */
     placementCandidates?: readonly PluginUiSessionPlacementCandidateV1[];
@@ -651,7 +652,8 @@ export function loadNewSessionDraft(scope?: ServerAccountScope | null): NewSessi
         const launchUserAttemptId = parseDraftTrimmedString((parsed as any).launchUserAttemptId);
         const selectedMachineId = typeof parsed.selectedMachineId === 'string' ? parsed.selectedMachineId : null;
         const selectedPath = typeof parsed.selectedPath === 'string' ? parsed.selectedPath : null;
-        const directoryKind = (parsed as Record<string, unknown>).directoryKind === 'managed' ? 'managed' as const : null;
+        const storedDirectoryKind: unknown = (parsed as Record<string, unknown>).directoryKind;
+        const directoryKind = storedDirectoryKind === 'managed' || storedDirectoryKind === 'devcontainerWorkspace' ? storedDirectoryKind : null;
         const targetServerId = parseDraftTrimmedString((parsed as any).targetServerId);
         const rawExecutionTarget: unknown = parsed.executionTarget;
         const parsedExecutionTarget = createStoredReadSchema(NewSessionDraftExecutionTargetSchema).safeParse(

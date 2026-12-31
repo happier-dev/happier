@@ -8088,6 +8088,7 @@ const ca: FolderlessSessionTranslations = {
         chooseMachineFirst: 'Tria primer una màquina',
         addFolder: 'Afegeix una carpeta',
         noFolder: 'Sense carpeta',
+        containerProjectFolder: 'Carpeta de projecte del contenidor',
         noFolderDescription: 'El Happier manté una carpeta privada per a aquest xat',
         removeFolder: 'Treu la carpeta',
         a11y: {

@@ -8045,6 +8045,7 @@ const ja: FolderlessSessionTranslations = {
         chooseMachineFirst: '先にマシンを選んでください',
         addFolder: 'フォルダを追加',
         noFolder: 'フォルダなし',
+        containerProjectFolder: 'コンテナーのプロジェクトフォルダ',
         noFolderDescription: 'Happier がこのチャット専用のフォルダを用意します',
         removeFolder: 'フォルダを外す',
         a11y: {

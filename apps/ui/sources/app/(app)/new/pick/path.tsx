@@ -132,7 +132,7 @@ export default React.memo(function PathPickerScreen() {
     });
 
 
-    const handleSelectDirectory = useEventCallback((intent: SessionDirectoryIntentV1) => {
+    const handleSelectDirectory = useEventCallback((intent: Extract<SessionDirectoryIntentV1, { kind: 'path' | 'managed' }>) => {
         const directoryParams = {
             directoryKind: intent.kind,
             directory: intent.kind === 'path' ? intent.path : undefined,

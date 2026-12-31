@@ -76,6 +76,8 @@ export const SessionCreationTargetPreparationResultV1Schema = lazyZodSchema(() =
     ok: z.literal(true),
     directory: SessionDirectoryPathIntentV1Schema,
     directoryKind: z.enum(['path', 'managed']),
+    /** The requested container project folder was unavailable and preparation used a private folder. */
+    devcontainerWorkspaceUnavailable: z.optional(z.literal(true)),
     /** Whether this direct target requires user authorization before mkdir. */
     directoryCreationRequired: z.boolean(),
     checkout: z.nullable(SessionCreationPreparedCheckoutV1Schema),

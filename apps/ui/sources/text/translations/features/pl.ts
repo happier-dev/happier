@@ -8112,6 +8112,7 @@ const pl: FolderlessSessionTranslations = {
         chooseMachineFirst: 'Najpierw wybierz maszynę',
         addFolder: 'Dodaj folder',
         noFolder: 'Bez folderu',
+        containerProjectFolder: 'Folder projektu w kontenerze',
         noFolderDescription: 'Happier prowadzi prywatny folder dla tego czatu',
         removeFolder: 'Usuń folder',
         a11y: {

@@ -71,7 +71,7 @@ export function projectPresetEditorSetup(draft: Readonly<Partial<Pick<NewSession
     };
     return projectLaunchProfileAuthoringPreferencesV1({
         executionTarget: draft.executionTarget,
-        directoryIntent: draft.directoryKind === 'managed' ? { kind: 'managed' }
+        directoryIntent: draft.directoryKind ? { kind: draft.directoryKind }
             : draft.selectedPath ? { kind: 'path', path: draft.selectedPath } : undefined,
         checkoutCreationDraft: draft.checkoutCreationDraft,
         managedCreationSelection: draft.managedMachineSelection?.selection ?? draft.managedMachineAcquisition?.selection,

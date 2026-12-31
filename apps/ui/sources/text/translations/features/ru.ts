@@ -8120,6 +8120,7 @@ const ru: FolderlessSessionTranslations = {
         chooseMachineFirst: 'Сначала выберите машину',
         addFolder: 'Добавить папку',
         noFolder: 'Без папки',
+        containerProjectFolder: 'Папка проекта в контейнере',
         noFolderDescription: 'Happier ведёт для этого чата отдельную папку',
         removeFolder: 'Убрать папку',
         a11y: {

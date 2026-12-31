@@ -1,3 +1,5 @@
+import { readDevcontainerWorkspaceFolderV1 } from '@happier-dev/protocol/machines/managed/devcontainerV1';
+
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import {
     readMachineAgentIsolationPolicyV1,
@@ -66,6 +68,6 @@ export function resolveDefaultDirectoryForMachine(input: Readonly<{
     if (hasUnresolvedRequesterDirectories({ machine, ownStatus: input.ownStatus })) return '';
     const recent = input.recentPaths.find((path) => typeof path === 'string' && path.trim().length > 0);
     if (recent !== undefined) return recent;
-    return machine?.metadata?.devcontainerChild?.observation.workspaceFolder
+    return readDevcontainerWorkspaceFolderV1(machine?.metadata?.devcontainerChild)
         ?? (machine?.metadata?.homeDir ? '~' : '');
 }

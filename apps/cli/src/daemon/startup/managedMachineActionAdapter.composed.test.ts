@@ -2908,12 +2908,15 @@ describe('daemon managed Machine Action factory', () => {
         }
     });
 
-    it.each(['success', 'success-update-pending', 'success-update-failed', 'error', 'not-ready', 'cancel'] as const)('retains a pending guest start and observes %s on the same parent request without buying again', async settlement => {
+    it.each(['success', 'success-update-pending', 'success-update-failed', 'success-devcontainer-project-folder', 'error', 'not-ready', 'cancel'] as const)('retains a pending guest start and observes %s on the same parent request without buying again', async settlement => {
         vi.mocked(globalThis.fetch).mockImplementation(async () => Response.json(FeaturesResponseSchema.parse({ features: {},
             capabilities: { serverIdentity: { serverIdentityId: 'srv_home' },
                 guestCli: { source: 'public-release', line: '0.3', channel: 'publicdev' } } })));
         const updateNotice = settlement === 'success-update-pending' ? { agentId: 'coding', status: 'pending' as const }
             : settlement === 'success-update-failed' ? { agentId: 'coding', status: 'failed' as const } : undefined;
+        const directory = settlement === 'success-devcontainer-project-folder'
+            ? { kind: 'devcontainerWorkspace' as const }
+            : { kind: 'managed' as const };
         const selection = { kind: 'one-off' as const, homeId: 'srv_home', controller: { machineId: 'controller', installationId: 'installation' },
             launch: { provider: { pluginId: 'acme.compute', localId: 'vm' }, schemaVersion: 1, name: 'guest', choices: {} },
             retention: { kind: 'until-delete' as const }, wakeOnAcceptedMessage: false };
@@ -2935,6 +2938,7 @@ describe('daemon managed Machine Action factory', () => {
         const spawn = createActionExecutor({ ...createUnavailableActionTransportDeps(),
             sessionSpawnNew: async (input: Parameters<NonNullable<ActionExecutorDeps['sessionSpawnNew']>>[0]) => {
             expect(input.executionTarget).toEqual({ serverId: configuration.activeServerId, machineId: 'actual-guest' });
+            expect(input.directory).toEqual(directory);
             nativeModes.push(input.resumeActionRequest);
             if (!input.resumeActionRequest) return { type: 'pending' as const, retryWithSameCreationKey: true as const, outcome: 'unknown' as const };
             if (settlement === 'error') return { type: 'error' as const, code: 'agent_cli_missing' as const, retryable: false, agentId: 'coding' };
@@ -2950,7 +2954,7 @@ describe('daemon managed Machine Action factory', () => {
         }));
         const parent = createHostActionOperationRuntime({ machineId: 'controller', resolveAccountId: async () => 'account',
             generateOperationId: () => 'actual-parent-operation' });
-        const input = { enrollmentIdentity, selection, agentStart: { directory: { kind: 'managed' as const },
+        const input = { enrollmentIdentity, selection, agentStart: { directory,
             agentTarget: { kind: 'agent' as const, identity: { pluginId: 'acme.agent', localId: 'coding' } } } };
         const invoke = async () => {
             let finished!: () => void;

@@ -2,6 +2,8 @@ import { createHash, randomUUID } from 'node:crypto';
 
 import { readActionFailureCauseV1, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createRpcCallError } from '@happier-dev/protocol/rpcErrors';
+import { DevcontainerChildProjectionV1Schema, readDevcontainerWorkspaceFolderV1 } from '@happier-dev/protocol/machines/managed/devcontainerV1';
+import type { MachineMetadataFieldReadV1 } from '@happier-dev/protocol/machines/machineMetadataFieldV1';
 import type { ScmBackendRegistry } from '@/scm/registry';
 import { SCM_OPERATION_ERROR_CODES } from '@happier-dev/protocol/scm/operationError';
 import { SessionCreationTargetPreparationRequestV1Schema, SessionCreationTargetPreparationResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationTargetPreparationV1';
@@ -73,6 +75,8 @@ export async function prepareSessionCreationTarget(input: Readonly<{
   activeServerDir?: string;
   /** Already admitted requester placement; predicting a path does not materialize it. */
   managedWorkspaceRoot?: string;
+  /** Snapshot of the enrolled Machine receiving the preparation. */
+  readMachineMetadataSnapshot?: () => MachineMetadataFieldReadV1;
   signal?: AbortSignal;
   /** Test seam; production always delegates through the canonical SCM owner. */
   createCheckout?: CreateSessionCheckout;
@@ -82,18 +86,34 @@ export async function prepareSessionCreationTarget(input: Readonly<{
   onDirectoryPreflightRefused?: (diagnostic: DirectoryPreflightRefusal) => void;
 }>): Promise<SessionCreationTargetPreparationResultV1> {
   const request = SessionCreationTargetPreparationRequestV1Schema.parse(input.request);
+  let preparedDirectoryIntent = request.directory;
+  let devcontainerWorkspaceUnavailable = false;
+  if (preparedDirectoryIntent.kind === 'devcontainerWorkspace') {
+    // A requester's private workspace takes precedence over the container owner's folder.
+    const snapshot = input.managedWorkspaceRoot ? undefined : input.readMachineMetadataSnapshot?.();
+    const child = snapshot?.status === 'ready'
+      ? DevcontainerChildProjectionV1Schema.safeParse(snapshot.metadata.devcontainerChild)
+      : undefined;
+    const workspaceFolder = readDevcontainerWorkspaceFolderV1(child?.data);
+    if (workspaceFolder) {
+      preparedDirectoryIntent = { kind: 'path', path: workspaceFolder };
+    } else {
+      preparedDirectoryIntent = { kind: 'managed' };
+      devcontainerWorkspaceUnavailable = !input.managedWorkspaceRoot;
+    }
+  }
   const invalidDirectory = (branch: DirectoryPreflightRefusal['branch'], directory?: string) => {
     try {
       (input.onDirectoryPreflightRefused ?? recordDirectoryPreflightRefusal)({
-        branch, directoryKind: request.directory.kind,
-        ...(request.directory.kind === 'path' ? { requestedDirectory: request.directory.path } : {}),
+        branch, directoryKind: preparedDirectoryIntent.kind,
+        ...(preparedDirectoryIntent.kind === 'path' ? { requestedDirectory: preparedDirectoryIntent.path } : {}),
         ...(directory ? { directory } : {}),
         ...(process.geteuid ? { effectiveUid: process.geteuid() } : {}),
       });
     } catch { /* File diagnostics never replace the original refusal. */ }
     return { ok: false as const, code: 'invalid_directory' as const };
   };
-  if (request.directory.kind === 'managed') {
+  if (preparedDirectoryIntent.kind === 'managed') {
     if (!request.sessionCreationTag) return invalidDirectory('managed_tag');
     const target = input.managedWorkspaceRoot
       ? predictManagedSessionCreationDirectory({ root: input.managedWorkspaceRoot,
@@ -103,9 +123,10 @@ export async function prepareSessionCreationTarget(input: Readonly<{
       });
     return SessionCreationTargetPreparationResultV1Schema.parse({
       ok: true, directory: target.directory, directoryKind: 'managed', directoryCreationRequired: false, checkout: null,
+      ...(devcontainerWorkspaceUnavailable ? { devcontainerWorkspaceUnavailable: true } : {}),
     });
   }
-  const canonicalSource = resolveCanonicalAbsolutePath(request.directory.path, {
+  const canonicalSource = resolveCanonicalAbsolutePath(preparedDirectoryIntent.path, {
     env: input.env,
     platform: input.platform,
   });

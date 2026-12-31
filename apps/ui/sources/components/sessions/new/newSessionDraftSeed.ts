@@ -271,7 +271,7 @@ export function applyNewSessionDraftSeedV1(input: Readonly<{
             }),
         ...(inPlaceWorkspace ? { sessionPlacement: { kind: 'in_place' as const, workspace: inPlaceWorkspace } } : {}),
         ...(directory === undefined ? {} : { selectedPath: directory }),
-        ...(input.seed.directoryIntent?.kind === 'managed' ? { directoryKind: 'managed' as const }
+        ...(input.seed.directoryIntent && input.seed.directoryIntent.kind !== 'path' ? { directoryKind: input.seed.directoryIntent.kind }
             : directory === undefined ? {} : { directoryKind: undefined }),
         ...(input.seed.projectQuery === undefined
             ? {}
