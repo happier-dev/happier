@@ -43,6 +43,6 @@ export function useFormerTaskSessions({ taskRef, linkedSessionIds = NONE, claimS
         return () => request.abort();
     }, [known, target, wanted]);
     if (!known) return NONE;
-    const former = new Set(matchTodoFormerWorkerSessionsV1({ formerWorkers: read.workers }, others));
+    const former = new Set(matchTodoFormerWorkerSessionsV1({ formerWorkers: [...read.workers] }, others));
     return others.filter(id => former.has(id));
 }
