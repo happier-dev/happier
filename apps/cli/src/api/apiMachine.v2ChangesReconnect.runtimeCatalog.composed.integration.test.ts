@@ -3031,7 +3031,7 @@ describe('ApiMachineClient /v2/changes reconnect', () => {
             if (url.includes('/v1/account/profile')) return { status: 200, data: projection };
             if (url.includes('/v4/connect/qualified/group?')) {
                 const group = await getConnectedServiceAuthGroup();
-                if (!group) return { status: 404, data: {} };
+                if (!group) return { status: 404, data: { error: 'connect_group_not_found' } };
                 return { status: 200, data: QualifiedConnectedAccountGroupResponseV4Schema.parse({ group: {
                     v: 1, ref: { service: BUNDLED_LEGACY_CONNECTED_ACCOUNT_COMPATIBILITY_BY_SERVICE_ID['claude-subscription'].service,
                         groupId: group.groupId }, incarnation: 'fixture-shared', displayName: 'Shared Claude', policy: {},
