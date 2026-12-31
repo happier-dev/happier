@@ -109,13 +109,16 @@ describe('a suite of tests on its Run page', () => {
 
     it.each([
         ['some failed', ['passed', 'failed', 'not_set_up'], true],
+        ['all chosen ones failed, while Run workflow again repeats the whole suite', ['failed', 'failed', 'not_chosen'], true],
         ['all failed, which Run workflow again repeats', ['failed', 'not_set_up'], false],
         ['none failed', ['passed', 'passed'], false],
     ] as const)('offers a Run of only the failed tests beside the whole suite: %s', async (_name, outcomes, offered) => {
         const onRunFailedTests = vi.fn();
         const failed = outcomes.some(outcome => outcome !== 'passed');
+        const chosen = outcomes.flatMap((outcome, index) => outcome === 'not_chosen' ? [] : [{ blockId: `t${index}` }]);
         const screen = await renderSuite(createWorkflowSuiteRunFixture({ state: failed ? 'failed' : 'succeeded',
             ...(failed ? { errorCode: 'workflow_tests_failed' as const } : {}),
+            ...(chosen.length === outcomes.length ? {} : { selection: { request: { kind: 'exact', tests: chosen }, testBlockIds: outcomes.map((_, index) => `t${index}`), tests: chosen } }),
             tests: outcomes.map((outcome, index) => ({ id: `t${index}`, name: `Test ${index}`, outcome })) }), { onRunAgain: () => {}, onRunFailedTests });
         expect(screen.findHostByTestId('workflow-run-run-again')).not.toBeNull();
         expect(screen.findHostByTestId('workflow-run-run-failed-tests') !== null).toBe(offered);

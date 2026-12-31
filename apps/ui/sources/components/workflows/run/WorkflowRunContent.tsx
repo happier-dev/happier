@@ -1131,9 +1131,10 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
     const onResume = outcomeUndecided ? undefined : props.onResume;
     const onRunAgain = outcomeUndecided ? undefined : props.onRunAgain;
     const onAnotherRound = outcomeUndecided ? undefined : props.onAnotherRound;
-    // Where every test failed, Run workflow again already asks for exactly these.
+    // Where every test of the suite failed, Run workflow again already asks for exactly these. After a Run of
+    // some tests it asks for the whole suite, so the ones left out count here.
     const failedTests = suiteCounts.failed + suiteCounts.not_set_up;
-    const onRunFailedTests = runEnded && suiteCounts.known && failedTests > 0 && failedTests < suiteCounts.total && onRunAgain !== undefined
+    const onRunFailedTests = runEnded && suiteCounts.known && failedTests > 0 && failedTests < suiteTests.length && onRunAgain !== undefined
         ? props.onRunFailedTests : undefined;
 
 
