@@ -314,6 +314,7 @@ export type PluginUiPrivateTargetedSurfacePresentation = Readonly<{
 type PluginUiPrivateBrandPresentationInput = Omit<InstalledPluginBrandPresentationInput, 'installedPackage'>;
 
 export type PluginDestinationRowInput = NavigationListDestination & Readonly<{
+    title?: string;
     children: React.ReactNode;
     renderWithSecondaryActions?(actions: Readonly<{
         secondaryActions: NonNullable<ItemProps['secondaryActions']>;

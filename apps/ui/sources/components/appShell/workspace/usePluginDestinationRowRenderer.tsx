@@ -8,9 +8,9 @@ type DestinationRowInput = import('@/components/plugins/surfaces/pluginUiPrivate
 
 function renderDestinationRowWithHref(href: string | null, input: DestinationRowInput, openOptions?: WorkspaceOpenActionsOptions): React.ReactNode {
     if (!href) return input.children;
-    if (!input.renderWithSecondaryActions) return <WorkspaceDestinationRow href={href} {...(openOptions ? { openOptions } : {})}>{input.children}</WorkspaceDestinationRow>;
+    if (!input.renderWithSecondaryActions) return <WorkspaceDestinationRow href={href} entityTitle={input.title || undefined} {...(openOptions ? { openOptions } : {})}>{input.children}</WorkspaceDestinationRow>;
     const renderWithSecondaryActions = input.renderWithSecondaryActions;
-    return <WorkspaceDestinationRow href={href} {...(openOptions ? { openOptions } : {})} existingMenu>{actions => renderWithSecondaryActions({
+    return <WorkspaceDestinationRow href={href} entityTitle={input.title || undefined} {...(openOptions ? { openOptions } : {})} existingMenu>{actions => renderWithSecondaryActions({
         secondaryActions: actions.items.map(item => ({ id: item.id, label: item.title, disabled: item.disabled })),
         onSecondaryAction: id => { actions.select(id); },
     })}</WorkspaceDestinationRow>;

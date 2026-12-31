@@ -102,6 +102,13 @@ describe('workspace destination row browser gestures', () => {
         expect(onOpen).toHaveBeenCalledOnce();
         expect(Object.values(h.state().tabs).some(tab => tab.target.kind === 'settings')).toBe(true);
         expect(screen.findByType(WorkspaceDestinationRow).props.existingMenu).toBe(true);
+        // Carried away, the row keeps its own name instead of the name of the page it opens.
+        const host = document.createElement('div');
+        screen.findByType(WorkspaceDestinationRow).findAllByType('View')[0].props.ref(host);
+        const drag = new Event('dragstart', { bubbles: true, cancelable: true });
+        Object.defineProperty(drag, 'dataTransfer', { value: { setData: vi.fn(), setDragImage: vi.fn(), effectAllowed: '' } });
+        act(() => { host.dispatchEvent(drag); });
+        expect(runtime.describeSource(runtime.getSnapshot().sourceId ?? '')?.title).toBe('Plugin settings');
     });
     it('registers a typed folder without a navigation href', async () => {
         const item = { kind: 'repository-file', scope: { serverId: 'home-b', accountId: 'account-a' }, machineId: 'machine', path: '/workspace/src', entryKind: 'directory' } as const;

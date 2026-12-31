@@ -152,6 +152,7 @@ export function TriagePickerRow(props: Readonly<{
         scopeLabel: props.row.scopeLabel,
         identifierLabel: props.row.identifierLabel,
         lifecycleLabel: props.row.lifecycleLabel ?? null,
+        title: props.row.title,
     }, readTriageSourceDescriptorV1(surface, props.row.entryRef.source, text), props.row.entryRef.source);
     return <List.Item
         title={props.row.title}

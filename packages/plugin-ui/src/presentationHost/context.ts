@@ -562,6 +562,8 @@ export type PluginUiPresentationHost = Readonly<{
   localDateTimePicker?: import('../presentation/form/LocalDateTimeField.js').HappierLocalDateTimePickerHost;
   /** Qualified row destinations use the incumbent workspace owner; absent hosts keep ordinary activation. */
   renderDestinationRow?(input: NavigationListDestination & Readonly<{
+    /** The row's own title: what the carried card and a composer mention call it. */
+    title?: string;
     children: ReactNode;
     /** Collection rows retain their List.Item menu owner and merge the host's destination actions there. */
     renderWithSecondaryActions?(actions: Readonly<{
