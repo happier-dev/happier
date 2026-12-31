@@ -299,7 +299,7 @@ describe('the detail header line (lab meta: where the entry lives, then who open
     }
 
     it('names the entry\'s address and who opened it when, without the source name or the state word', () => {
-        expect(lineFor({})).toBe('example/repository #17 · Mara Oduya opened 42 minutes ago');
+        expect(lineFor({})).toBe('example/repository #17 · Mara Oduya opened it 42 minutes ago');
     });
 
     it('leaves a pull request\'s branch pair to the story\'s What changed, beside its diff', () => {
@@ -314,7 +314,7 @@ describe('the detail header line (lab meta: where the entry lives, then who open
 
     it('says "You" when the reader opened it, through the row display\'s one rule', () => {
         expect(lineFor({ outcome: observed(testkitViewer({ involvement: ['author'] })) }))
-            .toBe('example/repository #17 · You opened 42 minutes ago');
+            .toBe('example/repository #17 · You opened it 42 minutes ago');
     });
 
     it('says when it was opened without inventing who, when the source names nobody', () => {
@@ -324,16 +324,16 @@ describe('the detail header line (lab meta: where the entry lives, then who open
 
     it('names a second connection by its own name, without the source name the line\'s mark already says', () => {
         expect(lineFor({ second: true, connectionLabel: 'Example forge · Example account' }))
-            .toBe('example/repository #17 · Mara Oduya opened 42 minutes ago · via Example account');
+            .toBe('example/repository #17 · Mara Oduya opened it 42 minutes ago · via Example account');
     });
 
     it('names the connection only when the reader has more than one connection to this source', () => {
         expect(lineFor({ second: true }))
-            .toBe('example/repository #17 · Mara Oduya opened 42 minutes ago · via Example account');
+            .toBe('example/repository #17 · Mara Oduya opened it 42 minutes ago · via Example account');
         // A second configured connection that does not observe the entry still makes the choice real: a launch can
         // name it, and the header must say which one this detail is read through.
         expect(lineFor({ secondConfigured: true }))
-            .toBe('example/repository #17 · Mara Oduya opened 42 minutes ago · via Example account');
+            .toBe('example/repository #17 · Mara Oduya opened it 42 minutes ago · via Example account');
     });
 });
 

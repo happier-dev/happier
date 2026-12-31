@@ -596,6 +596,7 @@
   "plugins.triage.surface.detail.agent.working": "作業中",
   "plugins.triage.surface.detail.agent.input": "返信を待っています",
   "plugins.triage.surface.detail.agent.ready": "完了",
+  "plugins.triage.surface.detail.agent.returned": "確認できます",
   "plugins.triage.surface.detail.agent.offline": "オフライン",
   "plugins.triage.surface.detail.agent.archived": "アーカイブ済み",
   "plugins.triage.surface.detail.agent.findings.one": "指摘 {count} 件",

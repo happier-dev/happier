@@ -596,6 +596,7 @@
   "plugins.triage.surface.detail.agent.working": "Al lavoro",
   "plugins.triage.surface.detail.agent.input": "In attesa della tua risposta",
   "plugins.triage.surface.detail.agent.ready": "Terminata",
+  "plugins.triage.surface.detail.agent.returned": "Pronto, puoi dare un’occhiata",
   "plugins.triage.surface.detail.agent.offline": "Offline",
   "plugins.triage.surface.detail.agent.archived": "Archiviata",
   "plugins.triage.surface.detail.agent.findings.one": "{count} risultato",

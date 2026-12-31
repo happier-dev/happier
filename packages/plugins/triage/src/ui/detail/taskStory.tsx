@@ -78,6 +78,8 @@ export function TriageTaskStory(
     pause?(workingInside: number): React.ReactNode;
     /** The Task was given to a person: what the page knows about it, for the host's own top of such a Task. */
     person?: Omit<TaskPersonTopProps, 'completion' | 'otherwise'> | undefined;
+    /** The host's own section of this Task's workflow runs, the story's last. */
+    workflowRuns?: React.ReactNode;
     /** An agent holds this Task or works in a linked Session. */
     agentAtWork?: boolean;
     /** The detail is the page (a phone's column). */
@@ -220,6 +222,7 @@ function TaskStoryBody(props: React.ComponentProps<typeof TriageTaskStory> & Rea
       </Step>
     )] as const]),
     ...(agent === null ? [] : [['agent', agent] as const]),
+    ...(props.workflowRuns == null ? [] : [['workflowRuns', <Stack gap="none" style={STORY_HOST_SECTION_STYLE_V1}>{props.workflowRuns}</Stack>] as const]),
   ];
   return (
     <Stack gap="large" testID={TRIAGE_TASK_STORY_TEST_ID_V1}>
@@ -284,4 +287,6 @@ const STORY_SECTION_GAP_PX_V1 = HAPPIER_PAGE_METRICS.sectionHeadingGapAbovePx;
 const STORY_FIRST_SECTION_STYLE_V1 = Object.freeze({ paddingBottom: STORY_SECTION_GAP_PX_V1 });
 const STORY_SECTION_STYLE_V1 = Object.freeze({ paddingTop: STORY_SECTION_GAP_PX_V1, paddingBottom: STORY_SECTION_GAP_PX_V1 });
 const STORY_TESTED_STYLE_V1 = Object.freeze({ paddingTop: STORY_SECTION_GAP_PX_V1 });
+/** A section the host draws brings a page section's air above its heading; the story's own already stands there. */
+const STORY_HOST_SECTION_STYLE_V1 = Object.freeze({ marginTop: -HAPPIER_PAGE_METRICS.sectionGapPx });
 const STORY_LAST_SECTION_STYLE_V1 = Object.freeze({ paddingTop: STORY_SECTION_GAP_PX_V1 });

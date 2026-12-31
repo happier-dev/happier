@@ -438,6 +438,7 @@ export function HappierScrollArea({
         {head === null ? null : column(<View
           onLayout={(event) => { setLeadHeightPx(event.nativeEvent.layout.height); }}
           testID={testID === undefined ? undefined : `${testID}:lead`}
+          style={head.lead == null ? undefined : { paddingBottom: head.gapPx }}
         >{head.lead}</View>)}
         {head === null ? null : (
           <View ref={pinnedHeaderRef} onLayout={Platform.OS === 'web' ? undefined : event => {
@@ -445,7 +446,7 @@ export function HappierScrollArea({
             if (pinnedHeaderHeight.current === height) return;
             pinnedHeaderHeight.current = height;
             tracker?.invalidateLayout();
-          }} style={palette === null ? undefined : { backgroundColor: palette.page }}
+          }} style={{ paddingBottom: head.gapPx, ...(palette === null ? null : { backgroundColor: palette.page }) }}
             {...(testID === undefined ? {} : { testID: `${testID}:pinned-row` })}>{column(head.strip)}</View>
         )}
         {/* A page's scroll owns its column: every block (a banner, a card, a state), not only the

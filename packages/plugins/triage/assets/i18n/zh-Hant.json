@@ -596,6 +596,7 @@
   "plugins.triage.surface.detail.agent.working": "工作中",
   "plugins.triage.surface.detail.agent.input": "等待你的回覆",
   "plugins.triage.surface.detail.agent.ready": "已完成",
+  "plugins.triage.surface.detail.agent.returned": "可以查看了",
   "plugins.triage.surface.detail.agent.offline": "離線",
   "plugins.triage.surface.detail.agent.archived": "已封存",
   "plugins.triage.surface.detail.agent.findings.one": "{count} 項發現",

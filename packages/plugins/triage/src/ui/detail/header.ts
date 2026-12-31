@@ -326,7 +326,7 @@ function readTriageTaskPlaceWords(
 
 /**
  * The line under the detail title: where the entry lives, then who opened it and when, or the job a Task belongs to
- * and the Discussion it came from ("example/repository #17 · You opened 42 minutes ago"). The source's brand mark leads it and the kind glyph sits
+ * and the Discussion it came from ("example/repository #17 · You opened it 42 minutes ago"). The source's brand mark leads it and the kind glyph sits
  * beside the title, so the source's name and the state word are not repeated in words. A pull request's branch pair
  * is not here: the story's What changed says it beside the diff, and the cells under the line say its state. The connection is named
  * only when the reader has more than one connection to this source, which is the only time there is one to tell
@@ -346,7 +346,7 @@ export function readTriageDetailContextSegmentsV1(
     ? null
     : header.authorLabel === null
       ? text('plugins.triage.surface.detail.openedAt', 'Opened {age}', { age })
-      : text('plugins.triage.surface.detail.openedBy', '{author} opened {age}', { author: header.authorLabel, age });
+      : text('plugins.triage.surface.detail.openedBy', '{author} opened it {age}', { author: header.authorLabel, age });
   const parts = [
     header.addressLabel,
     header.place === null ? origin === null ? opened : null : { text: readTriageTaskPlaceWords(header.place, text, clock.locale), opens: header.place.ref },

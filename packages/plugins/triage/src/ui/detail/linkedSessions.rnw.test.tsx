@@ -151,6 +151,25 @@ describe('common-header linked Sessions', () => {
     await expect(header.getByText('Stopped')).resolves.toBeDefined();
     await expect(header.queryByText('Archived')).resolves.toBeUndefined();
   });
+  it('says that a returned Task waits for a look on its worker alone, never on a helper or a stopped worker', async () => {
+    const state = (sessionId: string, stopped: boolean) => ({ status: 'ready' as const, state: {
+      sessionId, title: sessionId, lifecycle: stopped ? 'cancelled' as const : 'active' as const, runtime: 'waiting' as const,
+      operational: stopped ? 'none' as const : 'ready' as const, pendingPermissions: [],
+      workStatus: { state: stopped ? 'stopped' : 'ready', bucket: 'idle' as const, tone: 'neutral' as const, attentionType: null, word: stopped ? 'Stopped' : 'Ready' },
+    } });
+    const card = (id: string) => document.querySelector(`[data-testid="triage-session-card-${id}"]`)?.textContent;
+    const surface = (stopped: boolean) => defineUiSurface(function ReturnedWorker() {
+      return <TriageLinkedSessions hasMore={false} returnedSessionId="worker" sessions={[{ sessionId: 'worker' }, { sessionId: 'helper' }]}
+        states={new Map([['worker', state('worker', stopped)], ['helper', state('helper', false)]])} />;
+    });
+    await mountHeader(undefined, { surface: surface(false) });
+    expect(card('worker')).toContain('Ready for you to look at');
+    expect(card('helper')).toContain('Finished');
+    await mounted.pop()!.dispose();
+    await mountHeader(undefined, { surface: surface(true) });
+    expect(card('worker')).toContain('Stopped');
+    expect(card('worker')).not.toContain('Ready for you to look at');
+  });
   it('names linked Session controls from the current public host snapshot', async () => {
     const header = await mountHeader(['Current investigation', 'Current parser cleanup']);
     await expect(header.getByRole('button', { name: 'Current investigation' })).resolves.toBeDefined();

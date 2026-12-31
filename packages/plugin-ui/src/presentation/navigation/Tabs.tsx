@@ -778,14 +778,14 @@ export function HappierTabs(props: Readonly<{
       </View>
       {trailingBeforeTabs ? null : props.trailing}
       </View>;
+  const panelGap = props.theme.spacing.medium;
   const panelHead: HappierScrollHeadInternal | null = headOffered
-    ? { lead: props.lead, strip: stripNode, selection: selectedValue ?? '', claimed: headClaims[0], claim: claimHead } : enclosingHead;
+    ? { lead: props.lead, strip: stripNode, gapPx: panelGap, selection: selectedValue ?? '', claimed: headClaims[0], claim: claimHead } : enclosingHead;
   // A strip drawn over bounded panels is the band their content scrolls beneath: the panels' primary scrollers shade
   // the strip's foot, never the pane header above it (and the actions between). Elsewhere the strip scrolls with its
   // content, or is drawn by the host, and the enclosing scope keeps the shade.
   const bandScroll = useOptionalPluginUiPresentationHost()?.paneHeaderScroll;
   const stripShaded = fill && !hideStrip && !headClaimed;
-  const panelGap = props.theme.spacing.medium;
   const panelName = (tab: HappierTabDescriptor, index: number) => {
     if (hideStrip) return {};
     return stripTabs.includes(tab)

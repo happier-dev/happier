@@ -1658,6 +1658,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
     if (liveSession.state === null) return liveSession.status === 'loading' ? listedTaskGroup : null;
     return readTriageStartedTaskGroup(selectAgentState(liveSession.state), snapshot?.taskReadiness);
   }, [taskReview?.state, claimedSessionId, liveSession.state, liveSession.status, listedWork, listedTaskGroup, snapshot?.taskReadiness]);
+  const returnedSessionId = taskReview?.state === 'ready_for_review' || startedTaskGroup === 'ready_for_review' ? workSessionId : undefined;
   const pause = taskReview?.pause;
   const pausePersonId = pause?.by.kind === 'person' ? pause.by.accountId : undefined;
   const acceptedBy = taskReview?.acceptance?.by;
@@ -2040,6 +2041,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
         renderAgentStep={() => header.linkedSessions.length === 0 && storyAgentEntry === null ? null : (
           <TriageAgentStep
             entry={storyAgentEntry}
+            {...(returnedSessionId === undefined ? {} : { returnedSessionId })}
             canHandOver={handover !== undefined && task.edit !== null && !task.edit.disabled}
             onSelectSession={selectInlineSession}
             sessions={header.linkedSessions}
@@ -2054,8 +2056,8 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
             } : {})}
           />
         )}
+        workflowRuns={subjectRuns}
       />
-      {subjectRuns}
       </Stack>
       </ScrollArea>
     );

@@ -98,6 +98,8 @@ export function TriageAgentStep(props: Readonly<{
   note?: string;
   /** A Happier Task that has a worker or came back from one, and that the reader may edit, can be handed over. */
   canHandOver?: boolean;
+  /** The worker of a Task that is ready for review: its card says so. */
+  returnedSessionId?: string;
 }>): React.ReactElement | null {
   const text = usePluginTranslation();
   const pluralCount = useTriagePluralCount();
@@ -239,7 +241,9 @@ export function TriageAgentStep(props: Readonly<{
       testID="triage-story-agent"
     >
       {content}
+      <Stack gap="small">
       <TriageLinkedSessions
+        {...(props.returnedSessionId === undefined ? {} : { returnedSessionId: props.returnedSessionId })}
         sessions={props.sessions}
         hasMore={props.hasMore}
         attention={props.attention}
@@ -251,6 +255,7 @@ export function TriageAgentStep(props: Readonly<{
       />
       {props.note === undefined ? null : <Text variant="meta" tone="secondary" value={props.note} />}
       {handOver}
+      </Stack>
     </Step>
   );
 }

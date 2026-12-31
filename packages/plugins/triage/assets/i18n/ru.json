@@ -598,6 +598,7 @@
   "plugins.triage.surface.detail.agent.working": "Работает",
   "plugins.triage.surface.detail.agent.input": "Ждёт вашего ответа",
   "plugins.triage.surface.detail.agent.ready": "Завершено",
+  "plugins.triage.surface.detail.agent.returned": "Готово, можно посмотреть",
   "plugins.triage.surface.detail.agent.offline": "Не в сети",
   "plugins.triage.surface.detail.agent.archived": "В архиве",
   "plugins.triage.surface.detail.agent.findings.one": "Находок: {count}",

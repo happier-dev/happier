@@ -510,8 +510,8 @@ export function HappierPageHeader(props: HappierPageHeaderProps) {
             ? HAPPIER_PAGE_TEXT.meta.lineHeight * metricScale * props.reserveNarrowMetaLines
             : undefined}
           // An entity's facts directly under its name read as its subtitle (OWNER-UI round 2, item 4): only a line
-          // already under a purpose keeps the line gap.
-          spaced={!props.details && Boolean(props.description)}
+          // already under a purpose keeps the line gap, and a large phone title under its bar (lab Tasks at 390).
+          spaced={!props.details && (Boolean(props.description) || props.underChrome === true)}
         />
       ) : null}
       {statusUnderIdentity ? (

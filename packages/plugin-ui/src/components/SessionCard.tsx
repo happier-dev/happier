@@ -9,9 +9,10 @@ import {
   HAPPIER_WORK_STATUS_SEMANTIC_TONE,
   type HappierWorkStatusTone,
 } from '../presentation/work/workStatus.js';
+import { HappierStatusDot } from '../presentation/status/StatusDot.js';
 import { Button } from './Button.js';
 import { BrandMark } from './Image.js';
-import { usePluginTranslation } from './PluginUiProvider.js';
+import { usePluginTheme, usePluginTranslation } from './PluginUiProvider.js';
 import { Row } from './Layout.js';
 import { Status } from './Status.js';
 import { Text } from './Text.js';
@@ -23,6 +24,8 @@ export type SessionCardStatus = Readonly<{
   tone: HappierWorkStatusTone;
   /** The agent is working now: the status pulses (reduced motion keeps it still). */
   live?: boolean;
+  /** The work is done and waits for a look: a check stands in place of the dot. */
+  done?: boolean;
 }>;
 
 export type SessionCardProps = Readonly<{
@@ -103,6 +106,7 @@ function readSessionWhere(read: SessionStateReadV1): string | undefined {
  */
 export function SessionCard(props: SessionCardProps): ReactElement {
   const translate = usePluginTranslation();
+  const theme = usePluginTheme();
   const nameSession = useSessionReadTitle();
   const own = useSessionState(
     props.read === undefined ? props.sessionId : null,
@@ -159,6 +163,7 @@ export function SessionCard(props: SessionCardProps): ReactElement {
                     tone={HAPPIER_WORK_STATUS_SEMANTIC_TONE[status.tone]}
                     label={status.label}
                     pulsing={status.live === true}
+                    {...(status.done === true ? { indicator: false, leading: <HappierStatusDot glyph="check" color={theme.colors.success} size={16} /> } : {})}
                   />
                   {where === undefined ? null : <Text variant="micro" tone="secondary" value={`· ${where}`} numberOfLines={1} />}
                 </Row>

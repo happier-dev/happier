@@ -596,6 +596,7 @@
   "plugins.triage.surface.detail.agent.working": "Treballant",
   "plugins.triage.surface.detail.agent.input": "Esperant la teva resposta",
   "plugins.triage.surface.detail.agent.ready": "Acabada",
+  "plugins.triage.surface.detail.agent.returned": "A punt perquè ho miris",
   "plugins.triage.surface.detail.agent.offline": "Fora de línia",
   "plugins.triage.surface.detail.agent.archived": "Arxivada",
   "plugins.triage.surface.detail.agent.findings.one": "{count} troballa",
