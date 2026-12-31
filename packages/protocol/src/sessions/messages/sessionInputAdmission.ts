@@ -11,7 +11,7 @@ import { ActionRequestAttributionV1Schema, type ActionRequestAttributionV1 } fro
 import { ApprovalProfileIdV1Schema } from '../../actions/approvalProfileIdV1.js';
 import { isRunFollowOriginalV1, SessionFollowInputV1Schema, SessionFollowReceiptDeliveryV1Schema } from '../follow/sessionFollowInputV1.js';
 import { DiscussionAddressingV1Schema } from '../../discussions/references.js';
-import { SessionFollowSourceOccurrenceWitnessesV1Schema, SessionFollowRelationWitnessesV1Schema } from '../follow/sessionFollowSourceOccurrenceV1.js';
+import { SessionFollowSourceOccurrenceWitnessesV1Schema, SessionFollowRelationWitnessesV1Schema, SessionFollowSourceTurnV1Schema } from '../follow/sessionFollowSourceOccurrenceV1.js';
 import { NextTurnFileReviewNoteV1Schema } from '../../messages/structured/fileReviewNoteV1.js';
 import { ReviewVerificationScopeV1Schema } from '../../reviews/reviewRoundBindingV1.js';
 import { StartedByV1Schema, type StartedByV1 } from '../relations/startedByV1.js';
@@ -389,12 +389,21 @@ export const SessionInputReplyIntentV1Schema = lazyZodSchema(() => z.strictObjec
 export type SessionInputReplyIntentV1 = z.infer<typeof SessionInputReplyIntentV1Schema>;
 
 /** Exact occurrence of work started by the awaiting Session or Run. */
-export const SessionInputStartedWorkReturnV1Schema = lazyZodSchema(() => z.strictObject({
-  kind: z.literal('execution_run'),
-  sessionId: asProtocolZod(SessionIdSchema),
-  runId: z.string().check(z.minLength(1)),
-  localId: PendingLocalIdSchema,
-}));
+export const SessionInputStartedWorkReturnV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+  z.strictObject({
+    kind: z.literal('execution_run'),
+    sessionId: asProtocolZod(SessionIdSchema),
+    runId: z.string().check(z.minLength(1)),
+    localId: PendingLocalIdSchema,
+  }),
+  z.strictObject({
+    kind: z.literal('session'),
+    sessionId: asProtocolZod(SessionIdSchema),
+    sourceSessionId: asProtocolZod(SessionIdSchema),
+    sourceTurn: SessionFollowSourceTurnV1Schema,
+    localId: PendingLocalIdSchema,
+  }),
+]));
 export type SessionInputStartedWorkReturnV1 = z.infer<typeof SessionInputStartedWorkReturnV1Schema>;
 
 /** A reply to an original input, or exact host-admitted work with no input to look up. */

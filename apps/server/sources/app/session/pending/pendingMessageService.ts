@@ -205,7 +205,7 @@ import { deriveDiscussionFollowInputLocalIdV1 } from '@happier-dev/protocol/sess
 import type { SessionPendingEnqueueByMachineRequestV1 } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
 import type { SessionPendingTemplateOnboardingInputV1 } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
 import { admitSessionFollowRuleOccurrenceInTx, isSessionFollowInputDeliveryAllowed, isSessionFollowReport, readAdmittedSessionFollowInputInTx, readOwnFollowReportMute, readOwnWorkerSourceMute, resolveSessionFollowInputSelectedDelivery, sessionFollowInputFrontiers, settleSessionFollowInputReasonsInTx, settleSessionFollowInputFromReceiptInTx, type SessionFollowRuleProgressAdmission } from '@/app/session/follow/sessionFollowRuleProgress';
-import { deriveSessionFollowOriginalOccurrenceKeyV1, deriveSessionFollowInputLocalIdV1, isRunFollowOriginalV1, isSessionFollowQuestionHandlerV1, resolveSessionFollowTurnEventV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
+import { deriveSessionFollowOriginalOccurrenceKeyV1, deriveSessionFollowInputLocalIdV1, deriveStartedSessionTurnReturnLocalIdV1, isRunFollowOriginalV1, isSessionFollowQuestionHandlerV1, resolveSessionFollowTurnEventV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
 import { DiscussionProducerV1Schema } from '@happier-dev/protocol/discussions/content';
 import { markDiscussionReadersChangedInTx } from '@/app/discussions/changes';
 import { resolveDiscussionAudienceInTx } from '@/app/discussions/access';
@@ -2696,7 +2696,10 @@ export async function enqueuePendingMessageByAuthenticatedMachine(params: Readon
     driveReach?: PendingMessageDriveReach | null;
 }>): Promise<SessionInputAdmissionResultV1> {
     const startedWork = params.startedWorkReturn;
-    if (startedWork && (!params.targetExecutionRunId || startedWork.localId !== params.localId || startedWork.sessionId !== params.sessionId)) {
+    if (startedWork && (startedWork.localId !== params.localId || startedWork.sessionId !== params.sessionId
+        || startedWork.kind === 'execution_run' && !params.targetExecutionRunId
+        || startedWork.kind === 'session' && (startedWork.sourceSessionId === params.sessionId
+            || deriveStartedSessionTurnReturnLocalIdV1(startedWork) !== params.localId))) {
         return { status: 'rejected', code: 'session_input_invalid' };
     }
     let executionRunFrontier: ExecutionRunFollowFrontierWitness | undefined;

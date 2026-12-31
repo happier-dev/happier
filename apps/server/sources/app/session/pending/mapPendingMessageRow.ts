@@ -164,7 +164,7 @@ export function mapPendingMessageRow(
         ...(isSessionReactionWakeAdmissionV1(receipt) ? { reactionWakeAdmitted: true as const } : {}),
         ...(receipt?.admittedTarget && receipt.followDeliveryV1 ? { hostFollowInput: receipt.followDeliveryV1 } : {}),
         ...(row.targetExecutionRunId && receipt?.issuer === 'authenticatedMachine'
-            && receipt.startedWorkReturn?.kind === 'execution_run' ? { startedWorkReturnAdmitted: true as const } : {}),
+            && receipt.startedWorkReturn !== undefined ? { startedWorkReturnAdmitted: true as const } : {}),
         ...(receipt?.issuer === 'authenticatedAccount' && receipt.startAskedByOwner ? { startAskedByOwner: true as const } : {}),
         ...(receipt?.verifiedPresentUser && receipt.sessionRelationship === 'owner'
             && !receipt.sentByEmbedVisitor && !receipt.callerInputConstraints ? { personMessageAt: row.createdAt.getTime() } : {}),

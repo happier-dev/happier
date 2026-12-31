@@ -1,3 +1,4 @@
+import { buildSessionSpawnInitialInputLocalIdV1 } from '@happier-dev/protocol/sessions/messages/spawnedFirstTurn';
 import { randomUUID } from 'node:crypto';
 
 import { applySessionLifecycle } from '@/agent/runtime/identity/metadata/sessionLifecycle';
@@ -164,7 +165,11 @@ export async function commitDaemonLaunchSession(input: Readonly<{
   const offerBirthReceipt = (sessionId: string) => {
     const acceptance = options.projectSetupOperation?.operationAcceptance;
     if (acceptance?.actionId === 'session.spawn_new') {
-      acceptance.accept({ type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted', sessionId });
+      const { workerHasInitialInput, sessionCreationTag } = options;
+      acceptance.accept({
+        type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted', sessionId,
+        ...(workerHasInitialInput && sessionCreationTag ? { initialInputLocalId: buildSessionSpawnInitialInputLocalIdV1({ sessionCreationTag }) } : {}),
+      });
     }
   };
   const direct = options.transcriptStorage === 'direct';

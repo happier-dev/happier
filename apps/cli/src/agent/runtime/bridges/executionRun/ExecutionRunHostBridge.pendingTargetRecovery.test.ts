@@ -22,8 +22,12 @@ import { SessionAttachmentHandleV1Schema } from '@happier-dev/protocol/transfers
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/index';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { waitForSessionMessageReplySettled } from '@/session/services/sessionMessageReply';
-import { SessionInputAdmissionReceiptV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { buildTrustedHostSessionInputAdmissionV1, SessionInputAdmissionReceiptV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { SESSION_PENDING_EXECUTION_RUN_BLOCK_EVENT_V2, SESSION_PENDING_EXECUTION_RUN_MATERIALIZE_NEXT_EVENT_V2 } from '@happier-dev/protocol/sessions/messages/sessionPendingExecutionRunMachineAdmissionV2';
+import { openServedSessionDataEncryptionKey } from '@/api/client/openSessionDataEncryptionKey';
+import { projectSessionSharedMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { sealOwnResourceDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { deriveStartedSessionTurnReturnLocalIdV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
 import fastify from 'fastify';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -84,7 +88,7 @@ import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import { decodeBase64, decrypt, encodeBase64, encryptLegacy } from '@/api/encryption';
+import { decodeBase64, decrypt, encodeBase64, encrypt, encryptLegacy, getRandomBytes } from '@/api/encryption';
 import { UserMessageSchema } from '@/api/types';
 import { createActionExecutor, ExternalActionRequestEnvelopeV2Schema, openExternalActionRequestV2, prepareExternalActionResponseV2,
   type ActionExecutorContext } from '@happier-dev/protocol';
@@ -96,7 +100,7 @@ import { encryptSessionPayload } from '@/session/transport/encryption/sessionEnc
 import { createInMemoryReviewRecordPortV1 } from '../../../../../../../packages/protocol/src/reviews/reviewArtifactV1.testkit';
 import { ReviewStartInputSchema } from '@happier-dev/protocol/reviews/reviewStart';
 import { ReviewWalkthroughResponseSchema } from '@happier-dev/protocol/reviews/reviewNarration';
-import { listExecutionRunMarkersForRehydration, readRetainedExecutionRunRecords, reconcileRetainedExecutionRunRecords, releaseRetainedExecutionRunHost, retainExecutionRunState, retainExecutionRunWorkerUpdate } from '@/daemon/executionRunRegistry';
+import { listExecutionRunMarkersForRehydration, readRetainedExecutionRunRecords, reconcileRetainedExecutionRunRecords, releaseRetainedExecutionRunHost, retainExecutionRunStartedSession, retainExecutionRunState, retainExecutionRunWorkerUpdate } from '@/daemon/executionRunRegistry';
 import { resolveDaemonExecutionRunBrokerAuthority } from '@/daemon/executionRunBrokerAuthority';
 import { restartSessionRunnerOnCurrentRuntime } from '@/daemon/plannedRunnerRestart/restartSessionRunnerOnCurrentRuntime';
 import { requestPlannedRunnerRestart } from '@/daemon/plannedRunnerRestart/requestPlannedRunnerRestart';
@@ -112,10 +116,11 @@ import { createHostWorkerUpdatePublication } from '@/agent/runtime/session/conte
 import { ApiSessionClient, type ApiSessionClientOptions } from '@/api/session/sessionClient';
 import { ApiMachineClient } from '@/api/apiMachine';
 import * as installationIdentity from '@/daemon/identity/store';
-import { createPlainSessionFixture, createAccountEncryptionCurrentnessFixture, createAccountEncryptionCurrentnessRequestFixture } from '@/testkit/backends/sessionFixtures';
+import { createPlainSessionFixture, createAccountEncryptionCurrentnessFixture, createAccountEncryptionCurrentnessRequestFixture, createEncryptedSessionContentFixture } from '@/testkit/backends/sessionFixtures';
 import { createApiSessionSocketStub, resolveApiSessionSocketDefaultAck } from '@/testkit/backends/apiSessionSocketHarness';
 import { createSocketTransportAdapter } from '@happier-dev/sync-client';
 import * as sessionSockets from '@/api/session/sockets';
+import { createStartedSessionReturnObserver } from './startedSessionReturns';
 import { sendSessionMessage } from '@/session/services/sendSessionMessage';
 import { buildAcpAgentMessageEnvelope } from '@/api/session/acpMessageEnvelope';
 import { ProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/handler';
@@ -292,7 +297,8 @@ function createHarness(detached = false, reviewerRole = false, sendAcp: Executio
     parentModelId?: string | null;
     readNativeOfferedModel?: ExecutionRunManagerStartParams['readNativeOfferedModel'];
   }, reviewComments?: ReturnType<typeof createReviewRunCommentService>, runtimeAccountId = resolution?.runtimeAccountId,
-  resolveComposerAttachmentForDispatch?: NonNullable<ConstructorParameters<typeof ExecutionRunHostBridge>[0]['sessionInteractionHost']>['resolveComposerAttachmentForDispatch']) {
+  resolveComposerAttachmentForDispatch?: NonNullable<ConstructorParameters<typeof ExecutionRunHostBridge>[0]['sessionInteractionHost']>['resolveComposerAttachmentForDispatch'],
+  returnHome?: { credentials: StoredCredentials; origin: string }) {
   const reviewer = reviewerRole ? resolveExecutionRunRoleV1({ roleId: 'reviewer',
     accountRoleOverrides: { status: 'ready', overrides: {} } }) : undefined;
   if (reviewerRole && !reviewer) throw new Error('Expected the reviewer role');
@@ -344,6 +350,7 @@ function createHarness(detached = false, reviewerRole = false, sendAcp: Executio
     }) : sendAcp,
     ...(!detached ? { sessionInteractionHost: {
       resolveComposerAttachmentForDispatch,
+      ...(returnHome ? { readOwnerAccountCredentials: async () => returnHome.credentials } : {}),
       // Parent Agent configuration is an external runtime observation; child selection stays real.
       readAppliedChildSelection: async () => ({ status: 'applied' as const, backendTarget: { kind: 'builtInAgent' as const, agentId: 'claude' },
         modelId: resolution?.parentModelId === undefined ? getAgentStaticModels('claude', { catalogOnly: true })[0]!.id : resolution.parentModelId,
@@ -351,14 +358,17 @@ function createHarness(detached = false, reviewerRole = false, sendAcp: Executio
       session: parentSession ?? {
         sessionId,
         ownAccountId: runtimeAccountId ?? 'account-1',
+        ...(returnHome ? { getServerBinding: () => ({ serverId: 'return-home', serverUrl: returnHome.origin }) } : {}),
         getMetadataSnapshot: () => metadata,
         updateMetadata: vi.fn(),
         updateAgentState: vi.fn(),
         enqueueAgentMessageCommitted,
         enqueueSessionUserMessageWithDisposition: async input => {
-          const disposition = await enqueueSessionUserMessageWithDisposition(input);
-          observeFirstEnqueuedInput();
-          return disposition;
+          try {
+            return await enqueueSessionUserMessageWithDisposition(input);
+          } finally {
+            observeFirstEnqueuedInput();
+          }
         },
         bindExecutionRunPendingInput: (binding: ExecutionRunPendingInputBinding) => {
           wakePendingInput = () => { if (binding.isCurrent()) binding.wake?.(); };
@@ -1019,7 +1029,140 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
     expect(reconnected.manager.getLatestToolResult(runId)).toBe('Earlier answer');
   });
 
-  it.each(['finished', 'stopped', 'finished before Stop', 'faces a second person using its result ID'] as const)('settles an ordinary report queued at Home before its bounded starter %s', async (ending) => {
+  it.each([
+    { title: 'replays the same child return on host reopen after its last delivery failed', outcome: 'return' },
+    { title: 'leaves a completed child return pending when the served Session key differs', outcome: 'key' },
+    { title: 'settles an archived child after a successful read finds no Turns', outcome: 'archive' },
+  ] as const)('$title', async ({ outcome }) => {
+    const substitutedKey = outcome === 'key';
+    const accountId = 'child-return-account';
+    const machineKey = getRandomBytes(32);
+    const contentRoot = getRandomBytes(32);
+    const publicKey = nacl.box.keyPair.fromSecretKey(machineKey).publicKey;
+    const credentials: StoredCredentials = {
+      token: `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`,
+      encryption: { type: 'dataKey', machineKey, contentRoot, publicKey },
+    };
+    const origin = 'http://return-home.test';
+    const childId = 'child-session';
+    const home = fastify();
+    const metadata = createTestMetadata();
+    const stored = createEncryptedSessionContentFixture({ sessionId: childId, metadata, machineKey, contentRoot, keyMadeByAccount: true });
+    const child = createSessionRecordFixture({ id: childId, ...stored });
+    const namedKey = (await openServedSessionDataEncryptionKey({ credential: credentials, session: child }))?.key;
+    if (!namedKey) throw new Error('Expected the key of the child Session');
+    const otherKey = getRandomBytes(32);
+    const alternative = { ...child,
+      dataEncryptionKey: encodeBase64(sealOwnResourceDataKeyEnvelopeV1({ purpose: 'session', dataKey: otherKey,
+        predecessorPublicKey: publicKey, randomBytes: getRandomBytes })),
+      metadata: encodeBase64(encrypt(otherKey, 'dataKey', projectSessionSharedMetadataV1({ metadata }))),
+    };
+    if (substitutedKey) {
+      expect((await openServedSessionDataEncryptionKey({ credential: credentials, session: alternative }))?.key)
+        .toEqual(new Uint8Array(otherKey));
+    }
+    let terminal = false;
+    let turnsReadFails = false;
+    const readTurn = vi.fn(() => {
+      const turn = { turnId: 'child-turn', startedAt: 1 } as const;
+      return terminal ? { ...turn, status: 'completed', terminalAt: 2, updatedAt: 2, transcriptAnchors: { finalAssistantMessageSeq: 2 } }
+        : { ...turn, status: 'in_progress', updatedAt: 1 };
+    });
+    const readCurrentness = createAccountEncryptionCurrentnessRequestFixture(credentials);
+    home.get('/v1/account/encryption/currentness', async () => (await readCurrentness()).data);
+    home.get<{ Querystring: { after?: string } }>('/v2/changes', async request => ({
+      changes: terminal && Number(request.query.after ?? 0) < 1
+        ? [{ cursor: 1, kind: 'session', entityId: childId, changedAt: 2 }] : [],
+      nextCursor: terminal ? 1 : 0,
+    }));
+    home.get('/v2/sessions/:id', async () => ({
+      session: terminal && substitutedKey ? alternative : { ...child, archivedAt: terminal ? 2 : null },
+    }));
+    home.get('/v1/sessions/:id/turns', async (_request, reply) => {
+      if (turnsReadFails) return reply.code(503).send();
+      const turn = readTurn();
+      return { v: 1, sessionId: childId, updatedAt: 2, turns: outcome === 'archive' ? [] : [turn] };
+    });
+    home.get('/v1/sessions/:id/messages', async () => ({
+      messages: [{ id: 'child-report', seq: 2, localId: null, createdAt: 2, updatedAt: 2, messageRole: 'agent',
+        content: { t: 'encrypted', c: encodeBase64(encrypt(substitutedKey ? otherKey : namedKey, 'dataKey', {
+          ...buildAcpAgentMessageEnvelope({ provider: 'claude', body: { type: 'message', message: 'Child answer' } }),
+        })) } }],
+      hasMore: false, nextBeforeSeq: null, nextAfterSeq: null,
+    }));
+    await home.ready();
+    const restoreHttp = installAxiosFastifyAdapter({ app: home, origin });
+    const socket = createApiSessionSocketStub();
+    const accountSocket = vi.spyOn(sessionSockets, 'createUserScopedSocketConnection').mockImplementation(() => ({
+      socket: socket as unknown as ReturnType<typeof sessionSockets.createUserScopedSocketConnection>['socket'],
+      transport: createSocketTransportAdapter(socket),
+    }));
+    onTestFinished(async () => { accountSocket.mockRestore(); restoreHttp(); await home.close(); });
+    if (outcome !== 'return') {
+      const controller = new AbortController();
+      try {
+        const publish = vi.fn(async () => 'accepted' as const);
+        const setProgress = vi.fn(async (_runId: string, _sessionId: string, _progress: { delivered?: true }) => {});
+        const observer = createStartedSessionReturnObserver({
+          signal: controller.signal, readScope: async () => ({ accountId, credentials, serverBaseUrl: origin }),
+          recoverReturns: () => {}, publish, setProgress,
+        });
+        observer.add('run-1', { sessionId: childId });
+        await vi.waitFor(() => expect(socket.getHandler('update')).toBeDefined());
+        await observer.recover();
+        terminal = true;
+        turnsReadFails = outcome === 'archive';
+        await observer.recover();
+        expect(publish).not.toHaveBeenCalled();
+        expect(setProgress).not.toHaveBeenCalled();
+        if (outcome === 'archive') {
+          turnsReadFails = false;
+          await observer.recover();
+          expect(setProgress).toHaveBeenCalledExactlyOnceWith('run-1', childId, { delivered: true });
+        }
+        expect(publish).not.toHaveBeenCalled();
+      } finally {
+        controller.abort();
+      }
+      return;
+    }
+    const { manager, runs, enqueueSessionUserMessageWithDisposition } = createHarness(
+      false, false, undefined, 'session-1', undefined, undefined, undefined, undefined, undefined, accountId,
+      undefined, { credentials, origin });
+    onTestFinished(() => manager.dispose());
+    const starter = runState({ admittedAccountId: accountId, runClass: 'bounded', status: 'succeeded', finishedAtMs: 1, launch: { cwd: directory } });
+    runs.set(starter.runId, starter);
+    await retainExecutionRunState(starter);
+    await retainExecutionRunStartedSession(starter.runId, { sessionId: childId });
+    enqueueSessionUserMessageWithDisposition.mockRejectedValueOnce(new Error('Home delivery unavailable'));
+
+    const closePublication = manager.setWorkerUpdatePublisher('session-1', async () => {});
+    await vi.waitFor(() => {
+      expect(socket.getHandler('update')).toBeDefined();
+      expect(readTurn).toHaveBeenCalled();
+    });
+    expect(enqueueSessionUserMessageWithDisposition).not.toHaveBeenCalled();
+    terminal = true;
+    socket.trigger('update', { id: 'terminal-child-turn', seq: 1, createdAt: 2,
+      body: { t: 'account-change', changeKinds: ['session'], entityIds: [childId] } });
+    await vi.waitFor(() => expect(enqueueSessionUserMessageWithDisposition).toHaveBeenCalledTimes(1));
+    const first = enqueueSessionUserMessageWithDisposition.mock.calls[0]![0];
+    expect(first?.recipient).toEqual({ kind: 'execution_run', runId: starter.runId });
+    expect(first?.text).toContain('Child answer');
+    expect(first?.inputAdmission?.request).toMatchObject({ returnedAnswer: { finishedAtMs: 2 } });
+
+    closePublication();
+    manager.setWorkerUpdatePublisher('session-1', async () => {});
+    await vi.waitFor(() => expect(enqueueSessionUserMessageWithDisposition).toHaveBeenCalledTimes(2));
+    expect(enqueueSessionUserMessageWithDisposition.mock.calls[1]![0]).toEqual(first);
+    await manager.prepareWorkerUpdates('session-1', { signal: new AbortController().signal });
+    expect(enqueueSessionUserMessageWithDisposition).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['finished', 'stopped', 'finished before Stop', 'faces a second person using its result ID',
+    'finished with a child Session report', 'stopped with a child Session report', 'finished with a report from an unretained Session',
+    'finished with an unobserved terminal Turn from its child Session',
+  ] as const)('settles an ordinary report queued at Home before its bounded starter %s', async (ending) => {
     const home = await createProtectedFirstInputHomeHarness();
     try {
       const releaseMaterialization = Promise.withResolvers<void>();
@@ -1039,8 +1182,13 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
         const secondPerson = ending === 'faces a second person using its result ID';
         const starter = runState({ sessionId, runClass: 'bounded', launch: { cwd: directory } });
         const { runId } = starter;
+        const unretained = ending === 'finished with a report from an unretained Session';
+        const unobserved = ending === 'finished with an unobserved terminal Turn from its child Session';
+        const childSessionReport = ending === 'finished with a child Session report' || ending === 'stopped with a child Session report' || unretained || unobserved;
         const terminalOccurrenceId = 'result-before-starter-finishes';
-        const localId = deriveExecutionRunWorkerUpdateLocalId(terminalOccurrenceId);
+        const source = { sourceSessionId: 'started-by-the-run', sourceTurn: { id: 'committed-child-turn', status: 'completed' } } as const;
+        const localId = childSessionReport ? deriveStartedSessionTurnReturnLocalIdV1(source)
+          : deriveExecutionRunWorkerUpdateLocalId(terminalOccurrenceId);
         const requestedAction = { v: 1, kind: 'enqueue' } as const;
         await retainExecutionRunState(starter);
         const child = runState({ sessionId, runId: 'reporting-child', parentRunId: runId,
@@ -1049,20 +1197,34 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
         const harness = createHarness(false, false, undefined, sessionId, session.client);
         disposeBridge = () => harness.manager.dispose();
         harness.runs.set(runId, starter);
+        const startedWork = childSessionReport ? { kind: 'session', sessionId, ...source, localId } as const
+          : { kind: 'execution_run', sessionId, runId: child.runId, localId } as const;
         if (secondPerson) {
           await session.enqueueSharedInput('Second person’s ordinary input', { runId, localId });
+        } else if (childSessionReport) {
+          const requestLocalId = 'original-run-request';
+          await retainExecutionRunStartedSession(runId, {
+            sessionId: unretained ? 'another-child-session' : source.sourceSessionId, requestLocalId,
+            ...(unobserved ? {} : { sourceTurn: source.sourceTurn }),
+          });
+          const admission = buildTrustedHostSessionInputAdmissionV1(null);
+          expect(await session.client.enqueueSessionUserMessageWithDisposition({
+            localId, text: 'Child Session report', recipient: { kind: 'execution_run', runId }, requestedAction,
+            inputAdmission: { ...admission, request: { ...admission.request, returnedAnswer: {
+              outcome: 'answer', delivery: 'wake', requestSessionId: sessionId, requestLocalId, startedWork,
+            } } },
+          })).toMatchObject({ status: 'accepted' });
         } else {
           const report = composeExecutionRunWorkerUpdate(child, terminalOccurrenceId);
           if (!report) throw new Error('Expected the child host to retain an addressed terminal result');
           await retainExecutionRunWorkerUpdate(report);
           await harness.manager.prepareWorkerUpdates(sessionId, { signal: new AbortController().signal });
         }
-        const startedWork = { kind: 'execution_run', sessionId, runId: child.runId, localId } as const;
         expect(await session.readPending()).toEqual([expect.objectContaining({ localId, requestedAction, targetExecutionRunId: runId,
           ...(secondPerson ? {} : { inputAdmissionReceipt: expect.objectContaining({ issuer: 'authenticatedMachine', startedWorkReturn: startedWork }) }),
         })]);
 
-        if (ending === 'stopped') {
+        if ((ending === 'stopped' || ending === 'stopped with a child Session report')) {
           expect(await harness.manager.stop(runId, harness.runs.get(runId))).toMatchObject({ ok: true, status: 'cancelled' });
           await harness.notifyPendingTarget(runId);
           expect(await session.readPending()).toEqual([expect.objectContaining({ localId, requestedAction,
@@ -1125,6 +1287,13 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
           releaseMaterialization.resolve();
         }
         await recovery;
+        if (unretained || unobserved) {
+          await vi.waitFor(async () => expect(await session.readPending()).toEqual(expect.arrayContaining([
+            expect.objectContaining({ localId, deliveryState: 'blocked' }),
+          ])));
+          expect(providerInputs).toEqual([]);
+          return;
+        }
         await vi.waitFor(async () => {
           const pending = await session.readPending();
           expect({ providerInputs, blocked: pending.find(row => row.localId === localId)?.deliveryBlockedReason }).toEqual({ providerInputs: [[localId]], blocked: undefined });

@@ -42,6 +42,25 @@ export async function selectOutsideReplyText(localId: string, readPage: (cursor:
   }
 }
 
+/** Select the final assistant text within the committed Turn's native transcript. */
+export async function selectOutsideCommittedReply(
+  turn: Readonly<{ startedAt: number; terminalAt: number }>,
+  readPage: (cursor: string | null) => Promise<ConversationPage>,
+): Promise<string | null> {
+  let cursor: string | null = null;
+  for (;;) {
+    const page = await readPage(cursor);
+    for (const item of [...page.items].reverse()) {
+      if (item.createdAtMs === undefined || item.createdAtMs < turn.startedAt || item.createdAtMs > turn.terminalAt) continue;
+      const body = decodeTranscriptBody(item.raw);
+      if (isTranscriptAssistantReply(body) && !body.sidechainId) return body.text;
+    }
+    if (!page.hasMore || !page.nextCursor || page.nextCursor === cursor
+      || page.items.some(item => item.createdAtMs !== undefined && item.createdAtMs < turn.startedAt)) return null;
+    cursor = page.nextCursor;
+  }
+}
+
 /** Read outside history through the running Session or the linked native conversation's Machine. */
 export async function readOutsideTranscriptPage(params: Readonly<{
   token: string; target: ResolvedSessionTransportTarget; credentials?: StoredCredentials;

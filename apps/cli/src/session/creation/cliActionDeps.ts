@@ -749,6 +749,7 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
           // Only admission facts are inspected here; the creator owns the
           // actual first-input local id after settling the Session identity.
           localId: sessionCreationTag,
+          ...(context?.sessionStartRunNamespace ? { awaitReply: true } : {}),
         });
         if (requiresMachineAdmissionForSessionInput({
           request: inputAdmission.request,
@@ -1854,6 +1855,7 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
                     callerSurface,
                     callerAuthority: context?.authority,
                     localId,
+                    ...(context?.sessionStartRunNamespace ? { awaitReply: true } : {}),
                     ...(context?.actionRequestAttributionV1 ? { actionRequestAttributionV1: context.actionRequestAttributionV1 } : {}),
                   });
                   const attachments = initialInput.attachments ?? [];

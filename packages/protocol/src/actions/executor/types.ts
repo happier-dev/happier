@@ -1273,6 +1273,8 @@ export type ActionExecutorContext = Readonly<{
     authority?: 'sessionOwner' }>;
   /** Exact current runtime occurrence, when the admitted Action is Run-bound. */
   runtimeRunId?: string;
+  /** This local Run host will deliver the child Session's result to the Run. */
+  sessionStartRunNamespace?: import('../../sessions/creation/sessionCreationIdentityV1.js').SessionCreationTagV1;
   runtimeRunOccurrenceId?: string;
 
   /**

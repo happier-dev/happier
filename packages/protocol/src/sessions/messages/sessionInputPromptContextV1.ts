@@ -525,6 +525,7 @@ export function renderWorkerUpdatePromptBlockV1(input: WorkerUpdatePromptInputV1
     `wake=${encodeContextIdentifier(update.wake)}`,
     `can_inspect=${update.canInspect}`,
   ];
+  if (update.meantFor) lines.push(`meant_for=${encodeContextIdentifier(update.meantFor)}`);
   if (update.engine) lines.push(`engine=${encodeContextIdentifier(update.engine)}`);
   if (update.runtimeIssueV1) lines.push(`runtime_issue=${encodeContextIdentifier(update.runtimeIssueV1)}`);
   const executionRunOutcome = update.workerKind === 'execution_run' ? update.executionRunOutcome : undefined;

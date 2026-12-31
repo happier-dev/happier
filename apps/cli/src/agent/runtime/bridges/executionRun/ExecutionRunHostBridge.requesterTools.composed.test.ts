@@ -1,3 +1,4 @@
+import { buildSessionSpawnInitialInputLocalIdV1 } from '@happier-dev/protocol/sessions/messages/spawnedFirstTurn';
 import { expect, it, vi } from 'vitest';
 
 vi.mock('node:fs', async (importOriginal) => {
@@ -27,6 +28,8 @@ import { MachinePublishedRowV1Schema } from '@happier-dev/protocol/machines/mach
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { createActionExecutor, readReviewStartActionResultV1 } from '@happier-dev/protocol/actions';
+import type { SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
+import { readRunSessionStartContext } from '@/daemon/agentRuntime/readRunSessionStartContext';
 import { applyAcpSessionModeIntentSessionMetadata } from '@happier-dev/agents/session/state/metadataWriters';
 import { REVIEW_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ReviewStartInputSchema } from '@happier-dev/protocol/reviews/reviewStart';
@@ -580,7 +583,8 @@ it.each([
 }, 200_000);
 
 /** The daemon's side of starting a Session: it asks the caller's own host over the private RPC. Only that socket and the launch are replaced. */
-const startSessionInDaemon = (readFixture: () => Fixture, spawned: Parameters<ActionExecutorDeps['sessionSpawnNew']>[0][]):
+const startSessionInDaemon = (readFixture: () => Fixture, spawned: Parameters<ActionExecutorDeps['sessionSpawnNew']>[0][],
+  reply: SessionSpawnNewResultV1 = { type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted' }):
   NonNullable<Parameters<typeof withAdmittedSessionRun>[0]['tools']> => ({ async executeAccountAction(operation) {
   const { credentials, rpc, session, agentIdentity } = readFixture();
   const { witness } = operation;
@@ -595,9 +599,13 @@ const startSessionInDaemon = (readFixture: () => Fixture, spawned: Parameters<Ac
   }, () => ({ agentsBackendsList }) as ActionExecutorDeps);
   return await createActionExecutor({ resolveAgentStartContext, agentsBackendsList, sessionSpawnNew: async input => {
     spawned.push(input);
-    return { type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted' };
+    return reply.type === 'pending' && reply.sessionId && input.initialInput && input.sessionCreationTag
+      ? { ...reply, initialInputLocalId: buildSessionSpawnInitialInputLocalIdV1({ sessionCreationTag: input.sessionCreationTag }) }
+      : reply;
   } } as unknown as ActionExecutorDeps).execute(operation.actionId, operation.input, { surface: 'mcp', authority: 'account_automation',
     defaultSessionId: session.sessionId, runtimeAccountId: 'alice', serverId: 'home', bypassApprovals: true,
+    ...(reply.type === 'success' || reply.type === 'pending' && reply.sessionId
+      ? await readRunSessionStartContext(operation, session.sessionId, 'alice') : undefined),
     ...(operation.executionRun ? { runtimeRunId: operation.executionRun.runId, runtimeRunOccurrenceId: operation.executionRun.occurrenceId } : {}),
     ...(witness.agentStartCaller ? { actionCaller: witness.agentStartCaller } : {}),
     ...(witness.actionRequestAttributionV1 ? { actionRequestAttributionV1: witness.actionRequestAttributionV1 } : {}),
@@ -1535,3 +1543,60 @@ it.each([
     } finally { await agent.close(); }
   } });
 }, 240_000);
+
+it.each([
+  { starter: 'owner', settlement: 'success' },
+  { starter: 'guest', settlement: 'success' },
+  { starter: 'owner', settlement: 'pending' },
+] as const)('retains the child for the $starter when the Session start answers $settlement', async ({ starter, settlement }) => {
+  const childId = 'returned-by-session-start';
+  const spawned: Parameters<ActionExecutorDeps['sessionSpawnNew']>[0][] = [];
+  let fixture!: Fixture;
+  await withAdmittedSessionRun({ resume: true, agentNativeHome: true, prepareAccountRoleOverrides: true,
+    tools: startSessionInDaemon(() => fixture, spawned, settlement === 'pending'
+      ? { type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted', sessionId: childId }
+      : { type: 'success', disposition: 'created', sessionId: childId,
+      executionTarget: { serverId: 'home', machineId: 'admitted-machine' },
+      organizationPlacement: { folderId: null, tagIds: [] }, initialInput: { status: 'notRequested' },
+    }),
+    parentMetadata: { machineId: 'admitted-machine' }, registerHomeRoutes,
+    registerArtifactHome: (home, { accountId }) => { registerPlainArtifactRoutes(home, accountId); },
+    async run(current) {
+      fixture = current;
+      let reply: Awaited<ReturnType<typeof call>> | undefined;
+      const failures = serveRunAgents(fixture, async tools => {
+        reply = await call(tools, 'session.spawn_new', {
+          creationKey: 'capture-the-child', directory: { kind: 'managed' },
+          ...(settlement === 'pending' ? { initialInput: { text: 'Start with this input.' } } : {}),
+        });
+      });
+      const { rpc, session, agentIdentity } = fixture;
+      const start = { intent: 'delegate', backendTarget: { kind: 'agent', identity: agentIdentity }, instructions: 'Start a new Session.',
+        permissionMode: 'yolo', retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response' };
+      const runId = starter === 'guest' ? await startAsGuestInApp(fixture, start)
+        : ExecutionRunStartResponseSchema.parse(await rpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_START,
+          { sessionId: session.sessionId, ...start },
+          { verifiedPeerAuthority: 'present_user', localActionContext: { surface: 'rpc', authority: 'present_user' } })).runId;
+      await vi.waitFor(async () => {
+        expect([failures, await rpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_GET, { runId })]).toMatchObject([
+          [], { run: { status: 'succeeded' } },
+        ]);
+      }, { timeout: 60_000 });
+      expect(reply, reply?.text).toMatchObject({ isError: false, text: expect.stringContaining(childId) });
+      expect(spawned).toHaveLength(1);
+      expect(spawned[0]?.manager).toEqual(starter === 'owner' ? undefined : { sessionId: session.sessionId });
+      const retained = await readRetainedExecutionRunRecord(runId);
+      expect(retained).toBeTruthy();
+      if (starter === 'owner') {
+        const firstInput = settlement === 'pending' ? buildSessionSpawnInitialInputLocalIdV1({
+          sessionCreationTag: spawned[0]!.sessionCreationTag!,
+        }) : undefined;
+        expect(retained?.startedSessions?.map(child => ({
+          sessionId: child.sessionId, requestLocalId: child.requestLocalId, initialInputLocalId: child.initialInputLocalId,
+        }))).toEqual([{ sessionId: childId, requestLocalId: expect.any(String), initialInputLocalId: firstInput }]);
+      } else {
+        expect(retained).not.toHaveProperty('startedSessions');
+      }
+    },
+  });
+}, 120_000);

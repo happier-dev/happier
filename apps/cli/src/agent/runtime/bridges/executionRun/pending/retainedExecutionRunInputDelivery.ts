@@ -41,6 +41,8 @@ import { dispatchExecutionRunInput, withWorkSource } from '../takeExecutionRunIn
 import { readRunCancellationCause } from '../cancelCurrentExecutionRunTurn';
 import { deriveExecutionRunWorkerUpdateLocalId } from '../executionRunWorkerUpdate';
 import { readRetainedExecutionRunStarter } from '../retainedState';
+import { deriveStartedSessionTurnReturnLocalIdV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
+import { readRetainedExecutionRunRecord } from '@/daemon/executionRunRegistry';
 import {
     appendExecutionRunControllerHostBarrier, raceExecutionRunControllerFailure, throwIfExecutionRunControllerFailed,
 } from '@/agent/executionRuns/controllers/failureSignal';
@@ -148,6 +150,23 @@ export function findExecutionRunReturnSource(
     const starterRunId = meantFor?.kind === 'execution_run' && meantFor.sessionId === source.sessionId ? meantFor.runId : runId;
     return run?.parentRunId === starterRunId && run.sessionId === source.sessionId && run.terminalOccurrenceId
         && deriveExecutionRunWorkerUpdateLocalId(run.terminalOccurrenceId) === source.localId ? run : undefined;
+}
+
+export async function findStartedSessionReturnSource(
+    runId: string,
+    localId: string,
+    receipt: SessionInputAdmissionReceiptV1 | null | undefined,
+    returnedAnswer?: SessionInputReturnedAnswerV1,
+) {
+    const source = receipt?.issuer === 'authenticatedMachine' ? receipt.startedWorkReturn : undefined;
+    if (source?.kind !== 'session' || source.localId !== localId
+        || deriveStartedSessionTurnReturnLocalIdV1(source) !== localId) return undefined;
+    const meantFor = returnedAnswer?.meantFor;
+    const starterRunId = meantFor?.kind === 'execution_run' && meantFor.sessionId === source.sessionId ? meantFor.runId : runId;
+    const record = await readRetainedExecutionRunRecord(starterRunId);
+    if (record?.state.sessionId !== source.sessionId) return undefined;
+    return record.startedSessions?.find(child => child.sessionId === source.sourceSessionId
+        && child.sourceTurn?.id === source.sourceTurn.id && child.sourceTurn.status === source.sourceTurn.status);
 }
 
 /**
@@ -586,15 +605,28 @@ export function createRetainedExecutionRunInputDelivery(
         const provenance = resolveSessionInputPromptProvenanceV1(input.meta);
         const authority = readSessionInputAuthority(input.meta, 'stored');
         const admittedAuthority = readSessionInputCausalPermissionAuthorityV1(input.meta, 'stored');
-        const continuedWork = readContinuedWork(options, localId);
+        const receipt = input.inputAdmissionReceipt;
         const returnedAnswer = authority?.v === 1 ? authority.returnedAnswer : undefined;
+        let sessionReturn: Awaited<ReturnType<typeof findStartedSessionReturnSource>>;
+        if (receipt?.issuer === 'authenticatedMachine' && receipt.startedWorkReturn?.kind === 'session') {
+            sessionReturn = await findStartedSessionReturnSource(runId, localId, receipt, returnedAnswer);
+            if (!sessionReturn) {
+                return { status: 'rejected_before_effect', reason: 'provider_unavailable_before_acceptance',
+                    diagnostic: { code: 'execution_run_not_allowed', severity: 'error' }, retryable: false };
+            }
+            const claimOccurrenceRefusal = readOccurrenceRefusal();
+            if (claimOccurrenceRefusal) return claimOccurrenceRefusal;
+        }
+        const continuedWork = readContinuedWork(options, localId);
         const redirectedWork = returnedAnswer?.meantFor
             ? findExecutionRunReturnSource(options.runs, options.runId, localId, input.inputAdmissionReceipt, returnedAnswer)
             : undefined;
         const causalPermissionAuthority = admittedAuthority && withWorkSource(
-            admittedAuthority, (redirectedWork ?? continuedWork)?.launch?.workPermissionAuthority?.sourceAuthority,
+            admittedAuthority, sessionReturn?.causalPermissionAuthority?.sourceAuthority
+                ?? (redirectedWork ?? continuedWork)?.launch?.workPermissionAuthority?.sourceAuthority,
         );
-        const requestLocalId = redirectedWork ? undefined : readRetainedExecutionRunStarter(continuedWork)?.requestLocalId;
+        const requestLocalId = redirectedWork || sessionReturn && returnedAnswer?.meantFor ? undefined
+            : sessionReturn?.requestLocalId ?? readRetainedExecutionRunStarter(continuedWork)?.requestLocalId;
         const senderLimits = input.inputAdmissionReceipt?.callerInputConstraints;
         const sessionRunContext = !contextInitialized ? options.sessionRunContext : undefined;
         const profileContext = !contextInitialized ? options.readInitialProfileContext?.() : undefined;

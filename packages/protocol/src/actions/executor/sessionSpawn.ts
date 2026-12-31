@@ -8,6 +8,7 @@ import * as z from '../../zodRuntimePolicy.js';
 import { projectDiscussionModelParticipantLaunchV1, type DiscussionStoredParticipantLaunchV1 } from '../../discussions/modelParticipantLaunch.js';
 import { SessionDiscussionParticipantV1Schema } from '../../sessions/creation/sessionDiscussionParticipantV1.js';
 import { isApiTokenGrantRestrictedV1 } from '../../auth/apiTokenGrantSchemaV1.js';
+import { readSessionOriginAgentStartAdmissionV1 } from './agentStartAdmission.js';
 import { normalizeId, assignIfDefined } from './inputReading.js';
 import { isAgentCaller } from './callerContext.js';
 import { snapshotSessionRolesAtSpawnV1 } from '../../prompts/roles/sessionRolesSnapshot.js';
@@ -162,8 +163,12 @@ function prepareSessionSpawnCreationIdentity(
     ? `:token:${ctx.externalActionCredential.credentialId}` : '';
   // The actual Home's Account/tag index already supplies Home scope. A local
   // server-profile alias or the current caller must not create another slot.
+  const runNamespace = ctx.sessionStartRunNamespace ?? (ctx.externalActionExecutionAuthorization?.binding.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1
+    ? readSessionOriginAgentStartAdmissionV1(ctx)?.sessionStartRunNamespace : undefined);
   const callerCreationNamespace = discussionParticipant
     ? JSON.stringify(['discussion-participant', discussionParticipant.discussionId])
+    : runNamespace
+    ? runNamespace
     : ctx.actionCaller?.kind === 'automationRun'
     ? `automation:${ctx.actionCaller.automationId}`
     : ctx.surface === 'plugin'
@@ -248,7 +253,7 @@ export function buildSessionSpawnNewArgs(
             : !normalizeId(ctx.defaultSessionId) && ctx.approvalProfileId === undefined))
         ? undefined
         : resolveInheritedApprovalProfileIdV1(data.approvalProfileId, ctx.approvalProfileId),
-    ...(!discussionParticipant && isAgentCaller(ctx) && data.manager === undefined && ctx.defaultSessionId
+    ...(!discussionParticipant && !ctx.sessionStartRunNamespace && isAgentCaller(ctx) && data.manager === undefined && ctx.defaultSessionId
       && ctx.admittedSessionRolesV1?.startedCrewRow?.crewName === undefined
       ? { manager: { sessionId: normalizeId(ctx.defaultSessionId) } } : {}),
     creationKey,

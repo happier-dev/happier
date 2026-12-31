@@ -104,6 +104,7 @@ type AttachedRunManagedMcpScope =
   | Readonly<{ kind: 'requester'; operationContext: SavedSecretOperationContextV1 }>;
 
 export type ExecutionRunMcpBinding = Readonly<{
+  retainStartedSession?: HappyMcpSessionClient['retainStartedSession'];
   managedMcp: AttachedRunManagedMcpScope;
   actionInvocation?: import('@happier-dev/protocol/sessions/creation/externalActionRequesterInvocationBaseV1').ExternalActionRequesterInvocationBaseV1;
   runId: string;
@@ -143,6 +144,7 @@ function createRunScopedMcpSessionView(
   return {
     ...session,
     getRunActionInvocation: () => run.actionInvocation,
+    ...(run.retainStartedSession ? { retainStartedSession: run.retainStartedSession } : {}),
     // Class prototype methods are not preserved by object spread. Forward the
     // admitted Session transport's immutable Home binding explicitly so a
     // Run-scoped MCP view cannot fall back to ambient Home configuration.

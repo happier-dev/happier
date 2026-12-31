@@ -168,8 +168,10 @@ function isTeamPresetStartOnNewComputerV1(actionId: string, context: ActionExecu
  *   depth of the Session that asked. This computer can't read that Session, and neither does the new computer where
  *   that same start goes on.
  */
+type AgentStartAdmission = NonNullable<import('../../rpc/socketWorkspaceSyncRoutingV1.js').SessionActionRpcOriginV1['agentStartAdmission']>;
+
 export function readAdmittedAgentStartV1(actionId: string, context: ActionExecutorContext,
-    input: Readonly<Record<string, unknown>>): Readonly<{ workDepth: number; workspaceWrites?: 'allow' | 'deny' }> | undefined {
+    input: Readonly<Record<string, unknown>>): AgentStartAdmission | undefined {
     // The local Run dispatcher accepted this exact choice from the attached Session.
     if (actionId === EXECUTION_RUN_START_ACTION_ID_V1 && context.admittedRestrictedSessionRunStart) {
         return context.admittedRestrictedSessionRunStart.agentStartAdmission;
@@ -196,7 +198,7 @@ export function readAdmittedAgentStartV1(actionId: string, context: ActionExecut
  * requester's own credentials.
  */
 export function readSessionOriginAgentStartAdmissionV1(context: ActionExecutorContext | undefined):
-    Readonly<{ workDepth: number; workspaceWrites?: 'allow' | 'deny' }> | undefined {
+    AgentStartAdmission | undefined {
     const binding = context?.externalActionExecutionAuthorization?.binding;
     const origin = binding && 'authentication' in binding ? binding.sessionActionOrigin : undefined;
     return origin?.agentStartAdmission && context?.actionCaller?.kind === 'session'

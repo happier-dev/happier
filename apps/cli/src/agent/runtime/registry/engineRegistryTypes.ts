@@ -50,6 +50,8 @@ import type { SessionMcpLocalContext } from '@/mcp/runtime/sessionMcpLocalTransp
  * rebuilding the profile.
  */
 export type NativeAgentSessionRunToolBindingRequest = Readonly<{
+    retainStartedSession?: (started: Readonly<{ sessionId: string; initialInputLocalId?: string }>,
+        witness: AgentInvocationTurnAdmissionWitness) => Promise<void>;
     actionInvocation?: import('@happier-dev/protocol/sessions/creation/externalActionRequesterInvocationBaseV1').ExternalActionRequesterInvocationBaseV1;
     mcpPermissionHandler?: Pick<ProviderEnforcedPermissionHandler, 'handleToolCall'>;
     /** Account of the person whose admitted start created this Run; absent when the Run has no recorded requester. */
@@ -116,6 +118,7 @@ export type NativeAgentSessionRunTranscriptTarget = Pick<ApiSessionClient,
  * controller occurrence registry and the Run's sidechain identity.
  */
 export type ExecutionRunHostRunScopeBinding = Readonly<{
+    retainStartedSession?: NativeAgentSessionRunToolBindingRequest['retainStartedSession'];
     actionInvocation?: NativeAgentSessionRunToolBindingRequest['actionInvocation'];
     requesterAccountId?: string;
     runId: string;

@@ -16,6 +16,8 @@ import { PersonalSessionModelRefSchema } from '@happier-dev/protocol/providers/s
 import { RunSecretReferenceOverlayV1Schema } from '@happier-dev/protocol/profiles/secretReferenceOverlayV1';
 import { SessionCapabilitySelectionV1Schema } from '@happier-dev/protocol/reach/sessionCapabilitySelectionV1';
 import { TeamCredentialProviderModelSelectionV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
+import { PendingLocalIdSchema } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
+import { SessionFollowSourceTurnV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceOccurrenceV1';
 import type { ExecutionRunState } from './executionRunTypes';
 import { hasRestingExecutionRunInputTurn } from './publicState';
 import { resolveExecutionRunLifecycle } from './resolveExecutionRunLifecycle';
@@ -138,7 +140,20 @@ const RetainedRunStateSchema = z.strictObject({
   })),
 });
 
+const RetainedStartedSessionSchema = z.strictObject({
+  initialInputLocalId: z.optional(asHostProtocolZod(PendingLocalIdSchema)),
+  sessionId: z.string().check(z.minLength(1)),
+  requestLocalId: z.optional(asHostProtocolZod(PendingLocalIdSchema)),
+  actionRequestAttributionV1: z.optional(ActionRequestAttributionV1Schema),
+  causalPermissionAuthority: z.optional(asHostProtocolZod(SessionInputCausalPermissionAuthorityV1Schema)),
+  sourceTurn: z.optional(asHostProtocolZod(SessionFollowSourceTurnV1Schema)),
+  delivered: z.optional(z.literal(true)),
+});
+export type RetainedStartedSession = z.infer<typeof RetainedStartedSessionSchema>;
+
 export const RetainedExecutionRunRecordSchema = z.strictObject({
+  /** A child that this computer started on behalf of this Run. Kept only in sealed local state. */
+  startedSessions: z.optional(z.array(RetainedStartedSessionSchema)),
   /** Home identity owning the attached Session in this installation-wide store. */
   sessionHomeId: z.optional(z.string().check(z.minLength(1))),
   // A retired host leaves its resting checkpoint without a process owner.

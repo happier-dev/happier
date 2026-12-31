@@ -1,4 +1,5 @@
 import { ReviewCommentActionIdV1Schema } from '@happier-dev/protocol/reviews/comments/actions';
+import { readRunSessionStartContext } from './readRunSessionStartContext';
 import { SESSION_WORKSPACE_FILE_ACTIONS } from './sessionWorkspaceFileActions';
 import { readTurnSourceInput } from '@happier-dev/agent-session-host/runtimeTurnAdmissionWitness';
 import { runsWithGuestSessionSignIn } from './guestSessionSignInActions';
@@ -452,8 +453,11 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
     if (preferenceFailure) return preferenceFailure;
     const storedUiRoute = admitted.sessionOwnerMetadata?.sideChatUiRouteV1;
     const sideChatUiRoute = storedUiRoute === undefined ? null : SideChatCurrentUiRouteV1Schema.parse(storedUiRoute);
+    const sessionStartContext = await readRunSessionStartContext(operation, authority.sessionId,
+      params.anotherAccountSession ? undefined : readAccountIdFromToken(params.token) ?? undefined);
     let context: ActionExecutorContext = {
       recordActionStartDiagnostic,
+      ...sessionStartContext,
       surface: operationSurface, authority: 'account_automation', serverId: params.serverId,
       runtimeAccountId: readAccountIdFromToken(params.token) ?? undefined,
       actionCaller: caller.data,

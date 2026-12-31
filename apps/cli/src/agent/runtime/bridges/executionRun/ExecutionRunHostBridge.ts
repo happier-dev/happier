@@ -24,7 +24,7 @@ import { findReasoningEffortOption } from '@happier-dev/protocol/providers/catal
 import type { ExecutionRunOutputObservation } from '@happier-dev/protocol/reviews/reviewNarration';
 import { hasExplicitReviewRunnerBindingV1 } from '@happier-dev/protocol/reviews/reviewStart';
 import { readExecutionRunOfferedModel, usesExecutionRunProviderModel } from './structuredOutputAdmission';
-import { isExecutionRunInRequesterAccountScope, isInstalledAccountExecutionRun, isScopedDetachedRunAuthorization, isSideQuestionForAnotherAccount, isUnnamedOwnerExecutionRun, resolveExecutionRunLaunchAuthority, resolveExecutionRunRequesterAccountId } from './requesterScope';
+import { isExecutionRunInRequesterAccountScope, isInstalledAccountExecutionRun, isScopedDetachedRunAuthorization, isSideQuestionForAnotherAccount, isUnnamedOwnerExecutionRun, readOwnRunSessionStarter, resolveExecutionRunLaunchAuthority, resolveExecutionRunRequesterAccountId } from './requesterScope';
 import { runWithScmAccountScope } from '@/scm/accountScope';
 import { buildExecutionRunProfileStartParams, readExecutionRunScmRequesterAccountId, runWithScmExecutionRunAccountScope } from './profileStart';
 import { hasUnstoredReviewFindings, materializeReviewFindings, readReviewFindingsMaterializationError, writesOwnReviewResult } from './materializeReviewFindings';
@@ -150,6 +150,9 @@ import { createDirectCredentialWithdrawalError, SessionTeamCredentialLaunchUnava
 import { createLazyExecutionRunHostRuntime } from './hostRuntime/lazy';
 import { borrowExecutionRunRuntimeTurn } from './hostRuntime/borrowedTurn';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { deriveStartedSessionTurnReturnLocalIdV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
+import { createStartedSessionReturnObserver } from './startedSessionReturns';
 import { buildSessionTranscriptRetrievalInvocation } from '@/agent/tools/happierTools/runtime/buildSessionTranscriptRetrievalInvocation';
 import { readBackgroundRunTaskChoice, readLlmTaskRunnerCandidatesOnThisMachine, resolveLlmTaskRunnerOnThisMachine } from '@/agent/executionRuns/tasks/llmTaskRunner';
 import { projectLlmTaskRunnerResolutionWireV1 } from '@happier-dev/protocol/llm/tasks/llmTaskRunnerSelection';
@@ -197,7 +200,7 @@ import type { AgentStartCallerLimitsV1 } from '@happier-dev/protocol/account/set
 import type { ExecutionRunAdmittedPendingInputV1 } from '@/api/session/client/transport/sessionClientInteractionApi';
 import { refuseExecutionRunInputOutsideTokenLimits } from './callerLimits';
 import { createExecutionRunPendingInputConsumer, type ExecutionRunPendingInputConsumer } from './pending/executionRunPendingInputConsumer';
-import { createRetainedExecutionRunInputDelivery, findExecutionRunReturnSource, observeRetainedExecutionRunTurns, readRetainedExecutionRunInputTextReservation } from './pending/retainedExecutionRunInputDelivery';
+import { createRetainedExecutionRunInputDelivery, findExecutionRunReturnSource, findStartedSessionReturnSource, observeRetainedExecutionRunTurns, readRetainedExecutionRunInputTextReservation } from './pending/retainedExecutionRunInputDelivery';
 import { publishExecutionRunTurn } from './publishExecutionRunTurn';
 import { resolveAgentDisplayTitle } from '@/agent/catalog/agentDisplayTitle';
 import { createRuntimeFailureTranscriptProjector } from '@/agent/runtime/session/transcripts/runtimeFailureTranscript';
@@ -213,6 +216,8 @@ import {
   prepareMemberFiniteReviewWork,
   readPendingExecutionRunWorkerUpdates,
   readRetainedExecutionRunRecord,
+  retainExecutionRunStartedSession,
+  updateRetainedExecutionRunStartedSession,
   retainExecutionRunWorkerUpdate,
   reconcileRetainedExecutionRunRecord,
   reconcileRetainedExecutionRunRecords,
@@ -742,6 +747,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
   private readonly reportArtifacts: ExecutionRunHostBridgeOptions['reportArtifacts'];
   private readonly reportPublications = new Map<string, AbortController>();
   private readonly reportPublicationShutdown = new AbortController();
+  private readonly startedSessionReturns: ReturnType<typeof createStartedSessionReturnObserver>;
   private readonly reopeningPendingInput = new Map<string, { localId: string; attached: boolean }>();
   private readonly boundedRecoveryInputs = new Map<string, {
     localId: string;
@@ -1002,6 +1008,17 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       ...(run.actionInvocation ? { actionInvocation: run.actionInvocation } : {}),
       ...(requesterAccountId ? { requesterAccountId } : {}),
       sidechainId,
+      ...(parentSession.hasOwnerMetadataAuthority?.() !== false && isInstalledAccountExecutionRun({
+        run, installedAccountId: this.runtimeAccountId,
+      }) ? {
+        retainStartedSession: async (started, witness) => {
+          const starter = readOwnRunSessionStarter(run, this.runtimeAccountId, witness);
+          if (!starter) return;
+          const child = { ...started, ...starter };
+          await retainExecutionRunStartedSession(runId, child);
+          this.startedSessionReturns.add(runId, child);
+        },
+      } satisfies Pick<ExecutionRunHostRunScopeBinding, 'retainStartedSession'> : {}),
       readCurrentRunOccurrence: (id: string) => (
         this.runOccurrenceWitnesses.reader.readCurrentRunOccurrence(id)
       ),
@@ -1681,7 +1698,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
             if (report.parentRunId !== runId || report.sessionId !== run.sessionId || report.update.ownerState === 'running'
               || this.takenWorkerUpdateWakes.has(report.localId)) continue;
             const source = this.runs.get(report.update.workerId) ?? (await readRetainedExecutionRunRecord(report.update.workerId))?.state;
-            if (!this.sameWorkerReturnRequester(run, source, report)) continue;
+            if (!this.sameWorkerReturnRequester(run, source, report.actionRequestAttributionV1?.requester?.accountId)) continue;
             const retained = this.workerUpdates.get(report.localId) ?? report;
             this.workerUpdates.set(retained.localId, retained);
             if (!await this.publishWorkerUpdateCard(retained)) return undefined;
@@ -2212,6 +2229,54 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       ? opts.machineId.trim()
       : null;
     this.runtimeAccountId = opts.runtimeAccountId;
+    this.startedSessionReturns = createStartedSessionReturnObserver({
+      signal: AbortSignal.any([this.reportPublicationShutdown.signal, this.homeRefused.signal]),
+      readScope: async () => {
+        const host = this.sessionInteractionHost;
+        const accountId = this.runtimeAccountId;
+        const serverBaseUrl = host?.session.getServerBinding?.().serverUrl;
+        if (!accountId || !serverBaseUrl) return null;
+        const credentials = await host?.readOwnerAccountCredentials?.();
+        return credentials && readAccountIdFromToken(credentials.token) === accountId
+          ? { accountId, serverBaseUrl, credentials } : null;
+      },
+      setProgress: updateRetainedExecutionRunStartedSession,
+      recoverReturns: () => {
+        void this.recoverWorkerUpdates({ startedSessionSourceReconnected: true }).catch(() =>
+          logger.warn('[EXECUTION RUN] Could not reconcile returns'));
+      },
+      publish: async (runId, child, report) => {
+        const session = this.sessionInteractionHost?.session;
+        if (!session?.enqueueSessionUserMessageWithDisposition || session.hasOwnerMetadataAuthority?.() === false) return 'unavailable';
+        const { sessionId } = session;
+        const starter = { kind: 'execution_run', sessionId, runId,
+          ...(child.requestLocalId ? { requestLocalId: child.requestLocalId } : {}) } as const;
+        const route = await this.routeWorkerReturn({
+          starter, requesterAccountId: child.actionRequestAttributionV1?.requester?.accountId ?? this.runtimeAccountId,
+          isTerminal: true, retry: () => this.recoverWorkerUpdates({ retiredSessionReturnStarter: runId }),
+        });
+        if (route.kind === 'openable') return route.reason === 'starter_unavailable' ? 'unavailable' : 'closed';
+        const recipientRunId = route.recipient.kind === 'execution_run' ? route.recipient.runId : undefined;
+        const delivery = recipientRunId ? route.delivery : { v: 1, kind: 'enqueue' } as const;
+        if (!delivery) return 'unavailable';
+        const source = { sourceSessionId: child.sessionId, sourceTurn: report.sourceTurn };
+        const localId = deriveStartedSessionTurnReturnLocalIdV1(source);
+        const returnedAnswer: SessionInputReturnedAnswerV1 = {
+          startedWork: { kind: 'session', sessionId, localId, ...source },
+          ...(route.meantFor ? { meantFor: route.meantFor }
+            : child.requestLocalId ? { requestSessionId: sessionId, requestLocalId: child.requestLocalId } : {}),
+          delivery: 'wake',
+          outcome: report.sourceTurn.status === 'completed' ? 'answer' : report.sourceTurn.status,
+          ...(report.finishedAtMs === undefined ? {} : { finishedAtMs: report.finishedAtMs }),
+        };
+        return await this.enqueueExecutionRunReturn(session.enqueueSessionUserMessageWithDisposition.bind(session),
+          recipientRunId, delivery, {
+            sessionId, localId, update: route.meantFor ? { ...report.update, meantFor: route.meantFor } : report.update,
+            actionRequestAttributionV1: child.actionRequestAttributionV1,
+            causalPermissionAuthority: child.causalPermissionAuthority,
+          }, returnedAnswer, undefined);
+      },
+    });
     this.resolveProvidersFeatureEnabled = opts.resolveProvidersFeatureEnabled;
     this.resolveAccountSettingsSnapshot = opts.resolveAccountSettingsSnapshot;
     this.resolveAccountSettings = opts.resolveAccountSettings;
@@ -3465,6 +3530,13 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
           },
         });
         if (!this.sessionInteractionHost) return;
+        const hostSessionId = this.sessionInteractionHost.session.sessionId;
+        for (const { state, startedSessions } of records) {
+          if (state.sessionId !== hostSessionId || !startedSessions || !isInstalledAccountExecutionRun({
+            run: state, installedAccountId: this.runtimeAccountId,
+          })) continue;
+          for (const child of startedSessions) this.startedSessionReturns.add(state.runId, child);
+        }
         const affected = new Set<string>();
         for (const request of this.getPermissionRequestStore?.()?.listOutstandingRequests?.() ?? []) {
           const identity = readRunScopedExecutionPermissionRequestIdentity(request.requestId);
@@ -4372,52 +4444,19 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       if (session?.sessionId !== input.sessionId || session.hasOwnerMetadataAuthority?.() === false) return;
       const isTerminal = input.update.ownerState !== 'running';
       const originalStarter = { kind: 'execution_run', sessionId: input.sessionId, runId: originalStarterId } as const;
-      const sessionStarter = { kind: 'session', sessionId: input.sessionId } as const;
       try {
         const { workerId } = input.update;
         const source = this.runs.get(workerId) ?? (await readRetainedExecutionRunRecord(workerId))?.state;
         const originalRequest = readRetainedExecutionRunStarter(source)?.requestLocalId;
         const starter = { ...originalStarter, ...(originalRequest ? { requestLocalId: originalRequest } : {}) };
-        let heldRecipient: string | undefined;
-        const route = await resolveWorkerReturnRecipient({
-          starter,
-          readStarter: async candidate => {
-            if (candidate.kind === 'session') return { kind: 'accepts_return' };
-            const { runId } = candidate;
-            const recovery = this.controllers.has(runId) ? undefined : await this.recoverRetainedRun(runId);
-            const run = this.runs.get(runId);
-            if (!run || run.sessionId !== input.sessionId) {
-              return recovery === 'absent' ? { kind: 'ended', startedBy: sessionStarter } : { kind: 'unavailable' };
-            }
-            if (run.status === 'cancelled') return { kind: 'stopped' };
-            if (!this.sameWorkerReturnRequester(run, source, input)) {
-              // This Run cannot receive the report or lend its own ancestry to the requester.
-              return { kind: 'ended', startedBy: sessionStarter };
-            }
-            if (!isTerminal && run.status !== 'running') return { kind: 'ended' };
-            const controller = this.controllers.get(runId);
-            if (isTerminal && await this.readRunWorkerReportHold(run)) {
-              heldRecipient = runId;
-              return { kind: 'accepts_return' };
-            }
-            const delivery = resolveExecutionRunReturnAction(run, controller ?? null);
-            if (delivery.kind === 'recovering') {
-              if (controller && isTerminal) {
-                void controller.terminalPromise.then(async () => {
-                  if (!this.disposePromise && this.controllers.get(runId) !== controller
-                    && this.workerUpdates.get(input.localId) === input) await this.publishWorkerUpdate(input);
-                }).catch(() => logger.warn('[EXECUTION RUN] Exact return admission retry failed', { runId }));
-              }
-              return { kind: 'unavailable' };
-            }
-            if (delivery.kind === 'closed') {
-              return { kind: 'ended', startedBy: readRetainedExecutionRunStarter(run) ?? sessionStarter };
-            }
-            return { kind: 'accepts_return', delivery };
+        const route = await this.routeWorkerReturn({
+          starter, requesterAccountId: input.actionRequestAttributionV1?.requester?.accountId, isTerminal, source,
+          holdRunReport: true,
+          retry: async () => {
+            if (this.workerUpdates.get(input.localId) === input) await this.publishWorkerUpdate(input);
           },
-          authorizeReturn: async (recipient: StartedByV1) => recipient.kind === 'execution_run' || recipient.sessionId === input.sessionId
-            ? { ok: true } : { ok: false, reason: 'outside_session' },
         });
+
         if (route.kind === 'openable') {
           if (route.reason === 'starter_stopped' || (!isTerminal && route.reason !== 'starter_unavailable')) {
             this.projectWorkerUpdate(input).acknowledgeAccepted();
@@ -4429,11 +4468,11 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
           return;
         }
         if (route.recipient.kind === 'execution_run') {
-          if (heldRecipient === route.recipient.runId) {
+          if (!route.delivery) {
             await this.publishWorkerUpdateCard(input);
             return;
           }
-          if (!route.delivery || !session.enqueueSessionUserMessageWithDisposition || this.takenWorkerUpdateWakes.has(input.localId)) return;
+          if (!session.enqueueSessionUserMessageWithDisposition || this.takenWorkerUpdateWakes.has(input.localId)) return;
           const returnedAnswer: SessionInputReturnedAnswerV1 | undefined = isTerminal ? {
             startedWork: { kind: 'execution_run', sessionId: input.sessionId, runId: workerId, localId: input.localId },
             ...(route.meantFor ? { meantFor: route.meantFor }
@@ -4444,7 +4483,10 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
           } : undefined;
           this.takenWorkerUpdateWakes.add(input.localId);
           try {
-            await this.enqueueExecutionRunReturn(session.enqueueSessionUserMessageWithDisposition.bind(session), route.recipient.runId, route.delivery, input, returnedAnswer, source);
+            if (await this.enqueueExecutionRunReturn(session.enqueueSessionUserMessageWithDisposition.bind(session),
+              route.recipient.runId, route.delivery, input, returnedAnswer, source) === 'accepted') {
+              this.projectWorkerUpdate(input).acknowledgeAccepted();
+            }
           } finally {
             this.takenWorkerUpdateWakes.delete(input.localId);
           }
@@ -4488,11 +4530,56 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       ) : undefined);
   }
 
-  private sameWorkerReturnRequester(run: ExecutionRunState, source: ExecutionRunState | undefined, input: RetainedExecutionRunWorkerUpdate): boolean {
-    const requesterAccountId = source ? this.readWorkerReturnRequester(source)
-      : input.actionRequestAttributionV1?.requester?.accountId;
+  private sameWorkerReturnRequester(run: ExecutionRunState, source: ExecutionRunState | undefined, admittedRequesterAccountId: string | undefined): boolean {
+    const requesterAccountId = source ? this.readWorkerReturnRequester(source) : admittedRequesterAccountId;
     return requesterAccountId ? this.readWorkerReturnRequester(run) === requesterAccountId
       : isUnnamedOwnerExecutionRun(source) && isUnnamedOwnerExecutionRun(run);
+  }
+
+  private routeWorkerReturn({ starter, requesterAccountId, isTerminal, source, holdRunReport, retry }: Readonly<{
+    starter: Extract<StartedByV1, { kind: 'execution_run' }>;
+    requesterAccountId: string | undefined;
+    isTerminal: boolean;
+    source?: ExecutionRunState;
+    holdRunReport?: true;
+    retry: () => Promise<void>;
+  }>) {
+    const sessionStarter = { kind: 'session', sessionId: starter.sessionId } as const;
+    return resolveWorkerReturnRecipient({
+      starter,
+      readStarter: async candidate => {
+        if (candidate.kind === 'session') return { kind: 'accepts_return' };
+        const { runId } = candidate;
+        const recovery = this.controllers.has(runId) ? undefined : await this.recoverRetainedRun(runId);
+        const run = this.runs.get(runId);
+        if (!run || run.sessionId !== starter.sessionId) {
+          return recovery === 'absent' ? { kind: 'ended', startedBy: sessionStarter } : { kind: 'unavailable' };
+        }
+        if (run.status === 'cancelled') return { kind: 'stopped' };
+        if (!this.sameWorkerReturnRequester(run, source, requesterAccountId)) {
+          // This Run cannot receive the report or lend its own ancestry to the requester.
+          return { kind: 'ended', startedBy: sessionStarter };
+        }
+        if (!isTerminal && run.status !== 'running') return { kind: 'ended' };
+        if (holdRunReport && isTerminal && await this.readRunWorkerReportHold(run)) return { kind: 'accepts_return' };
+        const controller = this.controllers.get(runId);
+        const delivery = resolveExecutionRunReturnAction(run, controller ?? null);
+        if (delivery.kind === 'recovering') {
+          if (controller && isTerminal) {
+            void controller.terminalPromise.then(async () => {
+              if (!this.disposePromise && this.controllers.get(runId) !== controller) await retry();
+            }).catch(() => logger.warn('[EXECUTION RUN] Exact return admission retry failed', { runId }));
+          }
+          return { kind: 'unavailable' };
+        }
+        if (delivery.kind === 'closed') {
+          return { kind: 'ended', startedBy: readRetainedExecutionRunStarter(run) ?? sessionStarter };
+        }
+        return { kind: 'accepts_return', delivery };
+      },
+      authorizeReturn: async (recipient: StartedByV1) => recipient.kind === 'execution_run' || recipient.sessionId === starter.sessionId
+        ? { ok: true } : { ok: false, reason: 'outside_session' },
+    });
   }
 
   private readWorkerReturnRequester(run: ExecutionRunState): string | undefined {
@@ -4521,28 +4608,26 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
 
   private async enqueueExecutionRunReturn(
     enqueue: NonNullable<NonNullable<ExecutionRunHostBridge['sessionInteractionHost']>['session']['enqueueSessionUserMessageWithDisposition']>,
-    runId: string,
+    runId: string | undefined,
     requestedAction: PendingMessageRequestedActionV1,
     input: RetainedExecutionRunWorkerUpdate,
     returnedAnswer: SessionInputReturnedAnswerV1 | undefined,
     source: ExecutionRunState | undefined,
-  ): Promise<void> {
+  ): Promise<'accepted' | 'unavailable'> {
     const admission = buildTrustedHostSessionInputAdmissionV1(null, input.actionRequestAttributionV1,
-      this.readReturnPermissionCeiling(runId, input, source));
+      runId ? this.readReturnPermissionCeiling(runId, input, source) : input.causalPermissionAuthority?.admittedPermissionCeiling);
     const result = await enqueue({
       localId: input.localId,
       text: renderWorkerUpdatePromptBlockV1(input.update),
-      recipient: { kind: 'execution_run', runId },
+      ...(runId ? { recipient: { kind: 'execution_run' as const, runId } } : {}),
       requestedAction,
       inputAdmission: returnedAnswer ? {
         ...admission, request: { ...admission.request, returnedAnswer },
       } : admission,
     });
-    if (result.status === 'accepted' || result.status === 'alreadyAccepted') {
-      this.projectWorkerUpdate(input).acknowledgeAccepted();
-    } else {
-      logger.warn('[EXECUTION RUN] Exact return admission unavailable', { runId, code: result.code });
-    }
+    if (result.status === 'accepted' || result.status === 'alreadyAccepted') return 'accepted';
+    logger.warn('[EXECUTION RUN] Exact return admission unavailable', { runId, code: result.code });
+    return 'unavailable';
   }
 
   /**
@@ -4564,7 +4649,11 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     }
   }
 
-  private async recoverWorkerUpdates(options?: Readonly<{ missedResultsSessionId?: string }>): Promise<void> {
+  private async recoverWorkerUpdates(options?: Readonly<{
+    missedResultsSessionId?: string;
+    startedSessionSourceReconnected?: true;
+    retiredSessionReturnStarter?: string;
+  }>): Promise<void> {
     await this.workerUpdateAcknowledgements;
     if (options?.missedResultsSessionId) {
       await this.recoverRetainedRuns();
@@ -4585,6 +4674,11 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       });
     }
     await this.workerUpdateRecovery;
+    if (options?.missedResultsSessionId || options?.startedSessionSourceReconnected) {
+      await this.startedSessionReturns.recover();
+    } else if (options?.retiredSessionReturnStarter) {
+      await this.startedSessionReturns.recover(options.retiredSessionReturnStarter);
+    }
     await this.workerUpdateAcknowledgements;
   }
 
@@ -6365,9 +6459,12 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
             await this.recoverRetainedRun(returnedRun.runId);
             reporting = findExecutionRunReturnSource(this.runs, runId, input.localId, receipt, returnedAnswer);
           }
+          const sessionReturn = receipt?.issuer === 'authenticatedMachine' && receipt.startedWorkReturn?.kind === 'session'
+            ? await findStartedSessionReturnSource(runId, localId, receipt, returnedAnswer) : undefined;
+          const returnedWork = reporting ?? sessionReturn;
           const run = this.runs.get(runId);
-          if (!reporting && (action === 'enqueue' || startedWorkReturnAdmitted)
-            || reporting && (!run || resolveExecutionRunReturnAction(run, this.controllers.get(runId) ?? null).kind !== 'recover_execution_run')) {
+          if (!returnedWork && (action === 'enqueue' || startedWorkReturnAdmitted)
+            || returnedWork && (!run || resolveExecutionRunReturnAction(run, this.controllers.get(runId) ?? null).kind !== 'recover_execution_run')) {
             return { status: 'rejected_before_effect', reason: 'provider_unavailable_before_acceptance',
               diagnostic: { code: 'execution_run_not_allowed', severity: 'error' }, retryable: false };
           }
@@ -6384,10 +6481,12 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
             if (outcome !== 'unknown') retireRecoveryInput();
           });
           const admittedAuthority = readSessionInputCausalPermissionAuthorityV1(input.meta, 'stored');
-          const causalPermissionAuthority = admittedAuthority && withWorkSource(admittedAuthority, reporting?.launch?.workPermissionAuthority?.sourceAuthority);
+          const causalPermissionAuthority = admittedAuthority && withWorkSource(admittedAuthority,
+            sessionReturn?.causalPermissionAuthority?.sourceAuthority ?? reporting?.launch?.workPermissionAuthority?.sourceAuthority);
           const result = await this.takeTurn(runId, { message: input.content.text, localInputId: localId, resume: true, signal,
-            requestLocalId: returnedAnswer?.meantFor ? undefined : readRetainedExecutionRunStarter(reporting)?.requestLocalId,
-            ...(reporting ? { admittedRun: run } : {}),
+            requestLocalId: returnedAnswer?.meantFor ? undefined
+              : sessionReturn?.requestLocalId ?? readRetainedExecutionRunStarter(reporting)?.requestLocalId,
+            ...(returnedWork ? { admittedRun: run } : {}),
             ...(structuredInput ? { structuredInput } : {}),
             ...(causalPermissionAuthority ? { causalPermissionAuthority } : {}),
             requestedBy: input.actionRequestAttributionV1 ?? 'not_named',

@@ -15,6 +15,8 @@ import { readAuthenticationStatus, readHttpStatus } from '@/api/client/httpStatu
 import { isNetworkConnectionErrorCode } from '@/api/client/classifyServerEndpointError';
 import { TranscriptRecoveryCoordinator } from './recovery/TranscriptRecoveryCoordinator';
 import { openSessionEventSource } from '@/session/transport/socket/sessionSocketAgentState';
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
+import { SessionTurnV1Schema, type SessionTurnV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
 import { SessionInputRefusalDispositionV1Schema, type SessionInputRefusalDispositionV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 
 import { parseTranscriptLookupMessageFromUnknown, type TranscriptMessageLookupResult } from '@happier-dev/session-core/transcript';
@@ -23,12 +25,14 @@ export type { TranscriptMessageLookupResult } from '@happier-dev/session-core/tr
 const KEEP_ALIVE_HTTP_AGENT = new HttpAgent({ keepAlive: true, maxSockets: 16 });
 const KEEP_ALIVE_HTTPS_AGENT = new HttpsAgent({ keepAlive: true, maxSockets: 16 });
 
-export type TranscriptLookupOutcome =
-    | { type: 'found'; message: TranscriptMessageLookupResult }
+type TranscriptLookupFailure =
     | { type: 'not_found'; error?: unknown; inputDisposition?: SessionInputRefusalDispositionV1['result'] }
     | { type: 'auth_failed'; statusCode: 401 | 403; error: unknown }
     | { type: 'unhealthy'; reason: 'timeout' | 'network' | 'server_5xx'; error: unknown }
     | { type: 'protocol_error'; error: unknown };
+
+type TranscriptLookupOutcomeOf<T> = { type: 'found'; message: T } | TranscriptLookupFailure;
+export type TranscriptLookupOutcome = TranscriptLookupOutcomeOf<TranscriptMessageLookupResult>;
 
 type ResolveTranscriptLookupAuthorizationHeaders = (request: Readonly<{
     method: 'GET';
@@ -125,7 +129,7 @@ function createMalformedTranscriptLookupResponseError(): Error {
     return new Error('Malformed transcript lookup response');
 }
 
-function classifyUnhealthyTranscriptLookup(error: unknown): TranscriptLookupOutcome | null {
+function classifyUnhealthyTranscriptLookup(error: unknown): TranscriptLookupFailure | null {
     if (isTimeoutError(error)) return { type: 'unhealthy', reason: 'timeout', error };
     const status = readHttpStatus(error);
     if (typeof status === 'number' && status >= 500) return { type: 'unhealthy', reason: 'server_5xx', error };
@@ -133,7 +137,7 @@ function classifyUnhealthyTranscriptLookup(error: unknown): TranscriptLookupOutc
     return null;
 }
 
-export async function findTranscriptEncryptedMessageByLocalIdV2(params: {
+type TranscriptLookupRequest = {
     token: string;
     serverUrl: string;
     sessionId: string;
@@ -145,7 +149,12 @@ export async function findTranscriptEncryptedMessageByLocalIdV2(params: {
     timeoutMs?: number;
     signal?: AbortSignal;
     resolveAuthorizationHeaders?: ResolveTranscriptLookupAuthorizationHeaders;
-}): Promise<TranscriptLookupOutcome> {
+};
+
+async function readTranscriptMessageByLocalIdV2<T>(
+    params: TranscriptLookupRequest,
+    readMessage: (message: Readonly<Record<string, unknown>>) => T | null,
+): Promise<TranscriptLookupOutcomeOf<T>> {
     try {
         const path = `/v2/sessions/${params.sessionId}/messages/by-local-id/${encodeURIComponent(params.localId)}`;
         const include = params.includeRetainedInput ? SESSION_MESSAGE_RETAINED_INPUT_QUERY_V1
@@ -169,10 +178,11 @@ export async function findTranscriptEncryptedMessageByLocalIdV2(params: {
         if (status !== 200) {
             return { type: 'protocol_error', error: createUnexpectedTranscriptLookupStatusError(status ?? 0) };
         }
-        const message = asRecord(response?.data)?.message;
-        const parsed = parseTranscriptLookupMessageFromUnknown(message);
-        if (!parsed || parsed.localId !== params.localId) return { type: 'protocol_error', error: createMalformedTranscriptLookupResponseError() };
-        return { type: 'found', message: parsed };
+        const row = asRecord(asRecord(response?.data)?.message);
+        if (!row || row.localId !== params.localId) return { type: 'protocol_error', error: createMalformedTranscriptLookupResponseError() };
+        const message = readMessage(row);
+        if (message === null) return { type: 'protocol_error', error: createMalformedTranscriptLookupResponseError() };
+        return { type: 'found', message };
     } catch (error) {
         if (isV2MessageNotFoundError(error)) {
             const rawDisposition = asRecord(error.response?.data)?.inputDisposition;
@@ -189,6 +199,24 @@ export async function findTranscriptEncryptedMessageByLocalIdV2(params: {
         if (unhealthy) return unhealthy;
         return { type: 'protocol_error', error };
     }
+}
+
+export function findTranscriptEncryptedMessageByLocalIdV2(params: TranscriptLookupRequest): Promise<TranscriptLookupOutcome> {
+    return readTranscriptMessageByLocalIdV2(params, parseTranscriptLookupMessageFromUnknown);
+}
+
+const committedInputTurnAnswer = answerReader(SessionTurnV1Schema);
+
+/** Read the original input's Turn even after a Direct Session has erased its input content. */
+export async function findCommittedSessionInputTurnV2(
+    params: Omit<TranscriptLookupRequest, 'includeRetainedInput' | 'includeClaimedInput'>,
+): Promise<SessionTurnV1 | null> {
+    const result = await readTranscriptMessageByLocalIdV2({ ...params, includeRetainedInput: true }, message => {
+        if (message.turn === undefined) return { turn: null };
+        const parsed = committedInputTurnAnswer.safeParse(message.turn);
+        return parsed.success ? { turn: parsed.data } : null;
+    });
+    return result.type === 'found' ? result.message.turn : null;
 }
 
 export async function findTranscriptEncryptedMessageByLocalId(params: {

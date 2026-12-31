@@ -5190,7 +5190,9 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     // is consumed here, never re-decided with this host's credentials.
     const admittedStart = readAdmittedAgentStartV1(actionId, ctx, readRecord(admittedInput));
     if (admittedStart) ctx = { ...ctx, agentStartWorkDepth: admittedStart.workDepth,
-      ...(admittedStart.workspaceWrites ? { agentStartWorkspaceWrites: admittedStart.workspaceWrites } : {}) };
+      ...(admittedStart.workspaceWrites ? { agentStartWorkspaceWrites: admittedStart.workspaceWrites } : {}),
+      ...(actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 && admittedStart.sessionStartRunNamespace ? { sessionStartRunNamespace: admittedStart.sessionStartRunNamespace } : {}),
+    };
     // An approval records the Start's depth, not its context. Read that back from the accepted Run, whole.
     if (admittedStart && ctx.actionCaller?.kind === 'workflowRun' && ctx.approvedActionReplay && !ctx.agentStartContext) {
       const accepted = await resolveActionAgentStartContextV1(deps, ctx);

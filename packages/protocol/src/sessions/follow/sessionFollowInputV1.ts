@@ -235,6 +235,15 @@ export function deriveSessionFollowOriginalOccurrenceKeyV1(original: SessionFoll
   return identity === null ? null : encodeBase64(sha256(new TextEncoder().encode(JSON.stringify(identity))), 'base64url');
 }
 
+export function deriveStartedSessionTurnReturnLocalIdV1(input: Readonly<{
+  sourceSessionId: string;
+  sourceTurn: SessionFollowSourceTurnV1;
+}>): string {
+  const key = deriveSessionFollowOriginalOccurrenceKeyV1(input);
+  if (key === null) throw new TypeError('A Session return must represent one committed Turn');
+  return `session-return:${key}`;
+}
+
 /** Marks a Pending input the Home created for a followed Session's event. */
 export const SESSION_FOLLOW_INPUT_LOCAL_ID_PREFIX_V1 = 'follow-original:';
 

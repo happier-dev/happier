@@ -390,6 +390,7 @@ export function buildSessionSpawnInitialInputAdmissionForLocalIdV1(params: Reado
   callerSurface?: keyof ActionSurfaces | null;
   callerAuthority?: ActionExecutorContext['authority'];
   localId: string;
+  awaitReply?: true;
   actionRequestAttributionV1?: ActionRequestAttributionV1;
 }>): Readonly<{
   localId: string;
@@ -417,9 +418,14 @@ export function buildSessionSpawnInitialInputAdmissionForLocalIdV1(params: Reado
   return Object.freeze({
     localId,
     ...(originalPresentUser ? { executionAuthority: 'present_user' as const } : {}),
-    inputAdmission: params.actionRequestAttributionV1
-      ? { ...inputAdmission, request: { ...inputAdmission.request,
-          actionRequestAttributionV1: materializeActionRequestAttributionV1(params.actionRequestAttributionV1) } }
-      : inputAdmission,
+    inputAdmission: {
+      ...inputAdmission,
+      request: {
+        ...inputAdmission.request,
+        ...(params.actionRequestAttributionV1
+          ? { actionRequestAttributionV1: materializeActionRequestAttributionV1(params.actionRequestAttributionV1) } : {}),
+        ...(params.awaitReply ? { replyIntent: { mode: 'wait' as const } } : {}),
+      },
+    },
   });
 }

@@ -10,6 +10,7 @@ import { SessionInputCausalPermissionAuthorityV1Schema } from '../sessions/messa
 import { ActionRequestAttributionV1Schema } from '../actions/actionRequestAttributionSchemaV1.js';
 import { SocketRpcMachineAdmissionContextV1Schema } from '../machines/machineAccessV1.js';
 import { ManagedWorkspaceRefV2WriteSchema } from '../workspaces/workspaceRefV1.js';
+import { SessionCreationTagV1Schema } from '../sessions/creation/sessionCreationIdentityV1.js';
 import { WorkspacePathSpellingV1Schema } from '../workspaces/workspacePathSpellingV1.js';
 
 export const SessionActionRpcOriginV1Schema = lazyZodSchema(() => z.strictObject({
@@ -24,6 +25,7 @@ export const SessionActionRpcOriginV1Schema = lazyZodSchema(() => z.strictObject
   /** The source Session host's Agent-start admission, decided once with the requester's policy before Home signed this origin. */
   agentStartAdmission: z.optional(z.strictObject({
     workDepth: z.number().check(z.int(), z.nonnegative()),
+    sessionStartRunNamespace: z.optional(SessionCreationTagV1Schema),
     workspaceWrites: z.optional(z.enum(['allow', 'deny'])),
   })),
   requestId: z.string().check(z.trim(), z.minLength(1)),

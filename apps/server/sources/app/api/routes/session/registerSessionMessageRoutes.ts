@@ -499,7 +499,7 @@ export function registerSessionMessageRoutes(app: Fastify) {
                         reactionWithdrawn: z.optional(z.literal(true)),
                         notDelivered: z.optional(SessionMessageNotDeliveredV1Schema),
                         followDeliveryProjection: z.optional(FollowDeliveryProjectionV1Schema),
-                        content: SessionStoredMessageContentSchema,
+                        content: z.optional(SessionStoredMessageContentSchema),
                         createdAt: z.number().check(z.int(), z.minimum(0)),
                         updatedAt: z.number().check(z.int(), z.minimum(0)),
                         sourceCreatedAt: z.optional(z.number().check(z.int(), z.minimum(0))),

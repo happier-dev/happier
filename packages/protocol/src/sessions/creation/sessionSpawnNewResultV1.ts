@@ -184,8 +184,12 @@ export const SessionSpawnNewResultV1Schema = lazyZodSchema(() => z.union([
     operation: z.optional(ActionOperationAddressV1Schema),
     /** Committed/attached proof for an opted-in observer, never input acceptance or native readiness. */
     sessionId: z.optional(asProtocolZod(SessionIdSchema)),
+    /** The allocated identity of a first input, which can still be awaiting admission. */
+    initialInputLocalId: z.optional(PendingLocalIdSchema),
   }).check(z.refine(value => value.sessionId === undefined || value.outcome === 'accepted', {
     path: ['sessionId'], message: 'Committed Session proof requires an accepted receipt.',
+  })).check(z.refine(value => value.initialInputLocalId === undefined || value.sessionId !== undefined, {
+    path: ['initialInputLocalId'], message: 'First input identity requires a committed Session.',
   })),
   z.strictObject({
     type: z.literal('error'),

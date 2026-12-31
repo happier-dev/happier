@@ -146,8 +146,13 @@ export async function readCommittedSessionMessageInTx(tx: Tx, input: Readonly<{
     }) : null;
     const turn = turnRow && isExternalShareableSessionTurnVisible({ row: turnRow, publication })
         ? parseStoredSessionTurn(turnRow, isOwner && canReadSessionConnectedAccountReferences(input.authentication)) : null;
+    // Direct delivery can erase the input body while keeping its exact Turn witness.
+    const retainedBodyErased = input.includeRetainedInput && pendingEntry && turn
+        && pendingEntry.content && typeof pendingEntry.content === 'object'
+        && 't' in pendingEntry.content && pendingEntry.content.t === 'encrypted'
+        && 'c' in pendingEntry.content && pendingEntry.content.c === '';
     return {
-        row: message ? { ...message, turn } : null,
+        row: message ? { ...message, turn, ...(retainedBodyErased ? { content: undefined } : {}) } : null,
         accessDecision,
         inputDisposition,
         inputDeliveryIssue: projectSessionRuntimeIssueForRecipientV1(inputDeliveryIssue, isOwner),

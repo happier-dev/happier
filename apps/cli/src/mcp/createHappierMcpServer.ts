@@ -9,6 +9,7 @@ import { ExternalActionRequestIdV1Schema } from '@happier-dev/protocol/actions/e
 import { APPROVAL_REQUEST_GET_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, isReviewRunStartActionIdV1, REVIEW_ENGINES_LIST_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, SESSION_WAKE_SCHEDULE_ACTION_ID_V1, SUBAGENTS_DELEGATE_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { readSessionRolesV1, resolveSessionCrewRowStartKindV1, selectSessionCrewRowsV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 import { createPqAccountForeignMachineFailure } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
+import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { isSessionSpawnNewHomeActionInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { refuseAgentActionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
@@ -1102,7 +1103,22 @@ function createHappierMcpToolRuntime(
       const workflow = actionId === WORKFLOW_RUN_START_ACTION_ID_V1 ? WorkflowRunStartRequestV1Schema.safeParse(input) : undefined;
       const workflowRunId = workflow?.success ? workflow.data.runId : undefined;
       if (toolSurface !== 'agent' || client.getAgentStartRunCaller || (!workflowRunId && kind !== 'spawn_new' && kind !== 'execution_run')) {
-        return await accountExecutor.execute(actionId, input, actionContext);
+        const result = await accountExecutor.execute(actionId, input, actionContext);
+        if (result.ok && actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 && witness && client.retainStartedSession) {
+          const started = SessionSpawnNewActionResultV1Schema.safeParse(result.result);
+          if (!started.success) return result;
+          const answer = started.data;
+          if (!answer.sessionId || answer.type === 'error'
+            || answer.type === 'success' && answer.initialInput.status === 'rejected') return result;
+          const initialInputLocalId = answer.type === 'pending' ? answer.initialInputLocalId
+            : 'localId' in answer.initialInput ? answer.initialInput.localId : undefined;
+          await client.retainStartedSession({
+            sessionId: answer.sessionId, ...(initialInputLocalId ? { initialInputLocalId } : {}),
+          }, witness).catch(() => {
+            logger.warn('[EXECUTION RUN] Started Session return could not be retained', { sessionId: client.sessionId });
+          });
+        }
+        return result;
       }
       const creationKey = kind === 'spawn_new' ? SessionCreationKeyV1Schema.safeParse(readRecord(input).creationKey) : undefined;
       return await withSessionWorkCapacity(client, creationKey?.success ? creationKey.data : undefined, signal,

@@ -1,3 +1,4 @@
+import { buildSessionSpawnInitialInputLocalIdV1 } from '@happier-dev/protocol/sessions/messages/spawnedFirstTurn';
 import { SPAWN_SESSION_ERROR_CODES, projectDaemonSpawnUnavailable } from '@/session/shared/spawnSessionContract';
 import { SessionStartupInputRefusalError } from '@/agent/runtime/session/input/sessionStartupInputRefusal';
 import { resolveSessionStartupTimeoutMs } from '@/daemon/spawn/waitForSessionWebhook';
@@ -101,7 +102,11 @@ export function createSessionStartupProjectSpawn(input: Readonly<{
         // Daemon-committed launches already offered the same acceptance after attach.
         // In either case the original operation retains native/input custody.
         if (operation?.operationAcceptance?.actionId === 'session.spawn_new') {
-            operation.operationAcceptance.accept({ type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted', sessionId: result.sessionId });
+            const { workerHasInitialInput, sessionCreationTag } = options;
+            operation.operationAcceptance.accept({
+                type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted', sessionId: result.sessionId,
+                ...(workerHasInitialInput && sessionCreationTag ? { initialInputLocalId: buildSessionSpawnInitialInputLocalIdV1({ sessionCreationTag }) } : {}),
+            });
         }
         const observe = () => input.awaitAgentSessionOpen!({ sessionId: result.sessionId!,
             timeoutMs: remainingStartupMs(), signal: context?.signal });

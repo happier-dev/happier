@@ -164,6 +164,27 @@ describe('original Session input reply custody', () => {
             .toMatchObject({ acceptedTurnCounted: false, autonomousExchangeState: null, autonomousExchangeRootSessionId: null, autonomousExchangeRootLocalId: null });
     });
 
+    it('reads the exact Direct input Turn after erasing the encrypted input body', async () => {
+        const account = await db.account.create({ data: { ...createSignedAccountContentBinding(), encryptionMode: 'e2ee' } });
+        const session = await db.session.create({ data: { accountId: account.id, tag: randomUUID(),
+            encryptionMode: 'e2ee', metadata: '{}', currentStorageState: 'machine_only' } });
+        const localId = 'retired-direct-input';
+        const turnId = 'direct-turn';
+        await db.sessionPendingMessage.create({ data: { sessionId: session.id, localId, messageRole: 'user',
+            authorAccountId: account.id, content: { t: 'encrypted', c: '' }, requestedAction: { v: 1, kind: 'enqueue' },
+            status: 'discarded', position: 0, turnStartWitnessId: turnId } });
+        await db.sessionTurn.create({ data: { sessionId: session.id, turnId, status: 'completed',
+            startedAt: 10, updatedAt: 20, terminalAt: 20, initiator: 'user' } });
+
+        await withAuthenticatedTestApp(registerSessionMessageRoutes, async app => {
+            const response = await app.inject({ method: 'GET', headers: { 'x-test-user-id': account.id },
+                url: `/v2/sessions/${session.id}/messages/by-local-id/${localId}?include=retainedInput` });
+            expect(response.statusCode).toBe(200);
+            expect(response.json().message).toMatchObject({ localId, turn: { turnId, status: 'completed' } });
+            expect(response.json().message).not.toHaveProperty('content');
+        });
+    });
+
     it('shares a settled Run return without exposing the native admission marker', async () => {
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
         const session = await db.session.create({ data: { accountId: account.id, tag: randomUUID(),

@@ -39,7 +39,7 @@ import { resolveMemberReviewWorkRoot } from '@/daemon/agentRuntime/memberReviewW
 import { processGenerationProvesReuse, readCurrentProcessStartTimeMs, readProcessIdentityByPid } from './processIdentity';
 import {
   RetainedExecutionRunRecordSchema, projectRetainedExecutionRunState, projectExecutionRunHostLoss,
-  type RetainedExecutionRunRecord,
+  type RetainedExecutionRunRecord, type RetainedStartedSession,
 } from '@/agent/runtime/bridges/executionRun/retainedState';
 import { retirePendingRunReviewSignIns } from './connectedServices/runs/pendingRunTeamAccount';
 import { hasPersistedExecutionRunRecoveryWait } from './connectedServices/runtimeAuth/temporaryThrottleRetryScheduler';
@@ -644,6 +644,7 @@ async function writeRetainedExecutionRunCheckpoint(state: ExecutionRunState, own
       ...(executionAuthorizationToken ? { executionAuthorizationToken } : {}),
       ...(guestWorkKey ? { guestWorkKey } : {}),
       ...(ownerProcessStartTimeMs !== undefined ? { ownerProcessStartTimeMs } : {}),
+      ...(current?.startedSessions ? { startedSessions: current.startedSessions } : {}),
       state: projectRetainedExecutionRunState({
         ...state, ownedVendorSessionId: state.ownedVendorSessionId ?? current?.state.ownedVendorSessionId,
         nativeRuntimeActivity: ownerPid !== null && state.status === 'running' ? state.nativeRuntimeActivity : undefined,
@@ -663,6 +664,39 @@ async function writeRetainedExecutionRunCheckpoint(state: ExecutionRunState, own
       outputChanged || !isDeepStrictEqual(record.state.usageLimitRecovery, current?.state.usageLimitRecovery),
       Boolean(state.terminalOccurrenceId && state.terminalOccurrenceId !== current?.state.terminalOccurrenceId),
       terminalWorkerUpdate);
+  });
+}
+
+export async function retainExecutionRunStartedSession(
+  runId: string,
+  started: Omit<RetainedStartedSession, 'sourceTurn' | 'delivered'>,
+): Promise<void> {
+  await serializeRetainedStateWrite(runId, async () => {
+    const record = await readRetainedExecutionRunRecord(runId);
+    if (!record?.state.sessionId || record.state.sessionId === started.sessionId) throw new Error('Missing Run Session custody');
+    if (record.startedSessions?.some(child => child.sessionId === started.sessionId)) return;
+    await writeRetainedExecutionRunRecord({
+      ...record, startedSessions: [...(record.startedSessions ?? []), started],
+    });
+  });
+}
+
+export async function updateRetainedExecutionRunStartedSession(
+  runId: string,
+  sessionId: string,
+  progress: Pick<RetainedStartedSession, 'sourceTurn' | 'delivered'>,
+): Promise<void> {
+  await serializeRetainedStateWrite(runId, async () => {
+    const record = await readRetainedExecutionRunRecord(runId);
+    const child = record?.startedSessions?.find(child => child.sessionId === sessionId);
+    if (!record?.startedSessions || !child || child.delivered) return;
+    if (child.sourceTurn && progress.sourceTurn
+      && (child.sourceTurn.id !== progress.sourceTurn.id || child.sourceTurn.status !== progress.sourceTurn.status)) {
+      throw new Error('Started Session return already has a committed Turn');
+    }
+    await writeRetainedExecutionRunRecord({
+      ...record, startedSessions: record.startedSessions.map(current => current === child ? { ...child, ...progress } : current),
+    });
   });
 }
 
@@ -1963,6 +1997,7 @@ export async function gcExecutionRunMarkers(params: Readonly<{
     await serializeRetainedStateWrite(run.runId, async () => {
       const current = await readRetainedExecutionRunRecordWithStorage(run.runId, getStorage);
       if (!current?.terminalEventId && current?.state.retentionPolicy === 'ephemeral'
+        && !current.startedSessions?.some(child => !child.delivered)
         && current.state.status === run.status && current.state.finishedAtMs === run.finishedAtMs
         && !readRetryableSavedReviewWorkCwd(current.state)) {
         if (current.state.intent === 'review' && current.state.runClass === 'bounded') {

@@ -190,7 +190,9 @@ export function projectPreparedActionOperation(actionId: ActionId, input: unknow
     canConfirmInFlow: isPresentUserHostInvocation(context) && !classification.askStored && !isAccountEncryptionDowngradeSettingsInvocationV1(normalizedInput),
     ...(sessionTargetsV1 ? { sessionTargetsV1 } : {}),
     ...(context.agentStartWorkDepth === undefined ? {} : { agentStartAdmission: { workDepth: context.agentStartWorkDepth,
-      ...(context.agentStartWorkspaceWrites ? { workspaceWrites: context.agentStartWorkspaceWrites } : {}) } }) };
+      ...(context.agentStartWorkspaceWrites ? { workspaceWrites: context.agentStartWorkspaceWrites } : {}),
+      ...(actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 && context.sessionStartRunNamespace ? { sessionStartRunNamespace: context.sessionStartRunNamespace } : {}),
+    } }) };
 }
 
 export async function resolveComputerActionSelection(

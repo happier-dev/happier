@@ -2047,6 +2047,30 @@ describe('executionRunRegistry', () => {
       .toEqual(['run_keep_running']);
   });
 
+  it('keeps the ended ephemeral starter until its child Session return is settled', async () => {
+    const registry = executionRunRegistry;
+    const runId = 'ended-ephemeral-starter';
+    const childId = 'accepted-child-session';
+    await registry.retainExecutionRunState({
+      runId, callId: 'original-call', sidechainId: 'original-call', sessionId: 'host-session',
+      depth: 0, intent: 'delegate', backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
+      backendId: 'codex', instructions: 'Start a Session', permissionMode: 'default',
+      retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
+      status: 'succeeded', startedAtMs: 1, finishedAtMs: 2,
+    });
+    await registry.retainExecutionRunStartedSession(runId, { sessionId: childId });
+    const sweep = () => registry.gcExecutionRunMarkers({
+      nowMs: 10_000, terminalTtlMs: 10, isPidAlive: () => false, isPidSafeHappyProcess: () => false,
+      expiredEphemeralRunsOnly: true,
+    });
+
+    await sweep();
+    expect((await registry.readRetainedExecutionRunRecord(runId))?.startedSessions).toEqual([{ sessionId: childId }]);
+    await registry.updateRetainedExecutionRunStartedSession(runId, childId, { delivered: true });
+    await sweep();
+    expect(await registry.readRetainedExecutionRunRecord(runId)).toBeNull();
+  });
+
   it('bounds steady-state live-work observation I/O to 1 readdir, 0 unchanged marker reads, 0 key opens, and hoisted dir/key lstats', async () => {
     const registry = executionRunRegistry;
     const runCount = 25;

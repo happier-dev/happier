@@ -406,7 +406,12 @@ async function runSdkStreamUntilEof() {
   function emitSdk(obj, { persist = true } = {}) {
     process.stdout.write(`${JSON.stringify(obj)}\n`);
     // Claude's partial SDK packets are live-only. The assembled assistant message is durable.
-    if (persist && obj?.type !== 'stream_event') safeAppendTranscriptJsonl(obj);
+    if (persist && obj?.type !== 'stream_event') {
+      const row = scenario === 'daemon-runtime-continuity' && obj?.type === 'assistant'
+        ? { ...obj, timestamp: new Date().toISOString() }
+        : obj;
+      safeAppendTranscriptJsonl(row);
+    }
     safeAppendJsonl(logPath, {
       type: 'sdk_stdout',
       invocationId,
@@ -838,7 +843,7 @@ async function runSdkStreamUntilEof() {
     const sessionActionIndex = promptText.indexOf(sessionActionMarker);
     // The real CLI finishes SessionStart before it takes the first message.
     if (scenario === 'auth-refused-while-stale-token' || scenario === 'usage-limit-once' || scenario === 'usage-limit-on-pool-account'
-        || scenario === 'delegate-json' || echoesAndDrivesSessionMcp) await sessionStartReported;
+        || scenario === 'delegate-json' || scenario === 'delegate-evidence-json' || echoesAndDrivesSessionMcp) await sessionStartReported;
     let promptBlocked = false;
     for (const callbackId of userPromptSubmitCallbackIds) {
       const hookRequestId = `fake-claude-hook-${randomUUID()}`;
@@ -1648,8 +1653,19 @@ async function runSdkStreamUntilEof() {
     if (sessionActionIndex >= 0) {
       // The fixture command is one JSON line. Native dispatch can append live-work context.
       const commandLine = promptText.slice(sessionActionIndex + sessionActionMarker.length).split('\n', 1)[0];
-      await executeRecordedSessionAction(JSON.parse(commandLine));
-      emitSdk(createAssistantMessage([{ type: 'text', text: `FAKE_CLAUDE_OK_${turn}` }]));
+      const request = JSON.parse(commandLine);
+      await executeRecordedSessionAction(request, { native: request.native === true });
+      if (request.holdStartingRun === true) await waitForRuntimeContinuityReleaseFile();
+      const answer = request.native === true
+        ? JSON.stringify({ summary: 'Child Session start answered', deliverables: [] })
+        : `FAKE_CLAUDE_OK_${turn}`;
+      emitSdk(createAssistantMessage([{ type: 'text', text: answer }]));
+      emitSdk(createResultSuccess());
+      continue;
+    }
+
+    if (scenario === 'delegate-evidence-json' && submittedPrompt.includes('worker_kind="session"')) {
+      emitSdk(createAssistantMessage([{ type: 'text', text: JSON.stringify({ summary: 'Child Session result handled', deliverables: [] }) }]));
       emitSdk(createResultSuccess());
       continue;
     }

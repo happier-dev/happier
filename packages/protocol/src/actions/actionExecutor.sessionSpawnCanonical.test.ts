@@ -893,6 +893,46 @@ describe('session.spawn_new canonical execution', () => {
     expect(installed).toBe(1);
   });
 
+  it('keeps the Run as the starter when its admitted Session start reaches another computer', async () => {
+    const target = { kind: 'machine' as const, machineId: 'machine-1' };
+    const sessionSpawnNew = vi.fn<NonNullable<ActionExecutorDeps['sessionSpawnNew']>>(async () => ({
+      type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted',
+    }));
+    const caller = agentStartContext.caller;
+    const execute = (runId: string) => {
+      const sessionStartRunNamespace = deriveSessionCreationTagV1({ callerCreationNamespace: 'execution-run', creationKey: runId });
+      const origin = {
+        v: 1 as const, caller, sourceTurnId: 'parent-turn', requestId: 'run-start',
+        callerPermissionMode: 'default' as const, agentStartAdmission: { workDepth: 1, sessionStartRunNamespace },
+      };
+      return createActionExecutor({ sessionSpawnNew }).execute('session.spawn_new', canonicalInput, {
+        surface: 'agent', authority: 'account_automation', serverId: 'server-1', serverIdentityId: 'stable-home',
+        runtimeAccountId: 'account-1', actionRequestId: 'run-start', actionCaller: caller, defaultSessionId: 'parent-session',
+        callerPermissionMode: 'default', externalActionTarget: target, approvalProfileId: null,
+        externalRequesterPolicy: { actionId: 'session.spawn_new', requestId: 'run-start', approvalRequired: false },
+        actionsSettings: normalizeActionsSettingsV1({ v: 1, actions: {} }),
+        externalActionExecutionAuthorization: { v: 1, token: 'run-start-root', binding: {
+          serverIdentityId: 'stable-home', accountId: 'account-1', custodianAccountId: 'account-1',
+          authentication: { kind: 'terminal', tokenEpoch: 1 }, accountEncryptionMode: 'plain',
+          machineId: target.machineId, installationId: 'installation-1', actionId: 'session.spawn_new',
+          requestId: 'run-start', requestEnvelopeDigest: 'a'.repeat(43), target,
+          sessionActionOrigin: origin,
+          sessionActionSource: { machineId: 'starting-machine', installationId: 'starting-installation' },
+        } },
+      });
+    };
+    for (const runId of ['starter-run-1', 'starter-run-2', 'starter-run-1']) {
+      const result = await execute(runId);
+      expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
+    }
+    const [first, second, replay] = sessionSpawnNew.mock.calls.map(([args]) => args);
+    expect(first?.manager).toBeUndefined();
+    expect(first?.sessionCreationTag).toBeDefined();
+    expect(second?.sessionCreationTag).toBeDefined();
+    expect(first?.sessionCreationTag).not.toBe(second?.sessionCreationTag);
+    expect(replay?.sessionCreationTag).toBe(first?.sessionCreationTag);
+  });
+
   it('rejects a padded Provider model id from the public flat spawn Action before preparation', async () => {
     const prepareSessionSpawnNewInput = vi.fn<NonNullable<ActionExecutorDeps['prepareSessionSpawnNewInput']>>(async () => {
       throw new Error('Rejected input reached preparation');

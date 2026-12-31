@@ -65,6 +65,7 @@ export type HappyMcpExecutionRunService = Readonly<{
 }>;
 
 export type HappyMcpSessionClient = {
+    retainStartedSession?: import('@/agent/runtime/registry/engineRegistryTypes').NativeAgentSessionRunToolBindingRequest['retainStartedSession'];
     sessionWakeControl?: import('@happier-dev/protocol').ActionExecutorDeps['sessionWakeControl'];
     readCodingPromptBehavior?: import('@/mcp/runtime/applyRunnerMcpSessionContext').RunnerMcpSessionContextAccessors['readCodingPromptBehavior'];
     publishHappierSessionTasks?: import('@/mcp/runtime/applyRunnerMcpSessionContext').RunnerMcpSessionContextAccessors['publishHappierSessionTasks'];

@@ -4,6 +4,16 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { decodeBase64 } from 'privacy-kit';
 import { MACHINE_PLAIN_DATA_KEY_MARKER, SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1, SessionPendingEnqueueByMachineRequestV1Schema, SessionPendingEnqueueByMachineResponseV1Schema, encodePlainMachineStoredContent } from '@happier-dev/protocol';
 
+import { deriveSessionFollowOriginalOccurrenceKeyV1, deriveStartedSessionTurnReturnLocalIdV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
+import {
+    SESSION_PENDING_EXECUTION_RUN_ENQUEUE_BY_MACHINE_EVENT_V2,
+    SessionPendingExecutionRunEnqueueByMachineResponseV2Schema,
+} from '@happier-dev/protocol/sessions/messages/sessionPendingExecutionRunMachineAdmissionV2';
+
+import { readSessionInputRequest, withSessionInputRequestV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+
+import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
+import { listPendingMessages } from '@/app/session/pending/pendingMessageService';
 import { db } from '@/storage/db';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
@@ -70,7 +80,7 @@ describe('machine Session Pending enqueue through real admission owners', () => 
         });
     }
 
-    async function invoke(f: Awaited<ReturnType<typeof fixture>>, payload = request(f.session.id, f.source.id)) {
+    async function invoke(f: Awaited<ReturnType<typeof fixture>>, payload: unknown = request(f.session.id, f.source.id), run = false) {
         const socket = createFakeSocket({
             data: {
                 clientType: 'machine-scoped', machineId: f.source.id,
@@ -80,10 +90,12 @@ describe('machine Session Pending enqueue through real admission owners', () => 
         });
         machineUpdateHandler(f.account.id, socket as unknown as Socket, options);
         let response: unknown;
-        await getSocketHandler(socket, SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1)(payload, (value: unknown) => {
+        const event = run ? SESSION_PENDING_EXECUTION_RUN_ENQUEUE_BY_MACHINE_EVENT_V2 : SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1;
+        await getSocketHandler(socket, event)(payload, (value: unknown) => {
             response = value;
         });
-        return SessionPendingEnqueueByMachineResponseV1Schema.parse(response).result;
+        return (run ? SessionPendingExecutionRunEnqueueByMachineResponseV2Schema
+            : SessionPendingEnqueueByMachineResponseV1Schema).parse(response).result;
     }
 
     it('admits the real source Machine and persists the pending message', async () => {
@@ -94,13 +106,91 @@ describe('machine Session Pending enqueue through real admission owners', () => 
             .resolves.toMatchObject({ sessionId: f.session.id, localId, content: { t: 'plain' } });
     });
 
-    it('refuses a started work return without a Run recipient', async () => {
+    it('refuses an execution Run return without a Run recipient', async () => {
         const f = await fixture();
         const payload = request(f.session.id, f.source.id);
         await expect(invoke(f, { ...payload, startedWorkReturn: {
             kind: 'execution_run', sessionId: f.session.id, runId: 'reporting-child', localId: payload.localId,
         } })).resolves.toEqual({ status: 'rejected', code: 'session_input_invalid' });
         await expect(db.sessionPendingMessage.count({ where: { sessionId: f.session.id } })).resolves.toBe(0);
+    });
+
+    it('admits a committed child Session return once to its addressed Run', async () => {
+        const f = await fixture();
+        await db.machine.update({ where: { id: f.source.id }, data: {
+            operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1, 2] } },
+            operationProtocolCapabilitiesRevision: 2,
+        } });
+        const original = {
+            sourceSessionId: randomUUID(),
+            sourceTurn: { id: 'child-turn', status: 'completed' as const },
+        };
+        const localId = `session-return:${deriveSessionFollowOriginalOccurrenceKeyV1(original)}`;
+        const payload = {
+            ...request(f.session.id, f.source.id, localId),
+            v: 2,
+            recipient: { kind: 'execution_run', runId: 'starter-run' },
+            startedWorkReturn: { kind: 'session', sessionId: f.session.id, ...original, localId },
+        };
+        const otherLocalId = 'different-return-id';
+        await expect(invoke(f, { ...payload, localId: otherLocalId,
+            startedWorkReturn: { ...payload.startedWorkReturn, localId: otherLocalId } }, true))
+            .resolves.toEqual({ status: 'rejected', code: 'session_input_invalid' });
+        await expect(invoke(f, payload, true)).resolves.toEqual({ status: 'accepted', localId });
+        await expect(invoke(f, payload, true)).resolves.toEqual({ status: 'alreadyAccepted', localId });
+        await expect(db.sessionPendingMessage.findMany({ where: { sessionId: f.session.id } }))
+            .resolves.toMatchObject([{ localId, targetExecutionRunId: 'starter-run',
+                inputAdmissionReceipt: { startedWorkReturn: payload.startedWorkReturn } }]);
+    });
+
+
+    it('admits a child Session return once to the lead Session', async () => {
+        const f = await fixture();
+        const source = {
+            sourceSessionId: randomUUID(),
+            sourceTurn: { id: 'child-turn', status: 'completed' },
+        } as const;
+        const localId = deriveStartedSessionTurnReturnLocalIdV1(source);
+        const startedWork = { kind: 'session', sessionId: f.session.id, ...source, localId } as const;
+        const returnedAnswer = {
+            startedWork,
+            meantFor: { kind: 'execution_run', sessionId: f.session.id, runId: 'ended-starter' },
+            outcome: 'answer',
+            delivery: 'wake',
+        } as const;
+        const meta = withSessionInputRequestV1({}, {
+            v: 1, producer: 'sessionAction', caller: { kind: 'host' }, permission: {}, returnedAnswer,
+        });
+        const payload = {
+            ...request(f.session.id, f.source.id, localId),
+            content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Child finished' }, meta } },
+            startedWorkReturn: startedWork,
+        };
+        await expect(invoke(f, payload)).resolves.toEqual({ status: 'accepted', localId });
+        await expect(invoke(f, payload)).resolves.toEqual({ status: 'alreadyAccepted', localId });
+        const wrongLocalId = 'different-return-id';
+        await expect(invoke(f, { ...payload, localId: wrongLocalId,
+            startedWorkReturn: { ...startedWork, localId: wrongLocalId } }))
+            .resolves.toEqual({ status: 'rejected', code: 'session_input_invalid' });
+        await expect(db.sessionPendingMessage.findMany({ where: { sessionId: f.session.id } }))
+            .resolves.toMatchObject([{ localId, targetExecutionRunId: null,
+                inputAdmissionReceipt: { startedWorkReturn: startedWork } }]);
+        const viewer = { actorUserId: f.account.id, sessionId: f.session.id,
+            authentication: createPresentUserSessionAccessAuthentication() };
+        const sessionQueue = await listPendingMessages(viewer);
+        expect(sessionQueue).toMatchObject({ ok: true, pending: [{ localId }] });
+        if (!sessionQueue.ok) throw new Error(sessionQueue.error);
+        const row = sessionQueue.pending[0]!;
+        expect(row).not.toHaveProperty('recipient');
+        expect(row).not.toHaveProperty('startedWorkReturnAdmitted');
+        const stored = row.content;
+        if (!stored || typeof stored !== 'object' || !('t' in stored) || stored.t !== 'plain'
+            || !('v' in stored) || !stored.v || typeof stored.v !== 'object' || !('meta' in stored.v)) {
+            throw new Error('Pending return content is missing');
+        }
+        expect(readSessionInputRequest(stored.v.meta, 'stored')).toMatchObject({ returnedAnswer });
+        await expect(listPendingMessages({ ...viewer, targetExecutionRunId: 'ended-starter' }))
+            .resolves.toMatchObject({ ok: true, pending: [] });
     });
 
     it('rejects a revoked source Machine before enqueue admission', async () => {
