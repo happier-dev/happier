@@ -18,7 +18,7 @@ function carryLocalizedFallback<T extends PluginLocalizedStringV2>(value: T, tex
     if (typeof value === 'string') return value;
     const { key, fallback } = value;
     const translated = text({ key, fallback });
-    const carried = { ...value, fallback: translated };
+    const carried = Object.assign({}, value, { fallback: translated });
     return PluginLocalizedStringV2Schema.safeParse(carried).success && resolveApprovalLocalizedText(value, text) === resolvePluginLocalizedStringV2Text(carried)
         ? carried : value;
 }
