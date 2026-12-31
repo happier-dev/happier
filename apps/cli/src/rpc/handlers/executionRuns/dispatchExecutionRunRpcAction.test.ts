@@ -3207,6 +3207,7 @@ describe('createExecutionRunRpcActionExecutor', () => {
       'run_1',
       'input_1',
       observationController.signal,
+      undefined,
     );
     await expect(deps.executionRunWait('sess_1', {
       runId: 'run_1',
