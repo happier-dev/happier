@@ -178,6 +178,7 @@ const TEAM_POLICY_DEFAULTS_TITLES: Readonly<Record<string, string>> = {
 const TEAM_POLICY_REVIEW_FIELDS = [
   ...TEAM_POLICY_INPUT_HINTS.fields.filter(field => !Object.hasOwn(TEAM_POLICY_DEFAULTS_TITLES, field.path)),
   ...Object.entries(TEAM_POLICY_DEFAULTS_TITLES).map(([path, title]) => approvalField(path, title, { widget: 'json' })),
+  approvalField('requiredReviewerAccountIds', 'reviewWalkthrough.requiredPeople.title', { widget: 'json' }),
 ];
 const TEAM_ARCHIVE_INPUT_HINTS = {
   description: 'Waiting invitations are permanently revoked. Restoring the Team does not restore them.',

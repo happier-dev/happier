@@ -99,10 +99,12 @@ import { getHomeSettingsSnapshot, subscribeHomeSettingsSnapshots } from '@/sync/
 import type { HomeSettingEntryV1 } from '@happier-dev/protocol/home/governance';
 
 /** A row is the request's permission when its argument is, or when it sets an approval profile inside a group (a Project's Session defaults, VC p73). */
-/** What a folded card never folds away: the permission it asks for, the App it will run in, the Agent it starts, a machine it makes,
+/** What a folded card never folds away: the people every new Review will wait for, the permission it asks for, the App it will run in, the Agent it starts, a machine it makes,
  * what a page it places may reach and do, and the administrator access a machine gets (approving its creation also answers the step that sets it), beside the access it has now. */
 function isStandingRow(row: ApprovalFieldRow): boolean {
-    return row.lead === true || row.kind === 'value' && row.reference?.kind === 'machinePreset' && row.reference.makesMachine === true
+    return row.lead === true || row.path === 'requiredReviewerAccountIds'
+        || row.kind === 'value' && row.entries?.some(entry => entry.label === 'reviewWalkthrough.requiredPeople.title') === true
+        || row.kind === 'value' && row.reference?.kind === 'machinePreset' && row.reference.makesMachine === true
         || row.path === TARGET_ACTION_ANSWERING_APP_FIELD_PATH || row.path === 'agentTarget'
         || row.path === 'backendTarget' || row.path === 'backendTargetKeys'
         || row.path === 'enrollmentIdentity.adminAccessAtCreation' || row.path === 'presetAdminAccess'

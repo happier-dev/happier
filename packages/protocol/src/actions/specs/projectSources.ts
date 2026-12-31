@@ -241,6 +241,7 @@ export const PROJECT_SOURCE_ACTION_SPECS_V1: readonly ProjectSourceActionSpec[] 
         { path: 'sourceId', title: 'Source id', widget: 'text', required: true },
         { path: 'expectedRevision', title: 'Expected revision', widget: 'number', required: true },
         { path: 'patch', title: 'Metadata or attachment intent', widget: 'json', required: true },
+        { path: 'patch.requiredReviewerAccountIds', title: 'reviewWalkthrough.requiredPeople.title', widget: 'json' },
         { path: 'patch.sessionDefaults', title: 'projects.pages.defaults', widget: 'json' },
         { path: 'patch.sessionDefaults.defaults', title: 'approvals.projectFields.sharedDefaults', widget: 'json' },
         { path: 'patch.sessionDefaults.defaults.startAsPresetId', title: 'newSession.wizardSection.startAs', widget: 'text' },

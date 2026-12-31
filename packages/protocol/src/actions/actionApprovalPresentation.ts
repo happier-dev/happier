@@ -410,6 +410,7 @@ const PRINCIPAL_OPERAND_REFERENCES = new Map<string, 'account' | 'team'>([
   ['recipientAccountId', 'account'],
   ['ownerAccountId', 'account'],
   ['mentionedAccountIds', 'account'],
+  ['requiredReviewerAccountIds', 'account'],
   ['primaryTeamId', 'team'],
 ]);
 
@@ -1508,6 +1509,10 @@ function readApprovalSelectedOptions(field: ActionInputFieldHint, values: readon
     const label = option.labelKey ? undefined : localize?.(option.label);
     return label && label !== option.label ? { label } : option;
   };
+  // Emptied, this list ends a rule: that is the change under review, never an empty value to put aside.
+  if (field.path.split('.').at(-1) === 'requiredReviewerAccountIds' && values.length === 1 && isEmptyApprovalValue(values[0])) {
+    return [{ label: 'Nobody', labelKey: 'teams.settings.option.nobody' }];
+  }
   if (field.emptyValue && values.length === 1 && values[0] === field.emptyValue.value) {
     return [localizeOption(field.emptyValue)];
   }
@@ -2087,7 +2092,7 @@ export function describeApprovalActionFields(input: Readonly<{
       || values.length > 0 && values.every(value => value === null)
       // Emptied defaults still read what they drop.
       || values.length > 0 && values.every(isEmptyApprovalValue) && !(rulesAction && field.path === 'change.rules')
-        && !entries?.some(entry => entry.reference)
+        && !entries?.some(entry => entry.reference) && !selectedOptions?.length
       // The visual summary already names this item. Preserve its exact identity
       // in Details, rather than adding an opaque id to that first reading.
       || field.path === 'itemId' && Boolean(readApprovalVisualItem(input.actionId, presentationInput)?.title?.trim())

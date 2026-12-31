@@ -12,6 +12,8 @@ import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { expandDisclosureAsync, renderScreen } from '@/dev/testkit/render/renderScreen';
 import { storage } from '@/sync/domains/state/storage';
 import { removeServerProfile, setServerProfileIdentityForUrl, upsertServerProfile } from '@/sync/domains/server/serverProfiles';
+import { SharePrincipalNamesContext } from '@/components/sharing/sharePrincipalNames';
+import { sharePrincipalKey } from '@/components/sharing/sharePrincipalPresentation';
 import { ActionApprovalFieldsCard, type ApprovalFieldsRequest } from './ActionApprovalFieldsCard';
 import { TechnicalDetailsDisclosure } from '@/components/ui/lists/TechnicalDetailsDisclosure';
 import type { ApprovalActionFieldsPresentation } from './approvalFieldValues';
@@ -1666,6 +1668,46 @@ it('says nothing about defaults a Home or Team policy request leaves alone', asy
         expect(screen.getTextContent()).not.toContain(t('teams.settings.memberDefaults.approvalProfile'));
         await screen.unmount();
     }
+});
+
+describe.each([
+    { name: 'a Team', ask: (requiredReviewerAccountIds: readonly string[]) => teamDefaults({ requiredReviewerAccountIds }) },
+    { name: 'a Source', ask: (requiredReviewerAccountIds: readonly string[]) => ({ actionId: 'projects.sources.update' as const,
+        actionArgs: { serverId: 'home-a', sourceId: 'source', expectedRevision: 4, patch: { requiredReviewerAccountIds } } }) },
+])('the people $name wants a verdict from', ({ ask }) => {
+    const mika = 'cmreviewer0000000000mika';
+    const sam = 'cmreviewer00000000000sam';
+    const names = { serverId: 'home-a', names: new Map([[mika, 'Mika Tanaka'], [sam, 'Sam Okafor']]
+        .map(([accountId, name]) => [sharePrincipalKey({ kind: 'account', accountId: accountId! }), name!])) };
+
+    it.each([
+        { asked: 'named', ids: [mika, sam], reads: () => ['Mika Tanaka', 'Sam Okafor'] },
+        { asked: 'emptied', ids: [], reads: () => [t('teams.settings.option.nobody')] },
+    ])('reads by name ahead of the fold, never by id: $asked', async ({ ids, reads }) => {
+        const request = ask(ids) satisfies ApprovalFieldsRequest;
+        expect(getActionSpec(request.actionId).inputSchema.safeParse(request.actionArgs).success).toBe(true);
+        for (const look of [{ collapsed: true }, { collapsed: false }, { anatomy: 'page' as const }]) {
+            const screen = await renderScreen(<SharePrincipalNamesContext.Provider value={names}>
+                <ActionApprovalFieldsCard {...look} serverId="home-a" request={request} presentation={describeApprovalActionFields(request)} />
+            </SharePrincipalNamesContext.Provider>);
+            const text = screen.getTextContent();
+            // On the page, Details is the heading over the facts, not a fold.
+            const folds = [...('anatomy' in look ? [] : [t('approvals.details')]), t('approvals.technicalDetails')].map(label => text.indexOf(label)).filter(at => at >= 0);
+            for (const read of [t('reviewWalkthrough.requiredPeople.title'), ...reads()]) {
+                expect(text).toContain(read);
+                for (const fold of folds) expect(text.indexOf(read)).toBeLessThan(fold);
+            }
+            expect(text).not.toMatch(/cmreviewer|equired reviewer account|requiredPeople|\[\]/);
+            await screen.unmount();
+        }
+    });
+});
+
+it('says nothing about people who must review when a request leaves them alone', async () => {
+    const request = teamDefaults({ admissionMode: 'invite_only' }) satisfies ApprovalFieldsRequest;
+    const screen = await renderScreen(<ActionApprovalFieldsCard serverId="home-a" request={request} presentation={describeApprovalActionFields(request)} />);
+    expect(screen.getTextContent()).not.toContain(t('reviewWalkthrough.requiredPeople.title'));
+    await screen.unmount();
 });
 
 it('does not take a profile left out of Home defaults for the thing the request acts on', () => {

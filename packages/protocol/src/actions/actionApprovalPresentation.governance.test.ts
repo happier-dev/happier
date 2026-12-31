@@ -85,3 +85,16 @@ it('keeps Machine setup plan correlations out of the readable review', () => {
         expect.objectContaining({ label: 'Username', value: 'setup-user' }),
     ]) });
 });
+
+it.each([
+    { actionId: 'teams.policy.set', path: 'requiredReviewerAccountIds',
+        args: (people: readonly string[]) => ({ v: 1, teamId, requiredReviewerAccountIds: people }) },
+    { actionId: 'projects.sources.update', path: 'patch',
+        args: (people: readonly string[]) => ({ serverId: teamId, sourceId: 'source', expectedRevision: 1, patch: { requiredReviewerAccountIds: people } }) },
+] as const)('names the people $actionId makes every new Review wait for, and says when nobody is left', ({ actionId, path, args }) => {
+    const read = (people: readonly string[]) => describeApprovalActionFields({ actionId, actionArgs: getActionSpec(actionId).inputSchema.parse(args(people)) })
+        .rows.find(row => row.kind === 'value' && !row.technical && row.path === path);
+    expect(read([accountId, sessionId])).toMatchObject({ entries: [accountId, sessionId].map(id => ({ value: id, reference: { kind: 'account', id } })) });
+    const nobody = { value: 'Nobody', selectedOptions: [{ labelKey: 'teams.settings.option.nobody' }] };
+    expect(read([])).toMatchObject(path === 'patch' ? { entries: [nobody] } : nobody);
+});
