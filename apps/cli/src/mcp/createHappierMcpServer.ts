@@ -1042,8 +1042,12 @@ function createHappierMcpToolRuntime(
         ? await readAgentStartPolicy(signal)
         : undefined;
       const boundHelper = policy && 'sessionHelperAdmissionV1' in policy ? policy.sessionHelperAdmissionV1 : undefined;
+      const runCaller = client.getAgentStartRunCaller?.();
+      const sameSessionRunCaller = runCaller && 'hostSessionId' in runCaller
+        && runCaller.hostSessionId === client.sessionId;
       if (boundHelper && (actionId !== EXECUTION_RUN_START_ACTION_ID_V1 || toolSurface !== 'agent'
-        || boundHelper.sessionId !== client.sessionId || client.getAgentStartRunCaller)) {
+        || boundHelper.sessionId !== client.sessionId
+        || (client.getAgentStartRunCaller !== undefined && !sameSessionRunCaller))) {
         return refuseAgentActionWithoutRequesterSignInV1();
       }
       if (policy === null) {

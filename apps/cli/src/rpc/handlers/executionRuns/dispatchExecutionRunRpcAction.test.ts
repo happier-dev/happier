@@ -312,6 +312,62 @@ describe('execution-run RPC Action settings provider', () => {
       .resolves.toMatchObject({ ok: false, errorCode: 'execution_run_not_found' });
   });
 
+  it.each([
+    { label: 'the Session main Agent', run: { admittedAccountId: 'guest', personStarterAccountId: 'guest' },
+      attachedCallerRunId: undefined, expected: true },
+    { label: 'the Session main Agent for another person', run: { admittedAccountId: 'guest', personStarterAccountId: 'guest' },
+      attachedCallerRunId: undefined, requester: 'member', expected: false },
+    { label: 'the guest, asked by another person', run: { admittedAccountId: 'guest', personStarterAccountId: 'guest' },
+      attachedCallerRunId: 'calling-run', requester: 'member', expected: false },
+    { label: 'another member', run: { admittedAccountId: 'member', personStarterAccountId: 'member',
+      requesterWorkAttributionV1: { accountId: 'member', serverId: 'home', machineId: 'machine', installationId: 'installation' } },
+      attachedCallerRunId: 'calling-run', expected: false },
+    { label: 'the computer owner without a Session receipt', run: { admittedAccountId: null,
+      admittedWithoutAccount: 'session_receipt' as const, personStarterAccountId: 'owner' },
+      attachedCallerRunId: 'calling-run', expected: false },
+    { label: 'the guest', run: { admittedAccountId: 'guest', personStarterAccountId: 'guest',
+      requesterWorkAttributionV1: { accountId: 'guest', serverId: 'home', machineId: 'machine', installationId: 'installation' } },
+      attachedCallerRunId: 'calling-run', expected: true },
+  ] as const)('admits a guest helper only for a Run started by $label', async ({ run, attachedCallerRunId, expected, ...row }) => {
+    const helper = { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' } as const;
+    const start = vi.fn<ExecutionRunHostBridgeContract['start']>(async () => ({
+      runId: 'helper-run', callId: 'helper-call', sidechainId: 'helper-sidechain', status: 'running', startedAtMs: 1,
+    }));
+    const callingRun = { ...createExecutionRunBridgeWithRun().get('run_1')!, sessionId: 'sess_1', ...run };
+    const executor = createExecutionRunRpcActionExecutor({
+      manager: createUnusedExecutionRunBridge({ start,
+        getForRequest: async (runId, sessionId) => runId === 'calling-run' && sessionId === 'sess_1' ? callingRun : null }),
+      context: { sessionId: 'sess_1', cwd: '/workspace', serverId: 'home', runtimeAccountId: 'owner',
+        guestSessionRequesterAccountId: 'guest', readHomeServerIdentityId: () => 'home',
+        readProtectedRunSettings: async () => projectProtectedSessionRunSettings({ settings: accountSettingsParse({}), settingsWithheld: true }),
+        resolveAccountSettings: async () => accountSettingsParse({}) },
+      policy: resolveExecutionRunPolicy(),
+      isExecutionRunsEnabled: () => true,
+    });
+    const result = await executor.execute('execution.run.start', AGENT_EXECUTION_RUN_START_REQUEST, {
+      surface: 'agent', authority: 'account_automation', defaultSessionId: 'sess_1', callerPermissionMode: 'yolo',
+      causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'yolo' },
+      actionCaller: { kind: 'session', sessionId: 'sess_1', starterDepth: 0, turnDepth: 0 },
+      agentStartContext: { ...CURRENT_SESSION_AGENT_START_CONTEXT,
+        ...(attachedCallerRunId ? { attachedCallerRunId } : {}) },
+      admittedRestrictedSessionRunStart: { accountId: 'guest', sessionId: 'sess_1',
+        targetKey: buildBackendTargetKeyV2(helper), agentStartAdmission: { workDepth: 1 } },
+      ...('requester' in row ? { actionRequestAttributionV1: { requester: { serverId: 'home', accountId: row.requester } } } : {}),
+    });
+    if (expected) {
+      expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { runId: 'helper-run' } });
+      expect(start).toHaveBeenCalledOnce();
+      if (attachedCallerRunId) {
+        expect(start.mock.calls[0]?.[0]).toMatchObject({ actionRequestAttributionV1: {
+          requester: { serverId: 'home', accountId: 'guest' }, persona: { serverId: 'home', sessionId: 'sess_1' },
+        } });
+      }
+    } else {
+      expect(result).toMatchObject({ ok: false });
+      expect(start).not.toHaveBeenCalled();
+    }
+  });
+
   it('uses each protected Run start policy snapshot without reinstalling the RPC Action dependencies', async () => {
     const restricted = normalizeActionsSettingsV1({ v: 1, actions: { 'execution.run.start': { enabled: false } } });
     const permitted = normalizeActionsSettingsV1({ v: 1, actions: {} });

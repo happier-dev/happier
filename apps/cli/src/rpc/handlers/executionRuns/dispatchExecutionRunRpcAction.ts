@@ -2063,6 +2063,15 @@ export function createExecutionRunRpcActionExecutor(
       const guestHomeId = host.readHomeServerIdentityId?.();
       const requesterCause = callerContext?.actionRequestAttributionV1;
       const requester = requesterCause?.requester;
+      const attachedCallerRunId = callerContext?.agentStartContext?.attachedCallerRunId;
+      const attachedCallerRun = restrictedStart && !requesterCause && attachedCallerRunId && host.sessionId !== null
+        ? await params.manager.getForRequest(attachedCallerRunId, host.sessionId, callerContext?.requesterWorkAttributionV1,
+          { scopedWorkProof: undefined })
+        : null;
+      // A named requester decides; without one the Session's own Agent or the guest's own Run may start a helper.
+      const startedForGuest = requesterCause
+        ? !requesterCause.fromAnotherPerson && requester?.accountId === guestRequester && requester?.serverId === guestHomeId
+        : !attachedCallerRunId || attachedCallerRun?.admittedAccountId === guestRequester;
       const admittedRestrictedStart = restrictedStart && guestRequester && guestHomeId && callerContext
         && actionId === EXECUTION_RUN_START_ACTION_ID_V1 && callerContext.authority === 'account_automation'
         && !callerContext.sessionActionOrigin && !callerContext.callerInputAuthorization && !callerContext.externalActionExecutionAuthorization
@@ -2070,9 +2079,7 @@ export function createExecutionRunRpcActionExecutor(
         && restrictedStart.accountId === guestRequester
         && resolveExecutionRunScope(input, { ...callerContext, defaultSessionId: restrictedStart.sessionId }) === restrictedStart.sessionId
         && readBackgroundRunAgentTargetV1(input)?.key === restrictedStart.targetKey
-        && !requesterCause?.fromAnotherPerson
-        && (!requesterCause || requester?.accountId === guestRequester
-          && requester.serverId === guestHomeId);
+        && startedForGuest;
       if (restrictedStart && !admittedRestrictedStart) {
         return { ...refuseActionOnSessionWithoutRequesterSignInV1(), details: withExecutionRunStartFailureDetails(undefined, 'noRunCreated') };
       }

@@ -30,9 +30,10 @@ describe('an evaluated helper choice', () => {
     baseline: { machineId: 'machine', directory: '/test', configuration: { agentTarget: callerTarget, permissionMode: 'default' } },
     roles: {}, ledSubtreeSessionIds: [], workDepthLimit: null, callerPermissionCeiling: 'default' };
 
-  function admit(overrides: Readonly<Record<string, unknown>> = {}, resolved = caller) {
+  function admit(overrides: Readonly<Record<string, unknown>> = {}, resolved = caller,
+      evaluatedSelection = evaluated) {
     const input = { ...request, ...overrides };
-    const context = { sessionHelperAdmissionV1: { accountId: 'guest', sessionId: 'parent', evaluated } };
+    const context = { sessionHelperAdmissionV1: { accountId: 'guest', sessionId: 'parent', evaluated: evaluatedSelection } };
     const options = { restrictedHelperInput: { actionId: 'execution.run.start', input, sessionId: input.sessionId } };
     const starts = resolveActionAgentStartRequestsV1({ actionId: 'execution.run.start', input, context, baseline: caller.baseline });
     if (!starts.ok || !starts.requests[0]) throw new Error('Expected attached Run admission');
@@ -41,6 +42,12 @@ describe('an evaluated helper choice', () => {
 
   it('uses the evaluated attached selection at the admitted depth', () => {
     expect(admit()).toMatchObject({ ok: true, stamped: { workDepth: 2, engine: { agentTargetKey: buildBackendTargetKeyV2(nativeTarget) } } });
+  });
+
+  it('uses the evaluated attached selection when the caller is a Run of that Session', () => {
+    expect(admit({}, { ...caller, attachedCallerRunId: 'calling-run' })).toMatchObject({
+      ok: true, stamped: { workDepth: 2, engine: { agentTargetKey: buildBackendTargetKeyV2(nativeTarget) } },
+    });
   });
 
   it.each([
@@ -59,6 +66,14 @@ describe('an evaluated helper choice', () => {
   it('does not reuse the answer when the current requester carries a deeper turn', () => {
     expect(admit({ permissionMode: 'read_only' }, { ...caller, caller: { kind: 'session', sessionId: 'parent', starterDepth: 1, turnDepth: 2 } }))
       .toMatchObject({ ok: false, refusal: { code: 'work_depth_exceeded' } });
+  });
+
+  it.each([
+    { label: 'depth 1', turnDepth: 1, expected: { ok: false, refusal: { code: 'work_depth_exceeded' } } },
+    { label: 'depth 0', turnDepth: 0, expected: { ok: true, stamped: { workDepth: 1 } } },
+  ])('enforces the evaluated helper depth at $label', ({ turnDepth, expected }) => {
+    expect(admit({}, { ...caller, caller: { ...caller.caller, starterDepth: 0, turnDepth } },
+      { workDepth: 1, agentTargetKeys: [buildBackendTargetKeyV2(nativeTarget)] })).toMatchObject(expected);
   });
 });
 

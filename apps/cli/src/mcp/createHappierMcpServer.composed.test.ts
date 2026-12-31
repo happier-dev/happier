@@ -1253,14 +1253,79 @@ describe('createHappierMcpServer real host admission', () => {
     });
   }, 30_000);
 
-  it('starts a read-only helper from the Restricted Session that received the choice', async () => {
+  it('starts a helper from a Run of a Full guest Session with that guest account policy', async () => {
+    const sessionId = 'c666666666666666666666677';
+    const leader = { kind: 'backend', backendId: 'opencode', sourceKind: 'built_in' } as const;
+    const helper = { kind: 'backend', backendId: 'pi', sourceKind: 'built_in' } as const;
+    const accountSettings = accountSettingsParse({});
+    const roles = createSessionRoleContext({ readMetadata: () => createTestMetadata(),
+      readOrganization: async () => ({}), readRoleSources: createRoleSourceReader({}),
+      readAppliedChildSelection: () => ({ status: 'applied' as const, backendTarget: helper,
+        modelId: 'fixture-helper-model', connectedServices: null }),
+    });
+    const host = hostClient(sessionId, { runtimeActionMachineId: 'machine-1', getBackendTarget: () => leader,
+      getMetadataSnapshot: () => createTestMetadata({ machineId: 'machine-1', path: configuration.happyHomeDir }),
+      getCurrentSessionLocation: () => ({ machineId: 'machine-1', path: configuration.happyHomeDir }),
+      getSessionRoleContext: () => roles,
+      getAgentStartRunCaller: () => ({ hostSessionId: sessionId, callingRunId: 'full-guest-run', callingRunDepth: 0,
+        readAppliedChildSelection: () => ({ status: 'applied' as const, backendTarget: helper,
+          modelId: 'fixture-helper-model', connectedServices: null }),
+      }),
+      getServerFeaturesSnapshot: () => ({ status: 'ready' as const, features: FeaturesResponseSchema.parse({ features: {}, capabilities: {} }) }),
+      getActiveTurnAdmissionWitness: () => ({ turnId: 'full-guest-turn', inputId: 'full-guest-input', userMessageSeq: 1, userMessageSeqs: [1],
+        agentStartCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 }, callerPermissionMode: 'yolo',
+        causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'yolo' } }),
+    });
+    const runStart = vi.fn(async (_input: unknown, _context: unknown) => ({
+      runId: 'full-guest-helper-run', callId: 'full-guest-helper-call', sidechainId: 'full-guest-helper-sidechain',
+    }));
+    host.rpcHandlerManager.registerHandler('execution.run.start', runStart);
+    const home = fastify();
+    home.get(`/v2/sessions/${sessionId}`, async request => {
+      expect(request.headers.authorization).toBe('Bearer guest-account-token');
+      return { session: createSessionRecordFixture({ id: sessionId, encryptionMode: 'e2ee', botPausedAt: null }) };
+    });
+    const restoreHttp = installAxiosFastifyAdapter({ app: home, origin: getTestServerBinding().serverUrl });
+    const runtime = createHappierMcpServer(host, { authorityScope: 'account',
+      credentials: { token: 'guest-account-token', encryption: null }, accountSettings,
+      actionsSettingsProvider: createActionSettingsProvider({ accountSettings }),
+    });
+    try {
+      const reply = await runtime.executeTool({ toolName: 'action_execute', toolCallId: 'full-guest-helper-start', args: {
+        actionId: 'execution.run.start', input: { intent: 'delegate', backendTarget: helper,
+          instructions: 'Inspect the result', permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded',
+          ioMode: 'request_response', waitForCompletion: false },
+      } });
+      expect(reply, JSON.stringify(reply)).toMatchObject({ ok: true, result: { runId: 'full-guest-helper-run' } });
+      expect(runStart).toHaveBeenCalledOnce();
+      expect(runStart.mock.calls[0]?.[0]).toMatchObject({ permissionMode: 'read_only' });
+      expect(runStart.mock.calls[0]?.[1]).not.toHaveProperty('localActionContext.admittedRestrictedSessionRunStart');
+    } finally {
+      restoreHttp();
+      await runtime.mcp.close();
+      await home.close();
+    }
+  });
+
+  it.each([
+    { label: 'the Restricted Session', runCaller: undefined, guestProof: true, expected: true },
+    { label: 'a Run of that Restricted Session', runCaller: { hostSessionId: 'c666666666666666666666676', callingRunId: 'fixture-calling-run', callingRunDepth: 0 }, guestProof: true, expected: true },
+    { label: 'another person’s Run', runCaller: { hostSessionId: 'other-session', callingRunId: 'foreign-run', callingRunDepth: 0 }, guestProof: true, expected: false },
+    { label: 'a Run without a Session', runCaller: { runId: 'orphan-run', runDepth: 0 }, guestProof: true, expected: false },
+    { label: 'a Run without guest proof', runCaller: { hostSessionId: 'c666666666666666666666676', callingRunId: 'unproved-run', callingRunDepth: 0 }, guestProof: false, expected: false },
+  ])('handles a read-only helper from $label that received the choice', async ({ runCaller, guestProof, expected }) => {
     const sessionId = 'c666666666666666666666676';
     const leader = { kind: 'backend', backendId: 'opencode', sourceKind: 'built_in' } as const;
     const helper = { kind: 'backend', backendId: 'pi', sourceKind: 'built_in' } as const;
     const { buildBackendTargetKeyV2 } = await import('@happier-dev/protocol/backends/targets/backendTargetRefV2');
     const targetKey = buildBackendTargetKeyV2(helper);
-    const policy = { sessionHelperAdmissionV1: { accountId: 'guest-account', sessionId,
-      evaluated: { workDepth: 1, agentTargetKeys: [targetKey] } } };
+    const ordinarySettings = accountSettingsParse({});
+    const policy = guestProof ? { sessionHelperAdmissionV1: { accountId: 'guest-account', sessionId,
+      evaluated: { workDepth: 1, agentTargetKeys: [targetKey] } } } : {
+      workDepthLimit: ordinarySettings.workDepthLimit,
+      sessionAgentStartAllowListsV1: ordinarySettings.sessionAgentStartAllowListsV1,
+      sessionAgentSpawnPolicyV1: ordinarySettings.sessionAgentSpawnPolicyV1,
+    };
     const daemon = await createSessionDaemonAuthorityFixture({ sessionId,
       dispatchService: async request => {
         expect(request.operation.kind).toBe('agent_start.policy.read');
@@ -1279,6 +1344,10 @@ describe('createHappierMcpServer real host admission', () => {
       getMetadataSnapshot: () => createTestMetadata({ machineId: 'machine-1', path: configuration.happyHomeDir }),
       getCurrentSessionLocation: () => ({ machineId: 'machine-1', path: configuration.happyHomeDir }),
       getSessionRoleContext: () => roles,
+      ...(runCaller ? { getAgentStartRunCaller: () => ({ ...runCaller,
+        readAppliedChildSelection: () => ({ status: 'applied' as const, backendTarget: helper,
+          modelId: 'fixture-helper-model', connectedServices: null }),
+      }) } : {}),
       getServerFeaturesSnapshot: features,
       getActiveTurnAdmissionWitness: () => ({ turnId: 'catalog-turn', inputId: 'catalog-input', userMessageSeq: 1, userMessageSeqs: [1],
         agentStartCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 }, callerPermissionMode: 'yolo',
@@ -1294,7 +1363,8 @@ describe('createHappierMcpServer real host admission', () => {
       runId: 'fixture-helper-run', callId: 'fixture-helper-call', sidechainId: 'fixture-helper-sidechain',
     }));
     host.rpcHandlerManager.registerHandler('execution.run.start', runStart);
-    const runtime = createHappierMcpServer(host, { authorityScope: 'session', sessionCredentials: { token: 'guest-session-token', encryption: null },
+    const runtime = createHappierMcpServer(host, { authorityScope: 'session', sessionCredentials: guestProof
+      ? { token: 'guest-session-token', encryption: null } : null,
       actionsSettingsProvider: createScopedRuntimeActionSettingsProvider(normalizeActionsSettingsV1({})),
     });
     try {
@@ -1302,9 +1372,15 @@ describe('createHappierMcpServer real host admission', () => {
         instructions: 'Inspect the result', permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded',
         ioMode: 'request_response', waitForCompletion: false } };
       const reply = await runtime.executeTool({ toolName: 'action_execute', args, toolCallId: 'restricted-helper-start' });
+      if (!expected) {
+        expect(reply, JSON.stringify(reply)).toMatchObject({ ok: false });
+        expect(runStart).not.toHaveBeenCalled();
+        return;
+      }
       expect(reply, JSON.stringify(reply)).toMatchObject({ ok: true, result: { runId: 'fixture-helper-run' } });
       expect(runStart).toHaveBeenCalledOnce();
-      expect(runStart.mock.calls[0]?.[0]).toMatchObject({ childSelection: 'agentDefault', permissionMode: 'read_only' });
+      expect(runStart.mock.calls[0]?.[0]).toMatchObject({ permissionMode: 'read_only' });
+      if (!runCaller) expect(runStart.mock.calls[0]?.[0]).toMatchObject({ childSelection: 'agentDefault' });
       expect(runStart.mock.calls[0]?.[1]).toMatchObject({ localActionContext: {
         admittedRestrictedSessionRunStart: { accountId: 'guest-account', sessionId, targetKey, agentStartAdmission: { workDepth: 1 } },
       } });

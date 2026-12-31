@@ -1339,7 +1339,7 @@ function readRestrictedHelperRefusal(
     const deny = (field: string): AgentStartRefusalV1 => ({ code: 'policy_denied_field', field });
     if (authored?.actionId !== EXECUTION_RUN_START_ACTION_ID_V1 || request.kind !== 'execution_run'
         || request.intent !== SESSION_HELPER_RUN_CHOICE_V1.intent) return deny('intent');
-    if (resolved.caller.kind !== 'session' || resolved.attachedCallerRunId || resolved.initiator
+    if (resolved.caller.kind !== 'session' || resolved.initiator
         || resolved.caller.sessionId !== bound.sessionId || authored.sessionId !== bound.sessionId) return deny('sessionId');
     const unevaluated = Object.keys(authored.input).find(key => authored.input[key] !== undefined && !restrictedHelperFields.has(key));
     if (unevaluated) return deny(unevaluated);
