@@ -12,8 +12,6 @@ import {
     type PluginAvailabilityIntentReadActionOutputV1,
 } from '@happier-dev/protocol/plugins/availability';
 
-export const accountPluginIntentReadAnswer = PluginAccountAvailabilityIntentReadAnswerV1;
-
 export type AccountReadBinding = Readonly<{ credentials: StoredCredentials; serverUrl: string; signal?: AbortSignal }>;
 
 /** Existing intent-list evidence for publishing this daemon's declaration set. */
@@ -61,7 +59,7 @@ export function snapshotIntentRead(pluginId: string, response: PluginAvailabilit
 }
 
 export async function readCurrentAccountPluginIntent(input: AccountReadBinding & Readonly<{ pluginId: string; omitDeclarations?: true }>) {
-    const response = accountPluginIntentReadAnswer.parse(await readAvailability(input,
+    const response = PluginAccountAvailabilityIntentReadAnswerV1.parse(await readAvailability(input,
         PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intent.read'], { pluginId: input.pluginId,
             ...(input.omitDeclarations ? { omitDeclarations: true } : {}) }));
     return snapshotIntentRead(input.pluginId, response);

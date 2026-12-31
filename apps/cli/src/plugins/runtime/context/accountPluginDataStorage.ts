@@ -4,7 +4,8 @@ import { RequestPluginCollectionQueryV1Schema } from '@happier-dev/protocol/plug
 import { createRecoverySelectedResealHistoryReader, type RecoverySelectedResealHistory } from '@happier-dev/protocol/auth/recoveryHistoryV1';
 import { createCliAccountScopedCryptoMaterialSnapshot } from '@/auth/accountScopedCryptoMaterial';
 import { admitAccountWritePolicy, type AccountScopedContentCryptoMaterial, type AdmittedAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { accountPluginIntentReadAnswer, snapshotIntentRead, type AccountPluginDeclarationCensus } from '@/plugins/availability/accountReads';
+import { PluginAccountAvailabilityIntentReadAnswerV1 } from '@happier-dev/protocol/plugins/availability/v1';
+import { snapshotIntentRead, type AccountPluginDeclarationCensus } from '@/plugins/availability/accountReads';
 import { readCurrentMachineInstallation } from '@/daemon/identity/currentMachineInstallation';
 import axios from '@/api/client/credentialAxios';
 import { PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1 } from '@happier-dev/protocol/plugins/data/collectionQueryWireV1';
@@ -1354,7 +1355,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                 if (promote || !isPluginError(error) || error.code !== 'plugin_intent_writable_collections_not_ready') throw error;
                 // The prepare route also refuses a first writer. Confirm absence at the same
                 // Account authority before treating this as an ordinary first publication.
-                const current = snapshotIntentRead(lifecycle.pluginId, accountPluginIntentReadAnswer.parse(await post({
+                const current = snapshotIntentRead(lifecycle.pluginId, PluginAccountAvailabilityIntentReadAnswerV1.parse(await post({
                     path: PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intent.read'],
                     body: { pluginId: lifecycle.pluginId, omitDeclarations: true },
                     kind: 'read',
