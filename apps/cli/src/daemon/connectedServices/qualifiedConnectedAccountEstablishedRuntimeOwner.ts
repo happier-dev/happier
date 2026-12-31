@@ -22,12 +22,12 @@ type CredentialSnapshotReader = typeof readQualifiedConnectedAccountCredentialV4
 type ConfigurationSnapshotReader = typeof readQualifiedConnectedAccountConfigurationV4;
 type CredentialMaterialSnapshotV4 = Extract<QualifiedConnectedAccountCredentialSnapshotV4, { revisionSemantics: 'revisioned' }> & Readonly<{ authenticationModeId: string }>;
 type CredentialSecretReader = Pick<ConnectedAccountDaemonPersistence['configuration']['secrets'], 'admit' | 'read' | 'readMaterial'>;
-type Quota = Awaited<ReturnType<NonNullable<ConnectedAccountRuntime['quota']>>>;
-export type QualifiedConnectedAccountEstablishedRuntimeOwner = PortableEstablishedRuntimeOwner<Quota> & Readonly<{
+export type QualifiedConnectedAccountRuntimeQuota = Awaited<ReturnType<NonNullable<ConnectedAccountRuntime['quota']>>>;
+export type QualifiedConnectedAccountEstablishedRuntimeOwner = PortableEstablishedRuntimeOwner<QualifiedConnectedAccountRuntimeQuota> & Readonly<{
   /** Admits this computer's credential storage. A refresh asks before its lock: the exchange consumes a single-use token. */
   admitCredentialSeal(accountMode: 'plain' | 'e2ee', signal?: AbortSignal): Promise<QualifiedConnectedAccountCredentialSeal>;
 }>;
-export type QualifiedConnectedAccountScheduledReceipt<K extends 'status' | 'quota'> = PortableScheduledReceipt<K, Quota>;
+export type QualifiedConnectedAccountScheduledReceipt<K extends 'status' | 'quota'> = PortableScheduledReceipt<K, QualifiedConnectedAccountRuntimeQuota>;
 export type { QualifiedConnectedAccountMaterialSnapshot, QualifiedConnectedAccountScheduledOperationOptions, QualifiedConnectedAccountEstablishedInvocationBasis, QualifiedConnectedAccountCredentialMutationPreparationInput, QualifiedConnectedAccountCredentialReplacementPreparation };
 async function openEnvelope(input: Parameters<typeof openConnectedAccountContent>[0]): Promise<unknown> {
   const opened = await openConnectedAccountContent(input);
@@ -100,7 +100,7 @@ export function readQualifiedConnectedAccountCredentialIdentity(
   };
 }
 
-export function createQualifiedConnectedAccountEstablishedRuntimeOwner<TRegistry extends ConnectedAccountEstablishedRuntimeRegistry<Quota>>(
+export function createQualifiedConnectedAccountEstablishedRuntimeOwner<TRegistry extends ConnectedAccountEstablishedRuntimeRegistry<QualifiedConnectedAccountRuntimeQuota>>(
   params: Readonly<{
     reloadController: Readonly<{
       acquireRuntimeRegistry(): Promise<Readonly<{ registry: TRegistry; release(): Promise<void> }>>;
@@ -127,7 +127,7 @@ export function createQualifiedConnectedAccountEstablishedRuntimeOwner<TRegistry
   const randomBytes = params.randomBytes ?? ((length: number) => new Uint8Array(nodeRandomBytes(length)));
   const admitCredentialSeal = (accountMode: 'plain' | 'e2ee', signal?: AbortSignal) => admitConnectedAccountContentSeal({
     kind: 'credential', accountMode, credentials: params.credentials, serverBaseUrl, randomBytes, signal });
-  const owner = createConnectedAccountEstablishedRuntimeOwner<Quota, TRegistry>({
+  const owner = createConnectedAccountEstablishedRuntimeOwner<QualifiedConnectedAccountRuntimeQuota, TRegistry>({
     ...params,
     readScope: createEstablishedAccountReadScope(params),
     onExportProjectionPublicationFailure: error => {

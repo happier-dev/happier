@@ -13,11 +13,11 @@ import { createRequesterTeamCredentialDirectMaterialClient } from '../directMate
 import { listQualifiedConnectedAccountsV4, listQualifiedConnectedAccountGroupsV4, readQualifiedConnectedAccountGroupV4 } from '@/api/client/qualifiedConnectedAccountApi';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { ApiClient } from '@/api/api';
-import type { PluginReloadController } from '@/plugins/runtime/reload/controller';
+import type { PluginReloadController, PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/controller';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createAccountSettingsConnectedAccountSecrets, createQualifiedConnectedAccountDaemonPersistence } from '../qualifiedConnectedAccountDaemonPersistence';
-import { createQualifiedConnectedAccountEstablishedRuntimeOwner } from '../qualifiedConnectedAccountEstablishedRuntimeOwner';
+import { createQualifiedConnectedAccountEstablishedRuntimeOwner, type QualifiedConnectedAccountRuntimeQuota } from '../qualifiedConnectedAccountEstablishedRuntimeOwner';
 import { createSessionGrantConnectedAccountRuntime } from '../sessionGrants/sessionGrantConnectedAccounts';
 import { createConnectedAccountDaemonConfigurationOwner } from '../ConnectedAccountDaemonRuntime';
 import { createActiveAccountSettingsConnectedAccountPurposeBindingStore } from './ConnectedAccountPurposeBindingOwner';
@@ -76,7 +76,7 @@ export function createRequesterConnectedAccountPurposeBindingRuntime(input: Read
     configuration: persistence.configuration, configurationOwner });
   // An encrypted guest's due Run uses the same grants as its Sessions. It has no Account key.
   const materialization = foreignHeldRun
-    ? createSessionGrantConnectedAccountRuntime(findGrant, input.reloadController)
+    ? createSessionGrantConnectedAccountRuntime<QualifiedConnectedAccountRuntimeQuota, PluginRuntimeRegistryLease['registry']>(findGrant, input.reloadController)
     : established;
   const assertCurrent = async (signal?: AbortSignal) => {
     signal?.throwIfAborted();

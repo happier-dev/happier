@@ -20,7 +20,7 @@ import { readSessionWorkStateV1FromMetadata } from '../../sessions/work/state/se
 import type { QualifiedConnectedAccountRef, ReviewedConnectedAccountV1 } from '../../connect/qualifiedConnectedAccountPersistence.js';
 import { readWorkflowFixedReadActionAccountRefV1 } from '../../workflows/builtins/sessionWorkSuggestion.js';
 import { compilePluginJsonSchema, isValidPluginJsonSchemaValue } from '../../plugins/actions/jsonSchemaValidation.js';
-import type { PluginActionContributionV2 } from '../../plugins/actions/v2.js';
+import { PluginActionContributionV2Schema } from '../../plugins/actions/v2.js';
 
 type Materialization = Pick<Parameters<typeof materializeWorkflowAcceptedSnapshotV1>[0], 'roleSelection' | 'effects'>;
 type RoleSelection = NonNullable<Materialization['roleSelection']>;
@@ -52,7 +52,7 @@ export type WorkflowMaterializationHostDepsV1 = Readonly<{
     => ReturnType<NonNullable<Materialization['effects']['readWorkflowDefinition']>>;
   /** The local declaration and the authenticated Account's metadata for a supported fixed read. */
   requesterFixedRead?: Readonly<{
-    readSource: () => Promise<Readonly<{ pluginId: string; localId: string; actions: readonly PluginActionContributionV2[] }>>;
+    readSource: () => Promise<Readonly<{ pluginId: string; localId: string; actions: readonly Readonly<{ id: string }>[] | undefined }>>;
     readConnectedAccount: (account: QualifiedConnectedAccountRef, signal?: AbortSignal) => Promise<ReviewedConnectedAccountV1 | null>;
   }>;
   /** The requester's Account catalog and the executing Machine's native Action catalog. */
@@ -264,7 +264,7 @@ export function createWorkflowMaterializationHostV1(deps: WorkflowMaterializatio
         throwIfAborted(target.signal);
         const identity = parseQualifiedPluginActionId(actionId);
         if (!identity || identity.pluginId !== source.pluginId || identity.localId !== source.localId) return null;
-        const action = source.actions.find(action => action.id === identity.localId);
+        const action = PluginActionContributionV2Schema.safeParse(source.actions?.find(action => action.id === identity.localId)).data;
         if (action?.execution?.target !== 'account' || action.readOnly !== true || !action.inputSchema) return null;
         return freezeWorkflowActionContractV1({ ...action, outputSchema: action.resultSchema ?? {} });
       }
