@@ -314,8 +314,8 @@ describe('exact Workflow recovery observation', () => {
       ] } }; }
       if (path.startsWith('/v1/machines/')) return { status: 200, data: { machine: {
         id: decodeURIComponent(path.slice('/v1/machines/'.length)), storageMode: 'plain',
-        dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
-        ...(scenario === 'replaced' ? { replacedByMachineId: 'successor-machine' } : {}),
+        dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER, active: true, revokedAt: null,
+        replacedByMachineId: scenario === 'replaced' ? 'successor-machine' : null,
       } } };
       throw new Error(`Unexpected participant readiness HTTP read: ${path}`);
     });
