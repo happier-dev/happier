@@ -274,7 +274,7 @@ function SavedSkill(props: Readonly<{ skillId: string; creationNotice?: React.Re
   const [repairingCopy, setRepairingCopy] = React.useState(false);
 
   // Never a raw id: until the library answers, the title stays empty (its space is kept).
-  const storedName = read?.name ?? listItem?.name;
+  const storedName = listItem?.title ?? read?.name ?? listItem?.name;
   const name = storedName ? skillDisplayName(storedName, skillId) : '';
   // A folded YAML description keeps its source newlines; the header reads it as one sentence.
   const purpose = (

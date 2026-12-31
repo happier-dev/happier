@@ -86,7 +86,7 @@ export const SkillsChoosePage = React.memo(function SkillsChoosePage(
   const total = library.items.filter(
     (item) => !isReadOnlySkillProvenanceV1(item.provenance),
   ).length;
-  const migratedNames = firstRun.migrated.map((item) => item.name).join(', ');
+  const migratedNames = firstRun.migrated.map((item) => item.title ?? item.name).join(', ');
 
   return (
     <View style={styles.page}>
@@ -175,7 +175,7 @@ export const SkillsChoosePage = React.memo(function SkillsChoosePage(
                   <CapabilityRow
                     key={item.skillId}
                     testID={`skills.choose.${item.skillId}`}
-                    title={skillDisplayName(item.name, item.skillId)}
+                    title={skillDisplayName(item.title ?? item.name, item.skillId)}
                     description={skillDisplayDescription(item)}
                     // What the row will be once Turn on runs: Everywhere when ticked, else it stays Off.
                     whereSummary={

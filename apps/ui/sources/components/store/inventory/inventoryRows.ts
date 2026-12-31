@@ -304,7 +304,7 @@ function presentInventoryRowInternal(
                 .flatMap(place => portable(place.machineId) ?? []) : null;
             break;
         case 'skill':
-            title = skillDisplayName(row.native.name, row.native.skillId); context = skillDisplayDescription(row.native) ?? null;
+            title = skillDisplayName(row.native.title ?? row.native.name, row.native.skillId); context = skillDisplayDescription(row.native) ?? null;
             href = skillHref(row.native.skillId); statuses = skillStatus(row.native).map(status => status.kind);
             included = skillSourceId(row.native) === 'happier';
             if (!input.machine) machines = serverIdentityId ? row.reach.filter(place => place.agents.some(agent => agent.enabled))

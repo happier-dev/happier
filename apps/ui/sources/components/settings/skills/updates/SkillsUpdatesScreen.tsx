@@ -308,7 +308,7 @@ function ReadyRow(
     <>
       <CapabilityRow
         testID={`skills.updates.ready.${item.skillId}`}
-        title={item.name}
+        title={item.title ?? item.name}
         description={
           applied
             ? t('capabilities.skillsUpdates.updates.applied', {
@@ -454,7 +454,7 @@ function ChoiceSection(
         ? { title: t('capabilities.skillsUpdates.updates.choiceTitle') }
         : {})}
       description={t('capabilities.skillsUpdates.updates.choiceBody', {
-        name: item.name,
+        name: item.title ?? item.name,
       })}
     >
       {files === null ? (
@@ -549,7 +549,7 @@ function ChoiceSection(
           <Text variant="meta" style={styles.note}>
             {keepMine
               ? t('capabilities.skillsUpdates.updates.keepNote', {
-                  name: item.name,
+                  name: item.title ?? item.name,
                 })
               : ''}
           </Text>

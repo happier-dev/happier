@@ -17,7 +17,7 @@ import { RegistrySkillMachineFallbackV1 } from '../../../registries/registryList
 import type { RegistryFormatV1, RegistrySourceDescriptorV1 } from '../../../registries/registrySourcesV1.js';
 import { RegistryUpstreamV1Schema, registryContentRefEqualV1, registryUpstreamEqualV1, type RegistryUpstreamV1 } from '../../../registries/registryUpstreamV1.js';
 import type { RegistryProvenanceV1 } from '../../../registries/registryItemsV1.js';
-import { encodeSkillRevisionV1, findHeldSkillV1, skillSourceIdentityV1, readSkillLockV1, readSkillUploadRootsV1, isSkillModifiedV1, readSkillFrontmatterV1, writeSkillFrontmatterV1, isPluginSkillIdV1, SkillSourceFolderNameV1Schema,
+import { encodeSkillRevisionV1, findHeldSkillV1, skillSourceIdentityV1, readSkillLockV1, readSkillUploadRootsV1, isSkillModifiedV1, readSkillFrontmatterV1, readStoredSkillFrontmatterV1, writeSkillFrontmatterV1, isPluginSkillIdV1, SkillSourceFolderNameV1Schema,
   registrySkillReferenceKeyV1, type SkillListItemV1, type SkillUnavailableItemV1, type SkillLockV1, type SkillProvenanceV1 } from './skillLibraryItemV1.js';
 import { deriveSkillTrustV1 } from './skillTrustV1.js';
 import { estimateSkillCostV1 } from './skillCostV1.js';
@@ -225,6 +225,11 @@ export async function readSkillRegistryMembershipV1(store: PromptLibraryArtifact
   }));
 }
 
+function ownSkillTitle(header: Readonly<Record<string, unknown>> | null | undefined, name: string): Readonly<{ title?: string }> {
+  const title = typeof header?.title === 'string' ? header.title.trim() : '';
+  return title && title !== name ? { title } : {};
+}
+
 export function createSkillActionExecuteV1(port: SkillActionPortV1) {
   const nowMs = port.nowMs ?? Date.now;
   async function rulesRead(signal?: AbortSignal) {
@@ -284,8 +289,9 @@ export function createSkillActionExecuteV1(port: SkillActionPortV1) {
     return projectSummaryWithRules(skillId, revision, summary, lock, creator, rules.filter(rule => rule.skillId === skillId), folderId);
   }
   async function project(opened: Awaited<ReturnType<typeof read>>, rules: readonly (ReachRuleV1 & { skillId: string })[], folderId: string | null = null): Promise<SkillListItemV1> {
-    return projectSummary(opened.skillId, opened.revision, buildSkillListSummaryV1(opened.content), opened.lock,
+    const item = projectSummary(opened.skillId, opened.revision, buildSkillListSummaryV1(opened.content), opened.lock,
       opened.artifact?.provenance?.skillCreator, rules, folderId);
+    return { ...item, ...ownSkillTitle(opened.artifact?.header, item.name) };
   }
   async function current(skillId: string, signal?: AbortSignal) {
     const opened = await read(skillId, signal);
@@ -429,8 +435,9 @@ export function createSkillActionExecuteV1(port: SkillActionPortV1) {
       ...(preserveBody && artifact.body !== null ? { body: artifact.body } : {}), header: { ...input.header, skillLock: lock } }) };
     const { agentName } = opened.content;
     const storedTitle = typeof artifact.header?.title === 'string' ? artifact.header.title : agentName;
-    // A title of its own, as released 0.2 kept it, survives an edit. Else it follows the name.
-    const title = storedTitle === agentName ? readSkillFrontmatterV1(skillMarkdown(files)).name ?? storedTitle : storedTitle;
+    // A title of its own, as released 0.2 kept it, survives an edit until the Skill gets a new name.
+    const name = readSkillFrontmatterV1(skillMarkdown(files)).name;
+    const title = name && name !== readStoredSkillFrontmatterV1(opened.content.skillMd).name ? name : storedTitle;
     try { const result = await updatePromptBundleInLibrary({ store, request: { artifactId: artifact.id,
       expectedRevision: artifact.revision, title, entries: files }, nowMs, signal });
       const unreadable = () => new SkillAcknowledgedFailureV1('updated_skill_unreadable', { skillIds: [artifact.id], incomplete: [] });
@@ -588,7 +595,7 @@ export function createSkillActionExecuteV1(port: SkillActionPortV1) {
             const folder = folderCatalog?.status === 'ready' ? resolveArtifactOrganizationHeaderV1({ header: header.header,
               organization: folderCatalog.value, artifactId: header.id, owned: header.owned === true }).folderId ?? null : null;
             const item = { ...projectSummaryWithRules(header.id, result.revision, result.summary, result.lock, result.creator,
-              rulesBySkillId.get(header.id) ?? [], folder),
+              rulesBySkillId.get(header.id) ?? [], folder), ...ownSkillTitle(header.header, result.summary.name),
               ...(header.owner ? { owner: header.owner } : {}),
               ...(header.ownerDisplayName === undefined ? {} : { ownerDisplayName: header.ownerDisplayName }) };
             items.push(usage && Object.hasOwn(usage.row.lastUsedAt, item.skillId)
@@ -606,7 +613,7 @@ export function createSkillActionExecuteV1(port: SkillActionPortV1) {
           const queryLower = input.query?.toLowerCase();
           const now = input.state ? nowMs() : 0;
           const filteredItems = !queryLower && !input.state ? items : items.filter(item => {
-            if (queryLower && !`${item.name} ${item.description ?? ''}`.toLowerCase().includes(queryLower)) return false;
+            if (queryLower && !`${item.title ?? ''} ${item.name} ${item.description ?? ''}`.toLowerCase().includes(queryLower)) return false;
             if (!input.state) return true;
             const statuses = deriveSkillAccountStatusesV1(item, { nowMs: now, usageObservedSince });
             return input.state === 'in_use' && !statuses.includes('off') || input.state === 'off' && statuses.includes('off')

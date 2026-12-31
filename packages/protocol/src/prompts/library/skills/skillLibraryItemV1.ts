@@ -159,6 +159,8 @@ export const SkillListItemV1Schema = lazyZodSchema(() => z.strictObject({
   creator: z.optional(ArtifactSavedByV1Schema),
   owner: z.optional(ArtifactOwnerV1Schema), ownerDisplayName: ArtifactHeaderV1Schema.shape.ownerDisplayName,
   skillId: z.string().check(z.minLength(1)), name: z.string().check(z.minLength(1)), description: z.nullable(z.string()), revision: SkillRevisionV1Schema,
+  /** What people call the Skill when that differs from `name`, as released 0.2 kept it. Agents read `name`. */
+  title: z.optional(z.string().check(z.minLength(1))),
   rules: z.array(SkillRuleV1Schema), trust: SkillTrustV1Schema, cost: SkillCostV1Schema,
   provenance: SkillProvenanceV1Schema, modified: z.boolean(), updatePolicy: z.enum(['manual', 'auto', 'pinned']), upstream: z.optional(RegistryUpstreamV1Schema),
   lastUsedAt: z.optional(z.number().check(z.int(), z.nonnegative())), createdAt: z.number().check(z.int(), z.nonnegative()), migratedFromContext: z.boolean(), userInvocable: z.boolean(), folderId: z.nullable(z.string()),

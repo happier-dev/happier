@@ -800,6 +800,15 @@ describe('skill library Actions', () => {
       revision: { headerVersion: 1, bodyVersion: 1 }, body: JSON.stringify({ v: 1, entries: files, createdAtMs: 1, updatedAtMs: 1 }) });
     expect(await h.execute('skills.update', { skillId: 'titled', expectedRevision: '1:1', description: 'Shorter' }, { surface: 'ui' })).toMatchObject({ revision: '2:2' });
     expect(h.artifacts.get('titled')!.header).toMatchObject({ title: 'Notes for a release' });
+    const listed = async (query?: string) => SKILL_ACTION_OUTPUT_SCHEMAS_V1['skills.list'].parse(await h.execute('skills.list', query ? { query } : {}, { surface: 'ui' }))
+      .items.find(item => item.skillId === 'titled');
+    // People see the title, an Agent and the command line keep the written name.
+    expect(await listed()).toMatchObject({ title: 'Notes for a release', name: 'sample' });
+    expect(await listed('for a rel')).toBeDefined();
+    // A new name replaces the old title.
+    expect(await h.execute('skills.update', { skillId: 'titled', expectedRevision: '2:2', name: 'letters' }, { surface: 'ui' })).toMatchObject({ revision: '3:3' });
+    expect(await listed()).toMatchObject({ name: 'letters' });
+    expect(await listed()).not.toHaveProperty('title');
   });
   it('lists healthy skills beside malformed stored content while preserving inventory failure', async () => {
     const h = harness();

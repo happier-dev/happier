@@ -388,7 +388,7 @@ function NeedsALookRow(
   return (
     <CapabilityRow
       testID={`skills.home.needs.${item.skillId}`}
-      title={item.name}
+      title={skillDisplayName(item.title ?? item.name, item.skillId)}
       // The same mark as the skill's column row (X3).
       mark={<SkillMark firstParty={item.provenance.kind === 'first_party'} />}
       description={description}

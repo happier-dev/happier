@@ -22,6 +22,7 @@ import {
   skillSource,
   skillsReachLegendCount,
 } from './skillsCollectionModel';
+import { skillColumnFacts } from './skillsColumnAdapter';
 import { buildSkillsNeedsALook } from './status/skillStatus';
 import { HAPPIER_PICKS_SOURCE_ID } from '@happier-dev/protocol/registries';
 import { FIRST_PARTY_SKILLS_V1 } from '@happier-dev/protocol/prompts/library/skills/firstPartySkillsV1';
@@ -434,6 +435,11 @@ describe('skillDisplayName', () => {
   it('gives every built-in Skill a readable name and leaves written Skills alone', () => {
     expect(FIRST_PARTY_SKILLS_V1.filter(item => skillDisplayName(item.name, item.skillId) === item.name)).toEqual([]);
     expect(skillDisplayName('hatch-pet', 'my-skill')).toBe('hatch-pet');
+  });
+  it('lists a Skill under its own title when that differs from the written name', () => {
+    const facts = (item: SkillListItemV1) => skillColumnFacts(item, { sourceIds: null, machineIds: null, statuses: [] });
+    expect(facts(skill('notes', { name: 'sample', title: 'Notes for a release' })).title).toBe('Notes for a release');
+    expect(facts(skill('notes', { name: 'sample' })).title).toBe('sample');
   });
 });
 
